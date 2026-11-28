@@ -36,6 +36,7 @@ from mosaic.core.pipeline.index_csv import (
     project_to_schema,
 )
 from mosaic.core.pipeline.index_lock import index_lock
+from mosaic.core.pipeline.index_stamp import FileStamp, file_stamp
 from mosaic.core.pipeline.sequence_index import (
     compositions_within,
     read_entry_compositions,
@@ -45,6 +46,7 @@ from mosaic.core.strict_model import terse
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
+    from mosaic.core.pipeline.tag_reads import TagCompositionRead
 
 __all__ = [
     "ARENAS_ROOT",
@@ -443,13 +445,9 @@ def read_arena_lookup(ds: Dataset) -> ArenaLookup:
     return ArenaLookup(rows=rows, cameras=media_cameras(ds) if rows else {})
 
 
-type _FileStamp = tuple[int, int, int] | None
-"""A file's ``st_mtime_ns``, ``st_size`` and ``st_ino``, ``None`` when absent."""
-
-
 @dataclass(frozen=True, slots=True)
 class _CachedLookup:
-    stamps: tuple[_FileStamp, _FileStamp]
+    stamps: tuple[FileStamp, FileStamp]
     lookup: ArenaLookup
 
 
@@ -457,16 +455,6 @@ ARENA_LOOKUP_CACHE: Final[dict[tuple[Path, Path | None], _CachedLookup]] = {}
 """This process's lookup of each dataset, keyed by its arenas and media indexes."""
 
 _CACHE_LOCK: Final = threading.Lock()
-
-
-def _stamp(path: Path | None) -> _FileStamp:
-    if path is None:
-        return None
-    try:
-        stat = path.stat()
-    except FileNotFoundError:
-        return None
-    return (stat.st_mtime_ns, stat.st_size, stat.st_ino)
 
 
 def cached_arena_lookup(ds: Dataset) -> ArenaLookup:
@@ -482,7 +470,7 @@ def cached_arena_lookup(ds: Dataset) -> ArenaLookup:
     media = ds.get_root(media_root) / "index.csv" if ds.has_root(media_root) else None
     key = (arena_index_path(ds), media)
     with _CACHE_LOCK:
-        stamps = (_stamp(key[0]), _stamp(media))
+        stamps = (file_stamp(key[0]), file_stamp(media))
         cached = ARENA_LOOKUP_CACHE.get(key)
         if cached is not None and cached.stamps == stamps:
             return cached.lookup
@@ -525,12 +513,15 @@ def entry_compositions(
     *,
     lookup: ArenaLookup | None = None,
     recorded: Mapping[Entry, Mapping[str, str]] | None = None,
+    tags: TagCompositionRead | None = None,
 ) -> dict[Entry, dict[str, str]]:
     """Return each entry's compositions, with its layout digest when *roots* asks.
 
     Every source root's composition is :func:`read_entry_compositions`. When
     *roots* holds ``arenas``, the digest of :func:`arenas_compositions` joins
-    each entry that has a layout, under ``arenas``.
+    each entry that has a layout, under ``arenas``. When *roots* holds ``tags``
+    and *tags* is given, the digest of :func:`~.tag_reads.tag_compositions` joins
+    each entry, under ``tags``.
 
     Args:
         ds: The dataset.
@@ -540,6 +531,9 @@ def entry_compositions(
         recorded: Every entry's source root compositions, already read with
             :func:`~.sequence_index.recorded_compositions`, or ``None`` to read
             them for this call.
+        tags: What the ``tags`` composition is read over, or ``None`` to leave
+            it out. A table that does not resolve, or that lacks a named tag,
+            adds nothing.
     """
     wanted = list(entries)
     compositions = (
@@ -547,8 +541,22 @@ def entry_compositions(
         if recorded is None
         else compositions_within(recorded, wanted)
     )
-    if ARENAS_ROOT not in roots:
-        return compositions
-    for entry, digest in arenas_compositions(ds, wanted, lookup=lookup).items():
-        compositions.setdefault(entry, {})[ARENAS_ROOT] = digest
+    if ARENAS_ROOT in roots:
+        for entry, digest in arenas_compositions(ds, wanted, lookup=lookup).items():
+            compositions.setdefault(entry, {})[ARENAS_ROOT] = digest
+    if tags is not None:
+        from mosaic.core.pipeline.tag_reads import (
+            TAGS_ROOT,
+            cached_tag_table,
+            tag_compositions,
+        )
+
+        table = cached_tag_table(ds, tags.revision) if TAGS_ROOT in roots else None
+        if table is not None:
+            try:
+                digests = tag_compositions(table, tags, wanted)
+            except ValueError:
+                digests = {}
+            for entry, digest in digests.items():
+                compositions.setdefault(entry, {})[TAGS_ROOT] = digest
     return compositions

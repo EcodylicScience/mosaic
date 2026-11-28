@@ -35,10 +35,11 @@ class LabelRevisionTerm:
 
     Attributes:
         series: Which label series.
-        origin_uuid: The manifest uuid of the dataset that saved the revision.
+        origin_uuid: The manifest uuid of the dataset that saved the revision,
+            recorded and never hashed.
         key: What the revision is a revision of.
-        digest: The digest of what the run read of the revision. Only this
-            enters the run identifier.
+        digest: The digest of what the run read of the revision. With the key,
+            this alone enters the run identifier.
         revision: The revision's number, recorded and never hashed.
         payload_digest: The digest of the revision's whole payload, recorded
             and never hashed.
@@ -83,8 +84,9 @@ class ResolvedScope:
     ``label_revisions`` is the label series revisions a run read, one term for
     each. Like ``labels_variants`` it is collected before the narrowing and
     enters the identifier through a term of its own, omitted when empty. Only
-    each term's ``digest`` is hashed, so a revision number or a payload digest
-    that changed with the same digest leaves the identifier where it was.
+    each term's ``key`` and ``digest`` are hashed, so an origin, a revision number
+    or a payload digest that changed with the same digest leaves the identifier
+    where it was.
 
     ``compositions`` rides here for the same reason -- ``build_manifest`` is what
     reads them and ``compute_run_id`` already takes a ``ResolvedScope`` -- but

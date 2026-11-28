@@ -50,6 +50,8 @@ from .tracks_index import consumed_composition_for, tracks_rows
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
 
+    from .tag_reads import TagCompositionRead
+
 __all__ = [
     "PROVENANCE_COLUMNS",
     "Verdict",
@@ -212,8 +214,15 @@ def _labels_rows(
 def _feature_rows(
     ds: Dataset, wanted: set[tuple[str, str]], root: str
 ) -> list[dict[str, object]]:
-    """Feature entries that declared *root* and recorded a composition under it."""
+    """Feature entries that declared *root* and recorded a composition under it.
+
+    A run that declared ``tags`` is compared with the tag revision its
+    ``params.json`` records, which is read once for each run.
+    """
+    from .tag_reads import TAGS_ROOT
+
     rows: list[dict[str, object]] = []
+    reads_by_run: dict[tuple[str, str], TagCompositionRead | None] = {}
     for storage in readable_feature_storages(ds):
         frame = feature_rows(ds, storage)
         for record in index_records(frame):
@@ -223,14 +232,23 @@ def _feature_rows(
             declared = decode_consumed_roots(str(record.get("consumed_roots", "")))
             if root not in declared:
                 continue
+            run_id = str(record.get("run_id", ""))
+            tags = None
+            if TAGS_ROOT in declared:
+                if (storage, run_id) not in reads_by_run:
+                    params = read_linked_run_params(ds, storage, run_id).params
+                    reads_by_run[(storage, run_id)] = (
+                        None if params is None else params.tag_composition_read()
+                    )
+                tags = reads_by_run[(storage, run_id)]
             current = encode_entry_composition(
-                _current_compositions(ds, entry, declared), declared
+                _current_compositions(ds, entry, declared, tags), declared
             )
             rows.append(
                 _row(
                     kind="features",
                     name=storage,
-                    run_id=str(record.get("run_id", "")),
+                    run_id=run_id,
                     group=entry[0],
                     sequence=entry[1],
                     abs_path=str(record.get("abs_path", "")),
@@ -245,15 +263,19 @@ def _feature_rows(
 
 
 def _current_compositions(
-    ds: Dataset, entry: tuple[str, str], declared: tuple[str, ...]
+    ds: Dataset,
+    entry: tuple[str, str],
+    declared: tuple[str, ...],
+    tags: TagCompositionRead | None,
 ) -> dict[str, str]:
     """What every source root records for *entry* now.
 
-    The entry's layout digest joins them when *declared* holds ``arenas``.
+    The entry's layout digest joins them when *declared* holds ``arenas``, and its
+    digest of the tag values that *tags* names when it holds ``tags``.
     """
     from .arena_index import entry_compositions
 
-    return entry_compositions(ds, [entry], declared).get(entry, {})
+    return entry_compositions(ds, [entry], declared, tags=tags).get(entry, {})
 
 
 def _consumed_variants(
@@ -353,7 +375,9 @@ def reached_by(
 
     *changed* is the ``(group, sequence)`` entries whose source moved, and *root*
     the root it moved under: a source root (``media_raw``, ``tracks_raw`` or
-    ``labels_raw``), or ``arenas`` for an entry's layout digest.
+    ``labels_raw``), ``arenas`` for an entry's layout digest, or ``tags`` for the
+    digest of an entry's named tag values. A change under ``tags`` reaches the
+    rows of the runs that declare it, and none of their downstream runs.
     Scoping by root is what keeps invalidation honest across roots: uploading a
     video for visualisation changes only the media composition, so kinematic
     features built from ``tracks_raw`` that never touched a pixel are not reached

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import numpy as np
@@ -12,23 +13,37 @@ from mosaic.behavior.feature_library.helpers import identity_columns
 from mosaic.behavior.feature_library.sequence_tag_columns import SequenceTagColumns
 from mosaic.core.annotations.tag_table import TagRead, TagTable
 from mosaic.core.dataset import Dataset
-from mosaic.core.entry import Entry
+from mosaic.core.entry import Entry, make_entry_key
 from mosaic.core.json_value import JsonValue
 from mosaic.core.pipeline.graph import plan_pipeline, read_recipe
-from mosaic.core.pipeline.index import feature_run_root
+from mosaic.core.pipeline.index import feature_run_root, recorded_consumption
 from mosaic.core.pipeline.run import run_feature
 from mosaic.core.pipeline.storage_names import derive_storage_name
-from mosaic.core.pipeline.tag_reads import tag_read_problems
+from mosaic.core.pipeline.tag_reads import (
+    TAGS_ROOT,
+    TagCompositionRead,
+    tag_compositions,
+    tag_read_problems,
+)
 from mosaic.core.pipeline.types import DependencyLookup, TrackInputs
 from mosaic.core.pipeline.writers import write_parquet_atomic
 from mosaic.core.typed_attribute import TypedAttributeType, TypedAttributeValue
 from tests.helpers import (
+    UPDATE_GOLDEN_ENV,
     add_track_sequences,
     add_tracks_variant,
+    frame_record,
     make_dataset,
+    read_golden,
+    regenerate_command,
     tag_table,
+    updating_golden,
+    write_golden,
     write_tags,
 )
+
+GOLDEN = "sequence_tag_columns_output.json"
+"""Per entry, the columns, dtypes and row digest of a run over tracks without arena."""
 
 PRESENT: Entry = ("g", "s1")
 EMPTY: Entry = ("g", "s2")
@@ -314,6 +329,75 @@ def test_a_run_writes_the_same_output_in_two_processes_as_in_one(
         pd.testing.assert_frame_equal(together[name], table)
     first = next(iter(alone.values()))
     assert {"Condition", "count", "marked"} <= set(first.columns)
+
+
+def test_the_output_over_tracks_without_arena_is_unchanged(tmp_path: Path) -> None:
+    dataset = make_dataset(tmp_path / "ds", uuid="fixed-uuid")
+    add_track_sequences(dataset, PRESENT, ABSENT, n_ids=3)
+    _ = write_tags(dataset, _table())
+
+    result = run_feature(
+        dataset,
+        _feature(list(TYPES), {"kind": "Condition"}),
+        parallel_workers=1,
+        parallel_mode="thread",
+    )
+    described = {
+        name: frame_record(frame)
+        for name, frame in _outputs(dataset, result.run_id or "").items()
+    }
+
+    if updating_golden():
+        write_golden(GOLDEN, described)
+        pytest.skip(f"{UPDATE_GOLDEN_ENV}=1: rewrote {GOLDEN}")
+
+    assert len(described) == 2
+    assert described == read_golden(GOLDEN), (
+        f"The output of sequence-tag-columns changed. If the change is intended, run "
+        f"`{regenerate_command(__name__)}` and review the diff."
+    )
+
+
+def test_the_feature_declares_the_tags_root() -> None:
+    assert SequenceTagColumns.consumed_roots == (TAGS_ROOT,)
+
+
+def test_a_run_records_each_entrys_digest_and_the_revision_it_read(
+    tmp_path: Path,
+) -> None:
+    dataset = make_dataset(tmp_path / "ds", uuid="fixed-uuid")
+    add_track_sequences(dataset, PRESENT, EMPTY, ABSENT, n_ids=2)
+    table = _table()
+    revision = write_tags(dataset, table)
+    feature = _feature(["kind", "count"])
+
+    result = run_feature(dataset, feature, parallel_workers=1, parallel_mode="thread")
+
+    run_id = result.run_id or ""
+    storage = derive_storage_name(feature.name, feature.inputs.storage_suffix())
+    expected = tag_compositions(
+        table,
+        TagCompositionRead(sequence_tags=("count", "kind"), revision=None),
+        (PRESENT, EMPTY, ABSENT),
+    )
+    assert recorded_consumption(dataset, storage, run_id) == {
+        entry: ((TAGS_ROOT,), digest) for entry, digest in expected.items()
+    }
+    assert len({expected[PRESENT], expected[EMPTY]}) == 2
+    assert expected[EMPTY] == expected[ABSENT]
+    params = json.loads(
+        (feature_run_root(dataset, storage, run_id) / "params.json").read_text()
+    )
+    assert params["_scope"]["consumed_roots"] == [TAGS_ROOT]
+    assert params["_scope"]["tag_read"] == {
+        "sequence_tags": ["count", "kind"],
+        "origin_uuid": "fixed-uuid",
+        "revision": revision.revision,
+    }
+    assert params["_scope"]["compositions"] == {
+        make_entry_key(*entry): {TAGS_ROOT: digest}
+        for entry, digest in expected.items()
+    }
 
 
 def test_a_plan_over_tracks_without_tracklets_raises_no_ids_problem(

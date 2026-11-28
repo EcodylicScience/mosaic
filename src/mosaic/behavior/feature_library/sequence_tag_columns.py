@@ -21,7 +21,7 @@ from mosaic.core.pipeline.column_contract import (
     kept,
 )
 from mosaic.core.pipeline.feature_levels import EmitsLevel, RelatesLevel
-from mosaic.core.pipeline.tag_reads import refuse_tag_read
+from mosaic.core.pipeline.tag_reads import TAGS_ROOT, refuse_tag_read
 from mosaic.core.pipeline.types import COLUMNS as C
 from mosaic.core.pipeline.types import (
     DependencyLookup,
@@ -71,7 +71,7 @@ class SequenceTagColumns:
     scope_dependent = False
     relates: RelatesLevel = "none"
     accepts_overlap = False  # computes within a frame, so gains nothing
-    consumed_roots: tuple[str, ...] = ()
+    consumed_roots: tuple[str, ...] = (TAGS_ROOT,)
     emits: EmitsLevel = "individual"
     follows_ids: bool = False
     track_spaces: ClassVar[frozenset[TrackSpace]] = frozenset(TRACK_SPACES)

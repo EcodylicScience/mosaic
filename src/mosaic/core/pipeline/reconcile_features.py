@@ -41,12 +41,14 @@ from mosaic.core.pipeline.dataset_indexes import feature_storages
 from mosaic.core.pipeline.inventory.params import (
     RunParams,
     RunParamsRead,
+    TagReadRecord,
     read_run_params,
 )
 from mosaic.core.pipeline.identity_scheme import (
     FEATURE_IDENTITY_SCHEME,
     read_identity_scheme,
     summary_join_unmarked,
+    tag_term_over_values,
     write_identity_scheme,
 )
 from mosaic.core.pipeline.index import (
@@ -192,6 +194,8 @@ class _RunRead:
     # produced, so the attempt and the toolkit version stay the ones recorded.
     execution_id: str
     mosaic_version: str
+    # The tag revision the run read, carried as recorded.
+    tag_read: TagReadRecord | None
     # The scope rebuilt with upstreams substituted, filled by ``_classify`` and
     # read by ``_relocate`` to rewrite the run's recorded provenance so the next
     # pass reproduces its new identifier.
@@ -263,6 +267,7 @@ class FeatureReconciler:
             upstream_feature_runs=upstream,
             execution_id=params.execution_id if params is not None else "",
             mosaic_version=params.mosaic_version if params is not None else "",
+            tag_read=params.scope.tag_read if params is not None else None,
         )
 
     def _build(
@@ -523,6 +528,16 @@ class FeatureReconciler:
             )
         recorded_version, recorded_hash = split
 
+        if read.label_revisions and tag_term_over_values(read.scheme):
+            # The recorded digest covers the tag values, and the current rule
+            # hashes the definitions alone: replaying it gives an address that no
+            # run mints. The run stays where it is and is computed again.
+            return (
+                "identity_shift_recompute",
+                read.run_id,
+                "its tag term was digested over the tag values",
+            )
+
         # Substitute every upstream's new address (features, tracks, labels) into
         # this run's inputs before recomputing. Mutates the rebuilt feature in
         # place, the same idiom `resolve_references` uses.
@@ -750,6 +765,7 @@ class FeatureReconciler:
             mosaic_version=read.mosaic_version,
             asked=read.asked,
             asked_all=read.asked_all,
+            tag_read=read.tag_read,
         )
         atomic_write(
             new_run_root / "params.json",

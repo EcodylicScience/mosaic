@@ -5,23 +5,34 @@ This module resolves the one revision a run reads, checks the declaration agains
 that revision, and builds the identity term over the part of the table that the
 feature names. The planner, ``run_feature`` and ``pipeline verify`` all resolve
 through it, so a predicted identifier and an executed one are built alike.
+
+``tags`` is also a composition root, beside ``arenas``: a feature that declares it
+in ``consumed_roots`` has the digest of each entry's named tag values compared on
+the cache check (:func:`tag_compositions`). It is not a ``SourceRoot``, and it is
+read only where a feature declares it, through :func:`cached_tag_table`.
 """
 
 from __future__ import annotations
 
+import threading
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 from mosaic.core.annotations.tag_table import (
+    NO_TAG_VALUES,
     TagRead,
     TagTable,
     parse_tag_table,
     read_tag_table,
+    entry_tag_values,
     reserved_name_message,
-    sequence_tags_projection,
+    sequence_tags_definitions,
 )
+from mosaic.core.entry import Entry
 from mosaic.core.pipeline._utils import LabelRevisionTerm
+from mosaic.core.pipeline.index_stamp import FileStamp, file_stamp
 from mosaic.core.pipeline.label_series import (
     TAG_TABLE_KEY,
     TAGS_SERIES,
@@ -31,20 +42,34 @@ from mosaic.core.pipeline.label_series import (
 from mosaic.core.pipeline.label_series_index import (
     payload_digest,
     resolve_series_refs,
+    series_index_path,
 )
+from mosaic.core.pipeline.ops import IdentityDeferred
 from mosaic.core.pipeline.types.feature import Feature, ReadsTags
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
 
 __all__ = [
+    "TAGS_ROOT",
     "ResolvedTagTable",
+    "TagCompositionRead",
+    "cached_tag_table",
     "feature_tag_read",
     "refuse_tag_read",
     "resolve_tag_ref",
     "resolve_tag_table",
+    "tag_compositions",
     "tag_read_problems",
+    "tag_root_problem",
 ]
+
+TAGS_ROOT: Final = "tags"
+"""The composition root of a feature that reads the tag table.
+
+It is not a ``SourceRoot``. A feature reads it only where it declares it in
+``consumed_roots``, and its digest is each entry's named tag values.
+"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -194,6 +219,26 @@ def tag_read_problems(table: TagTable, read: TagRead) -> list[tuple[str, str]]:
     return problems
 
 
+def tag_root_problem(feature: Feature) -> str | None:
+    """The message of a *feature* that reads tags and does not declare the root.
+
+    A tag value is compared per entry on the cache check, as the composition of
+    a source root is, and only a feature that declares ``tags`` in
+    ``consumed_roots`` has it compared. One that did not would serve an entry as
+    current after its tags were edited.
+
+    Returns:
+        The message, or ``None`` for a feature that reads no tags or declares
+        :data:`TAGS_ROOT`.
+    """
+    if not isinstance(feature, ReadsTags) or TAGS_ROOT in feature.consumed_roots:
+        return None
+    return (
+        f"{feature.name}: a feature that reads tags declares '{TAGS_ROOT}' in "
+        "consumed_roots"
+    )
+
+
 def _colliding_columns(read: TagRead) -> list[str]:
     """One message for each output column that two or more of the fields write."""
     renamed = dict(read.renames)
@@ -230,16 +275,18 @@ def refuse_tag_read(feature_name: str, table: TagTable, read: TagRead) -> None:
 def _tag_term(resolved: ResolvedTagTable, read: TagRead) -> LabelRevisionTerm:
     """The identity term of *read* over *resolved*.
 
-    Its digest covers the named sequence tags over every sequence of the table, so
-    an edit of another tag leaves it unchanged. A table that has not been written
-    has revision ``0``, which is recorded and never hashed.
+    Its digest covers the definitions of the named sequence tags, each name and
+    its type, and no value: an edit of a value, of an unnamed tag or of another
+    entry leaves it unchanged, and the values are compared per entry
+    (:func:`tag_compositions`). The origin and the revision are recorded and
+    never hashed, and a table that has not been written has revision ``0``.
     """
     return LabelRevisionTerm(
         series=TAGS_SERIES,
         origin_uuid=resolved.origin_uuid,
         key=TAG_TABLE_KEY,
         digest=payload_digest(
-            sequence_tags_projection(resolved.table, read.sequence_tags)
+            sequence_tags_definitions(resolved.table, read.sequence_tags)
         ),
         revision=resolved.revision or 0,
         payload_digest=resolved.payload_digest,
@@ -258,14 +305,130 @@ def feature_tag_read(
     prediction both call it, so the two refuse the same steps.
 
     Raises:
-        ValueError: The table does not suit the declaration; the message is the
-            first of :func:`tag_read_problems`.
+        ValueError: The feature does not declare the root of
+            :func:`tag_root_problem`, before any table is resolved, or the table
+            does not suit the declaration; the message is then the first of
+            :func:`tag_read_problems`.
         IdentityDeferred, SeveralOrigins, LabelSeriesTamperedError: As
             :func:`resolve_tag_table`.
     """
     if not isinstance(feature, ReadsTags):
         return None
+    problem = tag_root_problem(feature)
+    if problem is not None:
+        raise ValueError(problem)
     read = feature.tag_read()
     resolved = resolve_tag_table(ds, ref, payload=payload, kind=feature.name)
     refuse_tag_read(feature.name, resolved.table, read)
     return resolved, _tag_term(resolved, read)
+
+
+@dataclass(frozen=True, slots=True)
+class TagCompositionRead:
+    """What the ``tags`` composition of a run is read over.
+
+    Attributes:
+        sequence_tags: The sequence tags the run names, sorted and once each.
+        revision: The reference the table is read by. A run records the revision
+            it read (:attr:`ResolvedTagTable.ref`), ``None`` for a payload that
+            was not written. A status read holds the recorded origin without a
+            number, which is the latest revision of that origin.
+    """
+
+    sequence_tags: tuple[str, ...]
+    revision: LabelRevisionRef | None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self, "sequence_tags", tuple(sorted(set(self.sequence_tags)))
+        )
+
+
+def tag_compositions(
+    table: TagTable, read: TagCompositionRead, entries: Iterable[Entry]
+) -> dict[Entry, str]:
+    """The digest of each of *entries*' named tag values, the ``tags`` composition.
+
+    The one spelling of an entry's tag digest: the run, the status and provenance
+    all build the cell through this function. An entry that the table lacks, and
+    one that holds none of the named tags, have the one digest of
+    :data:`~mosaic.core.annotations.tag_table.NO_TAG_VALUES`.
+
+    Args:
+        table: The tag table.
+        read: The tags to digest.
+        entries: The entries to digest.
+
+    Raises:
+        ValueError: A named tag is not a sequence tag of *table*.
+    """
+    values = entry_tag_values(table, read.sequence_tags)
+    return {
+        entry: payload_digest(values.get(entry, NO_TAG_VALUES)) for entry in entries
+    }
+
+
+type _TableKey = tuple[tuple[Path, ...], tuple[str, str, int | None]]
+
+
+@dataclass(frozen=True, slots=True)
+class _CachedTable:
+    index_stamps: tuple[FileStamp, ...]
+    payload: Path | None
+    payload_stamp: FileStamp
+    table: TagTable | None
+
+
+_TABLE_CACHE: Final[dict[_TableKey, _CachedTable]] = {}
+_TABLE_CACHE_LOCK: Final = threading.Lock()
+
+
+def cached_tag_table(ds: Dataset, revision: LabelRevisionRef | None) -> TagTable | None:
+    """The parsed tag table of *revision*, read again only when a file changed.
+
+    The table is held per process, keyed by the revision named and by the stamps
+    (modification time, size and inode) of the ``tags`` series index of *ds* and
+    of each dataset it links, and of the payload read. A read writes nothing and
+    takes no lock of the dataset.
+
+    Args:
+        ds: The dataset whose ``tags`` series is read.
+        revision: The revision to read. ``None`` names the latest indexed one, and
+            a reference without a number the latest of its origin.
+
+    Returns:
+        The table, or ``None`` where the revision does not resolve or its file
+        does not parse. It never raises.
+    """
+    try:
+        indexes = tuple(
+            series_index_path(linked.dataset, TAGS_SERIES)
+            for linked in ds.lookup_order("label-series")
+        )
+    except (ValueError, OSError):
+        return None
+    named = (
+        ("", "", None)
+        if revision is None
+        else (revision.key, revision.origin_uuid, revision.revision)
+    )
+    key: _TableKey = (indexes, named)
+    with _TABLE_CACHE_LOCK:
+        stamps = tuple(file_stamp(path) for path in indexes)
+        cached = _TABLE_CACHE.get(key)
+        if (
+            cached is not None
+            and cached.index_stamps == stamps
+            and file_stamp(cached.payload) == cached.payload_stamp
+        ):
+            return cached.table
+        try:
+            resolved = resolve_tag_table(ds, revision, kind=TAGS_SERIES)
+        except (ValueError, KeyError, OSError, IdentityDeferred):
+            entry = _CachedTable(stamps, None, None, None)
+        else:
+            entry = _CachedTable(
+                stamps, resolved.path, file_stamp(resolved.path), resolved.table
+            )
+        _TABLE_CACHE[key] = entry
+        return entry.table

@@ -47,11 +47,11 @@ def test_a_changed_digest_gives_another_identifier() -> None:
     assert _run_id(_term(digest="e" * 64)) != _run_id(_term())
 
 
-def test_the_origin_and_key_of_a_term_enter_the_identifier() -> None:
+def test_the_key_of_a_term_enters_the_identifier_and_its_origin_does_not() -> None:
     base = _run_id(_term())
 
-    assert _run_id(replace(_term(), origin_uuid="another-dataset-uuid")) != base
     assert _run_id(replace(_term(), key="another-key")) != base
+    assert _run_id(replace(_term(), origin_uuid="another-dataset-uuid")) == base
 
 
 def test_the_order_of_the_terms_does_not_matter() -> None:

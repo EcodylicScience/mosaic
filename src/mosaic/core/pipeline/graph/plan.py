@@ -113,7 +113,12 @@ from ..preprocess_layout import PREPROCESS_KIND
 from ..label_series import TAG_TABLE_KEY, TAGS_SERIES, LabelRevisionRef
 from ..resolve import resolve_references
 from ..run import resolve_feature_identity
-from ..tag_reads import ResolvedTagTable, resolve_tag_table, tag_read_problems
+from ..tag_reads import (
+    ResolvedTagTable,
+    resolve_tag_table,
+    tag_read_problems,
+    tag_root_problem,
+)
 from ..types.feature import ReadsTags
 from ..types.results import DefinitionModel
 from ..track_space import TrackSpaceRefused
@@ -2430,9 +2435,11 @@ def _resolve_feature_step(
     request's variant, which a step reading the tracks without a ``tracks``
     reference reads. A *pinned* step takes its identity from its pin, so an
     entry of two variants leaves it unnamed here and raises no problem.
-    A step that reads the tag table reads the revision of *tags*. What that
-    table refuses in the step is a problem at the params path it names, and a
-    table with no revision leaves the identity unresolved.
+    A step that reads the tag table reads the revision of *tags*. A feature that
+    reads it and does not declare the ``tags`` root is a problem at ``feature``,
+    found before the table is read, as a run raises it. What that table refuses
+    in the step is a problem at the params path it names, and a table with no
+    revision leaves the identity unresolved.
     *reads* holds the index reads that every step of the plan shares.
     """
     spec = resolve_step_spec(
@@ -2458,6 +2465,15 @@ def _resolve_feature_step(
     tag_revision: LabelRevisionRef | None = None
     tag_payload: bytes | None = None
     if isinstance(feature, ReadsTags):
+        undeclared = tag_root_problem(feature)
+        if undeclared is not None:
+            return _Resolution(
+                step=_unresolved_feature(step, spec, undeclared),
+                scope_dependent=scope_dependent,
+                fits=fits,
+                reach=reach,
+                problems=(Problem(step.id, "feature", undeclared),),
+            )
         try:
             table = tags.table(feature.name)
         except IdentityDeferred as exc:

@@ -18,6 +18,10 @@ import pytest
 from mosaic.cli._features import build_feature
 from mosaic.core import dataset as dataset_module
 from mosaic.core.pipeline import loading
+from mosaic.core.pipeline.identity_scheme import (
+    FEATURE_IDENTITY_SCHEME,
+    write_identity_scheme,
+)
 from mosaic.core.dataset import Dataset
 from mosaic.core.entry import Entry
 from mosaic.core.helpers import make_entry_key
@@ -73,7 +77,6 @@ from tests.helpers import (
     add_track_sequences,
     add_tracks_table,
     add_tracks_variant,
-    feature_scheme,
     kmeans_fit,
     make_dataset,
     old_merged_run,
@@ -1442,15 +1445,17 @@ def test_a_multi_input_run_with_an_old_marker_is_noted_as_reconcile_pending(
     scenario_dataset: Dataset, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     result, _ = old_merged_run(scenario_dataset, unjoined="seq_b")
+    run_root = result_run_root(scenario_dataset, result)
+    write_identity_scheme(run_root, FEATURE_IDENTITY_SCHEME)
     parsed = record_path_calls(monkeypatch, parquet_reader, "parse_footer")
     unnoted = _record_of(scenario_dataset, result)
     parsed_before = set(parsed)
     parsed.clear()
     loaded = record_path_calls(monkeypatch, loading, "read_footer")
+    write_identity_scheme(run_root, "6")
 
-    with feature_scheme("7"):
-        record = _record_of(scenario_dataset, result)
-        notes = _wire_of(scenario_dataset, result).notes
+    record = _record_of(scenario_dataset, result)
+    notes = _wire_of(scenario_dataset, result).notes
     parsed_after = set(parsed)
 
     assert "reconcile_pending" not in unnoted.extra
@@ -1462,10 +1467,10 @@ def test_a_multi_input_run_with_an_old_marker_is_noted_as_reconcile_pending(
 
 
 def test_a_single_input_run_with_an_old_marker_is_not_noted_as_pending(
-    scenario_dataset: Dataset, scheme_seven: None
+    scenario_dataset: Dataset,
 ) -> None:
-    del scheme_seven
     run_id = _run(scenario_dataset)
+    write_identity_scheme(feature_run_root(scenario_dataset, STORAGE, run_id), "6")
 
     record = inventory(scenario_dataset, kinds=["feature"]).record(
         FeatureRunRef(name=STORAGE, run_id=run_id)
@@ -1474,14 +1479,3 @@ def test_a_single_input_run_with_an_old_marker_is_not_noted_as_pending(
     assert record is not None
     assert record.identity_scheme == "6"
     assert "reconcile_pending" not in record.extra
-
-
-def test_a_multi_input_run_is_noted_as_nothing_before_the_scheme_that_joins_summary_keys(
-    scenario_dataset: Dataset,
-) -> None:
-    result, _ = old_merged_run(scenario_dataset, unjoined="seq_b")
-
-    record = _record_of(scenario_dataset, result)
-
-    assert "reconcile_pending" not in record.extra
-    assert _wire_of(scenario_dataset, result).notes == {}

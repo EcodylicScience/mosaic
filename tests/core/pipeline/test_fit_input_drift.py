@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Final
 
 import pytest
 
+from mosaic.core.annotations.tag_table import TagRead, TagTable
 from mosaic.core.dataset import Dataset, LinkUnreachableError
 from mosaic.core.entry import Entry
 from mosaic.core.pipeline.composition import input_part
@@ -54,7 +55,9 @@ from mosaic.core.pipeline.inventory.params import (
     read_linked_run_params,
     read_run_params,
 )
+from mosaic.core.pipeline.label_series import LabelRevisionRef
 from mosaic.core.pipeline.run import run_feature
+from mosaic.core.pipeline.tag_reads import TagCompositionRead, tag_compositions
 from mosaic.core.pipeline.types import (
     DependencyLookup,
     Feature,
@@ -69,6 +72,7 @@ from tests.helpers import (
     CONVERT_TRACKS_STEP,
     KMEANS,
     FitControl,
+    FittingFeature,
     KMeansChain,
     KMeansFit,
     PlainFeature,
@@ -96,7 +100,9 @@ from tests.helpers import (
     scored_classifier_recipe,
     take_link_offline,
     track_table,
+    tag_table,
     tree_snapshot,
+    write_tags,
 )
 
 if TYPE_CHECKING:
@@ -1946,3 +1952,183 @@ def test_a_refit_asked_over_the_test_entries_fits_over_the_recorded_training_ent
     assert now.execution_id != was.execution_id
     assert _recorded_entries(now) == list(TRAIN_ENTRIES)
     assert now.inputs == _cells_now(ds, classifier, TRAIN_ENTRIES)
+
+
+class _TagFitter(ScopedFittingFeature):
+    """A fit over its scope that reads the ``treatment`` tag of each entry."""
+
+    name = "fit-tag-fitter"
+    consumed_roots: tuple[str, ...] = ("tags",)
+
+    def tag_read(self) -> TagRead:
+        return TagRead(sequence_tags=("treatment",), writes=frozenset())
+
+
+def _treatments(
+    first: str = "a", second: str = "b", *, site: str = "north"
+) -> TagTable:
+    return tag_table(
+        {
+            ("", "seq_a"): {"treatment": first, "site": site},
+            ("", "seq_b"): {"treatment": second, "site": site},
+        },
+        {"treatment": "categorical", "site": "text"},
+    )
+
+
+def _tag_digests(table: TagTable) -> dict[Entry, str]:
+    read = TagCompositionRead(sequence_tags=("treatment",), revision=None)
+    return tag_compositions(table, read, BOTH)
+
+
+def test_a_fit_that_read_tags_records_each_entrys_digest(tracked: Dataset) -> None:
+    table = _treatments()
+    _ = write_tags(tracked, table)
+
+    fitted = run_feature(tracked, _TagFitter(FitControl()), track=False)
+
+    assert {
+        (item.group, item.sequence): item.cells.roots
+        for item in _record(tracked, fitted).inputs or ()
+    } == _tag_digests(table)
+    drift = _drift(tracked, fitted)
+    assert drift is not None
+    assert not drift.drifted
+
+
+def test_an_edit_of_a_tag_the_fit_read_names_the_entry_it_moved(
+    tracked: Dataset,
+) -> None:
+    _ = write_tags(tracked, _treatments())
+    fitted = run_feature(tracked, _TagFitter(FitControl()), track=False)
+
+    _ = write_tags(tracked, _treatments(first="edited"))
+
+    drift = _drift(tracked, fitted)
+    assert drift is not None
+    assert drift.moved == (("", "seq_a"),)
+    assert drift.drifted
+
+
+def test_an_edit_of_a_tag_the_fit_did_not_read_moves_no_entry(tracked: Dataset) -> None:
+    _ = write_tags(tracked, _treatments())
+    fitted = run_feature(tracked, _TagFitter(FitControl()), track=False)
+
+    _ = write_tags(tracked, _treatments(site="elsewhere"))
+
+    drift = _drift(tracked, fitted)
+    assert drift is not None
+    assert drift.moved == ()
+    assert not drift.drifted
+
+
+def test_a_fit_that_keeps_its_state_is_fitted_again_after_a_value_edit_of_a_tag_it_read(
+    tracked: Dataset,
+) -> None:
+    control = FitControl()
+    _ = write_tags(tracked, _treatments())
+    fitted = run_feature(tracked, _TagFitter(control), track=False)
+    assert control.fits == 1
+    _ = write_tags(tracked, _treatments(first="edited"))
+    drift = _drift(tracked, fitted)
+    assert drift is not None
+    assert drift.moved == (("", "seq_a"),)
+
+    again = run_feature(tracked, _TagFitter(control), track=False)
+
+    assert again.run_id == fitted.run_id
+    assert control.fits == 2
+    assert {
+        (item.group, item.sequence): item.cells.roots
+        for item in _record(tracked, again).inputs or ()
+    } == _tag_digests(_treatments(first="edited"))
+    settled = _drift(tracked, again)
+    assert settled is not None
+    assert not settled.drifted
+
+
+def test_a_fit_that_keeps_its_state_is_served_after_an_edit_of_a_tag_it_did_not_read(
+    tracked: Dataset,
+) -> None:
+    control = FitControl()
+    _ = write_tags(tracked, _treatments())
+    fitted = run_feature(tracked, _TagFitter(control), track=False)
+
+    _ = write_tags(tracked, _treatments(site="elsewhere"))
+    again = run_feature(tracked, _TagFitter(control), track=False)
+
+    assert again.run_id == fitted.run_id
+    assert again.cache_hit is True
+    assert control.fits == 1
+
+
+def test_a_fit_pinned_to_an_older_revision_records_the_revision_it_read(
+    tracked: Dataset,
+) -> None:
+    table = _treatments()
+    _ = write_tags(tracked, table)
+    _ = write_tags(tracked, _treatments(first="edited"))
+
+    fitted = run_feature(
+        tracked,
+        _TagFitter(FitControl()),
+        track=False,
+        tag_revision=LabelRevisionRef(key="dataset", revision=1),
+    )
+
+    assert {
+        (item.group, item.sequence): item.cells.roots
+        for item in _record(tracked, fitted).inputs or ()
+    } == _tag_digests(table)
+    drift = _drift(tracked, fitted)
+    assert drift is not None
+    assert drift.moved == (("", "seq_a"),)
+
+
+class _PinnedTagFitter(FittingFeature):
+    """A fit pinned to its training set, reading the ``treatment`` tag of each entry."""
+
+    name = "fit-pinned-tag-fitter"
+    fits = True
+    consumed_roots: tuple[str, ...] = ("tags",)
+    fit_set_pinned_by = "inputs"
+
+    def __init__(self, control: FitControl) -> None:
+        super().__init__(control)
+        self.fitted_entries: tuple[Entry, ...] | None = None
+
+    def load_state(
+        self,
+        run_root: Path,
+        artifact_paths: dict[str, Path],
+        dependency_lookups: dict[str, DependencyLookup],
+    ) -> bool:
+        held = super().load_state(run_root, artifact_paths, dependency_lookups)
+        self.fitted_entries = None if held else BOTH
+        return held
+
+    def tag_read(self) -> TagRead:
+        return TagRead(sequence_tags=("treatment",), writes=frozenset())
+
+
+def test_a_pinned_fit_records_the_tag_digest_of_a_training_entry_outside_its_scope(
+    tracked: Dataset,
+) -> None:
+    table = _treatments()
+    _ = write_tags(tracked, table)
+
+    fitted = run_feature(
+        tracked,
+        _PinnedTagFitter(FitControl()),
+        scope=Scope(entries=[("", "seq_a")]),
+        track=False,
+    )
+
+    assert {
+        (item.group, item.sequence): item.cells.roots
+        for item in _record(tracked, fitted).inputs or ()
+    } == _tag_digests(table)
+    drift = _drift(tracked, fitted)
+    assert drift is not None
+    assert drift.moved == ()
+    assert not drift.drifted

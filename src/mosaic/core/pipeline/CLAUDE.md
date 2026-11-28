@@ -98,8 +98,10 @@ are in `graph/CLAUDE.md`.
 
 - `compute_run_id` (`run.py`) names a feature run `<version>-<10 hex>` over
   `_params` (`identity_dump()`), `_inputs` and `_frame_range`, plus `_scope_entries`,
-  `_tracks`, `_labels`, `_label_revisions` (the sorted `[origin_uuid, key, digest]`
-  of each label series revision read, never its number or payload digest),
+  `_tracks`, `_labels`, `_label_revisions` (the sorted `[key, digest]`
+  of each label series revision read, never its origin, number or payload digest; a
+  tag read's digest covers the definitions of the named tags, each name and its type,
+  and no value),
   `_overlap_frames` and `_definition` (a feature definition's source digest) only
   when present. A new term is omitted when absent, which leaves
   existing identifiers unchanged
@@ -344,6 +346,35 @@ are in `graph/CLAUDE.md`.
   each state of the two files. `read_entry_compositions` never reads it, so tracks
   conversion, frame extraction and preprocessing read no arenas index
   (`tests/core/pipeline/test_arenas_composition.py`).
+- `tags` is the second composition root outside `SourceRoot`: the digest of an entry's
+  values of the sequence tags a feature names (`tag_compositions`, `tag_reads.py`, the
+  one spelling of the cell). A feature that reads tags (`ReadsTags`) declares it in
+  `consumed_roots`, and `feature_tag_read` raises, and the planner reports as a problem
+  of the step, a reader that does not (`tag_root_problem`). `run_feature` builds the
+  cells from the table it resolved for its identity, so the table is read once, and
+  records them on each row. The run's `params.json` records the revision it read in
+  `_scope.tag_read` (`TagReadRecord`). Every reader that needs a current cell passes the
+  run's `RunParams.tag_composition_read()` to `entry_compositions(..., tags=)`, which
+  reads the table through `cached_tag_table`: the latest revision of the recorded
+  origin, held per process for each state of the series indexes and the payload.
+  `drifted_entries`, the inventory, `current_entry_cells` and
+  `provenance._current_compositions` all read it so. A table that does not resolve gives
+  a blank cell, which against a recorded digest is drift, and a status read raises
+  nothing and writes nothing. `current_entry_cells(tag_cells=)` takes the digests the
+  fit-input record holds, which `_fit_input_record` builds from the run's resolved table
+  over each entry the record holds, in place of the read. `reached_by(root="tags")`
+  returns the direct rows of the runs that declare it
+  (`tests/core/pipeline/test_tracks_source_staleness.py`, `test_provenance.py`). The run
+  id hashes the definitions of the named tags alone (`sequence_tags_definitions`), so
+  the cell is the only comparison of a value: an edit of a named tag's value recomputes
+  that entry under the id the run had, and an entry that reads it downstream follows
+  through its upstream row's cell
+  (`tests/core/pipeline/test_tracks_source_staleness.py`, `test_tag_reads.py`).
+- `mosaic reconcile` does not move a run that records a tag term and whose marker
+  `tag_term_over_values` finds below `TAG_DEFINITIONS_SCHEME` (`"7"`): its recorded
+  digest covers the tag values, and replaying it gives an address no run mints. It is
+  `identity_shift_recompute`, stays where it is, and blocks the runs that read it
+  (`tests/core/pipeline/test_reconcile.py`).
 - `consumed_media_composition` on tracks rows, media variant rows and tracker run rows
   is compared through `compositions_disagree` (`composition.py`). There a blank side is
   unknown and not drift (`tests/core/pipeline/test_tracks_media_drift.py`).
@@ -643,6 +674,9 @@ are in `graph/CLAUDE.md`.
   today's inputs differs from a fit of older inputs without failing to reproduce. A
   fit that verification does run binds its scratch directory as the run root
   (`bind_fit_root`).
+- A tag-reading step is rebuilt from the revision its stored run recorded in
+  `_scope.tag_read`, not the plan's, because a later run may have recomputed edited
+  entries under the same id (`tests/core/pipeline/graph/test_pipeline_tag_revision.py`).
 - A report that compared nothing is not `ok`. `ok` needs one verified step and no step
   without a complete run or due a refit. Values of different kinds are a mismatch, and a
   value the walker cannot read or traverse is named in the detail and not counted as

@@ -46,6 +46,7 @@ from mosaic.core.typed_attribute import (
 )
 
 __all__ = [
+    "NO_TAG_VALUES",
     "TAG_TABLE_FORMAT",
     "TAG_TABLE_VERSION",
     "ArenaRow",
@@ -57,10 +58,11 @@ __all__ = [
     "TagTable",
     "check_tag_value",
     "entries_where",
+    "entry_tag_values",
     "parse_tag_table",
     "read_tag_table",
     "reserved_name_message",
-    "sequence_tags_projection",
+    "sequence_tags_definitions",
     "tag_table_payload",
 ]
 
@@ -367,53 +369,84 @@ def read_tag_table(path: Path) -> TagTable:
         raise ValueError(msg) from exc
 
 
-def sequence_tags_projection(table: TagTable, names: Iterable[str]) -> bytes:
-    """The bytes that a run's identity over the sequence tags *names* is taken over.
+def sequence_tags_definitions(table: TagTable, names: Iterable[str]) -> bytes:
+    """The definitions of the sequence tags *names*, as bytes to digest.
 
-    The projection holds the definitions of the named tags and, for every sequence
-    of the table, its ``group``, its ``sequence`` and the values of the named tags
-    that it holds. A change to an unnamed tag, an individual or an arena leaves it
-    unchanged, and adding a sequence changes it.
+    Each named tag appears with its type, sorted by name and once. A tag's value, an
+    unnamed tag, an individual, an arena and the sequences of the table leave the
+    bytes unchanged, and so does the order or repetition of *names*. A tag that changes
+    type changes them.
 
     Args:
         table: The tag table.
-        names: The sequence tags to project, in any order.
+        names: The sequence tags to name, in any order.
 
     Raises:
         ValueError: A name is not a sequence definition of *table*.
     """
-    wanted = sorted(set(names))
-    defined = {definition.name: definition for definition in table.definitions.sequence}
-    undefined = [name for name in wanted if name not in defined]
+    types = _sequence_types(table, names)
+    return _dump(
+        {"definitions": [{"name": name, "type": types[name]} for name in sorted(types)]}
+    )
+
+
+def entry_tag_values(table: TagTable, names: Iterable[str]) -> dict[Entry, bytes]:
+    """The values of the sequence tags *names* that each entry of *table* holds.
+
+    An entry's bytes are its named values, compact with sorted keys, a float tag
+    always a float. A value of an unnamed tag, an individual or an arena leaves them
+    unchanged. An entry that holds none of the named tags is :data:`NO_TAG_VALUES`,
+    which is also what an entry the table lacks takes.
+
+    Args:
+        table: The tag table.
+        names: The sequence tags to read, in any order.
+
+    Returns:
+        The bytes of each entry that the table has a sequence for.
+
+    Raises:
+        ValueError: A name is not a sequence definition of *table*.
+    """
+    types = _sequence_types(table, names)
+    return {
+        (sequence.group, sequence.sequence): _dump(
+            _tag_values(
+                {
+                    name: sequence.tags[name]
+                    for name in sorted(types)
+                    if name in sequence.tags
+                },
+                types,
+            )
+        )
+        for sequence in sorted(
+            table.sequences, key=lambda item: (item.group, item.sequence)
+        )
+    }
+
+
+def _sequence_types(
+    table: TagTable, names: Iterable[str]
+) -> dict[str, TypedAttributeType]:
+    """The types of the sequence tags *names*, which *table* must define."""
+    defined: dict[str, TypedAttributeType] = {
+        definition.name: definition.type for definition in table.definitions.sequence
+    }
+    wanted = set(names)
+    undefined = sorted(wanted - set(defined))
     if undefined:
         msg = f"not sequence tags of the dataset: {undefined}"
         raise ValueError(msg)
-    types: dict[str, TypedAttributeType] = {name: defined[name].type for name in wanted}
-    document: dict[str, JsonValue] = {
-        "definitions": [{"name": name, "type": types[name]} for name in wanted],
-        "sequences": [
-            {
-                "group": sequence.group,
-                "sequence": sequence.sequence,
-                "tags": _tag_values(
-                    {
-                        name: sequence.tags[name]
-                        for name in wanted
-                        if name in sequence.tags
-                    },
-                    types,
-                ),
-            }
-            for sequence in sorted(
-                table.sequences, key=lambda item: (item.group, item.sequence)
-            )
-        ],
-    }
-    return _dump(document)
+    return {name: defined[name] for name in sorted(wanted)}
 
 
 def _dump(document: Mapping[str, JsonValue]) -> bytes:
     return json.dumps(document, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+
+NO_TAG_VALUES: Final = _dump({})
+"""The bytes of an entry holding none of the named tags, or lacking from the table."""
 
 
 def _check_table(table: TagTable) -> None:

@@ -63,6 +63,7 @@ from mosaic.core.pipeline.index import (
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
+    from mosaic.core.pipeline.tag_reads import TagCompositionRead
 
 __all__ = [
     "RUN_PARAMS_NAME",
@@ -74,6 +75,7 @@ __all__ = [
     "RunParamsRead",
     "RunParamsReader",
     "ScopeBlock",
+    "TagReadRecord",
     "REPORT_MAX_CHARS",
     "ReportTooLarge",
     "TracksVariantWalk",
@@ -135,6 +137,24 @@ class ResolvedRef(BaseModel):
     revision the run read, and ``None`` on every other entry."""
 
 
+class TagReadRecord(BaseModel):
+    """The tag revision a run read: its ``_scope.tag_read`` block.
+
+    Attributes:
+        sequence_tags: The sequence tags the run named, sorted and once each.
+        origin_uuid: The manifest uuid of the dataset that saved the revision, or
+            of the dataset a table not yet written was for.
+        revision: The revision's number, ``None`` for a table that was not
+            written.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    sequence_tags: list[str] = Field(default_factory=list)
+    origin_uuid: str = ""
+    revision: int | None = None
+
+
 class ScopeBlock(BaseModel):
     """The ``_scope`` block: the invocation's resolved scope and compositions.
 
@@ -146,7 +166,8 @@ class ScopeBlock(BaseModel):
     does a recipe step that neither its request nor a step scope narrows.
     ``stacks_inputs`` records that the run read its inputs as runs over
     disjoint entries rather than over the entries they all hold, and is
-    ``None`` in a file written before the key existed.
+    ``None`` in a file written before the key existed. ``tag_read`` records the
+    tag revision a run that reads tags read, and is ``None`` for any other run.
     """
 
     model_config = ConfigDict(extra="ignore")
@@ -158,6 +179,7 @@ class ScopeBlock(BaseModel):
     asked_all: bool = False
     stacks_inputs: bool | None = None
     compositions: dict[str, dict[str, str]] = Field(default_factory=dict)
+    tag_read: TagReadRecord | None = None
 
 
 def _pairs(entries: list[list[str]]) -> set[tuple[str, str]]:
@@ -265,6 +287,30 @@ class RunParams(BaseModel):
             if entry is not None:
                 out[entry] = dict(per_root)
         return out
+
+    def tag_composition_read(self) -> TagCompositionRead | None:
+        """What a status read digests the run's ``tags`` cells over, now.
+
+        The sequence tags the run read, over the latest revision of the origin it
+        read: the reference names the recorded origin and no number. On a dataset
+        with several origins the latest revision without an origin is ambiguous,
+        and the origin keeps the comparison to the series the run read.
+
+        Returns:
+            The read, or ``None`` for a run that records no tag read.
+        """
+        from mosaic.core.pipeline.label_series import TAG_TABLE_KEY, LabelRevisionRef
+        from mosaic.core.pipeline.tag_reads import TagCompositionRead
+
+        recorded = self.scope.tag_read
+        if recorded is None:
+            return None
+        return TagCompositionRead(
+            sequence_tags=tuple(recorded.sequence_tags),
+            revision=LabelRevisionRef(
+                key=TAG_TABLE_KEY, origin_uuid=recorded.origin_uuid
+            ),
+        )
 
     def variant_ids(self) -> tuple[tuple[str, ...], tuple[str, ...]]:
         """The recorded ``(tracks, labels)`` variant ids, in document order.

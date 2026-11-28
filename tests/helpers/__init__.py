@@ -63,8 +63,8 @@ What lives where:
   roots they consume, for the tests of what a source change reaches, one that
   fits, for the tests of the claim a fit holds, one that fits over its scope,
   for the tests of a fit whose entries change, one that fits a mean, for the
-  tests of a fit that a linked dataset holds, and a classifier that records the
-  labels it reads.
+  tests of a fit that a linked dataset holds, a classifier that records the
+  labels it reads, and one that reads sequence tags.
 - ``summary_joins`` -- a step over two runs that both hold ``arena``, and its rows
   as a merge before the summary-key join recorded them, for the tests of what
   ``mosaic reconcile`` marks and the inventory notes, the feature identity scheme
@@ -173,7 +173,8 @@ What lives where:
   rows of one individual at a steady step, the error text that a missing ``time``
   gives ``duration`` and ``share``, and the values of an ROI column.
 - ``tag_tables``: a table of sequence tags in the shape the ``tags`` series saves,
-  and its write into a dataset, and the index row of a second origin's copy of it.
+  and its write into a dataset, the index row of a second origin's copy of it, and a
+  revision that another origin saved.
 
 Fixtures stay in ``tests/conftest.py``, because pytest collects them only from
 there. Their bodies delegate here, so the logic has one home either way.
@@ -373,6 +374,7 @@ from tests.helpers.lmt import (
 from tests.helpers.fresh_interpreter import modules_loaded_by, run_fresh
 from tests.helpers.golden import (
     UPDATE_GOLDEN_ENV,
+    frame_record,
     golden_path,
     read_golden,
     read_string_golden,
@@ -676,6 +678,7 @@ from tests.helpers.stand_in_features import (
     PlainFeature,
     ScopedFeature,
     ScopedFittingFeature,
+    TagReader,
     labels_classifier_registered,
 )
 from tests.helpers.summary_joins import (
@@ -694,7 +697,12 @@ from tests.helpers.state_writes import (
     load_results_after_each_failed_write,
     record_published_files,
 )
-from tests.helpers.tag_tables import index_a_second_origin, tag_table, write_tags
+from tests.helpers.tag_tables import (
+    index_a_revision_of_another_origin,
+    index_a_second_origin,
+    tag_table,
+    write_tags,
+)
 from tests.helpers.trees import (
     PathState,
     assert_tree_unchanged,
@@ -1081,6 +1089,7 @@ __all__ = [
     "catalog_without_contract",
     "fake_path_lookup",
     "converted_variant",
+    "frame_record",
     "golden_path",
     "guppies_recipe",
     "import_runner_program",
@@ -1314,6 +1323,7 @@ __all__ = [
     "unpickling_member",
     "write_data_yaml",
     "write_tags",
+    "index_a_revision_of_another_origin",
     "write_appearance_readback",
     "write_calms21_npy",
     "write_dlc_csv",
@@ -1353,6 +1363,7 @@ __all__ = [
     "write_window_spec",
     "write_zebrafish_3d_csv",
     "TRACKTOR_STEM",
+    "TagReader",
     "TracktorRecording",
     "write_ultralytics_predictions",
     "RECIPE_SAVED_BY_0_17",

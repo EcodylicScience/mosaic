@@ -32,7 +32,6 @@ is no such caller in-tree yet; the seam is the point.
 
 from __future__ import annotations
 
-import hashlib
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -57,6 +56,7 @@ from mosaic.core.pipeline.loading import (
 )
 from tests.helpers import (
     UPDATE_GOLDEN_ENV,
+    frame_record,
     read_golden,
     regenerate_command,
     updating_golden,
@@ -1000,13 +1000,7 @@ def _merge_record(case: _MergeCase) -> str | dict[str, object]:
     except MultiInputAlignmentError:
         return "refused"
     assert merged is not None
-    hashed = pd.util.hash_pandas_object(merged, index=True)
-    digest = hashlib.blake2b(hashed.to_numpy().tobytes(), digest_size=16)
-    return {
-        "columns": [str(column) for column in merged.columns],
-        "dtypes": [str(dtype) for dtype in merged.dtypes],
-        "digest": digest.hexdigest(),
-    }
+    return frame_record(merged)
 
 
 def test_the_merge_is_today_s_where_no_summary_key_is_shared() -> None:

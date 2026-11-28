@@ -70,6 +70,8 @@ from ._utils import FeatureMeta, ResolvedScope
 from .definitions.scope import definition_scope
 from .definitions.store import is_definition_slug
 from .index import feature_run_file, feature_run_rows, has_feature_index
+from .inventory.params import read_linked_run_params
+from .label_series import TAG_TABLE_KEY, LabelRevisionRef
 from .loading import (
     CROSS_JOIN_FEATURES,
     expands_individuals,
@@ -617,11 +619,36 @@ def _tolerant(feature: Feature) -> bool:
     return str(device) != "cpu"
 
 
+def _tag_revision(
+    ds: Dataset, planned: PlannedStep, plan: Plan
+) -> LabelRevisionRef | None:
+    """The tag revision a rebuild of *planned* reads.
+
+    A tag value is outside the run id, so a later run of the step may have
+    recomputed entries from a newer revision under the same id. The revision the
+    stored run recorded in ``_scope.tag_read`` is the one its fit read. A step
+    with no stored run, or a run that records no revision, reads the revision
+    that *plan* records (``Plan.tags_read``).
+    """
+    if planned.run_id is not None:
+        recorded = read_linked_run_params(
+            ds, planned.storage_name, planned.run_id
+        ).params
+        read = None if recorded is None else recorded.scope.tag_read
+        if read is not None and read.revision is not None:
+            return LabelRevisionRef(
+                key=TAG_TABLE_KEY, origin_uuid=read.origin_uuid, revision=read.revision
+            )
+    return plan.tags_read
+
+
 def _build(ds: Dataset, planned: PlannedStep, plan: Plan, n_threads: int) -> _Rebuilt:
     """Rebuild a step's feature as the engine would before fitting it.
 
-    A step that reads the tag table reads the revision that *plan* records
-    (``Plan.tags_read``), so its identity and its lookup come from one revision.
+    A step that reads the tag table reads the revision its stored run recorded
+    (:func:`_tag_revision`), and the revision that *plan* records
+    (``Plan.tags_read``) where the step has no stored run or the run records
+    none. The identity and the lookup come from that one revision.
 
     Raises:
         RuntimeError: The rebuilt feature is not the planned run.
@@ -655,9 +682,9 @@ def _build(ds: Dataset, planned: PlannedStep, plan: Plan, n_threads: int) -> _Re
             projection=input_projection(feature),
         )
     resolved.labels_variants = resolve_labels_variants(ds, feature, spec.labels_run_id)
-    # The revision the plan read, resolved once: the same table gives the term of
-    # the identity and the lookup the feature is handed.
-    tags = feature_tag_read(ds, feature, plan.tags_read)
+    # Resolved once: the same table gives the term of the identity and the lookup
+    # the feature is handed.
+    tags = feature_tag_read(ds, feature, _tag_revision(ds, planned, plan))
     if tags is not None:
         resolved.label_revisions = (tags[1],)
     time_window = TimeWindow(spec.filter_start_time, spec.filter_end_time)

@@ -35,6 +35,7 @@ from typing import ClassVar
 import pandas as pd
 import pytest
 
+from mosaic.core.annotations.tag_table import TagTable
 from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline import fit_scope as fit_scope_module
 from mosaic.core.pipeline.fit_scope import (
@@ -57,11 +58,15 @@ from mosaic.core.pipeline.index import (
 )
 from mosaic.core.pipeline.manifest import build_manifest
 from mosaic.core.pipeline.composition import cached_entry_disposition
+from mosaic.core.pipeline import parquet_reader, tag_reads
+from mosaic.core.pipeline.label_series import TAGS_SERIES, LabelRevisionRef
+from mosaic.core.pipeline.label_series_index import series_index_path
 from mosaic.core.pipeline.run import run_feature
 from mosaic.core.helpers import text_cell
 from mosaic.core.pipeline.index_csv import index_records
 from mosaic.core.pipeline import tracks_index as tracks_index_module
-from mosaic.core.pipeline.inventory import inventory
+from mosaic.core.pipeline.inventory import FeatureRunRef, inventory
+from mosaic.core.pipeline.inventory.model import AnyRecord
 from mosaic.core.pipeline.inventory.params import RunParams, read_run_params
 from mosaic.core.pipeline.sequence_index import read_sequence_index
 from mosaic.core.pipeline.tracks_index import (
@@ -73,10 +78,19 @@ from mosaic.core.pipeline.writers import write_parquet_atomic
 from mosaic.core.pipeline.types import Feature, Inputs, Result, TrackInput
 from mosaic.core.pipeline.feature_levels import EmitsLevel
 from mosaic.core.scope import Scope
+from mosaic.core.typed_attribute import TypedAttributeType
 from tests.helpers import (
     CropLike,
     PlainFeature,
+    TagReader,
     add_feature_run,
+    assert_tree_unchanged,
+    index_a_revision_of_another_origin,
+    index_a_second_origin,
+    record_path_calls,
+    tag_table,
+    tree_snapshot,
+    write_tags,
     TRACKTOR_STEM,
     add_tracks_variant,
     convert_tracks_from_raw,
@@ -1622,3 +1636,357 @@ class TestACompanionFileIsPartOfItsSource:
             f"cannot serve cached output for (,{TRACKTOR_STEM})"
             in capsys.readouterr().err
         )
+
+
+TAG_TYPES: dict[str, TypedAttributeType] = {"treatment": "categorical", "site": "text"}
+
+
+def _tag_values(
+    treatment_a: str = "a", site_a: str = "north", treatment_b: str = "b"
+) -> TagTable:
+    """The tags of ``seq_a`` and ``seq_b``, each with a treatment and a site."""
+    return tag_table(
+        {
+            SEQ_A: {"treatment": treatment_a, "site": site_a},
+            SEQ_B: {"treatment": treatment_b, "site": "south"},
+        },
+        TAG_TYPES,
+    )
+
+
+@pytest.fixture
+def tag_dataset(scenario_dataset: Dataset) -> Dataset:
+    """``scenario_dataset`` with converted tracks and a first revision of the tags."""
+    _convert(scenario_dataset, "seq_a", "seq_b")
+    _ = write_tags(scenario_dataset, _tag_values())
+    return scenario_dataset
+
+
+def _tag_run(ds: Dataset, *fields: str) -> Result:
+    """Run a feature that reads the sequence tags *fields*, over the tracks."""
+    return run_feature(ds, TagReader(fields or ("treatment",)), tracks_run_id=VARIANT)
+
+
+def _inventoried(ds: Dataset, result: Result) -> AnyRecord:
+    """The inventory record of *result*'s run."""
+    assert result.run_id is not None
+    found = inventory(ds, kinds=["feature"]).record(
+        FeatureRunRef(name=result.feature, run_id=result.run_id)
+    )
+    assert found is not None
+    return found
+
+
+class TestDriftedEntriesOfTags:
+    """A tag edit is drift of the entries whose named tags it changed, and no other."""
+
+    def test_a_run_over_unedited_tags_is_not_drifted(
+        self, tag_dataset: Dataset
+    ) -> None:
+        result = _tag_run(tag_dataset)
+
+        assert _drifted(tag_dataset, result) == ()
+        assert _inventoried(tag_dataset, result).drift == ()
+
+    def test_an_edit_of_a_named_tag_drifts_that_entry_alone(
+        self, tag_dataset: Dataset
+    ) -> None:
+        result = _tag_run(tag_dataset)
+
+        _ = write_tags(tag_dataset, _tag_values(treatment_a="edited"))
+
+        assert _drifted(tag_dataset, result) == (SEQ_A,)
+        record = _inventoried(tag_dataset, result)
+        assert record.drift == (SEQ_A,)
+        assert record.status == "complete-but-drifted"
+
+    def test_an_edit_of_an_unnamed_tag_drifts_no_entry(
+        self, tag_dataset: Dataset
+    ) -> None:
+        result = _tag_run(tag_dataset)
+
+        _ = write_tags(tag_dataset, _tag_values(site_a="elsewhere"))
+
+        assert _drifted(tag_dataset, result) == ()
+        assert _inventoried(tag_dataset, result).drift == ()
+
+    def test_a_run_pinned_to_an_older_revision_drifts_until_a_run_reads_the_latest(
+        self, tag_dataset: Dataset
+    ) -> None:
+        _ = write_tags(tag_dataset, _tag_values(treatment_a="edited"))
+
+        result = run_feature(
+            tag_dataset,
+            TagReader(),
+            tracks_run_id=VARIANT,
+            tag_revision=LabelRevisionRef(key="dataset", revision=1),
+        )
+
+        assert _drifted(tag_dataset, result) == (SEQ_A,)
+
+    def test_a_series_index_that_resolves_no_revision_is_drift_and_no_exception(
+        self, tag_dataset: Dataset
+    ) -> None:
+        result = _tag_run(tag_dataset)
+
+        series_index_path(tag_dataset, TAGS_SERIES).unlink()
+
+        assert _drifted(tag_dataset, result) == (SEQ_A, SEQ_B)
+        assert _inventoried(tag_dataset, result).drift == (SEQ_A, SEQ_B)
+
+    def test_a_table_that_lacks_a_named_tag_is_drift_and_no_exception(
+        self, tag_dataset: Dataset
+    ) -> None:
+        result = _tag_run(tag_dataset)
+
+        _ = write_tags(
+            tag_dataset,
+            tag_table({SEQ_A: {"site": "north"}, SEQ_B: {"site": "south"}}, TAG_TYPES),
+        )
+
+        assert _drifted(tag_dataset, result) == (SEQ_A, SEQ_B)
+
+    def test_a_status_read_writes_nothing_and_reads_no_footer(
+        self, tag_dataset: Dataset, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        result = _tag_run(tag_dataset)
+        _ = write_tags(tag_dataset, _tag_values(treatment_a="edited"))
+        before = tree_snapshot(tag_dataset.base_dir)
+        footers = record_path_calls(monkeypatch, parquet_reader, "parse_footer")
+
+        record = _inventoried(tag_dataset, result)
+
+        assert record.drift == (SEQ_A,)
+        assert_tree_unchanged(tag_dataset.base_dir, before)
+        assert footers == []
+
+    def test_two_runs_read_the_table_once_in_one_process(
+        self, tag_dataset: Dataset, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        treatment = _tag_run(tag_dataset, "treatment")
+        site = _tag_run(tag_dataset, "site")
+        _ = write_tags(
+            tag_dataset, _tag_values(treatment_a="edited", site_a="elsewhere")
+        )
+        reads = record_path_calls(monkeypatch, tag_reads, "read_tag_table")
+
+        found = inventory(tag_dataset, kinds=["feature"])
+
+        for result in (treatment, site):
+            record = found.record(
+                FeatureRunRef(name=result.feature, run_id=result.run_id or "")
+            )
+            assert record is not None
+            assert record.drift == (SEQ_A,)
+        assert len(reads) == 1
+
+
+class TestATagEditRecomputesTheEntry:
+    """A tag edit recomputes the entries it touches, under the run id the run had."""
+
+    def test_an_edit_of_a_named_tag_recomputes_that_entry_alone(
+        self, tag_dataset: Dataset, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        first = _tag_run(tag_dataset)
+        _ = capsys.readouterr()
+        _ = write_tags(tag_dataset, _tag_values(treatment_a="edited"))
+
+        second = _tag_run(tag_dataset)
+
+        assert second.run_id == first.run_id
+        assert second.cache_hit is False
+        assert _recomputed(capsys.readouterr().err) == {"seq_a"}
+        assert _drifted(tag_dataset, second) == ()
+
+    def test_an_edit_of_an_unnamed_tag_recomputes_nothing(
+        self, tag_dataset: Dataset, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        first = _tag_run(tag_dataset)
+        _ = capsys.readouterr()
+        _ = write_tags(tag_dataset, _tag_values(site_a="elsewhere"))
+
+        second = _tag_run(tag_dataset)
+
+        assert second.run_id == first.run_id
+        assert second.cache_hit is True
+        assert _recomputed(capsys.readouterr().err) == set()
+
+    def test_an_edit_of_the_tags_of_another_entry_recomputes_nothing(
+        self, tag_dataset: Dataset, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        only_a = Scope(entries=[SEQ_A])
+        first = run_feature(
+            tag_dataset, TagReader(), scope=only_a, tracks_run_id=VARIANT
+        )
+        _ = capsys.readouterr()
+        _ = write_tags(tag_dataset, _tag_values(treatment_b="edited"))
+
+        second = run_feature(
+            tag_dataset, TagReader(), scope=only_a, tracks_run_id=VARIANT
+        )
+
+        assert second.run_id == first.run_id
+        assert second.cache_hit is True
+        assert _recomputed(capsys.readouterr().err) == set()
+
+    def test_a_table_rebuilt_with_the_same_values_recomputes_nothing(
+        self, tag_dataset: Dataset, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        first = _tag_run(tag_dataset)
+        _ = capsys.readouterr()
+
+        _ = write_tags(tag_dataset, _tag_values())
+        second = _tag_run(tag_dataset)
+
+        assert second.run_id == first.run_id
+        assert second.cache_hit is True
+        assert _recomputed(capsys.readouterr().err) == set()
+        assert _drifted(tag_dataset, first) == ()
+
+    def test_the_same_values_saved_by_another_dataset_recompute_nothing(
+        self, tag_dataset: Dataset, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        first = _tag_run(tag_dataset)
+        _ = capsys.readouterr()
+        _ = index_a_revision_of_another_origin(tag_dataset, _tag_values())
+
+        second = run_feature(
+            tag_dataset,
+            TagReader(),
+            tracks_run_id=VARIANT,
+            tag_revision=LabelRevisionRef(key="dataset", origin_uuid="other-origin"),
+        )
+
+        assert second.run_id == first.run_id
+        assert second.cache_hit is True
+        assert _recomputed(capsys.readouterr().err) == set()
+
+    def test_a_downstream_step_recomputes_the_matching_entry_under_its_id(
+        self, tag_dataset: Dataset, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        upstream = _tag_run(tag_dataset)
+        downstream = run_feature(tag_dataset, _reader_of(_input_of(upstream)))
+        _ = write_tags(tag_dataset, _tag_values(treatment_a="edited"))
+        _ = _tag_run(tag_dataset)
+        _ = capsys.readouterr()
+
+        again = run_feature(tag_dataset, _reader_of(_input_of(upstream)))
+
+        assert again.run_id == downstream.run_id
+        assert again.cache_hit is False
+        assert _recomputed(capsys.readouterr().err) == {"seq_a"}
+        assert _drifted(tag_dataset, again) == ()
+
+    def test_a_downstream_step_reports_the_entry_before_its_upstream_recomputes(
+        self, tag_dataset: Dataset
+    ) -> None:
+        upstream = _tag_run(tag_dataset)
+        downstream = run_feature(tag_dataset, _reader_of(_input_of(upstream)))
+
+        _ = write_tags(tag_dataset, _tag_values(treatment_a="edited"))
+
+        assert _drifted(tag_dataset, upstream) == (SEQ_A,)
+        assert _drifted(tag_dataset, downstream) == ()
+        _ = _tag_run(tag_dataset)
+        assert _drifted(tag_dataset, downstream) == (SEQ_A,)
+
+    def test_an_entry_the_table_lacks_and_one_without_the_named_tags_record_one_digest(
+        self, tag_dataset: Dataset
+    ) -> None:
+        _ = write_tags(
+            tag_dataset,
+            tag_table({SEQ_B: {"site": "south"}}, TAG_TYPES),
+        )
+
+        result = _tag_run(tag_dataset)
+
+        assert (
+            _recorded_roots_cell(tag_dataset, result, "seq_a")
+            == _recorded_roots_cell(tag_dataset, result, "seq_b")
+            != ""
+        )
+
+    def test_a_whole_cache_hit_reads_the_table_once_and_no_footer(
+        self, tag_dataset: Dataset, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _ = _tag_run(tag_dataset)
+        _ = write_tags(tag_dataset, _tag_values(site_a="elsewhere"))
+        reads = record_path_calls(monkeypatch, tag_reads, "read_tag_table")
+        footers = record_path_calls(monkeypatch, parquet_reader, "parse_footer")
+
+        second = _tag_run(tag_dataset)
+
+        assert second.cache_hit is True
+        assert len(reads) == 1
+        run_root = feature_run_root(tag_dataset, second.feature, second.run_id or "")
+        assert [path for path in footers if not path.is_relative_to(run_root)] == []
+
+
+class TestDriftedEntriesOfTagsOfSeveralOrigins:
+    """A run is compared with the latest revision of the origin it read."""
+
+    def test_a_new_revision_of_another_origin_drifts_no_entry(
+        self, tag_dataset: Dataset
+    ) -> None:
+        result = _tag_run(tag_dataset)
+
+        _ = index_a_revision_of_another_origin(
+            tag_dataset, _tag_values(treatment_a="edited")
+        )
+
+        assert _drifted(tag_dataset, result) == ()
+
+    def test_an_edit_in_a_new_revision_of_the_origin_it_read_drifts_the_entry(
+        self, tag_dataset: Dataset
+    ) -> None:
+        result = _tag_run(tag_dataset)
+        _ = index_a_revision_of_another_origin(
+            tag_dataset, _tag_values(treatment_a="other")
+        )
+
+        _ = write_tags(tag_dataset, _tag_values(treatment_a="edited"))
+
+        assert _drifted(tag_dataset, result) == (SEQ_A,)
+
+    def test_a_second_origin_holding_the_same_revisions_drifts_no_entry(
+        self, tag_dataset: Dataset
+    ) -> None:
+        result = _tag_run(tag_dataset)
+
+        _ = index_a_second_origin(tag_dataset)
+
+        assert _drifted(tag_dataset, result) == ()
+
+
+class TestCurrentCellsOfTags:
+    """The ``tags`` cell is one digest, read from the table or handed over."""
+
+    def test_the_cell_a_row_recorded_is_the_cell_built_now(
+        self, tag_dataset: Dataset
+    ) -> None:
+        result = _tag_run(tag_dataset)
+
+        cells, held = _current_cells(tag_dataset, result)
+
+        assert held == {SEQ_A, SEQ_B}
+        for entry in (SEQ_A, SEQ_B):
+            assert cells[entry].roots != ""
+            assert (
+                cells[entry].roots == _recorded_cells(tag_dataset, result, entry).roots
+            )
+
+    def test_digests_handed_over_replace_the_read_of_the_table(
+        self, tag_dataset: Dataset, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        result = _tag_run(tag_dataset)
+        reads = record_path_calls(monkeypatch, tag_reads, "read_tag_table")
+
+        cells, _ = current_entry_cells(
+            DriftReads(tag_dataset),
+            _params_of(tag_dataset, result),
+            [SEQ_A, SEQ_B],
+            tag_cells={SEQ_A: "digest-a", SEQ_B: "digest-b"},
+        )
+
+        assert (cells[SEQ_A].roots, cells[SEQ_B].roots) == ("digest-a", "digest-b")
+        assert reads == []

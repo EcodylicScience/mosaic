@@ -18,6 +18,7 @@ import pytest
 
 from mosaic.core.filter_bounds import TimeWindow
 from mosaic.core.pipeline.index import FitReference, feature_run_root
+from mosaic.core.pipeline.label_series import LabelRevisionRef
 from mosaic.core.pipeline.inventory import params as params_module
 from mosaic.core.pipeline.inventory.params import (
     REPORT_MAX_CHARS,
@@ -25,6 +26,7 @@ from mosaic.core.pipeline.inventory.params import (
     RunKey,
     RunParams,
     RunParamsRead,
+    TagReadRecord,
     TracksVariantWalk,
     features_roots,
     named_references,
@@ -35,6 +37,7 @@ from mosaic.core.pipeline.inventory.params import (
     upstream_runs,
 )
 
+from mosaic.core.pipeline.tag_reads import TagCompositionRead
 from tests.helpers import is_third_party_source, runs_in_an_external_environment
 
 # One document holding every case the two walks disagree about, plus the two
@@ -713,3 +716,82 @@ class TestFitReferences:
 
     def test_a_file_with_neither_names_no_fit(self) -> None:
         assert RunParams.model_validate({}).fit_references() == ()
+
+
+class TestTagRead:
+    """The tag revision a run read, as its ``_scope.tag_read`` records it."""
+
+    @staticmethod
+    def _recorded(tag_read: object) -> RunParams:
+        return RunParams.model_validate({"_scope": {"tag_read": tag_read}})
+
+    def test_the_record_is_read(self) -> None:
+        params = self._recorded(
+            {"sequence_tags": ["site", "treatment"], "origin_uuid": "o1", "revision": 3}
+        )
+
+        assert params.scope.tag_read == TagReadRecord(
+            sequence_tags=["site", "treatment"], origin_uuid="o1", revision=3
+        )
+
+    def test_a_payload_that_was_not_written_records_no_revision(self) -> None:
+        params = self._recorded(
+            {"sequence_tags": ["site"], "origin_uuid": "o1", "revision": None}
+        )
+
+        assert params.scope.tag_read == TagReadRecord(
+            sequence_tags=["site"], origin_uuid="o1", revision=None
+        )
+
+    def test_a_file_without_the_record_reads_none(self) -> None:
+        params = RunParams.model_validate({"_scope": {"entries": []}})
+
+        assert params.scope.tag_read is None
+        assert params.tag_composition_read() is None
+
+    def test_a_record_with_an_unknown_key_reads(self) -> None:
+        params = self._recorded(
+            {"sequence_tags": ["site"], "origin_uuid": "o1", "revision": 2, "x": 1}
+        )
+
+        assert params.scope.tag_read is not None
+        assert params.scope.tag_read.revision == 2
+
+    def test_a_malformed_record_costs_the_record_and_not_the_document(
+        self, tmp_path: Path
+    ) -> None:
+        document: dict[str, object] = {
+            "_scope": {"entries": [["", "seq_a"]], "tag_read": "not a record"}
+        }
+
+        read = read_run_params(_write(tmp_path / "run", document))
+
+        assert read.params is not None
+        assert read.params.scope.tag_read is None
+        assert read.params.entry_scope() == {("", "seq_a")}
+
+    def test_the_read_status_compares_against_names_the_origin_and_no_number(
+        self,
+    ) -> None:
+        params = self._recorded(
+            {"sequence_tags": ["treatment", "site"], "origin_uuid": "o1", "revision": 3}
+        )
+
+        assert params.tag_composition_read() == TagCompositionRead(
+            sequence_tags=("site", "treatment"),
+            revision=LabelRevisionRef(key="dataset", origin_uuid="o1"),
+        )
+
+    def test_the_recorded_compositions_hold_the_tags_digests_as_recorded(self) -> None:
+        params = RunParams.model_validate(
+            {
+                "_scope": {
+                    "entries": [["g", "s1"]],
+                    "compositions": {"g__s1": {"tags": "digest-1"}},
+                }
+            }
+        )
+
+        assert params.entry_compositions({("g", "s1")}) == {
+            ("g", "s1"): {"tags": "digest-1"}
+        }

@@ -25,7 +25,12 @@ from mosaic.core.pipeline.label_series import TAGS_SERIES
 from mosaic.core.pipeline.label_series_index import SeriesRevision, series_index_path
 from mosaic.core.typed_attribute import TypedAttributeType, TypedAttributeValue
 
-__all__ = ["index_a_second_origin", "tag_table", "write_tags"]
+__all__ = [
+    "index_a_second_origin",
+    "index_a_revision_of_another_origin",
+    "tag_table",
+    "write_tags",
+]
 
 
 def tag_table(
@@ -79,3 +84,26 @@ def index_a_second_origin(ds: Dataset) -> str:
     other["origin_uuid"] = "other-origin"
     pd.concat([rows, other]).to_csv(path, index=False)
     return "other-origin"
+
+
+def index_a_revision_of_another_origin(
+    ds: Dataset, table: TagTable, origin: str = "other-origin"
+) -> SeriesRevision:
+    """Save *table* as the next revision of the ``tags`` series, indexed under *origin*.
+
+    The revision is another dataset's: the dataset's own latest revision stays
+    what it was.
+
+    Returns:
+        The revision as :func:`write_tags` saved it, whose ``origin_uuid`` is the
+        dataset's own.
+    """
+    revision = write_tags(ds, table)
+    path = series_index_path(ds, TAGS_SERIES)
+    rows = pd.read_csv(path, dtype=str, keep_default_na=False)
+    saved = (rows["origin_uuid"] == revision.origin_uuid) & (
+        rows["revision"] == str(revision.revision)
+    )
+    rows.loc[saved, "origin_uuid"] = origin
+    rows.to_csv(path, index=False)
+    return revision

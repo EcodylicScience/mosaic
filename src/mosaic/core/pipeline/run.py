@@ -107,6 +107,7 @@ from .input_size import (
 )
 from .inventory.params import (
     RunParams,
+    TagReadRecord,
     TracksVariantWalk,
     linked_run_params,
     read_linked_run_params,
@@ -158,7 +159,13 @@ from .labels_index import labels_rows, select_label_variant_rows
 from .resolve import resolution_payload, resolve_references
 from .sequence_index import SourceRoot, encode_entry_composition
 from .track_space import feature_track_spaces, refuse_unsupported_track_space
-from .tag_reads import ResolvedTagTable, feature_tag_read
+from .tag_reads import (
+    TAGS_ROOT,
+    ResolvedTagTable,
+    TagCompositionRead,
+    feature_tag_read,
+    tag_compositions,
+)
 from .tracks_identity import converted_format
 from .tracks_index import tracklets_by_entry, tracks_compositions
 from .types.data_config import META_COLS
@@ -318,11 +325,58 @@ def _current_fit_states(ds: Dataset, feature: Feature) -> dict[str, str]:
     return states
 
 
+def _tag_composition_read(
+    feature: Feature, table: ResolvedTagTable
+) -> TagCompositionRead | None:
+    """What the ``tags`` cells of a run of *feature* are digested over.
+
+    Returns:
+        The sequence tags *feature* reads, over the revision *table* is, or
+        ``None`` for a feature that reads no tags.
+    """
+    if not isinstance(feature, ReadsTags):
+        return None
+    return TagCompositionRead(
+        sequence_tags=feature.tag_read().sequence_tags, revision=table.ref
+    )
+
+
+def _record_tag_read(
+    feature: Feature, scope: ResolvedScope, table: ResolvedTagTable
+) -> TagReadRecord | None:
+    """Add each entry's digest of its named tag values to *scope*, under ``tags``.
+
+    The digest is built from the table the run resolved, so the run, its rows and
+    its fit record agree on the revision they read, and the table is read once.
+
+    Returns:
+        The record of the revision *table* is, for ``params.json``, or ``None``
+        for a *feature* that reads no tags.
+    """
+    read = _tag_composition_read(feature, table)
+    if read is None:
+        return None
+    digests = tag_compositions(table.table, read, scope.entries)
+    scope.compositions = {
+        **scope.compositions,
+        **{
+            entry: {**scope.compositions.get(entry, {}), TAGS_ROOT: digest}
+            for entry, digest in digests.items()
+        },
+    }
+    return TagReadRecord(
+        sequence_tags=list(read.sequence_tags),
+        origin_uuid=table.origin_uuid,
+        revision=table.revision,
+    )
+
+
 def _fit_input_record(
     ds: Dataset,
     feature: Feature,
     resolved: ResolvedScope,
     run_params_now: RunParams | None,
+    tags: ResolvedTagTable | None,
 ) -> tuple[FitEntryInputs, ...] | None:
     """The cells of each entry a fit about to run reads, taken now.
 
@@ -340,6 +394,12 @@ def _fit_input_record(
         resolved: The scope the run resolved.
         run_params_now: The run's ``params.json`` document as this invocation
             built it, ``None`` when it could not be built.
+        tags: The tag table the run resolved, ``None`` for a run that reads none.
+
+    A fit that reads tags records, for each entry it holds, the digest of the
+    revision the run read, built from *tags* through :func:`tag_compositions`, so
+    a pinned revision and an unpinned one are recorded alike, an entry outside
+    the run's scope has its digest, and the table is not read again.
 
     Returns:
         The cells of each entry, sorted by group and sequence, or ``None`` when
@@ -354,7 +414,15 @@ def _fit_input_record(
         entries = tuple(sorted(resolved.entries))
     else:
         entries = ()
-    cells, held = current_entry_cells(DriftReads(ds), run_params_now, entries)
+    read = None if tags is None else _tag_composition_read(feature, tags)
+    cells, held = current_entry_cells(
+        DriftReads(ds),
+        run_params_now,
+        entries,
+        tag_cells=None
+        if tags is None or read is None
+        else tag_compositions(tags.table, read, entries),
+    )
     return tuple(
         FitEntryInputs(group=group, sequence=sequence, cells=cells[(group, sequence)])
         for group, sequence in entries
@@ -1350,8 +1418,15 @@ def _scope_term(feature: Feature, scope: ResolvedScope) -> list[list[object]]:
     composition is recorded and one whose is not are genuinely different states,
     and a fit over both must move when the first changes and must not move
     because the second is unknown.
+
+    **The ``tags`` root is left out.** A tag value is compared per entry on the
+    cache check, as a source root's composition is, so an edit recomputes the
+    entries it touches and a fit that read it is fitted again. Hashing it here
+    would give every edit a new run id and leave no run to recompute.
     """
-    roots = sorted({root for root in feature.consumed_roots if root})
+    roots = sorted(
+        {root for root in feature.consumed_roots if root and root != TAGS_ROOT}
+    )
     term: list[list[object]] = []
     for group, sequence in sorted(scope.entries):
         pairs = [
@@ -1438,11 +1513,12 @@ def compute_run_id(
     omit-when-absent rule: a run with no window digests as it always has.
 
     ``_label_revisions`` is the label series revisions a run read, as the sorted
-    ``[origin_uuid, key, digest]`` triples of ``scope.label_revisions``, under the
-    same omit-when-absent rule. The digest covers what the run reads of a revision,
-    so an edit elsewhere in the revision leaves the identifier unchanged. The
-    revision number and the payload digest are recorded in ``params.json`` and are
-    not hashed.
+    ``[key, digest]`` pairs of ``scope.label_revisions``, under the same
+    omit-when-absent rule. The digest of a tag read covers the definitions of the
+    named tags, each name and its type, so an edit of a tag value or elsewhere in
+    the revision leaves the identifier unchanged, and a value is compared per entry
+    on the cache check. The origin, the revision number and the payload digest are
+    recorded in ``params.json`` and are not hashed.
 
     ``_definition`` is the SHA-256 of the source of a feature definition, beside
     ``_tracks`` and under the same omit-when-absent rule. A built-in digests as
@@ -1492,12 +1568,12 @@ def compute_run_id(
         # the golden corpus moves only for the labels-consuming features.
         hashable["_labels"] = sorted(scope.labels_variants)
     if scope.label_revisions:
-        # The label series revisions a run read, as the sorted
-        # ``[origin_uuid, key, digest]`` triples. The revision number and the
-        # payload digest are recorded and left out, so a revision written for
-        # something the run does not read keeps the identifier.
+        # The label series revisions a run read, as the sorted ``[key, digest]``
+        # pairs. The origin, the revision number and the payload digest are
+        # recorded and left out, so a revision written for something the run does
+        # not read, or by another dataset, keeps the identifier.
         hashable["_label_revisions"] = sorted(
-            [term.origin_uuid, term.key, term.digest] for term in scope.label_revisions
+            [term.key, term.digest] for term in scope.label_revisions
         )
     if overlap_frames:
         hashable["_overlap_frames"] = int(overlap_frames)
@@ -1696,6 +1772,7 @@ def build_run_params_payload(
     mosaic_version: str = "",
     asked: Iterable[tuple[str, str]] | None = None,
     asked_all: bool = False,
+    tag_read: TagReadRecord | None = None,
 ) -> dict[str, object]:
     """The ``params.json`` save payload -- provenance, deliberately not the digest.
 
@@ -1720,6 +1797,11 @@ def build_run_params_payload(
     honest only if the values are written down. Compositions are recorded for
     *every* root, so a drift check and a blast walk can explain a run without
     re-deriving it.
+
+    ``_scope.tag_read`` is written for a run that reads tags only: the sequence tags
+    it named and the origin and number of the revision it read (*tag_read*). A
+    status read compares the run's recorded ``tags`` cells with the latest revision
+    of that origin.
 
     ``_resolved`` is which concrete upstream each reference pinned to. The digest
     already covers these (they were pinned before it was computed), so this is the
@@ -1816,6 +1898,7 @@ def build_run_params_payload(
                 make_entry_key(group, sequence): dict(sorted(per_root.items()))
                 for (group, sequence), per_root in sorted(scope.compositions.items())
             },
+            **({} if tag_read is None else {"tag_read": tag_read.model_dump()}),
         },
         "_resolved": [*resolved, *series_revisions],
         "_fit_references": [
@@ -3012,8 +3095,10 @@ def _run_feature_impl(
     # feeds the identifier and the lookup handed to the feature below, so an
     # import between the two cannot make the output disagree with the run id.
     tags = feature_tag_read(ds, feature, tag_revision)
+    tag_record: TagReadRecord | None = None
     if tags is not None:
         resolved.label_revisions = (tags[1],)
+        tag_record = _record_tag_read(feature, resolved, tags[0])
 
     # Run ID: content hash of params+inputs+frames (+scope). Attempt-level
     # identity (execution_id, progress, cancel) is deliberately NOT part of it.
@@ -3092,6 +3177,7 @@ def _run_feature_impl(
                 mosaic_version=installed_version(),
                 asked=asked,
                 asked_all=asked_all,
+                tag_read=tag_record,
             )
             run_params_now = RunParams.model_validate(save_payload)
             atomic_write(
@@ -3409,7 +3495,11 @@ def _run_feature_impl(
                 state_ready = loaded is not None
                 if not state_ready:
                     fit_inputs = _fit_input_record(
-                        ds, feature, resolved, run_params_now
+                        ds,
+                        feature,
+                        resolved,
+                        run_params_now,
+                        None if tags is None else tags[0],
                     )
                     bind_fit_root(
                         feature,

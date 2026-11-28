@@ -1,0 +1,60 @@
+{
+  "g__s1.parquet": {
+    "columns": [
+      "frame",
+      "time",
+      "group",
+      "sequence",
+      "id",
+      "flag",
+      "count",
+      "ratio",
+      "note",
+      "Condition",
+      "marked"
+    ],
+    "digest": "c1fd802e4e60b866fe60218b0c19b89f",
+    "dtypes": [
+      "int64",
+      "float64",
+      "str",
+      "str",
+      "int64",
+      "boolean",
+      "Int64",
+      "float64",
+      "str",
+      "str",
+      "bool"
+    ]
+  },
+  "g__s3.parquet": {
+    "columns": [
+      "frame",
+      "time",
+      "group",
+      "sequence",
+      "id",
+      "flag",
+      "count",
+      "ratio",
+      "note",
+      "Condition",
+      "marked"
+    ],
+    "digest": "cf5ea6c8c21af2b590a87066e821ca4f",
+    "dtypes": [
+      "int64",
+      "float64",
+      "str",
+      "str",
+      "int64",
+      "boolean",
+      "Int64",
+      "float64",
+      "object",
+      "object",
+      "bool"
+    ]
+  }
+}

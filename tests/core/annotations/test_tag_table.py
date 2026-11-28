@@ -17,6 +17,7 @@ from typing import Final
 import pytest
 
 from mosaic.core.annotations.tag_table import (
+    NO_TAG_VALUES,
     TAG_TABLE_FORMAT,
     TAG_TABLE_VERSION,
     ArenaRow,
@@ -28,9 +29,10 @@ from mosaic.core.annotations.tag_table import (
     TagTable,
     check_tag_value,
     entries_where,
+    entry_tag_values,
     parse_tag_table,
     read_tag_table,
-    sequence_tags_projection,
+    sequence_tags_definitions,
     tag_table_payload,
 )
 from mosaic.core.json_value import JsonValue
@@ -395,7 +397,7 @@ def test_one_id_may_recur_across_variants_and_one_ordinal_across_individuals() -
     assert len(again.sequences[1].arenas) == 2
 
 
-def test_a_float_tag_of_2_and_2_0_gives_one_payload_and_one_projection() -> None:
+def test_a_float_tag_of_2_and_2_0_gives_one_payload_and_one_set_of_values() -> None:
     def table(value: float) -> TagTable:
         return TagTable(
             definitions=TagDefinitions(
@@ -405,7 +407,7 @@ def test_a_float_tag_of_2_and_2_0_gives_one_payload_and_one_projection() -> None
         )
 
     assert tag_table_payload(table(2)) == tag_table_payload(table(2.0))
-    assert sequence_tags_projection(table(2), ["dose"]) == sequence_tags_projection(
+    assert entry_tag_values(table(2), ["dose"]) == entry_tag_values(
         table(2.0), ["dose"]
     )
 
@@ -534,10 +536,86 @@ def test_check_tag_value_refuses(
         check_tag_value(type_, value)
 
 
-def test_the_projection_follows_the_named_tags_only() -> None:
+def test_the_definitions_follow_the_type_of_a_named_tag_only() -> None:
     table = _table()
     first, second = table.sequences
-    base = sequence_tags_projection(table, ["condition"])
+    base = sequence_tags_definitions(table, ["condition"])
+
+    retyped = replace(
+        table,
+        definitions=replace(
+            table.definitions,
+            sequence=(
+                TagDefinition("condition", "text"),
+                *table.definitions.sequence[1:],
+            ),
+        ),
+    )
+    unnamed_retyped = replace(
+        table,
+        definitions=replace(
+            table.definitions,
+            sequence=(
+                *table.definitions.sequence[:2],
+                TagDefinition("batch", "float"),
+            ),
+        ),
+    )
+    value_changed = replace(
+        table,
+        sequences=(replace(first, tags={**first.tags, "condition": "treated"}), second),
+    )
+    unnamed_changed = replace(
+        table,
+        sequences=(replace(first, tags={**first.tags, "batch": 9}), second),
+    )
+    individual_changed = replace(
+        table, sequences=(replace(first, individuals={}, arenas=()), second)
+    )
+    added = replace(
+        table, sequences=(*table.sequences, SequenceTags("g3", "c", {}, {}, ()))
+    )
+
+    assert sequence_tags_definitions(retyped, ["condition"]) != base
+    assert sequence_tags_definitions(unnamed_retyped, ["condition"]) == base
+    assert sequence_tags_definitions(value_changed, ["condition"]) == base
+    assert sequence_tags_definitions(unnamed_changed, ["condition"]) == base
+    assert sequence_tags_definitions(individual_changed, ["condition"]) == base
+    assert sequence_tags_definitions(added, ["condition"]) == base
+
+
+def test_the_definitions_do_not_depend_on_order_or_repeated_names() -> None:
+    table = _table()
+
+    assert sequence_tags_definitions(
+        _reversed(table), ["note", "condition"]
+    ) == sequence_tags_definitions(table, ["condition", "note", "condition"])
+
+
+def test_the_definitions_name_each_tag_with_its_type_compactly() -> None:
+    assert sequence_tags_definitions(_table(), ["note", "condition"]) == _compact(
+        {
+            "definitions": [
+                {"name": "condition", "type": "categorical"},
+                {"name": "note", "type": "text"},
+            ]
+        }
+    )
+
+
+def test_the_definitions_refuse_a_name_that_is_not_a_sequence_definition() -> None:
+    table = _table()
+
+    with pytest.raises(ValueError, match="sex"):
+        sequence_tags_definitions(table, ["condition", "sex"])
+    with pytest.raises(ValueError, match="missing"):
+        sequence_tags_definitions(table, ["missing"])
+
+
+def test_an_entrys_values_follow_its_named_values_only() -> None:
+    table = _table()
+    first, second = table.sequences
+    base = entry_tag_values(table, ["condition"])
 
     named_changed = replace(
         table,
@@ -547,34 +625,6 @@ def test_the_projection_follows_the_named_tags_only() -> None:
         table,
         sequences=(replace(first, tags={**first.tags, "batch": 9}), second),
     )
-    individual_changed = replace(
-        table,
-        sequences=(replace(first, individuals={}), second),
-    )
-    added = replace(
-        table,
-        sequences=(
-            *table.sequences,
-            SequenceTags("g3", "c", {}, {}, ()),
-        ),
-    )
-
-    assert sequence_tags_projection(named_changed, ["condition"]) != base
-    assert sequence_tags_projection(unnamed_changed, ["condition"]) == base
-    assert sequence_tags_projection(individual_changed, ["condition"]) == base
-    assert sequence_tags_projection(added, ["condition"]) != base
-
-
-def test_the_projection_does_not_depend_on_order_or_repeated_names() -> None:
-    table = _table()
-
-    assert sequence_tags_projection(
-        _reversed(table), ["note", "condition"]
-    ) == sequence_tags_projection(table, ["condition", "note", "condition"])
-
-
-def test_the_projection_carries_the_definitions_of_the_named_tags() -> None:
-    table = _table()
     retyped = replace(
         table,
         definitions=replace(
@@ -586,18 +636,61 @@ def test_the_projection_carries_the_definitions_of_the_named_tags() -> None:
         ),
     )
 
-    assert sequence_tags_projection(retyped, ["condition"]) != (
-        sequence_tags_projection(table, ["condition"])
+    changed = entry_tag_values(named_changed, ["condition"])
+    assert changed[("g2", "b")] != base[("g2", "b")]
+    assert changed[("", "a")] == base[("", "a")]
+    assert entry_tag_values(unnamed_changed, ["condition"]) == base
+    assert entry_tag_values(retyped, ["condition"]) == base
+
+
+def test_an_entrys_values_are_its_compact_sorted_named_values() -> None:
+    values = entry_tag_values(_table(), ["condition", "batch", "note"])
+
+    assert values == {
+        ("g2", "b"): _compact({"batch": 2, "condition": "control"}),
+        ("", "a"): _compact({"note": "first"}),
+    }
+
+
+def test_the_values_do_not_depend_on_order_or_repeated_names() -> None:
+    table = _table()
+
+    assert entry_tag_values(_reversed(table), ["note", "condition"]) == (
+        entry_tag_values(table, ["condition", "note", "condition"])
     )
 
 
-def test_the_projection_refuses_a_name_that_is_not_a_sequence_definition() -> None:
+def test_an_entry_holding_none_of_the_named_tags_encodes_as_no_values() -> None:
+    values = entry_tag_values(_table(), ["condition"])
+
+    assert NO_TAG_VALUES == _compact({})
+    assert values[("", "a")] == NO_TAG_VALUES
+    assert values[("g2", "b")] != NO_TAG_VALUES
+    assert set(values) == {("g2", "b"), ("", "a")}
+
+
+def test_an_int_written_to_a_float_tag_encodes_as_its_float() -> None:
+    def table(value: float) -> TagTable:
+        return TagTable(
+            definitions=TagDefinitions(
+                sequence=(TagDefinition("dose", "float"),), individual=()
+            ),
+            sequences=(SequenceTags("", "a", {"dose": value}, {}, ()),),
+        )
+
+    assert entry_tag_values(table(2), ["dose"]) == {("", "a"): b'{"dose":2.0}'}
+    assert entry_tag_values(table(2), ["dose"]) == entry_tag_values(
+        table(2.0), ["dose"]
+    )
+
+
+def test_the_values_refuse_a_name_that_is_not_a_sequence_definition() -> None:
     table = _table()
 
     with pytest.raises(ValueError, match="sex"):
-        sequence_tags_projection(table, ["condition", "sex"])
+        entry_tag_values(table, ["condition", "sex"])
     with pytest.raises(ValueError, match="missing"):
-        sequence_tags_projection(table, ["missing"])
+        entry_tag_values(table, ["missing"])
 
 
 def test_a_tag_read_names_the_tags_and_the_columns_a_step_writes() -> None:

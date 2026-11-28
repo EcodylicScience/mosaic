@@ -970,6 +970,7 @@ def current_entry_cells(
     entries: Sequence[Entry],
     *,
     recorded_roots: Mapping[Entry, Sequence[str]] | None = None,
+    tag_cells: Mapping[Entry, str] | None = None,
 ) -> tuple[dict[Entry, EntryCells], frozenset[Entry]]:
     """The cells each of *entries* would record for a run of *run_params* now.
 
@@ -993,6 +994,12 @@ def current_entry_cells(
         recorded_roots: The roots an entry's row recorded, which replace the
             declared roots for that entry. An entry it leaves out is built
             under the declared roots.
+        tag_cells: Each entry's digest of its named tag values, which replace
+            the read of the tag table, for a caller that holds them already.
+            ``None`` reads the table of the revision *run_params* records,
+            when ``tags`` is among the roots in play: the latest revision of
+            the origin the run read. A table that does not resolve gives a
+            blank ``tags`` part.
 
     Returns:
         The cells of each of *entries*, and the entries the run's inputs still
@@ -1002,6 +1009,7 @@ def current_entry_cells(
     """
     from .arena_index import ARENAS_ROOT, entry_compositions
     from .sequence_index import encode_entry_composition
+    from .tag_reads import TAGS_ROOT
 
     declared = tuple(run_params.scope.consumed_roots) if run_params else ()
     recorded: Mapping[Entry, Sequence[str]] = (
@@ -1009,13 +1017,21 @@ def current_entry_cells(
     )
     in_play = set(declared).union(*recorded.values())
     lookup = reads.arena_lookup() if ARENAS_ROOT in in_play else None
+    tags_in_play = TAGS_ROOT in in_play
     compositions = entry_compositions(
         reads.dataset,
         entries,
         in_play,
         lookup=lookup,
         recorded=reads.recorded_compositions(),
+        tags=run_params.tag_composition_read()
+        if run_params and tags_in_play and tag_cells is None
+        else None,
     )
+    if tags_in_play and tag_cells is not None:
+        for entry in entries:
+            if entry in tag_cells:
+                compositions.setdefault(entry, {})[TAGS_ROOT] = tag_cells[entry]
     tracks_now, inputs_now, held = (
         _current_input_cells(reads, run_params)
         if run_params

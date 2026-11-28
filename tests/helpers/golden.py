@@ -9,12 +9,14 @@ test into the one that rewrites its file.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Final
 
+import pandas as pd
 from pydantic import RootModel
 
 from tests.helpers.paths import GOLDEN_DIR, REPO_ROOT
@@ -62,6 +64,21 @@ def write_golden(name: str, document: Mapping[str, object]) -> None:
     path = golden_path(name)
     path.parent.mkdir(parents=True, exist_ok=True)
     _ = path.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n")
+
+
+def frame_record(frame: pd.DataFrame) -> dict[str, object]:
+    """The column names, dtypes and values digest of *frame*, for a golden file.
+
+    The digest reads the values and the index alone, so the names and the dtypes
+    are recorded beside it.
+    """
+    hashed = pd.util.hash_pandas_object(frame, index=True)
+    digest = hashlib.blake2b(hashed.to_numpy().tobytes(), digest_size=16)
+    return {
+        "columns": [str(column) for column in frame.columns],
+        "dtypes": [str(dtype) for dtype in frame.dtypes],
+        "digest": digest.hexdigest(),
+    }
 
 
 def regenerate_command(module: str) -> str:

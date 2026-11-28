@@ -21,6 +21,7 @@ import pandas as pd
 import pytest
 from pydantic import Field
 
+from mosaic.core.annotations.tag_table import TagRead
 from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline import parquet_reader
 from mosaic.core.pipeline.error_kind import ClassifiedError
@@ -80,13 +81,15 @@ from tests.helpers import (
     result_run_root,
     registered_features,
     summary_cells,
+    tag_table,
+    write_tags,
 )
 
 
-class _TracksFeature:
-    """A minimal per-frame feature that reads tracks, without its params.
+class _StatelessFeature:
+    """A minimal per-frame feature that carries no state, without inputs or params.
 
-    Each subclass declares ``Params`` and the uniform
+    Each subclass declares ``Inputs``, ``Params`` and the uniform
     ``FeatureCls(inputs, params)`` constructor the reconciler rebuilds through,
     unlike the workflow tests' local features.
     """
@@ -97,9 +100,6 @@ class _TracksFeature:
     accepts_overlap = False
     emits: EmitsLevel = "as-input"
     consumed_roots: tuple[str, ...] = ()
-
-    class Inputs(Inputs[TrackInput]):
-        _require: ClassVar[InputRequire] = "any"
 
     def load_state(
         self,
@@ -115,6 +115,13 @@ class _TracksFeature:
 
     def save_state(self, run_root: Path) -> None:
         del run_root
+
+
+class _TracksFeature(_StatelessFeature):
+    """A minimal per-frame feature that reads tracks, without its params."""
+
+    class Inputs(Inputs[TrackInput]):
+        _require: ClassVar[InputRequire] = "any"
 
     def apply(self, df: pd.DataFrame) -> pd.DataFrame:
         return pd.DataFrame({"frame": df["frame"], "value": df["feat_a"] * 2})
@@ -940,6 +947,137 @@ def test_a_run_recording_a_label_revision_reconciles_as_ok(
     assert termed_root.exists()
 
 
+class _TagReconcileFeature(_TracksFeature):
+    """The reconcile test feature, reading the ``treatment`` sequence tag."""
+
+    name = "reconcile-tag-test"
+    consumed_roots: tuple[str, ...] = ("tags",)
+
+    class Params(Params):
+        pass
+
+    def __init__(
+        self,
+        inputs: "Inputs[TrackInput] | None" = None,
+        params: dict[str, object] | None = None,
+    ) -> None:
+        self.inputs = inputs if inputs is not None else self.Inputs(("tracks",))
+        self.params = self.Params.from_overrides(params)
+
+    def tag_read(self) -> TagRead:
+        return TagRead(sequence_tags=("treatment",), writes=frozenset())
+
+
+class _AfterTagReconcileFeature(_StatelessFeature):
+    """A feature that reads the run of :class:`_TagReconcileFeature`."""
+
+    name = "reconcile-after-tag-test"
+
+    class Inputs(Inputs[Result]):
+        pass
+
+    class Params(Params):
+        pass
+
+    def __init__(
+        self,
+        inputs: "Inputs[Result]",
+        params: dict[str, object] | None = None,
+    ) -> None:
+        self.inputs = inputs
+        self.params = self.Params.from_overrides(params)
+
+    def apply(self, df: pd.DataFrame) -> pd.DataFrame:
+        return pd.DataFrame({"frame": df["frame"], "value": df["value"] * 2})
+
+
+OLD_TAG_DIGEST = "e" * 64
+"""A digest of the tag term as scheme 6 took it, over the values of every sequence."""
+
+
+def _tags_run_of_scheme_six(ds: Dataset) -> Result[str]:
+    """Run :class:`_TagReconcileFeature` and leave its run as scheme 6 left one.
+
+    Its marker is ``"6"`` and its recorded tag term holds a digest that the scheme
+    took over the tag values.
+    """
+    _ = write_tags(
+        ds,
+        tag_table(
+            {("", "seq_a"): {"treatment": "a"}, ("", "seq_b"): {"treatment": "b"}},
+            {"treatment": "categorical"},
+        ),
+    )
+    result = run_feature(ds, _TagReconcileFeature())
+    run_root = result_run_root(ds, result)
+    write_identity_scheme(run_root, "6")
+    params_path = run_root / "params.json"
+    recorded = json.loads(params_path.read_text())
+    for item in recorded["_resolved"]:
+        if item["series"] == "tags":
+            item["digest"] = OLD_TAG_DIGEST
+    params_path.write_text(json.dumps(recorded))
+    return result
+
+
+def test_a_tag_run_of_scheme_six_is_recomputed_and_not_moved(
+    scenario_dataset: Dataset,
+) -> None:
+    ds = scenario_dataset
+    with registered_features(_TagReconcileFeature, _AfterTagReconcileFeature):
+        tags = _tags_run_of_scheme_six(ds)
+        after = run_feature(ds, _AfterTagReconcileFeature(Inputs((tags,))))
+        tags_root = result_run_root(ds, tags)
+
+        report = ds.reconcile(apply=True, only=("features",))
+
+    findings = {finding.old_address: finding for finding in report.findings}
+    found = findings[tags.run_id or ""]
+    assert found.verdict == "identity_shift_recompute"
+    assert "digested over the tag values" in found.reason
+    assert found.new_address == tags.run_id
+    assert found.action == "reported"
+    assert tags_root.is_dir()
+    assert read_identity_scheme(tags_root) == "6"
+    blocked = findings[after.run_id or ""]
+    assert blocked.verdict == "identity_shift_recompute"
+    assert "could not be re-addressed" in blocked.reason
+
+
+def test_a_tag_run_of_the_current_scheme_reconciles_as_ok(
+    scenario_dataset: Dataset,
+) -> None:
+    ds = scenario_dataset
+    with registered_features(_TagReconcileFeature):
+        _ = write_tags(
+            ds,
+            tag_table(
+                {("", "seq_a"): {"treatment": "a"}, ("", "seq_b"): {"treatment": "b"}},
+                {"treatment": "categorical"},
+            ),
+        )
+        _ = run_feature(ds, _TagReconcileFeature())
+
+        report = ds.reconcile(apply=True, only=("features",))
+
+    _only_finding(report, "ok")
+
+
+def test_a_run_of_scheme_six_without_a_tag_term_has_its_marker_refreshed(
+    scenario_dataset: Dataset, registered_feature: type[Feature]
+) -> None:
+    del registered_feature
+    run_id = _run(scenario_dataset)
+    run_root = _run_root(scenario_dataset, run_id)
+    write_identity_scheme(run_root, "6")
+
+    report = scenario_dataset.reconcile(apply=True)
+
+    _only_finding(report, "scheme_stale")
+    assert report.findings[0].action == "marker_refreshed"
+    assert read_identity_scheme(run_root) == "7"
+
+
 # --- A copy whose linked dataset is away ------------------------------------
 
 _RAW_INDEXES = ("tracks_raw", "media_raw", "labels_raw", "media")
@@ -1149,20 +1287,6 @@ def test_a_crash_after_the_marks_and_before_the_marker_leaves_the_run_selected(
 
     assert summary_cells(ds, result) == {"seq_a": "legacy:arena", "seq_b": ""}
     assert read_identity_scheme(root) == "7"
-
-
-def test_without_the_scheme_reconcile_marks_nothing(
-    scenario_dataset: Dataset, summary_join_steps: None
-) -> None:
-    del summary_join_steps
-    ds = scenario_dataset
-    result, _ = old_merged_run(ds, unjoined="seq_b")
-
-    report = ds.reconcile(apply=True, only=("features",))
-
-    assert summary_cells(ds, result) == {"seq_a": "", "seq_b": ""}
-    assert read_identity_scheme(result_run_root(ds, result)) == "6"
-    assert all(f.verdict == "ok" for f in report.findings)
 
 
 class _InputsRefused(ClassifiedError):

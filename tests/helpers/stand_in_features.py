@@ -43,6 +43,7 @@ import numpy as np
 import pandas as pd
 from pydantic import Field
 
+from mosaic.core.annotations.tag_table import TagRead
 from mosaic.core.entry import parse_entry_key
 from mosaic.core.json_value import JsonValue
 from mosaic.core.params import Params
@@ -114,6 +115,31 @@ class PlainFeature(CropLike):
 
     name = "prov-plain"
     consumed_roots: tuple[str, ...] = ()
+
+
+class _TagFields(_P):
+    fields: list[str] = Field(default_factory=list)
+
+
+class TagReader(PlainFeature):
+    """A per-entry feature that reads the sequence tags of ``fields`` and writes none.
+
+    It declares the ``tags`` root, so each row of its run records its entry's digest
+    of those tags, for the tests of the cells that a tag edit moves.
+    """
+
+    name = "prov-tag-reader"
+    accepts_overlap = False
+    emits: EmitsLevel = "as-input"
+    consumed_roots: tuple[str, ...] = ("tags",)
+
+    def __init__(self, fields: tuple[str, ...] = ("treatment",)) -> None:
+        super().__init__(params=_TagFields(fields=list(fields)))
+        self.fields = fields
+
+    def tag_read(self) -> TagRead:
+        """The tags named by ``fields``, with no column written."""
+        return TagRead(sequence_tags=self.fields, writes=frozenset())
 
 
 def _lose_the_named(df: pd.DataFrame, lost: Collection[str]) -> None:

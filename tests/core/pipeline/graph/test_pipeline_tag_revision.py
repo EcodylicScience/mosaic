@@ -44,6 +44,7 @@ from mosaic.core.pipeline.label_series_index import (
 )
 from mosaic.core.pipeline.run import run_feature
 from mosaic.core.pipeline.label_series import LabelRevisionRef
+from mosaic.core.scope import Scope
 from mosaic.core.typed_attribute import TypedAttributeType
 from mosaic.core.pipeline.verify import verify_plan
 from tests.helpers import (
@@ -119,6 +120,92 @@ def test_the_planned_run_ids_are_the_ones_run_feature_writes(ds: Dataset) -> Non
 
     assert None not in executed.values()
     assert _run_ids(plan) == executed
+
+
+def _other_dataset(tmp_path: Path, table: TagTable) -> Dataset:
+    """A second dataset of its own ``uuid``, with the tracks of ``ds`` and *table*."""
+    other = make_dataset(tmp_path / "other")
+    add_tracks_variant(other, VARIANT, "seq_a", "seq_b", std_format="mosaic_v1")
+    _ = write_tags(other, table)
+    return other
+
+
+def test_two_datasets_of_other_uuids_with_the_same_tag_values_plan_and_run_one_id(
+    ds: Dataset, tmp_path: Path
+) -> None:
+    recipe = _recipe("treatment")
+    _ = write_tags(ds, _table())
+    other = _other_dataset(tmp_path, _table())
+    assert other.uuid != ds.uuid
+
+    plans = [plan_pipeline(dataset, recipe) for dataset in (ds, other)]
+    runs = [run_pipeline(dataset, recipe) for dataset in (ds, other)]
+
+    assert None not in _run_ids(plans[0]).values()
+    assert _run_ids(plans[0]) == _run_ids(plans[1])
+    assert [
+        {outcome.step_id: outcome.run_id for outcome in run.outcomes} for run in runs
+    ] == [_run_ids(plans[0]), _run_ids(plans[0])]
+
+
+def test_an_edit_of_a_named_tag_s_value_keeps_the_ids_and_its_type_moves_them(
+    ds: Dataset,
+) -> None:
+    recipe = _recipe("treatment")
+    _ = write_tags(ds, _table("a"))
+    first = _run_ids(plan_pipeline(ds, recipe))
+
+    _ = write_tags(ds, _table("b"))
+    edited = _run_ids(plan_pipeline(ds, recipe))
+    _ = write_tags(
+        ds,
+        tag_table(
+            {entry: {"treatment": "a"} for entry in ENTRIES}, {"treatment": "text"}
+        ),
+    )
+    retyped = _run_ids(plan_pipeline(ds, recipe))
+
+    assert edited == first
+    assert retyped["tags"] != first["tags"]
+    assert retyped["motion"] != first["motion"]
+
+
+def test_two_invocations_over_disjoint_entries_mint_one_id(ds: Dataset) -> None:
+    _ = write_tags(ds, _table())
+    plan = plan_pipeline(ds, _recipe("treatment", consumer=False))
+    spec = plan.step("tags").spec
+
+    ids = {
+        run_feature(
+            ds,
+            build_step_feature(spec),
+            scope=Scope(entries=[entry]),
+            tracks_run_id=spec.tracks_run_id,
+            track=False,
+        ).run_id
+        for entry in ENTRIES
+    }
+
+    assert ids == {plan.step("tags").run_id}
+
+
+def test_an_edited_entry_is_the_drift_work_of_the_step_that_read_it(
+    ds: Dataset,
+) -> None:
+    recipe = _recipe("treatment", consumer=False)
+    _ = write_tags(ds, _table("a"))
+    ran = run_pipeline(ds, recipe)
+    assert plan_pipeline(ds, recipe).step("tags").drift_work == ()
+
+    edited = tag_table(
+        {ENTRIES[0]: {"treatment": "b"}, ENTRIES[1]: {"treatment": "a"}}, TYPES
+    )
+    _ = write_tags(ds, edited)
+    plan = plan_pipeline(ds, recipe)
+
+    assert plan.step("tags").run_id == ran.outcomes[0].run_id
+    assert plan.step("tags").drift == (ENTRIES[0],)
+    assert plan.step("tags").drift_work == (ENTRIES[0],)
 
 
 def test_a_table_passed_unsaved_plans_the_run_ids_of_the_table_once_written(
@@ -201,10 +288,11 @@ def test_a_request_naming_a_revision_plans_that_revision(ds: Dataset) -> None:
 
     pinned = plan_pipeline(ds, recipe, request=request)
 
-    assert _run_ids(pinned) == _run_ids(first)
-    assert _run_ids(latest) != _run_ids(first)
+    assert _run_ids(pinned) == _run_ids(first) == _run_ids(latest)
     assert pinned.tags_read is not None
     assert pinned.tags_read.revision == 1
+    assert latest.tags_read is not None
+    assert latest.tags_read.revision == 2
 
 
 def test_a_request_may_name_only_the_dataset_key() -> None:
@@ -350,6 +438,13 @@ def _request_document(ds: Dataset, request: Request) -> dict[str, object]:
     return json.loads(request_path(ds.base_dir, request.request_id).read_text())
 
 
+def _recorded_revision(ds: Dataset, run_id: str) -> int:
+    """The revision of the tag table that the run *run_id* recorded it read."""
+    (params,) = ds.base_dir.rglob(f"{run_id}/params.json")
+    tag_read = json.loads(params.read_text())["_scope"]["tag_read"]
+    return tag_read["revision"]
+
+
 def _planned_at(ds: Dataset, recipe: Recipe, revision: int) -> dict[str, str | None]:
     request = Request(
         request_id="R",
@@ -429,7 +524,8 @@ def test_a_reference_without_a_revision_is_resolved_before_the_plan_is_made(
     assert recorded.revision == 1
     assert None not in _planned_at(ds, recipe, 2).values()
     assert _run_ids(submitted.plan) == _planned_at(ds, recipe, 1)
-    assert _run_ids(submitted.plan) != _planned_at(ds, recipe, 2)
+    assert submitted.plan.tags_read is not None
+    assert submitted.plan.tags_read.revision == 1
 
 
 def test_a_revision_written_after_the_submit_leaves_the_step_at_the_submitted_one(
@@ -446,7 +542,8 @@ def test_a_revision_written_after_the_submit_leaves_the_step_at_the_submitted_on
         submitted.plan
     )
     assert _run_ids(submitted.plan) == _planned_at(ds, recipe, 1)
-    assert _run_ids(submitted.plan) != _planned_at(ds, recipe, 2)
+    outcomes = {outcome.step_id: outcome.run_id for outcome in run.outcomes}
+    assert _recorded_revision(ds, outcomes["tags"]) == 1
 
 
 def test_run_pipeline_passes_the_revision_it_is_given_to_its_request(
@@ -465,7 +562,24 @@ def test_run_pipeline_passes_the_revision_it_is_given_to_its_request(
     )
 
 
-def test_an_edit_of_the_named_tag_changes_the_plan_that_was_reviewed(
+def test_an_edit_of_the_named_tag_s_type_changes_the_plan_that_was_reviewed(
+    ds: Dataset,
+) -> None:
+    recipe = _recipe("treatment")
+    _ = write_tags(ds, _table("a"))
+    reviewed = plan_fingerprint(plan_pipeline(ds, recipe))
+    _ = write_tags(
+        ds,
+        tag_table(
+            {entry: {"treatment": "a"} for entry in ENTRIES}, {"treatment": "text"}
+        ),
+    )
+
+    with pytest.raises(PlanChanged):
+        _ = submit_request(ds, recipe, expect_plan=reviewed)
+
+
+def test_an_edit_of_a_named_tag_s_value_leaves_the_plan_that_was_reviewed(
     ds: Dataset,
 ) -> None:
     recipe = _recipe("treatment")
@@ -473,8 +587,10 @@ def test_an_edit_of_the_named_tag_changes_the_plan_that_was_reviewed(
     reviewed = plan_fingerprint(plan_pipeline(ds, recipe))
     _ = write_tags(ds, _table("b"))
 
-    with pytest.raises(PlanChanged):
-        _ = submit_request(ds, recipe, expect_plan=reviewed)
+    submitted = submit_request(ds, recipe, expect_plan=reviewed)
+
+    assert submitted.request.tag_revision is not None
+    assert submitted.request.tag_revision.revision == 2
 
 
 def test_an_edit_of_another_tag_leaves_the_plan_that_was_reviewed(
@@ -522,10 +638,10 @@ def test_a_step_of_a_request_that_recorded_no_revision_runs_the_one_it_planned(
 
     run = run_pipeline(ds, recipe, request=submitted.request)
 
+    outcomes = {outcome.step_id: outcome.run_id for outcome in run.outcomes}
     assert None not in _planned_at(ds, recipe, 2).values()
-    assert {outcome.step_id: outcome.run_id for outcome in run.outcomes} == (
-        _planned_at(ds, recipe, 1)
-    )
+    assert outcomes == _planned_at(ds, recipe, 1)
+    assert _recorded_revision(ds, outcomes["tags"]) == 1
 
 
 def test_a_reference_naming_no_origin_among_several_is_the_plans_problem(
@@ -558,10 +674,11 @@ def test_a_keyword_revision_plans_that_revision_after_a_later_one_exists(
         ds, recipe, tag_revision=LabelRevisionRef(key="dataset", revision=1)
     )
 
-    assert _run_ids(pinned) == _run_ids(first)
-    assert _run_ids(pinned) != _run_ids(latest)
+    assert _run_ids(pinned) == _run_ids(first) == _run_ids(latest)
     assert pinned.tags_read is not None
     assert pinned.tags_read.revision == 1
+    assert latest.tags_read is not None
+    assert latest.tags_read.revision == 2
 
 
 def test_a_keyword_revision_wins_over_the_requests(ds: Dataset) -> None:
@@ -582,7 +699,6 @@ def test_a_keyword_revision_wins_over_the_requests(ds: Dataset) -> None:
     )
 
     assert _run_ids(plan) == _planned_at(ds, recipe, 2)
-    assert _run_ids(plan) != _planned_at(ds, recipe, 1)
     assert plan.tags_read is not None
     assert plan.tags_read.revision == 2
 
@@ -600,6 +716,8 @@ def test_the_request_revision_is_read_when_the_keyword_is_unset(ds: Dataset) -> 
     plan = plan_pipeline(ds, recipe, request=request, tag_revision=None)
 
     assert _run_ids(plan) == _planned_at(ds, recipe, 1)
+    assert plan.tags_read is not None
+    assert plan.tags_read.revision == 1
 
 
 def test_a_plan_without_the_keyword_reads_the_latest_revision(ds: Dataset) -> None:
@@ -649,7 +767,7 @@ class TaggedFit:
     fits = True
     parallelizable = True
     scope_dependent = True
-    consumed_roots: tuple[str, ...] = ()
+    consumed_roots: tuple[str, ...] = ("tags",)
 
     class Inputs(Inputs[TrackInput]):
         pass
@@ -707,18 +825,83 @@ class TaggedFit:
         )
 
 
+class UndeclaredTagReader(TaggedFit):
+    """A tag reader that leaves the ``tags`` root out of ``consumed_roots``."""
+
+    name = "test-undeclared-tag-reader"
+    consumed_roots: tuple[str, ...] = ()
+
+
+UNDECLARED = (
+    "test-undeclared-tag-reader: a feature that reads tags declares 'tags' in "
+    "consumed_roots"
+)
+
+
 @pytest.fixture
 def tagged_fit_registered() -> Iterator[None]:
     """Put the fixture feature in the registry for the length of one test."""
-    with registered_features(TaggedFit):
+    with registered_features(TaggedFit, UndeclaredTagReader):
         yield
 
 
+def _undeclared_recipe() -> Recipe:
+    return Recipe.model_validate(
+        {
+            "schema_version": 1,
+            "name": "undeclared",
+            "steps": [
+                {
+                    "id": "coded",
+                    "type": "feature",
+                    "feature": "test-undeclared-tag-reader",
+                    "inputs": ["tracks"],
+                }
+            ],
+        }
+    )
+
+
 @pytest.mark.usefixtures("tagged_fit_registered")
-def test_verify_of_a_finished_request_fits_again_from_the_revision_the_run_read(
+def test_a_reader_that_declares_no_tags_root_is_a_problem_of_its_step(
     ds: Dataset,
 ) -> None:
-    recipe = Recipe.model_validate(
+    _ = write_tags(ds, _table())
+
+    plan = plan_pipeline(ds, _undeclared_recipe(), refuse=False)
+
+    assert Problem("coded", "feature", UNDECLARED) in plan.problems
+    assert plan.step("coded").run_id is None
+
+
+@pytest.mark.usefixtures("tagged_fit_registered")
+def test_a_reader_that_declares_no_tags_root_is_a_problem_before_the_table_is_read(
+    ds: Dataset,
+) -> None:
+    plan = plan_pipeline(ds, _undeclared_recipe(), refuse=False)
+
+    assert Problem("coded", "feature", UNDECLARED) in plan.problems
+    assert plan.tags_read is None
+
+
+@pytest.mark.usefixtures("tagged_fit_registered")
+def test_a_run_of_a_reader_that_declares_no_tags_root_raises_the_plans_message(
+    ds: Dataset,
+) -> None:
+    _ = write_tags(ds, _table())
+
+    with pytest.raises(ValueError, match=UNDECLARED):
+        _ = run_feature(ds, UndeclaredTagReader(), track=False)
+
+
+REFIT_REASON = (
+    "its fit read inputs that have changed since, so a fit of the current inputs "
+    "is not comparable: run the step to fit it again"
+)
+
+
+def _tagged_fit_recipe() -> Recipe:
+    return Recipe.model_validate(
         {
             "schema_version": 1,
             "name": "tagged fit",
@@ -732,10 +915,39 @@ def test_verify_of_a_finished_request_fits_again_from_the_revision_the_run_read(
             ],
         }
     )
+
+
+@pytest.mark.usefixtures("tagged_fit_registered")
+def test_verify_skips_a_tagged_fit_whose_tag_values_changed_since(
+    ds: Dataset,
+) -> None:
+    recipe = _tagged_fit_recipe()
     _ = write_tags(ds, _table("a"))
     submitted = submit_request(ds, recipe)
     _ = run_pipeline(ds, recipe, request=submitted.request)
     _ = write_tags(ds, _table("b"))
+    plan = plan_pipeline(ds, recipe, request=submitted.request)
+
+    report = verify_plan(ds, plan)
+
+    assert plan.tags_read is not None
+    assert plan.tags_read.revision == 1
+    assert [
+        (verdict.step, verdict.status, verdict.reason) for verdict in report.steps
+    ] == [("coded", "skipped", REFIT_REASON)]
+    assert not report.ok
+    assert report.verified == 0
+
+
+@pytest.mark.usefixtures("tagged_fit_registered")
+def test_verify_of_a_finished_request_fits_again_from_the_revision_the_run_read(
+    ds: Dataset,
+) -> None:
+    recipe = _tagged_fit_recipe()
+    _ = write_tags(ds, _table("a"))
+    submitted = submit_request(ds, recipe)
+    _ = run_pipeline(ds, recipe, request=submitted.request)
+    _ = write_tags(ds, _table("a"))
     plan = plan_pipeline(ds, recipe, request=submitted.request)
 
     report = verify_plan(ds, plan)
@@ -747,3 +959,26 @@ def test_verify_of_a_finished_request_fits_again_from_the_revision_the_run_read(
     ]
     assert report.ok
     assert report.verified == 1
+
+
+@pytest.mark.usefixtures("tagged_fit_registered")
+def test_verify_after_a_tag_import_reports_no_false_differs(ds: Dataset) -> None:
+    recipe = _tagged_fit_recipe()
+    _ = write_tags(ds, _table("a"))
+    submitted = submit_request(ds, recipe)
+    _ = run_pipeline(ds, recipe, request=submitted.request)
+    _ = write_tags(ds, _table("b"))
+    _ = run_pipeline(ds, recipe)
+    plan = plan_pipeline(ds, recipe, request=submitted.request)
+
+    report = verify_plan(ds, plan)
+
+    (run_id,) = {step.run_id for step in plan.steps}
+    assert run_id is not None
+    assert plan.tags_read is not None
+    assert plan.tags_read.revision == 1
+    assert _recorded_revision(ds, run_id) == 2
+    assert [(verdict.step, verdict.status) for verdict in report.steps] == [
+        ("coded", "ok")
+    ]
+    assert report.ok

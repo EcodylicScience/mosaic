@@ -23,6 +23,7 @@ from mosaic.core.pipeline import identity_scheme as identity_scheme_module
 from mosaic.core.pipeline import reconcile_features as reconcile_features_module
 from mosaic.core.params import Params
 from mosaic.core.pipeline.feature_levels import EmitsLevel
+from mosaic.core.pipeline.identity_scheme import write_identity_scheme
 from mosaic.core.pipeline.index import feature_index, feature_index_path
 from mosaic.core.pipeline.run import run_feature
 from mosaic.core.pipeline.types import (
@@ -191,9 +192,9 @@ def old_merged_run(ds: Dataset, *, unjoined: str) -> tuple[Result, JoinConsumer.
     The first run of the step records ``arena`` for each entry whose two inputs
     both hold it. The ``arena`` column of the first input is dropped from the
     entry *unjoined* before the step runs, so that entry joins no summary key.
-    Both cells are then blanked, as a run before the rule left them: the other
-    entry is one the current rule merges differently, and *unjoined* one it
-    merges as the old rule did.
+    Both cells are then blanked and the run root is marked ``"6"``, as a run before
+    the rule left them: the other entry is one the current rule merges differently,
+    and *unjoined* one it merges as the old rule did.
 
     Returns:
         The consumer's result and its inputs, which a fresh :class:`JoinConsumer`
@@ -206,6 +207,7 @@ def old_merged_run(ds: Dataset, *, unjoined: str) -> tuple[Result, JoinConsumer.
     inputs = JoinConsumer.Inputs((alpha, beta))
     result = run_feature(ds, JoinConsumer(inputs))
     assert result.run_id is not None
+    write_identity_scheme(result_run_root(ds, result), "6")
     _ = feature_index(feature_index_path(ds, result.feature)).update_cells(
         result.run_id, {"consumed_summary_join": ""}
     )

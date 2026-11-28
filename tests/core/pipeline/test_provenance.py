@@ -11,13 +11,27 @@ from __future__ import annotations
 
 
 from pathlib import Path
+from typing import ClassVar
 
+import pandas as pd
 import pytest
 
+from mosaic.core.annotations.tag_table import TagTable
 from mosaic.core.dataset import Dataset
+from mosaic.core.pipeline import provenance
+from mosaic.core.pipeline.inventory.params import RunParamsRead
 from mosaic.core.pipeline.provenance import PROVENANCE_COLUMNS, reached_by
+from mosaic.core.typed_attribute import TypedAttributeType
 
-from tests.helpers import CropLike, PlainFeature, converted_source, copy_of
+from tests.helpers import (
+    CropLike,
+    PlainFeature,
+    TagReader,
+    converted_source,
+    copy_of,
+    tag_table,
+    write_tags,
+)
 
 
 def _for(frame, kind: str, name: str):
@@ -301,3 +315,103 @@ class TestLinkedRows:
         assert list(reached["link_id"]) == [f"source-{source.uuid}"]
         assert list(reached["verdict"]) == ["current"]
         assert list(reached_by(source, [("g", "a")], "tracks_raw")["link_id"]) == [""]
+
+
+class _DeclaresNothing(PlainFeature):
+    name = "prov-declares-nothing"
+    accepts_overlap = False
+
+
+class TestTheTagsRoot:
+    """A change to an entry's named tags reaches the runs that declared ``tags``."""
+
+    TYPES: ClassVar[dict[str, TypedAttributeType]] = {
+        "treatment": "categorical",
+        "site": "text",
+    }
+
+    def _tags(self, treatment_a: str = "a", site_a: str = "north") -> TagTable:
+        return tag_table(
+            {
+                ("", "seq_a"): {"treatment": treatment_a, "site": site_a},
+                ("", "seq_b"): {"treatment": "b", "site": "south"},
+            },
+            self.TYPES,
+        )
+
+    def _verdicts(self, reached: pd.DataFrame, name: str) -> dict[str, str]:
+        rows = reached[(reached["kind"] == "features") & (reached["name"] == name)]
+        return dict(zip(rows["sequence"], rows["verdict"], strict=True))
+
+    def test_a_reader_reads_current_before_an_edit_and_drifted_after_it(
+        self, scenario_dataset: Dataset
+    ) -> None:
+        from mosaic.core.pipeline.run import run_feature
+
+        ds = scenario_dataset
+        _ = write_tags(ds, self._tags())
+        _ = run_feature(ds, TagReader())
+        entries = [("", "seq_a"), ("", "seq_b")]
+
+        before = reached_by(ds, entries, "tags")
+        _ = write_tags(ds, self._tags(treatment_a="edited"))
+        after = reached_by(ds, entries, "tags")
+
+        name = "prov-tag-reader__from__tracks"
+        assert self._verdicts(before, name) == {"seq_a": "current", "seq_b": "current"}
+        assert self._verdicts(after, name) == {"seq_a": "drifted", "seq_b": "current"}
+        assert set(after["via"]) == {"direct"}
+
+    def test_an_edit_of_an_unnamed_tag_leaves_every_row_current(
+        self, scenario_dataset: Dataset
+    ) -> None:
+        from mosaic.core.pipeline.run import run_feature
+
+        ds = scenario_dataset
+        _ = write_tags(ds, self._tags())
+        _ = run_feature(ds, TagReader())
+
+        _ = write_tags(ds, self._tags(site_a="elsewhere"))
+
+        reached = reached_by(ds, [("", "seq_a")], "tags")
+        assert set(reached["verdict"]) == {"current"}
+
+    def test_a_feature_that_declares_no_tags_is_not_reached(
+        self, scenario_dataset: Dataset
+    ) -> None:
+        from mosaic.core.pipeline.run import run_feature
+
+        ds = scenario_dataset
+        _ = write_tags(ds, self._tags())
+        _ = run_feature(ds, _DeclaresNothing())
+
+        reached = reached_by(ds, [("", "seq_a")], "tags")
+
+        assert reached.empty
+
+    def test_each_runs_params_are_read_once(
+        self, scenario_dataset: Dataset, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from mosaic.core.pipeline.run import run_feature
+
+        ds = scenario_dataset
+        _ = write_tags(ds, self._tags())
+        runs = [
+            run_feature(ds, TagReader(("treatment",))),
+            run_feature(ds, TagReader(("site",))),
+        ]
+        read: list[tuple[str, str]] = []
+        real = provenance.read_linked_run_params
+
+        def counted(ds: Dataset, storage: str, run_id: str) -> RunParamsRead:
+            read.append((storage, run_id))
+            return real(ds, storage, run_id)
+
+        monkeypatch.setattr(provenance, "read_linked_run_params", counted)
+
+        reached = reached_by(ds, [("", "seq_a"), ("", "seq_b")], "tags")
+
+        assert len(reached) == 4
+        assert sorted(read) == sorted(
+            ("prov-tag-reader__from__tracks", result.run_id or "") for result in runs
+        )
