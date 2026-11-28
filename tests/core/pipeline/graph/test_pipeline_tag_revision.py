@@ -1133,3 +1133,60 @@ def test_a_tag_named_like_a_written_column_is_one_problem_of_the_table_check(
     found = [problem for problem in plan.problems if problem.step == "tags"]
     assert [problem.where for problem in found] == ["params.fields"]
     assert "'id'" in found[0].message
+
+
+def _tagged_summary_recipe() -> Recipe:
+    return Recipe.model_validate(
+        {
+            "schema_version": 1,
+            "name": "tagged summary",
+            "steps": [
+                {
+                    "id": "recording",
+                    "type": "feature",
+                    "feature": "sequence-aggregate",
+                    "inputs": ["tracks"],
+                    "params": {"columns": ["X"], "aggs": ["mean"]},
+                },
+                {
+                    "id": "tags",
+                    "type": "feature",
+                    "feature": "sequence-tag-columns",
+                    "inputs": [{"step": "recording"}],
+                    "params": {"fields": ["treatment"]},
+                },
+            ],
+        }
+    )
+
+
+def _tagged_rows(dataset: Dataset, run_id: str, sequence: str) -> pd.DataFrame:
+    found = list(
+        Path(dataset.get_root("features")).glob(f"*/{run_id}/{sequence}.parquet")
+    )
+    assert len(found) == 1, f"{sequence} of run {run_id}: {found}"
+    return pd.read_parquet(found[0])
+
+
+def test_tags_over_a_recording_summary_write_one_row_per_entry_under_one_id(
+    ds: Dataset, tmp_path: Path
+) -> None:
+    recipe = _tagged_summary_recipe()
+    _ = write_tags(ds, _table("a"))
+    other = _other_dataset(tmp_path, _table("a"))
+    assert other.uuid != ds.uuid
+
+    plans = [plan_pipeline(dataset, recipe) for dataset in (ds, other)]
+    runs = [run_pipeline(dataset, recipe) for dataset in (ds, other)]
+
+    assert None not in _run_ids(plans[0]).values()
+    assert _run_ids(plans[0]) == _run_ids(plans[1])
+    for dataset, run in zip((ds, other), runs, strict=True):
+        assert {outcome.step_id: outcome.run_id for outcome in run.outcomes} == (
+            _run_ids(plans[0])
+        )
+        for _group, sequence in ENTRIES:
+            rows = _tagged_rows(dataset, plans[0].step("tags").run_id or "", sequence)
+            assert len(rows) == 1
+            assert rows["treatment"].tolist() == ["a"]
+            assert rows["sequence"].tolist() == [sequence]

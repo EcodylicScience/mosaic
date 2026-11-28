@@ -8,18 +8,54 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
-## Unreleased: entry-key join
+## Unreleased: entry-key join and tag identity
 
-No run id moves, no feature `version` changes, and `FEATURE_IDENTITY_SCHEME` stays at
-`"6"`. A step whose inputs both have `bin_start`, `bin_end` or `arena` joins on them:
-its output has no `<key>__<n>` copy of the key, and rows whose keys differ between the
-inputs do not match. Each entry records the keys it joined (`consumed_summary_join`).
-Run `mosaic reconcile --apply`: it marks each entry written before this release that
-the new rule merges differently, and status then reports its step as due. A run
-recomputes such an entry once in any case, and status reports the run as reconcile
-pending until reconcile has run. A joined summary key that is empty (NaN) on a side
-refuses the merge. The marks and the pending note appear once the identity scheme
-reaches `"7"`, and are inert before it.
+`FEATURE_IDENTITY_SCHEME` is `"7"`, and each new run root records it. The first read of
+each dataset after the upgrade rebuilds its inventory cache. Run
+`mosaic reconcile --apply` once. It refreshes the marker of every feature run whose id
+it confirms and marks each entry written before this release that the entry-key join
+merges differently. Status then reports the step of a marked entry as due.
+
+A step whose inputs both have `bin_start`, `bin_end` or `arena` joins on them: its
+output has no `<key>__<n>` copy of the key, and rows whose keys differ between the
+inputs do not match. Each entry records the keys it joined (`consumed_summary_join`). A
+run recomputes an entry that the new rule merges differently once in any case. A rerun
+of an older multi-input run, of some entries or all, leaves its marker below `"7"`.
+Reconcile then still marks the entries outside the rerun, and the reconcile pending note
+that status prints stays until `mosaic reconcile` writes the marks. A joined summary key
+that is empty (NaN) on a side refuses the merge.
+
+Every `sequence-tag-columns` run id and each run downstream of one moves. The feature is
+at version `0.2`, and its tag term digests the definitions of the named tags (each name
+and its type) without the saving dataset's `origin_uuid`. `_label_revisions` hashes the
+sorted `[key, digest]` pairs of the label series revisions read, with no origin. Two
+datasets that hold the same tag definitions mint one run id. Each such run computes once
+under its new id, and the old run roots stay until a cleanup removes them.
+`mosaic reconcile` reports such a run as `identity_shift_recompute`, with the reason
+that its tag term was digested over the tag values, and moves neither it nor the runs
+that read it.
+
+The output of `sequence-tag-columns` over tracks is unchanged where the tracks have no
+`arena`. The step reads any input, a `sequence-aggregate` summary or a pair table as
+well as tracks, and copies the input's `frame`, `time`, `group`, `sequence`, `id`,
+`id1`, `id2`, `perspective`, `arena`, `bin_start` and `bin_end` where it has them. The
+output gains `arena` over tracks that have it. Over an input without `id`, a summary for
+example, it has no `id` column. A plan refuses a field named like a key column that the
+input guarantees, such as a tag called `arena` over tracks with `arena`, and cautions
+where the input may have it. The run fails each entry whose input has such a column.
+Rename the field in `field_renames`.
+
+A tag value is not part of any run id. Each entry's row records the digest of its values
+of the named tags (the `tags` composition of `consumed_composition`), and `params.json`
+records the named tags and the revision read under `_scope.tag_read`. A tag edit
+recomputes only the entries whose values of the named tags changed, compared with the
+latest revision of the dataset that saved the tags the run read, and the entries that
+read them downstream. Status and a plan report those entries as drifted, and a fit that
+read them is fitted again. Changing the type of a named tag moves the run id. A feature
+that reads tags declares `tags` in `consumed_roots`, and a plan refuses one that does
+not. `mosaic pipeline verify` skips a fit whose tag values changed until the step runs
+again, then refits it from the revision its run recorded, and a tag import does not make
+it report a difference (`test_verify_after_a_tag_import_reports_no_false_differs`).
 
 Joins that are legal:
 

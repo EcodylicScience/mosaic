@@ -765,9 +765,9 @@ mosaic sequence-tags list -m dataset.yaml
 
 `import` writes the whole table as the next revision under `labels_raw/tags/dataset/`,
 and `list` shows each tag with its type, its values and how many entries hold each. Edit
-the CSV and import it again to change the tags. At the next submit, a step recomputes
-when a tag it names changed or the table lists other sequences, and every other step
-keeps its run.
+the CSV and import it again to change the tags. At the next run, a step recomputes the
+entries whose values of the tags it names changed, and every other entry and step keeps
+its run.
 
 **The key.** One column names each row's entries. Without `--key`, the header holds
 exactly one of these forms, and a header that holds two is refused, naming them:

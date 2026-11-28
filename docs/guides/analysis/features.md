@@ -216,16 +216,23 @@ other, `quantile_method` other than `linear` needs `quantile`, and two quantiles
 give one text are refused.
 
 **Tags.** `sequence-tag-columns` attaches a sequence's tags to each row of its input,
-the same value on every row of the sequence, whatever the row's id. It reads tracks with
-or without tracklets. `fields` names the tags to attach, each one a tag of the dataset's
-[sequence tags](../../dataset.md#sequence-tags), and `field_renames` maps a tag's name
-to the column that carries it. A column takes its tag's type: a `label` is a boolean
-that is false where unassigned, and any other unassigned value, like every value of a
-sequence the tag table lacks, is null. A plan refuses a field that is not a tag of the
-table, a column named like one the step writes (`group`, `sequence`, `id`, `frame`,
-`time`), including by a rename, and two fields that would write one column. The step
-writes only those columns and the tags, so a later step that also needs positions takes
-`tracks` first and the tag step second:
+the same value on every row of the sequence, whatever the row's id. It reads any input:
+tracks with or without tracklets, or the table of another step, such as a
+`sequence-aggregate` summary (one row per sequence) or a pair table. It copies the
+input's key columns where the input has them (`frame`, `time`, `group`, `sequence`,
+`id`, `id1`, `id2`, `perspective`, `arena`, `bin_start`, `bin_end`). A tagged summary
+joins back to the summary it came from. `fields` names the tags to attach, each one a
+tag of the dataset's [sequence tags](../../dataset.md#sequence-tags), and
+`field_renames` maps a tag's name to the column that carries it. A column takes its
+tag's type: a `label` is a boolean that is false where unassigned, and any other
+unassigned value, like every value of a sequence the tag table lacks, is null. A plan
+refuses a field that is not a tag of the table, a column named like one the step writes
+(`group`, `sequence`, `id`, `frame`, `time`) or like a key column that its input always
+has, including by a rename, and two fields that would write one column. It cautions
+where the input may have the key column, and the run then fails each entry whose input
+has it. Rename such a field in `field_renames`. The step writes only the input's keys
+and the tags. A later step that also needs positions takes `tracks` first and the tag
+step second:
 
 ```json
 {"id": "sex", "type": "feature", "feature": "sequence-tag-columns",
@@ -236,7 +243,10 @@ writes only those columns and the tags, so a later step that also needs position
 
 The motion metrics are then computed per frame for each value of `sex`.
 
-Changing a tag recomputes the steps that name it, and every other step keeps its run.
+Editing a tag recomputes the entries whose values of the named tags changed, and the
+steps that read them. The step's run id stays, and every other entry and step keeps its
+run. Changing the type of a named tag gives the step a new run id. Importing the same
+values again leaves every entry as it is.
 
 **Responses to events.** `event-response` measures a value, by default the speed of
 `speed-angvel`, around each onset, one row per individual and event: the baseline mean

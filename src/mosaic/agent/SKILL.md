@@ -324,8 +324,9 @@ A dataset is a directory with `dataset.yaml` and named roots
   `--replace` also removes the tags that the CSV does not name, and asks the user
   through MCP. A dataset that mosaic-api manages, or whose tags came from one of its
   projects or from another dataset, refuses the import: edit the tags there. After an
-  import, `mosaic pipeline verify` reports the tag-reading step of a finished request as
-  having no complete run, because it checks the latest table. Submit the recipe again.
+  import, a tag-reading step is due again for the entries whose values of its named
+  tags changed. Run the recipe again. `mosaic pipeline verify` skips a fit that is due
+  again until the step runs, and then refits it from the table revision its run read.
   https://ecodylicscience.github.io/mosaic/dataset/#sequence-tags
 - To select entries by tag, give `--tag NAME=VALUE` (repeatable, `--tag NAME` for a
   `label`; excludes `--entry`; with `--group` it keeps the selected entries of those
@@ -1219,8 +1220,14 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
   `keep_columns`, and list `"tracks"` after the feature's output among the inputs for a
   label of the tracks table (a pair-level feature cannot take it). A tag of the
   dataset's sequence tags reaches the rows through a `sequence-tag-columns` step whose
-  `fields` name it, listed among the inputs. A later step then splits by it with
-  `subgroup_col`, or keeps it with `keep_columns`
+  `fields` name it, listed among the inputs. The step reads any input, a summary or a
+  pair table as well as tracks, and copies the input's key columns (`frame`, `time`,
+  `group`, `sequence`, `id`, `id1`, `id2`, `perspective`, `arena`, `bin_start`,
+  `bin_end`) where it has them. A plan refuses a field named like a key column that
+  its input always has, and cautions where it may have one, and the run then fails each
+  entry whose input has it. Rename it in `field_renames`. A tag edit recomputes the
+  entries whose named tags changed and the steps that read them. A later step splits by
+  the tag with `subgroup_col`, or keeps it with `keep_columns`
   (https://ecodylicscience.github.io/mosaic/guides/analysis/features/#what-the-library-holds).
   Then call `summarize_run` in Python, `mosaic summarize --json`, or `preview_output`
   with `mode: "summary"`, with `by`, `where` and `tests`. It refuses a run of one row
