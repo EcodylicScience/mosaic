@@ -70,6 +70,7 @@ from .wire import (
 __all__ = [
     "ColumnSet",
     "UNKNOWN_COLUMNS",
+    "copied_columns",
     "declared_vocabulary",
     "may_share_summary_key",
     "measured_columns",
@@ -419,6 +420,21 @@ def _presence_outcomes(
     if count > 1 and len(named.columns) == count and not named.prefixes:
         return each, whole
     return [whole] * count, whole
+
+
+def copied_columns(provides: Provides, values: ParamValues) -> tuple[str, ...]:
+    """The columns that *provides* copies from the merged input when it has them.
+
+    These are the entries that :func:`~mosaic.core.pipeline.column_contract.kept`
+    declares: a conditional entry that is present exactly when its input has the
+    column.
+    """
+    return tuple(
+        column
+        for conditional in provides.conditional
+        if conditional.when_present == conditional.column
+        for column in resolve_names(conditional.column, values).columns
+    )
 
 
 def _conditional_outcomes(

@@ -655,6 +655,14 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   its table for each entry is empty. Validation refuses it as an input
   (`_empty_input_problems`, `test_pipeline_validate.py`), and so does `run_feature`
   before the fit (`InputWritesNoColumns`, `test_pipeline_run.py`).
+- `_tag_key_problems` (`validate.py`) checks a step that reads tags (`ReadsTags`) against
+  its merged input: a field whose output column is one that `provides` copies
+  (`copied_columns`, the `kept` entries) and outside `TagRead.writes` is a problem where
+  the input guarantees the column, also over an unbounded set, and a caution where it may
+  have it, and nothing for an unbounded set that does not guarantee it. `apply` refuses
+  the same names at run time. A name in `writes` is left to `tag_read_problems`, and a
+  definition under a `load=False` scope has no `tag_read`
+  (`test_pipeline_tag_revision.py`).
 - `providers_of` (`columns.py`) names the inputs that would supply a missing column,
   for `input_candidates` and the problem message. It leaves out an input the step
   cannot read (`can_connect`), and a feature whose `Declaration.track_spaces` is

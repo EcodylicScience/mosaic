@@ -9,6 +9,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
+from mosaic.behavior.feature_library.sequence_tag_columns import SequenceTagColumns
 from mosaic.core.annotations.tag_table import (
     TagRead,
     TagTable,
@@ -23,6 +24,7 @@ from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline.graph import (
     IdentityUnresolved,
     CleanupPolicy,
+    ColumnSet,
     Plan,
     PlanChanged,
     Problem,
@@ -30,12 +32,14 @@ from mosaic.core.pipeline.graph import (
     RecipeRefused,
     Request,
     build_step_feature,
+    check_recipe,
     plan_fingerprint,
     plan_pipeline,
     plan_with_cleanup,
     request_path,
     run_pipeline,
     submit_request,
+    validation_report,
 )
 from mosaic.core.pipeline.graph import request as request_module
 from mosaic.core.pipeline.graph import step as step_module
@@ -982,3 +986,150 @@ def test_verify_after_a_tag_import_reports_no_false_differs(ds: Dataset) -> None
         ("coded", "ok")
     ]
     assert report.ok
+
+
+def _collision(name: str, column: str) -> str:
+    return (
+        f"'{name}' writes the column '{column}', which the input has as a key; "
+        "rename it"
+    )
+
+
+def _tracks_with(*keys: str) -> ColumnSet:
+    """Measured tracks whose every table holds the key columns *keys*."""
+    columns = frozenset({"frame", "time", "id", *keys})
+    return ColumnSet(guaranteed=columns, possible=columns)
+
+
+def _key_recipe(
+    *fields: str,
+    renames: dict[str, str] | None = None,
+    after: dict[str, object] | None = None,
+    beside_tracks: bool = False,
+) -> Recipe:
+    """A tag step over *after*, a step it reads, or over the tracks.
+
+    With *beside_tracks* the step reads the tracks and *after*, in that order.
+    """
+    params: dict[str, object] = {"fields": list(fields)}
+    if renames is not None:
+        params["field_renames"] = renames
+    steps: list[dict[str, object]] = []
+    sources: list[object] = ["tracks"]
+    if after is not None:
+        steps.append({"id": "source", "type": "feature", **after})
+        sources = (
+            [*sources, {"step": "source"}] if beside_tracks else [{"step": "source"}]
+        )
+    steps.append(
+        {
+            "id": "tags",
+            "type": "feature",
+            "feature": "sequence-tag-columns",
+            "inputs": sources,
+            "params": params,
+        }
+    )
+    return Recipe.model_validate({"schema_version": 1, "name": "keyed", "steps": steps})
+
+
+_BINNED: dict[str, object] = {
+    "feature": "sequence-aggregate",
+    "inputs": ["tracks"],
+    "params": {"columns": ["X"], "bin_s": 60.0},
+}
+
+_TRACKS_WITH_ARENA = _tracks_with("arena")
+
+
+def test_a_tag_named_like_a_key_of_measured_tracks_is_a_problem() -> None:
+    problems = check_recipe(_key_recipe("arena"), tracks={"tags": _TRACKS_WITH_ARENA})
+
+    assert problems == (Problem("tags", "params.fields", _collision("arena", "arena")),)
+
+
+@pytest.mark.parametrize(
+    "column", ["id1", "id2", "perspective", "arena", "bin_start", "bin_end"]
+)
+def test_the_plan_and_apply_refuse_the_same_key_columns(column: str) -> None:
+    problems = check_recipe(
+        _key_recipe("treatment", renames={"treatment": column}),
+        tracks={"tags": _tracks_with(column)},
+    )
+    rows = pd.DataFrame(
+        {"group": [""], "sequence": ["seq_a"], "frame": [1], "id": [1], column: [1]}
+    )
+    feature = SequenceTagColumns(
+        params={"fields": ["treatment"], "field_renames": {"treatment": column}}
+    )
+
+    with pytest.raises(ValueError, match="which the input has as a key") as refused:
+        _ = feature.apply(rows)
+
+    assert [problem.message for problem in problems] == [
+        _collision("treatment", column)
+    ]
+    assert _collision("treatment", column) in str(refused.value)
+
+
+def test_a_renamed_tag_named_like_a_key_of_a_binned_summary_is_a_problem() -> None:
+    recipe = _key_recipe("treatment", renames={"treatment": "bin_start"}, after=_BINNED)
+
+    assert check_recipe(recipe) == (
+        Problem(
+            "tags",
+            "params.field_renames",
+            _collision("treatment", "bin_start"),
+        ),
+    )
+
+
+def test_a_tag_named_like_a_key_that_the_tracks_may_have_is_a_caution() -> None:
+    report = validation_report(_key_recipe("arena").model_dump(mode="json"))
+
+    assert report.problems == ()
+    assert [(c.step, c.where, c.message) for c in report.cautions] == [
+        ("tags", "params.fields", _collision("arena", "arena"))
+    ]
+
+
+def test_a_tag_named_like_a_key_of_an_undeclared_producer_is_silent() -> None:
+    recipe = _key_recipe(
+        "arena", after={"feature": TaggedFit.name, "inputs": ["tracks"]}
+    )
+    with registered_features(TaggedFit):
+        problems = check_recipe(recipe)
+        report = validation_report(recipe.model_dump(mode="json"))
+
+    assert problems == ()
+    assert report.cautions == ()
+
+
+def test_a_key_that_the_tracks_guarantee_is_a_problem_beside_an_undeclared_producer() -> (
+    None
+):
+    recipe = _key_recipe(
+        "arena",
+        after={"feature": TaggedFit.name, "inputs": ["tracks"]},
+        beside_tracks=True,
+    )
+    with registered_features(TaggedFit):
+        problems = check_recipe(recipe, tracks={"tags": _TRACKS_WITH_ARENA})
+
+    assert problems == (Problem("tags", "params.fields", _collision("arena", "arena")),)
+
+
+def test_a_tag_named_like_a_written_column_is_one_problem_of_the_table_check(
+    ds: Dataset,
+) -> None:
+    named_id = tag_table(
+        {entry: {"id": "x", "treatment": "a"} for entry in ENTRIES},
+        {"id": "text", "treatment": "categorical"},
+    )
+    _ = write_tags(ds, named_id)
+
+    plan = plan_pipeline(ds, _key_recipe("treatment", "id"), refuse=False)
+
+    found = [problem for problem in plan.problems if problem.step == "tags"]
+    assert [problem.where for problem in found] == ["params.fields"]
+    assert "'id'" in found[0].message

@@ -88,6 +88,7 @@ from ..run import (
 from .columns import (
     UNKNOWN_COLUMNS,
     ColumnSet,
+    copied_columns,
     merged_input,
     names_wire,
     need_status,
@@ -160,6 +161,7 @@ from ..definitions.store import (
 from ..preprocess_layout import PREPROCESS_KIND
 from mosaic.core.pipeline.label_controls import LABEL_CONTROL_FIELDS
 from mosaic.core.pipeline.types import ArtifactSpec, DefinitionModel
+from mosaic.core.pipeline.types.feature import ReadsTags
 from mosaic.core.pipeline.types.data_config import (
     ALIGN_COLS,
     COLUMNS,
@@ -628,6 +630,7 @@ def _check_step(step: Step, recipe: Recipe, walk: _Walk) -> list[Problem]:
                 if key != OVERWRITE_PARAM
             },
         )
+    feature: Feature | None = None
     try:
         if isinstance(step, FeatureStepSpec):
             feature = build_step_feature(spec)
@@ -670,6 +673,8 @@ def _check_step(step: Step, recipe: Recipe, walk: _Walk) -> list[Problem]:
         # cannot feed this step. The columns they lack would restate it.
         checked = edge is None and not empty_inputs
         problems.extend(_column_problems(step, declared, built, walk, checked=checked))
+        if feature is not None:
+            problems.extend(_tag_key_problems(step, feature, declared, walk))
 
     walk.record(
         step,
@@ -786,6 +791,46 @@ def _column_problems(
             "not declare its columns, or a params value does not name a column"
         )
         walk.cautions.append(Problem(step.id, "inputs", message))
+    return problems
+
+
+def _tag_key_problems(
+    step: FeatureStepSpec, feature: Feature, declared: Declaration, walk: _Walk
+) -> list[Problem]:
+    """The fields of a tag-reading step that write a key column of its input.
+
+    A step that copies the input's key columns (``kept`` in its ``provides``)
+    and writes a tag as a column of the same name has two columns by one name,
+    and ``apply`` refuses it. A name in ``TagRead.writes`` is left to
+    :func:`~mosaic.core.pipeline.tag_reads.tag_read_problems`. For the others,
+    a column the merged input guarantees is a problem, also where the set is
+    unbounded, since a guaranteed column is there whatever else the input
+    holds. A column it only may have is a caution, and nothing is said where
+    the set is unbounded. A definition under a ``load=False`` scope has no
+    ``tag_read`` and is left to ``apply``.
+    """
+    if declared.provides is None or not isinstance(feature, ReadsTags):
+        return []
+    read = feature.tag_read()
+    copied = set(copied_columns(declared.provides, walk.values.get(step.id, {}))) - set(
+        read.writes
+    )
+    merged = walk.merged_columns(step)
+    renamed = dict(read.renames)
+    problems: list[Problem] = []
+    for name in dict.fromkeys(read.sequence_tags):
+        column = renamed.get(name, name)
+        if column not in copied:
+            continue
+        where = "params.field_renames" if name in renamed else "params.fields"
+        message = (
+            f"'{name}' writes the column '{column}', which the input has as a "
+            "key; rename it"
+        )
+        if column in merged.guaranteed:
+            problems.append(Problem(step.id, where, message))
+        elif not merged.unbounded and merged.admits(column):
+            walk.cautions.append(Problem(step.id, where, message))
     return problems
 
 
