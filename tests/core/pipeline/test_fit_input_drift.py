@@ -66,6 +66,7 @@ from mosaic.core.pipeline.types import (
     Result,
 )
 from mosaic.core.scope import Scope
+from mosaic.core.typed_attribute import TypedAttributeValue
 from mosaic.runlog import read_run_progress, run_log_dir
 from tests.helpers import (
     CONVERT_LABELS_STEP,
@@ -2132,3 +2133,111 @@ def test_a_pinned_fit_records_the_tag_digest_of_a_training_entry_outside_its_sco
     assert drift is not None
     assert drift.moved == ()
     assert not drift.drifted
+
+
+class _UnpinnedTagFitter(FittingFeature):
+    """A fit over no recorded entries that reads the ``treatment`` tag of each entry."""
+
+    name = "fit-unpinned-tag-fitter"
+    fits = True
+    consumed_roots: tuple[str, ...] = ("tags",)
+
+    def tag_read(self) -> TagRead:
+        return TagRead(sequence_tags=("treatment",), writes=frozenset())
+
+
+def test_a_fit_over_no_recorded_entries_records_the_digest_of_every_tagged_entry(
+    tracked: Dataset,
+) -> None:
+    table = _treatments()
+    _ = write_tags(tracked, table)
+
+    fitted = run_feature(tracked, _UnpinnedTagFitter(FitControl()), track=False)
+
+    assert {
+        (item.group, item.sequence): item.cells.roots
+        for item in _record(tracked, fitted).inputs or ()
+    } == _tag_digests(table)
+    drift = _drift(tracked, fitted)
+    assert drift is not None
+    assert not drift.drifted
+
+
+def test_a_fit_over_no_recorded_entries_is_fitted_again_after_an_edit_of_a_tag_it_read(
+    tracked: Dataset,
+) -> None:
+    control = FitControl()
+    _ = write_tags(tracked, _treatments())
+    fitted = run_feature(tracked, _UnpinnedTagFitter(control), track=False)
+    assert control.fits == 1
+
+    _ = write_tags(tracked, _treatments(first="edited"))
+
+    drift = _drift(tracked, fitted)
+    assert drift is not None
+    assert drift.moved == (("", "seq_a"),)
+    assert drift.drifted
+    again = run_feature(tracked, _UnpinnedTagFitter(control), track=False)
+    assert again.run_id == fitted.run_id
+    assert control.fits == 2
+    settled = _drift(tracked, again)
+    assert settled is not None
+    assert not settled.drifted
+
+
+def test_a_fit_over_no_recorded_entries_is_served_after_an_edit_of_a_tag_it_did_not_read(
+    tracked: Dataset,
+) -> None:
+    control = FitControl()
+    _ = write_tags(tracked, _treatments())
+    fitted = run_feature(tracked, _UnpinnedTagFitter(control), track=False)
+
+    _ = write_tags(tracked, _treatments(site="elsewhere"))
+    again = run_feature(tracked, _UnpinnedTagFitter(control), track=False)
+
+    assert again.run_id == fitted.run_id
+    assert again.cache_hit is True
+    assert control.fits == 1
+
+
+def _first_tagged(*, second: str | None = None) -> TagTable:
+    """A table that tags ``seq_a`` and, given *second*, ``seq_b`` too."""
+    tagged: dict[Entry, dict[str, TypedAttributeValue]] = {
+        ("", "seq_a"): {"treatment": "a"}
+    }
+    if second is not None:
+        tagged[("", "seq_b")] = {"treatment": second}
+    return tag_table(tagged, {"treatment": "categorical"})
+
+
+def test_a_fit_over_no_recorded_entries_records_the_cell_of_a_fitted_entry_without_tags(
+    tracked: Dataset,
+) -> None:
+    table = _first_tagged()
+    _ = write_tags(tracked, table)
+
+    fitted = run_feature(tracked, _UnpinnedTagFitter(FitControl()), track=False)
+
+    assert {
+        (item.group, item.sequence): item.cells.roots
+        for item in _record(tracked, fitted).inputs or ()
+    } == _tag_digests(table)
+
+
+def test_a_fit_over_no_recorded_entries_is_fitted_again_when_a_fitted_entry_gains_a_first_tag(
+    tracked: Dataset,
+) -> None:
+    control = FitControl()
+    _ = write_tags(tracked, _first_tagged())
+    fitted = run_feature(tracked, _UnpinnedTagFitter(control), track=False)
+    assert control.fits == 1
+
+    _ = write_tags(tracked, _first_tagged(second="b"))
+
+    drift = _drift(tracked, fitted)
+    assert drift is not None
+    assert drift.moved == (("", "seq_b"),)
+    assert drift.drifted
+    again = run_feature(tracked, _UnpinnedTagFitter(control), track=False)
+    assert again.run_id == fitted.run_id
+    assert control.fits == 2

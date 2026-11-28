@@ -11,6 +11,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from mosaic.behavior.feature_library.helpers import identity_columns
 from mosaic.behavior.feature_library.id_tag_columns import IdTagColumns
 from mosaic.core.dataset import Dataset
 
@@ -108,3 +109,33 @@ def test_a_csv_authored_file_attaches_as_before(tmp_path: Path) -> None:
     assert out["cohort"].tolist() == [7, 8]
     assert out["genotype"].tolist() == ["WT", "KO"]
     assert out["weight"].tolist() == [2.5, 3.75]
+
+
+def _tracks() -> pd.DataFrame:
+    """Two frames of each of three ids, with a column the feature does not carry."""
+    rows = [
+        {
+            "frame": frame,
+            "time": frame / 30.0,
+            "id": identity,
+            "group": "g",
+            "sequence": "s",
+            "X": float(frame + identity),
+        }
+        for frame in range(2)
+        for identity in (0, 1, 2)
+    ]
+    return pd.DataFrame(rows)
+
+
+def test_the_identity_columns_copy_what_the_input_has_and_fill_the_rest() -> None:
+    tracks = _tracks()
+
+    kept = identity_columns(tracks)
+    filled = identity_columns(tracks[["frame", "X"]])
+
+    assert list(kept.columns) == ["frame", "time", "group", "sequence", "id"]
+    pd.testing.assert_frame_equal(kept, tracks[list(kept.columns)])
+    assert list(filled.columns) == ["frame", "group", "sequence", "id"]
+    assert filled["group"].tolist() == [""] * 6
+    assert filled["id"].isna().all()

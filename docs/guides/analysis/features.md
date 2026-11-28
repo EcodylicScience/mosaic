@@ -229,10 +229,10 @@ unassigned value, like every value of a sequence the tag table lacks, is null. A
 refuses a field that is not a tag of the table, a column named like one the step writes
 (`group`, `sequence`, `id`, `frame`, `time`) or like a key column that its input always
 has, including by a rename, and two fields that would write one column. It cautions
-where the input may have the key column, and the run then fails each entry whose input
-has it. Rename such a field in `field_renames`. The step writes only the input's keys
-and the tags. A later step that also needs positions takes `tracks` first and the tag
-step second:
+where a declared input may have the key column, and the run then fails each entry whose
+input has it. Rename such a field in `field_renames`. The step writes only the input's
+keys and the tags. A later step that also needs positions takes `tracks` first and the
+tag step second:
 
 ```json
 {"id": "sex", "type": "feature", "feature": "sequence-tag-columns",

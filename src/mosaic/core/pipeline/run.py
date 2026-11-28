@@ -385,9 +385,12 @@ def _fit_input_record(
     Called after ``load_state`` asked for a fit and before ``fit``. A fit
     pinned to its training set reads the entries it reports
     (:func:`~.fit_scope.reported_fit_entries`), a scope-dependent run its
-    resolved scope, and any other fit no entry: it fits from the fits it pins,
-    whose states the record's ``via`` carries. An entry the run's inputs no
-    longer hold is left out.
+    resolved scope, and any other fit that reads tags every entry the tag table
+    holds and every entry the run resolved, so an edit of a tagged entry and a
+    first tag on an entry fitted without one each make it due a refit. An entry
+    with no tags records the digest of no values. A fit that reads no tags
+    records no entry: it fits from the fits it pins, whose states the record's
+    ``via`` carries. An entry the run's inputs no longer hold is left out.
 
     Args:
         ds: The dataset the run belongs to.
@@ -409,14 +412,21 @@ def _fit_input_record(
     """
     if run_params_now is None:
         return None
+    read = None if tags is None else _tag_composition_read(feature, tags)
     reported = reported_fit_entries(feature)
     if reported is not None:
         entries = reported
     elif feature.scope_dependent:
         entries = tuple(sorted(resolved.entries))
+    elif tags is not None and read is not None:
+        entries = tuple(
+            sorted(
+                {(item.group, item.sequence) for item in tags.table.sequences}
+                | set(resolved.entries)
+            )
+        )
     else:
         entries = ()
-    read = None if tags is None else _tag_composition_read(feature, tags)
     cells, held = current_entry_cells(
         DriftReads(ds),
         run_params_now,

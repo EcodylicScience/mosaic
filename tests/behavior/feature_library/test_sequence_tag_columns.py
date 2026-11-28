@@ -9,7 +9,6 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from mosaic.behavior.feature_library.helpers import identity_columns
 from mosaic.behavior.feature_library.sequence_aggregate import SequenceAggregate
 from mosaic.behavior.feature_library.sequence_tag_columns import SequenceTagColumns
 from mosaic.core.annotations.tag_table import TagRead, TagTable
@@ -678,16 +677,3 @@ def test_a_plan_over_tracks_without_tracklets_raises_no_ids_problem(
     plan = plan_pipeline(dataset, recipe)
 
     assert not [problem for problem in plan.problems if problem.where == "inputs"]
-
-
-def test_the_identity_columns_copy_what_the_input_has_and_fill_the_rest() -> None:
-    tracks = _tracks(PRESENT)
-
-    kept = identity_columns(tracks)
-    filled = identity_columns(tracks[["frame", "X"]])
-
-    assert list(kept.columns) == ["frame", "time", "group", "sequence", "id"]
-    pd.testing.assert_frame_equal(kept, tracks[list(kept.columns)])
-    assert list(filled.columns) == ["frame", "group", "sequence", "id"]
-    assert filled["group"].tolist() == [""] * 6
-    assert filled["id"].isna().all()

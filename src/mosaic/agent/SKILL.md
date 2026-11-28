@@ -1223,11 +1223,11 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
   `fields` name it, listed among the inputs. The step reads any input, a summary or a
   pair table as well as tracks, and copies the input's key columns (`frame`, `time`,
   `group`, `sequence`, `id`, `id1`, `id2`, `perspective`, `arena`, `bin_start`,
-  `bin_end`) where it has them. A plan refuses a field named like a key column that
-  its input always has, and cautions where it may have one, and the run then fails each
-  entry whose input has it. Rename it in `field_renames`. A tag edit recomputes the
-  entries whose named tags changed and the steps that read them. A later step splits by
-  the tag with `subgroup_col`, or keeps it with `keep_columns`
+  `bin_end`) where it has them. A plan refuses a field named like a key column that its
+  input always has, and cautions where a declared input may have one, and the run then
+  fails each entry whose input has it. Rename it in `field_renames`. A tag edit
+  recomputes the entries whose named tags changed and the steps that read them. A later
+  step splits by the tag with `subgroup_col`, or keeps it with `keep_columns`
   (https://ecodylicscience.github.io/mosaic/guides/analysis/features/#what-the-library-holds).
   Then call `summarize_run` in Python, `mosaic summarize --json`, or `preview_output`
   with `mode: "summary"`, with `by`, `where` and `tests`. It refuses a run of one row

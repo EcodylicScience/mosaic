@@ -312,16 +312,18 @@ are in `graph/CLAUDE.md`.
   records `_fit_references`. None of them is hashed. `records_fit_inputs`
   (`fit_scope.py`) is true for an instance whose `fits` or `scope_dependent` is true,
   and only those runs are compared. A fit pinned by `fit_set_pinned_by` records the
-  entries its `fitted_entries` names, a scope-dependent run its resolved scope, and a
-  fit from its pinned artifacts alone none, since the digests on `via` record its
-  change. `fit_drift` (`index.py`) reports `moved` entries (a cell differs under
-  `cached_entry_disposition`), `dropped` training entries missing from the run's inputs,
-  for a fit pinned by `fit_set_pinned_by` only, and `refitted` fields (a fit it read has
-  a new digest). A cell blank on both sides is undetectable and not drift. A fit saved
-  without `fit_inputs` is served with one warning, and its plan step is not marked for a
-  refit. A read of the plan, the inventory or the status takes an unreadable record as
-  absent and a fit under an unreachable link as blank. The run reads strictly and raises
-  `FitStateUnreadable` or `LinkUnreachableError`
+  entries its `fitted_entries` names, a scope-dependent run its resolved scope, any
+  other fit that reads tags every entry the tag table holds and every entry it resolved
+  (an edit of a tagged entry, or a first tag on an entry fitted without one, refits it),
+  and a fit from its pinned artifacts alone, reading no tags, none, since the digests on
+  `via` record its change. `fit_drift` (`index.py`) reports `moved` entries (a cell
+  differs under `cached_entry_disposition`), `dropped` training entries missing from the
+  run's inputs, for a fit pinned by `fit_set_pinned_by` only, and `refitted` fields (a
+  fit it read has a new digest). A cell blank on both sides is undetectable and not
+  drift. A fit saved without `fit_inputs` is served with one warning, and its plan step
+  is not marked for a refit. A read of the plan, the inventory or the status takes an
+  unreadable record as absent and a fit under an unreachable link as blank. The run
+  reads strictly and raises `FitStateUnreadable` or `LinkUnreachableError`
   (`tests/core/pipeline/test_fit_input_drift.py`).
 - `drifted_entries` (`index.py`) follows `cached_entry_disposition` over four channels,
   given the run's `RunParams`: the declared roots, the tracks cell and the upstreams'

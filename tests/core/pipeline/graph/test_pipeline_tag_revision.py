@@ -760,7 +760,8 @@ class TaggedFit:
     """A fitting, scope-dependent feature whose output is the code of a sequence tag.
 
     It reads the tag table the way a tag-reading feature does, so its run id
-    covers the tag and its output changes with the tag's value.
+    covers the tag's definition, and each row records its entry's tag values
+    under ``tags``.
     """
 
     name = "test-tagged-fit"
