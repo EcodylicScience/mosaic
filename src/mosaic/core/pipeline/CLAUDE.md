@@ -256,14 +256,21 @@ are in `graph/CLAUDE.md`.
   (`tests/core/pipeline/test_run_feature.py`).
 - `mosaic reconcile` marks the rows of a multi-input run that were merged when a shared
   summary key was kept as two columns (`FeatureReconciler._summary_marks`). It selects a
-  run whose marker `summary_join_unmarked` finds below `SUMMARY_JOIN_SCHEME` (`"7"`) and
-  whose inputs `may_share_summary_key`, and reads each entry's input footers once. A row
+  run that `summary_join_pending` (`identity_scheme.py`) accepts, a run of more than one
+  input whose marker is below `SUMMARY_JOIN_SCHEME` (`"7"`), and whose inputs
+  `may_share_summary_key`, and reads each entry's input footers once. A row
   whose entry the current rule merges differently gets `legacy:<keys>`
   (`LEGACY_SUMMARY_JOIN`) in `consumed_summary_join`, never the current cell, which would
   serve old output as current. A row merged the same way stays blank. The marks are
   written under `--apply`, after an index backup and before the marker, so a crash
-  between them leaves the run selected for the next pass. Both the marks and the pending
-  note below stay inert until `FEATURE_IDENTITY_SCHEME` reaches `"7"`.
+  between them leaves the run selected for the next pass. Only reconcile raises the
+  marker of such a run: `run_feature` writes the current marker on a new run root and on
+  any run reconcile would not select, and leaves an existing marker as it is on one it
+  would. A rerun that covers some entries would otherwise mark the run current and leave
+  the others merged under the earlier rule with no mark and no note. A rerun recomputes
+  each row the current rule merges differently through the cell comparison above, and the
+  note stays until reconcile, an over-report and never a stale serve
+  (`tests/core/pipeline/test_reconcile.py`).
 - A run whose inputs cannot be read for its marks is blocked as
   `unresolvable_pre_provenance`, and a run or variant whose new address is taken is
   blocked as `identity_shift_recompute` with no move recorded, in the features and

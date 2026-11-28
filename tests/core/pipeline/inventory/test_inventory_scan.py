@@ -79,6 +79,10 @@ from tests.helpers import (
     add_tracks_variant,
     kmeans_fit,
     make_dataset,
+    JOIN_STEPS,
+    JoinAlpha,
+    JoinBeta,
+    JoinConsumer,
     old_merged_run,
     model_reference,
     move_tracks,
@@ -87,6 +91,7 @@ from tests.helpers import (
     result_run_root,
     run_step,
     record_path_calls,
+    registered_features,
     run_fresh,
     track_table,
 )
@@ -1464,6 +1469,36 @@ def test_a_multi_input_run_with_an_old_marker_is_noted_as_reconcile_pending(
     assert record.status == "complete"
     assert loaded == [], "the note read the footer of an input"
     assert parsed_after == parsed_before, "the note parsed another footer"
+
+
+def test_a_run_is_not_noted_as_pending_after_reconcile_marks_it(
+    scenario_dataset: Dataset,
+) -> None:
+    result, _ = old_merged_run(scenario_dataset, unjoined="seq_b")
+    before = _record_of(scenario_dataset, result)
+
+    with registered_features(*JOIN_STEPS):
+        _ = scenario_dataset.reconcile(apply=True, only=("features",))
+    after = _record_of(scenario_dataset, result)
+
+    assert before.extra["reconcile_pending"] == frozenset({"seq_a", "seq_b"})
+    assert "reconcile_pending" not in after.extra
+    assert _wire_of(scenario_dataset, result).notes == {}
+
+
+def test_a_fresh_multi_input_run_is_not_noted_as_pending(
+    scenario_dataset: Dataset,
+) -> None:
+    alpha = run_feature(scenario_dataset, JoinAlpha())
+    beta = run_feature(scenario_dataset, JoinBeta())
+    result = run_feature(
+        scenario_dataset, JoinConsumer(JoinConsumer.Inputs((alpha, beta)))
+    )
+
+    record = _record_of(scenario_dataset, result)
+
+    assert record.identity_scheme == FEATURE_IDENTITY_SCHEME
+    assert "reconcile_pending" not in record.extra
 
 
 def test_a_single_input_run_with_an_old_marker_is_not_noted_as_pending(

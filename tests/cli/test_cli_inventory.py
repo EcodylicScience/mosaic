@@ -315,9 +315,8 @@ def test_an_unknown_status_is_refused(scenario_dataset: Dataset) -> None:
 
 
 def test_a_run_merged_before_summary_keys_joined_is_noted_as_reconcile_pending(
-    scenario_dataset: Dataset, scheme_seven: None
+    scenario_dataset: Dataset,
 ) -> None:
-    del scheme_seven
     result, _ = old_merged_run(scenario_dataset, unjoined="seq_b")
 
     listed = runner.invoke(

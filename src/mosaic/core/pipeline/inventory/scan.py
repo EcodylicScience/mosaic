@@ -23,7 +23,7 @@ from mosaic.core.helpers import make_entry_key
 from mosaic.core.pipeline.dataset_indexes import feature_storages, label_kinds
 from mosaic.core.pipeline.identity_scheme import (
     read_identity_scheme,
-    summary_join_unmarked,
+    summary_join_pending,
 )
 from mosaic.core.pipeline.index import (
     DriftReads,
@@ -472,7 +472,7 @@ def _reconcile_pending(
     therefore over-reports a run whose inputs cannot share a summary key, until
     ``mosaic reconcile`` raises its marker. Empty for any other run.
     """
-    if params is None or len(params.inputs) < 2 or not summary_join_unmarked(scheme):
+    if params is None or not summary_join_pending(scheme, len(params.inputs)):
         return {}
     return {"reconcile_pending": frozenset(make_entry_key(*entry) for entry in rows)}
 

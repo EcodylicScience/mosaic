@@ -66,6 +66,8 @@ from .entry_claim import INFLIGHT_REFRESH_SECONDS, held_run_root, renew_run_root
 from .error_kind import ClassifiedError, ErrorKind
 from .identity_scheme import (
     FEATURE_IDENTITY_SCHEME,
+    read_identity_scheme,
+    summary_join_pending,
     write_identity_scheme,
 )
 from .index import (
@@ -3143,6 +3145,9 @@ def _run_feature_impl(
         return Path(stored_form(resolved_run_root / output.name, dataset_base))
 
     params_path = run_root / "params.json"
+    # The marker of a run root that held a run before this invocation. ``None`` for
+    # a new one, which takes the current marker.
+    held_scheme = read_identity_scheme(run_root) if params_path.exists() else None
     # The document as built here, which the record of a fit reads its cells
     # from. ``None`` when building it failed.
     run_params_now: RunParams | None = None
@@ -3200,7 +3205,20 @@ def _run_feature_impl(
     # It enters no hash and no path. Folding it into compute_run_id would make
     # the marker itself move every identifier, so the detector would cause the
     # event it exists to detect.
-    write_identity_scheme(run_root, FEATURE_IDENTITY_SCHEME)
+    #
+    # A run root that held a run and whose marker `mosaic reconcile` would still
+    # select for summary-join marks keeps that marker. An invocation covers some
+    # of the run's entries, and raising the marker would leave the others merged
+    # under the earlier rule with no mark and no note. Reconcile raises it after
+    # it writes the marks.
+    from .graph.columns import may_share_summary_key
+
+    reads_summary_keys = may_share_summary_key(feature)
+    if held_scheme is None or not (
+        reads_summary_keys
+        and summary_join_pending(held_scheme, len(feature.inputs.root))
+    ):
+        write_identity_scheme(run_root, FEATURE_IDENTITY_SCHEME)
 
     # Index CSV setup -- the permanent record of what-ran (run_id, version,
     # params_hash, started_at per entry); complemented by params.json in run_root.
@@ -3621,9 +3639,6 @@ def _run_feature_impl(
         # The summary keys each entry's merge joins, read from the footers of its
         # input files. A step whose inputs cannot both hold a summary key joins
         # none, and reads no footer.
-        from .graph.columns import may_share_summary_key
-
-        reads_summary_keys = may_share_summary_key(feature)
         input_files = {
             (entry.group, entry.sequence): entry.file_specs
             for entry in manifest.values()

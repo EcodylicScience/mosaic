@@ -40,6 +40,7 @@ from mosaic.core.pipeline.index import (
     feature_index_path,
     feature_run_root,
 )
+from mosaic.core.pipeline.inventory import FeatureRunRef, inventory
 from mosaic.core.pipeline.ops import run_op
 from mosaic.core.pipeline import reconcile as reconcile_module
 from mosaic.core.pipeline.reconcile import backup_index
@@ -1169,9 +1170,9 @@ def _consumer_finding(report: object, run_id: str) -> object:
 
 
 def test_reconcile_marks_the_rows_the_new_rule_merges_differently(
-    scenario_dataset: Dataset, summary_join_steps: None, scheme_seven: None
+    scenario_dataset: Dataset, summary_join_steps: None
 ) -> None:
-    del summary_join_steps, scheme_seven
+    del summary_join_steps
     ds = scenario_dataset
     result, _ = old_merged_run(ds, unjoined="seq_b")
     assert result.run_id is not None
@@ -1184,9 +1185,9 @@ def test_reconcile_marks_the_rows_the_new_rule_merges_differently(
 
 
 def test_the_dry_run_counts_the_rows_it_would_mark_and_writes_nothing(
-    scenario_dataset: Dataset, summary_join_steps: None, scheme_seven: None
+    scenario_dataset: Dataset, summary_join_steps: None
 ) -> None:
-    del summary_join_steps, scheme_seven
+    del summary_join_steps
     ds = scenario_dataset
     result, _ = old_merged_run(ds, unjoined="seq_b")
     assert result.run_id is not None
@@ -1203,9 +1204,9 @@ def test_the_dry_run_counts_the_rows_it_would_mark_and_writes_nothing(
 
 
 def test_the_next_run_recomputes_the_marked_entries_alone(
-    scenario_dataset: Dataset, summary_join_steps: None, scheme_seven: None
+    scenario_dataset: Dataset, summary_join_steps: None
 ) -> None:
-    del summary_join_steps, scheme_seven
+    del summary_join_steps
     ds = scenario_dataset
     result, inputs = old_merged_run(ds, unjoined="seq_b")
     _ = ds.reconcile(apply=True, only=("features",))
@@ -1218,10 +1219,82 @@ def test_the_next_run_recomputes_the_marked_entries_alone(
     assert summary_cells(ds, again) == {"seq_a": "arena", "seq_b": ""}
 
 
-def test_a_row_already_marked_keeps_its_mark(
-    scenario_dataset: Dataset, summary_join_steps: None, scheme_seven: None
+def _pending(ds: Dataset, result: Result[str]) -> frozenset[str] | None:
+    """The rows the inventory notes as pending for the run *result* names, if any."""
+    record = inventory(ds, kinds=["feature"]).record(
+        FeatureRunRef(name=result.feature, run_id=str(result.run_id))
+    )
+    assert record is not None
+    pending = record.extra.get("reconcile_pending")
+    return None if pending is None else frozenset(pending)
+
+
+def test_a_rerun_before_reconcile_recomputes_each_row_the_new_rule_merges_differently(
+    scenario_dataset: Dataset, summary_join_steps: None
 ) -> None:
-    del summary_join_steps, scheme_seven
+    del summary_join_steps
+    ds = scenario_dataset
+    result, inputs = old_merged_run(ds, unjoined="seq_b")
+    root = result_run_root(ds, result)
+    consumer = JoinConsumer(inputs)
+
+    again = run_feature(ds, consumer)
+
+    assert again.run_id == result.run_id
+    assert consumer.apply_calls == 1
+    assert summary_cells(ds, again) == {"seq_a": "arena", "seq_b": ""}
+    assert read_identity_scheme(root) == "6"
+    assert _pending(ds, result) == frozenset({"seq_a", "seq_b"})
+
+
+def test_a_rerun_of_some_entries_leaves_the_marker_for_reconcile_to_raise(
+    scenario_dataset: Dataset, summary_join_steps: None
+) -> None:
+    del summary_join_steps
+    ds = scenario_dataset
+    result, inputs = old_merged_run(ds, unjoined="seq_b")
+    root = result_run_root(ds, result)
+    scoped = JoinConsumer(inputs)
+
+    _ = run_feature(ds, scoped, scope=Scope(sequences=["seq_b"]))
+
+    assert scoped.apply_calls == 0
+    assert read_identity_scheme(root) == "6"
+    assert _pending(ds, result) == frozenset({"seq_a", "seq_b"})
+    assert summary_cells(ds, result) == {"seq_a": "", "seq_b": ""}
+
+    _ = ds.reconcile(apply=True, only=("features",))
+
+    assert summary_cells(ds, result) == {"seq_a": "legacy:arena", "seq_b": ""}
+    assert read_identity_scheme(root) == "7"
+    assert _pending(ds, result) is None
+    full = JoinConsumer(inputs)
+    _ = run_feature(ds, full)
+    assert full.apply_calls == 1
+    assert summary_cells(ds, result) == {"seq_a": "arena", "seq_b": ""}
+
+
+def test_a_rerun_of_a_run_reconcile_would_not_mark_writes_the_current_marker(
+    scenario_dataset: Dataset,
+    summary_join_steps: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from mosaic.core.pipeline.graph import columns as graph_columns
+
+    del summary_join_steps
+    ds = scenario_dataset
+    result, inputs = old_merged_run(ds, unjoined="seq_b")
+    monkeypatch.setattr(graph_columns, "may_share_summary_key", no_summary_key)
+
+    _ = run_feature(ds, JoinConsumer(inputs))
+
+    assert read_identity_scheme(result_run_root(ds, result)) == "7"
+
+
+def test_a_row_already_marked_keeps_its_mark(
+    scenario_dataset: Dataset, summary_join_steps: None
+) -> None:
+    del summary_join_steps
     ds = scenario_dataset
     result, _ = old_merged_run(ds, unjoined="seq_b")
     assert result.run_id is not None
@@ -1237,12 +1310,11 @@ def test_a_row_already_marked_keeps_its_mark(
 def test_a_run_whose_declarations_admit_no_shared_summary_key_is_not_read(
     scenario_dataset: Dataset,
     summary_join_steps: None,
-    scheme_seven: None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from mosaic.core.pipeline.graph import columns as graph_columns
 
-    del summary_join_steps, scheme_seven
+    del summary_join_steps
     ds = scenario_dataset
     result, _ = old_merged_run(ds, unjoined="seq_b")
     monkeypatch.setattr(graph_columns, "may_share_summary_key", no_summary_key)
@@ -1258,10 +1330,9 @@ def test_a_run_whose_declarations_admit_no_shared_summary_key_is_not_read(
 def test_a_crash_after_the_marks_and_before_the_marker_leaves_the_run_selected(
     scenario_dataset: Dataset,
     summary_join_steps: None,
-    scheme_seven: None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    del summary_join_steps, scheme_seven
+    del summary_join_steps
     ds = scenario_dataset
     result, _ = old_merged_run(ds, unjoined="seq_b")
     root = result_run_root(ds, result)
@@ -1358,12 +1429,11 @@ def _feature_verdicts(report: object) -> dict[str, str]:
 def test_a_run_whose_inputs_cannot_be_read_is_blocked_with_the_runs_that_read_it(
     scenario_dataset: Dataset,
     summary_join_steps: None,
-    scheme_seven: None,
     monkeypatch: pytest.MonkeyPatch,
     apply: bool,
     error: Exception,
 ) -> None:
-    del summary_join_steps, scheme_seven
+    del summary_join_steps
     ds = scenario_dataset
     consumer, _, reader = _chain_over_a_shifted_variant(ds)
     monkeypatch.setattr(
@@ -1384,10 +1454,9 @@ def test_a_run_whose_inputs_cannot_be_read_is_blocked_with_the_runs_that_read_it
 def test_an_error_of_no_input_read_is_not_taken_for_an_unreadable_run(
     scenario_dataset: Dataset,
     summary_join_steps: None,
-    scheme_seven: None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    del summary_join_steps, scheme_seven
+    del summary_join_steps
     ds = scenario_dataset
     _ = _chain_over_a_shifted_variant(ds)
     monkeypatch.setattr(
@@ -1460,10 +1529,9 @@ def test_a_variant_whose_new_address_is_taken_is_blocked_with_the_runs_that_read
 def test_a_run_whose_new_address_is_taken_is_blocked_with_the_runs_that_read_it(
     scenario_dataset: Dataset,
     summary_join_steps: None,
-    scheme_seven: None,
     apply: bool,
 ) -> None:
-    del summary_join_steps, scheme_seven
+    del summary_join_steps
     ds = scenario_dataset
     consumer, inputs, reader = _chain_over_a_shifted_variant(ds)
     alpha = inputs.root[0]

@@ -133,8 +133,8 @@ SUMMARY_JOIN_SCHEME: Final = "7"
 
 A run marked below it merged such inputs under the earlier rule, which kept a
 shared ``arena``, ``bin_start`` or ``bin_end`` as two columns. ``mosaic reconcile``
-marks the rows of such a run and the inventory notes it as pending, once the
-toolkit's :data:`FEATURE_IDENTITY_SCHEME` reaches this one.
+marks the rows of such a run, and the inventory notes the run as pending until it
+does.
 """
 
 
@@ -154,15 +154,23 @@ def _scheme_number(scheme: str) -> int:
 def summary_join_unmarked(marker: str) -> bool:
     """Whether a run marked *marker* may hold rows merged before summary keys joined.
 
-    True when the toolkit's :data:`FEATURE_IDENTITY_SCHEME` has reached
-    :data:`SUMMARY_JOIN_SCHEME` and *marker* is below it, a blank one counting as
-    ``0``. Before that release nothing is old, and every marker a run writes
-    would read as pending.
+    True when *marker* is below :data:`SUMMARY_JOIN_SCHEME`, a blank one counting
+    as ``0``.
     """
-    joined = _scheme_number(SUMMARY_JOIN_SCHEME)
-    return _scheme_number(FEATURE_IDENTITY_SCHEME) >= joined and (
-        _scheme_number(marker) < joined
-    )
+    return _scheme_number(marker) < _scheme_number(SUMMARY_JOIN_SCHEME)
+
+
+def summary_join_pending(marker: str, input_count: int) -> bool:
+    """Whether a run of *input_count* inputs marked *marker* awaits ``mosaic reconcile``.
+
+    True for a run of more than one input whose marker :func:`summary_join_unmarked`
+    finds below :data:`SUMMARY_JOIN_SCHEME`. The inventory notes such a run, and
+    ``mosaic reconcile`` selects it for marks when its inputs may share a summary
+    key. Only reconcile raises the marker of such a run whose inputs may share a
+    summary key, since a rerun that covers some of its entries leaves the others
+    as they were.
+    """
+    return input_count >= 2 and summary_join_unmarked(marker)
 
 
 def tag_term_over_values(marker: str) -> bool:

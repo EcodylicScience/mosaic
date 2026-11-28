@@ -47,7 +47,7 @@ from mosaic.core.pipeline.inventory.params import (
 from mosaic.core.pipeline.identity_scheme import (
     FEATURE_IDENTITY_SCHEME,
     read_identity_scheme,
-    summary_join_unmarked,
+    summary_join_pending,
     tag_term_over_values,
     write_identity_scheme,
 )
@@ -426,8 +426,8 @@ class FeatureReconciler:
     ) -> dict[Entry, str]:
         """The ``legacy:`` cell that each row merged before summary keys joined gets.
 
-        Selects a run whose feature rebuilt, that reads more than one input, whose
-        marker :func:`summary_join_unmarked` accepts and whose inputs
+        Selects a run whose feature rebuilt, that :func:`summary_join_pending`
+        accepts by its marker and input count, and whose inputs
         ``may_share_summary_key`` finds able to hold a summary key. For each of its
         rows that records a blank cell, it reads the footers of the entry's input
         files once and computes the keys the current rule joins. A row whose
@@ -442,10 +442,8 @@ class FeatureReconciler:
             cell: that would make the row look current and serve old-rule output.
         """
         feature = read.feature
-        if (
-            feature is None
-            or len(feature.inputs.root) < 2
-            or not summary_join_unmarked(read.scheme)
+        if feature is None or not summary_join_pending(
+            read.scheme, len(feature.inputs.root)
         ):
             return {}
         from mosaic.core.pipeline.graph.columns import may_share_summary_key

@@ -34,7 +34,11 @@ from mosaic.core.pipeline._utils import (
 from mosaic.core.pipeline.identity_scheme import (
     FEATURE_IDENTITY_SCHEME,
     MARKER_NAME,
+    SUMMARY_JOIN_SCHEME,
+    TAG_DEFINITIONS_SCHEME,
     read_identity_scheme,
+    summary_join_pending,
+    summary_join_unmarked,
 )
 from mosaic.core.pipeline.index import (
     FeatureIndexRow,
@@ -715,6 +719,41 @@ def test_a_run_records_its_scope_and_scheme(scenario_dataset: Dataset) -> None:
     # across the commit that introduced it, which is a stronger check than
     # anything assertable here.
     assert MARKER_NAME not in str(run_root)
+
+
+def test_the_scheme_raise_reaches_the_summary_join_scheme() -> None:
+    """The release that joins summary keys is the toolkit's own, so its runs write it."""
+    assert int(SUMMARY_JOIN_SCHEME) <= int(FEATURE_IDENTITY_SCHEME)
+    assert int(TAG_DEFINITIONS_SCHEME) <= int(FEATURE_IDENTITY_SCHEME)
+
+
+@pytest.mark.parametrize(
+    ("marker", "unmarked"),
+    [
+        ("", True),
+        ("0", True),
+        ("5", True),
+        ("6", True),
+        ("not-a-scheme", True),
+        ("7", False),
+        ("8", False),
+        ("10", False),
+    ],
+)
+def test_a_marker_below_the_summary_join_scheme_is_unmarked(
+    marker: str, unmarked: bool
+) -> None:
+    assert summary_join_unmarked(marker) is unmarked
+
+
+@pytest.mark.parametrize(
+    ("marker", "input_count", "pending"),
+    [("6", 2, True), ("", 3, True), ("6", 1, False), ("7", 2, False)],
+)
+def test_only_a_run_of_several_inputs_below_the_scheme_awaits_reconcile(
+    marker: str, input_count: int, pending: bool
+) -> None:
+    assert summary_join_pending(marker, input_count) is pending
 
 
 def test_an_unmarked_run_root_reads_as_predating_the_scheme(tmp_path: Path) -> None:
