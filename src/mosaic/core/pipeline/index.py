@@ -1141,7 +1141,7 @@ class FitDrift:
         recorded: Whether the record holds the inputs of the fit. A fit saved
             before it did holds none and does not read as drifted.
         moved: The recorded entries whose cells moved, sorted.
-        dropped: The training entries the run's inputs no longer hold, sorted.
+        dropped: The recorded entries the run's inputs no longer hold, sorted.
             Always empty for a run whose entry set is in its run id.
         refitted: The params fields whose fit records another state than the
             fit read, sorted.
@@ -1178,9 +1178,9 @@ def fit_drift(
     not drift, and one known side is.
 
     A recorded entry the inputs no longer hold is dropped for a run whose entry
-    set is not in its run id, a fit pinned to its training set. A
-    scope-dependent run resolves a new run id once an entry leaves, and the
-    entry is left out of its comparison.
+    set is not in its run id: a fit pinned to its training set, or a fit that
+    reads tags. A scope-dependent run resolves a new run id once an entry
+    leaves, and the entry is left out of its comparison.
 
     Both sides are recorded values. The read writes nothing, takes no lock and
     imports no feature definition.
@@ -1287,7 +1287,7 @@ def describe_refit(
 
     Args:
         moved: How many recorded entries moved.
-        dropped: How many training entries the inputs no longer hold.
+        dropped: How many recorded entries the inputs no longer hold.
         refitted: The params fields whose fit was fitted again.
         named: The entries to name, as :func:`refit_sample` lists them.
 

@@ -96,17 +96,15 @@ are in `graph/CLAUDE.md`.
 
 ## Identifiers
 
-- `compute_run_id` (`run.py`) names a feature run `<version>-<10 hex>` over
-  `_params` (`identity_dump()`), `_inputs` and `_frame_range`, plus `_scope_entries`,
-  `_tracks`, `_labels`, `_label_revisions` (the sorted `[key, digest]`
-  of each label series revision read, never its origin, number or payload digest; a
-  tag read's digest covers the definitions of the named tags, each name and its type,
-  and no value),
-  `_overlap_frames` and `_definition` (a feature definition's source digest) only
-  when present. A new term is omitted when absent, which leaves
-  existing identifiers unchanged
-  (`tests/core/pipeline/test_feature_run_id_golden.py`). The neighbors an overlapped
-  entry read are recorded on its row and left out of the identifier.
+- `compute_run_id` (`run.py`) names a feature run `<version>-<10 hex>` over `_params`
+  (`identity_dump()`), `_inputs` and `_frame_range`, plus `_scope_entries`, `_tracks`,
+  `_labels`, `_label_revisions` (the sorted `[key, digest]` of each label series
+  revision read, never its origin, number or payload digest; a tag read's digest covers
+  the definitions of the named tags, each name and its type, and no value),
+  `_overlap_frames` and `_definition` (a feature definition's source digest) only when
+  present. A new term is omitted when absent, which leaves existing identifiers
+  unchanged (`tests/core/pipeline/test_feature_run_id_golden.py`). The neighbors an
+  overlapped entry read are recorded on its row and left out of the identifier.
 - `resolve_labels_variants` takes a pinned `labels_run_id` as given, as a pinned
   `tracks_run_id` is, so a run planned before its labels are converted is named as it
   executes (`tests/core/pipeline/test_labels_identity.py`).
@@ -258,18 +256,18 @@ are in `graph/CLAUDE.md`.
   summary key was kept as two columns (`FeatureReconciler._summary_marks`). It selects a
   run that `summary_join_pending` (`identity_scheme.py`) accepts, a run of more than one
   input whose marker is below `SUMMARY_JOIN_SCHEME` (`"7"`), and whose inputs
-  `may_share_summary_key`, and reads each entry's input footers once. A row
-  whose entry the current rule merges differently gets `legacy:<keys>`
-  (`LEGACY_SUMMARY_JOIN`) in `consumed_summary_join`, never the current cell, which would
-  serve old output as current. A row merged the same way stays blank. The marks are
-  written under `--apply`, after an index backup and before the marker, so a crash
-  between them leaves the run selected for the next pass. Only reconcile raises the
-  marker of such a run: `run_feature` writes the current marker on a new run root and on
-  any run reconcile would not select, and leaves an existing marker as it is on one it
-  would. A rerun that covers some entries would otherwise mark the run current and leave
-  the others merged under the earlier rule with no mark and no note. A rerun recomputes
-  each row the current rule merges differently through the cell comparison above, and the
-  note stays until reconcile, an over-report and never a stale serve
+  `may_share_summary_key`, and reads each entry's input footers once. A row whose entry
+  the current rule merges differently gets `legacy:<keys>` (`LEGACY_SUMMARY_JOIN`) in
+  `consumed_summary_join`, never the current cell, which would serve old output as
+  current. A row merged the same way stays blank. The marks are written under `--apply`,
+  after an index backup and before the marker. A crash between them leaves the run
+  selected for the next pass. Only reconcile raises the marker of such a run:
+  `run_feature` writes the current marker on a new run root and on any run reconcile
+  would not select, and leaves an existing marker as it is on one it would. A rerun that
+  covers some entries would otherwise mark the run current and leave the others merged
+  under the earlier rule with no mark and no note. A rerun recomputes each row the
+  current rule merges differently through the cell comparison above, and the note stays
+  until reconcile, an over-report and never a stale serve
   (`tests/core/pipeline/test_reconcile.py`).
 - A run whose inputs cannot be read for its marks is blocked as
   `unresolvable_pre_provenance`, and a run or variant whose new address is taken is
@@ -282,7 +280,7 @@ are in `graph/CLAUDE.md`.
   `ArtifactRecord.extra["reconcile_pending"]` (`_reconcile_pending`,
   `inventory/scan.py`), and the CLI prints a note for it. It reads the marker and
   `params.json` alone, never a footer or a declaration, so it over-reports a run whose
-  inputs cannot share a summary key until reconcile raises the marker.
+  inputs cannot share a summary key until a rerun or reconcile raises the marker.
 - A division of a store is a member of its entry's media composition under its
   `imgstore-division/1` uid, so each division has its own composition, and a division
   whose chunks change frame count has a new uid (`tests/core/media/test_media_drift.py`).
@@ -318,13 +316,13 @@ are in `graph/CLAUDE.md`.
   and a fit from its pinned artifacts alone, reading no tags, none, since the digests on
   `via` record its change. `fit_drift` (`index.py`) reports `moved` entries (a cell
   differs under `cached_entry_disposition`), `dropped` training entries missing from the
-  run's inputs, for a fit pinned by `fit_set_pinned_by` only, and `refitted` fields (a
-  fit it read has a new digest). A cell blank on both sides is undetectable and not
-  drift. A fit saved without `fit_inputs` is served with one warning, and its plan step
-  is not marked for a refit. A read of the plan, the inventory or the status takes an
-  unreadable record as absent and a fit under an unreachable link as blank. The run
-  reads strictly and raises `FitStateUnreadable` or `LinkUnreachableError`
-  (`tests/core/pipeline/test_fit_input_drift.py`).
+  run's inputs, for a fit pinned by `fit_set_pinned_by` or reading tags only, and
+  `refitted` fields (a fit it read has a new digest). A cell blank on both sides is
+  undetectable and not drift. A fit saved without `fit_inputs` is served with one
+  warning, and its plan step is not marked for a refit. A read of the plan, the
+  inventory or the status takes an unreadable record as absent and a fit under an
+  unreachable link as blank. The run reads strictly and raises `FitStateUnreadable` or
+  `LinkUnreachableError` (`tests/core/pipeline/test_fit_input_drift.py`).
 - `drifted_entries` (`index.py`) follows `cached_entry_disposition` over four channels,
   given the run's `RunParams`: the declared roots, the tracks cell and the upstreams'
   roots cell, each built as `build_manifest` builds it, and for a run that reads a fit
@@ -360,8 +358,8 @@ are in `graph/CLAUDE.md`.
   one spelling of the cell). A feature that reads tags (`ReadsTags`) declares it in
   `consumed_roots`, and `feature_tag_read` raises, and the planner reports as a problem
   of the step, a reader that does not (`tag_root_problem`). `run_feature` builds the
-  cells from the table it resolved for its identity, so the table is read once, and
-  records them on each row. The run's `params.json` records the revision it read in
+  cells from the table it resolved for its identity and records them on each row. The
+  table is read once. The run's `params.json` records the revision it read in
   `_scope.tag_read` (`TagReadRecord`). Every reader that needs a current cell passes the
   run's `RunParams.tag_composition_read()` to `entry_compositions(..., tags=)`, which
   reads the table through `cached_tag_table`: the latest revision of the recorded
@@ -374,11 +372,11 @@ are in `graph/CLAUDE.md`.
   over each entry the record holds, in place of the read. `reached_by(root="tags")`
   returns the direct rows of the runs that declare it
   (`tests/core/pipeline/test_tracks_source_staleness.py`, `test_provenance.py`). The run
-  id hashes the definitions of the named tags alone (`sequence_tags_definitions`), so
-  the cell is the only comparison of a value: an edit of a named tag's value recomputes
-  that entry under the id the run had, and an entry that reads it downstream follows
-  through its upstream row's cell
-  (`tests/core/pipeline/test_tracks_source_staleness.py`, `test_tag_reads.py`).
+  id hashes the definitions of the named tags alone (`sequence_tags_definitions`). The
+  cell is the only comparison of a value: an edit of a named tag's value recomputes that
+  entry under the id the run had, and an entry that reads it downstream follows through
+  its upstream row's cell (`tests/core/pipeline/test_tracks_source_staleness.py`,
+  `test_tag_reads.py`).
 - `mosaic reconcile` does not move a run that records a tag term and whose marker
   `tag_term_over_values` finds below `TAG_DEFINITIONS_SCHEME` (`"7"`): its recorded
   digest covers the tag values, and replaying it gives an address no run mints. It is

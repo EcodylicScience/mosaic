@@ -1678,7 +1678,7 @@ def _inventoried(ds: Dataset, result: Result) -> AnyRecord:
 
 
 class TestDriftedEntriesOfTags:
-    """A tag edit is drift of the entries whose named tags it changed, and no other."""
+    """A tag edit drifts only the entries whose named tags it changed."""
 
     def test_a_run_over_unedited_tags_is_not_drifted(
         self, tag_dataset: Dataset

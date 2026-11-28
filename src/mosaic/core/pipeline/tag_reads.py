@@ -2,8 +2,8 @@
 
 A feature that reads the ``tags`` series declares what it reads (``tag_read``).
 This module resolves the one revision a run reads, checks the declaration against
-that revision, and builds the identity term over the part of the table that the
-feature names. The planner, ``run_feature`` and ``pipeline verify`` all resolve
+that revision, and builds the identity term over the definitions of the tags that
+the feature names. The planner, ``run_feature`` and ``pipeline verify`` all resolve
 through it, so a predicted identifier and an executed one are built alike.
 
 ``tags`` is also a composition root, beside ``arenas``: a feature that declares it
@@ -275,11 +275,11 @@ def refuse_tag_read(feature_name: str, table: TagTable, read: TagRead) -> None:
 def _tag_term(resolved: ResolvedTagTable, read: TagRead) -> LabelRevisionTerm:
     """The identity term of *read* over *resolved*.
 
-    Its digest covers the definitions of the named sequence tags, each name and
-    its type, and no value: an edit of a value, of an unnamed tag or of another
-    entry leaves it unchanged, and the values are compared per entry
-    (:func:`tag_compositions`). The origin and the revision are recorded and
-    never hashed, and a table that has not been written has revision ``0``.
+    Its digest covers the definitions of the named sequence tags, each name and its
+    type. An edit of a value, of an unnamed tag or of another entry leaves it unchanged,
+    and the values are compared per entry (:func:`tag_compositions`). The origin and the
+    revision are recorded and never hashed, and a table that has not been written has
+    revision ``0``.
     """
     return LabelRevisionTerm(
         series=TAGS_SERIES,
@@ -332,7 +332,7 @@ class TagCompositionRead:
         revision: The reference the table is read by. A run records the revision
             it read (:attr:`ResolvedTagTable.ref`), ``None`` for a payload that
             was not written. A status read holds the recorded origin without a
-            number, which is the latest revision of that origin.
+            number and so names the latest revision of that origin.
     """
 
     sequence_tags: tuple[str, ...]
@@ -398,7 +398,7 @@ def cached_tag_table(ds: Dataset, revision: LabelRevisionRef | None) -> TagTable
 
     Returns:
         The table, or ``None`` where the revision does not resolve or its file
-        does not parse. It never raises.
+        does not parse. It returns ``None`` instead of raising.
     """
     try:
         indexes = tuple(

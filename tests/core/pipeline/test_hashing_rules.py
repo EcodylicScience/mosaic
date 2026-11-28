@@ -722,7 +722,7 @@ def test_a_run_records_its_scope_and_scheme(scenario_dataset: Dataset) -> None:
 
 
 def test_the_scheme_raise_reaches_the_summary_join_scheme() -> None:
-    """The release that joins summary keys is the toolkit's own, so its runs write it."""
+    """The toolkit's scheme is at or above the release that joins summary keys."""
     assert int(SUMMARY_JOIN_SCHEME) <= int(FEATURE_IDENTITY_SCHEME)
     assert int(TAG_DEFINITIONS_SCHEME) <= int(FEATURE_IDENTITY_SCHEME)
 

@@ -70,12 +70,11 @@ class SequenceTagColumns:
     """Attach the sequence tags that ``fields`` names to each row of the input.
 
     A sequence tag has one value for the whole entry, so every row of an entry
-    gets the same value whatever its id, and the feature serves tracks without
-    tracklets. A column takes the type of its tag: a ``label`` is a ``bool`` that
-    is false where unassigned, ``bool`` is pandas ``boolean``, ``int`` is
-    ``Int64``, ``float`` is ``float64``, and ``text`` and ``categorical`` are
-    text. Any other unassigned value is null, as is every value of an entry that
-    the tag table lacks.
+    gets the same value whatever its id. A column takes the type of its tag: a
+    ``label`` is a ``bool`` that is false where unassigned, ``bool`` is pandas
+    ``boolean``, ``int`` is ``Int64``, ``float`` is ``float64``, and ``text`` and
+    ``categorical`` are text. Any other unassigned value is null, as is every
+    value of an entry that the tag table lacks.
 
     Outputs per row: the input's key columns (frame, time, group, sequence, id,
     id1, id2, perspective, arena, bin_start, bin_end) where it has them, then

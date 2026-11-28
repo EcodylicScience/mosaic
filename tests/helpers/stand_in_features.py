@@ -124,7 +124,7 @@ class _TagFields(_P):
 class TagReader(PlainFeature):
     """A per-entry feature that reads the sequence tags of ``fields`` and writes none.
 
-    It declares the ``tags`` root, so each row of its run records its entry's digest
+    It declares the ``tags`` root. Each row of its run records its entry's digest
     of those tags, for the tests of the cells that a tag edit moves.
     """
 

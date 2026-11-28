@@ -805,8 +805,8 @@ def _tag_key_problems(
     :func:`~mosaic.core.pipeline.tag_reads.tag_read_problems`. For the others,
     a column the merged input guarantees is a problem, also where the set is
     unbounded, since a guaranteed column is there whatever else the input
-    holds. A column it only may have is a caution, and nothing is said where
-    the set is unbounded. A definition under a ``load=False`` scope has no
+    holds. A column it only may have is a caution, and an unbounded set draws
+    none. A definition under a ``load=False`` scope has no
     ``tag_read`` and is left to ``apply``.
     """
     if declared.provides is None or not isinstance(feature, ReadsTags):

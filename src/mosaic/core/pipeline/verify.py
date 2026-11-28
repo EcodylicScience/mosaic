@@ -624,7 +624,7 @@ def _tag_revision(
 ) -> LabelRevisionRef | None:
     """The tag revision a rebuild of *planned* reads.
 
-    A tag value is outside the run id, so a later run of the step may have
+    A tag value is outside the run id. A later run of the step may have
     recomputed entries from a newer revision under the same id. The revision the
     stored run recorded in ``_scope.tag_read`` is the one its fit read. A step
     with no stored run, or a run that records no revision, reads the revision
@@ -646,9 +646,9 @@ def _build(ds: Dataset, planned: PlannedStep, plan: Plan, n_threads: int) -> _Re
     """Rebuild a step's feature as the engine would before fitting it.
 
     A step that reads the tag table reads the revision its stored run recorded
-    (:func:`_tag_revision`), and the revision that *plan* records
-    (``Plan.tags_read``) where the step has no stored run or the run records
-    none. The identity and the lookup come from that one revision.
+    (:func:`_tag_revision`), and the revision that *plan* records (``Plan.tags_read``)
+    where the step has no stored run or the run records none. The identity and the
+    lookup come from that one revision.
 
     Raises:
         RuntimeError: The rebuilt feature is not the planned run.

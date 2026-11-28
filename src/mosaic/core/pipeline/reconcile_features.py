@@ -194,7 +194,7 @@ class _RunRead:
     # produced, so the attempt and the toolkit version stay the ones recorded.
     execution_id: str
     mosaic_version: str
-    # The tag revision the run read, carried as recorded.
+    # The tag revision the run read, as recorded.
     tag_read: TagReadRecord | None
     # The scope rebuilt with upstreams substituted, filled by ``_classify`` and
     # read by ``_relocate`` to rewrite the run's recorded provenance so the next

@@ -348,7 +348,7 @@ def _record_tag_read(
 ) -> TagReadRecord | None:
     """Add each entry's digest of its named tag values to *scope*, under ``tags``.
 
-    The digest is built from the table the run resolved, so the run, its rows and
+    The digest is built from the table the run resolved. The run, its rows and
     its fit record agree on the revision they read, and the table is read once.
 
     Returns:
@@ -386,11 +386,15 @@ def _fit_input_record(
     pinned to its training set reads the entries it reports
     (:func:`~.fit_scope.reported_fit_entries`), a scope-dependent run its
     resolved scope, and any other fit that reads tags every entry the tag table
-    holds and every entry the run resolved, so an edit of a tagged entry and a
+    holds and every entry the run resolved. An edit of a tagged entry and a
     first tag on an entry fitted without one each make it due a refit. An entry
-    with no tags records the digest of no values. A fit that reads no tags
-    records no entry: it fits from the fits it pins, whose states the record's
-    ``via`` carries. An entry the run's inputs no longer hold is left out.
+    with no tags records the digest of no values. A fit that reads tags records,
+    for each entry, the digest of the revision the run read, built from *tags*
+    through :func:`tag_compositions`. A pinned revision and an unpinned one
+    are recorded alike, an entry outside the run's scope has its digest, and the
+    table is not read again. A fit that reads no tags records no entry: it fits
+    from the fits it pins, whose states the record's ``via`` carries. An entry
+    the run's inputs no longer hold is left out.
 
     Args:
         ds: The dataset the run belongs to.
@@ -400,11 +404,6 @@ def _fit_input_record(
         run_params_now: The run's ``params.json`` document as this invocation
             built it, ``None`` when it could not be built.
         tags: The tag table the run resolved, ``None`` for a run that reads none.
-
-    A fit that reads tags records, for each entry it holds, the digest of the
-    revision the run read, built from *tags* through :func:`tag_compositions`, so
-    a pinned revision and an unpinned one are recorded alike, an entry outside
-    the run's scope has its digest, and the table is not read again.
 
     Returns:
         The cells of each entry, sorted by group and sequence, or ``None`` when
@@ -1432,8 +1431,8 @@ def _scope_term(feature: Feature, scope: ResolvedScope) -> list[list[object]]:
     because the second is unknown.
 
     **The ``tags`` root is left out.** A tag value is compared per entry on the
-    cache check, as a source root's composition is, so an edit recomputes the
-    entries it touches and a fit that read it is fitted again. Hashing it here
+    cache check, as a source root's composition is. An edit recomputes the
+    entries it touches, and a fit that read it is fitted again. Hashing it here
     would give every edit a new run id and leave no run to recompute.
     """
     roots = sorted(
@@ -1527,7 +1526,7 @@ def compute_run_id(
     ``_label_revisions`` is the label series revisions a run read, as the sorted
     ``[key, digest]`` pairs of ``scope.label_revisions``, under the same
     omit-when-absent rule. The digest of a tag read covers the definitions of the
-    named tags, each name and its type, so an edit of a tag value or elsewhere in
+    named tags, each name and its type. An edit of a tag value or elsewhere in
     the revision leaves the identifier unchanged, and a value is compared per entry
     on the cache check. The origin, the revision number and the payload digest are
     recorded in ``params.json`` and are not hashed.
@@ -1582,7 +1581,7 @@ def compute_run_id(
     if scope.label_revisions:
         # The label series revisions a run read, as the sorted ``[key, digest]``
         # pairs. The origin, the revision number and the payload digest are
-        # recorded and left out, so a revision written for something the run does
+        # recorded and left out. A revision written for something the run does
         # not read, or by another dataset, keeps the identifier.
         hashable["_label_revisions"] = sorted(
             [term.key, term.digest] for term in scope.label_revisions

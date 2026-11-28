@@ -84,7 +84,7 @@ class ResolvedScope:
     ``label_revisions`` is the label series revisions a run read, one term for
     each. Like ``labels_variants`` it is collected before the narrowing and
     enters the identifier through a term of its own, omitted when empty. Only
-    each term's ``key`` and ``digest`` are hashed, so an origin, a revision number
+    each term's ``key`` and ``digest`` are hashed. An origin, a revision number
     or a payload digest that changed with the same digest leaves the identifier
     where it was.
 

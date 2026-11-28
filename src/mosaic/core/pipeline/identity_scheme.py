@@ -47,15 +47,15 @@ FEATURE_IDENTITY_SCHEME: Final = "7"
 """The contract ``compute_run_id`` implements today.
 
 Scheme 7: the tag term of ``_label_revisions`` covers the definitions of the named
-tags alone. Its digest was taken over the named tags' definitions and their values
-in every sequence of the table, and it is now taken over each name and type, so a
-tag value leaves the identifier. ``origin_uuid`` leaves the term too, which makes
-the identifier the same on every dataset that holds the same definitions. A tag
-value is compared per entry on the cache check instead (the ``tags`` composition),
-and an edit recomputes the entries it touches under the identifier the run had.
+tags alone, each name with its type. Scheme 6 digested those definitions and the
+named tags' values in every sequence of the table. A tag value leaves the
+identifier, and so does ``origin_uuid``, which makes the identifier the same on
+every dataset that holds the same definitions. A tag value is compared per entry
+on the cache check instead (the ``tags`` composition), and an edit recomputes the
+entries it touches under the identifier the run had.
 The release also joins the summary keys that two inputs share
 (:data:`SUMMARY_JOIN_SCHEME`). The golden corpus moves the one line of a run over a
-tag revision, and no other.
+tag revision.
 
 Scheme 6: the payload gains ``_overlap_frames``, the width of the neighbour
 context an overlapped run read, present only when it is not zero. It closes a
@@ -161,7 +161,7 @@ def summary_join_unmarked(marker: str) -> bool:
 
 
 def summary_join_pending(marker: str, input_count: int) -> bool:
-    """Whether a run of *input_count* inputs marked *marker* awaits ``mosaic reconcile``.
+    """Whether a run of *input_count* inputs marked *marker* awaits reconcile.
 
     True for a run of more than one input whose marker :func:`summary_join_unmarked`
     finds below :data:`SUMMARY_JOIN_SCHEME`. The inventory notes such a run, and
@@ -178,7 +178,7 @@ def tag_term_over_values(marker: str) -> bool:
 
     True when *marker* is below :data:`TAG_DEFINITIONS_SCHEME`, a blank one counting
     as ``0``. Such a run's recorded digest cannot be replayed under the current
-    rule, so the address it would be given is one no run mints.
+    rule. The address it would be given is one no run mints.
     """
     return _scheme_number(marker) < _scheme_number(TAG_DEFINITIONS_SCHEME)
 

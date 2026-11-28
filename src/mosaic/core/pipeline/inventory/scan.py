@@ -469,8 +469,8 @@ def _reconcile_pending(
     summary keys may hold such rows. The answer comes from the marker and the
     recorded ``_inputs`` alone, since reading an input footer or a declaration
     would load the feature library, which the inventory does not import. It
-    therefore over-reports a run whose inputs cannot share a summary key, until
-    ``mosaic reconcile`` raises its marker. Empty for any other run.
+    therefore over-reports a run whose inputs cannot share a summary key, until a
+    rerun or ``mosaic reconcile`` raises its marker. Empty for any other run.
     """
     if params is None or not summary_join_pending(scheme, len(params.inputs)):
         return {}

@@ -69,7 +69,7 @@ def write_golden(name: str, document: Mapping[str, object]) -> None:
 def frame_record(frame: pd.DataFrame) -> dict[str, object]:
     """The column names, dtypes and values digest of *frame*, for a golden file.
 
-    The digest reads the values and the index alone, so the names and the dtypes
+    The digest reads the values and the index alone. The names and the dtypes
     are recorded beside it.
     """
     hashed = pd.util.hash_pandas_object(frame, index=True)

@@ -12,10 +12,10 @@ type FileStamp = tuple[int, int, int] | None
 
 
 def file_stamp(path: Path | None) -> FileStamp:
-    """Stat *path* now: its modification time, size and inode.
+    """The stamp of *path*: its modification time, size and inode.
 
-    ``None`` for no path and for a file that is absent, so a file appearing,
-    changing or being replaced is a change of the stamp.
+    ``None`` for no path and for a file that is absent. A file appearing,
+    changing or being replaced changes the stamp.
     """
     if path is None:
         return None

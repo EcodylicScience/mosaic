@@ -899,10 +899,7 @@ def test_a_run_of_a_reader_that_declares_no_tags_root_raises_the_plans_message(
         _ = run_feature(ds, UndeclaredTagReader(), track=False)
 
 
-REFIT_REASON = (
-    "its fit read inputs that have changed since, so a fit of the current inputs "
-    "is not comparable: run the step to fit it again"
-)
+REFIT_ADVICE = "run the step to fit it again"
 
 
 def _tagged_fit_recipe() -> Recipe:
@@ -937,9 +934,10 @@ def test_verify_skips_a_tagged_fit_whose_tag_values_changed_since(
 
     assert plan.tags_read is not None
     assert plan.tags_read.revision == 1
-    assert [
-        (verdict.step, verdict.status, verdict.reason) for verdict in report.steps
-    ] == [("coded", "skipped", REFIT_REASON)]
+    assert [(verdict.step, verdict.status) for verdict in report.steps] == [
+        ("coded", "skipped")
+    ]
+    assert report.steps[0].reason.endswith(REFIT_ADVICE)
     assert not report.ok
     assert report.verified == 0
 

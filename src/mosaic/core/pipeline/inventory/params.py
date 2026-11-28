@@ -289,7 +289,7 @@ class RunParams(BaseModel):
         return out
 
     def tag_composition_read(self) -> TagCompositionRead | None:
-        """What a status read digests the run's ``tags`` cells over, now.
+        """What a status read digests the run's ``tags`` cells over.
 
         The sequence tags the run read, over the latest revision of the origin it
         read: the reference names the recorded origin and no number. On a dataset

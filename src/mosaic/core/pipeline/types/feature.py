@@ -182,10 +182,10 @@ class Feature(Protocol):
     ``tracks/`` is a *derived* root and the manifest already hands it the tables.
     It is the roots the feature reaches past its inputs to read -- today, the two
     that open video through ``resolve_media`` / ``MultiVideoReader``. ``"arenas"``
-    and ``"tags"`` are the two roots that are not source roots: ``arenas`` carries
-    an entry's arena layout digest and ``tags`` the digest of the values of the
-    sequence tags that the feature reads (``ReadsTags``), and no run is ever blind
-    to either. A feature that reads the tag table declares ``"tags"``.
+    and ``"tags"`` are the two roots that are not source roots: ``arenas`` is an
+    entry's arena layout digest and ``tags`` the digest of the values of the
+    sequence tags that the feature reads (``ReadsTags``). Every run compares both.
+    A feature that reads the tag table declares ``"tags"``.
 
     **Why a tracks-consuming feature declares nothing.** If it carried
     ``tracks_raw``'s composition, a change under ``tracks_raw`` would move its
@@ -249,16 +249,15 @@ class SetsTracklets(Protocol):
 class ReadsTags(Protocol):
     """Declares the ``tag_read`` hook of a feature that reads the dataset's tag table.
 
-    A feature that defines it reads the latest indexed revision of the ``tags``
-    series, or the one that ``run_feature`` is given. Its identifier covers the
-    definitions of the tags that ``tag_read`` names, and each row it writes
-    records its entry's values of them under the root ``tags``, which the
-    feature declares in ``consumed_roots``. ``run_feature`` resolves the
-    revision once, before it computes the identifier, and hands the feature
-    that revision's file under the ``"_tags"`` key of the
-    ``dependency_lookups`` that ``load_state`` receives, one path for every
-    entry. A run whose revision cannot resolve, or whose ``tag_read`` the table
-    refuses, fails before anything is written.
+    A feature that defines it reads the latest indexed revision of the ``tags`` series,
+    or the one that ``run_feature`` is given. Its identifier covers the definitions of
+    the tags that ``tag_read`` names, and each row it writes records its entry's values
+    of them under the root ``tags``, which the feature declares in ``consumed_roots``.
+    ``run_feature`` resolves the revision once, before it computes the identifier, and
+    hands the feature that revision's file under the ``"_tags"`` key of the
+    ``dependency_lookups`` that ``load_state`` receives, one path for every entry. A run
+    whose revision cannot resolve, or whose ``tag_read`` the table refuses, fails before
+    anything is written.
     """
 
     def tag_read(self) -> TagRead: ...

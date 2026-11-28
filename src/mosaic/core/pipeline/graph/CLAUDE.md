@@ -263,12 +263,14 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
 - `Request.tag_revision` is the revision of the dataset's tag table that every step
   reading it plans and runs with. `submit_request` resolves a passed reference once
   (`resolve_tag_ref`) before it plans, and otherwise records `Plan.tags_read`, the
-  revision the plan read. A step passes it to `run_feature`, so a table imported
-  after the submit moves no step's run id. `plan_pipeline` and `plan_with_cleanup`
-  also take `tag_revision` as an argument, which wins over the request's, so a
-  caller that plans without a request can name the revision. `pipeline verify`
-  rebuilds each step from the revision its own plan read.
-  `save_request` leaves the key out when it is `None` (`test_pipeline_tag_revision.py`).
+  revision the plan read. A step passes it to `run_feature`. A table imported after the
+  submit changes neither the run id of a step nor the tag values it reads.
+  `plan_pipeline` and `plan_with_cleanup` also take `tag_revision` as an argument, which
+  wins over the request's. A caller that plans without a request can name the revision
+  this way. `pipeline verify` rebuilds each step from the revision its stored run
+  recorded, and from the revision its plan read where the step has no stored run or its
+  run records none. `save_request` leaves the key out when it is `None`
+  (`test_pipeline_tag_revision.py`).
 - `refuse_mixed_schemas` (`step_preflight.py`) runs in `plan_pipeline` before the walk
   when `refuse` is set, and in `execute_step` for the starting step alone (`only`). With
   no variant, a feature step reading `tracks` with no `tracks` reference, no bind and
@@ -655,13 +657,13 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   its table for each entry is empty. Validation refuses it as an input
   (`_empty_input_problems`, `test_pipeline_validate.py`), and so does `run_feature`
   before the fit (`InputWritesNoColumns`, `test_pipeline_run.py`).
-- `_tag_key_problems` (`validate.py`) checks a step that reads tags (`ReadsTags`) against
-  its merged input: a field whose output column is one that `provides` copies
+- `_tag_key_problems` (`validate.py`) checks a step that reads tags (`ReadsTags`)
+  against its merged input: a field whose output column is one that `provides` copies
   (`copied_columns`, the `kept` entries) and outside `TagRead.writes` is a problem where
-  the input guarantees the column, also over an unbounded set, and a caution where it may
-  have it, and nothing for an unbounded set that does not guarantee it. `apply` refuses
-  the same names at run time. A name in `writes` is left to `tag_read_problems`, and a
-  definition under a `load=False` scope has no `tag_read`
+  the input guarantees the column, also over an unbounded set, and a caution where it
+  may have it, and an unbounded set that does not guarantee it draws none. `apply`
+  refuses the same names at run time. A name in `writes` is left to `tag_read_problems`,
+  and a definition under a `load=False` scope has no `tag_read`
   (`test_pipeline_tag_revision.py`).
 - `providers_of` (`columns.py`) names the inputs that would supply a missing column,
   for `input_candidates` and the problem message. It leaves out an input the step

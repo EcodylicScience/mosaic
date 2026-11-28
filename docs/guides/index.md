@@ -35,8 +35,8 @@ Everything computed from tracks is a **feature**, and there are five kinds.
 geometry. **Global** features are fitted once across many sequences and then applied —
 scalers, t-SNE, AR-HMM, keypoint-MoSeq, VAME, the classifiers. **Summary** features reduce
 many rows to few. **Media** features write an image or video that something else reads,
-such as an annotated overlay. **Tag** features add identity columns. All five run and
-cache the same way, which is what lets them chain.
+such as an annotated overlay. **Tag** features attach tags and labels as columns. Because
+all five run and cache the same way, they chain.
 
 | Guide | For |
 | --- | --- |
