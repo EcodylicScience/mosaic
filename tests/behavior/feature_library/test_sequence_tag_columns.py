@@ -10,11 +10,18 @@ import pandas as pd
 import pytest
 
 from mosaic.behavior.feature_library.helpers import identity_columns
+from mosaic.behavior.feature_library.sequence_aggregate import SequenceAggregate
 from mosaic.behavior.feature_library.sequence_tag_columns import SequenceTagColumns
 from mosaic.core.annotations.tag_table import TagRead, TagTable
 from mosaic.core.dataset import Dataset
 from mosaic.core.entry import Entry, make_entry_key
 from mosaic.core.json_value import JsonValue
+from mosaic.core.pipeline.column_contract import (
+    Column,
+    ParamColumn,
+    Provides,
+    kept,
+)
 from mosaic.core.pipeline.graph import plan_pipeline, read_recipe
 from mosaic.core.pipeline.index import feature_run_root, recorded_consumption
 from mosaic.core.pipeline.run import run_feature
@@ -25,16 +32,19 @@ from mosaic.core.pipeline.tag_reads import (
     tag_compositions,
     tag_read_problems,
 )
-from mosaic.core.pipeline.types import DependencyLookup, TrackInputs
+from mosaic.core.pipeline.types import DependencyLookup, Result, TrackInputs
 from mosaic.core.pipeline.writers import write_parquet_atomic
+from mosaic.core.schema import ARENA_COLUMN
 from mosaic.core.typed_attribute import TypedAttributeType, TypedAttributeValue
 from tests.helpers import (
     UPDATE_GOLDEN_ENV,
     add_track_sequences,
     add_tracks_variant,
     frame_record,
+    latest_events,
     make_dataset,
     read_golden,
+    result_outputs,
     regenerate_command,
     tag_table,
     updating_golden,
@@ -130,6 +140,62 @@ def test_the_feature_declares_what_it_reads_and_writes() -> None:
         renames=(("kind", "Kind"),),
     )
     assert type(feature).follows_ids is False
+    assert type(feature).emits == "as-input"
+    assert type(feature).version == "0.2"
+    assert type(feature).provides == Provides(
+        adds=(
+            Column("group"),
+            Column("sequence"),
+            ParamColumn("fields", renamed_by="field_renames"),
+        ),
+        conditional=kept(
+            "frame",
+            "time",
+            "id",
+            "id1",
+            "id2",
+            "perspective",
+            ARENA_COLUMN,
+            "bin_start",
+            "bin_end",
+        ),
+    )
+
+
+def test_the_input_is_not_held_to_the_track_shape() -> None:
+    assert getattr(SequenceTagColumns.Inputs, "_track_input", False) is False
+
+
+def test_a_run_over_a_summary_gives_one_row_per_input_row_with_the_tags(
+    tmp_path: Path,
+) -> None:
+    dataset = make_dataset(tmp_path / "ds", uuid="fixed-uuid")
+    add_track_sequences(dataset, PRESENT, ABSENT, n_ids=2)
+    _ = write_tags(dataset, _table())
+    summary = run_feature(
+        dataset,
+        SequenceAggregate(params={"columns": ["X"], "aggs": ["mean"]}),
+        parallel_workers=1,
+        parallel_mode="thread",
+    )
+    feature = SequenceTagColumns(
+        SequenceTagColumns.Inputs(
+            (Result(feature=summary.feature, run_id=summary.run_id),)
+        ),
+        {"fields": ["kind"]},
+    )
+
+    result = run_feature(dataset, feature, parallel_workers=1, parallel_mode="thread")
+
+    summaries = result_outputs(dataset, summary)
+    tagged = result_outputs(dataset, result)
+    assert result.failed_entries == ()
+    assert tagged.keys() == summaries.keys()
+    for name, table in tagged.items():
+        assert list(table.columns) == ["group", "sequence", "kind"]
+        assert len(table) == len(summaries[name]) == 1
+    assert tagged[make_entry_key(*PRESENT)]["kind"].tolist() == ["treated"]
+    assert tagged[make_entry_key(*ABSENT)]["kind"].tolist() == [None]
 
 
 def test_each_type_reads_as_its_column_dtype(ds: Dataset) -> None:
@@ -229,10 +295,199 @@ def test_field_renames_name_the_column(ds: Dataset) -> None:
     assert out["Condition"].tolist() == ["treated"] * 6
 
 
-def test_the_output_has_the_identity_columns_and_the_fields_only(ds: Dataset) -> None:
+def test_the_output_has_the_copied_keys_and_the_fields_only(ds: Dataset) -> None:
     out = _applied(ds, PRESENT, ["kind"])
 
-    assert set(out.columns) == {"frame", "time", "id", "group", "sequence", "kind"}
+    assert list(out.columns) == ["frame", "time", "group", "sequence", "id", "kind"]
+
+
+def test_over_tracks_with_arena_the_arena_follows_the_id(ds: Dataset) -> None:
+    feature = _feature(["kind", "count"])
+    _loaded(ds, _table(), feature)
+    tracks = _tracks(PRESENT).assign(arena="a")
+
+    out = feature.apply(tracks)
+
+    assert list(out.columns) == [
+        "frame",
+        "time",
+        "group",
+        "sequence",
+        "id",
+        "arena",
+        "kind",
+        "count",
+    ]
+    assert out["arena"].tolist() == ["a"] * 6
+    assert out["kind"].tolist() == ["treated"] * 6
+    assert out.index.equals(tracks.index)
+
+
+def test_a_pair_table_gives_each_row_the_tags_with_its_pair_keys(ds: Dataset) -> None:
+    feature = _feature(["kind"])
+    _loaded(ds, _table(), feature)
+    pairs = pd.DataFrame(
+        {
+            "frame": [0, 0, 1],
+            "group": "g",
+            "sequence": "s1",
+            "id1": [0, 0, 1],
+            "id2": [1, 2, 2],
+            "perspective": [0, 0, 1],
+            "distance": [1.0, 2.0, 3.0],
+        }
+    )
+
+    out = feature.apply(pairs)
+
+    assert list(out.columns) == [
+        "frame",
+        "group",
+        "sequence",
+        "id1",
+        "id2",
+        "perspective",
+        "kind",
+    ]
+    assert len(out) == len(pairs)
+    assert out["id1"].tolist() == [0, 0, 1]
+    assert out["kind"].tolist() == ["treated"] * 3
+
+
+def test_a_binned_summary_gives_each_row_the_tags_with_its_keys(ds: Dataset) -> None:
+    feature = _feature(["kind", "count"])
+    _loaded(ds, _table(), feature)
+    summary = pd.DataFrame(
+        {
+            "group": "g",
+            "sequence": "s1",
+            "arena": ["a", "a", "b"],
+            "bin_start": [0, 10, 0],
+            "bin_end": [10, 20, 10],
+            "mean_speed": [1.0, 2.0, 3.0],
+        }
+    )
+
+    out = feature.apply(summary)
+
+    assert list(out.columns) == [
+        "group",
+        "sequence",
+        "arena",
+        "bin_start",
+        "bin_end",
+        "kind",
+        "count",
+    ]
+    pd.testing.assert_frame_equal(
+        out[["arena", "bin_start", "bin_end"]],
+        summary[["arena", "bin_start", "bin_end"]],
+    )
+    assert out["kind"].tolist() == ["treated"] * 3
+    assert out["count"].tolist() == [3] * 3
+
+
+def test_an_unidentified_input_gives_no_id(ds: Dataset) -> None:
+    feature = _feature(["kind"])
+    _loaded(ds, _table(), feature)
+    tracks = _tracks(PRESENT).drop(columns="id")
+
+    out = feature.apply(tracks)
+
+    assert "id" not in out.columns
+    assert list(out.columns) == ["frame", "time", "group", "sequence", "kind"]
+
+
+def test_an_input_without_group_and_sequence_gets_them_after_its_keys(
+    ds: Dataset,
+) -> None:
+    feature = _feature(["kind"])
+    _loaded(ds, _table(), feature)
+    tracks = _tracks(PRESENT).drop(columns=["group", "sequence"])
+
+    out = feature.apply(tracks)
+
+    assert list(out.columns) == ["frame", "time", "id", "group", "sequence", "kind"]
+    assert out["group"].tolist() == [""] * 6
+    assert out["sequence"].tolist() == [""] * 6
+
+
+def test_an_input_without_group_gets_it_after_its_keys(ds: Dataset) -> None:
+    feature = _feature(["kind"])
+    _loaded(ds, _table(), feature)
+    tracks = _tracks(PRESENT).drop(columns="group")
+
+    out = feature.apply(tracks)
+
+    assert list(out.columns) == ["frame", "time", "sequence", "id", "group", "kind"]
+    assert out["group"].tolist() == [""] * 6
+
+
+@pytest.mark.parametrize(
+    ("renames", "column"),
+    [({"kind": "arena"}, "arena"), ({"kind": "bin_start"}, "bin_start")],
+)
+def test_a_field_named_like_a_copied_key_is_refused(
+    ds: Dataset, renames: dict[str, str], column: str
+) -> None:
+    feature = _feature(["kind"], renames)
+    _loaded(ds, _table(), feature)
+    keyed = _tracks(PRESENT).assign(arena="a", bin_start=0)
+
+    with pytest.raises(
+        ValueError,
+        match=(
+            "sequence-tag-columns: 'kind' writes the column "
+            f"'{column}', which the input has as a key; rename it in field_renames"
+        ),
+    ):
+        _ = feature.apply(keyed)
+
+
+def test_a_field_named_like_a_column_the_input_lacks_is_written(ds: Dataset) -> None:
+    feature = _feature(["kind"], {"kind": "arena"})
+    _loaded(ds, _table(), feature)
+
+    out = feature.apply(_tracks(PRESENT))
+
+    assert out["arena"].tolist() == ["treated"] * 6
+
+
+def test_a_field_named_like_a_column_the_output_drops_is_written(ds: Dataset) -> None:
+    feature = _feature(["kind"], {"kind": "X"})
+    _loaded(ds, _table(), feature)
+
+    out = feature.apply(_tracks(PRESENT))
+
+    assert out["X"].tolist() == ["treated"] * 6
+
+
+def test_a_collision_fails_its_entry_and_the_run_is_partial(tmp_path: Path) -> None:
+    dataset = make_dataset(tmp_path / "ds", uuid="fixed-uuid")
+    add_track_sequences(dataset, PRESENT, ABSENT, n_ids=2)
+    path = dataset.get_root("tracks") / f"{make_entry_key(*PRESENT)}.parquet"
+    pd.read_parquet(path).assign(arena="a").to_parquet(path)
+    _ = write_tags(dataset, tag_table({PRESENT: {"arena": "x"}}, {"arena": "text"}))
+
+    result = run_feature(
+        dataset,
+        _feature(["arena"]),
+        parallel_workers=1,
+        parallel_mode="thread",
+    )
+
+    assert result.failed_entries == (make_entry_key(*PRESENT),)
+    (event,) = latest_events(dataset, "entry_error")
+    assert event["key"] == make_entry_key(*PRESENT)
+    error = json.loads(str(event["error"]))
+    assert error["type"] == "ValueError"
+    assert error["message"] == (
+        "sequence-tag-columns: 'arena' writes the column 'arena', which the input "
+        "has as a key; rename it in field_renames"
+    )
+    assert set(_outputs(dataset, result.run_id or "")) == {
+        f"{make_entry_key(*ABSENT)}.parquet"
+    }
 
 
 def test_every_row_of_an_entry_gets_its_value_whatever_its_id(ds: Dataset) -> None:
