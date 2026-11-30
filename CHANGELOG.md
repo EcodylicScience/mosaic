@@ -8,7 +8,9 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
-## Unreleased: a path map from the environment
+## 0.27.0: entry-key joins, tag identity and a path map from the environment
+
+### A path map from the environment
 
 No identifier moves. The environment variable `MOSAIC_PATH_MAP`, a JSON object
 of recorded prefixes mapped to the prefixes where this machine mounts the same
@@ -27,7 +29,7 @@ of `remap_roots({"/old": "/new"})` while `/old` exists now keeps reading `/old`.
 A caller that read the mapped root from `Dataset.roots` after `remap_roots`
 reads it from `get_root` now.
 
-## Unreleased: entry-key join and tag identity
+### Entry-key join and tag identity
 
 `FEATURE_IDENTITY_SCHEME` is `"7"`, and each new run root records it. The first read of
 each dataset after the upgrade rebuilds its inventory cache. Run
@@ -125,7 +127,7 @@ The built-in catalog's `tracks` declaration lists `arena` as conditional, which 
 its wire form, and a step that needs `arena` from the tracks is a caution, where it was
 a problem.
 
-## Unreleased: position columns of the pair interaction filter
+### Position columns of the pair interaction filter
 
 No run id moves. `pair-interaction-filter` gains `position_columns`, the two
 columns, x then y, that its distance check reads, as `["X#head", "Y#head"]` for the
@@ -138,7 +140,7 @@ The description of `use_pixel_coords` now states what an unset `pose_head_index`
 reads: `x_pixels`/`y_pixels` where the table has them, and `X`/`Y` where it does not,
 without a message. That behavior is unchanged.
 
-## Unreleased: scan provenance and sequence names
+### Scan provenance and sequence names
 
 No run id moves. `tracks_raw/index.csv` gains a trailing `companions` column,
 which lists the files beside a raw file that its converter may read, each with
@@ -187,7 +189,7 @@ recomputed.
 files, and of the files beside them, in N threads. It defaults to 1 and changes
 no row, digest or output.
 
-## Unreleased: a feature run's workers read a pair-filtered step's input
+### A feature run's workers read a pair-filtered step's input
 
 No run id or output moves. A feature run's workers read the input of a step with a
 nearest-neighbor pair filter and build the filter themselves, as they read every other
@@ -208,7 +210,7 @@ at its dispatch, so at most the worker count of entries are in flight at once, a
 `apply_seconds` contains its lookup and its load. A process worker's peak and growth
 contain them.
 
-## Unreleased: SLEAP every frame and the recorded frame count
+### SLEAP every frame and the recorded frame count
 
 No run id moves. `sleap_analysis_h5` takes `keep_empty_frames`, whose default keeps
 today's table and its variant. Set to true, every track has a row on every frame of the
@@ -217,7 +219,7 @@ converter that counts its file's frames records `frames_read` in the tracks inde
 SLEAP's among them. `mosaic measure-tracks --apply` fills a SLEAP conversion's cell from
 its source and keeps it while the source holds that count. It used to clear it.
 
-## Unreleased: MotionMapper wavelet method
+### MotionMapper wavelet method
 
 No run id or output moves. `pair-wavelet` and `individual-wavelet` gain `method:
 motionmapper` with `omega0`, which computes the log amplitude of the normalized Morlet
@@ -225,7 +227,7 @@ wavelet of Berman et al. (2014) and writes it as float64. It refuses a `wavelet`
 than the default, which the Morlet wavelet of `omega0` replaces, and its runs have
 identities of their own. The `pywt` default is unchanged.
 
-## Unreleased: a feature run's workers read a widening step's input
+### A feature run's workers read a widening step's input
 
 No run id or output moves. A feature run's workers read the input of a feature
 that widens individual-level inputs onto pair rows, as they read every other
@@ -247,7 +249,7 @@ flight starts at its dispatch, so at most the worker count of entries are in
 flight at once, and its `apply_seconds` contains its load. A process worker's
 peak and growth contain its load.
 
-## Unreleased: registered features for recurring definitions
+### Registered features for recurring definitions
 
 No other run id or output moves.
 
@@ -329,7 +331,7 @@ No other run id or output moves.
 - The MCP tools' `limit` takes up to 150 where it took 100, so one page of
   `describe_step_types` still lists every registered step type.
 
-## Unreleased: features that read only results compute in every track space
+### Features that read only results compute in every track space
 
 No run id or output moves. The catalog's `track_spaces` (`describe_step_types`,
 `mosaic features list --track-space`, the editor catalog's `declaration.track_spaces`)
@@ -350,7 +352,7 @@ refuses a wavelet that reads them, and a `Z` column is one more series to it.
 `global-identity-dinov2-temporal` declare the planar spaces they already had, since they
 fit on crop images cut in pixels, and their catalog listing does not change.
 
-## Unreleased: installed track converters
+### Installed track converters
 
 No run id moves. An installed converter's variant is minted as a built-in's,
 from the converter's `version` and params, and the goldens do not change.
@@ -376,7 +378,7 @@ installed package and its version as `<name> <version>`. It is blank for a
 built-in converter, and an index written before it reads as blank. It is
 provenance and enters no run id.
 
-## Unreleased: 3D `pair-posedistance-pca`
+### 3D `pair-posedistance-pca`
 
 No run id or output moves. `pair-posedistance-pca` has a `dimensions` param, 2 by
 default. `dimensions: 3` reads `poseZ{k}` as well and measures the distances between
@@ -391,7 +393,7 @@ fails each entry. The failure comes when the step runs, not when it is planned. 
 `dimensions: 3`, a planar table fails with a missing-columns error that names the
 `poseZ` columns.
 
-## Unreleased: the s-DANNCE track converter
+### The s-DANNCE track converter
 
 No existing run id or output moves, and `zebrafish_3d_workflow_csv` is
 unchanged. A new track converter, `sdannce_mat` (version 0.1), reads the `.mat`
@@ -432,7 +434,7 @@ The axes validator, the unit and axis transform and the table rows of a 3D
 converter move into `core/track_library/world_frame.py` (`WorldAxes`,
 `to_world`, `animal_columns`, `stacked_table`), which both 3D converters import.
 
-## Unreleased: process workers build the feature once
+### Process workers build the feature once
 
 No run id or output moves, and no feature `version` changes. A feature run's process
 workers build the feature at their first entry and apply every entry they are handed
@@ -468,7 +470,7 @@ A feature that declares `close()` runs in threads when process mode is asked, as
 feature that defines `set_scope` does, because a worker keeps its instance for the
 pool's life and nothing would close it.
 
-## Unreleased: the Live Mouse Tracker rebuild op
+### The Live Mouse Tracker rebuild op
 
 No released identifier moves. Every existing op keeps its version and its run ids.
 The new `rebuild-lmt-events` op starts at version `0.1`.
@@ -490,7 +492,7 @@ default of 14 days. `ToolReads` gains `none`, for a root whose op reads no media
 step-type declarations of tracking ops read `reads_media` from the root's `reads`, with
 the same value for every existing op.
 
-## Unreleased: example downloads and Claude Desktop registration
+### Example downloads and Claude Desktop registration
 
 No run id or output moves. `mosaic examples list` and `mosaic examples fetch` download
 the example datasets of the notebooks from Hugging Face, verify them and unpack them
@@ -509,7 +511,7 @@ well, so each pair row keeps its own label.
 MB is 1,000,000 bytes), as `mosaic examples` does, where they printed powers of 1024
 under the same unit names.
 
-## Unreleased: `id-tag-columns` attaches text and other non-integer values
+### `id-tag-columns` attaches text and other non-integer values
 
 No run id moves, and `id-tag-columns` keeps version `0.1`. The feature now
 attaches a NumPy string, float or bool as it is stored. It used to convert
@@ -523,7 +525,7 @@ archived guppies analysis included, give the same output. A cached run over a
 NumPy-valued file keeps its earlier output until it is rerun with
 `--overwrite`.
 
-## Unreleased: a feature run's workers read each entry's input
+### A feature run's workers read each entry's input
 
 No run id or output moves. A feature run's workers read each entry's input
 themselves, in every mode, except for overlap and the cross join, which the
@@ -539,7 +541,7 @@ growth contain its load. The `started` event of a run-log records
 `mosaic_version`, which separates the sizing records of this engine from those
 of an earlier one.
 
-## Unreleased: a feature run's workers write each entry's output
+### A feature run's workers write each entry's output
 
 No run id or output moves. A feature run's workers write each entry's output
 themselves, in every mode, and the run records the output's row once the worker
@@ -561,7 +563,7 @@ which no reader takes as output.
 A process entry's worker peak and growth now include its write, and the run's
 memory sample after a process entry no longer holds its output.
 
-## Unreleased: a feature run that stops early records the entries in flight
+### A feature run that stops early records the entries in flight
 
 No run id or output moves. A feature run that stops early, on a cancel, an
 interrupt or an error, now waits for the entries its workers are computing and
@@ -573,7 +575,7 @@ that finished just before it. Process workers that a signal to the process
 group reaches, such as a terminal's Ctrl-C, a notebook's interrupt in process
 mode or a group cancel, still lose their entries in flight.
 
-## Unreleased: a run's CPU figures count a process from when the run first sees it
+### A run's CPU figures count a process from when the run first sees it
 
 No run id or output moves. A run's CPU figures count a process from the moment
 the run first sees it, and a worker is seen as soon as its pool starts it. On
@@ -582,7 +584,7 @@ spends less fixed time on each entry. A subprocess that a feature starts is
 missing from the memory figures for up to half a second after it starts, and
 the CPU it uses before the run first sees it is not counted.
 
-## Unreleased: a fit whose inputs changed is fitted again
+### A fit whose inputs changed is fitted again
 
 No run id, golden file or feature `version` moves. The record, the digests and
 `_fit_references` are recorded and not hashed, and `FEATURE_IDENTITY_SCHEME` stays.
@@ -630,7 +632,7 @@ run refuses with the new reason `linked_fit_drifted`, and `--refit` fits it into
 reading dataset. `subset_refused` gains the cause `refit`. `mosaic pipeline verify`
 skips a step due a refit and counts it unfinished.
 
-## Unreleased: a feature definition applies its fit through `model`
+### A feature definition applies its fit through `model`
 
 No existing run id, sidecar or golden file moves. A definition that sets `fits = True`
 may declare the params field `model` as `DefinitionModel | None`
