@@ -4916,6 +4916,9 @@ class Dataset:
     def get_root(self, key: str) -> Path:
         """Return the absolute path for a named dataset root.
 
+        An absolute root is returned as written when it exists, else through the
+        path map (``MOSAIC_PATH_MAP``, :meth:`remap_roots`).
+
         Args:
             key: Root name (e.g. ``"media"``, ``"tracks"``, ``"features"``).
 
@@ -4935,7 +4938,18 @@ class Dataset:
         p = user_path(self.roots[key])
         if not p.is_absolute():
             return (_dataset_base_dir(self) / p).resolve()
-        return p
+        return self._mapped_absolute(p)
+
+    def _mapped_absolute(self, path: Path) -> Path:
+        """An absolute stored path as this machine reaches it.
+
+        The path as written when it exists, else rewritten by the path map, else
+        as written, which is what :meth:`resolve_path` does for an absolute cell.
+        With no map the path is returned before the stat.
+        """
+        if not self._path_map:
+            return path
+        return resolve_stored_path(path, path, path_map=self._path_map)
 
     def has_root(self, key: str) -> bool:
         """Return True if *key* is a set (non-empty) root."""
@@ -4997,39 +5011,30 @@ class Dataset:
         # Expanded, not refused: a `~` root cannot be written any more, but a
         # dataset that already holds one must keep loading. Validated on write,
         # tolerated on read -- the same rule an outside root already follows.
-        for p in self.roots.values():
-            if p:
-                path = user_path(p)
-                if not path.is_absolute():
-                    path = _dataset_base_dir(self) / path
-                path.mkdir(parents=True, exist_ok=True)
+        # The directory is the one `get_root` names, so a path map sends a pod
+        # to the mount and never creates a directory under the recorded prefix.
+        for key, recorded in self.roots.items():
+            if recorded:
+                self.get_root(key).mkdir(parents=True, exist_ok=True)
 
     def ensure_roots(self) -> None:
         """Public wrapper so callers can trigger directory creation after mutations."""
         self._ensure_roots()
 
     def remap_roots(self, path_map: Mapping[str, str]) -> None:
-        """
-        Remap dataset roots by replacing the longest matching path prefixes using path_map.
-        path_map entries are {source_prefix: dest_prefix}.
+        """Add ``{source_prefix: dest_prefix}`` pairs to this dataset's path map.
 
         The pairs join the map that ``MOSAIC_PATH_MAP`` gave at load, and a pair
-        for a source the map already holds replaces it.
+        for a source the map already holds replaces it. :meth:`get_root`,
+        :meth:`resolve_path` and the declared source and link paths then resolve
+        through the longest matching prefix. The manifest keeps the roots as
+        recorded, so a :meth:`save` writes what the machine that wrote it reads.
         """
         if not path_map:
             return
         normalized = normalize_path_map(path_map)
         if not normalized:
             return
-        updated: dict[str, str] = {}
-        for key, raw_path in self.roots.items():
-            if not raw_path:
-                continue
-            current = user_path(raw_path)
-            new_value = _remap_single_path(current, normalized)
-            if new_value is not None:
-                updated[key] = str(new_value)
-        self.roots.update(updated)
         merged = dict(self._path_map)
         merged.update(normalized)
         self._path_map = normalize_path_map(
@@ -8730,17 +8735,20 @@ class Dataset:
         return self._row_claimed(row, ScanClaim.over_directories(dirs))
 
     def _resolve_declared_path(self, path: str) -> Path:
-        """A declared source path as an absolute one, creating and checking nothing."""
+        """A declared path as an absolute one, creating nothing and requiring nothing to exist."""
         declared = user_path(path)
-        return declared if declared.is_absolute() else self.base_dir / declared
+        if declared.is_absolute():
+            return self._mapped_absolute(declared)
+        return self.base_dir / declared
 
     def resolve_source_path(self, source: ScanSource) -> Path:
         """Where a declared source's *path* actually is.
 
-        Relative resolves against the dataset, absolute is taken as written.
-        Nothing is created and nothing is checked: a source names storage that
-        may be on an unmounted share, and finding out is a scan's job, not a
-        load's.
+        Relative resolves against the dataset. Absolute is taken as written, or
+        through the path map when it does not exist and a prefix of the map
+        matches it. Nothing is created and nothing is required to exist: a
+        source names storage that may be on an unmounted share, and finding out
+        is a scan's job, not a load's.
 
         Note the deliberate asymmetry with :meth:`get_root`. A root is validated
         to lie inside the dataset, because that root holds an ``index.csv`` that
@@ -8752,9 +8760,11 @@ class Dataset:
     def resolve_link_path(self, link: DatasetLink) -> Path:
         """Where a link's dataset is, as an absolute path.
 
-        Relative resolves against this dataset, absolute is taken as written.
-        Nothing is opened and nothing is checked, so the path may name a dataset
-        that is offline.
+        Relative resolves against this dataset. Absolute is taken as written, or
+        through the path map when it does not exist and a prefix of the map
+        matches it, so a link written under another machine's prefix opens here.
+        Nothing is opened and nothing is required to exist, so the path may name
+        a dataset that is offline.
         """
         return self._resolve_declared_path(link.path)
 

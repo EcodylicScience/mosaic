@@ -13,6 +13,7 @@ library serve many projects under one identity.
 from __future__ import annotations
 
 import errno
+import json
 import shutil
 from pathlib import Path
 
@@ -20,7 +21,7 @@ import pandas as pd
 import pytest
 from mosaic_media.transcode import Target
 
-from mosaic.core.dataset import Dataset, LinkMismatchError
+from mosaic.core.dataset import Dataset, LinkMismatchError, open_dataset
 from mosaic.core.manifest import (
     LINKS_MANIFEST_VERSION,
     DatasetLink,
@@ -48,6 +49,7 @@ from mosaic.core.pipeline.tracks_raw_index import (
     read_tracks_raw_index,
     source_members_from_rows,
 )
+from mosaic.core.stored_paths import PATH_MAP_VARIABLE
 from mosaic.tracking import register_ops
 from mosaic.tracking.model_refs import (
     ModelNotFoundError,
@@ -768,6 +770,31 @@ def test_an_absolute_link_resolves_unchanged(tmp_path: Path) -> None:
     link = DatasetLink(id="group", path=str(library.base_dir))
 
     assert project.resolve_link_path(link) == library.base_dir
+
+
+def test_an_absolute_link_under_the_source_prefix_opens_under_the_destination(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    site = tmp_path / "site"
+    library = make_dataset(site / "libraries" / "7", name="library")
+    project = make_dataset(site / "52", name="project")
+    weights = _register(library)
+    _ = project.add_link(
+        DatasetLink(id="group", path=str(library.base_dir), provides=("models",))
+    )
+    mount = tmp_path / "mount"
+    _ = site.rename(mount)
+    monkeypatch.setenv(PATH_MAP_VARIABLE, json.dumps({str(site): str(mount)}))
+    pod = open_dataset(mount / "52")
+
+    (own, linked) = pod.lookup_order("models")
+    resolved = resolve_model(pod, RUN_ID, KIND)
+
+    assert own.link is None
+    assert linked.dataset.base_dir == mount / "libraries" / "7"
+    assert resolved.path == mount / weights.relative_to(site)
+    assert resolved.link_id == "group"
+    assert not site.exists()
 
 
 def test_removing_a_link_stops_resolution_and_touches_nothing(tmp_path: Path) -> None:

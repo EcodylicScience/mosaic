@@ -63,6 +63,11 @@ importing `mosaic.tracking` registers neither.
 
 - A root resolves inside the dataset (`validate_root_inside`). A scan source may point
   anywhere and is not created or walked at load time.
+- An absolute root resolves through the path map (`MOSAIC_PATH_MAP`, `remap_roots`):
+  as written when it exists, else under the map, else as written. `get_root` and
+  `_ensure_roots` do this, so a pod creates no directory under the recorded prefix. The
+  manifest keeps the roots as recorded, and `remap_roots` never writes into it. With no
+  map `get_root` returns before the stat (`tests/core/test_dataset_path_map.py`).
 - `backfill_roots` (`manifest.py`) fills an absent root and leaves a present one where
   it is. It does not fill `media_raw`, which may be absent. Media accessors therefore
   resolve through `Dataset.resolve_media_root()`.
@@ -96,6 +101,9 @@ importing `mosaic.tracking` registers neither.
 - A `Dataset` setter checks the manifest it would make before holding it
   (`Dataset._adopt_manifest`). A refused value does not reach `save`
   (`TestARefusedSetterLeavesTheManifest`).
+- A declared absolute source or link path resolves through the path map as a root does
+  (`Dataset._resolve_declared_path`), so a link written under another machine's prefix
+  opens in a pod (`tests/core/test_dataset_links.py`).
 - `write_manifest` is atomic. A writer that may race another goes through
   `Dataset.mutate_manifest`, which re-reads and writes under `index_lock`.
   `declare_scan_source`, `undeclare_scan_source` and `update_tags` are the locked
