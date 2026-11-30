@@ -292,7 +292,7 @@ def _pose_id(cell: str) -> int | None:
 
 
 def _keypoint_schema(
-    prepared: Mapping[str, str], sets: tuple[ConsumedRevision, ...]
+    ds: Dataset, prepared: Mapping[str, str], sets: tuple[ConsumedRevision, ...]
 ) -> KeypointSchema | None:
     """Return the keypoints that a model trained on a preparation predicts, or ``None``.
 
@@ -303,6 +303,11 @@ def _keypoint_schema(
     for an older row without a pose id or without a readable revision declaring
     that pose. An older ``polo`` row gives ``None`` too, because it does not
     record which keypoint the points model learned.
+
+    Args:
+        ds: The dataset that resolves an absolute image path of a revision.
+        prepared: The preparation's index row.
+        sets: The revisions that the preparation consumed.
     """
     cell = prepared.get("keypoint_schema", "")
     if cell:
@@ -318,7 +323,7 @@ def _keypoint_schema(
         if resolved is None:
             continue
         try:
-            poses = read_resolved_set(resolved).poses
+            poses = read_resolved_set(ds, resolved).poses
         except (OSError, ValueError):
             continue
         for definition in poses:
@@ -508,7 +513,7 @@ def _walk(ds: Dataset, kind: str, run_id: str) -> _Walk | None:
         pose_id=_pose_id(prepared.get("pose_id", "")),
         pose_name=prepared.get("pose_name", ""),
         keypoint_count=_keypoint_count(holder, prepared),
-        keypoint_schema=_keypoint_schema(prepared, sets),
+        keypoint_schema=_keypoint_schema(holder, prepared, sets),
         sets=sets,
         held_out_sets=_consumed(ds, holder, prepared.get("held_out_sets", "")),
         stopped_at=reason,
@@ -722,7 +727,7 @@ def _consumed_frames(walk: _Walk) -> SeenFrames:
     for revision in revisions:
         label = set_label(revision)
         try:
-            state = read_resolved_set(revision)
+            state = read_resolved_set(walk.holder, revision)
             image_roots[label] = revision_image_root(state.image_root)
         except (OSError, ValueError) as exc:
             return _unknown(f"revision {label} cannot be read: {exc}")

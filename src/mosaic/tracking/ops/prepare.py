@@ -393,7 +393,7 @@ def check_preparation(ds: Dataset, params: PrepareTrainingDataParams) -> None:
         KeyError: A reference matches several datasets' sets and names none.
         IdentityDeferred: A revision is not indexed here, or not on disk.
     """
-    training = _read_sets(resolve_keypoint_sets(ds, params.sets, kind=PREPARE_KIND))
+    training = _read_sets(ds, resolve_keypoint_sets(ds, params.sets, kind=PREPARE_KIND))
     narrowed, pose = _narrowed(params, training)
     holdout = _resolve_holdout(ds, params, pose, training.sets)
     _ = _split(ds, params, training, narrowed, holdout)
@@ -410,7 +410,8 @@ class SplitRow:
         origin_uuid: The origin of the revision the frame came from.
         set_key: The set the frame came from.
         revision: The revision the frame came from.
-        image: The revision's image path.
+        image: The revision's image path. An absolute one is in the form the saving
+            machine recorded.
         video_frame: The recorded frame behind the image.
         frame_key: ``split.frame_key`` of *video_frame*.
         unit_key: The unit that ``split_by`` keeps together.
@@ -462,12 +463,12 @@ class ReadSets:
     states: dict[str, PoseAnnotationSet]
 
 
-def _read_sets(sets: Sequence[ResolvedRevision]) -> ReadSets:
+def _read_sets(ds: Dataset, sets: Sequence[ResolvedRevision]) -> ReadSets:
     """Order *sets* as the run identifier sorts them, and read each saved state."""
     ordered = in_identity_order(sets)
     return ReadSets(
         sets=ordered,
-        states={set_label(item): read_resolved_set(item) for item in ordered},
+        states={set_label(item): read_resolved_set(ds, item) for item in ordered},
     )
 
 
@@ -555,7 +556,7 @@ def _resolve_holdout(
                 "Train on it or hold it out."
             )
             raise ValueError(msg)
-    held = _read_sets(resolved)
+    held = _read_sets(ds, resolved)
     ordered = held.sets
     # The pose and layout checks compare every set with the first, the training pose's.
     reference = {set_label(sets[0]): PoseAnnotationSet(poses=(pose,))}
@@ -646,6 +647,16 @@ def _recording_units(
     return units
 
 
+def _recorded_image(ds: Dataset, image: Path) -> str:
+    """The image path of a ``split.csv`` row, in the form the saving machine wrote.
+
+    A relative path is kept. An absolute path that lies under a mount of the
+    path map is written under its source prefix, so one run id writes the same
+    record on every machine.
+    """
+    return ds.recorded_form(image) if image.is_absolute() else image.as_posix()
+
+
 def _split(
     ds: Dataset,
     params: PrepareTrainingDataParams,
@@ -712,7 +723,7 @@ def _split(
             origin_uuid=item.origin_uuid,
             set_key=item.key,
             revision=item.revision,
-            image=frame.image_path.as_posix(),
+            image=_recorded_image(ds, frame.image_path),
             video_frame=video_frame,
             frame_key=frame_key(video_frame),
             unit_key=unit_of[name],
@@ -938,7 +949,7 @@ class PrepareTrainingDataOp(Op[PrepareTrainingDataParams]):
         sets = resolve_keypoint_sets(ds, params.sets, kind=self.kind)
         units = SplitUnits()
         if params.holdout:
-            training = _read_sets(sets)
+            training = _read_sets(ds, sets)
             _narrowed_sets, pose = _narrowed(params, training)
             holdout = _resolve_holdout(ds, params, pose, training.sets)
             units = _split_units(ds, params, training, holdout)
@@ -998,7 +1009,7 @@ class PrepareTrainingDataOp(Op[PrepareTrainingDataParams]):
         )
         empty_claimed_run_root(out)
 
-        training = _read_sets(sets)
+        training = _read_sets(ds, sets)
         narrowed, pose = _narrowed(params, training)
         holdout = _resolve_holdout(ds, params, pose, training.sets)
         plan = _split(ds, params, training, narrowed, holdout)

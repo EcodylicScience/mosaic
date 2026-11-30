@@ -388,6 +388,60 @@ def test_a_library_opened_at_another_mount_plans_the_same_identity(
     assert (model_run_root(moved, KIND, planned) / "data.yaml").is_file()
 
 
+def test_annotated_images_outside_the_project_are_found_through_the_path_map(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base = tmp_path.resolve()
+    mice = make_dataset(base / "52", name="mice", uuid=WORLD_UUIDS["mice"])
+    library = make_dataset(
+        base / "libraries" / "7", name="library", uuid=WORLD_UUIDS["library"]
+    )
+    site = base / "site"
+    frames: list[PoseFrame] = []
+    for sequence in ("m01", "m02"):
+        for index in range(4):
+            image = site / sequence / f"frame_{index:06d}.png"
+            image.parent.mkdir(parents=True, exist_ok=True)
+            _ = image.write_bytes(f"{sequence}/{index}".encode())
+            frames.append(
+                pose_frame(
+                    image,
+                    pose_object((10.0 + index, 12.0), (30.0 + index, 20.0)),
+                    sequence=sequence,
+                    frame_index=index,
+                )
+            )
+    revision = _save(mice, "17-openfield", pose_set(frames, image_root=mice.base_dir))
+    _claim(library, mice, "17-openfield", revision)
+    overrides: dict[str, object] = {"sets": [{"set_key": "17-openfield"}]}
+    params = PrepareTrainingDataParams.model_validate(
+        {**overrides, "split": (0.5, 0.5, 0.0)}
+    )
+    planned = OPS[KIND]().plan_identity(library, params, ResolvedScope()).run_id
+    mount = base / "mount"
+    _ = site.rename(mount)
+
+    with pytest.raises(FileNotFoundError, match="annotated image.*not on disk"):
+        _ = _prepare(library, **overrides)
+
+    monkeypatch.setenv(PATH_MAP_VARIABLE, json.dumps({str(site): str(mount)}))
+    pod = open_dataset(library.manifest_path)
+
+    assert OPS[KIND]().plan_identity(pod, params, ResolvedScope()).run_id == planned
+    assert _prepare(pod, **overrides) == planned
+    copied = sorted((model_run_root(pod, KIND, planned)).rglob("images/*.png"))
+    assert len(copied) == len(frames)
+    assert {path.read_bytes() for path in copied} == {
+        (mount / f"m0{sequence}" / f"frame_{index:06d}.png").read_bytes()
+        for sequence in (1, 2)
+        for index in range(4)
+    }
+    recorded = _split_record(model_run_root(pod, KIND, planned))
+    assert set(recorded["image"]) == {str(frame.image_path) for frame in frames}, (
+        "the split record keeps the form the saving machine wrote"
+    )
+
+
 def test_a_set_nobody_claimed_defers_with_the_repair(tmp_path: Path) -> None:
     library = make_dataset(tmp_path / "libraries" / "7", name="library")
     params = PrepareTrainingDataParams.model_validate(

@@ -464,6 +464,19 @@ def test_a_path_outside_the_dataset_under_the_destination_is_written_under_the_s
     assert library.relative_to_root(elsewhere) == str(elsewhere)
 
 
+def test_a_path_under_the_destination_has_the_form_of_the_source(
+    written: Written, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    written.map_to_mount(monkeypatch)
+    library = open_dataset(written.manifest)
+    elsewhere = tmp_path / "elsewhere" / "y"
+
+    assert library.recorded_form(written.mount / "5" / "x") == str(
+        written.site / "5" / "x"
+    )
+    assert library.recorded_form(elsewhere) == str(elsewhere)
+
+
 def test_without_the_variable_a_path_outside_the_dataset_stays_as_it_is(
     written: Written,
 ) -> None:

@@ -3,7 +3,8 @@
 The annotator's state reaches a dataset as revisions of the ``keypoints`` label
 series. An op that consumes one names it by a :class:`KeypointSetRef`, resolves it
 to a file whose digest is measured off disk, and reads it back through
-:func:`read_resolved_set`, which is the one place the image root is applied.
+:func:`read_resolved_set`, which is the one place the image root is applied and
+the path map reaches an image path.
 
 An op that reads several revisions orders them by :func:`in_identity_order`,
 names each in an error by :func:`set_label`, and records them in an index cell
@@ -16,6 +17,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, ClassVar
 
@@ -150,15 +152,30 @@ def consumed_sets_cell(sets: Sequence[ResolvedRevision]) -> str:
     )
 
 
-def read_resolved_set(item: ResolvedRevision) -> PoseAnnotationSet:
+def read_resolved_set(ds: Dataset, item: ResolvedRevision) -> PoseAnnotationSet:
     """One revision's saved state, its images anchored where they are.
 
     A relative image path is relative to the manifest's ``image_root``, which is
-    itself relative to the revision's directory.
+    itself relative to the revision's directory. An absolute image path is the
+    one the saving machine recorded, so it is resolved through *ds*, which finds
+    it under the mount that this machine holds the storage at.
+
+    Args:
+        ds: The dataset that resolves an absolute image path.
+        item: The revision to read.
     """
     manifest = read_revision_manifest(item.payload)
     image_root = (item.payload.parent / (manifest.image_root or ".")).resolve()
-    return read_pose_annotations(item.payload, image_root)
+    state = read_pose_annotations(item.payload, image_root)
+    return replace(
+        state,
+        frames=tuple(
+            replace(frame, image_path=ds.resolve_path(frame.image_path))
+            if frame.image_path.is_absolute()
+            else frame
+            for frame in state.frames
+        ),
+    )
 
 
 def revision_image_root(root: Path | None) -> Path:

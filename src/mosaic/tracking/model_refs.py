@@ -790,6 +790,21 @@ def _registered_artifact(ds: Dataset, ref: str, kind: str) -> _RegisteredArtifac
     raise KeyError(f"No model run_id '{ref}' found in {own_index}.{searched_links}")
 
 
+def _probe_path(ds: Dataset | None, ref: str) -> Path:
+    """The path to probe on disk for *ref*, ``~`` expanded.
+
+    An absolute reference resolves through *ds*, so a path that the submitting
+    machine recorded is found under the mount that this machine holds it at. The
+    reference string itself, which a run's params hash, is not rewritten. A
+    relative reference stays relative to the working directory, and with no
+    *ds* an absolute one is probed as written.
+    """
+    path = user_path(ref)
+    if ds is None or not path.is_absolute():
+        return path
+    return ds.resolve_path(path)
+
+
 def resolve_model(ds: Dataset, ref: str, kind: str) -> ResolvedModel:
     """Resolve a model reference to its artifact, lineage and content digest.
 
@@ -825,11 +840,12 @@ def resolve_model(ds: Dataset, ref: str, kind: str) -> ResolvedModel:
             linked dataset's.
     """
     spec = spec_for(kind)
-    # Only the filesystem probe is expanded. `ref` itself stays as given, because
-    # it is also the registry key below and a run identifier never carries a `~`.
+    # Only the filesystem probe is expanded and mapped. `ref` itself stays as given,
+    # because it is also the registry key below and a run identifier never carries
+    # a `~`.
     # Unexpanded, `~/models/best.pt` fails `exists()` and falls through to the
     # index, reporting a missing run_id for what is plainly a path.
-    reference = user_path(ref)
+    reference = _probe_path(ds, ref)
     if _looked_up(ref, reference, spec):
         return _resolve_registered(ds, ref, kind)
     artifact = _resolve_artifact(reference, spec)
@@ -935,8 +951,9 @@ def resolve_model_set(
     caller passing one path would silently resolve it character by character.
 
     Args:
-        ds: Needed only to resolve a registered ``run_id``. ``None`` is honest
-            for an external framework model, which never consults the index.
+        ds: Resolves a registered ``run_id`` and maps an absolute path through
+            the path map. ``None`` does neither, and is honest for an external
+            framework model, which never consults the index.
         refs: One reference per artifact, in the order the tool expects them.
         kind: Selects the spec in :data:`MODEL_KINDS`.
 
@@ -957,7 +974,7 @@ def resolve_model_set(
     registered: list[str] = []
     served: list[_RegisteredArtifact] = []
     for ref in refs:
-        reference = user_path(ref)
+        reference = _probe_path(ds, ref)
         by_run = _looked_up(ref, reference, spec)
         if by_run:
             if ds is None:
@@ -1022,7 +1039,7 @@ def model_id_for_ref(ds: Dataset | None, ref: str, kind: str) -> str:
         FileNotFoundError: A path reference naming nothing, or a registered one
             with *ds* omitted.
     """
-    if parse_op_run_id(ref) is not None and not user_path(ref).exists():
+    if parse_op_run_id(ref) is not None and not _probe_path(ds, ref).exists():
         # A run identifier, and not something that happens to sit at that path.
         # `resolve_model` returns this same value through its index branch, so
         # taking it here agrees with execution rather than approximating it.

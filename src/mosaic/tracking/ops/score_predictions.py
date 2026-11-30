@@ -653,7 +653,7 @@ def _score_inputs(
     sets = tuple(
         in_identity_order(resolve_keypoint_sets(ds, params.labels, kind=_KIND))
     )
-    states = {set_label(item): read_resolved_set(item) for item in sets}
+    states = {set_label(item): read_resolved_set(ds, item) for item in sets}
     try:
         narrowed = narrow_pose_sets(states, pose=params.pose)
         pose = narrowed_pose(states, pose=params.pose)

@@ -7,15 +7,19 @@ that closes that, and the rule that a path never names a model.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pandas as pd
 import pytest
 
+from mosaic.core.dataset import open_dataset
 from mosaic.core.pipeline.file_digest import MODEL_DIGEST_HEX, file_digest
+from mosaic.core.stored_paths import PATH_MAP_VARIABLE
 from mosaic.tracking.model_refs import (
     ModelArtifact,
     ResolvedModel,
+    model_id_for_ref,
     resolve_model,
     resolve_model_set,
 )
@@ -206,3 +210,43 @@ def test_a_model_directory_is_named_by_its_declared_files_only(tmp_path: Path) -
     (model / "predictions.csv").write_text("anything at all\n")
 
     assert resolve_model_set(None, [str(model)], "litpose").model_id == before
+
+
+# --- A weights path recorded under another mount prefix -----------------------
+
+
+def test_a_weights_path_under_the_source_prefix_names_the_model_the_real_path_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pod reads weights through the path map, and the model keeps its identity."""
+    ds = make_dataset(tmp_path / "ds", roots=("models",))
+    site = tmp_path / "site"
+    site.mkdir()
+    weights = site / "best.pt"
+    weights.write_bytes(b"weights")
+    recorded = str(weights)
+    digest = file_digest(weights)
+    mount = tmp_path / "mount"
+    _ = site.rename(mount)
+    monkeypatch.setenv(PATH_MAP_VARIABLE, json.dumps({str(site): str(mount)}))
+    pod = open_dataset(ds.manifest_path)
+
+    resolved = resolve_model(pod, recorded, "train-pose")
+
+    assert resolved.run_id == ""
+    assert resolved.model_id == digest
+    assert resolved.artifacts[0].exec_path == mount / "best.pt"
+    assert model_id_for_ref(pod, recorded, "train-pose") == digest
+    assert resolve_model_set(pod, [recorded], "train-pose").model_id == digest
+
+
+def test_a_weights_path_under_the_source_prefix_is_missing_without_the_map(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(tmp_path / "ds", roots=("models",))
+    recorded = str(tmp_path / "site" / "best.pt")
+
+    with pytest.raises(FileNotFoundError):
+        _ = resolve_model(ds, recorded, "train-pose")
+    with pytest.raises(FileNotFoundError):
+        _ = resolve_model_set(ds, [recorded], "train-pose")

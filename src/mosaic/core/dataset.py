@@ -3844,7 +3844,7 @@ class Dataset:
                 relative = tree_relative_cell(lexical, resolved, anchor, tree, target)
                 if relative is not None:
                     return relative
-            return self._under_recorded_prefix(resolved)
+            return self.recorded_form(resolved)
 
         live: set[Path] = set()
         media_rows: list[dict[str, object]] = []
@@ -5108,19 +5108,20 @@ class Dataset:
         stored = stored_form(resolved, _dataset_base_dir(self))
         if stored != str(resolved):
             return stored
-        return self._under_recorded_prefix(resolved)
+        return self.recorded_form(resolved)
 
-    def _under_recorded_prefix(self, path: Path) -> str:
-        """The absolute cell for *path*, under the source prefix of its mount.
+    def recorded_form(self, path: Path) -> str:
+        """*path* in the form an index records it, under the recorded prefix.
 
         The environment's pairs declare one storage at two mount points, and an
         index keeps the form of the machine that wrote it. A path under a
-        destination prefix is written under its source prefix. Each destination
+        destination prefix is returned under its source prefix. Each destination
         matches as given and resolved, so a mount reached through a symlink
-        still matches the path that the symlink leads to.
+        still matches the path that the symlink leads to. A pair that
+        :meth:`remap_roots` added is not reversed.
 
         Args:
-            path: An absolute path outside the dataset.
+            path: An absolute path.
 
         Returns:
             *path* under the source prefix of the longest mount it lies under,
