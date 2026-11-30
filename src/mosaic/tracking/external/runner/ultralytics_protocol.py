@@ -166,10 +166,12 @@ class ProbeRequest(BaseModel):
 
     **Empty asks about the environment alone**, the reading :attr:`tracker` below
     already has. Training sends empty whenever it is not fine-tuning: its model is
-    a bare asset name Ultralytics fetches from a release, so loading it here would
-    put a network download inside a preflight whose whole value is being cheap,
-    and would report a load error for a question nobody asked. When there *is* a
-    base checkpoint mosaic sends its resolved path, and the load answers a real
+    a stock asset name, which the run loads from ``MOSAIC_PRETRAINED_DIR`` when
+    that is set and otherwise has Ultralytics fetch from a release. The probe
+    never receives it either way, because loading it here would put a network
+    download inside a preflight whose whole value is being cheap, and would
+    report a load error for a question nobody asked. When there *is* a base
+    checkpoint mosaic sends its resolved path, and the load answers a real
     question -- whether these weights open in this environment.
     """
 
@@ -890,11 +892,13 @@ class TrainRequestBase(BaseModel):
 
     Three things collapse into this one field, mosaic-side, in the order the op
     applies them: the ``last.pt`` mosaic found when the run resumes; else the
-    resolved path of the base model when fine-tuning; else the caller's ``model``
-    verbatim. Verbatim means it may be a bare Ultralytics asset name
-    (``yolo11n-pose.pt``) or a fork configuration name (``polo26n.yaml``) rather
-    than a path, which Ultralytics resolves itself -- fetching the first from a
-    release when the environment does not hold it.
+    resolved path of the base model when fine-tuning; else the caller's ``model``,
+    passed verbatim except that a bare ``.pt`` asset name (``yolo11n-pose.pt``)
+    becomes the absolute path in the ``MOSAIC_PRETRAINED_DIR`` folder when that
+    variable is set. Left verbatim, the value may be a bare asset name or a fork
+    configuration name (``polo26n.yaml``) rather than a path, which Ultralytics
+    resolves itself -- fetching the first from a release when the environment
+    does not hold it.
 
     One field because the in-process path had one winner and only ever passed one
     value. Two would let this program disagree with the identity mosaic minted

@@ -104,9 +104,10 @@ def require_pose_training_env(probe: ProbeResponse, base_weights: str) -> None:
     pose model in a POLO environment works, and refusing it would refuse a
     configuration that runs.
 
-    An empty *base_weights* means the run starts from an asset name the
-    environment resolves itself, so the probe loaded nothing and there is nothing
-    to refuse about it -- only the environment is checked.
+    An empty *base_weights* means the run starts from an asset name that the run
+    resolves itself (from ``MOSAIC_PRETRAINED_DIR`` when that is set, else
+    Ultralytics), so the probe loaded nothing and there is nothing to refuse
+    about it -- only the environment is checked.
     """
     if not probe.has_ultralytics:
         raise UltralyticsNotFoundError(

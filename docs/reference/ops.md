@@ -703,7 +703,7 @@ Train a POLO point-detection model, registering the directory it produces.
 | Parameter | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- |
 | `data` | `string` | _required_ |  | Path to the data.yaml declaring the training dataset: its classes, per-class radii and splits. |
-| `model` | `string` | `"polo26n.yaml"` |  | What training starts from: a model config, a bare asset name Ultralytics resolves itself, or a path to weights. base_model overrides it, and a resume overrides both with this run's last checkpoint. |
+| `model` | `string` | `"polo26n.yaml"` |  | What training starts from: a model config, a bare asset name, read from MOSAIC_PRETRAINED_DIR when that is set and fetched by Ultralytics otherwise, or a path to weights. base_model overrides it, and a resume overrides both with this run's last checkpoint. |
 | `base_model` | `string` | `""` |  | Weights to fine-tune from, as a path or as the run id of the training op that produced them. Identity records the training run id when the reference is one, and the weights' content digest when it is a bare path. |
 | `epochs` | `integer` | `300` |  | How long the model trains at most. [epochs] |
 | `imgsz` | `integer` | `640` |  | The side a training image is resized to before the model reads it. [px] |
@@ -728,7 +728,7 @@ Train a YOLO pose model, registering the directory it produces.
 | Parameter | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- |
 | `data` | `string` | _required_ |  | Path to the data.yaml declaring the training dataset: its classes, keypoint shape and splits. |
-| `model` | `string` | `"yolo11n-pose.pt"` |  | What training starts from: a model config, a bare asset name Ultralytics resolves itself, or a path to weights. base_model overrides it, and a resume overrides both with this run's last checkpoint. |
+| `model` | `string` | `"yolo11n-pose.pt"` |  | What training starts from: a model config, a bare asset name, read from MOSAIC_PRETRAINED_DIR when that is set and fetched by Ultralytics otherwise, or a path to weights. base_model overrides it, and a resume overrides both with this run's last checkpoint. |
 | `base_model` | `string` | `""` |  | Weights to fine-tune from, as a path or as the run id of the training op that produced them. Identity records the training run id when the reference is one, and the weights' content digest when it is a bare path. |
 | `epochs` | `integer` | `300` |  | How long the model trains at most. [epochs] |
 | `imgsz` | `integer` | `640` |  | The side a training image is resized to before the model reads it. [px] |

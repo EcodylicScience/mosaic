@@ -50,6 +50,7 @@ from mosaic.core.pipeline.entry_claim import (
     claim_run_root,
     phase_activity,
 )
+from mosaic.core.pipeline.pretrained import ULTRALYTICS_SUBFOLDER, stock_weights
 from mosaic.core.pipeline.progress import CompositeProgressCallback
 from mosaic.core.pipeline.toolenv import ToolEnv, ToolExitError
 from mosaic.tracking.common.mint import planned_model_id
@@ -131,6 +132,12 @@ value moot, and the ordering has to be one epoch, then this, then that. Nine
 hundred is half the default a mosaic-queue pod is given, which leaves that
 ordering intact without needing to read it from anywhere.
 """
+
+_STOCK_WEIGHTS_REMEDY = (
+    "unset MOSAIC_PRETRAINED_DIR to let Ultralytics download it, "
+    "or pass model as a path to weights"
+)
+"""The ending of the message that names an Ultralytics asset the folder lacks."""
 
 _TRAIN_RUN_NAME = "train"
 """The subdirectory Ultralytics writes into, under the claimed run root.
@@ -426,6 +433,20 @@ def _resolved_base(
     return str(base.path), base.model_id, base.digest, origin
 
 
+def _stock_asset_path(model: str, kind: str) -> str:
+    """Return the folder's path for a bare asset name, else *model* unchanged.
+
+    Raises:
+        PretrainedWeightsMissing: The variable is set and the folder lacks the file.
+    """
+    if not model.endswith(".pt") or Path(model).name != model or Path(model).exists():
+        return model
+    path = stock_weights(
+        ULTRALYTICS_SUBFOLDER, model, consumer=kind, remedy=_STOCK_WEIGHTS_REMEDY
+    )
+    return model if path is None else str(path)
+
+
 def build_train_request[RequestT: TrainRequestBase](
     shape: type[RequestT],
     ds: Dataset,
@@ -435,6 +456,7 @@ def build_train_request[RequestT: TrainRequestBase](
     execution_id: str,
     base_weights: str,
     data_yaml: Path,
+    kind: str,
     **extra: object,
 ) -> RequestT:
     """Resolve everything the tool is not allowed to decide, and say it once.
@@ -445,10 +467,31 @@ def build_train_request[RequestT: TrainRequestBase](
 
     Three things collapse into one ``model``, in the order the in-process path
     applied them: the checkpoint when the run resumes, else the resolved base
-    weights when it fine-tunes, else the caller's own value verbatim -- which may
-    be a bare asset name the tool resolves itself. One field because there was
-    only ever one winner, and two would let the tool disagree with the identity
-    mosaic minted from both.
+    weights when it fine-tunes, else the caller's own value. That value is passed
+    verbatim, except a bare asset name (a ``.pt`` file name with no directory that
+    names no file in the working directory), which ``MOSAIC_PRETRAINED_DIR``
+    resolves to the folder's absolute path when the variable is set. Unset, the
+    tool resolves the name itself. One field because there was only ever one
+    winner, and two would let the tool disagree with the identity mosaic minted
+    from both.
+
+    Args:
+        shape: The request class of the tool.
+        ds: The dataset the run belongs to.
+        params: The run's parameters.
+        run_root: The run's directory.
+        execution_id: The execution the request belongs to.
+        base_weights: The resolved base weights, or ``""`` for none.
+        data_yaml: The training data's ``data.yaml``.
+        kind: The op kind, named in the message when a stock asset is absent.
+        **extra: The fields only *shape* declares.
+
+    Returns:
+        The request for the tool.
+
+    Raises:
+        PretrainedWeightsMissing: ``MOSAIC_PRETRAINED_DIR`` is set and lacks the
+            folder or the stock asset that ``params.model`` names.
     """
     from mosaic.tracking.pose_training.augmentation import resolve_augmentation
     from mosaic.tracking.pose_training.train import find_last_checkpoint
@@ -457,9 +500,12 @@ def build_train_request[RequestT: TrainRequestBase](
         attempt_directory,
     )
 
-    model = base_weights or params.model
     if params.resume:
         model = str(find_last_checkpoint(run_root, _TRAIN_RUN_NAME))
+    elif base_weights:
+        model = base_weights
+    else:
+        model = _stock_asset_path(params.model, kind)
     # A resume restores the augmentation its checkpoint was trained under, and
     # overriding that is not what resuming means -- the in-process path skipped
     # the resolution entirely, and this records what was actually applied.
@@ -584,9 +630,10 @@ _POINT_DATA_DESCRIPTION = (
 )
 
 _MODEL_DESCRIPTION = (
-    "What training starts from: a model config, a bare asset name Ultralytics "
-    "resolves itself, or a path to weights. base_model overrides it, and a "
-    "resume overrides both with this run's last checkpoint."
+    "What training starts from: a model config, a bare asset name, read from "
+    "MOSAIC_PRETRAINED_DIR when that is set and fetched by Ultralytics "
+    "otherwise, or a path to weights. base_model overrides it, and a resume "
+    "overrides both with this run's last checkpoint."
 )
 
 _IMGSZ_DESCRIPTION = (
@@ -901,6 +948,7 @@ class TrainPoseOp(Op[PoseTrainParams]):
             execution_id=ctx.execution_id,
             base_weights=base_weights,
             data_yaml=data_yaml,
+            kind=self.kind,
         )
 
         ctx.set_total(params.epochs)
@@ -1037,6 +1085,7 @@ class TrainPointsOp(Op[PointTrainParams]):
             execution_id=ctx.execution_id,
             base_weights=base_weights,
             data_yaml=data_yaml,
+            kind=self.kind,
             loc=params.loc,
             loc_loss=params.loc_loss,
             dor=params.dor,
