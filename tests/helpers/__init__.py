@@ -694,7 +694,12 @@ from tests.helpers.summary_joins import (
     old_merged_run,
     summary_cells,
 )
-from tests.helpers.training import FakeTrainer, healthy_probe, write_data_yaml
+from tests.helpers.training import (
+    FakeTrainer,
+    healthy_probe,
+    pretrained_folder,
+    write_data_yaml,
+)
 from tests.helpers.state_writes import (
     load_results_after_each_failed_write,
     record_published_files,
@@ -1100,6 +1105,7 @@ __all__ = [
     "computed_dynamic_imports",
     "imports_reaching",
     "healthy_probe",
+    "pretrained_folder",
     "clean_facts_cells",
     "clip_facts",
     "count_index_reads",

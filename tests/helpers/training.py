@@ -21,6 +21,7 @@ from pathlib import Path
 
 import pytest
 
+from mosaic.core.pipeline.pretrained import PRETRAINED_DIR_VARIABLE
 from mosaic.tracking.external.runner.ultralytics_protocol import (
     EpochEvent,
     ProbeResponse,
@@ -29,7 +30,7 @@ from mosaic.tracking.external.runner.ultralytics_protocol import (
 )
 from mosaic.tracking.pose_training.ultralytics_train import TrainingOutcome
 
-__all__ = ["FakeTrainer", "healthy_probe"]
+__all__ = ["FakeTrainer", "healthy_probe", "pretrained_folder", "write_data_yaml"]
 
 
 def healthy_probe(**overrides: object) -> ProbeResponse:
@@ -144,3 +145,26 @@ def write_data_yaml(base: Path) -> Path:
     path = directory / "data.yaml"
     _ = path.write_text("kpt_shape: [4, 3]\n")
     return path
+
+
+def pretrained_folder(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """Create an empty stock-weights folder and point ``MOSAIC_PRETRAINED_DIR`` at it.
+
+    The torch home goes under *tmp_path* too, and ``XDG_CACHE_HOME`` is removed, so
+    a launch that links checkpoints writes into the test's own directory and never
+    into the home of the machine that runs the suite.
+
+    Args:
+        monkeypatch: The test's patch, undone when the test ends.
+        tmp_path: The test's own directory.
+
+    Returns:
+        The folder, ready to be filled with ``ultralytics/`` and
+        ``torch/hub/checkpoints/`` files.
+    """
+    folder = tmp_path / "pretrained"
+    folder.mkdir()
+    monkeypatch.setenv(PRETRAINED_DIR_VARIABLE, str(folder))
+    monkeypatch.setenv("TORCH_HOME", str(tmp_path / "torch-home"))
+    monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
+    return folder

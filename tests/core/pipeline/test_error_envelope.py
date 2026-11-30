@@ -17,6 +17,7 @@ from mosaic.core.pipeline.graph import RecipeInvalid, RecipeRefused, StepBuildEr
 from mosaic.core.pipeline.graph.step_preflight import CoverageShortfall
 from mosaic.core.pipeline.graph.wire import Problem
 from mosaic.core.pipeline.ops import ScopeRefused
+from mosaic.core.pipeline.pretrained import PretrainedWeightsMissing
 from mosaic.core.pipeline.refusal import Refusal, ToolUnavailable
 from mosaic.optional_dependency import MissingOptionalDependency
 from tests.helpers import run_fresh
@@ -133,6 +134,7 @@ def test_a_manifest_newer_than_this_version_is_unavailable() -> None:
         (MissingOptionalDependency, ImportError),
         (ManifestVersionError, RuntimeError),
         (CoverageShortfall, RuntimeError),
+        (PretrainedWeightsMissing, FileNotFoundError),
     ],
 )
 def test_a_classified_error_keeps_the_base_its_callers_catch(

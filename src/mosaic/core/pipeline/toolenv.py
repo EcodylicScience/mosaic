@@ -40,6 +40,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import ClassVar, Final, Literal
 
+from mosaic.core.pipeline.pretrained import link_stock_checkpoints
 from mosaic.core.pipeline.subprocess_util import command_summary, foreign_environment
 from mosaic.user_paths import user_path
 
@@ -616,8 +617,15 @@ def subprocess_env(overlay: Mapping[str, str] | None = None) -> dict[str, str]:
     without this interpreter's Python search path and library directories. Any
     *overlay* is applied to it, and an inherited notebook matplotlib backend is
     replaced with ``Agg``.
+
+    With ``MOSAIC_PRETRAINED_DIR`` set, the folder's torch.hub checkpoints are
+    linked into the torch home that the returned environment names, through
+    :func:`~mosaic.core.pipeline.pretrained.link_stock_checkpoints`. The links
+    are the only effect, and the returned environment is the same with or
+    without them.
     """
     run_env = {**foreign_environment(), **(overlay or {})}
     if run_env.get("MPLBACKEND", "").startswith(_INLINE_BACKEND_PREFIX):
         run_env["MPLBACKEND"] = _HEADLESS_BACKEND
+    link_stock_checkpoints(run_env)
     return run_env

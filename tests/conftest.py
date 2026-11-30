@@ -53,6 +53,7 @@ import pytest
 from mosaic_media.io.writer import FFmpegVideoWriter
 
 from mosaic.core.dataset import Dataset
+from mosaic.core.pipeline.pretrained import PRETRAINED_DIR_VARIABLE
 from mosaic.core.pipeline.toolenv import ToolNotFoundError, tool_invocation
 from mosaic.core.stored_paths import PATH_MAP_VARIABLE
 
@@ -342,16 +343,22 @@ def isolated_card_leases(tmp_path_factory: pytest.TempPathFactory) -> Iterator[N
 
 
 @pytest.fixture(autouse=True)
-def no_path_map_variable() -> Iterator[None]:
-    """Run each test with ``MOSAIC_PATH_MAP`` unset, whatever the shell exports.
+def no_machine_environment_variables() -> Iterator[None]:
+    """Run each test without the shell's ``MOSAIC_PATH_MAP`` or pretrained folder.
 
-    A test that wants a map sets it through its own ``monkeypatch``. The fixture
-    deletes the variable through a monkeypatch of its own and does not request
-    ``monkeypatch``, for the reason ``isolated_card_leases`` gives: the test's
-    ``setenv`` is then undone after this fixture's restore.
+    Deletes ``MOSAIC_PATH_MAP`` and ``MOSAIC_PRETRAINED_DIR``, so a developer's
+    exports reach no test. A test that wants a map sets it through its own
+    ``monkeypatch``, and one that wants the folder calls ``pretrained_folder``,
+    which also points the torch home under the test's own directory.
+    ``TORCH_HOME`` is left alone, because the identity tests read the cache of
+    torch.hub's downloaded models.
+
+    The fixture patches through a monkeypatch of its own, for the reason
+    ``isolated_card_leases`` gives.
     """
     with pytest.MonkeyPatch.context() as patch:
-        patch.delenv(PATH_MAP_VARIABLE, raising=False)
+        for variable in (PATH_MAP_VARIABLE, PRETRAINED_DIR_VARIABLE):
+            patch.delenv(variable, raising=False)
         yield
 
 

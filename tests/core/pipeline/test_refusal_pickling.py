@@ -9,6 +9,7 @@ pool where the worker raised a refusal.
 from __future__ import annotations
 
 import pickle
+from pathlib import Path
 from typing import get_args
 
 import pytest
@@ -21,6 +22,7 @@ from mosaic.core.pipeline.fit_scope import LinkedFitDrifted
 from mosaic.core.pipeline.graph.step_preflight import CoverageShortfall, StepRefused
 from mosaic.core.pipeline.markers import InflightMarker
 from mosaic.core.pipeline.preview import PreviewInvalid, PreviewNotFound
+from mosaic.core.pipeline.pretrained import PretrainedWeightsMissing
 from mosaic.core.pipeline.index import FitDrift
 from mosaic.core.pipeline.refusal import Refusal, RefusalReason, ToolUnavailable
 from mosaic.core.pipeline.run_matrix import (
@@ -209,6 +211,15 @@ def test_an_unreadable_holder_names_no_one() -> None:
             PreviewNotFound("no table", ref="speed", entry=("g", "a")),
             LookupError,
             id="preview-not-found",
+        ),
+        pytest.param(
+            PretrainedWeightsMissing(
+                "yolo11l-pose.pt is absent",
+                directory=Path("/opt/mosaic/pretrained"),
+                expected=Path("/opt/mosaic/pretrained/ultralytics/yolo11l-pose.pt"),
+            ),
+            FileNotFoundError,
+            id="pretrained-weights-missing",
         ),
     ],
 )
