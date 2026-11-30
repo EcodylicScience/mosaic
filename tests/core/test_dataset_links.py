@@ -1051,6 +1051,37 @@ def test_a_link_stored_from_the_home_directory_counts_as_absolute(
     assert all(Path(cell).is_absolute() for cell in cells), cells
 
 
+def test_an_absolute_link_under_the_map_stores_source_prefix_cells(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    site = tmp_path / "site"
+    source = raw_source(site / "source")
+    copy = make_dataset(site / "copy")
+    _ = copy.add_link(DatasetLink(id="source", path=str(source.base_dir)))
+    mount = tmp_path / "mount"
+    _ = site.rename(mount)
+    monkeypatch.setenv(PATH_MAP_VARIABLE, json.dumps({str(site): str(mount)}))
+    pod_source = open_dataset(mount / "source" / "dataset.yaml")
+    pod_copy = open_dataset(mount / "copy" / "dataset.yaml")
+
+    _ = pod_copy.adopt_raw_rows(pod_source)
+
+    cells = [
+        row["abs_path"] for root in RAW_ROOTS for row in _index_rows(pod_copy, root)
+    ]
+    cells += [row["abs_path"] for row in _index_rows(pod_copy, "media")]
+    cells += [
+        derivative_cell(row, target)
+        for row in _index_rows(pod_copy, "media_raw")
+        for target in ("analysis", "playback")
+    ]
+    assert cells
+    for cell in cells:
+        assert cell.startswith(str(site / "source")), cell
+        assert pod_copy.resolve_path(cell).is_relative_to(mount / "source"), cell
+        assert pod_copy.resolve_path(cell).exists(), cell
+
+
 def _add_raw_tracks_file(source: Dataset, directory: Path) -> None:
     """Index one raw tracks file of entry ``("g", "s3")`` in *directory*."""
     directory.mkdir(parents=True)

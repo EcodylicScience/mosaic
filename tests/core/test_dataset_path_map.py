@@ -412,3 +412,201 @@ def test_an_unset_variable_makes_no_stat_to_resolve_a_root_or_a_declared_path(
     assert opened.get_root("media_raw") == here.site / "ds" / "media_raw"
     assert opened.resolve_link_path(link) == here.site / "library"
     assert calls == []
+
+
+@dataclass(frozen=True)
+class Written:
+    """A dataset at ``<site>/libraries/2`` and the storage beside it, renamed to *mount*.
+
+    Attributes:
+        site: Where the storage was written. It no longer exists.
+        mount: Where it is.
+        manifest: The dataset's manifest under *mount*.
+    """
+
+    site: Path
+    mount: Path
+    manifest: Path
+
+    def map_to_mount(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv(
+            PATH_MAP_VARIABLE, json.dumps({str(self.site): str(self.mount)})
+        )
+
+
+@pytest.fixture
+def written(tmp_path: Path) -> Written:
+    site = tmp_path / "site"
+    _ = make_dataset(site / "libraries" / "2", name="library")
+    for directory in ("5", "inner"):
+        (site / directory).mkdir()
+        _ = (site / directory / "x").write_bytes(b"x")
+    mount = tmp_path / "mount"
+    _ = site.rename(mount)
+    return Written(
+        site=site, mount=mount, manifest=mount / "libraries" / "2" / "dataset.yaml"
+    )
+
+
+def test_a_path_outside_the_dataset_under_the_destination_is_written_under_the_source(
+    written: Written, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    written.map_to_mount(monkeypatch)
+    library = open_dataset(written.manifest)
+    elsewhere = tmp_path / "elsewhere" / "y"
+
+    assert library.relative_to_root(written.mount / "5" / "x") == str(
+        written.site / "5" / "x"
+    )
+    assert library.relative_to_root(library.base_dir / "media_raw" / "a.mp4") == (
+        "media_raw/a.mp4"
+    )
+    assert library.relative_to_root(elsewhere) == str(elsewhere)
+
+
+def test_without_the_variable_a_path_outside_the_dataset_stays_as_it_is(
+    written: Written,
+) -> None:
+    library = open_dataset(written.manifest)
+    path = written.mount / "5" / "x"
+
+    assert library.relative_to_root(path) == str(path)
+
+
+def test_a_path_under_the_target_of_a_destination_symlink_is_written_under_the_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    site = tmp_path / "site"
+    _ = make_dataset(site / "libraries" / "2", name="library")
+    (site / "5").mkdir()
+    real = tmp_path / "real"
+    _ = site.rename(real)
+    mount = tmp_path / "mount"
+    mount.symlink_to(real, target_is_directory=True)
+    monkeypatch.setenv(PATH_MAP_VARIABLE, json.dumps({str(site): str(mount)}))
+    library = open_dataset(mount / "libraries" / "2" / "dataset.yaml")
+
+    assert library.relative_to_root(real / "5" / "x") == str(site / "5" / "x")
+    assert library.relative_to_root(mount / "5" / "x") == str(site / "5" / "x")
+
+
+def test_a_short_destination_symlink_into_a_longer_one_wins_for_a_path_under_its_target(
+    written: Written, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    long_mount = tmp_path / "rrrr"
+    (long_mount / "inner").mkdir(parents=True)
+    short_mount = tmp_path / "l"
+    short_mount.symlink_to(long_mount / "inner", target_is_directory=True)
+    site_a, site_b = tmp_path / "siteA", tmp_path / "siteB"
+    monkeypatch.setenv(
+        PATH_MAP_VARIABLE,
+        json.dumps({str(site_a): str(short_mount), str(site_b): str(long_mount)}),
+    )
+    library = open_dataset(written.manifest)
+
+    assert library.relative_to_root(long_mount / "inner" / "x") == str(site_a / "x")
+    assert library.relative_to_root(long_mount / "other" / "x") == str(
+        site_b / "other" / "x"
+    )
+
+
+def test_a_pair_of_a_remap_is_not_reversed(
+    written: Written, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    moved_to = tmp_path / "new-home"
+    monkeypatch.delenv(PATH_MAP_VARIABLE, raising=False)
+    library = open_dataset(written.manifest)
+
+    library.remap_roots({"/old": str(moved_to)})
+
+    assert library.relative_to_root(moved_to / "x") == str(moved_to / "x")
+
+
+def test_a_pair_of_a_remap_leaves_the_pairs_of_the_environment_reversed(
+    written: Written, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    moved_to = tmp_path / "new-home"
+    written.map_to_mount(monkeypatch)
+    library = open_dataset(written.manifest)
+
+    library.remap_roots({"/old": str(moved_to)})
+
+    assert library.relative_to_root(moved_to / "x") == str(moved_to / "x")
+    assert library.relative_to_root(written.mount / "5" / "x") == str(
+        written.site / "5" / "x"
+    )
+
+
+def test_a_remap_of_a_source_the_environment_maps_drops_its_reversed_pair(
+    written: Written, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    written.map_to_mount(monkeypatch)
+    library = open_dataset(written.manifest)
+
+    library.remap_roots({str(written.site): str(tmp_path / "elsewhere")})
+
+    path = written.mount / "5" / "x"
+    assert library.relative_to_root(path) == str(path)
+
+
+@pytest.fixture(params=["loaded", "reader"])
+def nested(
+    request: pytest.FixtureRequest,
+    written: Written,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> tuple[Dataset, Path, Path]:
+    outer, inner = tmp_path / "a", tmp_path / "b"
+    monkeypatch.setenv(
+        PATH_MAP_VARIABLE,
+        json.dumps(
+            {str(outer): str(written.mount), str(inner): str(written.mount / "inner")}
+        ),
+    )
+    library = open_dataset(written.manifest)
+    if request.param == "reader":
+        library = library.without_links([])
+    return library, outer, inner
+
+
+def test_the_longest_destination_wins_among_nested_destinations(
+    nested: tuple[Dataset, Path, Path], written: Written
+) -> None:
+    library, outer, inner = nested
+
+    assert library.relative_to_root(written.mount / "inner" / "x") == str(inner / "x")
+    assert library.relative_to_root(written.mount / "5" / "x") == str(outer / "5" / "x")
+
+
+def test_a_scan_of_a_series_source_under_the_destination_writes_the_source_prefix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    site = tmp_path / "site"
+    project = make_dataset(site / "project", name="project")
+    frames = [pose_frame("frame.png", pose_object((10.0, 12.0), (30.0, 20.0)))]
+    revision = write_keypoint_set_revision(
+        project,
+        set_key=KEY,
+        annotations=pose_set(frames, image_root=project.base_dir),
+        origin={"dolt_commit": "c1"},
+    ).revision
+    _ = make_dataset(site / "library", name="library")
+    mount = tmp_path / "mount"
+    _ = site.rename(mount)
+    monkeypatch.setenv(PATH_MAP_VARIABLE, json.dumps({str(site): str(mount)}))
+    library = open_dataset(mount / "library" / "dataset.yaml")
+
+    library.add_scan_source(
+        LabelsScanSource(
+            id="claim",
+            path=str(mount / "project" / "labels_raw" / "keypoints" / KEY),
+            files=(revision_file(revision),),
+            series="keypoints",
+        )
+    )
+    _ = library.scan_labels()
+
+    cell = read_label_series(library, "keypoints")["abs_path"].iloc[0]
+    assert cell.startswith(str(site / "project")), cell
+    assert library.resolve_path(cell).is_file()
+    assert library.resolve_path(cell).is_relative_to(mount)

@@ -11,6 +11,7 @@ import pandas as pd
 from ..entry import Entry
 from ..helpers import text_cell
 from ..scope import Scope
+from ..stored_paths import path_map_from_environment, remap_single_path
 from ._utils import atomic_write, now_iso
 from .index_lock import index_lock, index_lock_unless_dry_run
 
@@ -42,6 +43,12 @@ class SchemaRowBase:
     """
 
 
+def _exists_under_environment_map(path: Path) -> bool:
+    """Whether *path* names a file under a destination of ``MOSAIC_PATH_MAP``."""
+    remapped = remap_single_path(path, path_map_from_environment())
+    return remapped is not None and remapped.exists()
+
+
 @dataclasses.dataclass(frozen=True, slots=True)
 class IndexRowBase(SchemaRowBase):
     """Minimal index row -- just a validated abs_path."""
@@ -59,7 +66,14 @@ class IndexRowBase(SchemaRowBase):
         # dataset-root-relative (the portable storage form) and carry no dataset
         # context in this deliberately Dataset-agnostic class; they are resolved
         # and validated later by the dataset-aware layer (``Dataset.resolve_path``).
-        if self.abs_path.is_absolute() and not self.abs_path.exists():
+        # An absolute path is checked as written, then through the environment's
+        # path map, because a cell written under the source prefix names a file
+        # that exists under the destination.
+        if (
+            self.abs_path.is_absolute()
+            and not self.abs_path.exists()
+            and not _exists_under_environment_map(self.abs_path)
+        ):
             msg = f"{type(self).__name__}.abs_path does not exist: {self.abs_path}"
             raise FileNotFoundError(msg)
 

@@ -39,9 +39,11 @@ from mosaic.core.pipeline.index import (
     feature_index,
     feature_index_path,
 )
+from mosaic.core.pipeline.label_series_index import LabelSeriesIndexRow
 from mosaic.core.pipeline.manifest import _resolve_feature
 from mosaic.core.pipeline.models import model_index_path, model_run_root
 from mosaic.core.pipeline.tracks_index import tracks_index_path, write_tracks_row
+from mosaic.core.stored_paths import PATH_MAP_VARIABLE
 from mosaic.tracking.frame_extraction.dataset_runs import get_frame_manifests
 from mosaic.tracking.trex.dataset_runs import TRexIndexRow, trex_index, trex_index_path
 from tests.helpers import (
@@ -592,3 +594,38 @@ def test_a_relative_row_resolves_after_the_dataset_moves(
     for column, value in _cells(moved / index, row.columns).items():
         resolved = reloaded.resolve_path(value)
         assert resolved.is_relative_to(moved) and resolved.exists(), column
+
+
+# --- a row built from a cell written under the map -----------------------------
+
+
+def _series_row(abs_path: Path) -> LabelSeriesIndexRow:
+    return LabelSeriesIndexRow(
+        abs_path=abs_path,
+        series="keypoints",
+        key="k",
+        revision=1,
+        digest="d",
+        size_bytes=1,
+        mtime_iso="",
+        n_records=1,
+        exported_at="",
+        origin_uuid="u",
+        origin_ref="",
+    )
+
+
+def test_a_row_under_the_source_prefix_builds_when_the_map_finds_the_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    site, mount = tmp_path / "site", tmp_path / "mount"
+    payload = mount / "5" / "payload.json"
+    payload.parent.mkdir(parents=True)
+    _ = payload.write_bytes(b"{}")
+    cell = site / "5" / "payload.json"
+
+    with pytest.raises(FileNotFoundError):
+        _ = _series_row(cell)
+
+    monkeypatch.setenv(PATH_MAP_VARIABLE, json.dumps({str(site): str(mount)}))
+    assert _series_row(cell).abs_path == cell

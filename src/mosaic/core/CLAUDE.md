@@ -152,6 +152,14 @@ importing `mosaic.tracking` registers neither.
   the dataset absolute through `Dataset.relative_to_root`, annotation revisions
   (`anchored_keypoint_set`) included. A path map repairs an absolute cell and leaves a
   relative one that names another dataset as it is.
+- **A cell written under `MOSAIC_PATH_MAP` keeps the recorded prefix.** A path outside
+  the dataset that lies under a destination of the environment's pairs is written under
+  that pair's source, by `relative_to_root` and `adopt_raw_rows`, so the shared index
+  keeps the form the writing machine reads. The longest destination wins. A pair added
+  by `remap_roots` is not reversed, and one for a source the environment maps drops
+  that source's reversed pair. `IndexRowBase` checks an absolute `abs_path` through the
+  environment's map (`tests/core/test_dataset_path_map.py`,
+  `tests/core/pipeline/test_index_portability.py`).
 - `splits` maps a named group to `train`, `test` or `sealed`. It is a top-level key
   and moved no `MANIFEST_VERSION`, so older code preserves it without enforcing it.
   Read it through `core/splits.py` (`role_of`, `groups_with_role`, `held_out_groups`)

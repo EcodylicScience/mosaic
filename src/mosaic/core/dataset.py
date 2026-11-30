@@ -97,6 +97,7 @@ from .stored_paths import (
     remap_single_path as _remap_single_path,
     resolve_stored_path,
     resolve_stored_paths,
+    resolved_mounts,
     reverse_path_map,
     stored_form,
     tree_relative_cell,
@@ -3780,7 +3781,9 @@ class Dataset:
         cell) when neither the link's target nor the file is reached through a
         symlink, so datasets that move together keep resolving. Every other
         cell, and every cell under an absolute link, stores the absolute
-        resolved path, which a path map repairs after the source moves.
+        resolved path, under the source prefix of the ``MOSAIC_PATH_MAP`` pair
+        whose destination it lies under, which a path map repairs after the
+        source moves.
 
         Args:
             source: The dataset whose raw rows are adopted.
@@ -3841,7 +3844,7 @@ class Dataset:
                 relative = tree_relative_cell(lexical, resolved, anchor, tree, target)
                 if relative is not None:
                     return relative
-            return str(resolved)
+            return self._under_recorded_prefix(resolved)
 
         live: set[Path] = set()
         media_rows: list[dict[str, object]] = []
@@ -4883,7 +4886,7 @@ class Dataset:
         self.manifest_path = resolved
         self.manifest = read_manifest(resolved)
         self._path_map = path_map_from_environment()
-        self._reverse_path_map = reverse_path_map(self._path_map)
+        self._reverse_path_map = resolved_mounts(reverse_path_map(self._path_map))
         if ensure_roots:
             self._ensure_roots()
         return self
@@ -5029,6 +5032,8 @@ class Dataset:
         :meth:`resolve_path` and the declared source and link paths then resolve
         through the longest matching prefix. The manifest keeps the roots as
         recorded, so a :meth:`save` writes what the machine that wrote it reads.
+        A pair for a source the environment maps also stops the cells under that
+        source's destination from being written back under the source.
         """
         if not path_map:
             return
@@ -5037,6 +5042,12 @@ class Dataset:
             return
         merged = dict(self._path_map)
         merged.update(normalized)
+        moved = {source for source, _ in normalized}
+        self._reverse_path_map = [
+            (destination, source)
+            for destination, source in self._reverse_path_map
+            if source not in moved
+        ]
         self._path_map = normalize_path_map(
             {str(source): str(destination) for source, destination in merged.items()}
         )
@@ -5089,18 +5100,45 @@ class Dataset:
     def _relative_to_root(self, abs_path: Path) -> str:
         """Convert an absolute path to relative-to-dataset-root for storage.
 
-        Internal paths (inside dataset tree) become relative strings.
-        External paths (outside dataset tree) remain absolute.
+        Internal paths (inside dataset tree) become relative strings. External
+        paths (outside dataset tree) remain absolute, under the source prefix of
+        the ``MOSAIC_PATH_MAP`` pair whose destination they lie under.
         """
-        return stored_form(abs_path.resolve(), _dataset_base_dir(self))
+        resolved = abs_path.resolve()
+        stored = stored_form(resolved, _dataset_base_dir(self))
+        if stored != str(resolved):
+            return stored
+        return self._under_recorded_prefix(resolved)
+
+    def _under_recorded_prefix(self, path: Path) -> str:
+        """The absolute cell for *path*, under the source prefix of its mount.
+
+        The environment's pairs declare one storage at two mount points, and an
+        index keeps the form of the machine that wrote it. A path under a
+        destination prefix is written under its source prefix. Each destination
+        matches as given and resolved, so a mount reached through a symlink
+        still matches the path that the symlink leads to.
+
+        Args:
+            path: An absolute path outside the dataset.
+
+        Returns:
+            *path* under the source prefix of the longest mount it lies under,
+            or as it is when it lies under none.
+        """
+        recorded = _remap_single_path(path, self._reverse_path_map)
+        return str(path if recorded is None else recorded)
 
     def relative_to_root(self, path: str | Path) -> str:
         """Public: dataset-root-relative storage form of *path* (abs stays abs).
 
         Preferred at cross-module index-writer call sites so stored ``abs_path``
         values are portable across machines / synced datasets. The reader side
-        (:meth:`resolve_path`) reverses it. External paths (outside the dataset
-        tree) are returned absolute unchanged.
+        (:meth:`resolve_path`) reverses it. An external path (outside the dataset
+        tree) is returned absolute, and under the source prefix of the
+        ``MOSAIC_PATH_MAP`` pair whose destination it lies under, so an index
+        written in a pod keeps the form that the submitting machine reads. A pair
+        that :meth:`remap_roots` added says the files moved and is not reversed.
         """
         return self._relative_to_root(user_path(path))
 

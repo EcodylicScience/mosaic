@@ -58,9 +58,15 @@ def normalize_path_map(path_map: Mapping[str, str]) -> list[tuple[Path, Path]]:
         if not src or not dst:
             continue
         normalized.append((user_path(src), user_path(dst)))
-    normalized = [pair for pair in normalized if pair[0] != pair[1]]
-    normalized.sort(key=lambda pair: len(pair[0].as_posix()), reverse=True)
-    return normalized
+    return _longest_first([pair for pair in normalized if pair[0] != pair[1]])
+
+
+def _longest_first(pairs: Iterable[tuple[Path, Path]]) -> list[tuple[Path, Path]]:
+    """*pairs* ordered by the length of the first prefix, longest first.
+
+    The one order of every prefix list, so the most specific prefix wins.
+    """
+    return sorted(pairs, key=lambda pair: len(pair[0].as_posix()), reverse=True)
 
 
 def reverse_path_map(pairs: Sequence[tuple[Path, Path]]) -> list[tuple[Path, Path]]:
@@ -68,6 +74,30 @@ def reverse_path_map(pairs: Sequence[tuple[Path, Path]]) -> list[tuple[Path, Pat
     return normalize_path_map(
         {str(destination): str(source) for source, destination in pairs}
     )
+
+
+def resolved_mounts(pairs: Sequence[tuple[Path, Path]]) -> list[tuple[Path, Path]]:
+    """*pairs* with each first prefix also as it resolves, longest first.
+
+    A mount reached through a symlink holds the paths that the symlink leads to,
+    so a pair matches its mount as written and as resolved, and the most
+    specific of all the mounts wins. The filesystem is read once here, and not
+    when a path is matched.
+
+    Args:
+        pairs: ``(mount, recorded prefix)`` pairs, as :func:`reverse_path_map`
+            returns them.
+
+    Returns:
+        Each pair, and a pair for the resolved mount when it differs, without
+        repeats.
+    """
+    expanded = dict.fromkeys(
+        pair
+        for mount, recorded in pairs
+        for pair in ((mount, recorded), (mount.resolve(), recorded))
+    )
+    return _longest_first(expanded)
 
 
 def path_map_from_environment(
