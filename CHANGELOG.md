@@ -8,6 +8,26 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: stock weights from MOSAIC_PRETRAINED_DIR
+
+`MOSAIC_PRETRAINED_DIR` names a folder of stock weights, so a training run on a machine
+without network access starts from a stock base model. The folder holds Ultralytics
+assets under `ultralytics/<asset name>` and torch.hub checkpoints under
+`torch/hub/checkpoints/<file name>`. mosaic reads it and never writes to it.
+
+`train-pose` and `train-points` read a bare `.pt` model name from `ultralytics/`. Every
+tool subprocess finds the checkpoints through symlinks that mosaic creates in its torch
+home (`TORCH_HOME`, else `$XDG_CACHE_HOME/torch`, else `~/.cache/torch`), which carry
+the ImageNet weights of a SLEAP backbone and the animal-pose weights of a Lightning
+Pose backbone. A file that the folder lacks fails the run before the tool starts, with
+`PretrainedWeightsMissing`, error kind `unavailable`, naming the variable and the
+missing file. `train-sleap` checks the backbone that its config and overrides end up
+with, and `train-litpose` the two animal mmpose backbones. Unset, every request, run
+environment and file is as before.
+
+No identifier moves. A run's id records the model name, as before, and not the path it
+resolved to.
+
 ## 0.27.0: entry-key joins, tag identity and a path map from the environment
 
 ### A path map from the environment

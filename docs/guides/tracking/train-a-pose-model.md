@@ -54,9 +54,15 @@ it with `MOSAIC_ULTRALYTICS_BIN` or `MOSAIC_POLO_BIN` — see
 **The first pose training run fetches its base weights.** The default `model` is the
 bare asset name `yolo11n-pose.pt`, which Ultralytics downloads from a GitHub release
 when the environment does not already hold it. On an air-gapped machine, or a queued
-job that must not write outside the dataset, pass `model` as a path to weights that are
-already there. Point training fetches nothing: `polo26n.yaml` is package data inside
-the fork.
+job that must not write outside the dataset, either pass `model` as a path to weights
+that are already there, or set `MOSAIC_PRETRAINED_DIR`. With it set, a bare `.pt` name
+is read from the folder's `ultralytics/` subfolder and Ultralytics downloads nothing.
+A name the folder lacks fails before the run starts, with a message that names the
+variable and the missing file, even where the network is reachable. The run's
+identifier is the same with and without the variable. See
+[Stock weights without network access](../../installation.md#stock-weights-without-network-access)
+for the folder's layout. Point training fetches nothing: `polo26n.yaml` is package data
+inside the fork.
 
 **Cancelling a training run stops it at the next epoch boundary**, leaving `last.pt`
 and `results.csv` complete up to the epoch that finished. Ultralytics cannot be
@@ -370,7 +376,7 @@ head keeps sleap-nn's default, and an embedding head takes the value that traine
 | --- | --- | --- |
 | `batch_size` | the batch of both data loaders. An embedding head draws each training batch from the objective's sampler, `groups_per_batch` times `samples_per_group` crops, so this sets its validation batch | 64 |
 | `backbone_size` | the convnext or swint size: `tiny`, `small`, `base` or `large` (swint has no `large`) | `tiny` |
-| `pretrained_backbone` | whether a convnext or swint backbone starts from the ImageNet weights of its size. sleap-nn downloads them at first use, also when the run fine-tunes from a base model, so set `false` on a node without network access | `true` |
+| `pretrained_backbone` | whether a convnext or swint backbone starts from the ImageNet weights of its size. sleap-nn downloads them at first use, also when the run fine-tunes from a base model, so on a node without network access set `false`, or put the checkpoint in the folder that `MOSAIC_PRETRAINED_DIR` names (with it set, a run refuses a missing one before it starts) | `true` |
 | `stem_stride` | the stride of a convnext or swint stem. Its kernel stays at 4, so the ImageNet weights load at any stride | 4 |
 | `max_stride` | the backbone's `max_stride`, where the embedding head pools | 16 times `stem_stride` on convnext and swint, 16 on unet |
 | `optimizer` | `Adam` or `AdamW` | `AdamW` |

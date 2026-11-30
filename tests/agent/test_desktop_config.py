@@ -301,6 +301,7 @@ def test_copied_variables_are_written_as_given(tmp_path: Path) -> None:
         "CONDA_ENVS_DIRS": "/data/envs",
         "MOSAIC_ALLOW_TOOL_CODECS": "1",
         "MOSAIC_HIDRA_MODELS_ROOT": "~/hidra",
+        "MOSAIC_PRETRAINED_DIR": "/mnt/pretrained",
         "MOSAIC_TREX_DISPLAY": ":99",
         "MOSAIC_RAW_ARRAY_LIMIT_BYTES": "1000",
         "DISPLAY": ":0",
@@ -317,6 +318,7 @@ def test_copied_variables_are_written_as_given(tmp_path: Path) -> None:
         "CONDA_ENVS_DIRS": "/data/envs",
         "MOSAIC_ALLOW_TOOL_CODECS": "1",
         "MOSAIC_HIDRA_MODELS_ROOT": "~/hidra",
+        "MOSAIC_PRETRAINED_DIR": "/mnt/pretrained",
         "MOSAIC_TREX_DISPLAY": ":99",
     }
 

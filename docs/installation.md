@@ -469,6 +469,45 @@ says what mosaic refuses.
 | `MOSAIC_TRUST_PICKLED_FILES` | Set to exactly `1` to load formats that can only be read by unpickling: CalMS21 `.npy` and BORIS `.pkl`. It also lets a DeepLabCut `.h5` of an unrecognized layout load through pandas. Unset, mosaic refuses those files and names the safe form. Unpickling can run code in the file, so set it only for files you trust, and never on a deployment that accepts uploads |
 | `MOSAIC_RAW_ARRAY_LIMIT_BYTES` | The most array data one raw file may declare, in bytes. The default is 2 GiB (`2147483648`). A value that is not an integer raises an error naming the variable. `sdannce_mat` reads a `.mat` file without this bound, so convert only files from a trusted source |
 
+## Stock weights without network access
+
+A training run that names a stock base model makes its library download the weights.
+A machine without network access cannot, so the run fails. `MOSAIC_PRETRAINED_DIR`
+names a folder that holds the weights, and mosaic reads them from there.
+
+| Variable | Does |
+| -------- | ---- |
+| `MOSAIC_PRETRAINED_DIR` | A folder of stock weights, laid out as below. `train-pose` and `train-points` read a bare Ultralytics `.pt` name such as `yolo11l-pose.pt` from `ultralytics/`. `train-sleap` and `train-litpose` start from the ImageNet or animal-pose checkpoint of their backbone, which mosaic links into each tool's torch home from `torch/hub/checkpoints/`. mosaic reads the folder and never writes to it, so it may be mounted read-only. Unset, the libraries download as before |
+
+```text
+$MOSAIC_PRETRAINED_DIR/
+  ultralytics/<asset name>                      yolo11l-pose.pt, yolo26n.pt, ...
+  torch/hub/checkpoints/<checkpoint file name>  convnext_tiny-983f1562.pth, ...
+```
+
+`ultralytics/` holds Ultralytics release assets under their release names.
+`torch/hub/checkpoints/` holds torch.hub checkpoints under the file name of their
+download URL, the layout of `<TORCH_HOME>/hub/checkpoints/`. Other files in the folder
+are ignored.
+
+With the variable set, a stock name or checkpoint that the folder lacks fails before
+the tool starts, also where the network is reachable:
+
+```text
+train-pose names the stock weights yolo11l-pose.pt, and
+/opt/mosaic/pretrained/ultralytics/yolo11l-pose.pt
+(MOSAIC_PRETRAINED_DIR=/opt/mosaic/pretrained) does not exist. Add the file there,
+unset MOSAIC_PRETRAINED_DIR to let Ultralytics download it, or pass model as a path to
+weights.
+```
+
+`mosaic run --json` reports that failure with the error kind `unavailable`. A
+`train-sleap` run checks the checkpoint of the backbone it ends up with, after every
+override, and a `train-litpose` run checks the two animal backbones
+(`resnet50_animal_ap10k` and `resnet50_animal_apose`). A backbone outside those tables
+downloads, or fails with its library's own error where there is no network. A run's
+identifier does not depend on the variable.
+
 ## Docker images
 
 The `mosaic-compute` images hold mosaic with its tools already installed, for
@@ -501,8 +540,10 @@ digest is the image that was tested.
   that every process writing a dataset has the same uid.
 - Everything a process writes outside the dataset goes under `HOME=/tmp`, so give the
   container a writable `/tmp`.
-- Model weights are not in the images. Mount them, and point mosaic at them, for
-  example with `MOSAIC_HIDRA_MODELS_ROOT` for HiDRA.
+- Model weights are not in the images. Mount them, and point mosaic at them: stock
+  pose-training weights with
+  [`MOSAIC_PRETRAINED_DIR`](#stock-weights-without-network-access), and HiDRA's with
+  `MOSAIC_HIDRA_MODELS_ROOT`.
 - The images show no windows: mosaic uses `opencv-python-headless`, and `show_window`
   defaults to `False`.
 - Docker's default 64 MB `/dev/shm` is too small for PyTorch data-loader workers, and a

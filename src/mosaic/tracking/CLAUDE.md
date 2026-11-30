@@ -144,6 +144,11 @@ extraction, and mosaic's side of the external Ultralytics and POLO environments.
   tell them apart. The runner's probe reports `has_locate`. `require_points_model`
   (`pose_training/ultralytics_infer.py`) and `require_points_training_env`
   (`pose_training/ultralytics_train.py`) refuse an upstream build by name.
+- `build_train_request` (`ops/train.py`) resolves a bare `.pt` model name through
+  `core/pipeline/pretrained.py` when `MOSAIC_PRETRAINED_DIR` is set
+  (`tests/tracking/ops/test_train_stock_weights.py`). The runner imports nothing from
+  mosaic, so it receives the resolved path
+  (`tests/meta/test_external_tool_separation.py`).
 - `ultralytics_track/run.py` is mosaic's side of the tracker: `probe_ultralytics` once
   per run, then `run_ultralytics_tool` once per entry.
 - Both environments are excluded from the uv workspace. The runner directory has its

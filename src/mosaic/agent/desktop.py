@@ -62,6 +62,7 @@ _COPIED_VARIABLES: Final = (
     "CONDA_ENVS_DIRS",
     "MOSAIC_ALLOW_TOOL_CODECS",
     "MOSAIC_HIDRA_MODELS_ROOT",
+    "MOSAIC_PRETRAINED_DIR",
     "MOSAIC_TREX_DISPLAY",
 )
 """The variables copied by name: a step the shell runs reads each of them."""

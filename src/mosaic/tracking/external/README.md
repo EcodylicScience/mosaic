@@ -122,8 +122,11 @@ Ultralytics resolves as a path, then under its own weights directory, and
 otherwise **downloads** from the `ultralytics/assets` GitHub release into the
 working directory the run inherits. A machine with no network, or a queued job
 that must not write outside the dataset, wants `model` given as a path to weights
-that are already there. Point training fetches nothing: `polo26n.yaml` is package
-data, resolved inside the fork.
+that are already there, or `MOSAIC_PRETRAINED_DIR` set to a folder of stock
+weights, which
+[docs/installation.md](../../../../docs/installation.md#stock-weights-without-network-access)
+describes. Point training fetches nothing: `polo26n.yaml` is package data,
+resolved inside the fork.
 
 The build works from a source checkout only: this directory is excluded from the
 uv workspace, and its non-Python files are not part of the installed wheel.
