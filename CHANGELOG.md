@@ -8,6 +8,25 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: a path map from the environment
+
+No identifier moves. The environment variable `MOSAIC_PATH_MAP`, a JSON object
+of recorded prefixes mapped to the prefixes where this machine mounts the same
+storage, repairs an absolute path that does not exist as recorded: an index
+cell, a root, a source or a link. Every dataset open applies it, including a
+run's workers. A path written outside the dataset keeps the recorded prefix. A
+malformed value raises `PathMapError`, which names the variable. mosaic-queue
+exports it from a site's `data_root_map`.
+
+Breaking: `Dataset.remap_roots` merges its pairs with the map in place and no
+longer rewrites `Dataset.roots`, so a `save()` no longer writes the mapped
+prefix into `dataset.yaml`. `Dataset.get_root` returns the mapped root only when
+the recorded root does not exist, and uses an existing recorded root as written.
+Before, `remap_roots` rewrote every matching root unconditionally, so a caller
+of `remap_roots({"/old": "/new"})` while `/old` exists now keeps reading `/old`.
+A caller that read the mapped root from `Dataset.roots` after `remap_roots`
+reads it from `get_root` now.
+
 ## Unreleased: entry-key join and tag identity
 
 `FEATURE_IDENTITY_SCHEME` is `"7"`, and each new run root records it. The first read of

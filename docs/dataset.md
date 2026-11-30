@@ -218,6 +218,46 @@ back without that machine's rows, or fails to open it with `Invalid argument`. M
 share with `actimeo=0,closetimeo=0` on every machine that writes the dataset. On Linux,
 mosaic warns with `CachingMountWarning` when a dataset's CIFS mount lacks them.
 
+### A share mounted at another path
+
+An index, a root, a source or a link can name a file by an absolute path. Another
+machine that mounts the same share at another path, such as a container or a cluster
+node, cannot open that path. Set `MOSAIC_PATH_MAP` on that machine to a JSON object of
+absolute prefixes, each recorded prefix mapped to the prefix where this machine mounts
+it:
+
+```bash
+export MOSAIC_PATH_MAP='{"/data/lab": "/mnt/share/lab"}'
+```
+
+Every open of a dataset reads the variable, in the CLI and in Python, and so do the
+worker processes of a run, which inherit it. An absolute path that does not exist as
+recorded is read under the destination prefix: a cell of an index, a root in
+`dataset.yaml`, and the path of a source or a link. A path that exists as recorded is
+used as it is, and a relative path is never mapped. Prefixes match whole path
+components, so `/data` does not match `/data2`, and the longest matching prefix wins. An
+unset or empty variable changes nothing.
+
+A path the machine writes outside the dataset keeps the recorded prefix. A run on the
+mount `/mnt/share/lab` writes `/data/lab/clips/a.mp4` into an index, so the machine that
+recorded the share reads that index without a map. A path inside the dataset is written
+relative, as without a map. A root in `dataset.yaml` stays as recorded, and a save from
+the mapped machine does not rewrite it.
+
+A malformed value stops the open with `PathMapError`, which names `MOSAIC_PATH_MAP`. A
+value is malformed when it is not a JSON object, holds a key or value that is not a
+non-empty absolute path string, or maps two recorded prefixes to one destination. A
+mosaic-queue site that sets `data_root_map` exports the variable to each job.
+
+`Dataset.remap_roots(path_map)` adds pairs to the map for one open dataset. It does not
+change `Dataset.roots` or `dataset.yaml`: `get_root` returns the mapped root where the
+recorded root does not exist, and an existing recorded root is used as it is, so
+`remap_roots({"/old": "/new"})` leaves a root at `/old` in use while `/old` exists.
+`Dataset.roots` keeps the recorded root. A pair for a prefix that the variable maps
+replaces the variable's pair, and a path written under either destination is stored as
+it is, not under the recorded prefix. `rewrite_index_paths` rewrites the cells on disk
+for a share that moved for good.
+
 ## Index files placed in the dataset
 
 If you copy or move your files into `media_raw/` or `tracks_raw/`, index them in one
@@ -992,12 +1032,12 @@ new dataset, which suits datasets that move together: with `../source`, that dir
 holds both datasets, so a file beside `source` in it is relative too. A file outside
 that directory, such as a file of a scan source elsewhere, is stored absolute. Under an
 absolute link every cell is stored absolute, which suits a source on another mount, and
-a path map repairs it after the source moves. When the link's path or a file's path
-passes through a symlink, such as a source reached through a symlinked directory, the
-cell is stored absolute, as the resolved path. Move the whole directory that the link
-leads to, not the new dataset and its source without the rest of it: a relative cell
-that reaches beyond the two then names a missing file, and a path map does not repair a
-relative cell.
+a [path map](#a-share-mounted-at-another-path) repairs it after the source moves. When
+the link's path or a file's path passes through a symlink, such as a source reached
+through a symlinked directory, the cell is stored absolute, as the resolved path. Move
+the whole directory that the link leads to, not the new dataset and its source without
+the rest of it: a relative cell that reaches beyond the two then names a missing file,
+and a path map does not repair a relative cell.
 
 ## Describe a dataset
 
