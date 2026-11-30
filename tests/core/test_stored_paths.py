@@ -8,9 +8,15 @@ from pathlib import Path
 import pytest
 
 from mosaic.core.stored_paths import (
+    PATH_MAP_VARIABLE,
+    PathMapError,
     link_tree,
+    normalize_path_map,
+    path_map_from_environment,
+    remap_single_path,
     resolve_stored_path,
     resolve_stored_paths,
+    reverse_path_map,
     stored_form,
     tree_relative_cell,
 )
@@ -228,3 +234,114 @@ def test_a_cell_that_relpath_refuses_is_none(
     monkeypatch.setattr(os.path, "relpath", _raise_value_error)
 
     assert tree_relative_cell(video, video, fork, tree, share) is None
+
+
+def test_the_variable_is_named_mosaic_path_map() -> None:
+    assert PATH_MAP_VARIABLE == "MOSAIC_PATH_MAP"
+
+
+def test_an_unset_variable_gives_no_map(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(PATH_MAP_VARIABLE, raising=False)
+    assert path_map_from_environment() == []
+
+
+@pytest.mark.parametrize("value", ["", "   ", "\n", "{}", " {} "])
+def test_an_empty_value_gives_no_map(value: str) -> None:
+    assert path_map_from_environment({PATH_MAP_VARIABLE: value}) == []
+
+
+def test_the_process_environment_is_read_when_none_is_given(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(
+        PATH_MAP_VARIABLE, '{"/data": "/mnt/share/jacob/mosaic_datasets"}'
+    )
+    assert path_map_from_environment() == [
+        (Path("/data"), Path("/mnt/share/jacob/mosaic_datasets"))
+    ]
+
+
+def test_a_given_environment_is_read_instead_of_the_process_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(PATH_MAP_VARIABLE, '{"/data": "/mnt"}')
+    assert path_map_from_environment({}) == []
+
+
+def test_two_pairs_sort_longest_source_first() -> None:
+    environ = {PATH_MAP_VARIABLE: '{"/data": "/mnt/a", "/data/deep/er": "/mnt/b"}'}
+    assert path_map_from_environment(environ) == [
+        (Path("/data/deep/er"), Path("/mnt/b")),
+        (Path("/data"), Path("/mnt/a")),
+    ]
+
+
+def test_a_tilde_prefix_is_expanded(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HOME", "/home/someone")
+    pairs = path_map_from_environment({PATH_MAP_VARIABLE: '{"/data": "~/mounted"}'})
+    assert pairs == [(Path("/data"), Path("/home/someone/mounted"))]
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "not json",
+        '{"/data": "/mnt"',
+        '[["/data", "/mnt"]]',
+        '"/data"',
+        "3",
+        '{"/data": 3}',
+        '{"/data": null}',
+        '{"": "/mnt"}',
+        '{"/data": ""}',
+        '{"data": "/mnt"}',
+        '{"/data": "mnt"}',
+        '{"/data": "/mnt", "/other": "/mnt/"}',
+        '{"/a": "/a", "/b": "/a"}',
+        '{"/a": "/a/", "/b": "/a"}',
+    ],
+)
+def test_a_malformed_value_names_the_variable(value: str) -> None:
+    with pytest.raises(PathMapError, match=PATH_MAP_VARIABLE):
+        _ = path_map_from_environment({PATH_MAP_VARIABLE: value})
+
+
+def test_a_malformed_value_is_not_a_value_error() -> None:
+    with pytest.raises(PathMapError) as caught:
+        _ = path_map_from_environment({PATH_MAP_VARIABLE: "not json"})
+    assert not isinstance(caught.value, ValueError)
+
+
+def test_the_message_gives_the_expected_shape_and_an_example() -> None:
+    with pytest.raises(PathMapError) as caught:
+        _ = path_map_from_environment({PATH_MAP_VARIABLE: "[1]"})
+    assert '{"/data": "/mnt/share/data"}' in str(caught.value)
+
+
+def test_a_prefix_matches_by_path_component() -> None:
+    pairs = path_map_from_environment({PATH_MAP_VARIABLE: '{"/data": "/mnt"}'})
+    assert remap_single_path(Path("/data2/x"), pairs) is None
+    assert remap_single_path(Path("/data/x"), pairs) == Path("/mnt/x")
+
+
+def test_a_trailing_slash_on_a_prefix_maps_alike() -> None:
+    plain = path_map_from_environment({PATH_MAP_VARIABLE: '{"/data": "/mnt"}'})
+    slashed = path_map_from_environment({PATH_MAP_VARIABLE: '{"/data/": "/mnt/"}'})
+    assert slashed == plain
+    assert remap_single_path(Path("/data/x"), slashed) == Path("/mnt/x")
+
+
+def test_normalizing_drops_empty_and_identical_pairs_and_sorts_longest_first() -> None:
+    assert normalize_path_map(
+        {"": "/a", "/b": "", "/c": "/c", "/d": "/e", "/d/f": "/g"}
+    ) == [(Path("/d/f"), Path("/g")), (Path("/d"), Path("/e"))]
+
+
+def test_reversing_a_map_puts_the_longest_destination_first() -> None:
+    assert reverse_path_map(
+        [(Path("/a"), Path("/mnt")), (Path("/b"), Path("/mnt/deep"))]
+    ) == [(Path("/mnt/deep"), Path("/b")), (Path("/mnt"), Path("/a"))]
+
+
+def test_a_lone_identity_pair_gives_no_map() -> None:
+    assert path_map_from_environment({PATH_MAP_VARIABLE: '{"/a": "/a"}'}) == []

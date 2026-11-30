@@ -54,6 +54,7 @@ from mosaic_media.io.writer import FFmpegVideoWriter
 
 from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline.toolenv import ToolNotFoundError, tool_invocation
+from mosaic.core.stored_paths import PATH_MAP_VARIABLE
 
 # The plain helpers live in `tests.helpers`; only the ones the fixtures below
 # call are imported here. Test modules import from the facade, never from
@@ -337,6 +338,20 @@ def isolated_card_leases(tmp_path_factory: pytest.TempPathFactory) -> Iterator[N
     directory = tmp_path_factory.getbasetemp() / "gpu-leases" / str(number)
     with pytest.MonkeyPatch.context() as patch:
         isolate_card_leases(patch, directory)
+        yield
+
+
+@pytest.fixture(autouse=True)
+def no_path_map_variable() -> Iterator[None]:
+    """Run each test with ``MOSAIC_PATH_MAP`` unset, whatever the shell exports.
+
+    A test that wants a map sets it through its own ``monkeypatch``. The fixture
+    deletes the variable through a monkeypatch of its own and does not request
+    ``monkeypatch``, for the reason ``isolated_card_leases`` gives: the test's
+    ``setenv`` is then undone after this fixture's restore.
+    """
+    with pytest.MonkeyPatch.context() as patch:
+        patch.delenv(PATH_MAP_VARIABLE, raising=False)
         yield
 
 

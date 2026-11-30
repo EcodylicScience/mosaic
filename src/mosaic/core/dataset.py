@@ -92,9 +92,12 @@ from .schema import (
 from .stored_paths import (
     link_tree,
     manifest_file_path,
+    normalize_path_map,
+    path_map_from_environment,
     remap_single_path as _remap_single_path,
     resolve_stored_path,
     resolve_stored_paths,
+    reverse_path_map,
     stored_form,
     tree_relative_cell,
 )
@@ -390,17 +393,6 @@ def _normalize_patterns(pats) -> tuple[str, ...]:
         return tuple(pats)
     except TypeError:
         return (str(pats),)
-
-
-def _normalize_path_map(path_map: Mapping[str, str]) -> list[tuple[Path, Path]]:
-    normalized: list[tuple[Path, Path]] = []
-    for src, dst in path_map.items():
-        if not src or not dst:
-            continue
-        normalized.append((user_path(src), user_path(dst)))
-    normalized = [pair for pair in normalized if pair[0] != pair[1]]
-    normalized.sort(key=lambda pair: len(pair[0].as_posix()), reverse=True)
-    return normalized
 
 
 # Per-root, the path-bearing columns beyond ``abs_path``. One table rather than a
@@ -2606,6 +2598,7 @@ class Dataset:
                 meta=dict(meta) if meta is not None else {},
             )
         self._path_map: list[tuple[Path, Path]] = []
+        self._reverse_path_map: list[tuple[Path, Path]] = []
         self.opened_as_link: bool = False
         self._linked: dict[
             LinkedKind | None,
@@ -3712,6 +3705,7 @@ class Dataset:
             ),
         )
         reader._path_map = list(self._path_map)
+        reader._reverse_path_map = list(self._reverse_path_map)
         reader.opened_as_link = self.opened_as_link
         reader._warned_unreachable = self._warned_unreachable
         return reader
@@ -4867,6 +4861,10 @@ class Dataset:
         read-only mount works and looking at a legacy dataset does not rewrite
         it.
 
+        The path map of ``MOSAIC_PATH_MAP`` applies to every dataset opened here,
+        so a process that mounts the storage elsewhere reads what the manifest and
+        the indexes recorded.
+
         Args:
             ensure_roots: Create the declared root directories. Sources are never
                 created, whatever this says -- a source names storage that may be
@@ -4878,10 +4876,14 @@ class Dataset:
         Raises:
             FileNotFoundError: If no manifest is at *manifest_path*.
             ManifestVersionError: If the manifest is newer than this mosaic.
+            PathMapError: If ``MOSAIC_PATH_MAP`` is set to a value that is not a
+                prefix map.
         """
         resolved = resolve_manifest_path(self.manifest_path)
         self.manifest_path = resolved
         self.manifest = read_manifest(resolved)
+        self._path_map = path_map_from_environment()
+        self._reverse_path_map = reverse_path_map(self._path_map)
         if ensure_roots:
             self._ensure_roots()
         return self
@@ -5010,10 +5012,13 @@ class Dataset:
         """
         Remap dataset roots by replacing the longest matching path prefixes using path_map.
         path_map entries are {source_prefix: dest_prefix}.
+
+        The pairs join the map that ``MOSAIC_PATH_MAP`` gave at load, and a pair
+        for a source the map already holds replaces it.
         """
         if not path_map:
             return
-        normalized = _normalize_path_map(path_map)
+        normalized = normalize_path_map(path_map)
         if not normalized:
             return
         updated: dict[str, str] = {}
@@ -5025,13 +5030,18 @@ class Dataset:
             if new_value is not None:
                 updated[key] = str(new_value)
         self.roots.update(updated)
-        self._path_map = list(normalized)
+        merged = dict(self._path_map)
+        merged.update(normalized)
+        self._path_map = normalize_path_map(
+            {str(source): str(destination) for source, destination in merged.items()}
+        )
 
     def remap_path(self, path: str | Path) -> Path:
         """Remap a single path using the dataset's path_map.
 
-        Applies the longest-matching prefix replacement from ``path_map``
-        (set during ``load()``). Returns the path unchanged if no prefix matches.
+        Applies the longest-matching prefix replacement from the map that
+        ``MOSAIC_PATH_MAP`` gave at ``load()``, merged with the pairs of
+        :meth:`remap_roots`. Returns the path unchanged if no prefix matches.
 
         Args:
             path: Path to remap.
@@ -5102,7 +5112,7 @@ class Dataset:
         Returns:
             Dict of {index_path: num_paths_changed}
         """
-        normalized = _normalize_path_map(path_map)
+        normalized = normalize_path_map(path_map)
         if not normalized:
             return {}
 

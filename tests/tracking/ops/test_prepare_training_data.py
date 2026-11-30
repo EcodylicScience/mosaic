@@ -36,7 +36,7 @@ from mosaic.core.annotations.projection import (
     write_keypoint_set_revision,
 )
 from mosaic.core.annotations.writers.coco import coco_keypoints_payload
-from mosaic.core.dataset import Dataset
+from mosaic.core.dataset import Dataset, open_dataset
 from mosaic.core.entry import make_entry_key
 from mosaic.core.manifest import LabelsScanSource, DatasetLink
 from mosaic.core.pipeline._utils import ResolvedScope
@@ -55,6 +55,7 @@ from mosaic.core.pipeline.models import (
 from mosaic.core.pipeline.op_identity import op_run_id
 from mosaic.core.pipeline.ops import OPS, IdentityDeferred, run_op
 from mosaic.core.recording import RecordingKey
+from mosaic.core.stored_paths import PATH_MAP_VARIABLE
 from mosaic.tracking import register_ops
 from mosaic.tracking.keypoint_sets import resolve_keypoint_sets
 from mosaic.tracking.ops import prepare
@@ -166,17 +167,17 @@ Their first eight characters differ, because a placed name begins with them.
 """
 
 
-@pytest.fixture
-def world(tmp_path: Path) -> tuple[Dataset, Dataset, Dataset]:
+def _build_world(base: Path) -> tuple[Dataset, Dataset, Dataset]:
     """Two projects with a saved set each, and a library that has claimed both.
 
-    The ``uuid`` of each project enters the key of every unit it holds, so the
-    split of every frame is fixed. ``SLEAP_SPLIT`` places frames in all three splits.
+    The datasets sit under *base*. The ``uuid`` of each project enters the key of
+    every unit it holds, so the split of every frame is fixed. ``SLEAP_SPLIT``
+    places frames in all three splits.
     """
-    mice = make_dataset(tmp_path / "52", name="mice", uuid=WORLD_UUIDS["mice"])
-    rats = make_dataset(tmp_path / "53", name="rats", uuid=WORLD_UUIDS["rats"])
+    mice = make_dataset(base / "52", name="mice", uuid=WORLD_UUIDS["mice"])
+    rats = make_dataset(base / "53", name="rats", uuid=WORLD_UUIDS["rats"])
     library = make_dataset(
-        tmp_path / "libraries" / "7", name="library", uuid=WORLD_UUIDS["library"]
+        base / "libraries" / "7", name="library", uuid=WORLD_UUIDS["library"]
     )
     _claim(
         library,
@@ -186,6 +187,12 @@ def world(tmp_path: Path) -> tuple[Dataset, Dataset, Dataset]:
     )
     _claim(library, rats, "21-arena", _save_set(rats, "21-arena", {"m01": 4, "r09": 4}))
     return mice, rats, library
+
+
+@pytest.fixture
+def world(tmp_path: Path) -> tuple[Dataset, Dataset, Dataset]:
+    """The datasets of :func:`_build_world`, under ``tmp_path``."""
+    return _build_world(tmp_path)
 
 
 def _prepare(library: Dataset, **overrides: object) -> str:
@@ -350,6 +357,35 @@ def test_a_second_identical_run_is_a_cache_hit(
 
     assert _prepare(library) == first
     assert marker.stat().st_mtime_ns == stamp, "nothing was rewritten"
+
+
+def test_a_library_opened_at_another_mount_plans_the_same_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    site = tmp_path / "site"
+    _mice, _rats, library = _build_world(site)
+    params = PrepareTrainingDataParams.model_validate(
+        {
+            "sets": [{"set_key": "17-openfield"}, {"set_key": "21-arena"}],
+            "split": (0.5, 0.5, 0.0),
+        }
+    )
+    planned = OPS[KIND]().plan_identity(library, params, ResolvedScope()).run_id
+    manifest = library.manifest_path.relative_to(site)
+    mount = tmp_path / "mount"
+    _ = site.rename(mount)
+
+    with pytest.raises(IdentityDeferred):
+        _ = OPS[KIND]().plan_identity(
+            open_dataset(mount / manifest), params, ResolvedScope()
+        )
+
+    monkeypatch.setenv(PATH_MAP_VARIABLE, json.dumps({str(site): str(mount)}))
+    moved = open_dataset(mount / manifest)
+
+    assert OPS[KIND]().plan_identity(moved, params, ResolvedScope()).run_id == planned
+    assert _prepare(moved) == planned
+    assert (model_run_root(moved, KIND, planned) / "data.yaml").is_file()
 
 
 def test_a_set_nobody_claimed_defers_with_the_repair(tmp_path: Path) -> None:

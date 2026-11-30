@@ -13,7 +13,12 @@ Deliberately dependency-free and free of the ``Dataset`` object: it holds the
 *mechanism*, while which remapping applies and when it is established stays with
 the dataset that owns the manifest. ``core.helpers`` is not a home for this -- it
 pulls numpy and pandas, and a caller that needs one path rule should not pay for
-those. Its one import, ``mosaic.user_paths``, is a leaf of the same shape.
+those. Its two imports, ``mosaic.user_paths`` and ``mosaic.core.narrowing``, are
+leaves of the same shape.
+
+The environment's path map is parsed here too (:func:`path_map_from_environment`)
+into the ``(source_prefix, destination_prefix)`` pairs that
+:func:`remap_single_path` applies.
 
 A dataset that adopts another's rows through a relative link stores a cell
 relative to itself when the file lies in the link's tree and no symlink lies on
@@ -22,11 +27,106 @@ its path (:func:`link_tree`, :func:`tree_relative_cell`).
 
 from __future__ import annotations
 
+import json
 import os
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path, PurePosixPath
 
+from mosaic.core.narrowing import is_str_mapping
 from mosaic.user_paths import user_path
+
+PATH_MAP_VARIABLE = "MOSAIC_PATH_MAP"
+"""The environment variable that maps one storage's mount point to another."""
+
+
+class PathMapError(Exception):
+    """``MOSAIC_PATH_MAP`` holds a value that is not a prefix map.
+
+    Not a ``ValueError``: a caller that reads a dataset treats a ``ValueError``
+    as a dataset that does not read, and would take a bad environment for one.
+    """
+
+
+def normalize_path_map(path_map: Mapping[str, str]) -> list[tuple[Path, Path]]:
+    """Turn ``{source_prefix: destination_prefix}`` into pairs, longest source first.
+
+    An empty prefix and a pair that maps a prefix to itself are dropped. A ``~``
+    is expanded.
+    """
+    normalized: list[tuple[Path, Path]] = []
+    for src, dst in path_map.items():
+        if not src or not dst:
+            continue
+        normalized.append((user_path(src), user_path(dst)))
+    normalized = [pair for pair in normalized if pair[0] != pair[1]]
+    normalized.sort(key=lambda pair: len(pair[0].as_posix()), reverse=True)
+    return normalized
+
+
+def reverse_path_map(pairs: Sequence[tuple[Path, Path]]) -> list[tuple[Path, Path]]:
+    """Each pair of *pairs* as ``(destination, source)``, longest destination first."""
+    return normalize_path_map(
+        {str(destination): str(source) for source, destination in pairs}
+    )
+
+
+def path_map_from_environment(
+    environ: Mapping[str, str] | None = None,
+) -> list[tuple[Path, Path]]:
+    """The prefix pairs that ``MOSAIC_PATH_MAP`` declares, longest source first.
+
+    The value is a JSON object ``{source_prefix: destination_prefix}`` that
+    declares one storage at two mount points: a path under a source prefix is
+    read under the destination prefix. Prefixes match by path component, so
+    ``/data`` does not match ``/data2/x``, and a trailing slash does not matter.
+
+    Args:
+        environ: The environment to read. ``os.environ`` when ``None``.
+
+    Returns:
+        The normalized pairs. Empty when the variable is unset, empty, blank or
+        ``{}``.
+
+    Raises:
+        PathMapError: The value is not JSON, not an object, holds a key or value
+            that is not a non-empty string, holds a prefix that is not absolute
+            after ``~`` expansion, or maps two source prefixes to one
+            destination prefix.
+    """
+    source = os.environ if environ is None else environ
+    raw = source.get(PATH_MAP_VARIABLE, "").strip()
+    if not raw:
+        return []
+    try:
+        declared: object = json.loads(raw)
+    except json.JSONDecodeError as error:
+        raise _path_map_error(f"{raw!r} is not JSON") from error
+    if not is_str_mapping(declared):
+        raise _path_map_error("it must be a JSON object")
+    prefixes: dict[str, str] = {}
+    destinations: set[Path] = set()
+    for key, value in declared.items():
+        if not isinstance(value, str) or not key or not value:
+            raise _path_map_error(
+                f"the entry {key!r}: {value!r} must map a prefix to a prefix"
+            )
+        for prefix in (key, value):
+            if not user_path(prefix).is_absolute():
+                raise _path_map_error(f"the prefix {prefix!r} is not absolute")
+        destination = user_path(value)
+        if destination in destinations:
+            raise _path_map_error("two source prefixes map to one destination prefix")
+        destinations.add(destination)
+        prefixes[key] = value
+    return normalize_path_map(prefixes)
+
+
+def _path_map_error(reason: str) -> PathMapError:
+    return PathMapError(
+        f"{PATH_MAP_VARIABLE} is malformed: {reason}. Expected a JSON object of "
+        f'absolute prefixes, for example {PATH_MAP_VARIABLE}={{"/data": '
+        f'"/mnt/share/data"}}.'
+    )
 
 
 def remap_single_path(path: Path, mapping: Sequence[tuple[Path, Path]]) -> Path | None:
