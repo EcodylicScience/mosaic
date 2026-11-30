@@ -39,7 +39,13 @@ from typing import Final, Literal, NotRequired, TypedDict, get_args
 
 import yaml
 
+from mosaic.core.json_object import JSON_OBJECT
 from mosaic.core.narrowing import is_str_mapping
+from mosaic.core.pipeline.pretrained import (
+    PRETRAINED_DIR_VARIABLE,
+    TORCH_CHECKPOINTS_SUBFOLDER,
+    stock_weights,
+)
 from mosaic.core.pipeline.subprocess_util import command_summary, run_supervised
 from mosaic.core.pipeline.types import JsonValue
 from mosaic.core.pipeline.toolenv import subprocess_env, tool_invocation
@@ -50,6 +56,7 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "DEFAULT_EMBEDDING_OBJECTIVE",
+    "IMAGENET_CHECKPOINTS",
     "PREPARED_EMBEDDING_OBJECTIVE",
     "SLEAP_LOADER_WORKER_KEYS",
     "SLEAP_NN_EXECUTABLE",
@@ -143,22 +150,51 @@ SleapOptimizer = Literal["Adam", "AdamW"]
 
 type _HierarchicalBackbone = Literal["convnext", "swint"]
 
+
+@dataclass(frozen=True, slots=True)
+class _ImagenetWeights:
+    """One torchvision weights enum and the checkpoint file it downloads."""
+
+    enum: str
+    """The name sleap-nn reads from ``pre_trained_weights``."""
+
+    checkpoint: str
+    """The base name of the enum's download URL, the file torch.hub caches."""
+
+
 _IMAGENET_WEIGHTS: Final[
-    Mapping[_HierarchicalBackbone, Mapping[SleapBackboneSize, str]]
+    Mapping[_HierarchicalBackbone, Mapping[SleapBackboneSize, _ImagenetWeights]]
 ] = {
     "convnext": {
-        "tiny": "ConvNeXt_Tiny_Weights",
-        "small": "ConvNeXt_Small_Weights",
-        "base": "ConvNeXt_Base_Weights",
-        "large": "ConvNeXt_Large_Weights",
+        "tiny": _ImagenetWeights("ConvNeXt_Tiny_Weights", "convnext_tiny-983f1562.pth"),
+        "small": _ImagenetWeights(
+            "ConvNeXt_Small_Weights", "convnext_small-0c510722.pth"
+        ),
+        "base": _ImagenetWeights("ConvNeXt_Base_Weights", "convnext_base-6075fbad.pth"),
+        "large": _ImagenetWeights(
+            "ConvNeXt_Large_Weights", "convnext_large-ea097f82.pth"
+        ),
     },
     "swint": {
-        "tiny": "Swin_T_Weights",
-        "small": "Swin_S_Weights",
-        "base": "Swin_B_Weights",
+        "tiny": _ImagenetWeights("Swin_T_Weights", "swin_t-704ceda3.pth"),
+        "small": _ImagenetWeights("Swin_S_Weights", "swin_s-5e29d889.pth"),
+        "base": _ImagenetWeights("Swin_B_Weights", "swin_b-68c6b09e.pth"),
     },
 }
 """The ImageNet weights sleap-nn loads, by backbone and size."""
+
+IMAGENET_CHECKPOINTS: Final[Mapping[str, str]] = {
+    weights.enum: weights.checkpoint
+    for sizes in _IMAGENET_WEIGHTS.values()
+    for weights in sizes.values()
+}
+"""The checkpoint file torch.hub caches for each ImageNet weights enum, by enum name."""
+
+_STOCK_WEIGHTS_REMEDY: Final = (
+    f"unset {PRETRAINED_DIR_VARIABLE} to let sleap-nn download it, "
+    "or set pretrained_backbone to false"
+)
+"""The ending of the message that names a checkpoint the folder lacks."""
 
 _SLEAP_NN_BACKBONE_SIZE: Final[SleapBackboneSize] = "tiny"
 _SLEAP_NN_STEM_STRIDE: Final = 2
@@ -346,7 +382,7 @@ def _backbone_block(
             size: SleapBackboneSize = _or(
                 settings.backbone_size, _SLEAP_NN_BACKBONE_SIZE
             )
-            block["pre_trained_weights"] = _IMAGENET_WEIGHTS[hierarchical][size]
+            block["pre_trained_weights"] = _IMAGENET_WEIGHTS[hierarchical][size].enum
         if settings.stem_stride is not None:
             block["stem_patch_stride"] = settings.stem_stride
     if settings.max_stride is not None:
@@ -1172,6 +1208,44 @@ def loader_worker_keys_in(overrides: Mapping[str, JsonValue]) -> list[str]:
     )
 
 
+_TRAIN_CONSUMER: Final = "train-sleap"
+
+
+def _require_stock_backbone_weights(
+    config: SleapTrainConfig, overrides: Mapping[str, JsonValue]
+) -> None:
+    """Refuse a backbone whose ImageNet checkpoint the weights folder lacks.
+
+    Checks the ``pre_trained_weights`` of every backbone block of the document
+    that sleap-nn composes from *config* and *overrides*
+    (:func:`effective_train_config`), so an override that swaps the backbone or
+    sets a whole block counts. A name outside :data:`IMAGENET_CHECKPOINTS` is not
+    checked: sleap-nn loads it itself.
+
+    Raises:
+        PretrainedWeightsMissing: ``MOSAIC_PRETRAINED_DIR`` is set and holds no
+            checkpoint for the weights that the training starts from.
+        ValueError: An override is one that Hydra refuses
+            (:func:`effective_train_config`).
+    """
+    effective = effective_train_config(JSON_OBJECT.validate_python(config), overrides)
+    model_config = effective.get("model_config")
+    backbones = (
+        model_config.get("backbone_config") if is_str_mapping(model_config) else None
+    )
+    if not is_str_mapping(backbones):
+        return
+    for block in backbones.values():
+        weights = block.get("pre_trained_weights") if is_str_mapping(block) else None
+        if isinstance(weights, str) and weights in IMAGENET_CHECKPOINTS:
+            _ = stock_weights(
+                TORCH_CHECKPOINTS_SUBFOLDER,
+                IMAGENET_CHECKPOINTS[weights],
+                consumer=_TRAIN_CONSUMER,
+                remedy=_STOCK_WEIGHTS_REMEDY,
+            )
+
+
 def train_sleap(
     labels_path: str | Path,
     run_root: str | Path,
@@ -1224,6 +1298,11 @@ def train_sleap(
             zero without producing a model directory.
         SleapNotFoundError: No SLEAP install could be located.
         SleapError: Training exited non-zero.
+        PretrainedWeightsMissing: ``MOSAIC_PRETRAINED_DIR`` is set, and its
+            torch.hub checkpoints lack the ImageNet weights that the backbone
+            starts from. Nothing is written or launched.
+        ValueError: An override is one that Hydra refuses
+            (:func:`effective_train_config`).
     """
     labels_path = Path(labels_path)
     if not labels_path.exists():
@@ -1232,6 +1311,7 @@ def train_sleap(
             "nor a labels directory."
         )
         raise FileNotFoundError(msg)
+    _require_stock_backbone_weights(config, overrides or {})
     run_root = Path(run_root)
     run_root.mkdir(parents=True, exist_ok=True)
 

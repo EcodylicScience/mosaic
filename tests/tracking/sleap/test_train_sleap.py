@@ -11,8 +11,9 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping, Sequence
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Final, get_args
+from urllib.parse import urlparse
 
 import pytest
 import yaml
@@ -25,6 +26,7 @@ from mosaic.core.pipeline._utils import hash_params
 from mosaic.core.pipeline.job import Cancelled
 from mosaic.core.pipeline.models import model_index_path, model_run_root
 from mosaic.core.pipeline.ops import OPS, IdentityDeferred, run_op
+from mosaic.core.pipeline.pretrained import PretrainedWeightsMissing
 from mosaic.core.pipeline.run_log import read_runs, run_log_dir
 from mosaic.core.pipeline.subprocess_util import ProcessCancelled
 from mosaic.tracking import register_ops
@@ -55,21 +57,25 @@ from mosaic.tracking.sleap.run import SleapError, SleapNotFoundError
 from mosaic.tracking.sleap import training as training_module
 from mosaic.tracking.sleap.training import (
     DEFAULT_EMBEDDING_OBJECTIVE,
+    IMAGENET_CHECKPOINTS,
     PREPARED_EMBEDDING_OBJECTIVE,
     EmbeddingObjective,
     EmbeddingPositiveScope,
     SleapBackbone,
     SleapBackboneSize,
     SleapHead,
+    SleapTrainConfig,
     SleapTrainSettings,
     sleap_device_overrides,
     sleap_train_config,
+    train_sleap,
 )
 from mosaic.tracking.sleap.version import PREPARE_EMBEDDING_DATA_KIND
 
 from tests.helpers import (
     dotted_values,
     make_dataset,
+    pretrained_folder,
     read_string_golden,
     regenerate_command,
     updating_golden,
@@ -2072,6 +2078,223 @@ def test_an_override_beats_the_device(
     assignments = _assignments(argv)
     assert "+trainer_config.trainer_accelerator=mps" in assignments
     assert "+trainer_config.trainer_accelerator=cpu" not in assignments
+
+
+# --- stock backbone weights -------------------------------------------------
+
+_BACKBONE_WEIGHTS_KEY: Final = "model_config.backbone_config.{}.pre_trained_weights"
+_CONVNEXT_TINY_FILE: Final = "convnext_tiny-983f1562.pth"
+_SWIN_TINY_FILE: Final = "swin_t-704ceda3.pth"
+_SWIN_BASE_FILE: Final = "swin_b-68c6b09e.pth"
+
+
+def test_the_checkpoint_table_names_the_file_of_each_enum() -> None:
+    assert dict(IMAGENET_CHECKPOINTS) == {
+        "ConvNeXt_Tiny_Weights": "convnext_tiny-983f1562.pth",
+        "ConvNeXt_Small_Weights": "convnext_small-0c510722.pth",
+        "ConvNeXt_Base_Weights": "convnext_base-6075fbad.pth",
+        "ConvNeXt_Large_Weights": "convnext_large-ea097f82.pth",
+        "Swin_T_Weights": "swin_t-704ceda3.pth",
+        "Swin_S_Weights": "swin_s-5e29d889.pth",
+        "Swin_B_Weights": "swin_b-68c6b09e.pth",
+    }
+
+
+@pytest.mark.identity
+@pytest.mark.parametrize(("enum", "checkpoint"), sorted(IMAGENET_CHECKPOINTS.items()))
+def test_a_checkpoint_name_is_the_base_name_of_torchvisions_url(
+    enum: str, checkpoint: str
+) -> None:
+    torchvision = pytest.importorskip("torchvision")
+    url: str = getattr(torchvision.models, enum).DEFAULT.url
+    assert PurePosixPath(urlparse(url).path).name == checkpoint
+
+
+def _stock_config(
+    backbone: SleapBackbone,
+    size: SleapBackboneSize | None = None,
+    *,
+    pretrained: bool = True,
+) -> SleapTrainConfig:
+    return sleap_train_config(
+        SleapLabelFiles(train=(Path("labels.slp"),), validation=()),
+        Path("/runs/r1"),
+        head="centroid",
+        backbone=backbone,
+        max_epochs=1,
+        seed=7,
+        validation_fraction=0.25,
+        base_weights=None,
+        run_name="model",
+        settings=SleapTrainSettings(backbone_size=size, pretrained_backbone=pretrained),
+    )
+
+
+class _StockLaunch:
+    """Calls ``train_sleap`` against a faked trainer, always into one run root."""
+
+    def __init__(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        _point_at_sleap(tmp_path, monkeypatch)
+        self.argv: list[list[str]] = _fake_trainer(monkeypatch)
+        self.labels = tmp_path / "labels.slp"
+        _ = self.labels.write_bytes(b"slp")
+        self.run_root = tmp_path / "run"
+
+    def __call__(
+        self,
+        config: SleapTrainConfig,
+        overrides: Mapping[str, JsonValue] | None = None,
+    ) -> None:
+        _ = train_sleap(self.labels, self.run_root, config=config, overrides=overrides)
+
+
+def _checkpoint_folder(folder: Path, *names: str) -> Path:
+    checkpoints = folder / "torch" / "hub" / "checkpoints"
+    checkpoints.mkdir(parents=True)
+    for name in names:
+        _ = (checkpoints / name).write_bytes(b"weights")
+    return checkpoints
+
+
+def test_a_pretrained_convnext_without_its_checkpoint_is_not_launched(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    launch = _StockLaunch(tmp_path, monkeypatch)
+    _ = _checkpoint_folder(pretrained_folder(monkeypatch, tmp_path))
+
+    with pytest.raises(PretrainedWeightsMissing, match=_CONVNEXT_TINY_FILE) as caught:
+        launch(_stock_config("convnext", "tiny"))
+
+    assert "train-sleap" in str(caught.value)
+    assert launch.argv == []
+    assert not (launch.run_root / "config.yaml").exists()
+
+
+def test_a_pretrained_convnext_with_its_checkpoint_launches_as_without_the_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    launch = _StockLaunch(tmp_path, monkeypatch)
+    config = _stock_config("convnext", "tiny")
+    launch(config)
+    folder = pretrained_folder(monkeypatch, tmp_path)
+    _ = _checkpoint_folder(folder, _CONVNEXT_TINY_FILE)
+
+    launch(config)
+
+    assert len(launch.argv) == 2
+    assert launch.argv[1] == launch.argv[0]
+
+
+def test_an_override_naming_another_backbone_weights_is_checked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    launch = _StockLaunch(tmp_path, monkeypatch)
+    _ = _checkpoint_folder(pretrained_folder(monkeypatch, tmp_path), _SWIN_TINY_FILE)
+    key = _BACKBONE_WEIGHTS_KEY.format("swint")
+
+    launch(_stock_config("swint", "tiny"))
+    with pytest.raises(PretrainedWeightsMissing, match=_SWIN_BASE_FILE):
+        launch(_stock_config("swint", "tiny"), {key: "Swin_B_Weights"})
+
+    assert len(launch.argv) == 1
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"~model_config.backbone_config.swint.pre_trained_weights": None},
+        {"model_config.backbone_config.swint.pre_trained_weights": None},
+        {"++model_config.backbone_config.swint.pre_trained_weights": None},
+        {"model_config.backbone_config.swint.pre_trained_weights": "weights/own.pth"},
+        {"model_config.backbone_config.swint.pre_trained_weights": "Swin_T_Weights"}
+        | {"~model_config.backbone_config.swint.pre_trained_weights": None},
+    ],
+    ids=["delete", "null", "force-null", "outside-the-table", "later-delete-wins"],
+)
+def test_an_override_that_leaves_no_stock_weights_needs_no_checkpoint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, overrides: dict[str, JsonValue]
+) -> None:
+    launch = _StockLaunch(tmp_path, monkeypatch)
+    _ = _checkpoint_folder(pretrained_folder(monkeypatch, tmp_path))
+
+    launch(_stock_config("swint", "tiny"), overrides)
+
+    assert len(launch.argv) == 1
+
+
+def test_a_later_override_decides_which_weights_are_checked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    launch = _StockLaunch(tmp_path, monkeypatch)
+    _ = _checkpoint_folder(pretrained_folder(monkeypatch, tmp_path), _SWIN_TINY_FILE)
+    key = _BACKBONE_WEIGHTS_KEY.format("swint")
+
+    with pytest.raises(PretrainedWeightsMissing, match=_SWIN_BASE_FILE):
+        launch(
+            _stock_config("swint", "tiny"),
+            {key: "Swin_S_Weights", f"++{key}": "Swin_B_Weights"},
+        )
+
+    assert launch.argv == []
+
+
+def test_a_swapped_backbone_is_checked_for_its_weights(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    launch = _StockLaunch(tmp_path, monkeypatch)
+    _ = _checkpoint_folder(pretrained_folder(monkeypatch, tmp_path))
+
+    with pytest.raises(PretrainedWeightsMissing, match=_CONVNEXT_TINY_FILE):
+        launch(
+            _stock_config("unet", pretrained=False),
+            {
+                "~model_config.backbone_config.unet": None,
+                f"+{_BACKBONE_WEIGHTS_KEY.format('convnext')}": "ConvNeXt_Tiny_Weights",
+            },
+        )
+
+    assert launch.argv == []
+
+
+def test_an_override_of_the_whole_backbone_block_is_checked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    launch = _StockLaunch(tmp_path, monkeypatch)
+    _ = _checkpoint_folder(
+        pretrained_folder(monkeypatch, tmp_path), _CONVNEXT_TINY_FILE
+    )
+
+    with pytest.raises(PretrainedWeightsMissing, match="convnext_base-6075fbad.pth"):
+        launch(
+            _stock_config("convnext", "tiny"),
+            {
+                "model_config.backbone_config.convnext": {
+                    "pre_trained_weights": "ConvNeXt_Base_Weights"
+                }
+            },
+        )
+
+    assert launch.argv == []
+
+
+@pytest.mark.parametrize(
+    ("backbone", "size", "pretrained"),
+    [("unet", None, False), ("convnext", "tiny", False)],
+    ids=["unet", "convnext-from-scratch"],
+)
+def test_a_backbone_without_stock_weights_needs_no_checkpoint(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    backbone: SleapBackbone,
+    size: SleapBackboneSize | None,
+    pretrained: bool,
+) -> None:
+    launch = _StockLaunch(tmp_path, monkeypatch)
+    _ = _checkpoint_folder(pretrained_folder(monkeypatch, tmp_path))
+
+    launch(_stock_config(backbone, size, pretrained=pretrained))
+
+    assert len(launch.argv) == 1
 
 
 # --- what the environment and the labels hold -------------------------------

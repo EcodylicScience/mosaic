@@ -106,7 +106,8 @@ CI_REQUIRED_MODULES = ("imgstore",)
 # for exactly the reason above: `pytest.importorskip("torch")` would otherwise
 # skip the T-Rex checkpoint tests green, and those are the only thing standing
 # between a refactor and a silently randomly-initialised network inside T-Rex.
-CI_IDENTITY_MODULES = ("torch", "timm")
+# `torchvision` is installed with `timm`, which requires it.
+CI_IDENTITY_MODULES = ("torch", "timm", "torchvision")
 
 # The same argument again for the tracking job, with one difference that changes
 # its shape entirely: what that job installs is not a module. Ultralytics is
