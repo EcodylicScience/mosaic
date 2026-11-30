@@ -55,7 +55,6 @@ from mosaic.core.pipeline.models import (
 from mosaic.core.pipeline.op_identity import op_run_id
 from mosaic.core.pipeline.ops import OPS, IdentityDeferred, run_op
 from mosaic.core.recording import RecordingKey
-from mosaic.core.stored_paths import PATH_MAP_VARIABLE
 from mosaic.tracking import register_ops
 from mosaic.tracking.keypoint_sets import resolve_keypoint_sets
 from mosaic.tracking.ops import prepare
@@ -78,6 +77,7 @@ from mosaic.tracking.ops.train import PoseTrainParams, finalize_training
 from mosaic.tracking.ops.trained_models import trained_model_index
 from mosaic.tracking.training_provenance import training_provenance
 from tests.helpers import (
+    map_prefix,
     CONSUMER_OWNED,
     MOUSE,
     add_track_sequences,
@@ -380,7 +380,7 @@ def test_a_library_opened_at_another_mount_plans_the_same_identity(
             open_dataset(mount / manifest), params, ResolvedScope()
         )
 
-    monkeypatch.setenv(PATH_MAP_VARIABLE, json.dumps({str(site): str(mount)}))
+    map_prefix(monkeypatch, site, mount)
     moved = open_dataset(mount / manifest)
 
     assert OPS[KIND]().plan_identity(moved, params, ResolvedScope()).run_id == planned
@@ -424,7 +424,7 @@ def test_annotated_images_outside_the_project_are_found_through_the_path_map(
     with pytest.raises(FileNotFoundError, match="annotated image.*not on disk"):
         _ = _prepare(library, **overrides)
 
-    monkeypatch.setenv(PATH_MAP_VARIABLE, json.dumps({str(site): str(mount)}))
+    map_prefix(monkeypatch, site, mount)
     pod = open_dataset(library.manifest_path)
 
     assert OPS[KIND]().plan_identity(pod, params, ResolvedScope()).run_id == planned
@@ -437,9 +437,9 @@ def test_annotated_images_outside_the_project_are_found_through_the_path_map(
         for index in range(4)
     }
     recorded = _split_record(model_run_root(pod, KIND, planned))
-    assert set(recorded["image"]) == {str(frame.image_path) for frame in frames}, (
-        "the split record keeps the form the saving machine wrote"
-    )
+    assert set(recorded["image"]) == {
+        frame.image_path.as_posix() for frame in frames
+    }, "the split record keeps the form the saving machine wrote, with forward slashes"
 
 
 def test_a_set_nobody_claimed_defers_with_the_repair(tmp_path: Path) -> None:

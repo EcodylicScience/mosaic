@@ -31,8 +31,10 @@ from mosaic.core.pipeline.label_series_index import (
 from mosaic.core.pipeline.process_pool import caller_guarded_process_pool
 from mosaic.core.stored_paths import PATH_MAP_VARIABLE, PathMapError
 from tests.helpers import (
+    count_stats,
     assert_tree_unchanged,
     make_dataset,
+    map_prefix,
     pose_frame,
     pose_object,
     pose_set,
@@ -62,9 +64,7 @@ class Moved:
         return self.mount / name / "dataset.yaml"
 
     def map_to_mount(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setenv(
-            PATH_MAP_VARIABLE, json.dumps({str(self.site): str(self.mount)})
-        )
+        map_prefix(monkeypatch, self.site, self.mount)
 
 
 @pytest.fixture
@@ -209,7 +209,8 @@ def _open(moved: Moved, monkeypatch: pytest.MonkeyPatch, mapping: str) -> Datase
 def test_a_remap_after_load_adds_to_the_environment_pairs(
     moved: Moved, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    library = _open(moved, monkeypatch, json.dumps({str(moved.site): str(moved.mount)}))
+    moved.map_to_mount(monkeypatch)
+    library = open_dataset(moved.manifest("library"))
 
     library.remap_roots({"/other-machine": "/new-home"})
 
@@ -220,7 +221,8 @@ def test_a_remap_after_load_adds_to_the_environment_pairs(
 def test_a_remap_for_the_same_source_replaces_the_environment_pair(
     moved: Moved, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    library = _open(moved, monkeypatch, json.dumps({str(moved.site): str(moved.mount)}))
+    moved.map_to_mount(monkeypatch)
+    library = open_dataset(moved.manifest("library"))
 
     library.remap_roots({str(moved.site): "/new-home"})
 
@@ -259,9 +261,7 @@ class Roots:
     recorded: dict[str, str]
 
     def map_to_mount(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setenv(
-            PATH_MAP_VARIABLE, json.dumps({str(self.site): str(self.mount)})
-        )
+        map_prefix(monkeypatch, self.site, self.mount)
 
     def at_mount(self, key: str) -> Path:
         return self.mount / "ds" / key
@@ -306,9 +306,7 @@ def test_a_root_that_exists_as_written_is_returned_as_written(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     here = _absolute_roots(tmp_path, rename=False)
-    monkeypatch.setenv(
-        PATH_MAP_VARIABLE, json.dumps({str(here.site): str(tmp_path / "elsewhere")})
-    )
+    map_prefix(monkeypatch, here.site, tmp_path / "elsewhere")
 
     opened = open_dataset(here.manifest)
 
@@ -400,14 +398,7 @@ def test_an_unset_variable_makes_no_stat_to_resolve_a_root_or_a_declared_path(
     here = _absolute_roots(tmp_path, rename=False)
     opened = open_dataset(here.manifest)
     link = DatasetLink(id="library", path=str(here.site / "library"))
-    calls: list[Path] = []
-    exists = Path.exists
-
-    def counting(self: Path, *, follow_symlinks: bool = True) -> bool:
-        calls.append(self)
-        return exists(self, follow_symlinks=follow_symlinks)
-
-    monkeypatch.setattr(Path, "exists", counting)
+    calls = count_stats(monkeypatch)
 
     assert opened.get_root("media_raw") == here.site / "ds" / "media_raw"
     assert opened.resolve_link_path(link) == here.site / "library"
@@ -429,9 +420,7 @@ class Written:
     manifest: Path
 
     def map_to_mount(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setenv(
-            PATH_MAP_VARIABLE, json.dumps({str(self.site): str(self.mount)})
-        )
+        map_prefix(monkeypatch, self.site, self.mount)
 
 
 @pytest.fixture
@@ -496,7 +485,7 @@ def test_a_path_under_the_target_of_a_destination_symlink_is_written_under_the_s
     _ = site.rename(real)
     mount = tmp_path / "mount"
     mount.symlink_to(real, target_is_directory=True)
-    monkeypatch.setenv(PATH_MAP_VARIABLE, json.dumps({str(site): str(mount)}))
+    map_prefix(monkeypatch, site, mount)
     library = open_dataset(mount / "libraries" / "2" / "dataset.yaml")
 
     assert library.relative_to_root(real / "5" / "x") == str(site / "5" / "x")
@@ -606,7 +595,7 @@ def test_a_scan_of_a_series_source_under_the_destination_writes_the_source_prefi
     _ = make_dataset(site / "library", name="library")
     mount = tmp_path / "mount"
     _ = site.rename(mount)
-    monkeypatch.setenv(PATH_MAP_VARIABLE, json.dumps({str(site): str(mount)}))
+    map_prefix(monkeypatch, site, mount)
     library = open_dataset(mount / "library" / "dataset.yaml")
 
     library.add_scan_source(

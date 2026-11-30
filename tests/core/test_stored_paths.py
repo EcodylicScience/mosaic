@@ -20,6 +20,7 @@ from mosaic.core.stored_paths import (
     stored_form,
     tree_relative_cell,
 )
+from tests.helpers import count_stats
 
 
 def test_a_list_resolves_as_each_cell_does(tmp_path: Path) -> None:
@@ -345,3 +346,16 @@ def test_reversing_a_map_puts_the_longest_destination_first() -> None:
 
 def test_a_lone_identity_pair_gives_no_map() -> None:
     assert path_map_from_environment({PATH_MAP_VARIABLE: '{"/a": "/a"}'}) == []
+
+
+@pytest.mark.parametrize("path_map", [None, []])
+def test_an_absolute_path_with_no_pairs_is_returned_without_a_stat(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    path_map: list[tuple[Path, Path]] | None,
+) -> None:
+    cell = tmp_path / "gone" / "a.parquet"
+    calls = count_stats(monkeypatch)
+
+    assert resolve_stored_path(cell, tmp_path, path_map=path_map) == cell
+    assert calls == []

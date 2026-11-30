@@ -4941,18 +4941,7 @@ class Dataset:
         p = user_path(self.roots[key])
         if not p.is_absolute():
             return (_dataset_base_dir(self) / p).resolve()
-        return self._mapped_absolute(p)
-
-    def _mapped_absolute(self, path: Path) -> Path:
-        """An absolute stored path as this machine reaches it.
-
-        The path as written when it exists, else rewritten by the path map, else
-        as written, which is what :meth:`resolve_path` does for an absolute cell.
-        With no map the path is returned before the stat.
-        """
-        if not self._path_map:
-            return path
-        return resolve_stored_path(path, path, path_map=self._path_map)
+        return self.resolve_path(p)
 
     def has_root(self, key: str) -> bool:
         """Return True if *key* is a set (non-empty) root."""
@@ -5076,7 +5065,8 @@ class Dataset:
 
         Relative paths are resolved against *anchor* (default: dataset root).
         Absolute paths that exist are returned as-is; absolute paths that don't
-        exist are tried through this dataset's ``path_map``.
+        exist are tried through this dataset's ``path_map``. With no map an
+        absolute path is returned as-is, without a stat.
         """
         p = user_path(stored_path)
         # _dataset_base_dir() creates the directory it returns, so the default
@@ -8777,7 +8767,7 @@ class Dataset:
         """A declared path as an absolute one, creating nothing and requiring nothing to exist."""
         declared = user_path(path)
         if declared.is_absolute():
-            return self._mapped_absolute(declared)
+            return self.resolve_path(declared)
         return self.base_dir / declared
 
     def resolve_source_path(self, source: ScanSource) -> Path:

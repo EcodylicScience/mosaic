@@ -652,9 +652,11 @@ def _recorded_image(ds: Dataset, image: Path) -> str:
 
     A relative path is kept. An absolute path that lies under a mount of the
     path map is written under its source prefix, so one run id writes the same
-    record on every machine.
+    record on every machine. Every cell has forward slashes.
     """
-    return ds.recorded_form(image) if image.is_absolute() else image.as_posix()
+    if image.is_absolute():
+        return Path(ds.recorded_form(image)).as_posix()
+    return image.as_posix()
 
 
 def _split(

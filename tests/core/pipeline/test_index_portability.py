@@ -43,10 +43,10 @@ from mosaic.core.pipeline.label_series_index import LabelSeriesIndexRow
 from mosaic.core.pipeline.manifest import _resolve_feature
 from mosaic.core.pipeline.models import model_index_path, model_run_root
 from mosaic.core.pipeline.tracks_index import tracks_index_path, write_tracks_row
-from mosaic.core.stored_paths import PATH_MAP_VARIABLE
 from mosaic.tracking.frame_extraction.dataset_runs import get_frame_manifests
 from mosaic.tracking.trex.dataset_runs import TRexIndexRow, trex_index, trex_index_path
 from tests.helpers import (
+    map_prefix,
     MockDataset,
     add_track_sequences,
     extract_entry_camera,
@@ -627,5 +627,5 @@ def test_a_row_under_the_source_prefix_builds_when_the_map_finds_the_file(
     with pytest.raises(FileNotFoundError):
         _ = _series_row(cell)
 
-    monkeypatch.setenv(PATH_MAP_VARIABLE, json.dumps({str(site): str(mount)}))
+    map_prefix(monkeypatch, site, mount)
     assert _series_row(cell).abs_path == cell

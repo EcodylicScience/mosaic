@@ -13,7 +13,6 @@ library serve many projects under one identity.
 from __future__ import annotations
 
 import errno
-import json
 import shutil
 from pathlib import Path
 
@@ -49,7 +48,6 @@ from mosaic.core.pipeline.tracks_raw_index import (
     read_tracks_raw_index,
     source_members_from_rows,
 )
-from mosaic.core.stored_paths import PATH_MAP_VARIABLE
 from mosaic.tracking import register_ops
 from mosaic.tracking.model_refs import (
     ModelNotFoundError,
@@ -61,6 +59,7 @@ from mosaic.tracking.model_refs import (
     resolve_op_model,
 )
 from tests.helpers import (
+    map_prefix,
     CONVERTED_ENTRIES,
     SUPERSEDED_RECIPE,
     MediaClip,
@@ -784,7 +783,7 @@ def test_an_absolute_link_under_the_source_prefix_opens_under_the_destination(
     )
     mount = tmp_path / "mount"
     _ = site.rename(mount)
-    monkeypatch.setenv(PATH_MAP_VARIABLE, json.dumps({str(site): str(mount)}))
+    map_prefix(monkeypatch, site, mount)
     pod = open_dataset(mount / "52")
 
     (own, linked) = pod.lookup_order("models")
@@ -1060,7 +1059,7 @@ def test_an_absolute_link_under_the_map_stores_source_prefix_cells(
     _ = copy.add_link(DatasetLink(id="source", path=str(source.base_dir)))
     mount = tmp_path / "mount"
     _ = site.rename(mount)
-    monkeypatch.setenv(PATH_MAP_VARIABLE, json.dumps({str(site): str(mount)}))
+    map_prefix(monkeypatch, site, mount)
     pod_source = open_dataset(mount / "source" / "dataset.yaml")
     pod_copy = open_dataset(mount / "copy" / "dataset.yaml")
 

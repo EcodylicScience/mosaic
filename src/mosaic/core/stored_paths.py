@@ -187,10 +187,11 @@ def resolve_stored_path(
     exists yet, so it is never a candidate for remapping. *anchor* is read only
     in that case.
 
-    An absolute cell is returned as it stands when it exists. When it does not,
-    it is a path recorded on another machine or before a move, so *path_map* --
-    when the caller has one -- gets to rewrite it; an unmapped path is returned
-    unchanged rather than raising, leaving the caller to report the miss.
+    An absolute cell is returned as it stands when the caller has no *path_map*
+    (``None`` or empty), without a stat, and when it exists. When it does not
+    exist, it is a path recorded on another machine or before a move, so
+    *path_map* gets to rewrite it; an unmapped path is returned unchanged rather
+    than raising, leaving the caller to report the miss.
 
     A ``~`` is expanded before either test. ``Path("~/x").is_absolute()`` is
     False, so an unexpanded cell would take the relative branch and be anchored
@@ -200,9 +201,9 @@ def resolve_stored_path(
     path = user_path(stored)
     if not path.is_absolute():
         return (anchor / path).resolve()
-    if path.exists():
+    if not path_map:
         return path
-    if path_map is None:
+    if path.exists():
         return path
     remapped = remap_single_path(path, path_map)
     return path if remapped is None else remapped

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import inspect
-import json
 from pathlib import Path
 
 import pytest
@@ -27,7 +26,9 @@ from mosaic.tracking.keypoint_sets import (
 from mosaic.tracking.ops import prepare
 from mosaic.tracking.ops.prepare import PrepareTrainingDataParams, check_preparation
 from tests.helpers import (
+    map_prefix,
     KEYPOINTS_PAYLOAD,
+    count_stats,
     make_dataset,
     pose_frame,
     pose_object,
@@ -139,13 +140,30 @@ def test_read_resolved_set_maps_an_absolute_image_path_under_the_source_prefix(
     recorded = read_resolved_set(library, unmapped).frames[0].image_path
     assert recorded == site / "frame_000000.png", "as recorded without the map"
 
-    monkeypatch.setenv(PATH_MAP_VARIABLE, json.dumps({str(site): str(mount)}))
+    map_prefix(monkeypatch, site, mount)
     pod = open_dataset(library.manifest_path)
     (item,) = resolve_keypoint_sets(pod, reference, kind="any-op")
     state = read_resolved_set(pod, item)
 
     assert state.frames[0].image_path == mount / "frame_000000.png"
     assert state.resolve(state.frames[0]).is_file()
+
+
+def test_read_resolved_set_makes_no_stat_of_an_absolute_image_with_no_map(
+    outside_image: tuple[Dataset, Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library, site, _ = outside_image
+    monkeypatch.delenv(PATH_MAP_VARIABLE, raising=False)
+    unmapped = open_dataset(library.manifest_path)
+    (item,) = resolve_keypoint_sets(
+        unmapped, (KeypointSetRef(set_key=SET_KEY),), kind="any-op"
+    )
+    calls = count_stats(monkeypatch)
+
+    image = read_resolved_set(unmapped, item).frames[0].image_path
+
+    assert image == site / "frame_000000.png"
+    assert site / "frame_000000.png" not in calls
 
 
 def test_revision_image_root_refuses_a_set_without_one() -> None:

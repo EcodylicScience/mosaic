@@ -7,7 +7,6 @@ that closes that, and the rule that a path never names a model.
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import pandas as pd
@@ -15,7 +14,6 @@ import pytest
 
 from mosaic.core.dataset import open_dataset
 from mosaic.core.pipeline.file_digest import MODEL_DIGEST_HEX, file_digest
-from mosaic.core.stored_paths import PATH_MAP_VARIABLE
 from mosaic.tracking.model_refs import (
     ModelArtifact,
     ResolvedModel,
@@ -24,7 +22,12 @@ from mosaic.tracking.model_refs import (
     resolve_model_set,
 )
 
-from tests.helpers import make_dataset, write_litpose_model, write_sleap_model
+from tests.helpers import (
+    make_dataset,
+    map_prefix,
+    write_litpose_model,
+    write_sleap_model,
+)
 
 
 def test_the_digest_is_stable_and_content_addressed(tmp_path: Path) -> None:
@@ -228,7 +231,7 @@ def test_a_weights_path_under_the_source_prefix_names_the_model_the_real_path_na
     digest = file_digest(weights)
     mount = tmp_path / "mount"
     _ = site.rename(mount)
-    monkeypatch.setenv(PATH_MAP_VARIABLE, json.dumps({str(site): str(mount)}))
+    map_prefix(monkeypatch, site, mount)
     pod = open_dataset(ds.manifest_path)
 
     resolved = resolve_model(pod, recorded, "train-pose")

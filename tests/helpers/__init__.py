@@ -148,6 +148,8 @@ What lives where:
   the golden-file directory, which a test names from here rather than from its
   own location. It also names the programs of the external tools, relative to
   the package root.
+- ``path_map``: the stats that resolving a path makes, recorded, and the one-pair path
+  map that reads a site's storage at a mount.
 - ``fresh_interpreter``: a program run in a fresh interpreter, and the modules
   that a statement loads there.
 - ``golden`` -- reading and rewriting the golden files under ``tests/data/``.
@@ -522,6 +524,7 @@ from tests.helpers.paths import (
     VAME_PROTOCOL,
     VAME_RUNNER,
 )
+from tests.helpers.path_map import count_stats, map_prefix
 from tests.helpers.modes import RunMode, RunModeKwargs, assert_ran_in_mode, run_modes
 from tests.helpers.runlog import (
     all_logged_events,
@@ -1062,6 +1065,7 @@ __all__ = [
     "add_tracks_variant",
     "add_tracks_variant_in_bulk",
     "convert_tracks_from_raw",
+    "count_stats",
     "add_transcode_derivative",
     "appearance_table",
     "appender_program",
@@ -1158,6 +1162,7 @@ __all__ = [
     "latest_snapshot",
     "logged_events",
     "make_dataset",
+    "map_prefix",
     "make_pair_df",
     "make_sequence_df",
     "make_templates",
