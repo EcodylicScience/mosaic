@@ -26,6 +26,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
+from mosaic.core.pipeline.pretrained import (
+    PRETRAINED_DIR_VARIABLE,
+    TORCH_CHECKPOINTS_SUBFOLDER,
+    stock_weights,
+)
 from mosaic.core.pipeline.subprocess_util import command_summary, run_supervised
 from mosaic.core.pipeline.types import JsonValue
 from mosaic.core.pipeline.toolenv import (
@@ -38,6 +43,7 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "CUDA_VISIBLE_DEVICES",
+    "LITPOSE_BACKBONE_CHECKPOINTS",
     "LITPOSE_LOADER_WORKER_KEY",
     "LitposeDevicePlacement",
     "epoch_coupled_assignments",
@@ -97,6 +103,29 @@ _DEFAULT_UNFREEZING_EPOCH: Final = 20
 
 Left at 20 on a two-epoch run the backbone never unfreezes at all, so the run
 completes having trained only the head.
+"""
+
+LITPOSE_BACKBONE_CHECKPOINTS: Final[Mapping[str, str]] = {
+    "resnet50_animal_ap10k": "res50_ap10k_256x256-35760eb8_20211029.pth",
+    "resnet50_animal_apose": "res50_animalpose_256x256-e1f30bff_20210426.pth",
+}
+"""The checkpoint file torch.hub caches for each animal mmpose backbone, by name.
+
+A backbone outside this table downloads its checkpoint into the torch home, or
+fails with the library's own error on a machine without network access.
+"""
+
+_MODEL_KEY: Final = "model"
+_BACKBONE_KEY: Final = f"{_MODEL_KEY}.backbone"
+_TRAIN_CONSUMER: Final = "train-litpose"
+_STOCK_WEIGHTS_REMEDY: Final = (
+    f"or unset {PRETRAINED_DIR_VARIABLE} on a machine with network access to let "
+    "Lightning Pose download it"
+)
+"""The ending of the message that names a checkpoint the folder lacks.
+
+Every Lightning Pose backbone downloads a checkpoint, so choosing another one does
+not help a machine without network access.
 """
 
 LITPOSE_LOADER_WORKER_KEY: Final = "training.num_workers"
@@ -253,6 +282,47 @@ def _visible(indices: list[str], inherited: str | None) -> str:
     return ",".join(visible[int(index)] for index in indices)
 
 
+def _final_backbone(assignments: Mapping[str, JsonValue]) -> JsonValue:
+    """Return the ``model.backbone`` that the assignments leave once merged.
+
+    The training snippet merges the assignments in order, so the last one that
+    sets the backbone wins. ``model.backbone`` sets it, and so does a ``model``
+    mapping that holds a ``backbone``. A ``model`` mapping without one leaves it
+    as it was.
+
+    Args:
+        assignments: The Hydra assignments, in the order they reach the snippet.
+
+    Returns:
+        The final value, or ``None`` when no assignment sets it.
+    """
+    backbone: JsonValue = None
+    for key, value in assignments.items():
+        if key == _BACKBONE_KEY:
+            backbone = value
+        elif key == _MODEL_KEY and isinstance(value, dict) and "backbone" in value:
+            backbone = value["backbone"]
+    return backbone
+
+
+def _require_stock_backbone_weights(assignments: Mapping[str, JsonValue]) -> None:
+    """Refuse a backbone whose checkpoint the weights folder lacks.
+
+    Raises:
+        PretrainedWeightsMissing: ``MOSAIC_PRETRAINED_DIR`` is set and holds no
+            checkpoint for the final backbone of *assignments*. A backbone outside
+            :data:`LITPOSE_BACKBONE_CHECKPOINTS` is not checked.
+    """
+    backbone = _final_backbone(assignments)
+    if isinstance(backbone, str) and backbone in LITPOSE_BACKBONE_CHECKPOINTS:
+        _ = stock_weights(
+            TORCH_CHECKPOINTS_SUBFOLDER,
+            LITPOSE_BACKBONE_CHECKPOINTS[backbone],
+            consumer=_TRAIN_CONSUMER,
+            remedy=_STOCK_WEIGHTS_REMEDY,
+        )
+
+
 def train_litpose(
     project_dir: str | Path,
     run_root: str | Path,
@@ -320,6 +390,9 @@ def train_litpose(
             missing, or training exited zero without producing a model directory.
         LitposeNotFoundError: No Lightning Pose install could be located.
         LitposeError: Training exited non-zero.
+        PretrainedWeightsMissing: ``MOSAIC_PRETRAINED_DIR`` is set, and its torch.hub
+            checkpoints lack the file of the final ``model.backbone``. Nothing is
+            written or launched.
     """
     project_dir = Path(project_dir)
     if not (project_dir / "config.yaml").exists():
@@ -336,7 +409,6 @@ def train_litpose(
             f"supplies the data half and is merged over it."
         )
     run_root = Path(run_root)
-    run_root.mkdir(parents=True, exist_ok=True)
 
     placement = litpose_device_placement(device, os.environ.get(CUDA_VISIBLE_DEVICES))
     assignments: dict[str, JsonValue] = {
@@ -349,6 +421,8 @@ def train_litpose(
     if num_workers is not None:
         assignments[LITPOSE_LOADER_WORKER_KEY] = num_workers
     assignments.update(overrides or {})
+    _require_stock_backbone_weights(assignments)
+    run_root.mkdir(parents=True, exist_ok=True)
 
     invocation = tool_invocation(
         LITPOSE_ENV.placed(conda_env=litpose_conda_env, bin_path=litpose_bin),

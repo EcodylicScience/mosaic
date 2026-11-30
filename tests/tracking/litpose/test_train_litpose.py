@@ -19,17 +19,26 @@ from pydantic import ValidationError
 from mosaic.core.narrowing import is_str_mapping
 from mosaic.core.pipeline.models import model_index_path
 from mosaic.core.pipeline.ops import run_op
+from mosaic.core.pipeline.pretrained import PretrainedWeightsMissing
+from mosaic.core.pipeline.types import JsonValue
 from mosaic.tracking import register_ops
 from mosaic.tracking.litpose import training as training_module
 from mosaic.tracking.litpose.templates import default_config_path
 from mosaic.tracking.litpose.training import (
+    LITPOSE_BACKBONE_CHECKPOINTS,
     epoch_coupled_assignments,
     litpose_device_placement,
+    train_litpose,
 )
 from mosaic.tracking.ops.trained_models import trained_model_index
 from mosaic.tracking.ops.train_litpose import TrainLitposeParams
 
-from tests.helpers import dotted_values, make_dataset, write_litpose_model
+from tests.helpers import (
+    dotted_values,
+    make_dataset,
+    pretrained_folder,
+    write_litpose_model,
+)
 
 register_ops()
 
@@ -612,3 +621,151 @@ def test_a_run_that_predicted_nothing_records_no_path(
     )
     row = trained_model_index(model_index_path(ds, "train-litpose")).read().iloc[0]
     assert row["metrics_path"] == ""
+
+
+_AP10K_FILE = "res50_ap10k_256x256-35760eb8_20211029.pth"
+_APOSE_FILE = "res50_animalpose_256x256-e1f30bff_20210426.pth"
+
+
+class _StockLaunch:
+    """Calls ``train_litpose`` against a faked trainer, always into one run root."""
+
+    def __init__(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        _point_at_litpose(tmp_path, monkeypatch)
+        self.launches = _fake_trainer(monkeypatch)
+        self.project = _project(tmp_path)
+        self.base_config = _base_config(tmp_path)
+        self.run_root = tmp_path / "run"
+
+    def __call__(self, overrides: Mapping[str, JsonValue] | None = None) -> None:
+        _ = train_litpose(
+            self.project,
+            self.run_root,
+            base_config=self.base_config,
+            overrides=overrides,
+        )
+
+
+def _checkpoint_folder(folder: Path, *names: str) -> Path:
+    checkpoints = folder / "torch" / "hub" / "checkpoints"
+    checkpoints.mkdir(parents=True)
+    for name in names:
+        _ = (checkpoints / name).write_bytes(b"weights")
+    return checkpoints
+
+
+def test_the_mmpose_backbones_name_their_checkpoint_files() -> None:
+    assert LITPOSE_BACKBONE_CHECKPOINTS == {
+        "resnet50_animal_ap10k": _AP10K_FILE,
+        "resnet50_animal_apose": _APOSE_FILE,
+    }
+
+
+def test_the_default_backbone_without_its_checkpoint_is_not_launched(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    launch = _StockLaunch(tmp_path, monkeypatch)
+    _ = _checkpoint_folder(pretrained_folder(monkeypatch, tmp_path))
+
+    with pytest.raises(PretrainedWeightsMissing, match=_AP10K_FILE) as caught:
+        launch()
+
+    assert "train-litpose" in str(caught.value)
+    assert launch.launches.argv == []
+    assert not launch.run_root.exists()
+
+
+def test_the_default_backbone_with_its_checkpoint_launches_as_without_the_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    launch = _StockLaunch(tmp_path, monkeypatch)
+    launch()
+    folder = pretrained_folder(monkeypatch, tmp_path)
+    _ = _checkpoint_folder(folder, _AP10K_FILE)
+
+    launch()
+
+    assert len(launch.launches.argv) == 2
+    assert launch.launches.argv[1] == launch.launches.argv[0]
+
+
+def test_an_override_naming_another_backbone_is_checked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    launch = _StockLaunch(tmp_path, monkeypatch)
+    _ = _checkpoint_folder(pretrained_folder(monkeypatch, tmp_path), _AP10K_FILE)
+
+    launch()
+    with pytest.raises(PretrainedWeightsMissing, match=_APOSE_FILE):
+        launch({"model.backbone": "resnet50_animal_apose"})
+
+    assert len(launch.launches.argv) == 1
+
+
+def test_a_model_mapping_override_decides_the_backbone_that_is_checked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    launch = _StockLaunch(tmp_path, monkeypatch)
+    _ = _checkpoint_folder(pretrained_folder(monkeypatch, tmp_path), _AP10K_FILE)
+
+    with pytest.raises(PretrainedWeightsMissing, match=_APOSE_FILE):
+        launch({"model": {"backbone": "resnet50_animal_apose"}})
+
+    assert launch.launches.argv == []
+    assert not launch.run_root.exists()
+
+
+def test_a_model_mapping_without_a_backbone_keeps_the_backbone_that_is_checked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    launch = _StockLaunch(tmp_path, monkeypatch)
+    _ = _checkpoint_folder(pretrained_folder(monkeypatch, tmp_path))
+
+    with pytest.raises(PretrainedWeightsMissing, match=_AP10K_FILE):
+        launch({"model": {"lr": 1}})
+
+    assert launch.launches.argv == []
+
+
+def test_a_model_mapping_naming_a_backbone_outside_the_table_is_not_checked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    launch = _StockLaunch(tmp_path, monkeypatch)
+    _ = _checkpoint_folder(pretrained_folder(monkeypatch, tmp_path))
+
+    launch({"model": {"backbone": "resnet50"}})
+
+    assert len(launch.launches.argv) == 1
+
+
+def test_a_backbone_outside_the_table_launches_with_an_empty_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    launch = _StockLaunch(tmp_path, monkeypatch)
+    _ = _checkpoint_folder(pretrained_folder(monkeypatch, tmp_path))
+
+    launch({"model.backbone": "resnet50"})
+
+    assert len(launch.launches.argv) == 1
+
+
+def test_an_absent_checkpoints_folder_refuses_the_default_backbone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    launch = _StockLaunch(tmp_path, monkeypatch)
+    _ = pretrained_folder(monkeypatch, tmp_path)
+
+    with pytest.raises(PretrainedWeightsMissing, match=_AP10K_FILE):
+        launch()
+
+    assert launch.launches.argv == []
+
+
+def test_the_default_backbone_launches_with_the_variable_unset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    launch = _StockLaunch(tmp_path, monkeypatch)
+
+    launch()
+
+    assert len(launch.launches.argv) == 1
