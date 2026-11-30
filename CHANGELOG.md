@@ -8,7 +8,7 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
-## Unreleased: stock weights from MOSAIC_PRETRAINED_DIR
+## 0.27.1: stock weights from MOSAIC_PRETRAINED_DIR
 
 `MOSAIC_PRETRAINED_DIR` names a folder of stock weights, so a training run on a machine
 without network access starts from a stock base model. The folder holds Ultralytics
