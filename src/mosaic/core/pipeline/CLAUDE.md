@@ -534,9 +534,10 @@ are in `graph/CLAUDE.md`.
   builds at its first task (`_built_feature`) and keeps for the pool's life, and which a
   build that raised leaves unbuilt, so the worker's next task builds again. The pool's
   initializer (`start_feature_worker`) builds nothing. The worker reads its base before
-  the load, which for the task that built the feature contains the feature's state, and
-  subtracts only a handed table. An input failure (any load error but `EntryRowsMissing`)
-  and a trim or write failure return as an `EntryFailure`, and the run raises it.
+  the load, which for the task that built the feature contains the feature's state, with
+  nothing subtracted, because a run hands a process worker no table. An input failure
+  (any load error but `EntryRowsMissing`) and a trim or write failure return as an
+  `EntryFailure`, and the run raises it.
   `EntryRowsMissing`, the one base of an entry that loses the rows its merge needs, and
   any other entry error raise in the task and are recorded as an `entry_error`. The task
   loads its entry's input, with the load's `expands_individuals` and `pair_filter`, unless

@@ -454,31 +454,21 @@ def run_entry_in_process(
 
     Returns:
         The report of :func:`run_entry`, with the worker's own memory: its
-        resident memory after ``load_state`` and before the load or ``apply``,
-        less the table it was handed, if any; its high-water mark at that
-        moment; and its high-water mark after its output was written. The same
-        for its anonymous and shared memory, where ``/proc`` gives it: the figure
-        before the load or ``apply`` less the handed table, and the largest
-        figure read from then to after its output was written. A task that
-        loads its input is handed no table, so nothing is subtracted, and the
-        peak contains the load. ``seconds_after_apply`` runs to this function's
-        return.
+        resident memory after ``load_state`` and before the load or ``apply``;
+        its high-water mark at that moment; and its high-water mark after its
+        output was written. The same for its anonymous and shared memory, where
+        ``/proc`` gives it: the figure before the load or ``apply``, and the
+        largest figure read from then to after its output was written. A run
+        hands a process worker no table, because the cross join, the one shape
+        the run loads, is not process-capable, so nothing is subtracted from the
+        base and the peak contains the load. A table handed in a unit test counts
+        in the base. ``seconds_after_apply`` runs to this function's return.
     """
-    # A handed table arrives as an argument, so it is resident before ``apply``
-    # and stays referenced by the pool's call item. It is the entry's memory, not
-    # the worker's, and a worker handed no table measures without it
-    # (``process_worker_base``). A task that loads reads its base before the load.
     # A worker that built the feature for this task built it before this call, so
-    # the base contains the feature's loaded state.
-    source = task.source
-    handed = (
-        int(source.memory_usage(deep=True).sum())
-        if isinstance(source, pd.DataFrame)
-        else 0
-    )
-    base = max(0, process_rss_bytes() - handed)
-    resident = process_nonreclaimable_bytes()
-    base_nonreclaimable = None if resident is None else max(0, resident - handed)
+    # the base contains the feature's loaded state, and it is read before the
+    # load.
+    base = process_rss_bytes()
+    base_nonreclaimable = process_nonreclaimable_bytes()
     peak_before = max_rss_bytes()
     outcome: EntryReport | EntryFailure | None = None
     sampled: NonreclaimablePeak | None = None

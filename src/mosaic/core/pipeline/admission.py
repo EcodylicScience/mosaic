@@ -87,15 +87,15 @@ class WorkerMeasure:
 
     Attributes:
         base_rss_bytes: Its resident memory after it rebuilt the feature and loaded
-            its state, before ``apply``, less the entry's table it was handed: the
-            memory a worker holds with no table, as the probe measures it.
+            its state, before it reads the entry's input: the memory a worker holds
+            with no table, as the probe measures it. A process worker reads every
+            entry's input itself, so nothing is subtracted.
         peak_before_rss_bytes: Its high-water resident memory at the same moment,
             which holds the peaks of the entries it applied before.
         peak_rss_bytes: Its high-water resident memory after it wrote the entry's
             output.
         base_nonreclaimable_bytes: Its anonymous and shared resident memory at the
-            same moment as ``base_rss_bytes``, less the table, ``None`` where it
-            could not be read.
+            same moment as ``base_rss_bytes``, ``None`` where it could not be read.
         peak_nonreclaimable_bytes: The largest anonymous and shared resident memory
             its sampler read from before ``apply`` to after it wrote the entry's
             output, ``None`` where none could be read.
@@ -124,7 +124,7 @@ class WorkerMeasure:
 
 @dataclass(frozen=True, slots=True)
 class WorkerBase:
-    """What one process worker holds before it is handed a table, in bytes.
+    """What one process worker holds before it reads an entry's input, in bytes.
 
     Attributes:
         rss_bytes: Its resident memory, 0 where it could not be measured.

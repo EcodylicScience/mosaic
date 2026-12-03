@@ -24,6 +24,8 @@ from mosaic.behavior.feature_library.registry import FEATURES
 from mosaic.core.narrowing import is_object_tuple
 from mosaic.core.pipeline.column_contract import Column, declared_provides
 from mosaic.core.pipeline.graph.resolve import builtin_declaration_catalog
+from mosaic.core.pipeline.loading import CROSS_JOIN_FEATURES
+from mosaic.core.pipeline.parallelism import process_capable
 from mosaic.core.spaces import TRACK_SPACES, TrackSpace
 
 EMITS_LEVELS = frozenset({"individual", "pair", "unidentified", "as-input"})
@@ -114,6 +116,21 @@ def test_every_feature_declares_how_it_relates_individuals(cls: type) -> None:
         f"individual_pairs, 'arena-blind' when it relates individuals otherwise."
     )
     assert vars(cls)["relates"] in RELATES_LEVELS
+
+
+@pytest.mark.parametrize("name", sorted(CROSS_JOIN_FEATURES))
+def test_every_cross_join_feature_computes_in_threads(name: str) -> None:
+    """A cross-join run loads its input in the run's process, so no process task holds one.
+
+    A worker process reads its own input. The cross join is the one shape the run
+    loads and hands over, and a process worker would receive that table pickled.
+    """
+    by_name = {cls.name: cls for cls in FEATURE_CLASSES}
+    assert name in by_name, f"{name} is in CROSS_JOIN_FEATURES and is no feature."
+    assert not process_capable(by_name[name]), (
+        f"{name} is in CROSS_JOIN_FEATURES and may compute in worker processes, "
+        f"which would be handed the table the run loaded."
+    )
 
 
 def test_the_features_that_relate_individuals_are_pinned() -> None:

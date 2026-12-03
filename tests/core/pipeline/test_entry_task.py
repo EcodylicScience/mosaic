@@ -992,15 +992,12 @@ def _sampler(
     return sampler
 
 
-def test_a_process_worker_measures_its_base_less_the_table_and_its_peak_after_the_write(
+def test_a_process_worker_measures_its_base_and_its_peak_after_the_write(
     run_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     task = _task(run_root)
-    handed = int(_table_of(task).memory_usage(deep=True).sum())
     seen: list[bool] = []
-    monkeypatch.setattr(
-        entry_task, "process_nonreclaimable_bytes", lambda: handed + 5_000
-    )
+    monkeypatch.setattr(entry_task, "process_nonreclaimable_bytes", lambda: 5_000)
     monkeypatch.setattr(
         entry_task,
         "peak_nonreclaimable_while",

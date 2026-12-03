@@ -811,9 +811,9 @@ def _build_of(feature: ParallelFeature, run_root: Path) -> FeatureBuild:
 
 
 def _spawned_worker_bases(
-    run_root: Path, source: pd.DataFrame | EntryLoad
+    run_root: Path, load: EntryLoad
 ) -> tuple[WorkerBase, WorkerMeasure | None]:
-    """The base of a spawned worker handed nothing, and its measure of *source*'s task."""
+    """The base of a spawned worker handed nothing, and its measure of *load*'s task."""
     import multiprocessing as mp
     from concurrent.futures import ProcessPoolExecutor
 
@@ -827,31 +827,9 @@ def _spawned_worker_bases(
     ) as pool:
         empty = pool.submit(run_module.process_worker_base, build).result()
         measure = report_of(
-            pool.submit(
-                run_module.process_entry_worker, _task(run_root, source)
-            ).result()
+            pool.submit(run_module.process_entry_worker, _task(run_root, load)).result()
         ).worker
     return empty, measure
-
-
-def test_a_process_workers_base_leaves_out_the_table_it_is_handed(
-    tmp_path: Path,
-) -> None:
-    """The base of a worker handed a table is the base of one handed none.
-
-    A process worker receives its entry's table as an argument, so the table is
-    resident before ``apply``. Counted in the base, it would be read as memory
-    every worker holds, and the probe's figure, measured without a table, would
-    mean something else.
-    """
-    table = _big_table()
-    table_bytes = int(table.memory_usage(deep=True).sum())
-
-    empty, measure = _spawned_worker_bases(tmp_path, table)
-
-    assert measure is not None
-    assert empty.rss_bytes > 0
-    assert abs(measure.base_rss_bytes - empty.rss_bytes) < table_bytes // 4
 
 
 def test_a_process_worker_that_loads_its_input_reads_its_base_before_the_load(
@@ -1954,7 +1932,6 @@ def test_a_process_worker_measures_its_non_reclaimable_growth_around_apply(
     _SAMPLING["during_apply"] = False
     feature = _SeesTheSampler()
     table = pd.DataFrame({"sequence": ["seq_a"] * 100, "value": range(100)})
-    handed = int(table.memory_usage(deep=True).sum())
 
     measure = report_of(
         FeatureWorker(_build_of(feature, tmp_path)).run(_task(tmp_path, table))
@@ -1962,7 +1939,7 @@ def test_a_process_worker_measures_its_non_reclaimable_growth_around_apply(
 
     assert _SAMPLING["during_apply"]
     assert isinstance(measure, WorkerMeasure)
-    assert measure.base_nonreclaimable_bytes == reader - handed
+    assert measure.base_nonreclaimable_bytes == reader
     assert measure.peak_nonreclaimable_bytes == reader + 4096
 
 

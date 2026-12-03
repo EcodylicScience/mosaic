@@ -836,10 +836,10 @@ class FeatureWorker:
     def run(self, task: EntryTask) -> EntryReport | EntryFailure:
         """Compute *task*'s entry with the feature, built first when none is held.
 
-        The worker loads the entry's input unless the task contains a table,
-        writes the entry's output
+        The worker reads the entry's input itself, writes the entry's output
         (:func:`~mosaic.core.pipeline.entry_task.run_entry_in_process`), and reads
-        its memory measure after the write. Its base is read after the build.
+        its memory measure after the write. Its base is read after the build and
+        before the load.
 
         Returns:
             The report of the output written or of a load of no rows, with the
@@ -908,8 +908,8 @@ def process_entry_worker(task: EntryTask) -> EntryReport | EntryFailure:
 def process_worker_base(build: FeatureBuild) -> WorkerBase:
     """Build the feature in a worker process as for apply, and return the worker's memory.
 
-    Nothing is applied. The figures are what one process worker holds before it is
-    handed a table: an interpreter, the feature's imports and its loaded state.
+    Nothing is applied. The figures are what one process worker holds before it reads
+    an entry's input: an interpreter, the feature's imports and its loaded state.
 
     Returns:
         The worker's resident memory in bytes, 0 where it cannot be measured, and
