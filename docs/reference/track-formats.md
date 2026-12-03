@@ -117,7 +117,7 @@ by `mosaic convert-tracks`.
     | Parameter | Type | Default | Constraints | Description |
     | --- | --- | --- | --- | --- |
     | `column` | `string` | _required_ |  | The source column to carry, one of the carried columns of the corrected table or of the raw table beside it. |
-    | `name` | `string` \| `None` | `null` |  | The column's name in the output table. Leave it unset to keep the source's name. A length takes a name that scale-to-cm scales, and any other column a name it leaves alone. |
+    | `name` | `string` \| `None` | `null` |  | The column's name in the output table. Leave it unset to keep the source's name. A length takes a name that scale-to-cm scales, and any other column a name it leaves alone. No name may be a keypoint column (poseX, poseY, poseZ or poseP followed by a suffix), a point-set column (bbox_ or midline_ followed by a suffix) or contain a #. |
 
 #### `tracktor_raw_csv`
 
@@ -133,7 +133,7 @@ by `mosaic convert-tracks`.
     | Parameter | Type | Default | Constraints | Description |
     | --- | --- | --- | --- | --- |
     | `column` | `string` | _required_ |  | The source column to carry, one of the carried columns of the corrected table or of the raw table beside it. |
-    | `name` | `string` \| `None` | `null` |  | The column's name in the output table. Leave it unset to keep the source's name. A length takes a name that scale-to-cm scales, and any other column a name it leaves alone. |
+    | `name` | `string` \| `None` | `null` |  | The column's name in the output table. Leave it unset to keep the source's name. A length takes a name that scale-to-cm scales, and any other column a name it leaves alone. No name may be a keypoint column (poseX, poseY, poseZ or poseP followed by a suffix), a point-set column (bbox_ or midline_ followed by a suffix) or contain a #. |
 
 #### `trex_npz`
 

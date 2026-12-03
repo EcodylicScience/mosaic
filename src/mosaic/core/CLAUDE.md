@@ -389,7 +389,9 @@ importing `mosaic.tracking` registers neither.
   `carry` is the closed table `CARRIED_COLUMNS`. A carried length name joins
   `CARRIED_LENGTH_NAMES` in `core/length_columns.py`, the one classifier that the
   converters and `scale-to-cm` and `scale-to-bl` share, and moves both features'
-  `version`. A rename that disagrees with the column's kind is refused
+  `version`. A rename that disagrees with the column's kind is refused, and so is a name
+  in a point family (`KEYPOINT_PREFIXES` and `POINT_SET_PREFIXES` in
+  `core/length_columns.py`) or one containing `#`
   (`tests/core/track_library/test_tracktor.py`).
 - `TrackConverter.correction_format` is `None` when a correction of the format is
   promoted as the format. A name means `convert` cannot run without a companion that

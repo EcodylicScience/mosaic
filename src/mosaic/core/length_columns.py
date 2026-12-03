@@ -6,6 +6,11 @@ exceptions are names that start with one of the prefixes that carry no length:
 keypoint confidences and ``midline_length``. Angles, counts, probabilities and
 identifiers carry none.
 
+The prefixes of the columns that name points, ``KEYPOINT_PREFIXES`` for an
+individual's keypoints and ``POINT_SET_PREFIXES`` for the other families that hold
+a set of points (a bounding box, a midline), are named here too, so a converter
+that writes a column of its own can tell a name that belongs to a point family.
+
 The track converters in ``core`` and the scaling features in ``behavior`` share
 this one classifier, so it imports the standard library only.
 """
@@ -14,8 +19,10 @@ from __future__ import annotations
 
 __all__ = [
     "CARRIED_LENGTH_NAMES",
+    "KEYPOINT_PREFIXES",
     "LENGTH_NAMES",
     "LENGTH_PREFIXES",
+    "POINT_SET_PREFIXES",
     "scalable_columns",
 ]
 
@@ -67,7 +74,24 @@ LENGTH_NAMES: frozenset[str] = CARRIED_LENGTH_NAMES | frozenset(
         "segment_length",
     }
 )
-LENGTH_PREFIXES: tuple[str, ...] = ("poseX", "poseY", "bbox_", "midline_")
+
+# The columns of one keypoint: a coordinate on each axis a schema's ``pose_axes``
+# can name (``poseX``, ``poseY``, ``poseZ``) and its confidence (``poseP``). The
+# suffix is the keypoint's index or name. Only the plane's two axes carry a length
+# that this classifier scales.
+_PLANE_KEYPOINT_PREFIXES: tuple[str, ...] = ("poseX", "poseY")
+_KEYPOINT_CONFIDENCE_PREFIX: str = "poseP"
+KEYPOINT_PREFIXES: tuple[str, ...] = (
+    *_PLANE_KEYPOINT_PREFIXES,
+    "poseZ",
+    _KEYPOINT_CONFIDENCE_PREFIX,
+)
+
+# Families whose columns each hold one point of a set, so the family is not a
+# single quantity: a bounding box and a midline.
+POINT_SET_PREFIXES: tuple[str, ...] = ("bbox_", "midline_")
+
+LENGTH_PREFIXES: tuple[str, ...] = (*_PLANE_KEYPOINT_PREFIXES, *POINT_SET_PREFIXES)
 
 # Confidences share the ``pose`` prefix with the coordinates and carry no length.
 # ``midline_length`` shares the ``midline_`` prefix with three genuine lengths
@@ -75,7 +99,7 @@ LENGTH_PREFIXES: tuple[str, ...] = ("poseX", "poseY", "bbox_", "midline_")
 # in ``OutputLibrary.cpp``, so it is pixels sitting beside ``midline_x``,
 # ``midline_y`` and ``midline_segment_length``, which are not. The prefix is
 # long enough to spare ``midline_segment_length``.
-_NOT_LENGTH_PREFIXES: tuple[str, ...] = ("poseP", "midline_length")
+_NOT_LENGTH_PREFIXES: tuple[str, ...] = (_KEYPOINT_CONFIDENCE_PREFIX, "midline_length")
 
 
 def scalable_columns(columns: list[str]) -> list[str]:

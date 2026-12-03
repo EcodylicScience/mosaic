@@ -10,9 +10,13 @@ import pytest
 
 from mosaic.core.length_columns import (
     CARRIED_LENGTH_NAMES,
+    KEYPOINT_PREFIXES,
     LENGTH_NAMES,
+    LENGTH_PREFIXES,
+    POINT_SET_PREFIXES,
     scalable_columns,
 )
+from mosaic.core.schema import TRACK_SCHEMAS
 from tests.helpers import CARRIED_LENGTH_COLUMNS
 
 
@@ -79,3 +83,23 @@ def test_nothing_trex_calls_dimensionless_is_marked_as_a_length() -> None:
 
     scaled = sorted(f for f in DIMENSIONLESS_FIELDS if scalable_columns([f]))
     assert scaled == []
+
+
+# --- the families of columns that name points --------------------------------
+
+
+def test_the_keypoint_prefixes_cover_what_the_schemas_declare_and_the_scores() -> None:
+    axes = {axis for schema in TRACK_SCHEMAS.values() for axis in schema.pose_axes}
+    required = {
+        prefix
+        for schema in TRACK_SCHEMAS.values()
+        for prefix in schema.required_prefixes
+    }
+    assert {f"pose{axis}" for axis in axes} <= set(KEYPOINT_PREFIXES)
+    assert required <= set(KEYPOINT_PREFIXES)
+    assert "poseP" in KEYPOINT_PREFIXES
+
+
+def test_the_length_prefixes_are_the_point_prefixes_that_carry_a_length() -> None:
+    assert set(LENGTH_PREFIXES) <= {*KEYPOINT_PREFIXES, *POINT_SET_PREFIXES}
+    assert set(POINT_SET_PREFIXES) <= set(LENGTH_PREFIXES)

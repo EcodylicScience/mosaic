@@ -63,10 +63,16 @@ the file. A column is written under its own name, or under ``name``, in the orde
 ``carry``. A length must be written under a name that ``scale-to-cm`` scales, and
 any other column under a name it leaves alone, so no length stays in pixels beside
 scaled ones. A name that a standard column, a derived quantity, a column written
-here or another entry already takes is refused, and so is a column the file lacks. A
-column is read only when asked, so a file without the smoothed columns converts as
-before. ``tracktor_raw_csv`` refuses ``carry``: its ids swap between animals, so the
-per-fly columns of the corrected table do not follow its rows.
+here or another entry already takes is refused, and so is a column the file lacks.
+A name that belongs to a point family is refused too: a keypoint column (``poseX``,
+``poseY``, ``poseZ`` or ``poseP`` and a suffix), a point-set column (``bbox_`` or
+``midline_`` and a suffix) or any name with a ``#``. A carried value is recorded for
+the animal as a whole, and a smoothed centroid written as ``poseX0`` would be the
+fabricated keypoint that ``mosaic_v1`` forbids and that a keypoint feature would
+read as one. A column is read only when asked, so a file without the smoothed
+columns converts as before. ``tracktor_raw_csv`` refuses ``carry``: its ids swap
+between animals, so the per-fly columns of the corrected table do not follow its
+rows.
 
 **The arena center** is the raw table's. It is written as ``arena_center_x`` and
 ``arena_center_y``, because ``egocentric-crop`` writes a ``center_x`` of its own
@@ -97,7 +103,11 @@ import numpy.typing as npt
 import pandas as pd
 from pydantic import Field, field_validator, model_validator
 
-from mosaic.core.length_columns import scalable_columns
+from mosaic.core.length_columns import (
+    KEYPOINT_PREFIXES,
+    POINT_SET_PREFIXES,
+    scalable_columns,
+)
 from mosaic.core.narrowing import is_str_mapping
 from mosaic.core.params import Declared, DeclaredModel, has_fields
 from mosaic.core.schema import (
@@ -235,8 +245,15 @@ _CARRY_COLUMN_DESCRIPTION = (
 _CARRY_NAME_DESCRIPTION = (
     "The column's name in the output table. Leave it unset to keep the source's "
     "name. A length takes a name that scale-to-cm scales, and any other column a "
-    "name it leaves alone."
+    "name it leaves alone. No name may be a keypoint column (poseX, poseY, poseZ "
+    "or poseP followed by a suffix), a point-set column (bbox_ or midline_ "
+    "followed by a suffix) or contain a #."
 )
+
+
+def _prefix_of(name: str, prefixes: Sequence[str]) -> str | None:
+    """The first of *prefixes* that *name* starts with, or ``None``."""
+    return next((prefix for prefix in prefixes if name.startswith(prefix)), None)
 
 
 class Carry(DeclaredModel):
@@ -286,9 +303,10 @@ class Carry(DeclaredModel):
 
         Raises:
             ValueError: The name is empty, a standard column, a derived quantity,
-                a column the converter writes, or a length written under a name
-                that ``scale-to-cm`` leaves alone, or another column under a name
-                that it scales.
+                a column the converter writes, a keypoint, point-set or
+                ``#``-suffixed column, or a length written under a name that
+                ``scale-to-cm`` leaves alone, or another column under a name that
+                it scales.
         """
         if not has_fields(self, "column", "name") or self.name is None:
             return self
@@ -309,6 +327,23 @@ class Carry(DeclaredModel):
             )
         elif name in _OUTPUT_COLUMNS:
             message = f"{written}, which the converter already writes"
+        elif keypoint := _prefix_of(name, KEYPOINT_PREFIXES):
+            message = (
+                f"{written}, which starts with {keypoint!r}, the prefix of a "
+                "keypoint column, and a carried column is not a keypoint"
+            )
+        elif point_set := _prefix_of(name, POINT_SET_PREFIXES):
+            message = (
+                f"{written}, which starts with {point_set!r}, the prefix of a "
+                "point-set column, and a carried column is one recorded value, not "
+                "a set of points"
+            )
+        elif "#" in name:
+            message = (
+                f"{written}, which contains '#', the mark of a variant of a "
+                "quantity that a tracker measures, and a carried column is "
+                "written under a name without one"
+            )
         else:
             scaled = bool(scalable_columns([name]))
             if (rule.kind == "length") == scaled:

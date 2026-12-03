@@ -22,10 +22,13 @@ run id of both does.
   `angle_diff_based`, `age` and `N`, and the arena center from the raw table, which is
   written as `arena_center_x` and `arena_center_y`. Any other column keeps its name
   unless the entry declares a rename, and a length takes a name that `scale-to-cm`
-  scales. A center that is not one finite value through the raw table, or a file without
-  the raw table beside it, refuses that file's conversion. `tracktor_raw_csv` refuses a
-  non-empty `carry` when its params are built, because its ids swap between animals and
-  the corrected table's per-fly columns do not follow its rows.
+  scales. A name that begins like a keypoint column (`poseX`, `poseY`, `poseZ`,
+  `poseP`) or a point-set column (`bbox_`, `midline_`), or contains `#`, is refused,
+  because a carried column is one recorded value and a keypoint feature would read it
+  as a keypoint. A center that is not one finite value through the raw table, or a file
+  without the raw table beside it, refuses that file's conversion. `tracktor_raw_csv`
+  refuses a non-empty `carry` when its params are built, because its ids swap between
+  animals and the corrected table's per-fly columns do not follow its rows.
 - `scale-to-cm` moves to 0.3 and `scale-to-bl` to 0.2. Both scale the carried lengths
   `pos_x_wma`, `pos_y_wma`, `travelled_dist_diff`, `arena_center_x`, `arena_center_y`
   and `tracker_body_length`, so every run id of the two features moves once and their

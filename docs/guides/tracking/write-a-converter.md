@@ -149,7 +149,10 @@ in pixels beside scaled columns, and nothing marks it. Adding a name changes wha
 default run of both features writes, so bump their `version`. Both are changes to mosaic
 itself: a converter in a package writes a carried length under a name that
 `scalable_columns` already scales. Refuse a rename that puts a length under a name
-`scalable_columns` skips, or another column under a name it scales. The Tracktor
+`scalable_columns` skips, or another column under a name it scales. Refuse a name that
+starts with a prefix in `KEYPOINT_PREFIXES` or `POINT_SET_PREFIXES` from the same
+module, or contains `#`: a carried value is not a keypoint, and a smoothed centroid
+written as `poseX0` is the fabricated keypoint that `mosaic_v1` forbids. The Tracktor
 converter's `carry` is an example.
 
 ## Load the raw file safely

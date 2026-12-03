@@ -73,7 +73,7 @@ which schema the output carries.
 | `calms21_json` | The `.json` spelling of CalMS21 | `mosaic_v1` |
 | `zebrafish_3d_workflow_csv` | The per-experiment `.csv` of a zebrafish 3D tracking workflow: `frame_index` and `fish{n}_{part}_{axis}` columns in centimeters, empty fields as gaps. It records no frame rate. The workflow's default rate, and the published release's, is 140 fps: set `fps_default: 140` or pass `fps=140` for those files | `mosaic_world_v1` |
 | `sdannce_mat` | The `.mat` files of an s-DANNCE study: the `sdannce` struct, with `m1` and `m2` in millimeters and ids from `ratint` and `ratp_int`. It records no frame rate. Set `fps_default: 50` or pass `fps=50` for the Klibaite et al. 2025 release. The release publishes a dyad session as two files, one per focal animal, and some cohorts add `_S-1` files. Index one file per session, or the session's animals appear twice. Index the files with `--patterns '*.mat'`, because the default track patterns are `*.npy`, `*.h5` and `*.csv`. The converter reads the rat cohorts' 23-keypoint layout, and files of the release's mouse cohort are unchecked | `mosaic_world_v1` |
-| `tracktor_corrected_tsv` | The corrected `*_tracked_fixed_final.tsv` of a Tracktor run, as the DGRP looming release writes it: one arena per file, `Fly<n>` ids that follow the animals. Time is its `seconds_total`. Frames before 62 are dropped (`first_frame`). Pixels, with `stimuli` and the recording's labels carried as columns. `keep_empty_frames` keeps the rows whose position is `NA`, and `carry` [adds columns the files record](#carrying-tracktors-own-columns) | `mosaic_v1` |
+| `tracktor_corrected_tsv` | The corrected `*_tracked_fixed_final.tsv` of a Tracktor run: one arena per file, `Fly<n>` ids that follow the animals. Time is its `seconds_total`. Frames before 62 are dropped (`first_frame`). Pixels, with `stimuli` and the recording's labels carried as columns. `keep_empty_frames` keeps the rows whose position is `NA`, and `carry` [adds columns the files record](#carrying-tracktors-own-columns) | `mosaic_v1` |
 | `tracktor_raw_csv` | The raw `*_tracked.csv` of the same run, whose ids swap between animals. It has no time column, so the corrected `.tsv` beside it times the table, and a missing `.tsv` fails the entry. `keep_empty_frames` keeps the rows whose position is `NA`, and `carry` is refused | `mosaic_v1` |
 | `lmt_sqlite` | A [Live Mouse Tracker `.sqlite`](#live-mouse-tracker-databases): detections in pixels, heights in millimeters, rearing and look flags | `lmt_v1` |
 | `synthetic` | A [synthetic track file](#synthetic-tracks) describing a 2D simulation, in pixels | `mosaic_v1` |
@@ -262,7 +262,10 @@ mosaic convert-tracks -m dataset.yaml --source-format tracktor_corrected_tsv \
   and any other column a name they leave alone, so no length stays in pixels beside
   scaled ones. A name that is a standard column, a derived quantity such as `SPEED`, a
   column the converter writes or another entry's name is refused, and so is a column
-  carried twice. The refusal comes before any file is read.
+  carried twice. So is a name that belongs to a point family, a keypoint column
+  (`poseX0`, `poseP3`), a point-set column (`bbox_x`, `midline_x`) or any name with a
+  `#`, because a carried column is one recorded value for the animal and a keypoint
+  feature would read `poseX0` as a keypoint. The refusal comes before any file is read.
 - **The center comes from the raw table.** It is written as `arena_center_x` and
   `arena_center_y`, because `egocentric-crop` writes a `center_x` of its own meaning.
   Each must be one finite value on every row of the raw table, and the same value is

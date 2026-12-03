@@ -758,6 +758,90 @@ def test_a_column_the_converter_writes_is_refused_as_a_name(name: str) -> None:
         _ = TracktorParams.from_overrides({"carry": [{"column": "age", "name": name}]})
 
 
+@pytest.mark.parametrize(
+    ("name", "prefix"),
+    [
+        ("poseX0", "poseX"),
+        ("poseY12", "poseY"),
+        ("poseZ0", "poseZ"),
+        ("poseP3", "poseP"),
+    ],
+)
+def test_a_keypoint_column_is_refused_as_a_name(name: str, prefix: str) -> None:
+    with pytest.raises(
+        ValidationError,
+        match=(
+            f"carry writes column 'pos_x_wma' as '{name}', which starts with "
+            f"'{prefix}', the prefix of a keypoint column, and a carried column "
+            "is not a keypoint"
+        ),
+    ):
+        _ = TracktorParams.from_overrides(
+            {"carry": [{"column": "pos_x_wma", "name": name}]}
+        )
+
+
+@pytest.mark.parametrize(
+    ("name", "prefix"),
+    [("bbox_x", "bbox_"), ("midline_x", "midline_"), ("midline_length", "midline_")],
+)
+def test_a_point_set_column_is_refused_as_a_name(name: str, prefix: str) -> None:
+    with pytest.raises(
+        ValidationError,
+        match=(
+            f"carry writes column 'pos_x_wma' as '{name}', which starts with "
+            f"'{prefix}', the prefix of a point-set column, and a carried column "
+            "is one recorded value, not a set of points"
+        ),
+    ):
+        _ = TracktorParams.from_overrides(
+            {"carry": [{"column": "pos_x_wma", "name": name}]}
+        )
+
+
+@pytest.mark.parametrize("name", ["X#smooth", "pos_x_wma#wma"])
+def test_a_suffixed_column_is_refused_as_a_name(name: str) -> None:
+    with pytest.raises(
+        ValidationError,
+        match=(
+            f"carry writes column 'pos_x_wma' as '{name}', which contains '#', "
+            "the mark of a variant of a quantity that a tracker measures, and a "
+            "carried column is written under a name without one"
+        ),
+    ):
+        _ = TracktorParams.from_overrides(
+            {"carry": [{"column": "pos_x_wma", "name": name}]}
+        )
+
+
+def test_a_point_name_is_refused_for_a_column_of_any_kind() -> None:
+    with pytest.raises(ValidationError, match="the prefix of a keypoint column"):
+        _ = TracktorParams.from_overrides(
+            {"carry": [{"column": "angle_diff_based", "name": "poseX0"}]}
+        )
+
+
+@pytest.mark.parametrize(
+    ("column", "name"),
+    [
+        ("center_x", "arena_center_x"),
+        ("center_y", "arena_center_y"),
+        ("pos_x_wma", "pos_x_wma"),
+        ("pos_y_wma", "pos_y_wma"),
+        ("travelled_dist_diff", "travelled_dist_diff"),
+        ("travelled_dist_diff", "segment_length"),
+    ],
+)
+def test_a_length_name_that_is_no_point_family_is_accepted(
+    column: str, name: str
+) -> None:
+    params = TracktorParams.from_overrides(
+        {"carry": [{"column": column, "name": name}]}
+    )
+
+    assert params.carry[0].output_name == name
+
+
 def test_two_entries_writing_one_name_are_refused() -> None:
     with pytest.raises(ValidationError, match="and two columns cannot share a name"):
         _ = TracktorParams.from_overrides(
@@ -926,11 +1010,11 @@ def test_a_center_renamed_to_another_length_name_is_accepted(tmp_path: Path) -> 
 
     table = _tsv(
         recording.tsv,
-        carry=[{"column": "center_x", "name": "bbox_center_x"}],
+        carry=[{"column": "center_x", "name": "segment_length"}],
     )
 
     assert "arena_center_x" not in table.columns
-    assert (table["bbox_center_x"] == 85.0).all()
+    assert (table["segment_length"] == 85.0).all()
 
 
 def test_a_center_renamed_to_a_name_scale_to_cm_leaves_alone_is_refused() -> None:
