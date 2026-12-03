@@ -1034,11 +1034,11 @@ class MissingOverlapDeclaration(AttributeError):
 def require_overlap_capable(feature: Feature, overlap_frames: int) -> None:
     """Refuse a feature that has not declared it can be handed several entries.
 
-    With overlap, ``apply`` receives rows from the neighbouring sequences as well
+    With overlap, ``apply`` receives rows from the neighboring entries as well
     as its own, so ``group`` and ``sequence`` are no longer constant down the
     frame -- which the loader's ``ALIGN_COLS`` documents as an invariant, and
     which a good half of the library relies on without saying so. A feature that
-    reads its identity from row 0 stamps its neighbour's name onto every output
+    reads its identity from row 0 stamps its neighbor's name onto every output
     row; one that opens media for that identity reads the wrong video.
 
     Only the feature knows, so the feature declares it, and an undeclared one is
@@ -1512,14 +1512,14 @@ def compute_run_id(
     consumer's identifier whenever a sequence was added -- it is a
     ``ResolvedScope`` term instead.
 
-    ``_overlap_frames`` is the width of the neighbour context an overlapped run
-    read, and it belongs in the digest because it changes the *output*: with
-    context, a windowed feature's rows near a sequence boundary carry different
-    numbers at the same ``(frame, id)`` keys -- same rows, same schema, different
-    values, which is the shape of difference nothing downstream can notice. It is
-    the only ``run_feature`` argument outside the frame range that does this;
-    ``overwrite``, the parallelism knobs and the attempt identity all leave the
-    bytes alone.
+    ``_overlap_frames`` is the width of the context from neighboring entries an
+    overlapped run read, and it belongs in the digest because it changes the
+    *output*: with context, a windowed feature's rows near a sequence boundary
+    carry different numbers at the same ``(frame, id)`` keys -- same rows, same
+    schema, different values, which is the shape of difference nothing downstream
+    can notice. It is the only ``run_feature`` argument outside the frame range
+    that does this; ``overwrite``, the parallelism knobs and the attempt identity
+    all leave the bytes alone.
 
     It follows the omit-when-absent rule rather than ``_frame_range``'s
     unconditional one, because ``_frame_range`` has been in the payload since
@@ -1656,8 +1656,9 @@ def resolve_feature_identity(
         labels_run_id: The same, for a labels-consuming feature's params.
         frame_start: The resolved first frame, or ``None``.
         frame_end: The resolved last frame, or ``None``.
-        overlap_frames: The neighbour context width, which changes the output
-            near a sequence boundary and so enters the identity.
+        overlap_frames: The width of the context read from neighboring entries,
+            which changes the output near a sequence boundary and so enters the
+            identity.
         time_window: The window of ``time`` in seconds, which enters the identity
             as written.
         tag_revision: The revision of the tag table that a feature reading it
@@ -2829,8 +2830,8 @@ def run_feature(
         exactly the rows it would have without it, with better numbers near the
         boundaries.
 
-        Frames, not rows: the window is the neighbour's last (or first) N frame
-        *numbers*, however many individuals each holds.
+        Frames, not rows: the window is a neighboring entry's last (or first) N
+        frame *numbers*, however many individuals each holds.
 
         Neighbors exist only inside a **continuous group**, one whose sequences
         are time divisions of a single recording, numbered on one frame axis. An

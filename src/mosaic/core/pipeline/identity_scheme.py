@@ -57,7 +57,7 @@ The release also joins the summary keys that two inputs share
 (:data:`SUMMARY_JOIN_SCHEME`). The golden corpus moves the one line of a run over a
 tag revision.
 
-Scheme 6: the payload gains ``_overlap_frames``, the width of the neighbour
+Scheme 6: the payload gains ``_overlap_frames``, the width of the neighbor
 context an overlapped run read, present only when it is not zero. It closes a
 hole of a different shape from ``_tracks`` and ``_labels``: not an input the
 digest failed to name, but an *argument* that changes the numbers a run writes.

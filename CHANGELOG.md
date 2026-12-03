@@ -8,6 +8,37 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: a feature run's workers read an overlapped step's input
+
+No run id or output moves. A feature run's workers read the input of a step run with
+`overlap_frames` and the inputs of its neighboring entries, window the neighboring
+entries by frame and trim the output to the entry's own frames, as they read every other
+entry's input. The cross join is the one shape whose input the run still reads in its
+own process, and it computes in threads whatever the mode. In process mode the
+overlapped table no longer crosses to the worker, which cuts the bytes sent to each
+worker per entry from the table's size to a description of the load: in the overlap
+section of `benchmarks/step-cost/README.md`, from 2,248,545 bytes to 2,475. A
+neighboring entry's input that cannot be read ends the run with its error, as before. An
+entry without pair rows is recorded as lost with the same error type and message, and
+the run goes on. A neighboring entry without pair rows gives no context, as before.
+
+A process worker's base subtracts no table, because a run hands a process worker no
+table.
+
+In that bench a process run of 160 entries with 8 workers had a cold wall of 12.62 s and
+12.36 s after the change, against 13.55 s and 13.36 s before, in two pairs of runs in
+either order. The run's process used 9.2 s and 9.0 s of CPU where it used 13.4 s and
+13.0 s, and a worker's mean CPU rose from 83.0% and 78.8% to 104.0% and 102.0%. In
+thread mode the cold wall of the step rose, from 10.88 s to 13.39 s in the first pair
+and from 10.65 s to 13.70 s in the second. The bench does not explain the rise. Where
+the wall matters, run an overlapped step with `--parallel-mode process`.
+
+The `entry_end` measures of an overlapped entry shift as those of the other shapes did
+("a feature run's workers read each entry's input"). Its flight starts at its dispatch,
+so at most the worker count of entries are in flight at once, and its `apply_seconds`
+contains its load and its neighboring entries' loads. A process worker's peak and
+growth contain them.
+
 ## 0.27.1: stock weights from MOSAIC_PRETRAINED_DIR
 
 `MOSAIC_PRETRAINED_DIR` names a folder of stock weights, so a training run on a machine

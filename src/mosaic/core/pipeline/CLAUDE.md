@@ -424,13 +424,16 @@ are in `graph/CLAUDE.md`.
   and the individual input share an order column the widening joins on it and `id`.
   Where they share none it joins on `id` plus the summary keys both sides have, so a
   binned per-id summary widens onto binned pair summaries, and a repeated key row
-  refuses. `run_feature`, `verify.py`, `load_neighbor` and the declarations
-  (`ConsumerDecl.expands_individuals`) all read the gate, and `merge_naming` names the
+  refuses. `run_feature`, `verify.py` and the declarations
+  (`ConsumerDecl.expands_individuals`) read the gate. `load_neighbor` and the entry's
+  own load take its answer as their `expands_individuals`, and `merge_naming` names the
   columns for the merge and for validation.
 - `EntryRowsMissing` (`loading.py`) is the base of the errors for an entry that loses
   the rows its merge needs, and each is recorded as an `entry_error`, in the entry's
-  task, or in the parent's load under overlap. `PairRowsMissing` is an entry whose pair
-  input holds no rows (`tests/core/pipeline/test_widening_join.py`).
+  task, or in the parent's load of the cross join. `PairRowsMissing` is an entry whose
+  pair input holds no rows (`tests/core/pipeline/test_widening_join.py`). A neighboring
+  entry that loses them gives an overlapped entry no context from that side, and is no
+  error (`load_neighbor`, `tests/core/pipeline/test_overlap_load.py`).
   `BroadcastRowsMissing` is an entry whose input loaded no rows while another input did,
   where the empty input's footer names none of `ID_COLS` and shares none of `ALIGN_COLS`
   with the columns of the inputs that loaded: the rest would be written without its
@@ -517,8 +520,7 @@ are in `graph/CLAUDE.md`.
 - The per-row estimate is `RowCostEstimate` (`admission.py`). `bytes_per_row`
   is `None` until an observation exceeds the fixed part, and the gate reads
   `None` as no estimate. A process worker samples its own `RssAnon + RssShmem`
-  from before its load, or before `apply` when handed a table, to after its
-  write (`peak_nonreclaimable_while`).
+  from before its load to after its write (`peak_nonreclaimable_while`).
 - Every exit of an entry lowers `EntriesInFlight`: an output written, a load of no rows,
   a failure, a skip without a table, and missing pair rows. An exit that does not would
   stall the gate (`tests/core/pipeline/test_run_measures.py`).
@@ -540,12 +542,15 @@ are in `graph/CLAUDE.md`.
   `EntryFailure`, and the run raises it.
   `EntryRowsMissing`, the one base of an entry that loses the rows its merge needs, and
   any other entry error raise in the task and are recorded as an `entry_error`. The task
-  loads its entry's input, with the load's `expands_individuals` and `pair_filter`, unless
-  the run asks for overlap or the feature is the cross join. Those shapes load in the
-  parent through `iter_manifest`, which hands the task the table. Both sites call
-  `load_entry_data`. A pair-filtered task builds its entry's nearest-neighbor lookup
-  through `nn_pair_filter` before the load: a pool thread from the run's dataset, and a
-  process worker from the dataset `worker_dataset` opens without its roots
+  loads its entry's input, with the load's `expands_individuals`, `pair_filter` and
+  `overlap`, unless the feature is the cross join, which loads in the parent through
+  `iter_manifest` and hands the task the table. Under overlap the run names the
+  neighboring entries from its manifest, and the task reads their inputs, windows them
+  by frame and trims the output (`core_selector`, `load_neighbor`, `with_neighbors` in
+  `loading.py`). `iter_manifest` calls the same functions for `verify.py`, which reads
+  an overlapped run beside it. A pair-filtered task builds its entry's nearest-neighbor
+  lookup through `nn_pair_filter` before the load: a pool thread from the run's
+  dataset, and a process worker from the dataset `worker_dataset` opens without its roots
   (`ensure_roots=False`). The fit's input stream builds it in the parent. A neighbor table
   that cannot be read is an input failure, which ends the run with its error and no
   `entry_error`. `entry_task.py` names no index module, the run-log or `job` in its own
@@ -621,7 +626,7 @@ are in `graph/CLAUDE.md`.
   two phases that read as one mode would leave that mode's levels and peak to the later
   phase's last event (`tests/core/pipeline/test_apply_phases.py`).
 - A run keeps each written entry's flight, from its dispatch, or from the parent's load
-  of an entry the parent loads, to its output written, and `in_flight_levels` of the
+  of a cross-join entry, to its output written, and `in_flight_levels` of the
   `resources` event is the time, rows and tree CPU at each count of entries in flight
   together. An entry's rows spread evenly over its flight, an entry whose output was not
   written adds neither rows nor time, and level 0 is not written, so `RunCost` rebuilds

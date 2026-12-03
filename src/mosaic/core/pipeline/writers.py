@@ -51,7 +51,7 @@ def trim_feature_output(
     if selector.order_col not in df_feat.columns:
         msg = (
             f"overlap trimming needs the {selector.order_col!r} column to tell "
-            f"this entry's rows from its neighbours', and "
+            f"this entry's rows from its neighbors', and "
             f"{selector.entry_key or 'this feature'}'s output does not carry it. "
             f"A feature whose output has no frame axis -- a per-sequence summary "
             f"-- cannot be run with overlap_frames > 0."
@@ -65,7 +65,7 @@ def trim_feature_output(
             f"output: it returned {len(df_feat)} rows, none inside frames "
             f"{selector.first}-{selector.last}, which the entry covers. The "
             f"feature re-based or replaced the frame axis it was given, so its "
-            f"rows can no longer be told from its neighbours'."
+            f"rows can no longer be told from its neighbors'."
         )
         raise ValueError(msg)
     return df_feat[keep].reset_index(drop=True)

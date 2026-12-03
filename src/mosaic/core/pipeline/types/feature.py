@@ -97,7 +97,7 @@ class Feature(Protocol):
     parallelizable: bool
     scope_dependent: bool
     accepts_overlap: bool
-    """Whether ``apply`` may be handed rows from the neighbouring sequences.
+    """Whether ``apply`` may be handed rows from the neighboring entries.
 
     Only asked when a run sets ``overlap_frames > 0``, which is how a feature
     reads across the boundary between the time divisions of one continuous
@@ -107,7 +107,7 @@ class Feature(Protocol):
     The cost of saying yes is that ``group`` and ``sequence`` stop being constant
     down the frame. The loader documents them as constant (it is why they are not
     ``ALIGN_COLS``), and a good deal of the library relies on that without saying
-    so: a feature that reads its identity from row 0 stamps its neighbour's name
+    so: a feature that reads its identity from row 0 stamps its neighbor's name
     onto every output row, and one that opens media for that identity reads the
     wrong video. So this is ``True`` only where ``apply`` reads nothing from the
     frame that is true of one entry alone.

@@ -76,7 +76,7 @@ FilterFactory = Callable[[str], Iterable[Callable[[pd.DataFrame], pd.DataFrame]]
 
 @dataclass(slots=True)
 class ManifestEntry:
-    """One entry's inputs, its neighbours, and what overlap needs to judge them.
+    """One entry's inputs, its neighbors, and what overlap needs to judge them.
 
     The extents and ``continuous`` are carried rather than looked up so
     :func:`iter_manifest` can gate and slice without a ``Dataset`` -- it is handed
@@ -698,7 +698,7 @@ def verify_overlap_supported(manifest: Manifest, overlap_frames: int) -> None:
         if entry.core_extent is None:
             msg = (
                 f"overlap_frames={overlap_frames} but {entry.entry_key} records "
-                f"no frame range, so mosaic cannot tell which sequences neighbour "
+                f"no frame range, so mosaic cannot tell which sequences neighbor "
                 f"it in time. Re-run the conversion, or measure the existing "
                 f"tables, so the tracks index records each entry's frame extent."
             )
@@ -1308,7 +1308,7 @@ def iter_manifest(
         else:
             selector = core_selector(df, entry_key)
             if overlap_frames > 0:
-                # Neighbours are loaded whole, with their own filters, and then
+                # Neighbors are loaded whole, with their own filters, and then
                 # windowed by frame value.
                 previous = _neighboring_entry_input(
                     entry.prev_file_specs,

@@ -97,8 +97,8 @@ class WorkerMeasure:
         base_nonreclaimable_bytes: Its anonymous and shared resident memory at the
             same moment as ``base_rss_bytes``, ``None`` where it could not be read.
         peak_nonreclaimable_bytes: The largest anonymous and shared resident memory
-            its sampler read from before ``apply`` to after it wrote the entry's
-            output, ``None`` where none could be read.
+            its sampler read from before it reads the entry's input to after it
+            wrote the entry's output, ``None`` where none could be read.
     """
 
     base_rss_bytes: int
