@@ -27,7 +27,15 @@ from mosaic.core.pipeline.column_contract import (
     check_input_columns,
 )
 
-from tests.helpers import MediaClip, add_media_sequence, make_dataset, write_media_index
+from tests.helpers import (
+    CARRIED_LENGTH_COLUMNS,
+    CARRIED_UNSCALED_COLUMNS,
+    MediaClip,
+    add_media_sequence,
+    carried_length_table,
+    make_dataset,
+    write_media_index,
+)
 
 
 def _table(sequence: str = "seq_a", n: int = 4) -> pd.DataFrame:
@@ -233,3 +241,36 @@ def test_convert_mode_still_refuses_a_table_with_nothing_to_scale() -> None:
     feature = ScaleToCm(params={"cm_per_pixel": 0.25, "mode": "convert"})
     with pytest.raises(ValueError, match="no length-bearing column"):
         _ = feature.apply(bare)
+
+
+# --- the lengths a converter carries from its source --------------------------
+
+
+def test_the_version_follows_the_carried_length_names() -> None:
+    assert ScaleToCm.version == "0.3"
+
+
+def test_derive_mode_scales_every_carried_length() -> None:
+    table = carried_length_table()
+    out = ScaleToCm(params={"cm_per_pixel": 0.25}).apply(table)
+
+    for name in CARRIED_LENGTH_COLUMNS:
+        assert out[f"{name}_cm"].to_numpy() == pytest.approx(
+            table[name].to_numpy() * 0.25
+        ), name
+        assert name not in out.columns
+    for name in CARRIED_UNSCALED_COLUMNS:
+        assert f"{name}_cm" not in out.columns, name
+
+
+def test_convert_mode_scales_every_carried_length_in_place() -> None:
+    table = carried_length_table()
+    out = ScaleToCm(params={"cm_per_pixel": 0.25, "mode": "convert"}).apply(table)
+
+    for name in CARRIED_LENGTH_COLUMNS:
+        assert out[name].to_numpy() == pytest.approx(table[name].to_numpy() * 0.25), (
+            name
+        )
+    for name in CARRIED_UNSCALED_COLUMNS:
+        assert out[name].to_numpy() == pytest.approx(table[name].to_numpy()), name
+    assert list(out.columns) == list(table.columns)

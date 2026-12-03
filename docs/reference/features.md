@@ -653,7 +653,7 @@ Per-frame membership of each region of interest, and the distance to it.
 
 ### `scale-to-bl`
 
-Version `0.1` &middot; `mosaic.behavior.feature_library.scale_to_bl.ScaleToBodyLength` &middot; Track spaces `image_px`, `plane_cm`
+Version `0.2` &middot; `mosaic.behavior.feature_library.scale_to_bl.ScaleToBodyLength` &middot; Track spaces `image_px`, `plane_cm`
 
 Convert every length-bearing column into body lengths.
 
@@ -678,7 +678,7 @@ Convert every length-bearing column into body lengths.
 
 ### `scale-to-cm`
 
-Version `0.2` &middot; `mosaic.behavior.feature_library.scale_to_cm.ScaleToCm` &middot; Track spaces `image_px`, `plane_cm`
+Version `0.3` &middot; `mosaic.behavior.feature_library.scale_to_cm.ScaleToCm` &middot; Track spaces `image_px`, `plane_cm`
 
 Convert every length-bearing column into centimeters.
 

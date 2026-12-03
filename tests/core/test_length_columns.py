@@ -6,7 +6,14 @@ converters, so its contract is pinned here and not through a feature.
 
 from __future__ import annotations
 
-from mosaic.core.length_columns import scalable_columns
+import pytest
+
+from mosaic.core.length_columns import (
+    CARRIED_LENGTH_NAMES,
+    LENGTH_NAMES,
+    scalable_columns,
+)
+from tests.helpers import CARRIED_LENGTH_COLUMNS
 
 
 # --- which columns carry a length --------------------------------------------
@@ -28,6 +35,27 @@ def test_angles_counts_and_identifiers_do_not_scale() -> None:
 def test_a_keypoint_confidence_does_not_scale() -> None:
     """``poseP`` shares its prefix with the coordinates and carries no length."""
     assert scalable_columns(["poseP0", "poseP1"]) == []
+
+
+# --- the lengths a converter carries from its source -------------------------
+
+
+@pytest.mark.parametrize("name", CARRIED_LENGTH_COLUMNS)
+def test_a_carried_length_is_scalable_alone(name: str) -> None:
+    assert scalable_columns([name]) == [name]
+
+
+@pytest.mark.parametrize("name", CARRIED_LENGTH_COLUMNS)
+def test_a_carried_length_is_scalable_under_a_suffix(name: str) -> None:
+    assert scalable_columns([f"{name}#head"]) == [f"{name}#head"]
+
+
+def test_the_carried_lengths_are_among_the_length_names() -> None:
+    assert CARRIED_LENGTH_NAMES <= LENGTH_NAMES
+
+
+def test_the_carried_lengths_are_the_six_a_converter_carries() -> None:
+    assert CARRIED_LENGTH_NAMES == frozenset(CARRIED_LENGTH_COLUMNS)
 
 
 # --- the correspondence with the converter's own classifier -------------------

@@ -107,7 +107,9 @@ class ScaleToBodyLength:
 
     category = "per-frame"
     name = _NAME
-    version = "0.1"
+    # 0.2: it scales the columns ``scale-to-cm`` scales, whose classifier gained
+    # the carried length names (the reason given at ``ScaleToCm.version``).
+    version = "0.2"
     parallelizable = True
     scope_dependent = False
     relates: RelatesLevel = "none"

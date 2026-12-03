@@ -139,7 +139,13 @@ class ScaleToCm:
     # *default-params* run emits, and ``scalable_columns`` is a module function
     # rather than a Params field, so no digest can see it. The version is the
     # only mechanism that can. ``mode`` is hashed and needed no bump of its own.
-    version = "0.2"
+    #
+    # 0.3: the classifier gained the carried length names (``pos_x_wma``,
+    # ``pos_y_wma``, ``travelled_dist_diff``, ``arena_center_x``,
+    # ``arena_center_y`` and ``tracker_body_length``). A default-params run emits
+    # more columns, and no digest sees a module set, so the version is the only
+    # mechanism that can.
+    version = "0.3"
     parallelizable = True
     scope_dependent = False
     temporal_reach = 0  # multiplies each row by a scale

@@ -12,18 +12,39 @@ this one classifier, so it imports the standard library only.
 
 from __future__ import annotations
 
-__all__ = ["LENGTH_NAMES", "LENGTH_PREFIXES", "scalable_columns"]
+__all__ = [
+    "CARRIED_LENGTH_NAMES",
+    "LENGTH_NAMES",
+    "LENGTH_PREFIXES",
+    "scalable_columns",
+]
+
+# Lengths a converter carries from its source in pixels: a tracker's smoothed
+# position, the distance it records between two rows, the center of the arena
+# and the length of the body it measured. The converter computes none of them.
+CARRIED_LENGTH_NAMES: frozenset[str] = frozenset(
+    {
+        "pos_x_wma",
+        "pos_y_wma",
+        "travelled_dist_diff",
+        "arena_center_x",
+        "arena_center_y",
+        "tracker_body_length",
+    }
+)
 
 # Column families that carry a length, and so scale. Read after stripping a
 # ``#`` suffix, so ``X``, ``X#wcentroid`` and ``X#head`` are all covered.
 #
-# Kept in step with ``mosaic.core.track_library.trex.LENGTH_FIELDS``, which is
-# the list the TREx converter divides *back out*. A name on one list and not the
-# other is a column that goes to pixels and never returns, and the number stays
-# plausible the whole way down -- a border distance in pixels compared against a
-# threshold in centimeters keeps every frame and says nothing. Two tests pin the
-# correspondence in both directions.
-LENGTH_NAMES: frozenset[str] = frozenset(
+# The TREx part of the set is kept in step with
+# ``mosaic.core.track_library.trex.LENGTH_FIELDS``, which is the list the TREx
+# converter divides *back out*. A name on one list and not the other is a column
+# that goes to pixels and never returns, and the number stays plausible the whole
+# way down -- a border distance in pixels compared against a threshold in
+# centimeters keeps every frame and says nothing. Two tests pin the
+# correspondence in both directions. ``CARRIED_LENGTH_NAMES`` is no part of that
+# list.
+LENGTH_NAMES: frozenset[str] = CARRIED_LENGTH_NAMES | frozenset(
     {
         "X",
         "Y",

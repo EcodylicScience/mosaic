@@ -22,6 +22,12 @@ from mosaic.core.pipeline.column_contract import (
     check_input_columns,
 )
 
+from tests.helpers import (
+    CARRIED_LENGTH_COLUMNS,
+    CARRIED_UNSCALED_COLUMNS,
+    carried_length_table,
+)
+
 
 def _fish(lengths: dict[int, float], n: int = 5) -> pd.DataFrame:
     """Straight fish along +x, three keypoints from nose to tail, per id."""
@@ -524,6 +530,22 @@ def test_an_explicit_length_divides_every_length_column() -> None:
     assert out["poseX2_bl"].to_numpy() == pytest.approx(df["poseX2"].to_numpy() / 4.0)
     assert "time_bl" not in out.columns
     assert "frame_bl" not in out.columns
+
+
+def test_the_version_follows_the_carried_length_names() -> None:
+    assert ScaleToBodyLength.version == "0.2"
+
+
+def test_an_explicit_length_divides_every_carried_length() -> None:
+    table = carried_length_table()
+    out = ScaleToBodyLength(params={"length": 4.0}).apply(table)
+
+    for name in CARRIED_LENGTH_COLUMNS:
+        assert out[f"{name}_bl"].to_numpy() == pytest.approx(
+            table[name].to_numpy() / 4.0
+        ), name
+    for name in CARRIED_UNSCALED_COLUMNS:
+        assert f"{name}_bl" not in out.columns, name
 
 
 def test_convert_mode_is_track_shaped() -> None:

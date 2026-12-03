@@ -26,6 +26,9 @@ What lives where:
   the registration of stand-in features for a block.
 - ``cli`` -- a ``mosaic`` command run for its exit status or its ``--json``
   output.
+- ``carried_lengths`` -- a tracks table that holds the lengths a converter carries
+  from its source in pixels, the duration and the heading carried beside them, and
+  the names of both.
 - ``dropped_frames`` -- a tracks table that dropped frames, with individuals on an
   analytic trajectory, for the tests of the features that read ``time``.
 - ``features`` -- the templates and per-sequence frames the global
@@ -287,6 +290,11 @@ from tests.helpers.extracted_frames import (
     record_frames_row,
     sole_frames_row_files,
     write_frames_run,
+)
+from tests.helpers.carried_lengths import (
+    CARRIED_LENGTH_COLUMNS,
+    CARRIED_UNSCALED_COLUMNS,
+    carried_length_table,
 )
 from tests.helpers.dropped_frames import (
     ANGULAR_VELOCITY,
@@ -864,6 +872,9 @@ __all__ = [
     "planned_run_ids",
     "reasons_by_run",
     "runs_by_id",
+    "CARRIED_LENGTH_COLUMNS",
+    "CARRIED_UNSCALED_COLUMNS",
+    "carried_length_table",
     "ANGULAR_VELOCITY",
     "GAP_SECONDS",
     "SPEED",
