@@ -85,7 +85,10 @@ the MCP server behind `mosaic agent serve`. The user documentation is
   (`test_mcp_server.py`, `test_mcp_stdio.py`, `test_tool_spec.py`).
 - A run's report is a resource, not a tool: a feature declaring `report_file` has it
   served at `.../artifacts/feature/{name}/{run_id}/report` through
-  `read_run_report`.
+  `read_run_report`. A table a run declares in `run_tables` has its bounded preview at
+  `.../artifacts/feature/{name}/{run_id}/tables/{table}{?limit}` through
+  `preview_run_table`, and only a declared table, read from the declaration of the
+  version that wrote the run.
 - `manage_dataset` (`dataset_tools.py`, `LocalBackend._manage_dataset`) creates a
   dataset inside the operator's `dataset_roots` and declares a source inside its
   `source_roots`, each path resolved through links and `..`. It writes the manifest
@@ -128,7 +131,7 @@ the MCP server behind `mosaic agent serve`. The user documentation is
   `feature_definitions_not_allowed` before it is validated
   (`refuse_disallowed_definitions`, `graph/validate.py`). A caller's disabled scope
   stays disabled. The `mosaic://catalog` resources take no dataset and list
-  built-ins; the report resource enters its dataset's scope
+  built-ins; the report and run-table resources enter their dataset's scope
   (`tests/agent/mcp/test_feature_definitions.py`).
 - `manage_dataset`'s `define_feature` action stores `source` as the definition
   `name` through `define_feature`, returns the `DefinitionRecord` in

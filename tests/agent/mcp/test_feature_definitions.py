@@ -45,7 +45,12 @@ from tests.helpers import (
     MINIMAL_NAME,
     MINIMAL_SOURCE,
     SPEED_RECIPE,
+    TABLED_NAME,
+    TABLED_SOURCE,
+    TABLED_STORAGE,
+    TABLED_TABLE,
     RecordingStarter,
+    fit_over,
     defined_dataset,
     forget_imported_definitions,
     imported_definitions,
@@ -564,3 +569,54 @@ def test_a_definition_runs_report_is_refused_without_the_flag(
         _ = _read_report(backend, dataset, run_id)
 
     assert refused.value.error_reason() == "feature_definitions_not_allowed"
+
+
+# ------------------------------------------------------------ run-table resource
+
+
+def _read_table(backend: LocalBackend, dataset: Dataset, run_id: str) -> object:
+    (table,) = (spec for spec in RESOURCES if spec.name == "run-table")
+    return table.read(
+        backend,
+        {
+            "id": _uuid(dataset),
+            "name": TABLED_STORAGE,
+            "run_id": run_id,
+            "table": TABLED_TABLE,
+        },
+    )
+
+
+@pytest.fixture
+def tabled(tmp_path: Path) -> tuple[Dataset, str]:
+    """A dataset whose definition declares a run table, and a fit that wrote it."""
+    dataset = defined_dataset(tmp_path, {TABLED_NAME: TABLED_SOURCE})
+    run_id = fit_over(dataset, f"def:{TABLED_NAME}", ("g", "s1"))
+    forget_imported_definitions()
+    return dataset, run_id
+
+
+def test_a_definition_runs_table_reads_with_the_flag_and_imports_no_source(
+    tabled: tuple[Dataset, str], starter: RecordingStarter
+) -> None:
+    dataset, run_id = tabled
+    backend = _backend(dataset, starter, allowed=True)
+
+    read = _read_table(backend, dataset, run_id)
+
+    assert isinstance(read, ResourceText)
+    assert json.loads(read.text)["table"] == TABLED_TABLE
+    assert not imported_definitions()
+
+
+def test_a_definition_runs_table_is_refused_without_the_flag(
+    tabled: tuple[Dataset, str], starter: RecordingStarter
+) -> None:
+    dataset, run_id = tabled
+    backend = _backend(dataset, starter, allowed=False)
+
+    with pytest.raises(FeatureDefinitionsNotAllowed) as refused:
+        _ = _read_table(backend, dataset, run_id)
+
+    assert refused.value.error_reason() == "feature_definitions_not_allowed"
+    assert not imported_definitions()

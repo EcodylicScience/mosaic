@@ -21,8 +21,11 @@ from mosaic.core.pipeline.graph import Recipe, read_recipe
 from tests.helpers.golden import golden_path, read_golden
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from mosaic.core.dataset import Dataset
     from mosaic.core.pipeline.graph import PipelineRun
+    from mosaic.core.pipeline.inventory import FeatureRunRef
 
 SPEED_RECIPE: dict[str, object] = {
     "schema_version": 1,
@@ -288,6 +291,31 @@ def scored_classifier_recipe() -> Recipe:
         "params": {"labels": {"step": "labels"}, "perspective": 0},
     }
     return Recipe.model_validate({**base, "steps": [*base["steps"], evaluation]})
+
+
+def scored_study(path: Path) -> tuple[Dataset, FeatureRunRef]:
+    """Run :func:`scored_classifier_recipe` over a CalMS21 study at *path*.
+
+    The study holds one group of three sequences of 90 frames and two classes.
+
+    Args:
+        path: The directory the dataset is created in.
+
+    Returns:
+        The dataset as a reader opens it, without creating its roots, and the
+        ``evaluate-labels`` run of the ``score`` step.
+    """
+    from mosaic.core.dataset import open_dataset
+    from mosaic.core.pipeline.graph import plan_pipeline, run_pipeline
+    from mosaic.core.pipeline.inventory import FeatureRunRef
+    from tests.helpers.tracks import calms21_dataset
+
+    files = {"train": {"a": {"s1": 90, "s2": 90, "s3": 90}}}
+    created = calms21_dataset(path, files, seed=11, n_classes=2)
+    _ = run_pipeline(created, scored_classifier_recipe())
+    dataset = open_dataset(created.manifest_path, ensure_roots=False)
+    planned = plan_pipeline(dataset, scored_classifier_recipe()).step("score")
+    return dataset, FeatureRunRef(planned.storage_name, str(planned.run_id))
 
 
 def run_speed(dataset: Dataset, step_size: int) -> str:

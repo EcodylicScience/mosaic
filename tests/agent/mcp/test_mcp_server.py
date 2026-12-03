@@ -38,7 +38,13 @@ from mosaic.agent.mcp.spec import (
 )
 from mosaic.core.dataset import Dataset
 from mosaic.core.json_value import JsonValue
+from mosaic.core.pipeline import preview as preview_module
 from mosaic.core.pipeline.graph import run_pipeline, submit_request
+from mosaic.core.pipeline.index import feature_run_root
+from mosaic.core.pipeline.inventory import FeatureRunRef
+from mosaic.core.pipeline.parquet_reader import ParquetFooter, read_footer
+from mosaic.core.pipeline.preview import RunTablePreview, preview_run_table
+from mosaic.core.pipeline.run_matrix import RunNotFound
 from mosaic.runlog import JsonlRunLog, run_log_path
 from tests.helpers import (
     SPEED_RECIPE,
@@ -48,6 +54,7 @@ from tests.helpers import (
     chain_recipe,
     make_dataset,
     run_fresh,
+    scored_study,
     speed_recipe,
 )
 
@@ -1083,11 +1090,13 @@ def test_the_resources_and_templates_are_listed_and_read(
     listed, templates, read = _session(backend, body)
 
     assert listed == ["mosaic://guide", "mosaic://catalog"]
-    assert len(templates) == 9
+    assert len(templates) == 10
+    template_base = base.replace(uuid, "{id}")
+    assert f"{template_base}/artifacts/feature/{{name}}/{{run_id}}/report" in templates
     assert (
-        f"{base.replace(uuid, '{id}')}/artifacts/feature/{{name}}/{{run_id}}/report"
-        in templates
-    )
+        f"{template_base}/artifacts/feature/{{name}}/{{run_id}}"
+        "/tables/{table}{?limit}"
+    ) in templates
     assert read["mosaic://guide"].startswith("---")
     assert json.loads(read[f"{base}/manifest"])["uuid"] == uuid
     request_read = json.loads(read[f"{base}/requests/{request.request_id}"])
@@ -1226,6 +1235,136 @@ def test_report_resource_returns_the_evaluation_metrics(tmp_path: Path) -> None:
     assert report["mode"] == "clusters"
     assert report["n_entries"] == 2
     assert report["accuracy"] == pytest.approx(report["clusters"]["purity"])
+
+
+# ------------------------------------------------------------ run-table resource
+
+CONFUSION: Final = "confusion.parquet"
+
+
+@pytest.fixture(scope="module")
+def scored(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> tuple[LocalBackend, Dataset, FeatureRunRef]:
+    """A served dataset an ``evaluate-labels`` step ran over, and that step's run."""
+    ds, ref = scored_study(tmp_path_factory.mktemp("scored") / "ds")
+    return LocalBackend([ds.manifest_path], warm=False), ds, ref
+
+
+def _table_uri(
+    dataset: Dataset, ref: FeatureRunRef, table: str, query: str = ""
+) -> str:
+    return (
+        f"mosaic://dataset/{_uuid(dataset)}/artifacts/feature/{ref.name}/"
+        f"{ref.run_id}/tables/{table}{query}"
+    )
+
+
+def _read_table(
+    scored: tuple[LocalBackend, Dataset, FeatureRunRef], table: str, query: str = ""
+) -> str:
+    backend, dataset, ref = scored
+
+    async def body(client: Client) -> str:
+        uri = _table_uri(dataset, ref, table, query)
+        (contents,) = (await client.read_resource(uri)).contents
+        assert isinstance(contents, types.TextResourceContents)
+        return contents.text
+
+    return _session(backend, body)
+
+
+def _refused_table_read(backend: LocalBackend, uri: str) -> MCPError:
+    async def body(client: Client) -> MCPError:
+        with pytest.raises(MCPError) as raised:
+            _ = await client.read_resource(uri)
+        return raised.value
+
+    return _session(backend, body)
+
+
+def test_a_run_table_resource_returns_the_bounded_preview(
+    scored: tuple[LocalBackend, Dataset, FeatureRunRef],
+) -> None:
+    _, dataset, ref = scored
+
+    read = _read_table(scored, CONFUSION, "?limit=2")
+
+    printed = RunTablePreview.model_validate_json(read)
+    expected = preview_run_table(
+        dataset,
+        ref,
+        CONFUSION,
+        limit=2,
+        max_columns=spec.PREVIEW_MAX_COLUMNS,
+        listed="read",
+    )
+    assert printed == expected
+    assert printed.table == CONFUSION
+    assert len(printed.rows) == 2
+    assert [column.name for column in printed.columns] == list(printed.read_columns)
+
+
+def test_a_run_table_resource_reads_the_default_rows_without_a_limit(
+    scored: tuple[LocalBackend, Dataset, FeatureRunRef],
+) -> None:
+    printed = RunTablePreview.model_validate_json(_read_table(scored, CONFUSION))
+
+    assert len(printed.rows) == min(printed.n_rows, spec.PREVIEW_DEFAULT_ROWS)
+
+
+def test_a_run_table_limit_above_the_maximum_is_an_invalid_uri(
+    scored: tuple[LocalBackend, Dataset, FeatureRunRef],
+) -> None:
+    backend, dataset, ref = scored
+    uri = _table_uri(dataset, ref, CONFUSION, f"?limit={spec.MAX_PREVIEW_ROWS + 1}")
+
+    refused = _refused_table_read(backend, uri)
+
+    assert refused.code == -32602
+    assert refused.data["reason"] == "invalid_uri"
+    assert refused.data["detail"] == {"variable": "limit"}
+
+
+def test_an_undeclared_table_is_not_found_before_any_file_is_read(
+    scored: tuple[LocalBackend, Dataset, FeatureRunRef],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    backend, dataset, ref = scored
+    undeclared = "extra.parquet"
+    run_root = feature_run_root(dataset, ref.name, ref.run_id)
+    _ = (run_root / undeclared).write_bytes((run_root / CONFUSION).read_bytes())
+    opened: list[Path] = []
+
+    def recording(path: Path) -> ParquetFooter:
+        opened.append(path)
+        return read_footer(path)
+
+    monkeypatch.setattr(preview_module, "read_footer", recording)
+    try:
+        refused = _refused_table_read(backend, _table_uri(dataset, ref, undeclared))
+    finally:
+        (run_root / undeclared).unlink()
+
+    assert refused.code == -32002
+    assert refused.data["reason"] == "resource_not_found"
+    assert refused.data["detail"]["tables"] == [CONFUSION]
+    assert opened == []
+
+
+def test_a_run_the_dataset_lacks_is_not_found(
+    scored: tuple[LocalBackend, Dataset, FeatureRunRef],
+) -> None:
+    backend, dataset, ref = scored
+    missing = FeatureRunRef(ref.name, "0.1-9999999999")
+    not_found = RunNotFound("", feature=ref.name, run_id=missing.run_id)
+
+    refused = _refused_table_read(backend, _table_uri(dataset, missing, CONFUSION))
+
+    assert refused.code == -32002
+    assert refused.data["kind"] == "not_found"
+    assert refused.data["reason"] is None
+    assert refused.data["detail"] == not_found.error_detail()
 
 
 def test_the_inventory_resource_keeps_the_params_a_tool_listing_leaves_out(

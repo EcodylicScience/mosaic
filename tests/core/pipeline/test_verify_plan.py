@@ -38,6 +38,7 @@ from tests.helpers import (
     drifted_templates,
     make_dataset,
     scored_classifier_recipe,
+    scored_study,
     templates_recipe,
     tree_snapshot,
 )
@@ -51,9 +52,8 @@ ENTRIES = {"train": {"a": {"s1": 90, "s2": 90, "s3": 90}}}
 @pytest.fixture
 def study(tmp_path: Path) -> Dataset:
     """A dataset the recipe has run over, as a reader opens it."""
-    ds = calms21_dataset(tmp_path / "study", ENTRIES, seed=11, n_classes=2)
-    _ = run_pipeline(ds, scored_classifier_recipe())
-    return open_dataset(ds.manifest_path, ensure_roots=False)
+    ds, _ = scored_study(tmp_path / "study")
+    return ds
 
 
 def _plan(ds: Dataset) -> Plan:

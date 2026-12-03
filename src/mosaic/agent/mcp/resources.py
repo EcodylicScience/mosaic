@@ -2,12 +2,13 @@
 
 A resource is a document a client reads by URI: the agent guide, the step-type
 catalog, and per dataset its manifest, inventory, stored recipes, requests,
-attempts, run-logs and recorded params. :data:`RESOURCES` declares each by its
-URI template. The server matches a URI against the templates and calls the
-spec's reader with the variables that the match bound. A reader returns the
-text and its media type, or raises
+attempts, run-logs, recorded params, run reports and the previews of declared run
+tables. :data:`RESOURCES` declares each by its URI template. The server matches a
+URI against the templates and calls the spec's reader with the variables that the
+match bound. A reader returns the text and its media type, or raises
 :class:`~mosaic.agent.mcp.local.ToolFailure` with the envelope that names the
-fault.
+fault. It may instead let a :class:`~mosaic.core.pipeline.error_kind.ClassifiedError`
+of the library propagate, which the server's binding turns into the same envelope.
 
 The module imports no MCP SDK, and imports the library inside its readers.
 """
@@ -34,6 +35,9 @@ from mosaic.core.pipeline.error_envelope import ErrorEnvelope
 from .local import LocalBackend, ToolFailure
 from .spec import (
     MAX_PAGE_SIZE,
+    MAX_PREVIEW_ROWS,
+    PREVIEW_DEFAULT_ROWS,
+    PREVIEW_MAX_COLUMNS,
     GetInventoryInput,
     GetRequestStatusInput,
 )
@@ -269,7 +273,9 @@ def _read_run_log(backend: LocalBackend, variables: UriVariables) -> ResourceTex
 
     dataset = backend.dataset(_variable(variables, "id"))
     execution_id = _variable(variables, "eid")
-    tail = _tail(variables)
+    tail = _bounded_int(
+        variables, "tail", default=DEFAULT_LOG_TAIL, maximum=MAX_LOG_TAIL
+    )
     path = run_log_path(dataset.base_dir, execution_id)
     try:
         lines = run_log_lines(path.read_text(encoding="utf-8"))
@@ -281,23 +287,25 @@ def _read_run_log(backend: LocalBackend, variables: UriVariables) -> ResourceTex
     return ResourceText("".join(f"{line}\n" for line in kept), "application/x-ndjson")
 
 
-def _tail(variables: UriVariables) -> int:
-    """Return the ``tail`` query variable, :data:`DEFAULT_LOG_TAIL` when absent.
+def _bounded_int(
+    variables: UriVariables, name: str, *, default: int, maximum: int
+) -> int:
+    """Return the query variable *name*, *default* when the URI names none.
 
     Raises:
-        ToolFailure: It is not a whole number from 0 to :data:`MAX_LOG_TAIL`.
+        ToolFailure: It is not a whole number from 0 to *maximum*.
     """
-    given = _listed(variables, "tail")
+    given = _listed(variables, name)
     if not given:
-        return DEFAULT_LOG_TAIL
-    if len(given) == 1 and given[0].isdecimal() and int(given[0]) <= MAX_LOG_TAIL:
+        return default
+    if len(given) == 1 and given[0].isdecimal() and int(given[0]) <= maximum:
         return int(given[0])
     raise ToolFailure(
         ErrorEnvelope(
             kind="invalid",
             reason="invalid_uri",
-            message=f"tail is a whole number from 0 to {MAX_LOG_TAIL}",
-            detail={"variable": "tail"},
+            message=f"{name} is a whole number from 0 to {maximum}",
+            detail={"variable": name},
         )
     )
 
@@ -380,6 +388,44 @@ def _read_report(backend: LocalBackend, variables: UriVariables) -> ResourceText
     return _json(
         {"name": name, "run_id": run_id, "file": report_file, "report": report}
     )
+
+
+def _read_run_table(backend: LocalBackend, variables: UriVariables) -> ResourceText:
+    from mosaic.core.pipeline.inventory.model import FeatureRunRef
+    from mosaic.core.pipeline.preview import preview_run_table
+    from mosaic.core.pipeline.run_tables import declared_tables_of_run
+
+    dataset = backend.dataset(_variable(variables, "id"))
+    name = _variable(variables, "name")
+    run_id = _variable(variables, "run_id")
+    table = _variable(variables, "table")
+    limit = _bounded_int(
+        variables, "limit", default=PREVIEW_DEFAULT_ROWS, maximum=MAX_PREVIEW_ROWS
+    )
+    # A definition's declaration comes from the sidecar of the version that wrote
+    # the run, in the dataset's scope, which refuses it when the server does not
+    # allow feature definitions.
+    with backend.definitions(dataset):
+        declared = declared_tables_of_run(dataset, name, run_id)
+        if table not in declared:
+            raise _not_found(
+                f"table {table} of run {run_id} of {name}",
+                {
+                    "name": name,
+                    "run_id": run_id,
+                    "table": table,
+                    "tables": list(declared),
+                },
+            )
+        preview = preview_run_table(
+            dataset,
+            FeatureRunRef(name, run_id),
+            table,
+            limit=limit,
+            max_columns=PREVIEW_MAX_COLUMNS,
+            listed="read",
+        )
+    return _json(preview)
 
 
 _DATASET_URI: Final = "mosaic://dataset/{id}"
@@ -479,6 +525,22 @@ RESOURCES: Final[tuple[ResourceSpec, ...]] = (
         ),
         mime_type="application/json",
         read=_read_report,
+    ),
+    ResourceSpec(
+        uri=(
+            f"{_DATASET_URI}/artifacts/feature/{{name}}/{{run_id}}"
+            "/tables/{table}{?limit}"
+        ),
+        name="run-table",
+        description=(
+            "The bounded preview of a table that a feature run declares in its run "
+            "root, such as evaluate-labels' confusion.parquet: its columns, row "
+            f"count, statistics and the first rows, {PREVIEW_DEFAULT_ROWS} unless "
+            f"limit names up to {MAX_PREVIEW_ROWS}. The table is named by file "
+            "name, and a table the run does not declare is not found."
+        ),
+        mime_type="application/json",
+        read=_read_run_table,
     ),
 )
 """The resources and resource templates, in the order a server lists them."""

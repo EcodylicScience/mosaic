@@ -125,7 +125,7 @@ from tests.helpers import (
     classifier_recipe,
     defined_dataset,
     drifted_templates,
-    scored_classifier_recipe,
+    scored_study,
     speed_recipe,
     speed_recipe_stepping,
     tag_table,
@@ -527,14 +527,13 @@ def _tabled_run(
 @pytest.fixture
 def evaluated(tmp_path: Path) -> TabledRun:
     """The ``evaluate-labels`` run of a scored classifier, which declares ``confusion.parquet``."""
-    dataset = calms21_dataset(
-        tmp_path / "evaluated",
-        {"train": {"a": {"s1": 90, "s2": 90, "s3": 90}}},
-        seed=11,
-        n_classes=2,
+    dataset, ref = scored_study(tmp_path / "evaluated")
+    return TabledRun(
+        dataset=dataset,
+        storage=ref.name,
+        run_id=ref.run_id,
+        table="confusion.parquet",
     )
-    _ = run_pipeline(dataset, scored_classifier_recipe())
-    return _tabled_run(dataset, "evaluate-labels", "confusion.parquet")
 
 
 @pytest.fixture

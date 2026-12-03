@@ -20,7 +20,7 @@ import pytest
 
 from mosaic.behavior.visualization_library.data_loading import load_tracks_and_labels
 from mosaic.core.analysis import load_feature_sequence_index, list_feature_runs
-from mosaic.core.dataset import Dataset, LinkUnreachableError, open_dataset
+from mosaic.core.dataset import Dataset, LinkUnreachableError
 from mosaic.core.pipeline.definitions.define import define_feature
 from mosaic.core.pipeline.definitions.store import (
     DefinitionModelMissing,
@@ -32,7 +32,6 @@ from mosaic.core.pipeline.graph import (
     Recipe,
     StepRefused,
     plan_pipeline,
-    run_pipeline,
 )
 from mosaic.core.pipeline.graph.pins import refuse_unusable_pins
 from mosaic.core.pipeline.graph.score import run_group_scores
@@ -113,7 +112,6 @@ from tests.helpers import (
     add_feature_run,
     applying_instance,
     assert_tree_unchanged,
-    calms21_dataset,
     converted_source,
     copy_of,
     defined_dataset,
@@ -135,6 +133,7 @@ from tests.helpers import (
     result_run_root,
     run_step,
     scored_classifier_recipe,
+    scored_study,
     take_link_offline,
     track_table,
     tracks_edge,
@@ -723,10 +722,7 @@ class Study(NamedTuple):
 def study(tmp_path_factory: pytest.TempPathFactory) -> Study:
     """The recipe's source and its copy, built once for the tests that only read."""
     base = tmp_path_factory.mktemp("study")
-    files = {"train": {"a": {"s1": 90, "s2": 90, "s3": 90}}}
-    ds = calms21_dataset(base / "source", files, seed=11, n_classes=2)
-    _ = run_pipeline(ds, scored_classifier_recipe())
-    source = open_dataset(ds.manifest_path, ensure_roots=False)
+    source, _ = scored_study(base / "source")
     copy = copy_of(source, base / "copy")
     _ = copy.convert_all_labels(source_format="calms21_npy")
     return Study(source, copy)

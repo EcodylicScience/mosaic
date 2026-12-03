@@ -14,9 +14,7 @@ from typer.testing import CliRunner
 
 from mosaic.cli import app
 from mosaic.core.dataset import Dataset
-from mosaic.core.dataset import open_dataset
 from mosaic.core.pipeline.error_envelope import ErrorEnvelope
-from mosaic.core.pipeline.graph import plan_pipeline, run_pipeline
 from mosaic.core.pipeline.inventory import FeatureRunRef, TracksVariantRef
 from mosaic.core.pipeline.labels_index import write_labels_row
 from mosaic.core.pipeline.preview import (
@@ -27,10 +25,9 @@ from mosaic.core.pipeline.preview import (
 )
 from tests.helpers import (
     add_tracks_variant,
-    calms21_dataset,
     invoke_ok,
     make_dataset,
-    scored_classifier_recipe,
+    scored_study,
 )
 
 VARIANT = "convert-trex.0.2-1111111111"
@@ -193,13 +190,7 @@ CONFUSION = "confusion.parquet"
 @pytest.fixture(scope="module")
 def scored(tmp_path_factory: pytest.TempPathFactory) -> tuple[Dataset, FeatureRunRef]:
     """A dataset an ``evaluate-labels`` step ran over, and that step's run."""
-    base = tmp_path_factory.mktemp("scored")
-    files = {"train": {"a": {"s1": 90, "s2": 90, "s3": 90}}}
-    ds = calms21_dataset(base / "ds", files, seed=11, n_classes=2)
-    _ = run_pipeline(ds, scored_classifier_recipe())
-    ds = open_dataset(ds.manifest_path, ensure_roots=False)
-    planned = plan_pipeline(ds, scored_classifier_recipe()).step("score")
-    return ds, FeatureRunRef(planned.storage_name, str(planned.run_id))
+    return scored_study(tmp_path_factory.mktemp("scored") / "ds")
 
 
 def _table_preview(scored: tuple[Dataset, FeatureRunRef], *arguments: str) -> list[str]:
