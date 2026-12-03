@@ -40,7 +40,8 @@ from mosaic.core.pipeline.types import NNResult, Result
 from tests.helpers import (
     EMPTY_SEQUENCE,
     ROWS,
-    EchoFeature,
+    FilteredEcho,
+    FilteredEchoWithOverlap,
     Pair,
     PairRowsFeature,
     RunMode,
@@ -75,39 +76,13 @@ _PAIRS_PER_FRAME: Final = 6
 """The ordered pairs of a frame."""
 
 
-class _FilteredEcho(EchoFeature):
-    """An ``as-input`` consumer that filters its pair rows to a neighbor run's pairs."""
-
-    name = "test-filtered-echo"
-
-    class Params(EchoFeature.Params):
-        pair_filter: NNResult | None = None
-
-
-class _FilteredEchoWithOverlap(_FilteredEcho):
-    """A filtered consumer that accepts overlap and counts the table it receives.
-
-    Each output row carries the frames and the pair rows of the whole table
-    ``apply`` received, before the trim to the entry's own frames.
-    """
-
-    name = "test-filtered-echo-overlap"
-    accepts_overlap = True
-
-    def apply(self, df: pd.DataFrame) -> pd.DataFrame:
-        counted = df.copy()
-        counted["n_frames"] = df["frame"].nunique()
-        counted["n_pair_rows"] = len(df)
-        return counted
-
-
 def _kept(ds: Dataset, neighbors: Result, sequence: str) -> list[Pair]:
     """The ordered pairs of *sequence* where one individual's neighbor is the other."""
     return neighbor_pairs(ds, neighbors, "g", sequence)
 
 
-def _filtered(pairs: Result, neighbors: NNResult) -> _FilteredEcho:
-    return _FilteredEcho(_FilteredEcho.Inputs((pairs,)), {"pair_filter": neighbors})
+def _filtered(pairs: Result, neighbors: NNResult) -> FilteredEcho:
+    return FilteredEcho(FilteredEcho.Inputs((pairs,)), {"pair_filter": neighbors})
 
 
 @pytest.mark.parametrize("mode", _MODES, ids=lambda mode: mode.name)
@@ -179,8 +154,8 @@ def test_a_pair_filtered_widening_entry_without_pair_rows_is_an_entry_error(
 
     result = run_in_mode(
         ds,
-        _FilteredEcho(
-            _FilteredEcho.Inputs((pairs, individuals)), {"pair_filter": neighbors}
+        FilteredEcho(
+            FilteredEcho.Inputs((pairs, individuals)), {"pair_filter": neighbors}
         ),
         mode,
     )
@@ -259,8 +234,8 @@ def test_a_pair_filtered_widening_run_parses_each_input_footer_once(
 
     _ = run_feature(
         ds,
-        _FilteredEcho(
-            _FilteredEcho.Inputs((pairs, individuals)), {"pair_filter": neighbors}
+        FilteredEcho(
+            FilteredEcho.Inputs((pairs, individuals)), {"pair_filter": neighbors}
         ),
         parallel_workers=2,
         parallel_mode="thread",
@@ -284,8 +259,8 @@ def test_an_overlapped_pair_filtered_run_filters_each_entry_and_its_neighbors(
 
     result = run_in_mode(
         ds,
-        _FilteredEchoWithOverlap(
-            _FilteredEchoWithOverlap.Inputs((pairs,)), {"pair_filter": neighbors}
+        FilteredEchoWithOverlap(
+            FilteredEchoWithOverlap.Inputs((pairs,)), {"pair_filter": neighbors}
         ),
         mode,
         overlap_frames=1,
@@ -340,8 +315,8 @@ def test_a_pair_filtered_entry_builds_its_lookup_in_its_task(
 
     _ = run_feature(
         ds,
-        _FilteredEchoWithOverlap(
-            _FilteredEchoWithOverlap.Inputs((pairs,)), {"pair_filter": neighbors}
+        FilteredEchoWithOverlap(
+            FilteredEchoWithOverlap.Inputs((pairs,)), {"pair_filter": neighbors}
         ),
         parallel_workers=2,
         parallel_mode="thread",

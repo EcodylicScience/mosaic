@@ -1,4 +1,4 @@
-"""Read the run root and the outputs of a ``run_feature`` attempt from its Result."""
+"""Read the run root, the outputs and the recorded neighbors of a ``run_feature`` attempt from its Result."""
 
 from __future__ import annotations
 
@@ -6,7 +6,12 @@ from pathlib import Path
 
 import pandas as pd
 
-from mosaic.core.pipeline.index import DatasetRoots, feature_run_root
+from mosaic.core.pipeline.index import (
+    DatasetRoots,
+    feature_index,
+    feature_index_path,
+    feature_run_root,
+)
 from mosaic.core.pipeline.types import Result
 
 
@@ -27,3 +32,13 @@ def result_outputs(ds: DatasetRoots, result: Result) -> dict[str, pd.DataFrame]:
 def model_reference(result: Result) -> dict[str, object]:
     """Return the ``model`` parameter that names the model fitted by *result*'s run."""
     return {"feature": result.feature, "run_id": result.run_id}
+
+
+def neighbor_cells(ds: DatasetRoots, result: Result) -> dict[str, str]:
+    """Return each written entry's ``consumed_neighbors`` cell for *result*, by sequence."""
+    index = feature_index(feature_index_path(ds, result.feature)).read()
+    rows = index[index["run_id"] == result.run_id]
+    return {
+        str(row["sequence"]): str(row["consumed_neighbors"])
+        for _, row in rows.iterrows()
+    }

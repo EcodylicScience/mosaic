@@ -132,9 +132,11 @@ What lives where:
 - ``mock_dataset`` -- the duck-typed stand-in, for the pipeline tests that want
   no real roots.
 - ``pair_inputs`` -- the stub features that write the pair rows and the individual
-  rows of one entry, the ``as-input`` consumer that writes what they merge to, and
-  the checks that runs of them share: a lost entry without pair rows, a corrupt
-  input, and a run that ends without an ``entry_error``.
+  rows of one entry, the ``as-input`` consumer that writes what they merge to, the
+  consumer that filters its pair rows and the one that also accepts overlap and
+  counts the table it receives, and the checks that runs of them share: a lost
+  entry without pair rows, a corrupt input, and a run that ends without an
+  ``entry_error``.
 - ``spies`` -- a function with its own signature that calls a watcher first, a
   module function that records the paths it receives, and a property that records
   its reads, for the tests that count what a run calls, and
@@ -535,7 +537,12 @@ from tests.helpers.runlog import (
     record_open_attempt,
     write_reader_params,
 )
-from tests.helpers.results import model_reference, result_outputs, result_run_root
+from tests.helpers.results import (
+    model_reference,
+    neighbor_cells,
+    result_outputs,
+    result_run_root,
+)
 from tests.helpers.runner_programs import (
     FAKE_HANDLERS,
     RUNNER_LINE_SECONDS,
@@ -570,6 +577,8 @@ from tests.helpers.pair_inputs import (
     EMPTY_SEQUENCE,
     NO_INDIVIDUAL_ROWS,
     EchoFeature,
+    FilteredEcho,
+    FilteredEchoWithOverlap,
     IndividualRowsFeature,
     ROWS,
     Pair,
@@ -1040,6 +1049,8 @@ __all__ = [
     "EMPTY_SEQUENCE",
     "NO_INDIVIDUAL_ROWS",
     "EchoFeature",
+    "FilteredEcho",
+    "FilteredEchoWithOverlap",
     "IndividualRowsFeature",
     "Pair",
     "PairRowsFeature",
@@ -1175,6 +1186,7 @@ __all__ = [
     "minimal_op_params",
     "mirrored_rows",
     "model_reference",
+    "neighbor_cells",
     "FITTED_AGAIN",
     "KMEANS",
     "KMeansChain",

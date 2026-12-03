@@ -51,6 +51,7 @@ from tests.helpers import (
     add_tracks_variant,
     drifted,
     make_dataset,
+    neighbor_cells,
     no_summary_key,
     result_run_root,
     set_tracks_cell,
@@ -778,16 +779,6 @@ def test_overlap_changes_the_identifier_so_it_cannot_reuse_the_cache(
 # --- overlap: a cached entry whose neighbors change ---
 
 
-def _neighbor_cells(ds: Dataset | MockDataset, result: Result) -> dict[str, str]:
-    """Each written entry's ``consumed_neighbors`` cell for *result*, by sequence."""
-    index = feature_index(feature_index_path(ds, result.feature)).read()
-    rows = index[index["run_id"] == result.run_id]
-    return {
-        str(row["sequence"]): str(row["consumed_neighbors"])
-        for _, row in rows.iterrows()
-    }
-
-
 def test_declaring_a_group_recomputes_the_entries_of_an_overlapped_run(
     tmp_path: Path,
 ) -> None:
@@ -814,8 +805,8 @@ def test_declaring_a_group_recomputes_the_entries_of_an_overlapped_run(
         list(range(7, 23)),
         list(range(17, 30)),
     ]
-    assert "rec__s1" in _neighbor_cells(ds, after)["s2"]
-    assert "rec__s3" in _neighbor_cells(ds, after)["s2"]
+    assert "rec__s1" in neighbor_cells(ds, after)["s2"]
+    assert "rec__s3" in neighbor_cells(ds, after)["s2"]
 
 
 def test_adding_a_sequence_recomputes_only_the_sequence_before_it(
@@ -857,7 +848,7 @@ def test_a_run_without_overlap_records_no_neighbors(tmp_path: Path) -> None:
 
     result = run_feature(ds, _OverlapAwareFeature(), overlap_frames=0)
 
-    assert _neighbor_cells(ds, result) == {"s1": "", "s2": "", "s3": ""}
+    assert neighbor_cells(ds, result) == {"s1": "", "s2": "", "s3": ""}
 
 
 def test_a_reconverted_neighbor_recomputes_the_sequences_that_read_it(
@@ -948,14 +939,14 @@ def test_reindexing_features_keeps_the_neighbors_an_entry_read(tmp_path: Path) -
     _ = backfill_frame_extents(ds)
     ds.set_continuous_groups(["rec"])
     result = run_feature(ds, _OverlapAwareFeature(), overlap_frames=3)
-    cells = _neighbor_cells(ds, result)
+    cells = neighbor_cells(ds, result)
     index = feature_index(feature_index_path(ds, result.feature)).read()
     first = index[index["sequence"] == "s1"].iloc[0]
     ds.resolve_path(first["abs_path"]).unlink()
 
     _ = ds.reindex_features(result.feature, dry_run=False)
 
-    assert _neighbor_cells(ds, result) == {"s2": cells["s2"]}
+    assert neighbor_cells(ds, result) == {"s2": cells["s2"]}
 
 
 def test_result_type(tmp_path: Path) -> None:

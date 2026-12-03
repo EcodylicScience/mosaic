@@ -4,7 +4,9 @@
 two inputs of a widening ``as-input`` consumer, and ``EchoFeature`` is the
 consumer: it writes the table its inputs merge to. Each is built as
 ``cls(inputs, params)``, or without arguments for a feature over the tracks, so
-that a process worker can build it. This module also holds the checks that the
+that a process worker can build it. ``FilteredEcho`` filters its pair rows to a
+nearest-neighbor run's pairs, and ``FilteredEchoWithOverlap`` also accepts
+overlap and counts the table it receives. This module also holds the checks that the
 runs of these stubs share: the entry that holds no pair rows, an input that is
 not parquet, and a run that ends without an ``entry_error``. It imports no
 feature library.
@@ -110,9 +112,15 @@ class TracksFeature(StubFeature):
     class Inputs(Inputs[TrackInput]):
         pass
 
-    def __init__(self) -> None:
-        super().__init__()
-        self.inputs: TracksFeature.Inputs = self.Inputs(("tracks",))
+    def __init__(
+        self,
+        inputs: TracksFeature.Inputs | None = None,
+        params: dict[str, object] | None = None,
+    ) -> None:
+        super().__init__(params)
+        self.inputs: TracksFeature.Inputs = (
+            self.Inputs(("tracks",)) if inputs is None else inputs
+        )
 
 
 class PairRowsFeature(TracksFeature):
@@ -169,6 +177,36 @@ class EchoFeature(StubFeature):
     ) -> None:
         super().__init__(params)
         self.inputs: EchoFeature.Inputs = inputs
+
+
+class FilteredEcho(EchoFeature):
+    """An ``as-input`` consumer that filters its pair rows to a neighbor run's pairs."""
+
+    name = "test-filtered-echo"
+
+    class Params(EchoFeature.Params):
+        pair_filter: NNResult | None = None
+
+
+class FilteredEchoWithOverlap(FilteredEcho):
+    """A filtered consumer that accepts overlap and counts the table it receives.
+
+    Each output row carries the first and last frame, the frame count and the
+    pair rows of the whole table ``apply`` received, before the trim to the
+    entry's own frames. Without a ``pair_filter`` it counts the rows of the
+    merged inputs.
+    """
+
+    name = "test-filtered-echo-overlap"
+    accepts_overlap = True
+
+    def apply(self, df: pd.DataFrame) -> pd.DataFrame:
+        counted = df.copy()
+        counted["first_frame"] = int(df["frame"].min())
+        counted["last_frame"] = int(df["frame"].max())
+        counted["n_frames"] = df["frame"].nunique()
+        counted["n_pair_rows"] = len(df)
+        return counted
 
 
 def entry_errors(ds: Dataset) -> list[tuple[object, dict[str, str]]]:
