@@ -51,11 +51,12 @@ from mosaic.core.pipeline.types import (
     Result,
     TrackInput,
 )
+from mosaic.core.length_columns import scalable_columns
 from mosaic.core.pipeline.feature_levels import EmitsLevel
 from mosaic.core.params import Declared, Params
 
 from .registry import register_feature
-from .scale_to_cm import LENGTH_COLUMNS, scalable_columns
+from .scale_to_cm import LENGTH_COLUMNS
 
 _LENGTH_DESCRIPTION = (
     "The body length to divide by, in the units of the input positions. "

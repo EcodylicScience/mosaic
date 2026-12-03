@@ -32,6 +32,7 @@ import mosaic.core.arenas as arenas_module
 import mosaic.core.entry as entry_module
 import mosaic.core.expressions as expressions_module
 import mosaic.core.individuals as individuals_module
+import mosaic.core.length_columns as length_columns_module
 import mosaic.core.params as params_module
 import mosaic.core.region_geometry as region_geometry_module
 import mosaic.core.regions as regions_module
@@ -70,6 +71,22 @@ def _mosaic_imports(path: Path) -> set[str]:
         for imported in imports_of(path, scope="anywhere", relative=True)
         if imported.module.startswith(".") or imported.in_package("mosaic")
     }
+
+
+def _outside_standard_library(path: Path) -> list[str]:
+    """Every top-level module the file imports that is not in the standard library.
+
+    A relative import counts, spelled with its leading dots, since it reaches
+    into the package the file lives in.
+    """
+    return sorted(
+        {
+            name.module if name.module.startswith(".") else name.module.split(".", 1)[0]
+            for name in imports_of(path, scope="anywhere", relative=True)
+            if name.module.startswith(".")
+            or name.module.split(".", 1)[0] not in sys.stdlib_module_names
+        }
+    )
 
 
 def _dynamic_import_names(path: Path) -> set[str]:
@@ -136,15 +153,21 @@ def test_entry_points_imports_the_standard_library_only() -> None:
     """
     path = Path(entry_points_module.__file__)
     assert _mosaic_imports(path) == set()
-    outside = sorted(
-        {
-            name.module.split(".", 1)[0]
-            for name in imports_of(path, scope="anywhere", relative=True)
-            if name.module.startswith(".")
-            or name.module.split(".", 1)[0] not in sys.stdlib_module_names
-        }
-    )
+    outside = _outside_standard_library(path)
     assert not outside, f"mosaic/entry_points.py imports {outside}."
+
+
+def test_length_columns_imports_the_standard_library_only() -> None:
+    """``core.length_columns`` imports no mosaic module and no third-party one.
+
+    The track converters in ``core`` and the scaling features in ``behavior``
+    share its classifier, so it sits below both and carries nothing beyond the
+    standard library.
+    """
+    path = Path(length_columns_module.__file__)
+    assert _mosaic_imports(path) == set()
+    outside = _outside_standard_library(path)
+    assert not outside, f"mosaic/core/length_columns.py imports {outside}."
 
 
 def test_params_imports_only_strict_model() -> None:

@@ -20,7 +20,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from mosaic.behavior.feature_library.scale_to_cm import ScaleToCm, scalable_columns
+from mosaic.behavior.feature_library.scale_to_cm import ScaleToCm
 from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline.column_contract import (
     MissingInputColumns,
@@ -47,27 +47,6 @@ def _table(sequence: str = "seq_a", n: int = 4) -> pd.DataFrame:
             "ANGLE": np.full(n, 0.5),
         }
     )
-
-
-# --- which columns carry a length --------------------------------------------
-
-
-def test_positions_and_keypoints_scale() -> None:
-    chosen = scalable_columns(["X", "Y", "X#wcentroid", "poseX0", "poseY3", "bbox_x1"])
-    assert set(chosen) == {"X", "Y", "X#wcentroid", "poseX0", "poseY3", "bbox_x1"}
-
-
-def test_angles_counts_and_identifiers_do_not_scale() -> None:
-    """Multiplying a heading by a distance ratio yields a plausible wrong number."""
-    chosen = scalable_columns(
-        ["ANGLE", "ANGULAR_V", "frame", "time", "id", "group", "sequence", "det_cls"]
-    )
-    assert chosen == []
-
-
-def test_a_keypoint_confidence_does_not_scale() -> None:
-    """``poseP`` shares its prefix with the coordinates and carries no length."""
-    assert scalable_columns(["poseP0", "poseP1"]) == []
 
 
 # --- the conversion ----------------------------------------------------------
@@ -254,25 +233,3 @@ def test_convert_mode_still_refuses_a_table_with_nothing_to_scale() -> None:
     feature = ScaleToCm(params={"cm_per_pixel": 0.25, "mode": "convert"})
     with pytest.raises(ValueError, match="no length-bearing column"):
         _ = feature.apply(bare)
-
-
-# --- the correspondence with the converter's own classifier -------------------
-#
-# The TREx converter divides a named set of columns *out* into pixels. Anything
-# on that list this feature does not multiply back is a column stuck in pixels
-# inside a centimetre table, and it stays a plausible float the whole way down.
-
-
-def test_every_length_trex_divides_out_is_one_this_multiplies_back() -> None:
-    from mosaic.core.track_library.trex import LENGTH_FIELDS
-
-    stranded = sorted(f for f in LENGTH_FIELDS if not scalable_columns([f]))
-    assert stranded == []
-
-
-def test_nothing_trex_calls_dimensionless_is_scaled_here() -> None:
-    """`midline_length` is pixels sitting under a name that reads like a length."""
-    from mosaic.core.track_library.trex import DIMENSIONLESS_FIELDS
-
-    scaled = sorted(f for f in DIMENSIONLESS_FIELDS if scalable_columns([f]))
-    assert scaled == []
