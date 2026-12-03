@@ -18,6 +18,8 @@ import re
 import threading
 from pathlib import Path
 
+import pytest
+
 from mosaic.core.pipeline.index_lock import index_lock
 from mosaic.core.pipeline.op_identity import parse_op_run_id
 from mosaic.core.pipeline.tracks_identity import (
@@ -38,6 +40,11 @@ from mosaic.core.track_converter import TrackConvertParams
 from mosaic.core.track_library.sleap import (
     SleapAnalysisH5Converter,
     SleapConvertParams,
+)
+from mosaic.core.track_library.tracktor import (
+    TracktorParams,
+    TracktorRawCsvConverter,
+    TracktorTsvConverter,
 )
 from mosaic.core.track_library.trex import TrexNpzConverter
 
@@ -379,3 +386,27 @@ def test_sleap_keep_empty_frames_joins_the_variant_only_when_set() -> None:
     assert SleapConvertParams(keep_empty_frames=True).identity_dump()[
         "keep_empty_frames"
     ]
+
+
+@pytest.mark.parametrize(
+    "converter",
+    [TracktorTsvConverter, TracktorRawCsvConverter],
+    ids=["tracktor_corrected_tsv", "tracktor_raw_csv"],
+)
+def test_tracktor_keep_empty_frames_joins_the_variant_only_when_set(
+    converter: type[TracktorTsvConverter] | type[TracktorRawCsvConverter],
+) -> None:
+    """Unset and false are the golden default variant, and true is another."""
+    golden = read_string_golden("op_identity_golden.json")[
+        f"tracks/convert-variant-{converter.src_format}"
+    ]
+
+    unset = converted_variant(converter, TracktorParams())
+    false = converted_variant(converter, TracktorParams(keep_empty_frames=False))
+    true = converted_variant(converter, TracktorParams(keep_empty_frames=True))
+
+    assert unset == golden
+    assert false == golden
+    assert true != golden
+    assert "keep_empty_frames" not in TracktorParams().identity_dump()
+    assert TracktorParams(keep_empty_frames=True).identity_dump()["keep_empty_frames"]

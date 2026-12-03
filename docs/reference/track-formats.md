@@ -108,14 +108,16 @@ by `mosaic convert-tracks`.
 | Parameter | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- |
 | `strict_schema` | `boolean` | `false` |  | Raise when the converted table is missing a required column or prefix, instead of printing a validation report. |
-| `first_frame` | `integer` | `62` | >= `0` | Rows before this frame number are dropped. The release advises against using anything earlier than 62, and its smoothed columns are not defined there. [frames] |
+| `first_frame` | `integer` | `62` | >= `0` | Rows before this frame number are dropped. The release's first frame is 3, and 0 keeps every row of the file. The release advises against using anything earlier than 62, and its smoothed columns are not defined there. [frames] |
+| `keep_empty_frames` | `boolean` | `false` |  | Write a row for every frame and individual that the source records, with NaN positions, keypoints and scores where it has none. Unset keeps the converter's default. |
 
 #### `tracktor_raw_csv`
 
 | Parameter | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- |
 | `strict_schema` | `boolean` | `false` |  | Raise when the converted table is missing a required column or prefix, instead of printing a validation report. |
-| `first_frame` | `integer` | `62` | >= `0` | Rows before this frame number are dropped. The release advises against using anything earlier than 62, and its smoothed columns are not defined there. [frames] |
+| `first_frame` | `integer` | `62` | >= `0` | Rows before this frame number are dropped. The release's first frame is 3, and 0 keeps every row of the file. The release advises against using anything earlier than 62, and its smoothed columns are not defined there. [frames] |
+| `keep_empty_frames` | `boolean` | `false` |  | Write a row for every frame and individual that the source records, with NaN positions, keypoints and scores where it has none. Unset keeps the converter's default. |
 
 #### `trex_npz`
 

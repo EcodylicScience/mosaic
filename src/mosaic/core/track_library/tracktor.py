@@ -54,7 +54,10 @@ within a file. The smoothed columns (``pos_x_wma``, ``pos_y_wma``,
 The raw table's arena centre (``center_x``, ``center_y``) is not carried either:
 a column of pixels beside ``X`` would be left unscaled by ``scale-to-cm``.
 
-A fly-frame whose position is ``NA`` has no row. ``id`` is the number in ``Fly<n>``.
+A fly-frame whose position is ``NA`` has no row, unless ``keep_empty_frames`` is
+set: then the row is kept from ``first_frame`` on, with NaN ``X`` and ``Y``, and
+its ``time`` and ``stimuli`` are those of its frame. The option adds no frame the
+file lacks. ``id`` is the number in ``Fly<n>``.
 """
 
 from __future__ import annotations
@@ -71,6 +74,7 @@ from pydantic import Field
 from mosaic.core.params import Declared
 from mosaic.core.track_converter import (
     EntryHints,
+    KeepEmptyFrames,
     TrackConverter,
     TrackConvertParams,
     register_track_converter,
@@ -133,8 +137,9 @@ _OUTPUT_COLUMNS: Final = (
 )
 
 _FIRST_FRAME_DESCRIPTION = (
-    "Rows before this frame number are dropped. The release advises against "
-    "using anything earlier than 62, and its smoothed columns are not defined there."
+    "Rows before this frame number are dropped. The release's first frame is 3, "
+    "and 0 keeps every row of the file. The release advises against using "
+    "anything earlier than 62, and its smoothed columns are not defined there."
 )
 
 FloatArray = npt.NDArray[np.float64]
@@ -150,6 +155,17 @@ class TracktorParams(TrackConvertParams):
     first_frame: Annotated[
         int, Field(ge=0), Declared(_FIRST_FRAME_DESCRIPTION, unit="frames")
     ] = 62
+    keep_empty_frames: KeepEmptyFrames = False
+
+    @override
+    def identity_dump(self) -> dict[str, object]:
+        """The hashed params, without ``keep_empty_frames`` at its default.
+
+        A conversion that drops the rows without a position, as the converters
+        did before the field existed, keeps the identity it had. Keeping them
+        enters the identity, because the table has rows the other lacks.
+        """
+        return self.drop_at_default(super().identity_dump(), ("keep_empty_frames",))
 
 
 def _read_corrected(path: Path) -> pd.DataFrame:
@@ -268,16 +284,22 @@ def _assemble(
     corrected: pd.DataFrame,
     corrected_path: Path,
     first_frame: int,
+    keep_empty_frames: bool,
     group: str,
     sequence: str,
     positions_path: Path,
 ) -> pd.DataFrame:
     """The ``mosaic_v1`` table of positions, timed and labeled by the corrected table.
 
+    With *keep_empty_frames*, a row whose position is not finite is kept as NaN
+    ``X`` and ``Y``. Its frame still needs a time.
+
     Raises:
         ValueError: A kept frame is not in *clock*, or has no time.
     """
-    keep = (frame >= first_frame) & np.isfinite(x) & np.isfinite(y)
+    keep = frame >= first_frame
+    if not keep_empty_frames:
+        keep &= np.isfinite(x) & np.isfinite(y)
     frame, fly, x, y = frame[keep], fly[keep], x[keep], y[keep]
     order = np.lexsort((fly, frame))
     frame, fly, x, y = frame[order], fly[order], x[order], y[order]
@@ -372,6 +394,7 @@ class TracktorTsvConverter(_TracktorConverter):
             corrected=table,
             corrected_path=path,
             first_frame=params.first_frame,
+            keep_empty_frames=params.keep_empty_frames,
             group=norm_hint(hints.group) or "",
             sequence=norm_hint(hints.sequence) or self.sequence_from_stem(path.stem),
             positions_path=path,
@@ -431,6 +454,7 @@ class TracktorRawCsvConverter(_TracktorConverter):
             corrected=corrected,
             corrected_path=sibling,
             first_frame=params.first_frame,
+            keep_empty_frames=params.keep_empty_frames,
             group=norm_hint(hints.group) or "",
             sequence=norm_hint(hints.sequence) or self.sequence_from_stem(path.stem),
             positions_path=path,

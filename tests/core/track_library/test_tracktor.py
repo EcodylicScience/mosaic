@@ -75,6 +75,24 @@ def _csv(path: Path, hints: EntryHints = HINTS, **params: object) -> pd.DataFram
     )
 
 
+def _blank_raw_position(path: Path, frame: int, fly: int) -> None:
+    """Write ``NA`` for the position of *fly* at *frame* in the raw table *path*."""
+    prefix = f"{frame}.0,"
+    suffix = f",Fly{fly},"
+    lines = path.read_text(encoding="utf-8").splitlines()
+    for number, line in enumerate(lines):
+        if line.startswith(prefix) and suffix in line:
+            cells = line.split(",")
+            cells[1] = "NA"
+            cells[2] = "NA"
+            lines[number] = ",".join(cells)
+            break
+    else:
+        message = f"{path} has no row for frame {frame} and fly {fly}"
+        raise AssertionError(message)
+    _ = path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
 def _positions(table: pd.DataFrame, fly: int) -> npt.NDArray[np.float64]:
     rows = table[table["id"] == fly]
     return rows[["X", "Y"]].to_numpy(dtype=np.float64)
@@ -99,8 +117,13 @@ def test_the_two_formats_declare_pixels_and_what_their_ids_mean() -> None:
 
 def test_the_params_carry_no_frame_rate() -> None:
     assert not issubclass(TracktorParams, TimedTrackConvertParams)
-    assert set(TracktorParams.model_fields) == {"strict_schema", "first_frame"}
+    assert set(TracktorParams.model_fields) == {
+        "strict_schema",
+        "first_frame",
+        "keep_empty_frames",
+    }
     assert TracktorParams().first_frame == 62
+    assert TracktorParams().keep_empty_frames is False
 
 
 def test_a_negative_first_frame_is_refused() -> None:
@@ -191,6 +214,94 @@ def test_a_row_without_a_position_has_no_row(tmp_path: Path) -> None:
     frame_70 = table[table["frame"] == 70]
     assert sorted(frame_70["id"]) == [1, 2, 4, 5, 6]
     assert len(table) == (recording.frames >= 62).sum() * 6 - 1
+
+
+def _assert_every_row_kept_with_the_missing_one_empty(
+    kept: pd.DataFrame,
+    default: pd.DataFrame,
+    recording: TracktorRecording,
+) -> None:
+    """*kept* holds each ``(frame, id)`` once, with NaN where (70, 3) has no position."""
+    assert len(kept) == (recording.frames >= 62).sum() * 6
+    assert not kept.duplicated(["frame", "id"]).any()
+    missing = kept[(kept["frame"] == 70) & (kept["id"] == 3)]
+    assert len(missing) == 1
+    assert missing["X"].isna().all()
+    assert missing["Y"].isna().all()
+    neighbor = kept[(kept["frame"] == 70) & (kept["id"] == 4)]
+    assert missing["time"].iloc[0] == neighbor["time"].iloc[0]
+    assert missing["stimuli"].iloc[0] == neighbor["stimuli"].iloc[0]
+    others = kept[~((kept["frame"] == 70) & (kept["id"] == 3))]
+    pd.testing.assert_frame_equal(
+        others.reset_index(drop=True), default.reset_index(drop=True)
+    )
+
+
+def test_keep_empty_frames_keeps_a_corrected_row_without_a_position(
+    tmp_path: Path,
+) -> None:
+    recording = _recording(tmp_path, missing_position=(70, 3))
+
+    default = _tsv(recording.tsv)
+    kept = _tsv(recording.tsv, keep_empty_frames=True)
+
+    assert len(default) == len(kept) - 1
+    _assert_every_row_kept_with_the_missing_one_empty(kept, default, recording)
+
+
+def test_keep_empty_frames_keeps_a_raw_row_without_a_position(
+    tmp_path: Path,
+) -> None:
+    recording = _recording(tmp_path)
+    _blank_raw_position(recording.csv, 70, 3)
+
+    default = _csv(recording.csv)
+    kept = _csv(recording.csv, keep_empty_frames=True)
+
+    assert len(default) == len(kept) - 1
+    _assert_every_row_kept_with_the_missing_one_empty(kept, default, recording)
+
+
+def test_keep_empty_frames_does_not_change_a_file_without_a_missing_position(
+    tmp_path: Path,
+) -> None:
+    recording = _recording(tmp_path)
+
+    for convert, path in ((_tsv, recording.tsv), (_csv, recording.csv)):
+        pd.testing.assert_frame_equal(
+            convert(path), convert(path, keep_empty_frames=True)
+        )
+
+
+def test_keep_empty_frames_with_the_first_frame_at_zero_keeps_every_row(
+    tmp_path: Path,
+) -> None:
+    recording = _recording(tmp_path, missing_position=(70, 3))
+    _blank_raw_position(recording.csv, 70, 3)
+
+    for convert, path in ((_tsv, recording.tsv), (_csv, recording.csv)):
+        table = convert(path, first_frame=0, keep_empty_frames=True)
+
+        assert len(table) == len(recording.frames) * 6
+        assert table["frame"].min() == recording.frames.min()
+        assert not table.duplicated(["frame", "id"]).any()
+
+
+def test_keep_empty_frames_still_needs_a_time_for_the_frame(tmp_path: Path) -> None:
+    recording = _recording(tmp_path)
+    lines = recording.tsv.read_text(encoding="utf-8").splitlines()
+    kept = [line for line in lines if not line.startswith("70\t")]
+    _ = recording.tsv.write_text("\n".join(kept) + "\n", encoding="utf-8")
+    for fly in range(1, 7):
+        _blank_raw_position(recording.csv, 70, fly)
+
+    default = _csv(recording.csv)
+    assert 70 not in set(default["frame"])
+    with pytest.raises(
+        ValueError,
+        match=r"has frame 70, which its sibling .* lacks, so the frame has no time",
+    ):
+        _ = _csv(recording.csv, keep_empty_frames=True)
 
 
 def test_smoothed_and_derived_columns_are_not_carried(tmp_path: Path) -> None:
