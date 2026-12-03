@@ -1477,15 +1477,16 @@ CORRECTED_TABLE = ("tracktor_corrected_tsv", "*_tracked_fixed_final.tsv")
 """The format and the glob of a scan that indexes each recording's corrected table."""
 
 
-def _rewritten(path: Path, column: str, separator: str) -> None:
-    """Change *column* of the table at *path*, one no conversion reads, and its mtime.
+def _rewritten(path: Path, column: str, separator: str, value: str = "edited") -> None:
+    """Set *column* of the table at *path* to *value*, and move its mtime.
 
-    The conversions that follow therefore have the same table to write, and the
-    mtime moves by seconds so that the size and mtime check of a digest carried
-    from the last scan cannot mistake the file for unchanged.
+    The column is one no conversion reads unless the caller names one that it
+    does, so the conversions that follow have the same table to write. The mtime
+    moves by seconds so that the size and mtime check of a digest carried from
+    the last scan cannot mistake the file for unchanged.
     """
     table = pd.read_csv(path, sep=separator, dtype=str, keep_default_na=False)
-    table[column] = "edited"
+    table[column] = value
     table.to_csv(path, sep=separator, index=False)
     later = path.stat().st_mtime + 10
     os.utime(path, (later, later))
@@ -1504,10 +1505,11 @@ def _converted_recording(
     *,
     write_tsv: bool = True,
     write_csv: bool = True,
+    params: dict[str, object] | None = None,
 ) -> tuple[Dataset, str]:
     """A dataset that scanned and converted one recording, and its variant."""
     ds, _ = tracktor_dataset(root, *table, write_tsv=write_tsv, write_csv=write_csv)
-    outcome = ds.convert_all_tracks()
+    outcome = ds.convert_all_tracks(params=params)
     assert outcome.failed == 0
     (variant,) = read_tracks_index(ds)["run_id"].unique().tolist()
     return ds, str(variant)
@@ -1571,6 +1573,34 @@ class TestACompanionFileIsPartOfItsSource:
         assert (outcome.converted, outcome.current, outcome.failed) == (1, 0, 0)
         assert read_tracks_index(ds)["run_id"].unique().tolist() == [variant]
         pd.testing.assert_frame_equal(ds.load_tracks("", TRACKTOR_STEM), before)
+
+    def test_a_changed_raw_center_makes_the_conversion_that_carries_it_stale(
+        self, tmp_path: Path
+    ) -> None:
+        carrying: dict[str, object] = {
+            "carry": [{"column": "center_x"}, {"column": "center_y"}]
+        }
+        ds, variant = _converted_recording(
+            tmp_path / "ds", CORRECTED_TABLE, params=carrying
+        )
+        before = ds.load_tracks("", TRACKTOR_STEM)
+        assert (before["arena_center_x"] == 85.0).all()
+        assert (before["arena_center_y"] == 88.0).all()
+
+        _rewritten(
+            ds.base_dir / "raw" / f"{TRACKTOR_STEM}_tracked.csv", "center_x", ",", "90"
+        )
+        _scanned_again(ds, CORRECTED_TABLE)
+
+        outcome = ds.convert_all_tracks(params=carrying)
+        assert (outcome.converted, outcome.current, outcome.failed) == (1, 0, 0)
+        assert read_tracks_index(ds)["run_id"].unique().tolist() == [variant]
+        after = ds.load_tracks("", TRACKTOR_STEM)
+        assert (after["arena_center_x"] == 90.0).all()
+        assert (after["arena_center_y"] == 88.0).all()
+        pd.testing.assert_frame_equal(
+            after.drop(columns="arena_center_x"), before.drop(columns="arena_center_x")
+        )
 
     def test_a_companion_that_disappears_makes_the_raw_conversion_stale(
         self, tmp_path: Path

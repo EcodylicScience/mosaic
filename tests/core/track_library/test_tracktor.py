@@ -483,6 +483,9 @@ CARRIED_LABELS = [
     for column, rule in CARRIED_COLUMNS.items()
     if rule.read_from == "corrected" and rule.kind == "label"
 ]
+CARRIED_CENTERS = [
+    column for column, rule in CARRIED_COLUMNS.items() if rule.read_from == "raw"
+]
 SMOOTHED = ["pos_x_wma", "pos_y_wma", "travelled_dist_diff", "angle_diff_based"]
 
 
@@ -513,6 +516,7 @@ def _drop_column(path: Path, column: str) -> None:
 def test_every_carried_column_is_covered_by_a_case() -> None:
     assert {"seconds_diff", *SMOOTHED} <= set(CARRIED_NUMBERS)
     assert {"age", "N"} <= set(CARRIED_LABELS)
+    assert set(CARRIED_CENTERS) == {"center_x", "center_y"}
 
 
 @pytest.mark.parametrize("column", CARRIED_NUMBERS)
@@ -846,6 +850,248 @@ def test_the_raw_format_refuses_a_carried_column() -> None:
         ),
     ):
         _ = TracktorRawParams.from_overrides({"carry": _carry("age")})
+
+
+# --- the arena center, read from the raw table ----------------------------------
+
+CENTER_VALUES = {"center_x": 85.0, "center_y": 88.0}
+"""What the helper's raw table records on every row, by source column."""
+
+
+def _rewrite_raw_centers(path: Path, column: str, values: list[str]) -> None:
+    """Replace *column* of the raw table *path*, row by row, cycling through *values*."""
+    table = pd.read_csv(path, dtype=str, keep_default_na=False)
+    table[column] = [values[row % len(values)] for row in range(len(table))]
+    _ = table.to_csv(path, index=False)
+
+
+def _carry_centers(path: Path, *columns: str) -> pd.DataFrame:
+    return _tsv(path, first_frame=0, carry=_carry(*columns))
+
+
+@pytest.mark.parametrize("column", CARRIED_CENTERS)
+def test_a_center_is_the_raw_tables_one_value_on_every_row_as_float64(
+    tmp_path: Path, column: str
+) -> None:
+    recording = _recording(tmp_path)
+    written = CARRIED_COLUMNS[column].written_as
+
+    table = _carry_centers(recording.tsv, column)
+
+    assert written == f"arena_{column}"
+    assert table[written].dtype == np.float64
+    assert len(table) == len(recording.frames) * 6
+    assert (table[written] == CENTER_VALUES[column]).all()
+    assert column not in table.columns
+
+
+def test_both_centers_are_written_in_the_order_of_carry(tmp_path: Path) -> None:
+    recording = _recording(tmp_path)
+    default = list(_tsv(recording.tsv).columns)
+
+    table = _tsv(recording.tsv, carry=_carry("center_y", "age", "center_x"))
+
+    assert list(table.columns) == [*default, "arena_center_y", "age", "arena_center_x"]
+    assert (table["arena_center_x"] == 85.0).all()
+    assert (table["arena_center_y"] == 88.0).all()
+
+
+def test_a_center_is_written_on_the_rows_a_kept_position_less_row_adds(
+    tmp_path: Path,
+) -> None:
+    recording = _recording(tmp_path, missing_position=(70, 2))
+
+    table = _tsv(recording.tsv, keep_empty_frames=True, carry=_carry("center_x"))
+
+    assert len(table) == (len(recording.frames) - (62 - 3)) * 6
+    assert (table["arena_center_x"] == 85.0).all()
+
+
+def test_a_center_with_no_row_to_follow_is_an_empty_column(tmp_path: Path) -> None:
+    recording = _recording(tmp_path)
+
+    table = _tsv(recording.tsv, first_frame=10_000, carry=_carry("center_x"))
+
+    assert len(table) == 0
+    assert "arena_center_x" in table.columns
+
+
+def test_a_center_renamed_to_another_length_name_is_accepted(tmp_path: Path) -> None:
+    recording = _recording(tmp_path)
+
+    table = _tsv(
+        recording.tsv,
+        carry=[{"column": "center_x", "name": "bbox_center_x"}],
+    )
+
+    assert "arena_center_x" not in table.columns
+    assert (table["bbox_center_x"] == 85.0).all()
+
+
+def test_a_center_renamed_to_a_name_scale_to_cm_leaves_alone_is_refused() -> None:
+    with pytest.raises(
+        ValidationError,
+        match="which scale-to-cm does not scale, and a length must be written",
+    ):
+        _ = TracktorParams.from_overrides(
+            {"carry": [{"column": "center_x", "name": "arena_origin"}]}
+        )
+
+
+def test_a_center_without_its_raw_table_is_refused_naming_it(tmp_path: Path) -> None:
+    recording = _recording(tmp_path)
+    recording.csv.unlink()
+
+    assert len(_tsv(recording.tsv)) > 0
+    with pytest.raises(ValueError, match="which is read from the raw table") as raised:
+        _ = _carry_centers(recording.tsv, "center_x")
+
+    message = str(raised.value)
+    assert str(recording.csv) in message
+    assert "center_x" in message
+    assert "absent" in message
+
+
+def test_a_center_of_a_name_without_the_corrected_ending_is_refused_naming_the_rule(
+    tmp_path: Path,
+) -> None:
+    recording = _recording(tmp_path)
+    renamed = recording.tsv.with_name("corrected.rev3")
+    _ = recording.tsv.rename(renamed)
+
+    assert len(_tsv(renamed)) > 0
+    with pytest.raises(ValueError, match="which is read from the raw table") as raised:
+        _ = _carry_centers(renamed, "center_y")
+
+    message = str(raised.value)
+    assert str(renamed) in message
+    assert "center_y" in message
+    assert f"ends in {CORRECTED_SUFFIX}" in message
+    assert "This file's name does not" in message
+
+
+@pytest.mark.parametrize("column", CARRIED_CENTERS)
+def test_a_center_that_changes_on_one_row_is_refused_naming_the_raw_table(
+    tmp_path: Path, column: str
+) -> None:
+    recording = _recording(tmp_path)
+    table = pd.read_csv(recording.csv, dtype=str, keep_default_na=False)
+    table.loc[len(table) // 2, column] = "86"
+    _ = table.to_csv(recording.csv, index=False)
+
+    assert len(_tsv(recording.tsv)) > 0
+    with pytest.raises(ValueError, match="must be one finite value") as raised:
+        _ = _carry_centers(recording.tsv, column)
+
+    message = str(raised.value)
+    assert str(recording.csv) in message
+    assert f"{column} holds {sorted([CENTER_VALUES[column], 86.0])}" in message
+
+
+def test_the_other_center_is_not_checked_when_it_is_not_asked(tmp_path: Path) -> None:
+    recording = _recording(tmp_path)
+    _rewrite_raw_centers(recording.csv, "center_y", ["88", "89"])
+
+    table = _carry_centers(recording.tsv, "center_x")
+
+    assert (table["arena_center_x"] == 85.0).all()
+
+
+@pytest.mark.parametrize("column", CARRIED_CENTERS)
+def test_a_nan_center_is_refused_naming_the_raw_table(
+    tmp_path: Path, column: str
+) -> None:
+    recording = _recording(tmp_path)
+    table = pd.read_csv(recording.csv, dtype=str, keep_default_na=False)
+    table.loc[3, column] = "NA"
+    _ = table.to_csv(recording.csv, index=False)
+
+    with pytest.raises(ValueError, match="must be one finite value") as raised:
+        _ = _carry_centers(recording.tsv, column)
+
+    message = str(raised.value)
+    assert str(recording.csv) in message
+    assert f"{column} holds [{CENTER_VALUES[column]}, nan]" in message
+
+
+def test_a_center_that_is_nan_throughout_is_refused(tmp_path: Path) -> None:
+    recording = _recording(tmp_path)
+    _rewrite_raw_centers(recording.csv, "center_x", ["NA"])
+
+    with pytest.raises(ValueError, match="must be one finite value") as raised:
+        _ = _carry_centers(recording.tsv, "center_x")
+
+    assert "center_x holds [nan]" in str(raised.value)
+
+
+def test_an_infinite_center_is_refused(tmp_path: Path) -> None:
+    recording = _recording(tmp_path)
+    _rewrite_raw_centers(recording.csv, "center_x", ["inf"])
+
+    with pytest.raises(ValueError, match="must be one finite value") as raised:
+        _ = _carry_centers(recording.tsv, "center_x")
+
+    assert "center_x holds [inf]" in str(raised.value)
+
+
+def test_a_raw_table_without_the_center_columns_is_refused_naming_them(
+    tmp_path: Path,
+) -> None:
+    recording = _recording(tmp_path)
+    table = pd.read_csv(recording.csv, dtype=str, keep_default_na=False)
+    _ = table.drop(columns=["center_y"]).to_csv(recording.csv, index=False)
+
+    assert len(_carry_centers(recording.tsv, "center_x")) > 0
+    with pytest.raises(ValueError, match="has no column 'center_y'") as raised:
+        _ = _carry_centers(recording.tsv, "center_y")
+
+    message = str(raised.value)
+    assert str(recording.csv) in message
+    assert "which carry asks for" in message
+
+
+def test_a_raw_table_with_no_rows_holds_no_center(tmp_path: Path) -> None:
+    recording = _recording(tmp_path)
+    table = pd.read_csv(recording.csv, dtype=str, keep_default_na=False)
+    _ = table.iloc[0:0].to_csv(recording.csv, index=False)
+
+    with pytest.raises(ValueError, match="center_x holds \\[\\]") as raised:
+        _ = _carry_centers(recording.tsv, "center_x")
+
+    assert str(recording.csv) in str(raised.value)
+
+
+def test_a_center_is_read_only_when_it_is_asked_for(tmp_path: Path) -> None:
+    recording = _recording(tmp_path)
+    recording.csv.write_text("garbage\n", encoding="utf-8")
+
+    table = _tsv(recording.tsv, carry=_carry("age"))
+
+    assert len(table) > 0
+
+
+def test_the_corrected_columns_are_read_beside_a_center(tmp_path: Path) -> None:
+    recording = _recording(tmp_path)
+
+    table = _tsv(
+        recording.tsv,
+        first_frame=0,
+        carry=_carry("pos_x_wma", "center_x", "age", "center_y"),
+    )
+
+    np.testing.assert_array_equal(
+        table["pos_x_wma"].to_numpy(dtype=np.float64),
+        _file_numbers(recording.tsv, "pos_x_wma"),
+    )
+    assert set(table["age"]) == _file_texts(recording.tsv, "age")
+    assert (table["arena_center_x"] == 85.0).all()
+    assert (table["arena_center_y"] == 88.0).all()
+
+
+def test_a_center_is_scaled_by_scale_to_cm_with_the_other_lengths() -> None:
+    names = [CARRIED_COLUMNS[column].written_as for column in CARRIED_CENTERS]
+
+    assert scalable_columns(names) == names
 
 
 # --- the raw table -------------------------------------------------------------

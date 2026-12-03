@@ -51,24 +51,31 @@ the pulses from the column. ``strain``, ``sex``, ``n_inds``, ``place`` and
 ``prefix`` are the recording's labels, constant text columns that must agree
 within a file.
 
-``carry`` adds columns of the corrected table, each as a recorded value that the
+``carry`` adds columns that the files record, each as a recorded value that the
 converter reads and computes nothing from. :data:`CARRIED_COLUMNS` is the closed
 table: ``seconds_diff`` (seconds), ``pos_x_wma``, ``pos_y_wma`` and
 ``travelled_dist_diff`` (lengths in pixels), ``angle_diff_based`` (an angle in
-radians) and the labels ``age`` and ``N``. A numeric column is float64 with ``NA``
-as NaN, so a smoothed column is NaN before frame 62, and it follows the rows that
-``X`` and ``Y`` keep. A label is the one text value of the file. A column is
-written under its own name, or under ``name``, in the order of ``carry``. A
-length must be written under a name that ``scale-to-cm`` scales, and any other
-column under a name it leaves alone, so no length stays in pixels beside scaled
-ones. A name that a standard column, a derived quantity, a column written here
-or another entry already takes is refused, and so is a column the file lacks. A
+radians) and the labels ``age`` and ``N`` come from the corrected table, and
+``center_x`` and ``center_y`` (lengths in pixels) from the raw table. A numeric
+column is float64 with ``NA`` as NaN, so a smoothed column is NaN before frame 62,
+and it follows the rows that ``X`` and ``Y`` keep. A label is the one text value of
+the file. A column is written under its own name, or under ``name``, in the order of
+``carry``. A length must be written under a name that ``scale-to-cm`` scales, and
+any other column under a name it leaves alone, so no length stays in pixels beside
+scaled ones. A name that a standard column, a derived quantity, a column written
+here or another entry already takes is refused, and so is a column the file lacks. A
 column is read only when asked, so a file without the smoothed columns converts as
-before. ``tracktor_raw_csv`` refuses ``carry``: its ids swap between animals, so
-the per-fly columns of the corrected table do not follow its rows.
+before. ``tracktor_raw_csv`` refuses ``carry``: its ids swap between animals, so the
+per-fly columns of the corrected table do not follow its rows.
 
-The raw table's arena center (``center_x``, ``center_y``) is not carried: a column
-of pixels beside ``X`` would be left unscaled by ``scale-to-cm``.
+**The arena center** is the raw table's. It is written as ``arena_center_x`` and
+``arena_center_y``, because ``egocentric-crop`` writes a ``center_x`` of its own
+meaning, and it is a length that ``scale-to-cm`` scales. Each holds one finite value
+on every row of the raw table, which is written on every row of the output, and
+the conversion of a file whose center varies, is NaN or lacks its column is refused
+naming the raw table. The raw table is the companion that ``companion_files`` lists,
+so a file whose name does not end in ``_tracked_fixed_final.tsv`` has none and is
+refused.
 
 A fly-frame whose position is ``NA`` has no row, unless ``keep_empty_frames`` is
 set: then the row is kept from ``first_frame`` on, with NaN ``X`` and ``Y``, and
@@ -203,6 +210,8 @@ CARRIED_COLUMNS: Final[Mapping[str, CarriedColumnRule]] = MappingProxyType(
         "angle_diff_based": CarriedColumnRule("corrected", "angle", "angle_diff_based"),
         "age": CarriedColumnRule("corrected", "label", "age"),
         "N": CarriedColumnRule("corrected", "label", "N"),
+        "center_x": CarriedColumnRule("raw", "length", "arena_center_x"),
+        "center_y": CarriedColumnRule("raw", "length", "arena_center_y"),
     }
 )
 """The columns that ``carry`` may name, by source column.
@@ -220,7 +229,8 @@ _KIND_PHRASE: Final[Mapping[str, str]] = MappingProxyType(
 )
 
 _CARRY_COLUMN_DESCRIPTION = (
-    "The source column to carry, one of the carried columns of the corrected table."
+    "The source column to carry, one of the carried columns of the corrected "
+    "table or of the raw table beside it."
 )
 _CARRY_NAME_DESCRIPTION = (
     "The column's name in the output table. Leave it unset to keep the source's "
@@ -327,12 +337,14 @@ class Carry(DeclaredModel):
 
 
 _CARRY_DESCRIPTION = (
-    "Columns of the corrected table to write into the table, each a source "
-    "column and the name it is written under. The source column is one of "
-    f"{', '.join(CARRIED_COLUMNS)}. A numeric column is float64 with NA as NaN, "
-    "and a label is the file's one text value. The output columns follow this "
-    "order. tracktor_raw_csv refuses it, because its ids swap between animals and "
-    "the corrected table's per-fly columns do not follow its rows."
+    "Columns of the corrected table, and of the raw table beside it for the "
+    "arena center, to write into the table, each a source column and the name it "
+    f"is written under. The source column is one of {', '.join(CARRIED_COLUMNS)}. "
+    "A numeric column is float64 with NA as NaN, a label is the file's one text "
+    "value, and the arena center must be one finite value through the raw table. "
+    "The output columns follow this order. tracktor_raw_csv refuses it, because "
+    "its ids swap between animals and the corrected table's per-fly columns do not "
+    "follow its rows."
 )
 
 
@@ -416,16 +428,26 @@ class TracktorRawParams(TracktorParams):
         return value
 
 
-def _columns_lacking(path: Path, columns: Sequence[str]) -> list[str]:
-    """The *columns* that the header of the table *path* does not hold.
+def _read_failure(
+    path: Path,
+    carried: Sequence[str],
+    separator: str,
+    table: str,
+    error: ValueError,
+) -> ValueError:
+    """The refusal for a table *path* that a read of its columns failed on.
 
-    Empty when the header cannot be read, which the caller's own read reports.
+    It names the first column of *carried* that the header lacks, and otherwise
+    says the file is not *table*.
     """
     try:
-        header = set(pd.read_csv(path, sep="\t", nrows=0).columns)
+        header = set(pd.read_csv(path, sep=separator, nrows=0).columns)
     except ValueError:
-        return []
-    return [name for name in columns if name not in header]
+        header = None
+    lacking = [] if header is None else [name for name in carried if name not in header]
+    if lacking:
+        return ValueError(f"{path} has no column {lacking[0]!r}, which carry asks for")
+    return ValueError(f"{path} is not {table}: {error}")
 
 
 def _read_corrected(path: Path, carried: Sequence[str] = ()) -> pd.DataFrame:
@@ -454,12 +476,51 @@ def _read_corrected(path: Path, carried: Sequence[str] = ()) -> pd.DataFrame:
             na_values={name: ["NA"] for name in (*_NUMERIC_COLUMNS, *numbers)},
         )
     except ValueError as error:
-        lacking = _columns_lacking(path, carried)
-        if lacking:
-            message = f"{path} has no column {lacking[0]!r}, which carry asks for"
-            raise ValueError(message) from error
-        message = f"{path} is not a corrected Tracktor table: {error}"
-        raise ValueError(message) from error
+        refusal = _read_failure(
+            path, carried, "\t", "a corrected Tracktor table", error
+        )
+        raise refusal from error
+
+
+def _read_centers(path: Path, columns: Sequence[str]) -> dict[str, float]:
+    """The arena center values that the raw table *path* records, by column.
+
+    Each of *columns* must hold one finite value on every row of the table.
+
+    Raises:
+        ValueError: The file is not a raw table, lacks a column of *columns*, or a
+            column takes more than one value, holds a value that is not finite, or
+            has no row. The message names the file, the column and up to three of
+            its values.
+    """
+    try:
+        table = pd.read_csv(path, usecols=list(columns), dtype=float)
+    except ValueError as error:
+        refusal = _read_failure(path, columns, ",", "a raw Tracktor table", error)
+        raise refusal from error
+    centers: dict[str, float] = {}
+    for column in columns:
+        distinct = np.unique(table[column].to_numpy(dtype=np.float64))
+        if len(distinct) != 1 or not np.isfinite(distinct[0]):
+            shown = [float(value) for value in distinct[:3]]
+            message = (
+                f"{path}: {column} holds {shown}, and the arena center must be one "
+                "finite value on every row of the raw table"
+            )
+            raise ValueError(message)
+        centers[column] = float(distinct[0])
+    return centers
+
+
+def _carried_from(
+    carry: Sequence[Carry], read_from: Literal["corrected", "raw"]
+) -> list[str]:
+    """The source columns of *carry* that are read from the table *read_from*."""
+    return [
+        entry.column
+        for entry in carry
+        if CARRIED_COLUMNS[entry.column].read_from == read_from
+    ]
 
 
 def _frame_numbers(values: FloatArray, path: Path) -> IntArray:
@@ -663,16 +724,67 @@ class TracktorTsvConverter(_TracktorConverter[TracktorParams]):
     def companion_files(self, path: Path) -> tuple[Path, ...]:
         """The raw table beside *path*, when it is a file.
 
-        Listed whatever the params, because a scan has none: a changed raw table
-        marks a conversion stale even when the conversion carries no value from it.
+        Listed whatever the params, because a scan has none. A conversion that
+        carries the arena center reads it, and one that does not is still marked
+        stale by a change.
         """
         sibling = raw_sibling(path)
         return (sibling,) if sibling is not None and sibling.is_file() else ()
 
+    def _raw_table(self, path: Path, column: str) -> Path:
+        """The raw table that *column* of the corrected table *path* is read from.
+
+        Raises:
+            ValueError: *path* has no raw table among its companions. The message
+                names *column* and the file it is read from, or the suffix rule
+                when the name of *path* gives none.
+        """
+        companions = self.companion_files(path)
+        if companions:
+            (raw,) = companions
+            return raw
+        sibling = raw_sibling(path)
+        if sibling is None:
+            message = (
+                f"{path}: carry asks for {column!r}, which is read from the raw "
+                f"table, and the name of a corrected table ends in "
+                f"{CORRECTED_SUFFIX}, which names the raw table beside it. This "
+                "file's name does not"
+            )
+        else:
+            message = (
+                f"{path}: carry asks for {column!r}, which is read from the raw "
+                f"table {sibling}, and that file is absent"
+            )
+        raise ValueError(message)
+
     def convert(
         self, path: Path, params: TracktorParams, hints: EntryHints
     ) -> pd.DataFrame:
-        table = _read_corrected(path, [entry.column for entry in params.carry])
+        """Convert the corrected table *path*, carrying the columns of ``params.carry``.
+
+        Raises:
+            ValueError: The file is not a corrected table, a carried column is
+                missing or a label takes more than one value, or the arena center is
+                asked for and the raw table is absent, lacks the column or does not
+                hold one finite value.
+        """
+        from_corrected = _carried_from(params.carry, "corrected")
+        from_raw = _carried_from(params.carry, "raw")
+        table = _read_corrected(path, from_corrected)
+        numbers = {
+            column: table[column].to_numpy(dtype=np.float64)
+            for column in from_corrected
+            if CARRIED_COLUMNS[column].kind != "label"
+        }
+        if from_raw:
+            centers = _read_centers(self._raw_table(path, from_raw[0]), from_raw)
+            numbers.update(
+                {
+                    column: np.full(len(table), value, dtype=np.float64)
+                    for column, value in centers.items()
+                }
+            )
         return _assemble(
             frame=_frame_numbers(table["frame"].to_numpy(dtype=np.float64), path),
             fly=_fly_numbers(table["id"], path),
@@ -684,11 +796,7 @@ class TracktorTsvConverter(_TracktorConverter[TracktorParams]):
             first_frame=params.first_frame,
             keep_empty_frames=params.keep_empty_frames,
             carry=params.carry,
-            numbers={
-                entry.column: table[entry.column].to_numpy(dtype=np.float64)
-                for entry in params.carry
-                if CARRIED_COLUMNS[entry.column].kind != "label"
-            },
+            numbers=numbers,
             group=norm_hint(hints.group) or "",
             sequence=norm_hint(hints.sequence) or self.sequence_from_stem(path.stem),
             positions_path=path,
