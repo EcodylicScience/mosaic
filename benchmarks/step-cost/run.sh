@@ -5,7 +5,8 @@
 #
 # WORK holds the datasets (several GB at the default size) and OUT the results.
 # Sections run in the order given; the default runs all but profile:
-#   build        write ENTRIES synthetic track files and convert them (base)
+#   build        write ENTRIES synthetic track files, the group of each named by its
+#                directory, and convert them (base)
 #   cold         speed-angvel cold at four worker settings, the build and
 #                apply seconds of the process run, then cached in thread and
 #                in process mode
@@ -21,6 +22,10 @@
 #   pairfilter   convert, heading, pair-position, nearest-neighbor and a
 #                temporal-stack step over the pair rows, read through the
 #                nearest-neighbor pair filter, timed as in widening
+#   overlap      convert and a speed-angvel step smoothed over five frames and
+#                run with an overlap of 30 frames, over the sequences of each
+#                group numbered on one frame axis (continuous.py), timed as in
+#                widening
 #   request      the six-step recipe cold and cached, one process per step,
 #                and the start-up and import times
 #   settle       one `pipeline settle` process per cached step (after request)
@@ -37,7 +42,7 @@
 set -u
 
 if [ $# -lt 2 ]; then
-    sed -n '2,36p' "$0"
+    sed -n '2,41p' "$0"
     exit 2
 fi
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -51,7 +56,7 @@ ENTRIES="${ENTRIES:-160}"
 WORKERS="${WORKERS:-8}"
 RECIPES="$here/recipes"
 if [ $# -eq 0 ]; then
-    set -- build cold pipes widening pairfilter request settle wide micro \
+    set -- build cold pipes widening pairfilter overlap request settle wide micro \
         fingerprint
 fi
 
@@ -79,7 +84,8 @@ section_build() {
     "$PY" "$here/make_raw.py" "$WORK/raw" "$ENTRIES"
     "$PY" -m mosaic init "$WORK/base" > /dev/null
     "$PY" -m mosaic sources add -m "$WORK/base/dataset.yaml" --kind tracks \
-        --path "$WORK/raw" --patterns '*.toml' --src-format synthetic > /dev/null
+        --path "$WORK/raw" --patterns '*.toml' --src-format synthetic \
+        --group-path-pattern '^(g[0-9]+)/' > /dev/null
     "$PY" -m mosaic scan -m "$WORK/base/dataset.yaml" --kind tracks > /dev/null
     timed "convert-tracks cold, thread $WORKERS" "$PY" -m mosaic pipeline run \
         -m "$WORK/base/dataset.yaml" --recipe "@$RECIPES/convert.json" \
@@ -124,16 +130,18 @@ section_pipes() {
     return "$status"
 }
 
-# Run every step of RECIPES/NAME.json but the last once, then time the last cold
-# in serial, thread and process mode, each from a fresh copy, cached in thread
-# and process mode, and cold in process mode again counting its pipes.
+# Run every step of RECIPES/NAME.json but the last once over a copy of SOURCE
+# (default base), then time the last cold in serial, thread and process mode, each
+# from a fresh copy, cached in thread and process mode, and cold in process mode
+# again counting its pipes.
 measure_last_step() {
-    local recipe="$RECIPES/$1.json" label="$1" name workers mode setting status prefix
+    local recipe="$RECIPES/$1.json" label="$1" source="${2:-base}"
+    local name workers mode setting status prefix
     prefix="$("$PY" -c 'import json, pathlib, sys
 recipe = json.loads(pathlib.Path(sys.argv[1]).read_text())
 recipe["steps"] = recipe["steps"][:-1]
 print(json.dumps(recipe))' "$recipe")"
-    fresh "${label}_base"
+    fresh_from "$source" "${label}_base"
     timed "$label base, steps before stack, thread $WORKERS" "$PY" -m mosaic pipeline run \
         -m "$WORK/${label}_base/dataset.yaml" --recipe "$prefix" \
         --workers "$WORKERS" --parallel-mode thread
@@ -170,6 +178,12 @@ section_widening() {
 
 section_pairfilter() {
     measure_last_step pairfilter
+}
+
+section_overlap() {
+    fresh_from base continuous_base
+    "$PY" "$here/continuous.py" "$WORK/continuous_base"
+    measure_last_step overlap continuous_base
 }
 
 section_request() {

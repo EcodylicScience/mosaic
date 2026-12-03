@@ -1,0 +1,31 @@
+{
+ "schema_version": 1,
+ "name": "step-cost overlapped speed-angvel",
+ "steps": [
+  {
+   "id": "convert",
+   "type": "op",
+   "kind": "convert-tracks",
+   "params": {
+    "source_format": "synthetic"
+   }
+  },
+  {
+   "id": "speed",
+   "type": "feature",
+   "feature": "speed-angvel",
+   "inputs": [
+    "tracks"
+   ],
+   "tracks": {
+    "step": "convert"
+   },
+   "params": {
+    "smooth_window": 5
+   },
+   "run": {
+    "overlap_frames": 30
+   }
+  }
+ ]
+}

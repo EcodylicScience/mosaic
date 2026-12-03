@@ -13,20 +13,21 @@ results. Run it on an idle machine, under `heavy` where installed. The
 sections and the environment variables (`PY`, `ENTRIES`, `WORKERS`) are listed
 at the top of `run.sh`.
 
-| File             | Role                                                                                                                                                                                                                                                     |
-| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `run.sh`         | builds the dataset and runs each section                                                                                                                                                                                                                 |
-| `make_raw.py`    | writes the synthetic track files: 9,000 frames, 4 individuals, 5 keypoints, 36,000 rows per entry                                                                                                                                                        |
-| `recipes/`       | convert; convert and `speed-angvel`; six steps; 61 steps (`speed-angvel` at `step_size` 1 to 60); widening (`temporal-stack` over `pair-position` and `speed-angvel`); pair filter (the same over `pair-position` alone, filtered by `nearest-neighbor`) |
-| `timed.py`       | runs one command, samples its process tree's CPU, appends its wall to `OUT/results.tsv`                                                                                                                                                                  |
-| `summary.py`     | prints `results.tsv`, the target figures, the CPU of the process workers, their build and apply seconds, the pipe bytes per entry and the spawn bytes per worker                                                                                         |
-| `pipes.py`       | runs one `mosaic` command and counts the bytes it sends to its worker processes and receives from them, and the bytes each worker is sent at its spawn, in `OUT/pipes.tsv`                                                                               |
-| `builds.py`      | the build seconds and apply seconds of a dataset's feature runs, from their run-logs                                                                                                                                                                     |
-| `micro.py`       | per-entry operations timed alone                                                                                                                                                                                                                         |
-| `stacksample.py` | wall-clock stack samples of every thread of one `mosaic` command                                                                                                                                                                                         |
-| `cli_run.py`     | runs the `mosaic` CLI in-process for `pipes.py` and `stacksample.py`, with its exit status and wall                                                                                                                                                      |
-| `pstat.py`       | the costliest functions of a cProfile file                                                                                                                                                                                                               |
-| `fingerprint.py` | hashes of a dataset's outputs and index rows                                                                                                                                                                                                             |
+| File             | Role                                                                                                                                                                                                                                                                                                                                        |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `run.sh`         | builds the dataset and runs each section                                                                                                                                                                                                                                                                                                    |
+| `make_raw.py`    | writes the synthetic track files, each file in a directory that names its group: 9,000 frames, 4 individuals, 5 keypoints, 36,000 rows per entry                                                                                                                                                                                            |
+| `continuous.py`  | numbers each group's converted sequences on one frame axis, for the overlap recipe                                                                                                                                                                                                                                                          |
+| `recipes/`       | convert; convert and `speed-angvel`; six steps; 61 steps (`speed-angvel` at `step_size` 1 to 60); widening (`temporal-stack` over `pair-position` and `speed-angvel`); pair filter (the same over `pair-position` alone, filtered by `nearest-neighbor`); overlap (`speed-angvel` smoothed over 5 frames, run with an overlap of 30 frames) |
+| `timed.py`       | runs one command, samples its process tree's CPU, appends its wall to `OUT/results.tsv`                                                                                                                                                                                                                                                     |
+| `summary.py`     | prints `results.tsv`, the target figures, the CPU of the process workers, their build and apply seconds, the pipe bytes per entry and the spawn bytes per worker                                                                                                                                                                            |
+| `pipes.py`       | runs one `mosaic` command and counts the bytes it sends to its worker processes and receives from them, and the bytes each worker is sent at its spawn, in `OUT/pipes.tsv`                                                                                                                                                                  |
+| `builds.py`      | the build seconds and apply seconds of a dataset's feature runs, from their run-logs                                                                                                                                                                                                                                                        |
+| `micro.py`       | per-entry operations timed alone                                                                                                                                                                                                                                                                                                            |
+| `stacksample.py` | wall-clock stack samples of every thread of one `mosaic` command                                                                                                                                                                                                                                                                            |
+| `cli_run.py`     | runs the `mosaic` CLI in-process for `pipes.py` and `stacksample.py`, with its exit status and wall                                                                                                                                                                                                                                         |
+| `pstat.py`       | the costliest functions of a cProfile file                                                                                                                                                                                                                                                                                                  |
+| `fingerprint.py` | hashes of a dataset's outputs and index rows                                                                                                                                                                                                                                                                                                |
 
 A change that must keep run ids and outputs runs the bench before and after over
 the same `WORK` path and compares the `fingerprint-*.txt` files.
@@ -585,3 +586,105 @@ byte-identical to one another. So are the fingerprints of the 27 datasets that
 `pair-filter` case among them), run on a second Linux machine at `1a9e636f` with
 the test of the commit that adds this section, and at that commit: 396 lines,
 every one equal.
+
+### Overlap loads in the workers, before and after
+
+A `speed-angvel` step run with `overlap_frames` 30 reads, for each entry, the 30
+frames that the entry's neighboring entries hold on either side of it, computes
+over the entry and that context, and trims the result to the entry's own frames.
+Its worker now reads the entry's table, reads its neighboring entries' tables
+and windows and concatenates them, where the parent did before. The recipe
+(`recipes/overlap.json`) is `convert` and `speed-angvel` smoothed over 5 frames.
+The sequences of each group have to follow one another on one frame axis for an
+overlapped run to accept them, and the bench's converted sequences each count
+from frame 0. The `build` section now names each entry's group from its
+directory, and the `overlap` section copies the converted dataset, numbers each
+group's sequences on one axis (`continuous.py`: each table's `frame` shifted by
+the frames before it in its group, its `time` by that shift over the frame rate,
+the `frame_min` and `frame_max` cells of the tracks index measured again, the
+four groups declared continuous) and runs the step from that copy. The `convert`
+step stays a cache hit over the renumbered tables, and the step's tracks keep
+their shifted frames. Each of the four groups holds 40 sequences, so 152 of the
+160 entries have a neighboring entry on both sides and 8 on one side. Each cold
+run of the step starts from a fresh copy of the dataset after `convert`.
+Measured before (at `aa61cc63`) and after (at the commit that adds the `overlap`
+section) on a Linux host, the host of the multi-input section, in containers of
+the image `mosaic-agent:gpu-cu130-main-2c40cfa6` with `--cpuset-cpus 16-25`,
+over one `WORK` path, 160 entries, 8 workers, in two pairs: before then after,
+then after then before. The sections above ran over entries without a group, so
+a run of this `build` gives different entry names, entry order and fingerprints
+from theirs. Their before and after comparisons stand, because both sides ran
+the same script.
+
+The serial cold walls of the before runs, 14.81 and 14.95 s, are 0.76 and 0.90 s
+above those of the after runs, 14.05 s in both pairs. The thread-8 wall rises
+after the change in both orders, so the order of the runs does not cause it.
+No cached run is out of line: the sixteen are 5.88 to 5.99 s. The first
+`convert` of each run took 172 to 189 s and is not a figure of this section.
+
+The host (28 logical CPUs, the containers pinned to the ten of 16 to 25) ran
+536 to 542 processes and was otherwise idle. Its load average at the start of
+the runs was 1.51 for the first before run, which followed an eight-entry run of
+the section, and 2.46 for the first after run, and 2.39 and 1.97 for the second
+pair, whose figures are in brackets. The load averages trail the bench's own
+runs and show no other work.
+
+| Figure                                                | Before                      | After                       |
+| ----------------------------------------------------- | --------------------------- | --------------------------- |
+| step cold, serial (s)                                 | 14.81 (14.95)               | 14.05 (14.05)               |
+| step cold, thread 8 (s)                               | 10.88 (10.65)               | 13.39 (13.70)               |
+| step cold, process 8 (s)                              | 13.55 (13.36)               | 12.62 (12.36)               |
+| step cold, process 8, counting its pipes (s)          | 12.93 (13.15)               | 11.86 (12.01)               |
+| the same recipe cached, thread 8, shorter of two (s)  | 5.91 (5.89)                 | 5.97 (5.91)                 |
+| the same recipe cached, process 8, shorter of two (s) | 5.90 (5.90)                 | 5.88 (5.89)                 |
+| parent cost per entry, cold thread 8 (ms)             | 31.1 (29.8)                 | 46.4 (48.7)                 |
+| parent cost per entry, cold process 8 (ms)            | 47.8 (46.6)                 | 42.1 (40.4)                 |
+| cold thread 8, speed over serial                      | 1.36 (1.40)                 | 1.05 (1.03)                 |
+| cold process 8, speed over serial                     | 1.09 (1.12)                 | 1.11 (1.14)                 |
+| thread 8, CPU seconds of the run's process            | 19.4 (19.4)                 | 28.0 (24.6)                 |
+| bytes per entry to the workers, process 8             | 2,248,545 (2,248,545)       | 2,475 (2,475)               |
+| bytes per entry from the workers, process 8           | 386 (386)                   | 389 (389)                   |
+| bytes sent to a worker at its spawn, process 8        | 2,196 (2,196)               | 2,190 (2,190)               |
+| process 8, mean CPU of a worker                       | 83.0% (78.8%)               | 104.0% (102.0%)             |
+| process 8, CPU seconds of the parent / the workers    | 13.4 / 45.8 (13.0 / 44.0)   | 9.2 / 52.6 (9.0 / 49.3)     |
+
+The bytes to the workers fall from the table of the entry and its neighbors'
+windows to the load's description: 2,248,545 bytes per entry before the change
+and 2,475 after it, 359,767,268 and 396,056 bytes over the 160 entries. The
+result grows by 3 bytes, to 389, and the spawn of each worker carries 6 bytes
+fewer. In the process run the parent spends 4.2 and 4.0 s less CPU and the
+workers 6.8 and 5.3 s more, and a worker's mean CPU rises from 83.0% and 78.8%
+to 104.0% and 102.0%. The parent's cost per entry falls by 5.7 and 6.2 ms, the
+wall of the process run by 0.93 and 1.00 s, and the wall of the run under
+`pipes.py` by 1.07 and 1.14 s. The step's `apply` is cheap beside the cached
+run's 5.9 s of fixed cost, so the walls move by seconds and a process run is
+1.09 to 1.14 times faster than serial before and after the change.
+
+Thread 8 is slower after the change in both pairs: 13.39 s against 10.88 s in
+the first (2.51 s, 23%) and 13.70 s against 10.65 s in the second, where the
+after run went first (3.05 s, 29%). Thread 8 ran the step 1.36 and 1.40 times
+faster than serial before the change and 1.05 and 1.03 times after it, and ran
+2.7 s faster than process 8 before, where it runs 0.8 and 1.3 s slower after.
+The run's process uses 28.0 and 24.6 CPU seconds where it used 19.4 and 19.4,
+and the parent's cost per entry is 15.3 and 18.9 ms higher. Up to eight pool
+threads now read an entry's table and its neighboring entries' tables and
+concatenate them at once, beside an `apply` that holds the GIL, as they merge
+the inputs of a multi-input feature in "Multi-input loads in pool threads",
+where thread 8 is 12 s slower after the change. The bench does not separate the
+causes of this rise, and the code takes no lock, for the reason that section
+gives. Run an overlapped step with `--parallel-mode process`, where the
+wall falls.
+
+The `fingerprint-*.txt` files of the seven bench datasets that the section
+leaves (the converted base, the renumbered copy, the dataset after `convert`,
+and the four cold datasets of serial, thread 8, process 8 and process 8 under
+`pipes.py`) are byte-identical in all four runs, and the four cold datasets of
+each run are byte-identical to one another. The digest of the step's index rows
+covers the `consumed_neighbors` cell that names each entry's neighbors, so those
+are equal too. So are the fingerprints of the 44 datasets that
+`tests/core/pipeline/test_output_byte_identity.py` leaves under one fixed
+`--basetemp` (13 cases, each in serial, thread 3 and process 3, and a reference
+dataset for each of the five overlap cases, among them the cases of overlap
+over group boundaries, over a wide overlap, over a pair filter and over a
+widening), run on a second Linux machine at `aa61cc63` with the test of the
+commit that adds this section, and at that commit: 663 lines, every one equal.
