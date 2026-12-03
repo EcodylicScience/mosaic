@@ -58,8 +58,7 @@ from mosaic.core.pipeline.types import (
     TrackInput,
 )
 from mosaic.core.pipeline.feature_levels import EmitsLevel
-from mosaic.core.pipeline.loading import ColumnProjection
-from mosaic.core.pipeline.manifest import CoreSelector
+from mosaic.core.pipeline.loading import ColumnProjection, CoreSelector
 from mosaic.core.pipeline.writers import FeatureOutput
 from tests.helpers.entry_writes import wrapped_write
 

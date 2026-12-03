@@ -424,7 +424,7 @@ are in `graph/CLAUDE.md`.
   and the individual input share an order column the widening joins on it and `id`.
   Where they share none it joins on `id` plus the summary keys both sides have, so a
   binned per-id summary widens onto binned pair summaries, and a repeated key row
-  refuses. `run_feature`, `verify.py`, `_load_neighbor` and the declarations
+  refuses. `run_feature`, `verify.py`, `load_neighbor` and the declarations
   (`ConsumerDecl.expands_individuals`) all read the gate, and `merge_naming` names the
   columns for the merge and for validation.
 - `EntryRowsMissing` (`loading.py`) is the base of the errors for an entry that loses

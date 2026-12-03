@@ -7,7 +7,7 @@ import sys
 import tempfile
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from functools import cache
 from collections.abc import (
@@ -128,9 +128,10 @@ from .loading import (
     resolve_sequence_identity,
 )
 from .manifest import (
-    CoreSelector,
+    FileSpecs,
     FilterFactory,
     Manifest,
+    ManifestEntry,
     OverlapUnsupported,
     build_manifest,
     iter_manifest,
@@ -197,6 +198,8 @@ from .entry_task import (
     EntryLoad,
     EntryReport,
     EntryTask,
+    NeighborLoad,
+    Overlap,
     PairFilter,
     run_entry,
     run_entry_in_process,
@@ -215,7 +218,14 @@ from .parallelism import (
     valid_admission_margin,
 )
 from .params_facts import params_equal_defaults, params_identity_digest
-from .parquet_reader import ParquetFooterMemo, memoized_footers, output_n_rows
+from .parquet_reader import (
+    FooterRecord,
+    ParquetFooterMemo,
+    ParquetUnreadable,
+    memoized_footers,
+    output_n_rows,
+    read_footer,
+)
 from .process_pool import caller_guarded_process_pool, ignore_stop_signals
 from .progress import ProgressCallback
 from .refusal import ToolUnavailable
@@ -3715,9 +3725,10 @@ def _run_feature_impl(
             Entries with a valid output on disk are recorded without loading
             their input. The rest are computed through a pool built from the
             settings of *state*, and their measures go to *state*. Each
-            computed entry's task loads its input, unless overlap or the cross
-            join has the run load it, and writes its output, and the run
-            records the row from the task's report. A load of no rows leaves
+            computed entry's task loads its input, the neighboring entries'
+            inputs under overlap included, unless the feature is the cross join
+            and the run loads it, and writes its output, and the run records the
+            row from the task's report. A load of no rows leaves
             the entry without a row. Each process worker builds the feature
             from ``worker_build()``. Rows are flushed periodically. When the
             apply stops early they are flushed, the entries in flight are
@@ -4182,11 +4193,6 @@ def _run_feature_impl(
             # One switch for every process-mode branch below: the dispatch, the
             # pool's ``on_computed`` and the recording of a result.
             in_processes = settings.entry_mode == "process"
-            # The shapes whose input the run loads in its own process and hands to
-            # the task as a table: overlap, which reads each entry's neighbors, and
-            # the cross join. Every other entry's task loads its own input, a
-            # widening or pair-filtered one included.
-            parent_loads = apply_overlap is not None or cross_join
             # What a task of this phase is handed to open the dataset with, for its
             # neighbor lookup.
             pair_filter_dataset = dataset_ref(ds, settings.entry_mode)
@@ -4455,7 +4461,7 @@ def _run_feature_impl(
                 return group, sequence, key
 
             def _before_load(entry_key: str) -> None:
-                """Admit an entry the run loads, then count it in flight from its load.
+                """Admit a cross-join entry the run loads, then count it in flight from its load.
 
                 The gate and the floor run before the table is loaded, so a table is
                 never loaded while memory is under the floor. The wait for a free
@@ -4482,9 +4488,9 @@ def _run_feature_impl(
             def _rows_missing(entry_key: str, exc: EntryRowsMissing) -> None:
                 """Record an entry whose input lacks the rows its merge needs as an entry error.
 
-                Only an entry that the run loads itself, under overlap, reaches
-                here. The task raises it for every other entry, a pair-filtered one
-                included, and the pool records it.
+                Only an entry that the run loads itself, the cross join's, reaches
+                here. The task raises it for every other entry, a widening,
+                pair-filtered or overlapped one included, and the pool records it.
                 """
                 group, sequence = resolve_sequence_identity(entry_key, entry_map)
                 _entry_failed(group, sequence, exc)
@@ -4512,39 +4518,95 @@ def _run_feature_impl(
                     )
 
             def _submit_entry(
-                group: str,
-                sequence: str,
-                source: pd.DataFrame | EntryLoad,
-                selector: CoreSelector | None = None,
+                group: str, sequence: str, source: pd.DataFrame | EntryLoad
             ) -> None:
                 """Dispatch the entry of *group* and *sequence* with its *source*."""
                 _submit(
                     EntryTask(
                         meta=build_feature_meta(group, sequence, run_root),
                         source=source,
-                        selector=selector,
                         arena_count=_arena_count(group, sequence),
                     )
                 )
 
-            def _process_entry(
-                entry_key: str,
-                df: pd.DataFrame,
-                selector: CoreSelector | None,
-            ) -> None:
-                """Dispatch the entry *entry_key*, whose table the run loaded."""
+            def _process_entry(entry_key: str, df: pd.DataFrame) -> None:
+                """Dispatch the cross-join entry *entry_key*, whose table the run loaded."""
                 unhanded.clear()
                 # Cooperative cancel checkpoint. Completed entries are already
                 # durable.
                 ctx.check_cancel()
                 group, sequence = resolve_sequence_identity(entry_key, entry_map)
-                _submit_entry(group, sequence, df, selector)
+                _submit_entry(group, sequence, df)
+
+            def _pair_filter(group: str, sequence: str) -> PairFilter | None:
+                """The nearest-neighbor filter a task builds for the entry, ``None`` for none."""
+                if pair_filter_spec is None:
+                    return None
+                return PairFilter(
+                    dataset=pair_filter_dataset,
+                    spec=pair_filter_spec,
+                    group=group,
+                    sequence=sequence,
+                )
+
+            def _neighbor_load(
+                neighbor_key: str | None, file_specs: FileSpecs | None
+            ) -> NeighborLoad | None:
+                """The load of a neighboring entry's input, ``None`` for no such entry."""
+                if neighbor_key is None or file_specs is None:
+                    return None
+                return NeighborLoad(
+                    file_specs=tuple(file_specs),
+                    pair_filter=_pair_filter(
+                        *resolve_sequence_identity(neighbor_key, entry_map)
+                    ),
+                )
+
+            def _overlap_of(entry: ManifestEntry) -> Overlap | None:
+                """The neighboring entries the entry's task reads, ``None`` without overlap."""
+                if apply_overlap is None:
+                    return None
+                return Overlap(
+                    frames=apply_overlap,
+                    previous=_neighbor_load(
+                        entry.prev_entry_key, entry.prev_file_specs
+                    ),
+                    following=_neighbor_load(
+                        entry.next_entry_key, entry.next_file_specs
+                    ),
+                )
+
+            def _footers_of(
+                entry: ManifestEntry, overlap: Overlap | None
+            ) -> tuple[FooterRecord, ...]:
+                """The footers the run parsed of the entry's inputs and, where the load reads them, its neighbors'.
+
+                The load reads a neighboring entry's footers when it projects columns
+                or widens individual inputs onto pair rows. They are parsed here, in
+                the run's process and under its memo, so that a neighboring entry's
+                footer is parsed once, whatever the entry that reads it. A file whose
+                footer cannot be read is left to the task's load, which fails with the
+                error of the read.
+                """
+                paths = [path for path, _ in entry.file_specs]
+                if overlap is not None and (
+                    entry.projection is not None or widens_individuals
+                ):
+                    for neighbor in (overlap.previous, overlap.following):
+                        if neighbor is None:
+                            continue
+                        for path, _ in neighbor.file_specs:
+                            with suppress(ParquetUnreadable):
+                                _ = read_footer(path)
+                            paths.append(path)
+                return footers.records(paths)
 
             def _dispatch_load(index: int, entry_key: str) -> None:
                 """Dispatch the entry *entry_key*, whose task loads its input.
 
-                The entry's footers, which ``_rows_of`` read, go with the load, keyed
-                by the paths as the load spells them.
+                The task reads the entry's input and, under overlap, its neighboring
+                entries'. The footers that the run parsed go with the load, keyed by
+                the paths as the load spells them.
                 """
                 # Cooperative cancel checkpoint. Completed entries are already
                 # durable.
@@ -4552,25 +4614,18 @@ def _run_feature_impl(
                 active.wait_for_worker()
                 group, sequence, _ = _admit_and_enter(entry_key)
                 entry = compute_manifest[entry_key]
+                overlap = _overlap_of(entry)
                 load = EntryLoad(
                     entry_key=entry_key,
                     file_specs=tuple(entry.file_specs),
                     projection=entry.projection,
                     expands_individuals=widens_individuals,
-                    pair_filter=(
-                        None
-                        if pair_filter_spec is None
-                        else PairFilter(
-                            dataset=pair_filter_dataset,
-                            spec=pair_filter_spec,
-                            group=group,
-                            sequence=sequence,
-                        )
-                    ),
+                    pair_filter=_pair_filter(group, sequence),
+                    overlap=overlap,
                     frame_start=frame_start,
                     frame_end=frame_end,
                     time_window=time_window,
-                    footers=footers.records(path for path, _ in entry.file_specs),
+                    footers=_footers_of(entry, overlap),
                 )
                 _submit_entry(group, sequence, load)
                 print_progress(storage_feature_name, index + 1, len(compute_manifest))
@@ -4580,32 +4635,23 @@ def _run_feature_impl(
             # + on disk, so a later identical run resumes from the entries whose
             # output parquet is already present (the cache-hit pre-pass above).
             try:
-                if not parent_loads:
+                # The cross join is the one shape the run loads in its own process
+                # and hands to the task as a table. Every other entry's task loads
+                # its own input, a widening or pair-filtered one included, and under
+                # overlap its neighboring entries' inputs.
+                if not cross_join:
                     for index, entry_key in enumerate(compute_manifest):
                         _dispatch_load(index, entry_key)
-                elif apply_overlap is not None:
-                    for entry_key, df, selector in iter_manifest(
-                        compute_manifest,
-                        filter_factory=filter_factory,
-                        overlap_frames=apply_overlap,
-                        progress_label=storage_feature_name,
-                        cross_join=cross_join,
-                        expands_individuals=widens_individuals,
-                        on_rows_missing=_rows_missing,
-                        before_load=_before_load,
-                    ):
-                        _process_entry(entry_key, df, selector)
                 else:
                     for entry_key, df in iter_manifest(
                         compute_manifest,
                         filter_factory=filter_factory,
                         progress_label=storage_feature_name,
                         cross_join=cross_join,
-                        expands_individuals=widens_individuals,
                         on_rows_missing=_rows_missing,
                         before_load=_before_load,
                     ):
-                        _process_entry(entry_key, df, None)
+                        _process_entry(entry_key, df)
                 _lower_unhanded()
 
                 active.finish()

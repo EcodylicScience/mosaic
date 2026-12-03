@@ -6,7 +6,7 @@ import pandas as pd
 import pytest
 
 from mosaic.core.pipeline._utils import FeatureMeta
-from mosaic.core.pipeline.manifest import CoreSelector
+from mosaic.core.pipeline.loading import CoreSelector
 from mosaic.core.pipeline.run import build_feature_meta, build_output_path
 from mosaic.core.pipeline.writers import trim_feature_output, write_output
 

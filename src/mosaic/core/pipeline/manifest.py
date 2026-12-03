@@ -8,8 +8,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, overload
 
-import numpy as np
-import numpy.typing as npt
 import pandas as pd
 
 from ...core.helpers import make_entry_key, text_cell
@@ -34,7 +32,15 @@ from .index import (
     readable_feature_storages,
 )
 from .index_csv import filter_index_rows
-from .loading import ColumnProjection, EntryRowsMissing, load_entry_data
+from .loading import (
+    ColumnProjection,
+    CoreSelector,
+    EntryRowsMissing,
+    core_selector,
+    load_entry_data,
+    load_neighbor,
+    with_neighbors,
+)
 from .track_universe import carries_z, current_run_id, is_track_shaped
 from .tracks_index import (
     FrameExtents,
@@ -50,7 +56,6 @@ from .types import (
     InputsLike,
     LoadSpec,
     ParquetLoadSpec,
-    resolve_order_col,
 )
 from .pacing import PacedCollector
 from .parquet_reader import read_parquet_column_names, release_arrow_memory
@@ -634,62 +639,6 @@ def _neighbor_specs(
     return make_entry_key(neighbor[0], neighbor[1]), collected or None
 
 
-def order_values(df: pd.DataFrame, order_col: str) -> npt.NDArray[np.float64]:
-    """The order column as a float array, with unreadable cells as NaN.
-
-    Confined to one annotated function for the reason ``read_parquet_table`` is:
-    ``pd.to_numeric`` is typed as returning a scalar-or-array union, so every
-    direct call leaves its result partially unknown and the unknown spreads into
-    whatever compares against it.
-
-    Float rather than int because the order column may be ``time``, and because a
-    NaN is how an unreadable cell has to arrive -- it compares false against both
-    ends of an interval, which is the right answer for a row whose frame cannot
-    be read.
-    """
-    return np.asarray(pd.to_numeric(df[order_col], errors="coerce"), dtype=np.float64)
-
-
-@dataclass(frozen=True, slots=True)
-class CoreSelector:
-    """Which of an overlapped output's rows belong to the entry being computed.
-
-    Replaces the ``(core_start, core_end)`` row offsets, which were measured on
-    the *input* and applied to the *output*. That was only ever sound for a
-    feature returning one row per input row in input order, and the ``Feature``
-    protocol has never required either: a feature that sorts by ``(id, frame)``
-    scatters the core rows into one block per individual, one that filters
-    returns fewer, and one that reduces to a row per frame returns N times fewer.
-    Each produced a right-sized, wrong-content output with no error.
-
-    A frame interval says the same thing about the output that it says about the
-    input, whatever the feature did to the rows in between, and it is exact
-    because ``verify_overlap_supported`` has already established that the three
-    segments do not share frame numbers.
-
-    Attributes:
-        order_col: The column the interval is read on.
-        first: Lowest frame belonging to the entry, inclusive.
-        last: Highest frame belonging to the entry, inclusive.
-        entry_key: Named only so a refusal can say which entry it was trimming.
-    """
-
-    order_col: str
-    first: int
-    last: int
-    entry_key: str = ""
-
-    def mask(self, df: pd.DataFrame) -> npt.NDArray[np.bool_]:
-        """Which rows of *df* fall inside the interval.
-
-        An array rather than a ``Series`` so the result carries no index: it is
-        applied to the frame it was computed from, and an index-aligned boolean
-        would silently reindex against an output whose index the feature reset.
-        """
-        values = order_values(df, self.order_col)
-        return (values >= self.first) & (values <= self.last)
-
-
 class OverlapUnsupported(ValueError):
     """``overlap_frames > 0`` was asked of a continuous group that cannot support it.
 
@@ -1218,65 +1167,30 @@ def _resolve_feature(
     )
 
 
-def _load_neighbor(
+def _neighboring_entry_input(
     file_specs: FileSpecs | None,
     entry_key: str | None,
     filter_factory: FilterFactory | None,
-    cross_join: bool = False,
-    expands_individuals: bool = False,
-    projection: ColumnProjection | None = None,
+    *,
+    expands_individuals: bool,
+    projection: ColumnProjection | None,
 ) -> pd.DataFrame | None:
-    """Load a neighbor segment with its own filters applied.
+    """The input of a neighboring entry under its own filters, ``None`` for none.
 
-    A neighbor with an input that holds no rows its merge needs
-    (:class:`~mosaic.core.pipeline.loading.EntryRowsMissing`, such as pair rows
-    or the per-entry rows of a broadcast input) gives no context, as an empty
-    neighbor does.
+    The filters come from *filter_factory* for the neighboring entry's key, and
+    only when the entry has files.
     """
     if file_specs is None:
         return None
     filters: Iterable[Callable[[pd.DataFrame], pd.DataFrame]] = ()
     if filter_factory is not None and entry_key is not None:
         filters = filter_factory(entry_key)
-    try:
-        return load_entry_data(
-            file_specs,
-            filters=filters,
-            cross_join=cross_join,
-            expands_individuals=expands_individuals,
-            projection=projection,
-        )
-    except EntryRowsMissing:
-        return None
-
-
-def _frame_window(
-    df: pd.DataFrame | None, overlap_frames: int, *, keep_tail: bool
-) -> pd.DataFrame | None:
-    """The last (or first) *overlap_frames* frame numbers of a neighbour.
-
-    Frames, not rows. ``.iloc[-N:]`` took N *rows*, so a table of M individuals
-    yielded ceil(N/M) frames of context, fewer where the last frames had
-    dropouts, and it assumed the parquet was stored in temporal order -- which
-    the id-major converters do not guarantee. Hence ``max()``/``min()`` over the
-    column rather than a position.
-
-    Gaps make the row count vary, which is what "N frames of context" should
-    mean. A window that selects nothing is legal -- the neighbour's last N frame
-    numbers can all be dropouts -- and the caller treats it as an absent
-    neighbour. ``overlap_frames`` wider than the neighbour selects all of it,
-    with no special case.
-    """
-    if df is None or df.empty or COLUMNS.frame_col not in df.columns:
-        return df if df is not None and not df.empty else None
-    frames = pd.to_numeric(df[COLUMNS.frame_col], errors="coerce")
-    if frames.isna().all():
-        return None
-    if keep_tail:
-        window = df[frames > int(frames.max()) - overlap_frames]
-    else:
-        window = df[frames < int(frames.min()) + overlap_frames]
-    return None if window.empty else window
+    return load_neighbor(
+        file_specs,
+        filters,
+        expands_individuals=expands_individuals,
+        projection=projection,
+    )
 
 
 def print_progress(label: str, done: int, total: int, interval: int = 10) -> None:
@@ -1392,43 +1306,25 @@ def iter_manifest(
         if overlap_frames is None:
             yield entry_key, df
         else:
-            order_col = resolve_order_col(df)
-            core_frames = pd.to_numeric(df[order_col], errors="coerce")
-            selector = CoreSelector(
-                order_col=order_col,
-                first=int(core_frames.min()),
-                last=int(core_frames.max()),
-                entry_key=entry_key,
-            )
+            selector = core_selector(df, entry_key)
             if overlap_frames > 0:
                 # Neighbours are loaded whole, with their own filters, and then
-                # windowed by frame value. The filters have to run first: the
-                # nearest-neighbour filter is built from a feature table keyed on
-                # the frames as written, so it must meet them unaltered.
-                prev_df = _frame_window(
-                    _load_neighbor(
-                        entry.prev_file_specs,
-                        entry.prev_entry_key,
-                        filter_factory,
-                        expands_individuals=expands_individuals,
-                        projection=entry.projection,
-                    ),
-                    overlap_frames,
-                    keep_tail=True,
+                # windowed by frame value.
+                previous = _neighboring_entry_input(
+                    entry.prev_file_specs,
+                    entry.prev_entry_key,
+                    filter_factory,
+                    expands_individuals=expands_individuals,
+                    projection=entry.projection,
                 )
-                next_df = _frame_window(
-                    _load_neighbor(
-                        entry.next_file_specs,
-                        entry.next_entry_key,
-                        filter_factory,
-                        expands_individuals=expands_individuals,
-                        projection=entry.projection,
-                    ),
-                    overlap_frames,
-                    keep_tail=False,
+                following = _neighboring_entry_input(
+                    entry.next_file_specs,
+                    entry.next_entry_key,
+                    filter_factory,
+                    expands_individuals=expands_individuals,
+                    projection=entry.projection,
                 )
-                parts = [p for p in (prev_df, df, next_df) if p is not None]
-                df = pd.concat(parts, ignore_index=True)
+                df = with_neighbors(df, previous, following, overlap_frames)
 
             yield entry_key, df, selector
 

@@ -3,7 +3,8 @@
 One path computes an entry wherever it runs, in the run's own thread, a pool thread
 or a worker process: load the input unless the run handed it over, check the input's
 columns, refuse an arena-blind input that spans arenas, apply, trim under overlap,
-and write the output. The task reads the entry's inputs and writes the entry's
+and write the output. Under overlap the load reads the entry's input and its
+neighboring entries' inputs. The task reads the entry's inputs and writes the entry's
 output, and nothing else. The run's process alone writes the index and the run-log,
 from the report the task returns.
 
@@ -39,9 +40,12 @@ from .entry_pool import EntryFailure, worker_dataset
 from .loading import (
     ColumnProjection,
     EntryRowsMissing,
+    core_selector,
     entry_bounds_filters,
     load_entry_data,
+    load_neighbor,
     nn_pair_filter,
+    with_neighbors,
 )
 from .memory_watch import (
     NonreclaimablePeak,
@@ -62,14 +66,16 @@ from .writers import FeatureOutput, trim_feature_output, write_output
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
 
-    from .manifest import CoreSelector
+    from .loading import CoreSelector
     from .types import Feature, NNResult
 
 __all__ = [
     "EntryLoad",
     "EntryReport",
     "EntryTask",
+    "NeighborLoad",
     "NotedOutput",
+    "Overlap",
     "PairFilter",
     "apply_noting_irregular_time",
     "run_entry",
@@ -117,6 +123,37 @@ class PairFilter:
 
 
 @dataclass(frozen=True)
+class NeighborLoad:
+    """The load of a neighboring entry's input, read as context around an entry.
+
+    Attributes:
+        file_specs: The neighboring entry's input files and how each is read, in
+            declared order.
+        pair_filter: The nearest-neighbor filter of the neighboring entry, built
+            from that entry's group and sequence, ``None`` for none.
+    """
+
+    file_specs: tuple[tuple[Path, LoadSpec], ...]
+    pair_filter: PairFilter | None
+
+
+@dataclass(frozen=True)
+class Overlap:
+    """The neighboring entries read around an entry, and the width of the window.
+
+    Attributes:
+        frames: The frames kept of each neighboring entry: the last of the
+            previous entry's and the first of the following entry's.
+        previous: The entry before, ``None`` where the entry has none.
+        following: The entry after, ``None`` where the entry has none.
+    """
+
+    frames: int
+    previous: NeighborLoad | None
+    following: NeighborLoad | None
+
+
+@dataclass(frozen=True)
 class EntryLoad:
     """The load of one entry's input, as the run hands it to the worker that loads it.
 
@@ -132,6 +169,10 @@ class EntryLoad:
             holds none.
         pair_filter: The nearest-neighbor filter that the load applies first,
             ``None`` for none.
+        overlap: The neighboring entries read around the entry. The load takes
+            the frame interval of the entry's own rows, adds the windows of the
+            neighboring entries, and the output is trimmed to the interval.
+            ``None`` without overlap, where the output is not trimmed.
         frame_start: The first frame kept, ``None`` for no lower bound.
         frame_end: The frame after the last kept, ``None`` for no upper bound.
         time_window: The window of ``time`` kept.
@@ -145,6 +186,7 @@ class EntryLoad:
     projection: ColumnProjection | None
     expands_individuals: bool
     pair_filter: PairFilter | None
+    overlap: Overlap | None
     frame_start: int | None
     frame_end: int | None
     time_window: TimeWindow
@@ -161,8 +203,6 @@ class EntryTask:
         meta: The entry and its output path.
         source: The entry's input, either loaded by the run or the load that the
             task runs.
-        selector: The rows of the output that belong to the entry, under overlap,
-            ``None`` otherwise. Set only with a loaded table.
         arena_count: The arenas of the entry's recording, as
             :func:`~mosaic.core.pipeline.arena_guard.entry_arena_count` counts
             them, for an arena-blind feature. ``None`` for any other feature.
@@ -170,7 +210,6 @@ class EntryTask:
 
     meta: FeatureMeta
     source: pd.DataFrame | EntryLoad
-    selector: CoreSelector | None = None
     arena_count: int | None = None
 
     @property
@@ -211,13 +250,50 @@ class EntryReport:
     build_seconds: float = 0.0
 
 
-def _loaded(load: EntryLoad) -> pd.DataFrame | None:
-    """The entry's merged and filtered input, ``None`` for one of no rows.
+def _nearest_neighbor_filters(
+    pair_filter: PairFilter | None,
+) -> list[Callable[[pd.DataFrame], pd.DataFrame]]:
+    """The nearest-neighbor filter of *pair_filter*, none for an empty lookup.
 
-    The filters are the run's, in its order: the nearest-neighbor filter, when
-    the entry's lookup is not empty, then the bounds of the frames and the time
-    window. The lookup is built before the load, from the dataset that
-    ``pair_filter`` names, opened without creating its roots.
+    The lookup is built from the dataset that *pair_filter* names, opened without
+    creating its roots.
+    """
+    if pair_filter is None:
+        return []
+    nearest = nn_pair_filter(
+        worker_dataset(pair_filter.dataset, ensure_roots=False),
+        pair_filter.group,
+        pair_filter.sequence,
+        pair_filter.spec,
+    )
+    return [] if nearest is None else [nearest]
+
+
+def _neighboring_entry_input(
+    load: EntryLoad, neighbor: NeighborLoad | None
+) -> pd.DataFrame | None:
+    """The input of *neighbor* as *load* reads it, ``None`` for no context."""
+    if neighbor is None:
+        return None
+    return load_neighbor(
+        neighbor.file_specs,
+        _nearest_neighbor_filters(neighbor.pair_filter),
+        expands_individuals=load.expands_individuals,
+        projection=load.projection,
+    )
+
+
+def _loaded(load: EntryLoad) -> tuple[pd.DataFrame, CoreSelector | None] | None:
+    """The entry's table and its trim, ``None`` for an entry of no rows.
+
+    The entry's filters are the run's, in its order: the nearest-neighbor filter,
+    when the lookup is not empty, then the bounds of the frames and the time
+    window. The lookup is built before the load. Under overlap the frame interval
+    of the entry's own rows is read before any neighboring entry is loaded. The
+    previous entry then the following entry is loaded whole, under its own
+    nearest-neighbor filter and the entry's widening and projection, and windowed
+    by frame value around the entry's rows. A neighboring entry that holds no rows
+    its merge needs gives no context.
 
     The footers that *load* carries are known to the load's reads, so a footer
     whose file did not move is not parsed again. That includes the footer of an
@@ -225,29 +301,35 @@ def _loaded(load: EntryLoad) -> pd.DataFrame | None:
     ``expands_individuals`` and to place its columns in the merge: it comes from
     the records too. The neighbor table is no input of the entry, and its footer is
     read once per entry.
+
+    Returns:
+        The table and, under overlap, the selector of the entry's own rows, which
+        the trim reads. ``None`` where the entry's own load gives no rows.
     """
     with memoized_footers(ParquetFooterMemo.from_records(load.footers)):
-        filters: list[Callable[[pd.DataFrame], pd.DataFrame]] = []
-        if load.pair_filter is not None:
-            nearest = nn_pair_filter(
-                worker_dataset(load.pair_filter.dataset, ensure_roots=False),
-                load.pair_filter.group,
-                load.pair_filter.sequence,
-                load.pair_filter.spec,
-            )
-            if nearest is not None:
-                filters.append(nearest)
+        filters = _nearest_neighbor_filters(load.pair_filter)
         filters.extend(
             entry_bounds_filters(
                 load.entry_key, load.frame_start, load.frame_end, load.time_window
             )
         )
-        return load_entry_data(
+        table = load_entry_data(
             list(load.file_specs),
             filters=filters,
             expands_individuals=load.expands_individuals,
             projection=load.projection,
         )
+        if table is None:
+            return None
+        overlap = load.overlap
+        if overlap is None:
+            return table, None
+        selector = core_selector(table, load.entry_key)
+        if overlap.frames > 0:
+            previous = _neighboring_entry_input(load, overlap.previous)
+            following = _neighboring_entry_input(load, overlap.following)
+            table = with_neighbors(table, previous, following, overlap.frames)
+        return table, selector
 
 
 def run_entry(
@@ -258,8 +340,10 @@ def run_entry(
     """Compute one entry and write its output.
 
     A task that holds a table uses it as it is. A task that holds a load reads,
-    merges and filters the entry's input first. A load of no rows writes nothing,
-    skips *after_apply*, and returns a report that is not ``written``.
+    merges and filters the entry's input first, and under overlap adds the frames
+    of its neighboring entries and trims the output to its own frames. A load of no
+    rows writes nothing, skips *after_apply*, and returns a report that is not
+    ``written``.
 
     The output is written without creating its directory, so a run root that a
     removal deleted is not made again and the write fails instead.
@@ -280,8 +364,8 @@ def run_entry(
         The report of the output written or of a load of no rows, or the
         failure of the load, the trim or the write, with its error as raised.
         A load's failure is any error of the load other than missing entry rows:
-        an unreadable or corrupt input or neighbor table, or a time window over
-        rows without ``time``.
+        an unreadable or corrupt input, a neighboring entry's input or a neighbor
+        table, or a time window over rows without ``time``.
 
     Raises:
         EntryRowsMissing: An input holds no rows for the entry while the merge needs
@@ -292,15 +376,15 @@ def run_entry(
         Exception: Whatever ``apply`` raises, or the error of a notice that does
             not pickle.
     """
-    table: pd.DataFrame | None
+    selector: CoreSelector | None = None
     if isinstance(task.source, EntryLoad):
         try:
-            table = _loaded(task.source)
+            loaded = _loaded(task.source)
         except EntryRowsMissing:
             raise
         except Exception as error:
             return EntryFailure.capture(task.key, error, portable=False)
-        if table is None:
+        if loaded is None:
             return EntryReport(
                 written=False,
                 rows=0,
@@ -309,6 +393,7 @@ def run_entry(
                 notices=(),
                 seconds_after_apply=0.0,
             )
+        table, selector = loaded
         input_bytes = int(table.memory_usage(index=True).sum())
     else:
         table = task.source
@@ -326,8 +411,8 @@ def run_entry(
     # after the output is written.
     _ = pickle.dumps(notices)
     try:
-        if task.selector is not None:
-            output = trim_feature_output(output, task.selector)
+        if selector is not None:
+            output = trim_feature_output(output, selector)
         rows = 0 if output is None else len(output)
         output_bytes = (
             0 if output is None else int(output.memory_usage(index=True).sum())

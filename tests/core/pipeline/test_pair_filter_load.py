@@ -297,7 +297,7 @@ def _record_lookup_threads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 def test_a_pair_filtered_entry_builds_its_lookup_in_its_task(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Without overlap each lookup is built by a pool thread, and with it by the run."""
+    """Each lookup is built by a pool thread: one per entry, and under overlap one per neighbor read."""
     ds, pairs, _, neighbors = pair_run_results(tmp_path / "free", "s1", "s2")
     threads = _record_lookup_threads(monkeypatch)
 
@@ -323,8 +323,8 @@ def test_a_pair_filtered_entry_builds_its_lookup_in_its_task(
         overlap_frames=1,
     )
 
-    assert len(threads) >= 2, threads
-    assert set(threads) == {threading.main_thread().name}, threads
+    assert len(threads) == 4, threads
+    assert all(name.startswith("ThreadPoolExecutor") for name in threads), threads
 
 
 def test_a_process_worker_builds_its_lookup_from_the_dataset_it_opens(
@@ -349,13 +349,11 @@ def test_a_process_worker_builds_its_lookup_from_the_dataset_it_opens(
         assert ordered_pairs(output) == _kept(ds, neighbors, sequence)
 
 
-@pytest.mark.parametrize("mode", _MODES[1:], ids=lambda mode: mode.name)
-def test_a_task_names_its_dataset_as_its_mode_hands_it(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: RunMode
-) -> None:
-    ds, pairs, _, neighbors = pair_run_results(tmp_path, "s1", "s2")
+def _tasks_of(
+    monkeypatch: pytest.MonkeyPatch, run: Callable[[], object]
+) -> list[EntryTask]:
+    """The tasks that the pool of the run *run* started was handed."""
     tasks: list[EntryTask] = []
-
     real = _RunPool.submit
 
     def submit(
@@ -365,15 +363,63 @@ def test_a_task_names_its_dataset_as_its_mode_hands_it(
         real(self, tag, fn, *args)
 
     monkeypatch.setattr(EntryPool, "submit", submit)
+    _ = run()
+    monkeypatch.setattr(EntryPool, "submit", real)
+    return tasks
 
-    _ = run_in_mode(ds, _filtered(pairs, neighbors), mode)
+
+@pytest.mark.parametrize("mode", _MODES[1:], ids=lambda mode: mode.name)
+def test_a_task_names_its_dataset_as_its_mode_hands_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: RunMode
+) -> None:
+    """An overlapped entry's neighbors are named as the entry itself is."""
+
+    def expected_for(opened: Dataset) -> Dataset | str:
+        return str(opened.manifest_path) if mode.kind == "process" else opened
+
+    ds, pairs, _, neighbors = pair_run_results(tmp_path / "free", "s1", "s2")
+
+    tasks = _tasks_of(
+        monkeypatch, lambda: run_in_mode(ds, _filtered(pairs, neighbors), mode)
+    )
 
     assert_ran_in_mode(ds, mode, entries=2)
     assert len(tasks) == 2
     for task in tasks:
         assert isinstance(task.source, EntryLoad)
         assert task.source.pair_filter is not None
-        expected = str(ds.manifest_path) if mode.kind == "process" else ds
-        assert task.source.pair_filter.dataset == expected
+        assert task.source.pair_filter.dataset == expected_for(ds)
         if mode.kind == "thread":
             assert task.source.pair_filter.dataset is ds
+
+    over, pairs, _, neighbors = pair_run_results(
+        tmp_path / "overlap", "s1", "s2", continuous=True
+    )
+
+    tasks = _tasks_of(
+        monkeypatch,
+        lambda: run_in_mode(
+            over,
+            FilteredEchoWithOverlap(
+                FilteredEchoWithOverlap.Inputs((pairs,)), {"pair_filter": neighbors}
+            ),
+            mode,
+            overlap_frames=1,
+        ),
+    )
+
+    assert_ran_in_mode(over, mode, entries=2)
+    assert len(tasks) == 2
+    read: list[tuple[str, str]] = []
+    for task in tasks:
+        assert isinstance(task.source, EntryLoad)
+        assert task.source.overlap is not None
+        for neighbor in (task.source.overlap.previous, task.source.overlap.following):
+            if neighbor is None:
+                continue
+            assert neighbor.pair_filter is not None
+            assert neighbor.pair_filter.dataset == expected_for(over)
+            if mode.kind == "thread":
+                assert neighbor.pair_filter.dataset is over
+            read.append((task.meta.sequence, neighbor.pair_filter.sequence))
+    assert sorted(read) == [("s1", "s2"), ("s2", "s1")]

@@ -9,7 +9,7 @@ import pyarrow.parquet as pq
 from ._utils import FeatureMeta, atomic_write
 
 if TYPE_CHECKING:
-    from .manifest import CoreSelector
+    from .loading import CoreSelector
 
 FeatureOutput = pd.DataFrame | None
 

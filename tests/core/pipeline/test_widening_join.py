@@ -372,8 +372,8 @@ def test_a_widening_run_parses_each_input_footer_once(
 
 
 @pytest.mark.parametrize(
-    ("feature_class", "overlap_frames", "loaded_by_the_task"),
-    [(EchoFeature, 0, True), (_EchoWithOverlap, 1, False)],
+    ("feature_class", "overlap_frames"),
+    [(EchoFeature, 0), (_EchoWithOverlap, 1)],
     ids=["widening", "overlap"],
 )
 def test_a_widening_entry_is_loaded_by_its_task(
@@ -381,9 +381,8 @@ def test_a_widening_entry_is_loaded_by_its_task(
     monkeypatch: pytest.MonkeyPatch,
     feature_class: type[EchoFeature],
     overlap_frames: int,
-    loaded_by_the_task: bool,
 ) -> None:
-    """A run with overlap loads in the parent, so its tasks load nothing."""
+    """An overlapped entry is loaded by its task, widened as an entry without overlap is."""
     ds, pairs, individuals = _results(tmp_path, "s1", "s2")
     widened: list[object] = []
 
@@ -405,7 +404,7 @@ def test_a_widening_entry_is_loaded_by_its_task(
     )
 
     assert len(latest_events(ds, "entry_end")) == 2
-    assert widened == ([True, True] if loaded_by_the_task else [])
+    assert widened == [True, True]
 
 
 def test_a_fit_skips_an_entry_without_pair_rows_and_apply_reports_it(

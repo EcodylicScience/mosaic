@@ -21,6 +21,7 @@ and last frame, the count of frames and the names of the columns.
 from __future__ import annotations
 
 import json
+import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import ClassVar, Final
@@ -30,10 +31,11 @@ import pytest
 
 from mosaic.core.dataset import Dataset
 from mosaic.core.helpers import make_entry_key
-from mosaic.core.pipeline import parquet_reader
+from mosaic.core.pipeline import entry_task, loading, parquet_reader
 from mosaic.core.pipeline._utils import FeatureMeta
 from mosaic.core.pipeline.column_contract import Column, Provides, Requirement
 from mosaic.core.pipeline.entry_pool import EntryPool
+from mosaic.core.pipeline.entry_task import EntryLoad, EntryTask
 from mosaic.core.pipeline.loading import input_projection
 from mosaic.core.pipeline.parallelism import process_capable
 from mosaic.core.pipeline.run import run_feature
@@ -54,6 +56,7 @@ from tests.helpers import (
     latest_events,
     make_dataset,
     neighbor_cells,
+    observed,
     pair_run_results,
     record_path_calls,
     result_outputs,
@@ -343,6 +346,83 @@ def test_a_neighboring_entrys_input_removed_during_the_run_ends_the_run(
     assert not doomed.exists()
     assert_ran_in_mode(ds, mode)
     assert_ended_without_an_entry_error(ds, raised.value)
+
+
+def test_an_overlapped_entry_reads_itself_and_its_neighboring_entries_in_its_task(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _dataset(tmp_path)
+    reads: list[tuple[str, str]] = []
+
+    def record(path: Path, *_: object, **__: object) -> None:
+        reads.append((path.stem, threading.current_thread().name))
+
+    monkeypatch.setattr(
+        loading,
+        "load_parquet_dataframe",
+        observed(loading.load_parquet_dataframe, record),
+    )
+
+    _ = _run(
+        ds,
+        _MODES[1],
+        overlap_frames=2,
+        scope=Scope(groups=["g"]),
+    )
+
+    assert_ran_in_mode(ds, _MODES[1], entries=len(_SEQUENCES))
+    stems = sorted(stem for stem, _ in reads)
+    expected = ["s1", "s1", "s2", "s2", "s2", "s3", "s3"]
+    assert stems == sorted(_key("g", name) for name in expected)
+    assert len(reads) == 7
+    for stem, thread in reads:
+        assert thread.startswith("ThreadPoolExecutor"), (stem, thread)
+
+
+def test_a_process_run_hands_its_workers_loads_with_their_neighboring_entries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _dataset(tmp_path)
+    tasks: list[EntryTask] = []
+    real = _RunPool.submit
+
+    def submit(
+        self: _RunPool, tag: FeatureMeta, fn: Callable[..., object], *args: object
+    ) -> None:
+        tasks.extend(arg for arg in args if isinstance(arg, EntryTask))
+        real(self, tag, fn, *args)
+
+    monkeypatch.setattr(EntryPool, "submit", submit)
+
+    _ = _run(ds, _MODES[2], overlap_frames=2)
+
+    assert_ran_in_mode(ds, _MODES[2], entries=4)
+    assert len(tasks) == 4
+
+    def tracks_of(sequence: str) -> tuple[Path, ...]:
+        return ((ds.get_root("tracks") / f"{_key('g', sequence)}.parquet").resolve(),)
+
+    def files_of(neighbor: entry_task.NeighborLoad | None) -> tuple[Path, ...] | None:
+        if neighbor is None:
+            return None
+        return tuple(path.resolve() for path, _ in neighbor.file_specs)
+
+    expected = {
+        _key("g", "s1"): (None, tracks_of("s2")),
+        _key("g", "s2"): (tracks_of("s1"), tracks_of("s3")),
+        _key("g", "s3"): (tracks_of("s2"), None),
+        _key("c", "c1"): (None, None),
+    }
+    held: dict[str, tuple[tuple[Path, ...] | None, tuple[Path, ...] | None]] = {}
+    for task in tasks:
+        assert isinstance(task.source, EntryLoad), task.key
+        assert task.source.overlap is not None, task.key
+        assert task.source.overlap.frames == 2
+        held[task.key] = (
+            files_of(task.source.overlap.previous),
+            files_of(task.source.overlap.following),
+        )
+    assert held == expected
 
 
 def _widening_run(

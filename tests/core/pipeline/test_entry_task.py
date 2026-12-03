@@ -14,6 +14,7 @@ import shutil
 import time
 from collections.abc import Callable, Generator
 from contextlib import AbstractContextManager, contextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import ClassVar, NoReturn
 
@@ -22,6 +23,7 @@ import pyarrow as pa
 import pytest
 
 from mosaic.core.filter_bounds import TimeWindow
+from mosaic.core.entry import parse_entry_key
 from mosaic.core.helpers import filter_time_range, make_entry_key
 from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline import entry_pool, entry_task, parquet_reader
@@ -39,6 +41,8 @@ from mosaic.core.pipeline.entry_task import (
     EntryLoad,
     EntryReport,
     EntryTask,
+    NeighborLoad,
+    Overlap,
     PairFilter,
     run_entry,
     run_entry_in_process,
@@ -51,17 +55,29 @@ from mosaic.core.pipeline.loading import (
     load_entry_data,
     nn_pair_filter,
 )
-from mosaic.core.pipeline.manifest import CoreSelector
+from mosaic.core.pipeline.manifest import (
+    Manifest,
+    build_manifest,
+    iter_manifest,
+    verify_overlap_supported,
+)
 from mosaic.core.pipeline.memory_watch import NonreclaimablePeak
 from mosaic.core.pipeline.parquet_reader import FooterRecord, ParquetFooterMemo
 from mosaic.core.pipeline.types import NNResult, Result
-from mosaic.core.pipeline.writers import FeatureOutput, write_output
+from mosaic.core.pipeline.tracks_index import backfill_frame_extents
+from mosaic.core.pipeline.writers import (
+    FeatureOutput,
+    trim_feature_output,
+    write_output,
+)
 from mosaic.core.timebase import IrregularNotice, uniform_grid_rate
 from tests.helpers import (
     ParallelFeature,
     TracksFeature,
+    add_track_sequences,
     corrupt_output,
     dropped_frame_tracks,
+    make_dataset,
     make_pair_df,
     make_sequence_df,
     neighbor_pairs,
@@ -108,14 +124,12 @@ def _task(
     run_root: Path,
     table: pd.DataFrame | None = None,
     *,
-    selector: CoreSelector | None = None,
     arena_count: int | None = None,
 ) -> EntryTask:
     meta = FeatureMeta(group="g", sequence="s", out_path=run_root / "g__s.parquet")
     return EntryTask(
         meta=meta,
         source=dropped_frame_tracks() if table is None else table,
-        selector=selector,
         arena_count=arena_count,
     )
 
@@ -154,6 +168,7 @@ def _load_task(
     expands_individuals: bool = False,
     footers: tuple[FooterRecord, ...] = (),
     pair_filter: PairFilter | None = None,
+    overlap: Overlap | None = None,
 ) -> EntryTask:
     meta = FeatureMeta(group="g", sequence="s", out_path=run_root / "g__s.parquet")
     load = EntryLoad(
@@ -162,6 +177,7 @@ def _load_task(
         projection=projection,
         expands_individuals=expands_individuals,
         pair_filter=pair_filter,
+        overlap=overlap,
         frame_start=frame_start,
         frame_end=frame_end,
         time_window=time_window,
@@ -170,8 +186,90 @@ def _load_task(
     return EntryTask(meta=meta, source=load)
 
 
-def _frames(count: int) -> pd.DataFrame:
-    return pd.DataFrame({"frame": range(count), "value": range(count), "sequence": "s"})
+_GROUP_FRAMES = 10
+"""The frames of each sequence of the continuous group of three."""
+
+_OVERLAP_FRAMES = 2
+"""The frames of its neighboring entries that an overlapped entry reads."""
+
+_MIDDLE = make_entry_key("g", "s2")
+"""The entry with a neighboring entry on each side."""
+
+
+class _CountsItsRows(ParallelFeature):
+    """Returns its input with the number of rows it received in every row."""
+
+    name = "test-counts-its-rows"
+
+    def apply(self, df: pd.DataFrame) -> pd.DataFrame:
+        return df.assign(seen=len(df))
+
+
+class _ShiftsItsFrames(ParallelFeature):
+    """Returns its input with every frame 10,000 past where it was."""
+
+    name = "test-shifts-its-frames"
+
+    def apply(self, df: pd.DataFrame) -> pd.DataFrame:
+        return df.assign(frame=df["frame"] + 10_000)
+
+
+def _continuous_group(directory: Path) -> Dataset:
+    """Group ``g`` of ``s1``, ``s2`` and ``s3`` on one frame axis, two individuals a frame."""
+    ds = make_dataset(directory)
+    for position, sequence in enumerate(("s1", "s2", "s3")):
+        add_track_sequences(
+            ds,
+            ("g", sequence),
+            n_rows=_GROUP_FRAMES,
+            n_ids=2,
+            start_frame=position * _GROUP_FRAMES,
+        )
+    _ = backfill_frame_extents(ds)
+    ds.set_continuous_groups(["g"])
+    return ds
+
+
+def _group_manifest(ds: Dataset) -> Manifest:
+    """The manifest of the group, checked for overlap as the run checks it."""
+    manifest, _ = build_manifest(ds, TracksFeature.Inputs(("tracks",)))
+    verify_overlap_supported(manifest, _OVERLAP_FRAMES)
+    return manifest
+
+
+def _neighbor(file_specs: list[tuple[Path, LoadSpec]] | None) -> NeighborLoad | None:
+    if file_specs is None:
+        return None
+    return NeighborLoad(file_specs=tuple(file_specs), pair_filter=None)
+
+
+def _overlapped_load(manifest: Manifest, key: str) -> EntryLoad:
+    """The load of the entry *key*, with the neighboring entries the manifest names."""
+    entry = manifest[key]
+    return EntryLoad(
+        entry_key=key,
+        file_specs=tuple(entry.file_specs),
+        projection=entry.projection,
+        expands_individuals=False,
+        pair_filter=None,
+        overlap=Overlap(
+            frames=_OVERLAP_FRAMES,
+            previous=_neighbor(entry.prev_file_specs),
+            following=_neighbor(entry.next_file_specs),
+        ),
+        frame_start=None,
+        frame_end=None,
+        time_window=TimeWindow(),
+        footers=(),
+    )
+
+
+def _overlapped_task(run_root: Path, manifest: Manifest, key: str) -> EntryTask:
+    group, sequence = parse_entry_key(key)
+    meta = FeatureMeta(
+        group=group, sequence=sequence, out_path=run_root / f"{key}.parquet"
+    )
+    return EntryTask(meta=meta, source=_overlapped_load(manifest, key))
 
 
 def _failure(outcome: EntryReport | EntryFailure) -> EntryFailure:
@@ -215,19 +313,41 @@ def test_a_task_writes_the_bytes_the_writer_writes_and_reports_them(
     assert report.worker is None
 
 
-def test_a_task_under_overlap_writes_the_rows_its_selector_keeps(
-    run_root: Path,
+def test_an_overlapped_load_gives_the_table_and_selector_the_run_builds(
+    run_root: Path, tmp_path: Path
 ) -> None:
-    table = _frames(10)
-    selector = CoreSelector(order_col="frame", first=3, last=6, entry_key="g__s")
+    manifest = _group_manifest(_continuous_group(tmp_path / "ds"))
+    ((_, table, selector),) = [
+        loaded
+        for loaded in iter_manifest(manifest, overlap_frames=_OVERLAP_FRAMES)
+        if loaded[0] == _MIDDLE
+    ]
+    feature = _CountsItsRows()
+    expected = FeatureMeta(group="g", sequence="s2", out_path=tmp_path / "x.parquet")
+    _ = write_output(expected, trim_feature_output(feature.apply(table), selector))
+    task = _overlapped_task(run_root, manifest, _MIDDLE)
 
-    report = report_of(
-        run_entry(ParallelFeature(), _task(run_root, table, selector=selector), None)
+    report = report_of(run_entry(feature, task, None))
+
+    assert task.meta.out_path.read_bytes() == expected.out_path.read_bytes()
+    seen = (_GROUP_FRAMES + 2 * _OVERLAP_FRAMES) * 2
+    assert set(pd.read_parquet(task.meta.out_path)["seen"]) == {seen}
+    assert report.input_bytes == int(table.memory_usage(index=True).sum())
+
+
+def test_a_task_under_overlap_writes_the_rows_its_selector_keeps(
+    run_root: Path, tmp_path: Path
+) -> None:
+    manifest = _group_manifest(_continuous_group(tmp_path / "ds"))
+    task = _overlapped_task(run_root, manifest, _MIDDLE)
+
+    report = report_of(run_entry(ParallelFeature(), task, None))
+
+    written = pd.read_parquet(task.meta.out_path)
+    assert sorted(set(written["frame"])) == list(
+        range(_GROUP_FRAMES, 2 * _GROUP_FRAMES)
     )
-
-    written = pd.read_parquet(run_root / "g__s.parquet")
-    assert list(written["frame"]) == [3, 4, 5, 6]
-    assert report.rows == 4
+    assert report.rows == _GROUP_FRAMES * 2
 
 
 def test_a_task_of_no_output_writes_an_empty_table_of_no_bytes(
@@ -330,16 +450,38 @@ def test_a_notice_that_does_not_pickle_raises_before_the_write(
 # --- output failures return --------------------------------------------------------------
 
 
-def test_a_trim_error_returns_a_failure_and_writes_nothing(run_root: Path) -> None:
-    table = _frames(5)
-    selector = CoreSelector(order_col="frame", first=50, last=60, entry_key="g__s")
+def test_a_trim_error_returns_a_failure_and_writes_nothing(
+    run_root: Path, tmp_path: Path
+) -> None:
+    manifest = _group_manifest(_continuous_group(tmp_path / "ds"))
 
     failure = _failure(
-        run_entry(ParallelFeature(), _task(run_root, table, selector=selector), None)
+        run_entry(
+            _ShiftsItsFrames(), _overlapped_task(run_root, manifest, _MIDDLE), None
+        )
     )
 
-    assert failure.key == make_entry_key("g", "s")
+    assert failure.key == _MIDDLE
     assert isinstance(failure.error, ValueError)
+    assert list(run_root.iterdir()) == []
+
+
+def test_a_neighboring_entrys_input_that_cannot_be_read_is_the_loads_failure(
+    run_root: Path, tmp_path: Path
+) -> None:
+    manifest = _group_manifest(_continuous_group(tmp_path / "ds"))
+    following = manifest[_MIDDLE].next_file_specs
+    assert following is not None
+    _ = following[0][0].write_bytes(b"not a parquet file")
+
+    failure = _failure(
+        run_entry(
+            ParallelFeature(), _overlapped_task(run_root, manifest, _MIDDLE), None
+        )
+    )
+
+    assert failure.key == _MIDDLE
+    assert type(failure.error).__name__ == "ArrowInvalid"
     assert list(run_root.iterdir()) == []
 
 
@@ -940,15 +1082,54 @@ def _crossed[T](value: T) -> T:
     return crossed
 
 
-def test_a_task_survives_pickle(run_root: Path) -> None:
-    selector = CoreSelector(order_col="frame", first=1, last=4, entry_key="g__s")
-    task = _task(run_root, selector=selector, arena_count=1)
+def test_a_task_survives_pickle(run_root: Path, tmp_path: Path) -> None:
+    ds = _continuous_group(tmp_path / "ds")
+    manifest = _group_manifest(ds)
+    load = _overlapped_load(manifest, _MIDDLE)
+    assert load.overlap is not None
+    previous, following = load.overlap.previous, load.overlap.following
+    assert previous is not None and following is not None
+
+    def lookup(sequence: str) -> PairFilter:
+        return PairFilter(
+            dataset=str(ds.manifest_path),
+            spec=NNResult(run_id="r1"),
+            group="g",
+            sequence=sequence,
+        )
+
+    filtered = replace(
+        load,
+        overlap=Overlap(
+            frames=load.overlap.frames,
+            previous=replace(previous, pair_filter=lookup("s1")),
+            following=replace(following, pair_filter=lookup("s3")),
+        ),
+    )
+    meta = FeatureMeta(group="g", sequence="s2", out_path=run_root / "g__s2.parquet")
+    task = EntryTask(meta=meta, source=filtered, arena_count=1)
+
+    crossed = _crossed(task)
+
+    assert crossed.meta == task.meta
+    assert isinstance(crossed.source, EntryLoad)
+    assert crossed.source == filtered
+    assert crossed.source.overlap is not None
+    assert crossed.source.overlap.previous is not None
+    assert crossed.source.overlap.previous.pair_filter == lookup("s1")
+    assert crossed.source.overlap.following is not None
+    assert crossed.source.overlap.following.pair_filter == lookup("s3")
+    assert crossed.arena_count == task.arena_count
+    assert crossed.key == task.key == _MIDDLE
+
+
+def test_a_task_that_holds_a_table_survives_pickle(run_root: Path) -> None:
+    task = _task(run_root, arena_count=1)
 
     crossed = _crossed(task)
 
     assert crossed.meta == task.meta
     pd.testing.assert_frame_equal(_table_of(crossed), _table_of(task))
-    assert crossed.selector == task.selector
     assert crossed.arena_count == task.arena_count
     assert crossed.key == task.key == make_entry_key("g", "s")
 
@@ -962,25 +1143,26 @@ def test_a_report_survives_pickle(run_root: Path) -> None:
 
 
 def _failures(
-    run_root: Path, monkeypatch: pytest.MonkeyPatch
+    run_root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> Generator[EntryFailure]:
     with monkeypatch.context() as patched:
         patched.setattr(entry_task, "write_output", _raise_os_error)
         yield _failure(run_entry(ParallelFeature(), _task(run_root), None))
         patched.setattr(entry_task, "write_output", _raise_unpicklable)
         yield _failure(run_entry_in_process(ParallelFeature(), _task(run_root)))
-    table = _frames(5)
-    selector = CoreSelector(order_col="frame", first=50, last=60, entry_key="g__s")
+    manifest = _group_manifest(_continuous_group(tmp_path / "ds"))
     yield _failure(
-        run_entry(ParallelFeature(), _task(run_root, table, selector=selector), None)
+        run_entry(
+            _ShiftsItsFrames(), _overlapped_task(run_root, manifest, _MIDDLE), None
+        )
     )
     yield _failure(run_entry(ParallelFeature(), _task(run_root / "removed"), None))
 
 
 def test_a_failure_of_each_kind_survives_pickle(
-    run_root: Path, monkeypatch: pytest.MonkeyPatch
+    run_root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    failures = list(_failures(run_root, monkeypatch))
+    failures = list(_failures(run_root, tmp_path, monkeypatch))
 
     assert [type(failure.error) for failure in failures] == [
         OSError,
@@ -1017,9 +1199,9 @@ def test_a_load_task_and_its_report_survive_pickle(
     report = report_of(run_entry_in_process(ParallelFeature(), crossed))
 
     assert crossed.meta == task.meta
-    assert crossed.selector is None
     assert crossed.arena_count is None
     assert isinstance(crossed_load, EntryLoad)
+    assert crossed_load.overlap is None
     assert crossed_load.entry_key == load.entry_key
     assert crossed_load.file_specs == load.file_specs
     assert crossed_load.projection == load.projection

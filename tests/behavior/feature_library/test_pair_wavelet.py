@@ -27,7 +27,7 @@ from mosaic.core.pipeline.column_contract import (
     check_input_columns,
 )
 from mosaic.core.pipeline.index import feature_run_root
-from mosaic.core.pipeline.manifest import CoreSelector
+from mosaic.core.pipeline.loading import CoreSelector
 from mosaic.core.pipeline.run import run_feature
 from mosaic.core.pipeline.types import Result
 from mosaic.core.pipeline.writers import trim_feature_output

@@ -9,9 +9,10 @@ The parallel runs below hold ``seq_b`` and ``seq_c`` in their workers until the
 exit's settle releases them, and end the loop while they are held: once the dispatch
 of ``seq_c`` returns, from the wait for a worker before ``seq_d``'s dispatch, from
 the load of ``seq_d`` in its task, or from ``apply`` itself. A serial run holds
-nothing, and ends the loop once ``seq_c`` is computed. Under overlap the run loads
-``seq_d`` in its own process, and an input that fails there ends the loop after
-``seq_c``'s dispatch, with ``seq_a`` to ``seq_c`` recorded. A worker that dies
+nothing, and ends the loop once ``seq_c`` is computed. An overlapped entry's task
+loads it as any other task does. The cross join alone is loaded by the run's own
+process, and an input that fails there ends the loop after ``seq_c``'s dispatch,
+with ``seq_a`` to ``seq_c`` recorded. A worker that dies
 ends the loop at the dispatch of ``seq_d`` or ends the settle, and a second
 interrupt abandons the settle and kills the process workers. A worker that dies
 while another is idle and a third holds an entry ends the run's process too. A
@@ -64,8 +65,7 @@ from mosaic.core.pipeline.index_csv import IndexCSV
 from mosaic.core.pipeline.index_lock import IndexLockTimeout
 from mosaic.core.pipeline.job import Cancelled, CancelToken, install_signal_handler
 from mosaic.core.pipeline.markers import ATOMIC_TEMP_PREFIX, ATOMIC_TEMP_SUFFIX
-from mosaic.core.pipeline.loading import ColumnProjection
-from mosaic.core.pipeline.manifest import CoreSelector
+from mosaic.core.pipeline.loading import ColumnProjection, CoreSelector
 from mosaic.core.pipeline.memory_watch import MemoryWatch
 from mosaic.core.pipeline.parallelism import (
     EntryOverMemoryLimit,
@@ -145,6 +145,12 @@ class HoldsBCUnreadableSeqD(HoldsBC):
     fault_on = ("seq_d",)
 
 
+class HoldsBCUnreadableSeqDWithOverlap(HoldsBCUnreadableSeqD):
+    """A :class:`HoldsBCUnreadableSeqD` that accepts the overlap of its neighbors."""
+
+    accepts_overlap = True
+
+
 class HoldsBCWritingNoneOfThem(HoldsBC):
     """A :class:`HoldsBC` whose process workers fail the writes of the held entries."""
 
@@ -176,11 +182,37 @@ type Mode = Literal["serial", "thread", "process"]
 _PARALLEL: tuple[Mode, ...] = ("thread", "process")
 _EVERY_MODE: tuple[Mode, ...] = ("serial", "thread", "process")
 
-type Site = Literal["worker", "parent"]
-"""Where ``seq_d``'s input is loaded: in its task, or in the run's own process under
-overlap."""
+type Site = Literal["worker", "overlap", "cross-join"]
+"""Where ``seq_d``'s input is loaded: in its task, in its task under overlap, or in the
+run's own process for the cross join."""
 
-_SITES: tuple[Site, ...] = ("worker", "parent")
+_SITES: tuple[Site, ...] = ("worker", "overlap", "cross-join")
+
+_INPUT_SITES: tuple[tuple[Site, Mode], ...] = tuple(
+    (site, mode)
+    for site in _SITES
+    for mode in _EVERY_MODE
+    if not (site == "cross-join" and mode == "process")
+)
+"""Each site with each mode it runs in. The cross join is not process-capable."""
+
+
+def _input_site_id(case: tuple[Site, Mode]) -> str:
+    return f"{case[0]}-{case[1]}"
+
+
+def _declare_cross_join(monkeypatch: pytest.MonkeyPatch, site: Site) -> None:
+    """Make the run and its rerun treat the stand-in feature as the cross join.
+
+    ``interaction-crop-pipeline`` is a registered feature, so a test of the
+    run's own load names its stand-in in the set that the run reads.
+    """
+    if site == "cross-join":
+        monkeypatch.setattr(
+            run_module,
+            "CROSS_JOIN_FEATURES",
+            run_module.CROSS_JOIN_FEATURES | {HoldsUntilReleased.name},
+        )
 
 
 def _holding(mode: Mode) -> HoldsUntilReleased:
@@ -348,16 +380,17 @@ def _on_load_of_seq_d(
     mode: Mode,
     fault: Callable[[Load], pd.DataFrame | None],
     *,
-    site: Site = "parent",
+    site: Site = "cross-join",
 ) -> None:
     """Hand the load of ``seq_d``'s input at *site* to *fault*.
 
-    *fault* receives the real load. At the parent site the run's process loads
+    *fault* receives the real load. At the cross-join site the run's process loads
     ``seq_d``, and a parallel run's fault fires once ``seq_b`` and ``seq_c`` are
-    held. At the worker site ``seq_d``'s task loads it, and the fault fires at
-    once. The patch reaches a serial or thread task and not a process worker.
+    held. At the worker and overlap sites ``seq_d``'s task loads it, and the fault
+    fires at once. The patch reaches a serial or thread task and not a process
+    worker.
     """
-    module = manifest_module if site == "parent" else entry_task_module
+    module = manifest_module if site == "cross-join" else entry_task_module
     real = module.load_entry_data
 
     def load(
@@ -379,7 +412,7 @@ def _on_load_of_seq_d(
 
         if not any(path.stem == "seq_d" for path, _ in file_specs):
             return load_now()
-        if site == "parent" and mode != "serial":
+        if site == "cross-join" and mode != "serial":
             wait_for(exits.held, CHILD_TIMEOUT_SECONDS, "seq_b and seq_c never held")
         return fault(load_now)
 
@@ -650,10 +683,11 @@ def _input_site(
 ) -> InputSite:
     """The run of an input-failure test at *site*.
 
-    At the worker site ``seq_d``'s task fails its load, and a process run's
-    *unreadable* input comes from :class:`HoldsBCUnreadableSeqD`. At the parent
-    site the run loads ``seq_d`` in its own process, because overlap is asked, and
-    the load fails there. Either way the exit settles ``seq_b`` and ``seq_c``.
+    At the worker and overlap sites ``seq_d``'s task fails its load, and a process
+    run's *unreadable* input comes from :class:`HoldsBCUnreadableSeqD` or its
+    overlapped subclass. At the cross-join site the run loads ``seq_d`` in its own
+    process, and the load fails there. Either way the exit settles ``seq_b`` and
+    ``seq_c``.
     """
     if site == "worker":
         return InputSite(
@@ -663,10 +697,23 @@ def _input_site(
             options=RunOptions(time_window=time_window),
             rerun=None,
         )
+    if site == "overlap":
+        held: HoldsUntilReleased
+        if mode == "serial":
+            held = ReleasedWithOverlap()
+        elif unreadable and mode == "process":
+            held = HoldsBCUnreadableSeqDWithOverlap()
+        else:
+            held = HoldsBCWithOverlap()
+        return InputSite(
+            feature=held,
+            options=RunOptions(overlap_frames=1, time_window=time_window),
+            rerun=ReleasedWithOverlap(),
+        )
     return InputSite(
-        feature=ReleasedWithOverlap() if mode == "serial" else HoldsBCWithOverlap(),
-        options=RunOptions(overlap_frames=1, time_window=time_window),
-        rerun=ReleasedWithOverlap(),
+        feature=_holding(mode),
+        options=RunOptions(time_window=time_window),
+        rerun=None,
     )
 
 
@@ -679,24 +726,24 @@ def _fail_at(
 ) -> None:
     """Have the first load of ``seq_d`` at *site* go through *fault*.
 
-    At the worker site the run waits after the dispatch of ``seq_c`` until
-    ``seq_b`` and ``seq_c`` are held, and at the parent site the load waits. The
-    fault is patched into a serial or thread
-    task, and a process worker's fault comes from its feature.
+    At the worker and overlap sites the run waits after the dispatch of ``seq_c``
+    until ``seq_b`` and ``seq_c`` are held, and at the cross-join site the load
+    waits. The fault is patched into a serial or thread task, and a process
+    worker's fault comes from its feature.
     """
-    if site == "parent":
-        _on_load_of_seq_d(monkeypatch, exits, mode, fault)
+    if site == "cross-join":
+        _on_load_of_seq_d(monkeypatch, exits, mode, fault, site=site)
         return
     _once_seq_c_is_dispatched(monkeypatch, exits, mode, _nothing)
     if mode != "process":
-        _on_load_of_seq_d(monkeypatch, exits, mode, fault, site="worker")
+        _on_load_of_seq_d(monkeypatch, exits, mode, fault, site=site)
 
 
-@pytest.mark.parametrize("site", _SITES)
-@pytest.mark.parametrize("mode", _EVERY_MODE)
+@pytest.mark.parametrize(("site", "mode"), _INPUT_SITES, ids=_input_site_id)
 def test_an_input_error_ends_the_run_with_the_outputs_in_flight_recorded(
-    exits: Exits, mode: Mode, site: Site
+    exits: Exits, monkeypatch: pytest.MonkeyPatch, site: Site, mode: Mode
 ) -> None:
+    _declare_cross_join(monkeypatch, site)
     run = _input_site(site, mode, unreadable=True)
 
     with pytest.MonkeyPatch.context() as faults:
@@ -718,11 +765,11 @@ def test_an_input_error_ends_the_run_with_the_outputs_in_flight_recorded(
     assert exits.settles == [True]
 
 
-@pytest.mark.parametrize("site", _SITES)
-@pytest.mark.parametrize("mode", _EVERY_MODE)
+@pytest.mark.parametrize(("site", "mode"), _INPUT_SITES, ids=_input_site_id)
 def test_a_corrupt_input_ends_the_run_with_the_outputs_in_flight_recorded(
-    exits: Exits, mode: Mode, site: Site
+    exits: Exits, monkeypatch: pytest.MonkeyPatch, site: Site, mode: Mode
 ) -> None:
+    _declare_cross_join(monkeypatch, site)
     tracks = _tracks_of_seq_d(exits)
     table = tracks.read_bytes()
     _ = tracks.write_bytes(b"not a parquet file")
@@ -755,7 +802,7 @@ def test_a_time_window_over_rows_without_time_ends_the_run_with_the_outputs_in_f
     exits: Exits, mode: Mode
 ) -> None:
     # A time window and overlap exclude each other, so the window's error arises
-    # only where the task loads.
+    # only without overlap.
     tracks = _tracks_of_seq_d(exits)
     table = tracks.read_bytes()
     _ = write_parquet_atomic(pd.read_parquet(tracks).drop(columns=["time"]), tracks)
