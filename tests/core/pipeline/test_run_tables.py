@@ -14,13 +14,17 @@ from typing import ClassVar
 import pandas as pd
 import pytest
 
+from mosaic.agent.mcp.local import LocalBackend
+from mosaic.agent.mcp.resources import RESOURCES
 from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline import memory_limit
 from mosaic.core.params import Params
 from mosaic.core.pipeline.error_kind import ClassifiedError
 from mosaic.core.pipeline.feature_levels import EmitsLevel
 from mosaic.core.pipeline.fit_scope import FIT_SCOPE_NAME
+from mosaic.core.pipeline.graph import plan_pipeline
 from mosaic.core.pipeline.index import feature_index_path, feature_run_root
+from mosaic.core.pipeline.preview import RunTablePreview
 from mosaic.core.pipeline.run import run_feature
 from mosaic.core.pipeline.run_errors import RunError
 from mosaic.core.pipeline.run_matrix import (
@@ -40,6 +44,7 @@ from mosaic.core.pipeline.run_tables import (
     run_table_name_problems,
     run_table_path,
 )
+from mosaic.core.pipeline.verify import StateDiff, verify_plan
 from mosaic.core.pipeline.types import (
     DependencyLookup,
     Inputs,
@@ -60,7 +65,10 @@ from tests.helpers import (
     fit_result,
     forget_imported_definitions,
     imported_definitions,
+    invoke_ok,
     make_dataset,
+    scored_classifier_recipe,
+    scored_study,
     tree_snapshot,
     write_run_params,
 )
@@ -800,3 +808,60 @@ def test_the_package_binds_the_reader_on_access() -> None:
     assert package.load_run_table is load_run_table
     assert package.declared_run_tables is declared_run_tables
     assert package.declared_tables_of_run is declared_tables_of_run
+
+
+# ------------------------------------------------------------------ acceptance
+
+SCORED_COLUMNS = ["label", "predicted_0", "predicted_1"]
+SCORED_ROWS = [[0, 137, 11], [1, 27, 95]]
+
+
+def test_a_confusion_table_reads_alike_through_the_library_cli_and_resource_and_verifies(
+    tmp_path: Path,
+) -> None:
+    dataset, ref = scored_study(tmp_path / "study")
+    uuid = dataset.manifest.uuid
+    assert uuid is not None
+
+    library = load_run_table(
+        dataset, Result(feature=ref.name, run_id=ref.run_id), CONFUSION
+    )
+    cli = RunTablePreview.model_validate_json(
+        invoke_ok(
+            [
+                "preview",
+                f"feature/{ref.name}/{ref.run_id}",
+                "--manifest",
+                str(dataset.manifest_path),
+                "--table",
+                CONFUSION,
+                "--json",
+            ]
+        ).stdout
+    )
+    (spec,) = (spec for spec in RESOURCES if spec.name == "run-table")
+    resource = RunTablePreview.model_validate_json(
+        spec.read(
+            LocalBackend([dataset.manifest_path], warm=False),
+            {
+                "id": uuid,
+                "name": ref.name,
+                "run_id": ref.run_id,
+                "table": CONFUSION,
+            },
+        ).text
+    )
+
+    assert list(library.columns) == SCORED_COLUMNS
+    assert library.values.tolist() == SCORED_ROWS
+    for preview in (cli, resource):
+        assert preview.table == CONFUSION
+        assert list(preview.read_columns) == SCORED_COLUMNS
+        assert [list(row) for row in preview.rows] == SCORED_ROWS
+        assert preview.n_rows == len(SCORED_ROWS)
+    report = verify_plan(dataset, plan_pipeline(dataset, scored_classifier_recipe()))
+    score = next(verdict for verdict in report.steps if verdict.step == "score")
+    assert score.status == "ok"
+    assert [state for state in score.state if state.file == CONFUSION] == [
+        StateDiff(file=CONFUSION, status="ok", max_abs_diff=0.0, detail="")
+    ]

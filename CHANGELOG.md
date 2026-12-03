@@ -8,6 +8,40 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: run tables
+
+A feature declares `run_tables`, the parquet files its `save_state` writes
+into its run root, and a reader, a command and a resource serve them. No run
+id, feature `version` or output moves: `run_tables` is outside every run id,
+and `evaluate-labels` keeps its version `0.2`.
+
+- A fitted run whose declared table is absent from its run root raises
+  `RunTablesMissing` before any entry is applied, and the fit removes the files
+  its save wrote. A later run fits again and raises again until the table is
+  written, so no run serves entries from a fit without its tables. A run that
+  applies a given `model` has no fit of its own and is not checked.
+- `load_run_table(ds, result, name, columns=...)` reads a declared table of a
+  finished run at its stored dtypes. It reads the declaration of the version
+  that wrote the run, so a newer version of a definition does not change what
+  an older run declares.
+- `mosaic preview feature/<name>/<run_id> --table NAME` previews a declared
+  table, and `--json` prints the same model as the resource. `--entry` is
+  optional: give exactly one of `--entry` and `--table`.
+- The MCP resource
+  `mosaic://dataset/{id}/artifacts/feature/{name}/{run_id}/tables/{table}{?limit}`
+  returns the bounded preview of a declared table, and answers a table the run
+  does not declare as `not_found`.
+- `mosaic pipeline verify` compares each declared table. A table missing from
+  the new fit or from the stored run makes the step `error`, and the reason
+  names the file and the side. An `evaluate-labels` step whose report compares
+  nothing is `error` only when its `confusion.parquet` compares nothing too.
+- `evaluate-labels` declares `confusion.parquet`.
+- A definition that declares tables is stored in sidecar format version 2,
+  which an earlier toolkit refuses to read. Every other definition stays at
+  version 1.
+- `ArtifactPreview` keeps its JSON keys and values. Its keys come in a new
+  order.
+
 ## Unreleased: a feature run's workers read an overlapped step's input
 
 No run id or output moves. A feature run's workers read the input of a step run with

@@ -13,9 +13,13 @@ its fold table, its reports) are compared with the stored run's own.
 
 **Evaluation steps.** A step whose feature writes a report (``evaluate-labels``)
 and whose run is complete is scored again, and its ``metrics.json`` is compared with
-the stored one. When it reads a fitting step that was just verified, it scores the
-predictions that step's new fit produced, so a changed model shows as a changed
-score. Otherwise it scores the stored predictions, which checks the scoring alone.
+the stored one. Each table the feature declares in ``run_tables`` is compared beside
+the report, in a fitting step as well. A step that does not fit and declares only
+tables is an evaluation too. A declared table missing from the new fit or from the
+stored run makes the step ``error``. When the step reads a fitting step that was just
+verified, it scores the predictions that step's new fit produced, so a changed model
+shows as a changed score. Otherwise it scores the stored predictions, which checks the
+scoring alone.
 
 **What is exact.** Most features are deterministic, and a verification of one of
 them must find equal arrays. A feature that trains a network is not so across
@@ -215,7 +219,9 @@ class StepVerdict(StrictModel):
         runs: The feature it runs.
         role: ``fit`` for a fitting step, ``evaluation`` for a scoring step, and
             ``none`` for a step that is not verified.
-        status: ``ok``, ``differs``, ``error`` (the fit or the scoring raised), or
+        status: ``ok``, ``differs``, ``error`` (the fit or the scoring raised, the
+            report or a declared run table is missing from the new fit or the
+            stored run, or no file the step compares held a value to compare), or
             ``skipped``.
         reason: Why it was skipped or raised, or a note on what was compared.
         tolerance: The largest difference accepted. ``0`` is equality.

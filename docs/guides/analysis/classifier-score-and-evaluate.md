@@ -86,6 +86,31 @@ and each class's F1. A report from a run over other entries, such as one fold of
 cross-validation, joins the rest through `pool_reports`, and `aggregate_reports` gives
 the mean and standard deviation of repeated runs.
 
+### Read the confusion matrix
+
+`confusion.parquet` is a table the feature declares in `run_tables`: a `label` column
+with the true class, and a `predicted_<class>` column of counts for each class. Read it
+as a frame with `load_run_table`, which keeps the stored dtypes and takes `columns=` to
+narrow the read:
+
+```python
+from mosaic.core.pipeline import load_run_table
+
+confusion = load_run_table(ds, evaluate_result, "confusion.parquet")
+```
+
+`mosaic preview` prints the same table from the command line, with its columns and
+their statistics. Give it the run in place of an entry:
+
+```bash
+mosaic preview feature/<storage>/<run_id> -m dataset.yaml --table confusion.parquet
+```
+
+`--json` prints the model that the `tables/{table}` resource returns. A name that the
+feature does not declare is refused, and the message lists the declared tables.
+[`mosaic pipeline verify`](../pipelines/run-and-see-what-ran.md) compares the table
+with a fresh scoring, beside the report.
+
 ## Remap and mask labels
 
 `remap` and `mask` change the classes a step sees, without converting the labels again.

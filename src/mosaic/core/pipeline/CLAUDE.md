@@ -672,6 +672,27 @@ are in `graph/CLAUDE.md`.
   row group up to a million rows. A file that would take more than `BLOCK_BYTES` is read
   a block of columns at a time, and the memory check counts the largest block
   (`tests/core/pipeline/test_run_matrix.py`).
+- `load_run_table` (`run_tables.py`) reads one table that the feature declares in
+  `run_tables`, at its stored dtypes, and writes, locks and creates nothing. It
+  resolves the run as `load_run_matrix` does (`resolve_run_to_read`) and takes the
+  declaration from the version that wrote the run, never the current one: it reads the
+  run's `params.json` and, for a definition, the pinned version's sidecar under
+  `definition_scope(ds, load=False)`, so no source is imported
+  (`declared_tables_of_run`). `run_table_path` holds the checks the reader and
+  `preview_run_table` share, in order: the run, the declaration, a finish time on every
+  index row, and the file in a run root of the lookup order. Its errors are
+  `RunNotFound`, `RunIndexEmpty` and `AmbiguousRunLeaf` (an unpinned read, through
+  `resolve_run_to_read`), `RunReadInvalid` (an undeclared name, a column the table
+  lacks, an unreadable `params.json`, a definition run that records no definition or
+  whose version the reading dataset lacks, as when a link holds it), `RunIncomplete`,
+  `RunOutputsGone` and `RunTooLarge` (`tests/core/pipeline/test_run_tables.py`).
+- `run_feature` checks the declared tables where the run's state is a fit of this run:
+  after `save_state`, before `fit_scope.json` is written, and after a `load_state` that
+  returned `True` from a root holding `fit_scope.json`. A table absent there raises
+  `RunTablesMissing` before any entry is applied, and a fit removes the files its save
+  wrote, so a later run fits again and meets the same refusal. A root without
+  `fit_scope.json` is not checked, because an apply run given a `model` writes no tables
+  (`tests/core/pipeline/test_run_tables.py`).
 
 ## Verification
 
@@ -690,6 +711,15 @@ are in `graph/CLAUDE.md`.
 - A tag-reading step is rebuilt from the revision its stored run recorded in
   `_scope.tag_read`, not the plan's, because a later run may have recomputed edited
   entries under the same id (`tests/core/pipeline/graph/test_pipeline_tag_revision.py`).
+- A feature that declares `run_tables` is verified on each table with the report. A
+  non-fitting class that declares tables is verified even when it declares no
+  `report_file`. A declared table missing from the scratch fit or from the stored run
+  makes the step `error`, and the reason names the file and the side. A fitting step
+  compares its tables with every other file of its state. A non-fitting step lists the
+  report first in `verdict.state` and then each table in declaration order. A file that
+  compares no value is `unchecked`, and a non-fitting step is `error` only when every
+  file it compares, the report and the tables, is unchecked
+  (`tests/core/pipeline/test_verify_plan.py`).
 - A report that compared nothing is not `ok`. `ok` needs one verified step and no step
   without a complete run or due a refit. Values of different kinds are a mismatch, and a
   value the walker cannot read or traverse is named in the detail and not counted as

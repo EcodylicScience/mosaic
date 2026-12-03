@@ -131,6 +131,13 @@ own environments.
   to the held-out guard, and the run skips the fit-input record and comparison. The
   catalog's `Declaration.fits` and `StepTypeDetail.fits` report the class value. It is
   not hashed.
+- **A feature may declare `run_tables`**, a tuple of parquet file names its `save_state`
+  writes into the run root through `write_parquet_atomic`, beside `report_file` and
+  outside the protocol and the run id (`evaluate-labels` declares `confusion.parquet`).
+  One naming rule covers a declaration (`run_table_name_problems`,
+  `core/pipeline/run_tables.py`), and a registered feature that declares tables also
+  declares `fits` or `scope_dependent` true, because only a fit pass calls `save_state`
+  (`test_feature_conformance.py`).
 - **Every feature declares `follows_ids`**, a bool on the class itself outside the
   protocol (`test_every_feature_declares_whether_it_follows_ids`). `True` unless `apply`
   reads each row alone: a feature that differences, smooths, windows or groups by `id`

@@ -392,11 +392,14 @@ recipe runs it.
 
 The server also offers resources (the agent guide, the step-type catalog, and per
 dataset its manifest, inventory, recipes, requests, run-logs, recorded params and a
-run's report, such as the `metrics.json` that `evaluate-labels` writes) and prompts
-for building a pipeline, diagnosing a dataset, explaining a request, comparing runs
-and summarizing a dataset. A report is read, not computed, so it takes no tool. The
-guide resource is the same text as `mosaic agent guide` and the installed `SKILL.md`,
-so an agent reads it once.
+run's report, such as the `metrics.json` that `evaluate-labels` writes, and the
+preview of a table a run declares, such as its `confusion.parquet`) and prompts for
+building a pipeline, diagnosing a dataset, explaining a request, comparing runs and
+summarizing a dataset. A report or a table is read, not computed, so it takes no tool.
+A table's resource is
+`mosaic://dataset/{id}/artifacts/feature/{name}/{run_id}/tables/{table}`, with `?limit`
+for the rows to return. The guide resource is the same text as `mosaic agent guide` and
+the installed `SKILL.md`, so an agent reads it once.
 
 ### Result sizes
 

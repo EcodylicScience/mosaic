@@ -112,7 +112,10 @@ When `mosaic` is not on `PATH`, run `<python> -m mosaic` with the interpreter be
 - `mosaic.core.pipeline`: `load_values` reads columns of runs and labels into one
   frame, aligned row by row. Name a column with `ResultColumn` and labels with
   `GroundTruthLabelsSource`, both from `mosaic.core.pipeline.types`.
-  `load_run_matrix` reads one finished run's columns as an array.
+  `load_run_matrix` reads one finished run's columns as an array, in float32 unless
+  you pass `dtype=np.float64`. `load_run_table(ds, result, "confusion.parquet")` reads
+  a table that the feature declares, such as the confusion matrix of `evaluate-labels`,
+  as a frame at its stored dtypes.
 - `mosaic.core.evaluation`: `align_predictions_to_labels` pairs a run's rows with
   their labels, `classification_scores` scores predicted classes,
   `cluster_label_scores` a clustering, and `select_scored_rows` chooses the
@@ -1333,7 +1336,9 @@ project directory, or `mosaic agent install --desktop` for Claude Desktop
   `pair-posedistance-pca` fit, is the resource
   `mosaic://dataset/{id}/artifacts/feature/{name}/{run_id}/report`. `preview_output` in
   entry mode shows one entry's rows and never the pooled metrics, so a client that does
-  not read resources must get them from that report.
+  not read resources must get them from that report. A table the run declares, such as
+  `confusion.parquet`, previews at `.../{run_id}/tables/{table}` (`?limit` sets the
+  rows) and with `mosaic preview feature/{name}/{run_id} --table confusion.parquet`.
 - A read returns at most 40,000 characters. A `result_too_large` error names the
   arguments that narrow the call. Narrow an entry preview with `columns` patterns
   (`W_*_f0`) and `max_columns`, and a summary with `where`, `columns` and `by`.

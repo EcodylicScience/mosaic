@@ -528,12 +528,7 @@ def _tabled_run(
 def evaluated(tmp_path: Path) -> TabledRun:
     """The ``evaluate-labels`` run of a scored classifier, which declares ``confusion.parquet``."""
     dataset, ref = scored_study(tmp_path / "evaluated")
-    return TabledRun(
-        dataset=dataset,
-        storage=ref.name,
-        run_id=ref.run_id,
-        table="confusion.parquet",
-    )
+    return _tabled_run(dataset, ref.name, "confusion.parquet")
 
 
 @pytest.fixture
