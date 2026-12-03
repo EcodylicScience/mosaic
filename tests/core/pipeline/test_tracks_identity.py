@@ -36,14 +36,16 @@ from mosaic.core.pipeline.tracks_identity import (
     tracker_variant_payload,
     write_tracks_variant,
 )
-from mosaic.core.track_converter import TrackConvertParams
+from mosaic.core.track_converter import TRACK_CONVERTERS, TrackConvertParams
 from mosaic.core.track_library.sleap import (
     SleapAnalysisH5Converter,
     SleapConvertParams,
 )
 from mosaic.core.track_library.tracktor import (
+    CARRIED_COLUMNS,
     TracktorParams,
     TracktorRawCsvConverter,
+    TracktorRawParams,
     TracktorTsvConverter,
 )
 from mosaic.core.track_library.trex import TrexNpzConverter
@@ -388,17 +390,14 @@ def test_sleap_keep_empty_frames_joins_the_variant_only_when_set() -> None:
     ]
 
 
-@pytest.mark.parametrize(
-    "converter",
-    [TracktorTsvConverter, TracktorRawCsvConverter],
-    ids=["tracktor_corrected_tsv", "tracktor_raw_csv"],
-)
+@pytest.mark.parametrize("src_format", ["tracktor_corrected_tsv", "tracktor_raw_csv"])
 def test_tracktor_keep_empty_frames_joins_the_variant_only_when_set(
-    converter: type[TracktorTsvConverter] | type[TracktorRawCsvConverter],
+    src_format: str,
 ) -> None:
     """Unset and false are the golden default variant, and true is another."""
+    converter = TRACK_CONVERTERS[src_format]
     golden = read_string_golden("op_identity_golden.json")[
-        f"tracks/convert-variant-{converter.src_format}"
+        f"tracks/convert-variant-{src_format}"
     ]
 
     unset = converted_variant(converter, TracktorParams())
@@ -410,3 +409,73 @@ def test_tracktor_keep_empty_frames_joins_the_variant_only_when_set(
     assert true != golden
     assert "keep_empty_frames" not in TracktorParams().identity_dump()
     assert TracktorParams(keep_empty_frames=True).identity_dump()["keep_empty_frames"]
+
+
+def _carried_variant(*entries: dict[str, str]) -> str:
+    return converted_variant(
+        TracktorTsvConverter, TracktorParams.from_overrides({"carry": list(entries)})
+    )
+
+
+def test_tracktor_carry_joins_the_variant_only_when_set() -> None:
+    """An empty carry is the golden default variant, and each carried column is another."""
+    golden = read_string_golden("op_identity_golden.json")[
+        "tracks/convert-variant-tracktor_corrected_tsv"
+    ]
+    corrected = [
+        column
+        for column, rule in CARRIED_COLUMNS.items()
+        if rule.read_from == "corrected"
+    ]
+
+    unset = converted_variant(TracktorTsvConverter, TracktorParams())
+    empty = _carried_variant()
+    carried = {column: _carried_variant({"column": column}) for column in corrected}
+
+    assert unset == golden
+    assert empty == golden
+    assert "carry" not in TracktorParams().identity_dump()
+    assert (
+        "carry"
+        in TracktorParams.from_overrides(
+            {"carry": [{"column": corrected[0]}]}
+        ).identity_dump()
+    )
+    assert golden not in carried.values()
+    assert len(set(carried.values())) == len(corrected)
+
+
+def test_tracktor_carry_names_one_variant_per_output() -> None:
+    """The default name, spelled or not, is one variant, and a rename is another."""
+    bare = _carried_variant({"column": "seconds_diff"})
+    spelled = _carried_variant({"column": "seconds_diff", "name": "seconds_diff"})
+    null = TracktorParams.from_overrides(
+        {"carry": [{"column": "seconds_diff", "name": None}]}
+    )
+    renamed = _carried_variant({"column": "seconds_diff", "name": "step_seconds"})
+
+    assert bare == spelled
+    assert bare == converted_variant(TracktorTsvConverter, null)
+    assert renamed != bare
+
+
+def test_tracktor_carry_order_is_part_of_the_variant() -> None:
+    """The order of carry is the order of the output columns, so two orders are two tables."""
+    forward = _carried_variant({"column": "age"}, {"column": "N"})
+    backward = _carried_variant({"column": "N"}, {"column": "age"})
+
+    assert forward != backward
+
+
+def test_the_raw_format_keeps_its_default_variant_with_an_empty_carry() -> None:
+    golden = read_string_golden("op_identity_golden.json")[
+        "tracks/convert-variant-tracktor_raw_csv"
+    ]
+
+    unset = converted_variant(TracktorRawCsvConverter, TracktorRawParams())
+    empty = converted_variant(
+        TracktorRawCsvConverter, TracktorRawParams.from_overrides({"carry": []})
+    )
+
+    assert unset == golden
+    assert empty == golden

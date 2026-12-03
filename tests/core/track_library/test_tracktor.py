@@ -16,6 +16,7 @@ import pytest
 from pydantic import ValidationError
 
 from mosaic.behavior.feature_library import SpeedAngvel
+from mosaic.core.length_columns import scalable_columns
 from mosaic.core.pipeline.run import run_feature
 from mosaic.core.pipeline.tracks_index import read_tracks_index
 from mosaic.core.schema import ensure_track_schema
@@ -27,9 +28,12 @@ from mosaic.core.track_converter import (
     TimedTrackConvertParams,
 )
 from mosaic.core.track_library.tracktor import (
+    CARRIED_COLUMNS,
     CORRECTED_SUFFIX,
     RAW_SUFFIX,
+    Carry,
     TracktorParams,
+    TracktorRawParams,
     TracktorRawCsvConverter,
     TracktorTsvConverter,
     corrected_sibling,
@@ -71,7 +75,7 @@ def _tsv(path: Path, hints: EntryHints = HINTS, **params: object) -> pd.DataFram
 
 def _csv(path: Path, hints: EntryHints = HINTS, **params: object) -> pd.DataFrame:
     return TracktorRawCsvConverter().convert(
-        path, TracktorParams.from_overrides(dict(params)), hints
+        path, TracktorRawParams.from_overrides(dict(params)), hints
     )
 
 
@@ -121,9 +125,11 @@ def test_the_params_carry_no_frame_rate() -> None:
         "strict_schema",
         "first_frame",
         "keep_empty_frames",
+        "carry",
     }
     assert TracktorParams().first_frame == 62
     assert TracktorParams().keep_empty_frames is False
+    assert TracktorParams().carry == []
 
 
 def test_a_negative_first_frame_is_refused() -> None:
@@ -463,6 +469,383 @@ def test_a_file_with_no_frame_at_or_after_the_first_frame_converts_to_no_rows(
 
     assert len(table) == 0
     assert {"frame", "time", "id", "X", "Y", "group", "sequence"} <= set(table.columns)
+
+
+# --- carried columns -----------------------------------------------------------
+
+CARRIED_NUMBERS = [
+    column
+    for column, rule in CARRIED_COLUMNS.items()
+    if rule.read_from == "corrected" and rule.kind != "label"
+]
+CARRIED_LABELS = [
+    column
+    for column, rule in CARRIED_COLUMNS.items()
+    if rule.read_from == "corrected" and rule.kind == "label"
+]
+SMOOTHED = ["pos_x_wma", "pos_y_wma", "travelled_dist_diff", "angle_diff_based"]
+
+
+def _file_numbers(path: Path, column: str) -> npt.NDArray[np.float64]:
+    """*column* of the corrected table *path* as the file spells it, ``NA`` as NaN."""
+    table = pd.read_csv(path, sep="\t", usecols=[column], na_values=["NA"])
+    return table[column].to_numpy(dtype=np.float64)
+
+
+def _file_texts(path: Path, column: str) -> set[str]:
+    """The distinct values of *column* in the corrected table *path*, as text."""
+    table = pd.read_csv(
+        path, sep="\t", usecols=[column], dtype=str, keep_default_na=False
+    )
+    return set(table[column])
+
+
+def _carry(*columns: str) -> list[dict[str, str]]:
+    return [{"column": column} for column in columns]
+
+
+def _drop_column(path: Path, column: str) -> None:
+    """Rewrite the corrected table *path* without *column*."""
+    table = pd.read_csv(path, sep="\t", dtype=str, keep_default_na=False)
+    _ = table.drop(columns=[column]).to_csv(path, sep="\t", index=False)
+
+
+def test_every_carried_column_is_covered_by_a_case() -> None:
+    assert {"seconds_diff", *SMOOTHED} <= set(CARRIED_NUMBERS)
+    assert {"age", "N"} <= set(CARRIED_LABELS)
+
+
+@pytest.mark.parametrize("column", CARRIED_NUMBERS)
+def test_a_carried_number_is_the_files_value_as_float64(
+    tmp_path: Path, column: str
+) -> None:
+    recording = _recording(tmp_path)
+
+    table = _tsv(recording.tsv, first_frame=0, carry=_carry(column))
+
+    assert table[column].dtype == np.float64
+    np.testing.assert_array_equal(
+        table[column].to_numpy(dtype=np.float64), _file_numbers(recording.tsv, column)
+    )
+    assert np.isfinite(table[column].to_numpy(dtype=np.float64)).any()
+
+
+@pytest.mark.parametrize("column", SMOOTHED)
+def test_a_smoothed_column_is_nan_before_frame_62_and_not_after(
+    tmp_path: Path, column: str
+) -> None:
+    recording = _recording(tmp_path)
+
+    table = _tsv(recording.tsv, first_frame=0, carry=_carry(column))
+
+    before = table["frame"] < 62
+    assert before.any()
+    assert table.loc[before, column].isna().all()
+    assert table.loc[~before, column].notna().all()
+
+
+@pytest.mark.parametrize("column", CARRIED_LABELS)
+def test_a_carried_label_is_the_files_one_text_value(
+    tmp_path: Path, column: str
+) -> None:
+    recording = _recording(tmp_path)
+
+    table = _tsv(recording.tsv, first_frame=0, carry=_carry(column))
+
+    assert set(table[column]) == _file_texts(recording.tsv, column)
+    assert all(isinstance(value, str) for value in table[column])
+
+
+def test_carried_columns_leave_the_default_columns_as_they_are(
+    tmp_path: Path,
+) -> None:
+    recording = _recording(tmp_path)
+
+    default = _tsv(recording.tsv)
+    carried = _tsv(recording.tsv, carry=_carry(*CARRIED_NUMBERS, *CARRIED_LABELS))
+
+    assert list(carried.columns) == [
+        *default.columns,
+        *CARRIED_NUMBERS,
+        *CARRIED_LABELS,
+    ]
+    pd.testing.assert_frame_equal(carried[list(default.columns)], default)
+
+
+def test_a_rename_writes_the_column_under_the_new_name(tmp_path: Path) -> None:
+    recording = _recording(tmp_path)
+
+    table = _tsv(
+        recording.tsv,
+        first_frame=0,
+        carry=[
+            {"column": "travelled_dist_diff", "name": "segment_length"},
+            {"column": "age", "name": "fly_age"},
+        ],
+    )
+
+    assert "travelled_dist_diff" not in table.columns
+    assert "age" not in table.columns
+    np.testing.assert_array_equal(
+        table["segment_length"].to_numpy(dtype=np.float64),
+        _file_numbers(recording.tsv, "travelled_dist_diff"),
+    )
+    assert set(table["fly_age"]) == _file_texts(recording.tsv, "age")
+
+
+def test_an_angle_is_accepted_under_a_name_that_scale_to_cm_leaves_alone(
+    tmp_path: Path,
+) -> None:
+    recording = _recording(tmp_path)
+
+    table = _tsv(
+        recording.tsv,
+        first_frame=0,
+        carry=[{"column": "angle_diff_based", "name": "tracktor_heading_rad"}],
+    )
+
+    np.testing.assert_array_equal(
+        table["tracktor_heading_rad"].to_numpy(dtype=np.float64),
+        _file_numbers(recording.tsv, "angle_diff_based"),
+    )
+
+
+def test_the_output_columns_follow_the_order_of_carry(tmp_path: Path) -> None:
+    recording = _recording(tmp_path)
+    default = list(_tsv(recording.tsv).columns)
+
+    forward = _tsv(recording.tsv, carry=_carry("age", "seconds_diff", "pos_x_wma"))
+    backward = _tsv(recording.tsv, carry=_carry("pos_x_wma", "seconds_diff", "age"))
+
+    assert list(forward.columns) == [*default, "age", "seconds_diff", "pos_x_wma"]
+    assert list(backward.columns) == [*default, "pos_x_wma", "seconds_diff", "age"]
+
+
+def test_a_kept_row_without_a_position_carries_the_files_values(
+    tmp_path: Path,
+) -> None:
+    recording = _recording(tmp_path, missing_position=(70, 3))
+    carry = _carry("pos_x_wma", "seconds_diff", "age")
+    file = pd.read_csv(recording.tsv, sep="\t", na_values=["NA"])
+    recorded = file[(file["frame"] == 70) & (file["id"] == "Fly3")]
+    assert len(recorded) == 1
+    assert np.isfinite(recorded["pos_x_wma"].iloc[0])
+
+    default = _tsv(recording.tsv, carry=carry)
+    kept = _tsv(recording.tsv, keep_empty_frames=True, carry=carry)
+
+    assert len(kept) == len(default) + 1
+    row = kept[(kept["frame"] == 70) & (kept["id"] == 3)]
+    assert len(row) == 1
+    assert row["X"].isna().all()
+    assert row["pos_x_wma"].iloc[0] == recorded["pos_x_wma"].iloc[0]
+    assert row["seconds_diff"].iloc[0] == recorded["seconds_diff"].iloc[0]
+    assert row["age"].iloc[0] == str(recorded["age"].iloc[0])
+    others = kept[~((kept["frame"] == 70) & (kept["id"] == 3))]
+    pd.testing.assert_frame_equal(
+        others.reset_index(drop=True), default.reset_index(drop=True)
+    )
+
+
+def test_a_carried_number_follows_the_rows_the_positions_keep(tmp_path: Path) -> None:
+    recording = _recording(tmp_path, missing_position=(70, 3))
+
+    table = _tsv(recording.tsv, carry=_carry("pos_x_wma"))
+
+    file = pd.read_csv(recording.tsv, sep="\t", na_values=["NA"])
+    file = file[(file["frame"] >= 62) & file["pos_x"].notna()]
+    assert len(table) == len(file)
+    np.testing.assert_array_equal(
+        table["pos_x_wma"].to_numpy(dtype=np.float64),
+        file["pos_x_wma"].to_numpy(dtype=np.float64),
+    )
+
+
+def test_a_carried_number_follows_the_row_order_of_the_positions(
+    tmp_path: Path,
+) -> None:
+    recording = _recording(tmp_path)
+    lines = recording.tsv.read_text(encoding="utf-8").splitlines()
+    shuffled = [lines[0], *reversed(lines[1:])]
+    _ = recording.tsv.write_text("\n".join(shuffled) + "\n", encoding="utf-8")
+
+    table = _tsv(recording.tsv, carry=_carry("pos_x_wma", "seconds_diff"))
+
+    assert table["frame"].is_monotonic_increasing
+    file = pd.read_csv(recording.tsv, sep="\t", na_values=["NA"])
+    file["fly"] = file["id"].str.removeprefix("Fly").astype(int)
+    joined = table.merge(file, left_on=["frame", "id"], right_on=["frame", "fly"])
+    assert len(joined) == len(table)
+    for column in ("pos_x_wma", "seconds_diff"):
+        np.testing.assert_array_equal(
+            joined[f"{column}_x"].to_numpy(dtype=np.float64),
+            joined[f"{column}_y"].to_numpy(dtype=np.float64),
+        )
+
+
+def test_a_carry_entry_fills_its_name_from_the_table() -> None:
+    for column, rule in CARRIED_COLUMNS.items():
+        assert Carry(column=column).name == rule.written_as
+        assert Carry.model_validate({"column": column, "name": None}).name == (
+            rule.written_as
+        )
+    params = TracktorParams.from_overrides({"carry": _carry("age")})
+    assert params.identity_dump()["carry"] == [{"column": "age", "name": "age"}]
+
+
+def test_the_lengths_of_the_table_are_the_columns_scale_to_cm_scales() -> None:
+    for column, rule in CARRIED_COLUMNS.items():
+        scaled = scalable_columns([rule.written_as]) == [rule.written_as]
+        assert scaled == (rule.kind == "length"), column
+
+
+def test_a_column_outside_the_table_is_refused() -> None:
+    with pytest.raises(
+        ValidationError, match="which is not a column that can be carried"
+    ) as raised:
+        _ = TracktorParams.from_overrides({"carry": _carry("frame")})
+
+    assert raised.value.error_count() == 1
+    for column in CARRIED_COLUMNS:
+        assert column in str(raised.value)
+
+
+def test_a_carry_entry_that_is_not_a_mapping_is_refused() -> None:
+    with pytest.raises(ValidationError, match="Input should be a valid dictionary"):
+        _ = TracktorParams.from_overrides({"carry": ["age"]})
+
+
+def test_an_empty_name_is_refused() -> None:
+    with pytest.raises(
+        ValidationError,
+        match="an empty name, and a carried column is written under a non-empty name",
+    ):
+        _ = TracktorParams.from_overrides({"carry": [{"column": "age", "name": ""}]})
+
+
+@pytest.mark.parametrize("name", ["time", "arena"])
+def test_a_standard_column_is_refused_as_a_name(name: str) -> None:
+    with pytest.raises(
+        ValidationError, match=f"as '{name}', which is a standard column"
+    ):
+        _ = TracktorParams.from_overrides({"carry": [{"column": "age", "name": name}]})
+
+
+def test_a_derived_quantity_is_refused_as_a_name() -> None:
+    with pytest.raises(
+        ValidationError,
+        match="as 'ANGLE', which is one of the derived quantities that features compute",
+    ):
+        _ = TracktorParams.from_overrides(
+            {"carry": [{"column": "angle_diff_based", "name": "ANGLE"}]}
+        )
+
+
+@pytest.mark.parametrize("name", ["stimuli", "strain"])
+def test_a_column_the_converter_writes_is_refused_as_a_name(name: str) -> None:
+    with pytest.raises(
+        ValidationError, match=f"as '{name}', which the converter already writes"
+    ):
+        _ = TracktorParams.from_overrides({"carry": [{"column": "age", "name": name}]})
+
+
+def test_two_entries_writing_one_name_are_refused() -> None:
+    with pytest.raises(ValidationError, match="and two columns cannot share a name"):
+        _ = TracktorParams.from_overrides(
+            {"carry": [{"column": "age", "name": "N"}, {"column": "N"}]}
+        )
+
+
+def test_a_column_carried_twice_is_refused() -> None:
+    with pytest.raises(
+        ValidationError,
+        match="carry lists column 'age' twice, and a column is carried once",
+    ):
+        _ = TracktorParams.from_overrides(
+            {"carry": [{"column": "age"}, {"column": "age", "name": "years"}]}
+        )
+
+
+def test_a_length_renamed_to_a_name_scale_to_cm_leaves_alone_is_refused() -> None:
+    with pytest.raises(
+        ValidationError,
+        match=(
+            "'pos_x_wma', a length in pixels, as 'smoothed_x', which scale-to-cm "
+            "does not scale, and a length must be written under a name it scales"
+        ),
+    ):
+        _ = TracktorParams.from_overrides(
+            {"carry": [{"column": "pos_x_wma", "name": "smoothed_x"}]}
+        )
+
+
+def test_an_angle_renamed_to_a_name_scale_to_cm_scales_is_refused() -> None:
+    with pytest.raises(
+        ValidationError,
+        match=(
+            "'angle_diff_based', an angle, as 'speed', which scale-to-cm scales as "
+            "a length, and only a length may be written under such a name"
+        ),
+    ):
+        _ = TracktorParams.from_overrides(
+            {"carry": [{"column": "angle_diff_based", "name": "speed"}]}
+        )
+
+
+def test_a_carried_label_that_changes_within_a_file_is_refused(tmp_path: Path) -> None:
+    recording = _recording(tmp_path)
+    lines = recording.tsv.read_text(encoding="utf-8").splitlines()
+    column = lines[0].split("\t").index("age")
+    cells = lines[5].split("\t")
+    cells[column] = "9to9"
+    lines[5] = "\t".join(cells)
+    _ = recording.tsv.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    assert len(_tsv(recording.tsv)) > 0
+    with pytest.raises(
+        ValueError, match="age takes more than one value, .* one file is one recording"
+    ):
+        _ = _tsv(recording.tsv, carry=_carry("age"))
+
+
+def test_a_file_without_a_carried_column_is_refused_naming_it(tmp_path: Path) -> None:
+    recording = _recording(tmp_path)
+    _drop_column(recording.tsv, "seconds_diff")
+
+    assert len(_tsv(recording.tsv)) > 0
+    with pytest.raises(ValueError, match="has no column 'seconds_diff'") as raised:
+        _ = _tsv(recording.tsv, carry=_carry("seconds_diff"))
+
+    assert str(recording.tsv) in str(raised.value)
+
+
+def test_a_file_without_the_smoothed_columns_converts_when_none_is_asked(
+    tmp_path: Path,
+) -> None:
+    recording = _recording(tmp_path)
+    for column in SMOOTHED:
+        _drop_column(recording.tsv, column)
+
+    table = _tsv(recording.tsv)
+
+    assert len(table) > 0
+    assert not set(SMOOTHED) & set(table.columns)
+
+
+def test_the_raw_format_refuses_a_carried_column() -> None:
+    assert TracktorRawCsvConverter.Params is TracktorRawParams
+    assert TracktorParams.from_overrides({"carry": _carry("age")}).carry
+    assert TracktorRawParams().carry == []
+    assert TracktorRawParams.from_overrides({"carry": []}).carry == []
+
+    with pytest.raises(
+        ValidationError,
+        match=(
+            r"tracktor_raw_csv does not carry columns \(age\): its ids swap between "
+            "animals.* tracktor_corrected_tsv"
+        ),
+    ):
+        _ = TracktorRawParams.from_overrides({"carry": _carry("age")})
 
 
 # --- the raw table -------------------------------------------------------------

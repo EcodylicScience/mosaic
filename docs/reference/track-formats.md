@@ -110,6 +110,14 @@ by `mosaic convert-tracks`.
 | `strict_schema` | `boolean` | `false` |  | Raise when the converted table is missing a required column or prefix, instead of printing a validation report. |
 | `first_frame` | `integer` | `62` | >= `0` | Rows before this frame number are dropped. The release's first frame is 3, and 0 keeps every row of the file. The release advises against using anything earlier than 62, and its smoothed columns are not defined there. [frames] |
 | `keep_empty_frames` | `boolean` | `false` |  | Write a row for every frame and individual that the source records, with NaN positions, keypoints and scores where it has none. Unset keeps the converter's default. |
+| `carry` | list of `Carry` | _constructed_ |  | Columns of the corrected table to write into the table, each a source column and the name it is written under. The source column is one of seconds_diff, pos_x_wma, pos_y_wma, travelled_dist_diff, angle_diff_based, age, N. A numeric column is float64 with NA as NaN, and a label is the file's one text value. The output columns follow this order. tracktor_raw_csv refuses it, because its ids swap between animals and the corrected table's per-fly columns do not follow its rows. |
+
+??? note "`Carry`"
+
+    | Parameter | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- |
+    | `column` | `string` | _required_ |  | The source column to carry, one of the carried columns of the corrected table. |
+    | `name` | `string` \| `None` | `null` |  | The column's name in the output table. Leave it unset to keep the source's name. A length takes a name that scale-to-cm scales, and any other column a name it leaves alone. |
 
 #### `tracktor_raw_csv`
 
@@ -118,6 +126,14 @@ by `mosaic convert-tracks`.
 | `strict_schema` | `boolean` | `false` |  | Raise when the converted table is missing a required column or prefix, instead of printing a validation report. |
 | `first_frame` | `integer` | `62` | >= `0` | Rows before this frame number are dropped. The release's first frame is 3, and 0 keeps every row of the file. The release advises against using anything earlier than 62, and its smoothed columns are not defined there. [frames] |
 | `keep_empty_frames` | `boolean` | `false` |  | Write a row for every frame and individual that the source records, with NaN positions, keypoints and scores where it has none. Unset keeps the converter's default. |
+| `carry` | list of `Carry` | _constructed_ |  | Columns of the corrected table to write into the table, each a source column and the name it is written under. The source column is one of seconds_diff, pos_x_wma, pos_y_wma, travelled_dist_diff, angle_diff_based, age, N. A numeric column is float64 with NA as NaN, and a label is the file's one text value. The output columns follow this order. tracktor_raw_csv refuses it, because its ids swap between animals and the corrected table's per-fly columns do not follow its rows. |
+
+??? note "`Carry`"
+
+    | Parameter | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- |
+    | `column` | `string` | _required_ |  | The source column to carry, one of the carried columns of the corrected table. |
+    | `name` | `string` \| `None` | `null` |  | The column's name in the output table. Leave it unset to keep the source's name. A length takes a name that scale-to-cm scales, and any other column a name it leaves alone. |
 
 #### `trex_npz`
 

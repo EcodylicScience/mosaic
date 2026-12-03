@@ -49,10 +49,26 @@ there. Frame numbers keep the file's numbering, which starts at 3.
 every row, as the file spells it: it is pulsed within a window, so a reader takes
 the pulses from the column. ``strain``, ``sex``, ``n_inds``, ``place`` and
 ``prefix`` are the recording's labels, constant text columns that must agree
-within a file. The smoothed columns (``pos_x_wma``, ``pos_y_wma``,
-``travelled_dist_diff``, ``angle_diff_based``) are derived and are not carried.
-The raw table's arena centre (``center_x``, ``center_y``) is not carried either:
-a column of pixels beside ``X`` would be left unscaled by ``scale-to-cm``.
+within a file.
+
+``carry`` adds columns of the corrected table, each as a recorded value that the
+converter reads and computes nothing from. :data:`CARRIED_COLUMNS` is the closed
+table: ``seconds_diff`` (seconds), ``pos_x_wma``, ``pos_y_wma`` and
+``travelled_dist_diff`` (lengths in pixels), ``angle_diff_based`` (an angle in
+radians) and the labels ``age`` and ``N``. A numeric column is float64 with ``NA``
+as NaN, so a smoothed column is NaN before frame 62, and it follows the rows that
+``X`` and ``Y`` keep. A label is the one text value of the file. A column is
+written under its own name, or under ``name``, in the order of ``carry``. A
+length must be written under a name that ``scale-to-cm`` scales, and any other
+column under a name it leaves alone, so no length stays in pixels beside scaled
+ones. A name that a standard column, a derived quantity, a column written here
+or another entry already takes is refused, and so is a column the file lacks. A
+column is read only when asked, so a file without the smoothed columns converts as
+before. ``tracktor_raw_csv`` refuses ``carry``: its ids swap between animals, so
+the per-fly columns of the corrected table do not follow its rows.
+
+The raw table's arena center (``center_x``, ``center_y``) is not carried: a column
+of pixels beside ``X`` would be left unscaled by ``scale-to-cm``.
 
 A fly-frame whose position is ``NA`` has no row, unless ``keep_empty_frames`` is
 set: then the row is kept from ``first_frame`` on, with NaN ``X`` and ``Y``, and
@@ -63,15 +79,25 @@ file lacks. ``id`` is the number in ``Fly<n>``.
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, ClassVar, Final, override
+from types import MappingProxyType
+from typing import Annotated, ClassVar, Final, Literal, Self, override
 
 import numpy as np
 import numpy.typing as npt
 import pandas as pd
-from pydantic import Field
+from pydantic import Field, field_validator, model_validator
 
-from mosaic.core.params import Declared
+from mosaic.core.length_columns import scalable_columns
+from mosaic.core.narrowing import is_str_mapping
+from mosaic.core.params import Declared, DeclaredModel, has_fields
+from mosaic.core.schema import (
+    DERIVED_COLUMNS,
+    STANDARD_COLUMNS,
+    STANDARD_OPTIONAL_TEXT,
+)
 from mosaic.core.track_converter import (
     EntryHints,
     KeepEmptyFrames,
@@ -82,10 +108,14 @@ from mosaic.core.track_converter import (
 from mosaic.core.track_library.helpers import norm_hint
 
 __all__ = [
+    "CARRIED_COLUMNS",
     "CORRECTED_SUFFIX",
     "RAW_SUFFIX",
+    "Carry",
+    "CarriedColumnRule",
     "TracktorParams",
     "TracktorRawCsvConverter",
+    "TracktorRawParams",
     "TracktorTsvConverter",
     "corrected_sibling",
     "raw_sibling",
@@ -146,6 +176,166 @@ FloatArray = npt.NDArray[np.float64]
 IntArray = npt.NDArray[np.int64]
 
 
+@dataclass(frozen=True)
+class CarriedColumnRule:
+    """What the converter knows of one column that ``carry`` may name.
+
+    Attributes:
+        read_from: The table the column is read from.
+        kind: What the column holds: seconds, a length in pixels, an angle in
+            radians, or a text label that is constant within a file.
+        written_as: The column's name in the output unless ``carry`` renames it.
+    """
+
+    read_from: Literal["corrected", "raw"]
+    kind: Literal["seconds", "length", "angle", "label"]
+    written_as: str
+
+
+CARRIED_COLUMNS: Final[Mapping[str, CarriedColumnRule]] = MappingProxyType(
+    {
+        "seconds_diff": CarriedColumnRule("corrected", "seconds", "seconds_diff"),
+        "pos_x_wma": CarriedColumnRule("corrected", "length", "pos_x_wma"),
+        "pos_y_wma": CarriedColumnRule("corrected", "length", "pos_y_wma"),
+        "travelled_dist_diff": CarriedColumnRule(
+            "corrected", "length", "travelled_dist_diff"
+        ),
+        "angle_diff_based": CarriedColumnRule("corrected", "angle", "angle_diff_based"),
+        "age": CarriedColumnRule("corrected", "label", "age"),
+        "N": CarriedColumnRule("corrected", "label", "N"),
+    }
+)
+"""The columns that ``carry`` may name, by source column.
+
+A converter carries these as the file records them and computes none of them.
+"""
+
+_KIND_PHRASE: Final[Mapping[str, str]] = MappingProxyType(
+    {
+        "seconds": "a time in seconds",
+        "length": "a length in pixels",
+        "angle": "an angle",
+        "label": "a label",
+    }
+)
+
+_CARRY_COLUMN_DESCRIPTION = (
+    "The source column to carry, one of the carried columns of the corrected table."
+)
+_CARRY_NAME_DESCRIPTION = (
+    "The column's name in the output table. Leave it unset to keep the source's "
+    "name. A length takes a name that scale-to-cm scales, and any other column a "
+    "name it leaves alone."
+)
+
+
+class Carry(DeclaredModel):
+    """One column of the source file to write into the table.
+
+    An unset ``name`` becomes the column's own written name, so a bare column and
+    the same column under its own name are one entry.
+    """
+
+    column: Annotated[str, Declared(_CARRY_COLUMN_DESCRIPTION)]
+    name: Annotated[str | None, Declared(_CARRY_NAME_DESCRIPTION)] = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _fill_the_name(cls, data: object) -> object:
+        """Write the column's own name in place of an absent or null ``name``.
+
+        A column outside the table keeps its input, so the column's own check
+        gives the verdict.
+        """
+        if not has_fields(cls, "column", "name") or not is_str_mapping(data):
+            return data
+        column = data.get("column")
+        if (
+            data.get("name") is not None
+            or not isinstance(column, str)
+            or column not in CARRIED_COLUMNS
+        ):
+            return data
+        return {**data, "name": CARRIED_COLUMNS[column].written_as}
+
+    @field_validator("column", check_fields=False)
+    @classmethod
+    def _a_column_of_the_table(cls, value: str) -> str:
+        """Refuse a column that the table of carried columns lacks."""
+        if value not in CARRIED_COLUMNS:
+            message = (
+                f"carry names {value!r}, which is not a column that can be "
+                f"carried. The carried columns are {', '.join(CARRIED_COLUMNS)}"
+            )
+            raise ValueError(message)
+        return value
+
+    @model_validator(mode="after")
+    def _a_name_that_fits_the_column(self) -> Self:
+        """Refuse a name that the table cannot hold, or that the column's kind forbids.
+
+        Raises:
+            ValueError: The name is empty, a standard column, a derived quantity,
+                a column the converter writes, or a length written under a name
+                that ``scale-to-cm`` leaves alone, or another column under a name
+                that it scales.
+        """
+        if not has_fields(self, "column", "name") or self.name is None:
+            return self
+        column, name = self.column, self.name
+        rule = CARRIED_COLUMNS[column]
+        written = f"carry writes column {column!r} as {name!r}"
+        if not name:
+            message = (
+                f"carry gives column {column!r} an empty name, and a carried "
+                "column is written under a non-empty name"
+            )
+        elif name in STANDARD_COLUMNS or name in STANDARD_OPTIONAL_TEXT:
+            message = f"{written}, which is a standard column of a track table"
+        elif name in DERIVED_COLUMNS:
+            message = (
+                f"{written}, which is one of the derived quantities that features "
+                "compute, and a table may not hold one"
+            )
+        elif name in _OUTPUT_COLUMNS:
+            message = f"{written}, which the converter already writes"
+        else:
+            scaled = bool(scalable_columns([name]))
+            if (rule.kind == "length") == scaled:
+                return self
+            phrase = _KIND_PHRASE[rule.kind]
+            if rule.kind == "length":
+                message = (
+                    f"carry writes column {column!r}, {phrase}, as {name!r}, which "
+                    "scale-to-cm does not scale, and a length must be written "
+                    "under a name it scales"
+                )
+            else:
+                message = (
+                    f"carry writes column {column!r}, {phrase}, as {name!r}, which "
+                    "scale-to-cm scales as a length, and only a length may be "
+                    "written under such a name"
+                )
+        raise ValueError(message)
+
+    @property
+    def output_name(self) -> str:
+        """The column's name in the output table."""
+        if self.name is None:
+            return CARRIED_COLUMNS[self.column].written_as
+        return self.name
+
+
+_CARRY_DESCRIPTION = (
+    "Columns of the corrected table to write into the table, each a source "
+    "column and the name it is written under. The source column is one of "
+    f"{', '.join(CARRIED_COLUMNS)}. A numeric column is float64 with NA as NaN, "
+    "and a label is the file's one text value. The output columns follow this "
+    "order. tracktor_raw_csv refuses it, because its ids swap between animals and "
+    "the corrected table's per-fly columns do not follow its rows."
+)
+
+
 class TracktorParams(TrackConvertParams):
     """Everything that decides a Tracktor conversion.
 
@@ -156,35 +346,118 @@ class TracktorParams(TrackConvertParams):
         int, Field(ge=0), Declared(_FIRST_FRAME_DESCRIPTION, unit="frames")
     ] = 62
     keep_empty_frames: KeepEmptyFrames = False
+    carry: Annotated[list[Carry], Declared(_CARRY_DESCRIPTION)] = Field(
+        default_factory=list
+    )
+
+    @field_validator("carry", check_fields=False)
+    @classmethod
+    def _each_column_and_name_once(cls, value: list[Carry]) -> list[Carry]:
+        """Refuse a column carried twice and a name that two entries write."""
+        columns: set[str] = set()
+        written: dict[str, str] = {}
+        for entry in value:
+            if entry.column in columns:
+                message = (
+                    f"carry lists column {entry.column!r} twice, and a column is "
+                    "carried once"
+                )
+                raise ValueError(message)
+            columns.add(entry.column)
+            first = written.setdefault(entry.output_name, entry.column)
+            if first != entry.column:
+                message = (
+                    f"carry writes {entry.output_name!r} for column {first!r} and "
+                    f"for column {entry.column!r}, and two columns cannot share a "
+                    "name"
+                )
+                raise ValueError(message)
+        return value
 
     @override
     def identity_dump(self) -> dict[str, object]:
-        """The hashed params, without ``keep_empty_frames`` at its default.
+        """The hashed params, without ``keep_empty_frames`` and ``carry`` at their defaults.
 
-        A conversion that drops the rows without a position, as the converters
-        did before the field existed, keeps the identity it had. Keeping them
-        enters the identity, because the table has rows the other lacks.
+        A conversion that drops the rows without a position and carries nothing,
+        as the converters did before the fields existed, keeps the identity it
+        had. Keeping them or carrying a column enters the identity, because the
+        table has rows or columns the other lacks.
         """
-        return self.drop_at_default(super().identity_dump(), ("keep_empty_frames",))
+        return self.drop_at_default(
+            super().identity_dump(), ("keep_empty_frames", "carry")
+        )
 
 
-def _read_corrected(path: Path) -> pd.DataFrame:
+class TracktorRawParams(TracktorParams):
+    """The raw format's params: those of the corrected table, and no ``carry``.
+
+    The raw table's ids swap between animals, so a per-fly column of the corrected
+    table does not follow its rows. The identity is the corrected format's, whose
+    ``carry`` is empty.
+    """
+
+    @field_validator("carry", check_fields=False)
+    @classmethod
+    def _carry_nothing(cls, value: list[Carry]) -> list[Carry]:
+        """Refuse any carried column.
+
+        Raises:
+            ValueError: *value* is not empty. The message names the swapped ids.
+        """
+        if value:
+            columns = ", ".join(entry.column for entry in value)
+            message = (
+                f"tracktor_raw_csv does not carry columns ({columns}): its ids "
+                "swap between animals, so the per-fly columns of the corrected "
+                "table do not follow its rows. Carry them with "
+                "tracktor_corrected_tsv"
+            )
+            raise ValueError(message)
+        return value
+
+
+def _columns_lacking(path: Path, columns: Sequence[str]) -> list[str]:
+    """The *columns* that the header of the table *path* does not hold.
+
+    Empty when the header cannot be read, which the caller's own read reports.
+    """
+    try:
+        header = set(pd.read_csv(path, sep="\t", nrows=0).columns)
+    except ValueError:
+        return []
+    return [name for name in columns if name not in header]
+
+
+def _read_corrected(path: Path, carried: Sequence[str] = ()) -> pd.DataFrame:
     """The columns of the corrected table that a conversion reads, as text or floats.
 
-    ``NA`` is a missing number in a numeric column only.
+    ``NA`` is a missing number in a numeric column only. A column of *carried* is
+    read as a float, or as text when it is a label, and only because it is asked
+    for.
+
+    Raises:
+        ValueError: The file is not a corrected table, or lacks a column of
+            *carried*. The message names the file, and the column when it is one
+            of *carried*.
     """
-    dtypes: dict[str, type] = {name: str for name in _TEXT_COLUMNS}
-    dtypes.update({name: float for name in _NUMERIC_COLUMNS})
+    labels = [name for name in carried if CARRIED_COLUMNS[name].kind == "label"]
+    numbers = [name for name in carried if name not in labels]
+    dtypes: dict[str, type] = {name: str for name in (*_TEXT_COLUMNS, *labels)}
+    dtypes.update({name: float for name in (*_NUMERIC_COLUMNS, *numbers)})
     try:
         return pd.read_csv(
             path,
             sep="\t",
-            usecols=[*_NUMERIC_COLUMNS, *_TEXT_COLUMNS],
+            usecols=[*_NUMERIC_COLUMNS, *_TEXT_COLUMNS, *carried],
             dtype=dtypes,
             keep_default_na=False,
-            na_values={name: ["NA"] for name in _NUMERIC_COLUMNS},
+            na_values={name: ["NA"] for name in (*_NUMERIC_COLUMNS, *numbers)},
         )
     except ValueError as error:
+        lacking = _columns_lacking(path, carried)
+        if lacking:
+            message = f"{path} has no column {lacking[0]!r}, which carry asks for"
+            raise ValueError(message) from error
         message = f"{path} is not a corrected Tracktor table: {error}"
         raise ValueError(message) from error
 
@@ -285,6 +558,8 @@ def _assemble(
     corrected_path: Path,
     first_frame: int,
     keep_empty_frames: bool,
+    carry: Sequence[Carry],
+    numbers: Mapping[str, FloatArray],
     group: str,
     sequence: str,
     positions_path: Path,
@@ -292,10 +567,14 @@ def _assemble(
     """The ``mosaic_v1`` table of positions, timed and labeled by the corrected table.
 
     With *keep_empty_frames*, a row whose position is not finite is kept as NaN
-    ``X`` and ``Y``. Its frame still needs a time.
+    ``X`` and ``Y``. Its frame still needs a time. Each entry of *carry* is
+    written after the standard columns, in order: a number from *numbers*, which
+    holds one value per input row under the source column's name and follows the
+    rows the positions keep, and a label from *corrected*.
 
     Raises:
-        ValueError: A kept frame is not in *clock*, or has no time.
+        ValueError: A kept frame is not in *clock*, or has no time, or a carried
+            label takes more than one value.
     """
     keep = frame >= first_frame
     if not keep_empty_frames:
@@ -303,6 +582,7 @@ def _assemble(
     frame, fly, x, y = frame[keep], fly[keep], x[keep], y[keep]
     order = np.lexsort((fly, frame))
     frame, fly, x, y = frame[order], fly[order], x[order], y[order]
+    kept_numbers = {name: values[keep][order] for name, values in numbers.items()}
 
     slot = np.searchsorted(clock.frames, frame)
     slot = np.minimum(slot, max(len(clock.frames) - 1, 0))
@@ -337,14 +617,21 @@ def _assemble(
         data[column] = np.full(
             rows, _label(corrected, column, corrected_path), dtype=object
         )
-    return pd.DataFrame(data, columns=list(_OUTPUT_COLUMNS))
+    for entry in carry:
+        if CARRIED_COLUMNS[entry.column].kind == "label":
+            data[entry.output_name] = np.full(
+                rows, _label(corrected, entry.column, corrected_path), dtype=object
+            )
+        else:
+            data[entry.output_name] = kept_numbers[entry.column]
+    columns = [*_OUTPUT_COLUMNS, *(entry.output_name for entry in carry)]
+    return pd.DataFrame(data, columns=columns)
 
 
-class _TracktorConverter(TrackConverter[TracktorParams]):
+class _TracktorConverter[ParamsT: TracktorParams](TrackConverter[ParamsT]):
     """What the two Tracktor formats share: the recipe and the sequence name."""
 
     output_schema: ClassVar[str] = "mosaic_v1"
-    Params: ClassVar[type[TrackConvertParams]] = TracktorParams
 
     @override
     def sequence_from_stem(self, stem: str) -> str:
@@ -363,10 +650,11 @@ class _TracktorConverter(TrackConverter[TracktorParams]):
 
 
 @register_track_converter
-class TracktorTsvConverter(_TracktorConverter):
+class TracktorTsvConverter(_TracktorConverter[TracktorParams]):
     """Corrected Tracktor ``*_tracked_fixed_final.tsv`` -> a ``mosaic_v1`` table."""
 
     src_format = "tracktor_corrected_tsv"
+    Params: ClassVar[type[TrackConvertParams]] = TracktorParams
     version = "0.1"
     # The corrected ids follow the animals.
     carries_tracklets = True
@@ -384,7 +672,7 @@ class TracktorTsvConverter(_TracktorConverter):
     def convert(
         self, path: Path, params: TracktorParams, hints: EntryHints
     ) -> pd.DataFrame:
-        table = _read_corrected(path)
+        table = _read_corrected(path, [entry.column for entry in params.carry])
         return _assemble(
             frame=_frame_numbers(table["frame"].to_numpy(dtype=np.float64), path),
             fly=_fly_numbers(table["id"], path),
@@ -395,6 +683,12 @@ class TracktorTsvConverter(_TracktorConverter):
             corrected_path=path,
             first_frame=params.first_frame,
             keep_empty_frames=params.keep_empty_frames,
+            carry=params.carry,
+            numbers={
+                entry.column: table[entry.column].to_numpy(dtype=np.float64)
+                for entry in params.carry
+                if CARRIED_COLUMNS[entry.column].kind != "label"
+            },
             group=norm_hint(hints.group) or "",
             sequence=norm_hint(hints.sequence) or self.sequence_from_stem(path.stem),
             positions_path=path,
@@ -402,10 +696,11 @@ class TracktorTsvConverter(_TracktorConverter):
 
 
 @register_track_converter
-class TracktorRawCsvConverter(_TracktorConverter):
+class TracktorRawCsvConverter(_TracktorConverter[TracktorRawParams]):
     """Raw Tracktor ``*_tracked.csv`` -> a ``mosaic_v1`` table, timed by its sibling."""
 
     src_format = "tracktor_raw_csv"
+    Params: ClassVar[type[TrackConvertParams]] = TracktorRawParams
     version = "0.1"
     # The raw ids swap between animals, which the corrected table undoes.
     carries_tracklets = False
@@ -417,7 +712,7 @@ class TracktorRawCsvConverter(_TracktorConverter):
         return (sibling,) if sibling is not None and sibling.is_file() else ()
 
     def convert(
-        self, path: Path, params: TracktorParams, hints: EntryHints
+        self, path: Path, params: TracktorRawParams, hints: EntryHints
     ) -> pd.DataFrame:
         sibling = corrected_sibling(path)
         if sibling is None:
@@ -455,6 +750,8 @@ class TracktorRawCsvConverter(_TracktorConverter):
             corrected_path=sibling,
             first_frame=params.first_frame,
             keep_empty_frames=params.keep_empty_frames,
+            carry=[],
+            numbers={},
             group=norm_hint(hints.group) or "",
             sequence=norm_hint(hints.sequence) or self.sequence_from_stem(path.stem),
             positions_path=path,
