@@ -66,6 +66,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "FIT_SCOPE_NAME",
+    "RUN_BOOKKEEPING",
     "CannotFitAgain",
     "CannotFitAgainCause",
     "FitEntryInputs",
@@ -187,7 +188,7 @@ class FitScope:
     execution_id: str = ""
 
 
-_RUN_BOOKKEEPING: Final = frozenset(
+RUN_BOOKKEEPING: Final = frozenset(
     {RUN_PARAMS_NAME, IDENTITY_SCHEME_NAME, FIT_SCOPE_NAME}
 )
 """The run-level files ``run_feature`` writes in a run root."""
@@ -237,7 +238,7 @@ def _is_engine_file(relative: str) -> bool:
     if is_atomic_temp(name):
         return True
     top_level = name == relative
-    return top_level and (name.startswith(MARKER_PREFIX) or name in _RUN_BOOKKEEPING)
+    return top_level and (name.startswith(MARKER_PREFIX) or name in RUN_BOOKKEEPING)
 
 
 def saved_state_digest(

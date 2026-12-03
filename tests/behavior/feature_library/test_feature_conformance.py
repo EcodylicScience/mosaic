@@ -26,6 +26,7 @@ from mosaic.core.pipeline.column_contract import Column, declared_provides
 from mosaic.core.pipeline.graph.resolve import builtin_declaration_catalog
 from mosaic.core.pipeline.loading import CROSS_JOIN_FEATURES
 from mosaic.core.pipeline.parallelism import process_capable
+from mosaic.core.pipeline.run_tables import run_table_name_problems
 from mosaic.core.spaces import TRACK_SPACES, TrackSpace
 
 EMITS_LEVELS = frozenset({"individual", "pair", "unidentified", "as-input"})
@@ -178,6 +179,125 @@ def test_every_global_and_media_feature_declares_costly_fit(cls: type) -> None:
         f"hours, False otherwise."
     )
     assert isinstance(vars(cls)["costly_fit"], bool)
+
+
+def _run_tables_tuple_problem(cls: type) -> str | None:
+    """Why *cls* declares ``run_tables`` as something other than a tuple, or ``None``.
+
+    Read raw: ``declared_run_tables`` answers ``()`` for a list, which hides the
+    declaration that ``_attributes`` refuses for a definition.
+    """
+    declared: object = getattr(cls, "run_tables", None)
+    if declared is None or is_object_tuple(declared):
+        return None
+    return (
+        f"{cls.__name__} declares run_tables as {type(declared).__name__}, not a tuple."
+    )
+
+
+def _run_table_name_problems(cls: type) -> list[str]:
+    """The naming problems of the tables *cls* declares, read raw."""
+    declared: object = getattr(cls, "run_tables", ())
+    if not is_object_tuple(declared):
+        return []
+    report_file: object = getattr(cls, "report_file", "")
+    return run_table_name_problems(
+        declared, report_file=report_file if isinstance(report_file, str) else ""
+    )
+
+
+def _run_tables_without_a_fit_problem(cls: type) -> str | None:
+    """Why *cls* declares tables and declares neither ``fits`` nor ``scope_dependent`` true."""
+    declared: object = getattr(cls, "run_tables", ())
+    if not is_object_tuple(declared) or not declared:
+        return None
+    if (
+        getattr(cls, "fits", False) is True
+        or getattr(cls, "scope_dependent", False) is True
+    ):
+        return None
+    return (
+        f"{cls.__name__} declares run_tables and neither 'fits' nor "
+        f"'scope_dependent' is true. A feature that writes a table saves state "
+        f"from a fit pass."
+    )
+
+
+@pytest.mark.parametrize("cls", FEATURE_CLASSES, ids=FEATURE_IDS)
+def test_run_tables_is_absent_or_a_tuple(cls: type) -> None:
+    assert _run_tables_tuple_problem(cls) is None
+
+
+@pytest.mark.parametrize("cls", FEATURE_CLASSES, ids=FEATURE_IDS)
+def test_run_tables_names_follow_the_naming_rule(cls: type) -> None:
+    assert _run_table_name_problems(cls) == []
+
+
+@pytest.mark.parametrize("cls", FEATURE_CLASSES, ids=FEATURE_IDS)
+def test_a_feature_declaring_run_tables_fits_or_depends_on_scope(cls: type) -> None:
+    """A table is written by ``save_state``, which only a fit pass reaches.
+
+    ``sequence-tag-columns`` returns true from ``load_state`` and never saves, so
+    it could never write a declared table.
+    """
+    assert _run_tables_without_a_fit_problem(cls) is None
+
+
+class _StubTablesWithoutAFit:
+    name = "stub"
+    run_tables = ("a.parquet",)
+    fits = False
+    scope_dependent = False
+
+
+class _StubTablesThatFit:
+    name = "stub"
+    run_tables = ("a.parquet",)
+    fits = True
+
+
+class _StubTablesOfAScopeDependentRun:
+    name = "stub"
+    run_tables = ("a.parquet",)
+    scope_dependent = True
+
+
+class _StubTablesAsAList:
+    name = "stub"
+    run_tables = ["a.parquet"]
+    fits = True
+
+
+class _StubWithoutTables:
+    name = "stub"
+
+
+def test_a_stub_declaring_tables_with_neither_flag_fails_the_rule() -> None:
+    assert _run_tables_without_a_fit_problem(_StubTablesWithoutAFit) is not None
+
+
+@pytest.mark.parametrize(
+    "stub",
+    [_StubTablesThatFit, _StubTablesOfAScopeDependentRun, _StubWithoutTables],
+)
+def test_a_stub_that_fits_or_depends_on_scope_or_declares_none_passes(
+    stub: type,
+) -> None:
+    assert _run_tables_without_a_fit_problem(stub) is None
+
+
+def test_a_stub_declaring_a_list_fails_the_tuple_rule() -> None:
+    assert _run_tables_tuple_problem(_StubTablesAsAList) is not None
+    assert _run_tables_tuple_problem(_StubTablesThatFit) is None
+    assert _run_tables_tuple_problem(_StubWithoutTables) is None
+
+
+def test_a_stub_with_a_bad_name_fails_the_naming_rule() -> None:
+    class Stub:
+        run_tables = ("params.json",)
+        fits = True
+
+    assert _run_table_name_problems(Stub) != []
 
 
 def _sets_on_instance(cls: type, attribute: str, method: str = "__init__") -> bool:

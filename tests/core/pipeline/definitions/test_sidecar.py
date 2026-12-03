@@ -24,6 +24,7 @@ from mosaic.core.pipeline.definitions.sidecar import (
     read_sidecar,
     rebuild_inputs_model,
     rebuild_params_model,
+    sidecar_format_version,
     sidecar_json,
 )
 from mosaic.core.pipeline.definitions.store import (
@@ -85,7 +86,7 @@ def sidecar_data(
     *params: dict[str, JsonValue],
     inputs: dict[str, JsonValue] | None = None,
     prerequisites: list[JsonValue] | None = None,
-    format_version: int = SIDECAR_FORMAT_VERSION,
+    format_version: int = 1,
 ) -> dict[str, JsonValue]:
     return {
         "format": SIDECAR_FORMAT,
@@ -165,7 +166,8 @@ def test_an_unset_attribute_stays_absent_and_a_declared_none_is_kept(
 
 
 def test_a_later_format_version_is_refused(tmp_path: Path) -> None:
-    path = write(tmp_path, sidecar_data(format_version=2), sort_keys=True)
+    later = SIDECAR_FORMAT_VERSION + 1
+    path = write(tmp_path, sidecar_data(format_version=later), sort_keys=True)
 
     with pytest.raises(DefinitionCorrupt) as caught:
         _ = read_sidecar(path)
@@ -175,9 +177,40 @@ def test_a_later_format_version_is_refused(tmp_path: Path) -> None:
         "path": str(path),
     }
     assert str(caught.value) == (
-        f"{path} of the definition 'demo' was written in sidecar format version 2, "
+        f"{path} of the definition 'demo' was written in sidecar format version {later}, "
         f"newer than the version {SIDECAR_FORMAT_VERSION} this toolkit reads"
     )
+
+
+def test_the_run_tables_round_trip_in_a_format_two_file(tmp_path: Path) -> None:
+    data = sidecar_data(format_version=2)
+    data["attributes"] = {"run_tables": ["a.parquet", "b.parquet"]}
+    expected = (json.dumps(data, indent=2, sort_keys=True) + "\n").encode()
+
+    sidecar = read_sidecar(write(tmp_path, data, sort_keys=False))
+
+    assert sidecar.attributes.run_tables == ("a.parquet", "b.parquet")
+    assert sidecar.attributes.model_fields_set == {"run_tables"}
+    assert sidecar_json(sidecar) == expected
+
+
+def test_a_format_one_file_reads_with_no_run_tables(tmp_path: Path) -> None:
+    sidecar = read_sidecar(write(tmp_path, sidecar_data(), sort_keys=True))
+
+    assert sidecar.format_version == 1
+    assert sidecar.attributes.run_tables == ()
+    assert "run_tables" not in sidecar.attributes.model_fields_set
+    assert b"run_tables" not in sidecar_json(sidecar)
+
+
+def test_the_newest_format_is_two() -> None:
+    assert SIDECAR_FORMAT_VERSION == 2
+
+
+def test_the_format_version_follows_a_declared_run_tables() -> None:
+    assert sidecar_format_version(Attributes()) == 1
+    assert sidecar_format_version(Attributes(fits=True)) == 1
+    assert sidecar_format_version(Attributes(run_tables=("a.parquet",))) == 2
 
 
 def test_an_emits_outside_its_vocabulary_is_corrupt(tmp_path: Path) -> None:

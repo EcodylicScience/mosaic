@@ -93,17 +93,20 @@ __all__ = [
     "read_sidecar",
     "rebuild_inputs_model",
     "rebuild_params_model",
+    "sidecar_format_version",
     "sidecar_json",
 ]
 
 SIDECAR_FORMAT: Final = "mosaic-feature-definition"
 """The ``format`` every sidecar names."""
 
-SIDECAR_FORMAT_VERSION: Final = 1
-"""The newest ``format_version`` this toolkit reads and the one it writes.
+SIDECAR_FORMAT_VERSION: Final = 2
+"""The newest ``format_version`` this toolkit reads.
 
 It increases when a recorded field is added or changes meaning. A reader fills
-each field an earlier version lacks with its default.
+each field an earlier version lacks with its default. A sidecar is written at the
+version :func:`sidecar_format_version` names, which is the newest only for a
+definition that records a field of that version. Version 2 added ``run_tables``.
 """
 
 _MODEL_MARKER: Final = "$model"
@@ -344,7 +347,8 @@ class Attributes(_Record):
     ``temporal_reach`` set to ``None`` is a declared reach of ``None``, which reads
     as unknown. ``track_spaces`` is sorted, since a class declares a set whose
     order varies between processes. ``requires`` and ``provides`` hold the JSON
-    dumps of the class's column contract.
+    dumps of the class's column contract. ``run_tables`` holds the parquet tables
+    the class's run root keeps, and is set only when the class declares some.
     """
 
     fits: bool = False
@@ -358,6 +362,7 @@ class Attributes(_Record):
     pair_rule_column: str | None = None
     requires: tuple[dict[str, JsonValue], ...] | None = None
     provides: dict[str, JsonValue] | None = None
+    run_tables: tuple[str, ...] = ()
 
 
 class PrerequisiteRecord(_Record):
@@ -408,6 +413,16 @@ class DefinitionSidecar(_Record):
     params: tuple[ParamRecord, ...] = ()
     attributes: Attributes = Field(default_factory=Attributes)
     prerequisites: tuple[PrerequisiteRecord, ...] = ()
+
+
+def sidecar_format_version(attributes: Attributes) -> int:
+    """Return the format version a sidecar holding *attributes* is written in.
+
+    It is 2 when the class declares ``run_tables`` and 1 otherwise, so a sidecar
+    of a definition with no run tables stays byte-identical to one written before
+    version 2 and older toolkits read it.
+    """
+    return 2 if "run_tables" in attributes.model_fields_set else 1
 
 
 def sidecar_json(sidecar: DefinitionSidecar) -> bytes:

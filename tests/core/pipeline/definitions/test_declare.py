@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import types
+from collections.abc import Mapping
 from datetime import date
 from functools import partial
 from pathlib import Path
@@ -21,10 +23,12 @@ from pydantic import (
 )
 
 from mosaic.core.json_value import JsonValue
+from mosaic.core.narrowing import is_str_mapping
 from mosaic.core.params import HASH_EXCLUDE, Declared, DeclaredModel, NestedParams
 from mosaic.core.params import Params as ParamsBase
 import mosaic.core.pipeline.definitions.sidecar as sidecar_module
 from mosaic.core.pipeline.definitions.declare import declare_class
+from mosaic.core.pipeline.definitions.scope import declared_class
 from mosaic.core.pipeline.definitions.sidecar import (
     DefinitionSidecar,
     ListType,
@@ -33,8 +37,10 @@ from mosaic.core.pipeline.definitions.sidecar import (
     ScalarType,
     ToolkitModelType,
     UnionType,
+    read_sidecar,
     rebuild_inputs_model,
     rebuild_params_model,
+    sidecar_json,
 )
 from mosaic.core.pipeline.definitions.store import (
     DefinitionCheck,
@@ -43,6 +49,7 @@ from mosaic.core.pipeline.definitions.store import (
 )
 from mosaic.core.pipeline.graph.compatibility import GpuWhen
 from mosaic.core.pipeline.graph.resolve import toolkit_model_for_ref
+from mosaic.core.pipeline.run_tables import declared_run_tables
 from mosaic.core.pipeline.types.data_config import PoseConfig
 from mosaic.core.pipeline.types.inputs import Inputs as InputsBase
 from mosaic.core.pipeline.types.artifacts import ArtifactSpec
@@ -569,6 +576,86 @@ def test_each_check_refuses_with_its_finding(
     classes: tuple[type, ...], expected: list[tuple[DefinitionCheck, str | None]]
 ) -> None:
     assert findings_of(*classes) == expected
+
+
+def recorded_attributes(sidecar: DefinitionSidecar) -> Mapping[str, object]:
+    dumped: object = json.loads(sidecar_json(sidecar))
+    assert is_str_mapping(dumped)
+    attributes = dumped["attributes"]
+    assert is_str_mapping(attributes)
+    return attributes
+
+
+def test_a_class_declaring_no_run_tables_is_written_at_format_one() -> None:
+    sidecar = declare(feature())
+
+    assert sidecar.format_version == 1
+    assert "run_tables" not in recorded_attributes(sidecar)
+    assert json.loads(sidecar_json(sidecar))["format_version"] == 1
+
+
+def test_an_empty_run_tables_is_written_at_format_one() -> None:
+    sidecar = declare(feature(run_tables=()))
+
+    assert sidecar.format_version == 1
+    assert sidecar.attributes.run_tables == ()
+    assert "run_tables" not in recorded_attributes(sidecar)
+
+
+def read_back(sidecar: DefinitionSidecar, directory: Path) -> DefinitionSidecar:
+    path = directory / NAME / f"{DEFINED_ON.isoformat()}_{DIGEST}.json"
+    path.parent.mkdir(parents=True)
+    _ = path.write_bytes(sidecar_json(sidecar))
+    return read_sidecar(path)
+
+
+def test_declared_run_tables_are_recorded_at_format_two(tmp_path: Path) -> None:
+    sidecar = declare(feature(run_tables=("a.parquet", "b.parquet")))
+
+    assert sidecar.format_version == 2
+    assert sidecar.attributes.run_tables == ("a.parquet", "b.parquet")
+    assert recorded_attributes(sidecar)["run_tables"] == ["a.parquet", "b.parquet"]
+    read = read_back(sidecar, tmp_path)
+    assert read.attributes.run_tables == ("a.parquet", "b.parquet")
+    assert declared_run_tables(declared_class(read)) == ("a.parquet", "b.parquet")
+
+
+def test_the_declared_class_of_a_format_one_sidecar_declares_no_run_tables(
+    tmp_path: Path,
+) -> None:
+    read = read_back(declare(feature()), tmp_path)
+
+    assert read.format_version == 1
+    assert declared_run_tables(declared_class(read)) == ()
+
+
+@pytest.mark.parametrize(
+    ("attributes", "expected"),
+    [
+        pytest.param({"run_tables": ("a/b.parquet",)}, 1, id="separator"),
+        pytest.param({"run_tables": ("a\\b.parquet",)}, 1, id="backslash"),
+        pytest.param({"run_tables": ("a\0.parquet",)}, 1, id="NUL"),
+        pytest.param({"run_tables": ("..",)}, 1, id="parent"),
+        pytest.param({"run_tables": ("a.csv",)}, 1, id="suffix"),
+        pytest.param({"run_tables": ("a.parquet", "a.parquet")}, 1, id="repeat"),
+        pytest.param(
+            {"run_tables": ("report.parquet",), "report_file": "report.parquet"},
+            1,
+            id="report_file",
+        ),
+        pytest.param({"run_tables": ("params.json",)}, 1, id="bookkeeping"),
+        pytest.param({"run_tables": ("a.parquet", 3)}, 1, id="not text"),
+        pytest.param({"run_tables": ("..", "a.csv")}, 2, id="each problem"),
+        pytest.param({"run_tables": ["a.parquet"]}, 1, id="a list"),
+        pytest.param({"run_tables": "a.parquet"}, 1, id="a string"),
+    ],
+)
+def test_each_run_table_naming_rule_is_a_finding(
+    attributes: dict[str, object], expected: int
+) -> None:
+    assert (
+        findings_of(feature(**attributes)) == [("attribute", "run_tables")] * expected
+    )
 
 
 def test_a_prerequisite_naming_an_extra_mosaic_does_not_declare_is_refused() -> None:

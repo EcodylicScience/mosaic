@@ -65,7 +65,6 @@ from mosaic.core.pipeline.column_contract import (
 )
 from mosaic.core.pipeline.definitions.sidecar import (
     SIDECAR_FORMAT,
-    SIDECAR_FORMAT_VERSION,
     Attributes,
     Constraints,
     DefinitionSidecar,
@@ -89,6 +88,7 @@ from mosaic.core.pipeline.definitions.sidecar import (
     prerequisite_findings,
     rebuild_inputs_model,
     rebuild_params_model,
+    sidecar_format_version,
     sidecar_json,
 )
 from mosaic.core.pipeline.definitions.store import (
@@ -110,6 +110,7 @@ from mosaic.core.pipeline.graph.resolve import (
     toolkit_model_for_ref,
 )
 from mosaic.core.pipeline.run import identity_terms
+from mosaic.core.pipeline.run_tables import run_table_name_problems
 from mosaic.core.pipeline.track_space import feature_track_spaces
 from mosaic.core.pipeline.types.inputs import Inputs, TrackInput
 from mosaic.core.pipeline.types.labels import LabelsSource
@@ -382,7 +383,7 @@ def declare_class(
 
     sidecar = DefinitionSidecar(
         format=SIDECAR_FORMAT,
-        format_version=SIDECAR_FORMAT_VERSION,
+        format_version=sidecar_format_version(attributes_record),
         name=name,
         digest=digest,
         defined_on=defined_on,
@@ -558,6 +559,7 @@ def _attributes(cls: type, findings: _Findings) -> dict[str, object]:
             attributes["track_spaces"] = tuple(sorted(feature_track_spaces(cls)))
         except TypeError as exc:
             findings.add("attribute", "track_spaces", str(exc))
+    _run_tables(cls, attributes, findings)
     _temporal_reach(cls, attributes, findings)
     gpu_when = _declared(cls, "gpu_when")
     if isinstance(gpu_when, GpuWhen):
@@ -590,6 +592,32 @@ def _attributes(cls: type, findings: _Findings) -> dict[str, object]:
         if provides is not None:
             attributes["provides"] = provides_json(provides)
     return attributes
+
+
+def _run_tables(cls: type, attributes: dict[str, object], findings: _Findings) -> None:
+    """Record a non-empty ``run_tables`` that passes the naming rule.
+
+    An empty tuple is no declaration, so it records nothing and the sidecar stays
+    at format version 1.
+    """
+    declared = _declared(cls, "run_tables")
+    if declared is _ABSENT:
+        return
+    if not is_object_tuple(declared) or not all(
+        isinstance(name, str) for name in declared
+    ):
+        findings.add("attribute", "run_tables", "run_tables must be a tuple of strings")
+        return
+    if not declared:
+        return
+    report_file = attributes.get("report_file", "")
+    problems = run_table_name_problems(
+        declared, report_file=report_file if isinstance(report_file, str) else ""
+    )
+    for problem in problems:
+        findings.add("attribute", "run_tables", problem)
+    if not problems:
+        attributes["run_tables"] = declared
 
 
 def _temporal_reach(
