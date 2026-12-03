@@ -165,8 +165,9 @@ What lives where:
   a plan reports as drifted, a templates recipe and a notebook pipeline of it, and a
   dataset whose templates fit is due a refit.
 - ``feature_definitions``: the sources of feature definitions, a dataset with
-  tracks that defines them, an instance of the applying definition for a ``model``
-  mapping, and the distance from the origin of each row of an entry's tracks.
+  tracks that defines them, the definition that writes a run table, an instance of
+  the applying definition for a ``model`` mapping, and the distance from the origin of
+  each row of an entry's tracks.
 - ``trees``: snapshots and file digests of a directory tree, and the assertion
   that a call left one unchanged.
 - ``run_summaries``: a feature whose output for each entry is the table a test
@@ -228,6 +229,7 @@ from tests.helpers.feature_definitions import (
     APPLYING_SOURCE,
     APPLYING_STORAGE,
     CANARY_NAME,
+    CANARY_PREFIX,
     CANARY_SOURCE,
     CANARY_VARIABLE,
     GLOBAL_NAME,
@@ -242,6 +244,10 @@ from tests.helpers.feature_definitions import (
     PARALLEL_APPLYING_SOURCE,
     POSE_NAME,
     POSE_SOURCE,
+    TABLED_NAME,
+    TABLED_SOURCE,
+    TABLED_STORAGE,
+    TABLED_TABLE,
     applying_instance,
     built_by_class,
     defined_dataset,
@@ -884,6 +890,7 @@ __all__ = [
     "APPLYING_SOURCE",
     "APPLYING_STORAGE",
     "CANARY_NAME",
+    "CANARY_PREFIX",
     "CANARY_SOURCE",
     "CANARY_VARIABLE",
     "GLOBAL_NAME",
@@ -898,6 +905,10 @@ __all__ = [
     "PARALLEL_APPLYING_SOURCE",
     "POSE_NAME",
     "POSE_SOURCE",
+    "TABLED_NAME",
+    "TABLED_SOURCE",
+    "TABLED_STORAGE",
+    "TABLED_TABLE",
     "applying_instance",
     "built_by_class",
     "defined_dataset",

@@ -83,6 +83,7 @@ __all__ = [
     "load_run_matrix",
     "plan_run_read",
     "read_run",
+    "resolve_run_to_read",
     "run_key_columns",
 ]
 
@@ -376,7 +377,7 @@ def plan_run_read(
             ``conflict``).
     """
     selector = scope if scope is not None else Scope()
-    run_id = _resolve_run_id(ds, result)
+    run_id = resolve_run_to_read(ds, result)
     outputs = _run_outputs(ds, result.feature, run_id, selector)
     _refuse_a_partial_run(result.feature, run_id, outputs, allow_partial)
     patterns = (columns,) if isinstance(columns, str) else columns
@@ -432,7 +433,7 @@ def run_key_columns(
         RunOutputsGone: Every output in scope is gone from disk.
         RunIncomplete: The scope names entries that the run holds no output for.
     """
-    run_id = _resolve_run_id(ds, result)
+    run_id = resolve_run_to_read(ds, result)
     outputs = _run_outputs(
         ds, result.feature, run_id, scope if scope is not None else Scope()
     )
@@ -501,8 +502,24 @@ def _floating_dtype(
     return resolved
 
 
-def _resolve_run_id(ds: Dataset, result: Result[str]) -> str:
-    """The run to read: the pinned one, or the one the unpinned rule names."""
+def resolve_run_to_read(ds: Dataset, result: Result[str]) -> str:
+    """The run to read: the pinned one, or the one the unpinned rule names.
+
+    Args:
+        ds: The dataset holding the run.
+        result: The run to read. A ``Result`` whose ``run_id`` is ``None`` reads
+            the run that an unpinned reference resolves to everywhere else.
+
+    Returns:
+        The run id.
+
+    Raises:
+        RunNotFound: The feature has no runs here (a ``FileNotFoundError``, kind
+            ``not_found``).
+        RunIndexEmpty: An unpinned read of an index that lists no run (a
+            ``ValueError``, kind ``not_found``).
+        AmbiguousRunLeaf: An unpinned read where two runs are leaves of the chain.
+    """
     if not has_feature_index(ds, result.feature):
         with_runs = [
             name

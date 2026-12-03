@@ -7,6 +7,7 @@ conformance test of the registered features, so one function holds it.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from pathlib import Path
 from typing import ClassVar
 
@@ -14,6 +15,7 @@ import pandas as pd
 import pytest
 
 from mosaic.core.dataset import Dataset
+from mosaic.core.pipeline import memory_limit
 from mosaic.core.params import Params
 from mosaic.core.pipeline.error_kind import ClassifiedError
 from mosaic.core.pipeline.feature_levels import EmitsLevel
@@ -21,20 +23,47 @@ from mosaic.core.pipeline.fit_scope import FIT_SCOPE_NAME
 from mosaic.core.pipeline.index import feature_index_path, feature_run_root
 from mosaic.core.pipeline.run import run_feature
 from mosaic.core.pipeline.run_errors import RunError
+from mosaic.core.pipeline.run_matrix import (
+    RunIncomplete,
+    RunNotFound,
+    RunOutputsGone,
+    RunReadInvalid,
+    RunTooLarge,
+    resolve_run_to_read,
+)
 from mosaic.core.pipeline.run_tables import (
     RunTablesMissing,
     check_run_tables,
     declared_run_tables,
+    declared_tables_of_run,
+    load_run_table,
     run_table_name_problems,
+    run_table_path,
 )
 from mosaic.core.pipeline.types import (
     DependencyLookup,
     Inputs,
     InputStream,
+    Result,
     TemplatesRef,
 )
 from mosaic.core.pipeline.writers import write_parquet_atomic
 from mosaic.core.scope import Scope
+from tests.helpers import (
+    MINIMAL_NAME,
+    MINIMAL_SOURCE,
+    add_feature_run,
+    assert_tree_unchanged,
+    copy_of,
+    defined_dataset,
+    definitions_forgotten,
+    fit_result,
+    forget_imported_definitions,
+    imported_definitions,
+    make_dataset,
+    tree_snapshot,
+    write_run_params,
+)
 
 
 class _Declaring:
@@ -400,3 +429,374 @@ def test_a_fitter_declaring_no_table_runs_as_before(scenario_dataset: Dataset) -
     assert result.run_id is not None
     assert feature.fits == 1
     assert _output_rows(scenario_dataset, FIT_DIR) == 1
+
+
+CONFUSION = "confusion.parquet"
+BUILT_IN_STORAGE = "evaluate-labels__from__tracks"
+BUILT_IN_RUN = "0.1-0123456789"
+ENTRIES = (("g", "s1"),)
+STORED = pd.DataFrame(
+    {
+        "count": pd.Series([3, 1, 4], dtype="int64"),
+        "share": pd.Series([0.25, 0.5, 0.75], dtype="float32"),
+        "label": ["walk", "rest", "turn"],
+    }
+)
+
+
+@pytest.fixture
+def forgotten_definitions() -> Iterator[None]:
+    """Remove the definition modules a test imported, and the caches it filled."""
+    with definitions_forgotten():
+        yield
+
+
+def _with_table(root: Path, name: str = CONFUSION) -> None:
+    """Write :data:`STORED` as the run table *name* under *root*."""
+    _ = write_parquet_atomic(STORED, root / name)
+
+
+def _built_in_run(ds: Dataset, run_id: str = BUILT_IN_RUN) -> Path:
+    """A finished run of ``evaluate-labels`` holding its declared table."""
+    root = add_feature_run(ds, BUILT_IN_STORAGE, run_id, ENTRIES)
+    _with_table(root)
+    return root
+
+
+def _built_in_result(run_id: str | None = BUILT_IN_RUN) -> Result[str]:
+    return Result(feature=BUILT_IN_STORAGE, run_id=run_id)
+
+
+@pytest.fixture
+def built_in(tmp_path: Path) -> Dataset:
+    ds = make_dataset(tmp_path / "ds")
+    _ = _built_in_run(ds)
+    return ds
+
+
+def _unfinish(ds: Dataset, storage: str) -> None:
+    """Blank the finish time of every row of the feature's index."""
+    path = feature_index_path(ds, storage)
+    rows = pd.read_csv(path, dtype=str, keep_default_na=False)
+    rows["finished_at"] = ""
+    rows.to_csv(path, index=False)
+
+
+def test_a_built_in_run_declares_the_tables_of_its_class(built_in: Dataset) -> None:
+    assert declared_tables_of_run(built_in, BUILT_IN_STORAGE, BUILT_IN_RUN) == (
+        CONFUSION,
+    )
+
+
+def test_a_run_no_dataset_holds_is_not_found(built_in: Dataset) -> None:
+    with pytest.raises(RunNotFound) as raised:
+        _ = declared_tables_of_run(built_in, BUILT_IN_STORAGE, "0.1-ffffffffff")
+
+    assert raised.value.run_id == "0.1-ffffffffff"
+    assert raised.value.feature == BUILT_IN_STORAGE
+
+
+def test_a_feature_with_no_runs_is_not_found(tmp_path: Path) -> None:
+    ds = make_dataset(tmp_path / "ds")
+
+    with pytest.raises(RunNotFound):
+        _ = declared_tables_of_run(ds, BUILT_IN_STORAGE, BUILT_IN_RUN)
+
+
+def test_a_params_file_of_broken_json_is_invalid_and_names_the_file(
+    built_in: Dataset,
+) -> None:
+    root = feature_run_root(built_in, BUILT_IN_STORAGE, BUILT_IN_RUN)
+    _ = (root / "params.json").write_text("{not json", encoding="utf-8")
+
+    with pytest.raises(RunReadInvalid) as raised:
+        _ = declared_tables_of_run(built_in, BUILT_IN_STORAGE, BUILT_IN_RUN)
+
+    assert str(root / "params.json") in str(raised.value)
+
+
+def test_a_built_in_whose_slug_names_no_class_declares_no_table(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    root = add_feature_run(ds, "retired-feature__from__tracks", BUILT_IN_RUN, ENTRIES)
+    _with_table(root)
+
+    assert (
+        declared_tables_of_run(ds, "retired-feature__from__tracks", BUILT_IN_RUN) == ()
+    )
+    with pytest.raises(RunReadInvalid):
+        _ = run_table_path(ds, "retired-feature__from__tracks", BUILT_IN_RUN, CONFUSION)
+
+
+def test_a_definition_storage_whose_run_records_no_definition_is_invalid(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    storage = f"def.{MINIMAL_NAME}__from__tracks"
+    _ = add_feature_run(ds, storage, BUILT_IN_RUN, ENTRIES)
+
+    with pytest.raises(RunReadInvalid) as raised:
+        _ = declared_tables_of_run(ds, storage, BUILT_IN_RUN)
+
+    assert "records no definition" in str(raised.value)
+
+
+def test_a_definition_run_whose_version_has_no_sidecar_is_invalid(
+    tmp_path: Path, forgotten_definitions: None
+) -> None:
+    ds = defined_dataset(tmp_path, {MINIMAL_NAME: MINIMAL_SOURCE})
+    storage = f"def.{MINIMAL_NAME}__from__tracks"
+    root = add_feature_run(ds, storage, BUILT_IN_RUN, ENTRIES)
+    write_run_params(root, {"_definition": {"name": MINIMAL_NAME, "digest": "a" * 64}})
+
+    with pytest.raises(RunReadInvalid):
+        _ = declared_tables_of_run(ds, storage, BUILT_IN_RUN)
+    assert imported_definitions() == []
+
+
+def test_a_name_outside_the_declaration_lists_the_declared_tables(
+    built_in: Dataset,
+) -> None:
+    with pytest.raises(RunReadInvalid) as raised:
+        _ = run_table_path(built_in, BUILT_IN_STORAGE, BUILT_IN_RUN, "other.parquet")
+
+    assert CONFUSION in str(raised.value)
+    assert "other.parquet" in str(raised.value)
+
+
+def test_a_run_whose_rows_lack_a_finish_time_is_incomplete(built_in: Dataset) -> None:
+    _unfinish(built_in, BUILT_IN_STORAGE)
+
+    with pytest.raises(RunIncomplete) as raised:
+        _ = run_table_path(built_in, BUILT_IN_STORAGE, BUILT_IN_RUN, CONFUSION)
+
+    assert raised.value.run_id == BUILT_IN_RUN
+
+
+def test_a_table_gone_from_the_root_is_outputs_gone_and_names_the_file(
+    built_in: Dataset,
+) -> None:
+    root = feature_run_root(built_in, BUILT_IN_STORAGE, BUILT_IN_RUN)
+    (root / CONFUSION).unlink()
+
+    with pytest.raises(RunOutputsGone) as raised:
+        _ = run_table_path(built_in, BUILT_IN_STORAGE, BUILT_IN_RUN, CONFUSION)
+
+    assert CONFUSION in str(raised.value)
+
+
+def test_the_path_is_the_table_of_the_run_root(built_in: Dataset) -> None:
+    path = run_table_path(built_in, BUILT_IN_STORAGE, BUILT_IN_RUN, CONFUSION)
+
+    assert (
+        path == feature_run_root(built_in, BUILT_IN_STORAGE, BUILT_IN_RUN) / CONFUSION
+    )
+
+
+def test_the_declaration_is_checked_before_the_run_is_finished(
+    built_in: Dataset,
+) -> None:
+    _unfinish(built_in, BUILT_IN_STORAGE)
+
+    with pytest.raises(RunReadInvalid):
+        _ = run_table_path(built_in, BUILT_IN_STORAGE, BUILT_IN_RUN, "other.parquet")
+
+
+def test_the_table_is_read_at_its_stored_dtypes(built_in: Dataset) -> None:
+    table = load_run_table(built_in, _built_in_result(), CONFUSION)
+
+    assert list(table.columns) == ["count", "share", "label"]
+    assert table["count"].dtype == "int64"
+    assert table["share"].dtype == "float32"
+    assert pd.api.types.is_string_dtype(table["label"])
+    pd.testing.assert_frame_equal(table, STORED)
+
+
+def test_columns_as_a_name_read_that_column_alone(built_in: Dataset) -> None:
+    table = load_run_table(built_in, _built_in_result(), CONFUSION, columns="share")
+
+    assert list(table.columns) == ["share"]
+    assert table["share"].dtype == "float32"
+
+
+def test_columns_as_a_list_come_in_file_order(built_in: Dataset) -> None:
+    table = load_run_table(
+        built_in, _built_in_result(), CONFUSION, columns=["label", "count"]
+    )
+
+    assert list(table.columns) == ["count", "label"]
+
+
+def test_a_column_the_footer_lacks_lists_the_columns_of_the_table(
+    built_in: Dataset,
+) -> None:
+    with pytest.raises(RunReadInvalid) as raised:
+        _ = load_run_table(
+            built_in, _built_in_result(), CONFUSION, columns=["count", "missing"]
+        )
+
+    assert "missing" in str(raised.value)
+    for column in STORED.columns:
+        assert column in str(raised.value)
+    assert raised.value.columns == tuple(STORED.columns)
+
+
+def test_a_table_too_large_for_the_memory_left_is_refused(
+    built_in: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(memory_limit, "usable_memory_bytes", lambda: (1024, 16))
+
+    with pytest.raises(RunTooLarge) as raised:
+        _ = load_run_table(built_in, _built_in_result(), CONFUSION)
+
+    assert raised.value.run_id == BUILT_IN_RUN
+
+
+def test_a_host_that_reports_no_memory_reads_the_table(
+    built_in: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(memory_limit, "usable_memory_bytes", lambda: (0, 0))
+
+    table = load_run_table(built_in, _built_in_result(), CONFUSION)
+
+    assert len(table) == len(STORED)
+
+
+def test_an_unpinned_read_takes_the_run_the_unpinned_rule_names(
+    built_in: Dataset,
+) -> None:
+    result = _built_in_result(None)
+
+    assert resolve_run_to_read(built_in, result) == BUILT_IN_RUN
+    table = load_run_table(built_in, result, CONFUSION)
+
+    pd.testing.assert_frame_equal(table, STORED)
+
+
+def test_a_pinned_read_names_a_run_of_the_index_only(built_in: Dataset) -> None:
+    with pytest.raises(RunNotFound):
+        _ = load_run_table(built_in, _built_in_result("0.1-ffffffffff"), CONFUSION)
+
+
+def test_a_feature_with_no_index_is_not_found(tmp_path: Path) -> None:
+    ds = make_dataset(tmp_path / "ds")
+
+    with pytest.raises(RunNotFound):
+        _ = load_run_table(ds, _built_in_result(None), CONFUSION)
+
+
+def test_a_built_in_run_of_a_linked_dataset_reads_through_the_link(
+    tmp_path: Path,
+) -> None:
+    source = make_dataset(tmp_path / "source", name="source")
+    _ = _built_in_run(source)
+    copy = copy_of(source, tmp_path / "copy")
+
+    assert declared_tables_of_run(copy, BUILT_IN_STORAGE, BUILT_IN_RUN) == (CONFUSION,)
+    table = load_run_table(copy, _built_in_result(), CONFUSION)
+
+    pd.testing.assert_frame_equal(table, STORED)
+    assert not feature_run_root(copy, BUILT_IN_STORAGE, BUILT_IN_RUN).exists()
+
+
+DEFINED_TABLE = "table.parquet"
+DEFINING_SOURCE = MINIMAL_SOURCE.replace(
+    "    consumed_roots = ()\n",
+    f"    consumed_roots = ()\n    run_tables = ({DEFINED_TABLE!r},)\n",
+)
+"""``MINIMAL_SOURCE`` declaring one run table."""
+
+NEWER_SOURCE = MINIMAL_SOURCE + "# A newer version that declares no table.\n"
+
+
+def _definition_run(ds: Dataset) -> Result[str]:
+    """Run the current version of the definition, and give it its table."""
+    result = fit_result(ds, f"def:{MINIMAL_NAME}", ENTRIES[0])
+    assert result.run_id is not None
+    _with_table(feature_run_root(ds, result.feature, result.run_id), DEFINED_TABLE)
+    return result
+
+
+def _defined_after_a_newer_version(tmp_path: Path) -> tuple[Dataset, Result[str]]:
+    """A run of the version that declares the table, then a newer version without it."""
+    from mosaic.core.pipeline.definitions.define import define_feature
+
+    assert DEFINING_SOURCE != MINIMAL_SOURCE
+    ds = defined_dataset(tmp_path, {MINIMAL_NAME: DEFINING_SOURCE})
+    result = _definition_run(ds)
+    _ = define_feature(ds, MINIMAL_NAME, NEWER_SOURCE)
+    return ds, result
+
+
+def test_a_definition_run_reads_through_its_pinned_version_after_a_newer_one(
+    tmp_path: Path, forgotten_definitions: None
+) -> None:
+    ds, result = _defined_after_a_newer_version(tmp_path)
+    assert result.run_id is not None
+    forget_imported_definitions()
+    before = tree_snapshot(ds.base_dir)
+
+    declared = declared_tables_of_run(ds, result.feature, result.run_id)
+    table = load_run_table(ds, result, DEFINED_TABLE)
+
+    assert declared == (DEFINED_TABLE,)
+    pd.testing.assert_frame_equal(table, STORED)
+    assert imported_definitions() == []
+    assert_tree_unchanged(ds.base_dir, before)
+
+
+def test_a_definition_run_of_a_linked_dataset_is_refused(
+    tmp_path: Path, forgotten_definitions: None
+) -> None:
+    source = defined_dataset(tmp_path / "defined", {MINIMAL_NAME: DEFINING_SOURCE})
+    result = _definition_run(source)
+    assert result.run_id is not None
+    _ = _built_in_run(source)
+    copy = copy_of(source, tmp_path / "copy")
+    forget_imported_definitions()
+    before = tree_snapshot(copy.base_dir)
+
+    assert (
+        feature_run_root(source, result.feature, result.run_id) / DEFINED_TABLE
+    ).is_file()
+    with pytest.raises(RunReadInvalid):
+        _ = declared_tables_of_run(copy, result.feature, result.run_id)
+    with pytest.raises(RunReadInvalid):
+        _ = load_run_table(copy, result, DEFINED_TABLE)
+    assert len(load_run_table(copy, _built_in_result(), CONFUSION)) == len(STORED)
+    assert imported_definitions() == []
+    assert_tree_unchanged(copy.base_dir, before)
+
+
+def test_the_newer_version_declares_none_of_the_tables_of_the_run(
+    tmp_path: Path, forgotten_definitions: None
+) -> None:
+    from mosaic.core.pipeline.definitions.scope import definition_scope
+    from mosaic.core.pipeline.graph.resolve import feature_class_for_slug
+
+    ds, _ = _defined_after_a_newer_version(tmp_path)
+
+    with definition_scope(ds, load=False):
+        current = feature_class_for_slug(f"def:{MINIMAL_NAME}")
+
+    assert current is not None
+    assert declared_run_tables(current) == ()
+
+
+def test_a_read_of_a_built_in_run_writes_nothing(built_in: Dataset) -> None:
+    before = tree_snapshot(built_in.base_dir)
+
+    _ = declared_tables_of_run(built_in, BUILT_IN_STORAGE, BUILT_IN_RUN)
+    _ = load_run_table(built_in, _built_in_result(), CONFUSION)
+    _ = load_run_table(built_in, _built_in_result(None), CONFUSION, columns="count")
+
+    assert_tree_unchanged(built_in.base_dir, before)
+
+
+def test_the_package_binds_the_reader_on_access() -> None:
+    import mosaic.core.pipeline as package
+
+    assert package.load_run_table is load_run_table
+    assert package.declared_run_tables is declared_run_tables
+    assert package.declared_tables_of_run is declared_tables_of_run

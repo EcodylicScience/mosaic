@@ -1,11 +1,18 @@
-"""``mosaic preview``: one entry's table of a feature run, tracks or labels variant.
+"""``mosaic preview``: one table of a feature run, tracks or labels variant.
 
-The verb prints the table's schema, row count and frame extent, its first rows
-and statistics of each numeric column read. A labels variant also prints each
-class with its events. ``--json`` prints the
+``--entry`` reads one entry's table, and ``--table`` reads a table that a
+feature run declares in its run root, such as ``confusion.parquet`` of an
+``evaluate-labels`` run. Exactly one of the two is given. The verb prints the
+table's schema, row count and, for an entry's table, frame extent, its first
+rows and statistics of each numeric column read. A labels variant also prints
+each class with its events. ``--json`` prints the
 :class:`~mosaic.core.pipeline.preview.ArtifactPreview` that
-:func:`~mosaic.core.pipeline.preview.preview_artifact` returns. The verb writes
-nothing to the dataset.
+:func:`~mosaic.core.pipeline.preview.preview_artifact` returns for an entry, and
+the :class:`~mosaic.core.pipeline.preview.RunTablePreview` that
+:func:`~mosaic.core.pipeline.preview.preview_run_table` returns for a run table.
+The run table is read through
+:func:`~mosaic.core.pipeline.run_tables.run_table_path`, from the declaration of
+the version that wrote the run. The verb writes nothing to the dataset.
 """
 
 from __future__ import annotations
@@ -24,6 +31,7 @@ if TYPE_CHECKING:
         ArtifactPreview,
         LabelsPreview,
         PreviewColumn,
+        RunTablePreview,
     )
 
 
@@ -45,15 +53,25 @@ def preview_command(
         ),
     ],
     entry: Annotated[
-        str,
+        str | None,
         typer.Option(
             "--entry",
             help=(
                 "The group:sequence entry whose table to read. A bare name is a "
-                "sequence in the empty group."
+                "sequence in the empty group. Give this or --table."
             ),
         ),
-    ],
+    ] = None,
+    table: Annotated[
+        str | None,
+        typer.Option(
+            "--table",
+            help=(
+                "The table a feature run declares in its run root, such as "
+                "confusion.parquet. Only a feature ref has one. Give this or --entry."
+            ),
+        ),
+    ] = None,
     column: Annotated[
         list[str] | None,
         typer.Option(
@@ -93,27 +111,49 @@ def preview_command(
         bool, typer.Option("--json", help="Emit as a JSON object.")
     ] = False,
 ) -> None:
-    """Preview one entry's table: schema, row count, frame extent, rows and statistics."""
+    """Preview one table: schema, row count, rows and statistics, and an entry's frame extent."""
     # Imported in the body, so --help and the other verbs stay import-light.
     from mosaic.core.entry import parse_entry_tokens
     from mosaic.core.pipeline.error_kind import ClassifiedError
+    from mosaic.core.pipeline.inventory import FeatureRunRef
     from mosaic.core.pipeline.preview import (
         DEFAULT_PREVIEW_ROWS,
+        PreviewInvalid,
         preview_artifact,
         preview_ref,
+        preview_run_table,
     )
 
-    ds = load_dataset(manifest, read_only=True)
+    preview: ArtifactPreview | RunTablePreview
     try:
-        preview = preview_artifact(
-            ds,
-            preview_ref(ref),
-            parse_entry_tokens([entry])[0],
-            columns=column,
-            limit=DEFAULT_PREVIEW_ROWS if limit is None else limit,
-            max_columns=max_columns,
-            listed=listed,
-        )
+        address = preview_ref(ref)
+        rows = DEFAULT_PREVIEW_ROWS if limit is None else limit
+        if entry is not None and table is None:
+            preview = preview_artifact(
+                load_dataset(manifest, read_only=True),
+                address,
+                parse_entry_tokens([entry])[0],
+                columns=column,
+                limit=rows,
+                max_columns=max_columns,
+                listed=listed,
+            )
+        elif table is not None and entry is None:
+            if not isinstance(address, FeatureRunRef):
+                msg = f"--table reads a feature run's table, and {ref!r} is not a feature run"
+                raise PreviewInvalid(msg, field="table")
+            preview = preview_run_table(
+                load_dataset(manifest, read_only=True),
+                address,
+                table,
+                columns=column,
+                limit=rows,
+                max_columns=max_columns,
+                listed=listed,
+            )
+        else:
+            msg = "give exactly one of --entry and --table"
+            raise PreviewInvalid(msg, field="table")
     except ClassifiedError as error:
         fail_classified(error, as_json=as_json)
     if as_json:
@@ -122,19 +162,31 @@ def preview_command(
     _render(preview)
 
 
-def _render(preview: ArtifactPreview) -> None:
+def _render(preview: ArtifactPreview | RunTablePreview) -> None:
     """Print the facts, the statistics of each numeric column and the rows."""
-    render_kv(
-        {
-            "ref": preview.ref,
-            "entry": f"{preview.group}:{preview.sequence}",
-            "path": preview.path,
-            "rows": preview.n_rows,
-            "frames": "none"
-            if preview.frame_min is None
-            else f"{preview.frame_min}-{preview.frame_max}",
-        }
-    )
+    from mosaic.core.pipeline.preview import RunTablePreview
+
+    if isinstance(preview, RunTablePreview):
+        render_kv(
+            {
+                "ref": preview.ref,
+                "table": preview.table,
+                "path": preview.path,
+                "rows": preview.n_rows,
+            }
+        )
+    else:
+        render_kv(
+            {
+                "ref": preview.ref,
+                "entry": f"{preview.group}:{preview.sequence}",
+                "path": preview.path,
+                "rows": preview.n_rows,
+                "frames": "none"
+                if preview.frame_min is None
+                else f"{preview.frame_min}-{preview.frame_max}",
+            }
+        )
     typer.echo()
     render_table(
         [_column_row(column) for column in preview.columns],
@@ -158,7 +210,7 @@ def _render(preview: ArtifactPreview) -> None:
             "--max-columns or --column reads them",
             err=True,
         )
-    if preview.labels is not None:
+    if not isinstance(preview, RunTablePreview) and preview.labels is not None:
         _render_labels(preview.labels)
 
 

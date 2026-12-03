@@ -1,7 +1,11 @@
-"""``mosaic preview``: one entry's table of a tracks, labels variant or a feature run."""
+"""``mosaic preview``: one entry's table of a tracks, labels variant or a feature run.
+
+``--table`` reads a declared table of a feature run's root in place of an entry.
+"""
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import numpy as np
@@ -10,11 +14,24 @@ from typer.testing import CliRunner
 
 from mosaic.cli import app
 from mosaic.core.dataset import Dataset
+from mosaic.core.dataset import open_dataset
 from mosaic.core.pipeline.error_envelope import ErrorEnvelope
-from mosaic.core.pipeline.inventory import TracksVariantRef
+from mosaic.core.pipeline.graph import plan_pipeline, run_pipeline
+from mosaic.core.pipeline.inventory import FeatureRunRef, TracksVariantRef
 from mosaic.core.pipeline.labels_index import write_labels_row
-from mosaic.core.pipeline.preview import ArtifactPreview, preview_artifact
-from tests.helpers import add_tracks_variant, invoke_ok, make_dataset
+from mosaic.core.pipeline.preview import (
+    ArtifactPreview,
+    RunTablePreview,
+    preview_artifact,
+    preview_run_table,
+)
+from tests.helpers import (
+    add_tracks_variant,
+    calms21_dataset,
+    invoke_ok,
+    make_dataset,
+    scored_classifier_recipe,
+)
 
 VARIANT = "convert-trex.0.2-1111111111"
 REF = f"tracks-variant/{VARIANT}"
@@ -168,3 +185,154 @@ def test_a_labels_variant_prints_its_classes(dataset: Dataset) -> None:
     assert "coverage: 1.0" in result.stdout
     assert "id\tname\tevents\tfraction" in result.stdout
     assert "1\tattack\t2\t" in result.stdout
+
+
+CONFUSION = "confusion.parquet"
+
+
+@pytest.fixture(scope="module")
+def scored(tmp_path_factory: pytest.TempPathFactory) -> tuple[Dataset, FeatureRunRef]:
+    """A dataset an ``evaluate-labels`` step ran over, and that step's run."""
+    base = tmp_path_factory.mktemp("scored")
+    files = {"train": {"a": {"s1": 90, "s2": 90, "s3": 90}}}
+    ds = calms21_dataset(base / "ds", files, seed=11, n_classes=2)
+    _ = run_pipeline(ds, scored_classifier_recipe())
+    ds = open_dataset(ds.manifest_path, ensure_roots=False)
+    planned = plan_pipeline(ds, scored_classifier_recipe()).step("score")
+    return ds, FeatureRunRef(planned.storage_name, str(planned.run_id))
+
+
+def _table_preview(scored: tuple[Dataset, FeatureRunRef], *arguments: str) -> list[str]:
+    ds, ref = scored
+    return [
+        "preview",
+        f"feature/{ref.name}/{ref.run_id}",
+        "--manifest",
+        str(ds.manifest_path),
+        *arguments,
+    ]
+
+
+def test_a_run_table_json_is_the_library_preview(
+    scored: tuple[Dataset, FeatureRunRef],
+) -> None:
+    ds, ref = scored
+
+    result = invoke_ok(
+        _table_preview(scored, "--table", CONFUSION, "--limit", "2", "--json")
+    )
+
+    printed = RunTablePreview.model_validate_json(result.stdout)
+    expected = preview_run_table(ds, ref, CONFUSION, limit=2)
+    assert printed == expected
+    assert json.loads(result.stdout) == expected.model_dump(mode="json")
+    assert printed.table == CONFUSION
+    assert len(printed.rows) == 2
+
+
+def test_the_run_table_plain_output_names_the_table_in_place_of_the_entry(
+    scored: tuple[Dataset, FeatureRunRef],
+) -> None:
+    ds, ref = scored
+
+    result = invoke_ok(_table_preview(scored, "--table", CONFUSION, "--limit", "1"))
+
+    assert f"ref: feature/{ref.name}/{ref.run_id}" in result.stdout
+    assert f"table: {CONFUSION}" in result.stdout
+    assert f"path: {preview_run_table(ds, ref, CONFUSION).path}" in result.stdout
+    assert "rows: " in result.stdout
+    assert "entry:" not in result.stdout
+    assert "frames:" not in result.stdout
+    assert "column\ttype\tmin\tmax\tmean\tnan_fraction" in result.stdout
+    assert "rows printed" in result.stderr
+
+
+def test_the_columns_options_reach_the_run_table_preview(
+    scored: tuple[Dataset, FeatureRunRef],
+) -> None:
+    ds, ref = scored
+    columns = [column.name for column in preview_run_table(ds, ref, CONFUSION).columns]
+
+    result = invoke_ok(
+        _table_preview(
+            scored,
+            "--table",
+            CONFUSION,
+            "--column",
+            columns[0],
+            "--listed",
+            "read",
+            "--json",
+        )
+    )
+
+    printed = RunTablePreview.model_validate_json(result.stdout)
+    assert printed == preview_run_table(
+        ds, ref, CONFUSION, columns=[columns[0]], listed="read"
+    )
+    assert printed.read_columns == (columns[0],)
+
+
+@pytest.mark.parametrize(
+    "ref",
+    [
+        f"tracks-variant/{VARIANT}",
+        "labels-variant/behavior/boris.0.1-2222222222",
+    ],
+)
+def test_a_table_of_a_variant_ref_reports_invalid(dataset: Dataset, ref: str) -> None:
+    result = runner.invoke(
+        app,
+        [
+            "preview",
+            ref,
+            "--manifest",
+            str(dataset.manifest_path),
+            "--table",
+            CONFUSION,
+            "--json",
+        ],
+    )
+
+    assert result.exit_code == 1
+    envelope = ErrorEnvelope.model_validate_json(result.stdout)
+    assert (envelope.kind, envelope.detail) == ("invalid", {"field": "table"})
+
+
+def test_an_entry_and_a_table_together_report_invalid(
+    scored: tuple[Dataset, FeatureRunRef],
+) -> None:
+    result = runner.invoke(
+        app,
+        _table_preview(scored, "--entry", "train:s1", "--table", CONFUSION, "--json"),
+    )
+
+    assert result.exit_code == 1
+    envelope = ErrorEnvelope.model_validate_json(result.stdout)
+    assert (envelope.kind, envelope.detail) == ("invalid", {"field": "table"})
+
+
+def test_neither_an_entry_nor_a_table_reports_invalid(
+    scored: tuple[Dataset, FeatureRunRef],
+) -> None:
+    result = runner.invoke(app, _table_preview(scored, "--json"))
+
+    assert result.exit_code == 1
+    envelope = ErrorEnvelope.model_validate_json(result.stdout)
+    assert (envelope.kind, envelope.detail) == ("invalid", {"field": "table"})
+
+
+def test_an_undeclared_table_reports_the_run_read_refusal(
+    scored: tuple[Dataset, FeatureRunRef],
+) -> None:
+    _, ref = scored
+
+    result = runner.invoke(
+        app, _table_preview(scored, "--table", "nope.parquet", "--json")
+    )
+
+    assert result.exit_code == 1
+    envelope = ErrorEnvelope.model_validate_json(result.stdout)
+    assert envelope.kind == "invalid"
+    assert envelope.detail == {"feature": ref.name, "run_id": ref.run_id}
+    assert "nope.parquet" in envelope.message

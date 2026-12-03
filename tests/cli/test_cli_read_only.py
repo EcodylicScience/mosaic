@@ -12,7 +12,8 @@ that needs a finished fit and apply of a definition joins
 ``CLI_READS_OF_A_DEFINITION_FIT``. A read over a dataset whose fit drifted joins
 ``CLI_READS_OF_A_DRIFTED_FIT`` or ``LIBRARY_READS_OF_A_DRIFTED_FIT``, and
 ``READS_OF_A_DRIFTED_BUILT_IN_FIT`` when it needs a built-in feature. A read that
-names entries from the media index also joins ``MEDIA_READS``.
+names entries from the media index also joins ``MEDIA_READS``. A read of a declared
+run table joins ``RUN_TABLE_READS``.
 ``reprobe-media`` needs indexed videos and ``media probe`` a store, and each has a
 test of its own. ``pipeline catalog``, ``catalog_index``, ``describe_step_type`` and
 ``step_type_detail`` take no dataset and are not listed.
@@ -69,12 +70,13 @@ from mosaic.core.pipeline.graph import (
     run_status_wire,
 )
 from mosaic.core.pipeline.index import DriftReads, drifted_entries, fit_drift
-from mosaic.core.pipeline.inventory import FeatureRunRef
+from mosaic.core.pipeline.inventory import FeatureRunRef, inventory
 from mosaic.core.pipeline.inventory.params import read_linked_run_params
 from mosaic.core.pipeline.models import model_run_root
-from mosaic.core.pipeline.preview import preview_artifact
+from mosaic.core.pipeline.preview import preview_artifact, preview_run_table
 from mosaic.core.pipeline.run_log import read_runs, run_log_dir
 from mosaic.core.pipeline.run_summary import summarize_run
+from mosaic.core.pipeline.run_tables import load_run_table
 from mosaic.core.pipeline.types import Result
 from mosaic.runlog import JsonlRunLog, list_runs, run_log_path
 from mosaic.core.pipeline.tracks_identity import tracks_variant_root
@@ -102,8 +104,13 @@ from tests.helpers import (
     installed_track_converters,
     plugin_module,
     write_trex_npz,
+    CANARY_PREFIX,
     CANARY_SOURCE,
     CANARY_VARIABLE,
+    TABLED_NAME,
+    TABLED_SOURCE,
+    TABLED_STORAGE,
+    TABLED_TABLE,
     CONVERT_LABELS_STEP,
     CONVERT_TRACKS_STEP,
     TEMPLATES_RECIPE,
@@ -118,6 +125,7 @@ from tests.helpers import (
     classifier_recipe,
     defined_dataset,
     drifted_templates,
+    scored_classifier_recipe,
     speed_recipe,
     speed_recipe_stepping,
     tag_table,
@@ -192,6 +200,17 @@ def _strip_to_content(root: Path) -> None:
     for path in sorted(root.rglob("*"), key=lambda p: len(p.parts), reverse=True):
         if path.is_dir() and not any(path.iterdir()):
             path.rmdir()
+
+
+def _only_run(dataset: Dataset, storage_prefix: str) -> FeatureRunRef:
+    """The first run of a storage whose name starts with *storage_prefix*, then strips *dataset*."""
+    record = next(
+        record
+        for record in inventory(dataset).records
+        if record.name.startswith(storage_prefix)
+    )
+    _strip_to_content(dataset.base_dir)
+    return FeatureRunRef(record.name, record.run_id)
 
 
 def _aggregate_recipe() -> Recipe:
@@ -398,15 +417,13 @@ def fitted(tmp_path: Path) -> FitDataset:
     )
 
 
-CANARY_PREFIX = CANARY_SOURCE.partition("\nfrom pathlib import Path\n")[0] + "\n"
-"""The top level of ``CANARY_SOURCE`` that notes each import, before its feature."""
-
-
-def _definition_fit_step(step_id: str, params: dict[str, object]) -> dict[str, object]:
+def _definition_fit_step(
+    step_id: str, params: dict[str, object], *, name: str = APPLYING_NAME
+) -> dict[str, object]:
     step: dict[str, object] = {
         "id": step_id,
         "type": "feature",
-        "feature": f"def:{APPLYING_NAME}",
+        "feature": f"def:{name}",
         "inputs": ["tracks"],
     }
     if params:
@@ -477,6 +494,69 @@ def definition_fit(
 
 
 @dataclass(frozen=True)
+class TabledRun:
+    """A dataset holding a finished run that declares a run table."""
+
+    dataset: Dataset
+    storage: str
+    run_id: str
+    table: str
+    canary: Path | None = None
+    """The file the run's definition writes when it is imported."""
+
+    @property
+    def ref(self) -> str:
+        """The run's artifact reference."""
+        return f"feature/{self.storage}/{self.run_id}"
+
+
+def _tabled_run(
+    dataset: Dataset, storage_prefix: str, table: str, canary: Path | None = None
+) -> TabledRun:
+    """The run of the storage that starts with *storage_prefix*, in *dataset*."""
+    run = _only_run(dataset, storage_prefix)
+    return TabledRun(
+        dataset=dataset,
+        storage=run.name,
+        run_id=run.run_id,
+        table=table,
+        canary=canary,
+    )
+
+
+@pytest.fixture
+def evaluated(tmp_path: Path) -> TabledRun:
+    """The ``evaluate-labels`` run of a scored classifier, which declares ``confusion.parquet``."""
+    dataset = calms21_dataset(
+        tmp_path / "evaluated",
+        {"train": {"a": {"s1": 90, "s2": 90, "s3": 90}}},
+        seed=11,
+        n_classes=2,
+    )
+    _ = run_pipeline(dataset, scored_classifier_recipe())
+    return _tabled_run(dataset, "evaluate-labels", "confusion.parquet")
+
+
+@pytest.fixture
+def tabled_fit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TabledRun:
+    """The fit of a definition that declares and writes a run table, run."""
+    dataset = defined_dataset(tmp_path, {})
+    _ = define_feature(dataset, TABLED_NAME, TABLED_SOURCE)
+    canary = tmp_path / "canary.jsonl"
+    monkeypatch.setenv(CANARY_VARIABLE, str(canary))
+    recipe_path = _recipe_file_of(
+        tmp_path / "tabled.recipe.json",
+        [_definition_fit_step("fit", {}, name=TABLED_NAME)],
+    )
+    _ = run_pipeline(
+        dataset, Recipe.model_validate_json(recipe_path.read_text(encoding="utf-8"))
+    )
+    assert canary.exists()
+    canary.unlink()
+    return _tabled_run(dataset, TABLED_STORAGE, TABLED_TABLE, canary)
+
+
+@dataclass(frozen=True)
 class DriftedFit:
     """A dataset holding a fit whose inputs changed since it was fitted."""
 
@@ -513,8 +593,6 @@ def _drifted_fit(
     canary: Path | None = None,
 ) -> DriftedFit:
     """The fit of *fit_step* of the recipe at *recipe_path*, which *dataset* ran."""
-    from mosaic.core.pipeline.inventory import inventory
-
     recipe = Recipe.model_validate_json(recipe_path.read_text(encoding="utf-8"))
     ran = [
         listed
@@ -522,12 +600,7 @@ def _drifted_fit(
         if listed.step_count == len(recipe.steps)
     ]
     assert len(ran) == 1
-    fit = next(
-        record
-        for record in inventory(dataset).records
-        if record.name.startswith(storage_prefix)
-    )
-    _strip_to_content(dataset.base_dir)
+    fit = _only_run(dataset, storage_prefix)
     return DriftedFit(
         dataset=dataset,
         recipe_path=recipe_path,
@@ -1038,7 +1111,7 @@ def test_a_read_of_a_fit_and_apply_imports_no_definition_and_writes_nothing(
 
 
 def _read_without_importing_a_definition(
-    fit: DriftedFit | DefinitionFitDataset, read: Callable[[], object]
+    fit: DriftedFit | DefinitionFitDataset | TabledRun, read: Callable[[], object]
 ) -> None:
     """Run *read*, which left the dataset as it found it and imported no definition."""
     root = fit.dataset.base_dir
@@ -1096,6 +1169,50 @@ def test_a_read_of_a_drifted_built_in_fit_writes_nothing(
 
     _read_without_importing_a_definition(
         fit, lambda: READS_OF_A_DRIFTED_BUILT_IN_FIT[read](fit)
+    )
+
+
+RUN_TABLE_READS: dict[str, Callable[[TabledRun], object]] = {
+    "preview --table": lambda run: invoke_ok(
+        [
+            "preview",
+            run.ref,
+            "--table",
+            run.table,
+            "--manifest",
+            str(run.dataset.manifest_path),
+            "--json",
+        ]
+    ),
+    "load_run_table": lambda run: load_run_table(
+        run.dataset,
+        Result(feature=run.storage, run_id=run.run_id),
+        run.table,
+    ),
+    "preview_run_table": lambda run: preview_run_table(
+        run.dataset, FeatureRunRef(run.storage, run.run_id), run.table
+    ),
+}
+"""The reads of a declared run table."""
+
+
+@pytest.mark.parametrize("read", sorted(RUN_TABLE_READS))
+def test_a_read_of_a_built_in_run_table_writes_nothing(
+    evaluated: TabledRun, read: str
+) -> None:
+    before = tree_snapshot(evaluated.dataset.base_dir)
+
+    _ = RUN_TABLE_READS[read](evaluated)
+
+    assert_tree_unchanged(evaluated.dataset.base_dir, before)
+
+
+@pytest.mark.parametrize("read", sorted(RUN_TABLE_READS))
+def test_a_read_of_a_definition_run_table_imports_no_definition_and_writes_nothing(
+    tabled_fit: TabledRun, read: str
+) -> None:
+    _read_without_importing_a_definition(
+        tabled_fit, lambda: RUN_TABLE_READS[read](tabled_fit)
     )
 
 

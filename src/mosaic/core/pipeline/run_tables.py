@@ -8,9 +8,17 @@ the protocol and outside the run id, so ``compute_run_id`` reads neither.
 :func:`run_table_name_problems` is the one naming rule. The declaration of a
 definition and the conformance test of the registered features both read it.
 
+:func:`load_run_table` reads one declared table of a finished run. The declaration
+it checks a name against is the one of the version that wrote the run: a
+definition's pinned sidecar, read under a scope that loads no code
+(:func:`declared_tables_of_run`). :func:`run_table_path` holds the checks that
+the reader and the preview share. Each of them writes nothing, takes no lock and
+creates no root.
+
 The module imports the standard library, :mod:`~mosaic.core.pipeline.run_errors`
-and :mod:`~mosaic.core.pipeline.error_kind` at module scope, and the engine's
-file names inside the function that needs them.
+and :mod:`~mosaic.core.pipeline.error_kind` at module scope. The run
+resolution, the index, pandas and the engine's file names are imported inside
+the functions that need them.
 """
 
 from __future__ import annotations
@@ -24,15 +32,21 @@ from .run_errors import RunError, list_names
 if TYPE_CHECKING:
     from pathlib import Path
 
+    import pandas as pd
+
+    from mosaic.core.dataset import Dataset
     from mosaic.core.json_value import JsonValue
 
-    from .types import Feature
+    from .types import Feature, Result
 
 __all__ = [
     "RunTablesMissing",
     "check_run_tables",
     "declared_run_tables",
+    "declared_tables_of_run",
+    "load_run_table",
     "run_table_name_problems",
+    "run_table_path",
 ]
 
 _RUN_TABLE_SUFFIX: Final = ".parquet"
@@ -152,3 +166,216 @@ def run_table_name_problems(names: Iterable[object], *, report_file: str) -> lis
         else:
             seen.add(name)
     return problems
+
+
+def declared_tables_of_run(ds: Dataset, storage: str, run_id: str) -> tuple[str, ...]:
+    """Return the run tables declared by the version of the feature that wrote a run.
+
+    The run's ``params.json`` is read first, through the datasets of the lookup
+    order. A definition run resolves the version it records, ``def:<name>@<digest>``,
+    and a built-in run the slug of its storage, so a newer version of a definition
+    that declares other tables does not change the answer. The class comes from
+    that version's sidecar under a scope that loads no source. A built-in whose slug
+    names no registered class declares no table.
+
+    Args:
+        ds: The reading dataset, which may link others that hold the run.
+        storage: The feature's storage directory name.
+        run_id: The run.
+
+    Returns:
+        The declared file names, in declaration order.
+
+    Raises:
+        RunNotFound: No dataset of the lookup holds the run's ``params.json``
+            (a ``FileNotFoundError``, kind ``not_found``).
+        RunReadInvalid: The ``params.json`` is unreadable, a ``def:`` storage's run
+            records no definition, or the version it records has no sidecar in the
+            reading dataset's definitions, as when a link holds the run (a
+            ``ValueError``, kind ``invalid``).
+    """
+    from .definitions.scope import definition_scope
+    from .definitions.store import is_definition_slug
+    from .graph.resolve import feature_class_for_slug
+    from .inventory.params import RUN_PARAMS_NAME, linked_run_root, read_run_params
+    from .run_matrix import RunNotFound, RunReadInvalid
+    from .storage_names import feature_slug_of
+
+    params_path = linked_run_root(ds, storage, run_id) / RUN_PARAMS_NAME
+    read = read_run_params(params_path.parent)
+    if read.state == "unreadable":
+        msg = f"{params_path} of run {run_id} of {storage} is unreadable: {read.error}"
+        raise RunReadInvalid(msg, feature=storage, run_id=run_id)
+    if read.params is None:
+        msg = f"{storage} has no run {run_id} in this dataset or its links: {params_path} is absent"
+        raise RunNotFound(msg, feature=storage, run_id=run_id)
+    recorded = read.params.definition
+    slug = feature_slug_of(storage)
+    if recorded is not None:
+        slug = recorded.slug
+    elif is_definition_slug(slug):
+        msg = (
+            f"run {run_id} of {storage} records no definition in {params_path}, so "
+            "no version declares its tables"
+        )
+        raise RunReadInvalid(msg, feature=storage, run_id=run_id)
+    with definition_scope(ds, load=False):
+        cls = feature_class_for_slug(slug)
+    if cls is None:
+        if recorded is not None:
+            msg = (
+                f"definition {recorded.name!r} version {recorded.digest[:12]} of run "
+                f"{run_id} of {storage} is not in this dataset's feature definitions"
+            )
+            raise RunReadInvalid(msg, feature=storage, run_id=run_id)
+        return ()
+    return declared_run_tables(cls)
+
+
+def run_table_path(ds: Dataset, storage: str, run_id: str, name: str) -> Path:
+    """Return the file of the declared table *name* of a finished run.
+
+    The checks run in this order, and the first that fails raises: the run and
+    its declaration (:func:`declared_tables_of_run`), that *name* is declared,
+    that every index row of the run has a finish time, and that a run root of the
+    lookup order holds the file. It reads the index and the run's ``params.json``
+    and writes nothing.
+
+    Args:
+        ds: The reading dataset, which may link others that hold the run.
+        storage: The feature's storage directory name.
+        run_id: The run.
+        name: The declared table, such as ``confusion.parquet``.
+
+    Returns:
+        The path of the table.
+
+    Raises:
+        RunNotFound: The run is not in this dataset or its links.
+        RunReadInvalid: *name* is not among the run's declared tables, or what
+            :func:`declared_tables_of_run` raises it for.
+        RunIncomplete: A row of the run has no finish time (a ``ValueError``,
+            kind ``conflict``).
+        RunOutputsGone: No run root of the lookup order holds the file (a
+            ``FileNotFoundError``, kind ``conflict``).
+    """
+    from .index import feature_run_file, feature_run_rows
+    from .run_matrix import RunIncomplete, RunNotFound, RunOutputsGone, RunReadInvalid
+
+    declared = declared_tables_of_run(ds, storage, run_id)
+    if name not in declared:
+        shown = list_names(declared) if declared else "none"
+        msg = (
+            f"{storage} run {run_id} does not declare the run table {name!r}. "
+            f"The declared tables are: {shown}."
+        )
+        raise RunReadInvalid(msg, feature=storage, run_id=run_id)
+    try:
+        rows = feature_run_rows(ds, storage, run_id)
+    except FileNotFoundError as error:
+        raise RunNotFound(str(error), feature=storage, run_id=run_id) from error
+    if "finished_at" not in rows.columns or (rows["finished_at"] == "").any():
+        msg = (
+            f"{storage} run {run_id} is not finished: a row of its index has no "
+            "finish time. Wait for it, or resubmit it."
+        )
+        raise RunIncomplete(msg, feature=storage, run_id=run_id)
+    path = feature_run_file(ds, storage, run_id, name)
+    if path is None:
+        msg = (
+            f"{storage} run {run_id} lists no file {name} in any run root of this "
+            "dataset or its links. It was removed, or the dataset moved without its paths."
+        )
+        raise RunOutputsGone(msg, feature=storage, run_id=run_id)
+    return path
+
+
+def load_run_table(
+    ds: Dataset,
+    result: Result[str],
+    name: str,
+    *,
+    columns: str | Sequence[str] | None = None,
+) -> pd.DataFrame:
+    """Read one declared table of a finished feature run at its stored dtypes.
+
+    The run is ``result.run_id``, or the run that an unpinned reference resolves to
+    in :func:`~mosaic.core.pipeline.run_matrix.load_run_matrix`. *name* must be
+    declared by the version of the feature that wrote the run, which is the pinned
+    version of a definition and no source is imported to find out. The read writes
+    nothing, takes no lock and creates no root, so a dataset opened read-only reads
+    as well. The memory taken is the table, and the Arrow table that pandas
+    converts it from.
+
+    Args:
+        ds: The dataset holding the run, or linking one that does.
+        result: The run to read. A ``Result`` whose ``run_id`` is ``None`` reads the
+            run that an unpinned reference resolves to everywhere else.
+        name: The declared table, such as ``confusion.parquet``.
+        columns: The columns to return, a name or a list of names. They come in
+            the order of the file, each once. ``None`` returns every column.
+
+    Returns:
+        The table, with the dtypes that the file stores.
+
+    Raises:
+        RunNotFound: The feature has no runs here, or the run is not in its index
+            (a ``FileNotFoundError``, kind ``not_found``).
+        RunIndexEmpty: An unpinned read of an index that lists no run (a
+            ``ValueError``, kind ``not_found``).
+        AmbiguousRunLeaf: An unpinned read where two runs are leaves of the chain
+            (a ``RuntimeError``, kind ``conflict``). Pin a run through
+            ``result.run_id``.
+        RunReadInvalid: *name* is not declared by the version that wrote the run, a
+            definition run records no definition or its version has no sidecar
+            here, or *columns* names a column the table lacks. The message lists
+            the table's columns (a ``ValueError``, kind ``invalid``).
+        RunIncomplete: The run is not finished (a ``ValueError``, kind
+            ``conflict``).
+        RunOutputsGone: No run root holds the table (a ``FileNotFoundError``, kind
+            ``conflict``).
+        RunTooLarge: Twice the decoded size of the columns read would leave less
+            than the headroom of the memory available free. Narrow the read with
+            *columns* (a ``MemoryError``, kind ``unavailable``).
+        ParquetUnreadable: pyarrow cannot read the table, as after an interrupted
+            write. It is not a classified error.
+    """
+    import pandas as pd
+
+    from .memory_limit import usable_memory_bytes
+    from .parquet_reader import decoded_bytes, read_footer
+    from .run_matrix import (
+        MEMORY_HEADROOM,
+        RunReadInvalid,
+        RunTooLarge,
+        resolve_run_to_read,
+    )
+
+    run_id = resolve_run_to_read(ds, result)
+    path = run_table_path(ds, result.feature, run_id, name)
+    stored = tuple(column.name for column in read_footer(path).columns)
+    if columns is None:
+        read = stored
+    else:
+        asked = (columns,) if isinstance(columns, str) else tuple(columns)
+        lacking = [column for column in asked if column not in stored]
+        if lacking:
+            msg = (
+                f"{name} of {result.feature} run {run_id} has no column "
+                f"{list_names(lacking)}. Its columns are: {list_names(stored)}."
+            )
+            raise RunReadInvalid(
+                msg, feature=result.feature, run_id=run_id, columns=stored
+            )
+        read = tuple(column for column in stored if column in asked)
+    _, available = usable_memory_bytes()
+    held = 2 * decoded_bytes(path, read)
+    if available > 0 and held > available * (1.0 - MEMORY_HEADROOM):
+        msg = (
+            f"Reading {name} of {result.feature} run {run_id} would hold about "
+            f"{held / 1024**3:.1f} GB while pandas converts it, and only "
+            f"{available / 1024**3:.1f} GB of memory is available. Narrow the read "
+            "with columns=."
+        )
+        raise RunTooLarge(msg, feature=result.feature, run_id=run_id)
+    return pd.read_parquet(path, columns=list(read))

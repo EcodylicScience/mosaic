@@ -18,6 +18,7 @@ from mosaic.core.pipeline.parquet_reader import (
     FooterRecord,
     ParquetFooterMemo,
     ParquetUnreadable,
+    decoded_bytes,
     memoized_footers,
     output_n_rows,
     read_footer,
@@ -425,3 +426,48 @@ def test_a_record_survives_pickle_and_its_memo_parses_nothing(
     with memoized_footers(ParquetFooterMemo.from_records(unpickled)):
         assert read_footer(path) == records[0].footer
     assert parsed == []
+
+
+def _wide_table(path: Path) -> None:
+    rows = 3000
+    pd.DataFrame(
+        {
+            "small": pd.Series([i % 100 for i in range(rows)], dtype="int8"),
+            "large": pd.Series(range(rows), dtype="int64"),
+            "text": ["abc"] * rows,
+        }
+    ).to_parquet(path, index=False, row_group_size=1000)
+
+
+def test_the_decoded_bytes_sum_every_row_group(tmp_path: Path) -> None:
+    whole, first = tmp_path / "whole.parquet", tmp_path / "first.parquet"
+    _wide_table(whole)
+    pd.read_parquet(whole).head(1000).to_parquet(first, index=False)
+
+    assert decoded_bytes(whole, ["large"]) > 2 * decoded_bytes(first, ["large"])
+
+
+def test_the_decoded_bytes_grow_with_the_columns_named(tmp_path: Path) -> None:
+    path = tmp_path / "wide.parquet"
+    _wide_table(path)
+
+    large = decoded_bytes(path, ["large"])
+    both = decoded_bytes(path, ["large", "text"])
+    every = decoded_bytes(path, ["large", "text", "small"])
+
+    assert 0 < large < both < every
+
+
+def test_the_decoded_bytes_of_no_column_are_zero(tmp_path: Path) -> None:
+    path = tmp_path / "wide.parquet"
+    _wide_table(path)
+
+    assert decoded_bytes(path, []) == 0
+
+
+def test_the_decoded_bytes_of_a_torn_file_raise_unreadable(tmp_path: Path) -> None:
+    path = tmp_path / "torn.parquet"
+    _ = path.write_bytes(b"PAR1 not a parquet file")
+
+    with pytest.raises(ParquetUnreadable):
+        _ = decoded_bytes(path, ["x"])

@@ -45,6 +45,7 @@ __all__ = [
     "ParquetFooter",
     "ParquetFooterMemo",
     "ParquetUnreadable",
+    "decoded_bytes",
     "iter_column_batches",
     "memoized_footers",
     "output_n_rows",
@@ -431,6 +432,35 @@ def read_head(path: Path, names: list[str], limit: int) -> list[tuple[object, ..
             if count >= limit:
                 break
     return list(zip(*columns, strict=True))
+
+
+def decoded_bytes(path: Path, columns: Sequence[str]) -> int:
+    """Return the uncompressed size of the named columns of *path*, from its footer.
+
+    The sum runs over every row group of each column chunk that belongs to a named
+    column, nested chunks included, so it is the size pyarrow decodes for the read
+    and not the size on disk. A name that no column has counts nothing.
+
+    Raises:
+        ParquetUnreadable: The footer does not parse.
+    """
+    if not columns:
+        return 0
+    wanted = tuple(columns)
+    total = 0
+    with _reading(path):
+        metadata = pq.ParquetFile(path).metadata
+        for group in range(metadata.num_row_groups):
+            row_group = metadata.row_group(group)
+            for position in range(row_group.num_columns):
+                chunk = row_group.column(position)
+                chunk_path = str(chunk.path_in_schema)
+                if any(
+                    chunk_path == name or chunk_path.startswith(f"{name}.")
+                    for name in wanted
+                ):
+                    total += int(chunk.total_uncompressed_size)
+    return total
 
 
 def iter_column_batches(

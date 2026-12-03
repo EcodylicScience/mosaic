@@ -60,6 +60,11 @@ if TYPE_CHECKING:
         RunSummaryWire as RunSummaryWire,
         summarize_run as summarize_run,
     )
+    from .run_tables import (
+        declared_run_tables as declared_run_tables,
+        declared_tables_of_run as declared_tables_of_run,
+        load_run_table as load_run_table,
+    )
     from .types import (
         DefinitionModel as DefinitionModel,
         Feature as Feature,
@@ -103,6 +108,9 @@ _MODULE_OF: Final[dict[str, str]] = {
     "RunSummary": ".run_summary",
     "RunSummaryWire": ".run_summary",
     "summarize_run": ".run_summary",
+    "declared_run_tables": ".run_tables",
+    "declared_tables_of_run": ".run_tables",
+    "load_run_table": ".run_tables",
     "DefinitionModel": ".types",
     "Feature": ".types",
     "Inputs": ".types",
@@ -143,12 +151,15 @@ __all__ = [
     "RunSummary",
     "RunSummaryWire",
     "build_manifest",
+    "declared_run_tables",
+    "declared_tables_of_run",
     "feature_index_path",
     "feature_run_root",
     "iter_manifest",
     "latest_feature_run_root",
     "list_feature_runs",
     "load_run_matrix",
+    "load_run_table",
     "load_values",
     "plan_run_read",
     "read_run",

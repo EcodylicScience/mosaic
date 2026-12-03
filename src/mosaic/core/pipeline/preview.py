@@ -4,6 +4,9 @@
 schema, its row count and frame extent, a head of at most
 :data:`MAX_PREVIEW_ROWS` rows, and statistics of each numeric column read. The
 CLI's ``mosaic preview --json`` is that model dumped.
+:func:`preview_run_table` returns a :class:`RunTablePreview` of one declared
+table of a feature run's root, which holds a table of the whole run instead of
+one per entry. Both models extend :class:`TablePreview`.
 
 A wide table is bounded by ``max_columns``, which reads the identity and
 bookkeeping columns first and names the rest in ``columns_omitted``. A column
@@ -12,7 +15,7 @@ previewed as its events, with :class:`LabelsPreview` counting each class.
 
 The shapes follow the table reads of mosaic-api. A column is typed ``int``,
 ``float`` or ``text``, a boolean column is ``int`` with cells 0 and 1, and rows
-are positional in the order of :attr:`ArtifactPreview.read_columns`. Every
+are positional in the order of :attr:`TablePreview.read_columns`. Every
 non-finite float is ``null``. The model therefore dumps as strict JSON.
 
 A preview reads the indexes and the one parquet file and writes nothing. It
@@ -26,7 +29,7 @@ from __future__ import annotations
 
 import difflib
 import math
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from typing import TYPE_CHECKING, ClassVar, Final, Literal, cast
@@ -49,6 +52,7 @@ from mosaic.core.pipeline.parquet_reader import (
     read_head,
     summarize_numeric_columns,
 )
+from mosaic.core.pipeline.run_tables import run_table_path
 from mosaic.core.pipeline.tracks_index import tracks_rows
 from mosaic.core.pipeline.types.data_config import BOOKKEEPING_COLS, META_COLS
 from mosaic.core.scope import Scope
@@ -78,8 +82,11 @@ __all__ = [
     "PreviewNotFound",
     "PreviewRef",
     "PreviewUnreadable",
+    "RunTablePreview",
+    "TablePreview",
     "preview_artifact",
     "preview_ref",
+    "preview_run_table",
 ]
 
 DEFAULT_PREVIEW_ROWS: Final = 20
@@ -89,7 +96,7 @@ MAX_PREVIEW_ROWS: Final = 50
 """The largest row count of a preview's head. A larger limit is refused."""
 
 MAX_OMITTED_NAMES: Final = 100
-"""The most column names :attr:`ArtifactPreview.columns_omitted` lists."""
+"""The most column names :attr:`TablePreview.columns_omitted` lists."""
 
 MAX_NAMED_UNKNOWN: Final = 20
 """The most unknown columns an invalid-columns message names."""
@@ -110,7 +117,7 @@ type PreviewRef = FeatureRunRef | TracksVariantRef | LabelsVariantRef
 """The artifacts that store one table per entry."""
 
 type PreviewListed = Literal["all", "read"]
-"""Which columns :attr:`ArtifactPreview.columns` lists: the file's, or those read."""
+"""Which columns :attr:`TablePreview.columns` lists: the file's, or those read."""
 
 type PreviewColumnType = Literal["int", "float", "text", "other"]
 """A column's type as the table reads of mosaic-api name it.
@@ -161,18 +168,36 @@ class PreviewNotFound(ClassifiedError, LookupError):
 
 
 class PreviewUnreadable(ClassifiedError):
-    """An indexed table whose file is not a readable parquet, as an interrupted write leaves it."""
+    """An indexed table whose file is not a readable parquet, as an interrupted write leaves it.
+
+    Attributes:
+        ref: The artifact's address.
+        entry: The entry whose table is unreadable, ``None`` for a run table.
+        table: The run table that is unreadable, ``None`` for an entry's table.
+    """
 
     error_kind: ClassVar[ErrorKind] = "conflict"
 
-    def __init__(self, message: str, *, ref: str, entry: Entry) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        ref: str,
+        entry: Entry | None = None,
+        table: str | None = None,
+    ) -> None:
         super().__init__(message)
         self.ref: str = ref
-        self.entry: Entry = entry
+        self.entry: Entry | None = entry
+        self.table: str | None = table
 
     def error_detail(self) -> dict[str, JsonValue]:
-        """Return the ref and the entry whose table is unreadable."""
-        return _entry_detail(self.ref, self.entry)
+        """Return the ref with the entry or the run table that is unreadable."""
+        if self.entry is not None:
+            return _entry_detail(self.ref, self.entry)
+        if self.table is not None:
+            return {"ref": self.ref, "table": self.table}
+        return {"ref": self.ref}
 
 
 def _entry_detail(ref: str, entry: Entry) -> dict[str, JsonValue]:
@@ -267,13 +292,11 @@ class LabelsPreview(StrictModel):
     classes: tuple[LabelClassCount, ...]
 
 
-class ArtifactPreview(StrictModel):
-    """One entry's table of a feature run, a tracks variant or a labels variant.
+class TablePreview(StrictModel):
+    """One parquet table, or the events of one labels file, previewed.
 
     Attributes:
         ref: The artifact's address, as ``mosaic inventory`` prints it.
-        group: The entry's group.
-        sequence: The entry's sequence.
         path: The absolute path of the whole file: a parquet table, or the
             ``.npz`` file of a labels variant.
         columns: Every column of the table in table order, or under
@@ -293,13 +316,9 @@ class ArtifactPreview(StrictModel):
             order, at most :data:`MAX_OMITTED_NAMES`.
         columns_omitted_has_more: Whether more columns were left unread than
             ``columns_omitted`` names.
-        labels: The class counts and coverage of a labels table, ``None`` for
-            any other.
     """
 
     ref: str
-    group: str
-    sequence: str
     path: str
     columns: tuple[PreviewColumn, ...]
     n_rows: int
@@ -311,7 +330,31 @@ class ArtifactPreview(StrictModel):
     n_columns: int = 0
     columns_omitted: tuple[str, ...] = ()
     columns_omitted_has_more: bool = False
+
+
+class ArtifactPreview(TablePreview):
+    """One entry's table of a feature run, a tracks variant or a labels variant.
+
+    Attributes:
+        group: The entry's group.
+        sequence: The entry's sequence.
+        labels: The class counts and coverage of a labels table, ``None`` for
+            any other.
+    """
+
+    group: str
+    sequence: str
     labels: LabelsPreview | None = None
+
+
+class RunTablePreview(TablePreview):
+    """One declared table of a feature run's root.
+
+    Attributes:
+        table: The table's file name, as the feature declares it.
+    """
+
+    table: str
 
 
 def preview_ref(address: str) -> PreviewRef:
@@ -374,7 +417,7 @@ def preview_artifact(
             ``columns=None`` the identity and bookkeeping columns are read
             first. The columns left unread are named in ``columns_omitted``.
         listed: ``all`` lists every column of the table in
-            :attr:`ArtifactPreview.columns`, and ``read`` only those read.
+            :attr:`TablePreview.columns`, and ``read`` only those read.
 
     Raises:
         PreviewInvalid: *limit* or *max_columns* is out of range, or *columns*
@@ -384,6 +427,79 @@ def preview_artifact(
         PreviewUnreadable: The indexed file is not a readable parquet, or not a
             labels file that loads without unpickling.
     """
+    _check_bounds(limit, max_columns)
+    address = ref_address(ref)
+    request = _ColumnRequest(columns, max_columns, listed)
+    if isinstance(ref, LabelsVariantRef):
+        return _preview_labels(ds, ref, entry, address, request, limit)
+    path = _table_path(ds, ref, entry, address)
+    table = _table_preview(
+        path,
+        address,
+        request,
+        limit,
+        unreadable=lambda message: PreviewUnreadable(message, ref=address, entry=entry),
+    )
+    return _artifact_preview(table, entry)
+
+
+def preview_run_table(
+    ds: Dataset,
+    ref: FeatureRunRef,
+    table: str,
+    *,
+    columns: list[str] | None = None,
+    limit: int = DEFAULT_PREVIEW_ROWS,
+    max_columns: int | None = None,
+    listed: PreviewListed = "all",
+) -> RunTablePreview:
+    """Return a preview of the declared run table *table* of the run *ref*.
+
+    The file is the one :func:`~mosaic.core.pipeline.run_tables.load_run_table`
+    reads, found by the same checks, and the preview reads its footer, head and
+    statistics as :func:`preview_artifact` does. The read takes no lock and
+    creates no root.
+
+    Args:
+        ds: The dataset, which may be opened without its roots.
+        ref: The feature run that holds the table.
+        table: The declared table, such as ``confusion.parquet``.
+        columns: The columns to read, as in :func:`preview_artifact`.
+        limit: The head's row count, from 0 to :data:`MAX_PREVIEW_ROWS`.
+        max_columns: The most columns to read, ``None`` for no bound.
+        listed: ``all`` lists every column of the table, and ``read`` only those
+            read.
+
+    Raises:
+        PreviewInvalid: *limit* or *max_columns* is out of range, or *columns*
+            names a column, or holds a pattern, that the table lacks.
+        RunNotFound: The run is not in this dataset or its links.
+        RunReadInvalid: *table* is not declared by the version that wrote the
+            run, or the run's declaration cannot be read.
+        RunIncomplete: A row of the run has no finish time.
+        RunOutputsGone: No run root holds the file.
+        PreviewUnreadable: The file is not a readable parquet.
+    """
+    _check_bounds(limit, max_columns)
+    address = ref_address(ref)
+    path = run_table_path(ds, ref.name, ref.run_id, table)
+    preview = _table_preview(
+        path,
+        address,
+        _ColumnRequest(columns, max_columns, listed),
+        limit,
+        unreadable=lambda message: PreviewUnreadable(message, ref=address, table=table),
+    )
+    return RunTablePreview.model_validate({**dict(preview), "table": table})
+
+
+def _check_bounds(limit: int, max_columns: int | None) -> None:
+    """Refuse a *limit* or *max_columns* out of range.
+
+    Raises:
+        PreviewInvalid: *limit* is outside 0 to :data:`MAX_PREVIEW_ROWS`, or
+            *max_columns* is below 1.
+    """
     if not 0 <= limit <= MAX_PREVIEW_ROWS:
         raise PreviewInvalid(
             f"limit {limit} is outside 0 to {MAX_PREVIEW_ROWS}", field="limit"
@@ -392,21 +508,38 @@ def preview_artifact(
         raise PreviewInvalid(
             f"max_columns {max_columns} is below 1", field="max_columns"
         )
-    address = ref_address(ref)
-    if isinstance(ref, LabelsVariantRef):
-        return _preview_labels(
-            ds,
-            ref,
-            entry,
-            address,
-            _ColumnRequest(columns, max_columns, listed),
-            limit,
-        )
-    path = _table_path(ds, ref, entry, address)
+
+
+def _artifact_preview(table: TablePreview, entry: Entry) -> ArtifactPreview:
+    """Return *table* as the preview of *entry*'s table."""
+    group, sequence = entry
+    return ArtifactPreview.model_validate(
+        {**dict(table), "group": group, "sequence": sequence}
+    )
+
+
+def _table_preview(
+    path: Path,
+    address: str,
+    request: _ColumnRequest,
+    limit: int,
+    *,
+    unreadable: Callable[[str], PreviewUnreadable],
+) -> TablePreview:
+    """Return the preview of the parquet table at *path* under the address *address*.
+
+    Raises:
+        PreviewInvalid: *request* names a column, or holds a pattern, that the
+            table lacks.
+        PreviewUnreadable: The file is not a readable parquet. *unreadable*
+            builds the error from the reader's message.
+    """
     try:
         footer = read_footer(path)
         kinds: dict[str, ArrowKind] = {c.name: c.kind for c in footer.columns}
-        read_columns, omitted = _read_columns(kinds, columns, max_columns)
+        read_columns, omitted = _read_columns(
+            kinds, request.columns, request.max_columns
+        )
         numeric = [name for name in read_columns if kinds[name] in _NUMERIC_KINDS]
         measured = (
             [*numeric, FRAME_COLUMN]
@@ -419,23 +552,20 @@ def preview_artifact(
             for row in read_head(path, list(read_columns), limit)
         )
     except ParquetUnreadable as error:
-        raise PreviewUnreadable(str(error), ref=address, entry=entry) from error
+        raise unreadable(str(error)) from error
     statistics = {name: _statistics(summaries[name], footer.n_rows) for name in numeric}
     frame = summaries.get(FRAME_COLUMN)
     frame_min, frame_max = (
         (None, None) if frame is None else (_frame(frame.min), _frame(frame.max))
     )
-    group, sequence = entry
     read = frozenset(read_columns)
-    return ArtifactPreview(
+    return TablePreview(
         ref=address,
-        group=group,
-        sequence=sequence,
         path=str(path),
         columns=tuple(
             _column(column, statistics)
             for column in footer.columns
-            if listed == "all" or column.name in read
+            if request.listed == "all" or column.name in read
         ),
         n_rows=footer.n_rows,
         frame_min=frame_min,

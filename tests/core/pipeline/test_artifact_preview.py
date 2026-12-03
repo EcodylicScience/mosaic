@@ -20,6 +20,7 @@ from mosaic.core.dataset import Dataset
 from mosaic.core.label_intervals import LabelSegments
 from mosaic.core.pipeline.error_envelope import error_envelope
 from mosaic.core.pipeline.graph import run_pipeline
+from mosaic.core.pipeline.index import feature_index_path, feature_run_root
 from mosaic.core.pipeline.inventory import (
     FeatureRunRef,
     LabelsVariantRef,
@@ -32,10 +33,20 @@ from mosaic.core.pipeline.preview import (
     PreviewInvalid,
     PreviewNotFound,
     PreviewUnreadable,
+    RunTablePreview,
     preview_artifact,
     preview_ref,
+    preview_run_table,
 )
+from mosaic.core.pipeline.run_matrix import (
+    RunIncomplete,
+    RunNotFound,
+    RunOutputsGone,
+    RunReadInvalid,
+)
+from mosaic.core.pipeline.writers import write_parquet_atomic
 from tests.helpers import (
+    add_feature_run,
     speed_recipe,
     add_segments_only_labels,
     add_track_sequences,
@@ -644,3 +655,237 @@ def test_a_damaged_labels_file_is_unreadable(
 
     with pytest.raises(PreviewUnreadable):
         _ = preview_artifact(ds, LabelsVariantRef("behavior", LABELS_VARIANT), ENTRY)
+
+
+# --- run tables ------------------------------------------------------------------
+
+CONFUSION = "confusion.parquet"
+TABLE_STORAGE = "evaluate-labels__from__tracks"
+TABLE_RUN = "0.1-0123456789"
+TABLE_REF = FeatureRunRef(TABLE_STORAGE, TABLE_RUN)
+TABLE_FIELDS = {
+    "ref",
+    "path",
+    "columns",
+    "n_rows",
+    "frame_min",
+    "frame_max",
+    "read_columns",
+    "rows",
+    "has_more",
+    "n_columns",
+    "columns_omitted",
+    "columns_omitted_has_more",
+}
+STORED = pd.DataFrame(
+    {
+        "count": pd.Series([3, 1, 4], dtype="int64"),
+        "share": pd.Series([0.25, 0.5, 0.75], dtype="float32"),
+        "label": ["walk", "rest", "turn"],
+    }
+)
+
+
+@pytest.fixture
+def table_dataset(tmp_path: Path) -> Dataset:
+    """A finished ``evaluate-labels`` run holding its declared table."""
+    ds = make_dataset(tmp_path / "ds")
+    root = add_feature_run(ds, TABLE_STORAGE, TABLE_RUN, (("g", "s1"),))
+    _ = write_parquet_atomic(STORED, root / CONFUSION)
+    return ds
+
+
+def test_a_run_table_is_previewed(table_dataset: Dataset) -> None:
+    preview = preview_run_table(table_dataset, TABLE_REF, CONFUSION)
+
+    root = feature_run_root(table_dataset, TABLE_STORAGE, TABLE_RUN)
+    assert preview.ref == f"feature/{TABLE_STORAGE}/{TABLE_RUN}"
+    assert preview.table == CONFUSION
+    assert preview.path == str(root / CONFUSION)
+    assert [column.name for column in preview.columns] == list(STORED.columns)
+    assert [column.type for column in preview.columns] == ["int", "float", "text"]
+    assert preview.n_rows == 3
+    assert preview.n_columns == 3
+    assert preview.read_columns == ("count", "share", "label")
+    assert preview.rows == ((3, 0.25, "walk"), (1, 0.5, "rest"), (4, 0.75, "turn"))
+    assert not preview.has_more
+    assert preview.columns_omitted == ()
+    count = preview.columns[0].statistics
+    assert count is not None
+    assert (count.min, count.max, count.mean, count.nan_fraction) == (1, 4, 8 / 3, 0.0)
+    assert preview.columns[2].statistics is None
+
+
+def test_a_run_table_without_a_frame_column_has_no_frame_extent(
+    table_dataset: Dataset,
+) -> None:
+    preview = preview_run_table(table_dataset, TABLE_REF, CONFUSION)
+
+    assert (preview.frame_min, preview.frame_max) == (None, None)
+
+
+def test_a_run_table_with_a_frame_column_has_its_frame_extent(
+    table_dataset: Dataset,
+) -> None:
+    root = feature_run_root(table_dataset, TABLE_STORAGE, TABLE_RUN)
+    framed = STORED.assign(frame=pd.Series([7, 2, 9], dtype="int64"))
+    _ = write_parquet_atomic(framed, root / CONFUSION)
+
+    preview = preview_run_table(
+        table_dataset, TABLE_REF, CONFUSION, columns=["label"], listed="read"
+    )
+
+    assert (preview.frame_min, preview.frame_max) == (2, 9)
+    assert preview.read_columns == ("label",)
+
+
+def test_a_run_table_limit_bounds_its_head(table_dataset: Dataset) -> None:
+    preview = preview_run_table(table_dataset, TABLE_REF, CONFUSION, limit=2)
+
+    assert len(preview.rows) == 2
+    assert preview.has_more
+    assert preview.n_rows == 3
+
+
+def test_listed_read_lists_the_columns_read_of_a_run_table(
+    table_dataset: Dataset,
+) -> None:
+    preview = preview_run_table(
+        table_dataset, TABLE_REF, CONFUSION, columns=["share", "count"], listed="read"
+    )
+
+    assert [column.name for column in preview.columns] == ["count", "share"]
+    assert preview.read_columns == ("share", "count")
+    assert preview.n_columns == 3
+
+
+def test_max_columns_reads_the_leading_columns_of_a_run_table_first(
+    table_dataset: Dataset,
+) -> None:
+    preview = preview_run_table(
+        table_dataset, TABLE_REF, CONFUSION, max_columns=2, listed="read"
+    )
+
+    assert preview.read_columns == ("count", "label")
+    assert [column.name for column in preview.columns] == ["count", "label"]
+    assert preview.columns_omitted == ("share",)
+    assert preview.rows[0] == (3, "walk")
+
+
+def test_an_unknown_column_of_a_run_table_is_invalid(table_dataset: Dataset) -> None:
+    with pytest.raises(PreviewInvalid, match="'nope'") as raised:
+        _ = preview_run_table(table_dataset, TABLE_REF, CONFUSION, columns=["nope"])
+
+    assert raised.value.field == "columns"
+
+
+@pytest.mark.parametrize(
+    ("limit", "max_columns", "field"),
+    [
+        (-1, None, "limit"),
+        (MAX_PREVIEW_ROWS + 1, None, "limit"),
+        (5, 0, "max_columns"),
+    ],
+)
+def test_a_run_table_bound_out_of_range_is_invalid_before_any_lookup(
+    tmp_path: Path, limit: int, max_columns: int | None, field: str
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+
+    with pytest.raises(PreviewInvalid) as raised:
+        _ = preview_run_table(
+            ds, TABLE_REF, CONFUSION, limit=limit, max_columns=max_columns
+        )
+
+    assert raised.value.field == field
+
+
+def _unfinish(ds: Dataset) -> None:
+    path = feature_index_path(ds, TABLE_STORAGE)
+    rows = pd.read_csv(path, dtype=str, keep_default_na=False)
+    rows["finished_at"] = ""
+    rows.to_csv(path, index=False)
+
+
+def test_a_run_the_index_lacks_is_not_found(table_dataset: Dataset) -> None:
+    with pytest.raises(RunNotFound):
+        _ = preview_run_table(
+            table_dataset, FeatureRunRef(TABLE_STORAGE, "0.1-9999999999"), CONFUSION
+        )
+
+
+def test_a_table_the_run_does_not_declare_is_invalid(table_dataset: Dataset) -> None:
+    with pytest.raises(RunReadInvalid, match=CONFUSION) as raised:
+        _ = preview_run_table(table_dataset, TABLE_REF, "other.parquet")
+
+    assert "other.parquet" in str(raised.value)
+
+
+def test_an_unfinished_run_is_incomplete(table_dataset: Dataset) -> None:
+    _unfinish(table_dataset)
+
+    with pytest.raises(RunIncomplete):
+        _ = preview_run_table(table_dataset, TABLE_REF, CONFUSION)
+
+
+def test_a_table_gone_from_the_root_is_outputs_gone(table_dataset: Dataset) -> None:
+    (feature_run_root(table_dataset, TABLE_STORAGE, TABLE_RUN) / CONFUSION).unlink()
+
+    with pytest.raises(RunOutputsGone, match=CONFUSION):
+        _ = preview_run_table(table_dataset, TABLE_REF, CONFUSION)
+
+
+def test_an_unreadable_run_table_is_a_conflict_naming_the_ref_and_table(
+    table_dataset: Dataset,
+) -> None:
+    path = feature_run_root(table_dataset, TABLE_STORAGE, TABLE_RUN) / CONFUSION
+    _ = path.write_bytes(b"PAR1 truncated garbage")
+
+    with pytest.raises(PreviewUnreadable, match="not a readable parquet") as raised:
+        _ = preview_run_table(table_dataset, TABLE_REF, CONFUSION)
+
+    envelope = error_envelope(raised.value)
+    assert envelope.kind == "conflict"
+    assert envelope.detail == {
+        "ref": f"feature/{TABLE_STORAGE}/{TABLE_RUN}",
+        "table": CONFUSION,
+    }
+
+
+def test_a_run_table_preview_dumps_the_table_fields_and_its_table(
+    table_dataset: Dataset,
+) -> None:
+    preview = preview_run_table(table_dataset, TABLE_REF, CONFUSION)
+
+    dumped = preview.model_dump(mode="json")
+
+    assert set(dumped) == TABLE_FIELDS | {"table"}
+    assert dumped["table"] == CONFUSION
+    assert isinstance(preview, RunTablePreview)
+    assert RunTablePreview.model_validate_json(preview.model_dump_json()) == preview
+
+
+def test_an_artifact_preview_dumps_the_same_keys_and_values(dataset: Dataset) -> None:
+    table = _stored(dataset)
+
+    dumped = preview_artifact(
+        dataset, TracksVariantRef(VARIANT), ENTRY, limit=2
+    ).model_dump(mode="json")
+
+    assert set(dumped) == TABLE_FIELDS | {"group", "sequence", "labels"}
+    assert dumped["ref"] == f"tracks-variant/{VARIANT}"
+    assert (dumped["group"], dumped["sequence"], dumped["labels"]) == (
+        "",
+        "seq_a",
+        None,
+    )
+    assert dumped["path"] == str(dataset.get_root("tracks") / VARIANT / "seq_a.parquet")
+    assert dumped["n_rows"] == len(table)
+    assert dumped["n_columns"] == len(table.columns)
+    assert dumped["read_columns"] == list(table.columns)
+    assert dumped["has_more"] is True
+    assert len(dumped["rows"]) == 2
+    assert [column["name"] for column in dumped["columns"]] == list(table.columns)
+    assert dumped["columns_omitted"] == []
+    assert dumped["columns_omitted_has_more"] is False
+    assert list(dumped)[:2] == ["ref", "path"]

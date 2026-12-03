@@ -9,6 +9,9 @@ definition name of the same constant (``MINIMAL_NAME`` for ``MINIMAL_SOURCE``):
   per import.
 - ``GLOBAL_SOURCE``: a feature that fits over its scope and whose ``save_state``
   pickles an instance of a class of its own file.
+- ``TABLED_SOURCE``: ``GLOBAL_SOURCE``'s feature behind the top level of
+  ``CANARY_SOURCE``, declaring the run table ``means.parquet`` that its
+  ``save_state`` writes through ``write_parquet_atomic``.
 - ``POSE_SOURCE``: a per-sequence feature whose params hold a ``PoseConfig``
   default.
 - ``APPLYING_SOURCE``: ``GLOBAL_SOURCE``'s feature with the param ``model``.
@@ -64,6 +67,7 @@ __all__ = [
     "APPLYING_SOURCE",
     "APPLYING_STORAGE",
     "CANARY_NAME",
+    "CANARY_PREFIX",
     "CANARY_SOURCE",
     "CANARY_VARIABLE",
     "GLOBAL_NAME",
@@ -78,6 +82,10 @@ __all__ = [
     "PARALLEL_APPLYING_SOURCE",
     "POSE_NAME",
     "POSE_SOURCE",
+    "TABLED_NAME",
+    "TABLED_SOURCE",
+    "TABLED_STORAGE",
+    "TABLED_TABLE",
     "applying_instance",
     "built_by_class",
     "defined_dataset",
@@ -101,6 +109,11 @@ APPLYING_STORAGE: Final = f"def.{APPLYING_NAME}__from__tracks"
 """The storage of the runs of ``APPLYING_NAME`` over the tracks."""
 MISREADING_NAME: Final = "misreading-distance"
 PARALLEL_APPLYING_NAME: Final = "parallel-centered-distance"
+TABLED_NAME: Final = "tabled-distance"
+TABLED_STORAGE: Final = f"def.{TABLED_NAME}__from__tracks"
+"""The storage of the runs of ``TABLED_NAME`` over the tracks."""
+TABLED_TABLE: Final = "means.parquet"
+"""The run table that ``TABLED_SOURCE`` declares and writes."""
 
 CANARY_VARIABLE: Final = "MOSAIC_TEST_DEFINITION_CANARY"
 """The environment variable naming the file that ``CANARY_SOURCE`` appends to."""
@@ -175,6 +188,9 @@ CANARY_SOURCE: Final = (
     "        _handle.write(json.dumps({'pid': os.getpid(), 'argv': sys.argv}) + '\\n')\n"
     + _PER_SEQUENCE_BODY.format(name=CANARY_NAME)
 )
+
+CANARY_PREFIX: Final = CANARY_SOURCE.partition("\nfrom pathlib import Path\n")[0] + "\n"
+"""The top level of ``CANARY_SOURCE`` that notes each import, before its feature."""
 
 NARROWING_SOURCE: Final = (
     MINIMAL_SOURCE.replace(f'name = "{MINIMAL_NAME}"', f'name = "{NARROWING_NAME}"')
@@ -323,6 +339,36 @@ def _replaced(source: str, old: str, new: str) -> str:
     assert source.count(old) == 1, old
     return source.replace(old, new)
 
+
+_SAVE_STATE_END: Final = (
+    '        with (run_root / _STATE).open("wb") as handle:\n'
+    "            pickle.dump(self.mean, handle)\n"
+)
+
+TABLED_SOURCE: Final = CANARY_PREFIX + reduce(
+    lambda source, edit: _replaced(source, *edit),
+    (
+        (f'name = "{GLOBAL_NAME}"', f'name = "{TABLED_NAME}"'),
+        (
+            "from mosaic.core.params import Params as ParamsBase\n",
+            "from mosaic.core.params import Params as ParamsBase\n"
+            "from mosaic.core.pipeline.writers import write_parquet_atomic\n",
+        ),
+        (
+            "    fits = True\n",
+            f"    fits = True\n    run_tables = ({TABLED_TABLE!r},)\n",
+        ),
+        (
+            _SAVE_STATE_END,
+            _SAVE_STATE_END
+            + "        _ = write_parquet_atomic(\n"
+            + '            pd.DataFrame({"mean": [self.mean.value]}),\n'
+            + f"            run_root / {TABLED_TABLE!r},\n"
+            + "        )\n",
+        ),
+    ),
+    GLOBAL_SOURCE,
+)
 
 _FIT_START: Final = "    def fit(self, inputs: InputStream) -> None:\n"
 _STATE_PATH: Final = "        path = run_root / _STATE\n"
