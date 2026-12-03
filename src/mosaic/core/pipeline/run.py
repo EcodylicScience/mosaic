@@ -143,6 +143,7 @@ from .manifest import (
 )
 from .op_identity import parse_op_run_id
 from .fit_scope import (
+    FIT_SCOPE_NAME,
     CannotFitAgain,
     FitEntryInputs,
     LinkedFitDrifted,
@@ -154,12 +155,14 @@ from .fit_scope import (
     read_fit_scope,
     read_fit_state_digest,
     records_fit_inputs,
+    remove_saved_state,
     reported_fit_entries,
     saved_state_digest,
     write_fit_scope,
 )
 from .labels_index import labels_rows, select_label_variant_rows
 from .resolve import resolution_payload, resolve_references
+from .run_tables import RunTablesMissing, check_run_tables
 from .sequence_index import SourceRoot, encode_entry_composition
 from .track_space import feature_track_spaces, refuse_unsupported_track_space
 from .tag_reads import (
@@ -1976,6 +1979,11 @@ def _load_run_state(
     saying that a change to its inputs goes undetected until it is fitted
     again.
 
+    A root that holds ``fit_scope.json`` holds a fit of this run, and its
+    declared run tables are checked once its load returned ``True``. A root
+    without one is not: its state came from a given model, and an apply run
+    writes no tables.
+
     Returns:
         The root whose load returned ``True`` and the ``state_digest`` of its
         ``fit_scope.json``, ``None`` for a root without one. ``None`` when no
@@ -1983,10 +1991,14 @@ def _load_run_state(
 
     Raises:
         FitStateUnreadable: The record of a root offered cannot be read.
+        RunTablesMissing: The root that loaded holds ``fit_scope.json`` and
+            lacks a table the feature declares.
     """
     for root in feature_run_roots(ds, storage, run_id):
         record = read_fit_scope(root, strict=True)
         if feature.load_state(root, artifact_paths, dependency_lookups):
+            if (root / FIT_SCOPE_NAME).is_file():
+                check_run_tables(feature, root, run_id)
             if records_fit_inputs(feature) and (
                 record is None or record.inputs is None
             ):
@@ -3601,9 +3613,16 @@ def _run_feature_impl(
                     _ = renew_run_root_claim(run_root, marker, kind, _FIT_IDLE_SECONDS)
                     before_save = list_run_root(run_root)
                     feature.save_state(run_root)
-                    state_digest = saved_state_digest(
-                        run_root, before_save, list_run_root(run_root)
-                    )
+                    after_save = list_run_root(run_root)
+                    state_digest = saved_state_digest(run_root, before_save, after_save)
+                    # A fit without a table it declares leaves nothing a later
+                    # run could load: its saved files go, so the next run fits
+                    # again and meets the same refusal until the table is written.
+                    try:
+                        check_run_tables(feature, run_root, run_id)
+                    except RunTablesMissing:
+                        remove_saved_state(run_root, before_save, after_save)
+                        raise
                     loaded = (run_root, state_digest)
                     # Written here rather than beside params.json because only this
                     # branch means a fit actually ran: params.json is written on every

@@ -19,12 +19,21 @@ from collections.abc import Iterable, Sequence
 from typing import TYPE_CHECKING, ClassVar, Final
 
 from .error_kind import ClassifiedError, ErrorKind
-from .run_errors import RunError
+from .run_errors import RunError, list_names
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from mosaic.core.json_value import JsonValue
 
-__all__ = ["RunTablesMissing", "declared_run_tables", "run_table_name_problems"]
+    from .types import Feature
+
+__all__ = [
+    "RunTablesMissing",
+    "check_run_tables",
+    "declared_run_tables",
+    "run_table_name_problems",
+]
 
 _RUN_TABLE_SUFFIX: Final = ".parquet"
 """What every declared table name ends in."""
@@ -77,6 +86,36 @@ def declared_run_tables(feature_or_class: object) -> tuple[str, ...]:
             return ()
         names.append(name)
     return tuple(names)
+
+
+def check_run_tables(feature: Feature, root: Path, run_id: str) -> None:
+    """Refuse a run root that lacks a table its feature declares.
+
+    The engine calls it where a run's state is a fit of this run: after the fit
+    saves its state, and after a load from a root holding ``fit_scope.json``. A
+    feature that declares no table returns without a read.
+
+    Args:
+        feature: The feature whose ``run_tables`` are checked.
+        root: The run root that holds the fit.
+        run_id: The run, named in the refusal.
+
+    Raises:
+        RunTablesMissing: A declared table is not a file under *root*. It names
+            the feature's storage, the run and every table that is absent.
+    """
+    declared = declared_run_tables(feature)
+    missing = [name for name in declared if not (root / name).is_file()]
+    if not missing:
+        return
+    from .storage_names import derive_storage_name
+
+    storage = derive_storage_name(feature.name, feature.inputs.storage_suffix())
+    msg = (
+        f"run {run_id} of {storage} lacks {list_names(missing)}, which the feature "
+        "declares in its run root, so no entry is applied"
+    )
+    raise RunTablesMissing(msg, feature=storage, run_id=run_id, tables=missing)
 
 
 def run_table_name_problems(names: Iterable[object], *, report_file: str) -> list[str]:

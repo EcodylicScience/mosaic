@@ -225,6 +225,8 @@ class EvaluateLabels:
     track_spaces: ClassVar[frozenset[TrackSpace]] = frozenset(TRACK_SPACES)
     report_file: ClassVar[str] = METRICS_FILE
     """The file of a run that the MCP report resource serves."""
+    run_tables: ClassVar[tuple[str, ...]] = (CONFUSION_FILE,)
+    """The parquet tables its run root holds beside the report."""
     requires: ClassVar[tuple[Requirement, ...]] = (
         Column(C.frame_col),
         ParamColumn("prediction_column"),

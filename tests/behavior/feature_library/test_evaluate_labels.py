@@ -35,6 +35,7 @@ from mosaic.core.evaluation import (
     pool_reports,
 )
 from mosaic.core.helpers import make_entry_key
+from mosaic.core.pipeline.run_tables import declared_run_tables
 from mosaic.core.pipeline.types import InputStream, Result
 from mosaic.core.scope import Scope
 from tests.helpers import (
@@ -136,6 +137,24 @@ def test_writes_metrics_and_confusion_through_the_writers(
         "predicted_0": [5, 2],
         "predicted_1": [0, 3],
     }
+
+
+def test_it_declares_its_confusion_table_and_a_run_root_holds_each_declared_table(
+    tmp_path: Path,
+) -> None:
+    assert declared_run_tables(EvaluateLabels) == (CONFUSION_FILE,)
+    lookup = {("g", "s"): _labels(tmp_path / "labels.npz")}
+
+    _ = _run(
+        _feature({"perspective": 0}),
+        {("g", "s"): _rows("g", "s", GOOD)},
+        lookup,
+        tmp_path / "run",
+    )
+
+    for table in declared_run_tables(EvaluateLabels):
+        assert (tmp_path / "run" / table).is_file()
+    assert CLUSTER_CONFUSION_FILE not in declared_run_tables(EvaluateLabels)
 
 
 def test_the_metrics_are_published_last(

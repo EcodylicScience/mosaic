@@ -86,8 +86,10 @@ __all__ = [
     "read_located_fit_scope",
     "read_run_fit_scope",
     "records_fit_inputs",
+    "remove_saved_state",
     "reported_fit_entries",
     "saved_state_digest",
+    "saved_state_paths",
     "write_fit_scope",
 ]
 
@@ -241,13 +243,59 @@ def _is_engine_file(relative: str) -> bool:
     return top_level and (name.startswith(MARKER_PREFIX) or name in RUN_BOOKKEEPING)
 
 
+def saved_state_paths(before: RunRootListing, after: RunRootListing) -> list[str]:
+    """The files a ``save_state`` created or changed, sorted by relative path.
+
+    A file of *after* counts when *before* does not hold it or holds another
+    inode, size or ``mtime_ns``.
+
+    Args:
+        before: :func:`list_run_root` just before ``save_state``.
+        after: :func:`list_run_root` just after it.
+
+    Returns:
+        The relative POSIX paths of the files that count.
+    """
+    return [
+        relative
+        for relative in sorted(after)
+        if before.get(relative) != after[relative]
+    ]
+
+
+def remove_saved_state(
+    run_root: Path, before: RunRootListing, after: RunRootListing
+) -> None:
+    """Remove the files a ``save_state`` created or changed from *run_root*.
+
+    The files are those of :func:`saved_state_paths`. A directory that the
+    removal leaves empty goes too, and *run_root* stays. The engine's own files
+    are not among them, because :func:`list_run_root` leaves them out. A file
+    already gone is left alone.
+
+    Args:
+        run_root: The run root the listings were taken of.
+        before: :func:`list_run_root` just before ``save_state``.
+        after: :func:`list_run_root` just after it.
+    """
+    for relative in saved_state_paths(before, after):
+        path = run_root / relative
+        path.unlink(missing_ok=True)
+        for parent in path.parents:
+            if parent == run_root:
+                break
+            try:
+                parent.rmdir()
+            except OSError:
+                break
+
+
 def saved_state_digest(
     run_root: Path, before: RunRootListing, after: RunRootListing
 ) -> str:
     """The digest of the files a ``save_state`` created or changed in *run_root*.
 
-    A file of *after* counts when *before* does not hold it or holds another
-    inode, size or ``mtime_ns``. Each counted file contributes
+    A file counted by :func:`saved_state_paths` contributes
     ``[relative POSIX path, file_digest(path)]``, and the digest is a blake2b of
     the JSON of that list sorted by path, ``MODEL_DIGEST_HEX`` hex characters
     wide. It therefore does not depend on listing order, and a save that writes
@@ -263,9 +311,7 @@ def saved_state_digest(
         The digest, ``MODEL_DIGEST_HEX`` hex characters.
     """
     pairs: list[list[str]] = []
-    for relative in sorted(after):
-        if before.get(relative) == after[relative]:
-            continue
+    for relative in saved_state_paths(before, after):
         try:
             digest = file_digest(run_root / relative)
         except FileNotFoundError:

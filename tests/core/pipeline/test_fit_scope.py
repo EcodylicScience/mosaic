@@ -37,6 +37,7 @@ from mosaic.core.pipeline.fit_scope import (
     reported_fit_entries,
     read_run_fit_scope,
     records_fit_inputs,
+    remove_saved_state,
     saved_state_digest,
     write_fit_scope,
 )
@@ -586,6 +587,46 @@ def test_the_digest_covers_a_file_the_save_rewrote(tmp_path: Path) -> None:
     assert saved_state_digest(run_root, before, after) == _expected(
         run_root, ["resized.bin", "touched.bin"]
     )
+
+
+def test_removing_a_save_removes_the_files_it_created_or_changed_and_no_other(
+    tmp_path: Path,
+) -> None:
+    run_root = _fitted_run_root(tmp_path)
+    _ = (run_root / "unchanged.bin").write_bytes(b"same")
+    _ = (run_root / "rewritten.bin").write_bytes(b"old")
+    (run_root / "shared").mkdir()
+    _ = (run_root / "shared" / "before.bin").write_bytes(b"before")
+    before = list_run_root(run_root)
+
+    _ = (run_root / "rewritten.bin").write_bytes(b"rewritten")
+    _ = (run_root / "shared" / "after.bin").write_bytes(b"after")
+    (run_root / "sub" / "dir").mkdir(parents=True)
+    _ = (run_root / "sub" / "dir" / "x.bin").write_bytes(b"x")
+    after = list_run_root(run_root)
+
+    remove_saved_state(run_root, before, after)
+
+    assert (run_root / "unchanged.bin").read_bytes() == b"same"
+    assert (run_root / "shared" / "before.bin").read_bytes() == b"before"
+    assert not (run_root / "rewritten.bin").exists()
+    assert not (run_root / "shared" / "after.bin").exists()
+    assert not (run_root / "sub").exists()
+    assert run_root.is_dir()
+    assert list_run_root(run_root) == {
+        path: stamp for path, stamp in before.items() if path != "rewritten.bin"
+    }
+    assert (run_root / "params.json").is_file()
+    assert (run_root / "g__s1.parquet").is_file()
+
+
+def test_removing_a_save_that_wrote_nothing_removes_nothing(tmp_path: Path) -> None:
+    run_root = _fitted_run_root(tmp_path)
+    listing = list_run_root(run_root)
+
+    remove_saved_state(run_root, listing, listing)
+
+    assert list_run_root(run_root) == listing
 
 
 def test_the_digest_does_not_depend_on_listing_order(tmp_path: Path) -> None:
