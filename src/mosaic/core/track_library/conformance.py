@@ -16,6 +16,8 @@ Without a sample file it checks that:
   class that nothing registered gets no verdict from this check);
 - a format with ``merges_per_sequence`` overrides ``sequence_from_stem``;
 - a format is not both ``enumerable`` and ``merges_per_sequence``;
+- a format with a ``correction_format`` overrides ``companion_files``, and the
+  format it names is registered and is not its own;
 - ``Params`` names none of ``group``, ``sequence`` and ``group_from`` in the
   payload that a tracks variant hashes.
 
@@ -138,6 +140,8 @@ def converter_problems(
             "one."
         )
 
+    problems.extend(_correction_format_problems(cls, src_format))
+
     hashed = sorted(
         set(cls.Params.model_construct().identity_dump()) & ENTRY_IDENTITY_KEYS
     )
@@ -149,6 +153,36 @@ def converter_problems(
 
     if sample is not None:
         problems.extend(_sample_problems(cls, sample, params))
+    return problems
+
+
+def _correction_format_problems(
+    cls: type[TrackConverter[Any]], src_format: str
+) -> list[str]:
+    """Check the ``correction_format`` of *cls* against the rule that it states."""
+    target = cls.correction_format
+    if target is None:
+        return []
+    name = cls.__name__
+    problems: list[str] = []
+    if cls.companion_files is TrackConverter.companion_files:
+        problems.append(
+            f"{name} declares correction_format without overriding "
+            "companion_files, so it names a format to promote instead for a "
+            "file that needs no companion."
+        )
+    if target == src_format:
+        problems.append(
+            f"{name} declares its own format as its correction_format, which "
+            "must name the other format that a correction is promoted as."
+        )
+    else:
+        ensure_track_converters_registered()
+        if target not in TRACK_CONVERTERS:
+            problems.append(
+                f"{name} declares correction_format {target!r}, which is not "
+                "registered."
+            )
     return problems
 
 

@@ -37,6 +37,8 @@ from mosaic.core.track_converter import (
     TrackConverter,
     TrackConvertParams,
     builtin_track_converters,
+    format_correction_format,
+    format_merges_per_sequence,
     get_track_converter,
     register_track_converter,
 )
@@ -60,6 +62,7 @@ from mosaic.core.track_library.trex import TrexNpzConverter
 from tests.helpers import (
     calms21_dataset,
     make_dataset,
+    run_fresh,
     tree_snapshot,
     write_dlc_csv,
     write_sleap_analysis_h5,
@@ -291,6 +294,28 @@ def test_registering_a_converter_without_a_format_raises() -> None:
 
     with pytest.raises(ValueError, match="src_format"):
         _ = register_track_converter(Nameless)
+
+
+def test_an_unregistered_format_merges_nothing_and_names_no_correction_format() -> None:
+    assert not format_merges_per_sequence("no_such_format")
+    assert format_correction_format("no_such_format") is None
+
+
+def test_a_registered_format_answers_with_its_declarations() -> None:
+    assert format_merges_per_sequence("trex_npz")
+    assert format_correction_format("trex_npz") is None
+    assert format_correction_format("tracktor_raw_csv") == "tracktor_corrected_tsv"
+
+
+def test_a_format_lookup_registers_the_built_ins_first() -> None:
+    answer = run_fresh(
+        "from mosaic.core.track_converter import "
+        "format_correction_format, format_merges_per_sequence\n"
+        "print(format_correction_format('tracktor_raw_csv'), "
+        "format_merges_per_sequence('trex_npz'))"
+    )
+
+    assert answer == "tracktor_corrected_tsv True"
 
 
 def test_an_unregistered_format_names_the_ones_that_exist() -> None:

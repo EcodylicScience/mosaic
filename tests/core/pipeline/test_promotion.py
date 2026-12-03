@@ -445,6 +445,92 @@ def test_one_file_of_a_one_file_per_sequence_format_still_promotes(
     assert report.promoted[0].exists()
 
 
+def _raw_tracktor_table(tmp_path: Path) -> Path:
+    """A raw Tracktor table with its corrected sibling, as the tracker writes them."""
+    return write_tracktor_recording(tmp_path / "work").csv
+
+
+def _assert_names_the_format_to_promote(message: str, source: Path) -> None:
+    assert "day1__trial01" in message
+    assert "tracktor_raw_csv" in message
+    assert "companion file" in message
+    assert "Promote the recording's tracktor_corrected_tsv file instead" in message
+    assert f"Files: {source}." in message
+
+
+def test_a_raw_tracktor_table_is_refused_in_a_dry_run(tmp_path: Path) -> None:
+    ds = make_dataset(tmp_path / "ds", name="promote")
+    source = _raw_tracktor_table(tmp_path)
+
+    with pytest.raises(ValueError) as refusal:
+        _ = promote_correction(
+            ds,
+            "day1",
+            "trial01",
+            source,
+            src_format="tracktor_raw_csv",
+        )
+
+    _assert_names_the_format_to_promote(str(refusal.value), source)
+    assert _files_under(ds.get_root("tracks_raw")) == []
+
+
+def test_a_raw_tracktor_table_is_refused_on_apply(tmp_path: Path) -> None:
+    ds = make_dataset(tmp_path / "ds", name="promote")
+    source = _raw_tracktor_table(tmp_path)
+
+    with pytest.raises(ValueError) as refusal:
+        _ = promote_correction(
+            ds,
+            "day1",
+            "trial01",
+            source,
+            src_format="tracktor_raw_csv",
+            apply=True,
+        )
+
+    _assert_names_the_format_to_promote(str(refusal.value), source)
+    assert _files_under(ds.get_root("tracks_raw")) == []
+
+
+def test_force_does_not_lift_the_refusal_of_a_raw_tracktor_table(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(tmp_path / "ds", name="promote")
+    source = _raw_tracktor_table(tmp_path)
+
+    with pytest.raises(ValueError) as refusal:
+        _ = promote_correction(
+            ds,
+            "day1",
+            "trial01",
+            source,
+            src_format="tracktor_raw_csv",
+            apply=True,
+            force=True,
+        )
+
+    _assert_names_the_format_to_promote(str(refusal.value), source)
+    assert _files_under(ds.get_root("tracks_raw")) == []
+
+
+def test_a_corrected_tracktor_table_still_promotes(tmp_path: Path) -> None:
+    ds = make_dataset(tmp_path / "ds", name="promote")
+    recording = write_tracktor_recording(tmp_path / "work")
+
+    report = promote_correction(
+        ds,
+        "day1",
+        "trial01",
+        recording.tsv,
+        src_format="tracktor_corrected_tsv",
+        apply=True,
+    )
+
+    assert report.applied
+    assert [path.exists() for path in report.promoted] == [True]
+
+
 def test_several_files_of_a_merging_format_promote_in_a_dry_run(
     tmp_path: Path,
 ) -> None:

@@ -117,6 +117,29 @@ class _ClaimsBothDirections(_MergesWithStemRule):
     enumerable = True
 
 
+class _NeedsCompanion(_Conforming):
+    """Names the format its corrections are promoted as, and lists its companion."""
+
+    correction_format = "tracktor_corrected_tsv"
+
+    @override
+    def companion_files(self, path: Path) -> tuple[Path, ...]:
+        _ = path
+        return ()
+
+
+class _CorrectionWithoutCompanions(_Conforming):
+    correction_format = "tracktor_corrected_tsv"
+
+
+class _CorrectionIsItself(_NeedsCompanion):
+    correction_format = FORMAT
+
+
+class _CorrectionNobodyRegistered(_NeedsCompanion):
+    correction_format = "no_such_format"
+
+
 class _SequenceParams(TrackConvertParams):
     sequence: Annotated[str, Declared("A name that belongs to the entry.")] = ""
 
@@ -227,6 +250,34 @@ def test_a_format_that_is_enumerable_and_merging_is_reported() -> None:
     assert len(problems) == 1
     assert "enumerable" in problems[0]
     assert "merges_per_sequence" in problems[0]
+
+
+def test_a_correction_format_with_its_companions_conforms() -> None:
+    assert converter_problems(_NeedsCompanion) == []
+
+
+def test_a_correction_format_without_companion_files_is_reported() -> None:
+    problems = converter_problems(_CorrectionWithoutCompanions)
+
+    assert len(problems) == 1
+    assert "correction_format" in problems[0]
+    assert "companion_files" in problems[0]
+
+
+def test_a_correction_format_naming_its_own_format_is_reported() -> None:
+    problems = converter_problems(_CorrectionIsItself)
+
+    assert len(problems) == 1
+    assert "correction_format" in problems[0]
+    assert "its own format" in problems[0]
+
+
+def test_a_correction_format_that_nobody_registered_is_reported() -> None:
+    problems = converter_problems(_CorrectionNobodyRegistered)
+
+    assert len(problems) == 1
+    assert "no_such_format" in problems[0]
+    assert "not registered" in problems[0]
 
 
 def test_params_that_hash_an_entry_name_are_reported() -> None:

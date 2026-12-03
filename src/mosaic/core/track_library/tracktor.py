@@ -812,6 +812,8 @@ class TracktorRawCsvConverter(_TracktorConverter[TracktorRawParams]):
     version = "0.1"
     # The raw ids swap between animals, which the corrected table undoes.
     carries_tracklets = False
+    # A correction landed as corrected.rev<N> has no sibling to time it.
+    correction_format = "tracktor_corrected_tsv"
 
     @override
     def companion_files(self, path: Path) -> tuple[Path, ...]:

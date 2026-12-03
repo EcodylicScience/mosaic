@@ -78,6 +78,7 @@ __all__ = [
     "builtin_track_converters",
     "conversion_rate",
     "ensure_track_converters_registered",
+    "format_correction_format",
     "format_merges_per_sequence",
     "get_track_converter",
     "merge_on_column_union",
@@ -291,6 +292,14 @@ class TrackConverter(Generic[P]):
             from this one the first time a format is added. Not compatible with
             ``enumerable``: they are opposite claims about the same
             file/sequence relationship, and the machinery can act on only one.
+        correction_format: The format a correction of this one's files is
+            promoted as, or ``None`` when it is promoted as this format. A name
+            means ``convert`` cannot read a file without a companion that
+            ``companion_files`` finds by the source's name, which a correction
+            landed alone as ``corrected.rev<N>`` lacks. Promotion then refuses
+            this format and names that one. A class that names one overrides
+            ``companion_files``, and the format it names is registered and is not
+            its own.
         output_schema: The track schema this converter's tables answer to, and
             the single place that answer is spelled. It used to live in two
             places at once: each ``convert`` hard-coded a name while
@@ -324,6 +333,7 @@ class TrackConverter(Generic[P]):
     version: ClassVar[str] = "0.1"
     enumerable: ClassVar[bool] = False
     merges_per_sequence: ClassVar[bool] = False
+    correction_format: ClassVar[str | None] = None
     output_schema: ClassVar[str] = "trex_v1"
     carries_tracklets: ClassVar[bool | None] = None
     Params: ClassVar[type[TrackConvertParams]] = TrackConvertParams
@@ -831,9 +841,25 @@ def format_merges_per_sequence(src_format: str) -> bool:
     unregistered format is one warning per file and not an aborted run over the
     rest of the dataset, and it counts as a format that does not merge.
     """
-    ensure_track_converters_registered()
-    converter_cls = TRACK_CONVERTERS.get(src_format)
+    converter_cls = _registered_class(src_format)
     return converter_cls is not None and converter_cls.merges_per_sequence
+
+
+def format_correction_format(src_format: str) -> str | None:
+    """The format a correction of *src_format* is promoted as, when it is another.
+
+    ``None`` when a correction of the format is promoted as the format itself, and
+    for a format with no registered converter. The lookup is as tolerant as
+    :func:`format_merges_per_sequence`.
+    """
+    converter_cls = _registered_class(src_format)
+    return None if converter_cls is None else converter_cls.correction_format
+
+
+def _registered_class(src_format: str) -> type[TrackConverter[Any]] | None:
+    """The converter registered under *src_format*, or ``None``, never a refusal."""
+    ensure_track_converters_registered()
+    return TRACK_CONVERTERS.get(src_format)
 
 
 def merge_on_column_union(frames: Sequence[pd.DataFrame]) -> pd.DataFrame:

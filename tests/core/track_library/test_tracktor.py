@@ -119,6 +119,11 @@ def test_the_two_formats_declare_pixels_and_what_their_ids_mean() -> None:
     assert raw.carries_tracklets is False
 
 
+def test_only_the_raw_format_names_the_format_its_corrections_are_promoted_as() -> None:
+    assert TracktorRawCsvConverter.correction_format == "tracktor_corrected_tsv"
+    assert TracktorTsvConverter.correction_format is None
+
+
 def test_the_params_carry_no_frame_rate() -> None:
     assert not issubclass(TracktorParams, TimedTrackConvertParams)
     assert set(TracktorParams.model_fields) == {

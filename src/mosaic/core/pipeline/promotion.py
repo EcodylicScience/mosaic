@@ -46,7 +46,10 @@ from mosaic.core.pipeline.sequence_index import (
     amend_sequence_labels,
 )
 from mosaic.core.pipeline.tracking_roots import TRACKING_ROOTS
-from mosaic.core.track_converter import format_merges_per_sequence
+from mosaic.core.track_converter import (
+    format_correction_format,
+    format_merges_per_sequence,
+)
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
@@ -175,6 +178,9 @@ def promote_correction(
               format per sequence and would keep one of the files and drop the
               rest. A format with no registered converter counts as one that
               does not merge.
+            - The converter of *src_format* names a ``correction_format``: its
+              conversion needs a companion file that a correction landed alone
+              lacks. The message names the format to promote instead.
             - *derived_from* names a tracker run that read a media variant.
               That run's output is in the variant's pixels and frames, and a
               promoted file is converted as it is, without a mapping back into
@@ -206,6 +212,16 @@ def promote_correction(
             f"cannot hold several files: a conversion would keep one and drop "
             f"the rest. Promote one file, or name a format that merges several "
             f"files per sequence. Files: {named}."
+        )
+    instead = format_correction_format(src_format)
+    if instead is not None:
+        named = ", ".join(str(p) for p in sources)
+        raise ValueError(
+            f"{make_entry_key(group, sequence)}: {src_format} cannot be promoted "
+            f"as a correction, because its conversion reads a companion file found "
+            f"by the source's name, and a correction landed alone as "
+            f"{REVISION_STEM}.rev<N> has none. Promote the recording's {instead} "
+            f"file instead. Files: {named}."
         )
     variant = _media_variant_read(ds, derived_from) if derived_from else ""
     if variant:
