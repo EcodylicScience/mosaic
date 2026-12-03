@@ -41,6 +41,7 @@ from tests.helpers import (
     scored_study,
     templates_recipe,
     tree_snapshot,
+    verify_saves_without,
 )
 
 VARIANT = "convert-trex.0.2-1111111111"
@@ -489,6 +490,157 @@ def test_a_stored_state_file_that_was_changed_fails(study: Dataset) -> None:
     clf = _verdict(report, "clf")
     assert clf.status == "differs"
     assert [s.file for s in clf.state if s.status == "differs"] == ["reports.json"]
+
+
+CONFUSION = "confusion.parquet"
+"""The table ``evaluate-labels`` declares beside its ``metrics.json``."""
+
+
+def _states(verdict: StepVerdict) -> list[tuple[str, str]]:
+    return [(state.file, state.status) for state in verdict.state]
+
+
+def test_an_evaluation_is_verified_on_its_report_and_then_its_declared_table(
+    study: Dataset,
+) -> None:
+    report = verify_plan(study, _plan(study))
+
+    score = _verdict(report, "score")
+    assert score.status == "ok"
+    assert _states(score) == [("metrics.json", "ok"), (CONFUSION, "ok")]
+    assert report.ok
+
+
+def test_a_stored_table_with_one_cell_changed_makes_the_evaluation_differ(
+    study: Dataset,
+) -> None:
+    path = _root(study, "score") / CONFUSION
+    stored = pd.read_parquet(path)
+    counts = stored["predicted_0"].to_numpy(copy=True)
+    counts[0] += 1
+    stored["predicted_0"] = counts
+    stored.to_parquet(path)
+
+    report = verify_plan(study, _plan(study))
+
+    score = _verdict(report, "score")
+    assert score.status == "differs"
+    assert _states(score) == [("metrics.json", "ok"), (CONFUSION, "differs")]
+    assert score.state[1].max_abs_diff == 1.0
+    assert not report.ok
+
+
+def test_a_stored_run_without_the_declared_table_is_an_error_naming_the_stored_run(
+    study: Dataset,
+) -> None:
+    (_root(study, "score") / CONFUSION).unlink()
+
+    report = verify_plan(study, _plan(study))
+
+    score = _verdict(report, "score")
+    assert score.status == "error"
+    assert score.reason == f"{CONFUSION} is missing from the stored run"
+    assert not report.ok
+
+
+def test_a_fit_that_saves_without_the_declared_table_is_an_error_naming_the_fit(
+    study: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    verify_saves_without(monkeypatch, CONFUSION)
+
+    report = verify_plan(study, _plan(study), steps=["score"])
+
+    score = _verdict(report, "score")
+    assert score.status == "error"
+    assert score.reason == f"{CONFUSION} is missing from the new fit"
+
+
+def test_a_stored_report_that_compares_nothing_beside_a_table_that_compares_is_ok(
+    study: Dataset,
+) -> None:
+    _ = (_root(study, "score") / "metrics.json").write_text("{}")
+
+    report = verify_plan(study, _plan(study))
+
+    score = _verdict(report, "score")
+    assert score.status == "ok"
+    assert _states(score) == [("metrics.json", "unchecked"), (CONFUSION, "ok")]
+
+
+def _predating_note(study: Dataset) -> str:
+    """What a verification says of a report whose stored copy holds no key at all.
+
+    The walk names at most eight keys, in the order the report writes them.
+    """
+    keys = list(json.loads((_root(study, "score") / "metrics.json").read_text()))
+    named = "; ".join(f".{key}: the stored report predates it" for key in keys[:8])
+    return f"not compared: {named}"
+
+
+def test_a_stored_report_that_compares_nothing_is_an_error_when_no_table_is_declared(
+    study: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(EvaluateLabels, "run_tables", ())
+    note = _predating_note(study)
+    _ = (_root(study, "score") / "metrics.json").write_text("{}")
+
+    report = verify_plan(study, _plan(study))
+
+    score = _verdict(report, "score")
+    assert score.status == "error"
+    assert score.reason == f"nothing in metrics.json could be compared. {note}"
+    assert score.state == []
+
+
+def test_an_evaluation_is_an_error_when_neither_its_report_nor_its_table_compared_a_value(
+    study: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    note = _predating_note(study)
+    empty = pd.DataFrame()
+    empty.to_parquet(_root(study, "score") / CONFUSION)
+    _ = (_root(study, "score") / "metrics.json").write_text("{}")
+    save_state = EvaluateLabels.save_state
+
+    def saving_an_empty_table(self: EvaluateLabels, run_root: Path) -> None:
+        save_state(self, run_root)
+        empty.to_parquet(run_root / CONFUSION)
+
+    monkeypatch.setattr(EvaluateLabels, "save_state", saving_an_empty_table)
+
+    report = verify_plan(study, _plan(study))
+
+    score = _verdict(report, "score")
+    assert score.status == "error"
+    assert score.reason == (
+        f"nothing in metrics.json, confusion.parquet could be compared. {note}"
+    )
+    assert score.state == []
+
+
+def test_a_non_fitting_step_with_tables_and_no_report_is_verified_on_its_tables(
+    study: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delattr(EvaluateLabels, "report_file")
+
+    report = verify_plan(study, _plan(study))
+
+    score = _verdict(report, "score")
+    assert (score.role, score.status) == ("evaluation", "ok")
+    assert _states(score) == [(CONFUSION, "ok")]
+    assert score.scores == []
+
+
+def test_a_step_whose_report_file_is_empty_is_verified_on_its_tables(
+    study: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(EvaluateLabels, "report_file", "")
+
+    report = verify_plan(study, _plan(study))
+
+    score = _verdict(report, "score")
+    assert (score.role, score.status) == ("evaluation", "ok")
+    assert _states(score) == [(CONFUSION, "ok")]
+    assert score.scores == []
 
 
 def test_the_dataset_is_left_as_it_was_and_the_fit_goes_to_the_scratch(

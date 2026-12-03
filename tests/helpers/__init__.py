@@ -487,6 +487,7 @@ from tests.helpers.recipes import (
     speed_heading_recipe,
     speed_recipe,
     speed_recipe_stepping,
+    verify_saves_without,
 )
 from tests.helpers.model_state import (
     FITTED_AGAIN,
@@ -1355,6 +1356,7 @@ __all__ = [
     "tree_snapshot",
     "ultralytics_probe_response",
     "unpickling_member",
+    "verify_saves_without",
     "write_data_yaml",
     "write_tags",
     "index_a_revision_of_another_origin",

@@ -47,6 +47,7 @@ from collections.abc import (
     Callable,
     Collection,
     Generator,
+    Iterable,
     Iterator,
     Mapping,
     Sequence,
@@ -98,6 +99,7 @@ from .run import (
     resolve_labels_variants,
 )
 from .resolve import resolve_references
+from .run_tables import declared_run_tables
 from .tag_reads import feature_tag_read
 from .types import InputStream
 from .types.data_config import COLUMNS, META_COLS
@@ -820,6 +822,58 @@ _VALUE_LOADERS: Final[dict[str, Callable[[Path], object]]] = {
 """The state files read as values and walked, by suffix."""
 
 
+def _state_diff(file: str, found: _Found, tolerance: float) -> StateDiff:
+    """The finding on one file of a run, from what comparing it found.
+
+    A file that compared no value is ``unchecked``, so a comparison that read
+    nothing is never reported as agreeing.
+    """
+    if not found.within(tolerance):
+        status: Literal["ok", "differs", "unchecked"] = "differs"
+    elif found.compared == 0:
+        status = "unchecked"
+    else:
+        status = "ok"
+    return StateDiff(
+        file=file,
+        status=status,
+        max_abs_diff=_finite(found.max_diff),
+        detail="; ".join(filter(None, [*found.report(tolerance), found.note()])),
+    )
+
+
+def _worst_state(diffs: Iterable[StateDiff], start: float = 0.0) -> float:
+    """The largest difference of *diffs* and *start*, infinite for a file with no finite one."""
+    worst = start
+    for diff in diffs:
+        worst = max(worst, math.inf if diff.max_abs_diff is None else diff.max_abs_diff)
+    return worst
+
+
+def _declared_tables(
+    tables: Sequence[str], state_dir: Path, ds: Dataset, storage: str, run_id: str
+) -> tuple[list[tuple[str, Path, Path]], list[str]]:
+    """Each declared table on both sides, and one finding for each side that lacks one.
+
+    Returns:
+        The name, stored path and new path of each table both sides hold, and
+        the findings, a table missing from the new fit before the same table
+        missing from the stored run.
+    """
+    present: list[tuple[str, Path, Path]] = []
+    absent: list[str] = []
+    for name in tables:
+        fresh = state_dir / name
+        stored = feature_run_file(ds, storage, run_id, name)
+        if not fresh.is_file():
+            absent.append(f"{name} is missing from the new fit")
+        if stored is None:
+            absent.append(f"{name} is missing from the stored run")
+        if stored is not None and fresh.is_file():
+            present.append((name, stored, fresh))
+    return present, absent
+
+
 def _compare_state(
     state_dir: Path,
     ds: Dataset,
@@ -873,22 +927,7 @@ def _compare_state(
                 )
             )
             continue
-        if not result.within(tolerance):
-            status: Literal["ok", "differs", "unchecked"] = "differs"
-        elif result.compared == 0:
-            status = "unchecked"
-        else:
-            status = "ok"
-        found.append(
-            StateDiff(
-                file=path.name,
-                status=status,
-                max_abs_diff=_finite(result.max_diff),
-                detail="; ".join(
-                    filter(None, [*result.report(tolerance), result.note()])
-                ),
-            )
-        )
+        found.append(_state_diff(path.name, result, tolerance))
     return found
 
 
@@ -928,6 +967,13 @@ def _verify_fit(
     bind_fit_root(feature, state_dir)
     feature.fit(rebuilt.stream)
     feature.save_state(state_dir)
+    _, absent = _declared_tables(
+        declared_run_tables(feature), state_dir, ds, storage, run_id
+    )
+    if absent:
+        return verdict.model_copy(
+            update={"status": "error", "reason": "; ".join(absent)}
+        )
     verdict.state = _compare_state(
         state_dir, ds, storage, run_id, tolerance, exact_models=not tolerant
     )
@@ -1000,12 +1046,7 @@ def _verify_fit(
         )
     verdict.entries = entries
     verdict.entries_checked = n_compared
-    for diff in verdict.state:
-        if diff.max_abs_diff is None:
-            worst = math.inf
-        else:
-            worst = max(worst, diff.max_abs_diff)
-    verdict.max_abs_diff = _finite(worst)
+    verdict.max_abs_diff = _finite(_worst_state(verdict.state, worst))
     verdict.argmax_agreement = n_agree / n_rows if n_rows else None
     differing = [e for e in entries if e.status == "differs"] + [
         s for s in verdict.state if s.status == "differs"
@@ -1123,46 +1164,54 @@ def _verify_scores(
     bind_fit_root(feature, state_dir)
     feature.fit(stream)
     feature.save_state(state_dir)
+    storage, run_id = planned.storage_name, planned.run_id or ""
     new = state_dir / report_file
-    old = (
-        feature_run_file(ds, planned.storage_name, planned.run_id or "", report_file)
-        if report_file
-        else None
-    )
-    if not report_file or not new.exists() or old is None:
+    old = feature_run_file(ds, storage, run_id, report_file) if report_file else None
+    tables = declared_run_tables(feature)
+    if not (report_file or tables) or (
+        report_file and (not new.exists() or old is None)
+    ):
         return verdict.model_copy(
             update={
                 "status": "error",
                 "reason": f"no {report_file or 'report'} to compare in one of the runs",
             }
         )
-    found = _Found()
-    stored_report: object = json.loads(old.read_text())
-    _walk(
-        stored_report,
-        _without_added_keys(stored_report, json.loads(new.read_text()), found),
-        "",
-        found,
-        exact_models=True,
-    )
-    if found.compared == 0 and found.within(tolerance):
+    present, absent = _declared_tables(tables, state_dir, ds, storage, run_id)
+    if absent:
+        return verdict.model_copy(
+            update={"status": "error", "reason": "; ".join(absent)}
+        )
+    report = _Found()
+    diffs: list[StateDiff] = []
+    if report_file and old is not None:
+        stored_report: object = json.loads(old.read_text())
+        _walk(
+            stored_report,
+            _without_added_keys(stored_report, json.loads(new.read_text()), report),
+            "",
+            report,
+            exact_models=True,
+        )
+        diffs.append(_state_diff(report_file, report, tolerance))
+    for name, stored_table, fresh_table in present:
+        compared, _, _ = _compare_frames(
+            pd.read_parquet(stored_table), pd.read_parquet(fresh_table)
+        )
+        diffs.append(_state_diff(name, compared, tolerance))
+    if all(diff.status == "unchecked" for diff in diffs):
+        files = ", ".join(diff.file for diff in diffs)
+        notes = " ".join(diff.detail for diff in diffs if diff.detail)
         return verdict.model_copy(
             update={
                 "status": "error",
-                "reason": f"nothing in {report_file} could be compared. {found.note()}".strip(),
+                "reason": f"nothing in {files} could be compared. {notes}".strip(),
             }
         )
-    verdict.scores = found.report(tolerance)
-    verdict.max_abs_diff = _finite(found.max_diff)
+    verdict.state = diffs
+    verdict.scores = report.report(tolerance)
+    verdict.max_abs_diff = _finite(_worst_state(diffs))
     verdict.entries_checked = counts["overlaid"] + counts["stored"]
-    verdict.state = [
-        StateDiff(
-            file=report_file,
-            status="ok" if found.within(tolerance) else "differs",
-            max_abs_diff=_finite(found.max_diff),
-            detail="; ".join(filter(None, [*found.report(tolerance), found.note()])),
-        )
-    ]
     if source is not None and counts["overlaid"]:
         verdict.reason = (
             "scored the predictions of the new fit"
@@ -1172,9 +1221,9 @@ def _verify_scores(
         )
     else:
         verdict.reason = "scored the stored predictions"
-    if found.unchecked:
-        verdict.reason = f"{verdict.reason}; {found.note()}"
-    if not found.within(tolerance):
+    if report.unchecked:
+        verdict.reason = f"{verdict.reason}; {report.note()}"
+    if any(diff.status == "differs" for diff in diffs):
         verdict.status = "differs"
     return verdict
 
@@ -1317,16 +1366,21 @@ def verify_plan(
 
 
 def _is_evaluation(planned: PlannedStep) -> bool:
-    """Whether the step's feature writes a report that scores another run.
+    """Whether the step's feature scores another run, as a report or as tables.
 
-    A feature that fits as a class, such as ``pair-posedistance-pca``, writes a
-    report of its own fit. Given a model it fits nothing, and is not an evaluation.
+    A class is an evaluation when it declares a ``report_file`` or ``run_tables``
+    and does not declare ``fits`` true. A feature that fits as a class, such as
+    ``pair-posedistance-pca``, writes a report of its own fit. Given a model it
+    fits nothing, and is not an evaluation.
     """
     from .graph.resolve import feature_class_for_slug
 
     cls = feature_class_for_slug(planned.runs)
     return (
         cls is not None
-        and isinstance(getattr(cls, "report_file", None), str)
+        and (
+            isinstance(getattr(cls, "report_file", None), str)
+            or bool(declared_run_tables(cls))
+        )
         and getattr(cls, "fits", False) is not True
     )

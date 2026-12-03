@@ -17,6 +17,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Final
 
+import pandas as pd
 import pytest
 
 from mosaic.core.dataset import Dataset
@@ -70,6 +71,10 @@ from tests.helpers import (
     LOOSE,
     MINIMAL_NAME,
     MINIMAL_SOURCE,
+    TABLED_NAME,
+    TABLED_SOURCE,
+    TABLED_STORAGE,
+    TABLED_TABLE,
     add_track_sequences,
     defined_dataset,
     fit_over,
@@ -84,6 +89,7 @@ from tests.helpers import (
     run_speed,
     speed_recipe_stepping,
     tree_snapshot,
+    verify_saves_without,
 )
 
 SLUG: Final = f"def:{MINIMAL_NAME}"
@@ -437,6 +443,80 @@ def test_verify_refits_the_first_versions_run_after_an_edit(
     assert imported_definitions() == [definition_module_name(GLOBAL_NAME, digest)]
     assert tree_snapshot(ds.base_dir) == before
     assert current_scope() is None
+
+
+def _tabled_fit(tmp_path: Path) -> tuple[Dataset, Plan]:
+    """A dataset holding the run of ``TABLED_SOURCE``'s fit, and its plan."""
+    ds = defined_dataset(tmp_path, {TABLED_NAME: TABLED_SOURCE})
+    _ = _run_of(TABLED_NAME, TABLED_SOURCE, ds)
+    return ds, plan_pipeline(ds, _recipe(f"def:{TABLED_NAME}@{_digest(TABLED_SOURCE)}"))
+
+
+def _tabled_path(ds: Dataset, plan: Plan) -> Path:
+    return (
+        feature_run_root(ds, TABLED_STORAGE, str(plan.step("d").run_id)) / TABLED_TABLE
+    )
+
+
+def test_verify_compares_the_table_a_fitting_definition_declares(
+    tmp_path: Path,
+) -> None:
+    ds, plan = _tabled_fit(tmp_path)
+
+    report = verify_plan(ds, plan)
+
+    (verdict,) = report.steps
+    assert (verdict.status, verdict.role) == ("ok", "fit"), verdict.reason
+    assert [(s.file, s.status) for s in verdict.state] == [
+        ("mean.pkl", "unchecked"),
+        (TABLED_TABLE, "ok"),
+    ]
+
+
+def test_verify_refuses_a_stored_fit_that_lacks_a_declared_table(
+    tmp_path: Path,
+) -> None:
+    ds, plan = _tabled_fit(tmp_path)
+    _tabled_path(ds, plan).unlink()
+
+    report = verify_plan(ds, plan)
+
+    (verdict,) = report.steps
+    assert verdict.status == "error"
+    assert verdict.reason == f"{TABLED_TABLE} is missing from the stored run"
+
+
+def test_verify_refuses_a_scratch_fit_that_lacks_a_declared_table(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds, plan = _tabled_fit(tmp_path)
+    forget_imported_definitions()
+    verify_saves_without(monkeypatch, TABLED_TABLE)
+
+    report = verify_plan(ds, plan)
+
+    (verdict,) = report.steps
+    assert verdict.status == "error"
+    assert verdict.reason == f"{TABLED_TABLE} is missing from the new fit"
+
+
+def test_verify_reports_a_declared_table_with_one_cell_changed(
+    tmp_path: Path,
+) -> None:
+    ds, plan = _tabled_fit(tmp_path)
+    path = _tabled_path(ds, plan)
+    stored = pd.read_parquet(path)
+    stored["mean"] = stored["mean"] + 1.0
+    stored.to_parquet(path)
+
+    report = verify_plan(ds, plan)
+
+    (verdict,) = report.steps
+    assert verdict.status == "differs"
+    assert [(s.file, s.status, s.max_abs_diff) for s in verdict.state] == [
+        ("mean.pkl", "unchecked", 0.0),
+        (TABLED_TABLE, "differs", 1.0),
+    ]
 
 
 SPREAD_NAME: Final = "spread-distance"

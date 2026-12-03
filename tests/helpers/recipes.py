@@ -23,9 +23,12 @@ from tests.helpers.golden import golden_path, read_golden
 if TYPE_CHECKING:
     from pathlib import Path
 
+    import pytest
+
     from mosaic.core.dataset import Dataset
     from mosaic.core.pipeline.graph import PipelineRun
     from mosaic.core.pipeline.inventory import FeatureRunRef
+    from mosaic.core.pipeline.types import Feature
 
 SPEED_RECIPE: dict[str, object] = {
     "schema_version": 1,
@@ -316,6 +319,33 @@ def scored_study(path: Path) -> tuple[Dataset, FeatureRunRef]:
     dataset = open_dataset(created.manifest_path, ensure_roots=False)
     planned = plan_pipeline(dataset, scored_classifier_recipe()).step("score")
     return dataset, FeatureRunRef(planned.storage_name, str(planned.run_id))
+
+
+def verify_saves_without(monkeypatch: pytest.MonkeyPatch, table: str) -> None:
+    """Make each fit that ``verify_plan`` runs save its state and then delete *table*.
+
+    The fit writes *table* through its own ``save_state``, and the deletion
+    follows that write, so the scratch state lacks a file the stored run holds.
+
+    Args:
+        monkeypatch: The fixture that undoes the replacement at the test's end.
+        table: The file name under the fit's scratch root to delete.
+    """
+    from mosaic.core.pipeline import verify
+
+    bind_fit_root = verify.bind_fit_root
+
+    def binding(feature: Feature, run_root: Path) -> None:
+        bind_fit_root(feature, run_root)
+        save_state = feature.save_state
+
+        def saving(root: Path) -> None:
+            save_state(root)
+            (root / table).unlink()
+
+        monkeypatch.setattr(feature, "save_state", saving)
+
+    monkeypatch.setattr(verify, "bind_fit_root", binding)
 
 
 def run_speed(dataset: Dataset, step_size: int) -> str:
