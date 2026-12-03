@@ -538,9 +538,12 @@ register_track_schema(
             "emits none rather than copying `X`/`Y` into a fabricated `poseX0`, "
             "and the features that need keypoints refuse without them. Every "
             "spatial column is pixels; a physical unit is a feature, not a "
-            "column. Derived quantities (velocity, speed, heading) are "
-            "forbidden: they belong to features, where the method is chosen and "
-            "recorded. `group` is required but may be empty."
+            "column. Derived quantities are computed by features, where the "
+            "method is chosen and recorded, and the names in `DERIVED_COLUMNS` "
+            "are forbidden. A converter may carry a column that its source file "
+            "records, under the source's name or a declared rename, as recorded "
+            "data: a tracker's smoothed position, per-frame distance or heading. "
+            "It computes none of them. `group` is required but may be empty."
         ),
     )
 )

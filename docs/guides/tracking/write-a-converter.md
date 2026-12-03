@@ -38,6 +38,11 @@ different hard case, and together they are the fastest way in.
    heading and the weighted centroid belong to features. If your tracker genuinely
    measures one, declare a schema that `extends="mosaic_v1"` and `allows` exactly
    that column; otherwise emit `mosaic_v1` and let a feature derive it.
+   A column your source file records, written under a name outside `DERIVED_COLUMNS`,
+   is different: a converter may carry it as recorded data, under the source's name or
+   a declared rename, such as a tracker's smoothed position or per-frame distance. It
+   computes none of them. [Carrying recorded columns](#carrying-recorded-columns) says
+   how.
 3. **Are your coordinates already video pixels?** `mosaic_v1` says they are, and
    nothing checks it — a scaled table validates cleanly and every downstream
    distance is wrong by a factor nobody recorded. Convert in the converter, reading
@@ -119,6 +124,33 @@ one setting still lists it, and pays one conversion when the file changes. `conv
 reads beside its source only the files the hook lists. A file it reads that the hook
 does not list changes the table without marking it stale. The base lists nothing, and a
 converter that reads nothing beside its source keeps it.
+
+A converter whose `convert` cannot run without a companion declares `correction_format`,
+the format that a correction of its files is promoted as. The raw Tracktor converter is
+one: it needs the corrected table beside its file for the time. A correction lands in
+`tracks_raw/` alone, as `corrected.rev<N>`, so it has no companion for `companion_files`
+to find by the source's name. `promote_correction` then refuses the format and names the
+one to promote instead, such as `correction_format = "tracktor_corrected_tsv"`. A class
+that declares it overrides `companion_files` and names a registered format other than
+its own. Leave it unset, the default, when a promoted file converts alone.
+
+## Carrying recorded columns
+
+A converter carries a column its source records and computes none. Keep the source's
+name, or take a rename that a param declares, so the variant records the name that the
+output holds. A tracker's smoothed position, per-frame distance or heading is data the
+file records. A feature computes a velocity from positions, because it chooses and
+records the method, and `mosaic_v1` forbids the names in `DERIVED_COLUMNS`.
+
+A carried length is in pixels, like `X` and `Y`, and the scale features must scale it.
+Add its name to `CARRIED_LENGTH_NAMES` in `mosaic.core.length_columns`, which
+`scale-to-cm` and `scale-to-bl` read through `scalable_columns`. A length left out stays
+in pixels beside scaled columns, and nothing marks it. Adding a name changes what a
+default run of both features writes, so bump their `version`. Both are changes to mosaic
+itself: a converter in a package writes a carried length under a name that
+`scalable_columns` already scales. Refuse a rename that puts a length under a name
+`scalable_columns` skips, or another column under a name it scales. The Tracktor
+converter's `carry` is an example.
 
 ## Load the raw file safely
 
@@ -222,8 +254,9 @@ it, validates the table against `output_schema`, and checks the frame count:
 distinct `frame` values in the table, and must not raise. It calls
 `companion_files` on the sample too, and requires that it does not raise and
 that it lists paths that are sorted, without repeats, existing files in the
-sample's directory, and not the sample itself. A package tests its own
-converter with one call:
+sample's directory, and not the sample itself. A class with a `correction_format`
+must override `companion_files`, and the format it names must be registered and not
+its own. A package tests its own converter with one call:
 
 ```python
 from pathlib import Path

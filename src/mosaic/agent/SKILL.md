@@ -397,6 +397,13 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   `seconds_total`, because the recording drops frames and no frame rate gives a frame's
   time. The raw format reads that time from the corrected `.tsv` beside it. The table
   is in pixels, so scale it with `scale-to-cm` and an explicit `cm_per_pixel`.
+  A conversion drops the rows whose position is `NA`, and `keep_empty_frames` keeps them
+  (with `first_frame: 0` for the early frames). `carry` on `tracktor_corrected_tsv`
+  writes columns the files record: `seconds_diff`, `pos_x_wma`, `pos_y_wma`,
+  `travelled_dist_diff`, `angle_diff_based`, `age` and `N`, and the arena center from
+  the raw table as `arena_center_x` and `arena_center_y`, each as
+  `{"column": "pos_x_wma"}` with an optional `name`. `scale-to-cm` and `scale-to-bl`
+  scale the carried lengths, and `tracktor_raw_csv` refuses `carry`.
 - A Live Mouse Tracker database is read by `lmt_sqlite`, one `.sqlite` per entry, into
   `lmt_v1` (pixels). The `Z#` heights are in millimeters, and `scale-to-cm` does not
   scale them; pass `cm_per_pixel` 10/57 to it for mice. Detections of an animal the
@@ -1016,6 +1023,9 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
   (https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/#use-the-model-from-any-dataset).
 - A hand-corrected track set becomes source data through `promote_correction`, as
   https://ecodylicscience.github.io/mosaic/guides/tracking/import/ describes.
+  Promote a corrected Tracktor table as `tracktor_corrected_tsv`: `promote_correction`
+  refuses a raw `tracktor_raw_csv` table and names that format, because the raw table
+  needs the corrected one beside it.
 
 ## Pipelines and inventory
 

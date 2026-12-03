@@ -73,8 +73,8 @@ which schema the output carries.
 | `calms21_json` | The `.json` spelling of CalMS21 | `mosaic_v1` |
 | `zebrafish_3d_workflow_csv` | The per-experiment `.csv` of a zebrafish 3D tracking workflow: `frame_index` and `fish{n}_{part}_{axis}` columns in centimeters, empty fields as gaps. It records no frame rate. The workflow's default rate, and the published release's, is 140 fps: set `fps_default: 140` or pass `fps=140` for those files | `mosaic_world_v1` |
 | `sdannce_mat` | The `.mat` files of an s-DANNCE study: the `sdannce` struct, with `m1` and `m2` in millimeters and ids from `ratint` and `ratp_int`. It records no frame rate. Set `fps_default: 50` or pass `fps=50` for the Klibaite et al. 2025 release. The release publishes a dyad session as two files, one per focal animal, and some cohorts add `_S-1` files. Index one file per session, or the session's animals appear twice. Index the files with `--patterns '*.mat'`, because the default track patterns are `*.npy`, `*.h5` and `*.csv`. The converter reads the rat cohorts' 23-keypoint layout, and files of the release's mouse cohort are unchecked | `mosaic_world_v1` |
-| `tracktor_corrected_tsv` | The corrected `*_tracked_fixed_final.tsv` of a Tracktor run, as the DGRP looming release writes it: one arena per file, `Fly<n>` ids that follow the animals. Time is its `seconds_total`. Frames before 62 are dropped (`first_frame`). Pixels, with `stimuli` and the recording's labels carried as columns | `mosaic_v1` |
-| `tracktor_raw_csv` | The raw `*_tracked.csv` of the same run, whose ids swap between animals. It has no time column, so the corrected `.tsv` beside it times the table, and a missing `.tsv` fails the entry | `mosaic_v1` |
+| `tracktor_corrected_tsv` | The corrected `*_tracked_fixed_final.tsv` of a Tracktor run, as the DGRP looming release writes it: one arena per file, `Fly<n>` ids that follow the animals. Time is its `seconds_total`. Frames before 62 are dropped (`first_frame`). Pixels, with `stimuli` and the recording's labels carried as columns. `keep_empty_frames` keeps the rows whose position is `NA`, and `carry` [adds columns the files record](#carrying-tracktors-own-columns) | `mosaic_v1` |
+| `tracktor_raw_csv` | The raw `*_tracked.csv` of the same run, whose ids swap between animals. It has no time column, so the corrected `.tsv` beside it times the table, and a missing `.tsv` fails the entry. `keep_empty_frames` keeps the rows whose position is `NA`, and `carry` is refused | `mosaic_v1` |
 | `lmt_sqlite` | A [Live Mouse Tracker `.sqlite`](#live-mouse-tracker-databases): detections in pixels, heights in millimeters, rearing and look flags | `lmt_v1` |
 | `synthetic` | A [synthetic track file](#synthetic-tracks) describing a 2D simulation, in pixels | `mosaic_v1` |
 | `synthetic_3d` | A synthetic track file describing a 3D simulation, in meters | `mosaic_world_v1` |
@@ -174,6 +174,12 @@ mosaic convert-tracks -m dataset.yaml --source-format sleap_analysis_h5 \
 Without it the table holds detections only. The option makes a variant of its own, so
 both tables can sit side by side.
 
+For the two Tracktor formats the option keeps rows, not frames. A Tracktor file misses
+frame numbers and writes `NA` for a position it did not find, and those rows are
+dropped. With `keep_empty_frames` each is kept from `first_frame` on, with NaN `X` and
+`Y` and the `time` and `stimuli` of its frame. It adds no frame the file lacks, and the
+early frames need `first_frame: 0`.
+
 Either way, the tracks index records the file's frame count in its `frames_read` column.
 The count is the file's, which the table's last frame understates when the final frames
 hold no track. A conversion made before the count was recorded has a blank cell.
@@ -225,6 +231,53 @@ source, and the scan records its checksum with the source's. A changed, added
 or removed sibling then marks the conversion stale, so `convert-tracks` runs it
 again. The pair is `<stem>_tracked.csv` and `<stem>_tracked_fixed_final.tsv`,
 and a sibling that is absent is not recorded.
+
+## Carrying Tracktor's own columns
+
+The corrected table records columns that `tracktor_corrected_tsv` does not write by
+default. Name them in `carry` and each is written as the file records it, a value the
+converter reads and computes nothing from. `carry` takes a closed list of columns:
+
+| Column | Read from | Holds | Written as |
+| --- | --- | --- | --- |
+| `seconds_diff` | the corrected table | seconds | `seconds_diff` |
+| `pos_x_wma`, `pos_y_wma` | the corrected table | a length in pixels | the same names |
+| `travelled_dist_diff` | the corrected table | a length in pixels | `travelled_dist_diff` |
+| `angle_diff_based` | the corrected table | an angle in radians | `angle_diff_based` |
+| `age`, `N` | the corrected table | a label | the same names |
+| `center_x`, `center_y` | the raw `*_tracked.csv` beside it | a length in pixels | `arena_center_x`, `arena_center_y` |
+
+```bash
+mosaic convert-tracks -m dataset.yaml --source-format tracktor_corrected_tsv \
+  --params '{"first_frame": 0, "keep_empty_frames": true, "carry": [
+    {"column": "pos_x_wma"}, {"column": "pos_y_wma"}, {"column": "center_x"},
+    {"column": "center_y"}, {"column": "age"}]}'
+```
+
+- **The columns come in the order of `carry`.** A number is a float, with `NA` as NaN. A
+  carried column follows the rows that `X` and `Y` keep, and a smoothed column is NaN
+  before frame 62. A label must hold one value through the file.
+- **A rename is `{"column": "pos_x_wma", "name": "x_smooth"}`.** A length takes a name
+  that `scale-to-cm` and `scale-to-bl` scale, such as `pos_x_wma` and `arena_center_x`,
+  and any other column a name they leave alone, so no length stays in pixels beside
+  scaled ones. A name that is a standard column, a derived quantity such as `SPEED`, a
+  column the converter writes or another entry's name is refused, and so is a column
+  carried twice. The refusal comes before any file is read.
+- **The center comes from the raw table.** It is written as `arena_center_x` and
+  `arena_center_y`, because `egocentric-crop` writes a `center_x` of its own meaning.
+  Each must be one finite value on every row of the raw table, and the same value is
+  written on every row. A file whose center varies or is NaN is refused with the raw
+  table's name, and so is a file with no raw table beside it. The raw table is
+  `<stem>_tracked.csv` for a corrected table `<stem>_tracked_fixed_final.tsv`.
+- **A column the file lacks is refused.** The entry fails and the run lists it among its
+  failed entries. A file that lacks the smoothed columns still converts when `carry`
+  does not ask for them.
+- **`tracktor_raw_csv` refuses `carry`**, because its ids swap between animals and the
+  corrected table's per-fly columns do not follow its rows.
+
+A conversion with `carry` is a variant of its own beside the one without it.
+`scale-to-cm` and `scale-to-bl` scale the carried lengths like any other length, so give
+`scale-to-cm` a `cm_per_pixel` as for `X` and `Y`.
 
 ## Live Mouse Tracker databases
 
@@ -653,6 +706,13 @@ directory without waiting out its retention window. `promote_correction` raises
 `ValueError` when `derived_from` names a run that tracked a
 [media variant](../media/preprocess.md), whatever `force` says, because that run's
 output is in the variant's pixels and frames.
+
+A Tracktor correction is promoted as `tracktor_corrected_tsv`. `tracktor_raw_csv` needs
+the corrected table beside its file to time the rows, and a promoted file lands alone,
+so `promote_correction` refuses the raw table with a `ValueError` that names
+`tracktor_corrected_tsv`. A promoted corrected table is named `corrected.rev<N>.tsv`,
+which does not end in `_tracked_fixed_final.tsv`, so no raw table sits beside it and its
+conversion cannot carry the arena center.
 
 Only the newest revision converts, and it converts into a variant of its own beside
 the uncorrected one. Name it as above, or drop the uncorrected variant's rows. In the

@@ -207,6 +207,13 @@ def test_mosaic_v1_forbids_a_derived_column() -> None:
         _ = ensure_track_schema(frame, "mosaic_v1")
 
 
+def test_mosaic_v1_description_says_a_converter_computes_no_derived_quantity() -> None:
+    description = " ".join(TRACK_SCHEMAS["mosaic_v1"].description.split())
+    assert "It computes none of them." in description
+    assert "recorded data" in description
+    assert "`DERIVED_COLUMNS`" in description
+
+
 def test_a_forbidden_column_refuses_even_when_not_strict() -> None:
     """A wrong table must not be written just because nobody asked for strict.
 

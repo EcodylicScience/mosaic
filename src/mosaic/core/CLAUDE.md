@@ -9,9 +9,9 @@ covers that package. Layering and the `Params` hashing rule are in the root guid
 - `core/__init__.py` binds every public name on access, and its module-scope imports
   are standard library only. Importing a leaf loads neither pandas nor h5py
   (`tests/meta/test_core_lazy_exports.py`).
-- `entry`, `params`, `strict_model` and `individuals` are leaves
-  (`tests/meta/test_core_params_is_a_leaf.py`). `manifest.py` and `track_converter.py`
-  import nothing from `dataset.py`.
+- `entry`, `params`, `strict_model` and `individuals` are leaves, and `length_columns`
+  imports the standard library only (`tests/meta/test_core_params_is_a_leaf.py`).
+  `manifest.py` and `track_converter.py` import nothing from `dataset.py`.
 - `expressions` parses at module scope with the standard library alone and imports
   numpy inside `evaluate`, so the column contract reads an expression's names without
   numpy. It is not in `LEAF_MODULES`, whose walk reads function bodies. The test
@@ -384,6 +384,20 @@ importing `mosaic.tracking` registers neither.
 - A converter does not compute a `DERIVED_COLUMNS` quantity. `mosaic_v1` forbids them,
   and `ensure_track_schema` raises `ForbiddenTrackColumnError` whatever `strict` says. A
   tracker that measures one declares a schema with `allows`, as `trex_v2` does.
+- A converter carries the columns its source records, under the source's name or a
+  declared rename, and computes none of them (`mosaic_v1`'s description). The Tracktor
+  `carry` is the closed table `CARRIED_COLUMNS`. A carried length name joins
+  `CARRIED_LENGTH_NAMES` in `core/length_columns.py`, the one classifier that the
+  converters and `scale-to-cm` and `scale-to-bl` share, and moves both features'
+  `version`. A rename that disagrees with the column's kind is refused
+  (`tests/core/track_library/test_tracktor.py`).
+- `TrackConverter.correction_format` is `None` when a correction of the format is
+  promoted as the format. A name means `convert` cannot run without a companion that
+  `companion_files` finds by the source's name, which a correction landed alone as
+  `corrected.rev<N>` lacks, and `promote_correction` refuses the format and names that
+  one (`format_correction_format`, `tests/core/pipeline/test_promotion.py`). The
+  conformance check requires an override of `companion_files` and a registered format
+  other than its own.
 - `ensure_track_schema` raises `UnknownTrackSchemaError` for an unregistered name and
   accepts any unlisted column (`tests/core/track_library/test_track_schema.py`).
 - `pose_axes` and `all_or_none` on a schema make `ensure_track_schema` raise

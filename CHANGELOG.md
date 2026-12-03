@@ -8,6 +8,39 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: Tracktor rows and carried columns
+
+No converter version and no default table moves: a Tracktor conversion without the new
+params writes the table and the variant it wrote before. Two features move, and every
+run id of both does.
+
+- `keep_empty_frames` keeps the rows of `tracktor_corrected_tsv` and `tracktor_raw_csv`
+  whose position is `NA`, from `first_frame` on, with NaN `X` and `Y`. It adds no frame
+  the file lacks. `first_frame: 0` keeps the file's early frames.
+- `carry` on `tracktor_corrected_tsv` writes columns that the files record: the
+  corrected table's `seconds_diff`, `pos_x_wma`, `pos_y_wma`, `travelled_dist_diff`,
+  `angle_diff_based`, `age` and `N`, and the arena center from the raw table, which is
+  written as `arena_center_x` and `arena_center_y`. Any other column keeps its name
+  unless the entry declares a rename, and a length takes a name that `scale-to-cm`
+  scales. A center that is not one finite value through the raw table, or a file without
+  the raw table beside it, refuses that file's conversion. `tracktor_raw_csv` refuses a
+  non-empty `carry` when its params are built, because its ids swap between animals and
+  the corrected table's per-fly columns do not follow its rows.
+- `scale-to-cm` moves to 0.3 and `scale-to-bl` to 0.2. Both scale the carried lengths
+  `pos_x_wma`, `pos_y_wma`, `travelled_dist_diff`, `arena_center_x`, `arena_center_y`
+  and `tracker_body_length`, so every run id of the two features moves once and their
+  runs recompute.
+- The length classifier moved to `mosaic.core.length_columns`, so a converter in `core`
+  can share it with the features. `scalable_columns` is now imported from there, and no
+  alias is left at `mosaic.behavior.feature_library.scale_to_cm`.
+- `promote_correction` refuses a raw Tracktor table, whose conversion needs the
+  corrected table beside it, and the message names `tracktor_corrected_tsv`, the format
+  to promote. A converter declares such a format through
+  `TrackConverter.correction_format`.
+- The `mosaic_v1` description now says that a converter may carry a column its source
+  records, under the source's name or a declared rename, and computes none of the
+  derived quantities.
+
 ## Unreleased: run tables
 
 A feature declares `run_tables`, the parquet files its `save_state` writes

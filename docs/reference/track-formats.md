@@ -235,7 +235,7 @@ The same contract as `trex_v2`, in centimeters rather than pixels, with `X`/`Y` 
 
 ### `mosaic_v1`
 
-The tracker-neutral standard: per-frame, per-id tracks in video pixels. `X`/`Y` are the individual's body center -- for a pose-only tracker the mean of that frame's keypoints, for one that measures a centroid its own. Keypoints are optional: a centroid-only tracker emits none rather than copying `X`/`Y` into a fabricated `poseX0`, and the features that need keypoints refuse without them. Every spatial column is pixels; a physical unit is a feature, not a column. Derived quantities (velocity, speed, heading) are forbidden: they belong to features, where the method is chosen and recorded. `group` is required but may be empty.
+The tracker-neutral standard: per-frame, per-id tracks in video pixels. `X`/`Y` are the individual's body center -- for a pose-only tracker the mean of that frame's keypoints, for one that measures a centroid its own. Keypoints are optional: a centroid-only tracker emits none rather than copying `X`/`Y` into a fabricated `poseX0`, and the features that need keypoints refuse without them. Every spatial column is pixels; a physical unit is a feature, not a column. Derived quantities are computed by features, where the method is chosen and recorded, and the names in `DERIVED_COLUMNS` are forbidden. A converter may carry a column that its source file records, under the source's name or a declared rename, as recorded data: a tracker's smoothed position, per-frame distance or heading. It computes none of them. `group` is required but may be empty.
 
 | | |
 | --- | --- |
