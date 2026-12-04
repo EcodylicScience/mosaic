@@ -4,7 +4,7 @@
 # Track formats, schemas and label formats
 
 22 track converters read a tracker's output into one of
-6 registered schemas, and 6 label
+6 registered schemas, and 7 label
 converters read manual annotations and external predictions. A converter
 declares the schema it emits, in one place, and that declaration is what
 validation and the tracks index both read.
@@ -496,3 +496,4 @@ Applied by `mosaic convert-labels --kind <label_kind>`.
 | `lmt_sqlite` | `id_tags` | A Live Mouse Tracker database -> its animals as individual tags. |
 | `lmt_sqlite` | `lmt_events` | A Live Mouse Tracker database -> its events as segments on its tracks. |
 | `predictions_table` | `predictions` | Read a per-frame table of predictions, with optional probabilities and folds. |
+| `sleap_slp_events` | `behavior` | The bouts of a SLEAP labels file, as per-frame pair or single-track events. |

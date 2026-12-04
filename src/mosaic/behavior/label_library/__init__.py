@@ -63,6 +63,7 @@ from . import boris_aggregated_csv
 from . import boris_pandas_pickle
 from . import lmt_sqlite
 from . import predictions_table
+from . import sleap_slp_events
 
 # Register the CalMS21 converter
 calms21_behavior.CalMS21BehaviorConverter = register_label_converter(
@@ -88,10 +89,15 @@ predictions_table.PredictionsTableConverter = register_label_converter(
     predictions_table.PredictionsTableConverter
 )
 
+sleap_slp_events.SleapSlpEventsConverter = register_label_converter(
+    sleap_slp_events.SleapSlpEventsConverter
+)
+
 __all__ = [
     "calms21_behavior",
     "boris_aggregated_csv",
     "boris_pandas_pickle",
     "lmt_sqlite",
     "predictions_table",
+    "sleap_slp_events",
 ]

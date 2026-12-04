@@ -70,6 +70,7 @@ custom template) places each event on the entry's tracks, and so needs them firs
 | `boris_pandas_pickle` | BORIS pandas DataFrame pickle, only with `MOSAIC_TRUST_PICKLED_FILES=1` |
 | `calms21_npy` | CalMS21 `.npy` / `.json` behavior annotations; the `.npy` needs `MOSAIC_TRUST_PICKLED_FILES=1`, the `.json` does not |
 | `lmt_sqlite` | [Live Mouse Tracker](../tracking/import.md#live-mouse-tracker-databases) events (kind `lmt_events`) and animals (kind `id_tags`) |
+| `sleap_slp_events` | The behavior bouts of a [SLEAP labels file](#sleap-labels-files) (`.slp`), read through `sleap-io` |
 
 A pickle or a CalMS21 `.npy` can run code when it loads, so mosaic refuses one unless
 you set `MOSAIC_TRUST_PICKLED_FILES=1` for files you trust. A refused file fails the
@@ -77,9 +78,9 @@ whole conversion and the message names it. The safe forms are the BORIS aggregat
 CSV/TSV export and the original CalMS21 `.json`, which load without the flag. See
 [files mosaic will not unpickle](../tracking/import.md#files-mosaic-will-not-unpickle).
 
-`boris_aggregated_csv`, `boris_pandas_pickle` and `calms21_npy` produce the `behavior`
-label kind. `predictions_table` reads a model's or a second annotator's per-frame
-predictions into the `predictions` kind instead: see
+`boris_aggregated_csv`, `boris_pandas_pickle`, `calms21_npy` and `sleap_slp_events`
+produce the `behavior` label kind. `predictions_table` reads a model's or a second
+annotator's per-frame predictions into the `predictions` kind instead: see
 [score predictions made outside mosaic](classifier-score-and-evaluate.md#score-predictions-made-outside-mosaic).
 If your annotation tool is not here, the label converter registry works the same way the
 track converter registry does.
@@ -102,6 +103,57 @@ no tracks frame is left out and listed in the file's `dropped_event_ids`. The fi
 the `segments_v1` format: segments alone, with no label per frame, because events
 overlap and involve up to four animals. `label-statistics` reads it. Every reader that
 goes frame by frame refuses it and names the file.
+
+## SLEAP labels files
+
+`sleap_slp_events` reads the bouts that a SLEAP labels file of one video holds as
+events: a behavior, the track that acts, the track acted on (none for a self-directed
+bout) and a first and last frame, both inclusive. It needs the `sleap-io` extra, and
+the [`sleap_slp` track converter](../tracking/import.md#sleap-labels-files) reads the
+same file, so a track has the same `id` in both. Index the files as a labels source
+with `--patterns '*.slp'`.
+
+```bash
+mosaic convert-labels -m dataset.yaml --kind behavior --source-format sleap_slp_events \
+    --params '{"classes": ["approach", "attack"], "directed": "pair",
+               "scored_key": "behaviors_labeled"}'
+```
+
+| Parameter | Does |
+| --- | --- |
+| `classes` | The behaviors, which take the ids 1 to K in this order, and 0 is `none`. A plain name is the event type of that name. `{"name": "sniffall", "members": ["sniff", "sniffface"]}` is a union that any member's bout covers. At least one |
+| `directed` | `"pair"` labels each directed pair of tracks, `(agent, target)`, and `"self"` each track alone. A bout of a listed type on the other kind of row refuses the conversion |
+| `scored_key` | The provenance key that lists the scored triplets. Unset scores every class on every row of every track |
+| `overlap` | `"refuse"` (the default) fails where two classes cover one row on one frame and names the frames. `"priority"` keeps the class listed first |
+
+A file may annotate only some of its animals and behaviors. The key that `scored_key`
+names holds the `agent,target,action` triplets that were annotated, as a list or as the
+text of a JSON or Python list, such as `['mouse1,mouse2,approach', 'mouse1,self,rear']`.
+A self-directed action has the target `self`.
+
+- **Scored.** A frame of a scored triplet that no bout covers is a negative: class 0,
+  written as an event. A row is labeled when every class is scored on it, and a union
+  is scored when any of its members is.
+- **Unscored.** An unlisted triplet is unknown for the whole file. Its row has no
+  event, so it takes the file's `background_id` of `-1`, **unlabeled**: templates leave
+  it out and scoring drops it, whatever bouts the file holds on it. A frame past the
+  file's last labeled frame is unlabeled too.
+- **No scored triplet.** An empty list gives a file with no labeled row.
+- **Refused.** A `scored_key` the provenance lacks, a value that is no list of triplets,
+  a triplet that names a track the file lacks (`self` is allowed only as the target),
+  and a bout of a listed type that names no track, starts before frame 0, ends before it
+  starts or is directed the other way than `directed`. Every bout of a listed type is
+  checked, on a row that the file scores or not. A class counts as scored in a file when
+  any member is scored on any row, or on every row without `scored_key`. Every member of
+  a scored class must be an event type of the file, so a misspelled member of a union is
+  refused where a sibling is scored, and the message names the class and the member. A
+  scored type with no bout is an event type of the file and passes.
+- **Not scored anywhere.** A class that the file scores on no row converts with no
+  labeled row, so one head converts every video of a dataset.
+
+Each row of a pair feature then takes the class of its own direction, so
+`mouse1`'s approach to `mouse2` labels the rows focal on `mouse1` and leaves the rows
+focal on `mouse2` unlabeled where the file does not score that direction.
 
 ## Settings worth knowing
 

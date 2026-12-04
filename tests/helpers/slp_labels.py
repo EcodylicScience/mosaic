@@ -1,10 +1,10 @@
 """Write a small SLEAP labels file (``.slp``) with ``sleap_io``, for the readers of one.
 
 :func:`slp_labels` builds a :class:`sleap_io.Labels` of one video and one
-skeleton from the instances a test lists frame by frame, and :func:`write_slp`
-saves it. A test that needs a file the readers refuse, such as one with two videos,
-changes the labels before it saves them. Every file is written by a test, and none
-is recorded.
+skeleton from the instances a test lists frame by frame and the events it lists,
+and :func:`write_slp` saves it. A test that needs a file the readers refuse, such
+as one with two videos, changes the labels before it saves them. Every file is
+written by a test, and none is recorded.
 
 ``sleap_io`` is imported inside each function, because a test environment without
 the ``sleap-io`` extra imports this module.
@@ -22,7 +22,7 @@ import numpy as np
 if TYPE_CHECKING:
     from sleap_io.model.labels import Labels
 
-__all__ = ["SlpInstance", "slp_labels", "write_slp"]
+__all__ = ["SlpEvent", "SlpInstance", "slp_labels", "write_slp"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,12 +42,34 @@ class SlpInstance:
     scores: Sequence[float] | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class SlpEvent:
+    """One user event of a labels file: a bout of one behavior.
+
+    Attributes:
+        action: The name of its event type.
+        subject: The name of the track that acts, ``None`` for an event of no
+            track.
+        target: The name of the track acted on, ``None`` for a self-directed event.
+        start_frame: The first frame, inclusive.
+        end_frame: The last frame, inclusive.
+    """
+
+    action: str
+    subject: str | None
+    target: str | None
+    start_frame: int
+    end_frame: int
+
+
 def slp_labels(
     frames: Mapping[int, Sequence[SlpInstance]],
     *,
     nodes: Sequence[str],
     tracks: Sequence[str],
     provenance: Mapping[str, object] | None = None,
+    events: Sequence[SlpEvent] = (),
+    event_types: Sequence[str] = (),
 ) -> Labels:
     """Return the labels of one video holding *frames*.
 
@@ -58,10 +80,14 @@ def slp_labels(
         tracks: The names of the file's tracks, in order. An instance names its
             track by one of them.
         provenance: The file's provenance mapping.
+        events: The file's events. An event names its tracks by one of *tracks*.
+        event_types: The names of the event types that the file's catalog holds
+            beside those of *events*, which have no bout.
 
     Returns:
         The labels, unsaved.
     """
+    from sleap_io.model.event import Event, EventType, UserEvent
     from sleap_io.model.instance import Instance, PredictedInstance, Track
     from sleap_io.model.labeled_frame import LabeledFrame
     from sleap_io.model.labels import Labels
@@ -87,11 +113,24 @@ def slp_labels(
             else:
                 built.append(Instance.from_numpy(points, skeleton, track=track))
         labeled.append(LabeledFrame(video, frame_idx, built))
+    built_events: list[Event] = [
+        UserEvent(
+            type=event.action,
+            video=video,
+            start_frame=event.start_frame,
+            end_frame=event.end_frame,
+            subject=None if event.subject is None else track_by_name[event.subject],
+            target=None if event.target is None else track_by_name[event.target],
+        )
+        for event in events
+    ]
     return Labels(
         labeled,
         videos=[video],
         skeletons=[skeleton],
         tracks=list(track_by_name.values()),
+        events=built_events,
+        event_types=[EventType(name) for name in event_types],
         provenance=dict(provenance or {}),
     )
 

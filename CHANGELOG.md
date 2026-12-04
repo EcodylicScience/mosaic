@@ -31,6 +31,18 @@ added, and one extra.
   a conversion without it refuses and names the extra.
 - `sleap_analysis_h5` writes its rows through the function that `sleap_slp` shares, and
   its tables are unchanged.
+- `sleap_slp_events` (version `0.1`, kind `behavior`, format `individual_pair_v1`) reads
+  the bouts of the same file as the labels of its tracks, by the `id` that `sleap_slp`
+  writes. `classes`, `directed`, `scored_key` and `overlap` are part of its variant
+  identity. A row is labeled where every class is scored on it, by the file's list of
+  `agent,target,action` triplets under `scored_key`. Each frame of a labeled row that no
+  bout covers is class 0, and every other row has no event, so the file's
+  `background_id` of `-1` leaves it unlabeled. A class is scored in a file when any
+  member is scored on any row, and the conversion refuses a scored class whose member
+  is none of the file's event types, which catches a misspelled member of a union. A
+  class that the file scores on no row converts with no labeled row.
+- `mosaic.core.track_library.sleap_slp.frame_count` is public, as the one count of a
+  labels file's frames.
 
 ## 0.28.0: run tables, Tracktor rows and carried columns, and the idTracker MATLAB and 3D workflow HDF5 formats
 

@@ -1,0 +1,790 @@
+"""The ``sleap_slp_events`` label converter reads a SLEAP labels file's bouts.
+
+Each test writes its file with ``sleap_io.save_slp``. None is recorded. A class is
+a behavior, or a union of several, and a row is a directed pair of tracks or one
+track. A row is labeled where every class is scored on it, and every frame of a
+labeled row that no bout covers is an explicit ``none`` event.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import numpy as np
+import pytest
+from pydantic import ValidationError
+
+from mosaic.behavior.label_library import sleap_slp_events as converter_module
+from mosaic.behavior.label_library.sleap_slp_events import (
+    SleapSlpEventsConverter,
+    SleapSlpEventsParams,
+)
+from mosaic.core.label_converter import LabelEntry, get_label_converter
+from mosaic.core.track_library.safe_load import (
+    LIMIT_VARIABLE,
+    TRUST_VARIABLE,
+    UnsafeRawFileError,
+)
+from mosaic.core.track_library.sleap_slp import load_slp, track_ids
+from tests.helpers import SlpEvent, SlpInstance, run_fresh, slp_labels, write_slp
+
+pytest.importorskip("sleap_io")
+
+if TYPE_CHECKING:
+    from sleap_io.model.labels import Labels
+
+TRACKS = ("mouse1", "mouse2")
+N_FRAMES = 10
+RAW_ROW = {"group": "lab", "sequence": "clip"}
+SCORED = "behaviors_labeled"
+
+NO_MEMBERS: list[str] = []
+
+Row = tuple[int, int]
+
+DENSE_BYTES = 1000 * 2 * (1 + 4 + 4 + 8 + 16)
+"""1000 frames and 2 rows of one class. Per frame and row: a mask byte, a label, a
+frame and two ids of 4 bytes each, and the copies that the payload joins."""
+
+
+def _file(
+    tmp_path: Path,
+    events: Sequence[SlpEvent] = (),
+    *,
+    scored: object | None = None,
+    tracks: Sequence[str] = TRACKS,
+    event_types: Sequence[str] = (),
+    n_frames: int = N_FRAMES,
+) -> Path:
+    """A labels file of *n_frames* frames, with *events* and the scored list."""
+    frames = {
+        frame: [SlpInstance(name, [(float(frame), 0.0)]) for name in tracks]
+        for frame in range(n_frames)
+    }
+    provenance = {} if scored is None else {SCORED: scored}
+    labels = slp_labels(
+        frames,
+        nodes=("nose",),
+        tracks=tracks,
+        events=events,
+        event_types=event_types,
+        provenance=provenance,
+    )
+    return write_slp(tmp_path / "clip.slp", labels)
+
+
+def _convert(path: Path, **params: object) -> LabelEntry:
+    """The one entry that the converter reads from *path*."""
+    converter = SleapSlpEventsConverter()
+    built = SleapSlpEventsParams.model_validate(params)
+    (entry,) = converter.convert(path, built, RAW_ROW)
+    return entry
+
+
+def _rows(entry: LabelEntry) -> dict[Row, dict[int, int]]:
+    """The label of each frame of each row that the entry's events name."""
+    payload = entry.payload
+    frames = np.asarray(payload["frames"]).tolist()
+    labels = np.asarray(payload["labels"]).tolist()
+    ids = np.asarray(payload["individual_ids"]).reshape(-1, 2).tolist()
+    rows: dict[Row, dict[int, int]] = {}
+    for frame, label, (first, second) in zip(frames, labels, ids, strict=True):
+        by_frame = rows.setdefault((first, second), {})
+        assert frame not in by_frame, f"row {(first, second)} has frame {frame} twice"
+        by_frame[frame] = label
+    return rows
+
+
+def _bout(
+    action: str, subject: str, target: str | None, start: int, end: int
+) -> SlpEvent:
+    return SlpEvent(action, subject, target, start, end)
+
+
+def _row_labels(rows: Mapping[int, int], n_frames: int = N_FRAMES) -> list[int]:
+    return [rows[frame] for frame in range(n_frames)]
+
+
+class TestBouts:
+    def test_a_bout_covers_its_first_and_last_frame(self, tmp_path: Path) -> None:
+        path = _file(tmp_path, [_bout("approach", "mouse1", "mouse2", 2, 4)])
+
+        rows = _rows(_convert(path, classes=["approach"], directed="pair"))
+
+        assert _row_labels(rows[0, 1]) == [0, 0, 1, 1, 1, 0, 0, 0, 0, 0]
+        assert _row_labels(rows[1, 0]) == [0] * N_FRAMES
+
+    def test_a_one_frame_bout_labels_one_frame(self, tmp_path: Path) -> None:
+        path = _file(tmp_path, [_bout("approach", "mouse1", "mouse2", 5, 5)])
+
+        rows = _rows(_convert(path, classes=["approach"], directed="pair"))
+
+        assert _row_labels(rows[0, 1]).count(1) == 1
+        assert rows[0, 1][5] == 1
+
+    def test_a_bout_past_the_last_frame_stops_there(self, tmp_path: Path) -> None:
+        path = _file(tmp_path, [_bout("approach", "mouse1", "mouse2", 8, 14)])
+
+        entry = _convert(path, classes=["approach"], directed="pair")
+
+        assert _row_labels(_rows(entry)[0, 1]) == [0] * 8 + [1, 1]
+        assert entry.n_frames == N_FRAMES
+
+    def test_classes_take_ids_in_order_and_none_is_zero(self, tmp_path: Path) -> None:
+        path = _file(
+            tmp_path,
+            [
+                _bout("attack", "mouse1", "mouse2", 1, 2),
+                _bout("approach", "mouse1", "mouse2", 5, 6),
+            ],
+        )
+
+        entry = _convert(path, classes=["approach", "attack"], directed="pair")
+
+        assert _row_labels(_rows(entry)[0, 1]) == [0, 2, 2, 0, 0, 1, 1, 0, 0, 0]
+        assert entry.label_ids == (0, 1, 2)
+        assert entry.label_names == ("none", "approach", "attack")
+
+    def test_an_unlisted_event_type_is_not_a_bout(self, tmp_path: Path) -> None:
+        path = _file(
+            tmp_path,
+            [
+                _bout("approach", "mouse1", "mouse2", 1, 2),
+                _bout("chase", "mouse1", "mouse2", 5, 6),
+                _bout("rear", "mouse1", None, 5, 6),
+            ],
+        )
+
+        rows = _rows(_convert(path, classes=["approach"], directed="pair"))
+
+        assert _row_labels(rows[0, 1]) == [0, 1, 1, 0, 0, 0, 0, 0, 0, 0]
+
+    def test_the_background_is_recorded_as_unlabeled(self, tmp_path: Path) -> None:
+        path = _file(tmp_path, event_types=["approach"])
+
+        entry = _convert(path, classes=["approach"], directed="pair")
+
+        assert int(np.asarray(entry.payload["background_id"])) == -1
+        assert entry.payload["label_format"] == "individual_pair_v1"
+        assert (entry.group, entry.sequence) == ("lab", "clip")
+
+
+class TestSelf:
+    def test_a_self_directed_bout_labels_the_row_of_its_mouse(
+        self, tmp_path: Path
+    ) -> None:
+        path = _file(tmp_path, [_bout("rear", "mouse2", None, 3, 4)])
+
+        rows = _rows(_convert(path, classes=["rear"], directed="self"))
+
+        assert set(rows) == {(0, -1), (1, -1)}
+        assert _row_labels(rows[1, -1]) == [0, 0, 0, 1, 1, 0, 0, 0, 0, 0]
+        assert _row_labels(rows[0, -1]) == [0] * N_FRAMES
+
+    def test_a_pair_event_of_a_listed_type_is_refused_under_self(
+        self, tmp_path: Path
+    ) -> None:
+        path = _file(tmp_path, [_bout("rear", "mouse1", "mouse2", 3, 4)])
+
+        with pytest.raises(ValueError, match=r"'rear'.*directed at another track"):
+            _ = _convert(path, classes=["rear"], directed="self")
+
+    def test_a_self_event_of_a_listed_type_is_refused_under_pair(
+        self, tmp_path: Path
+    ) -> None:
+        path = _file(tmp_path, [_bout("approach", "mouse1", None, 3, 4)])
+
+        with pytest.raises(ValueError, match=r"'approach'.*directed at no track"):
+            _ = _convert(path, classes=["approach"], directed="pair")
+
+
+class TestScoredRows:
+    def test_without_a_key_every_row_of_every_track_is_labeled(
+        self, tmp_path: Path
+    ) -> None:
+        path = _file(
+            tmp_path,
+            tracks=("mouse1", "mouse2", "mouse3"),
+            event_types=["approach", "rear"],
+        )
+
+        pairs = _rows(_convert(path, classes=["approach"], directed="pair"))
+        singles = _rows(_convert(path, classes=["rear"], directed="self"))
+
+        assert set(pairs) == {(a, b) for a in range(3) for b in range(3) if a != b}
+        assert set(singles) == {(0, -1), (1, -1), (2, -1)}
+
+    def test_only_the_scored_rows_carry_events(self, tmp_path: Path) -> None:
+        path = _file(
+            tmp_path,
+            [_bout("approach", "mouse1", "mouse2", 2, 3)],
+            scored=["mouse1,mouse2,approach"],
+        )
+
+        entry = _convert(path, classes=["approach"], directed="pair", scored_key=SCORED)
+
+        rows = _rows(entry)
+        assert set(rows) == {(0, 1)}
+        assert sorted(rows[0, 1]) == list(range(N_FRAMES))
+        assert _row_labels(rows[0, 1]) == [0, 0, 1, 1, 0, 0, 0, 0, 0, 0]
+        assert int(np.asarray(entry.payload["background_id"])) == -1
+
+    def test_a_bout_on_an_unscored_row_is_not_read(self, tmp_path: Path) -> None:
+        path = _file(
+            tmp_path,
+            [
+                _bout("approach", "mouse1", "mouse2", 2, 3),
+                _bout("approach", "mouse2", "mouse1", 4, 5),
+            ],
+            scored=["mouse1,mouse2,approach"],
+        )
+
+        rows = _rows(
+            _convert(path, classes=["approach"], directed="pair", scored_key=SCORED)
+        )
+
+        assert set(rows) == {(0, 1)}
+
+    def test_a_row_is_scored_only_when_every_class_is(self, tmp_path: Path) -> None:
+        path = _file(
+            tmp_path,
+            [],
+            event_types=["approach", "attack"],
+            scored=[
+                "mouse1,mouse2,approach",
+                "mouse1,mouse2,attack",
+                "mouse2,mouse1,approach",
+            ],
+        )
+
+        rows = _rows(
+            _convert(
+                path,
+                classes=["approach", "attack"],
+                directed="pair",
+                scored_key=SCORED,
+            )
+        )
+
+        assert set(rows) == {(0, 1)}
+
+    def test_a_union_is_scored_when_any_member_is(self, tmp_path: Path) -> None:
+        path = _file(
+            tmp_path,
+            [
+                _bout("sniff", "mouse1", "mouse2", 1, 2),
+                _bout("sniffface", "mouse1", "mouse2", 6, 7),
+                _bout("sniffgenital", "mouse2", "mouse1", 4, 4),
+            ],
+            event_types=["sniffbody"],
+            scored=["mouse1,mouse2,sniffface", "mouse2,mouse1,sniffbody"],
+        )
+        union = {
+            "name": "sniffall",
+            "members": ["sniff", "sniffbody", "sniffface", "sniffgenital"],
+        }
+
+        entry = _convert(path, classes=[union], directed="pair", scored_key=SCORED)
+
+        rows = _rows(entry)
+        assert set(rows) == {(0, 1), (1, 0)}
+        assert _row_labels(rows[0, 1]) == [0, 1, 1, 0, 0, 0, 1, 1, 0, 0]
+        assert rows[1, 0][4] == 1
+        assert entry.label_names == ("none", "sniffall")
+
+    def test_a_self_row_is_scored_by_the_self_triplet(self, tmp_path: Path) -> None:
+        path = _file(
+            tmp_path,
+            [_bout("rear", "mouse1", None, 0, 1)],
+            event_types=["rear"],
+            scored=["mouse1,self,rear", "mouse2,mouse1,approach"],
+        )
+
+        rows = _rows(
+            _convert(path, classes=["rear"], directed="self", scored_key=SCORED)
+        )
+
+        assert set(rows) == {(0, -1)}
+
+    def test_an_empty_scored_list_labels_no_row(self, tmp_path: Path) -> None:
+        path = _file(
+            tmp_path,
+            [_bout("approach", "mouse1", "mouse2", 2, 3)],
+            scored=[],
+        )
+
+        entry = _convert(path, classes=["approach"], directed="pair", scored_key=SCORED)
+
+        assert np.asarray(entry.payload["frames"]).size == 0
+        assert (entry.group, entry.sequence) == ("lab", "clip")
+
+    def test_a_class_scored_in_no_triplet_labels_no_row(self, tmp_path: Path) -> None:
+        path = _file(
+            tmp_path,
+            [_bout("attack", "mouse1", "mouse2", 2, 3)],
+            scored=["mouse1,mouse2,attack"],
+        )
+
+        entry = _convert(path, classes=["approach"], directed="pair", scored_key=SCORED)
+
+        assert np.asarray(entry.payload["frames"]).size == 0
+
+    @pytest.mark.parametrize(
+        "spelling",
+        [
+            pytest.param(["mouse1,mouse2,approach"], id="list"),
+            pytest.param(json.dumps(["mouse1,mouse2,approach"]), id="json"),
+            pytest.param(repr(["mouse1,mouse2,approach"]), id="python-list-text"),
+        ],
+    )
+    def test_the_scored_list_reads_as_a_list_or_the_text_of_one(
+        self, tmp_path: Path, spelling: object
+    ) -> None:
+        path = _file(
+            tmp_path,
+            [_bout("approach", "mouse1", "mouse2", 2, 3)],
+            scored=spelling,
+        )
+
+        rows = _rows(
+            _convert(path, classes=["approach"], directed="pair", scored_key=SCORED)
+        )
+
+        assert set(rows) == {(0, 1)}
+        assert rows[0, 1][2] == 1
+
+
+class TestTrackIds:
+    def test_a_row_is_named_by_the_id_the_track_converter_writes(
+        self, tmp_path: Path
+    ) -> None:
+        tracks = ("mouse3", "mouse1", "mouse2")
+        path = _file(
+            tmp_path,
+            [_bout("approach", "mouse1", "mouse2", 2, 3)],
+            tracks=tracks,
+        )
+        ids = track_ids(load_slp(path))
+
+        rows = _rows(_convert(path, classes=["approach"], directed="pair"))
+
+        assert ids == {"mouse3": 0, "mouse1": 1, "mouse2": 2}
+        assert rows[ids["mouse1"], ids["mouse2"]][2] == 1
+        assert rows[ids["mouse2"], ids["mouse1"]][2] == 0
+        assert len(rows) == 6
+
+
+class TestRefusals:
+    def test_an_unknown_class_name_is_refused(self, tmp_path: Path) -> None:
+        path = _file(tmp_path, [_bout("approach", "mouse1", "mouse2", 2, 3)])
+
+        with pytest.raises(ValueError, match=r"'cuddle'.*event types"):
+            _ = _convert(path, classes=["approach", "cuddle"], directed="pair")
+
+    def test_a_scored_class_name_the_file_lacks_is_refused(
+        self, tmp_path: Path
+    ) -> None:
+        path = _file(
+            tmp_path,
+            [_bout("attack", "mouse1", "mouse2", 2, 3)],
+            scored=["mouse1,mouse2,approach"],
+        )
+
+        with pytest.raises(ValueError, match=r"'approach'.*event types"):
+            _ = _convert(path, classes=["approach"], directed="pair", scored_key=SCORED)
+
+    def test_a_scored_class_of_a_type_without_bouts_is_all_negative(
+        self, tmp_path: Path
+    ) -> None:
+        path = _file(
+            tmp_path,
+            [_bout("attack", "mouse1", "mouse2", 2, 3)],
+            event_types=["approach"],
+            scored=["mouse1,mouse2,approach"],
+        )
+
+        rows = _rows(
+            _convert(path, classes=["approach"], directed="pair", scored_key=SCORED)
+        )
+
+        assert _row_labels(rows[0, 1]) == [0] * N_FRAMES
+
+    def test_a_misspelled_member_is_refused_where_a_sibling_is_scored(
+        self, tmp_path: Path
+    ) -> None:
+        path = _file(
+            tmp_path,
+            [_bout("sniffface", "mouse1", "mouse2", 2, 3)],
+            event_types=["sniff"],
+            scored=["mouse1,mouse2,sniff", "mouse1,mouse2,sniffface"],
+        )
+        union = {"name": "sniffall", "members": ["sniff", "sniffbody", "snifface"]}
+
+        with pytest.raises(ValueError) as refusal:
+            _ = _convert(path, classes=[union], directed="pair", scored_key=SCORED)
+
+        message = str(refusal.value)
+        assert "'sniffall'" in message
+        assert "'sniffbody'" in message or "'snifface'" in message
+        assert path.name in message
+
+    def test_a_member_the_file_lacks_is_refused_where_only_a_sibling_is_scored(
+        self, tmp_path: Path
+    ) -> None:
+        path = _file(
+            tmp_path,
+            [_bout("sniff", "mouse1", "mouse2", 2, 3)],
+            scored=["mouse1,mouse2,sniff"],
+        )
+        union = {"name": "sniffall", "members": ["sniff", "sniffbody"]}
+
+        with pytest.raises(ValueError, match=r"'sniffall'.*'sniffbody'"):
+            _ = _convert(path, classes=[union], directed="pair", scored_key=SCORED)
+
+    def test_a_union_of_types_the_file_lacks_converts_where_it_scores_none(
+        self, tmp_path: Path
+    ) -> None:
+        path = _file(
+            tmp_path,
+            [_bout("attack", "mouse1", "mouse2", 2, 3)],
+            scored=["mouse1,mouse2,attack"],
+        )
+        union = {"name": "sniffall", "members": ["sniff", "sniffbody"]}
+
+        entry = _convert(path, classes=[union], directed="pair", scored_key=SCORED)
+
+        assert np.asarray(entry.payload["frames"]).size == 0
+
+    def test_a_scored_member_of_the_catalog_may_have_no_bout(
+        self, tmp_path: Path
+    ) -> None:
+        path = _file(
+            tmp_path,
+            [_bout("sniff", "mouse1", "mouse2", 2, 3)],
+            event_types=["sniffface"],
+            scored=["mouse1,mouse2,sniff"],
+        )
+        union = {"name": "sniffall", "members": ["sniff", "sniffface"]}
+
+        rows = _rows(
+            _convert(path, classes=[union], directed="pair", scored_key=SCORED)
+        )
+
+        assert _row_labels(rows[0, 1]) == [0, 0, 1, 1, 0, 0, 0, 0, 0, 0]
+
+    def test_a_key_the_provenance_lacks_is_refused(self, tmp_path: Path) -> None:
+        path = _file(tmp_path, [_bout("approach", "mouse1", "mouse2", 2, 3)])
+
+        with pytest.raises(
+            ValueError, match=r"provenance has no key 'behaviors_labeled'"
+        ):
+            _ = _convert(path, classes=["approach"], directed="pair", scored_key=SCORED)
+
+    @pytest.mark.parametrize(
+        ("scored", "message"),
+        [
+            pytest.param("not a list", "list", id="text-of-no-list"),
+            pytest.param(7, "list", id="number"),
+            pytest.param([3], "triplet", id="item-not-text"),
+            pytest.param(["mouse1,mouse2"], "triplet", id="two-parts"),
+            pytest.param(["mouse1,mouse1,approach"], "triplet", id="agent-is-target"),
+            pytest.param(["mouse1,mouse9,approach"], "mouse9", id="target-no-track"),
+            pytest.param(["mouse9,mouse1,approach"], "mouse9", id="agent-no-track"),
+            pytest.param(["self,mouse1,approach"], "'self'", id="self-as-agent"),
+            pytest.param("{[]}", "list", id="text-of-no-list-braces"),
+            pytest.param("[{[]}]", "list", id="text-python-cannot-evaluate"),
+            pytest.param(
+                "[" * 25_000 + "]" * 25_000, "not a list", id="text-nested-too-deep"
+            ),
+        ],
+    )
+    def test_a_scored_value_that_is_no_list_of_triplets_is_refused(
+        self, tmp_path: Path, scored: object, message: str
+    ) -> None:
+        path = _file(tmp_path, scored=scored, event_types=["approach"])
+
+        with pytest.raises(ValueError, match=message):
+            _ = _convert(path, classes=["approach"], directed="pair", scored_key=SCORED)
+
+    def test_self_is_no_agent_under_self(self, tmp_path: Path) -> None:
+        path = _file(tmp_path, scored=["self,mouse1,rear"], event_types=["rear"])
+
+        with pytest.raises(ValueError, match=r"'self'.*lacks"):
+            _ = _convert(path, classes=["rear"], directed="self", scored_key=SCORED)
+
+    def test_a_bout_that_ends_before_it_starts_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        path = _file(tmp_path, [_bout("approach", "mouse1", "mouse2", 5, 6)])
+        labels = load_slp(path)
+        object.__setattr__(labels.events[0], "end_frame", 3)
+
+        def altered(_path: Path) -> Labels:
+            return labels
+
+        monkeypatch.setattr(converter_module, "load_slp", altered)
+
+        with pytest.raises(ValueError, match=r"'approach'.*5-3.*ends before"):
+            _ = _convert(path, classes=["approach"], directed="pair")
+
+    def test_an_event_of_no_track_is_refused(self, tmp_path: Path) -> None:
+        path = _file(tmp_path, [_bout("approach", "mouse1", "mouse2", 2, 3)])
+        labels = load_slp(path)
+        labels.events[0].subject = None
+        written = write_slp(tmp_path / "frame_level.slp", labels)
+
+        with pytest.raises(ValueError, match=r"'approach'.*names no track"):
+            _ = _convert(written, classes=["approach"], directed="pair")
+
+    @pytest.mark.parametrize(
+        ("start", "end", "message"),
+        [(-2, 3, "starts before frame 0"), (5, 3, "ends before it starts")],
+    )
+    def test_a_malformed_bout_on_an_unscored_row_is_refused(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        start: int,
+        end: int,
+        message: str,
+    ) -> None:
+        path = _file(
+            tmp_path,
+            [_bout("approach", "mouse2", "mouse1", 4, 5)],
+            scored=["mouse1,mouse2,approach"],
+        )
+        labels = load_slp(path)
+        object.__setattr__(labels.events[0], "start_frame", start)
+        object.__setattr__(labels.events[0], "end_frame", end)
+
+        def altered(_path: Path) -> Labels:
+            return labels
+
+        monkeypatch.setattr(converter_module, "load_slp", altered)
+
+        with pytest.raises(ValueError, match=message):
+            _ = _convert(path, classes=["approach"], directed="pair", scored_key=SCORED)
+
+
+class TestDenseSize:
+    """A frame index that the file sets freely cannot size an unbounded table."""
+
+    @pytest.fixture(autouse=True)
+    def untrusted(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv(TRUST_VARIABLE, raising=False)
+
+    @staticmethod
+    def _sparse(tmp_path: Path, frame: int) -> Path:
+        labels = slp_labels(
+            {frame: [SlpInstance("mouse1", [(1.0, 2.0)])]},
+            nodes=("nose",),
+            tracks=TRACKS,
+            event_types=["approach"],
+        )
+        return write_slp(tmp_path / "clip.slp", labels)
+
+    def test_a_frame_index_that_needs_labels_past_the_limit_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        path = self._sparse(tmp_path, 3_000_000)
+        monkeypatch.setenv(LIMIT_VARIABLE, "200000")
+
+        with pytest.raises(UnsafeRawFileError, match="as masks and label arrays"):
+            _ = _convert(path, classes=["approach"], directed="pair")
+
+    def test_the_labels_fit_a_limit_at_their_size(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        path = self._sparse(tmp_path, 999)
+        monkeypatch.setenv(LIMIT_VARIABLE, str(DENSE_BYTES))
+
+        _ = _convert(path, classes=["approach"], directed="pair")
+
+    def test_the_labels_count_every_array_they_allocate(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        path = self._sparse(tmp_path, 999)
+        monkeypatch.setenv(LIMIT_VARIABLE, str(DENSE_BYTES - 1))
+
+        with pytest.raises(UnsafeRawFileError, match="as masks and label arrays"):
+            _ = _convert(path, classes=["approach"], directed="pair")
+
+
+class TestOverlap:
+    def _overlapping(self, tmp_path: Path) -> Path:
+        return _file(
+            tmp_path,
+            [
+                _bout("approach", "mouse1", "mouse2", 2, 5),
+                _bout("attack", "mouse1", "mouse2", 4, 7),
+            ],
+        )
+
+    def test_refuse_names_the_frames(self, tmp_path: Path) -> None:
+        path = self._overlapping(tmp_path)
+
+        with pytest.raises(ValueError) as refusal:
+            _ = _convert(
+                path,
+                classes=["approach", "attack"],
+                directed="pair",
+                overlap="refuse",
+            )
+
+        message = str(refusal.value)
+        assert "frames 4-5" in message
+        assert "'approach'" in message
+        assert "'attack'" in message
+
+    def test_refuse_is_the_default(self, tmp_path: Path) -> None:
+        path = self._overlapping(tmp_path)
+
+        with pytest.raises(ValueError, match="frames 4-5"):
+            _ = _convert(path, classes=["approach", "attack"], directed="pair")
+
+    @pytest.mark.parametrize(
+        ("classes", "expected"),
+        [
+            pytest.param(
+                ["approach", "attack"],
+                [0, 0, 1, 1, 1, 1, 2, 2, 0, 0],
+                id="approach-first",
+            ),
+            pytest.param(
+                ["attack", "approach"],
+                [0, 0, 2, 2, 1, 1, 1, 1, 0, 0],
+                id="attack-first",
+            ),
+        ],
+    )
+    def test_priority_keeps_the_class_listed_first(
+        self, tmp_path: Path, classes: list[str], expected: list[int]
+    ) -> None:
+        path = self._overlapping(tmp_path)
+
+        rows = _rows(
+            _convert(path, classes=classes, directed="pair", overlap="priority")
+        )
+
+        assert _row_labels(rows[0, 1]) == expected
+
+    def test_bouts_of_other_rows_do_not_overlap(self, tmp_path: Path) -> None:
+        path = _file(
+            tmp_path,
+            [
+                _bout("approach", "mouse1", "mouse2", 2, 5),
+                _bout("attack", "mouse2", "mouse1", 2, 5),
+            ],
+        )
+
+        rows = _rows(_convert(path, classes=["approach", "attack"], directed="pair"))
+
+        assert rows[0, 1][3] == 1
+        assert rows[1, 0][3] == 2
+
+    def test_two_bouts_of_one_class_may_overlap(self, tmp_path: Path) -> None:
+        path = _file(
+            tmp_path,
+            [
+                _bout("sniff", "mouse1", "mouse2", 2, 5),
+                _bout("sniffface", "mouse1", "mouse2", 4, 7),
+            ],
+        )
+        union = {"name": "sniffall", "members": ["sniff", "sniffface"]}
+
+        rows = _rows(_convert(path, classes=[union], directed="pair"))
+
+        assert _row_labels(rows[0, 1]) == [0, 0, 1, 1, 1, 1, 1, 1, 0, 0]
+
+
+class TestParams:
+    def test_a_plain_name_and_its_own_union_are_one_recipe(self) -> None:
+        plain = SleapSlpEventsParams.model_validate(
+            {"classes": ["approach"], "directed": "pair"}
+        )
+        spelled = SleapSlpEventsParams.model_validate(
+            {
+                "classes": [{"name": "approach", "members": ["approach"]}],
+                "directed": "pair",
+            }
+        )
+
+        assert plain.identity_dump() == spelled.identity_dump()
+
+    @pytest.mark.parametrize(
+        "change",
+        [
+            {"classes": ["attack"]},
+            {"classes": [{"name": "approach", "members": ["approach", "attack"]}]},
+            {"directed": "self"},
+            {"scored_key": SCORED},
+            {"overlap": "priority"},
+        ],
+    )
+    def test_every_field_enters_the_identity(self, change: dict[str, object]) -> None:
+        base: dict[str, object] = {"classes": ["approach"], "directed": "pair"}
+
+        assert (
+            SleapSlpEventsParams.model_validate({**base, **change}).identity_dump()
+            != SleapSlpEventsParams.model_validate(base).identity_dump()
+        )
+
+    def test_defaults(self) -> None:
+        params = SleapSlpEventsParams.model_validate(
+            {"classes": ["approach"], "directed": "pair"}
+        )
+
+        assert params.scored_key is None
+        assert params.overlap == "refuse"
+
+    @pytest.mark.parametrize(
+        "bad",
+        [
+            pytest.param({"classes": []}, id="no-class"),
+            pytest.param({"classes": ["a", "a"]}, id="repeated-name"),
+            pytest.param({"classes": ["none"]}, id="none-is-reserved"),
+            pytest.param(
+                {"classes": [{"name": "u", "members": NO_MEMBERS}]}, id="no-member"
+            ),
+            pytest.param(
+                {"classes": [{"name": "u", "members": ["a", "a"]}]},
+                id="repeated-member",
+            ),
+            pytest.param({"classes": [""]}, id="empty-name"),
+            pytest.param({"directed": "both"}, id="directed"),
+            pytest.param({"overlap": "first"}, id="overlap"),
+            pytest.param({"scored_key": ""}, id="empty-key"),
+        ],
+    )
+    def test_a_value_outside_the_closed_sets_is_refused(
+        self, bad: dict[str, object]
+    ) -> None:
+        with pytest.raises(ValidationError):
+            _ = SleapSlpEventsParams.model_validate(
+                {"classes": ["approach"], "directed": "pair", **bad}
+            )
+
+    def test_directed_is_required(self) -> None:
+        with pytest.raises(ValidationError):
+            _ = SleapSlpEventsParams.model_validate({"classes": ["approach"]})
+
+
+class TestRegistration:
+    def test_the_converter_is_registered_by_its_format_and_kind(self) -> None:
+        converter = get_label_converter("sleap_slp_events", "behavior")
+
+        assert isinstance(converter, SleapSlpEventsConverter)
+        assert converter.label_format == "individual_pair_v1"
+        assert converter.Params is SleapSlpEventsParams
+
+    def test_importing_the_converter_does_not_import_sleap_io(self) -> None:
+        code = (
+            "import sys\n"
+            "import mosaic.behavior.label_library.sleap_slp_events\n"
+            "print('sleap_io' in sys.modules)\n"
+        )
+
+        assert run_fresh(code) == "False"
