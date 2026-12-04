@@ -51,6 +51,7 @@ __all__ = [
     "UnsafeRawFileError",
     "brief",
     "check_hdf5_file",
+    "check_hdf5_link",
     "check_hdf5_member",
     "check_mat_v5",
     "check_npz",
@@ -773,6 +774,28 @@ def load_mat_variables(
     return {name: loaded[name] for name in names if name in loaded}
 
 
+def check_hdf5_link(path: Path, group: h5py.Group, name: str) -> None:
+    """Refuse member *name* of *group* unless it is a hard link.
+
+    A soft or external link can point outside the file.
+
+    Args:
+        path: The file that *group* belongs to, as the refusal names it.
+        group: The group that contains the member.
+        name: The member's path relative to *group*.
+
+    Raises:
+        UnsafeRawFileError: If the member is a soft or an external link.
+    """
+    import h5py
+
+    link = group.get(name, getlink=True)
+    if not isinstance(link, h5py.HardLink):
+        kind = "an external" if isinstance(link, h5py.ExternalLink) else "a soft"
+        reason = f"is {kind} link, which can point outside the file"
+        raise UnsafeRawFileError(path, reason, member=_member_name(group, name))
+
+
 def check_hdf5_member(
     path: Path,
     group: h5py.Group,
@@ -812,11 +835,7 @@ def check_hdf5_member(
     import h5py
 
     member = _member_name(group, name)
-    link = group.get(name, getlink=True)
-    if not isinstance(link, h5py.HardLink):
-        kind = "an external" if isinstance(link, h5py.ExternalLink) else "a soft"
-        reason = f"is {kind} link, which can point outside the file"
-        raise UnsafeRawFileError(path, reason, member=member)
+    check_hdf5_link(path, group, name)
     target = group[name]
     if not isinstance(target, h5py.Dataset):
         return 0

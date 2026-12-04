@@ -19,6 +19,19 @@ No identifier and no default table moves.
   holds a row of its variant and entry that names it. A file without its row is
   converted again and its row written, and the outcome counts it as written.
 
+## Unreleased: SLEAP labels files
+
+No existing converter version, default table or identifier moves. One track format is
+added, and one extra.
+
+- `sleap_slp` (version `0.1`) converts a SLEAP labels file (`.slp`) of one video to
+  `mosaic_v1` pixels through `sleap-io`. `keypoints`, `aliases`, `instances`,
+  `untracked`, `rate_key` and `keep_empty_frames` are part of its variant identity.
+- The `sleap-io` extra (`sleap-io>=0.9.2`) installs the reader. It is outside `all`, and
+  a conversion without it refuses and names the extra.
+- `sleap_analysis_h5` writes its rows through the function that `sleap_slp` shares, and
+  its tables are unchanged.
+
 ## 0.28.0: run tables, Tracktor rows and carried columns, and the idTracker MATLAB and 3D workflow HDF5 formats
 
 ### The 3D workflow's HDF5

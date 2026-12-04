@@ -66,6 +66,7 @@ from tests.helpers import (
     CI_IDENTITY_MODULES,
     CI_MCP_MODULES,
     CI_REQUIRED_MODULES,
+    CI_SLEAP_IO_MODULES,
     FFMPEG_TOOLCHAIN,
     SEPARATED_TOOLS,
     ExampleServer,
@@ -215,6 +216,8 @@ def pytest_configure() -> None:
         required += CI_LIGHTNING_ACTION_MODULES
     if os.environ.get("MOSAIC_CI_MCP"):
         required += CI_MCP_MODULES
+    if os.environ.get("MOSAIC_CI_SLEAP_IO"):
+        required += CI_SLEAP_IO_MODULES
     missing = [name for name in required if importlib.util.find_spec(name) is None]
     if missing:
         raise pytest.UsageError(

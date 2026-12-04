@@ -523,6 +523,14 @@ movement
   Installed:   by the [movement] extra. Wrapped by
                src/mosaic/behavior/feature_library/movement/.
 
+sleap-io
+  Origin:      https://github.com/talmolab/sleap-io
+  Copyright:   Talmo Lab
+  License:     BSD-3-Clause
+  Installed:   by the [sleap-io] extra. Read by
+               src/mosaic/core/track_library/sleap_slp.py, which imports it
+               only when it converts a SLEAP labels file.
+
 FETCHED MODEL WEIGHTS
 =====================
 

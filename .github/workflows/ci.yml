@@ -79,11 +79,12 @@ jobs:
           # would also install without extras and prune what it considers
           # extraneous, undoing the two installs below.
           uv pip install -e '../mosaic-media[io,cli]'
-          # The `mcp` extra, for the MCP server's tests. It is installed here
+          # The `mcp` extra, for the MCP server's tests, and the `sleap-io` extra,
+          # for the SLEAP labels-file converters'. They are installed here
           # rather than added to the `test` group, which every job installs:
           # the feral job installs the group after FERAL's exact pins, and the
           # SDK's own floors would re-resolve them.
-          uv pip install -e '.[mcp]'
+          uv pip install -e '.[mcp,sleap-io]'
           # `imgstore` and the runner arrive through the `test` group, which
           # every job installs: conftest demands imgstore of any run with CI
           # set, so a job without it fails at collection.
@@ -98,6 +99,8 @@ jobs:
           PYTHONHASHSEED: random
           # Promotes a missing MCP SDK from "skip" to "broken environment".
           MOSAIC_CI_MCP: "1"
+          # Promotes a missing sleap-io from "skip" to "broken environment".
+          MOSAIC_CI_SLEAP_IO: "1"
         # `--no-sync` is load-bearing. `uv run` syncs the project environment
         # from the tracked `uv.lock` by default, which installs the project
         # *without* extras or groups and prunes what it considers extraneous --

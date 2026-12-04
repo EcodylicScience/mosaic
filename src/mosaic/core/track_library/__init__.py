@@ -36,6 +36,7 @@ from . import idtracker
 from . import lmt
 from . import sdannce
 from . import sleap
+from . import sleap_slp
 from . import synthetic
 from . import tracktor
 from . import trex
@@ -54,6 +55,7 @@ __all__ = [
     "lmt",
     "sdannce",
     "sleap",
+    "sleap_slp",
     "synthetic",
     "tracktor",
     "trex",

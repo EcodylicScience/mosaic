@@ -1146,6 +1146,7 @@ _SELECTION = "mosaic.tracking.frame_extraction.selection"
 _SCORE_PREDICTIONS = "mosaic.tracking.ops.score_predictions.ScorePredictionsParams"
 
 KEYPOINT_FIELDS: dict[tuple[str, str], KeypointKind] = {
+    ("mosaic.core.track_library.sleap_slp.SleapSlpParams", "keypoints"): "name",
     (f"{_FEATURES}.kpms.KpmsFeature.Params", "anterior_bodyparts"): "name",
     (f"{_FEATURES}.kpms.KpmsFeature.Params", "posterior_bodyparts"): "name",
     (_POSE_CONFIG, "keypoint_names"): "name",

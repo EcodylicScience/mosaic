@@ -3,7 +3,7 @@
 
 # Track formats, schemas and label formats
 
-21 track converters read a tracker's output into one of
+22 track converters read a tracker's output into one of
 6 registered schemas, and 6 label
 converters read manual annotations and external predictions. A converter
 declares the schema it emits, in one place, and that declaration is what
@@ -23,6 +23,7 @@ by `mosaic convert-tracks`.
 | `lmt_sqlite` | `0.1` | `lmt_v1` | no | no | A Live Mouse Tracker database -> an ``lmt_v1`` table, in pixels. |
 | `sdannce_mat` | `0.1` | `mosaic_world_v1` | no | no | An s-DANNCE ``.mat`` file -> a ``mosaic_world_v1`` table. |
 | `sleap_analysis_h5` | `0.3` | `mosaic_v1` | no | no | SLEAP analysis ``.h5`` -> a ``mosaic_v1`` table. |
+| `sleap_slp` | `0.1` | `mosaic_v1` | no | no | SLEAP labels ``.slp`` -> a ``mosaic_v1`` table. |
 | `synthetic` | `0.1` | `mosaic_v1` | no | no | A two-dimensional synthetic track file -> a ``mosaic_v1`` table, in pixels. |
 | `synthetic_3d` | `0.1` | `mosaic_world_v1` | no | no | A three-dimensional synthetic track file -> a ``mosaic_world_v1`` table. |
 | `tracktor_corrected_tsv` | `0.1` | `mosaic_v1` | no | no | Corrected Tracktor ``*_tracked_fixed_final.tsv`` -> a ``mosaic_v1`` table. |
@@ -100,6 +101,20 @@ by `mosaic convert-tracks`.
 | `fps` | `number` \| `None` | `null` |  | Frame rate that derives time, taken before the entry's measured media rate and the dataset's fps_default. Leave unset to time each entry at its media's measured rate. |
 | `fallback_fps` | `number` \| `None` | `null` |  | Frame rate for an entry whose media has no measured rate. The dataset fills it from meta.fps_default. |
 | `tracks_named` | `boolean` \| `None` | `null` |  | Whether the export's tracks are named: each track index follows one animal over the video. A SLEAP export records identities only when its tracks are named, so the file cannot say. Leave unset to record no answer; the plan then does not refuse a step that needs ids following an animal. |
+| `keep_empty_frames` | `boolean` | `false` |  | Write a row for every frame and individual that the source records, with NaN positions, keypoints and scores where it has none. Unset keeps the converter's default. |
+
+#### `sleap_slp`
+
+| Parameter | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- |
+| `strict_schema` | `boolean` | `false` |  | Raise when the converted table is missing a required column or prefix, instead of printing a validation report. |
+| `fps` | `number` \| `None` | `null` |  | Frame rate that derives time, taken before the entry's measured media rate and the dataset's fps_default. Leave unset to time each entry at its media's measured rate. |
+| `fallback_fps` | `number` \| `None` | `null` |  | Frame rate for an entry whose media has no measured rate. The dataset fills it from meta.fps_default. |
+| `keypoints` | list of `string` \| `None` | `null` |  | The keypoints to write, by name and in this order, as the columns poseX0, poseY0, poseX1 and so on. A name that the skeleton lacks is written as NaN. Unset writes every node of the skeleton in its order. Only a set list is recorded with the variant. |
+| `aliases` | `object` | _constructed_ |  | Renames a skeleton node, from its name in the file to its name here, before keypoints selects by name. |
+| `instances` | `"user"` \| `"predicted"` \| `"refuse"` | `"user"` |  | Which instance a track takes on a frame where it has a user instance and a predicted one: 'user' takes the user instance, 'predicted' the predicted one, and 'refuse' fails the conversion. A track with one kind on a frame takes that one, except under 'refuse'. |
+| `untracked` | `"refuse"` \| `"drop"` | `"refuse"` |  | What to do with an instance that has no track: 'refuse' fails the conversion, and 'drop' leaves the instance out. |
+| `rate_key` | `string` \| `None` | `null` |  | The key of the file's provenance that holds the frame rate. The rate is fps, else this key's value, else the entry's measured media rate, else fallback_fps. Unset reads no key of the file. |
 | `keep_empty_frames` | `boolean` | `false` |  | Write a row for every frame and individual that the source records, with NaN positions, keypoints and scores where it has none. Unset keeps the converter's default. |
 
 #### `synthetic`

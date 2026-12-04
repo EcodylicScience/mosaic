@@ -102,8 +102,14 @@ pip does not read that table.
   PyTorch.
 - `all` is `mosaic-behavior[deep-learning,faiss]` and resolves only non-AGPL
   distributions. It leaves out `lightning-action` (its DALI requirement installs only
-  with CUDA), `movement` (heavy and single-purpose) and `feral` (its exact pins
-  downgrade mosaic's floors).
+  with CUDA), `movement` and `sleap-io` (heavy and single-purpose) and `feral` (its
+  exact pins downgrade mosaic's floors).
+- `sleap-io` (`sleap-io>=0.9.2`) is outside `all`: it brings `pynwb`, `skia-python`,
+  `shapely`, `aiohttp` and `imageio-ffmpeg`, and only the SLEAP labels-file converters
+  read through it. They import it only when they convert, through
+  `sleap_io_prerequisite()` (`core/track_library/sleap_slp.py`). It adds no `cv2` or
+  `av` wheel, and `imageio-ffmpeg` runs its ffmpeg as a separate program. The `test`
+  CI job installs `.[mcp,sleap-io]`.
 - `lightning-action` stays uncapped. Every release requires the DALI sdist that builds
   only with CUDA. A version cap leaves the extra on an older release with the same
   requirement. The `lightning-action` CI job therefore installs the package with

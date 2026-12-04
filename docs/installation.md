@@ -124,6 +124,7 @@ PyTorch, and on Linux about 4 GB of CUDA wheels.
 | `deep-learning`    | `torch` + `timm` — the heatmap localizer, all three identity models and the `sequence-classifier` |
 | `faiss`            | The `"faiss"` kNN backend for `global-tsne`; its default `"annoy"` backend needs nothing |
 | `movement`         | The [movement](https://movement.neuroinformatics.dev/) smoothing and filtering features, and the xarray / netCDF4 / pynwb / sleap-io stack they sit on |
+| `sleap-io`         | The [sleap-io](https://io.sleap.ai) reader behind the `sleap_slp` track format, and the pynwb / skia-python / shapely / aiohttp / imageio-ffmpeg stack it sits on. Not part of `all` |
 | `lightning-action` | Lightning-Action temporal action classifier                     |
 | `feral`            | FERAL V-JEPA behavior classifier, training and inference        |
 | `mcp`              | The MCP SDK behind `mosaic agent serve`, [mosaic's tools for an MCP client](agents.md#tools-for-an-mcp-client) such as Claude Code. Not part of `all` |

@@ -222,7 +222,7 @@ def _read_analysis_h5(path: Path) -> tuple[np.ndarray, np.ndarray | None]:
     return tracks, scores
 
 
-def _track_to_trex_df(
+def track_table(
     xy: np.ndarray,
     scores: np.ndarray | None,
     track_id: int,
@@ -232,6 +232,9 @@ def _track_to_trex_df(
     keep_empty_frames: bool,
 ) -> pd.DataFrame | None:
     """Build a per-frame ``mosaic_v1`` frame for one track.
+
+    The one writer of the rows of a SLEAP file, shared by the converters that read
+    one. The frame of a row is its index on the frame axis of *xy*.
 
     *xy* is ``(n_frames, n_nodes, 2)`` for this track; *scores* is
     ``(n_frames, n_nodes)`` or None. Frames where every node is NaN (the track is
@@ -347,7 +350,7 @@ class SleapAnalysisH5Converter(TrackConverter[SleapConvertParams]):
         n_tracks = tracks.shape[1]
         frames: list[pd.DataFrame] = []
         for t in range(n_tracks):
-            df = _track_to_trex_df(
+            df = track_table(
                 tracks[:, t, :, :],
                 scores[:, t, :] if scores is not None else None,
                 t,

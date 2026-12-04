@@ -109,6 +109,8 @@ What lives where:
   compressed one whose dimensions element declares far more bytes than the file
   holds, and any v5 file from its elements. It builds the elements (headers, tags,
   matrices, a struct without fields) and names the data types and classes they use.
+- ``slp_labels`` writes a SLEAP labels file with ``sleap_io``, from the instances
+  of each labeled frame.
 - ``media`` -- media files, media-index rows, transcode derivatives.
 - ``variants`` contains media variant files, their index rows and recorded
   recipes, and a count of the index reads that a variant's consumers make.
@@ -327,6 +329,7 @@ from tests.helpers.environment import (
     CI_IDENTITY_MODULES,
     CI_MCP_MODULES,
     CI_REQUIRED_MODULES,
+    CI_SLEAP_IO_MODULES,
     FAKE_CONDA,
     FFMPEG_TOOLCHAIN,
     KPMS_TOOL,
@@ -849,6 +852,7 @@ from tests.helpers.litpose import (
     install_fake_litpose_frames,
     write_litpose_model,
 )
+from tests.helpers.slp_labels import SlpInstance, slp_labels, write_slp
 from tests.helpers.sleap import (
     EMBEDDING_TRACKER_SETTINGS,
     STUB_NODES,
@@ -976,6 +980,7 @@ __all__ = [
     "CI_IDENTITY_MODULES",
     "CI_MCP_MODULES",
     "CI_REQUIRED_MODULES",
+    "CI_SLEAP_IO_MODULES",
     "AlwaysFailsItsBuild",
     "CenteringFeature",
     "CountsItsBuilds",
@@ -1455,6 +1460,9 @@ __all__ = [
     "write_idtracker_recording",
     "write_sdannce_mat",
     "write_sleap_analysis_h5",
+    "SlpInstance",
+    "slp_labels",
+    "write_slp",
     "converted_sleap_dataset",
     "add_counted_row",
     "write_sleap_model",

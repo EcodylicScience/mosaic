@@ -147,6 +147,10 @@ CI_LIGHTNING_ACTION_MODULES = ("lightning_action",)
 # markers select none of those tests.
 CI_MCP_MODULES = ("mcp",)
 
+# And for the same job, which installs the `sleap-io` extra for the SLEAP
+# labels-file converters' tests and sets MOSAIC_CI_SLEAP_IO=1.
+CI_SLEAP_IO_MODULES = ("sleap_io",)
+
 
 def missing_ffmpeg_tools() -> tuple[str, ...]:
     """Which of the ffmpeg toolchain's binaries are not on ``PATH``."""

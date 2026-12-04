@@ -58,7 +58,7 @@ starts.
 
 ## The formats mosaic reads
 
-Twenty-one converters are registered. `--src-format` names one, and the choice also
+Twenty-two converters are registered. `--src-format` names one, and the choice also
 fixes which schema the output carries.
 
 | `--src-format` | Reads | Emits |
@@ -67,6 +67,7 @@ fixes which schema the output carries.
 | `trex_npz_scaled` | The same export from before TRex recorded that factor, with the factor supplied | `trex_v2` |
 | `trex_npz_cm` | The same export where the factor is not recoverable, kept in centimeters | `mosaic_cm_v1` |
 | `sleap_analysis_h5` | SLEAP HDF5 from `sleap-convert --format analysis` | `mosaic_v1` |
+| `sleap_slp` | A [SLEAP labels file](#sleap-labels-files) (`.slp`), read through `sleap-io` | `mosaic_v1` |
 | `deeplabcut` | DeepLabCut `.csv` / `.h5`, single- and multi-animal — and Lightning Pose, which writes the same shape | `mosaic_v1` |
 | `ultralytics_tracks` | Ultralytics tracker predictions parquet | `mosaic_v1` |
 | `calms21_npy` | CalMS21 `.npy` arrays, when [you trust the files](#files-mosaic-will-not-unpickle) | `mosaic_v1` |
@@ -141,6 +142,28 @@ same source searches the sequence that the path named, and
   above, repeats across batches and days and is refused. Take the sequence from
   more of the path. [The scan](../../dataset.md#add-sources-and-scan) lists the
   other remedies and the formats the check skips.
+
+## SLEAP labels files
+
+`sleap_slp` reads a SLEAP labels file (`.slp`) of one video and one skeleton. It needs
+the `sleap-io` extra (`pip install "mosaic-behavior[sleap-io]"`), which `all` leaves
+out. Index the files with `--patterns '*.slp'`.
+
+- **Ids.** Each track of the file is one `id`, its index in the file's track list, and
+  its name is written in a `track_name` column. An instance without a track refuses the
+  conversion unless `untracked` is `"drop"`.
+- **Instances.** Where a track has a user instance and a predicted one on a frame,
+  `instances` chooses: `"user"` (the default), `"predicted"` or `"refuse"`.
+- **Keypoints.** Unset, `keypoints` writes the skeleton's nodes in order. A list writes
+  those names in that order, with NaN for a node the skeleton lacks, and `aliases`
+  renames nodes of the file before the selection. Both are part of the variant's
+  identity, and a variant records names only through `keypoints`. `X` and `Y` are the
+  mean of the written keypoints.
+- **Frame rate.** The rate is `fps`, else the value that the file's provenance holds
+  under `rate_key`, else the entry's measured media rate, else `fallback_fps`.
+- **Frames.** `frame` is the labeled frame's index, and `keep_empty_frames` works as it
+  does for `sleap_analysis_h5`. The file's frame count is its highest labeled frame
+  plus one.
 
 ## The frame rate of an imported table
 
