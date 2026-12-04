@@ -55,6 +55,11 @@ def test_an_environment_without_sleap_io_is_reported(
 ) -> None:
     imports = tmp_path / "stub"
     imports.mkdir()
+    # Shadows any sleap_io installed in the test's own environment.
+    _ = (imports / "sleap_io.py").write_text(
+        "raise ModuleNotFoundError(\"No module named 'sleap_io'\", name='sleap_io')\n",
+        encoding="utf-8",
+    )
     _ = install_fake_tool_python(
         monkeypatch, SLEAP_ENV, tmp_path / "bin", imports=imports
     )
