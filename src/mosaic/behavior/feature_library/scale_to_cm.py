@@ -61,6 +61,7 @@ from mosaic.core.pipeline.types import (
 from mosaic.core.pipeline.feature_levels import EmitsLevel
 from mosaic.core.params import Declared, Params
 
+from .media_scale import entry_cm_per_pixel
 from .registry import register_feature
 
 if TYPE_CHECKING:
@@ -298,61 +299,6 @@ class ScaleToCm:
                 )
             return float(p.cm_per_pixel)
 
-        group, sequence = self._entry(df)
-        if self._ds is None:
-            raise ValueError(
-                f"{self.name} reads the scale from the dataset's media index and was "
-                "not bound to a dataset. Run it through run_feature, or pass "
-                "cm_per_pixel= explicitly."
-            )
-        scale = self._ds.media_calibration(
-            group, sequence, camera=_consumed_camera(self._ds, (group, sequence))
+        return entry_cm_per_pixel(
+            self._ds, df, feature=self.name, override="cm_per_pixel="
         )
-        if scale is None:
-            raise ValueError(
-                f"{self.name}: sequence ({group!r}, {sequence!r}) has no recorded "
-                "cm_per_pixel, so there is no way to say how far a pixel is. Record "
-                "one with Dataset.set_media_calibration(...), or pass cm_per_pixel= "
-                "to state it for this run. It is not assumed to be 1.0: that is a "
-                "scale, not an absence."
-            )
-        return scale
-
-    def _entry(self, df: pd.DataFrame) -> tuple[str, str]:
-        """The single ``(group, sequence)`` this frame covers."""
-        names = set(str(name) for name in df.columns)
-        if not {C.group_col, C.seq_col} <= names:
-            raise ValueError(
-                f"{self.name} needs {C.group_col!r} and {C.seq_col!r} to find this "
-                "sequence's calibration, and this table carries neither."
-            )
-        groups = {str(value) for value in df[C.group_col].unique()}
-        sequences = {str(value) for value in df[C.seq_col].unique()}
-        if len(groups) != 1 or len(sequences) != 1:
-            raise ValueError(
-                f"{self.name} expects one sequence per call, and got "
-                f"{sorted(groups)} x {sorted(sequences)}. A calibration is "
-                "per-recording, so a frame spanning several has no single scale."
-            )
-        return next(iter(groups)), next(iter(sequences))
-
-
-def _consumed_camera(ds: Dataset, entry: tuple[str, str]) -> str | None:
-    """Return the camera of *entry* that a tracker reads, ``None`` without one.
-
-    An entry whose media does not resolve has none, and ``None`` reads every
-    camera's scale, which must then agree.
-    """
-    from mosaic.core.pipeline.consumed_camera import (
-        consumed_cameras,
-        first_cameras,
-        resolve_entry_media,
-    )
-
-    consumed = first_cameras(
-        consumed_cameras(
-            "scale-to-cm", resolve_entry_media(ds, [entry]), report_skipped=False
-        )
-    )
-    media = consumed.get(entry)
-    return None if media is None or isinstance(media, Exception) else media.camera

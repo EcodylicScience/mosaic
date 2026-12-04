@@ -16,6 +16,14 @@ The weights come from the Hugging Face repository ``Neuroethology/HiDRA``, one
 directory per revision under ``models_root``. Probabilities differ between
 revisions, so the revision is part of the run identity. The feature never downloads
 weights. A missing revision is refused with the command that fetches it. See NOTICE.
+
+An explicit ``pix_per_cm`` is hashed, so two scales passed that way are two
+addressable results. Unset, each entry's scale is read from the media row of its
+video, and that scale enters neither the run identifier nor the composition that
+the cache compares. After
+:meth:`~mosaic.core.dataset.Dataset.set_media_calibration` changes it, a finished
+run keeps serving its earlier output until the run is overwritten or the scale is
+passed as ``pix_per_cm``.
 """
 
 from __future__ import annotations
@@ -28,7 +36,7 @@ import tempfile
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, ClassVar, Final, Literal, Self, final
+from typing import TYPE_CHECKING, Annotated, ClassVar, Final, Literal, Self, final
 
 import numpy as np
 import pandas as pd
@@ -75,7 +83,12 @@ from mosaic.optional_dependency import Prerequisite
 from mosaic.user_paths import user_path
 
 from .helpers import with_source_time
+from .media_scale import entry_cm_per_pixel
 from .registry import register_feature
+
+if TYPE_CHECKING:
+    from mosaic.core.dataset import Dataset
+    from mosaic.core.pipeline._utils import ResolvedScope
 
 logger = logging.getLogger(__name__)
 
@@ -251,8 +264,11 @@ _HEADS_DESCRIPTION = (
     "actions are chosen."
 )
 _PIX_PER_CM_DESCRIPTION = (
-    "Pixels per centimeter of the tracks. HiDRA computes in centimeters, and a wrong "
-    "scale lowers every head's accuracy."
+    "Pixels per centimeter of the tracks, applied to every entry. HiDRA computes in "
+    "centimeters, and a wrong scale lowers every head's accuracy. Unset, each entry's "
+    "scale is the reciprocal of its media's cm_per_pixel, and an entry with none "
+    "fails. Unset is refused for tracks already in centimeters or read from another "
+    "feature: state the scale, 1 for centimeters."
 )
 _MIN_CONFIDENCE_DESCRIPTION = (
     "A keypoint whose confidence column is below this value is sent as unobserved. "
@@ -483,7 +499,7 @@ class HidraFeature:
 
     category = "per-frame"
     name = "hidra"
-    version = "0.3"
+    version = "0.4"
     parallelizable = False
     scope_dependent = False
     relates: RelatesLevel = "arena-aware"
@@ -559,8 +575,18 @@ class HidraFeature:
         self.inputs = inputs
         self.params = self.Params.from_overrides(params)
         self.cancel_token: CancelToken | None = None
+        self._ds: Dataset | None = None
+        self._scope: ResolvedScope | None = None
         self._run_root: Path | None = None
         self._provenance: str | None = None
+
+    def bind_dataset(self, ds: Dataset) -> None:
+        """Called by ``run_feature`` before any apply, and in each worker."""
+        self._ds = ds
+
+    def set_scope(self, scope: ResolvedScope) -> None:
+        """Called by ``run_feature``, with the spaces of the tracks it reads."""
+        self._scope = scope
 
     def load_state(
         self,
@@ -585,8 +611,7 @@ class HidraFeature:
             raise HidraInputError(
                 "[hidra] keypoint_map is empty. Map keypoint names to HiDRA bodyparts."
             )
-        if p.pix_per_cm is None:
-            raise HidraInputError("[hidra] set pix_per_cm, the tracks' pixel scale.")
+        pix_per_cm = self._pix_per_cm(df)
         configs = list(p.configs) if p.configs else list(ALL_CONFIGS)
         models = weights_dir(p.models_root, p.weights_revision)
         absent = missing_weight_files(models, configs)
@@ -620,7 +645,7 @@ class HidraFeature:
             pd.DataFrame(
                 {
                     "file": files,
-                    "pix_per_cm": [p.pix_per_cm] * len(files),
+                    "pix_per_cm": [pix_per_cm] * len(files),
                     "fps": [fps] * len(files),
                 }
             ).to_csv(staged / "metadata.csv", index=False)
@@ -644,6 +669,42 @@ class HidraFeature:
         return with_source_time(
             self._pair_rows(df, order_col, scenes, first_frame, sequence, predicted), df
         )
+
+    def _pix_per_cm(self, df: pd.DataFrame) -> float:
+        """The scale of this entry: the param when set, else its media calibration.
+
+        Raises:
+            HidraInputError: If the param is unset and the tracks are in
+                centimeters or come from another feature, whose unit is not
+                recorded, either of which a media scale could convert twice, or
+                the entry's media records no ``cm_per_pixel``, or the feature is
+                not bound to a dataset.
+        """
+        if self.params.pix_per_cm is not None:
+            return self.params.pix_per_cm
+        if self._scope is not None:
+            if "plane_cm" in self._scope.track_spaces:
+                message = (
+                    "[hidra] the tracks are in centimeters, and an unset pix_per_cm "
+                    "would convert them by the media scale again. Set pix_per_cm=1 "
+                    "for tracks already in centimeters."
+                )
+                raise HidraInputError(message)
+            if self._scope.feature_inputs:
+                message = (
+                    "[hidra] the tracks come from another feature, whose output "
+                    "records no unit: scale-to-cm converts it to centimeters. An "
+                    "unset pix_per_cm is the media scale of pixels, so state "
+                    "pix_per_cm (1 for tracks in centimeters)."
+                )
+                raise HidraInputError(message)
+        try:
+            cm_per_pixel = entry_cm_per_pixel(
+                self._ds, df, feature=self.name, override="pix_per_cm="
+            )
+        except ValueError as error:
+            raise HidraInputError(str(error)) from error
+        return 1.0 / cm_per_pixel
 
     def _predict_argv(self) -> list[str]:
         """The argv prefix that launches ``hidra-predict`` where this run placed it."""

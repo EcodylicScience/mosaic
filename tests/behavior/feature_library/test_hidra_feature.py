@@ -33,8 +33,11 @@ from mosaic.behavior.feature_library.hidra_feature import (
     read_hidra_provenance,
     run_hidra_predict,
 )
+from mosaic.core.dataset import Dataset
+from mosaic.core.entry import make_entry_key
+from mosaic.core.pipeline._utils import ResolvedScope
 from mosaic.core.pipeline.job import CancelToken
-from mosaic.core.pipeline.run import run_feature
+from mosaic.core.pipeline.run import AllEntriesFailed, run_feature
 from tests.helpers import (
     add_tracks_variant,
     isolate_tool_location,
@@ -43,6 +46,7 @@ from tests.helpers import (
     result_outputs,
     result_run_root,
     track_table,
+    write_media_index,
 )
 
 _VARIANT: Final = "convert-test.0.1-aaaaaaaaaa"
@@ -275,6 +279,170 @@ def test_a_keypoint_left_out_of_the_map_is_not_sent(
     _ = HidraFeature(params=params).apply(_entry(2))
 
     assert sorted(fake.staged[0]["bodypart"].unique()) == ["nose", "tail_base"]
+
+
+# --- the scale --------------------------------------------------------------
+
+
+def _calibrated_dataset(
+    tmp_path: Path,
+    scales: dict[str, float | None],
+    *,
+    std_format: str = "mosaic_v1",
+) -> Dataset:
+    """A dataset whose entries ``scales`` names, each with its media calibration."""
+    dataset = make_dataset(tmp_path / "dataset")
+    sequences = list(scales)
+    write_media_index(dataset, sequences)
+    add_tracks_variant(
+        dataset,
+        _VARIANT,
+        *sequences,
+        n_rows=20,
+        keypoints=3,
+        std_format=std_format,
+    )
+    for sequence, scale in scales.items():
+        if scale is not None:
+            _ = dataset.set_media_calibration(scale, sequence=sequence)
+    return dataset
+
+
+def test_an_unset_scale_is_the_reciprocal_of_each_entrys_media_calibration(
+    tmp_path: Path, fake: _FakePredict, placement: dict[str, object]
+) -> None:
+    dataset = _calibrated_dataset(tmp_path, {"s1": 0.05, "s2": 0.1})
+
+    result = run_feature(
+        dataset, HidraFeature(params=_params(placement, pix_per_cm=None))
+    )
+
+    assert result.failed_entries == ()
+    scales = [metadata["pix_per_cm"].tolist() for metadata in fake.metadata]
+    assert scales == [[pytest.approx(20.0)], [pytest.approx(10.0)]]
+
+
+def test_a_set_scale_applies_to_every_entry_whatever_the_media_records(
+    tmp_path: Path, fake: _FakePredict, placement: dict[str, object]
+) -> None:
+    dataset = _calibrated_dataset(tmp_path, {"s1": 0.05, "s2": 0.1})
+
+    result = run_feature(
+        dataset, HidraFeature(params=_params(placement, pix_per_cm=16.0))
+    )
+
+    assert result.failed_entries == ()
+    assert [metadata["pix_per_cm"].tolist() for metadata in fake.metadata] == [
+        [16.0],
+        [16.0],
+    ]
+
+
+def test_an_uncalibrated_entry_is_the_one_that_fails(
+    tmp_path: Path, fake: _FakePredict, placement: dict[str, object]
+) -> None:
+    dataset = _calibrated_dataset(tmp_path, {"s1": 0.05, "s2": None})
+
+    result = run_feature(
+        dataset, HidraFeature(params=_params(placement, pix_per_cm=None))
+    )
+
+    assert result.failed_entries == (make_entry_key("", "s2"),)
+    assert sorted(result_outputs(dataset, result)) == ["s1"]
+    assert len(fake.metadata) == 1
+
+
+def test_an_uncalibrated_entry_is_refused_with_the_way_to_calibrate_it(
+    tmp_path: Path, fake: _FakePredict, placement: dict[str, object]
+) -> None:
+    dataset = _calibrated_dataset(tmp_path, {"s1": None})
+    feature = HidraFeature(params=_params(placement, pix_per_cm=None))
+    feature.bind_dataset(dataset)
+    entry = _entry(2)
+    entry["sequence"] = "s1"
+    entry["group"] = ""
+
+    with pytest.raises(HidraInputError, match="set_media_calibration.*pix_per_cm="):
+        _ = feature.apply(entry)
+
+
+def test_an_unset_scale_refuses_tracks_already_in_centimeters(
+    tmp_path: Path, fake: _FakePredict, placement: dict[str, object]
+) -> None:
+    dataset = _calibrated_dataset(
+        tmp_path, {"s1": 0.05, "s2": 0.05}, std_format="trex_v1"
+    )
+
+    with pytest.raises(AllEntriesFailed):
+        _ = run_feature(
+            dataset, HidraFeature(params=_params(placement, pix_per_cm=None))
+        )
+
+    assert fake.metadata == []
+
+
+def test_the_refusal_of_centimeter_tracks_names_the_scale_to_state(
+    tmp_path: Path, fake: _FakePredict, placement: dict[str, object]
+) -> None:
+    dataset = _calibrated_dataset(tmp_path, {"s1": 0.05})
+    feature = HidraFeature(params=_params(placement, pix_per_cm=None))
+    feature.bind_dataset(dataset)
+    feature.set_scope(ResolvedScope(track_spaces=frozenset({"plane_cm"})))
+    entry = _entry(2)
+    entry["sequence"] = "s1"
+    entry["group"] = ""
+
+    with pytest.raises(HidraInputError, match="centimeters.*pix_per_cm=1"):
+        _ = feature.apply(entry)
+
+
+def test_an_unset_scale_refuses_tracks_read_from_another_feature(
+    tmp_path: Path, fake: _FakePredict, placement: dict[str, object]
+) -> None:
+    """Another feature's output records no unit, and ``scale-to-cm`` converts it."""
+    dataset = _calibrated_dataset(tmp_path, {"s1": 0.05})
+    feature = HidraFeature(params=_params(placement, pix_per_cm=None))
+    feature.bind_dataset(dataset)
+    feature.set_scope(ResolvedScope(feature_inputs=(("scale-to-cm", "0.1-abc"),)))
+    entry = _entry(2)
+    entry["sequence"] = "s1"
+    entry["group"] = ""
+
+    with pytest.raises(HidraInputError, match="another feature.*pix_per_cm"):
+        _ = feature.apply(entry)
+
+
+def test_a_stated_scale_of_one_runs_on_tracks_in_centimeters(
+    tmp_path: Path, fake: _FakePredict, placement: dict[str, object]
+) -> None:
+    dataset = _calibrated_dataset(
+        tmp_path, {"s1": 0.05, "s2": 0.05}, std_format="trex_v1"
+    )
+
+    result = run_feature(
+        dataset, HidraFeature(params=_params(placement, pix_per_cm=1.0))
+    )
+
+    assert result.failed_entries == ()
+    assert [metadata["pix_per_cm"].tolist() for metadata in fake.metadata] == [
+        [1.0],
+        [1.0],
+    ]
+
+
+def test_a_set_scale_and_the_media_scale_are_two_run_ids(
+    tmp_path: Path, fake: _FakePredict, placement: dict[str, object]
+) -> None:
+    dataset = _calibrated_dataset(tmp_path, {"s1": 0.05, "s2": 0.05})
+
+    from_media = run_feature(
+        dataset, HidraFeature(params=_params(placement, pix_per_cm=None))
+    )
+    stated = run_feature(
+        dataset, HidraFeature(params=_params(placement, pix_per_cm=20.0))
+    )
+
+    assert from_media.run_id != stated.run_id
 
 
 # --- the values --------------------------------------------------------------
@@ -514,12 +682,17 @@ def test_two_keypoints_on_one_bodypart_are_refused_at_construction(
         )
 
 
-def test_without_heads_or_a_scale_apply_is_refused(
+def test_without_heads_apply_is_refused(
     fake: _FakePredict, placement: dict[str, object]
 ) -> None:
     with pytest.raises(HidraInputError, match="at least one head"):
         _ = HidraFeature(params=_params(placement, heads=[])).apply(_entry(2))
-    with pytest.raises(HidraInputError, match="pix_per_cm"):
+
+
+def test_an_unset_scale_without_a_dataset_is_refused(
+    fake: _FakePredict, placement: dict[str, object]
+) -> None:
+    with pytest.raises(HidraInputError, match="not bound to a dataset.*pix_per_cm="):
         _ = HidraFeature(params=_params(placement, pix_per_cm=None)).apply(_entry(2))
 
 

@@ -879,7 +879,8 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   (https://ecodylicscience.github.io/mosaic/guides/analysis/classifier-feral/).
 - `hidra` runs HiDRA's pretrained mouse heads without labels (Linux; `hidra-predict` in
   its own environment, located by `MOSAIC_HIDRA_BIN`; weights fetched once). It needs
-  `keypoint_map`, `heads` and `pix_per_cm`, takes two to four mice per arena and one frame
+  `keypoint_map` and `heads`, and a scale: `pix_per_cm`, or each entry's media
+  calibration when it is unset. It takes two to four mice per arena and one frame
   rate, and writes `prob_<action>__<lab>` and `call_<action>__<lab>` per ordered pair
   (https://ecodylicscience.github.io/mosaic/guides/analysis/hidra/).
 - Per-keypoint movement in the body frame comes from `keypoint-kinematics` with

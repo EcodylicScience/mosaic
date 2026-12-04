@@ -44,6 +44,26 @@ added, and one extra.
 - `mosaic.core.track_library.sleap_slp.frame_count` is public, as the one count of a
   labels file's frames.
 
+## Unreleased: the `hidra` scale from the media
+
+`hidra` is at version `0.4`, so the version segment of each of its run ids moves,
+and the digest does not. Its `pix_per_cm` field keeps its type and its default.
+
+- A set `pix_per_cm` applies to every entry, as before.
+- Unset, each entry's scale is the reciprocal of the `cm_per_pixel` that its media
+  records (`Dataset.media_calibration`, the camera a tracker reads). An entry that
+  records none fails, and the other entries run. Unset, the run id records that the
+  scale comes from the media, and not the scale: a recalibration serves the earlier
+  output until the run is overwritten or `pix_per_cm` is stated, as for `scale-to-cm`.
+- Unset is refused when the tracks are in centimeters (`plane_cm`, as `trex_v1` and
+  `mosaic_cm_v1`) or are read from another feature's output, whose unit is not
+  recorded and may be `scale-to-cm`'s. The media scale would convert them again. State
+  `pix_per_cm` for those, `1` for centimeters. The refusal changes no output of an
+  accepted input.
+- `scale-to-cm` and `hidra` read the calibration of an entry through one function,
+  `entry_cm_per_pixel` (`behavior/feature_library/media_scale.py`). `scale-to-cm` is
+  unchanged.
+
 ## 0.28.0: run tables, Tracktor rows and carried columns, and the idTracker MATLAB and 3D workflow HDF5 formats
 
 ### The 3D workflow's HDF5

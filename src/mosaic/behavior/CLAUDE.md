@@ -62,9 +62,10 @@ own environments.
   (`global-kmeans`, `xgboost`, `arhmm`, `kpms`, `vame`, `feral`, the identity models).
   `docs/reference/features.md` lists every registered feature.
 - **A choice a converter could make is a feature, and its parameters enter the run
-  id.** `heading` derives `ANGLE` under a chosen `method`. `scale-to-cm` hashes an
-  explicit `cm_per_pixel` but not the scale it reads from the media index, and its
-  module docstring says what a recalibration then serves.
+  id.** `heading` derives `ANGLE` under a chosen `method`. `scale-to-cm` and
+  `hidra` hash an explicit scale (`cm_per_pixel`, `pix_per_cm`) but not the scale
+  they read from the media index, and each module docstring says what a
+  recalibration then serves.
 
 ## Relating individuals
 
