@@ -1181,10 +1181,16 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
 - A SLEAP labels file's behavior bouts convert with `convert-labels`
   (`source_format: "sleap_slp_events"`, kind `behavior`, `pip install
   "mosaic-behavior[sleap-io]"`). `classes` names the behaviors (ids 1 to K, 0 is
-  `none`) or unions of them, and `directed` is `"pair"` or `"self"`. Where `scored_key`
+  `none`) or unions of them, and `directed` is `"pair"` or `"self"`. A union that sets
+  `"absent": "allow"` converts files that lack some of its members, which then have no
+  bouts there, so one recipe covers recordings that each annotate a subset; a scored
+  union of which the file holds no member is still refused. Where `scored_key`
   names the provenance key that lists the annotated `agent,target,action` triplets, a
   row is labeled only when every class is scored on it, and every other row is
-  unlabeled (`-1`) and read by no fit or score
+  unlabeled (`-1`) and read by no fit or score. `events_key` reads the bouts from a
+  provenance list of `[agent, target, action, start_frame, stop_frame]` rows (stop
+  exclusive) in place of the file's events, and `missing_events: "events"` reads a file
+  that lacks that key from its own events
   (https://ecodylicscience.github.io/mosaic/guides/analysis/import-labels/#sleap-labels-files).
 - To score predictions made outside mosaic, or one annotator against another, convert a
   per-frame file with `convert-labels` (`source_format: "predictions_table"`, kind

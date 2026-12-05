@@ -41,6 +41,24 @@ added, and one extra.
   member is scored on any row, and the conversion refuses a scored class whose member
   is none of the file's event types, which catches a misspelled member of a union. A
   class that the file scores on no row converts with no labeled row.
+- `sleap_slp_events` takes `absent` on a class (`"refuse"` by default, or `"allow"`).
+  Set to `"allow"`, a member that is none of the file's event types has no bouts in that
+  file instead of refusing it, so one union converts recordings that each annotate a
+  subset of the behaviors. A scored class of which the file holds no member is refused
+  either way, which keeps a misspelled union caught. At its default `absent` leaves the
+  class out of the identity, so the version stays `0.1`. Set, it joins the variant
+  identity.
+- `DeclaredModel.drop_at_default` moves up from `Params`, so a nested model leaves a
+  field at its default out of its identity too. `Params` keeps the method.
+- `sleap_slp_events` takes `events_key`, the provenance key whose rows
+  `[agent, target, action, start_frame, stop_frame]` are the bouts in place of the
+  file's events, with an exclusive stop frame. Unset, the conversion and its
+  identity are those of the version without the field, so the version stays `0.1`.
+  Set, it joins the variant identity. The other parameters and the refusals apply to
+  these bouts as to the events. `missing_events` (`"refuse"` by default, or `"events"`)
+  chooses what a file that lacks the key does: refuse, or take its bouts from its own
+  events. A malformed key is refused either way, and `missing_events` without
+  `events_key` is refused. Unset or at its default it leaves the identity as it was.
 - `mosaic.core.track_library.sleap_slp.frame_count` is public, as the one count of a
   labels file's frames.
 

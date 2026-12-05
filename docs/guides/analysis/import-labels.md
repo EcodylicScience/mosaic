@@ -121,9 +121,11 @@ mosaic convert-labels -m dataset.yaml --kind behavior --source-format sleap_slp_
 
 | Parameter | Does |
 | --- | --- |
-| `classes` | The behaviors, which take the ids 1 to K in this order, and 0 is `none`. A plain name is the event type of that name. `{"name": "sniffall", "members": ["sniff", "sniffface"]}` is a union that any member's bout covers. At least one |
+| `classes` | The behaviors, which take the ids 1 to K in this order, and 0 is `none`. A plain name is the event type of that name. `{"name": "sniffall", "members": ["sniff", "sniffface"]}` is a union that any member's bout covers. A union may set `"absent": "allow"` for the files that lack some of its members ([below](#absent-members)). At least one |
 | `directed` | `"pair"` labels each directed pair of tracks, `(agent, target)`, and `"self"` each track alone. A bout of a listed type on the other kind of row refuses the conversion |
 | `scored_key` | The provenance key that lists the scored triplets. Unset scores every class on every row of every track |
+| `events_key` | The provenance key that lists the bouts, read in place of the file's events. Unset reads the file's events |
+| `missing_events` | With `events_key` set: `"refuse"` (the default) fails on a file whose provenance lacks the key, and `"events"` reads that file's bouts from its own events. Setting it without `events_key` is refused |
 | `overlap` | `"refuse"` (the default) fails where two classes cover one row on one frame and names the frames. `"priority"` keeps the class listed first |
 
 A file may annotate only some of its animals and behaviors. The key that `scored_key`
@@ -147,9 +149,60 @@ A self-directed action has the target `self`.
   any member is scored on any row, or on every row without `scored_key`. Every member of
   a scored class must be an event type of the file, so a misspelled member of a union is
   refused where a sibling is scored, and the message names the class and the member. A
-  scored type with no bout is an event type of the file and passes.
+  scored type with no bout is an event type of the file and passes. `"absent": "allow"`
+  relaxes this for one class ([absent members](#absent-members)).
 - **Not scored anywhere.** A class that the file scores on no row converts with no
   labeled row, so one head converts every video of a dataset.
+
+### Absent members
+
+Recordings that each annotate a different subset of related behaviors list only their
+own subset among the file's event types. One union over all of them would be refused
+on each file that lacks a member. Set `"absent": "allow"` on the class to convert them
+with one shared recipe:
+
+```json
+{"name": "sniffall", "members": ["sniff", "sniffbody", "sniffface"], "absent": "allow"}
+```
+
+On a file whose event types lack `sniffbody`, the member has no bouts. The class is
+otherwise unchanged: a row is scored when any member is scored on it, and a bout of any
+present member covers its frames. The file's event types stay the vocabulary, with
+`events_key` as with the file's events.
+
+A scored class of which the file holds **no** member is still refused, with the
+members named. That is the misspelled union that `"refuse"` catches, so a typo in every
+member does not turn the class into all negatives. A class that the file scores on no
+row converts as before, whatever it lists. The default, `"refuse"`, and a plain name
+are unchanged, and a recipe that never sets `absent` keeps its identity.
+
+### Bouts from the provenance
+
+A file may keep a second set of bouts in its provenance, such as the bouts as first
+annotated beside the corrected ones that it holds as events. `events_key` names that
+key, and the conversion reads those bouts in place of the file's events. The value is a
+list, or the text of a JSON or Python list, of rows `[agent, target, action,
+start_frame, stop_frame]`, such as `['mouse1', 'mouse2', 'sniff', 3, 958]`. The agent
+and the target are track names of the file, the target is `self` for a self-directed
+bout, and the action is an event type of the file. The stop frame is **exclusive**: the
+bout covers `start_frame` to `stop_frame - 1`, where the file's own events end on an
+inclusive frame.
+
+Every other parameter applies to these bouts as to the events: `classes` and their
+unions, `directed`, `scored_key`, `overlap`, and the refusals above, with the file and
+the key named in the message. The event types of the file stay the vocabulary, so a
+class lists the file's event types, not the actions that its rows happen to hold, and a
+scored class with no row under the key is all negative. The conversion refuses a missing
+key, a value that is no list of rows of 5 items, a row whose agent or target names no
+track of the file (`self` only as the target) or one track as both, an action that is no
+event type of the file, a frame that is not an integer, and a row that stops at or before
+its start.
+
+A conversion runs over every file of the format, and a release may carry the original
+bouts only on the files whose bouts were corrected. Set `"missing_events": "events"` to
+read a file that lacks the key from its own events, which are then its original bouts.
+Only an absent key falls back: a key that is present and malformed is refused, so a
+broken list is not hidden by the fallback.
 
 Each row of a pair feature then takes the class of its own direction, so
 `mouse1`'s approach to `mouse2` labels the rows focal on `mouse1` and leaves the rows

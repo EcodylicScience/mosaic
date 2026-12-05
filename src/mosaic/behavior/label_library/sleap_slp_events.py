@@ -27,10 +27,20 @@ on it, and a union is scored when any member is. The converter writes:
 
 A bout past the last labeled frame stops there.
 
+``events_key`` reads the bouts from the file's provenance instead. Its value lists
+one ``[agent, target, action, start_frame, stop_frame]`` row per bout: the tracks
+by name, ``self`` as the target of a self-directed bout, an event type, and a first
+frame and an exclusive stop frame. Both sources become the same bouts, so every rule
+above applies to either, and the event types that a class may list stay the file's
+own. A file that lacks the key is refused, or under ``missing_events="events"`` read
+from its own events.
+
 A class is scored in a file when any of its members is scored on any row. The
 conversion refuses a scored class that lists a member which is none of the file's
-event types, which is how a misspelled member of a union shows. A class that the
-file scores on no row converts with no labeled row.
+event types, which is how a misspelled member of a union shows. A class that sets
+``absent="allow"`` may list members that the file lacks, which then have no bouts in
+it, and the conversion still refuses a scored class of which the file holds no member.
+A class that the file scores on no row converts with no labeled row.
 """
 
 from __future__ import annotations
@@ -38,9 +48,10 @@ from __future__ import annotations
 import ast
 import json
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from itertools import permutations
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Final, Literal
+from typing import TYPE_CHECKING, Annotated, Final, Literal, Self, override
 
 import numpy as np
 import numpy.typing as npt
@@ -50,6 +61,7 @@ from pydantic import (
     TypeAdapter,
     ValidationError,
     field_validator,
+    model_validator,
 )
 
 from mosaic.core.helpers import UNLABELED
@@ -59,7 +71,7 @@ from mosaic.core.label_converter import (
     LabelEntry,
     entry_group,
 )
-from mosaic.core.params import Declared, DeclaredModel
+from mosaic.core.params import Declared, NestedParams
 from mosaic.core.track_library.sleap_slp import (
     frame_count,
     load_slp,
@@ -81,7 +93,7 @@ _SELF_TARGET: Final = "self"
 """The target that a scoring file gives a self-directed triplet."""
 
 _SHOWN_TEXT: Final = 80
-"""The most characters of a malformed scored item that a refusal quotes."""
+"""The most characters of a provenance item that a refusal quotes."""
 
 _SHOWN_RANGES: Final = 8
 """The most runs of frames that a refusal lists before it ends in an ellipsis."""
@@ -96,6 +108,11 @@ Row = tuple[int, int]
 
 _ITEMS: Final = TypeAdapter(list[object])
 
+_ROW_ITEMS: Final = TypeAdapter(tuple[object, ...])
+
+_BOUT_ROW_LENGTH: Final = 5
+"""The items of a provenance bout row: agent, target, action, start and stop frame."""
+
 _NAME_DESCRIPTION = (
     "The class name, which is recorded as the label's name. A class named by a "
     "plain string is the event type of that name."
@@ -105,8 +122,18 @@ _MEMBERS_DESCRIPTION = (
     "The event types that the class covers. A bout of any member is a bout of the "
     "class, and the class is scored on a row when any member is. A file that scores "
     "the class, with any member scored on any row (every row without scored_key), "
-    "must list every member among its event types, or the conversion refuses. A "
-    "file that scores no member labels no row of the class."
+    "must list every member among its event types, or the conversion refuses, "
+    "unless the class sets absent to allow. A file that scores no member labels no "
+    "row of the class."
+)
+
+_ABSENT_DESCRIPTION = (
+    "What to do with a member that is none of the file's event types, where the "
+    "file scores the class: 'refuse' fails the conversion, which catches a "
+    "misspelled member, and 'allow' gives that member no bouts in the file, so a "
+    "union can list the behaviors of recordings that each annotate a subset. The "
+    "class stays scored when any member is scored. A scored class of which the "
+    "file holds no member is refused either way."
 )
 
 _CLASSES_DESCRIPTION = (
@@ -129,6 +156,23 @@ _SCORED_KEY_DESCRIPTION = (
     "track."
 )
 
+_EVENTS_KEY_DESCRIPTION = (
+    "The provenance key of the file that lists its bouts, in place of the file's "
+    "events, as a list or as the text of a JSON or Python list. Each item is a row "
+    "[agent, target, action, start_frame, stop_frame]: the agent and the target are "
+    "track names of the file, the target is 'self' for a self-directed bout, the "
+    "action is an event type of the file, and the stop frame is exclusive. Every "
+    "other parameter applies to these bouts as to the file's events. Unset reads "
+    "the file's events."
+)
+
+_MISSING_EVENTS_DESCRIPTION = (
+    "What to do with a file whose provenance lacks the events_key key: 'refuse' "
+    "fails the conversion, and 'events' reads that file's bouts from its own "
+    "events. A key that is present but malformed is refused either way. Only "
+    "meaningful with events_key set."
+)
+
 _OVERLAP_DESCRIPTION = (
     "What to do where two classes cover one row on one frame: 'refuse' fails the "
     "conversion and names the frames, and 'priority' keeps the class listed first."
@@ -140,7 +184,7 @@ def _plain_name_is_its_own_event_type(value: object) -> object:
     return {"name": value, "members": [value]} if isinstance(value, str) else value
 
 
-class EventClass(DeclaredModel):
+class EventClass(NestedParams):
     """One class of the labels: a name and the event types it covers."""
 
     name: Annotated[str, Field(min_length=1), Declared(_NAME_DESCRIPTION)]
@@ -149,6 +193,9 @@ class EventClass(DeclaredModel):
         Field(min_length=1),
         Declared(_MEMBERS_DESCRIPTION),
     ]
+    absent: Annotated[Literal["refuse", "allow"], Declared(_ABSENT_DESCRIPTION)] = (
+        "refuse"
+    )
 
     @field_validator("members")
     @classmethod
@@ -158,6 +205,15 @@ class EventClass(DeclaredModel):
             msg = f"members lists {twice} more than once"
             raise ValueError(msg)
         return members
+
+    @override
+    def identity_dump(self) -> dict[str, object]:
+        """The hashed class, with ``absent`` left out while it holds its default.
+
+        A class that refuses an absent member has the identity it had before the
+        field existed.
+        """
+        return self.drop_at_default(super().identity_dump(), ("absent",))
 
 
 class SleapSlpEventsParams(LabelConvertParams):
@@ -175,6 +231,12 @@ class SleapSlpEventsParams(LabelConvertParams):
     scored_key: Annotated[
         str | None, Field(min_length=1), Declared(_SCORED_KEY_DESCRIPTION)
     ] = None
+    events_key: Annotated[
+        str | None, Field(min_length=1), Declared(_EVENTS_KEY_DESCRIPTION)
+    ] = None
+    missing_events: Annotated[
+        Literal["refuse", "events"], Declared(_MISSING_EVENTS_DESCRIPTION)
+    ] = "refuse"
     overlap: Annotated[
         Literal["refuse", "priority"], Declared(_OVERLAP_DESCRIPTION)
     ] = "refuse"
@@ -191,6 +253,37 @@ class SleapSlpEventsParams(LabelConvertParams):
             msg = f"the class name {NONE_CLASS!r} is class 0, which no bout takes"
             raise ValueError(msg)
         return classes
+
+    @model_validator(mode="after")
+    def _missing_events_needs_a_key(self) -> Self:
+        """Refuse a ``missing_events`` that has no ``events_key`` to apply to.
+
+        Raises:
+            ValueError: ``missing_events`` is not ``"refuse"`` while ``events_key``
+                is unset, where it has no effect.
+        """
+        if self.events_key is None and self.missing_events != "refuse":
+            msg = (
+                f"missing_events={self.missing_events!r} has no effect without "
+                "events_key, which names the provenance key it applies to"
+            )
+            raise ValueError(msg)
+        return self
+
+    @override
+    def identity_dump(self) -> dict[str, object]:
+        """The hashed params, with ``events_key`` and ``missing_events`` left out
+        while they hold their defaults, and each class dumped through its own
+        :meth:`EventClass.identity_dump`.
+
+        A conversion that reads the file's events and refuses an absent member has
+        the identity it had before the fields existed.
+        """
+        dumped = self.drop_at_default(
+            super().identity_dump(), ("events_key", "missing_events")
+        )
+        dumped["classes"] = [spec.identity_dump() for spec in self.classes]
+        return dumped
 
 
 def _frame_runs(mask: npt.NDArray[np.bool_]) -> str:
@@ -222,13 +315,23 @@ def _list_from_text(text: str) -> object:
     return None
 
 
-def _triplet_list(path: Path, key: str, value: object) -> list[object]:
-    """The items of the scored value *value*, a list or the text of one.
+def _provenance_list(path: Path, key: str, labels: Labels, param: str) -> list[object]:
+    """The items of the provenance value at *key*, a list or the text of one.
+
+    Args:
+        path: The labels file, named in a refusal.
+        key: The provenance key that the parameter *param* names.
+        labels: The loaded file.
+        param: The parameter that names *key*.
 
     Raises:
-        ValueError: The value is neither a list nor the text of a JSON or Python
-            list.
+        ValueError: The provenance lacks *key*, or its value is neither a list nor
+            the text of a JSON or Python list.
     """
+    if key not in labels.provenance:
+        msg = f"{path}: the provenance has no key {key!r}, which {param} names"
+        raise ValueError(msg)
+    value: object = labels.provenance[key]
     parsed: object = _list_from_text(value) if isinstance(value, str) else value
     try:
         return _ITEMS.validate_python(parsed)
@@ -238,6 +341,26 @@ def _triplet_list(path: Path, key: str, value: object) -> list[object]:
             "JSON or Python list"
         )
         raise ValueError(msg) from None
+
+
+def _check_participants(
+    where: str, agent: str, target: str, ids: Mapping[str, int]
+) -> None:
+    """Refuse an agent or target that is no track of the file, or both the same.
+
+    The agent must be a track of the file, and the target a track or ``self``.
+
+    Raises:
+        ValueError: A name is no track of the file, or *agent* is *target*. The
+            message follows *where*.
+    """
+    for name, may_be_self in ((agent, False), (target, True)):
+        if name not in ids and not (may_be_self and name == _SELF_TARGET):
+            msg = f"{where} names the track {name!r}, which the file lacks"
+            raise ValueError(msg)
+    if target == agent:
+        msg = f"{where} has one track as both agent and target"
+        raise ValueError(msg)
 
 
 def _scored_actions(
@@ -253,34 +376,28 @@ def _scored_actions(
             ``agent,target,action`` triplets, or a triplet names a track that the
             file lacks or one track as both agent and target.
     """
-    if key not in labels.provenance:
-        msg = f"{path}: the provenance has no key {key!r}, which scored_key names"
-        raise ValueError(msg)
     scored: dict[Row, set[str]] = {}
-    for item in _triplet_list(path, key, labels.provenance[key]):
+    for item in _provenance_list(path, key, labels, "scored_key"):
         parts = item.split(",") if isinstance(item, str) else []
         if len(parts) != 3 or not all(parts):
             shown = repr(item)[:_SHOWN_TEXT] if isinstance(item, str) else type(item)
             msg = f"{path}: {shown} in {key!r} is not an agent,target,action triplet"
             raise ValueError(msg)
         agent, target, action = parts
-        for name, may_be_self in ((agent, False), (target, True)):
-            if name not in ids and not (may_be_self and name == _SELF_TARGET):
-                msg = (
-                    f"{path}: the triplet {item!r} in {key!r} names the track "
-                    f"{name!r}, which the file lacks"
-                )
-                raise ValueError(msg)
-        if target == agent:
-            msg = (
-                f"{path}: the triplet {item!r} in {key!r} has one track as both "
-                "agent and target"
-            )
-            raise ValueError(msg)
+        _check_participants(
+            f"{path}: the triplet {item!r} in {key!r}", agent, target, ids
+        )
         if (target == _SELF_TARGET) == (directed == "self"):
             row = (ids[agent], UNLABELED if directed == "self" else ids[target])
             scored.setdefault(row, set()).add(action)
     return scored
+
+
+def _event_type_names(labels: Labels) -> set[str]:
+    """The names of the file's event types, with those of its events."""
+    return {event_type.name for event_type in labels.event_types} | {
+        event.type.name for event in labels.events
+    }
 
 
 def _check_event_types(
@@ -294,30 +411,41 @@ def _check_event_types(
     A class is scored in the file when any of its members is scored on any row, or
     always when there is no scoring list. Every member of such a class must be an
     event type of the file, so that a misspelled member of a union does not turn its
-    bouts into negatives. The file's event types hold a scored type that has no
-    bout. A class with no scored member labels no row, whatever it lists.
+    bouts into negatives. A class that sets ``absent="allow"`` may lack some
+    members, which have no bouts, but must hold at least one, so that a class whose
+    members are all misspelled is still refused. The file's event types hold a
+    scored type that has no bout. A class with no scored member labels no row,
+    whatever it lists.
 
     Raises:
         ValueError: A class is scored in the file and lists a member that is none
-            of the file's event types.
+            of the file's event types, or sets ``absent="allow"`` and lists no
+            event type of the file.
     """
-    known = {event_type.name for event_type in labels.event_types} | {
-        event.type.name for event in labels.events
-    }
+    known = _event_type_names(labels)
     scored_actions: set[str] | None = None
     if scored is not None:
         scored_actions = {action for row in scored.values() for action in row}
     for spec in classes:
         if scored_actions is not None and scored_actions.isdisjoint(spec.members):
             continue
-        for member in spec.members:
-            if member not in known:
-                msg = (
-                    f"{path}: the class {spec.name!r} is scored in the file and "
-                    f"lists {member!r}, which is none of the file's event types "
-                    f"{sorted(known)}"
-                )
-                raise ValueError(msg)
+        lacking = [member for member in spec.members if member not in known]
+        if not lacking:
+            continue
+        if spec.absent == "refuse":
+            msg = (
+                f"{path}: the class {spec.name!r} is scored in the file and "
+                f"lists {lacking[0]!r}, which is none of the file's event types "
+                f"{sorted(known)}"
+            )
+            raise ValueError(msg)
+        if len(lacking) == len(spec.members):
+            msg = (
+                f"{path}: the class {spec.name!r} is scored in the file and "
+                f"lists {lacking}, none of which is one of the file's event types "
+                f"{sorted(known)}, though absent='allow' lets a member be missing"
+            )
+            raise ValueError(msg)
 
 
 def _labeled_rows(
@@ -339,36 +467,168 @@ def _labeled_rows(
     )
 
 
+@dataclass(frozen=True)
+class _Bout:
+    """One bout of a file, whichever of its events or its provenance it came from.
+
+    Attributes:
+        where: The bout as a refusal quotes it, led by the file.
+        action: The event type name.
+        subject: The name of the track that acts, ``None`` when none is named.
+        target: The name of the track acted on, ``None`` when none is named.
+        pair: Whether the bout is directed at another track.
+        first: The first frame, inclusive.
+        last: The last frame, inclusive.
+    """
+
+    where: str
+    action: str
+    subject: str | None
+    target: str | None
+    pair: bool
+    first: int
+    last: int
+
+
 def _span(event: Event) -> tuple[int, int]:
     """The first and last frame of *event*, both inclusive."""
     end = event.start_frame if event.end_frame is None else event.end_frame
     return event.start_frame, end
 
 
+def _track_name(named: object) -> str | None:
+    """The name of the track *named*, ``None`` when it is no track."""
+    from sleap_io.model.instance import Track
+
+    return named.name if isinstance(named, Track) else None
+
+
+def _file_bouts(path: Path, labels: Labels) -> list[_Bout]:
+    """The bouts of the file's own events."""
+    bouts: list[_Bout] = []
+    for event in labels.events:
+        first, last = _span(event)
+        action = event.type.name
+        bouts.append(
+            _Bout(
+                where=f"{path}: the event of type {action!r} at frames {first}-{last}",
+                action=action,
+                subject=_track_name(event.subject),
+                target=_track_name(event.target),
+                pair=event.target is not None,
+                first=first,
+                last=last,
+            )
+        )
+    return bouts
+
+
+def _frame_item(where: str, name: str, item: object) -> int:
+    """The frame in *item*, which must be an integer.
+
+    Raises:
+        ValueError: *item* is no integer.
+    """
+    if isinstance(item, int) and not isinstance(item, bool):
+        return item
+    msg = f"{where} has a {name} that is not an integer"
+    raise ValueError(msg)
+
+
+def _text_item(where: str, name: str, item: object) -> str:
+    """The text in *item*.
+
+    Raises:
+        ValueError: *item* is no text.
+    """
+    if isinstance(item, str):
+        return item
+    msg = f"{where} has a {name} that is not text"
+    raise ValueError(msg)
+
+
+def _bout_of_row(
+    path: Path, key: str, item: object, ids: Mapping[str, int], known: set[str]
+) -> _Bout:
+    """The bout that one provenance row holds.
+
+    Raises:
+        ValueError: The row is not ``[agent, target, action, start_frame,
+            stop_frame]``, a frame is no integer, a track is none of the file's or
+            is both agent and target, the stop frame is not past the start frame, or
+            the action is none of the file's event types.
+    """
+    where = f"{path}: the row {repr(item)[:_SHOWN_TEXT]} of {key!r}"
+    try:
+        items = _ROW_ITEMS.validate_python(item)
+    except ValidationError:
+        items = ()
+    if len(items) != _BOUT_ROW_LENGTH:
+        msg = (
+            f"{where} is not an [agent, target, action, start_frame, stop_frame] "
+            f"row of {_BOUT_ROW_LENGTH} items"
+        )
+        raise ValueError(msg)
+    agent = _text_item(where, "agent", items[0])
+    target = _text_item(where, "target", items[1])
+    action = _text_item(where, "action", items[2])
+    start = _frame_item(where, "start_frame", items[3])
+    stop = _frame_item(where, "stop_frame", items[4])
+    _check_participants(where, agent, target, ids)
+    if stop <= start:
+        msg = f"{where} stops at or before it starts, and its stop frame is exclusive"
+        raise ValueError(msg)
+    if action not in known:
+        msg = (
+            f"{where} names the action {action!r}, which is none of the file's "
+            f"event types {sorted(known)}"
+        )
+        raise ValueError(msg)
+    pair = target != _SELF_TARGET
+    return _Bout(
+        where=where,
+        action=action,
+        subject=agent,
+        target=target if pair else None,
+        pair=pair,
+        first=start,
+        last=stop - 1,
+    )
+
+
+def _provenance_bouts(
+    path: Path, key: str, labels: Labels, ids: Mapping[str, int]
+) -> list[_Bout]:
+    """The bouts that the provenance lists under *key*, each row checked.
+
+    Raises:
+        ValueError: The provenance lacks *key*, its value is no list, or a row is
+            malformed (:func:`_bout_of_row`).
+    """
+    known = _event_type_names(labels)
+    return [
+        _bout_of_row(path, key, item, ids, known)
+        for item in _provenance_list(path, key, labels, "events_key")
+    ]
+
+
 def _participant(
-    path: Path, event: Event, role: Literal["subject", "target"], ids: Mapping[str, int]
+    bout: _Bout, role: Literal["subject", "target"], ids: Mapping[str, int]
 ) -> int:
-    """The id of the track that *event* names as its *role*.
+    """The id of the track that *bout* names as its *role*.
 
     Raises:
         ValueError: The role holds no track of the file.
     """
-    from sleap_io.model.instance import Track
-
-    named: object = getattr(event, role)
-    if isinstance(named, Track) and named.name in ids:
-        return ids[named.name]
-    first, last = _span(event)
-    msg = (
-        f"{path}: the event of type {event.type.name!r} at frames {first}-{last} "
-        f"names no track of the file as its {role}"
-    )
+    name = bout.subject if role == "subject" else bout.target
+    if name is not None and name in ids:
+        return ids[name]
+    msg = f"{bout.where} names no track of the file as its {role}"
     raise ValueError(msg)
 
 
 def _bout_rows(
-    path: Path,
-    labels: Labels,
+    bouts: Sequence[_Bout],
     classes: Sequence[EventClass],
     rows: Sequence[Row],
     ids: Mapping[str, int],
@@ -390,31 +650,28 @@ def _bout_rows(
         for member in spec.members:
             classes_of.setdefault(member, []).append(position)
     covers = {row: np.zeros((len(classes), n_frames), dtype=bool) for row in rows}
-    for event in labels.events:
-        action = event.type.name
-        if action not in classes_of:
+    for bout in bouts:
+        if bout.action not in classes_of:
             continue
-        first, end = _span(event)
-        where = f"{path}: the event of type {action!r} at frames {first}-{end}"
-        subject = _participant(path, event, "subject", ids)
-        pair = event.target is not None
-        if pair and directed == "self":
-            msg = f"{where} is directed at another track, and directed is 'self'"
+        subject = _participant(bout, "subject", ids)
+        if bout.pair and directed == "self":
+            msg = f"{bout.where} is directed at another track, and directed is 'self'"
             raise ValueError(msg)
-        if not pair and directed == "pair":
-            msg = f"{where} is directed at no track, and directed is 'pair'"
+        if not bout.pair and directed == "pair":
+            msg = f"{bout.where} is directed at no track, and directed is 'pair'"
             raise ValueError(msg)
-        if first < 0:
-            msg = f"{where} starts before frame 0"
+        if bout.first < 0:
+            msg = f"{bout.where} starts before frame 0"
             raise ValueError(msg)
-        if end < first:
-            msg = f"{where} ends before it starts"
+        if bout.last < bout.first:
+            msg = f"{bout.where} ends before it starts"
             raise ValueError(msg)
-        row = (subject, _participant(path, event, "target", ids) if pair else UNLABELED)
+        target = _participant(bout, "target", ids) if bout.pair else UNLABELED
+        row = (subject, target)
         if row not in covers:
             continue
-        for position in classes_of[action]:
-            covers[row][position, first : min(end, n_frames - 1) + 1] = True
+        for position in classes_of[bout.action]:
+            covers[row][position, bout.first : min(bout.last, n_frames - 1) + 1] = True
     return covers
 
 
@@ -473,15 +730,17 @@ class SleapSlpEventsConverter(LabelConverter[SleapSlpEventsParams]):
 
         Args:
             src_path: The SLEAP labels file.
-            params: The classes, the kind of row and the scoring.
+            params: The classes, the kind of row, the scoring and the source of the
+                bouts.
             raw_row: The file's ``labels_raw/index.csv`` row, for its group and
                 sequence.
 
         Raises:
             MissingOptionalDependency: The ``sleap-io`` extra is not installed.
             ValueError: The file holds other than one video, a class lists an event
-                type that the file lacks where it is scored, ``scored_key`` is
-                absent from the provenance or its value is malformed, a bout of a
+                type that the file lacks where it is scored, the provenance lacks
+                ``scored_key``, or ``events_key`` unless ``missing_events`` is
+                ``"events"``, the value of either key is malformed, a bout of a
                 listed type names no track or is directed the other way than
                 ``directed``, or two classes overlap under ``overlap="refuse"``.
             UnsafeRawFileError: A member of the file is refused.
@@ -505,9 +764,16 @@ class SleapSlpEventsConverter(LabelConverter[SleapSlpEventsParams]):
             len(rows) * (len(params.classes) + _PAYLOAD_BYTES_PER_FRAME),
             "its frames, as masks and label arrays, take",
         )
-        covers = _bout_rows(
-            src_path, labels, params.classes, rows, ids, params.directed, n_frames
+        bouts = (
+            _file_bouts(src_path, labels)
+            if params.events_key is None
+            or (
+                params.missing_events == "events"
+                and params.events_key not in labels.provenance
+            )
+            else _provenance_bouts(src_path, params.events_key, labels, ids)
         )
+        covers = _bout_rows(bouts, params.classes, rows, ids, params.directed, n_frames)
         names = [spec.name for spec in params.classes]
         frames: list[npt.NDArray[np.int32]] = []
         classes: list[npt.NDArray[np.int32]] = []
