@@ -211,6 +211,7 @@ by `mosaic convert-tracks`.
 | `fallback_fps` | `number` \| `None` | `null` |  | Frame rate for an entry whose media has no measured rate. The dataset fills it from meta.fps_default. |
 | `meters_per_unit` | `number` | `0.01` | > `0.0` | Meters in one unit of the file's coordinates. The workflow writes centimeters, so the default is 0.01. |
 | `axes` | tuple of (`string`, `string`, `string`) | `["x", "y", "z"]` | min items `3`, max items `3` | The source axis that becomes world X, Y and Z, each one of x, y or z with an optional leading minus. ('x', '-z', 'y') takes world Y from minus source z and world Z from source y. It must be a proper rotation, so a reflection is refused. The default is the workflow's own frame. |
+| `keep_empty_frames` | `boolean` | `false` |  | Write a row for every frame and individual that the source records, with NaN positions, keypoints and scores where it has none. Unset keeps the converter's default. |
 
 ## Track schemas
 

@@ -59,6 +59,7 @@ from mosaic.core.pipeline.tracks_index import (
 from mosaic.core.root_lookup import RootLookup
 from mosaic.core.track_library.tracktor import TracktorParams, TracktorRawParams
 from mosaic.core.track_library.trex import TrexNpzConverter
+from mosaic.core.track_library.zebrafish_3d_workflow import Zebrafish3dWorkflowParams
 
 from tests.helpers import (
     calms21_dataset,
@@ -71,6 +72,7 @@ from tests.helpers import (
     write_tracktor_recording,
     write_trex_npz,
     write_ultralytics_predictions,
+    write_zebrafish_3d_csv,
 )
 
 
@@ -259,6 +261,13 @@ def _write_idtracker_matlab_sample(directory: Path) -> Path:
     ).trajectories
 
 
+def _write_zebrafish_3d_csv_sample(directory: Path) -> Path:
+    """Write a 3D workflow CSV with an all-empty fish-frame."""
+    path = directory / "sample.csv"
+    _ = write_zebrafish_3d_csv(path, 6, blank=[(2, 1, None)])
+    return path
+
+
 CONFORMANCE_SAMPLES: dict[str, tuple[Callable[[Path], Path], TrackConvertParams]] = {
     "idtracker_matlab_mat": (
         _write_idtracker_matlab_sample,
@@ -267,6 +276,10 @@ CONFORMANCE_SAMPLES: dict[str, tuple[Callable[[Path], Path], TrackConvertParams]
     "sleap_analysis_h5": (_write_sleap_sample, SleapConvertParams(fps=30.0)),
     "tracktor_raw_csv": (_write_tracktor_raw_sample, TracktorRawParams()),
     "tracktor_corrected_tsv": (_write_tracktor_corrected_sample, TracktorParams()),
+    "zebrafish_3d_workflow_csv": (
+        _write_zebrafish_3d_csv_sample,
+        Zebrafish3dWorkflowParams(fps=140.0),
+    ),
 }
 """A format's sample factory and the params to convert the sample with.
 

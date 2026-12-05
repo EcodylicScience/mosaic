@@ -53,6 +53,10 @@ from mosaic.core.track_library.tracktor import (
     TracktorTsvConverter,
 )
 from mosaic.core.track_library.trex import TrexNpzConverter
+from mosaic.core.track_library.zebrafish_3d_workflow import (
+    Zebrafish3dWorkflowConverter,
+    Zebrafish3dWorkflowParams,
+)
 
 from tests.helpers import converted_variant, make_dataset, read_string_golden
 
@@ -390,6 +394,31 @@ def test_sleap_keep_empty_frames_joins_the_variant_only_when_set() -> None:
     assert true != golden
     assert "keep_empty_frames" not in SleapConvertParams().identity_dump()
     assert SleapConvertParams(keep_empty_frames=True).identity_dump()[
+        "keep_empty_frames"
+    ]
+
+
+def test_zebrafish_3d_keep_empty_frames_joins_the_variant_only_when_set() -> None:
+    """Unset and false are the golden default variant, and true is another."""
+    golden = read_string_golden("op_identity_golden.json")[
+        "tracks/convert-variant-zebrafish-3d"
+    ]
+
+    unset = converted_variant(Zebrafish3dWorkflowConverter, Zebrafish3dWorkflowParams())
+    false = converted_variant(
+        Zebrafish3dWorkflowConverter,
+        Zebrafish3dWorkflowParams(keep_empty_frames=False),
+    )
+    true = converted_variant(
+        Zebrafish3dWorkflowConverter,
+        Zebrafish3dWorkflowParams(keep_empty_frames=True),
+    )
+
+    assert unset == golden
+    assert false == golden
+    assert true != golden
+    assert "keep_empty_frames" not in Zebrafish3dWorkflowParams().identity_dump()
+    assert Zebrafish3dWorkflowParams(keep_empty_frames=True).identity_dump()[
         "keep_empty_frames"
     ]
 

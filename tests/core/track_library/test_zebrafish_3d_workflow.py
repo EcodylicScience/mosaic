@@ -12,7 +12,7 @@ import pytest
 from pandas.testing import assert_frame_equal
 from pydantic import ValidationError
 
-from mosaic.core.pipeline.tracks_index import read_tracks_index
+from mosaic.core.pipeline.tracks_index import read_frames_read, read_tracks_index
 from mosaic.core.schema import ensure_track_schema
 from mosaic.core.track_converter import (
     TRACK_CONVERTERS,
@@ -277,6 +277,97 @@ def test_a_file_with_nothing_but_gaps_gives_an_empty_valid_table(
     assert "poseZ2" in table.columns
 
 
+# --- keeping empty fish-frames ------------------------------------------------
+
+
+def test_keeping_empty_frames_writes_the_all_empty_fish_frame_with_nan(
+    tmp_path: Path,
+) -> None:
+    path, _ = _write(
+        tmp_path, blank=[(3, 1, None), (5, 2, "pec"), (6, 1, "head"), (6, 1, "tail")]
+    )
+
+    default = _convert(path)
+    kept = _convert(path, keep_empty_frames=True)
+
+    assert len(kept) == FRAMES * 2
+    empty = kept[(kept["frame"] == 3) & (kept["id"] == 1)]
+    assert len(empty) == 1
+    row = empty.iloc[0]
+    pose_columns = [f"pose{axis}{k}" for axis in "XYZ" for k in range(3)]
+    assert np.isnan(row[pose_columns].to_numpy(dtype=np.float64)).all()
+    assert np.isnan(row[["X", "Y", "Z"]].to_numpy(dtype=np.float64)).all()
+    assert row["time"] == pytest.approx(3 / FPS)
+    others = kept.drop(empty.index).reset_index(drop=True)
+    assert_frame_equal(others, default)
+
+
+def test_a_file_of_nothing_but_gaps_gives_a_row_per_frame_and_fish_when_kept(
+    tmp_path: Path,
+) -> None:
+    path, _ = _write(
+        tmp_path,
+        blank=[(frame, number, None) for frame in range(FRAMES) for number in (1, 2)],
+    )
+
+    table = _convert(path, keep_empty_frames=True)
+
+    assert len(table) == FRAMES * 2
+    assert list(table["frame"]) == [frame for frame in range(FRAMES) for _ in (1, 2)]
+    assert list(table["id"]) == [1, 2] * FRAMES
+    assert table["poseX0"].isna().all()
+    assert table["X"].isna().all()
+    _, report = ensure_track_schema(
+        table, "mosaic_world_v1", strict=True, source=str(path)
+    )
+    assert report["missing_required"] == []
+
+
+# --- the frame count ----------------------------------------------------------
+
+
+def test_frames_read_is_the_number_of_frames_in_the_file(tmp_path: Path) -> None:
+    path, _ = _write(tmp_path)
+
+    assert Zebrafish3dWorkflowConverter().frames_read(path) == FRAMES
+
+
+def test_frames_read_counts_the_frames_of_trailing_empty_rows(tmp_path: Path) -> None:
+    path, _ = _write(
+        tmp_path,
+        blank=[(frame, number, None) for frame in (10, 11) for number in (1, 2)],
+    )
+
+    assert len(_convert(path)) == (FRAMES - 2) * 2
+    assert Zebrafish3dWorkflowConverter().frames_read(path) == FRAMES
+
+
+def test_frames_read_counts_each_frame_number_once(tmp_path: Path) -> None:
+    path, _ = _write(tmp_path)
+    lines = path.read_text(encoding="utf-8").splitlines()
+    _ = path.write_text("\n".join([*lines, lines[-1]]) + "\n", encoding="utf-8")
+
+    assert Zebrafish3dWorkflowConverter().frames_read(path) == FRAMES
+
+
+def test_frames_read_refuses_a_header_outside_the_format(tmp_path: Path) -> None:
+    path, _ = _write(tmp_path)
+    _with_header(path, "fish2_tail_z", "notes")
+
+    with pytest.raises(ValueError, match="notes") as raised:
+        _ = Zebrafish3dWorkflowConverter().frames_read(path)
+
+    assert path.name in str(raised.value)
+
+
+def test_frames_read_refuses_a_file_with_no_header(tmp_path: Path) -> None:
+    path = tmp_path / "empty.csv"
+    _ = path.write_text("", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="empty.csv"):
+        _ = Zebrafish3dWorkflowConverter().frames_read(path)
+
+
 # --- time ---------------------------------------------------------------------
 
 
@@ -446,3 +537,26 @@ def test_a_dataset_converts_a_file_with_its_default_rate(tmp_path: Path) -> None
         table["time"].to_numpy(dtype=np.float64),
         table["frame"].to_numpy(dtype=np.float64) / FPS,
     )
+
+
+@pytest.mark.parametrize("keep_empty_frames", [False, True])
+def test_a_dataset_conversion_records_the_frame_count_whatever_the_option(
+    tmp_path: Path, keep_empty_frames: bool
+) -> None:
+    dataset = make_dataset((tmp_path / "ds").resolve(), roots=("tracks_raw", "tracks"))
+    dataset.meta["fps_default"] = FPS
+    _ = write_zebrafish_3d_csv(
+        dataset.base_dir / "raw" / "zebrafish20240801_1428-pc2.csv",
+        FRAMES,
+        blank=[(frame, number, None) for frame in (10, 11) for number in (1, 2)],
+    )
+    _ = dataset.index_tracks_raw(
+        [dataset.base_dir / "raw"],
+        patterns=["*.csv"],
+        src_format="zebrafish_3d_workflow_csv",
+    )
+
+    _ = dataset.convert_all_tracks(params={"keep_empty_frames": keep_empty_frames})
+
+    index = read_tracks_index(dataset)
+    assert read_frames_read(index.iloc[0]) == FRAMES
