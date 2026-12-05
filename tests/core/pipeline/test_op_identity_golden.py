@@ -488,6 +488,17 @@ def _sdannce_convert_variant() -> str:
     return _default_convert_variant(SdannceMatConverter)
 
 
+def _idtracker_matlab_convert_variant() -> str:
+    """The MATLAB idTracker converter's default conversion variant.
+
+    It pins the converter's default recipe: a param added later with a default
+    value must leave this identifier where it is.
+    """
+    from mosaic.core.track_library.idtracker import IdTrackerMatlabConverter
+
+    return _default_convert_variant(IdTrackerMatlabConverter)
+
+
 def _sleap_convert_variant() -> str:
     """SLEAP's default conversion variant.
 
@@ -1343,6 +1354,7 @@ FUNCTION_CASES: dict[str, Callable[[], str]] = {
     "transcode/recipe-hash": _recipe_hash,
     "transcode/run-id": _run_id,
     "tracks/convert-variant": _convert_variant,
+    "tracks/convert-variant-idtracker_matlab_mat": _idtracker_matlab_convert_variant,
     "tracks/convert-variant-sdannce": _sdannce_convert_variant,
     "tracks/convert-variant-sleap_analysis_h5": _sleap_convert_variant,
     "tracks/convert-variant-tracktor_corrected_tsv": _tracktor_corrected_tsv_convert_variant,

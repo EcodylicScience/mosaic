@@ -3,7 +3,7 @@
 
 # Track formats, schemas and label formats
 
-19 track converters read a tracker's output into one of
+20 track converters read a tracker's output into one of
 6 registered schemas, and 6 label
 converters read manual annotations and external predictions. A converter
 declares the schema it emits, in one place, and that declaration is what
@@ -19,6 +19,7 @@ by `mosaic convert-tracks`.
 | `calms21_json` | `0.4` | `mosaic_v1` | yes | no | The same conversion, reading the ``.json`` spelling of a CalMS21 file. |
 | `calms21_npy` | `0.4` | `mosaic_v1` | yes | no | CalMS21 -> a ``mosaic_v1`` table, one ``(group, sequence)`` at a time. |
 | `deeplabcut` | `0.3` | `mosaic_v1` | no | no | DeepLabCut ``.csv`` / ``.h5`` -> a ``mosaic_v1`` table. |
+| `idtracker_matlab_mat` | `0.1` | `mosaic_v1` | no | no | A MATLAB idTracker ``trajectories.mat`` -> a ``mosaic_v1`` table. |
 | `lmt_sqlite` | `0.1` | `lmt_v1` | no | no | A Live Mouse Tracker database -> an ``lmt_v1`` table, in pixels. |
 | `sdannce_mat` | `0.1` | `mosaic_world_v1` | no | no | An s-DANNCE ``.mat`` file -> a ``mosaic_world_v1`` table. |
 | `sleap_analysis_h5` | `0.3` | `mosaic_v1` | no | no | SLEAP analysis ``.h5`` -> a ``mosaic_v1`` table. |
@@ -59,6 +60,17 @@ by `mosaic convert-tracks`.
 | `strict_schema` | `boolean` | `false` |  | Raise when the converted table is missing a required column or prefix, instead of printing a validation report. |
 | `fps` | `number` \| `None` | `null` |  | Frame rate that derives time, taken before the entry's measured media rate and the dataset's fps_default. Leave unset to time each entry at its media's measured rate. |
 | `fallback_fps` | `number` \| `None` | `null` |  | Frame rate for an entry whose media has no measured rate. The dataset fills it from meta.fps_default. |
+
+#### `idtracker_matlab_mat`
+
+| Parameter | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- |
+| `strict_schema` | `boolean` | `false` |  | Raise when the converted table is missing a required column or prefix, instead of printing a validation report. |
+| `fps` | `number` \| `None` | `null` |  | Frame rate that derives time, taken before the entry's measured media rate and the dataset's fps_default. Leave unset to time each entry at its media's measured rate. |
+| `fallback_fps` | `number` \| `None` | `null` |  | Frame rate for an entry whose media has no measured rate. The dataset fills it from meta.fps_default. |
+| `keep_empty_frames` | `boolean` | `true` |  | Write a row for every frame and individual that the source records, with NaN positions, keypoints and scores where it has none. Unset keeps the converter's default. |
+| `identity_probability` | `boolean` | `false` |  | Add an id_prob column, the identification probability of each row from the file's probtrajectories variable, NaN on every row when the file has none. The default is off. |
+| `body_length` | `boolean` | `false` |  | Add a tracker_body_length column, in pixels: the bodylength field of the datosegm.mat beside the file, one value for every fish or one per fish. A recording without that file or field is refused. The default is off. |
 
 #### `lmt_sqlite`
 

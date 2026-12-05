@@ -8,6 +8,28 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: idTracker MATLAB trajectories
+
+A new format, `idtracker_matlab_mat`, reads the `trajectories.mat` of a MATLAB idTracker
+run into `mosaic_v1` pixels. No existing identifier and no default table moves, and no
+converter version changes.
+
+- `idtracker_matlab_mat` takes three params, `keep_empty_frames` (default true),
+  `identity_probability` and `body_length`, each left out of the identity at its
+  default. The `datosegm.mat` beside the file is its companion: it supplies the frame
+  rate (`framerate`) and, with `body_length`, the column `tracker_body_length`, in
+  pixels. A change to the companion makes a conversion stale. `scale-to-cm` (0.3) and
+  `scale-to-bl` (0.2), of the section below, scale `tracker_body_length`.
+- `mosaic.core.track_library.safe_load` gains `check_mat_v5`, which bounds the memory of
+  a MATLAB v5 MAT-file, and `mat_file_variables` and `load_mat_variables`, the only
+  MAT-file readers. Both refuse a file that would load to more than
+  `MOSAIC_RAW_ARRAY_LIMIT_BYTES`, whatever its size on disk, before they read it, and a
+  MATLAB v7.3 file with a message that names the version. A file that holds a sparse,
+  object, function-handle or opaque value is refused too.
+- `sdannce_mat` reads through them, so it refuses a `.mat` file that would load to more
+  than `MOSAIC_RAW_ARRAY_LIMIT_BYTES`, or that holds one of those values, where it had
+  no memory bound. Any other file converts to the table it did before.
+
 ## Unreleased: Tracktor rows and carried columns
 
 No converter version and no default table moves: a Tracktor conversion without the new

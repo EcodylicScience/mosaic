@@ -37,6 +37,10 @@ from mosaic.core.pipeline.tracks_identity import (
     write_tracks_variant,
 )
 from mosaic.core.track_converter import TRACK_CONVERTERS, TrackConvertParams
+from mosaic.core.track_library.idtracker import (
+    IdTrackerMatlabConverter,
+    IdTrackerMatlabParams,
+)
 from mosaic.core.track_library.sleap import (
     SleapAnalysisH5Converter,
     SleapConvertParams,
@@ -388,6 +392,44 @@ def test_sleap_keep_empty_frames_joins_the_variant_only_when_set() -> None:
     assert SleapConvertParams(keep_empty_frames=True).identity_dump()[
         "keep_empty_frames"
     ]
+
+
+def test_idtracker_matlab_options_join_the_variant_only_when_set_off_default() -> None:
+    """The default values are the golden variant, and each other value is another."""
+    golden = read_string_golden("op_identity_golden.json")[
+        "tracks/convert-variant-idtracker_matlab_mat"
+    ]
+
+    def variant(params: IdTrackerMatlabParams) -> str:
+        return converted_variant(IdTrackerMatlabConverter, params)
+
+    unset = variant(IdTrackerMatlabParams())
+    kept = variant(IdTrackerMatlabParams(keep_empty_frames=True))
+    unprobable = variant(IdTrackerMatlabParams(identity_probability=False))
+    dropped = variant(IdTrackerMatlabParams(keep_empty_frames=False))
+    probable = variant(IdTrackerMatlabParams(identity_probability=True))
+    unmeasured = variant(IdTrackerMatlabParams(body_length=False))
+    measured = variant(IdTrackerMatlabParams(body_length=True))
+
+    assert unset == kept == unprobable == unmeasured == golden
+    assert dropped != golden
+    assert probable != golden
+    assert measured != golden
+    assert len({dropped, probable, measured}) == 3
+    default_dump = IdTrackerMatlabParams().identity_dump()
+    assert "keep_empty_frames" not in default_dump
+    assert "identity_probability" not in default_dump
+    assert "body_length" not in default_dump
+    assert (
+        IdTrackerMatlabParams(keep_empty_frames=False).identity_dump()[
+            "keep_empty_frames"
+        ]
+        is False
+    )
+    assert IdTrackerMatlabParams(identity_probability=True).identity_dump()[
+        "identity_probability"
+    ]
+    assert IdTrackerMatlabParams(body_length=True).identity_dump()["body_length"]
 
 
 @pytest.mark.parametrize("src_format", ["tracktor_corrected_tsv", "tracktor_raw_csv"])

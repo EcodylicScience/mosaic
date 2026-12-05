@@ -34,6 +34,7 @@ from typing import ClassVar
 
 import pandas as pd
 import pytest
+from scipy.io import savemat
 
 from mosaic.core.annotations.tag_table import TagTable
 from mosaic.core.dataset import Dataset
@@ -94,7 +95,9 @@ from tests.helpers import (
     TRACKTOR_STEM,
     add_tracks_variant,
     convert_tracks_from_raw,
+    make_dataset,
     tracktor_dataset,
+    write_idtracker_recording,
     write_media_index,
     write_tracktor_recording,
     write_trex_npz,
@@ -1666,6 +1669,114 @@ class TestACompanionFileIsPartOfItsSource:
             f"cannot serve cached output for (,{TRACKTOR_STEM})"
             in capsys.readouterr().err
         )
+
+
+IDTRACKER_FILE = ("idtracker_matlab_mat", "trajectories.mat")
+"""The format and the glob of a scan that indexes each recording's trajectories.
+
+The glob matches ``trajectories.mat`` alone, so ``datosegm.mat`` beside it is no
+source of its own."""
+
+FILE_RATE = 25.0
+FALLBACK_RATE = 30.0
+
+
+def _rate_of_the_table(ds: Dataset) -> float:
+    """The frame rate that the converted ``trajectories`` table is timed at."""
+    table = ds.load_tracks("", "trajectories")
+    return float(1.0 / table.loc[table["frame"] == 1, "time"].iloc[0])
+
+
+def _write_datosegm(directory: Path, rate: float) -> Path:
+    """Write the companion with *rate* and move its mtime by seconds."""
+    path = directory / "datosegm.mat"
+    savemat(path, {"datosegm": {"framerate": rate}})
+    later = path.stat().st_mtime + 10
+    os.utime(path, (later, later))
+    return path
+
+
+def _idtracker_dataset(root: Path, *, companion: bool) -> tuple[Dataset, str]:
+    """A dataset that scanned and converted one recording, and its variant.
+
+    The dataset's ``fps_default`` is the rate of a conversion with no companion.
+    """
+    ds = make_dataset(root.resolve())
+    ds.meta["fps_default"] = FALLBACK_RATE
+    _ = write_idtracker_recording(
+        ds.base_dir / "raw", datosegm={"framerate": FILE_RATE} if companion else None
+    )
+    _scanned_again(ds, IDTRACKER_FILE)
+    outcome = ds.convert_all_tracks()
+    assert outcome.failed == 0
+    (variant,) = read_tracks_index(ds)["run_id"].unique().tolist()
+    return ds, str(variant)
+
+
+class TestTheIdTrackerCompanionIsPartOfItsSource:
+    """``datosegm.mat`` times a conversion, so a change to it is a stale conversion."""
+
+    def test_the_conversion_is_timed_at_the_companions_rate(
+        self, tmp_path: Path
+    ) -> None:
+        ds, _ = _idtracker_dataset(tmp_path / "ds", companion=True)
+
+        assert _rate_of_the_table(ds) == pytest.approx(FILE_RATE)
+
+    def test_an_unchanged_rescan_keeps_the_conversion_current(
+        self, tmp_path: Path
+    ) -> None:
+        ds, _ = _idtracker_dataset(tmp_path / "ds", companion=True)
+
+        _scanned_again(ds, IDTRACKER_FILE)
+
+        outcome = ds.convert_all_tracks()
+        assert (outcome.converted, outcome.current, outcome.failed) == (1, 1, 0)
+
+    def test_a_rewritten_rate_makes_the_conversion_stale(self, tmp_path: Path) -> None:
+        ds, variant = _idtracker_dataset(tmp_path / "ds", companion=True)
+        recorded = tracks_compositions(ds, (variant,))[("", "trajectories")]
+
+        _ = _write_datosegm(ds.base_dir / "raw", 20.0)
+        _scanned_again(ds, IDTRACKER_FILE)
+
+        outcome = ds.convert_all_tracks()
+        assert (outcome.converted, outcome.current, outcome.failed) == (1, 0, 0)
+        assert read_tracks_index(ds)["run_id"].unique().tolist() == [variant]
+        assert tracks_compositions(ds, (variant,))[("", "trajectories")] != recorded
+        assert _rate_of_the_table(ds) == pytest.approx(20.0)
+
+    def test_a_companion_that_disappears_makes_the_conversion_stale(
+        self, tmp_path: Path
+    ) -> None:
+        ds, variant = _idtracker_dataset(tmp_path / "ds", companion=True)
+
+        (ds.base_dir / "raw" / "datosegm.mat").unlink()
+        _scanned_again(ds, IDTRACKER_FILE)
+
+        outcome = ds.convert_all_tracks()
+        assert (outcome.converted, outcome.current, outcome.failed) == (1, 0, 0)
+        assert read_tracks_index(ds)["run_id"].unique().tolist() == [variant]
+        assert _rate_of_the_table(ds) == pytest.approx(FALLBACK_RATE)
+
+    def test_a_companion_that_appears_makes_the_fallback_conversion_stale(
+        self, tmp_path: Path
+    ) -> None:
+        ds, variant = _idtracker_dataset(tmp_path / "ds", companion=False)
+        assert _rate_of_the_table(ds) == pytest.approx(FALLBACK_RATE)
+
+        _ = _write_datosegm(ds.base_dir / "raw", FILE_RATE)
+        _scanned_again(ds, IDTRACKER_FILE)
+
+        outcome = ds.convert_all_tracks()
+        assert (outcome.converted, outcome.current, outcome.failed) == (1, 0, 0)
+        assert read_tracks_index(ds)["run_id"].unique().tolist() == [variant]
+        assert _rate_of_the_table(ds) == pytest.approx(FILE_RATE)
+
+    def test_the_companion_is_no_source_of_its_own(self, tmp_path: Path) -> None:
+        ds, _ = _idtracker_dataset(tmp_path / "ds", companion=True)
+
+        assert read_tracks_index(ds)["sequence"].tolist() == ["trajectories"]
 
 
 TAG_TYPES: dict[str, TypedAttributeType] = {"treatment": "categorical", "site": "text"}

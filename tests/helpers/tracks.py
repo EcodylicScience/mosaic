@@ -328,6 +328,89 @@ def write_sdannce_mat(
     return arrays[1], m2
 
 
+@dataclass(frozen=True)
+class IdTrackerRecording:
+    """What :func:`write_idtracker_recording` wrote.
+
+    Attributes:
+        trajectories: The ``trajectories.mat`` file.
+        positions: ``(frames, fish, 2)`` pixel positions as written, NaN on both
+            axes at each lost fish-frame.
+        probabilities: ``(frames, fish)`` identification probabilities as
+            written, or ``None`` when the file has no ``probtrajectories``.
+        datosegm: The ``datosegm.mat`` file beside it, or ``None`` when none was
+            written.
+    """
+
+    trajectories: Path
+    positions: npt.NDArray[np.float64]
+    probabilities: npt.NDArray[np.float64] | None
+    datosegm: Path | None
+
+
+def write_idtracker_recording(
+    directory: Path,
+    *,
+    frames: int = 12,
+    fish: int = 3,
+    lost: Iterable[tuple[int, int]] = (),
+    probabilities: bool = False,
+    datosegm: Mapping[str, object] | None = None,
+    datosegm_variable: str = "datosegm",
+) -> IdTrackerRecording:
+    """Write the ``trajectories.mat`` of one tracked recording, as MATLAB v5.
+
+    Fish ``k`` is at ``(10 k + f, 5 k + f / 2)`` on frame ``f``, so every cell
+    differs. Its probability is ``1 - (10 k + f) / 1000``.
+
+    Args:
+        directory: Where to write. Created if absent.
+        frames: The number of frames.
+        fish: The number of fish.
+        lost: ``(frame, fish)`` pairs whose position is written as NaN.
+        probabilities: Whether to write a ``probtrajectories`` variable beside
+            ``trajectories``.
+        datosegm: The fields of a ``datosegm.mat`` to write beside the file, as
+            one struct, or ``None`` to write none. Each value is written as
+            given, so its shape is the one MATLAB would store.
+        datosegm_variable: The name of the struct variable in ``datosegm.mat``.
+
+    Returns:
+        What was written.
+    """
+    from scipy.io import savemat
+
+    frame_axis = np.arange(frames, dtype=np.float64)[:, None]
+    fish_axis = np.arange(fish, dtype=np.float64)[None, :]
+    positions = np.empty((frames, fish, 2), dtype=np.float64)
+    positions[:, :, 0] = 10 * fish_axis + frame_axis
+    positions[:, :, 1] = 5 * fish_axis + frame_axis / 2
+    for frame, animal in lost:
+        positions[frame, animal] = np.nan
+    variables: dict[str, object] = {"trajectories": positions}
+    written: npt.NDArray[np.float64] | None = None
+    if probabilities:
+        written = np.array(
+            np.broadcast_to(
+                1.0 - (10 * fish_axis + frame_axis) / 1000.0, (frames, fish)
+            )
+        )
+        variables["probtrajectories"] = written
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / "trajectories.mat"
+    savemat(path, variables)
+    companion: Path | None = None
+    if datosegm is not None:
+        companion = directory / "datosegm.mat"
+        savemat(companion, {datosegm_variable: dict(datosegm)})
+    return IdTrackerRecording(
+        trajectories=path,
+        positions=positions,
+        probabilities=written,
+        datosegm=companion,
+    )
+
+
 TRACKTOR_STEM = "20211117111002_900s_no12-DGRP101-female-2to4-6-1"
 """A release recording's name without its ``_tracked`` suffix."""
 

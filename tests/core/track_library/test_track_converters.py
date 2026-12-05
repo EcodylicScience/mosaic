@@ -44,6 +44,7 @@ from mosaic.core.track_converter import (
 )
 from mosaic.core.track_library.calms21 import Calms21Converter, Calms21Params
 from mosaic.core.track_library.conformance import converter_problems
+from mosaic.core.track_library.idtracker import IdTrackerMatlabParams
 from mosaic.core.track_library.sleap import (
     SleapAnalysisH5Converter,
     SleapConvertParams,
@@ -66,6 +67,7 @@ from tests.helpers import (
     tree_snapshot,
     write_dlc_csv,
     write_sleap_analysis_h5,
+    write_idtracker_recording,
     write_tracktor_recording,
     write_trex_npz,
     write_ultralytics_predictions,
@@ -250,7 +252,18 @@ def _write_tracktor_corrected_sample(directory: Path) -> Path:
     return write_tracktor_recording(directory).tsv
 
 
+def _write_idtracker_matlab_sample(directory: Path) -> Path:
+    """Write a recording that loses one fish-frame, with its companion's rate."""
+    return write_idtracker_recording(
+        directory, lost=[(3, 1)], datosegm={"framerate": 25.0}
+    ).trajectories
+
+
 CONFORMANCE_SAMPLES: dict[str, tuple[Callable[[Path], Path], TrackConvertParams]] = {
+    "idtracker_matlab_mat": (
+        _write_idtracker_matlab_sample,
+        IdTrackerMatlabParams(),
+    ),
     "sleap_analysis_h5": (_write_sleap_sample, SleapConvertParams(fps=30.0)),
     "tracktor_raw_csv": (_write_tracktor_raw_sample, TracktorRawParams()),
     "tracktor_corrected_tsv": (_write_tracktor_corrected_sample, TracktorParams()),

@@ -404,6 +404,20 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   the raw table as `arena_center_x` and `arena_center_y`, each as
   `{"column": "pos_x_wma"}` with an optional `name`. `scale-to-cm` and `scale-to-bl`
   scale the carried lengths, and `tracktor_raw_csv` refuses `carry`.
+- A MATLAB idTracker `trajectories.mat` is read by `idtracker_matlab_mat` into
+  `mosaic_v1` pixels, with ids that follow the animals. Index it with `--patterns
+  'trajectories.mat'`, because the default patterns read no `.mat`. A study with one
+  `trajectories.mat` per folder names its sequences with `--sequence-path-pattern`, or
+  the scan refuses two files that name one entry. A conversion keeps every frame by
+  default (`keep_empty_frames`, false drops a fish-frame whose position is not finite).
+  `identity_probability` adds `id_prob` (NaN where the file has no `probtrajectories`),
+  and `body_length` adds `tracker_body_length` in pixels from the `bodylength` of the
+  `datosegm.mat` beside the file, and refuses a recording without that file or field.
+  The rate is `fps`, else the companion's `framerate` (one value; an array of several
+  distinct values is refused), else the media's, else `fps_default`. A promoted
+  correction has no companion, so it is timed by `fps`, the media or `fps_default`, and
+  refuses `body_length`. A MATLAB v7.3 file, or one that would load to more than
+  `MOSAIC_RAW_ARRAY_LIMIT_BYTES`, is refused.
 - A Live Mouse Tracker database is read by `lmt_sqlite`, one `.sqlite` per entry, into
   `lmt_v1` (pixels). The `Z#` heights are in millimeters, and `scale-to-cm` does not
   scale them; pass `cm_per_pixel` 10/57 to it for mice. Detections of an animal the
@@ -472,7 +486,7 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
 - Keypoints are optional. Features defined on keypoints refuse a table without them.
 - `frame` counts media frames from 0 across an entry's clips (imgstore: `frame_index`).
 - A format mosaic does not read needs a converter. A package installed in the environment
-  can declare one (its format is named like `acme__idtracker_mat`), and the CLI and the
+  can declare one (its format is named like `acme__ctrax_mat`), and the CLI and the
   queue's workers find it wherever the package is installed. A converter registered in a
   notebook is not found by either:
   https://ecodylicscience.github.io/mosaic/guides/tracking/write-a-converter/.
@@ -484,18 +498,20 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   aggregated CSV/TSV, DeepLabCut CSV), or ask the user whether they trust the file's
   source, since only the user sets the variable:
   https://ecodylicscience.github.io/mosaic/guides/tracking/import/#files-mosaic-will-not-unpickle.
-- A SLEAP, DeepLabCut, Ultralytics, zebrafish 3D workflow CSV or s-DANNCE `.mat` file
-  records no frame rate. `convert-tracks` times each entry at `--params '{"fps": ...}'`,
-  else the rate its indexed media measured, else `meta.fps_default`. An entry with none
-  fails. The run reports `partial` and exits 0, or `failed` and exits non-zero when
-  every entry fails: scan the media, set `fps_default`, or pass `fps`. A dataset of the
-  published zebrafish 3D tracks (Zenodo 18569873) ships no media, so it sets
-  `fps_default: 140`. The published s-DANNCE files (`sdannce_mat`, indexed with
-  `--patterns '*.mat'`) run at 50 Hz, so their dataset sets `fps_default: 50`. The
-  release publishes a dyad session as two files, one per focal animal. Index one file
-  per session, or its animals appear twice. An older mosaic never read the media's rate
-  for SLEAP, DeepLabCut or Ultralytics. It timed a table at `fps`, else `fps_default`,
-  else 30 fps. Convert again any table converted without `fps` or `fps_default`.
+- A SLEAP, DeepLabCut, Ultralytics, zebrafish 3D workflow CSV, s-DANNCE `.mat` or
+  idTracker `trajectories.mat` file records no frame rate. `convert-tracks` times each
+  entry at `--params '{"fps": ...}'`, else the rate its indexed media measured, else
+  `meta.fps_default`. An idTracker entry takes the `framerate` of the `datosegm.mat`
+  beside its file before the media's rate. An entry with none fails. The run reports
+  `partial` and exits 0, or `failed` and exits non-zero when every entry fails: scan the
+  media, set `fps_default`, or pass `fps`. A dataset of the published zebrafish 3D
+  tracks (Zenodo 18569873) ships no media, so it sets `fps_default: 140`. The published
+  s-DANNCE files (`sdannce_mat`, indexed with `--patterns '*.mat'`) run at 50 Hz, so
+  their dataset sets `fps_default: 50`. The release publishes a dyad session as two
+  files, one per focal animal. Index one file per session, or its animals appear twice.
+  An older mosaic never read the media's rate for SLEAP, DeepLabCut or Ultralytics. It
+  timed a table at `fps`, else `fps_default`, else 30 fps. Convert again any table
+  converted without `fps` or `fps_default`.
 - A `sleap_analysis_h5` conversion writes detections only. Pass
   `--params '{"keep_empty_frames": true}'` for a row per track on every frame of the
   file, with NaN where the track is absent, which per-frame counts and presence

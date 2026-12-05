@@ -381,6 +381,12 @@ importing `mosaic.tracking` registers neither.
   existing variant stays. A converter whose file records its frame count overrides
   `frames_read`, never the final `try_frames_read` that guards it. Every conversion
   records the count, and `backfill_frames_read` rereads it from the source.
+- A converter loads a MAT-file only through `load_mat_variables` (or lists it with
+  `mat_file_variables`) in `track_library/safe_load.py`, which refuses a v7.3 file and
+  one past `MOSAIC_RAW_ARRAY_LIMIT_BYTES` first
+  (`tests/meta/test_converters_do_not_unpickle.py`). A file that records its own frame
+  rate passes it to `conversion_rate` as `explicit`, so it ranks after `fps` and before
+  the media's rate (`idtracker.py`).
 - A converter does not compute a `DERIVED_COLUMNS` quantity. `mosaic_v1` forbids them,
   and `ensure_track_schema` raises `ForbiddenTrackColumnError` whatever `strict` says. A
   tracker that measures one declares a schema with `allows`, as `trex_v2` does.

@@ -58,7 +58,7 @@ starts.
 
 ## The formats mosaic reads
 
-Nineteen converters are registered. `--src-format` names one, and the choice also fixes
+Twenty converters are registered. `--src-format` names one, and the choice also fixes
 which schema the output carries.
 
 | `--src-format` | Reads | Emits |
@@ -75,6 +75,7 @@ which schema the output carries.
 | `sdannce_mat` | The `.mat` files of an s-DANNCE study: the `sdannce` struct, with `m1` and `m2` in millimeters and ids from `ratint` and `ratp_int`. It records no frame rate. Set `fps_default: 50` or pass `fps=50` for the Klibaite et al. 2025 release. The release publishes a dyad session as two files, one per focal animal, and some cohorts add `_S-1` files. Index one file per session, or the session's animals appear twice. Index the files with `--patterns '*.mat'`, because the default track patterns are `*.npy`, `*.h5` and `*.csv`. The converter reads the rat cohorts' 23-keypoint layout, and files of the release's mouse cohort are unchecked | `mosaic_world_v1` |
 | `tracktor_corrected_tsv` | The corrected `*_tracked_fixed_final.tsv` of a Tracktor run: one arena per file, `Fly<n>` ids that follow the animals. Time is its `seconds_total`. Frames before 62 are dropped (`first_frame`). Pixels, with `stimuli` and the recording's labels carried as columns. `keep_empty_frames` keeps the rows whose position is `NA`, and `carry` [adds columns the files record](#carrying-tracktors-own-columns) | `mosaic_v1` |
 | `tracktor_raw_csv` | The raw `*_tracked.csv` of the same run, whose ids swap between animals. It has no time column, so the corrected `.tsv` beside it times the table, and a missing `.tsv` fails the entry. `keep_empty_frames` keeps the rows whose position is `NA`, and `carry` is refused | `mosaic_v1` |
+| `idtracker_matlab_mat` | The `trajectories.mat` of a MATLAB idTracker run, a MATLAB v5 file of `(frames, fish, 2)` pixel positions whose ids follow the animals. The `datosegm.mat` beside it supplies the frame rate and, with `body_length`, the body length. `keep_empty_frames` is on by default, and `identity_probability` and `body_length` [add columns](#idtracker-trajectories). Index the files with `--patterns 'trajectories.mat'`, because the default track patterns read no `.mat` | `mosaic_v1` |
 | `lmt_sqlite` | A [Live Mouse Tracker `.sqlite`](#live-mouse-tracker-databases): detections in pixels, heights in millimeters, rearing and look flags | `lmt_v1` |
 | `synthetic` | A [synthetic track file](#synthetic-tracks) describing a 2D simulation, in pixels | `mosaic_v1` |
 | `synthetic_3d` | A synthetic track file describing a 3D simulation, in meters | `mosaic_world_v1` |
@@ -88,7 +89,7 @@ parameters, and [the schema families](../../concepts/tracks.md#the-schema-famili
 explain why the three TRex rows differ.
 
 A package installed in the environment can add a format of its own, named with
-a double underscore, such as `acme__idtracker_mat`. The command line, a queue's
+a double underscore, such as `acme__ctrax_mat`. The command line, a queue's
 workers and mosaic-api find it wherever the package is installed, and the
 reference above lists the built-in formats only. A recipe that names a format
 the process has not installed fails planning with a message that names it.
@@ -111,7 +112,7 @@ group from the top folder, gives each recording an entry of its own:
 
 ```bash
 mosaic sources add -m dataset.yaml --kind tracks --path /data/study \
-    --patterns 'trajectories.mat' --src-format <format> \
+    --patterns 'trajectories.mat' --src-format idtracker_matlab_mat \
     --sequence-path-pattern '^[^/]+/([^/]+)/(day[^/]+)/([^/]+)/segm/trajectories\.mat$' \
     --group-path-pattern '^([^/]+)/'
 ```
@@ -154,6 +155,11 @@ An entry with none of the three fails, the run reports `partial`, and the table 
 not written at a guessed rate. Scan the entry's media, set `fps_default` in the
 manifest, or pass `fps`.
 
+An idTracker `trajectories.mat` records no rate either, but the `datosegm.mat` beside
+it records `framerate`, so its order is `fps`, then that `framerate`, then the media's
+rate, then `fps_default`. [The idTracker section](#idtracker-trajectories) gives the
+rule for a `framerate` that is not one value.
+
 An earlier mosaic never read the media's rate. It timed a table at `fps`, else
 `fps_default`, else 30 fps, whether or not the media was indexed. Convert again any
 table that was converted without `fps` or `fps_default`.
@@ -179,6 +185,10 @@ frame numbers and writes `NA` for a position it did not find, and those rows are
 dropped. With `keep_empty_frames` each is kept from `first_frame` on, with NaN `X` and
 `Y` and the `time` and `stimuli` of its frame. It adds no frame the file lacks, and the
 early frames need `first_frame: 0`.
+
+An idTracker table keeps every frame by default: each fish has a row on each frame of
+`trajectories`, with the stored coordinates, NaN where idTracker lost it. Set
+`keep_empty_frames` to false to drop a fish-frame where either coordinate is not finite.
 
 Either way, the tracks index records the file's frame count in its `frames_read` column.
 The count is the file's, which the table's last frame understates when the final frames
@@ -280,6 +290,55 @@ mosaic convert-tracks -m dataset.yaml --source-format tracktor_corrected_tsv \
 A conversion with `carry` is a variant of its own beside the one without it.
 `scale-to-cm` and `scale-to-bl` scale the carried lengths like any other length, so give
 `scale-to-cm` a `cm_per_pixel` as for `X` and `Y`.
+
+## idTracker trajectories
+
+The `trajectories.mat` of a MATLAB idTracker run holds a `trajectories` array of
+`(frames, fish, 2)` positions in pixels. `idtracker_matlab_mat` reads it into one row
+per fish and frame, in pixels. `frame` is the row of the array and `id` the fish's
+column, both counted from 0, so the rows run in `(frame, id)` order. idTracker's ids
+follow the animals. The file must be a MATLAB v5 MAT-file, saved with `-v7`, and a
+file that would load to more than `MOSAIC_RAW_ARRAY_LIMIT_BYTES` is refused, whatever
+its size on disk. A v7.3 file is refused with a message that names its version, and
+needs saving again in v5 format.
+
+```bash
+mosaic sources add -m dataset.yaml --kind tracks --path /data/idtracker \
+    --patterns 'trajectories.mat' --src-format idtracker_matlab_mat
+mosaic convert-tracks -m dataset.yaml --source-format idtracker_matlab_mat \
+  --params '{"identity_probability": true, "body_length": true}'
+```
+
+Every recording of a study has the file name `trajectories.mat`, and a sequence takes
+the file's stem when nothing else names it. A study with one file per folder names its
+sequences [from the folders](#naming-a-sequence-from-its-folders).
+
+- **`keep_empty_frames`** is true by default. A fish idTracker lost keeps its row, with
+  the coordinates as stored (NaN). Set it to false to drop a row where either
+  coordinate is not finite.
+- **`identity_probability`** adds `id_prob`, the stored `probtrajectories` for each row.
+  A file without that variable gets a NaN `id_prob` on every row, never ones. When the
+  variable is present it must be `(frames, fish)`, like `trajectories`.
+- **`body_length`** adds `tracker_body_length`, in pixels, from the `bodylength` field
+  of the `datosegm.mat` beside the file: one value for every fish, or one per fish, as
+  a row or column with as many elements as the file has fish. It is the same value on
+  each row of a fish. Any other shape is refused, naming the shape found. A recording
+  without the `datosegm.mat`, or one whose struct has no `bodylength`, is refused,
+  because the table would hold a column the source does not. `scale-to-cm` and
+  `scale-to-bl` scale the column.
+- **The companion's struct** is the variable `datosegm`, or else a file's only struct
+  variable when it is named `variable`. A file with neither, or a struct array of more
+  than one element, is refused, naming what the file holds. The companion is read only
+  when `fps` is unset or `body_length` is set, so with `fps` given and `body_length`
+  off a damaged companion does not fail the conversion. A change to it, or adding or
+  removing it, marks the conversion stale.
+- **The frame rate** is `fps`, else the companion's `framerate`, else the rate that
+  the entry's indexed media measured, else `meta.fps_default`. idTracker measured the
+  file's rate on the video it tracked, so it ranks before the media's. A `framerate` is
+  one value, or an array whose finite values are all one value. Two or more distinct
+  values, or none that is finite, are refused naming the shape and the values found:
+  the converter does not average. A rate that is not finite and above zero is refused.
+  A struct without `framerate` leaves the rate to the media and `fps_default`.
 
 ## Live Mouse Tracker databases
 
@@ -715,6 +774,11 @@ so `promote_correction` refuses the raw table with a `ValueError` that names
 `tracktor_corrected_tsv`. A promoted corrected table is named `corrected.rev<N>.tsv`,
 which does not end in `_tracked_fixed_final.tsv`, so no raw table sits beside it and its
 conversion cannot carry the arena center.
+
+A corrected idTracker file is promoted as `idtracker_matlab_mat`. A promoted file is
+named `corrected.rev<N>.mat` and lands alone, with no `datosegm.mat` beside it, so its
+conversion is timed by `fps`, else the media's rate, else `fps_default`, and
+`body_length` refuses it.
 
 Only the newest revision converts, and it converts into a variant of its own beside
 the uncorrected one. Name it as above, or drop the uncorrected variant's rows. In the

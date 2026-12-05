@@ -5,7 +5,7 @@ per individual, with `frame, time, id, group, sequence, X, Y`. Keypoints
 (`poseX*` / `poseY*`) are optional. mosaic writes the result to
 `tracks/<variant>/<group>__<sequence>.parquet` and indexes it.
 
-Check [the track formats reference](../../reference/track-formats.md) first. Nineteen
+Check [the track formats reference](../../reference/track-formats.md) first. Twenty
 converters ship, and one may already read your files.
 
 ## Two worked examples
@@ -165,6 +165,11 @@ formats:
 - `check_npz` checks an `.npz` before `np.load(path, allow_pickle=False)` reads it.
 - `check_hdf5_file` checks an HDF5 file before h5py reads it, and
   `read_pandas_hdf_frame` reads a pandas DataFrame from one.
+- `mat_file_variables` lists a MATLAB v5 MAT-file's variables as name, shape and class,
+  and `load_mat_variables` reads the named ones. Both refuse a file that would load to
+  more than `MOSAIC_RAW_ARRAY_LIMIT_BYTES` and a MATLAB v7.3 file, and a file that
+  stores an object, a sparse matrix, a function or an opaque value. Never read a
+  MAT-file with `loadmat` or `whosmat` directly: it would skip the bound.
 - `require_within_limit` refuses arrays that declare more bytes than
   `MOSAIC_RAW_ARRAY_LIMIT_BYTES` allows.
 - A format only unpickling can read goes through `load_pickled_npy_dict`, which refuses
@@ -186,12 +191,12 @@ package's `pyproject.toml`:
 
 ```toml
 [project.entry-points."mosaic.track_converters"]
-acme__idtracker_mat = "acme_tracks.converters:IdTrackerMatConverter"
+acme__ctrax_mat = "acme_tracks.converters:CtraxMatConverter"
 ```
 
 The entry point's name is the converter's `src_format`, and its object is the
 `TrackConverter` subclass. The `src_format` is a namespace and a name joined by
-two underscores, such as `acme__idtracker_mat`. The namespace is lowercase
+two underscores, such as `acme__ctrax_mat`. The namespace is lowercase
 letters and digits with single underscores, and the name is lowercase letters,
 digits and underscores. No built-in format contains `__`, so mosaic can add a
 format later without taking the name of one you already use. Name the namespace
