@@ -321,6 +321,61 @@ def test_a_refusal_names_the_distribution_of_the_entry_point(tmp_path: Path) -> 
     assert "entry point 'x-head' of distribution 'x'" in proc.stdout
 
 
+@pytest.mark.parametrize(
+    ("failure", "refusal"),
+    [
+        ("raise SystemExit(7)", "could not be loaded: SystemExit: exit code 7"),
+        (
+            'raise RuntimeError("the module is broken")',
+            "could not be loaded: RuntimeError: the module is broken",
+        ),
+    ],
+    ids=["exits", "raises"],
+)
+def test_an_entry_point_that_registers_its_head_then_fails_is_refused_on_every_lookup(
+    tmp_path: Path, failure: str, refusal: str
+) -> None:
+    module = f"""
+        from mosaic.behavior.feature_library.sequence_heads import (
+            HeadConfig,
+            HeadSpec,
+            register_head,
+        )
+
+        class XConfig(HeadConfig):
+            width: int = 4
+
+        def build(config, n_features, n_classes):
+            raise NotImplementedError
+
+        SPEC = register_head(
+            HeadSpec(name="x-head", config=XConfig, build=build, description="X.")
+        )
+        {failure}
+    """
+    script = f"""
+        from mosaic.behavior.feature_library.sequence_heads import HEADS, get_head
+
+        for _ in range(2):
+            try:
+                get_head("x-head")
+            except ValueError as error:
+                assert {refusal!r} in str(error), str(error)
+            else:
+                raise AssertionError("the failing entry point was accepted")
+            assert "x-head" not in HEADS
+    """
+
+    proc = run_with_distribution(
+        tmp_path,
+        "[mosaic.sequence_heads]\nx-head = x_heads:SPEC\n",
+        {"x_heads": module},
+        [sys.executable, "-c", textwrap.dedent(script)],
+    )
+
+    assert proc.returncode == 0, proc.stderr
+
+
 def test_an_installed_head_enters_the_run_identity_like_a_registered_one(
     head_registry: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:

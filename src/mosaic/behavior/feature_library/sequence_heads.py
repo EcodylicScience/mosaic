@@ -183,7 +183,10 @@ _ANY_HEAD_SPEC: Final[type[HeadSpec[HeadConfig]]] = HeadSpec
 
 
 def _load_installed(name: str) -> _Spec | None:
-    """Load, check and register the entry point named *name*, ``None`` when none is.
+    """Load, check and register the entry point named *name*, or return ``None``.
+
+    If loading or checking refuses the entry point, remove every head its import
+    registered before the refusal propagates.
 
     Raises:
         ValueError: The entry point cannot be loaded, is not a :class:`HeadSpec`,
@@ -199,14 +202,20 @@ def _load_installed(name: str) -> _Spec | None:
         msg = f"{len(found)} entry points are named {name!r} in {ENTRY_POINT_GROUP}: {origins}"
         raise ValueError(msg)
     installed = next(iter(found))
-    loaded = load_entry_point(installed, _ANY_HEAD_SPEC)
-    if loaded.name != name:
-        origin = InstalledOrigin.from_entry_point(installed).describe()
-        msg = (
-            f"{origin} names its head {loaded.name!r}, and an entry "
-            "point carries the name of its head"
-        )
-        raise ValueError(msg)
+    before = frozenset(HEADS)
+    try:
+        loaded = load_entry_point(installed, _ANY_HEAD_SPEC)
+        if loaded.name != name:
+            origin = InstalledOrigin.from_entry_point(installed).describe()
+            msg = (
+                f"{origin} names its head {loaded.name!r}, and an entry "
+                "point carries the name of its head"
+            )
+            raise ValueError(msg)
+    except Exception:
+        for added in HEADS.keys() - before:
+            del HEADS[added]
+        raise
     HEADS[name] = loaded
     return HEADS[name]
 
@@ -216,7 +225,8 @@ def get_head(name: str) -> _Spec:
 
     A registered or built-in head takes precedence over an entry point of its
     name. The entry point of the group ``mosaic.sequence_heads`` with that name is
-    loaded on the first lookup and registered.
+    loaded on the first lookup and registered. If its import is refused, heads
+    that import registered are removed before the refusal propagates.
 
     Raises:
         ValueError: No head has that name, with the registered and installed names
