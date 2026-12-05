@@ -112,12 +112,16 @@ def load_entry_point[Expected](
         that subclasses it.
 
     Raises:
-        EntryPointRefused: The import raises, or the object is not what *expected*
-            asks for. The message names the entry point and its distribution.
+        EntryPointRefused: The import raises an exception or exits, or the object is
+            not what *expected* asks for. The message names the entry point and its
+            distribution, and includes the exit code when the import exits.
     """
     origin = InstalledOrigin.from_entry_point(found).describe()
     try:
         loaded = found.load()
+    except SystemExit as error:
+        msg = f"{origin} could not be loaded: SystemExit: exit code {error.code}"
+        raise EntryPointRefused(msg) from error
     except Exception as error:
         msg = f"{origin} could not be loaded: {type(error).__name__}: {error}"
         raise EntryPointRefused(msg) from error

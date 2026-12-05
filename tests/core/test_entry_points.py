@@ -161,6 +161,37 @@ def test_a_load_error_is_refused_with_its_type_and_message() -> None:
     assert isinstance(raised.value.__cause__, ImportError)
 
 
+def test_a_system_exit_during_import_is_refused_with_its_exit_code(
+    tmp_path: Path,
+) -> None:
+    script = f"""
+        from mosaic.entry_points import EntryPointRefused, installed_entry_points, load_entry_point
+
+        (found,) = installed_entry_points({GROUP!r})["alpha"]
+        try:
+            load_entry_point(found, object)
+        except EntryPointRefused as error:
+            print(error)
+        else:
+            raise AssertionError("the exiting entry point was accepted")
+        print("process kept running")
+    """
+
+    proc = run_with_distribution(
+        tmp_path,
+        f"[{GROUP}]\nalpha = x_module:OBJECT\n",
+        {"x_module": "import sys\nsys.exit(7)\nOBJECT = object()\n"},
+        [sys.executable, "-c", textwrap.dedent(script)],
+    )
+
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.splitlines() == [
+        "entry point 'alpha' of distribution 'x' could not be loaded: "
+        "SystemExit: exit code 7",
+        "process kept running",
+    ]
+
+
 def test_an_object_of_another_type_is_refused() -> None:
     with pytest.raises(
         EntryPointRefused,
