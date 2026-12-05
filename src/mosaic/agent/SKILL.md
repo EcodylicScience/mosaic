@@ -372,25 +372,26 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   referencing it. Do not rescale a tracks table yourself. The overlay and the crop
   features refuse a table recorded in centimeters (`trex_v1`, `mosaic_cm_v1`) and one in
   the world frame. `mosaic upgrade-tracks` converts a `trex_v1` table to pixels.
-- A 3D table (`mosaic_world_v1`, from the `zebrafish_3d_workflow_csv`, `sdannce_mat` and
-  `synthetic_3d` converters) is in **meters** in a right-handed world frame with +Z up,
-  and `Z` is the body center's height. The media calibration does not apply to it. Run
-  `pose-egocentric` (keypoints in each animal's body frame), `pair-world` (distance,
-  bearing and elevation between animals, in float64), `keypoint-kinematics` (per-keypoint
-  speeds in m/s), `pair-posedistance-pca` with `dimensions: 3` and `body-length` with
-  `dimensions: 3` (the length along a keypoint chain in 3D) on it. A planar feature refuses
-  it with `schema_family_mismatch`, as a recipe does when it is planned or, for tracks
-  the recipe itself writes, when the step starts. `pair-posedistance-pca` at its default
+- A 3D table (`mosaic_world_v1`, from the `zebrafish_3d_workflow_csv`,
+  `zebrafish_3d_workflow_h5`, `sdannce_mat` and `synthetic_3d` converters) is in
+  **meters** in a right-handed world frame with +Z up, and `Z` is the body center's
+  height. The media calibration does not apply to it. Run `pose-egocentric` (keypoints
+  in each animal's body frame), `pair-world` (distance, bearing and elevation between
+  animals, in float64), `keypoint-kinematics` (per-keypoint speeds in m/s),
+  `pair-posedistance-pca` with `dimensions: 3` and `body-length` with `dimensions: 3`
+  (the length along a keypoint chain in 3D) on it. A planar feature refuses it with
+  `schema_family_mismatch`, as a recipe does when it is planned or, for tracks the
+  recipe itself writes, when the step starts. `pair-posedistance-pca` at its default
   `dimensions: 2` accepts the table when planned and fails when the step runs, with a
   message that names `dimensions: 3`: the fit fails, or each entry of a step that
   applies a `model` fails. `pose-egocentric` and `pair-world` refuse a pixel or
   centimeter table. A feature whose computation does not depend on the space
   (`keypoint-kinematics`, `label-statistics`) or that reads no spatial column (the
-  aggregates) accepts every space. So do the steps that read only the results of
-  earlier steps (such as `global-kmeans`, `global-tsne`, `arhmm` and `xgboost`) and the
-  two wavelets. `feral`, `hidra`, `vame`, `kpms` and the identity models stay planar.
-  Before planning on world-frame tracks, find the step types that compute in `world_m`
-  with `describe_step_types(track_space="world_m")` or
+  aggregates) accepts every space. So do the steps that read only the results of earlier
+  steps (such as `global-kmeans`, `global-tsne`, `arhmm` and `xgboost`) and the two
+  wavelets. `feral`, `hidra`, `vame`, `kpms` and the identity models stay planar. Before
+  planning on world-frame tracks, find the step types that compute in `world_m` with
+  `describe_step_types(track_space="world_m")` or
   `mosaic features list --track-space world_m`. Each step type lists its `track_spaces`,
   and an op, which computes in none, passes the filter.
 - A Tracktor table (`tracktor_corrected_tsv`, `tracktor_raw_csv`) is timed by the file's
@@ -498,20 +499,27 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   aggregated CSV/TSV, DeepLabCut CSV), or ask the user whether they trust the file's
   source, since only the user sets the variable:
   https://ecodylicscience.github.io/mosaic/guides/tracking/import/#files-mosaic-will-not-unpickle.
-- A SLEAP, DeepLabCut, Ultralytics, zebrafish 3D workflow CSV, s-DANNCE `.mat` or
-  idTracker `trajectories.mat` file records no frame rate. `convert-tracks` times each
-  entry at `--params '{"fps": ...}'`, else the rate its indexed media measured, else
-  `meta.fps_default`. An idTracker entry takes the `framerate` of the `datosegm.mat`
-  beside its file before the media's rate. An entry with none fails. The run reports
-  `partial` and exits 0, or `failed` and exits non-zero when every entry fails: scan the
-  media, set `fps_default`, or pass `fps`. A dataset of the published zebrafish 3D
-  tracks (Zenodo 18569873) ships no media, so it sets `fps_default: 140`. The published
-  s-DANNCE files (`sdannce_mat`, indexed with `--patterns '*.mat'`) run at 50 Hz, so
-  their dataset sets `fps_default: 50`. The release publishes a dyad session as two
-  files, one per focal animal. Index one file per session, or its animals appear twice.
-  An older mosaic never read the media's rate for SLEAP, DeepLabCut or Ultralytics. It
-  timed a table at `fps`, else `fps_default`, else 30 fps. Convert again any table
-  converted without `fps` or `fps_default`.
+- A SLEAP, DeepLabCut, Ultralytics, zebrafish 3D workflow CSV or HDF5, s-DANNCE `.mat`
+  or idTracker `trajectories.mat` file records no frame rate. `convert-tracks` times
+  each entry at `--params '{"fps": ...}'`, else the rate its indexed media measured,
+  else `meta.fps_default`. An idTracker entry takes the `framerate` of the
+  `datosegm.mat` beside its file before the media's rate. An entry with none fails. The
+  run reports `partial` and exits 0, or `failed` and exits non-zero when every entry
+  fails: scan the media, set `fps_default`, or pass `fps`. A dataset of the published
+  zebrafish 3D tracks (Zenodo 18569873) ships no media, so it sets `fps_default: 140`.
+  The published s-DANNCE files (`sdannce_mat`, indexed with `--patterns '*.mat'`) run at
+  50 Hz, so their dataset sets `fps_default: 50`. The release publishes a dyad session
+  as two files, one per focal animal. Index one file per session, or its animals appear
+  twice. An older mosaic never read the media's rate for SLEAP, DeepLabCut or
+  Ultralytics. It timed a table at `fps`, else `fps_default`, else 30 fps. Convert again
+  any table converted without `fps` or `fps_default`.
+- A zebrafish 3D workflow `.h5` is read by `zebrafish_3d_workflow_h5` into
+  `mosaic_world_v1` meters, with ids counted from 0 as the file indexes its fish.
+  `arrays` picks `smooth` (the default), `raw` or `both`: under `both` the raw body
+  points follow the smooth ones as further keypoints, and `X`, `Y` and `Z` stay the
+  smooth center. It keeps every fish on every frame by default, and
+  `keep_empty_frames: false` drops a fish-frame with no value. The CSV format drops
+  such a row by default, and `keep_empty_frames: true` keeps it.
 - A `sleap_analysis_h5` conversion writes detections only. Pass
   `--params '{"keep_empty_frames": true}'` for a row per track on every frame of the
   file, with NaN where the track is absent, which per-frame counts and presence

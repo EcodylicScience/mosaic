@@ -357,9 +357,11 @@ importing `mosaic.tracking` registers neither.
 - A converter writes its schema's space, with `X`/`Y` at the body center: pixels for a
   tracker or a source recorded in them, meters in the world frame for a 3D one, which
   also writes `Z` and records the transform it applied in its params
-  (`zebrafish_3d_workflow_csv`, `sdannce_mat`). A 3D converter takes `meters_per_unit`
-  and `axes` through `track_library/world_frame.py` (`WorldAxes`, `to_world`,
-  `animal_columns`, `stacked_table`). A centroid-only converter writes no
+  (`zebrafish_3d_workflow_csv`, `zebrafish_3d_workflow_h5`, `sdannce_mat`). A 3D
+  converter takes `meters_per_unit` and `axes` through `track_library/world_frame.py`
+  (`WorldAxes`, `to_world`, `animal_columns`, `stacked_table`). `animal_columns` takes
+  `center_keypoints` for a center over the leading keypoints alone, as the HDF5's
+  `arrays: both` needs. A centroid-only converter writes no
   `poseX*`/`poseY*` columns and does not copy `X`/`Y` into them. A source whose pixel
   factor is lost declares `mosaic_cm_v1`. TREx specifics are in the
   `track_library/trex.py` module docstring
@@ -381,6 +383,10 @@ importing `mosaic.tracking` registers neither.
   existing variant stays. A converter whose file records its frame count overrides
   `frames_read`, never the final `try_frames_read` that guards it. Every conversion
   records the count, and `backfill_frames_read` rereads it from the source.
+- A converter reads HDF5 datasets through `checked_hdf5_datasets` (a lookup of named
+  datasets, each checked and none read, within the array limit) and strings through
+  `read_hdf5_strings`, both in `track_library/safe_load.py`, and imports h5py inside the
+  function that opens the file (`sleap.py`, `zebrafish_3d_workflow.py`).
 - A converter loads a MAT-file only through `load_mat_variables` (or lists it with
   `mat_file_variables`) in `track_library/safe_load.py`, which refuses a v7.3 file and
   one past `MOSAIC_RAW_ARRAY_LIMIT_BYTES` first

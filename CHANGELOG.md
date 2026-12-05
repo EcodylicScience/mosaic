@@ -8,6 +8,29 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: The 3D workflow's HDF5
+
+A new format, `zebrafish_3d_workflow_h5`, reads the HDF5 of a zebrafish 3D tracking
+workflow into `mosaic_world_v1` meters. No existing identifier and no default table
+moves, and no converter version changes.
+
+- `zebrafish_3d_workflow_h5` takes `arrays` (`smooth`, the default, `raw` or `both`) and
+  `keep_empty_frames` (default true, so every fish has a row on every frame), each left
+  out of the identity at its default. Its ids count from 0, as the fish are indexed in
+  the file. Under `both` the raw body points follow the smooth ones as further
+  keypoints, and `X`, `Y` and `Z` stay the center of the smooth points.
+- `zebrafish_3d_workflow_csv` gains `keep_empty_frames`, default false, which leaves its
+  identity and its table unchanged. Set, a fish whose keypoints are all empty on a row
+  keeps the row with NaN values.
+- Both formats record the file's frame count in the tracks index's `frames_read`, and
+  `mosaic measure-tracks --apply` fills the blank cell of a CSV conversion made before
+  the count was recorded.
+- `mosaic.core.track_library.safe_load` gains `checked_hdf5_datasets`, which looks up
+  the named datasets of an HDF5 group and refuses one that fails the member checks, or
+  the group's datasets together when they would load to more than
+  `MOSAIC_RAW_ARRAY_LIMIT_BYTES`. `sleap_analysis_h5` reads through it, with the same
+  refusals as before.
+
 ## Unreleased: idTracker MATLAB trajectories
 
 A new format, `idtracker_matlab_mat`, reads the `trajectories.mat` of a MATLAB idTracker

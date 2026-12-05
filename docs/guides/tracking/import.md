@@ -58,8 +58,8 @@ starts.
 
 ## The formats mosaic reads
 
-Twenty converters are registered. `--src-format` names one, and the choice also fixes
-which schema the output carries.
+Twenty-one converters are registered. `--src-format` names one, and the choice also
+fixes which schema the output carries.
 
 | `--src-format` | Reads | Emits |
 | --- | --- | --- |
@@ -71,7 +71,8 @@ which schema the output carries.
 | `ultralytics_tracks` | Ultralytics tracker predictions parquet | `mosaic_v1` |
 | `calms21_npy` | CalMS21 `.npy` arrays, when [you trust the files](#files-mosaic-will-not-unpickle) | `mosaic_v1` |
 | `calms21_json` | The `.json` spelling of CalMS21 | `mosaic_v1` |
-| `zebrafish_3d_workflow_csv` | The per-experiment `.csv` of a zebrafish 3D tracking workflow: `frame_index` and `fish{n}_{part}_{axis}` columns in centimeters, empty fields as gaps. It records no frame rate. The workflow's default rate, and the published release's, is 140 fps: set `fps_default: 140` or pass `fps=140` for those files | `mosaic_world_v1` |
+| `zebrafish_3d_workflow_csv` | The per-experiment `.csv` of a zebrafish 3D tracking workflow: `frame_index` and `fish{n}_{part}_{axis}` columns in centimeters, empty fields as gaps. It records no frame rate. The workflow's default rate, and the published release's, is 140 fps: set `fps_default: 140` or pass `fps=140` for those files. `keep_empty_frames` keeps a fish's row on a frame where it has no value | `mosaic_world_v1` |
+| `zebrafish_3d_workflow_h5` | The `.h5` of a zebrafish 3D tracking workflow: `tracks_dim_names` and the `(frames, fish, body points, 3)` arrays `tracks_3D_smooth` and `tracks_3D_raw`, in centimeters. It records no frame rate, and its ids count from 0. `arrays` picks the smooth points (the default), the raw ones or both, and every frame is kept by default. [The section below](#3d-workflow-hdf5) gives its datasets and refusals | `mosaic_world_v1` |
 | `sdannce_mat` | The `.mat` files of an s-DANNCE study: the `sdannce` struct, with `m1` and `m2` in millimeters and ids from `ratint` and `ratp_int`. It records no frame rate. Set `fps_default: 50` or pass `fps=50` for the Klibaite et al. 2025 release. The release publishes a dyad session as two files, one per focal animal, and some cohorts add `_S-1` files. Index one file per session, or the session's animals appear twice. Index the files with `--patterns '*.mat'`, because the default track patterns are `*.npy`, `*.h5` and `*.csv`. The converter reads the rat cohorts' 23-keypoint layout, and files of the release's mouse cohort are unchecked | `mosaic_world_v1` |
 | `tracktor_corrected_tsv` | The corrected `*_tracked_fixed_final.tsv` of a Tracktor run: one arena per file, `Fly<n>` ids that follow the animals. Time is its `seconds_total`. Frames before 62 are dropped (`first_frame`). Pixels, with `stimuli` and the recording's labels carried as columns. `keep_empty_frames` keeps the rows whose position is `NA`, and `carry` [adds columns the files record](#carrying-tracktors-own-columns) | `mosaic_v1` |
 | `tracktor_raw_csv` | The raw `*_tracked.csv` of the same run, whose ids swap between animals. It has no time column, so the corrected `.tsv` beside it times the table, and a missing `.tsv` fails the entry. `keep_empty_frames` keeps the rows whose position is `NA`, and `carry` is refused | `mosaic_v1` |
@@ -143,9 +144,9 @@ same source searches the sequence that the path named, and
 
 ## The frame rate of an imported table
 
-A SLEAP, DeepLabCut, Ultralytics, zebrafish 3D workflow or s-DANNCE file records frame
-numbers and no frame rate, so mosaic times each entry (`time` is `frame` divided by the
-rate) at the first of these that it has:
+A SLEAP, DeepLabCut, Ultralytics, zebrafish 3D workflow (CSV or HDF5) or s-DANNCE file
+records frame numbers and no frame rate, so mosaic times each entry (`time` is `frame`
+divided by the rate) at the first of these that it has:
 
 1. The `fps` parameter, `--params '{"fps": 25}'`.
 2. The frame rate that the entry's indexed media measured.
@@ -190,6 +191,11 @@ An idTracker table keeps every frame by default: each fish has a row on each fra
 `trajectories`, with the stored coordinates, NaN where idTracker lost it. Set
 `keep_empty_frames` to false to drop a fish-frame where either coordinate is not finite.
 
+A zebrafish 3D workflow CSV drops a fish-frame whose keypoints are all empty. Set
+`keep_empty_frames` to keep its row, with NaN keypoints, `X`, `Y` and `Z`. The HDF5
+format keeps every fish on every frame by default, and `keep_empty_frames: false` drops
+a fish-frame that has no value, the raw points included when `arrays` is `both`.
+
 Either way, the tracks index records the file's frame count in its `frames_read` column.
 The count is the file's, which the table's last frame understates when the final frames
 hold no track. A conversion made before the count was recorded has a blank cell.
@@ -215,6 +221,51 @@ The recording's metadata (`ratid`, `ratgroup`, `ratdate`, `ratgen`, `issoc`, `is
 and the partner's id and genotype) stay in the file and do not reach the table. Write
 them to a CSV with one row per sequence and import it with
 `mosaic sequence-tags import`.
+
+## 3D workflow HDF5
+
+`zebrafish_3d_workflow_h5` reads the HDF5 file of a zebrafish 3D tracking workflow. It
+holds `tracks_dim_names`, the strings `numFrames`, `numFish`, `numBodyPoints` and `XYZ`,
+and the arrays `tracks_3D_smooth` and `tracks_3D_raw`, each of shape
+`(numFrames, numFish, numBodyPoints, 3)` in centimeters. The table is in meters, with
+`meters_per_unit` (default 0.01) and `axes` as the CSV format takes them, and a row for
+each fish on each frame, sorted by `frame` and `id`. A gap is NaN as stored. No other
+dataset of the file is read.
+
+- **`id` is the fish's index in the file, counted from 0.** The CSV's `fish1` and
+  `fish2` are not renumbered to match. The file does not say that an index follows one
+  animal.
+- **`arrays` picks what is written.** `smooth` (the default) and `raw` write that
+  array's body points as keypoints `0` onward, in the file's order. `both` writes the
+  smooth points first and the raw ones after them as further keypoints, and `X`, `Y`
+  and `Z` stay the center of the smooth points, so a frame whose smooth points are all
+  NaN has no center whatever its raw points hold. The two arrays must have one shape.
+- **Every frame is kept by default.** `keep_empty_frames: false` drops a fish-frame
+  with no value, raw points included under `both`.
+- **The rate is `fps`, else the media's, else `fps_default`**, as for the CSV.
+- **A file outside the format is refused**, with the file, the dataset and what it
+  holds named: a `tracks_dim_names` that is missing or holds other names or another
+  order, an array that `arrays` needs and the file lacks, an array that is not
+  4-dimensional with a last axis of 3, that has no fish or no body point, or that holds
+  values other than integers or floats, and a file whose arrays would load to more than
+  `MOSAIC_RAW_ARRAY_LIMIT_BYTES`. A run converts the other files and lists the refused
+  one among its failed entries.
+
+```bash
+mosaic convert-tracks -m dataset.yaml --source-format zebrafish_3d_workflow_h5 \
+  --params '{"arrays": "both", "fps": 140}'
+```
+
+A study that names its files `<recording>_tracking_results.h5` has the sequence
+`<recording>_tracking_results` by default. Take the recording's name alone from the
+file name with a pattern, as [the section above](#naming-a-sequence-from-its-folders)
+describes:
+
+```bash
+mosaic sources add -m dataset.yaml --kind tracks --path /data/study \
+    --patterns '*_tracking_results.h5' --src-format zebrafish_3d_workflow_h5 \
+    --sequence-path-pattern '([^/]+)_tracking_results\.h5$'
+```
 
 ## Tracktor tables carry their own time
 
