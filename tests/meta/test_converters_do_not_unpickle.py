@@ -7,6 +7,12 @@ carries. Every such load sits in ``core/track_library/safe_load.py``, behind the
 checks that decide a file is safe to read or the trust flag that says it is not
 a concern. The converters call that module.
 
+A MAT-file is read the same way: ``scipy.io.loadmat`` and ``whosmat`` allocate
+whatever a file declares, so a converter names neither. Only ``safe_load.py``
+does, after ``check_mat_v5`` has bounded the file, and a converter reads a
+MAT-file through ``load_mat_variables`` and ``mat_file_variables``. The exempt
+module must itself name them, so the exemption is never left behind.
+
 The scan reads each file's syntax tree, so a docstring that names ``read_hdf``
 does not trip it, and an alias or a keyword spelling is caught as well as the
 plain call.
@@ -39,6 +45,9 @@ UNPICKLING_CALLS: Final = frozenset({"load", "loads"})
 UNPICKLING_NAMES: Final = frozenset(
     {"HDFStore", "Unpickler", "read_hdf", "read_pickle"}
 )
+
+
+MAT_READERS: Final = frozenset({"loadmat", "whosmat"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,6 +125,22 @@ def unpickling_spellings(source: str) -> list[Finding]:
     return sorted(found, key=lambda finding: finding.line)
 
 
+def mat_reader_spellings(source: str) -> list[Finding]:
+    """Every reference in *source* to ``loadmat`` or ``whosmat``, in line order.
+
+    A call, an attribute (``scipy.io.loadmat``) and an imported name, with or
+    without an alias, each count.
+    """
+    return sorted(
+        (
+            Finding(getattr(node, "lineno", 0), str(name))
+            for node in ast.walk(ast.parse(source))
+            if (name := _referenced_name(node)) in MAT_READERS
+        ),
+        key=lambda finding: finding.line,
+    )
+
+
 def _converter_modules() -> list[Path]:
     """Every module under the scanned directories except the exempt one."""
     return [
@@ -141,10 +166,31 @@ def test_no_converter_unpickles_a_file() -> None:
     assert not offenders, report
 
 
+def test_no_converter_reads_a_mat_file_unbounded() -> None:
+    offenders = [
+        f"{path.relative_to(SOURCE_ROOT.parent.parent)}:{finding.line}: {finding.what}"
+        for path in _converter_modules()
+        for finding in mat_reader_spellings(path.read_text(encoding="utf-8"))
+    ]
+    report = (
+        "A converter reads a MAT-file without the size bound:\n  "
+        + "\n  ".join(offenders)
+        + "\nRead it through load_mat_variables or mat_file_variables in "
+        "core/track_library/safe_load.py, which check the file first."
+    )
+    assert not offenders, report
+
+
 def test_the_exempt_module_is_the_one_that_unpickles() -> None:
     """The exemption names a module that exists and needs it."""
     assert EXEMPT.is_file()
     assert unpickling_spellings(EXEMPT.read_text(encoding="utf-8"))
+
+
+def test_the_exempt_module_is_the_one_that_names_the_mat_readers() -> None:
+    """The exemption names a module that exists and reads MAT-files."""
+    assert EXEMPT.is_file()
+    assert mat_reader_spellings(EXEMPT.read_text(encoding="utf-8"))
 
 
 def test_the_scan_covers_the_converters() -> None:
@@ -212,3 +258,51 @@ def test_a_finding_names_the_line_of_the_call() -> None:
     )
 
     assert [finding.line for finding in unpickling_spellings(source)] == [5]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "loadmat(path)",
+        "scipy.io.loadmat(path)",
+        "from scipy.io import loadmat",
+        "from scipy.io.matlab import loadmat as load_matlab",
+        "whosmat(path)",
+        "scipy.io.whosmat(path)",
+        "from scipy.io import whosmat",
+        "import scipy.io.matlab as matlab\nmatlab.whosmat(path)",
+        "from scipy.io import loadmat as lm\nlm(path)",
+        "read = scipy.io.loadmat",
+    ],
+)
+def test_the_mat_scan_flags_each_spelling(source: str) -> None:
+    assert mat_reader_spellings(source)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "load_mat_variables(path, names, simplify_cells=True)",
+        "mat_file_variables(path)",
+        'def f():\n    """Reads with loadmat and whosmat."""',
+        "# scipy.io.loadmat(path)",
+        "message = 'loadmat allocates what a file declares'",
+        "import scipy.io\nscipy.io.savemat(path, content)",
+    ],
+)
+def test_the_mat_scan_passes_what_does_not_read_a_mat_file(source: str) -> None:
+    assert not mat_reader_spellings(source)
+
+
+def test_a_mat_finding_names_the_line_of_the_reference() -> None:
+    source = "\n".join(
+        [
+            "from scipy import io",
+            "",
+            "",
+            "def read(path):",
+            "    return io.loadmat(path)",
+        ]
+    )
+
+    assert [finding.line for finding in mat_reader_spellings(source)] == [5]

@@ -4,7 +4,11 @@ A supplied file is untrusted. A loader here never unpickles one, so the file
 cannot run code, and refuses arrays whose declared sizes add up past
 `raw_array_limit_bytes`, so it cannot exhaust memory. A format that can only be
 read by unpickling loads only when `MOSAIC_TRUST_PICKLED_FILES=1` says the
-files are trusted.
+files are trusted. A MAT v5 file is bounded by walking its elements, which
+counts what `scipy.io.loadmat` would allocate for them, before any is loaded.
+`load_mat_variables` and `mat_file_variables` are the only readers of a MAT-file:
+no converter names `loadmat` or `whosmat`
+(`tests/meta/test_converters_do_not_unpickle.py`).
 
 The refusals are `UnsafeRawFileError`, not a `TrackSchemaError`, so a batch
 conversion records the refused file as failed and goes on to the next one.
@@ -13,7 +17,7 @@ conversion records the refused file as failed and goes on to the next one.
 from __future__ import annotations
 
 import codecs
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 import io
 import math
@@ -21,8 +25,10 @@ from pathlib import Path
 import pickle
 import posixpath
 import reprlib
+import struct
 from typing import TYPE_CHECKING, NoReturn
 import zipfile
+import zlib
 
 import numpy as np
 import pandas as pd
@@ -46,9 +52,12 @@ __all__ = [
     "brief",
     "check_hdf5_file",
     "check_hdf5_member",
+    "check_mat_v5",
     "check_npz",
+    "load_mat_variables",
     "load_pickled_dataframe",
     "load_pickled_npy_dict",
+    "mat_file_variables",
     "pickled_files_trusted",
     "raw_array_limit_bytes",
     "read_hdf5_attribute",
@@ -82,6 +91,46 @@ _MAX_ATTRIBUTE_BYTES = 64 * 1024
 # character, and each stored byte decodes to one character at most.
 _PYTHON_OBJECT_BYTES = 64
 _STRING_BYTES_PER_STORED_BYTE = 4
+# One matrix header of a MAT v5 file becomes a Python object (a dict, a str or
+# an ndarray) and its buffers. Measured on the task machine with scipy 1.18.1
+# and numpy 2.5.5 as the peak tracemalloc of `loadmat` on zlib-compressed files
+# of 10,000 one-element struct fields and of a 10,000-element cell of scalars,
+# divided by their 10,001 matrices and rounded up. With simplify_cells=True the
+# struct measured 221 and the cell 212; with simplify_cells=False, which loads
+# structured object arrays, the struct measured 600 and the cell 358. The same
+# measure over a 10,000-element struct array gave, per element, 12 (False) and
+# 226 (True) without fields. With one scalar field, nested matrix included, it
+# gave 360 and 446, and 790 (True) in a process that had loaded files before,
+# where cyclic garbage waits longer for a collection. A struct element's record
+# is therefore charged one matrix of its own, beside the matrices it nests.
+_MAT_MATRIX_BYTES = 600
+_MAT_HEADER_BYTES = 128
+_MAT_VERSION = 0x0100
+_MAT_VERSION_5 = 1
+_MAT_VERSION_73 = 2
+# MATLAB nests a struct or a cell a few levels. A deeper file would also exhaust
+# the recursion of the reader that loads it.
+_MAX_MAT_DEPTH = 64
+_MAX_MAT_DIMENSIONS = 32
+_MAT_INFLATE_CHUNK_BYTES = 64 * 1024
+_MI_INT8 = 1
+_MI_INT32 = 5
+_MI_UINT32 = 6
+_MI_MATRIX = 14
+_MI_COMPRESSED = 15
+_MX_CELL = 1
+_MX_STRUCT = 2
+_MX_CHAR = 4
+_MX_FIRST_NUMERIC = 6
+_MX_LAST_NUMERIC = 15
+_MX_COMPLEX_FLAG = 0x08
+_COMPLEX_ELEMENT_BYTES = 16
+_MX_UNWALKED_CLASSES = {
+    3: "object",
+    5: "sparse",
+    16: "function handle",
+    17: "opaque",
+}
 _ZIP_LOCAL_HEADER = b"PK\x03\x04"
 _ZIP_SIGNATURES = (_ZIP_LOCAL_HEADER, b"PK\x05\x06")
 _HEADER_READERS = {
@@ -283,6 +332,444 @@ def _declared_bytes(path: Path, archive: zipfile.ZipFile, info: zipfile.ZipInfo)
         reason = f"declares {declared} bytes but holds {info.file_size}"
         raise UnsafeRawFileError(path, reason, member=member)
     return declared
+
+
+def check_mat_v5(path: Path) -> None:
+    """Refuse a MAT v5 file that would load past the size limit, before loading it.
+
+    Walks the file's elements by their tags and sub-element headers, following
+    the layout of the MathWorks "MAT-File Format" document, and reads no array
+    data. A compressed element is inflated in bounded chunks, so no more than
+    `raw_array_limit_bytes` of its stream is held. Each matrix costs
+    ``_MAT_MATRIX_BYTES``, the Python object and buffers that ``loadmat`` makes
+    for its header, and each element of a struct costs one more for the record
+    that holds its fields. A real numeric array costs its stored data bytes, and a
+    complex one the complex128 array and the temporary that it loads through. A
+    char array costs four bytes per character, counted from its dimensions or
+    from its stored bytes, whichever is more, and one Python object, since a
+    decoded ``str`` takes up to four bytes per character whatever the stored
+    encoding. The costs together must fit in the limit.
+
+    The walk covers numeric, char, struct and cell matrices. A sparse, object,
+    function, opaque or unknown class is refused by name.
+
+    Args:
+        path: The file to check.
+
+    Raises:
+        UnsafeRawFileError: If the costs exceed the limit, a declared byte
+            count runs past the end of the file or past the limit, a class is
+            not walked, or the file is malformed. A malformed file's refusal
+            names the byte offset of the element.
+    """
+    limit = raw_array_limit_bytes()
+    size = path.stat().st_size
+    budget = _MatBudget(path, limit)
+    with path.open("rb") as stream:
+        order = _mat_byte_order(path, stream.read(_MAT_HEADER_BYTES))
+        walker = _MatWalker(path, budget, _file_reader(stream), order)
+        offset = _MAT_HEADER_BYTES
+        while offset < size:
+            tag = walker.tag(offset, size, walker.container)
+            require_within_limit(path, tag.count, "an element declares")
+            if tag.dtype == _MI_COMPRESSED:
+                inflated = _inflate_mat_element(path, stream, tag, limit)
+                inner = _MatWalker(
+                    path,
+                    budget,
+                    _buffer_reader(inflated),
+                    order,
+                    container="the compressed element",
+                    scope=f", in the compressed element at byte {tag.offset}",
+                )
+                position = 0
+                while position < len(inflated):
+                    element = inner.tag(position, len(inflated), inner.container)
+                    inner.top_level(element, "an miMATRIX element")
+                    position = element.after
+            else:
+                walker.top_level(tag, "an miMATRIX or miCOMPRESSED element")
+            offset = tag.after
+    require_within_limit(path, budget.total, "its elements load to")
+
+
+def _mat_byte_order(path: Path, header: bytes) -> str:
+    """The byte order that a MAT v5 header declares, refusing any other header."""
+    if len(header) < _MAT_HEADER_BYTES:
+        reason = f"a MAT v5 header is {_MAT_HEADER_BYTES} bytes, found {len(header)}"
+        raise UnsafeRawFileError(path, reason)
+    marker = header[126:128]
+    if marker not in (b"IM", b"MI"):
+        reason = f"bytes 126 to 128 give the byte order, IM or MI, found {marker!r}"
+        raise UnsafeRawFileError(path, reason)
+    order = "<" if marker == b"IM" else ">"
+    version = struct.unpack(order + "H", header[124:126])[0]
+    if version != _MAT_VERSION:
+        reason = (
+            f"MAT version {version:#06x}, not the {_MAT_VERSION:#06x} of a v5 or "
+            "v7 file"
+        )
+        raise UnsafeRawFileError(path, reason)
+    return order
+
+
+def _file_reader(stream: io.BufferedReader) -> Callable[[int, int], bytes]:
+    def read(offset: int, size: int) -> bytes:
+        stream.seek(offset)
+        return stream.read(size)
+
+    return read
+
+
+def _buffer_reader(buffer: bytearray) -> Callable[[int, int], bytes]:
+    def read(offset: int, size: int) -> bytes:
+        return bytes(buffer[offset : offset + size])
+
+    return read
+
+
+def _inflate_mat_element(
+    path: Path, stream: io.BufferedReader, tag: _MatTag, limit: int
+) -> bytearray:
+    """Inflate the miCOMPRESSED element at *tag*, holding at most *limit* bytes."""
+    decoder = zlib.decompressobj()
+    inflated = bytearray()
+    remaining = tag.count
+    stream.seek(tag.data)
+    try:
+        while remaining and not decoder.eof:
+            chunk = stream.read(min(_MAT_INFLATE_CHUNK_BYTES, remaining))
+            if not chunk:
+                break
+            remaining -= len(chunk)
+            while chunk:
+                room = max(limit - len(inflated), 0) + 1
+                piece = decoder.decompress(chunk, room)
+                held = len(inflated) + len(piece)
+                require_within_limit(
+                    path, held, "its compressed elements inflate to at least"
+                )
+                inflated += piece
+                chunk = decoder.unconsumed_tail
+    except zlib.error as exc:
+        reason = f"holds a corrupt compressed element: {exc} (byte {tag.offset})"
+        raise UnsafeRawFileError(path, reason) from exc
+    if not decoder.eof:
+        reason = f"holds a truncated compressed element (byte {tag.offset})"
+        raise UnsafeRawFileError(path, reason)
+    return inflated
+
+
+@dataclass(frozen=True)
+class _MatTag:
+    """The tag of one data element of a MAT v5 file."""
+
+    offset: int
+    dtype: int
+    count: int
+    data: int
+    after: int
+
+
+@dataclass
+class _MatBudget:
+    """The bytes that a MAT v5 file's matrices load to, as the walk counts them."""
+
+    path: Path
+    limit: int
+    total: int = 0
+
+    def charge(self, cost: int) -> None:
+        """Add *cost*, refusing as soon as the total passes the limit."""
+        self.total += cost
+        if self.total > self.limit:
+            require_within_limit(self.path, self.total, "its elements load to at least")
+
+
+class _MatWalker:
+    """Walks the data elements of one range of a MAT v5 file, reading headers only.
+
+    Attributes:
+        path: The file, as a refusal names it.
+        budget: The total that every walker of the file charges.
+        read: Reads ``size`` bytes at ``offset`` of the range the walker covers.
+        order: ``"<"`` or ``">"``, the file's byte order.
+        container: What the range is, as a refusal names it.
+        scope: Where the range lies when it is not the file itself.
+    """
+
+    def __init__(
+        self,
+        path: Path,
+        budget: _MatBudget,
+        read: Callable[[int, int], bytes],
+        order: str,
+        *,
+        container: str = "the file",
+        scope: str = "",
+    ) -> None:
+        self.path = path
+        self.budget = budget
+        self.read = read
+        self.order = order
+        self.container = container
+        self.scope = scope
+
+    def refuse(self, reason: str, offset: int) -> NoReturn:
+        raise UnsafeRawFileError(self.path, f"{reason} (byte {offset}{self.scope})")
+
+    def read_exactly(self, offset: int, size: int) -> bytes:
+        raw = self.read(offset, size)
+        if len(raw) != size:
+            self.refuse(f"truncated: {size} bytes expected, {len(raw)} read", offset)
+        return raw
+
+    def tag(self, offset: int, end: int, within: str) -> _MatTag:
+        """The tag at *offset*, whose element must end by *end* inside *within*."""
+        if end - offset < 8:
+            self.refuse("truncated tag", offset)
+        word, size = struct.unpack(self.order + "II", self.read_exactly(offset, 8))
+        if word >> 16:
+            # The small form: the type and the byte count share the first word,
+            # and the data fills the second.
+            dtype, count = word & 0xFFFF, word >> 16
+            data, after = offset + 4, offset + 8
+            if count > 4:
+                self.refuse(f"a small element holds {count} bytes, over 4", offset)
+        else:
+            dtype, count, data = word, size, offset + 8
+            padding = 0 if dtype == _MI_COMPRESSED else -count % 8
+            after = data + count + padding
+        if data + count > end:
+            reason = f"an element of {count} bytes runs past the end of {within}"
+            self.refuse(reason, offset)
+        return _MatTag(offset, dtype, count, data, min(after, end))
+
+    def element(self, offset: int, end: int, dtype: int | None, what: str) -> _MatTag:
+        """The tag at *offset* of a sub-element, which must be *what*, of *dtype*."""
+        tag = self.tag(offset, end, "its matrix")
+        if dtype is not None and tag.dtype != dtype:
+            self.refuse(f"expected the {what}, found data type {tag.dtype}", offset)
+        return tag
+
+    def top_level(self, tag: _MatTag, expected: str) -> None:
+        """Walk the element at *tag*, which must be an miMATRIX."""
+        if tag.dtype != _MI_MATRIX:
+            reason = f"expected {expected}, found data type {tag.dtype}"
+            self.refuse(reason, tag.offset)
+        self.matrix(tag, 0)
+
+    def matrix(self, tag: _MatTag, depth: int) -> None:
+        """Charge the miMATRIX at *tag* and every matrix nested in it."""
+        if depth > _MAX_MAT_DEPTH:
+            self.refuse(f"nests matrices more than {_MAX_MAT_DEPTH} deep", tag.offset)
+        self.budget.charge(_MAT_MATRIX_BYTES)
+        if tag.count == 0:
+            return
+        end = tag.data + tag.count
+        flags = self.element(tag.data, end, _MI_UINT32, "array flags")
+        if flags.count != 8:
+            self.refuse(
+                f"the array flags hold {flags.count} bytes, not 8", flags.offset
+            )
+        word = struct.unpack(self.order + "I", self.read_exactly(flags.data, 4))[0]
+        mx_class = word & 0xFF
+        self.require_walked_class(mx_class, tag.offset)
+        dims, dims_tag = self.dimensions(flags.after, end)
+        name = self.element(dims_tag.after, end, _MI_INT8, "array name")
+        position = name.after
+        if mx_class == _MX_STRUCT:
+            self.struct_fields(tag, math.prod(dims), position, end, depth)
+            return
+        if mx_class == _MX_CELL:
+            self.nested(tag, math.prod(dims), position, end, depth, "cell")
+            return
+        if mx_class == _MX_CHAR:
+            data = self.element(position, end, None, "character data")
+            # The dimensions and the stored bytes each bound the characters
+            # that decode, and either can be the larger in a crafted file.
+            characters = max(
+                _STRING_BYTES_PER_STORED_BYTE * math.prod(dims),
+                _STRING_BYTES_PER_STORED_BYTE * data.count,
+            )
+            self.budget.charge(characters + _PYTHON_OBJECT_BYTES)
+            position = data.after
+        else:
+            is_complex = bool((word >> 8) & _MX_COMPLEX_FLAG)
+            stored = 0
+            for _ in range(2 if is_complex else 1):
+                data = self.element(position, end, None, "numeric data")
+                stored += data.count
+                position = data.after
+            # A real array keeps the stored type. A complex one is built as
+            # complex128 from its parts, plus a temporary of the same size,
+            # whatever type the parts are stored in.
+            loaded = 2 * _COMPLEX_ELEMENT_BYTES * math.prod(dims) if is_complex else 0
+            self.budget.charge(max(stored, loaded))
+        if position != end:
+            extra = end - position
+            self.refuse(f"{extra} bytes follow the last sub-element", position)
+
+    def require_walked_class(self, mx_class: int, offset: int) -> None:
+        name = _MX_UNWALKED_CLASSES.get(mx_class)
+        walked = (
+            mx_class in (_MX_CELL, _MX_STRUCT, _MX_CHAR)
+            or _MX_FIRST_NUMERIC <= mx_class <= _MX_LAST_NUMERIC
+        )
+        if name is None and walked:
+            return
+        if name is None:
+            kind = f"a matrix of class {mx_class}"
+        else:
+            kind = f"a {name} matrix (class {mx_class})"
+        reason = f"holds {kind}, which the size check does not walk"
+        self.refuse(reason, offset)
+
+    def dimensions(self, offset: int, end: int) -> tuple[tuple[int, ...], _MatTag]:
+        tag = self.element(offset, end, _MI_INT32, "dimensions")
+        count, remainder = divmod(tag.count, 4)
+        if remainder or not 0 < count <= _MAX_MAT_DIMENSIONS:
+            reason = f"the dimensions hold {tag.count} bytes, not 1 to {_MAX_MAT_DIMENSIONS} int32"
+            self.refuse(reason, tag.offset)
+        dims = struct.unpack(
+            f"{self.order}{count}i", self.read_exactly(tag.data, tag.count)
+        )
+        if min(dims) < 0:
+            self.refuse(f"declares a negative dimension in {dims}", tag.offset)
+        return dims, tag
+
+    def struct_fields(
+        self, tag: _MatTag, elements: int, offset: int, end: int, depth: int
+    ) -> None:
+        """Walk the fields of the struct at *tag*, which holds *elements* elements."""
+        length_tag = self.element(offset, end, _MI_INT32, "field-name length")
+        if length_tag.count != 4:
+            reason = f"the field-name length holds {length_tag.count} bytes, not 4"
+            self.refuse(reason, length_tag.offset)
+        length = struct.unpack(self.order + "i", self.read_exactly(length_tag.data, 4))[
+            0
+        ]
+        names = self.element(length_tag.after, end, _MI_INT8, "field names")
+        if length > 0:
+            fields, remainder = divmod(names.count, length)
+        else:
+            fields, remainder = 0, names.count
+        if length < 0 or remainder:
+            reason = f"{names.count} bytes of field names do not divide into names of {length} bytes"
+            self.refuse(reason, names.offset)
+        # Each element loads to a record or a dict, whatever its field count, and
+        # a struct without fields nests nothing that would stand for it.
+        self.budget.charge(elements * _MAT_MATRIX_BYTES)
+        self.nested(tag, elements * fields, names.after, end, depth, "struct")
+
+    def nested(
+        self, tag: _MatTag, expected: int, offset: int, end: int, depth: int, kind: str
+    ) -> None:
+        """Walk the matrices that fill the *kind* at *tag* from *offset* to *end*."""
+        seen = 0
+        while offset < end:
+            child = self.element(offset, end, _MI_MATRIX, "nested matrix")
+            seen += 1
+            if seen > expected:
+                break
+            self.matrix(child, depth + 1)
+            offset = child.after
+        if seen != expected:
+            holds = f"holds {seen}" if seen < expected else "holds more"
+            reason = f"a {kind} declares {expected} nested matrices but {holds}"
+            self.refuse(reason, tag.offset)
+
+
+def _require_mat_v5_or_v7(path: Path) -> None:
+    """Refuse a file that is not a MATLAB v5 or v7 MAT-file, reading its header only.
+
+    Raises:
+        ValueError: If the file is a v7.3 (HDF5) file, which names the command
+            that saves it again, or is not a MAT-file.
+    """
+    from scipy.io.matlab import matfile_version
+
+    try:
+        major, _ = matfile_version(path, appendmat=False)
+    except ValueError as error:
+        msg = f"{path}: not a MATLAB v5/v7 MAT-file ({error})"
+        raise ValueError(msg) from error
+    if major == _MAT_VERSION_73:
+        msg = (
+            f"{path}: a MATLAB v7.3 (HDF5) file, which this converter does not "
+            "read. Save it again with save(..., '-v7')"
+        )
+        raise ValueError(msg)
+    if major != _MAT_VERSION_5:
+        msg = f"{path}: not a MATLAB v5/v7 MAT-file (version {major})"
+        raise ValueError(msg)
+
+
+def mat_file_variables(path: Path) -> list[tuple[str, tuple[int, ...], str]]:
+    """The name, shape and class of each variable of a MAT-file, without its data.
+
+    The file is bounded by `check_mat_v5` first, because `scipy.io.whosmat`
+    inflates each compressed element and reads its dimensions whole.
+
+    Args:
+        path: A MATLAB v5 or v7 MAT-file.
+
+    Returns:
+        One ``(name, shape, class)`` per variable, in file order, the class
+        named as MATLAB names it (``"double"``, ``"char"``, ``"struct"``).
+
+    Raises:
+        ValueError: If the file is a v7.3 (HDF5) file, which names the command
+            that saves it again, or is not a MATLAB v5 or v7 MAT-file.
+        UnsafeRawFileError: If the whole file loads to more than
+            `raw_array_limit_bytes`, or the file is malformed or holds a class
+            that `check_mat_v5` does not walk.
+    """
+    from scipy.io.matlab import whosmat
+
+    _require_mat_v5_or_v7(path)
+    check_mat_v5(path)
+    return [
+        (name, tuple(shape), kind)
+        for name, shape, kind in whosmat(path, appendmat=False)
+    ]
+
+
+def load_mat_variables(
+    path: Path, names: Sequence[str], *, simplify_cells: bool
+) -> dict[str, object]:
+    """Load the named variables of a MAT-file, after bounding what it loads to.
+
+    Args:
+        path: A MATLAB v5 or v7 MAT-file.
+        names: The variables to load. A name the file lacks is absent from the
+            result.
+        simplify_cells: Whether a struct loads as a mapping and a cell as a
+            list, as `scipy.io.loadmat` does for ``simplify_cells``, instead of
+            keeping the shapes MATLAB stored.
+
+    Returns:
+        The loaded variables by name, and no other entry.
+
+    Raises:
+        ValueError: If the file is a v7.3 (HDF5) file, which names the command
+            that saves it again, or is not a MATLAB v5 or v7 MAT-file.
+        UnsafeRawFileError: If the whole file loads to more than
+            `raw_array_limit_bytes`, whichever variables are named, or the file
+            is malformed or holds a class that `check_mat_v5` does not walk.
+    """
+    from scipy.io.matlab import loadmat
+
+    _require_mat_v5_or_v7(path)
+    check_mat_v5(path)
+    loaded = loadmat(
+        path,
+        appendmat=False,
+        spmatrix=False,
+        simplify_cells=simplify_cells,
+        variable_names=list(names),
+    )
+    return {name: loaded[name] for name in names if name in loaded}
 
 
 def check_hdf5_member(

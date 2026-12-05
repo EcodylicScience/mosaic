@@ -105,6 +105,10 @@ What lives where:
   a worker and the calls of that pool, a line read from a child under it, a child
   whose process group is signalled once a condition is true, whether a process is
   running, and a count of the walks of the process tree.
+- ``mat_files`` writes the MAT-files that ``savemat`` cannot: a MATLAB v7.3 file, a
+  compressed one whose dimensions element declares far more bytes than the file
+  holds, and any v5 file from its elements. It builds the elements (headers, tags,
+  matrices, a struct without fields) and names the data types and classes they use.
 - ``media`` -- media files, media-index rows, transcode derivatives.
 - ``variants`` contains media variant files, their index rows and recorded
   recipes, and a count of the index reads that a variant's consumers make.
@@ -444,6 +448,32 @@ from tests.helpers.guide_recipes import (
     step_scopes,
     step_states,
     with_params,
+)
+from tests.helpers.mat_files import (
+    MAT_COMPLEX_FLAG,
+    MAT_HEADER_BYTES,
+    MI_COMPRESSED,
+    MI_DOUBLE,
+    MI_INT8,
+    MI_INT32,
+    MI_MATRIX,
+    MI_UINT8,
+    MI_UINT32,
+    MI_UTF8,
+    MX_CELL,
+    MX_CHAR,
+    MX_DOUBLE,
+    MX_STRUCT,
+    mat_compressed_element,
+    mat_element,
+    mat_header,
+    mat_matrix,
+    mat_scalar,
+    mat_small_element,
+    mat_zero_field_struct,
+    write_mat_elements,
+    write_mat_with_oversized_dimensions,
+    write_v73_mat,
 )
 from tests.helpers.mock_dataset import MockDataset
 from tests.helpers.processes import (
@@ -1369,6 +1399,30 @@ __all__ = [
     "unpickling_member",
     "verify_saves_without",
     "write_data_yaml",
+    "write_mat_with_oversized_dimensions",
+    "write_mat_elements",
+    "mat_compressed_element",
+    "mat_element",
+    "mat_header",
+    "mat_matrix",
+    "mat_scalar",
+    "mat_small_element",
+    "mat_zero_field_struct",
+    "MAT_COMPLEX_FLAG",
+    "MAT_HEADER_BYTES",
+    "MI_COMPRESSED",
+    "MI_DOUBLE",
+    "MI_INT8",
+    "MI_INT32",
+    "MI_MATRIX",
+    "MI_UINT8",
+    "MI_UINT32",
+    "MI_UTF8",
+    "MX_CELL",
+    "MX_CHAR",
+    "MX_DOUBLE",
+    "MX_STRUCT",
+    "write_v73_mat",
     "write_tags",
     "index_a_revision_of_another_origin",
     "write_appearance_readback",

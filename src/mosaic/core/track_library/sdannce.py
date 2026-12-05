@@ -7,7 +7,9 @@ meters in a right-handed world frame with +Z up.
 The file layout
 ---------------
 A file is a MATLAB v5 MAT-file (``save -v7``) with one variable, ``sdannce``, a 1x1
-struct. A MATLAB v7.3 file is HDF5 and is refused with the command that resaves it.
+struct. A MATLAB v7.3 file is HDF5 and is refused with the command that resaves it. A
+file that would load to more than ``MOSAIC_RAW_ARRAY_LIMIT_BYTES`` is refused before it
+is read.
 The converter reads these fields and no others:
 
 - ``m1``: the animal that the file names (``ratid``, ``ratint``), a float array
@@ -78,6 +80,7 @@ from mosaic.core.track_converter import (
     register_track_converter,
 )
 from mosaic.core.track_library.helpers import norm_hint
+from mosaic.core.track_library.safe_load import load_mat_variables
 from mosaic.core.track_library.world_frame import (
     WorldAxes,
     animal_columns,
@@ -145,30 +148,9 @@ def _read_struct(path: Path) -> Mapping[object, object]:
     Raises:
         ValueError: If the file is not a MATLAB v5 or v7 MAT-file, or has no
             ``sdannce`` struct.
+        UnsafeRawFileError: If the file loads to more than the size limit.
     """
-    from scipy.io.matlab import loadmat, matfile_version
-
-    try:
-        major, _ = matfile_version(path, appendmat=False)
-    except ValueError as error:
-        msg = f"{path}: not a MATLAB v5/v7 MAT-file ({error})"
-        raise ValueError(msg) from error
-    if major == 2:
-        msg = (
-            f"{path}: a MATLAB v7.3 (HDF5) file, which this converter does not "
-            "read. Save it again with save(..., '-v7')"
-        )
-        raise ValueError(msg)
-    if major != 1:
-        msg = f"{path}: not a MATLAB v5/v7 MAT-file (version {major})"
-        raise ValueError(msg)
-    loaded = loadmat(
-        path,
-        appendmat=False,
-        spmatrix=False,
-        simplify_cells=True,
-        variable_names=[_VARIABLE],
-    )
+    loaded = load_mat_variables(path, [_VARIABLE], simplify_cells=True)
     struct = loaded.get(_VARIABLE)
     if not is_object_mapping(struct):
         msg = f"{path}: the file has no {_VARIABLE!r} variable holding a struct"

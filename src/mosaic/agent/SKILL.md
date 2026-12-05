@@ -478,12 +478,11 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   https://ecodylicscience.github.io/mosaic/guides/tracking/write-a-converter/.
 - A converter refuses a raw file it cannot load without unpickling or within
   `MOSAIC_RAW_ARRAY_LIMIT_BYTES`, and `convert-tracks` reports it as an entry error.
-  `sdannce_mat` reads a `.mat` file without this bound, so convert only files from a
-  trusted source. A CalMS21 `.npy`, a BORIS `.pkl` and a DeepLabCut `.h5` of an
-  unrecognized layout load only with `MOSAIC_TRUST_PICKLED_FILES=1`. Never set that
-  variable yourself. When a refusal names it, use the JSON or CSV form of the data
-  (CalMS21 `.json`, BORIS aggregated CSV/TSV, DeepLabCut CSV), or ask the user whether
-  they trust the file's source, since only the user sets the variable:
+  A CalMS21 `.npy`, a BORIS `.pkl` and a DeepLabCut `.h5` of an unrecognized layout
+  load only with `MOSAIC_TRUST_PICKLED_FILES=1`. Never set that variable yourself. When
+  a refusal names it, use the JSON or CSV form of the data (CalMS21 `.json`, BORIS
+  aggregated CSV/TSV, DeepLabCut CSV), or ask the user whether they trust the file's
+  source, since only the user sets the variable:
   https://ecodylicscience.github.io/mosaic/guides/tracking/import/#files-mosaic-will-not-unpickle.
 - A SLEAP, DeepLabCut, Ultralytics, zebrafish 3D workflow CSV or s-DANNCE `.mat` file
   records no frame rate. `convert-tracks` times each entry at `--params '{"fps": ...}'`,

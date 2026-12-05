@@ -21,12 +21,13 @@ from mosaic.core.track_converter import (
     EntryHints,
     FrameRateUnknownError,
 )
+from mosaic.core.track_library.safe_load import LIMIT_VARIABLE, UnsafeRawFileError
 from mosaic.core.track_library.sdannce import (
     RAT23_KEYPOINT_NAMES,
     SdannceMatConverter,
     SdannceMatParams,
 )
-from tests.helpers import make_dataset, write_sdannce_mat
+from tests.helpers import make_dataset, write_sdannce_mat, write_v73_mat
 
 FRAMES = 12
 FPS = 50.0
@@ -299,14 +300,7 @@ def test_a_conversion_with_no_rate_is_refused(tmp_path: Path) -> None:
 
 
 def test_a_v73_file_is_refused_with_the_remedy(tmp_path: Path) -> None:
-    """A v7.3 file is HDF5 behind a 512-byte user block that holds a MAT header."""
-    bare = tmp_path / "bare.h5"
-    with h5py.File(bare, "w") as handle:
-        _ = handle.create_dataset("sdannce", data=np.zeros(3))
-    text = b"MATLAB 7.3 MAT-file".ljust(116, b" ")
-    header = text + b"\x00" * 8 + b"\x00\x02" + b"IM"
-    path = tmp_path / "v73.mat"
-    _ = path.write_bytes(header.ljust(512, b"\x00") + bare.read_bytes())
+    path = write_v73_mat(tmp_path / "v73.mat", "sdannce")
 
     with pytest.raises(ValueError, match=r"v7\.3.*-v7"):
         _ = _convert(path)
@@ -452,6 +446,50 @@ def test_the_frame_and_unit_enter_the_variant_identity() -> None:
     assert plain["meters_per_unit"] == 0.001
     assert plain["meters_per_unit"] != scaled["meters_per_unit"]
     assert "fps" not in plain
+
+
+# --- the size limit ----------------------------------------------------------
+
+
+def test_a_file_past_the_limit_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path, _, _ = _write(tmp_path)
+    monkeypatch.setenv(LIMIT_VARIABLE, str(FRAMES * 3 * 23 * 8 // 2))
+
+    with pytest.raises(UnsafeRawFileError, match=LIMIT_VARIABLE):
+        _ = _convert(path)
+
+
+def test_a_file_within_the_limit_converts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path, _, _ = _write(tmp_path)
+    monkeypatch.setenv(LIMIT_VARIABLE, str(1024**2))
+
+    assert len(_convert(path)) == FRAMES * 2
+
+
+def test_a_dataset_records_a_file_past_the_limit_as_a_failed_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dataset = make_dataset((tmp_path / "ds").resolve(), roots=("tracks_raw", "tracks"))
+    dataset.meta["fps_default"] = FPS
+    raw = dataset.base_dir / "raw"
+    _ = write_sdannce_mat(raw / "big_S.mat", FRAMES, focal=800, partner=802)
+    _ = dataset.index_tracks_raw([raw], patterns=["*.mat"], src_format="sdannce_mat")
+    monkeypatch.setenv(LIMIT_VARIABLE, str(FRAMES * 3 * 23 * 8 // 2))
+
+    failures: list[BaseException] = []
+
+    outcome = dataset.convert_all_tracks(
+        on_failure=lambda _entry, error: failures.append(error)
+    )
+
+    assert (outcome.converted, outcome.failed) == (0, 1)
+    assert len(failures) == 1
+    assert LIMIT_VARIABLE in str(failures[0])
+    assert len(read_tracks_index(dataset)) == 0
 
 
 # --- a dataset ----------------------------------------------------------------

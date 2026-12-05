@@ -199,8 +199,7 @@ rat skeleton of the paper, in file order:
 ```
 
 `mosaic.core.track_library.sdannce.RAT23_KEYPOINT_NAMES` holds the same tuple. A file
-whose keypoint axis is not 23 long is refused. The converter reads a `.mat` file
-without a memory bound, so convert only files from a trusted source.
+whose keypoint axis is not 23 long is refused.
 
 The recording's metadata (`ratid`, `ratgroup`, `ratdate`, `ratgen`, `issoc`, `isamph`
 and the partner's id and genotype) stay in the file and do not reach the table. Write
@@ -605,15 +604,15 @@ A source converted into another variant needs that variant's `tracks_run_id` in 
 ## Files mosaic will not unpickle
 
 A raw file can come from someone else, or arrive in an upload. mosaic reads TRex `.npz`,
-SLEAP `.h5` and DeepLabCut `.h5` files without running anything stored in them, and
-refuses a file that is malformed or declares more array data than the limit allows. A
-refused file fails its own entry, and the message names the file and the reason. `mosaic
-convert-tracks` warns, converts the rest and reports `partial`. As a recipe step,
-`convert-tracks` records an entry error for each refused file, writes the rest, and fails
-the step; rerun it once the file is fixed or removed. A refused file that contains
-several sequences, such as a CalMS21 file, fails as one file. A sequence of a readable
-file that fails to convert is a failed entry named by its group and sequence, and the
-file's other sequences are written.
+SLEAP `.h5`, DeepLabCut `.h5` and MATLAB `.mat` files without running anything stored
+in them, and refuses a file that is malformed or declares more array data than the
+limit allows. A refused file fails its own entry, and the message names the file and the
+reason. `mosaic convert-tracks` warns, converts the rest and reports `partial`. As a
+recipe step, `convert-tracks` records an entry error for each refused file, writes the
+rest, and fails the step; rerun it once the file is fixed or removed. A refused file
+that contains several sequences, such as a CalMS21 file, fails as one file. A sequence
+of a readable file that fails to convert is a failed entry named by its group and
+sequence, and the file's other sequences are written.
 
 Two formats can refuse a file you expected to load:
 
@@ -635,8 +634,8 @@ converter reads the same flag.
 
 `MOSAIC_RAW_ARRAY_LIMIT_BYTES` sets the most array data one raw file may declare, 2 GiB
 (`2147483648`) by default. Raise it for a larger export. A value that is not an integer
-raises an error naming the variable. `sdannce_mat` reads a `.mat` file without this
-bound, so convert only files from a trusted source.
+raises an error naming the variable. A MATLAB `.mat` file is held to the limit by what
+it loads to, which counts what a compressed file inflates to.
 
 ## Several recipes over one dataset
 
