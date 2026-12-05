@@ -27,6 +27,7 @@ from sklearn.decomposition import PCA
 
 from mosaic.core.pipeline.feature_levels import RelatesLevel
 from mosaic.core.spaces import TRACK_SPACES, TrackSpace
+from mosaic.core.timebase import measure_time_axis, warn_if_irregular
 from mosaic.core.pipeline.column_contract import (
     Column,
     ParamColumn,
@@ -36,6 +37,7 @@ from mosaic.core.pipeline.column_contract import (
     kept,
 )
 from mosaic.core.pipeline.types import (
+    COLUMNS,
     DependencyLookup,
     InputRequire,
     Inputs,
@@ -55,8 +57,10 @@ from .arhmm_model import ARHMM, fit_numba, predict_numba
 from .helpers import (
     chosen_payload_columns,
     iter_series,
+    iter_series_positions,
     label_series,
     refuse_repeated_series_rows,
+    with_source_time,
     write_bundle,
 )
 from .named_model import named_model_file
@@ -202,7 +206,10 @@ class ArHmmFeature:
     and assigns per-frame syllable labels via Viterbi decoding. A sequence is
     one individual's rows, or for a pair table the rows of one ordered pair
     and perspective, so the model never reads one animal's frame after
-    another's. The output carries the columns that identify its rows.
+    another's. The output carries the columns that identify its rows and the
+    ``time`` of each frame when the input has it. The model reads rows as evenly
+    spaced, so an input whose time axis steps unevenly after ``downsample_rate``
+    is warned about, and ``resample-tracks`` places it on a uniform grid.
 
     Field documentation is on
     :class:`~mosaic.behavior.feature_library.arhmm.ArHmmFeature.Params`.
@@ -223,7 +230,9 @@ class ArHmmFeature:
     # 0.3: a pair table is read as one series per ``(id1, id2, perspective)``
     # and the output carries those columns. Under 0.2 its two perspectives were
     # one sequence of interleaved rows.
-    version = "0.3"
+    # 0.4: the output keeps ``time`` when the input has it, and an uneven time axis
+    # is warned about.
+    version = "0.4"
     parallelizable = False
     # The entries in scope are the training set, so a fit hashes them. A run given
     # a ``model`` applies it to each entry alone and hashes none.
@@ -249,7 +258,9 @@ class ArHmmFeature:
     )
     provides: ClassVar[Provides] = Provides(
         adds=(Column("frame"), Column("syllable")),
-        conditional=kept("id", "id1", "id2", "perspective", "group", "sequence"),
+        conditional=kept(
+            "time", "id", "id1", "id2", "perspective", "group", "sequence"
+        ),
     )
     ModelArtifact = ArHmmModelArtifact
 
@@ -355,6 +366,7 @@ class ArHmmFeature:
 
             cols = self._feature_columns
             refuse_repeated_series_rows(df, self.name)
+            self._warn_if_irregular(df)
             for _, rows in iter_series(df):
                 arr = self._df_to_array(rows, cols)
                 if arr is not None:
@@ -443,6 +455,7 @@ class ArHmmFeature:
 
         cols = self._feature_columns
         refuse_repeated_series_rows(df, self.name)
+        self._warn_if_irregular(df)
         left_out: list[int] = []
 
         def decode(_: tuple[Scalar, ...], rows: pd.DataFrame) -> np.ndarray | None:
@@ -451,7 +464,9 @@ class ArHmmFeature:
                 left_out.append(len(rows))
             return states
 
-        result = label_series(df, decode)
+        result = with_source_time(label_series(df, decode), df)
+        if result.empty and COLUMNS.time_col in df.columns:
+            result[COLUMNS.time_col] = np.empty(0, dtype=np.float64)
         if left_out:
             print(
                 f"[arhmm] {len(left_out)} series of {sum(left_out)} rows are too "
@@ -499,6 +514,28 @@ class ArHmmFeature:
         self._scaler_mean = bundle["scaler_mean"]
         self._scaler_std = bundle["scaler_std"]
         self._feature_columns = bundle["feature_columns"]
+
+    def _warn_if_irregular(self, df: pd.DataFrame) -> None:
+        """Warn when the rows the model reads from *df* are unevenly spaced in time.
+
+        The rows are those left after ``downsample_rate`` keeps every n-th row of
+        each series. A table without a ``time`` column, or whose rate cannot be
+        measured, is left unreported.
+        """
+        if COLUMNS.time_col not in df.columns:
+            return
+        rate = self.params.downsample_rate
+        read = df
+        if rate is not None and rate > 1:
+            positions = [at[::rate] for at in iter_series_positions(df)]
+            if not positions:
+                return
+            read = df.iloc[np.concatenate(positions)]
+        try:
+            axis = measure_time_axis(read, self.name)
+        except ValueError:
+            return
+        warn_if_irregular(self.name, axis)
 
     def _df_to_array(self, df: pd.DataFrame, cols: list[str]) -> np.ndarray | None:
         """Convert a series to a numpy array for AR-HMM, with downsampling.

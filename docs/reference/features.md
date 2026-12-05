@@ -1164,7 +1164,7 @@ Summarize, per entry, the frames where animals are present and the gaps.
 
 ### `arhmm`
 
-Version `0.3` &middot; `mosaic.behavior.feature_library.arhmm.ArHmmFeature` &middot; Track spaces `image_px`, `plane_cm`, `world_m`
+Version `0.4` &middot; `mosaic.behavior.feature_library.arhmm.ArHmmFeature` &middot; Track spaces `image_px`, `plane_cm`, `world_m`
 
 AR-HMM behavioral syllable discovery as a pipeline feature.
 

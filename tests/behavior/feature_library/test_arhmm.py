@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 from pathlib import Path
 
 import numpy as np
@@ -21,6 +22,7 @@ from mosaic.behavior.feature_library.speed_angvel import SpeedAngvel
 from mosaic.core.helpers import make_entry_key
 from mosaic.core.pipeline.graph import (
     Recipe,
+    check_recipe,
     declaration_catalog,
     resolved_columns,
     resolved_levels,
@@ -31,6 +33,7 @@ from mosaic.core.pipeline.run import compute_run_id, run_feature
 from mosaic.core.pipeline._utils import ResolvedScope
 from mosaic.core.pipeline.types import InputStream, ParquetLoadSpec, Result
 from mosaic.core.scope import Scope
+from mosaic.core.timebase import collect_irregular_notices
 from tests.helpers import (
     add_tracks_variant,
     make_dataset,
@@ -121,7 +124,14 @@ class TestFitApply:
         df = _make_sequence_df("s1", seed=1)
         result = feat.apply(df)
 
-        assert list(result.columns) == ["frame", "syllable", "id", "group", "sequence"]
+        assert list(result.columns) == [
+            "frame",
+            "syllable",
+            "id",
+            "group",
+            "sequence",
+            "time",
+        ]
         assert result["syllable"].dtype == np.int32
         assert len(result) == len(df)
         pd.testing.assert_series_equal(result["frame"], df["frame"], check_names=False)
@@ -272,6 +282,7 @@ class TestPairTable:
             *self._KEY[1:],
             "group",
             "sequence",
+            "time",
         ]
         assert len(result) == len(df)
         assert not result.duplicated(self._KEY).any()
@@ -493,6 +504,7 @@ class TestShortSeries:
             "perspective",
             "group",
             "sequence",
+            "time",
         ]
 
     def test_an_empty_entry_concatenates_with_the_others_without_changing_a_dtype(
@@ -540,7 +552,7 @@ class TestEntryIdentity:
         feat.fit(lambda: iter([("g__s1", df)]))
         result = feat.apply(df)
 
-        assert list(result.columns) == ["frame", "syllable", "id"]
+        assert list(result.columns) == ["frame", "syllable", "id", "time"]
 
     def test_an_entry_of_short_series_keeps_the_names_of_its_dtype(self) -> None:
         """An empty entry stacks with the others without turning a column to object."""
@@ -627,7 +639,108 @@ class TestDeclaration:
             "id",
             "group",
             "sequence",
+            "time",
         }
+
+
+def _uneven(df: pd.DataFrame) -> pd.DataFrame:
+    """*df* with the time of every fourth frame, from frame 1, pushed 0.9 of a step late.
+
+    The steps run 1.9, 0.1, 1, 1 frame periods, so the axis is uneven, while the
+    even frames alone sit on an even grid.
+    """
+    jitter = np.where(df["frame"].to_numpy() % 4 == 1, 0.9 / 30.0, 0.0)
+    return df.assign(time=df["time"].to_numpy() + jitter)
+
+
+class TestTimeAxis:
+    """An uneven time axis is noticed, and the output keeps ``time``."""
+
+    def test_an_uneven_axis_raises_one_notice_per_apply(self) -> None:
+        df = _uneven(_make_sequence_df("s1", seed=1))
+        feat = _fit(_make_feature("numpy"), [df])
+
+        with collect_irregular_notices() as notices:
+            _ = feat.apply(df)
+
+        [notice] = notices
+        assert notice.who == "arhmm"
+        assert "resample-tracks" in notice.message
+
+    def test_an_even_axis_raises_no_notice(self) -> None:
+        df = _make_sequence_df("s1", seed=1)
+        feat = _fit(_make_feature("numpy"), [df])
+
+        with collect_irregular_notices() as notices:
+            _ = feat.apply(df)
+
+        assert notices == []
+
+    def test_a_fit_over_an_uneven_axis_warns(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        df = _uneven(_make_sequence_df("s1", seed=1))
+
+        with caplog.at_level(logging.WARNING, logger="mosaic.core.timebase"):
+            _ = _fit(_make_feature("numpy"), [df])
+
+        assert any("resample-tracks" in r.getMessage() for r in caplog.records)
+
+    def test_the_axis_is_measured_after_downsampling(self) -> None:
+        """Every other frame is even, so a rate of 2 leaves nothing to report."""
+        df = _uneven(_make_sequence_df("s1", seed=1))
+        feat = _fit(_make_feature("numpy", downsample_rate=2), [df])
+
+        with collect_irregular_notices() as notices:
+            _ = feat.apply(df)
+
+        assert notices == []
+
+    def test_a_table_without_time_is_unchanged(self) -> None:
+        df = _make_sequence_df("s1", seed=1).drop(columns="time")
+        feat = _fit(_make_feature("numpy"), [df])
+
+        with collect_irregular_notices() as notices:
+            result = feat.apply(df)
+
+        assert notices == []
+        assert list(result.columns) == ["frame", "syllable", "id", "group", "sequence"]
+
+    def test_the_output_keeps_the_time_of_each_frame(self) -> None:
+        df = _uneven(_make_sequence_df("s1", seed=1))
+        feat = _fit(_make_feature("numpy"), [df])
+
+        result = feat.apply(df)
+
+        np.testing.assert_array_equal(result["time"].to_numpy(), df["time"].to_numpy())
+
+    def test_a_consumer_of_time_plans_over_the_step_alone(self) -> None:
+        recipe = Recipe.model_validate(
+            {
+                "steps": [
+                    {
+                        "id": "speed",
+                        "type": "feature",
+                        "feature": "speed-angvel",
+                        "inputs": ["tracks"],
+                    },
+                    {
+                        "id": "hmm",
+                        "type": "feature",
+                        "feature": "arhmm",
+                        "inputs": [{"step": "speed"}],
+                    },
+                    {
+                        "id": "stats",
+                        "type": "feature",
+                        "feature": "label-statistics",
+                        "inputs": [{"step": "hmm"}],
+                    },
+                ]
+            }
+        )
+
+        assert check_recipe(recipe) == ()
 
 
 class TestCacheKey:
