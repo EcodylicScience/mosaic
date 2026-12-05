@@ -1,16 +1,50 @@
-"""Converter for the ``trajectories.mat`` file of a MATLAB idTracker run.
+"""Converters for the trajectory files of idTracker and idtracker.ai.
 
-Converts the trajectories file that the MATLAB idTracker writes into a ``mosaic_v1``
-table in pixels. The converter reads the file format from its named variables. It
-does not use idTracker's code, and it copies none of the heuristics of other tools
-that read the file.
+Each converter turns the trajectory file that a tracker writes into a
+``mosaic_v1`` table in pixels. A converter reads the file format from its named
+variables and columns, learned from real output files and the tool's public
+documentation. It uses neither tool's code, and it copies none of the heuristics
+of other tools that read the files.
 
-The file layout
----------------
-A file is a MATLAB v5 MAT-file (``save -v7``). A MATLAB v7.3 file is HDF5 and is
-refused with the command that resaves it, and a file that would load to more than
-``MOSAIC_RAW_ARRAY_LIMIT_BYTES`` is refused before it is read. The converter reads
-these variables and no others:
+What every format shares
+------------------------
+Rows and identities
+    ``frame`` is the 0-based row of the position array and ``id`` the 0-based
+    animal column, so a table has a row per animal and frame, sorted by
+    ``(frame, id)``. ``X`` and ``Y`` are the stored coordinates. The trackers'
+    identities follow the animals, so a converter declares ``carries_tracklets``.
+
+Lost positions
+    A position is lost when either coordinate is not finite. By default a lost
+    animal-frame keeps its row, with the coordinates as stored, and
+    ``keep_empty_frames`` set false drops those rows.
+
+Probabilities
+    With ``identity_probability`` set the table gains ``id_prob``, the stored
+    probability of each row. A recording without stored probabilities gets an
+    ``id_prob`` of NaN on every row, never ones: the file records no probability,
+    and a value written for it would be taken for a measurement.
+
+Body length
+    With ``body_length`` set the table gains ``tracker_body_length``, in pixels,
+    after ``id_prob`` when that is set too: the tracker's body length for the
+    row's animal, on every row of the animal, a lost animal-frame included.
+
+The frame rate
+    ``time`` is ``frame / rate`` through ``conversion_rate``: ``fps``, else the
+    rate that the format's own files record, else the entry's measured media rate,
+    else the dataset's ``fps_default``, else a refusal. The file's rate ranks
+    before the media's because the tracker measured it on the video it tracked,
+    and the entry's media may be another encoding of it. A rate that is not
+    finite and above zero is refused.
+
+The MATLAB format
+-----------------
+``idtracker_matlab_mat`` reads the ``trajectories.mat`` file of a MATLAB idTracker
+run. A file is a MATLAB v5 MAT-file (``save -v7``). A MATLAB v7.3 file is HDF5 and
+is refused with the command that resaves it, and a file that would load to more
+than ``MOSAIC_RAW_ARRAY_LIMIT_BYTES`` is refused before it is read. The converter
+reads these variables and no others:
 
 - ``trajectories``: a real floating-point or integer array ``(frames, fish, 2)``
   of frame, fish and axis (x, y), in pixels, with at least one frame and one fish.
@@ -21,8 +55,6 @@ these variables and no others:
   identification probability of each position, a real array ``(frames, fish)``
   with the counts of ``trajectories``.
 
-The companion
--------------
 ``datosegm.mat`` beside the file is its companion (``companion_files``, listed
 whatever the params, so a change to it marks a conversion stale). It is read
 only when the conversion needs it: when ``fps`` is unset, for the frame rate, or
@@ -34,8 +66,8 @@ MATLAB stored, so a refusal names the stored shape. Its fields:
 
 - ``framerate``: a real value, or an array whose finite elements are one value.
   An array with two distinct finite values, or none, is refused naming its shape
-  and the values found: the converter does not average. A rate that is not
-  finite and above zero is refused. A struct without the field gives no rate.
+  and the values found: the converter does not average. A struct without the
+  field gives no rate, and ``trajectories.mat`` records none itself.
 - ``bodylength``: read when ``body_length`` is set. It is one value, which is
   every fish's, or one value per fish, as a row or a column of as many elements
   as ``trajectories`` has fish. Any other layout is refused naming its shape. A
@@ -45,38 +77,6 @@ MATLAB stored, so a refusal names the stored shape. Its fields:
 
 ``bodylength_mm`` is not carried: it is a physical unit, and the table is in
 pixels.
-
-Rows and identities
--------------------
-``frame`` is the 0-based row of ``trajectories`` and ``id`` the 0-based fish column,
-so a table has a row per fish and frame, sorted by ``(frame, id)``. ``X`` and ``Y``
-are the stored coordinates. idTracker's identities follow the animals, so the
-converter declares ``carries_tracklets``.
-
-A position is lost when either coordinate is not finite. By default a lost
-fish-frame keeps its row, with the coordinates as stored, and ``keep_empty_frames``
-set false drops those rows.
-
-Probabilities
--------------
-With ``identity_probability`` set the table gains ``id_prob``, the stored
-probability of each row. A file without ``probtrajectories`` gets an ``id_prob`` of
-NaN on every row, never ones: the file records no probability, and a value written
-for it would be taken for a measurement.
-
-Body length
------------
-With ``body_length`` set the table gains ``tracker_body_length``, in pixels,
-after ``id_prob`` when that is set too: the companion's ``bodylength`` for the
-row's fish, on every row of the fish, a lost fish-frame included.
-
-The frame rate
---------------
-``trajectories.mat`` records no frame rate, so ``time`` is ``frame / rate``
-through ``conversion_rate``: ``fps``, else the companion's ``framerate``, else the
-entry's measured media rate, else the dataset's ``fps_default``, else a refusal.
-The file's rate ranks before the media's because idTracker measured it on the
-video it tracked, and the entry's media may be another encoding of it.
 """
 
 from __future__ import annotations
@@ -115,20 +115,22 @@ _BODY_LENGTH: Final = "bodylength"
 _SHOWN_RATES: Final = 3
 
 _IDENTITY_PROBABILITY_DESCRIPTION = (
-    "Add an id_prob column, the identification probability of each row from the "
-    "file's probtrajectories variable, NaN on every row when the file has none. "
-    "The default is off."
+    "Add an id_prob column, the identification probability the tracker stored for "
+    "each row: probtrajectories in a MATLAB file, id_probabilities.csv beside an "
+    "idtracker.ai CSV. It is NaN on every row when the recording has none. The "
+    "default is off."
 )
 
 _BODY_LENGTH_DESCRIPTION = (
-    "Add a tracker_body_length column, in pixels: the bodylength field of the "
-    "datosegm.mat beside the file, one value for every fish or one per fish. A "
-    "recording without that file or field is refused. The default is off."
+    "Add a tracker_body_length column, in pixels: the bodylength of the "
+    "datosegm.mat beside a MATLAB file, one value for every fish or one per fish, "
+    "or the body_length of the attributes.json beside an idtracker.ai CSV. A "
+    "recording without that file or value is refused. The default is off."
 )
 
 
-class IdTrackerMatlabParams(TimedTrackConvertParams):
-    """Everything that determines the converter's output besides the file."""
+class _IdTrackerParams(TimedTrackConvertParams):
+    """What every idTracker format takes besides the file."""
 
     keep_empty_frames: KeepEmptyFrames = True
     identity_probability: Annotated[
@@ -147,6 +149,30 @@ class IdTrackerMatlabParams(TimedTrackConvertParams):
             super().identity_dump(),
             ("keep_empty_frames", "identity_probability", "body_length"),
         )
+
+
+class IdTrackerMatlabParams(_IdTrackerParams):
+    """Everything that determines the MATLAB converter's output besides the file."""
+
+
+def _positive_rate(source: Path, name: str, rate: float) -> float:
+    """*rate*, when it is finite and above zero.
+
+    Args:
+        source: The file that records the rate, which the refusal names.
+        name: The field or key that holds it.
+        rate: The value read.
+
+    Returns:
+        *rate*.
+
+    Raises:
+        ValueError: If it is not a finite rate above zero.
+    """
+    if not math.isfinite(rate) or rate <= 0.0:
+        msg = f"{source}: {name} is {rate:g}, expected a finite rate above zero"
+        raise ValueError(msg)
+    return rate
 
 
 def _real_array(path: Path, name: str, value: object) -> npt.NDArray[np.float64]:
@@ -282,12 +308,7 @@ def _file_rate(companion: Path, fields: dict[str, object]) -> float | None:
             "values are all one value"
         )
         raise ValueError(msg)
-    if not math.isfinite(rate) or rate <= 0.0:
-        msg = (
-            f"{companion}: {_FRAME_RATE} is {rate:g}, expected a finite rate above zero"
-        )
-        raise ValueError(msg)
-    return rate
+    return _positive_rate(companion, _FRAME_RATE, rate)
 
 
 def _body_lengths(
@@ -319,16 +340,84 @@ def _body_lengths(
     raise ValueError(msg)
 
 
-@register_track_converter
-class IdTrackerMatlabConverter(TrackConverter[IdTrackerMatlabParams]):
-    """A MATLAB idTracker ``trajectories.mat`` -> a ``mosaic_v1`` table."""
+class _IdTrackerConverter[P: _IdTrackerParams](TrackConverter[P]):
+    """The table that every idTracker format builds from its positions."""
 
-    src_format = "idtracker_matlab_mat"
-    version = "0.1"
     output_schema = "mosaic_v1"
     carries_tracklets = True
     enumerable = False
     merges_per_sequence = False
+
+    def _table(
+        self,
+        path: Path,
+        positions: npt.NDArray[np.float64],
+        params: P,
+        hints: EntryHints,
+        *,
+        file_rate: float | None,
+        probabilities: npt.NDArray[np.float64] | None,
+        body_lengths: npt.NDArray[np.float64] | None,
+    ) -> pd.DataFrame:
+        """Build the table of one file.
+
+        Args:
+            path: The source file, which names the rate's source in a refusal and
+                whose stem is the default ``sequence``.
+            positions: ``(frames, animals, 2)`` pixel positions, NaN where the
+                tracker lost an animal.
+            params: The conversion params.
+            hints: Which entry to produce.
+            file_rate: The frame rate the format's files record. Read and checked
+                by the caller, and given only when ``params.fps`` is unset.
+            probabilities: ``(frames, animals)`` identification probabilities, or
+                ``None`` when the recording has none, which gives NaN. Used when
+                ``params.identity_probability`` is set.
+            body_lengths: One body length per animal, given only when
+                ``params.body_length`` is set.
+
+        Returns:
+            The table, sorted by ``frame`` and then ``id``. A lost animal-frame has
+            a row only when ``params.keep_empty_frames`` is set.
+
+        Raises:
+            FrameRateUnknownError: No rate is given, recorded, measured or
+                defaulted.
+        """
+        frame_count, animal_count = positions.shape[:2]
+        explicit = params.fps if params.fps is not None else file_rate
+        rate = conversion_rate(explicit, params.fallback_fps, hints, str(path))
+
+        frame = np.repeat(np.arange(frame_count, dtype=np.int64), animal_count)
+        table = pd.DataFrame(
+            {
+                "frame": frame,
+                "time": frame / rate,
+                "id": np.tile(np.arange(animal_count, dtype=np.int64), frame_count),
+                "group": norm_hint(hints.group) or "",
+                "sequence": norm_hint(hints.sequence) or path.stem,
+                "X": positions[:, :, 0].reshape(-1),
+                "Y": positions[:, :, 1].reshape(-1),
+            }
+        )
+        if params.identity_probability:
+            table["id_prob"] = (
+                np.nan if probabilities is None else probabilities.reshape(-1)
+            )
+        if body_lengths is not None:
+            table["tracker_body_length"] = np.tile(body_lengths, frame_count)
+        if not params.keep_empty_frames:
+            found = np.isfinite(positions).all(axis=2).reshape(-1)
+            table = table[found].reset_index(drop=True)
+        return table
+
+
+@register_track_converter
+class IdTrackerMatlabConverter(_IdTrackerConverter[IdTrackerMatlabParams]):
+    """A MATLAB idTracker ``trajectories.mat`` -> a ``mosaic_v1`` table."""
+
+    src_format = "idtracker_matlab_mat"
+    version = "0.1"
     Params = IdTrackerMatlabParams
 
     @override
@@ -340,28 +429,16 @@ class IdTrackerMatlabConverter(TrackConverter[IdTrackerMatlabParams]):
             names.append(_PROBABILITIES)
         loaded = load_mat_variables(path, names, simplify_cells=False)
         positions = _read_trajectories(path, loaded)
-        frame_count, fish_count = positions.shape[:2]
+        fish_count = positions.shape[1]
 
         companion = self._read_companion(path, params)
-        explicit = params.fps
-        if explicit is None and companion is not None:
-            explicit = _file_rate(*companion)
-        rate = conversion_rate(explicit, params.fallback_fps, hints, str(path))
-
-        frame = np.repeat(np.arange(frame_count, dtype=np.int64), fish_count)
-        table = pd.DataFrame(
-            {
-                "frame": frame,
-                "time": frame / rate,
-                "id": np.tile(np.arange(fish_count, dtype=np.int64), frame_count),
-                "group": norm_hint(hints.group) or "",
-                "sequence": norm_hint(hints.sequence) or path.stem,
-                "X": positions[:, :, 0].reshape(-1),
-                "Y": positions[:, :, 1].reshape(-1),
-            }
-        )
+        file_rate = None
+        if params.fps is None and companion is not None:
+            file_rate = _file_rate(*companion)
+        probabilities = None
         if params.identity_probability:
-            table["id_prob"] = _read_probabilities(path, loaded, positions).reshape(-1)
+            probabilities = _read_probabilities(path, loaded, positions)
+        body_lengths = None
         if params.body_length:
             if companion is None:
                 msg = (
@@ -369,13 +446,16 @@ class IdTrackerMatlabConverter(TrackConverter[IdTrackerMatlabParams]):
                     f"{_BODY_LENGTH!r} field of this file, and it is absent"
                 )
                 raise ValueError(msg)
-            table["tracker_body_length"] = np.tile(
-                _body_lengths(*companion, fish_count), frame_count
-            )
-        if not params.keep_empty_frames:
-            found = np.isfinite(positions).all(axis=2).reshape(-1)
-            table = table[found].reset_index(drop=True)
-        return table
+            body_lengths = _body_lengths(*companion, fish_count)
+        return self._table(
+            path,
+            positions,
+            params,
+            hints,
+            file_rate=file_rate,
+            probabilities=probabilities,
+            body_lengths=body_lengths,
+        )
 
     @override
     def companion_files(self, path: Path) -> tuple[Path, ...]:

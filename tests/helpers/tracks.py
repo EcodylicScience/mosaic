@@ -441,6 +441,37 @@ class IdTrackerRecording:
     datosegm: Path | None
 
 
+def idtracker_values(
+    frames: int, fish: int, lost: Iterable[tuple[int, int]] = ()
+) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
+    """The positions and probabilities of one idTracker recording.
+
+    Fish ``k`` is at ``(10 k + f, 5 k + f / 2)`` on frame ``f``, so every cell
+    differs. Its probability is ``1 - (10 k + f) / 1000``.
+
+    Args:
+        frames: The number of frames.
+        fish: The number of fish.
+        lost: ``(frame, fish)`` pairs whose position is NaN on both axes. Their
+            probabilities stay finite.
+
+    Returns:
+        The ``(frames, fish, 2)`` positions and the ``(frames, fish)``
+        probabilities.
+    """
+    frame_axis = np.arange(frames, dtype=np.float64)[:, None]
+    fish_axis = np.arange(fish, dtype=np.float64)[None, :]
+    positions = np.empty((frames, fish, 2), dtype=np.float64)
+    positions[:, :, 0] = 10 * fish_axis + frame_axis
+    positions[:, :, 1] = 5 * fish_axis + frame_axis / 2
+    for frame, animal in lost:
+        positions[frame, animal] = np.nan
+    probabilities = np.array(
+        np.broadcast_to(1.0 - (10 * fish_axis + frame_axis) / 1000.0, (frames, fish))
+    )
+    return positions, probabilities
+
+
 def write_idtracker_recording(
     directory: Path,
     *,
@@ -453,8 +484,7 @@ def write_idtracker_recording(
 ) -> IdTrackerRecording:
     """Write the ``trajectories.mat`` of one tracked recording, as MATLAB v5.
 
-    Fish ``k`` is at ``(10 k + f, 5 k + f / 2)`` on frame ``f``, so every cell
-    differs. Its probability is ``1 - (10 k + f) / 1000``.
+    The values are those of :func:`idtracker_values`.
 
     Args:
         directory: Where to write. Created if absent.
@@ -473,21 +503,11 @@ def write_idtracker_recording(
     """
     from scipy.io import savemat
 
-    frame_axis = np.arange(frames, dtype=np.float64)[:, None]
-    fish_axis = np.arange(fish, dtype=np.float64)[None, :]
-    positions = np.empty((frames, fish, 2), dtype=np.float64)
-    positions[:, :, 0] = 10 * fish_axis + frame_axis
-    positions[:, :, 1] = 5 * fish_axis + frame_axis / 2
-    for frame, animal in lost:
-        positions[frame, animal] = np.nan
+    positions, values = idtracker_values(frames, fish, lost)
     variables: dict[str, object] = {"trajectories": positions}
     written: npt.NDArray[np.float64] | None = None
     if probabilities:
-        written = np.array(
-            np.broadcast_to(
-                1.0 - (10 * fish_axis + frame_axis) / 1000.0, (frames, fish)
-            )
-        )
+        written = values
         variables["probtrajectories"] = written
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / "trajectories.mat"
