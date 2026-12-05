@@ -44,7 +44,10 @@ from mosaic.core.track_converter import (
 )
 from mosaic.core.track_library.calms21 import Calms21Converter, Calms21Params
 from mosaic.core.track_library.conformance import converter_problems
-from mosaic.core.track_library.idtracker import IdTrackerMatlabParams
+from mosaic.core.track_library.idtracker import (
+    IdTrackerAiCsvParams,
+    IdTrackerMatlabParams,
+)
 from mosaic.core.track_library.sleap import (
     SleapAnalysisH5Converter,
     SleapConvertParams,
@@ -72,6 +75,7 @@ from tests.helpers import (
     write_dlc_csv,
     write_sleap_analysis_h5,
     write_idtracker_recording,
+    write_idtrackerai_csv,
     write_tracktor_recording,
     write_trex_npz,
     write_ultralytics_predictions,
@@ -265,6 +269,16 @@ def _write_idtracker_matlab_sample(directory: Path) -> Path:
     ).trajectories
 
 
+def _write_idtrackerai_csv_sample(directory: Path) -> Path:
+    """Write an export that loses one animal-frame, with both companions."""
+    return write_idtrackerai_csv(
+        directory,
+        lost=[(3, 1)],
+        probabilities=True,
+        attributes={"frames_per_second": 29},
+    ).trajectories
+
+
 def _write_zebrafish_3d_csv_sample(directory: Path) -> Path:
     """Write a 3D workflow CSV with an all-empty fish-frame."""
     path = directory / "sample.csv"
@@ -283,6 +297,10 @@ CONFORMANCE_SAMPLES: dict[str, tuple[Callable[[Path], Path], TrackConvertParams]
     "idtracker_matlab_mat": (
         _write_idtracker_matlab_sample,
         IdTrackerMatlabParams(),
+    ),
+    "idtrackerai_csv": (
+        _write_idtrackerai_csv_sample,
+        IdTrackerAiCsvParams(),
     ),
     "sleap_analysis_h5": (_write_sleap_sample, SleapConvertParams(fps=30.0)),
     "tracktor_raw_csv": (_write_tracktor_raw_sample, TracktorRawParams()),

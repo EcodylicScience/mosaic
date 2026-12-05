@@ -20,6 +20,30 @@ import pyarrow as pa
 import pyarrow.csv as pacsv
 
 
+def read_csv_header(path: Path) -> list[str]:
+    """Read the column names from the first line of the CSV at *path*.
+
+    A byte-order mark and the line end are not part of a name, and the names are
+    split on commas without quoting, so a name with a comma is not supported.
+
+    Args:
+        path: The CSV.
+
+    Returns:
+        The names, in file order.
+
+    Raises:
+        ValueError: The file has no header line. The message names *path*.
+        OSError: The file cannot be read.
+    """
+    with path.open(encoding="utf-8-sig", newline="") as handle:
+        line = handle.readline().rstrip("\r\n")
+    if not line:
+        msg = f"{path}: the file has no header line"
+        raise ValueError(msg)
+    return line.split(",")
+
+
 def read_numeric_csv(
     path: Path,
     columns: Collection[str],

@@ -27,8 +27,8 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Sequence
-from dataclasses import replace
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import ClassVar
 
@@ -98,6 +98,7 @@ from tests.helpers import (
     make_dataset,
     tracktor_dataset,
     write_idtracker_recording,
+    write_idtrackerai_csv,
     write_media_index,
     write_tracktor_recording,
     write_trex_npz,
@@ -1480,6 +1481,17 @@ CORRECTED_TABLE = ("tracktor_corrected_tsv", "*_tracked_fixed_final.tsv")
 """The format and the glob of a scan that indexes each recording's corrected table."""
 
 
+def _moved(path: Path) -> Path:
+    """Move the mtime of *path* by seconds, and return *path*.
+
+    The size and mtime check of a digest carried from the last scan then cannot
+    mistake the file for unchanged.
+    """
+    later = path.stat().st_mtime + 10
+    os.utime(path, (later, later))
+    return path
+
+
 def _rewritten(path: Path, column: str, separator: str, value: str = "edited") -> None:
     """Set *column* of the table at *path* to *value*, and move its mtime.
 
@@ -1491,8 +1503,7 @@ def _rewritten(path: Path, column: str, separator: str, value: str = "edited") -
     table = pd.read_csv(path, sep=separator, dtype=str, keep_default_na=False)
     table[column] = value
     table.to_csv(path, sep=separator, index=False)
-    later = path.stat().st_mtime + 10
-    os.utime(path, (later, later))
+    _ = _moved(path)
 
 
 def _scanned_again(ds: Dataset, table: tuple[str, str]) -> None:
@@ -1671,14 +1682,73 @@ class TestACompanionFileIsPartOfItsSource:
         )
 
 
-IDTRACKER_FILE = ("idtracker_matlab_mat", "trajectories.mat")
-"""The format and the glob of a scan that indexes each recording's trajectories.
-
-The glob matches ``trajectories.mat`` alone, so ``datosegm.mat`` beside it is no
-source of its own."""
-
 FILE_RATE = 25.0
 FALLBACK_RATE = 30.0
+
+
+@dataclass(frozen=True)
+class _IdTrackerFormat:
+    """What one idTracker format needs for the cases of its companions.
+
+    Attributes:
+        table: The format and the glob of a scan that indexes each recording's
+            trajectories. The glob matches the trajectories file alone, so the
+            companions beside it are no source of their own.
+        write_recording: Writes one recording into a directory, with the
+            companion that holds its frame rate when a rate is given.
+        write_rate: Writes the companion that holds *rate*, and moves its mtime
+            by seconds so that the size and mtime check of a digest carried from
+            the last scan cannot mistake the file for unchanged.
+        rate_file: The name of that companion.
+    """
+
+    table: tuple[str, str]
+    write_recording: Callable[[Path, float | None], None]
+    write_rate: Callable[[Path, float], Path]
+    rate_file: str
+
+
+def _write_matlab_recording(directory: Path, rate: float | None) -> None:
+    _ = write_idtracker_recording(
+        directory, datosegm={"framerate": rate} if rate is not None else None
+    )
+
+
+def _write_datosegm(directory: Path, rate: float) -> Path:
+    path = directory / "datosegm.mat"
+    savemat(path, {"datosegm": {"framerate": rate}})
+    return _moved(path)
+
+
+def _write_csv_recording(directory: Path, rate: float | None) -> None:
+    _ = write_idtrackerai_csv(
+        directory,
+        probabilities=True,
+        attributes={"frames_per_second": rate} if rate is not None else None,
+    )
+
+
+def _write_attributes(directory: Path, rate: float) -> Path:
+    path = directory / "attributes.json"
+    _ = path.write_text(json.dumps({"frames_per_second": rate}), encoding="utf-8")
+    return _moved(path)
+
+
+IDTRACKER_FORMATS = {
+    "matlab": _IdTrackerFormat(
+        ("idtracker_matlab_mat", "trajectories.mat"),
+        _write_matlab_recording,
+        _write_datosegm,
+        "datosegm.mat",
+    ),
+    "csv": _IdTrackerFormat(
+        ("idtrackerai_csv", "trajectories.csv"),
+        _write_csv_recording,
+        _write_attributes,
+        "attributes.json",
+    ),
+}
+"""Each idTracker format with a companion that times its conversions."""
 
 
 def _rate_of_the_table(ds: Dataset) -> float:
@@ -1687,58 +1757,59 @@ def _rate_of_the_table(ds: Dataset) -> float:
     return float(1.0 / table.loc[table["frame"] == 1, "time"].iloc[0])
 
 
-def _write_datosegm(directory: Path, rate: float) -> Path:
-    """Write the companion with *rate* and move its mtime by seconds."""
-    path = directory / "datosegm.mat"
-    savemat(path, {"datosegm": {"framerate": rate}})
-    later = path.stat().st_mtime + 10
-    os.utime(path, (later, later))
-    return path
-
-
-def _idtracker_dataset(root: Path, *, companion: bool) -> tuple[Dataset, str]:
+def _idtracker_dataset(
+    root: Path, recipe: _IdTrackerFormat, *, companion: bool
+) -> tuple[Dataset, str]:
     """A dataset that scanned and converted one recording, and its variant.
 
     The dataset's ``fps_default`` is the rate of a conversion with no companion.
     """
     ds = make_dataset(root.resolve())
     ds.meta["fps_default"] = FALLBACK_RATE
-    _ = write_idtracker_recording(
-        ds.base_dir / "raw", datosegm={"framerate": FILE_RATE} if companion else None
-    )
-    _scanned_again(ds, IDTRACKER_FILE)
+    recipe.write_recording(ds.base_dir / "raw", FILE_RATE if companion else None)
+    _scanned_again(ds, recipe.table)
     outcome = ds.convert_all_tracks()
     assert outcome.failed == 0
     (variant,) = read_tracks_index(ds)["run_id"].unique().tolist()
     return ds, str(variant)
 
 
+@pytest.fixture(params=sorted(IDTRACKER_FORMATS))
+def recipe(request: pytest.FixtureRequest) -> _IdTrackerFormat:
+    return IDTRACKER_FORMATS[str(request.param)]
+
+
 class TestTheIdTrackerCompanionIsPartOfItsSource:
-    """``datosegm.mat`` times a conversion, so a change to it is a stale conversion."""
+    """The companion that times a conversion makes a change to it a stale conversion.
+
+    Each case runs on both idTracker formats.
+    """
 
     def test_the_conversion_is_timed_at_the_companions_rate(
-        self, tmp_path: Path
+        self, tmp_path: Path, recipe: _IdTrackerFormat
     ) -> None:
-        ds, _ = _idtracker_dataset(tmp_path / "ds", companion=True)
+        ds, _ = _idtracker_dataset(tmp_path / "ds", recipe, companion=True)
 
         assert _rate_of_the_table(ds) == pytest.approx(FILE_RATE)
 
     def test_an_unchanged_rescan_keeps_the_conversion_current(
-        self, tmp_path: Path
+        self, tmp_path: Path, recipe: _IdTrackerFormat
     ) -> None:
-        ds, _ = _idtracker_dataset(tmp_path / "ds", companion=True)
+        ds, _ = _idtracker_dataset(tmp_path / "ds", recipe, companion=True)
 
-        _scanned_again(ds, IDTRACKER_FILE)
+        _scanned_again(ds, recipe.table)
 
         outcome = ds.convert_all_tracks()
         assert (outcome.converted, outcome.current, outcome.failed) == (1, 1, 0)
 
-    def test_a_rewritten_rate_makes_the_conversion_stale(self, tmp_path: Path) -> None:
-        ds, variant = _idtracker_dataset(tmp_path / "ds", companion=True)
+    def test_a_rewritten_rate_makes_the_conversion_stale(
+        self, tmp_path: Path, recipe: _IdTrackerFormat
+    ) -> None:
+        ds, variant = _idtracker_dataset(tmp_path / "ds", recipe, companion=True)
         recorded = tracks_compositions(ds, (variant,))[("", "trajectories")]
 
-        _ = _write_datosegm(ds.base_dir / "raw", 20.0)
-        _scanned_again(ds, IDTRACKER_FILE)
+        _ = recipe.write_rate(ds.base_dir / "raw", 20.0)
+        _scanned_again(ds, recipe.table)
 
         outcome = ds.convert_all_tracks()
         assert (outcome.converted, outcome.current, outcome.failed) == (1, 0, 0)
@@ -1747,12 +1818,12 @@ class TestTheIdTrackerCompanionIsPartOfItsSource:
         assert _rate_of_the_table(ds) == pytest.approx(20.0)
 
     def test_a_companion_that_disappears_makes_the_conversion_stale(
-        self, tmp_path: Path
+        self, tmp_path: Path, recipe: _IdTrackerFormat
     ) -> None:
-        ds, variant = _idtracker_dataset(tmp_path / "ds", companion=True)
+        ds, variant = _idtracker_dataset(tmp_path / "ds", recipe, companion=True)
 
-        (ds.base_dir / "raw" / "datosegm.mat").unlink()
-        _scanned_again(ds, IDTRACKER_FILE)
+        (ds.base_dir / "raw" / recipe.rate_file).unlink()
+        _scanned_again(ds, recipe.table)
 
         outcome = ds.convert_all_tracks()
         assert (outcome.converted, outcome.current, outcome.failed) == (1, 0, 0)
@@ -1760,23 +1831,42 @@ class TestTheIdTrackerCompanionIsPartOfItsSource:
         assert _rate_of_the_table(ds) == pytest.approx(FALLBACK_RATE)
 
     def test_a_companion_that_appears_makes_the_fallback_conversion_stale(
-        self, tmp_path: Path
+        self, tmp_path: Path, recipe: _IdTrackerFormat
     ) -> None:
-        ds, variant = _idtracker_dataset(tmp_path / "ds", companion=False)
+        ds, variant = _idtracker_dataset(tmp_path / "ds", recipe, companion=False)
         assert _rate_of_the_table(ds) == pytest.approx(FALLBACK_RATE)
 
-        _ = _write_datosegm(ds.base_dir / "raw", FILE_RATE)
-        _scanned_again(ds, IDTRACKER_FILE)
+        _ = recipe.write_rate(ds.base_dir / "raw", FILE_RATE)
+        _scanned_again(ds, recipe.table)
 
         outcome = ds.convert_all_tracks()
         assert (outcome.converted, outcome.current, outcome.failed) == (1, 0, 0)
         assert read_tracks_index(ds)["run_id"].unique().tolist() == [variant]
         assert _rate_of_the_table(ds) == pytest.approx(FILE_RATE)
 
-    def test_the_companion_is_no_source_of_its_own(self, tmp_path: Path) -> None:
-        ds, _ = _idtracker_dataset(tmp_path / "ds", companion=True)
+    def test_the_companion_is_no_source_of_its_own(
+        self, tmp_path: Path, recipe: _IdTrackerFormat
+    ) -> None:
+        ds, _ = _idtracker_dataset(tmp_path / "ds", recipe, companion=True)
 
         assert read_tracks_index(ds)["sequence"].tolist() == ["trajectories"]
+
+    def test_a_rewritten_probabilities_file_makes_the_csv_conversion_stale(
+        self, tmp_path: Path
+    ) -> None:
+        recipe = IDTRACKER_FORMATS["csv"]
+        ds, variant = _idtracker_dataset(tmp_path / "ds", recipe, companion=True)
+        recorded = tracks_compositions(ds, (variant,))[("", "trajectories")]
+
+        path = ds.base_dir / "raw" / "id_probabilities.csv"
+        _ = path.write_text(path.read_text(encoding="utf-8") + "0.5,0.5,0.5\n")
+        _ = _moved(path)
+        _scanned_again(ds, recipe.table)
+
+        outcome = ds.convert_all_tracks()
+        assert (outcome.converted, outcome.current, outcome.failed) == (1, 0, 0)
+        assert read_tracks_index(ds)["run_id"].unique().tolist() == [variant]
+        assert tracks_compositions(ds, (variant,))[("", "trajectories")] != recorded
 
 
 TAG_TYPES: dict[str, TypedAttributeType] = {"treatment": "categorical", "site": "text"}

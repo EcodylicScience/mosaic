@@ -105,7 +105,7 @@ from mosaic.core.track_converter import (
     conversion_rate,
     register_track_converter,
 )
-from mosaic.core.track_library.csv_columns import read_numeric_csv
+from mosaic.core.track_library.csv_columns import read_csv_header, read_numeric_csv
 from mosaic.core.track_library.helpers import norm_hint
 from mosaic.core.track_library.safe_load import (
     checked_hdf5_datasets,
@@ -261,12 +261,7 @@ def _read_header(path: Path) -> _Header:
     Raises:
         ValueError: If the file is empty or its header is outside the format.
     """
-    with path.open(encoding="utf-8-sig", newline="") as handle:
-        line = handle.readline().rstrip("\r\n")
-    if not line:
-        msg = f"{path}: the file has no header line"
-        raise ValueError(msg)
-    return _Header(path, line.split(","))
+    return _Header(path, read_csv_header(path))
 
 
 class _WorkflowConverter[P: _WorkflowParams](TrackConverter[P]):

@@ -524,6 +524,104 @@ def write_idtracker_recording(
     )
 
 
+@dataclass(frozen=True)
+class IdTrackerAiExport:
+    """What :func:`write_idtrackerai_csv` wrote.
+
+    Attributes:
+        trajectories: The ``trajectories.csv`` file.
+        positions: ``(frames, animals, 2)`` pixel positions as written, NaN on both
+            axes at each lost animal-frame.
+        probabilities: ``(frames, animals)`` identification probabilities as
+            written, or ``None`` when no ``id_probabilities.csv`` was written.
+        id_probabilities: The ``id_probabilities.csv`` file beside it, or ``None``.
+        attributes: The ``attributes.json`` file beside it, or ``None``.
+        areas: The ``areas.csv`` file beside it, or ``None``.
+    """
+
+    trajectories: Path
+    positions: npt.NDArray[np.float64]
+    probabilities: npt.NDArray[np.float64] | None
+    id_probabilities: Path | None
+    attributes: Path | None
+    areas: Path | None
+
+
+def _csv_cell(value: float) -> str:
+    """One value of the fixture: ``nan``, else ``repr`` so it reads back exactly."""
+    return "nan" if np.isnan(value) else repr(float(value))
+
+
+def write_idtrackerai_csv(
+    directory: Path,
+    *,
+    frames: int = 12,
+    animals: int = 3,
+    lost: Iterable[tuple[int, int]] = (),
+    probabilities: bool = False,
+    attributes: Mapping[str, object] | str | None = None,
+    areas: bool = False,
+) -> IdTrackerAiExport:
+    """Write the CSV files of one idtracker.ai trajectory kind.
+
+    The values are those of :func:`idtracker_values`, so a MATLAB recording and
+    this export of the same arguments convert to equal tables. Each value is
+    written with ``repr``, so it reads back exactly.
+
+    Args:
+        directory: Where to write. Created if absent.
+        frames: The number of frames, one row each.
+        animals: The number of animals.
+        lost: ``(frame, animal)`` pairs whose position is written as ``nan``.
+        probabilities: Whether to write an ``id_probabilities.csv``.
+        attributes: The content of an ``attributes.json`` to write: a mapping,
+            written as JSON, or a string, written as given so that a malformed
+            file can be made. ``None`` writes none.
+        areas: Whether to write an ``areas.csv``, whose content no converter reads.
+
+    Returns:
+        What was written.
+    """
+    positions, values = idtracker_values(frames, animals, lost)
+    directory.mkdir(parents=True, exist_ok=True)
+
+    def write(name: str, header: list[str], rows: npt.NDArray[np.float64]) -> Path:
+        path = directory / name
+        lines = [",".join(header)]
+        lines.extend(",".join(_csv_cell(cell) for cell in row) for row in rows)
+        _ = path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return path
+
+    trajectories = write(
+        "trajectories.csv",
+        [f"{axis}{animal}" for animal in range(1, animals + 1) for axis in "xy"],
+        positions.reshape(frames, animals * 2),
+    )
+    id_probabilities = (
+        write(
+            "id_probabilities.csv",
+            [f"id_probabilities{animal}" for animal in range(1, animals + 1)],
+            values,
+        )
+        if probabilities
+        else None
+    )
+    attributes_path: Path | None = None
+    if attributes is not None:
+        attributes_path = directory / "attributes.json"
+        text = attributes if isinstance(attributes, str) else json.dumps(attributes)
+        _ = attributes_path.write_text(text, encoding="utf-8")
+    areas_path = write("areas.csv", ["area"], np.ones((frames, 1))) if areas else None
+    return IdTrackerAiExport(
+        trajectories=trajectories,
+        positions=positions,
+        probabilities=values if probabilities else None,
+        id_probabilities=id_probabilities,
+        attributes=attributes_path,
+        areas=areas_path,
+    )
+
+
 TRACKTOR_STEM = "20211117111002_900s_no12-DGRP101-female-2to4-6-1"
 """A release recording's name without its ``_tracked`` suffix."""
 

@@ -1,4 +1,4 @@
-"""The ``idtracker_matlab_mat`` converter: a ``trajectories.mat`` to pixel tracks."""
+"""The idTracker converters: a MATLAB ``trajectories.mat`` and an idtracker.ai CSV."""
 
 from __future__ import annotations
 
@@ -12,7 +12,11 @@ import pandas as pd
 import pytest
 from scipy.io import savemat
 
+from mosaic.core.dataset import Dataset
 from mosaic.core.length_columns import scalable_columns
+from mosaic.core.manifest import TracksScanSource
+from mosaic.core.pipeline.tracks_index import read_frames_read, read_tracks_index
+from mosaic.core.pipeline.tracks_raw_index import RawEntryNamedTwice, companions_of
 from mosaic.core.schema import ensure_track_schema
 from mosaic.core.track_converter import (
     TRACK_CONVERTERS,
@@ -21,11 +25,18 @@ from mosaic.core.track_converter import (
 )
 from mosaic.core.track_library import idtracker
 from mosaic.core.track_library.idtracker import (
+    IdTrackerAiCsvConverter,
+    IdTrackerAiCsvParams,
     IdTrackerMatlabConverter,
     IdTrackerMatlabParams,
 )
 from mosaic.core.track_library.safe_load import LIMIT_VARIABLE, UnsafeRawFileError
-from tests.helpers import write_idtracker_recording, write_v73_mat
+from tests.helpers import (
+    make_dataset,
+    write_idtracker_recording,
+    write_idtrackerai_csv,
+    write_v73_mat,
+)
 
 FPS = 30.0
 HINTS = EntryHints(group="tank1", sequence="day1")
@@ -657,7 +668,8 @@ def test_a_body_length_without_the_companion_is_refused_naming_it(
 
     with pytest.raises(
         ValueError,
-        match=rf"{_companion_message(tmp_path / 'datosegm.mat')}.*body_length.*absent",
+        match=rf"{_companion_message(tmp_path / 'datosegm.mat')}: body_length reads the "
+        r"'bodylength' field of this file, and the file is absent",
     ):
         _ = _convert(recording.trajectories, body_length=True)
 
@@ -985,3 +997,934 @@ def test_an_oversized_companion_is_refused_naming_it_when_it_is_read(
 
 def test_the_body_length_is_a_scalable_length() -> None:
     assert scalable_columns(["tracker_body_length"]) == ["tracker_body_length"]
+
+
+# === the idtracker.ai CSV export ================================================
+
+CSV_FPS = 29.0
+CSV_ID_PROBABILITIES = "id_probabilities.csv"
+CSV_ATTRIBUTES = "attributes.json"
+
+
+def _convert_csv(
+    path: Path, *, hints: EntryHints = HINTS, **params: object
+) -> pd.DataFrame:
+    overrides: dict[str, object] = {"fps": CSV_FPS, **params}
+    return IdTrackerAiCsvConverter().convert(
+        path, IdTrackerAiCsvParams.from_overrides(overrides), hints
+    )
+
+
+def _write_bytes(
+    directory: Path, content: bytes, name: str = "trajectories.csv"
+) -> Path:
+    path = directory / name
+    _ = path.write_bytes(content)
+    return path
+
+
+def _probability_header_of(animals: int) -> str:
+    return ",".join(f"id_probabilities{animal}" for animal in range(1, animals + 1))
+
+
+def _shown(text: str) -> str:
+    """*text* as a refusal quotes it, escaped for a pattern."""
+    return re.escape(repr(text))
+
+
+# --- registration and the table ------------------------------------------------
+
+
+def test_the_csv_converter_declares_the_pixel_schema_and_tracklets() -> None:
+    converter = TRACK_CONVERTERS["idtrackerai_csv"]
+
+    assert converter is IdTrackerAiCsvConverter
+    assert converter.Params is IdTrackerAiCsvParams
+    assert converter.version == "0.1"
+    assert converter.output_schema == "mosaic_v1"
+    assert converter.carries_tracklets is True
+    assert not converter.enumerable
+    assert not converter.merges_per_sequence
+
+
+def test_the_csv_table_has_a_row_per_animal_and_frame(tmp_path: Path) -> None:
+    export = write_idtrackerai_csv(
+        tmp_path, frames=12, animals=3, lost=[(4, 1), (11, 2)]
+    )
+
+    table = _convert_csv(export.trajectories)
+
+    assert list(table.columns) == ["frame", "time", "id", "group", "sequence", "X", "Y"]
+    assert len(table) == 12 * 3
+    assert table["frame"].tolist() == np.repeat(np.arange(12), 3).tolist()
+    assert table["id"].tolist() == np.tile(np.arange(3), 12).tolist()
+    assert table["frame"].dtype == np.int64
+    assert table["id"].dtype == np.int64
+    assert table["time"].dtype == np.float64
+    assert table["X"].dtype == np.float64
+    assert table["Y"].dtype == np.float64
+    assert set(table["group"]) == {"tank1"}
+    assert set(table["sequence"]) == {"day1"}
+    np.testing.assert_array_equal(
+        _column(table, "X"), export.positions[:, :, 0].reshape(-1)
+    )
+    np.testing.assert_array_equal(
+        _column(table, "Y"), export.positions[:, :, 1].reshape(-1)
+    )
+    _timed_at(table, CSV_FPS)
+    lost = table[(table["frame"] == 4) & (table["id"] == 1)]
+    assert np.isnan(lost[["X", "Y"]].to_numpy(dtype=np.float64)).all()
+
+
+def test_the_csv_sequence_defaults_to_the_files_stem(tmp_path: Path) -> None:
+    export = write_idtrackerai_csv(tmp_path)
+
+    table = _convert_csv(export.trajectories, hints=EntryHints())
+
+    assert set(table["sequence"]) == {"trajectories"}
+    assert set(table["group"]) == {""}
+
+
+def test_the_csv_table_validates_as_mosaic_v1(tmp_path: Path) -> None:
+    export = write_idtrackerai_csv(tmp_path, lost=[(2, 0)])
+    table = _convert_csv(export.trajectories)
+
+    _, report = ensure_track_schema(
+        table, "mosaic_v1", strict=True, source=str(export.trajectories)
+    )
+
+    assert report["missing_required"] == []
+
+
+def test_one_animal_and_one_frame_keep_their_axes(tmp_path: Path) -> None:
+    export = write_idtrackerai_csv(tmp_path, frames=1, animals=1)
+
+    table = _convert_csv(export.trajectories)
+
+    assert len(table) == 1
+    assert table["frame"].tolist() == [0]
+    assert table["id"].tolist() == [0]
+    assert _column(table, "X").tolist() == [0.0]
+    assert _column(table, "Y").tolist() == [0.0]
+
+
+def test_a_single_frame_of_several_animals_keeps_every_animal(tmp_path: Path) -> None:
+    export = write_idtrackerai_csv(tmp_path, frames=1, animals=4)
+
+    table = _convert_csv(export.trajectories)
+
+    assert table["id"].tolist() == [0, 1, 2, 3]
+    assert _column(table, "X").tolist() == [0.0, 10.0, 20.0, 30.0]
+
+
+def test_a_file_without_a_final_newline_and_one_with_crlf_convert_alike(
+    tmp_path: Path,
+) -> None:
+    export = write_idtrackerai_csv(tmp_path, frames=5, animals=2, lost=[(1, 1)])
+    expected = _convert_csv(export.trajectories)
+    text = export.trajectories.read_text(encoding="utf-8")
+
+    _ = _write_bytes(tmp_path, text.rstrip("\n").encode())
+    unterminated = _convert_csv(export.trajectories)
+    _ = _write_bytes(tmp_path, text.replace("\n", "\r\n").encode())
+    carriage = _convert_csv(export.trajectories)
+
+    pd.testing.assert_frame_equal(unterminated, expected)
+    pd.testing.assert_frame_equal(carriage, expected)
+
+
+@pytest.mark.parametrize("keep_empty_frames", [True, False])
+@pytest.mark.parametrize("identity_probability", [True, False])
+def test_a_matlab_recording_and_a_csv_export_of_the_same_values_convert_alike(
+    tmp_path: Path, keep_empty_frames: bool, identity_probability: bool
+) -> None:
+    lost = [(0, 2), (4, 1), (7, 0)]
+    recording = write_idtracker_recording(
+        tmp_path / "mat", frames=9, fish=3, lost=lost, probabilities=True
+    )
+    export = write_idtrackerai_csv(
+        tmp_path / "csv", frames=9, animals=3, lost=lost, probabilities=True
+    )
+    expected = _convert(
+        recording.trajectories,
+        keep_empty_frames=keep_empty_frames,
+        identity_probability=identity_probability,
+        fps=CSV_FPS,
+    )
+    table = _convert_csv(
+        export.trajectories,
+        keep_empty_frames=keep_empty_frames,
+        identity_probability=identity_probability,
+    )
+
+    pd.testing.assert_frame_equal(table, expected)
+
+
+# --- keep_empty_frames ---------------------------------------------------------
+
+
+def test_dropping_empty_frames_drops_exactly_the_lost_animal_frames(
+    tmp_path: Path,
+) -> None:
+    export = write_idtrackerai_csv(
+        tmp_path, frames=8, animals=3, lost=[(0, 2), (5, 0), (5, 1)]
+    )
+
+    table = _convert_csv(export.trajectories, keep_empty_frames=False)
+
+    dropped = {(0, 2), (5, 0), (5, 1)}
+    kept = set(zip(table["frame"].tolist(), table["id"].tolist(), strict=True))
+    assert len(table) == 8 * 3 - 3
+    assert kept == {(f, k) for f in range(8) for k in range(3)} - dropped
+    assert not np.isnan(_column(table, "X")).any()
+
+
+def test_a_csv_position_lost_in_one_coordinate_is_dropped_too(tmp_path: Path) -> None:
+    path = _write_bytes(
+        tmp_path, b"x1,y1,x2,y2\n1,2,3,4\nnan,2,3,4\n1,2,3,nan\n1,2,3,4\n"
+    )
+
+    table = _convert_csv(path, keep_empty_frames=False)
+
+    kept = set(zip(table["frame"].tolist(), table["id"].tolist(), strict=True))
+    assert (1, 0) not in kept
+    assert (2, 1) not in kept
+    assert len(table) == 4 * 2 - 2
+
+
+def test_csv_empty_frames_are_kept_by_default(tmp_path: Path) -> None:
+    export = write_idtrackerai_csv(tmp_path, frames=5, animals=2, lost=[(1, 1)])
+
+    assert len(_convert_csv(export.trajectories)) == 10
+    assert len(_convert_csv(export.trajectories, keep_empty_frames=True)) == 10
+
+
+# --- identity_probability ------------------------------------------------------
+
+
+def test_the_csv_writes_id_prob_as_the_file_stores_it(tmp_path: Path) -> None:
+    export = write_idtrackerai_csv(
+        tmp_path, frames=6, animals=3, lost=[(2, 1)], probabilities=True
+    )
+
+    table = _convert_csv(export.trajectories, identity_probability=True)
+
+    assert export.probabilities is not None
+    assert list(table.columns)[-1] == "id_prob"
+    assert table["id_prob"].dtype == np.float64
+    np.testing.assert_array_equal(
+        _column(table, "id_prob"), export.probabilities.reshape(-1)
+    )
+
+
+def test_a_stored_nan_probability_stays_nan_beside_a_finite_position(
+    tmp_path: Path,
+) -> None:
+    export = write_idtrackerai_csv(tmp_path, frames=4, animals=2, probabilities=True)
+    assert export.probabilities is not None
+    stored = export.probabilities.copy()
+    stored[1, 0] = np.nan
+    frame = pd.DataFrame(stored, columns=_probability_header_of(2).split(","))
+    frame.to_csv(tmp_path / CSV_ID_PROBABILITIES, index=False, na_rep="nan")
+
+    table = _convert_csv(export.trajectories, identity_probability=True)
+
+    id_prob = _column(table, "id_prob")
+    assert np.isnan(id_prob[1 * 2 + 0])
+    assert np.isfinite(_column(table, "X")[1 * 2 + 0])
+    assert np.isnan(id_prob).sum() == 1
+    np.testing.assert_array_equal(id_prob, stored.reshape(-1))
+
+
+def test_csv_id_prob_follows_the_rows_that_are_kept(tmp_path: Path) -> None:
+    export = write_idtrackerai_csv(
+        tmp_path, frames=4, animals=2, lost=[(1, 0)], probabilities=True
+    )
+
+    table = _convert_csv(
+        export.trajectories, identity_probability=True, keep_empty_frames=False
+    )
+
+    assert export.probabilities is not None
+    expected = np.delete(export.probabilities.reshape(-1), 1 * 2 + 0)
+    np.testing.assert_array_equal(_column(table, "id_prob"), expected)
+
+
+def test_an_export_without_probabilities_gets_nan_never_ones(tmp_path: Path) -> None:
+    export = write_idtrackerai_csv(tmp_path, probabilities=False)
+
+    table = _convert_csv(export.trajectories, identity_probability=True)
+
+    assert table["id_prob"].dtype == np.float64
+    assert len(table) > 0
+    assert np.isnan(_column(table, "id_prob")).all()
+
+
+def test_no_csv_id_prob_is_written_by_default(tmp_path: Path) -> None:
+    export = write_idtrackerai_csv(tmp_path, probabilities=True)
+
+    assert "id_prob" not in _convert_csv(export.trajectories).columns
+
+
+def test_the_probabilities_file_is_not_read_unless_asked(tmp_path: Path) -> None:
+    export = write_idtrackerai_csv(tmp_path, frames=6, animals=3, probabilities=True)
+    _ = _write_bytes(tmp_path, b"not,a,probability,table\n", CSV_ID_PROBABILITIES)
+
+    assert len(_convert_csv(export.trajectories)) == 18
+
+
+@pytest.mark.parametrize(
+    ("content", "found"),
+    [
+        (_probability_header_of(2) + "\n" + "0.5,0.5\n" * 6, "2"),
+        (_probability_header_of(4) + "\n" + "0.5,0.5,0.5,0.5\n" * 6, "4"),
+    ],
+    ids=["fewer-animals", "more-animals"],
+)
+def test_probabilities_of_another_animal_count_are_refused(
+    tmp_path: Path, content: str, found: str
+) -> None:
+    export = write_idtrackerai_csv(tmp_path, frames=6, animals=3)
+    companion = _write_bytes(tmp_path, content.encode(), CSV_ID_PROBABILITIES)
+
+    with pytest.raises(
+        ValueError,
+        match=rf"{re.escape(str(companion))}.*id_probabilities{found}.*"
+        r"expected id_probabilities1,\.\.\.,id_probabilities3.*3 animals",
+    ):
+        _ = _convert_csv(export.trajectories, identity_probability=True)
+
+
+def test_probabilities_of_another_row_count_are_refused(tmp_path: Path) -> None:
+    export = write_idtrackerai_csv(tmp_path, frames=6, animals=3)
+    content = _probability_header_of(3) + "\n" + "0.5,0.5,0.5\n" * 5
+    companion = _write_bytes(tmp_path, content.encode(), CSV_ID_PROBABILITIES)
+
+    with pytest.raises(
+        ValueError,
+        match=rf"{re.escape(str(companion))}.*5 data rows.*trajectories\.csv has 6",
+    ):
+        _ = _convert_csv(export.trajectories, identity_probability=True)
+
+
+def test_probabilities_under_another_header_are_refused(tmp_path: Path) -> None:
+    export = write_idtrackerai_csv(tmp_path, frames=6, animals=3)
+    content = "p1,p2,p3\n" + "0.5,0.5,0.5\n" * 6
+    companion = _write_bytes(tmp_path, content.encode(), CSV_ID_PROBABILITIES)
+
+    with pytest.raises(
+        ValueError,
+        match=rf"{re.escape(str(companion))}.*'p1,p2,p3'.*expected "
+        r"id_probabilities1,\.\.\.,id_probabilities3",
+    ):
+        _ = _convert_csv(export.trajectories, identity_probability=True)
+
+
+# --- the rate ------------------------------------------------------------------
+
+
+def test_the_csv_explicit_rate_comes_before_the_media_rate(tmp_path: Path) -> None:
+    export = write_idtrackerai_csv(tmp_path)
+
+    table = _convert_csv(
+        export.trajectories, hints=EntryHints(fps=25.0), fps=50.0, fallback_fps=10.0
+    )
+
+    _timed_at(table, 50.0)
+
+
+def test_the_csv_media_rate_comes_before_the_fallback(tmp_path: Path) -> None:
+    export = write_idtrackerai_csv(tmp_path)
+
+    table = _convert_csv(
+        export.trajectories, hints=EntryHints(fps=25.0), fps=None, fallback_fps=10.0
+    )
+
+    _timed_at(table, 25.0)
+
+
+def test_the_csv_fallback_rate_times_a_file_with_no_other(tmp_path: Path) -> None:
+    export = write_idtrackerai_csv(tmp_path)
+
+    table = _convert_csv(export.trajectories, fps=None, fallback_fps=10.0)
+
+    _timed_at(table, 10.0)
+
+
+def test_a_csv_conversion_with_no_rate_is_refused(tmp_path: Path) -> None:
+    export = write_idtrackerai_csv(tmp_path)
+
+    with pytest.raises(FrameRateUnknownError, match="fps_default"):
+        _ = _convert_csv(export.trajectories, fps=None)
+
+
+# --- the null spellings --------------------------------------------------------
+
+
+def test_every_null_spelling_reads_as_nan(tmp_path: Path) -> None:
+    path = _write_bytes(
+        tmp_path, b"x1,y1,x2,y2\nnan,NA,null,NaN\n,N/A,NULL,\n1,2,3,4\n"
+    )
+
+    table = _convert_csv(path)
+
+    values = np.stack([_column(table, "X"), _column(table, "Y")], axis=1)
+    assert np.isnan(values[:4]).all()
+    assert values[4:].tolist() == [[1.0, 2.0], [3.0, 4.0]]
+
+
+# --- refusals ------------------------------------------------------------------
+
+
+def test_an_empty_csv_is_refused_naming_it(tmp_path: Path) -> None:
+    path = _write_bytes(tmp_path, b"")
+
+    with pytest.raises(
+        ValueError, match=rf"{re.escape(str(path))}: the file has no header line"
+    ):
+        _ = _convert_csv(path)
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        "x1,y1,x2",
+        "y1,x1",
+        "x1,y1,x3,y3",
+        "frame,x1,y1",
+        "time,x1,y1",
+        "x0,y0",
+        "X1,Y1",
+        "x1,y1,x1,y1",
+        "x1,y1,",
+        "x1,x2,y1,y2",
+    ],
+)
+def test_a_header_outside_the_format_is_refused_quoting_it(
+    tmp_path: Path, header: str
+) -> None:
+    path = _write_bytes(tmp_path, (header + "\n1,2,3,4\n").encode())
+
+    with pytest.raises(
+        ValueError,
+        match=rf"{re.escape(str(path))}.*header is {_shown(header)}.*"
+        r"expected x1,y1,\.\.\.,xN,yN",
+    ):
+        _ = _convert_csv(path)
+
+
+def test_a_long_header_is_quoted_cut_at_200_characters(tmp_path: Path) -> None:
+    header = ",".join(f"col{number}" for number in range(100))
+    path = _write_bytes(tmp_path, (header + "\n").encode())
+
+    with pytest.raises(ValueError, match=r"header is") as refused:
+        _ = _convert_csv(path)
+
+    message = str(refused.value)
+    assert repr(header[:200] + "...") in message
+    assert header[:201] not in message
+
+
+def test_a_header_only_file_is_refused(tmp_path: Path) -> None:
+    path = _write_bytes(tmp_path, b"x1,y1,x2,y2\n")
+
+    with pytest.raises(
+        ValueError,
+        match=rf"{re.escape(str(path))}: the file has a header and no data row",
+    ):
+        _ = _convert_csv(path)
+
+
+def test_a_cell_that_is_not_a_number_is_refused(tmp_path: Path) -> None:
+    path = _write_bytes(tmp_path, b"x1,y1\n1,2\n3,abc\n")
+
+    with pytest.raises(ValueError, match=rf"{re.escape(str(path))}.*abc"):
+        _ = _convert_csv(path)
+
+
+def test_a_row_with_a_missing_field_is_refused(tmp_path: Path) -> None:
+    path = _write_bytes(tmp_path, b"x1,y1,x2,y2\n1,2,3,4\n5,6,7\n")
+
+    with pytest.raises(ValueError, match=rf"{re.escape(str(path))}.*columns"):
+        _ = _convert_csv(path)
+
+
+# --- frames_read ---------------------------------------------------------------
+
+
+def test_csv_frames_read_is_the_data_row_count(tmp_path: Path) -> None:
+    export = write_idtrackerai_csv(tmp_path, frames=17, animals=2)
+
+    assert IdTrackerAiCsvConverter().frames_read(export.trajectories) == 17
+
+
+def test_csv_frames_read_counts_trailing_frames_that_are_all_lost(
+    tmp_path: Path,
+) -> None:
+    export = write_idtrackerai_csv(
+        tmp_path, frames=9, animals=2, lost=[(7, 0), (7, 1), (8, 0), (8, 1)]
+    )
+
+    assert IdTrackerAiCsvConverter().frames_read(export.trajectories) == 9
+    assert len(_convert_csv(export.trajectories, keep_empty_frames=False)) == 7 * 2
+
+
+def test_csv_frames_read_of_a_header_only_file_is_zero(tmp_path: Path) -> None:
+    path = _write_bytes(tmp_path, b"x1,y1\n")
+
+    assert IdTrackerAiCsvConverter().frames_read(path) == 0
+
+
+def test_csv_frames_read_refuses_a_header_outside_the_format(tmp_path: Path) -> None:
+    path = _write_bytes(tmp_path, b"frame,x1,y1\n0,1,2\n")
+
+    with pytest.raises(ValueError, match=rf"header is {_shown('frame,x1,y1')}"):
+        _ = IdTrackerAiCsvConverter().frames_read(path)
+
+
+# --- companion_files -----------------------------------------------------------
+
+
+def test_the_csv_companions_are_the_attributes_and_probabilities_beside_the_file(
+    tmp_path: Path,
+) -> None:
+    export = write_idtrackerai_csv(
+        tmp_path, probabilities=True, attributes={}, areas=True
+    )
+
+    companions = IdTrackerAiCsvConverter().companion_files(export.trajectories)
+
+    assert companions == (tmp_path / CSV_ATTRIBUTES, tmp_path / CSV_ID_PROBABILITIES)
+    assert list(companions) == sorted(companions)
+
+
+def test_an_export_lists_only_the_companions_that_are_files(tmp_path: Path) -> None:
+    export = write_idtrackerai_csv(tmp_path, attributes={}, areas=True)
+    (tmp_path / CSV_ID_PROBABILITIES).mkdir()
+
+    companions = IdTrackerAiCsvConverter().companion_files(export.trajectories)
+
+    assert companions == (tmp_path / CSV_ATTRIBUTES,)
+
+
+def test_an_export_without_companions_lists_none(tmp_path: Path) -> None:
+    export = write_idtrackerai_csv(tmp_path, areas=True)
+
+    assert IdTrackerAiCsvConverter().companion_files(export.trajectories) == ()
+
+
+# --- attributes.json: the body length ------------------------------------------
+
+
+def _attribute_path(directory: Path) -> str:
+    return re.escape(str(directory / CSV_ATTRIBUTES))
+
+
+def test_the_csv_body_length_is_every_animals_value_on_every_row(
+    tmp_path: Path,
+) -> None:
+    export = write_idtrackerai_csv(
+        tmp_path,
+        frames=5,
+        animals=3,
+        lost=[(2, 1)],
+        attributes={"body_length": 41.5},
+    )
+
+    table = _convert_csv(export.trajectories, body_length=True)
+
+    assert list(table.columns)[-1] == "tracker_body_length"
+    assert table["tracker_body_length"].dtype == np.float64
+    assert _column(table, "tracker_body_length").tolist() == [41.5] * 15
+    lost = table[(table["frame"] == 2) & (table["id"] == 1)]
+    assert _column(lost, "tracker_body_length").tolist() == [41.5]
+
+
+def test_an_integer_csv_body_length_converts_to_float64(tmp_path: Path) -> None:
+    export = write_idtrackerai_csv(tmp_path, frames=2, attributes={"body_length": 40})
+
+    table = _convert_csv(export.trajectories, body_length=True)
+
+    assert table["tracker_body_length"].dtype == np.float64
+    assert _column(table, "tracker_body_length").tolist() == [40.0] * 6
+
+
+def test_the_csv_body_length_follows_id_prob_and_the_rows_kept(tmp_path: Path) -> None:
+    export = write_idtrackerai_csv(
+        tmp_path,
+        frames=3,
+        animals=2,
+        lost=[(1, 0)],
+        probabilities=True,
+        attributes={"body_length": 41.5},
+    )
+
+    table = _convert_csv(
+        export.trajectories,
+        identity_probability=True,
+        body_length=True,
+        keep_empty_frames=False,
+    )
+
+    assert list(table.columns)[-2:] == ["id_prob", "tracker_body_length"]
+    assert len(table) == 5
+    assert _column(table, "tracker_body_length").tolist() == [41.5] * 5
+
+
+def test_no_csv_body_length_is_written_unless_asked(tmp_path: Path) -> None:
+    export = write_idtrackerai_csv(
+        tmp_path, attributes={"body_length": 41.5, "frames_per_second": 25}
+    )
+
+    table = _convert_csv(export.trajectories)
+
+    assert "tracker_body_length" not in table.columns
+
+
+def test_a_csv_body_length_without_the_file_is_refused_naming_its_path(
+    tmp_path: Path,
+) -> None:
+    export = write_idtrackerai_csv(tmp_path)
+
+    with pytest.raises(
+        ValueError,
+        match=rf"{_attribute_path(tmp_path)}: body_length reads the 'body_length' "
+        r"key of this file, and the file is absent",
+    ):
+        _ = _convert_csv(export.trajectories, body_length=True)
+
+
+def test_a_csv_body_length_without_the_key_is_refused_naming_the_keys_held(
+    tmp_path: Path,
+) -> None:
+    export = write_idtrackerai_csv(
+        tmp_path, attributes={"frames_per_second": 29, "version": "5.2.5"}
+    )
+
+    with pytest.raises(
+        ValueError,
+        match=rf"{_attribute_path(tmp_path)}.*'body_length'.*lacks.*"
+        r"frames_per_second.*version",
+    ):
+        _ = _convert_csv(export.trajectories, body_length=True)
+
+
+@pytest.mark.parametrize(
+    ("stored", "shown"),
+    [("41.5", '"41.5"'), ([41.5], r"\[41\.5\]"), (True, "true"), (None, "null")],
+    ids=["string", "list", "boolean", "null"],
+)
+def test_a_csv_body_length_that_is_not_a_number_is_refused_naming_it(
+    tmp_path: Path, stored: object, shown: str
+) -> None:
+    export = write_idtrackerai_csv(tmp_path, attributes={"body_length": stored})
+
+    with pytest.raises(
+        ValueError,
+        match=rf"{_attribute_path(tmp_path)}.*body_length is {shown}.*JSON number",
+    ):
+        _ = _convert_csv(export.trajectories, body_length=True)
+
+
+@pytest.mark.parametrize("token", ["NaN", "Infinity", "-Infinity"])
+def test_a_csv_body_length_that_is_not_finite_is_refused_naming_the_token(
+    tmp_path: Path, token: str
+) -> None:
+    export = write_idtrackerai_csv(
+        tmp_path, attributes=f'{{"body_length": {token}, "frames_per_second": 25}}'
+    )
+
+    with pytest.raises(
+        ValueError,
+        match=rf"{_attribute_path(tmp_path)}.*body_length is {token}.*finite JSON number",
+    ):
+        _ = _convert_csv(export.trajectories, body_length=True)
+
+
+def test_an_attributes_file_that_is_an_array_is_refused(tmp_path: Path) -> None:
+    export = write_idtrackerai_csv(tmp_path, attributes="[1, 2]")
+
+    with pytest.raises(
+        ValueError,
+        match=rf"{_attribute_path(tmp_path)}.*JSON array.*expected an object",
+    ):
+        _ = _convert_csv(export.trajectories, body_length=True)
+
+
+def test_an_attributes_file_that_is_not_json_is_refused_naming_it(
+    tmp_path: Path,
+) -> None:
+    export = write_idtrackerai_csv(tmp_path, attributes='{"body_length": 4')
+
+    with pytest.raises(
+        ValueError, match=rf"{_attribute_path(tmp_path)}.*not valid JSON"
+    ):
+        _ = _convert_csv(export.trajectories, body_length=True)
+    with pytest.raises(
+        ValueError, match=rf"{_attribute_path(tmp_path)}.*not valid JSON"
+    ):
+        _ = _convert_csv(export.trajectories, fps=None)
+
+
+def test_an_attributes_file_is_not_read_when_the_rate_is_set_and_no_length_asked(
+    tmp_path: Path,
+) -> None:
+    export = write_idtrackerai_csv(tmp_path, frames=4, attributes="not json")
+
+    table = _convert_csv(export.trajectories)
+
+    assert len(table) == 12
+    _timed_at(table, CSV_FPS)
+
+
+def test_a_csv_malformed_rate_does_not_fail_a_body_length_conversion_that_sets_it(
+    tmp_path: Path,
+) -> None:
+    export = write_idtrackerai_csv(
+        tmp_path, attributes={"frames_per_second": "29", "body_length": 41.5}
+    )
+
+    table = _convert_csv(export.trajectories, body_length=True)
+
+    _timed_at(table, CSV_FPS)
+    assert _column(table, "tracker_body_length")[0] == 41.5
+
+
+# --- attributes.json: the frame rate -------------------------------------------
+
+
+def test_the_csv_explicit_rate_comes_before_the_files_rate(tmp_path: Path) -> None:
+    export = write_idtrackerai_csv(tmp_path, attributes={"frames_per_second": 29})
+
+    table = _convert_csv(export.trajectories, fps=50.0)
+
+    _timed_at(table, 50.0)
+
+
+def test_the_csv_files_rate_comes_before_the_media_rate_and_the_fallback(
+    tmp_path: Path,
+) -> None:
+    export = write_idtrackerai_csv(tmp_path, attributes={"frames_per_second": 29})
+
+    table = _convert_csv(
+        export.trajectories,
+        hints=EntryHints(fps=30.0),
+        fps=None,
+        fallback_fps=10.0,
+    )
+
+    _timed_at(table, 29.0)
+
+
+def test_a_fractional_files_rate_is_read(tmp_path: Path) -> None:
+    export = write_idtrackerai_csv(tmp_path, attributes={"frames_per_second": 29.97})
+
+    _timed_at(_convert_csv(export.trajectories, fps=None), 29.97)
+
+
+def test_an_attributes_file_without_a_rate_takes_the_media_rate(tmp_path: Path) -> None:
+    export = write_idtrackerai_csv(tmp_path, attributes={"body_length": 41.5})
+
+    table = _convert_csv(export.trajectories, hints=EntryHints(fps=24.0), fps=None)
+
+    _timed_at(table, 24.0)
+
+
+def test_an_export_without_attributes_takes_the_media_rate(tmp_path: Path) -> None:
+    export = write_idtrackerai_csv(tmp_path)
+
+    table = _convert_csv(export.trajectories, hints=EntryHints(fps=24.0), fps=None)
+
+    _timed_at(table, 24.0)
+
+
+@pytest.mark.parametrize(
+    ("stored", "shown", "rule"),
+    [
+        (0, "0", "finite rate above zero"),
+        (-1, "-1", "finite rate above zero"),
+        ("29", '"29"', "JSON number"),
+        (True, "true", "JSON number"),
+        (None, "null", "JSON number"),
+    ],
+    ids=["zero", "negative", "string", "boolean", "null"],
+)
+def test_a_files_rate_that_is_not_a_positive_number_is_refused_naming_it(
+    tmp_path: Path, stored: object, shown: str, rule: str
+) -> None:
+    export = write_idtrackerai_csv(tmp_path, attributes={"frames_per_second": stored})
+
+    with pytest.raises(
+        ValueError,
+        match=rf"{_attribute_path(tmp_path)}.*frames_per_second is {shown}.*{rule}",
+    ):
+        _ = _convert_csv(export.trajectories, fps=None)
+
+
+def test_a_files_rate_of_infinity_is_refused_naming_the_token(tmp_path: Path) -> None:
+    export = write_idtrackerai_csv(
+        tmp_path, attributes='{"frames_per_second": Infinity}'
+    )
+
+    with pytest.raises(
+        ValueError,
+        match=rf"{_attribute_path(tmp_path)}.*frames_per_second is Infinity"
+        r".*finite JSON number",
+    ):
+        _ = _convert_csv(export.trajectories, fps=None)
+
+
+def test_a_csv_rate_that_is_not_finite_does_not_fail_a_conversion_that_sets_it(
+    tmp_path: Path,
+) -> None:
+    export = write_idtrackerai_csv(
+        tmp_path, attributes='{"frames_per_second": NaN, "body_length": 41.5}'
+    )
+
+    table = _convert_csv(export.trajectories, body_length=True)
+
+    _timed_at(table, CSV_FPS)
+    assert _column(table, "tracker_body_length")[0] == 41.5
+
+
+# --- both companions at once ----------------------------------------------------
+
+
+def test_both_companions_are_read_each_by_its_name(tmp_path: Path) -> None:
+    export = write_idtrackerai_csv(
+        tmp_path,
+        frames=6,
+        animals=3,
+        probabilities=True,
+        attributes={"frames_per_second": 29, "body_length": 41.5},
+    )
+
+    table = _convert_csv(
+        export.trajectories, fps=None, identity_probability=True, body_length=True
+    )
+
+    assert export.probabilities is not None
+    np.testing.assert_array_equal(
+        _column(table, "id_prob"), export.probabilities.reshape(-1)
+    )
+    assert _column(table, "tracker_body_length").tolist() == [41.5] * 18
+    _timed_at(table, 29.0)
+
+
+def test_an_export_with_only_attributes_gives_nan_probabilities(
+    tmp_path: Path,
+) -> None:
+    export = write_idtrackerai_csv(tmp_path, attributes={"frames_per_second": 29})
+
+    table = _convert_csv(export.trajectories, identity_probability=True)
+
+    assert _column(table, "id_prob").size == 36
+    assert np.isnan(_column(table, "id_prob")).all()
+
+
+def test_the_csv_body_length_is_a_scalable_length_and_id_prob_is_not(
+    tmp_path: Path,
+) -> None:
+    export = write_idtrackerai_csv(
+        tmp_path, probabilities=True, attributes={"body_length": 41.5}
+    )
+
+    table = _convert_csv(
+        export.trajectories, identity_probability=True, body_length=True
+    )
+
+    assert scalable_columns(["tracker_body_length"]) == ["tracker_body_length"]
+    assert scalable_columns(list(table.columns)) == ["X", "Y", "tracker_body_length"]
+
+
+# --- a scan that picks one kind of an export -----------------------------------
+
+SESSION_PATTERN = r"^session_([^/]+)/trajectories/validated_csv/trajectories\.csv$"
+KINDS = ("with_gaps_csv", "without_gaps_csv", "validated_csv")
+
+
+def _session_dataset(root: Path) -> Dataset:
+    """A dataset over two sessions, each with the three kinds of an export.
+
+    A kind holds the frames of its position in ``KINDS``, 4 for the first, so the
+    validated table of a session is the one of 6 frames.
+    """
+    ds = make_dataset(root.resolve())
+    for session in ("a", "b"):
+        for frames, kind in enumerate(KINDS, start=4):
+            _ = write_idtrackerai_csv(
+                ds.base_dir / "raw" / f"session_{session}" / "trajectories" / kind,
+                frames=frames,
+                animals=2,
+                probabilities=True,
+                attributes={"frames_per_second": 29},
+                areas=True,
+            )
+    return ds
+
+
+def _tracks_source(ds: Dataset, pattern: str, *patterns: str) -> TracksScanSource:
+    return TracksScanSource(
+        id="export",
+        path=str(ds.base_dir / "raw"),
+        patterns=patterns,
+        src_format="idtrackerai_csv",
+        sequence_path_pattern=pattern,
+    )
+
+
+def test_a_scan_picks_one_kind_per_session_and_names_the_sequence_from_the_folder(
+    tmp_path: Path,
+) -> None:
+    ds = _session_dataset(tmp_path)
+    ds.add_scan_source(
+        _tracks_source(ds, SESSION_PATTERN, "validated_csv/trajectories.csv")
+    )
+
+    _ = ds.scan_tracks()
+
+    rows = {row["sequence"]: row for row in ds.read_tracks_raw_index()}
+    assert sorted(rows) == ["a", "b"]
+    for sequence, row in rows.items():
+        validated = ds.base_dir / "raw" / f"session_{sequence}" / "trajectories"
+        assert ds.base_dir / row["abs_path"] == (
+            validated / "validated_csv" / "trajectories.csv"
+        )
+        assert [record.name for record in companions_of(row)] == [
+            CSV_ATTRIBUTES,
+            CSV_ID_PROBABILITIES,
+        ]
+
+    outcome = ds.convert_all_tracks()
+
+    assert (outcome.converted, outcome.failed) == (2, 0)
+    index = read_tracks_index(ds)
+    assert {
+        str(row["sequence"]): read_frames_read(row) for _, row in index.iterrows()
+    } == {"a": 6, "b": 6}
+    table = ds.load_tracks("", "a")
+    assert len(table) == 6 * 2
+    _timed_at(table, 29.0)
+
+
+def test_a_source_that_matches_two_kinds_of_one_session_is_refused_naming_both(
+    tmp_path: Path,
+) -> None:
+    ds = _session_dataset(tmp_path)
+    ds.add_scan_source(
+        _tracks_source(
+            ds,
+            r"^session_([^/]+)/",
+            "validated_csv/trajectories.csv",
+            "with_gaps_csv/trajectories.csv",
+        )
+    )
+
+    with pytest.raises(RawEntryNamedTwice) as refused:
+        _ = ds.scan_tracks()
+
+    session = ds.base_dir / "raw" / "session_a" / "trajectories"
+    assert set(refused.value.files) == {
+        (session / "validated_csv" / "trajectories.csv").resolve(),
+        (session / "with_gaps_csv" / "trajectories.csv").resolve(),
+    }

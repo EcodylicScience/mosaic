@@ -38,6 +38,8 @@ from mosaic.core.pipeline.tracks_identity import (
 )
 from mosaic.core.track_converter import TRACK_CONVERTERS, TrackConvertParams
 from mosaic.core.track_library.idtracker import (
+    IdTrackerAiCsvConverter,
+    IdTrackerAiCsvParams,
     IdTrackerMatlabConverter,
     IdTrackerMatlabParams,
 )
@@ -494,6 +496,44 @@ def test_idtracker_matlab_options_join_the_variant_only_when_set_off_default() -
         "identity_probability"
     ]
     assert IdTrackerMatlabParams(body_length=True).identity_dump()["body_length"]
+
+
+def test_idtrackerai_csv_options_join_the_variant_only_when_set_off_default() -> None:
+    """The default values are the golden variant, and each other value is another."""
+    golden = read_string_golden("op_identity_golden.json")[
+        "tracks/convert-variant-idtrackerai_csv"
+    ]
+
+    def variant(params: IdTrackerAiCsvParams) -> str:
+        return converted_variant(IdTrackerAiCsvConverter, params)
+
+    unset = variant(IdTrackerAiCsvParams())
+    kept = variant(IdTrackerAiCsvParams(keep_empty_frames=True))
+    unprobable = variant(IdTrackerAiCsvParams(identity_probability=False))
+    dropped = variant(IdTrackerAiCsvParams(keep_empty_frames=False))
+    probable = variant(IdTrackerAiCsvParams(identity_probability=True))
+    unmeasured = variant(IdTrackerAiCsvParams(body_length=False))
+    measured = variant(IdTrackerAiCsvParams(body_length=True))
+
+    assert unset == kept == unprobable == unmeasured == golden
+    assert dropped != golden
+    assert probable != golden
+    assert measured != golden
+    assert len({dropped, probable, measured}) == 3
+    default_dump = IdTrackerAiCsvParams().identity_dump()
+    assert "keep_empty_frames" not in default_dump
+    assert "identity_probability" not in default_dump
+    assert "body_length" not in default_dump
+    assert (
+        IdTrackerAiCsvParams(keep_empty_frames=False).identity_dump()[
+            "keep_empty_frames"
+        ]
+        is False
+    )
+    assert IdTrackerAiCsvParams(identity_probability=True).identity_dump()[
+        "identity_probability"
+    ]
+    assert IdTrackerAiCsvParams(body_length=True).identity_dump()["body_length"]
 
 
 @pytest.mark.parametrize("src_format", ["tracktor_corrected_tsv", "tracktor_raw_csv"])

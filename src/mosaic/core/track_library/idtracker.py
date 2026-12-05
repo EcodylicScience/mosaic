@@ -34,8 +34,8 @@ The frame rate
     ``time`` is ``frame / rate`` through ``conversion_rate``: ``fps``, else the
     rate that the format's own files record, else the entry's measured media rate,
     else the dataset's ``fps_default``, else a refusal. The file's rate ranks
-    before the media's because the tracker measured it on the video it tracked,
-    and the entry's media may be another encoding of it. A rate that is not
+    before the media's because the tracker recorded the rate of the video it
+    tracked, and the entry's media may be another encoding of it. A rate that is not
     finite and above zero is refused.
 
 The MATLAB format
@@ -77,10 +77,55 @@ MATLAB stored, so a refusal names the stored shape. Its fields:
 
 ``bodylength_mm`` is not carried: it is a physical unit, and the table is in
 pixels.
+
+The idtracker.ai CSV format
+---------------------------
+``idtrackerai_csv`` reads the CSV export of an idtracker.ai session. Its layout was
+read from a real export and the tool's public output documentation, not from the
+tool's code. A session's ``trajectories`` folder holds one folder per kind of
+trajectory (``with_gaps_csv``, ``without_gaps_csv`` and ``validated_csv``), each
+with these files, and the scan source's file pattern picks the kind. The converter
+reads these and no others:
+
+- ``trajectories.csv``, the source: the header ``x1,y1,x2,y2,...,xN,yN`` and one
+  row per frame from frame 0, pixels, with ``nan`` where an animal is missing. Any
+  other header is refused naming it, so a layout the converter has not seen is
+  never read as this one. Animal ``k`` of the header is ``id`` ``k - 1``: the
+  identities follow the animals, from 0. ``nan``, an empty field and the other
+  null spellings of the reader (``NA``, ``null``, ``NaN``) read as NaN, a cell
+  that is not a number is refused, and so is a file with no data row.
+- ``id_probabilities.csv``, read only when ``identity_probability`` is set: the
+  header ``id_probabilities1,...,id_probabilitiesN`` with the animals of
+  ``trajectories.csv`` and one row per frame. It stores ``nan`` where no
+  identification was made, so a position can carry no probability, and the table
+  keeps the NaN. A file with another header or row count is refused, and an
+  export without the file gets an ``id_prob`` of NaN.
+- ``attributes.json``, read only when ``fps`` is unset or ``body_length`` is set:
+  a JSON object, of which the converter reads two keys. ``frames_per_second`` is a
+  JSON number, read only when ``fps`` is unset; a file that lacks it gives no rate.
+  ``body_length`` is one JSON number, in pixels, which is every animal's value, as
+  stored. A value that is not a finite number (``NaN``, ``Infinity`` and
+  ``-Infinity`` are not JSON numbers), a file that is not a JSON object and a file
+  that is not valid JSON are refused naming the file. With ``body_length`` set an
+  export without the file, or a file without the key, is refused.
+
+``attributes.json`` and ``id_probabilities.csv`` beside the file are its
+companions (``companion_files``, listed whatever the params, so a change to
+either marks a conversion stale). ``areas.csv`` is not read and not listed. The
+rate of ``time`` is ``fps``, else the ``frames_per_second`` of ``attributes.json``,
+else the entry's media, else the dataset's ``fps_default``. The file's rate ranks
+before the media's because idtracker.ai recorded the rate of the video it tracked.
+A malformed ``frames_per_second`` does not fail a conversion that sets ``fps``.
+``frames_read`` is the number of data rows.
+
+A promoted correction of this format lands alone as ``corrected.rev<N>.csv``, with
+no companions: its ``id_prob`` is NaN, its rate comes from ``fps``, the media or
+``fps_default``, and ``body_length`` is refused.
 """
 
 from __future__ import annotations
 
+import json
 import math
 from pathlib import Path
 from typing import Annotated, Final, override
@@ -89,6 +134,8 @@ import numpy as np
 import numpy.typing as npt
 import pandas as pd
 
+from mosaic.core.json_object import JSON_OBJECT
+from mosaic.core.json_value import JsonValue
 from mosaic.core.params import Declared
 from mosaic.core.track_converter import (
     EntryHints,
@@ -98,6 +145,7 @@ from mosaic.core.track_converter import (
     conversion_rate,
     register_track_converter,
 )
+from mosaic.core.track_library.csv_columns import read_csv_header, read_numeric_csv
 from mosaic.core.track_library.helpers import norm_hint
 from mosaic.core.track_library.safe_load import (
     load_mat_variables,
@@ -113,6 +161,11 @@ _LONE_STRUCT_VARIABLE: Final = "variable"
 _FRAME_RATE: Final = "framerate"
 _BODY_LENGTH: Final = "bodylength"
 _SHOWN_RATES: Final = 3
+_PROBABILITIES_CSV: Final = "id_probabilities.csv"
+_ATTRIBUTES_JSON: Final = "attributes.json"
+_FRAMES_PER_SECOND: Final = "frames_per_second"
+_ATTRIBUTES_BODY_LENGTH: Final = "body_length"
+_SHOWN_HEADER_CHARACTERS: Final = 200
 
 _IDENTITY_PROBABILITY_DESCRIPTION = (
     "Add an id_prob column, the identification probability the tracker stored for "
@@ -153,6 +206,10 @@ class _IdTrackerParams(TimedTrackConvertParams):
 
 class IdTrackerMatlabParams(_IdTrackerParams):
     """Everything that determines the MATLAB converter's output besides the file."""
+
+
+class IdTrackerAiCsvParams(_IdTrackerParams):
+    """Everything that determines the idtracker.ai CSV output besides the file."""
 
 
 def _positive_rate(source: Path, name: str, rate: float) -> float:
@@ -340,6 +397,20 @@ def _body_lengths(
     raise ValueError(msg)
 
 
+def _absent_companion(companion: Path, name: str, kind: str) -> ValueError:
+    """The refusal of ``body_length`` for an export without its companion file.
+
+    Args:
+        companion: Where the companion would sit.
+        name: The field or key of the file that ``body_length`` reads.
+        kind: ``"field"`` or ``"key"``, as the format calls *name*.
+    """
+    return ValueError(
+        f"{companion}: body_length reads the {name!r} {kind} of this file, and the "
+        "file is absent"
+    )
+
+
 class _IdTrackerConverter[P: _IdTrackerParams](TrackConverter[P]):
     """The table that every idTracker format builds from its positions."""
 
@@ -347,6 +418,11 @@ class _IdTrackerConverter[P: _IdTrackerParams](TrackConverter[P]):
     carries_tracklets = True
     enumerable = False
     merges_per_sequence = False
+
+    @staticmethod
+    def _reads_companion(params: _IdTrackerParams) -> bool:
+        """Whether a conversion reads its companion: for the rate or the body length."""
+        return params.fps is None or params.body_length
 
     def _table(
         self,
@@ -441,11 +517,9 @@ class IdTrackerMatlabConverter(_IdTrackerConverter[IdTrackerMatlabParams]):
         body_lengths = None
         if params.body_length:
             if companion is None:
-                msg = (
-                    f"{path.parent / _COMPANION_NAME}: body_length asks for the "
-                    f"{_BODY_LENGTH!r} field of this file, and it is absent"
+                raise _absent_companion(
+                    path.parent / _COMPANION_NAME, _BODY_LENGTH, "field"
                 )
-                raise ValueError(msg)
             body_lengths = _body_lengths(*companion, fish_count)
         return self._table(
             path,
@@ -479,7 +553,7 @@ class IdTrackerMatlabConverter(_IdTrackerConverter[IdTrackerMatlabParams]):
             ``None`` when the conversion needs no companion, or the recording has
             none. A malformed companion raises where it is read.
         """
-        if params.fps is not None and not params.body_length:
+        if not self._reads_companion(params):
             return None
         companions = self.companion_files(path)
         if not companions:
@@ -496,3 +570,255 @@ class IdTrackerMatlabConverter(_IdTrackerConverter[IdTrackerMatlabParams]):
             if name == _TRAJECTORIES:
                 return shape[0]
         raise _missing_trajectories(path, variables)
+
+
+def _axis_columns(animal_count: int) -> list[str]:
+    """The header ``x1,y1,...,xN,yN`` of an export of *animal_count* animals."""
+    return [f"{axis}{animal}" for animal in range(1, animal_count + 1) for axis in "xy"]
+
+
+def _probability_columns(animal_count: int) -> list[str]:
+    """The header ``id_probabilities1,...`` of *animal_count* animals."""
+    return [f"id_probabilities{animal}" for animal in range(1, animal_count + 1)]
+
+
+def _shown_header(columns: list[str]) -> str:
+    """The header, quoted for a refusal and cut at 200 characters."""
+    line = ",".join(columns)
+    if len(line) > _SHOWN_HEADER_CHARACTERS:
+        line = f"{line[:_SHOWN_HEADER_CHARACTERS]}..."
+    return repr(line)
+
+
+def _trajectory_columns(path: Path) -> list[str]:
+    """The header of *path*, which is exactly ``x1,y1,...,xN,yN`` for some N >= 1.
+
+    Raises:
+        ValueError: If the file has no header line, or its header is anything else.
+            The message quotes the header found.
+    """
+    columns = read_csv_header(path)
+    if len(columns) % 2 or columns != _axis_columns(len(columns) // 2):
+        msg = (
+            f"{path}: the header is {_shown_header(columns)}, expected "
+            "x1,y1,...,xN,yN: an x and a y column for each animal, numbered from 1"
+        )
+        raise ValueError(msg)
+    return columns
+
+
+def _read_csv_positions(path: Path) -> npt.NDArray[np.float64]:
+    """The ``(frames, animals, 2)`` positions of a ``trajectories.csv``.
+
+    Raises:
+        ValueError: If the header is outside the format, a cell is not a number,
+            a row lacks a field, or the file has no data row.
+    """
+    columns = _trajectory_columns(path)
+    cells = read_numeric_csv(path, columns)
+    animal_count = len(columns) // 2
+    frame_count = len(cells[columns[0]])
+    if frame_count == 0:
+        msg = f"{path}: the file has a header and no data row"
+        raise ValueError(msg)
+    positions = np.empty((frame_count, animal_count, 2), dtype=np.float64)
+    for animal in range(animal_count):
+        positions[:, animal, 0] = cells[columns[2 * animal]]
+        positions[:, animal, 1] = cells[columns[2 * animal + 1]]
+    return positions
+
+
+def _read_csv_probabilities(
+    companion: Path, expected: tuple[int, int]
+) -> npt.NDArray[np.float64]:
+    """The ``(frames, animals)`` probabilities of an ``id_probabilities.csv``.
+
+    Args:
+        companion: The file.
+        expected: The frames and animals of the ``trajectories.csv`` beside it.
+
+    Raises:
+        ValueError: If the header is not ``id_probabilities1,...`` with the
+            animals of the trajectories, a cell is not a number, or the file has
+            another number of data rows.
+    """
+    frame_count, animal_count = expected
+    columns = read_csv_header(companion)
+    wanted = _probability_columns(animal_count)
+    if columns != wanted:
+        msg = (
+            f"{companion}: the header is {_shown_header(columns)}, expected "
+            f"id_probabilities1,...,id_probabilities{animal_count}: a column for "
+            f"each of the {animal_count} animals of trajectories.csv"
+        )
+        raise ValueError(msg)
+    cells = read_numeric_csv(companion, wanted)
+    values = np.stack([cells[name] for name in wanted], axis=1).astype(np.float64)
+    if len(values) != frame_count:
+        msg = (
+            f"{companion}: it has {len(values)} data rows, but trajectories.csv "
+            f"has {frame_count}"
+        )
+        raise ValueError(msg)
+    return values
+
+
+def _json_kind(value: object) -> str:
+    """The JSON name of the type of *value*."""
+    if isinstance(value, dict):
+        return "object"
+    if isinstance(value, list):
+        return "array"
+    if isinstance(value, str):
+        return "string"
+    if isinstance(value, bool):
+        return "boolean"
+    if value is None:
+        return "null"
+    return "number"
+
+
+def _json_number(source: Path, name: str, value: object) -> float:
+    """*value* as a float.
+
+    Python's reader accepts the tokens ``NaN``, ``Infinity`` and ``-Infinity``,
+    which JSON does not define, so they are refused here, where the key is read.
+
+    Raises:
+        ValueError: If it is not a finite JSON number (a boolean is not).
+    """
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int | float)
+        or not math.isfinite(value)
+    ):
+        msg = f"{source}: {name} is {json.dumps(value)}, expected a finite JSON number"
+        raise ValueError(msg)
+    return float(value)
+
+
+def _read_attributes(source: Path) -> dict[str, JsonValue]:
+    """The keys of an ``attributes.json``.
+
+    Raises:
+        ValueError: If the file is not valid JSON or does not hold an object.
+    """
+    try:
+        loaded: object = json.loads(source.read_text(encoding="utf-8"))
+    except ValueError as error:
+        msg = f"{source}: the file is not valid JSON: {error}"
+        raise ValueError(msg) from error
+    if not isinstance(loaded, dict):
+        msg = (
+            f"{source}: the file holds a JSON {_json_kind(loaded)}, expected an object"
+        )
+        raise ValueError(msg)
+    return JSON_OBJECT.validate_python(loaded)
+
+
+def _attributes_rate(source: Path, attributes: dict[str, JsonValue]) -> float | None:
+    """The ``frames_per_second`` of *attributes*, or ``None`` when it has none.
+
+    Raises:
+        ValueError: If the key holds anything but a finite JSON number above zero.
+    """
+    if _FRAMES_PER_SECOND not in attributes:
+        return None
+    rate = _json_number(source, _FRAMES_PER_SECOND, attributes[_FRAMES_PER_SECOND])
+    return _positive_rate(source, _FRAMES_PER_SECOND, rate)
+
+
+def _attributes_body_length(source: Path, attributes: dict[str, JsonValue]) -> float:
+    """The ``body_length`` of *attributes*.
+
+    Raises:
+        ValueError: If the key is missing, or does not hold a JSON number.
+    """
+    if _ATTRIBUTES_BODY_LENGTH not in attributes:
+        listed = ", ".join(attributes) or "no keys"
+        msg = (
+            f"{source}: body_length asks for the {_ATTRIBUTES_BODY_LENGTH!r} key, "
+            f"which the file lacks. It holds: {listed}"
+        )
+        raise ValueError(msg)
+    return _json_number(
+        source, _ATTRIBUTES_BODY_LENGTH, attributes[_ATTRIBUTES_BODY_LENGTH]
+    )
+
+
+@register_track_converter
+class IdTrackerAiCsvConverter(_IdTrackerConverter[IdTrackerAiCsvParams]):
+    """An idtracker.ai ``trajectories.csv`` -> a ``mosaic_v1`` table."""
+
+    src_format = "idtrackerai_csv"
+    version = "0.1"
+    Params = IdTrackerAiCsvParams
+
+    @override
+    def convert(
+        self, path: Path, params: IdTrackerAiCsvParams, hints: EntryHints
+    ) -> pd.DataFrame:
+        positions = _read_csv_positions(path)
+        animal_count = positions.shape[1]
+
+        attributes = self._read_attributes(path, params)
+        file_rate = None
+        if params.fps is None and attributes is not None:
+            file_rate = _attributes_rate(*attributes)
+        body_lengths = None
+        if params.body_length:
+            if attributes is None:
+                raise _absent_companion(
+                    path.parent / _ATTRIBUTES_JSON, _ATTRIBUTES_BODY_LENGTH, "key"
+                )
+            body_lengths = np.full(
+                animal_count, _attributes_body_length(*attributes), dtype=np.float64
+            )
+        probabilities = None
+        if params.identity_probability:
+            companion = path.parent / _PROBABILITIES_CSV
+            if companion.is_file():
+                probabilities = _read_csv_probabilities(companion, positions.shape[:2])
+        return self._table(
+            path,
+            positions,
+            params,
+            hints,
+            file_rate=file_rate,
+            probabilities=probabilities,
+            body_lengths=body_lengths,
+        )
+
+    @override
+    def companion_files(self, path: Path) -> tuple[Path, ...]:
+        """The ``attributes.json`` and ``id_probabilities.csv`` beside *path*.
+
+        Each is listed when it is a file, sorted, whatever the params, because a
+        scan has none. ``areas.csv`` is not listed: the converter never reads it.
+        """
+        names = (_ATTRIBUTES_JSON, _PROBABILITIES_CSV)
+        beside = sorted(path.parent / name for name in names)
+        return tuple(companion for companion in beside if companion.is_file())
+
+    def _read_attributes(
+        self, path: Path, params: IdTrackerAiCsvParams
+    ) -> tuple[Path, dict[str, JsonValue]] | None:
+        """The ``attributes.json`` and its keys, when the conversion reads it.
+
+        It is read when ``fps`` is unset, for the rate, or ``body_length`` is set.
+
+        Returns:
+            ``None`` when the conversion needs no file, or the export has none. A
+            malformed file raises where it is read.
+        """
+        if not self._reads_companion(params):
+            return None
+        attributes = path.parent / _ATTRIBUTES_JSON
+        if not attributes.is_file():
+            return None
+        return attributes, _read_attributes(attributes)
+
+    @override
+    def frames_read(self, path: Path) -> int | None:
+        columns = _trajectory_columns(path)
+        return len(read_numeric_csv(path, columns[:1])[columns[0]])
