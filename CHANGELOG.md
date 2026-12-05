@@ -82,6 +82,41 @@ and the digest does not. Its `pix_per_cm` field keeps its type and its default.
   `entry_cm_per_pixel` (`behavior/feature_library/media_scale.py`). `scale-to-cm` is
   unchanged.
 
+## Unreleased: idtracker.ai CSV trajectories
+
+A new format, `idtrackerai_csv`, reads the `trajectories.csv` of an idtracker.ai 5
+session into `mosaic_v1` pixels. No existing identifier and no default table moves, and
+no converter version changes.
+
+- `idtrackerai_csv` takes `keep_empty_frames` (default true), `identity_probability`
+  and `body_length`, each left out of the identity at its default. Every frame is kept
+  by default, and `id` is the animal's column counted from 0. A header other than
+  `x1,y1,...,xN,yN` is refused naming the header, so an export of another layout is not
+  read.
+- Two companions sit beside the file: `attributes.json`, which supplies the frame rate
+  (`frames_per_second`) and, with `body_length`, the column `tracker_body_length`, and
+  `id_probabilities.csv`, which supplies `id_prob` with `identity_probability`. Both
+  are listed whatever the params, so a change to either, or adding or removing one,
+  makes a conversion stale. `attributes.json` is read only when `fps` is unset or
+  `body_length` is set, and `id_probabilities.csv` only with `identity_probability`.
+- A `body_length` or `frames_per_second` of `NaN`, `Infinity` or `-Infinity` in
+  `attributes.json` is refused naming the file and the token, as any value that is not
+  a finite number is.
+- The frame rate is `fps`, else `frames_per_second`, else the entry's measured media
+  rate, else `fps_default`. `scale-to-cm` and `scale-to-bl` scale
+  `tracker_body_length`.
+- A source picks one kind of the export (`with_gaps_csv`, `without_gaps_csv` or
+  `validated_csv`) by its file pattern, and names each sequence from its session folder
+  with `--sequence-path-pattern`. The default patterns do not fit, because they index
+  the `id_probabilities.csv` and `areas.csv` of each kind.
+- `idtracker_matlab_mat` shares its params with the new format, so the generated
+  descriptions of its `identity_probability` and `body_length` now name both sources.
+  The fields, their defaults and the identity do not change. Its refusal of
+  `body_length` without a `datosegm.mat` now says that the file is absent.
+- `mosaic.core.track_library.csv_columns` gains `read_csv_header`, which reads the
+  column names of a CSV's first line. `zebrafish_3d_workflow_csv` reads its header
+  through it, with the same refusals.
+
 ## 0.28.0: run tables, Tracktor rows and carried columns, and the idTracker MATLAB and 3D workflow HDF5 formats
 
 ### The 3D workflow's HDF5

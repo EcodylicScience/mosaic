@@ -58,7 +58,7 @@ starts.
 
 ## The formats mosaic reads
 
-Twenty-two converters are registered. `--src-format` names one, and the choice also
+Twenty-three converters are registered. `--src-format` names one, and the choice also
 fixes which schema the output carries.
 
 | `--src-format` | Reads | Emits |
@@ -78,6 +78,7 @@ fixes which schema the output carries.
 | `tracktor_corrected_tsv` | The corrected `*_tracked_fixed_final.tsv` of a Tracktor run: one arena per file, `Fly<n>` ids that follow the animals. Time is its `seconds_total`. Frames before 62 are dropped (`first_frame`). Pixels, with `stimuli` and the recording's labels carried as columns. `keep_empty_frames` keeps the rows whose position is `NA`, and `carry` [adds columns the files record](#carrying-tracktors-own-columns) | `mosaic_v1` |
 | `tracktor_raw_csv` | The raw `*_tracked.csv` of the same run, whose ids swap between animals. It has no time column, so the corrected `.tsv` beside it times the table, and a missing `.tsv` fails the entry. `keep_empty_frames` keeps the rows whose position is `NA`, and `carry` is refused | `mosaic_v1` |
 | `idtracker_matlab_mat` | The `trajectories.mat` of a MATLAB idTracker run, a MATLAB v5 file of `(frames, fish, 2)` pixel positions whose ids follow the animals. The `datosegm.mat` beside it supplies the frame rate and, with `body_length`, the body length. `keep_empty_frames` is on by default, and `identity_probability` and `body_length` [add columns](#idtracker-trajectories). Index the files with `--patterns 'trajectories.mat'`, because the default track patterns read no `.mat` | `mosaic_v1` |
+| `idtrackerai_csv` | The `trajectories.csv` of an idtracker.ai 5 export: `x1,y1,...,xN,yN` columns in pixels, one per animal and axis, whose ids follow the animals. The `attributes.json` and `id_probabilities.csv` beside it are its companions, and the first supplies the frame rate and, with `body_length`, the body length. Every frame is kept by default, and `identity_probability` and `body_length` [add columns](#idtrackerai-trajectories). A session holds three kinds of `trajectories.csv`, so index one by a pattern for its kind and name each sequence from its session folder | `mosaic_v1` |
 | `lmt_sqlite` | A [Live Mouse Tracker `.sqlite`](#live-mouse-tracker-databases): detections in pixels, heights in millimeters, rearing and look flags | `lmt_v1` |
 | `synthetic` | A [synthetic track file](#synthetic-tracks) describing a 2D simulation, in pixels | `mosaic_v1` |
 | `synthetic_3d` | A synthetic track file describing a 3D simulation, in meters | `mosaic_world_v1` |
@@ -184,6 +185,11 @@ it records `framerate`, so its order is `fps`, then that `framerate`, then the m
 rate, then `fps_default`. [The idTracker section](#idtracker-trajectories) gives the
 rule for a `framerate` that is not one value.
 
+An idtracker.ai export records its rate in the `attributes.json` beside
+`trajectories.csv`, so its order is `fps`, then that file's `frames_per_second`, then
+the media's rate, then `fps_default`. [The idtracker.ai
+section](#idtrackerai-trajectories) gives the refusals.
+
 An earlier mosaic never read the media's rate. It timed a table at `fps`, else
 `fps_default`, else 30 fps, whether or not the media was indexed. Convert again any
 table that was converted without `fps` or `fps_default`.
@@ -213,6 +219,7 @@ early frames need `first_frame: 0`.
 An idTracker table keeps every frame by default: each fish has a row on each frame of
 `trajectories`, with the stored coordinates, NaN where idTracker lost it. Set
 `keep_empty_frames` to false to drop a fish-frame where either coordinate is not finite.
+An idtracker.ai table keeps every frame by default in the same way.
 
 A zebrafish 3D workflow CSV drops a fish-frame whose keypoints are all empty. Set
 `keep_empty_frames` to keep its row, with NaN keypoints, `X`, `Y` and `Z`. The HDF5
@@ -413,6 +420,67 @@ sequences [from the folders](#naming-a-sequence-from-its-folders).
   values, or none that is finite, are refused naming the shape and the values found:
   the converter does not average. A rate that is not finite and above zero is refused.
   A struct without `framerate` leaves the rate to the media and `fps_default`.
+
+## idtracker.ai trajectories
+
+An idtracker.ai 5 session keeps its tracks in a `trajectories/` folder with one
+folder per kind of trajectory:
+
+- `with_gaps_csv/`,
+- `without_gaps_csv/`, where the gaps are interpolated, and
+- `validated_csv/`, after a manual validation.
+
+Each holds a `trajectories.csv`, an `id_probabilities.csv`, an `attributes.json` and an
+`areas.csv`. `idtrackerai_csv` reads the `trajectories.csv`, whose header is
+`x1,y1,x2,y2,...,xN,yN`: the pixel position of each animal on each frame, from frame 0,
+with `nan` where the animal is missing. It writes one row per animal and frame, with
+`frame` the row and `id` the animal's number less one, so the rows run in `(frame, id)`
+order. idtracker.ai's ids follow the animals. A header of any other layout is refused,
+naming the header found, and so is a file with a header and no row. Version 6, which
+merged the kinds into one set, is not supported yet.
+
+A source picks one kind by its pattern and names each sequence from its session
+folder. The default patterns do not fit, because they also index `id_probabilities.csv`
+and `areas.csv`, and each kind of a session would name the same entry, which the scan
+refuses. Take the validated trajectories of every session below `/data/study`:
+
+```bash
+mosaic sources add -m dataset.yaml --kind tracks --path /data/study \
+    --patterns 'validated_csv/trajectories.csv' --src-format idtrackerai_csv \
+    --sequence-path-pattern '^session_([^/]+)/trajectories/validated_csv/trajectories\.csv$'
+mosaic convert-tracks -m dataset.yaml --source-format idtrackerai_csv \
+  --params '{"identity_probability": true, "body_length": true}'
+```
+
+The folder `session_a` is then the sequence `a`. [Naming a sequence from its
+folders](#naming-a-sequence-from-its-folders) gives the pattern's rules.
+
+- **`keep_empty_frames`** is true by default. An animal that is missing keeps its row,
+  with NaN coordinates. Set it to false to drop a row where either coordinate is not
+  finite.
+- **`identity_probability`** adds `id_prob`, the value of `id_probabilities.csv` for
+  each row. It is NaN where idtracker.ai made no identification, and that includes the
+  frames whose position it interpolated or you validated, so a position can carry no
+  probability. A recording without `id_probabilities.csv` gets a NaN `id_prob` on every
+  row, never ones. The header must be `id_probabilities1,...,id_probabilitiesN` for the
+  `N` animals of `trajectories.csv`, and the file must have as many rows, or it is
+  refused naming the counts or the header.
+- **`body_length`** adds `tracker_body_length`, in pixels: the `body_length` of the
+  `attributes.json`, the same value on every row. A recording without that file, or
+  whose file has no `body_length` or holds anything but a finite number (`NaN` and
+  `Infinity` are not numbers), is refused, because the table would hold a column the
+  source does not. `scale-to-cm` and `scale-to-bl` scale the column.
+- **The companions** are read only when the conversion needs them. `attributes.json` is
+  read when `fps` is unset or `body_length` is set, and `id_probabilities.csv` when
+  `identity_probability` is set. A change to either, or adding or removing one, marks
+  the conversion stale, whatever the params.
+- **The frame rate** is `fps`, else the `frames_per_second` of `attributes.json`, else
+  the rate that the entry's indexed media measured, else `meta.fps_default`.
+  idtracker.ai recorded the rate of the video it tracked, so it ranks before the
+  media's. A file that is not valid JSON or not an object is refused, and so is a
+  `frames_per_second` that is not a number above zero. A file without the key leaves
+  the rate to the media and `fps_default`. With `fps` given and `body_length` off the
+  file is not read, so a damaged one does not fail the conversion.
 
 ## Live Mouse Tracker databases
 
@@ -853,6 +921,11 @@ A corrected idTracker file is promoted as `idtracker_matlab_mat`. A promoted fil
 named `corrected.rev<N>.mat` and lands alone, with no `datosegm.mat` beside it, so its
 conversion is timed by `fps`, else the media's rate, else `fps_default`, and
 `body_length` refuses it.
+
+A corrected idtracker.ai file is promoted as `idtrackerai_csv`. A promoted file is named
+`corrected.rev<N>.csv` and lands alone, with no `attributes.json` or
+`id_probabilities.csv` beside it, so its `id_prob` is NaN, its conversion is timed by
+`fps`, else the media's rate, else `fps_default`, and `body_length` refuses it.
 
 Only the newest revision converts, and it converts into a variant of its own beside
 the uncorrected one. Name it as above, or drop the uncorrected variant's rows. In the

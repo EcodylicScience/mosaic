@@ -390,9 +390,13 @@ importing `mosaic.tracking` registers neither.
 - A converter loads a MAT-file only through `load_mat_variables` (or lists it with
   `mat_file_variables`) in `track_library/safe_load.py`, which refuses a v7.3 file and
   one past `MOSAIC_RAW_ARRAY_LIMIT_BYTES` first
-  (`tests/meta/test_converters_do_not_unpickle.py`). A file that records its own frame
-  rate passes it to `conversion_rate` as `explicit`, so it ranks after `fps` and before
-  the media's rate (`idtracker.py`).
+  (`tests/meta/test_converters_do_not_unpickle.py`).
+- A converter reads a CSV's header with `read_csv_header` and its cells with
+  `read_numeric_csv` (`track_library/csv_columns.py`), which the 3D workflow CSV and
+  `idtrackerai_csv` share.
+- A file that records its own frame rate, or a JSON or MAT companion that does, passes
+  it to `conversion_rate` as `explicit`, so it ranks after `fps` and before the media's
+  rate. `idtracker.py` does so for `idtracker_matlab_mat` and `idtrackerai_csv`.
 - A converter does not compute a `DERIVED_COLUMNS` quantity. `mosaic_v1` forbids them,
   and `ensure_track_schema` raises `ForbiddenTrackColumnError` whatever `strict` says. A
   tracker that measures one declares a schema with `allows`, as `trex_v2` does.

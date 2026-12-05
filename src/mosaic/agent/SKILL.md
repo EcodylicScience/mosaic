@@ -419,6 +419,23 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   correction has no companion, so it is timed by `fps`, the media or `fps_default`, and
   refuses `body_length`. A MATLAB v7.3 file, or one that would load to more than
   `MOSAIC_RAW_ARRAY_LIMIT_BYTES`, is refused.
+- An idtracker.ai 5 `trajectories.csv` is read by `idtrackerai_csv` into `mosaic_v1`
+  pixels, with ids that follow the animals. A session holds three kinds
+  (`with_gaps_csv/`, `without_gaps_csv/`, `validated_csv/`), each with its own
+  `trajectories.csv`. Index one kind with a pattern such as
+  `--patterns 'validated_csv/trajectories.csv'`, because the default patterns also
+  index `id_probabilities.csv` and `areas.csv`, and name each sequence from its session
+  folder with `--sequence-path-pattern
+  '^session_([^/]+)/trajectories/validated_csv/trajectories\.csv$'`, or the scan
+  refuses files that name one entry. A conversion keeps every frame by default
+  (`keep_empty_frames`). `identity_probability` adds `id_prob` from the
+  `id_probabilities.csv` beside the file (NaN where idtracker.ai made no
+  identification, and on every row without the file), and `body_length` adds
+  `tracker_body_length` in pixels from the `body_length` of the `attributes.json`
+  beside it, and refuses a recording without that file or key. The rate is `fps`, else
+  the companion's `frames_per_second`, else the media's, else `fps_default`. A file
+  whose header is not `x1,y1,...,xN,yN` is refused naming the header. The version 6
+  export is not supported yet.
 - A Live Mouse Tracker database is read by `lmt_sqlite`, one `.sqlite` per entry, into
   `lmt_v1` (pixels). The `Z#` heights are in millimeters, and `scale-to-cm` does not
   scale them; pass `cm_per_pixel` 10/57 to it for mice. Detections of an animal the
@@ -503,7 +520,8 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   or idTracker `trajectories.mat` file records no frame rate. `convert-tracks` times
   each entry at `--params '{"fps": ...}'`, else the rate its indexed media measured,
   else `meta.fps_default`. An idTracker entry takes the `framerate` of the
-  `datosegm.mat` beside its file before the media's rate. An entry with none fails. The
+  `datosegm.mat` beside its file before the media's rate, and an idtracker.ai entry the
+  `frames_per_second` of its `attributes.json`. An entry with none fails. The
   run reports `partial` and exits 0, or `failed` and exits non-zero when every entry
   fails: scan the media, set `fps_default`, or pass `fps`. A dataset of the published
   zebrafish 3D tracks (Zenodo 18569873) ships no media, so it sets `fps_default: 140`.
