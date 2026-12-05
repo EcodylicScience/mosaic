@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import json
 import shutil
 import sys
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,12 +16,19 @@ from pydantic import Field, ValidationInfo, field_validator
 
 from mosaic.core.entry import Entry
 from mosaic.core.helpers import entry_camera_path, make_entry_key
-from mosaic.core.pipeline._utils import ResolvedScope, hash_params, json_ready
+from mosaic.core.pipeline._utils import (
+    ResolvedScope,
+    hash_params,
+    json_ready,
+    staging_path,
+)
 from mosaic.core.media.store_division import StoreWindow
 from mosaic.core.pipeline.media_index import media_members_from_rows
 from mosaic.core.pipeline.sequence_index import (
     media_compositions_for,
 )
+from mosaic.core.pipeline.index_csv import index_records
+from mosaic.core.pipeline.entry_claim import held_entries
 from mosaic.core.pipeline.job import CancelToken, Cancelled, JobContext
 from mosaic.core.pipeline.joined_export import (
     JoinedExportMissingError,
@@ -460,7 +468,9 @@ class _ExtractSpec:
     ``exclude_indices`` is ``None`` when the run's ``exclude`` is unset, and
     otherwise the entry's excluded frames, empty for an entry that the exclude
     does not name. ``exclude_entries_ignored`` counts the run's exclude entries
-    without a camera in the run.
+    without a camera in the run. ``indexed`` is true when the frames index holds
+    the camera's row for the run and ``seq_dir`` exists: the only state in which
+    the camera is done.
     """
 
     group: str
@@ -493,6 +503,7 @@ class _ExtractSpec:
     kmeans_max_iter: int
     kmeans_n_init: str | int
     overwrite: bool
+    indexed: bool
 
 
 def _spec_label(spec: _ExtractSpec) -> str:
@@ -536,20 +547,34 @@ class FrameExtractionFailed(RuntimeError):
     """
 
 
+def _discard_output(spec: _ExtractSpec) -> None:
+    """Remove a camera's directory and its staging directory, whatever they hold."""
+    shutil.rmtree(spec.seq_dir, ignore_errors=True)
+    shutil.rmtree(staging_path(spec.seq_dir), ignore_errors=True)
+
+
 def _extract_one(spec: _ExtractSpec) -> _Outcome:
     """Extract one (group, sequence, camera), and return its outcome.
 
-    It is module-scope and its outcome pickles, which process mode requires. An
-    error is returned as a :class:`_Failed`, which the caller records against
-    the entry. A failed camera's directory is removed. The next run with
-    ``overwrite=False`` then extracts the camera again. Manifest
-    path-rewriting (which needs the Dataset) is done by the caller.
+    It is module-scope and its outcome pickles, which process mode requires. A
+    camera whose row the index holds is skipped. Any other directory of the
+    camera, whole or partial, is a leftover of a run that stopped, and is
+    removed first. The frames are written to a staging directory beside
+    ``seq_dir`` and renamed into place when complete, so ``seq_dir`` exists only
+    whole.
+
+    An error is returned as a :class:`_Failed`, which the caller records against
+    the entry. A failed camera leaves no directory. The next run then extracts
+    the camera again. Manifest path-rewriting (which needs the Dataset) and the
+    index row are the caller's.
     """
     seq_dir = spec.seq_dir
-    if seq_dir.exists():
+    if spec.indexed:
         # Reached only with overwrite=False: `_refuse_to_overwrite` has already
         # raised for the other case, before any worker started.
-        return _Skipped("exists, overwrite=False")
+        return _Skipped("indexed, overwrite=False")
+    _discard_output(spec)
+    staged = staging_path(seq_dir)
 
     kmeans_kw = dict(
         kmeans_resize=spec.kmeans_resize,
@@ -579,7 +604,7 @@ def _extract_one(spec: _ExtractSpec) -> _Outcome:
                 crop=spec.crop,
                 random_state=spec.random_state,
                 run_id=spec.run_id,
-                output_dir=seq_dir,
+                output_dir=staged,
                 facts=spec.facts[0] if spec.facts else None,
                 frame_indices=spec.frame_indices,
                 excluded=excluded,
@@ -597,17 +622,18 @@ def _extract_one(spec: _ExtractSpec) -> _Outcome:
                 crop=spec.crop,
                 random_state=spec.random_state,
                 run_id=spec.run_id,
-                output_dir=seq_dir,
+                output_dir=staged,
                 facts=list(spec.facts),
                 frame_indices=spec.frame_indices,
                 excluded=excluded,
                 windows=list(spec.windows),
                 **kmeans_kw,
             )
+        _ = staged.rename(seq_dir)
     except Exception as exc:
-        # The directory was absent on entry. It contains only this attempt's
-        # partial frames.
-        shutil.rmtree(seq_dir, ignore_errors=True)
+        # Both directories were absent on entry, so they hold only this
+        # attempt's frames.
+        _discard_output(spec)
         return _Failed(error_type=type(exc).__name__, message=str(exc))
 
     return _Extracted(
@@ -669,15 +695,66 @@ def _rewrite_manifest(ds: Dataset, seq_dir: Path) -> None:
         return
     try:
         mdata = json.loads(manifest_path.read_text())
-        mdata["output_dir"] = ds._relative_to_root(seq_dir)
+        mdata["output_dir"] = ds.relative_to_root(seq_dir)
+        if "manifest_path" in mdata:
+            mdata["manifest_path"] = ds.relative_to_root(manifest_path)
         if "video_path" in mdata:
-            mdata["video_path"] = ds._relative_to_root(Path(mdata["video_path"]))
+            mdata["video_path"] = ds.relative_to_root(Path(mdata["video_path"]))
         manifest_path.write_text(json.dumps(mdata, indent=2))
     except Exception as exc:
         print(
             f"[extract_frames] manifest rewrite failed for {seq_dir}: {exc}",
             file=sys.stderr,
         )
+
+
+def _indexed_cameras(
+    ds: Dataset, method: ExtractionMethod, run_id: str
+) -> frozenset[tuple[str, str, str]]:
+    """The ``(group, sequence, camera)`` of every row the index holds for a run."""
+    path = frames_index_path(ds, method)
+    if not path.exists():
+        return frozenset()
+    return frozenset(
+        (row["group"], row["sequence"], row["camera"])
+        for row in index_records(frames_index(path).read())
+        if row["run_id"] == run_id
+    )
+
+
+def _mark_indexed(
+    specs: Sequence[_ExtractSpec], indexed: Collection[tuple[str, str, str]]
+) -> list[_ExtractSpec]:
+    """Return *specs* with ``indexed`` set for each camera the index names and holds."""
+    return [
+        dataclasses.replace(
+            spec,
+            indexed=(spec.group, spec.sequence, spec.camera) in indexed
+            and spec.seq_dir.exists(),
+        )
+        for spec in specs
+    ]
+
+
+def _remove_unindexed_output(
+    specs: Sequence[_ExtractSpec], indexed: Collection[Path]
+) -> None:
+    """Remove each camera's output that no index row names.
+
+    Called once no worker is running, so a camera that finished after a stop is
+    removed with the cameras that were cut off.
+    """
+    for spec in specs:
+        if spec.seq_dir not in indexed:
+            _discard_output(spec)
+
+
+def _remove_empty_entry_directories(specs: Sequence[_ExtractSpec]) -> None:
+    """Remove the directory of each multi-camera entry that holds nothing."""
+    for spec in specs:
+        if spec.camera:
+            with contextlib.suppress(OSError):
+                spec.seq_dir.parent.rmdir()
 
 
 def _resolve_max_workers(parallel_workers: int | str | None) -> int:
@@ -713,6 +790,10 @@ def _refuse_to_overwrite(specs: Sequence[_ExtractSpec]) -> None:
     operation that was never useful: re-extracting into a directory whose
     contents nothing describes.
 
+    Only a camera whose row the index holds counts. A directory without a row
+    was never registered, so no annotation names it, and the run extracts it
+    again.
+
     A deliberate new selection is a new run, through ``revision``.
 
     Raised before any worker starts, naming every conflict at once. Raising
@@ -721,11 +802,7 @@ def _refuse_to_overwrite(specs: Sequence[_ExtractSpec]) -> None:
     traceback.
     """
     occupied = sorted(
-        {
-            str(spec.seq_dir)
-            for spec in specs
-            if spec.overwrite and spec.seq_dir.exists()
-        }
+        {str(spec.seq_dir) for spec in specs if spec.overwrite and spec.indexed}
     )
     if not occupied:
         return
@@ -934,6 +1011,15 @@ def frames_run_id(method: ExtractionMethod, params: ExtractFramesParams) -> str:
     return f"{method}-{hash_params(frames_identity_payload(params))}"
 
 
+_EXTRACT_IDLE_SECONDS: Final = 600.0
+"""How long an execution's claim on a camera lasts without a refresh."""
+
+
+def _claim_key(spec: _ExtractSpec) -> str:
+    """Where an execution claims one camera, beside the camera's own directory."""
+    return f"{_spec_label(spec)}.claim"
+
+
 def _run_extract_frames(
     ds: Dataset,
     p: ExtractFramesParams,
@@ -1041,9 +1127,11 @@ def _run_extract_frames(
                 kmeans_max_iter=int(p.kmeans_max_iter),
                 kmeans_n_init=p.kmeans_n_init,
                 overwrite=overwrite,
+                indexed=False,
             )
         )
 
+    specs = _mark_indexed(specs, _indexed_cameras(ds, p.method, run_id))
     _refuse_out_of_range(specs, field="frames")
     _refuse_out_of_range(specs, field="exclude")
     _refuse_to_overwrite(specs)
@@ -1051,113 +1139,150 @@ def _run_extract_frames(
     # Created only once every refusal has passed, so a refused run leaves no
     # run directory for a scan of the frames root to list as a run with none.
     run_root.mkdir(parents=True, exist_ok=True)
-    try:
-        (run_root / "run_params.json").write_text(
-            json.dumps(json_ready(frames_identity_payload(p)), indent=2)
+    # Two executions of one run harm each other only on a camera both cover:
+    # each removes what the other has written and not yet indexed. A camera is
+    # claimed before it is touched, and one another live execution holds is left
+    # to it, so executions over other cameras of the run go on side by side.
+    with contextlib.ExitStack() as stack:
+        # Registered first, so it runs once the claims are released.
+        stack.callback(_remove_empty_entry_directories, specs)
+        held = stack.enter_context(
+            held_entries(
+                ds,
+                ctx,
+                run_root,
+                [_claim_key(spec) for spec in specs],
+                kind=ExtractFramesOp.kind,
+                idle_seconds=_EXTRACT_IDLE_SECONDS,
+            )
         )
-    except Exception as exc:
-        print(
-            f"[extract_frames:{p.method}] failed to save run_params.json: {exc}",
-            file=sys.stderr,
-        )
-
-    ctx.set_total(len(specs))
-    idx = frames_index(frames_index_path(ds, p.method))
-    idx.ensure()
-    index_rows: list[FramesIndexRow] = []
-    # By entry key: an entry is attempted when a camera of it was not skipped,
-    # and lost when an attempted camera failed.
-    attempted: set[str] = set()
-    failures: dict[str, list[tuple[str, _Failed]]] = {}
-
-    def _collect(spec: _ExtractSpec, outcome: _Outcome) -> None:
-        label = _spec_label(spec)
-        if isinstance(outcome, _Skipped):
-            print(f"[extract_frames] skip {label} ({outcome.reason})")
-            return
-        key = make_entry_key(spec.group, spec.sequence)
-        attempted.add(key)
-        if isinstance(outcome, _Failed):
+        contended = len(specs) - len(held)
+        specs = [spec for spec in specs if _claim_key(spec) in held]
+        # Read again under the claims: an execution that held a camera until
+        # now has indexed it if it finished.
+        specs = _mark_indexed(specs, _indexed_cameras(ds, p.method, run_id))
+        _refuse_to_overwrite(specs)
+        try:
+            (run_root / "run_params.json").write_text(
+                json.dumps(json_ready(frames_identity_payload(p)), indent=2)
+            )
+        except Exception as exc:
             print(
-                f"[extract_frames] ERROR processing {label}: "
-                f"{outcome.error_type}: {outcome.message}",
+                f"[extract_frames:{p.method}] failed to save run_params.json: {exc}",
                 file=sys.stderr,
             )
-            failures.setdefault(key, []).append((label, outcome))
-            return
-        row = outcome.row
-        # _rewrite_manifest needs the absolute seq_dir; store the row with a
-        # dataset-root-relative abs_path so the index stays portable.
-        #
-        # ``video_abs_path`` is made relative the same way and for the same
-        # reason. It was the one path cell in this row left absolute, and
-        # "frames" is absent from ``_INDEX_PATH_COLUMNS``, so no portability
-        # pass ever reached it -- a moved or synced dataset kept a frames
-        # index pointing at the old machine's tree. Registering it there
-        # instead would not work: those passes do prefix substring
-        # replacement with no split support, and this cell is multi-valued
-        # for a multi-clip camera. Storing it relative makes it portable by
-        # construction. Rows written before this stay absolute and keep
-        # resolving, because ``Dataset.resolve_path`` reads both forms and no
-        # stored row is rewritten.
-        _rewrite_manifest(ds, row.abs_path)
-        index_rows.append(
-            dataclasses.replace(
-                row,
-                abs_path=Path(ds.relative_to_root(row.abs_path)),
-                video_abs_path=_relative_video_paths(ds, row.video_abs_path),
+
+        ctx.set_total(len(specs))
+        idx = frames_index(frames_index_path(ds, p.method))
+        idx.ensure()
+        # The cameras the index names: those it held when the run started, and
+        # each one appended since. Everything else this run's specs cover on disk
+        # is removed when the run ends.
+        indexed: set[Path] = {spec.seq_dir for spec in specs if spec.indexed}
+        written = 0
+        # By entry key: an entry is attempted when a camera of it was not skipped,
+        # and lost when an attempted camera failed.
+        attempted: set[str] = set()
+        failures: dict[str, list[tuple[str, _Failed]]] = {}
+
+        def _collect(spec: _ExtractSpec, outcome: _Outcome) -> None:
+            nonlocal written
+            label = _spec_label(spec)
+            if isinstance(outcome, _Skipped):
+                print(f"[extract_frames] skip {label} ({outcome.reason})")
+                return
+            key = make_entry_key(spec.group, spec.sequence)
+            attempted.add(key)
+            if isinstance(outcome, _Failed):
+                print(
+                    f"[extract_frames] ERROR processing {label}: "
+                    f"{outcome.error_type}: {outcome.message}",
+                    file=sys.stderr,
+                )
+                failures.setdefault(key, []).append((label, outcome))
+                return
+            row = outcome.row
+            # _rewrite_manifest needs the absolute seq_dir; store the row with a
+            # dataset-root-relative abs_path so the index stays portable.
+            #
+            # ``video_abs_path`` is made relative the same way and for the same
+            # reason. It was the one path cell in this row left absolute, and
+            # "frames" is absent from ``_INDEX_PATH_COLUMNS``, so no portability
+            # pass ever reached it -- a moved or synced dataset kept a frames
+            # index pointing at the old machine's tree. Registering it there
+            # instead would not work: those passes do prefix substring
+            # replacement with no split support, and this cell is multi-valued
+            # for a multi-clip camera. Storing it relative makes it portable by
+            # construction. Rows written before this stay absolute and keep
+            # resolving, because ``Dataset.resolve_path`` reads both forms and no
+            # stored row is rewritten.
+            _rewrite_manifest(ds, row.abs_path)
+            # The row lands as the camera finishes, so a run that stops or dies
+            # later keeps this camera.
+            idx.append(
+                [
+                    dataclasses.replace(
+                        row,
+                        abs_path=Path(ds.relative_to_root(row.abs_path)),
+                        video_abs_path=_relative_video_paths(ds, row.video_abs_path),
+                    )
+                ]
             )
-        )
+            indexed.add(spec.seq_dir)
+            written += 1
 
-    max_workers = _resolve_max_workers(p.parallel_workers)
-    p_mode = (p.parallel_mode or "thread").lower()
-    if p_mode not in {"thread", "process"}:
-        p_mode = "thread"
+        max_workers = _resolve_max_workers(p.parallel_workers)
+        p_mode = (p.parallel_mode or "thread").lower()
+        if p_mode not in {"thread", "process"}:
+            p_mode = "thread"
 
-    try:
-        if max_workers > 1:
-            with (
-                caller_guarded_process_pool(max_workers)
-                if p_mode == "process"
-                else ThreadPoolExecutor(max_workers=max_workers)
-            ) as pool:
-                futures = {pool.submit(_extract_one, spec): spec for spec in specs}
-                done = 0
-                for future in as_completed(futures):
-                    if ctx.cancel_token.is_cancelled():
-                        for f in futures:
-                            f.cancel()
-                        raise Cancelled()
-                    outcome = future.result()
-                    done += 1
-                    spec = futures[future]
-                    ctx.progress.on_entry_end(done, len(specs), _spec_label(spec))
-                    ctx.heartbeat(done)
-                    _collect(spec, outcome)
-        else:
-            for i, spec in enumerate(specs):
-                ctx.check_cancel()
-                key = _spec_label(spec)
-                ctx.progress.on_entry_start(i, len(specs), key)
-                _collect(spec, _extract_one(spec))
-                ctx.progress.on_entry_end(i + 1, len(specs), key)
-                ctx.heartbeat(i + 1)
-    finally:
-        if index_rows:
-            idx.append(index_rows)
-            idx.mark_finished(run_id)
-        # Raised and caught so that the run-log record of each lost entry
-        # includes a traceback, which only an exception being handled has.
-        for key in sorted(failures):
-            try:
-                raise FrameExtractionFailed(_lost_entry_message(failures[key]))
-            except FrameExtractionFailed as exc:
-                ctx.entry_failed(key, exc)
-        # Emitted in the `finally`, because a cancelled run keeps its written entries.
-        ctx.entries_written(len(attempted) - len(failures))
+        try:
+            if max_workers > 1:
+                with (
+                    caller_guarded_process_pool(max_workers)
+                    if p_mode == "process"
+                    else ThreadPoolExecutor(max_workers=max_workers)
+                ) as pool:
+                    futures = {pool.submit(_extract_one, spec): spec for spec in specs}
+                    done = 0
+                    for future in as_completed(futures):
+                        if ctx.cancel_token.is_cancelled():
+                            for f in futures:
+                                f.cancel()
+                            raise Cancelled()
+                        outcome = future.result()
+                        done += 1
+                        spec = futures[future]
+                        ctx.progress.on_entry_end(done, len(specs), _spec_label(spec))
+                        ctx.heartbeat(done)
+                        _collect(spec, outcome)
+            else:
+                for i, spec in enumerate(specs):
+                    ctx.check_cancel()
+                    key = _spec_label(spec)
+                    ctx.progress.on_entry_start(i, len(specs), key)
+                    _collect(spec, _extract_one(spec))
+                    ctx.progress.on_entry_end(i + 1, len(specs), key)
+                    ctx.heartbeat(i + 1)
+        finally:
+            # Every worker has ended by now, so a camera still writing is not
+            # removed from under it. What the run wrote and did not index goes:
+            # the cameras that finished after a stop, and the one an interrupt cut
+            # off.
+            _remove_unindexed_output(specs, indexed)
+            if indexed:
+                idx.mark_finished(run_id)
+            # Raised and caught so that the run-log record of each lost entry
+            # includes a traceback, which only an exception being handled has.
+            for key in sorted(failures):
+                try:
+                    raise FrameExtractionFailed(_lost_entry_message(failures[key]))
+                except FrameExtractionFailed as exc:
+                    ctx.entry_failed(key, exc)
+            # Emitted in the `finally`, because a cancelled run keeps its written entries.
+            ctx.entries_written(len(attempted) - len(failures))
 
-    # Raised after the `finally`, which has already indexed the rows of the
-    # successful cameras.
+    # Raised after the `finally`; the successful cameras are indexed already.
     if attempted and failures.keys() == attempted:
         message = (
             f"[extract_frames:{p.method}] every one of {len(attempted)} attempted "
@@ -1168,9 +1293,12 @@ def _run_extract_frames(
         raise AllEntriesFailed(message)
     unlisted = f"; {skipped} scoped entries list no frames" if skipped else ""
     lost = f"; {len(failures)} entries lost a camera" if failures else ""
+    held_by_others = (
+        f"; {contended} cameras held by another execution" if contended else ""
+    )
     print(
         f"[extract_frames:{p.method}] completed run_id={run_id} "
-        f"({len(index_rows)}/{len(specs)} sequences{unlisted}{lost}) -> {run_root}"
+        f"({written}/{len(specs)} sequences{unlisted}{lost}{held_by_others}) -> {run_root}"
     )
     return run_id
 
@@ -1278,6 +1406,15 @@ def extract_frames(
     whether an existing frame set is recomputed. Both reach the op through
     ``run_op`` and neither enters the params. What a run covers and whether it
     recomputes describe the attempt, where the params describe the recipe.
+
+    A camera is done once the frames index holds its row, which lands as the
+    camera finishes. A run with the same parameters extracts the cameras the
+    index does not hold and keeps the others. A directory of a camera without a
+    row is the leftover of a run that stopped or was killed, and the run
+    replaces it, with *overwrite* or without. A run that stops removes the
+    cameras it wrote and did not index. A run skips a camera that another
+    execution holds, which a killed run's cameras stay until its attempt is
+    recorded as ended or its claim expires after 10 minutes.
     """
     params = ExtractFramesParams(
         n_frames=n_frames,

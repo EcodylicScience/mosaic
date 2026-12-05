@@ -458,6 +458,10 @@ are in `graph/CLAUDE.md`.
   ownership (`tests/core/pipeline/test_run_markers.py`). One-shot ops claim their
   run root through `claim_run_root` in `entry_claim.py`, which raises the
   `run_root_held` refusal (`RunRootHeld`) when a live claim holds it.
+  A split per-entry op such as `extract-frames`, whose shards run at once under one
+  run id, claims each camera through `held_entries` and leaves a camera another live
+  execution holds to it, because a claim on the run root would refuse every shard
+  but one.
 - Outside `Pipeline.clean`, a whole feature run is removed only through
   `remove_feature_run` (`feature_run_removal.py`): an intent record with the run's
   `params.json` in the cleanup's run-log, then the index rows, then the directory,

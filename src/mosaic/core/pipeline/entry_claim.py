@@ -33,7 +33,7 @@ import socket
 import sys
 import threading
 import time
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
@@ -65,8 +65,10 @@ __all__ = [
     "claim_run_root",
     "discard_if_empty",
     "empty_claimed_run_root",
+    "held_entries",
     "held_run_root",
     "kept_claimed",
+    "kept_claims",
     "open_entry",
     "phase_activity",
     "release_entry",
@@ -488,6 +490,60 @@ def held_run_root(
 
 
 @contextmanager
+def held_entries(
+    ds: Dataset,
+    ctx: JobContext,
+    run_root: Path,
+    keys: Sequence[str],
+    *,
+    kind: str,
+    idle_seconds: float,
+) -> Generator[list[str]]:
+    """Claim each of *keys* under *run_root*, hold them for the block, and release them.
+
+    For an op whose entries are claimed together before any is worked: each key is
+    taken through :func:`open_entry`, so a key another live execution holds is
+    skipped and never raised. One thread keeps every claim taken fresh, because
+    the work between the claims and their release prints no line that could. The
+    claims are released, and the directories they created removed when empty,
+    whatever the block raised.
+
+    Args:
+        ds: The dataset whose run-logs say whether a holder is still running.
+        ctx: This execution's job context.
+        run_root: The directory the keys are claimed under. It must exist.
+        keys: The names of the claims, each a path under *run_root*.
+        kind: The caller's kind, named when a key is skipped.
+        idle_seconds: How long a claim lasts without a refresh.
+
+    Yields:
+        The keys this execution holds, in the order given.
+    """
+    held: list[tuple[str, Path, InflightMarker]] = []
+    try:
+        for key in keys:
+            opened = open_entry(
+                ds,
+                ctx,
+                run_root,
+                key,
+                kind=kind,
+                overwrite=False,
+                idle_seconds=idle_seconds,
+            )
+            if opened is not None:
+                held.append((key, opened[0], opened[1]))
+        with kept_claims(
+            [(work_dir, marker) for _, work_dir, marker in held], idle_seconds
+        ):
+            yield [key for key, _, _ in held]
+    finally:
+        for _, work_dir, _ in held:
+            release_entry(work_dir, ctx.execution_id)
+            discard_if_empty(work_dir)
+
+
+@contextmanager
 def kept_claimed(
     work_dir: Path, marker: InflightMarker, idle_seconds: float
 ) -> Generator[None]:
@@ -504,11 +560,29 @@ def kept_claimed(
         marker: This execution's claim on *work_dir*.
         idle_seconds: How long each refreshed claim lasts without another.
     """
+    with kept_claims([(work_dir, marker)], idle_seconds):
+        yield
+
+
+@contextmanager
+def kept_claims(
+    claims: Sequence[tuple[Path, InflightMarker]], idle_seconds: float
+) -> Generator[None]:
+    """Re-stamp every claim of *claims* with one thread while the block runs.
+
+    :func:`kept_claimed` for several directories, so a batch of claims costs one
+    thread rather than one each. The thread is stopped and joined whatever the
+    block raised, and the claims are left in place.
+
+    Args:
+        claims: Each directory that holds a claim, with this execution's claim on it.
+        idle_seconds: How long each refreshed claim lasts without another.
+    """
     stop = threading.Event()
     thread = threading.Thread(
         target=_refresh_until,
-        args=(work_dir, marker, idle_seconds, stop),
-        name=f"claim-{work_dir.name}",
+        args=(list(claims), idle_seconds, stop),
+        name="claim-refresh",
         daemon=True,
     )
     thread.start()
@@ -520,16 +594,23 @@ def kept_claimed(
 
 
 def _refresh_until(
-    work_dir: Path, marker: InflightMarker, idle_seconds: float, stop: threading.Event
+    claims: list[tuple[Path, InflightMarker]],
+    idle_seconds: float,
+    stop: threading.Event,
 ) -> None:
-    """Re-stamp *marker* until *stop* is set or another execution takes the directory.
+    """Re-stamp *claims* until *stop* is set or another execution takes each directory.
 
-    A refusal by the filesystem shortens the claim and is retried on the next
+    A claim another execution took over is dropped, and the thread returns once none
+    is left. A refusal by the filesystem shortens a claim and is retried on the next
     tick. The interval is read on every tick.
     """
-    while not stop.wait(INFLIGHT_REFRESH_SECONDS):
-        try:
-            if refresh_inflight(work_dir, marker, idle_seconds) is None:
-                return
-        except OSError:
-            continue
+    while claims and not stop.wait(INFLIGHT_REFRESH_SECONDS):
+        kept: list[tuple[Path, InflightMarker]] = []
+        for work_dir, marker in claims:
+            try:
+                if refresh_inflight(work_dir, marker, idle_seconds) is None:
+                    continue
+            except OSError:
+                pass
+            kept.append((work_dir, marker))
+        claims = kept

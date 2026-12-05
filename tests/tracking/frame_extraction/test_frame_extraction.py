@@ -386,8 +386,8 @@ def test_a_frames_row_stores_its_video_paths_root_relative(
         assert ds.resolve_path(path).exists(), f"does not resolve: {path}"
 
 
-def _spec(*, seq_dir, overwrite: bool):
-    """A minimal work spec: only ``seq_dir`` and ``overwrite`` are read here."""
+def _spec(*, seq_dir, overwrite: bool, indexed: bool = True):
+    """A minimal work spec: only ``seq_dir``, ``overwrite`` and ``indexed`` are read here."""
     from mosaic.tracking.frame_extraction.dataset_runs import _ExtractSpec
 
     return _ExtractSpec(
@@ -421,6 +421,7 @@ def _spec(*, seq_dir, overwrite: bool):
         kmeans_max_iter=100,
         kmeans_n_init="auto",
         overwrite=overwrite,
+        indexed=indexed,
     )
 
 
@@ -484,7 +485,9 @@ class TestOverwriteRefuses:
     def test_an_absent_directory_is_no_conflict(self, tmp_path: Path) -> None:
         from mosaic.tracking.frame_extraction.dataset_runs import _refuse_to_overwrite
 
-        _refuse_to_overwrite([_spec(seq_dir=tmp_path / "nothing", overwrite=True)])
+        _refuse_to_overwrite(
+            [_spec(seq_dir=tmp_path / "nothing", overwrite=True, indexed=False)]
+        )
 
     def test_overwrite_false_never_refuses(self, tmp_path: Path) -> None:
         """Skipping an existing directory is the ordinary, untouched path."""

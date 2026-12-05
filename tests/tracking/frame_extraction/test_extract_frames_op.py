@@ -8,7 +8,11 @@ excluded frames that each camera receives.
 from __future__ import annotations
 
 import json
-from collections.abc import Collection, Sequence
+import multiprocessing
+import shutil
+import sys
+import threading
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -18,6 +22,7 @@ from typer.testing import CliRunner
 import mosaic.tracking.frame_extraction.dataset_runs as dataset_runs
 from mosaic.cli import app
 from mosaic.core.helpers import entry_camera_path
+from mosaic.core.pipeline.cancel import cancel_attempt
 from mosaic.core.pipeline.index_csv import index_records
 from mosaic.core.pipeline.job import CancelToken, Cancelled
 from mosaic.core.pipeline.run import AllEntriesFailed
@@ -25,7 +30,8 @@ from mosaic.core.pipeline.run_log import read_run_progress, read_runs, run_log_d
 from mosaic.core.dataset import Dataset
 from mosaic.core.entry import make_entry_key
 from mosaic.core.manifest import DatasetLink
-from mosaic.runlog import read_entry_errors, read_run
+from mosaic.core.scope import Scope
+from mosaic.runlog import TERMINAL_STATUSES, read_entry_errors, read_run
 from mosaic.tracking.frame_extraction.dataset_runs import (
     ExtractFramesParams,
     ListedFramesRefused,
@@ -46,9 +52,11 @@ from mosaic.tracking.frame_extraction.frame_runs import (
 from mosaic.tracking.frame_extraction.sampling import Exclusion
 
 from tests.helpers import (
+    CHILD_TIMEOUT_SECONDS,
     MediaClip,
     extract_entry_camera,
     make_dataset,
+    run_child_to_files,
     stub_media_dataset,
     write_h264_mp4,
     write_media_index,
@@ -567,8 +575,8 @@ def test_an_excluded_frame_past_the_end_is_refused_before_any_camera_starts(
 def test_every_outcome_returns_from_a_process_worker(tmp_path: Path) -> None:
     """A process worker returns each camera's outcome to the run by pickle.
 
-    One entry decodes, one has bytes that do not, and one already has its
-    directory. Each outcome is recorded as the run reports it.
+    One entry decodes, one has bytes that do not, and one is already indexed
+    with its directory. Each outcome is recorded as the run reports it.
     """
     dataset = make_dataset(tmp_path)
     media_root = dataset.get_root(dataset.resolve_media_root())
@@ -584,16 +592,36 @@ def test_every_outcome_returns_from_a_process_worker(tmp_path: Path) -> None:
     params = ExtractFramesParams(
         n_frames=2, method="uniform", parallel_workers=2, parallel_mode="process"
     )
-    run_root = frames_run_root(dataset, "uniform", frames_run_id("uniform", params))
-    entry_camera_path(run_root, "", "existing", "").mkdir(parents=True)
+    run_id = frames_run_id("uniform", params)
+    existing = entry_camera_path(
+        frames_run_root(dataset, "uniform", run_id), "", "existing", ""
+    )
+    existing.mkdir(parents=True)
+    frames_index(frames_index_path(dataset, "uniform")).append(
+        [
+            FramesIndexRow(
+                run_id=run_id,
+                method="uniform",
+                group="",
+                sequence="existing",
+                camera="",
+                abs_path=existing,
+                video_abs_path="",
+                params_hash="",
+            )
+        ]
+    )
 
-    run_id = extract_frames(
-        dataset,
-        n_frames=2,
-        method="uniform",
-        parallel_workers=2,
-        parallel_mode="process",
-        execution_id="PROCESS",
+    assert (
+        extract_frames(
+            dataset,
+            n_frames=2,
+            method="uniform",
+            parallel_workers=2,
+            parallel_mode="process",
+            execution_id="PROCESS",
+        )
+        == run_id
     )
 
     snapshot = read_run(run_log_dir(dataset.base_dir), "PROCESS")
@@ -601,7 +629,420 @@ def test_every_outcome_returns_from_a_process_worker(tmp_path: Path) -> None:
     assert (snapshot["entries_failed"], snapshot["entries_written"]) == (1, 1)
     errors = read_entry_errors(run_log_dir(dataset.base_dir), "PROCESS")["items"]
     assert [error["key"] for error in errors] == ["undecodable"]
-    assert _indexed_cameras(dataset, run_id) == [("decodable", "")]
+    assert _indexed_cameras(dataset, run_id) == [("decodable", ""), ("existing", "")]
+
+
+# --- a stopped, interrupted or killed run -----------------------------------
+
+
+_FRAMES_PER_CAMERA = 3
+_RIG_CAMERAS = [("rig", "left"), ("rig", "right"), ("solo", "")]
+
+
+def _write_frames(output_dir: Path, count: int = _FRAMES_PER_CAMERA) -> None:
+    output_dir.mkdir(parents=True, exist_ok=True)
+    for frame in range(count):
+        _ = (output_dir / f"frame_{frame:06d}.png").write_bytes(b"x")
+
+
+def _write_every_frame(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    on_call: Callable[[Path, Path], None] | None = None,
+) -> None:
+    """Fake the frame decode: each camera gets its frames, after *on_call* runs.
+
+    *on_call* receives the video path and the directory the frames go to, and may
+    raise to end the camera.
+    """
+
+    def write(
+        *, video_path: Path, n_frames: int | None, output_dir: Path, **_: object
+    ) -> _Written:
+        if on_call is not None:
+            on_call(video_path, output_dir)
+        _write_frames(output_dir, n_frames or 0)
+        return _Written(n_extracted=n_frames or 0, n_requested=n_frames or 0)
+
+    monkeypatch.setattr(dataset_runs, "_extract_frames", write)
+
+
+def _indexed_cameras_if_any(dataset: Dataset, run_id: str) -> list[tuple[str, str]]:
+    """The indexed cameras of *run_id*, none when the run has no row yet."""
+    try:
+        return _indexed_cameras(dataset, run_id)
+    except FileNotFoundError:
+        return []
+
+
+def _camera_directory(run_root: Path, sequence: str, camera: str) -> Path:
+    return entry_camera_path(run_root, "", sequence, camera)
+
+
+def _frames_in(directory: Path) -> list[str]:
+    return sorted(path.name for path in directory.glob("*.png"))
+
+
+def _assert_run_is_whole(dataset: Dataset, run_id: str) -> None:
+    """Every camera is indexed with all its frames, and nothing else is on disk."""
+    assert _indexed_cameras(dataset, run_id) == _RIG_CAMERAS
+    run_root = frames_run_root(dataset, "uniform", run_id)
+    expected = [f"frame_{frame:06d}.png" for frame in range(_FRAMES_PER_CAMERA)]
+    for sequence, camera in _RIG_CAMERAS:
+        assert _frames_in(_camera_directory(run_root, sequence, camera)) == expected
+    table = frames_index(frames_index_path(dataset, "uniform")).read(run_id=run_id)
+    assert set(table["n_frames_extracted"].astype(int)) == {_FRAMES_PER_CAMERA}
+    holding_frames = {path.parent for path in run_root.rglob("*.png")}
+    assert holding_frames == {
+        _camera_directory(run_root, sequence, camera)
+        for sequence, camera in _RIG_CAMERAS
+    }
+    assert not list(run_root.rglob("*.partial"))
+
+
+def _run_uniform(
+    dataset: Dataset,
+    *,
+    parallel_workers: int,
+    overwrite: bool = False,
+    cancel_token: CancelToken | None = None,
+    execution_id: str | None = None,
+    scope: Scope | None = None,
+) -> str:
+    return extract_frames(
+        dataset,
+        n_frames=_FRAMES_PER_CAMERA,
+        method="uniform",
+        parallel_workers=parallel_workers,
+        overwrite=overwrite,
+        scope=scope,
+        cancel_token=cancel_token,
+        execution_id=execution_id,
+    )
+
+
+def test_a_stopped_pool_leaves_no_directory_the_index_does_not_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cameras that finish after the stop are removed, and the next run writes them."""
+    dataset = _rig_dataset(tmp_path)
+    token = CancelToken()
+    together = threading.Barrier(3, timeout=30)
+
+    def stop_while_all_run(_video: Path, _output: Path) -> None:
+        _ = together.wait()
+        token.cancel()
+
+    _write_every_frame(monkeypatch, on_call=stop_while_all_run)
+    with pytest.raises(Cancelled):
+        _ = _run_uniform(dataset, parallel_workers=3, cancel_token=token)
+
+    run_root = frames_run_root(
+        dataset,
+        "uniform",
+        frames_run_id("uniform", ExtractFramesParams(n_frames=_FRAMES_PER_CAMERA)),
+    )
+    on_disk = {path.parent for path in run_root.rglob("*.png")}
+    run_id = frames_run_id("uniform", ExtractFramesParams(n_frames=_FRAMES_PER_CAMERA))
+    named = set(_indexed_cameras_if_any(dataset, run_id))
+    assert {
+        _camera_directory(run_root, sequence, camera) for sequence, camera in named
+    } == on_disk
+    assert not list(run_root.rglob("*.partial"))
+
+    _write_every_frame(monkeypatch)
+    assert _run_uniform(dataset, parallel_workers=3) == run_id
+    _assert_run_is_whole(dataset, run_id)
+
+
+def test_an_interrupted_inline_run_removes_the_camera_in_progress(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A KeyboardInterrupt is not an Exception, and still leaves no partial camera."""
+    dataset = _rig_dataset(tmp_path)
+
+    def interrupt_the_right_camera(video: Path, output: Path) -> None:
+        if video.stem == "rig_right":
+            _write_frames(output, 1)
+            raise KeyboardInterrupt
+
+    _write_every_frame(monkeypatch, on_call=interrupt_the_right_camera)
+    with pytest.raises(KeyboardInterrupt):
+        _ = _run_uniform(dataset, parallel_workers=1)
+
+    run_id = frames_run_id("uniform", ExtractFramesParams(n_frames=_FRAMES_PER_CAMERA))
+    run_root = frames_run_root(dataset, "uniform", run_id)
+    assert not _camera_directory(run_root, "rig", "right").exists()
+    assert not list(run_root.rglob("*.partial"))
+    named = set(_indexed_cameras_if_any(dataset, run_id))
+    on_disk = {path.parent for path in run_root.rglob("*.png")}
+    assert on_disk == {
+        _camera_directory(run_root, sequence, camera) for sequence, camera in named
+    }
+
+    _write_every_frame(monkeypatch)
+    assert _run_uniform(dataset, parallel_workers=1) == run_id
+    _assert_run_is_whole(dataset, run_id)
+
+
+def test_each_camera_is_indexed_as_it_finishes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run that stops after a camera has already recorded that camera."""
+    dataset = _rig_dataset(tmp_path)
+    run_id = frames_run_id("uniform", ExtractFramesParams(n_frames=_FRAMES_PER_CAMERA))
+    seen: list[int] = []
+
+    def count_indexed_rows(_video: Path, _output: Path) -> None:
+        seen.append(len(_indexed_cameras_if_any(dataset, run_id)))
+
+    _write_every_frame(monkeypatch, on_call=count_indexed_rows)
+    _ = _run_uniform(dataset, parallel_workers=1)
+
+    assert seen == [0, 1, 2]
+
+
+@pytest.mark.parametrize("overwrite", [False, True], ids=["keep", "overwrite"])
+def test_directories_a_killed_run_left_without_a_row_are_extracted_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, overwrite: bool
+) -> None:
+    """A complete directory, a partly written one and a staging one, none indexed."""
+    dataset = _rig_dataset(tmp_path)
+    run_id = frames_run_id("uniform", ExtractFramesParams(n_frames=_FRAMES_PER_CAMERA))
+    run_root = frames_run_root(dataset, "uniform", run_id)
+    _write_frames(_camera_directory(run_root, "rig", "left"))
+    _write_frames(_camera_directory(run_root, "rig", "right"), 1)
+    staged = _camera_directory(run_root, "solo", "").with_name("solo.partial")
+    _write_frames(staged, 2)
+
+    _write_every_frame(monkeypatch)
+    assert _run_uniform(dataset, parallel_workers=2, overwrite=overwrite) == run_id
+
+    _assert_run_is_whole(dataset, run_id)
+
+
+def test_a_manifest_names_the_camera_directory_and_not_its_staging_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dataset = _rig_dataset(tmp_path)
+
+    def write_manifest(
+        *, n_frames: int | None, output_dir: Path, **_settings: object
+    ) -> _Written:
+        _write_frames(output_dir, n_frames or 0)
+        manifest = {
+            "output_dir": str(output_dir),
+            "manifest_path": str(output_dir / "run_info.json"),
+        }
+        _ = (output_dir / "run_info.json").write_text(json.dumps(manifest))
+        return _Written(n_extracted=n_frames or 0, n_requested=n_frames or 0)
+
+    monkeypatch.setattr(dataset_runs, "_extract_frames", write_manifest)
+    run_id = _run_uniform(dataset, parallel_workers=1)
+
+    run_root = frames_run_root(dataset, "uniform", run_id)
+    for manifest in get_frame_manifests(dataset, "uniform", run_id, "", "solo"):
+        assert manifest["output_dir"] == str(_camera_directory(run_root, "solo", ""))
+        stored = json.loads(
+            (_camera_directory(run_root, "solo", "") / "run_info.json").read_text()
+        )
+        assert dataset.resolve_path(stored["manifest_path"]) == (
+            _camera_directory(run_root, "solo", "") / "run_info.json"
+        )
+
+
+def test_an_indexed_camera_is_kept_and_an_unindexed_one_is_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dataset = _rig_dataset(tmp_path)
+    _write_every_frame(monkeypatch)
+    run_id = _run_uniform(dataset, parallel_workers=1)
+    run_root = frames_run_root(dataset, "uniform", run_id)
+    kept = _camera_directory(run_root, "rig", "left") / "frame_000000.png"
+    _ = kept.write_bytes(b"first run")
+    _ = frames_index(frames_index_path(dataset, "uniform")).drop_entries(
+        scope=Scope(entries=[("", "solo")]), run_id=run_id
+    )
+    shutil.rmtree(_camera_directory(run_root, "solo", ""))
+
+    _ = _run_uniform(dataset, parallel_workers=1, execution_id="REPAIR")
+
+    snapshot = read_run(run_log_dir(dataset.base_dir), "REPAIR")
+    assert snapshot is not None
+    assert snapshot["entries_written"] == 1
+    assert kept.read_bytes() == b"first run"
+    assert _indexed_cameras(dataset, run_id) == _RIG_CAMERAS
+
+
+def _run_uniform_while_another_holds_the_right_camera(
+    dataset: Dataset,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    second_scope: Scope | None,
+    check_while_held: Callable[[list[Path]], None],
+) -> None:
+    """Run FIRST over the rig, hold it in the right camera, run SECOND, then free FIRST.
+
+    *check_while_held* receives the staging directories FIRST is writing, after
+    SECOND has returned.
+    """
+    first_is_writing = threading.Event()
+    second_has_returned = threading.Event()
+    staged: list[Path] = []
+
+    def hold_the_right_camera(video: Path, output: Path) -> None:
+        if video.stem == "rig_right":
+            _write_frames(output, 1)
+            staged.append(output)
+            first_is_writing.set()
+            assert second_has_returned.wait(timeout=60)
+
+    _write_every_frame(monkeypatch, on_call=hold_the_right_camera)
+    first = threading.Thread(
+        target=lambda: _run_uniform(
+            dataset,
+            parallel_workers=1,
+            execution_id="FIRST",
+            scope=Scope(entries=[("", "rig")]),
+        )
+    )
+    first.start()
+    try:
+        assert first_is_writing.wait(timeout=60)
+        _ = _run_uniform(
+            dataset,
+            parallel_workers=1,
+            execution_id="SECOND",
+            scope=second_scope,
+        )
+        check_while_held(staged)
+    finally:
+        second_has_returned.set()
+        first.join(timeout=60)
+
+
+def test_a_second_execution_over_a_camera_a_running_one_holds_removes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A resubmission neither refuses nor deletes the frames a running execution writes."""
+    dataset = _rig_dataset(tmp_path)
+    run_id = frames_run_id("uniform", ExtractFramesParams(n_frames=_FRAMES_PER_CAMERA))
+    run_root = frames_run_root(dataset, "uniform", run_id)
+
+    def check(staged: list[Path]) -> None:
+        assert _camera_directory(run_root, "rig", "left").is_dir()
+        assert _frames_in(staged[0]) == ["frame_000000.png"]
+        snapshot = read_run(run_log_dir(dataset.base_dir), "SECOND")
+        assert snapshot is not None
+        assert snapshot["entries_written"] == 0
+
+    _run_uniform_while_another_holds_the_right_camera(
+        dataset,
+        monkeypatch,
+        second_scope=Scope(entries=[("", "rig")]),
+        check_while_held=check,
+    )
+
+    assert _indexed_cameras(dataset, run_id) == [("rig", "left"), ("rig", "right")]
+    assert not list(run_root.rglob("*.claim"))
+    assert not list(run_root.rglob("*.partial"))
+
+
+def test_two_executions_over_separate_entries_of_one_run_both_index_their_cameras(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Executions that share a run and no camera run side by side, as a split run does."""
+    dataset = _rig_dataset(tmp_path)
+    run_id = frames_run_id("uniform", ExtractFramesParams(n_frames=_FRAMES_PER_CAMERA))
+    run_root = frames_run_root(dataset, "uniform", run_id)
+
+    def check(staged: list[Path]) -> None:
+        assert _frames_in(staged[0]) == ["frame_000000.png"]
+        assert _indexed_cameras(dataset, run_id) == [("rig", "left"), ("solo", "")]
+
+    _run_uniform_while_another_holds_the_right_camera(
+        dataset,
+        monkeypatch,
+        second_scope=Scope(entries=[("", "solo")]),
+        check_while_held=check,
+    )
+
+    _assert_run_is_whole(dataset, run_id)
+    assert not list(run_root.rglob("*.claim"))
+
+
+_KILLED_RUN = """
+import multiprocessing
+import os
+import signal
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+import mosaic.tracking.frame_extraction.dataset_runs as dataset_runs
+from mosaic.core.dataset import open_dataset
+from mosaic.tracking import extract_frames
+
+manifest, mode, victim = sys.argv[1:4]
+
+
+@dataclass
+class Written:
+    n_extracted: int
+    n_requested: int
+
+
+def write(*, video_path, n_frames, output_dir, **_):
+    output_dir.mkdir(parents=True, exist_ok=True)
+    for frame in range(n_frames):
+        (output_dir / f"frame_{frame:06d}.png").write_bytes(b"x")
+        if frame == 0 and video_path.stem == victim:
+            os.kill(os.getpid(), signal.SIGKILL)
+    return Written(n_frames, n_frames)
+
+
+dataset_runs._extract_frames = write
+if mode == "process":
+    multiprocessing.set_start_method("fork", force=True)
+extract_frames(
+    open_dataset(Path(manifest)),
+    n_frames=3,
+    method="uniform",
+    parallel_workers=3,
+    parallel_mode=mode,
+)
+"""
+
+
+@pytest.mark.parametrize("mode", ["thread", "process"])
+def test_a_camera_killed_mid_write_is_extracted_by_the_next_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    """SIGKILL ends the whole run in thread mode and one worker in process mode."""
+    if mode == "process" and "fork" not in multiprocessing.get_all_start_methods():
+        pytest.skip("the child patches the extractor, which a worker inherits by fork")
+    dataset = _rig_dataset(tmp_path)
+    script = tmp_path / "killed_run.py"
+    _ = script.write_text(_KILLED_RUN)
+    errors = tmp_path / "killed_run.err"
+    status = run_child_to_files(
+        [sys.executable, str(script), str(dataset.manifest_path), mode, "rig_right"],
+        errors=errors,
+        timeout=CHILD_TIMEOUT_SECONDS,
+    )
+    assert status != 0, errors.read_text()
+    run_id = frames_run_id("uniform", ExtractFramesParams(n_frames=_FRAMES_PER_CAMERA))
+    # A killed run holds its claim on each camera until its run-log ends, which
+    # cancelling the exited attempt records.
+    run_dir = run_log_dir(dataset.base_dir)
+    for run in read_runs(run_dir, kind="extract-frames"):
+        if run["status"] not in TERMINAL_STATUSES:
+            _ = cancel_attempt(run_dir, run["execution_id"])
+
+    _write_every_frame(monkeypatch)
+    assert _run_uniform(dataset, parallel_workers=3) == run_id
+
+    _assert_run_is_whole(dataset, run_id)
 
 
 # --- frame runs read through a link -----------------------------------------

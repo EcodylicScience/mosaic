@@ -26,7 +26,7 @@ import pytest
 import mosaic.core.pipeline.entry_claim as entry_claim
 import mosaic.core.pipeline.run as run_module
 from mosaic.core.dataset import Dataset
-from mosaic.core.pipeline.entry_claim import RunRootHeld, kept_claimed
+from mosaic.core.pipeline.entry_claim import RunRootHeld, kept_claimed, kept_claims
 from mosaic.core.pipeline.index import feature_run_root
 from mosaic.core.pipeline.job import Cancelled
 from mosaic.core.pipeline.markers import (
@@ -408,6 +408,25 @@ def test_kept_claimed_refreshes_the_claim_while_the_block_runs(
     assert earlier is not None
     assert later is not None
     assert later > earlier
+
+
+def test_kept_claims_refreshes_every_claim_with_one_thread(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(entry_claim, "INFLIGHT_REFRESH_SECONDS", 0.05)
+    first_dir, first = _planted_claim(tmp_path)
+    second_dir = tmp_path / "other"
+    second_dir.mkdir()
+    second = _peer_claim(expires_at="2000-01-01T00:00:00+00:00")
+    write_inflight(second_dir, second)
+
+    with kept_claims([(first_dir, first), (second_dir, second)], 3600.0):
+        _wait_for_refresh(first_dir, first.expires_at)
+        _wait_for_refresh(second_dir, second.expires_at)
+        threads = [t for t in threading.enumerate() if t.name.startswith("claim-")]
+
+    assert len(threads) == 1
+    assert [t for t in threading.enumerate() if t.name.startswith("claim-")] == []
 
 
 def test_kept_claimed_stops_its_thread_on_leaving_the_block(
