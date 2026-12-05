@@ -8,6 +8,17 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: a label file without its index row is converted again
+
+No identifier and no default table moves.
+
+- Fixed: `Dataset.convert_all_labels` without `overwrite` kept a label file whenever the
+  file existed, so a conversion whose index write failed (for example on the index lock
+  under concurrent runs) left the file with no row in `labels/<kind>/index.csv`, and
+  every rerun reported it as skipped. A file now counts as converted only when the index
+  holds a row of its variant and entry that names it. A file without its row is
+  converted again and its row written, and the outcome counts it as written.
+
 ## 0.28.0: run tables, Tracktor rows and carried columns, and the idTracker MATLAB and 3D workflow HDF5 formats
 
 ### The 3D workflow's HDF5

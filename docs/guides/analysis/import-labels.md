@@ -36,7 +36,7 @@ That writes `labels/behavior/<group>__<sequence>.npz`, one per entry, with a row
 frame per individual. Every feature that reads labels reads them from there.
 
 `convert-labels --json` reports the labels variant it wrote into, and how many files
-it wrote and found already present.
+it wrote and kept because the index already records them.
 
 ## Convert as a recipe step
 

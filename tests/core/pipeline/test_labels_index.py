@@ -33,6 +33,7 @@ from mosaic.core.pipeline.labels_index import (
     LABELS_ROWS_PATH_COLUMNS,
     empty_labels_frame,
     index_labels_variant,
+    labels_index_path,
     labels_rows,
     read_labels_index,
     readable_label_kinds,
@@ -994,6 +995,46 @@ def test_convert_all_labels_reports_written_and_skipped(tmp_path: Path) -> None:
     assert (first.written, first.skipped) == (2, 0)
     assert (again.written, again.skipped) == (0, 2)
     assert first.variant == again.variant
+
+
+def test_convert_all_labels_converts_a_file_whose_index_row_is_missing(
+    tmp_path: Path,
+) -> None:
+    """A label file with no row of its entry is converted again, and the rest are kept."""
+    ds = calms21_dataset(tmp_path / "ds", {"train": {"a": {"s1": 4, "s2": 3}}})
+    first = ds.convert_all_labels(kind="behavior", source_format="calms21_npy")
+    index_path = labels_index_path(ds, "behavior")
+    rows = pd.read_csv(index_path, keep_default_na=False, dtype=str)
+    lost = rows.iloc[0]
+    rows.iloc[1:].to_csv(index_path, index=False)
+    assert ds.resolve_path(lost["abs_path"]).exists()
+
+    again = ds.convert_all_labels(kind="behavior", source_format="calms21_npy")
+
+    assert again.variant == first.variant
+    assert (again.written, again.skipped) == (1, 1)
+    restored = read_labels_index(ds, "behavior")
+    assert sorted(zip(restored["group"], restored["sequence"])) == sorted(
+        zip(rows["group"], rows["sequence"])
+    )
+
+
+def test_convert_all_labels_keeps_its_files_under_a_symlinked_labels_root(
+    tmp_path: Path,
+) -> None:
+    """A labels root reached through a symlink still finds its files indexed."""
+    real = tmp_path.resolve()
+    ds = calms21_dataset(real / "ds", {"train": {"a": {"s1": 4, "s2": 3}}})
+    link = real / "link"
+    link.symlink_to(real / "ds")
+    ds.roots["labels"] = str(link / "labels")
+    ds.save()
+
+    first = ds.convert_all_labels(kind="behavior", source_format="calms21_npy")
+    again = ds.convert_all_labels(kind="behavior", source_format="calms21_npy")
+
+    assert (first.written, first.skipped) == (2, 0)
+    assert (again.written, again.skipped) == (0, 2)
 
 
 def test_convert_all_labels_registers_through_mutate_manifest(

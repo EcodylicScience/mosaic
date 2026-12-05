@@ -19,7 +19,10 @@ import pytest
 from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline.convert_ops import ConvertLabelsParams
 from mosaic.core.pipeline.labels_identity import read_labels_variant
-from mosaic.core.pipeline.labels_index import read_labels_index
+from mosaic.core.pipeline.labels_index import (
+    labels_index_path,
+    read_labels_index,
+)
 from mosaic.core.pipeline.ops import run_op
 from mosaic.core.pipeline.run import AllEntriesFailed
 from mosaic.core.pipeline.tracks_index import read_tracks_index
@@ -228,6 +231,27 @@ def test_a_rerun_with_the_pin_skips_the_files_it_wrote(tmp_path: Path) -> None:
 
     assert outcome.written == 0
     assert outcome.skipped == 1
+
+
+def test_a_rerun_converts_a_file_whose_index_row_is_missing_on_the_tracks_clock(
+    tmp_path: Path,
+) -> None:
+    ds = _two_variants(tmp_path)
+    times = dropped_frame_times()
+    table = _boris_table(float(times[10]), float(times[20]))
+    _ = _convert_pickle(ds, tmp_path, table, tracks_run_id=VARIANT)
+    index_path = labels_index_path(ds, "behavior")
+    rows = pd.read_csv(index_path, keep_default_na=False, dtype=str)
+    rows.iloc[0:0].to_csv(index_path, index=False)
+
+    outcome = ds.convert_all_labels(
+        kind="behavior", source_format="boris_pandas_pickle", tracks_run_id=VARIANT
+    )
+
+    assert (outcome.written, outcome.skipped) == (1, 0)
+    (path,) = read_labels_index(ds, "behavior")["abs_path"]
+    frames = np.load(ds.resolve_path(str(path)), allow_pickle=False)["frames"]
+    assert frames.tolist() == list(range(10, 21))
 
 
 def test_the_cli_reports_a_lost_entry_as_partial(tmp_path: Path) -> None:

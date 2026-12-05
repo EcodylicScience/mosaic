@@ -82,7 +82,7 @@ def convert_labels_command(
     else:
         typer.echo(
             f"Converted labels (kind={kind}) into {outcome.variant}: "
-            f"{outcome.written} written, {outcome.skipped} already present, "
+            f"{outcome.written} written, {outcome.skipped} already indexed, "
             f"{len(outcome.failed_entries)} without tracks.",
             err=status == "failed",
         )

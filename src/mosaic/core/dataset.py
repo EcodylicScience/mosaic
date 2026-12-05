@@ -2150,8 +2150,8 @@ class LabelConversionOutcome:
     Attributes:
         variant: The labels variant the call minted and wrote into.
         written: Label files written by this call.
-        skipped: Label files already present and kept, because the call did not
-            overwrite.
+        skipped: Label files kept because the index already records them and the
+            call did not overwrite.
         failed_entries: The entries whose labels were not written, because a
             converter of second-based events has no tracks for them in the
             variant it places labels on. A direct conversion writes them once
@@ -12274,7 +12274,9 @@ class Dataset:
         kind : str, default="behavior"
             Type of labels to convert (e.g., "behavior", "id_tags")
         overwrite : bool, default=False
-            Whether to overwrite existing label files
+            Whether to overwrite existing label files. Without it, a file is
+            kept when the index holds its row, and a file without its row is
+            converted again.
         params : dict, optional
             Configuration parameters passed to converter
         source_format : str, optional
@@ -12392,18 +12394,23 @@ class Dataset:
         skipped = 0
         lost: list[Entry] = []
         total = int(len(df_raw))
+        # A file counts as converted only when the index holds its row: a write
+        # that stopped between the file and its row leaves a file to convert again.
+        indexed: set[Entry] = (
+            set() if overwrite else self._indexed_label_entries(kind, variant)
+        )
+
+        def is_kept(group: str, sequence: str) -> bool:
+            path = variant_root / f"{make_entry_key(group, sequence)}.npz"
+            return (group, sequence) in indexed and path.exists()
+
         # A converter of second-based events maps them to the frames of each
         # entry's tracks, which :class:`_EntryTracks` reads on demand.
         clock = (
             TrackClock(
                 tracks,
                 # A kept file's labels are discarded, so its tracks are not read.
-                skip=lambda group, sequence: (
-                    not overwrite
-                    and (
-                        variant_root / f"{make_entry_key(group, sequence)}.npz"
-                    ).exists()
-                ),
+                skip=is_kept,
             )
             if tracks is not None
             else None
@@ -12428,7 +12435,7 @@ class Dataset:
                         sources, key, entry_token(entry.group, entry.sequence), src_path
                     )
                 out_path = variant_root / f"{key}.npz"
-                if out_path.exists() and not overwrite:
+                if is_kept(entry.group, entry.sequence):
                     skipped += 1
                     continue
                 if (
@@ -12551,6 +12558,12 @@ class Dataset:
             skipped=skipped,
             failed_entries=tuple(lost),
         )
+
+    def _indexed_label_entries(self, kind: str, variant: str) -> set[Entry]:
+        """The entries that the *kind* index holds a row of *variant* for."""
+        rows = read_labels_index(self, kind)
+        rows = rows[rows["run_id"] == variant]
+        return set(zip(rows["group"], rows["sequence"], strict=True))
 
     def _label_entries(
         self,
