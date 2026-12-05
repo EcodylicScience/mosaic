@@ -165,6 +165,11 @@ formats:
 - `check_npz` checks an `.npz` before `np.load(path, allow_pickle=False)` reads it.
 - `check_hdf5_file` checks an HDF5 file before h5py reads it, and
   `read_pandas_hdf_frame` reads a pandas DataFrame from one.
+- `checked_hdf5_datasets` looks up the datasets a converter names in an open HDF5
+  group, leaves out the names the group lacks, and refuses a link, a group, a dataset
+  that is not stored in the file, and datasets that together take more than
+  `MOSAIC_RAW_ARRAY_LIMIT_BYTES` once read as the dtype you give. It reads no data, so
+  call it before `np.asarray` on a dataset.
 - `mat_file_variables` lists a MATLAB v5 MAT-file's variables as name, shape and class,
   and `load_mat_variables` reads the named ones. Both refuse a file that would load to
   more than `MOSAIC_RAW_ARRAY_LIMIT_BYTES` and a MATLAB v7.3 file, and a file that

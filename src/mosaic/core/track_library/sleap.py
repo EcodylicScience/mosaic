@@ -64,12 +64,10 @@ from mosaic.core.track_converter import (
 )
 from mosaic.core.track_library.helpers import norm_hint
 from mosaic.core.track_library.safe_load import (
-    UnsafeRawFileError,
     brief,
-    check_hdf5_member,
+    checked_hdf5_datasets,
     read_hdf5_attribute,
     read_hdf5_strings,
-    require_within_limit,
 )
 
 if TYPE_CHECKING:
@@ -207,7 +205,9 @@ def _read_analysis_h5(path: Path) -> tuple[np.ndarray, np.ndarray | None]:
     import h5py
 
     with h5py.File(str(path), "r") as handle:
-        arrays = _analysis_arrays(path, handle)
+        arrays = checked_hdf5_datasets(
+            path, handle, _ANALYSIS_ARRAYS, read_as=np.dtype(np.float64)
+        )
         tracks_dataset, _, tracks_order = _tracks_dataset(path, arrays)
         tracks_raw = np.asarray(tracks_dataset, dtype=np.float64)
         tracks = np.transpose(tracks_raw, tracks_order)
@@ -220,38 +220,6 @@ def _read_analysis_h5(path: Path) -> tuple[np.ndarray, np.ndarray | None]:
             scores = _reorder(scores_raw, scores_dims, ("frame", "track", "node"))
 
     return tracks, scores
-
-
-def _analysis_arrays(path: Path, handle: h5py.File) -> dict[str, h5py.Dataset]:
-    """The arrays that `_read_analysis_h5` reads, each refused if unsafe, unread.
-
-    Each array present is a dataset that passes `check_hdf5_member`, counted
-    at the float64 it is read as, and the arrays together fit in the raw array
-    limit.
-
-    Returns:
-        The datasets present, by name.
-
-    Raises:
-        UnsafeRawFileError: If an array is refused, is not a dataset, or the
-            arrays together pass the limit.
-    """
-    import h5py
-
-    arrays: dict[str, h5py.Dataset] = {}
-    total = 0
-    for name in _ANALYSIS_ARRAYS:
-        # ``name in handle`` follows an external link to its file, so the
-        # link itself is looked up.
-        if handle.get(name, getlink=True) is None:
-            continue
-        total += check_hdf5_member(path, handle, name, read_as=np.dtype(np.float64))
-        node = handle[name]
-        if not isinstance(node, h5py.Dataset):
-            raise UnsafeRawFileError(path, "is not a dataset", member=name)
-        arrays[name] = node
-    require_within_limit(path, total, "its arrays, read as float64, take")
-    return arrays
 
 
 def _track_to_trex_df(
@@ -415,7 +383,9 @@ class SleapAnalysisH5Converter(TrackConverter[SleapConvertParams]):
         import h5py
 
         with h5py.File(str(path), "r") as handle:
-            arrays = _analysis_arrays(path, handle)
+            arrays = checked_hdf5_datasets(
+                path, handle, _ANALYSIS_ARRAYS, read_as=np.dtype(np.float64)
+            )
             _, shape, order = _tracks_dataset(path, arrays)
             return shape[order[0]]
 

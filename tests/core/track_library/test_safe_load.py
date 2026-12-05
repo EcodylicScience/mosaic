@@ -29,6 +29,7 @@ from mosaic.core.track_library.safe_load import (
     UnsafeRawFileError,
     check_mat_v5,
     check_npz,
+    checked_hdf5_datasets,
     load_mat_variables,
     mat_file_variables,
     pickled_files_trusted,
@@ -1023,3 +1024,115 @@ def test_loading_refuses_a_file_past_the_limit_whichever_variables_it_names(
 
     with pytest.raises(UnsafeRawFileError, match=LIMIT_VARIABLE):
         _ = load_mat_variables(path, ["small"], simplify_cells=False)
+
+
+_FLOAT64 = np.dtype(np.float64)
+
+
+def _write_datasets(path: Path, arrays: dict[str, np.ndarray]) -> Path:
+    with h5py.File(path, "w") as handle:
+        for name, values in arrays.items():
+            _ = handle.create_dataset(name, data=values)
+    return path
+
+
+def test_a_dataset_the_group_lacks_is_left_out_of_the_lookup(tmp_path: Path) -> None:
+    path = _write_datasets(tmp_path / "one.h5", {"first": np.arange(4.0)})
+
+    with h5py.File(path, "r") as handle:
+        found = checked_hdf5_datasets(
+            path, handle, ("first", "second"), read_as=_FLOAT64
+        )
+
+        assert list(found) == ["first"]
+        assert found["first"].shape == (4,)
+
+
+def test_a_group_where_a_dataset_is_expected_is_refused(tmp_path: Path) -> None:
+    path = tmp_path / "group.h5"
+    with h5py.File(path, "w") as handle:
+        _ = handle.create_group("first")
+
+    with h5py.File(path, "r") as handle:
+        with pytest.raises(UnsafeRawFileError, match="is not a dataset") as caught:
+            _ = checked_hdf5_datasets(path, handle, ("first",), read_as=_FLOAT64)
+
+    assert caught.value.member == "first"
+
+
+def test_a_soft_link_is_refused_by_the_lookup(tmp_path: Path) -> None:
+    path = tmp_path / "soft.h5"
+    with h5py.File(path, "w") as handle:
+        _ = handle.create_dataset("target", data=np.arange(4.0))
+        handle["first"] = h5py.SoftLink("/target")
+
+    with h5py.File(path, "r") as handle:
+        with pytest.raises(UnsafeRawFileError, match="soft link") as caught:
+            _ = checked_hdf5_datasets(path, handle, ("first",), read_as=_FLOAT64)
+
+    assert caught.value.member == "first"
+
+
+def test_an_external_link_is_refused_without_opening_its_file(tmp_path: Path) -> None:
+    other = _write_datasets(tmp_path / "other.h5", {"first": np.arange(4.0)})
+    path = tmp_path / "external.h5"
+    with h5py.File(path, "w") as handle:
+        handle["first"] = h5py.ExternalLink(str(other), "/first")
+
+    with h5py.File(path, "r") as handle:
+        with pytest.raises(UnsafeRawFileError, match="external link"):
+            _ = checked_hdf5_datasets(path, handle, ("first",), read_as=_FLOAT64)
+
+
+def test_a_dataset_declaring_past_the_limit_is_refused_by_the_lookup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _write_datasets(tmp_path / "large.h5", {"first": np.zeros(1000)})
+    monkeypatch.setenv(LIMIT_VARIABLE, "7999")
+
+    with h5py.File(path, "r") as handle:
+        with pytest.raises(UnsafeRawFileError, match=LIMIT_VARIABLE):
+            _ = checked_hdf5_datasets(path, handle, ("first",), read_as=_FLOAT64)
+
+
+def test_datasets_within_the_limit_one_by_one_are_refused_together_not_below(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    arrays = {"first": np.zeros(500), "second": np.ones(300)}
+    path = _write_datasets(tmp_path / "pair.h5", arrays)
+    threshold = sum(values.nbytes for values in arrays.values())
+    assert max(values.nbytes for values in arrays.values()) < threshold - 1
+
+    with h5py.File(path, "r") as handle:
+        monkeypatch.setenv(LIMIT_VARIABLE, str(threshold))
+        found = checked_hdf5_datasets(path, handle, tuple(arrays), read_as=_FLOAT64)
+        assert list(found) == ["first", "second"]
+
+        monkeypatch.setenv(LIMIT_VARIABLE, str(threshold - 1))
+        for name in arrays:
+            assert list(
+                checked_hdf5_datasets(path, handle, (name,), read_as=_FLOAT64)
+            ) == [name]
+        with pytest.raises(
+            UnsafeRawFileError, match=r"its arrays, read as float64, take 6400 bytes"
+        ):
+            _ = checked_hdf5_datasets(path, handle, tuple(arrays), read_as=_FLOAT64)
+
+
+def test_float32_datasets_count_at_the_size_they_are_read_as(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    values = np.zeros(1000, dtype=np.float32)
+    path = _write_datasets(tmp_path / "single.h5", {"first": values})
+    read_bytes = values.size * _FLOAT64.itemsize
+
+    with h5py.File(path, "r") as handle:
+        monkeypatch.setenv(LIMIT_VARIABLE, str(read_bytes))
+        assert list(
+            checked_hdf5_datasets(path, handle, ("first",), read_as=_FLOAT64)
+        ) == ["first"]
+
+        monkeypatch.setenv(LIMIT_VARIABLE, str(read_bytes - 1))
+        assert values.nbytes < read_bytes - 1
+        with pytest.raises(UnsafeRawFileError, match=LIMIT_VARIABLE):
+            _ = checked_hdf5_datasets(path, handle, ("first",), read_as=_FLOAT64)

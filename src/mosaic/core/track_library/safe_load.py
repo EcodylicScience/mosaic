@@ -54,6 +54,7 @@ __all__ = [
     "check_hdf5_member",
     "check_mat_v5",
     "check_npz",
+    "checked_hdf5_datasets",
     "load_mat_variables",
     "load_pickled_dataframe",
     "load_pickled_npy_dict",
@@ -838,6 +839,51 @@ def check_hdf5_member(
     read_itemsize = 0 if read_as is None else read_as.itemsize
     items = max(math.prod(target.shape), math.prod(target.chunks or ()))
     return items * max(dtype.itemsize, read_itemsize, 1)
+
+
+def checked_hdf5_datasets(
+    path: Path,
+    group: h5py.Group,
+    names: Sequence[str],
+    *,
+    read_as: np.dtype[np.generic],
+) -> dict[str, h5py.Dataset]:
+    """Look up the datasets *names* of *group*, each refused if unsafe, unread.
+
+    A name the group lacks is left out. Each name it holds passes
+    `check_hdf5_member`, counted at *read_as*, and is a dataset. The datasets
+    together fit in `raw_array_limit_bytes`. The link is looked up, not the
+    name, since a name in a group follows an external link into its file.
+
+    Args:
+        path: The file that *group* belongs to, as the refusal names it.
+        group: The group holding the datasets.
+        names: The datasets' paths relative to *group*.
+        read_as: The dtype the caller converts the values to as it reads them.
+
+    Returns:
+        The datasets present, by name, in the order of *names*.
+
+    Raises:
+        UnsafeRawFileError: If a member is refused by `check_hdf5_member`, is
+            not a dataset, or the datasets together pass the limit.
+    """
+    import h5py
+
+    datasets: dict[str, h5py.Dataset] = {}
+    total = 0
+    for name in names:
+        if group.get(name, getlink=True) is None:
+            continue
+        total += check_hdf5_member(path, group, name, read_as=read_as)
+        node = group[name]
+        if not isinstance(node, h5py.Dataset):
+            raise UnsafeRawFileError(
+                path, "is not a dataset", member=_member_name(group, name)
+            )
+        datasets[name] = node
+    require_within_limit(path, total, f"its arrays, read as {read_as}, take")
+    return datasets
 
 
 def _member_name(
