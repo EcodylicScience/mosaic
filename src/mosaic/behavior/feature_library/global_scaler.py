@@ -33,6 +33,7 @@ from mosaic.core.pipeline.feature_levels import EmitsLevel
 from mosaic.core.params import Declared
 
 from .helpers import ensure_columns, feature_columns, write_bundle
+from .named_model import named_model_file
 from .registry import register_feature
 from mosaic.core.pipeline.writers import write_parquet_atomic
 
@@ -169,8 +170,9 @@ class GlobalScaler:
             return True
 
         # Load pre-fitted model from artifact_paths
-        if self.params.model is not None and "model" in artifact_paths:
-            bundle = self.params.model.from_path(artifact_paths["model"])
+        if self.params.model is not None:
+            path = named_model_file(self.name, self.params.model, artifact_paths)
+            bundle = self.params.model.from_path(path)
             self._scaler = bundle["scaler"]
             self._feature_columns = bundle["feature_columns"]
             return True

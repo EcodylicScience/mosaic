@@ -840,18 +840,6 @@ def test_no_run_hashes_the_scope_and_only_a_fit_fits() -> None:
     assert apply_only.fits is False
 
 
-def test_a_model_that_did_not_resolve_is_not_replaced_by_a_fit(tmp_path: Path) -> None:
-    inputs = LightningActionFeature.Inputs((Result(feature="temporal-stack"),))
-    feature = LightningActionFeature(
-        inputs,
-        params={"model": {"feature": "lightning-action"}, "default_class": 0},
-    )
-
-    assert feature.load_state(tmp_path, {}, {}) is False
-    with pytest.raises(RuntimeError, match="did not resolve to a stored model"):
-        feature.fit(InputStream(lambda: iter(()), n_entries=0))
-
-
 def test_the_step_is_offered_to_a_gpu_worker_and_trains_there_by_default() -> None:
     overrides = _fit_params()
     del overrides["device"]

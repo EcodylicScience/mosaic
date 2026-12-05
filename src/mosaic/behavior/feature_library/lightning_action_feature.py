@@ -130,6 +130,7 @@ from .helpers import (
     entries_of_templates,
     write_bundle,
 )
+from .named_model import named_model_file
 from .registry import register_feature
 from .sequence_training import sub_seed
 
@@ -632,9 +633,10 @@ class LightningActionFeature(FitReporting):
 
         # Branch 2: pre-fitted model from artifact_paths. Its folds are not used:
         # a fitted model scores every entry with its full model.
-        if self.params.model is not None and "model" in artifact_paths:
-            bundle = self.params.model.from_path(artifact_paths["model"])
-            self._load_bundle(bundle, artifact_paths["model"].parent, folds=False)
+        if self.params.model is not None:
+            path = named_model_file(self.name, self.params.model, artifact_paths)
+            bundle = self.params.model.from_path(path)
+            self._load_bundle(bundle, path.parent, folds=False)
             return True
 
         # Branch 3: the entries of the templates run to fit on
@@ -659,13 +661,7 @@ class LightningActionFeature(FitReporting):
         from lightning_action.data.utils import compute_sequence_pad
 
         if self._train_entries is None:
-            msg = (
-                f"[lightning-action] model {self.params.model.run_id!r} did not "
-                "resolve to a stored model, so there is nothing to apply and the "
-                "step does not fit in its place. Check the model reference"
-                if self.params.model is not None
-                else "[lightning-action] No templates loaded, so check load_state."
-            )
+            msg = "[lightning-action] No templates loaded, so check load_state."
             raise RuntimeError(msg)
 
         p = self.params

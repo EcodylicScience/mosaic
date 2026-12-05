@@ -41,6 +41,7 @@ from mosaic.core.params import HASH_EXCLUDE, Declared, DeclaredModel
 from mosaic.optional_dependency import require
 
 from .helpers import ensure_columns, finite_rows, write_bundle
+from .named_model import named_model_file
 from .registry import register_feature
 from mosaic.core.pipeline._utils import atomic_savez
 
@@ -373,8 +374,9 @@ class GlobalTSNE:
             return True
 
         # Load pre-fitted model from artifact_paths
-        if self.params.model is not None and "model" in artifact_paths:
-            bundle = self.params.model.from_path(artifact_paths["model"])
+        if self.params.model is not None:
+            path = named_model_file(self.name, self.params.model, artifact_paths)
+            bundle = self.params.model.from_path(path)
             self._embedding = bundle["embedding"]
             self._feature_columns = bundle["feature_columns"]
             return True

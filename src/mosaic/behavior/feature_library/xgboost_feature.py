@@ -87,6 +87,7 @@ from .helpers import (
     train_labeled_frames_of_templates,
     write_bundle,
 )
+from .named_model import named_model_file
 from .registry import register_feature
 
 log = logging.getLogger(__name__)
@@ -438,8 +439,9 @@ class XgboostFeature(FitReporting):
 
         # Branch 2: pre-fitted model from artifact_paths. Its folds are not used:
         # a fitted model scores every entry as the full model.
-        if self.params.model is not None and "model" in artifact_paths:
-            bundle = self.params.model.from_path(artifact_paths["model"])
+        if self.params.model is not None:
+            path = named_model_file(self.name, self.params.model, artifact_paths)
+            bundle = self.params.model.from_path(path)
             self._adopt(bundle, folds=False)
             return True
 
@@ -880,13 +882,7 @@ class XgboostFeature(FitReporting):
 
     def fit(self, inputs: InputStream) -> None:
         if self._templates is None:
-            msg = (
-                f"[{self.name}] model {self.params.model.run_id!r} did not resolve "
-                "to a stored model, so there is nothing to apply and the step "
-                "does not fit in its place. Check the model reference"
-                if self.params.model is not None
-                else "No templates loaded -- call load_state first"
-            )
+            msg = "No templates loaded -- call load_state first"
             raise RuntimeError(msg)
         if self._feature_columns is None:
             msg = "No feature columns determined"

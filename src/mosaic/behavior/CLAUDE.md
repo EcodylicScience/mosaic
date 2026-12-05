@@ -128,8 +128,10 @@ own environments.
   (`named_model_file` in `feature_library/named_model.py`), because a step that fitted
   in its place would store a fit of this scope under the missing model's id. A
   scope-free fitter given a `model` narrows `fits` alone (`global-kmeans`,
-  `global-scaler`, `global-tsne`, `global-ward`, `xgboost`). Its apply is then not a fit
-  to the held-out guard, and the run skips the fit-input record and comparison. The
+  `global-scaler`, `global-tsne`, `global-ward`, `xgboost`, `lightning-action`) and
+  refuses an unresolved `model` the same way
+  (`tests/behavior/feature_library/test_unresolved_model.py`). Its apply is then not a
+  fit to the held-out guard, and the run skips the fit-input record and comparison. The
   catalog's `Declaration.fits` and `StepTypeDetail.fits` report the class value. It is
   not hashed.
 - **A feature may declare `run_tables`**, a tuple of parquet file names its `save_state`

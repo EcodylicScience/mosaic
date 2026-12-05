@@ -44,6 +44,7 @@ from mosaic.core.params import Declared
 
 from .helpers import ensure_columns, finite_rows, write_bundle
 from ._pair_filter_descriptions import PAIR_FILTER_DESCRIPTION
+from .named_model import named_model_file
 from .registry import register_feature
 
 _TEMPLATES_DESCRIPTION = (
@@ -177,8 +178,9 @@ class GlobalWardClustering:
             return True
 
         # Branch 2: pre-fitted model from artifact_paths
-        if self.params.model is not None and "model" in artifact_paths:
-            bundle = self.params.model.from_path(artifact_paths["model"])
+        if self.params.model is not None:
+            path = named_model_file(self.name, self.params.model, artifact_paths)
+            bundle = self.params.model.from_path(path)
             self._linkage = bundle["linkage_matrix"]
             self._cluster_ids = np.asarray(bundle["cluster_ids"], dtype=np.int32)
             self._assign_nn = bundle["assign_nn"]
