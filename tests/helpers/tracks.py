@@ -195,6 +195,48 @@ def raw_world_dataset(root: Path) -> Dataset:
 ZEBRAFISH_3D_PARTS = ("head", "pec", "tail")
 """The keypoints of a release file, in its header order."""
 
+ZEBRAFISH_3D_DIM_NAMES = ("numFrames", "numFish", "numBodyPoints", "XYZ")
+"""The names a workflow HDF5 gives the axes of its arrays, in order."""
+
+ZEBRAFISH_3D_RAW_OFFSET = 0.5
+"""What :func:`write_zebrafish_3d_h5` adds to a smooth value to make its raw one."""
+
+
+def zebrafish_3d_values(
+    frames: int,
+    fish: Sequence[int],
+    parts_count: int,
+    blank: Iterable[tuple[int, int, int | None]] = (),
+) -> npt.NDArray[np.float64]:
+    """The values of a 3D workflow file, one distinct number per cell.
+
+    The value of fish number ``n``, part ``k``, axis ``a`` at frame ``f`` is
+    ``10 n + k + (a + 1) / 10 + f / 100``, in the file's unit.
+
+    Args:
+        frames: The number of frames, numbered from 0.
+        fish: The fish numbers.
+        parts_count: The number of keypoints.
+        blank: Cells to leave empty, each ``(frame, fish position, part
+            position)``. A part position of None empties every part of that
+            fish at that frame.
+
+    Returns:
+        The values, shaped ``(frame, fish, part, axis)``, NaN where blanked.
+    """
+    frame_axis = np.arange(frames, dtype=np.float64)[:, None, None, None]
+    fish_axis = np.asarray(fish, dtype=np.float64)[None, :, None, None]
+    part_axis = np.arange(parts_count, dtype=np.float64)[None, None, :, None]
+    axis_axis = (np.arange(3, dtype=np.float64) + 1)[None, None, None, :] / 10
+    values = 10 * fish_axis + part_axis + axis_axis + frame_axis / 100
+    values = np.array(np.broadcast_to(values, (frames, len(fish), parts_count, 3)))
+    for frame, fish_position, part_position in blank:
+        if part_position is None:
+            values[frame, fish_position] = np.nan
+        else:
+            values[frame, fish_position, part_position] = np.nan
+    return values
+
 
 def write_zebrafish_3d_csv(
     path: Path,
@@ -208,9 +250,8 @@ def write_zebrafish_3d_csv(
 
     The header is ``frame_index`` and then ``fish{n}_{part}_{axis}`` for each
     fish, each of its parts and the axes ``x``, ``y``, ``z`` in that order, so the
-    default 19 columns are the release's. Every cell is distinct: the value of
-    fish ``n``, part ``k``, axis ``a`` at frame ``f`` is
-    ``10 n + k + (a + 1) / 10 + f / 100``, in the file's unit.
+    default 19 columns are the release's. The values are those of
+    :func:`zebrafish_3d_values`.
 
     Args:
         path: Where to write the file. Missing parent directories are created.
@@ -224,19 +265,19 @@ def write_zebrafish_3d_csv(
         The values written, shaped ``(frame, fish, part, axis)``, NaN where a
         cell is empty.
     """
-    n_parts = len(parts)
-    frame_axis = np.arange(frames, dtype=np.float64)[:, None, None, None]
-    fish_axis = np.asarray(fish, dtype=np.float64)[None, :, None, None]
-    part_axis = np.arange(n_parts, dtype=np.float64)[None, None, :, None]
-    axis_axis = (np.arange(3, dtype=np.float64) + 1)[None, None, None, :] / 10
-    values = 10 * fish_axis + part_axis + axis_axis + frame_axis / 100
-    values = np.array(np.broadcast_to(values, (frames, len(fish), n_parts, 3)))
-    for frame, number, part in blank:
-        fish_index = list(fish).index(number)
-        if part is None:
-            values[frame, fish_index] = np.nan
-        else:
-            values[frame, fish_index, list(parts).index(part)] = np.nan
+    values = zebrafish_3d_values(
+        frames,
+        fish,
+        len(parts),
+        [
+            (
+                frame,
+                list(fish).index(number),
+                None if part is None else list(parts).index(part),
+            )
+            for frame, number, part in blank
+        ],
+    )
 
     header = ["frame_index"] + [
         f"fish{number}_{part}_{axis}"
@@ -254,6 +295,58 @@ def write_zebrafish_3d_csv(
     path.parent.mkdir(parents=True, exist_ok=True)
     _ = path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return values
+
+
+def write_zebrafish_3d_h5(
+    path: Path,
+    frames: int,
+    *,
+    fish: int = 2,
+    body_points: int = 3,
+    arrays: Sequence[str] = ("tracks_3D_smooth", "tracks_3D_raw"),
+    dim_names: Sequence[str] | None = ZEBRAFISH_3D_DIM_NAMES,
+    blank: Iterable[tuple[int, int, int | None]] = (),
+) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
+    """Write the HDF5 of a zebrafish 3D tracking workflow of *frames* frames.
+
+    The file holds ``tracks_dim_names`` and the datasets named in *arrays*, each
+    shaped ``(frame, fish, body point, 3)``. The smooth values are those of
+    :func:`zebrafish_3d_values` for the fish numbered from 0, and each raw value
+    is the smooth one plus :data:`ZEBRAFISH_3D_RAW_OFFSET`, so the two arrays are
+    told apart and a gap is NaN in both.
+
+    Args:
+        path: Where to write the file. Missing parent directories are created.
+        frames: The number of frames.
+        fish: The number of fish.
+        body_points: The number of body points.
+        arrays: The names of the datasets to write: ``tracks_3D_smooth`` takes
+            the smooth values and any other name the raw ones.
+        dim_names: The strings of ``tracks_dim_names``, or None to write no such
+            dataset.
+        blank: Cells to leave NaN, each ``(frame, fish, body point)`` by position.
+            A body point of None empties every body point of that fish.
+
+    Returns:
+        The smooth and the raw values, shaped ``(frame, fish, body point, axis)``.
+    """
+    # Deferred, as the converter's import is, because most test modules import
+    # these helpers and few of them open an HDF5 file.
+    import h5py
+
+    smooth = zebrafish_3d_values(frames, range(fish), body_points, blank)
+    raw = smooth + ZEBRAFISH_3D_RAW_OFFSET
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with h5py.File(str(path), "w") as handle:
+        if dim_names is not None:
+            _ = handle.create_dataset(
+                "tracks_dim_names",
+                data=np.array(list(dim_names), dtype=object),
+                dtype=h5py.string_dtype(),
+            )
+        for name in arrays:
+            handle[name] = smooth if name == "tracks_3D_smooth" else raw
+    return smooth, raw
 
 
 def write_sdannce_mat(

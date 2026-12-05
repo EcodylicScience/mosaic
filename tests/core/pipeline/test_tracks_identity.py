@@ -54,6 +54,8 @@ from mosaic.core.track_library.tracktor import (
 )
 from mosaic.core.track_library.trex import TrexNpzConverter
 from mosaic.core.track_library.zebrafish_3d_workflow import (
+    Zebrafish3dWorkflowH5Converter,
+    Zebrafish3dWorkflowH5Params,
     Zebrafish3dWorkflowConverter,
     Zebrafish3dWorkflowParams,
 )
@@ -421,6 +423,39 @@ def test_zebrafish_3d_keep_empty_frames_joins_the_variant_only_when_set() -> Non
     assert Zebrafish3dWorkflowParams(keep_empty_frames=True).identity_dump()[
         "keep_empty_frames"
     ]
+
+
+def test_zebrafish_3d_h5_options_join_the_variant_only_when_set_off_default() -> None:
+    """The default values are the golden variant, and each other value is another."""
+    golden = read_string_golden("op_identity_golden.json")[
+        "tracks/convert-variant-zebrafish_3d_workflow_h5"
+    ]
+
+    def variant(params: Zebrafish3dWorkflowH5Params) -> str:
+        return converted_variant(Zebrafish3dWorkflowH5Converter, params)
+
+    unset = variant(Zebrafish3dWorkflowH5Params())
+    kept = variant(Zebrafish3dWorkflowH5Params(keep_empty_frames=True))
+    smooth = variant(Zebrafish3dWorkflowH5Params(arrays="smooth"))
+    dropped = variant(Zebrafish3dWorkflowH5Params(keep_empty_frames=False))
+    raw = variant(Zebrafish3dWorkflowH5Params(arrays="raw"))
+    both = variant(Zebrafish3dWorkflowH5Params(arrays="both"))
+
+    assert unset == kept == smooth == golden
+    assert len({golden, dropped, raw, both}) == 4
+    default_dump = Zebrafish3dWorkflowH5Params().identity_dump()
+    assert "keep_empty_frames" not in default_dump
+    assert "arrays" not in default_dump
+    assert (
+        Zebrafish3dWorkflowH5Params(keep_empty_frames=False).identity_dump()[
+            "keep_empty_frames"
+        ]
+        is False
+    )
+    assert Zebrafish3dWorkflowH5Params(arrays="raw").identity_dump()["arrays"] == "raw"
+    assert (
+        Zebrafish3dWorkflowH5Params(arrays="both").identity_dump()["arrays"] == "both"
+    )
 
 
 def test_idtracker_matlab_options_join_the_variant_only_when_set_off_default() -> None:

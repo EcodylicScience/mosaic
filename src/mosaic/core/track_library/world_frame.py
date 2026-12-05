@@ -12,6 +12,9 @@ a keypoint missing one axis leaves the center unchanged on the other two.
 
 ``animal_columns`` and ``stacked_table`` build the table rows of one animal and of
 all of them, so the 3D converters write the same columns in the same order.
+``animal_columns`` averages every keypoint for the center, or only the leading
+``center_keypoints`` of them when a converter appends further points after the
+body's own.
 """
 
 from __future__ import annotations
@@ -125,6 +128,8 @@ def animal_columns(
     rate: float,
     group: str,
     sequence: str,
+    *,
+    center_keypoints: int | None = None,
 ) -> dict[str, npt.NDArray[np.generic]]:
     """One animal's table columns.
 
@@ -135,12 +140,18 @@ def animal_columns(
         rate: The frame rate that times the rows.
         group: The ``group`` cell of every row.
         sequence: The ``sequence`` cell of every row.
+        center_keypoints: How many of the leading keypoints the center
+            averages, or None for every keypoint. A converter that appends a
+            second set of points after the body's own passes the body's count,
+            so the center stays the body's.
 
     Returns:
         The columns, in the table's order: the base columns, then ``poseX{k}``,
         ``poseY{k}`` and ``poseZ{k}`` for each keypoint ``k``.
     """
-    center = complete_keypoint_center(world)
+    center = complete_keypoint_center(
+        world if center_keypoints is None else world[:, :center_keypoints]
+    )
 
     n_rows = len(frames)
     columns: dict[str, npt.NDArray[np.generic]] = {

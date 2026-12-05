@@ -3,7 +3,7 @@
 
 # Track formats, schemas and label formats
 
-20 track converters read a tracker's output into one of
+21 track converters read a tracker's output into one of
 6 registered schemas, and 6 label
 converters read manual annotations and external predictions. A converter
 declares the schema it emits, in one place, and that declaration is what
@@ -36,6 +36,7 @@ by `mosaic convert-tracks`.
 | `window_mosaic_world_v1` | `0.1` | `mosaic_world_v1` | yes | no | A window file of a ``mosaic_world_v1`` source -> ``mosaic_world_v1`` tables. |
 | `window_trex_v2` | `0.1` | `trex_v2` | yes | no | A window file of a ``trex_v2`` source -> ``trex_v2`` tables. |
 | `zebrafish_3d_workflow_csv` | `0.1` | `mosaic_world_v1` | no | no | A zebrafish 3D workflow ``.csv`` -> a ``mosaic_world_v1`` table. |
+| `zebrafish_3d_workflow_h5` | `0.1` | `mosaic_world_v1` | no | no | A zebrafish 3D workflow ``.h5`` -> a ``mosaic_world_v1`` table. |
 
 ### Converter parameters
 
@@ -212,6 +213,18 @@ by `mosaic convert-tracks`.
 | `meters_per_unit` | `number` | `0.01` | > `0.0` | Meters in one unit of the file's coordinates. The workflow writes centimeters, so the default is 0.01. |
 | `axes` | tuple of (`string`, `string`, `string`) | `["x", "y", "z"]` | min items `3`, max items `3` | The source axis that becomes world X, Y and Z, each one of x, y or z with an optional leading minus. ('x', '-z', 'y') takes world Y from minus source z and world Z from source y. It must be a proper rotation, so a reflection is refused. The default is the workflow's own frame. |
 | `keep_empty_frames` | `boolean` | `false` |  | Write a row for every frame and individual that the source records, with NaN positions, keypoints and scores where it has none. Unset keeps the converter's default. |
+
+#### `zebrafish_3d_workflow_h5`
+
+| Parameter | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- |
+| `strict_schema` | `boolean` | `false` |  | Raise when the converted table is missing a required column or prefix, instead of printing a validation report. |
+| `fps` | `number` \| `None` | `null` |  | Frame rate that derives time, taken before the entry's measured media rate and the dataset's fps_default. Leave unset to time each entry at its media's measured rate. |
+| `fallback_fps` | `number` \| `None` | `null` |  | Frame rate for an entry whose media has no measured rate. The dataset fills it from meta.fps_default. |
+| `meters_per_unit` | `number` | `0.01` | > `0.0` | Meters in one unit of the file's coordinates. The workflow writes centimeters, so the default is 0.01. |
+| `axes` | tuple of (`string`, `string`, `string`) | `["x", "y", "z"]` | min items `3`, max items `3` | The source axis that becomes world X, Y and Z, each one of x, y or z with an optional leading minus. ('x', '-z', 'y') takes world Y from minus source z and world Z from source y. It must be a proper rotation, so a reflection is refused. The default is the workflow's own frame. |
+| `keep_empty_frames` | `boolean` | `true` |  | Write a row for every frame and individual that the source records, with NaN positions, keypoints and scores where it has none. Unset keeps the converter's default. |
+| `arrays` | `"smooth"` \| `"raw"` \| `"both"` | `"smooth"` |  | Which arrays of the file to convert: 'smooth' reads tracks_3D_smooth, 'raw' reads tracks_3D_raw, and 'both' writes the smooth body points as keypoints 0 to B-1 and the raw ones as B to 2B-1, with X, Y and Z the center of the smooth ones alone. |
 
 ## Track schemas
 

@@ -9,6 +9,7 @@ from pydantic import BaseModel, ValidationError
 
 from mosaic.core.track_library.world_frame import (
     WorldAxes,
+    animal_columns,
     axis_index_and_sign,
     check_world_axes,
     complete_keypoint_center,
@@ -148,3 +149,48 @@ def test_the_center_is_nan_where_no_keypoint_is_complete() -> None:
 
 def test_the_center_of_no_rows_is_empty() -> None:
     assert complete_keypoint_center(np.empty((0, 3, 3))).shape == (0, 3)
+
+
+# --- animal_columns -----------------------------------------------------------
+
+
+def _world_rows() -> npt.NDArray[np.float64]:
+    """Two rows of four keypoints, the last two far from the first two."""
+    near = np.array([[1.0, 2.0, 3.0], [3.0, 4.0, 5.0]])
+    far = np.array([[101.0, 102.0, 103.0], [103.0, 104.0, 105.0]])
+    return np.stack([np.concatenate([near, far])] * 2)
+
+
+def _columns(center_keypoints: int | None = None) -> dict[str, list[float]]:
+    """The center and the last keypoint's X of two rows, as lists of floats."""
+    columns = animal_columns(
+        4,
+        np.array([0, 1], dtype=np.int64),
+        _world_rows(),
+        10.0,
+        "g",
+        "s",
+        center_keypoints=center_keypoints,
+    )
+    return {
+        name: np.asarray(columns[name], dtype=np.float64).tolist()
+        for name in ("X", "Y", "Z", "poseX3")
+    }
+
+
+def test_the_center_of_an_animal_averages_every_keypoint_by_default() -> None:
+    columns = _columns()
+
+    assert columns["X"] == [52.0, 52.0]
+    assert columns["Z"] == [54.0, 54.0]
+    assert columns["poseX3"] == [103.0, 103.0]
+    assert columns == _columns(None)
+
+
+def test_the_center_of_an_animal_averages_only_the_leading_keypoints() -> None:
+    columns = _columns(2)
+
+    assert columns["X"] == [2.0, 2.0]
+    assert columns["Y"] == [3.0, 3.0]
+    assert columns["Z"] == [4.0, 4.0]
+    assert columns["poseX3"] == [103.0, 103.0]

@@ -2,7 +2,8 @@
 
 Each converter writes the ``mosaic_world_v1`` schema: meters in a right-handed
 world frame with +Z up. The formats share their frame, their unit, their body
-center and their option for empty fish-frames, and each has its own file layout.
+center and their option for empty fish-frames, and each has its own file layout:
+a CSV (``zebrafish_3d_workflow_csv``) and an HDF5 (``zebrafish_3d_workflow_h5``).
 
 What the formats share
 ----------------------
@@ -19,8 +20,8 @@ which is right-handed with +Z up.
 axes on that row, and NaN where none does.
 
 **Fish identity.** The workflow removes identity swaps without correcting them, so
-the converters declare no answer for ``carries_tracklets``: a file has a fish 1 and
-a fish 2, and nothing says that a number follows one animal.
+the converters declare no answer for ``carries_tracklets``: nothing in a file says
+that one fish's number follows one animal.
 
 The CSV (``zebrafish_3d_workflow_csv``)
 ---------------------------------------
@@ -38,6 +39,40 @@ must list the same parts in the same order.
 The frame count that the conversion records is the number of distinct
 ``frame_index`` values, so frames whose last rows are empty still count.
 
+The HDF5 (``zebrafish_3d_workflow_h5``)
+---------------------------------------
+The file holds ``tracks_dim_names``, the strings ``numFrames``, ``numFish``,
+``numBodyPoints`` and ``XYZ``, and the arrays ``tracks_3D_smooth`` and
+``tracks_3D_raw``, each ``(numFrames, numFish, numBodyPoints, 3)``. A file whose
+``tracks_dim_names`` holds other names or another order is refused, and so is an
+array of another shape, with no fish or no body point, or of values other than
+real numbers. Other datasets of the file are not read. A gap is NaN as stored, and
+no value is filled or averaged across the two arrays.
+
+**The arrays.** ``arrays`` picks ``smooth`` (the default), ``raw`` or ``both``. With
+``both`` the two arrays must have one shape, the ``B`` smooth body points are
+keypoints ``0 .. B-1`` and the raw ones ``B .. 2B-1``, and ``X``/``Y``/``Z`` stays
+the center of the smooth body points alone, so a frame whose smooth points are
+all NaN has no center whatever its raw ones hold.
+
+**Ids and frames.** ``id`` is the fish's index in the file, counted from 0, so the
+HDF5's fish 0 and 1 are not renumbered to the CSV's ``fish1`` and ``fish2``.
+``frame`` is the index along the frame axis, and keypoint ``k`` is the ``k``-th
+body point in the file's order. The sequence defaults to the file's stem.
+
+**Empty fish-frames.** ``keep_empty_frames`` defaults to true here, so every fish
+has a row on every frame of the arrays. Set false, a fish-frame is dropped when
+every value written for it is NaN, the raw ones included under ``both``.
+
+**The rate.** The file records none, so ``fps``, else the media's, else
+``fallback_fps`` gives it, as for the CSV.
+
+The frame count that the conversion records is the first axis of the arrays, read
+from their shapes alone, so frames of NaN at the end count. It checks both arrays
+whatever ``arrays`` the conversion read, so it is blank, with a warning, when either
+array is outside the format or unsafe to read, when the two have different frame
+counts, and when the file holds neither of them.
+
 Rows and gaps
 -------------
 There is one row per fish and frame. Unless ``keep_empty_frames`` is set, a
@@ -45,7 +80,8 @@ fish-frame whose keypoints are all empty is dropped, so a gap is an absent row, 
 a fish-frame with some empty cells keeps its row with NaN keypoints. With
 ``keep_empty_frames`` set, every fish has a row on every frame of the file, and a
 fish-frame with no value has NaN keypoints and NaN ``X``/``Y``/``Z``. The option
-adds rows and changes none that the default writes.
+adds rows and changes none that the default writes. The CSV's default is false and
+the HDF5's is true.
 """
 
 from __future__ import annotations
@@ -53,7 +89,7 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Annotated, Final, override
+from typing import TYPE_CHECKING, Annotated, Final, Literal, override
 
 import numpy as np
 import numpy.typing as npt
@@ -71,6 +107,10 @@ from mosaic.core.track_converter import (
 )
 from mosaic.core.track_library.csv_columns import read_numeric_csv
 from mosaic.core.track_library.helpers import norm_hint
+from mosaic.core.track_library.safe_load import (
+    checked_hdf5_datasets,
+    read_hdf5_strings,
+)
 from mosaic.core.track_library.world_frame import (
     WorldAxes,
     animal_columns,
@@ -78,9 +118,22 @@ from mosaic.core.track_library.world_frame import (
     to_world,
 )
 
+if TYPE_CHECKING:
+    import h5py
+
 _FRAME_COLUMN: Final = "frame_index"
 _COLUMN_PATTERN: Final = re.compile(r"^fish(\d+)_(.+)_([xyz])$")
 _SOURCE_AXES: Final = ("x", "y", "z")
+
+_DIM_NAMES_DATASET: Final = "tracks_dim_names"
+_DIM_NAMES: Final = ("numFrames", "numFish", "numBodyPoints", "XYZ")
+_SMOOTH_DATASET: Final = "tracks_3D_smooth"
+_RAW_DATASET: Final = "tracks_3D_raw"
+_ARRAY_DATASETS: Final = {
+    "smooth": (_SMOOTH_DATASET,),
+    "raw": (_RAW_DATASET,),
+    "both": (_SMOOTH_DATASET, _RAW_DATASET),
+}
 
 _METERS_PER_UNIT_DESCRIPTION = (
     "Meters in one unit of the file's coordinates. The workflow writes "
@@ -113,6 +166,28 @@ class _WorkflowParams(TimedTrackConvertParams):
 
 class Zebrafish3dWorkflowParams(_WorkflowParams):
     """Everything that determines the CSV converter's output besides the file."""
+
+
+_ARRAYS_DESCRIPTION = (
+    "Which arrays of the file to convert: 'smooth' reads tracks_3D_smooth, 'raw' "
+    "reads tracks_3D_raw, and 'both' writes the smooth body points as keypoints "
+    "0 to B-1 and the raw ones as B to 2B-1, with X, Y and Z the center of the "
+    "smooth ones alone."
+)
+
+
+class Zebrafish3dWorkflowH5Params(_WorkflowParams):
+    """Everything that determines the HDF5 converter's output besides the file."""
+
+    keep_empty_frames: KeepEmptyFrames = True
+    arrays: Annotated[
+        Literal["smooth", "raw", "both"], Declared(_ARRAYS_DESCRIPTION)
+    ] = "smooth"
+
+    @override
+    def identity_dump(self) -> dict[str, object]:
+        """The hashed params, without ``arrays`` or ``keep_empty_frames`` at default."""
+        return self.drop_at_default(super().identity_dump(), ("arrays",))
 
 
 class _Header:
@@ -199,7 +274,7 @@ class _WorkflowConverter[P: _WorkflowParams](TrackConverter[P]):
 
     output_schema = "mosaic_world_v1"
     # The workflow removes identity swaps without correcting them, so the file
-    # cannot say whether a fish number follows one animal.
+    # cannot say whether one fish's number follows one animal.
     carries_tracklets = None
     enumerable = False
     merges_per_sequence = False
@@ -212,6 +287,8 @@ class _WorkflowConverter[P: _WorkflowParams](TrackConverter[P]):
         params: P,
         hints: EntryHints,
         path: Path,
+        *,
+        center_keypoints: int | None = None,
     ) -> pd.DataFrame:
         """Build the table of one file.
 
@@ -224,6 +301,8 @@ class _WorkflowConverter[P: _WorkflowParams](TrackConverter[P]):
             hints: Which entry to produce.
             path: The source file, which names the rate's source in a refusal and
                 whose stem is the default ``sequence``.
+            center_keypoints: How many of the leading keypoints the center
+                averages, or None for every keypoint.
 
         Returns:
             The table, sorted by ``frame`` and then ``id``. A fish-frame with no
@@ -245,7 +324,15 @@ class _WorkflowConverter[P: _WorkflowParams](TrackConverter[P]):
                 kept = ~np.isnan(fish).all(axis=(1, 2))
             world = to_world(fish[kept], params.meters_per_unit, params.axes)
             per_fish.append(
-                animal_columns(number, frames[kept], world, rate, group, sequence)
+                animal_columns(
+                    number,
+                    frames[kept],
+                    world,
+                    rate,
+                    group,
+                    sequence,
+                    center_keypoints=center_keypoints,
+                )
             )
         return stacked_table(per_fish)
 
@@ -295,3 +382,183 @@ class Zebrafish3dWorkflowConverter(_WorkflowConverter[Zebrafish3dWorkflowParams]
             path, [_FRAME_COLUMN], integer_columns=(_FRAME_COLUMN,)
         )
         return int(np.unique(cells[_FRAME_COLUMN]).size)
+
+
+def _held(handle: h5py.File) -> str:
+    """The top-level datasets and groups of *handle*, as a sentence's list."""
+    return ", ".join(str(name) for name in handle.keys()) or "nothing"
+
+
+def _check_dim_names(path: Path, handle: h5py.File) -> None:
+    """Refuse a file whose ``tracks_dim_names`` is not the format's.
+
+    Raises:
+        ValueError: The file has no ``tracks_dim_names``, or it holds other
+            names or the same names in another order.
+        UnsafeRawFileError: The dataset is refused by the safe-load checks.
+    """
+    if handle.get(_DIM_NAMES_DATASET, getlink=True) is None:
+        msg = (
+            f"{path}: the file has no {_DIM_NAMES_DATASET} dataset, which names the "
+            f"axes of the arrays. It holds {_held(handle)}"
+        )
+        raise ValueError(msg)
+    found = [
+        name.decode("utf-8", errors="replace")
+        for name in read_hdf5_strings(path, handle, _DIM_NAMES_DATASET)
+    ]
+    if tuple(found) != _DIM_NAMES:
+        msg = (
+            f"{path}: {_DIM_NAMES_DATASET} is {found}, but the format needs "
+            f"{', '.join(_DIM_NAMES)} in that order"
+        )
+        raise ValueError(msg)
+
+
+def _shape(dataset: h5py.Dataset) -> tuple[int, ...]:
+    """The shape of *dataset*, empty for a dataset that has none."""
+    shape = dataset.shape
+    return () if shape is None else shape
+
+
+def _check_array(path: Path, name: str, dataset: h5py.Dataset) -> None:
+    """Refuse an array that is not ``(frames, fish, body points, 3)`` of numbers.
+
+    Raises:
+        ValueError: The array has another number of axes, a last axis other than
+            3, no fish, no body point, or values other than real integers or
+            floats.
+    """
+    shape = _shape(dataset)
+    if len(shape) != 4:
+        msg = (
+            f"{path}: {name} has {len(shape)} axes, but the format needs 4 "
+            f"({', '.join(_DIM_NAMES)})"
+        )
+        raise ValueError(msg)
+    if shape[3] != 3:
+        msg = f"{path}: {name} has a last axis of {shape[3]}, but XYZ needs 3"
+        raise ValueError(msg)
+    if shape[1] == 0:
+        msg = (
+            f"{path}: {name} holds no fish, but the format needs at least one "
+            f"fish: its shape is {shape}"
+        )
+        raise ValueError(msg)
+    if shape[2] == 0:
+        msg = (
+            f"{path}: {name} holds no body points, but the format needs at least "
+            f"one body point: its shape is {shape}"
+        )
+        raise ValueError(msg)
+    if dataset.dtype.kind not in "iuf":
+        msg = (
+            f"{path}: {name} holds {dataset.dtype} values, but the format needs "
+            "real integer or floating-point values"
+        )
+        raise ValueError(msg)
+
+
+def _checked_arrays(
+    path: Path, handle: h5py.File, names: Sequence[str]
+) -> dict[str, h5py.Dataset]:
+    """The arrays *names* of *handle* that it holds, each checked, none read.
+
+    Raises:
+        ValueError: ``tracks_dim_names`` or an array is outside the format.
+        UnsafeRawFileError: A member is refused by the safe-load checks.
+    """
+    _check_dim_names(path, handle)
+    arrays = checked_hdf5_datasets(path, handle, names, read_as=np.dtype(np.float64))
+    for name, dataset in arrays.items():
+        _check_array(path, name, dataset)
+    return arrays
+
+
+@register_track_converter
+class Zebrafish3dWorkflowH5Converter(_WorkflowConverter[Zebrafish3dWorkflowH5Params]):
+    """A zebrafish 3D workflow ``.h5`` -> a ``mosaic_world_v1`` table."""
+
+    src_format = "zebrafish_3d_workflow_h5"
+    version = "0.1"
+    Params = Zebrafish3dWorkflowH5Params
+
+    @override
+    def convert(
+        self, path: Path, params: Zebrafish3dWorkflowH5Params, hints: EntryHints
+    ) -> pd.DataFrame:
+        # Deferred, as ``sleap.py`` defers it: importing ``mosaic.core`` imports this
+        # module, and an environment without h5py can still convert the CSV.
+        import h5py
+
+        names = _ARRAY_DATASETS[params.arrays]
+        with h5py.File(str(path), "r") as handle:
+            arrays = _checked_arrays(path, handle, names)
+            for name in names:
+                if name not in arrays:
+                    msg = (
+                        f"{path}: arrays {params.arrays!r} reads {name}, but the "
+                        f"file has no {name}. It holds {_held(handle)}"
+                    )
+                    raise ValueError(msg)
+            if len(arrays) == 2:
+                shapes = {name: _shape(dataset) for name, dataset in arrays.items()}
+                if len(set(shapes.values())) != 1:
+                    found = " but ".join(
+                        f"{name} has shape {shape}" for name, shape in shapes.items()
+                    )
+                    msg = f"{path}: {found}. Arrays 'both' needs one shape"
+                    raise ValueError(msg)
+            values = [np.asarray(arrays[name], dtype=np.float64) for name in names]
+
+        source = np.concatenate(values, axis=2)
+        frames = np.arange(source.shape[0], dtype=np.int64)
+        return self._table(
+            source,
+            frames,
+            range(source.shape[1]),
+            params,
+            hints,
+            path,
+            center_keypoints=values[0].shape[2] if len(values) == 2 else None,
+        )
+
+    @override
+    def frames_read(self, path: Path) -> int | None:
+        """Return the length of the frame axis of the arrays in *path*.
+
+        The count is read from the shapes alone, with no data read. It is the file's
+        frame count, which the table's extent understates when the last frames hold
+        no value. Both arrays are checked as `convert` checks the array it reads,
+        whatever ``arrays`` the conversion uses, so a file with a good
+        ``tracks_3D_smooth`` and a malformed or unsafe ``tracks_3D_raw`` converts
+        under ``arrays="smooth"`` and has no count.
+
+        Args:
+            path: The workflow HDF5.
+
+        Raises:
+            ValueError: ``tracks_dim_names`` or an array is outside the format, the
+                file holds neither array, or its two arrays disagree on the frame
+                count.
+            UnsafeRawFileError: A member is refused by the safe-load checks.
+            OSError: The file is not HDF5.
+        """
+        import h5py
+
+        with h5py.File(str(path), "r") as handle:
+            arrays = _checked_arrays(path, handle, _ARRAY_DATASETS["both"])
+            counts = {name: _shape(dataset)[0] for name, dataset in arrays.items()}
+            if not counts:
+                msg = (
+                    f"{path}: the file has neither {_SMOOTH_DATASET} nor "
+                    f"{_RAW_DATASET}. It holds {_held(handle)}"
+                )
+                raise ValueError(msg)
+        if len(set(counts.values())) != 1:
+            found = " but ".join(
+                f"{name} holds {n} frames" for name, n in counts.items()
+            )
+            msg = f"{path}: {found}, so the frame count of the file is not one number"
+            raise ValueError(msg)
+        return next(iter(counts.values()))

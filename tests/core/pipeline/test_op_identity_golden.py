@@ -477,6 +477,19 @@ def _zebrafish_3d_convert_variant() -> str:
     return _default_convert_variant(Zebrafish3dWorkflowConverter)
 
 
+def _zebrafish_3d_h5_convert_variant() -> str:
+    """The zebrafish 3D HDF5 converter's default variant.
+
+    It pins the converter's version and params dump, so a param added later with
+    a default value must leave this identifier where it is.
+    """
+    from mosaic.core.track_library.zebrafish_3d_workflow import (
+        Zebrafish3dWorkflowH5Converter,
+    )
+
+    return _default_convert_variant(Zebrafish3dWorkflowH5Converter)
+
+
 def _sdannce_convert_variant() -> str:
     """The s-DANNCE converter's default variant.
 
@@ -1360,6 +1373,7 @@ FUNCTION_CASES: dict[str, Callable[[], str]] = {
     "tracks/convert-variant-tracktor_corrected_tsv": _tracktor_corrected_tsv_convert_variant,
     "tracks/convert-variant-tracktor_raw_csv": _tracktor_raw_csv_convert_variant,
     "tracks/convert-variant-zebrafish-3d": _zebrafish_3d_convert_variant,
+    "tracks/convert-variant-zebrafish_3d_workflow_h5": _zebrafish_3d_h5_convert_variant,
     "tracks/trex-variant": _trex_variant,
     "tracks/sleap-variant": _sleap_variant,
     "tracks/litpose-variant": _litpose_variant,
