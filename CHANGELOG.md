@@ -8,7 +8,9 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
-## Unreleased: The 3D workflow's HDF5
+## 0.28.0: run tables, Tracktor rows and carried columns, and the idTracker MATLAB and 3D workflow HDF5 formats
+
+### The 3D workflow's HDF5
 
 A new format, `zebrafish_3d_workflow_h5`, reads the HDF5 of a zebrafish 3D tracking
 workflow into `mosaic_world_v1` meters. No existing identifier and no default table
@@ -31,7 +33,7 @@ moves, and no converter version changes.
   `MOSAIC_RAW_ARRAY_LIMIT_BYTES`. `sleap_analysis_h5` reads through it, with the same
   refusals as before.
 
-## Unreleased: idTracker MATLAB trajectories
+### idTracker MATLAB trajectories
 
 A new format, `idtracker_matlab_mat`, reads the `trajectories.mat` of a MATLAB idTracker
 run into `mosaic_v1` pixels. No existing identifier and no default table moves, and no
@@ -53,7 +55,7 @@ converter version changes.
   than `MOSAIC_RAW_ARRAY_LIMIT_BYTES`, or that holds one of those values, where it had
   no memory bound. Any other file converts to the table it did before.
 
-## Unreleased: Tracktor rows and carried columns
+### Tracktor rows and carried columns
 
 No converter version and no default table moves: a Tracktor conversion without the new
 params writes the table and the variant it wrote before. Two features move, and every
@@ -89,7 +91,7 @@ run id of both does.
   records, under the source's name or a declared rename, and computes none of the
   derived quantities.
 
-## Unreleased: run tables
+### Run tables
 
 A feature declares `run_tables`, the parquet files its `save_state` writes
 into its run root, and a reader, a command and a resource serve them. No run
@@ -123,7 +125,7 @@ and `evaluate-labels` keeps its version `0.2`.
 - `ArtifactPreview` keeps its JSON keys and values. Its keys come in a new
   order.
 
-## Unreleased: a feature run's workers read an overlapped step's input
+### A feature run's workers read an overlapped step's input
 
 No run id or output moves. A feature run's workers read the input of a step run with
 `overlap_frames` and the inputs of its neighboring entries, window the neighboring
