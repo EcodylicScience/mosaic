@@ -13,7 +13,7 @@ The crop extraction uses the same algorithms as EgocentricCrop
 
 from __future__ import annotations
 
-from functools import cached_property
+import threading
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, ClassVar, final
 
@@ -252,17 +252,23 @@ class InteractionCropPipeline:
         self._ds = None
         self._scope: ResolvedScope = ResolvedScope()
         self._run_root: Path | None = None
+        self._clahes = threading.local()
 
-    @cached_property
     def _clahe(self) -> cv2.CLAHE:
-        """The CLAHE for this instance's params, built on first use and then reused.
+        """The calling thread's CLAHE for this instance's params, built on first use.
 
-        Building one initializes a lookup table per tile. It is built once per
-        instance rather than once per frame or segment.
+        Building one initializes a lookup table per tile, so a thread builds it once
+        and reuses it. A CLAHE keeps its working buffers in the object, so threads
+        that apply one object at once overwrite each other's lookup tables. Each
+        thread of a run that computes entries in threads has its own.
         """
-        return make_clahe(
-            self.params.clahe_clip_limit, self.params.clahe_tile_grid_size
-        )
+        clahe: cv2.CLAHE | None = getattr(self._clahes, "clahe", None)
+        if clahe is None:
+            clahe = make_clahe(
+                self.params.clahe_clip_limit, self.params.clahe_tile_grid_size
+            )
+            self._clahes.clahe = clahe
+        return clahe
 
     # --- Dataset hooks ---
 
@@ -728,9 +734,9 @@ class InteractionCropPipeline:
         if p.grayscale:
             crop = to_gray(crop)
 
-        # CLAHE (object built once, reused across frames)
+        # CLAHE (one object per thread, reused across frames)
         if p.use_clahe:
-            crop = apply_clahe(crop, self._clahe)
+            crop = apply_clahe(crop, self._clahe())
 
         return crop
 
