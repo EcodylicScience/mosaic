@@ -12,7 +12,7 @@ from typing import Annotated, ClassVar, TypedDict, final
 
 import numpy as np
 import pandas as pd
-from openTSNE import TSNEEmbedding, affinity, initialization
+from openTSNE import TSNEEmbedding, affinity, initialization, nearest_neighbors
 from pydantic import Field
 
 from mosaic.core.pipeline.feature_levels import RelatesLevel
@@ -37,12 +37,18 @@ from mosaic.core.pipeline.types import (
     Result,
 )
 from mosaic.core.pipeline.feature_levels import EmitsLevel
-from mosaic.core.params import Declared, DeclaredModel
+from mosaic.core.params import HASH_EXCLUDE, Declared, DeclaredModel
 from mosaic.optional_dependency import require
 
 from .helpers import ensure_columns, finite_rows, write_bundle
 from .registry import register_feature
 from mosaic.core.pipeline._utils import atomic_savez
+
+
+# Annoy builds a different neighbor graph for each thread count, so the build
+# uses this count whatever `n_jobs` is. A fit then depends on the templates and
+# `random_state` alone.
+ANNOY_BUILD_THREADS = 8
 
 
 class _FaissKNNIndex:
@@ -252,7 +258,9 @@ _KNN_METHOD_DESCRIPTION = (
 )
 
 _N_JOBS_DESCRIPTION = (
-    "How many parallel jobs openTSNE uses for the neighbor search and optimization."
+    "How many threads openTSNE uses to optimize the embedding and to map new "
+    "points. It sets speed only and is not part of a run's identity. The "
+    "Annoy neighbor search always builds with a fixed thread count."
 )
 
 _FIT_DESCRIPTION = (
@@ -285,7 +293,10 @@ class GlobalTSNE:
     costly_fit = True  # a superseded-run cleanup keeps its runs
     fits = True  # learns from its inputs, so a held-out group must stay out of its fit
     name: str = "global-tsne"
-    version: str = "0.5"
+    # 0.6: ``n_jobs`` sets the optimization threads only and is no longer part
+    # of the run id. The Annoy neighbor search builds with a fixed thread count,
+    # where under 0.5 it took ``n_jobs`` and so mapped each count differently.
+    version: str = "0.6"
     parallelizable = False
     scope_dependent = False
     relates: RelatesLevel = "none"
@@ -320,7 +331,9 @@ class GlobalTSNE:
             Field(examples=["annoy", "faiss", "faiss-gpu"]),
             Declared(_KNN_METHOD_DESCRIPTION),
         ] = "annoy"
-        n_jobs: Annotated[int, Declared(_N_JOBS_DESCRIPTION)] = Field(default=8, ge=1)
+        n_jobs: Annotated[int, HASH_EXCLUDE, Declared(_N_JOBS_DESCRIPTION)] = Field(
+            default=8, ge=1
+        )
         fit: Annotated[TSNEFitConfig, Declared(_FIT_DESCRIPTION)] = Field(
             default_factory=TSNEFitConfig
         )
@@ -386,9 +399,9 @@ class GlobalTSNE:
 
         perplexity = self.params.perplexity
         knn_method = self.params.knn_method.lower()
+        k_neighbors = min(3 * perplexity, templates.shape[0] - 1)
         if knn_method in ("faiss", "faiss-gpu"):
             use_gpu = knn_method == "faiss-gpu"
-            k_neighbors = min(3 * perplexity, templates.shape[0] - 1)
             faiss_knn = _FaissKNNIndex(templates, k_neighbors, use_gpu=use_gpu)
             aff = affinity.PerplexityBasedNN(
                 knn_index=faiss_knn,
@@ -396,13 +409,17 @@ class GlobalTSNE:
                 n_jobs=self.params.n_jobs,
             )
         else:
-            aff = affinity.PerplexityBasedNN(
+            annoy_knn = nearest_neighbors.Annoy(
                 templates,
-                perplexity=perplexity,
+                k_neighbors,
                 metric="euclidean",
-                method="annoy",
-                n_jobs=self.params.n_jobs,
+                n_jobs=ANNOY_BUILD_THREADS,
                 random_state=self.params.random_state,
+            )
+            aff = affinity.PerplexityBasedNN(
+                knn_index=annoy_knn,
+                perplexity=perplexity,
+                n_jobs=self.params.n_jobs,
             )
 
         init = initialization.pca(templates, random_state=self.params.random_state)

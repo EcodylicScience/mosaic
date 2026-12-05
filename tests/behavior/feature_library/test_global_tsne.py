@@ -10,7 +10,12 @@ import pandas as pd
 import pytest
 
 from mosaic.behavior.feature_library.global_tsne import GlobalTSNE
-from tests.helpers import make_sequence_df, make_templates, write_templates
+from tests.helpers import (
+    make_sequence_df,
+    make_templates,
+    run_id_digest,
+    write_templates,
+)
 
 
 def _make_feature(
@@ -21,10 +26,16 @@ def _make_feature(
 
 
 def _fit_feature(
-    tmp_path: Path, n_templates: int = 100, nan_rows: tuple[int, ...] = ()
+    tmp_path: Path,
+    n_templates: int = 100,
+    nan_rows: tuple[int, ...] = (),
+    n_jobs: int = 1,
+    n_features: int = 5,
+    perplexity: int = 10,
+    iters: int = 1,
 ) -> GlobalTSNE:
     """Create, load, and fit a GlobalTSNE feature."""
-    templates = make_templates(n_templates, 5, nan_rows=nan_rows)
+    templates = make_templates(n_templates, n_features, nan_rows=nan_rows)
     template_path = write_templates(tmp_path, templates)
 
     feat = _make_feature(
@@ -33,9 +44,9 @@ def _fit_feature(
                 "feature": "extract-templates",
                 "pattern": "templates.parquet",
             },
-            "perplexity": 10,
-            "n_jobs": 1,
-            "fit": {"exaggeration_iters": 1, "iters": 1},
+            "perplexity": perplexity,
+            "n_jobs": n_jobs,
+            "fit": {"exaggeration_iters": iters, "iters": iters},
             "mapping": {"iters": 1},
         }
     )
@@ -65,7 +76,7 @@ class TestFitAndSave:
         assert "feature_columns" in bundle
         assert "version" in bundle
         assert bundle["feature_columns"] == [f"feat_{i}" for i in range(5)]
-        assert bundle["version"] == "0.5"
+        assert bundle["version"] == "0.6"
 
     def test_template_coords_shape(self, tmp_path: Path) -> None:
         feat = _fit_feature(tmp_path, n_templates=80)
@@ -95,6 +106,40 @@ class TestFitAndSave:
         )
         with pytest.raises(RuntimeError, match="No templates"):
             feat.fit(lambda: iter([]))
+
+
+class TestThreadCount:
+    """`n_jobs` sets throughput only, so it leaves the run id and the map alone."""
+
+    def test_n_jobs_is_not_part_of_the_run_id(self) -> None:
+        templates = {"feature": "extract-templates", "pattern": "templates.parquet"}
+        one = _make_feature(params={"templates": templates, "n_jobs": 1}).params
+        four = _make_feature(params={"templates": templates, "n_jobs": 4}).params
+
+        assert "n_jobs" not in one.identity_dump()
+        assert one.model_dump()["n_jobs"] == 1
+        assert run_id_digest(one) == run_id_digest(four)
+
+    def test_n_jobs_leaves_the_fitted_embedding_unchanged(self, tmp_path: Path) -> None:
+        """Annoy builds a different neighbor graph for each thread count it is given."""
+        fits: dict[int, np.ndarray] = {}
+        for n_jobs in (1, 4):
+            run = tmp_path / f"jobs{n_jobs}"
+            run.mkdir()
+            feat = _fit_feature(
+                run,
+                n_templates=2000,
+                n_features=12,
+                perplexity=50,
+                iters=50,
+                n_jobs=n_jobs,
+            )
+            feat.save_state(run / "run")
+            coords = np.load(run / "run" / "global_tsne_templates.npz")["Y"]
+            fits[n_jobs] = np.asarray(coords, dtype=np.float64)
+
+        extent = float(np.ptp(fits[1]))
+        np.testing.assert_allclose(fits[1], fits[4], atol=1e-6 * extent)
 
 
 class TestApply:
