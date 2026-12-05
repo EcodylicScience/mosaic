@@ -86,6 +86,7 @@ from .driver_lease import (
     release_driver_lease,
     take_driver_lease,
 )
+from .cancel_grace import STEP_CANCEL_GRACE_SECONDS
 from .cleanup import run_cleanup
 from ..gpu_lease import (
     CardLease,
@@ -129,7 +130,6 @@ if TYPE_CHECKING:
 __all__ = [
     "MOSAIC_COMMAND",
     "PARENT_FAILED_TYPE",
-    "STEP_CANCEL_GRACE_SECONDS",
     "CoverageShortfall",
     "DetachedDriver",
     "PipelineRun",
@@ -144,17 +144,6 @@ __all__ = [
 
 MOSAIC_COMMAND: Final[tuple[str, ...]] = (sys.executable, "-m", "mosaic")
 """The command that starts mosaic in this interpreter, for each step and driver."""
-
-STEP_CANCEL_GRACE_SECONDS: Final = 1800.0
-"""How long a step has to stop after its driver forwards SIGTERM, before SIGKILL.
-
-A feature step stops at its next cancel checkpoint, which ``run_feature`` reaches
-between entries. A training op stops cooperatively at the end of its epoch and
-kills its tool only after a grace of its own, so the driver plays the part a
-substrate plays for a queued run: its grace equals the termination grace a
-mosaic-queue pod is given by default and exceeds every in-step grace. A shorter
-one would kill the step while its tool, in a session of its own, kept writing.
-"""
 
 PARENT_FAILED_TYPE: Final = "ParentFailed"
 """The error ``type`` recorded on a step that a failed ancestor kept from running.

@@ -30,6 +30,7 @@ from mosaic.core.pipeline.cancel import (
 from mosaic.core.pipeline.error_envelope import error_envelope
 from mosaic.core.pipeline.graph import liveness as liveness_module
 from mosaic.core.pipeline.graph import (
+    STEP_CANCEL_GRACE_SECONDS,
     Request,
     driver_lease_path,
     driver_log_path,
@@ -379,6 +380,21 @@ def test_a_failed_request_whose_driver_runs_is_cancelled_through_its_driver(
     result = cancel_request(tracked, submitted.request_id)
 
     assert (result.outcome, result.driver_pid) == ("signalled", sleeper.pid)
+    assert sleeper.wait(timeout=10) == -signal.SIGTERM
+
+
+def test_a_cancel_through_a_driver_names_the_grace_after_which_a_step_is_killed(
+    tracked: Dataset, submitted: Request, sleeper: subprocess.Popen[bytes]
+) -> None:
+    _ = write_driver_lease(
+        tracked.base_dir, submitted.request_id, stale=False, pid=sleeper.pid
+    )
+
+    result = cancel_request(tracked, submitted.request_id)
+
+    assert result.outcome == "signalled"
+    minutes = int(STEP_CANCEL_GRACE_SECONDS // 60)
+    assert f"killed {minutes} minutes after" in result.message
     assert sleeper.wait(timeout=10) == -signal.SIGTERM
 
 

@@ -37,6 +37,9 @@ if TYPE_CHECKING:
         AppliedFit as AppliedFit,
         derive_applied_fit as derive_applied_fit,
     )
+    from .cancel_grace import (
+        STEP_CANCEL_GRACE_SECONDS as STEP_CANCEL_GRACE_SECONDS,
+    )
     from .catalog_search import (
         CatalogMatch as CatalogMatch,
         catalog_listing as catalog_listing,
@@ -252,7 +255,6 @@ if TYPE_CHECKING:
     from .run import (
         MOSAIC_COMMAND as MOSAIC_COMMAND,
         PARENT_FAILED_TYPE as PARENT_FAILED_TYPE,
-        STEP_CANCEL_GRACE_SECONDS as STEP_CANCEL_GRACE_SECONDS,
         DetachedDriver as DetachedDriver,
         PipelineRun as PipelineRun,
         RequestRun as RequestRun,
@@ -622,7 +624,7 @@ _MODULE_OF: Final[dict[str, str]] = {
     "request_verdict": ".rollup",
     "MOSAIC_COMMAND": ".run",
     "PARENT_FAILED_TYPE": ".run",
-    "STEP_CANCEL_GRACE_SECONDS": ".run",
+    "STEP_CANCEL_GRACE_SECONDS": ".cancel_grace",
     "DetachedDriver": ".run",
     "PipelineRun": ".run",
     "RequestRun": ".run",

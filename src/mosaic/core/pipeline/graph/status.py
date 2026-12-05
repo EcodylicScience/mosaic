@@ -253,6 +253,7 @@ class RunStatusWire(GraphModel):
     peak_rss_bytes: int
     min_available_bytes: int
     total_memory_bytes: int
+    epoch_metrics: dict[str, float]
     probe: bool
     outcome: AttemptOutcome
     terminal: bool
@@ -307,6 +308,9 @@ class StepStatusWire(GraphModel):
         min_available_bytes: The least memory the host had available when it
             measured, 0 before it reports.
         total_memory_bytes: The host's physical memory, 0 before it reports.
+        epoch_metrics: The metrics of the latest epoch it reported, empty before
+            one. An arhmm fit names its ``restart``, ``iteration``, ``n_iter`` and
+            ``log_likelihood`` there.
         liveness: Whether its process may still be running (:mod:`~.liveness`),
             ``None`` before it writes a run-log and for a bound step.
         gpu_card: The card its process was leased, ``<index>:<uuid>``, ``""``
@@ -342,6 +346,7 @@ class StepStatusWire(GraphModel):
     peak_rss_bytes: int = 0
     min_available_bytes: int = 0
     total_memory_bytes: int = 0
+    epoch_metrics: dict[str, float] = {}
     liveness: AttemptLiveness | None = None
     gpu_card: str = ""
     waiting_for_gpu: bool = False
@@ -1056,6 +1061,7 @@ def _step_status(
         peak_rss_bytes=attempt.peak_rss_bytes,
         min_available_bytes=attempt.min_available_bytes,
         total_memory_bytes=attempt.total_memory_bytes,
+        epoch_metrics=dict(attempt.epoch_metrics),
         liveness=step_liveness(attempt, now=now)
         if attempt.started and not attempt.bound
         else None,

@@ -248,7 +248,7 @@ extraction, and mosaic's side of the external Ultralytics and POLO environments.
   reads between epochs, and kills only after `TRAIN_CANCEL_GRACE_SECONDS`
   (`ops/train.py`). The grace must exceed one epoch and stay under the substrate's own
   kill timer. A local request driver is that substrate for `mosaic pipeline run`, and
-  `STEP_CANCEL_GRACE_SECONDS` (`core/pipeline/graph/run.py`) is its timer;
+  `STEP_CANCEL_GRACE_SECONDS` (`core/pipeline/graph/cancel_grace.py`) is its timer;
   `tests/tracking/ops/test_train_cancel_grace.py` pins the order. Every other tool, SLEAP and Lightning Pose
   training included, keeps the immediate kill of `run_supervised`.
 - The exchange directory is per attempt (`pose_training/ultralytics_train.py`):

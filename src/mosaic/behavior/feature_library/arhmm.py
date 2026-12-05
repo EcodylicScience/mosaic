@@ -26,6 +26,8 @@ from pydantic import Field
 from sklearn.decomposition import PCA
 
 from mosaic.core.pipeline.feature_levels import RelatesLevel
+from mosaic.core.pipeline.job import Cancelled, CancelToken
+from mosaic.core.pipeline.progress import ProgressCallback
 from mosaic.core.spaces import TRACK_SPACES, TrackSpace
 from mosaic.core.timebase import measure_time_axis, warn_if_irregular
 from mosaic.core.pipeline.column_contract import (
@@ -53,7 +55,7 @@ from mosaic.core.params import (
     Params,
 )
 
-from .arhmm_model import ARHMM, fit_numba, predict_numba
+from .arhmm_model import ARHMM, FitIteration, fit_numba, predict_numba
 from .helpers import (
     chosen_payload_columns,
     iter_series,
@@ -317,6 +319,10 @@ class ArHmmFeature:
         self.scope_dependent = self.params.model is None
         self.fits = self.params.model is None
 
+        # ``run_feature`` sets these on a feature that has them.
+        self.progress_callback: ProgressCallback | None = None
+        self.cancel_token: CancelToken | None = None
+
         self._model: ARHMM | None = None
         self._pca: PCA | None = None
         self._scaler_mean: np.ndarray | None = None
@@ -423,7 +429,10 @@ class ArHmmFeature:
                     tol=p.tol,
                     n_restarts=p.n_restarts,
                     random_state=p.random_state,
+                    on_iteration=self._on_iteration,
                 )
+            except Cancelled:
+                raise
             except Exception as exc:  # noqa: BLE001 - any numba failure → numpy
                 log.warning(
                     "[arhmm] numba backend failed (%s); falling back to numpy.",
@@ -439,7 +448,7 @@ class ArHmmFeature:
                 tol=p.tol,
                 n_restarts=p.n_restarts,
                 random_state=p.random_state,
-            ).fit(sequences)
+            ).fit(sequences, on_iteration=self._on_iteration)
 
         # Prune unused states
         if p.prune_threshold > 0:
@@ -447,6 +456,27 @@ class ArHmmFeature:
 
         n_states = self._model.n_states
         print(f"[arhmm] Fit complete: {n_states} active states.", file=sys.stderr)
+
+    def _on_iteration(self, iteration: FitIteration) -> None:
+        """Stop a cancelled fit, and report the iteration that just ran.
+
+        The progress pair counts iterations over every restart, so a restart
+        that converges early leaves the pair short of its total. The metrics
+        name the restart, the iteration, ``n_iter`` and the log likelihood.
+        """
+        if self.cancel_token is not None:
+            self.cancel_token.raise_if_cancelled()
+        if self.progress_callback is not None:
+            self.progress_callback.on_epoch_end(
+                iteration.restart * iteration.n_iter + iteration.iteration,
+                iteration.n_restarts * iteration.n_iter,
+                {
+                    "restart": float(iteration.restart),
+                    "iteration": float(iteration.iteration),
+                    "n_iter": float(iteration.n_iter),
+                    "log_likelihood": iteration.log_likelihood,
+                },
+            )
 
     def apply(self, df: pd.DataFrame) -> pd.DataFrame:
         if self._model is None or self._feature_columns is None:

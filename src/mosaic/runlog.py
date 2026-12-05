@@ -151,6 +151,10 @@ class RunLogSnapshot(TypedDict):
     ``run_id`` / ``target`` / the timestamps are empty strings until the job emits
     them; ``progress_done`` / ``progress_total`` / ``pid`` are zero until reported.
 
+    ``epoch_metrics`` holds the metrics of the latest ``epoch`` event, empty until
+    one is written. A fit that reports its restart, iteration and log likelihood
+    there lets a reader see that the fit still moves.
+
     ``entries_failed`` counts the entities that raised while the attempt carried
     on. A non-zero count on an otherwise ``finished`` run is the partial outcome:
     the run did what it could and lost the rest. Consumers index this TypedDict
@@ -279,6 +283,7 @@ class RunLogSnapshot(TypedDict):
     peak_rss_bytes: int
     min_available_bytes: int
     total_memory_bytes: int
+    epoch_metrics: dict[str, float]
     probe: bool
 
 
@@ -1669,6 +1674,7 @@ def fold_run_records(
         "peak_rss_bytes": 0,
         "min_available_bytes": 0,
         "total_memory_bytes": 0,
+        "epoch_metrics": {},
         "probe": False,
     }
     if not records:
@@ -1710,6 +1716,7 @@ def fold_run_records(
             snap["progress_total"] = _count_or(
                 rec, "total_epochs", snap["progress_total"]
             )
+            snap["epoch_metrics"] = _record_metrics(rec)
         elif ev == "entry_error":
             snap["entries_failed"] += 1
         elif ev == "frame_axis_mismatch":
@@ -1771,6 +1778,7 @@ def _reset_for_start(snap: RunLogSnapshot) -> None:
     snap["cache_hit"] = False
     snap["tracks_variant"] = ""
     snap["phase"] = ""
+    snap["epoch_metrics"] = {}
     snap["workers"] = 0
     snap["parallel_mode"] = ""
     snap["peak_rss_bytes"] = 0

@@ -39,6 +39,7 @@ from mosaic.runlog import (
 )
 
 from .error_kind import ClassifiedError, ErrorKind
+from .graph.cancel_grace import STEP_CANCEL_GRACE_SECONDS
 from .graph.driver_lease import lease_is_live, lease_step_may_run, read_driver_lease
 from .graph.liveness import is_local, snapshot_liveness, step_liveness
 from .graph.rollup import RequestStatus, request_rollup
@@ -393,6 +394,7 @@ def cancel_request(
         and process_running_since(lease.pid, lease.started_at)
         and _send_sigterm(lease.pid, execution_id="")
     ):
+        grace_minutes = STEP_CANCEL_GRACE_SECONDS / 60
         return RequestCancel(
             request_id=request_id,
             outcome="signalled",
@@ -400,7 +402,9 @@ def cancel_request(
             driver_pid=lease.pid,
             steps=(),
             message=(
-                f"sent SIGTERM to pid {lease.pid}, the driver of request {request_id}."
+                f"sent SIGTERM to pid {lease.pid}, the driver of request {request_id}. "
+                f"A step that has not stopped is killed {grace_minutes:g} minutes "
+                "after the signal."
             ),
         )
     for attempt in rollup.steps:

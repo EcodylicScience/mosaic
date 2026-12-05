@@ -167,6 +167,37 @@ def test_a_request_reports_each_step_with_its_outcome(tmp_path: Path) -> None:
     )
 
 
+def test_a_step_reports_the_metrics_of_the_latest_epoch(tmp_path: Path) -> None:
+    with _log(tmp_path, "E1") as log:
+        log.started(kind="feature", target="arhmm")
+        log.on_epoch_end(0, 8, {"restart": 0.0, "log_likelihood": -90.0})
+        log.on_epoch_end(1, 8, {"restart": 0.0, "log_likelihood": -80.0})
+
+    report = request_status_wire(tmp_path, _request(arhmm="E1", other="E2"))
+    attempt = run_status_wire(tmp_path, "E1")
+
+    arhmm, other = report.steps
+    assert arhmm.epoch_metrics == {"restart": 0.0, "log_likelihood": -80.0}
+    assert other.epoch_metrics == {}
+    assert attempt is not None
+    assert attempt.epoch_metrics == arhmm.epoch_metrics
+
+
+def test_a_resumed_attempt_forgets_the_epoch_metrics_of_its_earlier_process(
+    tmp_path: Path,
+) -> None:
+    with _log(tmp_path, "E1") as log:
+        log.started(kind="feature", target="arhmm")
+        log.on_epoch_end(0, 8, {"log_likelihood": -90.0})
+    with _log(tmp_path, "E1") as log:
+        log.started(kind="feature", target="arhmm")
+
+    attempt = run_status_wire(tmp_path, "E1")
+
+    assert attempt is not None
+    assert attempt.epoch_metrics == {}
+
+
 def test_a_step_reports_its_workers_and_the_memory_it_has_used(tmp_path: Path) -> None:
     gib = 1024**3
     with _log(tmp_path, "E1") as log:

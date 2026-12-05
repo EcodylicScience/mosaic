@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 import math
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -23,6 +24,32 @@ log = logging.getLogger(__name__)
 
 # Tiny constant added to covariance diagonals for numerical stability.
 _REG = 1e-6
+
+
+@dataclass(frozen=True)
+class FitIteration:
+    """Where an EM fit stands after the E-step of one iteration.
+
+    Attributes:
+        restart: Zero-based index of the restart.
+        iteration: Zero-based index of the iteration within the restart.
+        n_restarts: Restarts in the fit.
+        n_iter: Most iterations a restart runs.
+        log_likelihood: Total log likelihood of the E-step.
+    """
+
+    restart: int
+    iteration: int
+    n_restarts: int
+    n_iter: int
+    log_likelihood: float
+
+
+IterationCallback = Callable[[FitIteration], None]
+"""Called once per EM iteration, after its E-step.
+
+An exception it raises ends the fit and reaches the caller of ``fit``.
+"""
 
 
 # ---------------------------------------------------------------------------
@@ -83,13 +110,20 @@ class ARHMM:
     # Public API
     # ---------------------------------------------------------------
 
-    def fit(self, sequences: list[np.ndarray]) -> ARHMM:
+    def fit(
+        self,
+        sequences: list[np.ndarray],
+        *,
+        on_iteration: IterationCallback | None = None,
+    ) -> ARHMM:
         """Fit the AR-HMM via EM on *sequences*.
 
         Parameters
         ----------
         sequences : list of ndarray, each shape (T_i, D)
             Feature matrices for each sequence.
+        on_iteration : callable, optional
+            Called with a :class:`FitIteration` after each E-step.
 
         Returns
         -------
@@ -134,6 +168,12 @@ class ARHMM:
                     K,
                     D,
                 )
+                if on_iteration is not None:
+                    on_iteration(
+                        FitIteration(
+                            restart, it, self.n_restarts, self.n_iter, total_ll
+                        )
+                    )
 
                 # Convergence check
                 rel_change = abs(total_ll - prev_ll) / max(abs(prev_ll), 1.0)
@@ -993,6 +1033,7 @@ def fit_numba(
     tol: float = 1e-4,
     n_restarts: int = 1,
     random_state: int | None = None,
+    on_iteration: IterationCallback | None = None,
 ) -> ARHMM:
     """Fit an :class:`ARHMM` via EM using the numba backend.
 
@@ -1000,6 +1041,8 @@ def fit_numba(
     but the per-timestep recurrences run in compiled code.  Returns a populated
     numpy :class:`ARHMM` whose ``Q_cho_`` scipy factors are rebuilt at the end,
     so the result serializes identically to a numpy-fitted model.
+
+    *on_iteration* is called with a :class:`FitIteration` after each E-step.
     """
     if not sequences:
         msg = "No sequences provided for fitting."
@@ -1046,6 +1089,10 @@ def fit_numba(
             total_ll, suff = _e_step_all_nb(
                 x_ins, x_outs, A, L, logdet, log_trans, log_start, kc, D, dim_in
             )
+            if on_iteration is not None:
+                on_iteration(
+                    FitIteration(restart, it, n_restarts, n_iter, float(total_ll))
+                )
             rel_change = abs(total_ll - prev_ll) / max(abs(prev_ll), 1.0)
             if it > 0 and rel_change < tol:
                 log.info(

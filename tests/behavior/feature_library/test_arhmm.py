@@ -28,12 +28,16 @@ from mosaic.core.pipeline.graph import (
     resolved_levels,
 )
 from mosaic.core.dataset import Dataset
+from mosaic.core.pipeline.graph import Request, StepStatusWire, request_status_wire
+from mosaic.core.pipeline.job import Cancelled, CancelToken
 from mosaic.core.pipeline.loading import load_entry_data
+from mosaic.core.pipeline.progress import NullProgressCallback
 from mosaic.core.pipeline.run import compute_run_id, run_feature
 from mosaic.core.pipeline._utils import ResolvedScope
 from mosaic.core.pipeline.types import InputStream, ParquetLoadSpec, Result
 from mosaic.core.scope import Scope
 from mosaic.core.timebase import collect_irregular_notices
+from mosaic.runlog import read_runs, run_log_dir
 from tests.helpers import (
     add_tracks_variant,
     make_dataset,
@@ -872,3 +876,209 @@ class TestApplyMode:
         assert sorted(fitted_out) == ["s1", "s2"]
         assert "s3" in applied_out and len(applied_out["s3"]) == len(fitted_out["s1"])
         pd.testing.assert_frame_equal(applied_out["s1"], fitted_out["s1"])
+
+
+class _IterationRecorder(NullProgressCallback):
+    """Keeps each epoch an arhmm fit reports, and cancels *token* after *cancel_after*."""
+
+    def __init__(
+        self, token: CancelToken | None = None, cancel_after: int | None = None
+    ) -> None:
+        self.epochs: list[tuple[int, int, dict[str, float]]] = []
+        self._token = token
+        self._cancel_after = cancel_after
+
+    def on_epoch_end(
+        self, epoch: int, total_epochs: int, metrics: dict[str, float]
+    ) -> None:
+        self.epochs.append((epoch, total_epochs, metrics))
+        if (
+            self._token is not None
+            and self._cancel_after is not None
+            and len(self.epochs) == self._cancel_after
+        ):
+            self._token.cancel()
+
+
+class TestFitReporting:
+    """An iteration reports where the fit is, and a cancel stops it at the next."""
+
+    N_ITER = 6
+    N_RESTARTS = 2
+
+    @staticmethod
+    def _feature(backend: str) -> ArHmmFeature:
+        return _make_feature(
+            backend,
+            n_states=3,
+            n_iter=TestFitReporting.N_ITER,
+            n_restarts=TestFitReporting.N_RESTARTS,
+            tol=1e-12,
+        )
+
+    def test_the_feature_can_take_progress_and_cancel_from_the_engine(self) -> None:
+        feature = self._feature("numba")
+
+        assert hasattr(feature, "progress_callback")
+        assert hasattr(feature, "cancel_token")
+
+    @pytest.mark.parametrize("backend", ["numba", "numpy"])
+    def test_each_iteration_reports_its_restart_iteration_and_log_likelihood(
+        self, backend: str
+    ) -> None:
+        feature = self._feature(backend)
+        recorder = _IterationRecorder()
+        feature.progress_callback = recorder
+
+        _ = _fit(feature, [_make_sequence_df("s1", n=120, seed=1)])
+
+        epochs = [epoch for epoch, _, _ in recorder.epochs]
+        assert epochs
+        assert epochs[0] == 0
+        assert len(set(epochs)) == len(epochs)
+        assert epochs == sorted(epochs)
+        assert {total for _, total, _ in recorder.epochs} == {
+            self.N_ITER * self.N_RESTARTS
+        }
+        for epoch, _, metrics in recorder.epochs:
+            assert metrics["restart"] == epoch // self.N_ITER
+            assert metrics["iteration"] == epoch % self.N_ITER
+            assert metrics["n_iter"] == self.N_ITER
+            assert np.isfinite(metrics["log_likelihood"])
+        assert {metrics["restart"] for _, _, metrics in recorder.epochs} == {0, 1}
+
+    @pytest.mark.parametrize("backend", ["numba", "numpy"])
+    def test_a_cancel_from_the_callback_stops_the_fit_at_the_next_iteration(
+        self, backend: str
+    ) -> None:
+        feature = self._feature(backend)
+        token = CancelToken()
+        recorder = _IterationRecorder(token, cancel_after=2)
+        feature.progress_callback = recorder
+        feature.cancel_token = token
+
+        with pytest.raises(Cancelled):
+            _ = _fit(feature, [_make_sequence_df("s1", n=120, seed=1)])
+
+        assert len(recorder.epochs) == 2
+        with pytest.raises(RuntimeError, match="not fitted"):
+            _ = feature.apply(_make_sequence_df("s1", n=120, seed=1))
+
+    def test_a_token_cancelled_before_the_fit_stops_it_at_the_first_iteration_and_reports_none(
+        self,
+    ) -> None:
+        feature = self._feature("numba")
+        token = CancelToken()
+        token.cancel()
+        recorder = _IterationRecorder()
+        feature.progress_callback = recorder
+        feature.cancel_token = token
+
+        with pytest.raises(Cancelled):
+            _ = _fit(feature, [_make_sequence_df("s1", n=120, seed=1)])
+
+        assert recorder.epochs == []
+
+    @pytest.mark.parametrize("backend", ["numba", "numpy"])
+    def test_reporting_leaves_the_fitted_model_unchanged(self, backend: str) -> None:
+        df = _make_sequence_df("s1", n=120, seed=1)
+        plain = _fit(self._feature(backend), [df])
+        watched = self._feature(backend)
+        watched.progress_callback = _IterationRecorder()
+        watched.cancel_token = CancelToken()
+        _ = _fit(watched, [df])
+
+        pd.testing.assert_frame_equal(plain.apply(df), watched.apply(df))
+
+    def test_the_version_and_run_id_are_those_of_a_feature_that_reports_nothing(
+        self,
+    ) -> None:
+        feature = self._feature("numba")
+        before = feature.params.identity_dump()
+        feature.progress_callback = _IterationRecorder()
+        feature.cancel_token = CancelToken()
+
+        assert feature.version == "0.4"
+        assert feature.params.identity_dump() == before
+
+    def test_a_run_cancelled_in_its_fit_is_recorded_cancelled(
+        self, tmp_path: Path
+    ) -> None:
+        ds = make_dataset(tmp_path / "dataset")
+        add_tracks_variant(ds, "convert-test.0.1-aaaaaaaaaa", "s1", "s2", n_rows=60)
+        speeds = run_feature(ds, SpeedAngvel())
+        token = CancelToken()
+        recorder = _IterationRecorder(token, cancel_after=1)
+        feature = ArHmmFeature(
+            inputs=ArHmmFeature.Inputs((speeds,)),
+            params={"n_states": 3, "n_iter": 5, "n_restarts": 2, "backend": "numba"},
+        )
+
+        with pytest.raises(Cancelled):
+            _ = run_feature(ds, feature, cancel_token=token, progress_callback=recorder)
+
+        statuses = [
+            run["status"]
+            for run in read_runs(run_log_dir(ds.base_dir))
+            if run["target"].startswith(feature.name)
+        ]
+        assert statuses == ["cancelled"]
+        assert len(recorder.epochs) == 1
+
+
+class _StatusReader(CancelToken):
+    """A token that reads the request status of a step at each checkpoint.
+
+    A fit reads its token before it reports an iteration, so each read sees the
+    run-log as the earlier iterations left it.
+    """
+
+    def __init__(self, base_dir: Path, request: Request) -> None:
+        super().__init__()
+        self._base_dir = base_dir
+        self._request = request
+        self.reads: list[StepStatusWire] = []
+
+    def raise_if_cancelled(self) -> None:
+        self.reads.extend(request_status_wire(self._base_dir, self._request).steps)
+        super().raise_if_cancelled()
+
+
+def test_a_step_in_its_fit_phase_shows_its_restart_iteration_and_log_likelihood(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(tmp_path / "dataset")
+    add_tracks_variant(ds, "convert-test.0.1-aaaaaaaaaa", "s1", "s2", n_rows=60)
+    speeds = run_feature(ds, SpeedAngvel())
+    n_iter, n_restarts = 5, 2
+    feature = ArHmmFeature(
+        inputs=ArHmmFeature.Inputs((speeds,)),
+        params={
+            "n_states": 3,
+            "n_iter": n_iter,
+            "n_restarts": n_restarts,
+            "tol": 1e-12,
+            "backend": "numba",
+        },
+    )
+    request = Request(
+        request_id="R1", recipe_digest="d" * 64, step_executions={"arhmm": "E1"}
+    )
+    reader = _StatusReader(ds.base_dir, request)
+
+    _ = run_feature(ds, feature, execution_id="E1", cancel_token=reader)
+
+    seen = [
+        step.epoch_metrics
+        for step in reader.reads
+        if (step.status, step.phase) == ("running", "fit") and step.epoch_metrics
+    ]
+    assert seen
+    for metrics in seen:
+        assert set(metrics) == {"restart", "iteration", "n_iter", "log_likelihood"}
+        assert metrics["n_iter"] == n_iter
+        assert np.isfinite(metrics["log_likelihood"])
+    assert {metrics["restart"] for metrics in seen} == {0.0, 1.0}
+    last = request_status_wire(ds.base_dir, request).steps[0]
+    assert last.epoch_metrics["restart"] == n_restarts - 1
+    assert last.epoch_metrics["iteration"] == n_iter - 1

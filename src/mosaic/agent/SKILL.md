@@ -1485,6 +1485,10 @@ project directory, or `mosaic agent install --desktop` for Claude Desktop
   halve `workers` or use `thread`, then submit the recipe again. Written entries are
   kept, because the worker count is not part of a run's identity. Do not retry at the
   same setting.
+- Watch a long fit: `get_request_status` reports each step's `epoch_metrics`, the metrics
+  of the latest epoch it reported. An `arhmm` fit names its `restart`, `iteration`,
+  `n_iter` and `log_likelihood` there, so a log likelihood that stops moving shows a
+  fit that has converged.
 - `EntryOverMemoryLimit` depends on the entry and the memory limit, not on the worker
   count, so fewer workers fail the same way. Run the step again with a larger memory
   limit, or in thread mode when it ran in process mode, and tell the user which.

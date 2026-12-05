@@ -35,7 +35,7 @@ lease and recipe. Whatever polls it can poll it often.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 
 from mosaic.runlog import TERMINAL_STATUSES, read_run, run_log_dir
@@ -45,6 +45,7 @@ from .recipe_store import load_recipe, recipe_path
 from .topo import descendants_of
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
     from pathlib import Path
 
     from .model import Recipe, Request
@@ -107,6 +108,8 @@ class StepAttempt:
         min_available_bytes: The least memory the host had available when it
             measured, 0 before it reports.
         total_memory_bytes: The host's physical memory, 0 before it reports.
+        epoch_metrics: The metrics of the latest epoch it reported, empty before
+            one.
         bound: Whether the request binds the step to a run, so that it has no
             attempt and is that run (:func:`bound_attempt`).
     """
@@ -137,6 +140,7 @@ class StepAttempt:
     peak_rss_bytes: int = 0
     min_available_bytes: int = 0
     total_memory_bytes: int = 0
+    epoch_metrics: Mapping[str, float] = field(default_factory=dict[str, float])
     bound: bool = False
 
     @property
@@ -317,6 +321,7 @@ def _attempt(logs: Path, step_id: str, execution_id: str) -> StepAttempt:
         peak_rss_bytes=snapshot["peak_rss_bytes"],
         min_available_bytes=snapshot["min_available_bytes"],
         total_memory_bytes=snapshot["total_memory_bytes"],
+        epoch_metrics=snapshot["epoch_metrics"],
     )
 
 
