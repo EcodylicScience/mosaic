@@ -117,6 +117,59 @@ no converter version changes.
   column names of a CSV's first line. `zebrafish_3d_workflow_csv` reads its header
   through it, with the same refusals.
 
+## Unreleased: a stopped frame extraction is extracted again
+
+No identifier and no default table moves.
+
+- Fixed: a stopped, interrupted or killed `extract-frames` run no longer leaves frame
+  directories that every later run skips. A camera counts as done only when the frames
+  index holds its row, and the row is written as the camera finishes. Each camera's
+  frames are staged and renamed into place, and a stopped or failed run removes what it
+  wrote and did not index. A directory left without a row, including one from an
+  earlier run, is extracted again by the next run, also with `overwrite=True`.
+- Changed: each execution of an `extract-frames` run claims the cameras it extracts,
+  so split executions of one run go on side by side. An execution skips a camera that
+  another live execution holds. A killed run's cameras stay held until its attempt is
+  recorded as ended or its claim expires.
+
+## Unreleased: one CLAHE per interaction crop thread
+
+No identifier and no default table moves.
+
+- Fixed: `interaction-crop-pipeline` runs that computed several entries at once with
+  `use_clahe` wrote crops that differed from a serial run's, because the threads shared
+  one CLAHE object. This includes every run that asked for `--parallel-mode process`,
+  since this feature cannot run in worker processes and computes its entries in
+  threads. Each thread now has its own. Crop runs written with `use_clahe` and more than
+  one worker before this fix may hold wrong frames. The run's `params.json` shows
+  `use_clahe`, and the run log shows the worker count.
+  `mosaic run --feature interaction-crop-pipeline --overwrite` in one process
+  recomputes them.
+
+## Unreleased: arhmm time and progress, global-tsne threads, unresolved models
+
+`arhmm` is at version `0.4` and `global-tsne` at version `0.6`, so each of their run
+ids moves. Every run id downstream of a `global-tsne` run moves with it.
+
+- Changed: `arhmm` (version `0.4`) warns once per entry when a fit or apply reads an
+  input whose time axis is uneven after `downsample_rate` (a `time_irregular` event,
+  counted by `mosaic status`). Its output keeps the input's `time` column, so
+  `label-statistics` and other consumers of `time` plan over an `arhmm` step alone.
+- Added: each `arhmm` fit iteration reports its restart, iteration, `n_iter` and log
+  likelihood through the progress callback, in both backends, and a cancel stops the
+  fit at the next iteration instead of after it returns. A run-log snapshot keeps the
+  metrics of the latest epoch event, and a step attempt, a request's step status and
+  the run status carry them as `epoch_metrics`. The message of a cancel that signalled
+  a request driver names the 30 minutes after which a step is killed.
+- Changed: `global-tsne` (version `0.6`) leaves `n_jobs` out of its run id, and
+  `n_jobs` sets only the optimization and mapping threads. The Annoy neighbor search
+  builds with a fixed thread count, so a fit no longer depends on `n_jobs`.
+- Fixed: `global-kmeans`, `global-scaler`, `global-ward`, `global-tsne`, `xgboost` and
+  `lightning-action` given a `model` that resolves to no file raise a
+  `FileNotFoundError` naming the feature, the referenced run id and the pattern, in
+  place of failing on missing templates (and, for `xgboost` and `lightning-action`, a
+  fit-time `RuntimeError`).
+
 ## 0.28.0: run tables, Tracktor rows and carried columns, and the idTracker MATLAB and 3D workflow HDF5 formats
 
 ### The 3D workflow's HDF5
