@@ -21,6 +21,7 @@ from tests.helpers import (
     add_tracks_variant,
     copy_of,
     extract_entry_camera,
+    is_third_party_source,
     make_dataset,
     register_trained_model,
 )
@@ -72,7 +73,8 @@ def test_one_function_registers_every_tracking_kind() -> None:
     registering = {
         ".".join(source.relative_to(package.parent.parent).with_suffix("").parts): kinds
         for source in sorted(package.rglob("*.py"))
-        if (kinds := _registered_kinds(source))
+        if not is_third_party_source(source, package)
+        and (kinds := _registered_kinds(source))
     }
 
     assert set(registering) == {"mosaic.tracking.inventory"}

@@ -29,6 +29,7 @@ from tests.helpers import (
     MediaClip,
     MockDataset,
     add_track_sequences,
+    is_third_party_source,
     make_dataset,
     source_tree,
     write_media_index,
@@ -404,6 +405,8 @@ def test_only_the_recording_rule_reads_the_continuous_declaration() -> None:
     package = Path(mosaic.__file__).parent
     stray: list[str] = []
     for path in sorted(package.rglob("*.py")):
+        if is_third_party_source(path, package):
+            continue
         relative = path.relative_to(package).as_posix()
         allowed = _DECLARATION_READERS.get(relative, frozenset())
         if allowed is None:

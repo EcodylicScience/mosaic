@@ -30,7 +30,7 @@ from mosaic.agent.desktop import (
     path_checked_tools,
 )
 from mosaic.core.json_value import JsonValue
-from tests.helpers import SOURCE_ROOT, source_tree
+from tests.helpers import SOURCE_ROOT, is_third_party_source, source_tree
 
 SKIPPED_ENVS: Final = frozenset(
     {
@@ -429,7 +429,10 @@ def test_the_checked_tools_are_the_declared_envs_less_the_skipped() -> None:
     declared: dict[str, str] = {}
     for path in sorted(SOURCE_ROOT.rglob("*.py")):
         relative = path.relative_to(SOURCE_ROOT)
-        if ".venv" in relative.parts or "external" in relative.parts[-2:-1]:
+        if (
+            is_third_party_source(path, SOURCE_ROOT)
+            or "external" in relative.parts[-2:-1]
+        ):
             continue
         for node in ast.walk(source_tree(path)):
             if not isinstance(node, ast.Assign | ast.AnnAssign):
