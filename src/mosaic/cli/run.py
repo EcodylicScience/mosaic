@@ -143,8 +143,10 @@ def run_command(
         typer.Option(
             "--labels-run-id",
             help=(
-                "Which labels variant to read, e.g. 'trex.0.1-abc123def0'. "
-                "Feature runs only; needed when one sequence has two recipes."
+                "Which labels variant to read, e.g. "
+                "'convert-labels-boris_aggregated_csv.0.2-abc123def0'. "
+                "Feature runs only; needed when one sequence has two labeled "
+                "variants of a kind."
             ),
         ),
     ] = None,
@@ -268,8 +270,9 @@ def run_command(
         )
     if graph_request is not None and labels_run_id is not None:
         fail(
-            "--labels-run-id is not supported with --graph-request. A step's "
-            "labels are chosen in the recipe, in the step's inputs."
+            "--labels-run-id is not supported with --graph-request. A request "
+            "records its labels variants when it is submitted. Name them with "
+            "'mosaic pipeline submit --labels-run-id KIND=VARIANT'."
         )
 
     from mosaic.core.pipeline._utils import new_execution_id

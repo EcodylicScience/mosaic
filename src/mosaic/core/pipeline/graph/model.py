@@ -665,6 +665,16 @@ class Request(GraphModel):
     reads in an older mosaic.
     """
 
+    labels_run_ids: dict[str, str] = Field(default_factory=dict)
+    """The labels variant that each feature step reading a label kind reads, by kind.
+
+    A step whose params read the kind, and that names no variant through a labels
+    reference, reads the variant named here, as ``mosaic run --feature`` does
+    with ``--labels-run-id``. A kind left out leaves each entry's one variant to
+    the step, which refuses an entry of two. Left out of the request file when
+    empty, so a request without one reads in an older mosaic.
+    """
+
     tag_revision: LabelRevisionRef | None = None
     """The revision of the tag table that each step reading it reads, or ``None``.
 
@@ -746,6 +756,18 @@ class Request(GraphModel):
                 "tracks_run_id names no variant; leave it unset to read each "
                 "entry's one variant"
             )
+        return self
+
+    @model_validator(mode="after")
+    def _labels_variants_are_named(self) -> Self:
+        for kind, variant in self.labels_run_ids.items():
+            if not kind.strip():
+                raise ValueError("labels_run_ids names a variant under an empty kind")
+            if not variant.strip():
+                raise ValueError(
+                    f"labels_run_ids[{kind!r}] names no variant; leave the kind out "
+                    f"to read each entry's one variant"
+                )
         return self
 
     @model_validator(mode="after")

@@ -1296,7 +1296,7 @@ def test_run_graph_request_refuses_tracks_run_id(tracked: Dataset) -> None:
 
 
 def test_run_graph_request_refuses_labels_run_id(tracked: Dataset) -> None:
-    """A step's labels are chosen in the recipe, so the flag is refused."""
+    """A request records its labels variants at submit, so the flag is refused."""
     request = submit_request(tracked, Recipe.model_validate(_chain())).request
     result = runner.invoke(
         app,
@@ -1316,7 +1316,29 @@ def test_run_graph_request_refuses_labels_run_id(tracked: Dataset) -> None:
     assert result.exit_code == 1
     assert "--labels-run-id" in result.output
     assert "--graph-request" in result.output
-    assert "recipe" in result.output
+    assert "mosaic pipeline submit --labels-run-id" in result.output
+
+
+def test_run_graph_request_refuses_labels_run_id_before_loading_the_request(
+    tracked: Dataset,
+) -> None:
+    result = runner.invoke(
+        app,
+        [
+            "run",
+            "--manifest",
+            str(tracked.manifest_path),
+            "--graph-request",
+            "01HZZZZZZZZZZZZZZZZZZZZZZZ",
+            "--step",
+            "speed",
+            "--labels-run-id",
+            "labels.0.1-abc123def0",
+        ],
+    )
+
+    assert result.exit_code == 1
+    assert "mosaic pipeline submit --labels-run-id" in result.output
 
 
 # --- what an op step hands its op --------------------------------------------

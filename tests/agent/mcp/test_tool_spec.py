@@ -121,6 +121,16 @@ def test_manage_dataset_input_schema_stays_under_the_budget() -> None:
     assert MAX_SCHEMA_BYTES - size >= SCHEMA_HEADROOM_BYTES, size
 
 
+@pytest.mark.parametrize("tool", ["plan_recipe", "submit_pipeline"])
+def test_a_plan_and_a_submission_take_a_labels_variant_for_each_kind(tool: str) -> None:
+    (spec,) = (spec for spec in TOOLS if spec.name == tool)
+
+    field = spec.input_model.model_fields["labels_run_ids"]
+
+    assert field.annotation == dict[str, str] | None
+    assert field.default is None
+
+
 def test_building_a_local_backend_loads_neither_an_sdk_nor_the_analysis_stack() -> None:
     statement = (
         "from mosaic.agent.mcp.local import LocalBackend\n"

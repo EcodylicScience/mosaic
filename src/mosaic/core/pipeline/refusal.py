@@ -94,7 +94,9 @@ before any entry runs. ``gpu_card_not_leased`` is a step that was leased one GPU
 card and whose ``device`` names another, or several; a leased step sees one card,
 which index ``0`` names. ``variant_ambiguous`` is a request whose feature step
 reads the tracks with neither a ``tracks`` reference nor the request's
-``tracks_run_id``, over a dataset where an entry holds two variants. The
+``tracks_run_id``, over a dataset where an entry holds two variants, or whose
+feature step reads the labels of a kind with no variant in the request's
+``labels_run_ids`` while an entry holds two labeled variants of it. The
 ``pin_`` reasons refuse a ``Request.pins`` entry: a key naming no feature step
 of the recipe (``pin_unknown_step``), a step that does not fit over its scope
 (``pin_not_fitted``), and a run its storage's index lacks

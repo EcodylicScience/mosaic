@@ -81,6 +81,7 @@ from .plan import (
 from .step_preflight import (
     RecipeRefusedAtStep,
     StepRefused,
+    labels_variant_refusal,
     preflight,
     refuse_mixed_schemas,
 )
@@ -838,13 +839,19 @@ def _plan(
     the graph writes the tracks that a later step reads, and a problem found then
     belongs to the step it names.
 
+    A step that reads the labels of a kind with no variant named, while an entry
+    holds two, refuses with ``variant_ambiguous``, also when the second variant
+    was written after the submission. A step that reads no labels is not
+    refused for it.
+
     A step that would read tracks in a space it does not compute in refuses
     with ``schema_family_mismatch``, the reason a submission gives, also when
     those tracks were written after the submission.
 
     Raises:
-        StepRefused: This step would read tracks in a space it does not compute
-            in (``schema_family_mismatch``).
+        StepRefused: This step reads labels that it cannot choose between
+            (``variant_ambiguous``), or would read tracks in a space it does not
+            compute in (``schema_family_mismatch``).
         RecipeRefusedAtStep: The dataset refuses this step otherwise.
     """
     plan = plan_pipeline(
@@ -858,6 +865,9 @@ def _plan(
         refuse=False,
         ignore_unavailable=True,
     )
+    ambiguous = plan.ambiguous_labels.get(step_id)
+    if ambiguous is not None:
+        raise labels_variant_refusal(step_id, ambiguous) from ambiguous
     refusal = plan.track_space_refusals.get(step_id)
     if refusal is not None:
         raise StepRefused(

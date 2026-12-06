@@ -252,6 +252,7 @@ def plan_with_cleanup(
     retire: Iterable[str] = (),
     bind: Mapping[str, BoundRef] | None = None,
     tracks_run_id: str | None = None,
+    labels_run_ids: Mapping[str, str] | None = None,
     tag_revision: LabelRevisionRef | None = None,
     pins: Mapping[str, str] | None = None,
     refit: Iterable[str] | None = None,
@@ -283,6 +284,7 @@ def plan_with_cleanup(
             It needs *cleanup*, and it belongs to this plan alone.
         bind: As for :func:`~.plan.plan_pipeline`.
         tracks_run_id: As for :func:`~.plan.plan_pipeline`.
+        labels_run_ids: As for :func:`~.plan.plan_pipeline`.
         tag_revision: As for :func:`~.plan.plan_pipeline`.
         pins: As for :func:`~.plan.plan_pipeline`.
         refit: As for :func:`~.plan.plan_pipeline`.
@@ -319,6 +321,7 @@ def plan_with_cleanup(
         step_scopes=step_scopes,
         bind=bind,
         tracks_run_id=tracks_run_id,
+        labels_run_ids=labels_run_ids,
         tag_revision=tag_revision,
         pins=pins,
         refit=refit,

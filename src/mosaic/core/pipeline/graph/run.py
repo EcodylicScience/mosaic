@@ -229,6 +229,7 @@ def run_pipeline(
     step_scopes: Mapping[str, Scope] | None = None,
     parallel: ParallelSettings | None = None,
     tracks_run_id: str | None = None,
+    labels_run_ids: Mapping[str, str] | None = None,
     tag_revision: LabelRevisionRef | None = None,
     pins: Mapping[str, str] | None = None,
     applies_request_id: str | None = None,
@@ -291,6 +292,10 @@ def run_pipeline(
         tracks_run_id: The tracks variant that each feature step reading the
             tracks without a ``tracks`` reference reads. Recorded on the
             request that is submitted, and ignored when *request* is given.
+        labels_run_ids: The labels variant that each feature step reading a
+            label kind reads, keyed by kind, as for
+            :func:`~.request.submit_request`. Recorded on the request that is
+            submitted, and ignored when *request* is given.
         tag_revision: The revision of the tag table that each step reading it
             reads, as for :func:`~.request.submit_request`. Recorded on the
             request that is submitted, and ignored when *request* is given.
@@ -337,6 +342,7 @@ def run_pipeline(
                 catalog=catalog,
                 step_scopes=step_scopes,
                 tracks_run_id=tracks_run_id,
+                labels_run_ids=labels_run_ids,
                 tag_revision=tag_revision,
                 pins=pins,
                 applies_request_id=applies_request_id,

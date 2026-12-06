@@ -66,6 +66,7 @@ if TYPE_CHECKING:
     from mosaic.core.json_value import JsonValue
     from mosaic.core.spaces import TrackSpace
 
+    from ..labels_index import AmbiguousLabelsVariant
     from .compatibility import DeclarationCatalog
     from .wire import Problem
 
@@ -74,6 +75,7 @@ __all__ = [
     "CoverageShortfall",
     "RecipeRefusedAtStep",
     "StepRefused",
+    "labels_variant_refusal",
     "preflight",
     "refuse_mixed_schemas",
     "track_space_refusals",
@@ -355,26 +357,80 @@ def _unpinned_readers(
     )
 
 
-def _variant_ambiguous(
-    step_id: str, readers: Sequence[str], ambiguous: AmbiguousTracksVariant
+def _variant_refusal(
+    step_id: str,
+    readers: Sequence[str],
+    noun: str,
+    entry: tuple[str, str],
+    variants: Sequence[str],
+    field: str,
+    flag: str,
+    reference: str,
+    detail: dict[str, JsonValue],
 ) -> StepRefused:
-    group, sequence = ambiguous.entry
-    listing = ", ".join(repr(variant) for variant in ambiguous.variants)
+    """The ``variant_ambiguous`` refusal of steps that read *noun* they cannot choose.
+
+    Names the entry that holds *variants*, the request *field* (and its CLI
+    *flag*) that names one, and the step *reference* that pins the read to the
+    step producing it. *detail* carries the entry, the variants and the steps.
+    """
+    group, sequence = entry
+    listing = ", ".join(repr(variant) for variant in variants)
     steps = ", ".join(repr(reader) for reader in readers)
     named = f"step {steps} reads" if len(readers) == 1 else f"steps {steps} read"
     return StepRefused(
         "variant_ambiguous",
         step_id,
-        f"{named} the tracks without naming a variant, and the "
-        f"dataset holds {len(ambiguous.variants)} of (group={group!r}, "
+        f"{named} the {noun} without naming a variant, and the "
+        f"dataset holds {len(variants)} of (group={group!r}, "
         f"sequence={sequence!r}): {listing}. Name one for the request with "
-        f"tracks_run_id (--tracks-run-id), or pin the step to the step that "
-        f'produces it with "tracks": {{"step": <id>}}.',
+        f"{field} ({flag}), or pin the step to the step that "
+        f"produces it with {reference}.",
         {
             "entry": [group, sequence],
-            "variants": list(ambiguous.variants),
+            **detail,
+            "variants": list(variants),
             "steps": list(readers),
         },
+    )
+
+
+def _variant_ambiguous(
+    step_id: str, readers: Sequence[str], ambiguous: AmbiguousTracksVariant
+) -> StepRefused:
+    return _variant_refusal(
+        step_id,
+        readers,
+        "tracks",
+        ambiguous.entry,
+        ambiguous.variants,
+        "tracks_run_id",
+        "--tracks-run-id",
+        '"tracks": {"step": <id>}',
+        {},
+    )
+
+
+def labels_variant_refusal(
+    step_id: str, ambiguous: AmbiguousLabelsVariant
+) -> StepRefused:
+    """The ``variant_ambiguous`` refusal of a step that reads labels it cannot choose.
+
+    Names the entry that holds two labeled variants of the kind, the variants,
+    and the two ways a request answers: ``labels_run_ids`` for the kind, or a
+    ``labels`` reference to the ``convert-labels`` step that writes the variant.
+    """
+    kind = ambiguous.kind or "<kind>"
+    return _variant_refusal(
+        step_id,
+        [step_id],
+        f"{kind!r} labels",
+        ambiguous.entry,
+        ambiguous.variants,
+        "labels_run_ids",
+        f"--labels-run-id {kind}=<variant>",
+        '"labels": {"step": <id>}',
+        {"kind": ambiguous.kind},
     )
 
 

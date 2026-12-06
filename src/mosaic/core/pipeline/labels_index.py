@@ -82,6 +82,7 @@ __all__ = [
     "LABELS_INDEX_COLUMNS",
     "LABELS_INDEX_PATH_COLUMNS",
     "LABELS_ROWS_PATH_COLUMNS",
+    "AmbiguousLabelsVariant",
     "LabelSourceState",
     "LabelsIndexRow",
     "LabelsRowDraft",
@@ -108,6 +109,22 @@ __all__ = [
     "write_labels_row",
     "write_labels_rows",
 ]
+
+
+class AmbiguousLabelsVariant(ValueError):
+    """One entry holds two labeled variants of a kind, and the caller named neither.
+
+    Attributes:
+        entry: The ``(group, sequence)`` with no single answer.
+        variants: Its variants, sorted.
+        kind: The label kind read, or ``""`` when the reader did not say.
+    """
+
+    def __init__(self, entry: Entry, variants: Sequence[str], kind: str = "") -> None:
+        self.entry: Entry = entry
+        self.variants: tuple[str, ...] = tuple(variants)
+        self.kind: str = kind
+        super().__init__(_ambiguous_label_variant_message(entry, list(variants)))
 
 
 @dataclass(frozen=True, slots=True)
@@ -412,7 +429,7 @@ def readable_label_kinds(ds: Dataset) -> list[str]:
 
 
 def select_label_variant_rows(
-    df: pd.DataFrame, run_id: str | None = None
+    df: pd.DataFrame, run_id: str | None = None, *, kind: str = ""
 ) -> pd.DataFrame:
     """Reduce a labels frame to one row per ``(group, sequence)``.
 
@@ -433,7 +450,8 @@ def select_label_variant_rows(
     row supersedes an unlabelled one and the first re-conversion of a migrated
     dataset does not fire the ambiguity below on every entry. Two genuinely
     different recipes for one entry in one dataset have no defensible default and
-    raise.
+    raise :class:`AmbiguousLabelsVariant`, which names *kind* when the caller gives
+    it.
     """
     if df.empty:
         return df.reset_index(drop=True)
@@ -462,7 +480,7 @@ def select_label_variant_rows(
         labelled = [p for p in held if run_ids[p]]
         variants = sorted({run_ids[p] for p in labelled})
         if len(variants) > 1:
-            raise ValueError(_ambiguous_label_variant_message(entry, variants))
+            raise AmbiguousLabelsVariant(entry, variants, kind)
         keep.append((labelled or held)[-1])
     return df.iloc[sorted(keep)].reset_index(drop=True)
 

@@ -1104,6 +1104,7 @@ class LocalBackend:
                 cleanup=cleanup,
                 retire=args.retire,
                 tracks_run_id=args.tracks_run_id,
+                labels_run_ids=args.labels_run_ids,
                 tag_revision=tag_revision,
                 pins=args.pins,
                 applies_request_id=args.applies_request_id,
@@ -2427,6 +2428,7 @@ def _planning_request(
             bind=args.bind,
             step_scopes=step_scopes,
             tracks_run_id=args.tracks_run_id,
+            labels_run_ids=args.labels_run_ids,
             tag_revision=tag_revision,
             pins=args.pins,
         )

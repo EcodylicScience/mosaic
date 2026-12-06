@@ -197,7 +197,7 @@ __all__ = [
 SHARED_TOOL_LIMIT: Final = 16
 """The most tools the shared set may declare. Each tool costs a model context."""
 
-MAX_SCHEMA_BYTES: Final = 8448
+MAX_SCHEMA_BYTES: Final = 8832
 """The most bytes of compact JSON that one tool's input or output schema takes."""
 
 MAX_PAGE_SIZE: Final = 150
@@ -603,6 +603,19 @@ PlanTracksRunId = Annotated[
 ]
 """The tracks variant a plan or a submission reads."""
 
+PlanLabelsRunIds = Annotated[
+    dict[str, str] | None,
+    Field(
+        description=(
+            "The labels variant that each feature step reading a label kind reads: "
+            "{kind: variant}. Needed, as tracks_run_id is, when an entry holds two "
+            "labeled variants of the kind. Pass it to plan_recipe and again to "
+            "submit_pipeline."
+        )
+    ),
+]
+"""The labels variant of each kind that a plan or a submission reads."""
+
 Pins = Annotated[
     dict[str, str] | None,
     Field(
@@ -932,6 +945,7 @@ class PlanRecipeInput(ToolInput):
     retire: RetireDigests = Field(default_factory=list)
     assume_added: AssumeAdded = Field(default_factory=list)
     tracks_run_id: PlanTracksRunId = None
+    labels_run_ids: PlanLabelsRunIds = None
     pins: Pins = None
     applies_request_id: AppliesRequestId = None
     limit: PageSize | None = Field(
@@ -985,6 +999,7 @@ class SubmitPipelineInput(ToolInput):
     )
     retire: RetireDigests = Field(default_factory=list)
     tracks_run_id: PlanTracksRunId = None
+    labels_run_ids: PlanLabelsRunIds = None
     pins: Pins = None
     applies_request_id: AppliesRequestId = None
     workers: int | None = Field(

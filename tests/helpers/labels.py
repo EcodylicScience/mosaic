@@ -136,6 +136,33 @@ def add_labels(
     return path
 
 
+def add_alternating_labels(
+    ds: Dataset,
+    variant: str,
+    frames: Mapping[tuple[str, str], int],
+    *,
+    first_class: int,
+    label_kind: str = "behavior",
+) -> None:
+    """Label every entry of *frames* under *variant*, alternating two classes.
+
+    Frame ``f`` of each entry is labeled ``first_class + f % 2`` for the pair
+    ``(0, 1)``, so the variants of one entry differ in the classes they hold.
+
+    Args:
+        ds: The dataset.
+        variant: The labels variant the tables are filed under.
+        frames: Each entry and its frame count.
+        first_class: The class of the first frame.
+        label_kind: The kind the tables are filed under.
+    """
+    for (group, sequence), count in frames.items():
+        events = [(frame, 0, 1, first_class + frame % 2) for frame in range(count)]
+        _ = add_labels(
+            ds, group, sequence, events, run_id=variant, label_kind=label_kind
+        )
+
+
 def write_segments_only_labels(
     path: Path, segments: LabelSegments, *, names: Sequence[str]
 ) -> Path:

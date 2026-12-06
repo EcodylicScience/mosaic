@@ -112,7 +112,8 @@ from ..plan_reads import PlanReads
 from ..preprocess_layout import PREPROCESS_KIND
 from ..label_series import TAG_TABLE_KEY, TAGS_SERIES, LabelRevisionRef
 from ..resolve import resolve_references
-from ..run import resolve_feature_identity
+from ..labels_index import AmbiguousLabelsVariant, labels_rows
+from ..run import labels_kinds_read, resolve_feature_identity
 from ..tag_reads import (
     ResolvedTagTable,
     resolve_tag_table,
@@ -187,6 +188,7 @@ if TYPE_CHECKING:
     from mosaic.core.json_value import JsonValue
     from mosaic.core.manifest import DatasetLink, SplitRole
     from mosaic.core.params import Params
+    from mosaic.core.pipeline.types import Feature
 
     from ..artifact_kinds import LinkedKind
     from ..inventory.model import AnyRecord, DatasetInventory
@@ -608,6 +610,11 @@ class Plan:
             dataset that holds tracks. A step that adds nothing is not listed.
             The whole-dataset caution reads it. Not part of the wire, the
             fingerprint or plan equality.
+        ambiguous_labels: The entry of two labeled variants that each feature
+            step reading the labels of a kind with no variant named met, keyed
+            by step id (:func:`~.step_preflight.labels_variant_refusal`). Each is
+            also a problem at the step's ``labels``. A step refuses with it at
+            its start. Not part of the wire, the fingerprint or plan equality.
         cleanup: The superseded runs of the plan's feature storages, and the
             runs of the recipes it retires, each removable or kept with its
             reason, when the plan was asked for them
@@ -640,6 +647,9 @@ class Plan:
     locked: tuple[str, ...] = ()
     track_space_refusals: Mapping[str, TrackSpaceRefused] = field(
         default_factory=dict[str, TrackSpaceRefused], compare=False
+    )
+    ambiguous_labels: Mapping[str, AmbiguousLabelsVariant] = field(
+        default_factory=dict[str, AmbiguousLabelsVariant], compare=False
     )
     tags_read: LabelRevisionRef | None = None
     conversion_adds: Mapping[str, ConversionAdds] = field(
@@ -773,9 +783,12 @@ class _Findings:
             id, for the steps whose tables were read.
         read: The columns read for each tracks variant, ``None`` naming the
             variant of each entry. Each is read once per plan.
+        ambiguous_labels: The entry of two labeled variants that each step
+            reading labels with no variant named met, keyed by step id.
     """
 
     problems: list[Problem] = field(default_factory=list)
+    ambiguous_labels: dict[str, AmbiguousLabelsVariant] = field(default_factory=dict)
     tracks: dict[str, ColumnSet] = field(default_factory=dict)
     read: dict[str | None, ColumnSet | None] = field(default_factory=dict)
 
@@ -875,6 +888,8 @@ class _Resolution:
     """The temporal reach of the built feature, ``None`` where none was built."""
     problems: tuple[Problem, ...] = ()
     """What this dataset refuses in the step, found by resolving its identity."""
+    ambiguous_labels: AmbiguousLabelsVariant | None = None
+    """The entry of two labeled variants the step's labels met, when it met one."""
 
 
 def plan_pipeline(
@@ -891,6 +906,7 @@ def plan_pipeline(
     step_scopes: Mapping[str, Scope] | None = None,
     bind: Mapping[str, BoundRef] | None = None,
     tracks_run_id: str | None = None,
+    labels_run_ids: Mapping[str, str] | None = None,
     tag_revision: LabelRevisionRef | None = None,
     pins: Mapping[str, str] | None = None,
     refit: Iterable[str] | None = None,
@@ -955,6 +971,11 @@ def plan_pipeline(
             tracks without a ``tracks`` reference reads. ``None`` falls back to
             the request's, and then to each entry's one variant. It also
             decides the entries the plan covers.
+        labels_run_ids: The labels variant that each feature step reading a label
+            kind reads, keyed by kind. ``None`` falls back to the request's, and
+            then to each entry's one variant. A step whose params read the kind and
+            whose labels reference names no conversion step is planned with the
+            variant, as ``labels_run_id`` names it to ``run_feature``.
         tag_revision: The revision of the tag table that each step reading it is
             planned from. ``None`` falls back to the request's, then to the
             tags payload in *series_payloads*, then to the latest revision. It
@@ -1007,6 +1028,10 @@ def plan_pipeline(
             (``schema_family_mismatch``), or a step reads the tracks with no
             variant named while an entry holds two (``variant_ambiguous``).
             Raised before any step resolves, and only when *refuse* is set.
+            Or a feature step reads the labels of a kind with no variant named
+            while an entry holds two (``variant_ambiguous``), the first such step
+            in topological order, raised after the walk and only when *refuse* is
+            set. Unset, it is a problem at the step's ``labels``.
             Or a feature step would read tracks in a space it does not compute
             in (``schema_family_mismatch``, the refusal ``run_feature`` raises),
             the first such step in topological order, raised after the walk and
@@ -1049,6 +1074,8 @@ def plan_pipeline(
             narrowing = request.scope
         if tracks_run_id is None and request is not None:
             tracks_run_id = request.tracks_run_id
+        if labels_run_ids is None:
+            labels_run_ids = request.labels_run_ids if request is not None else {}
         if bind is None:
             bind = request.bind if request is not None else {}
         if applies_request_id is not None:
@@ -1149,6 +1176,8 @@ def plan_pipeline(
                 reads=reads,
                 deferred_by=deferred_by,
                 tracks_run_id=tracks_run_id,
+                labels_run_ids=labels_run_ids,
+                ambiguous_labels=findings.ambiguous_labels,
                 pinned_inv=pinned_inv if step.id in pins else None,
                 pair_read=pair_reads.get(step.id),
                 tags=tags,
@@ -1246,8 +1275,15 @@ def plan_pipeline(
             )
 
         # Imported here, because step_preflight imports this module.
-        from .step_preflight import StepRefused, track_space_refusals
+        from .step_preflight import (
+            StepRefused,
+            labels_variant_refusal,
+            track_space_refusals,
+        )
 
+        if refuse and findings.ambiguous_labels:
+            step_id, ambiguous = next(iter(findings.ambiguous_labels.items()))
+            raise labels_variant_refusal(step_id, ambiguous) from ambiguous
         refused_spaces = track_space_refusals(
             ds,
             recipe,
@@ -1322,6 +1358,7 @@ def plan_pipeline(
             tracks_run_id=tracks_run_id,
             locked=locked,
             track_space_refusals=refused_spaces,
+            ambiguous_labels=findings.ambiguous_labels,
             tags_read=tags.read,
             conversion_adds=(
                 _conversion_adds(remainders, frozenset(intended.entries))
@@ -1371,6 +1408,8 @@ def _plan_step(
     reads: PlanReads,
     deferred_by: str | None = None,
     tracks_run_id: str | None = None,
+    labels_run_ids: Mapping[str, str] | None = None,
+    ambiguous_labels: dict[str, AmbiguousLabelsVariant] | None = None,
     pinned_inv: DatasetInventory | None = None,
     pair_read: PairRead | None = None,
     tags: _TagSource,
@@ -1384,6 +1423,10 @@ def _plan_step(
     A feature step that *bind* names is the run it pins (:func:`_bound_step`).
     *tracks_run_id* is the variant a feature step reads when it reads the
     tracks without a ``tracks`` reference.
+    *labels_run_ids* names the variant of each label kind that a feature step
+    reads when its labels name no conversion step. An entry of two variants
+    that a step meets with none named is recorded in *ambiguous_labels*, under
+    the step's id.
     *deferred_by* names the conversion step that writes the dataset's first
     tracks, when this graph has one. The entries of a step whose identity
     covers its scope are not known before that step runs, so such a step is
@@ -1470,11 +1513,14 @@ def _plan_step(
             resolved=resolved,
             reads=reads,
             tracks_run_id=tracks_run_id,
+            labels_run_ids=labels_run_ids or {},
             pinned=pinned_inv is not None,
             pairs=pairs,
             tags=tags,
         )
         problems.extend(resolution.problems)
+        if resolution.ambiguous_labels is not None and ambiguous_labels is not None:
+            ambiguous_labels[step.id] = resolution.ambiguous_labels
         base = replace(
             resolution.step,
             scope_dependent=resolution.scope_dependent,
@@ -2453,6 +2499,7 @@ def _resolve_feature_step(
     resolved: Mapping[str, ResolvedStep],
     reads: PlanReads,
     tracks_run_id: str | None = None,
+    labels_run_ids: Mapping[str, str],
     pinned: bool = False,
     pairs: Literal["once"] | None = None,
     tags: _TagSource,
@@ -2464,6 +2511,12 @@ def _resolve_feature_step(
     request's variant, which a step reading the tracks without a ``tracks``
     reference reads. A *pinned* step takes its identity from its pin, so an
     entry of two variants leaves it unnamed here and raises no problem.
+    *labels_run_ids* names the variant of a label kind that the step reads when
+    no labels reference gives it one. A step reading two kinds beside such a
+    name is a problem at ``labels``, since one run reads one labels variant. An
+    entry of two labeled variants with none named leaves the identity
+    unresolved, a problem at ``labels``, and is carried in the resolution, unless
+    the step is *pinned*.
     A step that reads the tag table reads the revision of *tags*. A feature that
     reads it and does not declare the ``tags`` root is a problem at ``feature``,
     found before the table is read, as a run raises it. What that table refuses
@@ -2490,6 +2543,17 @@ def _resolve_feature_step(
     # both in ``__init__``, as a model they are given is applied and not fitted.
     fits = bool(getattr(feature, "fits", False))
     reach = feature_reach(feature)
+
+    named = _request_labels_variant(ds, spec, feature, labels_run_ids)
+    if isinstance(named, str):
+        return _Resolution(
+            step=_unresolved_feature(step, spec, named),
+            scope_dependent=scope_dependent,
+            fits=fits,
+            reach=reach,
+            problems=(Problem(step.id, "labels", named),),
+        )
+    spec = named
 
     tag_revision: LabelRevisionRef | None = None
     tag_payload: bytes | None = None
@@ -2562,22 +2626,24 @@ def _resolve_feature_step(
             tag_payload=tag_payload,
             reads=reads,
         )
+    except AmbiguousLabelsVariant as ambiguous_labels:
+        if pinned:
+            return _pinned_without_identity(step, spec, scope_dependent, fits, reach)
+        # Imported here, because step_preflight imports this module.
+        from .step_preflight import labels_variant_refusal
+
+        message = str(labels_variant_refusal(step.id, ambiguous_labels))
+        return _Resolution(
+            step=_unresolved_feature(step, spec, message),
+            scope_dependent=scope_dependent,
+            fits=fits,
+            reach=reach,
+            problems=(Problem(step.id, "labels", message),),
+            ambiguous_labels=ambiguous_labels,
+        )
     except AmbiguousTracksVariant as ambiguous:
         if pinned:
-            return _Resolution(
-                step=PlannedStep(
-                    step_id=step.id,
-                    kind="feature",
-                    runs=step.feature,
-                    spec=spec,
-                    run_id=None,
-                    storage_name=spec.storage_name,
-                    parallelizable=feature_parallelizable(spec.feature),
-                ),
-                scope_dependent=scope_dependent,
-                fits=fits,
-                reach=reach,
-            )
+            return _pinned_without_identity(step, spec, scope_dependent, fits, reach)
         problem = _ambiguous_tracks_problem(
             step.id, "tracks", ambiguous, _NAME_THE_TRACKS_STEP
         )
@@ -2605,12 +2671,74 @@ def _resolve_feature_step(
     )
 
 
+def _request_labels_variant(
+    ds: Dataset, spec: StepSpec, feature: Feature, labels_run_ids: Mapping[str, str]
+) -> StepSpec | str:
+    """*spec* with the variant that the request names for its labels, or why not.
+
+    A spec whose labels reference already names the variant its conversion mints
+    keeps it, as does a step that reads no kind the request names. A step that
+    reads more than one kind beside a name is refused with the returned message,
+    because the run it makes reads one labels variant. So is a name that no row
+    of the kind's index holds, because the request has no conversion step that
+    would mint it later.
+    """
+    if spec.labels_run_id is not None or not labels_run_ids:
+        return spec
+    kinds = set(labels_kinds_read(feature))
+    named = kinds & labels_run_ids.keys()
+    if not named:
+        return spec
+    if len(kinds) > 1:
+        return (
+            f"this step reads the label kinds {sorted(kinds)} and the request "
+            f"names a variant for {sorted(named)}. A run reads one labels variant, "
+            f"so name none of them in labels_run_ids"
+        )
+    (kind,) = named
+    run_id = labels_run_ids[kind]
+    if run_id not in set(labels_rows(ds, kind)["run_id"]):
+        return (
+            f"labels_run_ids names the variant {run_id!r} for the kind {kind!r}, "
+            f"and the dataset holds no such variant of it"
+        )
+    return replace(spec, labels_run_id=run_id)
+
+
 _NAME_THE_TRACKS_STEP: Final = (
     'Pin the step to one with "tracks": {"step": <id>}, naming the step that '
     "produces it, and add that step to the recipe if it is not there: a step whose "
     "output exists is complete"
 )
 """How a recipe answers which tracks variant a feature reads."""
+
+
+def _pinned_without_identity(
+    step: FeatureStepSpec,
+    spec: StepSpec,
+    scope_dependent: bool,
+    fits: bool,
+    reach: Reach | None,
+) -> _Resolution:
+    """The resolution of a pinned step whose reads name no variant.
+
+    A pinned step takes its identity from its pin and does not run, so a variant
+    it leaves unnamed is no refusal.
+    """
+    return _Resolution(
+        step=PlannedStep(
+            step_id=step.id,
+            kind="feature",
+            runs=step.feature,
+            spec=spec,
+            run_id=None,
+            storage_name=spec.storage_name,
+            parallelizable=feature_parallelizable(spec.feature),
+        ),
+        scope_dependent=scope_dependent,
+        fits=fits,
+        reach=reach,
+    )
 
 
 def _ambiguous_tracks_problem(

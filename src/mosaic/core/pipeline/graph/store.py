@@ -207,10 +207,10 @@ def save_recipe(base_dir: Path | str, recipe: Recipe) -> Path:
 def save_request(base_dir: Path | str, request: Request) -> Path:
     """Write one submission's request file, and return its path.
 
-    A request without step scopes, selections, a tracks variant, a tag revision,
-    pins, refits, feature definitions, an applied request, locked steps, a
-    cleanup, or a cleanup that retires no recipe is written without those keys.
-    Its file is then what an older mosaic wrote, and reads there. An older
+    A request without step scopes, selections, a tracks variant, labels variants,
+    a tag revision, pins, refits, feature definitions, an applied request, locked
+    steps, a cleanup, or a cleanup that retires no recipe is written without those
+    keys. Its file is then what an older mosaic wrote, and reads there. An older
     mosaic refuses a request file that records a selection, as it refuses one
     with a cleanup.
 
@@ -225,6 +225,8 @@ def save_request(base_dir: Path | str, request: Request) -> Path:
         exclude["selections"] = True
     if request.tracks_run_id is None:
         exclude["tracks_run_id"] = True
+    if not request.labels_run_ids:
+        exclude["labels_run_ids"] = True
     if request.tag_revision is None:
         exclude["tag_revision"] = True
     if not request.pins:

@@ -109,6 +109,17 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   `writes_labels` (`convert-labels`): the field gets its label kind and
   `StepSpec.labels_run_id` pins the variant it writes, through the plan and
   `run_feature` (`test_pipeline_converting_graph.py`, `test_pipeline_validate.py`).
+  `Request.labels_run_ids`, keyed by label kind, fills `StepSpec.labels_run_id` of a
+  step whose built feature reads that one kind and whose spec has none, so a labels
+  reference keeps the variant its conversion mints (`_request_labels_variant`). A
+  step reading two kinds beside a name is a problem at `labels`. With no name, an
+  entry of two labeled variants raises `AmbiguousLabelsVariant` while the step
+  resolves its identity: the step is unresolved with a problem at `labels`, and the
+  exception is kept in `Plan.ambiguous_labels`. `plan_pipeline` raises it as
+  `variant_ambiguous` after the walk when `refuse` is set (`labels_variant_refusal`),
+  and `_plan` raises it for its own step alone, so a step that reads no labels still
+  runs. `save_request` leaves the key out when it is empty
+  (`test_pipeline_label_variant_pin.py`).
   The reference may carry `remap` and `mask`, which the field's labels source takes
   beside the kind. A params reference is a `ParamsStepRef`; a step's `inputs` and
   `tracks` stay `StepRef`, which takes neither, and a params reference to any other

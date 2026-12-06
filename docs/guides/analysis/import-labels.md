@@ -257,7 +257,9 @@ its background from the conversion's recorded parameters. Any other such file wa
 (`LegacyLabelFileWarning`) and reads unannotated frames as `-1`, or as a class named
 `none` if it has one. Convert the labels again to record the background and silence
 the warning. The dataset then holds two label variants, so pass `labels_run_id=` to
-choose one, or remove the old one.
+choose one, or remove the old one. For a recipe, pass
+`--labels-run-id behavior=<variant>` to `mosaic pipeline plan`, `submit` and `run`,
+or `labels_run_ids` to the MCP tools `plan_recipe` and `submit_pipeline`.
 
 ## Check the result
 

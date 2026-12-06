@@ -246,6 +246,7 @@ def planning_request(
     bind: Mapping[str, BoundRef] | None = None,
     step_scopes: Mapping[str, Scope] | None = None,
     tracks_run_id: str | None = None,
+    labels_run_ids: Mapping[str, str] | None = None,
     tag_revision: LabelRevisionRef | None = None,
     pins: Mapping[str, str] | None = None,
     refit: Iterable[str] = (),
@@ -259,6 +260,7 @@ def planning_request(
     execution id. Given *applied*, it records the request applied, and the
     pins, the tracks variant and the locked steps derived from it, in place of
     *pins* and *tracks_run_id*. *refit* is recorded sorted, each step once.
+    *labels_run_ids* is recorded as given.
     *tag_revision* is recorded as given. A caller passes the reference that
     :func:`~mosaic.core.pipeline.tag_reads.resolve_tag_ref` resolved.
 
@@ -276,6 +278,7 @@ def planning_request(
         bind=dict(bind or {}),
         step_scopes=dict(step_scopes or {}),
         tracks_run_id=tracks_run_id,
+        labels_run_ids=dict(labels_run_ids or {}),
         tag_revision=tag_revision,
         pins=dict(pins or {}),
         refit=sorted(set(refit)),
@@ -303,6 +306,7 @@ def submit_request(
     cleanup: CleanupPolicy | None = None,
     retire: Iterable[str] = (),
     tracks_run_id: str | None = None,
+    labels_run_ids: Mapping[str, str] | None = None,
     tag_revision: LabelRevisionRef | None = None,
     pins: Mapping[str, str] | None = None,
     refit: Iterable[str] = (),
@@ -368,6 +372,11 @@ def submit_request(
         tracks_run_id: The tracks variant that each feature step reading the
             tracks without a ``tracks`` reference reads, recorded on the
             request. ``None`` leaves each entry's one variant.
+        labels_run_ids: The labels variant that each feature step reading a label
+            kind reads, keyed by kind, recorded on the request. A kind left out
+            leaves each entry's one variant, and a step reading it refuses an
+            entry of two. A step whose labels reference names a conversion step
+            keeps that step's variant.
         tag_revision: The revision of the tag table that each step reading it
             reads, naming the key ``dataset``. It is resolved once, before
             anything is planned, whether or not a step reads the table, and the
@@ -417,8 +426,12 @@ def submit_request(
             computes a run of the plan. Neither the recipe nor the request is
             written.
         StepRefused: The tracks tables the recipe reads are of incompatible
-            schemas, or a step reads the tracks with no variant named while
-            an entry holds two (:func:`~.step_preflight.refuse_mixed_schemas`),
+            schemas, or a step reads the tracks with no variant named while an
+            entry holds two
+            (:func:`~.step_preflight.refuse_mixed_schemas`), or an executed step
+            reads the labels of a kind with no variant named while an entry holds
+            two (:func:`~.plan.plan_pipeline`, through
+            :func:`~.step_preflight.labels_variant_refusal`),
             or a pin is unusable (:func:`~.pins.refuse_unusable_pins`), or
             the request that *applies_request_id* names cannot be applied.
         ValueError: A step is both bound and pinned, a pin names no run,
@@ -476,6 +489,7 @@ def submit_request(
             bind=bind,
             step_scopes=step_scopes,
             tracks_run_id=tracks_run_id,
+            labels_run_ids=labels_run_ids,
             tag_revision=pinned_tags or tag_revision,
             pins=pins,
             refit=refit,

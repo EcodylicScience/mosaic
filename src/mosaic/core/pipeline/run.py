@@ -4905,7 +4905,7 @@ def _build_labels_lookup(
     dataset a labelled variant supersedes an unlabelled row, and two genuine
     recipes raise.
     """
-    df = select_label_variant_rows(labels_rows(ds, kind), labels_run_id)
+    df = select_label_variant_rows(labels_rows(ds, kind), labels_run_id, kind=kind)
     lookup: dict[tuple[str, str], Path] = {}
     for _, row in df.iterrows():
         group = str(row.get("group", ""))
@@ -4916,19 +4916,6 @@ def _build_labels_lookup(
             if path.exists():
                 lookup[(group, sequence)] = path
     return lookup
-
-
-def _labels_source_kinds(feature: Feature) -> list[str]:
-    """The kind of each labels source among the params fields of *feature*."""
-    params = getattr(feature, "params", None)
-    if params is None:
-        return []
-    kinds: list[str] = []
-    for field_name in type(params).model_fields:
-        value = getattr(params, field_name, None)
-        if isinstance(value, LabelsSource) and value.kind:
-            kinds.append(value.kind)
-    return kinds
 
 
 def resolve_labels_variants(
@@ -4953,13 +4940,32 @@ def resolve_labels_variants(
     one carries. Where the variant's rows exist the two answers are one.
     """
     variants: set[str] = set()
-    for kind in _labels_source_kinds(feature):
+    for kind in labels_kinds_read(feature):
         if labels_run_id:
             variants.add(labels_run_id)
             continue
-        resolved = select_label_variant_rows(labels_rows(ds, kind), labels_run_id)
+        resolved = select_label_variant_rows(
+            labels_rows(ds, kind), labels_run_id, kind=kind
+        )
         variants.update(str(r) for r in resolved["run_id"] if str(r))
     return tuple(sorted(variants))
+
+
+def labels_kinds_read(feature: Feature) -> tuple[str, ...]:
+    """The label kinds that *feature*'s params read, one for each labels field.
+
+    A field with no kind reads nothing and is left out. A kind two fields name
+    is listed twice, in field order.
+    """
+    params = getattr(feature, "params", None)
+    if not isinstance(params, BaseModel):
+        return ()
+    kinds: list[str] = []
+    for field_name in type(params).model_fields:
+        value = getattr(params, field_name, None)
+        if isinstance(value, LabelsSource) and value.kind:
+            kinds.append(value.kind)
+    return tuple(kinds)
 
 
 def resolve_labels_content(
@@ -4983,8 +4989,10 @@ def resolve_labels_content(
     if labels_run_id:
         return ()
     digests: set[str] = set()
-    for kind in _labels_source_kinds(feature):
-        rows = select_label_variant_rows(labels_rows(ds, kind), labels_run_id)
+    for kind in labels_kinds_read(feature):
+        rows = select_label_variant_rows(
+            labels_rows(ds, kind), labels_run_id, kind=kind
+        )
         digest = authored_labels_digest(ds, kind, rows)
         if digest is not None:
             digests.add(digest)

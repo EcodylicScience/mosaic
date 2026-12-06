@@ -993,22 +993,45 @@ def parse_step_scopes(values: list[str] | None) -> dict[str, ScopeChoice]:
     return found
 
 
+def _parse_key_values(
+    values: list[str] | None, *, flag: str, metavar: str, noun: str
+) -> dict[str, str]:
+    """Parse repeated ``KEY=VALUE`` tokens of *flag* into one value for each key.
+
+    A token without a key or a value, or a key named twice, exits 2 as a usage
+    error naming the token, *metavar* (``KEY=VALUE`` as the flag spells it) and
+    the *noun* that the key is.
+    """
+    found: dict[str, str] = {}
+    for token in values or ():
+        key, separator, value = token.partition("=")
+        key, value = key.strip(), value.strip()
+        if not separator or not key or not value:
+            fail(f"{flag} {token!r} is not {metavar}.", code=2)
+        if key in found:
+            fail(f"{flag} names {noun} {key!r} twice.", code=2)
+        found[key] = value
+    return found
+
+
 def parse_pins(values: list[str] | None) -> dict[str, str]:
     """Parse repeated ``--pin STEP=RUN_ID`` tokens into a pin for each step.
 
     A token without a step or a run id, or a step named twice, exits 2 as a
     usage error naming the token.
     """
-    found: dict[str, str] = {}
-    for token in values or ():
-        step_id, separator, run_id = token.partition("=")
-        step_id, run_id = step_id.strip(), run_id.strip()
-        if not separator or not step_id or not run_id:
-            fail(f"--pin {token!r} is not STEP=RUN_ID.", code=2)
-        if step_id in found:
-            fail(f"--pin names step {step_id!r} twice.", code=2)
-        found[step_id] = run_id
-    return found
+    return _parse_key_values(values, flag="--pin", metavar="STEP=RUN_ID", noun="step")
+
+
+def parse_labels_run_ids(values: list[str] | None) -> dict[str, str]:
+    """Parse repeated ``--labels-run-id KIND=VARIANT`` tokens into a variant for each kind.
+
+    A token without a kind or a variant, or a kind named twice, exits 2 as a
+    usage error naming the token.
+    """
+    return _parse_key_values(
+        values, flag="--labels-run-id", metavar="KIND=VARIANT", noun="kind"
+    )
 
 
 def _step_scope(selector: object, token: str) -> ScopeChoice:

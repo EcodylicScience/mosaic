@@ -76,12 +76,14 @@ from tests.helpers import (
     CHAIN_RECIPE,
     DIVISION_CREATED_UTC,
     CONVERT_TRACKS_STEP,
+    LABELS_VARIANT,
     RESULT_READING_FEATURES,
     SPEED_OF_CONVERTED_STEP,
     SPEED_RECIPE,
     MediaClip,
     RecordingStarter,
     add_tracks_table,
+    add_alternating_labels,
     add_tracks_variant,
     calms21_dataset,
     chain_recipe,
@@ -1009,6 +1011,120 @@ def test_plan_and_submit_take_a_tracks_variant(dataset: Dataset) -> None:
     assert submitted.plan_fingerprint == plan.fingerprint
     request = load_request(dataset.base_dir, submitted.request_id)
     assert request.tracks_run_id == "trex.0.1-2222222222"
+
+
+LABELS_FIRST = LABELS_VARIANT
+LABELS_SECOND = "convert-labels-calms21_npy.0.3-bbbbbbbbbb"
+LABELED_RECIPE: dict[str, object] = {
+    "schema_version": 1,
+    "steps": [
+        {
+            "id": "speed",
+            "type": "feature",
+            "feature": "speed-angvel",
+            "inputs": ["tracks"],
+        },
+        {
+            "id": "labeled",
+            "type": "feature",
+            "feature": "extract-labeled-templates",
+            "inputs": [{"step": "speed"}],
+            "params": {
+                "labels": {"kind": "behavior"},
+                "n_total": 12,
+                "test_fraction": 0.0,
+            },
+        },
+    ],
+}
+"""A recipe whose second step reads the labels of the behavior kind."""
+
+
+@pytest.fixture
+def two_label_variants(tmp_path: Path) -> Dataset:
+    """Every entry holds two labeled behavior variants."""
+    ds = calms21_dataset(
+        tmp_path / "labeled",
+        {"train": {"a": {"s1": 40, "s2": 30}}},
+        seed=3,
+        n_classes=2,
+    )
+    _ = ds.convert_all_tracks()
+    entries = {("train", "s1"): 40, ("train", "s2"): 30}
+    add_alternating_labels(ds, LABELS_FIRST, entries, first_class=0)
+    add_alternating_labels(ds, LABELS_SECOND, entries, first_class=1)
+    return ds
+
+
+def test_plan_and_submit_take_a_labels_variant_for_each_kind(
+    two_label_variants: Dataset,
+) -> None:
+    """The variant answers the choice an entry of two labeled variants leaves open."""
+    starter = RecordingStarter()
+    backend = LocalBackend(
+        [two_label_variants.manifest_path], warm=False, start_driver=starter
+    )
+    uuid = _uuid(two_label_variants)
+
+    unnamed = _call(
+        backend, "plan_recipe", PlanPage, dataset=uuid, recipe=LABELED_RECIPE
+    )
+    refused_submission = _refusal(
+        backend, "submit_pipeline", dataset=uuid, recipe=LABELED_RECIPE, confirm=True
+    )
+    plan = _call(
+        backend,
+        "plan_recipe",
+        PlanPage,
+        dataset=uuid,
+        recipe=LABELED_RECIPE,
+        labels_run_ids={"behavior": LABELS_SECOND},
+    )
+    other = _call(
+        backend,
+        "plan_recipe",
+        PlanPage,
+        dataset=uuid,
+        recipe=LABELED_RECIPE,
+        labels_run_ids={"behavior": LABELS_FIRST},
+    )
+    submitted = _call(
+        backend,
+        "submit_pipeline",
+        SubmittedPipeline,
+        dataset=uuid,
+        recipe=LABELED_RECIPE,
+        labels_run_ids={"behavior": LABELS_SECOND},
+        plan_fingerprint=plan.fingerprint,
+        confirm=True,
+    )
+
+    assert [problem.step for problem in unnamed.problems] == ["labeled"]
+    assert "labels_run_ids" in unnamed.problems[0].message
+    assert refused_submission.reason == "variant_ambiguous"
+    assert plan.problems == ()
+    assert plan.fingerprint != other.fingerprint
+    assert submitted.plan_fingerprint == plan.fingerprint
+    request = load_request(two_label_variants.base_dir, submitted.request_id)
+    assert request.labels_run_ids == {"behavior": LABELS_SECOND}
+
+
+def test_a_labels_variant_naming_no_variant_is_refused_as_invalid(
+    two_label_variants: Dataset,
+) -> None:
+    backend = LocalBackend(
+        [two_label_variants.manifest_path], warm=False, start_driver=RecordingStarter()
+    )
+
+    refused = _refusal(
+        backend,
+        "plan_recipe",
+        dataset=_uuid(two_label_variants),
+        recipe=LABELED_RECIPE,
+        labels_run_ids={"behavior": ""},
+    )
+
+    assert refused.kind == "invalid"
 
 
 def test_a_cleaning_submission_plans_both_times_over_the_tracks_variant(

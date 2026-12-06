@@ -1347,7 +1347,12 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
   test groups, and it reports their union with the pooled counts of one run.
 - In Python, `load_values(ds, [ResultColumn(...), GroundTruthLabelsSource()])` gives
   each row its label, and `labels_run_id=` picks a labels variant when the dataset
-  holds two.
+  holds two. In a recipe, a step that reads labels of a kind is refused with
+  `variant_ambiguous` while an entry holds two labeled variants of it. Name one for
+  the request with `labels_run_ids={"behavior": "<variant>"}` (`submit_request`,
+  `run_pipeline`; `--labels-run-id behavior=<variant>` on `mosaic pipeline plan`,
+  `submit` and `run`; `labels_run_ids` on `plan_recipe` and `submit_pipeline`), or
+  point the step's `labels` at the `convert-labels` step that writes it.
 - To fit or score on a run's columns in your own code, do not read the parquet files.
   `load_run_matrix(ds, result, columns="prob_*", perspective=0, scope=...)` returns
   `.index` (group, sequence, frame, `time` when the run writes it, and id or

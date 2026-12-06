@@ -67,6 +67,7 @@ from mosaic.cli._io import (
     json_file_arg,
     load_json_arg,
     log,
+    parse_labels_run_ids,
     parse_pins,
     resolve_choices,
     stdout_to_stderr,
@@ -189,6 +190,23 @@ TracksRunIdOption = Annotated[
             "a 'tracks' reference reads, e.g. 'convert-trex.0.2-abc123def0'. "
             "Needed when an entry holds two variants. Recorded on the request a "
             "submission makes: give it to the plan and again to the submission."
+        ),
+    ),
+]
+
+LabelsRunIdOption = Annotated[
+    list[str] | None,
+    typer.Option(
+        "--labels-run-id",
+        metavar="KIND=VARIANT",
+        help=(
+            "The labels variant that each feature step reading this label kind "
+            "reads, e.g. 'behavior=convert-labels-boris_aggregated_csv.0.2-"
+            "abc123def0' (repeatable, one per kind). Needed when an entry holds "
+            "two labeled variants of the kind. A step whose labels reference "
+            "names a convert-labels step keeps that step's variant. Recorded on "
+            "the request a submission makes: give it to the plan and again to "
+            "the submission."
         ),
     ),
 ]
@@ -450,6 +468,7 @@ def plan_command(
     retire: RetireOption = None,
     assume_added: AssumeAddedOption = None,
     tracks_run_id: TracksRunIdOption = None,
+    labels_run_id: LabelsRunIdOption = None,
     pin: PinOption = None,
     refit: RefitOption = None,
     applies_request: AppliesRequestOption = None,
@@ -463,7 +482,9 @@ def plan_command(
     instead of the plan, and also exits 1. The requests of the recipe over an
     overlapping scope that have not ended, running or orphaned, are listed with
     it. ``--tracks-run-id`` names the tracks variant that the steps reading the
-    tracks read, which an entry of two variants requires. ``--pin`` serves a
+    tracks read, which an entry of two variants requires.
+    ``--labels-run-id KIND=VARIANT`` names the labels variant of a kind that the
+    steps reading it read. ``--pin`` serves a
     fitted step from a finished run, and ``--applies-request`` reuses the fit of
     a finished request; the steps it locks are listed with the plan.
     ``--refit`` fits a step again over its whole target, named below the table.
@@ -499,6 +520,7 @@ def plan_command(
     step_scopes = chosen.step_scopes
     tag_revision = chosen.tag_revision
     pins, applies_request_id = _pins_and_apply(pin, applies_request)
+    labels_run_ids = parse_labels_run_ids(labels_run_id)
     with definition_scope(ds, load=False):
         try:
             with stdout_to_stderr():
@@ -510,6 +532,7 @@ def plan_command(
                     step_scopes=step_scopes,
                     retire=retire or (),
                     tracks_run_id=tracks_run_id,
+                    labels_run_ids=labels_run_ids,
                     tag_revision=tag_revision,
                     pins=pins or None,
                     refit=refit or (),
@@ -905,6 +928,7 @@ def run_command(
     min_age_hours: MinAgeOption = MIN_AGE_HOURS,
     retire: RetireOption = None,
     tracks_run_id: TracksRunIdOption = None,
+    labels_run_id: LabelsRunIdOption = None,
     pin: PinOption = None,
     refit: RefitOption = None,
     applies_request: AppliesRequestOption = None,
@@ -994,6 +1018,7 @@ def run_command(
             or cleanup != "none"
             or retire
             or tracks_run_id is not None
+            or labels_run_id
             or pin
             or refit
             or applies_request is not None
@@ -1001,9 +1026,9 @@ def run_command(
         ):
             fail(
                 "--entry, --group, --tag, --step-scope, --allow-partial, --owner, "
-                "--cleanup, --retire, --tracks-run-id, --pin, --refit, "
-                "--applies-request and --expect-plan are recorded on a request at "
-                "submit, and are not used with --request."
+                "--cleanup, --retire, --tracks-run-id, --labels-run-id, --pin, "
+                "--refit, --applies-request and --expect-plan are recorded on a "
+                "request at submit, and are not used with --request."
             )
         _run_request(
             manifest,
@@ -1032,6 +1057,7 @@ def run_command(
     step_scopes = chosen.step_scopes
     tag_revision = chosen.tag_revision
     pins, applies_request_id = _pins_and_apply(pin, applies_request)
+    labels_run_ids = parse_labels_run_ids(labels_run_id)
     with definition_scope(ds, load=False):
         submitted: Request | None = None
         token = CancelToken()
@@ -1052,6 +1078,7 @@ def run_command(
                     cleanup=_cleanup_policy(cleanup, keep_newest, min_age_hours),
                     retire=retire or (),
                     tracks_run_id=tracks_run_id,
+                    labels_run_ids=labels_run_ids,
                     tag_revision=tag_revision,
                     pins=pins or None,
                     refit=refit or (),
@@ -1295,6 +1322,7 @@ def submit_command(
     min_age_hours: MinAgeOption = MIN_AGE_HOURS,
     retire: RetireOption = None,
     tracks_run_id: TracksRunIdOption = None,
+    labels_run_id: LabelsRunIdOption = None,
     pin: PinOption = None,
     refit: RefitOption = None,
     applies_request: AppliesRequestOption = None,
@@ -1310,6 +1338,9 @@ def submit_command(
     An open request, of any recipe, that computes a run of the plan is reported
     on stderr and under ``duplicates`` with the steps whose runs it shares, or
     refuses the submission with ``--refuse-duplicates``.
+
+    ``--labels-run-id KIND=VARIANT`` names the labels variant that the steps
+    reading that kind read, which an entry of two labeled variants requires.
 
     ``--pin STEP=RUN_ID`` serves a fitted step from a finished run, and
     ``--applies-request RID`` reuses the fit of a finished request over other
@@ -1340,6 +1371,7 @@ def submit_command(
     step_scopes = chosen.step_scopes
     tag_revision = chosen.tag_revision
     pins, applies_request_id = _pins_and_apply(pin, applies_request)
+    labels_run_ids = parse_labels_run_ids(labels_run_id)
     try:
         with stdout_to_stderr():
             submitted = submit_request(
@@ -1356,6 +1388,7 @@ def submit_command(
                 cleanup=_cleanup_policy(cleanup, keep_newest, min_age_hours),
                 retire=retire or (),
                 tracks_run_id=tracks_run_id,
+                labels_run_ids=labels_run_ids,
                 tag_revision=tag_revision,
                 pins=pins or None,
                 refit=refit or (),

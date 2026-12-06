@@ -89,7 +89,7 @@ $ mosaic run [OPTIONS]
 * `--entries <str>`: Scope to group:sequence pairs (repeatable). A bare token is a sequence in the empty group. @name, alone, scopes to a saved selection.
 * `--scope <str>`: Scope as JSON: an inline object, @path.json, or @- for stdin. {"selection": "name"} alone scopes to a saved selection, and {"sequence_tags": {"NAME": ["VALUE"]}} alone selects the entries holding those sequence tags. Excludes --entries / --groups / --sequences. --params and --scope cannot both read stdin.
 * `--tracks-run-id <str>`: Which tracks variant to read, e.g. 'trex.0.1-abc123def0'. Feature runs only; needed when one sequence has two recipes.
-* `--labels-run-id <str>`: Which labels variant to read, e.g. 'trex.0.1-abc123def0'. Feature runs only; needed when one sequence has two recipes.
+* `--labels-run-id <str>`: Which labels variant to read, e.g. 'convert-labels-boris_aggregated_csv.0.2-abc123def0'. Feature runs only; needed when one sequence has two labeled variants of a kind.
 * `--overwrite`: Recompute even if a cached run exists.
 * `--refit`: Fit a fitting step again under its run id, then compute every entry asked for from the new fit. A step that applies a model ignores it. Not used with --probe or --step-entries.
 * `--republish`: With --kind: rebuild the op's published outputs from its finished work without redoing it. Ops without a republish path refuse it.
@@ -1228,7 +1228,9 @@ printed with its problems. A ``schema_family_mismatch`` or
 instead of the plan, and also exits 1. The requests of the recipe over an
 overlapping scope that have not ended, running or orphaned, are listed with
 it. ``--tracks-run-id`` names the tracks variant that the steps reading the
-tracks read, which an entry of two variants requires. ``--pin`` serves a
+tracks read, which an entry of two variants requires.
+``--labels-run-id KIND=VARIANT`` names the labels variant of a kind that the
+steps reading it read. ``--pin`` serves a
 fitted step from a finished run, and ``--applies-request`` reuses the fit of
 a finished request; the steps it locks are listed with the plan.
 ``--refit`` fits a step again over its whole target, named below the table.
@@ -1264,6 +1266,7 @@ $ mosaic pipeline plan [OPTIONS]
 * `--retire <str>`: With --cleanup superseded, also judge the runs that this saved recipe's requests wrote, in any storage (repeatable; a recipe digest, which 'pipeline plan --cleanup superseded' lists). It applies to this plan or submission only: give it to the plan and again to the submission.
 * `--assume-added GROUP`: Assume this group joins the dataset (repeatable) and note which steps of the plan would refit and which would only re-score, as the same scope covers it. It changes nothing else.
 * `--tracks-run-id <str>`: The tracks variant that each feature step reading the tracks without a 'tracks' reference reads, e.g. 'convert-trex.0.2-abc123def0'. Needed when an entry holds two variants. Recorded on the request a submission makes: give it to the plan and again to the submission.
+* `--labels-run-id KIND=VARIANT`: The labels variant that each feature step reading this label kind reads, e.g. 'behavior=convert-labels-boris_aggregated_csv.0.2-abc123def0' (repeatable, one per kind). Needed when an entry holds two labeled variants of the kind. A step whose labels reference names a convert-labels step keeps that step's variant. Recorded on the request a submission makes: give it to the plan and again to the submission.
 * `--pin STEP=RUN_ID`: Serve a fitted step from this finished run instead of running it (repeatable; STEP is a step of the recipe that fits over its scope, RUN_ID the run of its storage). The steps below it derive their identity from the run. Recorded on the request a submission makes: give it to the plan and again to the submission. Not with --applies-request.
 * `--refit STEP`: Fit this feature step again under its run id, though its inputs did not change (repeatable). Each entry it is asked for is then computed from the new fit. Not for a step that applies a model, or one given --pin. Recorded on the request a submission makes: give it to the plan and again to the submission.
 * `--applies-request REQUEST_ID`: Reuse the fit of this finished request of the dataset over other entries. Its fitted steps are pinned to the runs it made, those steps and the steps they read are locked, and the tracks variant is its own: leave --tracks-run-id unset, since another variant is refused. Refused when a locked step differs from that request's recipe. Recorded on the request a submission makes: give it to the plan and again to the submission. Not with --pin.
@@ -1351,6 +1354,9 @@ An open request, of any recipe, that computes a run of the plan is reported
 on stderr and under ``duplicates`` with the steps whose runs it shares, or
 refuses the submission with ``--refuse-duplicates``.
 
+``--labels-run-id KIND=VARIANT`` names the labels variant that the steps
+reading that kind read, which an entry of two labeled variants requires.
+
 ``--pin STEP=RUN_ID`` serves a fitted step from a finished run, and
 ``--applies-request RID`` reuses the fit of a finished request over other
 entries. The request records the pins and the apply. ``--refit STEP``
@@ -1393,6 +1399,7 @@ $ mosaic pipeline submit [OPTIONS]
 * `--min-age-hours <float range>`: With --cleanup, keep every run younger than this many hours.  [default: 24.0; x>=0]
 * `--retire <str>`: With --cleanup superseded, also judge the runs that this saved recipe's requests wrote, in any storage (repeatable; a recipe digest, which 'pipeline plan --cleanup superseded' lists). It applies to this plan or submission only: give it to the plan and again to the submission.
 * `--tracks-run-id <str>`: The tracks variant that each feature step reading the tracks without a 'tracks' reference reads, e.g. 'convert-trex.0.2-abc123def0'. Needed when an entry holds two variants. Recorded on the request a submission makes: give it to the plan and again to the submission.
+* `--labels-run-id KIND=VARIANT`: The labels variant that each feature step reading this label kind reads, e.g. 'behavior=convert-labels-boris_aggregated_csv.0.2-abc123def0' (repeatable, one per kind). Needed when an entry holds two labeled variants of the kind. A step whose labels reference names a convert-labels step keeps that step's variant. Recorded on the request a submission makes: give it to the plan and again to the submission.
 * `--pin STEP=RUN_ID`: Serve a fitted step from this finished run instead of running it (repeatable; STEP is a step of the recipe that fits over its scope, RUN_ID the run of its storage). The steps below it derive their identity from the run. Recorded on the request a submission makes: give it to the plan and again to the submission. Not with --applies-request.
 * `--refit STEP`: Fit this feature step again under its run id, though its inputs did not change (repeatable). Each entry it is asked for is then computed from the new fit. Not for a step that applies a model, or one given --pin. Recorded on the request a submission makes: give it to the plan and again to the submission.
 * `--applies-request REQUEST_ID`: Reuse the fit of this finished request of the dataset over other entries. Its fitted steps are pinned to the runs it made, those steps and the steps they read are locked, and the tracks variant is its own: leave --tracks-run-id unset, since another variant is refused. Refused when a locked step differs from that request's recipe. Recorded on the request a submission makes: give it to the plan and again to the submission. Not with --pin.
@@ -1458,6 +1465,7 @@ $ mosaic pipeline run [OPTIONS]
 * `--min-age-hours <float range>`: With --cleanup, keep every run younger than this many hours.  [default: 24.0; x>=0]
 * `--retire <str>`: With --cleanup superseded, also judge the runs that this saved recipe's requests wrote, in any storage (repeatable; a recipe digest, which 'pipeline plan --cleanup superseded' lists). It applies to this plan or submission only: give it to the plan and again to the submission.
 * `--tracks-run-id <str>`: The tracks variant that each feature step reading the tracks without a 'tracks' reference reads, e.g. 'convert-trex.0.2-abc123def0'. Needed when an entry holds two variants. Recorded on the request a submission makes: give it to the plan and again to the submission.
+* `--labels-run-id KIND=VARIANT`: The labels variant that each feature step reading this label kind reads, e.g. 'behavior=convert-labels-boris_aggregated_csv.0.2-abc123def0' (repeatable, one per kind). Needed when an entry holds two labeled variants of the kind. A step whose labels reference names a convert-labels step keeps that step's variant. Recorded on the request a submission makes: give it to the plan and again to the submission.
 * `--pin STEP=RUN_ID`: Serve a fitted step from this finished run instead of running it (repeatable; STEP is a step of the recipe that fits over its scope, RUN_ID the run of its storage). The steps below it derive their identity from the run. Recorded on the request a submission makes: give it to the plan and again to the submission. Not with --applies-request.
 * `--refit STEP`: Fit this feature step again under its run id, though its inputs did not change (repeatable). Each entry it is asked for is then computed from the new fit. Not for a step that applies a model, or one given --pin. Recorded on the request a submission makes: give it to the plan and again to the submission.
 * `--applies-request REQUEST_ID`: Reuse the fit of this finished request of the dataset over other entries. Its fitted steps are pinned to the runs it made, those steps and the steps they read are locked, and the tracks variant is its own: leave --tracks-run-id unset, since another variant is refused. Refused when a locked step differs from that request's recipe. Recorded on the request a submission makes: give it to the plan and again to the submission. Not with --pin.
