@@ -12955,11 +12955,11 @@ class Dataset:
 
     def convert_labels_custom(
         self,
-        converter_fn: Callable,
+        converter_fn: Callable[..., list[dict[str, Any]] | None],
         kind: str = "behavior",
         label_format: str = "individual_pair_v1",
         overwrite: bool = False,
-        **kwargs,
+        **kwargs: object,
     ) -> int:
         """
         Convert labels using a custom converter function.
