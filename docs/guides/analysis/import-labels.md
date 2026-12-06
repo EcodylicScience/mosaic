@@ -36,7 +36,14 @@ That writes `labels/behavior/<group>__<sequence>.npz`, one per entry, with a row
 frame per individual. Every feature that reads labels reads them from there.
 
 `convert-labels --json` reports the labels variant it wrote into, and how many files
-it wrote and kept because the index already records them.
+it wrote, converted again, and kept.
+
+Run `mosaic scan --kind labels` and `convert-labels` again after a label file changes.
+A file is converted again when the scan now records another checksum for the source
+it came from, and kept otherwise, so an unchanged file writes nothing. A source
+declared with `--no-md5` (`md5: false`) has no checksum to compare: its files are kept, the run
+says how many, and `--overwrite` converts them again. Two files that produce the same
+observation and subject are refused, naming both.
 
 ## Convert as a recipe step
 

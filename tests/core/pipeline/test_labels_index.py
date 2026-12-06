@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import shutil
 import sys
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from operator import methodcaller
 from pathlib import Path
@@ -16,7 +17,7 @@ import pandas as pd
 import pytest
 from pydantic import TypeAdapter, ValidationError
 
-from mosaic.core.dataset import Dataset
+from mosaic.core.dataset import Dataset, LabelConversionOutcome
 from mosaic.core.entry import EntryKeyCollisionError
 from mosaic.core.helpers import place_label_payload
 from mosaic.core.label_intervals import LabelSegments, SegmentsOnlyLabels
@@ -790,7 +791,7 @@ def test_one_entry_key_is_refused_when_its_first_entry_is_already_written(
     assert _written_labels(ds) == written
 
 
-def test_a_converter_left_at_the_default_writes_one_entry_key_from_its_last_file(
+def test_a_converter_left_at_the_default_refuses_one_entry_key_from_two_files(
     tmp_path: Path,
 ) -> None:
     ds = make_dataset(tmp_path / "ds")
@@ -804,13 +805,26 @@ def test_a_converter_left_at_the_default_writes_one_entry_key_from_its_last_file
         )
     ds.index_labels_raw([uploads], patterns=["*.npy"], src_format="calms21_npy")
 
-    outcome = ds.convert_all_labels(kind="behavior", source_format="calms21_npy")
+    with pytest.raises(ValueError, match=r"'g:s1'.*f1\.npy.*f2\.npy"):
+        _ = ds.convert_all_labels(kind="behavior", source_format="calms21_npy")
+
+    assert _written_labels(ds) == {}
+    assert read_labels_index(ds, "behavior").empty
+
+
+def test_a_converter_left_at_the_default_writes_one_entry_key_twice_in_one_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _listed_dataset(
+        tmp_path, monkeypatch, ListedEntries, {"f1": [("g", "s1"), ("g", "s1")]}
+    )
+
+    outcome = ds.convert_all_labels(
+        kind="behavior", source_format=ListedEntries.src_format
+    )
 
     assert outcome.written == 2
-    assert outcome.variant == "convert-labels-calms21_npy.0.3-66b4fd96be"
-    (path,) = read_labels_index(ds, "behavior")["abs_path"].tolist()
-    with np.load(ds.resolve_path(str(path)), allow_pickle=True) as npz:
-        assert np.asarray(npz["labels"]).tolist() == [1, 2, 3]
+    assert list(_written_labels(ds)) == ["g__s1.npz"]
 
 
 @pytest.mark.parametrize("group_from", ["filename", "both"])
@@ -995,6 +1009,174 @@ def test_convert_all_labels_reports_written_and_skipped(tmp_path: Path) -> None:
     assert (first.written, first.skipped) == (2, 0)
     assert (again.written, again.skipped) == (0, 2)
     assert first.variant == again.variant
+
+
+BORIS_HEADER = "Observation id\tSubject\tBehavior\tFPS\tStart (s)\tStop (s)\n"
+
+
+def _write_boris(
+    path: Path, rows: Sequence[tuple[str, str, str, float, float]]
+) -> None:
+    """Write a BORIS aggregated TSV of ``(observation, subject, behavior, start, stop)`` rows at 10 fps."""
+    lines = [
+        f"{observation}\t{subject}\t{behavior}\t10\t{start}\t{stop}\n"
+        for observation, subject, behavior, start, stop in rows
+    ]
+    _ = path.write_text(BORIS_HEADER + "".join(lines))
+    stamp = path.stat().st_mtime + 60 * len(lines)
+    os.utime(path, (stamp, stamp))
+
+
+def _boris_dataset(
+    tmp_path: Path,
+    files: Mapping[str, Sequence[tuple[str, str, str, float, float]]],
+    *,
+    compute_md5: bool = True,
+) -> tuple[Dataset, Path]:
+    """A dataset that scanned the BORIS files of *files*, and the directory they lie in."""
+    ds = make_dataset(tmp_path / "ds")
+    uploads = tmp_path / "uploads"
+    uploads.mkdir()
+    for name, rows in files.items():
+        _write_boris(uploads / f"{name}.tsv", rows)
+    _scan_boris(ds, uploads, compute_md5=compute_md5)
+    return ds, uploads
+
+
+def _scan_boris(ds: Dataset, uploads: Path, *, compute_md5: bool = True) -> None:
+    _ = ds.index_labels_raw(
+        [uploads],
+        patterns=["*.tsv"],
+        src_format="boris_aggregated_csv",
+        compute_md5=compute_md5,
+    )
+
+
+def _convert_boris(ds: Dataset) -> LabelConversionOutcome:
+    return ds.convert_all_labels(kind="behavior", source_format="boris_aggregated_csv")
+
+
+def _frames_of(ds: Dataset, row: pd.Series) -> list[int]:
+    with np.load(ds.resolve_path(str(row["abs_path"])), allow_pickle=True) as npz:
+        return np.asarray(npz["frames"]).tolist()
+
+
+def test_a_label_file_edited_in_place_is_converted_again_without_overwrite(
+    tmp_path: Path,
+) -> None:
+    ds, uploads = _boris_dataset(tmp_path, {"export": [("o1", "s", "groom", 0.0, 0.5)]})
+    first = _convert_boris(ds)
+    old = read_labels_index(ds, "behavior").iloc[0]
+    before = _frames_of(ds, old)
+
+    _write_boris(uploads / "export.tsv", [("o1", "s", "groom", 0.0, 1.0)])
+    _scan_boris(ds, uploads)
+    again = _convert_boris(ds)
+
+    row = read_labels_index(ds, "behavior").iloc[0]
+    after = _frames_of(ds, row)
+    assert again.variant == first.variant
+    assert (again.written, again.reconverted, again.skipped) == (1, 1, 0)
+    assert len(after) > len(before)
+    assert row["source_md5"] != old["source_md5"]
+    assert (
+        row["source_md5"]
+        == hashlib.md5((uploads / "export.tsv").read_bytes()).hexdigest()
+    )
+    assert len(read_labels_index(ds, "behavior")) == 1
+
+
+def test_an_unchanged_label_file_rescanned_converts_nothing(tmp_path: Path) -> None:
+    ds, uploads = _boris_dataset(tmp_path, {"export": [("o1", "s", "groom", 0.0, 0.5)]})
+    first = _convert_boris(ds)
+    written = _written_labels(ds)
+    index = read_labels_index(ds, "behavior")
+
+    _scan_boris(ds, uploads)
+    again = _convert_boris(ds)
+
+    assert again.variant == first.variant
+    assert (again.written, again.reconverted, again.skipped, again.unchecked) == (
+        0,
+        0,
+        1,
+        0,
+    )
+    assert _written_labels(ds) == written
+    pd.testing.assert_frame_equal(read_labels_index(ds, "behavior"), index)
+
+
+def test_only_the_entries_of_a_changed_file_are_converted_again(
+    tmp_path: Path,
+) -> None:
+    ds, uploads = _boris_dataset(
+        tmp_path,
+        {
+            "a": [("o1", "s", "groom", 0.0, 0.5)],
+            "b": [("o2", "s", "groom", 0.0, 0.5)],
+        },
+    )
+    _ = _convert_boris(ds)
+
+    _write_boris(uploads / "b.tsv", [("o2", "s", "groom", 0.0, 1.0)])
+    _scan_boris(ds, uploads)
+    again = _convert_boris(ds)
+
+    assert (again.written, again.reconverted, again.skipped) == (1, 1, 1)
+
+
+def test_a_source_without_a_checksum_keeps_its_file_and_says_so(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ds, uploads = _boris_dataset(
+        tmp_path, {"export": [("o1", "s", "groom", 0.0, 0.5)]}, compute_md5=False
+    )
+    first = _convert_boris(ds)
+    written = _written_labels(ds)
+
+    _write_boris(uploads / "export.tsv", [("o1", "s", "groom", 0.0, 1.0)])
+    _scan_boris(ds, uploads, compute_md5=False)
+    _ = capsys.readouterr()
+    again = _convert_boris(ds)
+
+    assert again.variant == first.variant
+    assert (again.written, again.skipped, again.unchecked) == (0, 1, 1)
+    assert _written_labels(ds) == written
+    printed = capsys.readouterr().out
+    assert "1 entry could not be checked" in printed
+    assert "--overwrite" in printed
+
+
+def test_a_file_that_names_another_source_than_the_row_does_is_converted_again(
+    tmp_path: Path,
+) -> None:
+    ds, uploads = _boris_dataset(tmp_path, {"export": [("o1", "s", "groom", 0.0, 0.5)]})
+    _ = _convert_boris(ds)
+    (uploads / "export.tsv").rename(uploads / "moved.tsv")
+    _scan_boris(ds, uploads)
+
+    again = _convert_boris(ds)
+
+    assert (again.written, again.reconverted) == (1, 1)
+    row = read_labels_index(ds, "behavior").iloc[0]
+    assert Path(ds.resolve_path(row["source_abs_path"])).name == "moved.tsv"
+
+
+def test_two_label_files_producing_one_observation_and_subject_are_refused(
+    tmp_path: Path,
+) -> None:
+    ds, _ = _boris_dataset(
+        tmp_path,
+        {
+            "a": [("o1", "s", "groom", 0.0, 0.5)],
+            "b": [("o1", "s", "groom", 0.0, 1.0)],
+        },
+    )
+
+    with pytest.raises(ValueError, match=r"a\.tsv.*b\.tsv"):
+        _ = _convert_boris(ds)
+
+    assert _written_labels(ds) == {}
 
 
 def test_convert_all_labels_converts_a_file_whose_index_row_is_missing(

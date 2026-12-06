@@ -21,6 +21,7 @@ from typing import (
     Dict,
     Final,
     Iterable,
+    Literal,
     Mapping,
     Optional,
     Tuple,
@@ -873,7 +874,12 @@ def _label_variant_id(
 
 
 def _refuse_shared_entry_key(
-    sources: dict[str, Path], key: str, entry: str, source: Path
+    sources: dict[str, Path],
+    key: str,
+    entry: str,
+    source: Path,
+    *,
+    within_file: bool,
 ) -> None:
     """Record *source* as the file of entry *key*, refusing a key seen before.
 
@@ -882,13 +888,18 @@ def _refuse_shared_entry_key(
         key: The converted entry's key.
         entry: The entry's token, which the refusal names.
         source: The raw file the entry was converted from.
+        within_file: Whether a second entry of one file is refused as well as one
+            of another file.
 
     Raises:
-        ValueError: *key* was already converted, naming both files.
+        ValueError: *key* was already converted, from another file or, with
+            *within_file*, from the same one. The refusal names both files.
     """
     first = sources.get(key)
     if first is None:
         sources[key] = source
+        return
+    if first == source and not within_file:
         return
     msg = (
         f"two converted entries are the entry {entry!r}, from {first} and from "
@@ -2143,15 +2154,30 @@ def raw_row_cells(row: pd.Series) -> tuple[str, str]:
     return text_cell(row.get("group", "")), text_cell(row.get("sequence", ""))
 
 
+_LabelSourceState = Literal["missing", "current", "unchecked", "changed"]
+"""How an entry's label file stands against the source it is converted from now.
+
+``missing`` has no file or no row, ``current`` names the same source with the same
+checksum, ``unchecked`` cannot be compared because a checksum is missing, and
+``changed`` names another source or another checksum.
+"""
+
+
 @dataclass(frozen=True, slots=True)
 class LabelConversionOutcome:
     """What one ``convert_all_labels`` call did.
 
     Attributes:
         variant: The labels variant the call minted and wrote into.
-        written: Label files written by this call.
+        written: Label files written by this call, those of entries converted
+            again included.
         skipped: Label files kept because the index already records them and the
             call did not overwrite.
+        reconverted: The written files that replaced a file converted from a
+            source that has changed since: another file, or the same file with
+            another checksum.
+        unchecked: The kept files whose source could not be compared with the
+            one they were converted from, because either has no checksum.
         failed_entries: The entries whose labels were not written, because a
             converter of second-based events has no tracks for them in the
             variant it places labels on. A direct conversion writes them once
@@ -2163,6 +2189,8 @@ class LabelConversionOutcome:
     written: int
     skipped: int
     failed_entries: tuple[Entry, ...] = ()
+    reconverted: int = 0
+    unchecked: int = 0
 
     @property
     def ok(self) -> bool:
@@ -12275,8 +12303,11 @@ class Dataset:
             Type of labels to convert (e.g., "behavior", "id_tags")
         overwrite : bool, default=False
             Whether to overwrite existing label files. Without it, a file is
-            kept when the index holds its row, and a file without its row is
-            converted again.
+            kept when the index holds its row and the row names the source file
+            the entry is converted from now, with the checksum the raw index
+            records for it. A file whose source changed, or that has no row, is
+            converted again. A source with no checksum on either side cannot be
+            compared: its file is kept, and the call prints how many were.
         params : dict, optional
             Configuration parameters passed to converter
         source_format : str, optional
@@ -12305,16 +12336,17 @@ class Dataset:
         Returns
         -------
         LabelConversionOutcome
-            The variant written into, and how many label files were written and
-            kept.
+            The variant written into, and how many label files were written,
+            converted again after their source changed, and kept.
 
         Raises
         ------
         ValueError
             If no converter is registered for (source_format, kind), the
             converter params do not build, no labels_raw row of the format is
-            selected, or, for a converter that refuses shared entry keys, two
-            converted entries share an entry key.
+            selected, two raw files convert to one entry, or, for a converter
+            that refuses shared entry keys, two converted entries share an entry
+            key.
         TracksPlacementRefused
             If a converter of second-based events has no one tracks variant to
             place its labels on.
@@ -12392,17 +12424,35 @@ class Dataset:
         converted: list[tuple[LabelEntry, Path, Path, str]] = []
         sources: dict[str, Path] = {}
         skipped = 0
+        unchecked = 0
+        changed: set[Entry] = set()
         lost: list[Entry] = []
         total = int(len(df_raw))
         # A file counts as converted only when the index holds its row: a write
         # that stopped between the file and its row leaves a file to convert again.
-        indexed: set[Entry] = (
-            set() if overwrite else self._indexed_label_entries(kind, variant)
-        )
+        # The row also names the source the file was converted from.
+        indexed = {} if overwrite else self._indexed_label_sources(kind, variant)
+        # The raw file being converted, which the check of each of its entries reads.
+        src_path = Path()
+        source_resolved = Path()
+        source_md5 = ""
+
+        def source_state(group: str, sequence: str) -> _LabelSourceState:
+            path = variant_root / f"{make_entry_key(group, sequence)}.npz"
+            recorded = indexed.get((group, sequence))
+            if recorded is None or not path.exists():
+                return "missing"
+            recorded_source, recorded_md5 = recorded
+            if recorded_source is None:
+                return "unchecked"
+            if recorded_source != source_resolved:
+                return "changed"
+            if not recorded_md5 or not source_md5:
+                return "unchecked"
+            return "current" if recorded_md5 == source_md5 else "changed"
 
         def is_kept(group: str, sequence: str) -> bool:
-            path = variant_root / f"{make_entry_key(group, sequence)}.npz"
-            return (group, sequence) in indexed and path.exists()
+            return source_state(group, sequence) in ("current", "unchecked")
 
         # A converter of second-based events maps them to the frames of each
         # entry's tracks, which :class:`_EntryTracks` reads on demand.
@@ -12419,6 +12469,7 @@ class Dataset:
             if cancel_check is not None:
                 cancel_check()
             src_path = self.resolve_path(raw_row["abs_path"])
+            source_resolved = src_path.resolve()
             source_md5 = str(raw_row.get("md5", "") or "")
             input_path = converter.input_file(
                 src_path, conv_params, source_md5, self._root_lookup()
@@ -12430,14 +12481,23 @@ class Dataset:
             )
             for entry in entries:
                 key = make_entry_key(entry.group, entry.sequence)
-                if converter.refuses_shared_entry_keys:
-                    _refuse_shared_entry_key(
-                        sources, key, entry_token(entry.group, entry.sequence), src_path
-                    )
+                # One row records one source, so an entry that two files produce
+                # would be rewritten from each in turn.
+                _refuse_shared_entry_key(
+                    sources,
+                    key,
+                    entry_token(entry.group, entry.sequence),
+                    src_path,
+                    within_file=converter.refuses_shared_entry_keys,
+                )
                 out_path = variant_root / f"{key}.npz"
-                if is_kept(entry.group, entry.sequence):
+                state = source_state(entry.group, entry.sequence)
+                if state in ("current", "unchecked"):
                     skipped += 1
+                    unchecked += state == "unchecked"
                     continue
+                if state == "changed":
+                    changed.add((entry.group, entry.sequence))
                 if (
                     tracks is not None
                     and tracks.variant is not None
@@ -12507,6 +12567,9 @@ class Dataset:
                 ),
             )
         written = len(pending)
+        reconverted = sum(
+            (entry.group, entry.sequence) in changed for entry, *_ in pending
+        )
         if lost and written + skipped == 0:
             # Nothing was written, and a manifest entry for a variant with no
             # file would send every reader to an empty directory.
@@ -12549,21 +12612,59 @@ class Dataset:
             raise RuntimeError(msg) from exc
 
         print(
-            f"[convert_all_labels] kind={kind} wrote {written} sequences as "
-            f"variant {variant} using {src_format} (overwrite={overwrite})."
+            f"[convert_all_labels] kind={kind} wrote {written - reconverted} new "
+            f"sequences, converted {reconverted} again because their source "
+            f"changed, and kept {skipped} as current, as variant {variant} using "
+            f"{src_format} (overwrite={overwrite})."
         )
+        if unchecked:
+            noun = "entry" if unchecked == 1 else "entries"
+            print(
+                f"[convert_all_labels] {unchecked} {noun} could not be checked "
+                "against the source they were converted from, which has no "
+                "checksum; --overwrite converts them again."
+            )
         return LabelConversionOutcome(
             variant=variant,
             written=written,
             skipped=skipped,
             failed_entries=tuple(lost),
+            reconverted=reconverted,
+            unchecked=unchecked,
         )
 
-    def _indexed_label_entries(self, kind: str, variant: str) -> set[Entry]:
-        """The entries that the *kind* index holds a row of *variant* for."""
+    def _indexed_label_sources(
+        self, kind: str, variant: str
+    ) -> dict[Entry, tuple[Path | None, str]]:
+        """The source file and checksum that each row of *variant* records.
+
+        Args:
+            kind: The label kind.
+            variant: The labels variant.
+
+        Returns:
+            Each entry the *kind* index holds a row of *variant* for, mapped to
+            the resolved path of the source its file was converted from (``None``
+            when the row names none) and that source's checksum (``""`` when it
+            has none).
+        """
         rows = read_labels_index(self, kind)
         rows = rows[rows["run_id"] == variant]
-        return set(zip(rows["group"], rows["sequence"], strict=True))
+        named = [str(cell) for cell in rows["source_abs_path"] if cell]
+        resolved = iter(self.resolve_paths(named))
+        return {
+            (group, sequence): (
+                next(resolved).resolve() if source else None,
+                md5,
+            )
+            for group, sequence, source, md5 in zip(
+                rows["group"],
+                rows["sequence"],
+                rows["source_abs_path"],
+                rows["source_md5"],
+                strict=True,
+            )
+        }
 
     def _label_entries(
         self,

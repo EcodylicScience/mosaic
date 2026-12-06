@@ -76,13 +76,17 @@ def convert_labels_command(
                 "variant": outcome.variant,
                 "written": outcome.written,
                 "skipped": outcome.skipped,
+                "reconverted": outcome.reconverted,
+                "unchecked": outcome.unchecked,
                 "failed": len(outcome.failed_entries),
             }
         )
     else:
         typer.echo(
             f"Converted labels (kind={kind}) into {outcome.variant}: "
-            f"{outcome.written} written, {outcome.skipped} already indexed, "
+            f"{outcome.written} written ({outcome.reconverted} again after their "
+            f"source changed), {outcome.skipped} already indexed "
+            f"({outcome.unchecked} not checked against their source), "
             f"{len(outcome.failed_entries)} without tracks.",
             err=status == "failed",
         )

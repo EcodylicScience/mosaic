@@ -264,8 +264,9 @@ class LabelConverter(Generic[P]):
         Params: The parameter model. Everything in it determines the labels
             except fields marked ``HASH_EXCLUDE``.
         refuses_shared_entry_keys: Whether a conversion refuses two converted
-            entries of one entry key, from two files or from one, before it
-            writes anything. Left ``False``, the last entry of a key is written.
+            entries of one entry key from one file, as it always does from two
+            files, before it writes anything. Left ``False``, the last entry of
+            a key within one file is written.
         frames_on_tracks_axis: Whether the payload's frames are already the
             frames of the entry's tracks table, so a division's events are not
             moved by its first frame.
