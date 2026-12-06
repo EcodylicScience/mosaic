@@ -278,7 +278,7 @@ def _read_run_log(backend: LocalBackend, variables: UriVariables) -> ResourceTex
     )
     path = run_log_path(dataset.base_dir, execution_id)
     try:
-        lines = run_log_lines(path.read_text(encoding="utf-8"))
+        lines, _ = run_log_lines(path.read_bytes())
     except FileNotFoundError as error:
         raise _not_found(
             f"the run-log of attempt {execution_id}", {"execution_id": execution_id}

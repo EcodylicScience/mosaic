@@ -508,6 +508,22 @@ def test_the_log_read_counts_the_lines_it_could_not_parse(tmp_path: Path) -> Non
     assert runlog.read_run_records(path.parent, "E1") == read.records
 
 
+def test_the_log_read_counts_the_lines_that_are_not_utf_8(tmp_path: Path) -> None:
+    path = run_log_path(tmp_path, "E1")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(
+        b'{"t": "2026-01-01T00:00:00Z", "ev": "started"}\n'
+        b"\xff\xfe\n"
+        b'{"t": "2026-01-01T00:00:01Z", "ev": "heartbeat", "note": "\xe9"}\n'
+        b'{"t": "2026-01-01T00:00:02Z", "ev": "finished"}\n'
+    )
+
+    read = runlog.read_run_log(path.parent, "E1")
+
+    assert [record["ev"] for record in read.records] == ["started", "finished"]
+    assert read.skipped_lines == 2
+
+
 def test_the_log_read_of_a_missing_log_is_empty(tmp_path: Path) -> None:
     read = runlog.read_run_log(run_log_dir(tmp_path), "ABSENT")
 

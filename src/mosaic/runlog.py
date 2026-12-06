@@ -25,7 +25,8 @@ Design properties:
   partial line only at the end of the file or where a write failed, and the reducer skips
   it. Exactly where SQLite/WAL failed. On a network filesystem (a CIFS share was seen) a
   zero-filled gap may also appear in mid-file, glued to the front of the next record.
-  The reader strips it (:func:`run_log_lines`) and still reads that record.
+  The reader strips it (:func:`run_log_lines`) and still reads that record. A line
+  that is not UTF-8 is skipped like a line that is not JSON.
 * **Bounded + ephemeral** -- finite entries*2 (per-entry) or epochs*1 (per-epoch) lines
   (KB-MB), plus at most one ``alive`` line per :data:`LIVENESS_INTERVAL_SECONDS` of
   silence, and it stops growing at a terminal event. The durable truth lives elsewhere
@@ -1504,22 +1505,37 @@ TERMINAL_STATUSES: Final[frozenset[str]] = frozenset(
 _PROGRESS_EVENTS = {"entry_start", "entry_end", "epoch", "class_start", "phase"}
 
 
-def run_log_lines(text: str) -> list[str]:
-    """Split run-log text into its lines, without the NUL bytes of a zero-filled gap.
+def run_log_lines(data: bytes) -> tuple[list[str], int]:
+    """Split run-log bytes into text lines, without the NUL bytes of a zero-filled gap.
 
     A network filesystem (a CIFS share was seen) can leave a zero-filled gap in
     mid-file, glued to the front of the next record. A raw NUL never belongs to a
     record, because ``json.dumps`` writes U+0000 as ``\\u0000``, so every NUL is
     removed. Blank lines, including one the gap leaves empty, are dropped.
 
+    Each line is decoded as UTF-8 on its own. A line that is not UTF-8 is skipped,
+    as a line that is not JSON is. It is not decoded with replacement characters,
+    because a replaced line can still parse with altered values.
+
     Args:
-        text: The content of a run-log.
+        data: The content of a run-log.
 
     Returns:
-        The non-empty lines in file order, stripped of surrounding whitespace.
+        The non-empty lines in file order, stripped of surrounding whitespace, and
+        the count of lines skipped for not being UTF-8.
     """
-    lines = (line.replace("\x00", "").strip() for line in text.splitlines())
-    return [line for line in lines if line]
+    lines: list[str] = []
+    undecodable = 0
+    for raw in data.splitlines():
+        raw = raw.replace(b"\x00", b"")
+        try:
+            line = raw.decode("utf-8").strip()
+        except UnicodeDecodeError:
+            undecodable += 1
+            continue
+        if line:
+            lines.append(line)
+    return lines, undecodable
 
 
 @dataclass(frozen=True, slots=True)
@@ -1530,7 +1546,8 @@ class RunRecordsRead:
         records: The records in file order, one per line that parses as a JSON
             object.
         skipped_lines: The non-empty lines left after the NUL bytes of a
-            zero-filled gap are removed that do not parse as a JSON object.
+            zero-filled gap are removed that are not UTF-8 or do not parse as a
+            JSON object.
     """
 
     records: list[Mapping[str, object]]
@@ -1541,10 +1558,11 @@ def read_run_log(run_dir: Path | str, execution_id: str) -> RunRecordsRead:
     """Parse one attempt's run-log JSON lines, counting the lines it cannot read.
 
     An unparseable line (a partial append caught mid-write on NFS, or the remains
-    of a write that failed) is skipped rather than raising. The writer begins the
-    line after a failed write on a fresh line, so only the torn line itself is
-    lost. On a network filesystem a zero-filled gap may also sit in mid-file, glued
-    to the front of the next record. The gap is stripped, and that record is read.
+    of a write that failed) or a line that is not UTF-8 is skipped rather than
+    raising. The writer begins the line after a failed write on a fresh line, so
+    only the torn line itself is lost. On a network filesystem a zero-filled gap
+    may also sit in mid-file, glued to the front of the next record. The gap is
+    stripped, and that record is read.
 
     Args:
         run_dir: The run-log directory.
@@ -1556,12 +1574,12 @@ def read_run_log(run_dir: Path | str, execution_id: str) -> RunRecordsRead:
     """
     path = Path(run_dir) / f"{execution_id}.jsonl"
     try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, FileNotFoundError):
+        data = path.read_bytes()
+    except OSError:
         return RunRecordsRead(records=[], skipped_lines=0)
+    lines, skipped = run_log_lines(data)
     records: list[Mapping[str, object]] = []
-    skipped = 0
-    for line in run_log_lines(text):
+    for line in lines:
         try:
             rec = json.loads(line)
         except json.JSONDecodeError:

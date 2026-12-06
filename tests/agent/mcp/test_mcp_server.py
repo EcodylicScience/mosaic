@@ -1138,6 +1138,33 @@ def test_a_run_log_tail_drops_the_nul_bytes_of_a_zero_filled_gap(
     ]
 
 
+def test_a_run_log_tail_skips_a_line_that_is_not_utf_8(
+    backend: LocalBackend, dataset: Dataset
+) -> None:
+    uuid = _uuid(dataset)
+    execution_id = "E-BYTES"
+    path = run_log_path(dataset.base_dir, execution_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _ = path.write_bytes(
+        b'{"t": "2026-01-01T00:00:00Z", "ev": "started"}\n'
+        b"\xff\xfe\n"
+        b'{"t": "2026-01-01T00:00:02Z", "ev": "finished"}\n'
+    )
+
+    async def body(client: Client) -> str:
+        uri = f"mosaic://dataset/{uuid}/runs/{execution_id}/log?tail=10"
+        (contents,) = (await client.read_resource(uri)).contents
+        assert isinstance(contents, types.TextResourceContents)
+        return contents.text
+
+    text = _session(backend, body)
+
+    assert [json.loads(line)["ev"] for line in text.splitlines()] == [
+        "started",
+        "finished",
+    ]
+
+
 def test_a_request_resource_lists_every_step(
     backend: LocalBackend, dataset: Dataset
 ) -> None:

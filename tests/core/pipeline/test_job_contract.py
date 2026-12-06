@@ -453,6 +453,40 @@ def test_reduce_tolerates_partial_last_line(tmp_path: Path):
     assert snap["status"] == "running"  # torn line ignored, not crashed on
 
 
+def test_events_with_non_ascii_values_are_written_as_valid_utf_8(tmp_path: Path):
+    eid = new_execution_id()
+    log = JsonlRunLog(run_log_path(tmp_path, eid), eid)
+    log.started(kind="feature", target="g\u00e4nse-\u9b5a-\U0001f41f")
+    log.finished()
+    log.close()
+
+    data = run_log_path(tmp_path, eid).read_bytes()
+
+    assert data.decode("utf-8")
+    snap = read_run(run_log_dir(tmp_path), eid)
+    assert snap is not None
+    assert snap["target"] == "g\u00e4nse-\u9b5a-\U0001f41f"
+
+
+def test_a_line_that_is_not_utf_8_is_skipped_like_a_torn_line(tmp_path: Path):
+    """The ``ff fe`` line is no JSON text: the reader skips it and keeps its neighbors."""
+    eid = new_execution_id()
+    path = run_log_path(tmp_path, eid)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    started = b'{"t": "2026-01-01T00:00:00+00:00", "ev": "started", "kind": "feature", "target": "t"}\n'
+    finished = b'{"t": "2026-01-01T00:00:02+00:00", "ev": "finished"}\n'
+    path.write_bytes(started + b"\xff\xfe\n" + finished)
+    run_dir = run_log_dir(tmp_path)
+
+    snap = read_run(run_dir, eid)
+
+    assert snap is not None
+    assert (snap["kind"], snap["status"]) == ("feature", "finished")
+    listed = read_runs(run_dir)
+    assert [row["execution_id"] for row in listed] == [eid]
+    assert reduce_run_log(path) == snap
+
+
 def test_a_log_predating_the_new_events_folds_to_their_zero_defaults(tmp_path: Path):
     """A log written before these events existed reads as "not reported".
 

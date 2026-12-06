@@ -474,6 +474,28 @@ def test_absent_run_log_falls_through_to_the_expiry(tmp_path: Path) -> None:
     )
 
 
+def test_a_run_log_that_is_not_utf_8_falls_through_to_the_expiry(
+    tmp_path: Path,
+) -> None:
+    """A damaged log tells nothing about the holder, as an absent one does not."""
+    run_log_path(tmp_path, "OTHER").parent.mkdir(parents=True, exist_ok=True)
+    run_log_path(tmp_path, "OTHER").write_bytes(b"\xff\xfe\n")
+    marker = InflightMarker(execution_id="OTHER", expires_at=instant(3600).isoformat())
+
+    assert (
+        inflight_state(
+            marker, run_log_base=tmp_path, execution_id="EXEC1", now=instant(0)
+        )
+        == "live"
+    )
+    assert (
+        inflight_state(
+            marker, run_log_base=tmp_path, execution_id="EXEC1", now=instant(7200)
+        )
+        == "expired"
+    )
+
+
 def test_unparseable_expiry_is_expired(tmp_path: Path) -> None:
     """A claim that cannot say when it lapses cannot hold a directory forever."""
     marker = InflightMarker(execution_id="OTHER", expires_at="not-a-timestamp")
