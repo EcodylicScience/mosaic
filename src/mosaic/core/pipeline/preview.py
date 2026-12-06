@@ -43,6 +43,7 @@ from mosaic.core.pipeline.inventory.model import (
     TracksVariantRef,
 )
 from mosaic.core.pipeline.inventory.wire import ref_address
+from mosaic.core.pipeline.labels_index import label_map_from_cells
 from mosaic.core.pipeline.parquet_reader import (
     ArrowKind,
     FooterColumn,
@@ -857,19 +858,11 @@ def _count_labels(
 
 
 def _class_names(ids: str, names: str) -> dict[int, str]:
-    """Return the class names an index row records, an id with no name left out."""
-    id_cells = [cell.strip() for cell in ids.split(",")] if ids.strip() else []
-    name_cells = names.split(",") if names.strip() else []
-    named: dict[int, str] = {}
-    for position, cell in enumerate(id_cells):
-        try:
-            class_id = int(cell)
-        except ValueError:
-            continue
-        named[class_id] = (
-            name_cells[position].strip() if position < len(name_cells) else ""
-        )
-    return named
+    """Return the class names an index row records, none when its cells disagree."""
+    try:
+        return label_map_from_cells(ids, names)
+    except ValueError:
+        return {}
 
 
 def _cell_int(value: object) -> int | None:

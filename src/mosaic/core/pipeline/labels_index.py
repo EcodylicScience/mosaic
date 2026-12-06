@@ -31,13 +31,16 @@ to a labelled one, and two genuine recipes refuse to be guessed between.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import json
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, fields
+from numbers import Integral
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, Literal
 
 import numpy as np
 import pandas as pd
+from pydantic import ConfigDict, TypeAdapter
 
 from mosaic.core.entry import Entry
 from mosaic.core.helpers import detect_label_format, text_cell, to_safe_name
@@ -84,8 +87,12 @@ __all__ = [
     "LabelsRowDraft",
     "RecordedLabelSource",
     "adopt_legacy_label_columns",
+    "decode_label_cell",
     "empty_labels_frame",
+    "encode_label_ids",
+    "encode_label_names",
     "index_labels_variant",
+    "label_map_from_cells",
     "labels_index",
     "labels_index_path",
     "label_source_is_kept",
@@ -96,6 +103,7 @@ __all__ = [
     "readable_label_kinds",
     "recorded_empty_label_sources",
     "recorded_label_sources",
+    "recode_label_ids",
     "select_label_variant_rows",
     "write_labels_row",
     "write_labels_rows",
@@ -517,6 +525,88 @@ class LabelsRowDraft:
     consumed_source_roots: Sequence[str] = ()
 
 
+def encode_label_ids(ids: Iterable[object]) -> str:
+    """Return the ``label_ids`` cell of a vocabulary: a JSON list, blank when empty.
+
+    An integral id is written as a number and any other id, such as an
+    ``id_tags`` key, as text.
+    """
+    return _encode_cell([int(i) if isinstance(i, Integral) else str(i) for i in ids])
+
+
+def encode_label_names(names: Iterable[object]) -> str:
+    """Return the ``label_names`` cell of a vocabulary: a JSON list, blank when empty.
+
+    A JSON list keeps a name that holds a comma whole, so each name stays at the
+    position of its id.
+    """
+    return _encode_cell([str(name) for name in names])
+
+
+_CELL_LIST: Final = TypeAdapter(list[int | str], config=ConfigDict(strict=True))
+"""A cell's JSON list: numbers and text, which a vocabulary holds."""
+
+
+def _encode_cell(values: list[int | str]) -> str:
+    return json.dumps(values) if values else ""
+
+
+def decode_label_cell(cell: object) -> list[str]:
+    """Return the values of a ``label_ids`` or ``label_names`` cell, in order.
+
+    A cell that starts with ``[`` and parses as a JSON list is read as one. Any
+    other cell is the comma-separated form that earlier versions wrote, split on
+    its commas. A blank cell holds no values.
+    """
+    text = str(cell).strip()
+    if text.startswith("["):
+        try:
+            return [str(value) for value in _CELL_LIST.validate_json(text)]
+        except ValueError:
+            pass
+    return text.split(",") if text else []
+
+
+def recode_label_ids(cell: object) -> str:
+    """Return a ``label_ids`` cell of any form in the form :func:`encode_label_ids` writes.
+
+    An id that reads as an integer becomes a number, so a cell in the
+    comma-separated form and one written as JSON text give the same cell as the
+    ids themselves.
+    """
+    ids: list[object] = []
+    for value in decode_label_cell(cell):
+        try:
+            ids.append(int(value))
+        except ValueError:
+            ids.append(value)
+    return encode_label_ids(ids)
+
+
+def label_map_from_cells(ids: object, names: object) -> dict[int, str]:
+    """Return the ``{id: name}`` vocabulary of a ``label_ids`` and ``label_names`` pair.
+
+    Both cells decode through :func:`decode_label_cell`, and each name pairs with
+    the id at its position, unchanged. Two blank cells give an empty map.
+
+    Raises:
+        ValueError: The cells hold a different number of values, which an index
+            written before a name with a comma stayed whole does for such a name,
+            or an id is not an integer.
+    """
+    id_values = decode_label_cell(ids)
+    name_values = decode_label_cell(names)
+    if len(id_values) != len(name_values):
+        raise ValueError(
+            f"The index records {len(id_values)} label_ids and "
+            f"{len(name_values)} label_names. Names written before the index "
+            "kept a name with a comma whole cannot be told apart; rewrite "
+            "the rows with `mosaic convert-labels --overwrite`. A converter whose "
+            "version changed writes a new variant, which `labels_run_id` selects."
+        )
+    return {int(i): name for i, name in zip(id_values, name_values, strict=True)}
+
+
 def write_labels_row(
     ds: Dataset,
     *,
@@ -659,7 +749,7 @@ def index_labels_variant(ds: Dataset, label_kind: str, run_id: str) -> int:
     A row records ``producer`` as the kind of *run_id*, and from the file its
     ``label_format``, ``n_frames`` as one past its last frame (0 for a file
     without frames, counted on the file's frame axis), and ``label_ids`` and
-    ``label_names`` joined by commas as a conversion joins them. The source,
+    ``label_names`` written as a conversion writes them. The source,
     its md5 and the consumed source roots and composition stay blank. A rerun
     writes the same rows apart from ``started_at`` and replaces the earlier
     ones by key.
@@ -728,6 +818,8 @@ def _label_draft(
                 raise ValueError(f"{path} has no {key!r} array.")
         entry = _file_entry(loaded, path)
         frames = np.asarray(loaded["frames"])
+        ids: list[object] = list(np.asarray(loaded["label_ids"]).ravel())
+        names: list[object] = list(np.asarray(loaded["label_names"]).ravel())
         return LabelsRowDraft(
             run_id=run_id,
             group=entry[0],
@@ -737,8 +829,8 @@ def _label_draft(
             label_kind=label_kind,
             label_format=str(loaded["label_format"]),
             n_frames=int(frames.max()) + 1 if frames.size else 0,
-            label_ids=",".join(str(value) for value in loaded["label_ids"]),
-            label_names=",".join(str(value) for value in loaded["label_names"]),
+            label_ids=encode_label_ids(ids),
+            label_names=encode_label_names(names),
         )
 
 

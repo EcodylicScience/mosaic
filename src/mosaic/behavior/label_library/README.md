@@ -764,8 +764,8 @@ Add custom metadata (the `CustomLabelConverter` base folds a sequence's
 ```
 
 The `LabelEntry.label_ids` and `LabelEntry.label_names` tuples are recorded on
-the typed index row (as comma-joined columns), so a listing need not open every
-`.npz`.
+the typed index row as JSON-list cells, which keep a name with a comma whole, so
+a listing need not open every `.npz`.
 
 ## Testing Your Converter
 

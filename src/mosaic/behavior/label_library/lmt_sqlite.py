@@ -118,8 +118,8 @@ _QUALITY_EVENTS_DESCRIPTION = (
 def comma_free(name: str) -> str:
     """Return *name* with each ``", "`` and ``","`` replaced by one space.
 
-    The labels index joins ``label_names`` with commas, so a name with a comma
-    would shift every later name onto the wrong id.
+    The converter writes event names without commas, and ``source_label_names``
+    keeps the stored spelling.
     """
     return name.replace(", ", " ").replace(",", " ")
 

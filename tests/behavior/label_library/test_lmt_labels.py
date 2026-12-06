@@ -34,7 +34,7 @@ from mosaic.behavior.label_library.lmt_sqlite import (
 from mosaic.core.dataset import Dataset
 from mosaic.core.label_converter import LABEL_CONVERTERS, LabelConvertParams
 from mosaic.core.label_intervals import SEGMENTS_FORMAT, segments_from_npz
-from mosaic.core.pipeline.labels_index import read_labels_index
+from mosaic.core.pipeline.labels_index import decode_label_cell, read_labels_index
 from mosaic.core.pipeline.ops import run_op
 from mosaic.core.pipeline.run import run_feature
 from mosaic.core.pipeline.tracks_index import read_tracks_index
@@ -175,8 +175,8 @@ def test_the_index_row_records_the_format_and_the_vocabulary(tmp_path: Path) -> 
     assert row["label_kind"] == "id_tags"
     assert (row["group"], row["sequence"]) == ("", "recording")
     assert row["n_frames"] == "3"
-    assert row["label_ids"] == "1,2,3"
-    assert row["label_names"] == "genotype,name,rfid"
+    assert decode_label_cell(row["label_ids"]) == ["1", "2", "3"]
+    assert decode_label_cell(row["label_names"]) == ["genotype", "name", "rfid"]
 
 
 def test_id_tag_columns_attaches_the_rfid_as_text_with_its_zeros(
@@ -852,7 +852,7 @@ def test_a_name_with_a_comma_is_comma_free_in_the_index_and_stored_in_the_file(
     assert ds.get_label_map(_EVENT_KIND) == expected
     assert expected[40] == "Side by side Contact opposite way"
     (row,) = read_labels_index(ds, _EVENT_KIND).to_dict("records")
-    assert str(row["label_names"]).split(",") == list(expected.values())
+    assert decode_label_cell(row["label_names"]) == list(expected.values())
     assert arrays["label_names"].tolist() == list(expected.values())
     assert arrays["source_label_names"].tolist() == list(LMT_EVENT_NAMES)
     assert arrays["source_label_names"][40] == _COMMA_NAME

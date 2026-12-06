@@ -346,6 +346,11 @@ from .pipeline.labels_index import (
     RecordedLabelSource,
     label_source_is_kept,
     label_source_state,
+    decode_label_cell,
+    encode_label_ids,
+    recode_label_ids,
+    encode_label_names,
+    label_map_from_cells,
     labels_index_path,
     labels_rows,
     read_labels_index,
@@ -12632,8 +12637,8 @@ class Dataset:
                 label_kind=kind,
                 label_format=converter.label_format,
                 n_frames=entry.n_frames,
-                label_ids=",".join(str(i) for i in entry.label_ids),
-                label_names=",".join(str(n) for n in entry.label_names),
+                label_ids=encode_label_ids(entry.label_ids),
+                label_names=encode_label_names(entry.label_names),
                 source=src_path,
                 source_md5=source_md5,
                 # Frames read off the entry's tracks are made from them as well.
@@ -12989,8 +12994,11 @@ class Dataset:
                 - 'abs_path': str, absolute path to output NPZ file
                 - 'n_frames': int, number of unique frames with labels
                 - 'n_events': int, total number of label events
-                - 'label_ids': str, comma-separated label IDs (e.g., "0,1,2")
-                - 'label_names': str, comma-separated label names (e.g., "none,troph,other")
+                - 'label_ids': str, the label IDs as a JSON list or comma-separated
+                  (e.g., "[0, 1, 2]" or "0,1,2")
+                - 'label_names': str, the label names as a JSON list or
+                  comma-separated (e.g., '["none", "troph", "other"]'). Write a name
+                  that holds a comma as a JSON list.
                 - (optional) additional metadata columns
 
         kind : str, default="behavior"
@@ -13097,8 +13105,10 @@ class Dataset:
                 label_kind=kind,
                 label_format=str(row.get("label_format", label_format)),
                 n_frames=int(row.get("n_frames", 0) or 0),
-                label_ids=str(row.get("label_ids", "")),
-                label_names=str(row.get("label_names", "")),
+                label_ids=recode_label_ids(row.get("label_ids", "")),
+                label_names=encode_label_names(
+                    decode_label_cell(row.get("label_names", ""))
+                ),
             )
 
         if new_rows:
@@ -13187,8 +13197,8 @@ class Dataset:
             label_kind=kind,
             label_format="id_tags_v1",
             n_frames=len(id_keys),
-            label_ids=",".join(map(str, id_keys)),
-            label_names=",".join(field_names),
+            label_ids=encode_label_ids(id_keys),
+            label_names=encode_label_names(field_names),
         )
         return out_path
 
@@ -13606,9 +13616,10 @@ class Dataset:
         if not ids_str or not names_str:
             raise ValueError(f"No label_ids/label_names in index for kind='{kind}'")
 
-        ids = [int(x) for x in ids_str.split(",")]
-        names = names_str.split(",")
-        return dict(zip(ids, names))
+        try:
+            return label_map_from_cells(ids_str, names_str)
+        except ValueError as error:
+            raise ValueError(f"{error} (kind='{kind}')") from error
 
     def get_labels_for_individual(
         self,
