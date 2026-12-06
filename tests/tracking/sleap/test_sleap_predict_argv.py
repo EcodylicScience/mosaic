@@ -129,6 +129,7 @@ def _pose(
         max_instances=max_instances,
         frames=frames,
         input_scale=input_scale,
+        runtime="checkpoint",
         device=device,
         extra_settings=extra_settings,
     )
@@ -174,6 +175,7 @@ def _embedding(tmp_path: Path) -> list[str]:
         max_instances=None,
         frames=None,
         input_scale=None,
+        runtime="checkpoint",
         device=None,
         extra_settings=None,
     )
@@ -229,7 +231,7 @@ def test_integral_refinement_is_pinned_in_every_argv(tmp_path: Path) -> None:
         assert _value_of(argv, "--integral_refinement") == "integral"
 
 
-def test_the_runtime_is_never_sent(tmp_path: Path) -> None:
+def test_a_checkpoint_run_sends_no_runtime(tmp_path: Path) -> None:
     """``--runtime auto`` is the default of ``predict``, and mosaic sends no value."""
     for argv in (
         _pose(tmp_path),
@@ -238,6 +240,55 @@ def test_the_runtime_is_never_sent(tmp_path: Path) -> None:
     ):
         assert "--runtime" not in argv
         assert "auto" not in argv
+
+
+def test_an_onnx_run_sends_the_runtime_and_the_export_directory_as_its_one_model(
+    tmp_path: Path,
+) -> None:
+    export = tmp_path / "export"
+
+    argv = sleap_predict_argv(
+        tmp_path / "v.mp4",
+        tmp_path / "out.slp",
+        [export],
+        tracker=SleapTrackerArgs(),
+        save_embeddings=False,
+        peak_threshold=0.2,
+        batch_size=4,
+        max_instances=None,
+        frames=None,
+        input_scale=None,
+        runtime="onnx",
+        device=None,
+        extra_settings=None,
+    )
+
+    assert _value_of(argv, "--runtime") == "onnx"
+    assert _value_of(argv, "-m") == str(export)
+    assert "auto" not in argv
+    assert _value_of(argv, "--integral_refinement") == "integral"
+
+
+def test_an_onnx_run_hands_its_runtime_to_the_launcher(
+    tmp_path: Path, launched: Launched
+) -> None:
+    _ = run_sleap_predict(
+        tmp_path / "v.mp4",
+        tmp_path / "out.slp",
+        model_paths=[tmp_path / "export"],
+        tracker=None,
+        runtime="onnx",
+    )
+
+    assert _value_of(launched.args, "--runtime") == "onnx"
+
+
+def test_a_checkpoint_run_hands_no_runtime_to_the_launcher(
+    tmp_path: Path, launched: Launched
+) -> None:
+    _run_pose(tmp_path)
+
+    assert "--runtime" not in launched.args
 
 
 # --- the argv that carries over -------------------------------------------------

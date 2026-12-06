@@ -262,6 +262,10 @@ OP_CASES: tuple[OpCase, ...] = (
             "sleap", model_paths=["models/sleap_bottomup"], input_scale=0.5
         ),
     ),
+    OpCase(
+        case_id="sleap/onnx",
+        params=_op_params("sleap", model_paths=["models/sleap_export"], runtime="onnx"),
+    ),
     # --- litpose --------------------------------------------------------------
     OpCase(
         case_id="litpose/single-model",

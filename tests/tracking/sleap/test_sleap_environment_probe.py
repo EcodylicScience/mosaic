@@ -11,6 +11,7 @@ from mosaic.tracking.sleap.probe import (
     probe_sleap,
     require_analysis_export,
     require_onnx_export,
+    require_onnx_runtime,
 )
 from mosaic.tracking.sleap.run import SLEAP_ENV, SleapNotFoundError
 from tests.helpers import install_fake_tool_python, write_stub_sleap_io
@@ -215,3 +216,21 @@ def test_both_export_libraries_are_accepted() -> None:
     require_onnx_export(
         SleapProbeResponse(onnx_version="1.17.0", onnxruntime_version="1.20.0")
     )
+
+
+def test_an_environment_without_onnxruntime_cannot_run_an_export() -> None:
+    probe = SleapProbeResponse(
+        onnx_version="1.17.0",
+        onnxruntime_import_error="ModuleNotFoundError: No module named 'onnxruntime'",
+    )
+
+    with pytest.raises(SleapNotFoundError) as caught:
+        require_onnx_runtime(probe)
+
+    message = str(caught.value)
+    assert "No module named 'onnxruntime'" in message
+    assert "sleap-nn[export]" in message
+
+
+def test_running_an_export_needs_onnxruntime_and_not_onnx() -> None:
+    require_onnx_runtime(SleapProbeResponse(onnxruntime_version="1.20.0"))

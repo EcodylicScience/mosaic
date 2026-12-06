@@ -287,6 +287,8 @@ def test_sleap_leaves_this_shape(
         "max_tracks",
         "model",
         "peak_threshold",
+        "precision",
+        "runtime",
         "scoring_method",
         "sleap_extra_settings",
         "track_matching_method",

@@ -32,16 +32,23 @@ from mosaic.tracking.sleap.run import (
     SleapCandidatesMethod,
     SleapFeatures,
     SleapMatchingMethod,
+    SleapPrecision,
+    SleapRuntime,
     SleapScoringMethod,
     sleap_device_args,
 )
-from mosaic.tracking.sleap.version import SLEAP_KIND, TRAIN_SLEAP_KIND
+from mosaic.tracking.sleap.version import (
+    EXPORT_SLEAP_KIND,
+    SLEAP_KIND,
+    TRAIN_SLEAP_KIND,
+)
 
-__all__ = ["SLEAP_MODEL", "SleapParams"]
+__all__ = ["SLEAP_MODEL", "SleapParams", "runtime_model_kind", "runtimes_of_kind"]
 
 _MODEL_PATHS_DESCRIPTION = (
     "One trained SLEAP model directory, or two for a top-down model "
-    "(centroid, then centered-instance)."
+    "(centroid, then centered-instance). With runtime onnx, one export-sleap "
+    "export, by run id or directory."
 )
 
 _TRACKING_DESCRIPTION = (
@@ -105,6 +112,22 @@ _INPUT_SCALE_DESCRIPTION = (
     "faster and less accurate."
 )
 
+_RUNTIME_DESCRIPTION = (
+    "What runs the model: checkpoint runs the train-sleap models named in "
+    "model_paths, and onnx runs one export-sleap export, sent as --runtime onnx. "
+    "An export bakes in its peak threshold, its instance cap, its input scale and "
+    "the frame size it was traced at, so a run of one needs the same "
+    "peak_threshold, at most that max_instances, no input_scale, and media of "
+    "that size."
+)
+
+_PRECISION_DESCRIPTION = (
+    "The precision the model runs at. fp32 runs on every runtime. fp16 is the "
+    "build precision of a TensorRT engine, and bf16 and fp16 on a checkpoint need "
+    "sleap-nn 0.4, so this release accepts fp32 alone for a checkpoint or an ONNX "
+    "export."
+)
+
 _BATCH_SIZE_DESCRIPTION = "The inference batch size."
 
 _DEVICE_DESCRIPTION = (
@@ -114,7 +137,7 @@ _DEVICE_DESCRIPTION = (
 ) + DEVICE_INDEX_NOTE
 
 
-_TYPED_SETTINGS: Final = frozenset({"input_scale"})
+_TYPED_SETTINGS: Final = frozenset({"input_scale", "runtime", "precision"})
 """The ``sleap-nn predict`` options that a typed field of :class:`SleapParams` sets."""
 
 
@@ -162,6 +185,8 @@ class SleapParams(TrackerOpParams, MediaInputParams):
     input_scale: Annotated[
         float | None, Field(gt=0), Declared(_INPUT_SCALE_DESCRIPTION)
     ] = None
+    runtime: Annotated[SleapRuntime, Declared(_RUNTIME_DESCRIPTION)] = "checkpoint"
+    precision: Annotated[SleapPrecision, Declared(_PRECISION_DESCRIPTION)] = "fp32"
     analysis_range: Annotated[
         tuple[int, int] | None, Declared(_ANALYSIS_RANGE_DESCRIPTION)
     ] = None
@@ -243,6 +268,57 @@ class SleapParams(TrackerOpParams, MediaInputParams):
         return self
 
     @model_validator(mode="after")
+    def _input_scale_is_baked_into_an_export(self) -> Self:
+        """Refuse an input scale beside an exported runtime.
+
+        An export bakes its scale into the graph, and ``predict`` ignores
+        ``--input_scale`` for it. A subclass without ``input_scale`` or
+        ``runtime`` returns without a verdict.
+        """
+        if not has_fields(self, "input_scale", "runtime"):
+            return self
+        if self.input_scale is not None and self.runtime != "checkpoint":
+            msg = (
+                f"input_scale={self.input_scale} is refused with "
+                f"runtime={self.runtime!r}: an export bakes its input scale into "
+                "the graph. Set export-sleap's input_scale when you export the "
+                "model."
+            )
+            raise ValueError(msg)
+        return self
+
+    @model_validator(mode="after")
+    def _precision_is_one_the_runtime_runs(self) -> Self:
+        """Refuse a precision that no runtime of this release runs.
+
+        ``fp32`` runs everywhere. ``fp16`` is the build precision of a TensorRT
+        engine, and a checkpoint runs at ``fp16`` or ``bf16`` from sleap-nn 0.4.
+        A subclass without ``precision`` or ``runtime`` returns without a
+        verdict.
+        """
+        if not has_fields(self, "precision", "runtime"):
+            return self
+        if self.precision == "bf16":
+            msg = (
+                "precision='bf16' needs sleap-nn 0.4 or later, and this release "
+                "runs checkpoints and ONNX exports at fp32 alone."
+            )
+            raise ValueError(msg)
+        if self.precision == "fp16":
+            later = (
+                " A checkpoint runs at fp16 from sleap-nn 0.4 or later."
+                if self.runtime == "checkpoint"
+                else ""
+            )
+            msg = (
+                "precision='fp16' is the build precision of a TensorRT engine, "
+                f"and runtime={self.runtime!r} builds none; it runs at fp32."
+                f"{later}"
+            )
+            raise ValueError(msg)
+        return self
+
+    @model_validator(mode="after")
     def _max_tracks_has_local_queues(self) -> Self:
         """Refuse a track cap under candidates that cannot enforce it.
 
@@ -266,11 +342,32 @@ class SleapParams(TrackerOpParams, MediaInputParams):
 
 
 SLEAP_MODEL: Final = ModelReference(
-    field="model_paths", kinds=(TRAIN_SLEAP_KIND,), many=True
+    field="model_paths", kinds=(TRAIN_SLEAP_KIND, EXPORT_SLEAP_KIND), many=True
 )
 """The model SLEAP runs, as ``SleapOp`` declares it.
 
+A trained checkpoint, or an ``export-sleap`` export under an exported runtime.
 Declared here rather than in the op module because
 :func:`~mosaic.tracking.sleap.dataset_runs.run_sleap` reads it too, and cannot
 import the op.
 """
+
+_RUNTIME_KINDS: Final[dict[SleapRuntime, str]] = {
+    "checkpoint": TRAIN_SLEAP_KIND,
+    "onnx": EXPORT_SLEAP_KIND,
+}
+
+
+def runtime_model_kind(runtime: SleapRuntime) -> str:
+    """The op kind whose models *runtime* runs.
+
+    A path has no kind of its own, so the runtime gives it one: a checkpoint
+    directory is a ``train-sleap`` model, and an export directory an
+    ``export-sleap`` one.
+    """
+    return _RUNTIME_KINDS[runtime]
+
+
+def runtimes_of_kind(kind: str) -> list[SleapRuntime]:
+    """The runtimes that run models of the op kind *kind*."""
+    return [runtime for runtime, named in _RUNTIME_KINDS.items() if named == kind]

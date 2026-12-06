@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Final
+from typing import TYPE_CHECKING, Final
 
 from pydantic import ValidationError
 
@@ -35,10 +35,15 @@ from mosaic.tracking.sleap.run import (
 )
 from mosaic.core.pipeline.toolenv import missing_output_error
 
+if TYPE_CHECKING:
+    from mosaic.tracking.common.scope import TrackerWorkItem
+
 __all__ = [
     "EXPORT_DIRECTORY",
     "SleapExportSidecar",
     "read_export_sidecar",
+    "require_export_frame_size",
+    "require_export_settings",
     "run_sleap_export",
     "sleap_export_argv",
     "write_export_sidecar",
@@ -105,6 +110,94 @@ def read_export_sidecar(directory: Path) -> SleapExportSidecar:
     except ValidationError as exc:
         msg = f"{path} is not an export-sleap sidecar: {located(exc)}"
         raise ValueError(msg) from exc
+
+
+def require_export_settings(
+    sidecar: SleapExportSidecar, *, peak_threshold: float, max_instances: int | None
+) -> None:
+    """Refuse inference settings that the graph of an export bakes in otherwise.
+
+    ``sleap-nn predict --runtime onnx`` ignores the peak threshold and the
+    instance cap it is given and uses the values of the export, so a run that
+    states others would carry params that name a computation it did not do.
+
+    Args:
+        sidecar: The export's sidecar.
+        peak_threshold: The run's peak threshold, which must equal the export's.
+        max_instances: The run's instance cap, which may not exceed the export's.
+            ``None`` takes the export's.
+
+    Raises:
+        ValueError: A setting differs. The message names the run's value, the
+            export's and the field to change.
+    """
+    if peak_threshold != sidecar.peak_threshold:
+        msg = (
+            f"peak_threshold={peak_threshold} differs from the export's "
+            f"{sidecar.peak_threshold}, which is baked into its graph. Set "
+            f"peak_threshold={sidecar.peak_threshold}, or export again with "
+            "the threshold you want."
+        )
+        raise ValueError(msg)
+    if max_instances is not None and max_instances > sidecar.max_instances:
+        msg = (
+            f"max_instances={max_instances} exceeds the export's "
+            f"{sidecar.max_instances}, the most instances its graph returns per "
+            f"frame. Set max_instances to {sidecar.max_instances} or less, or "
+            "export again with a higher cap."
+        )
+        raise ValueError(msg)
+
+
+def require_export_frame_size(
+    items: Sequence[TrackerWorkItem], sidecar: SleapExportSidecar
+) -> None:
+    """Refuse entries whose frames are not the size that the export was traced at.
+
+    An exported graph takes frames of the traced height and width. The size is
+    the one of the file that the run reads: the entry's media, or its media
+    variant, in display orientation.
+
+    Args:
+        items: The entries that the run reads.
+        sidecar: The export's sidecar, which holds the traced size.
+
+    Raises:
+        ValueError: An entry has frames of another size, or no recorded frame
+            size to compare. The message names every such entry and the size of
+            the export.
+    """
+    from mosaic.core.media.video_io import facts_to_video_metadata
+
+    traced = f"{sidecar.input_width}x{sidecar.input_height}"
+    other: list[str] = []
+    unrecorded: list[str] = []
+    for item in items:
+        facts = item.facts
+        if facts is None:
+            unrecorded.append(item.key)
+            continue
+        size = facts_to_video_metadata(item.video_path, facts)
+        if (size.width, size.height) != (sidecar.input_width, sidecar.input_height):
+            other.append(f"{item.key} ({size.width}x{size.height})")
+    problems: list[str] = []
+    if other:
+        problems.append(
+            f"The export was traced at {traced}, and these entries have frames of "
+            f"another size: {', '.join(other)}."
+        )
+    if unrecorded:
+        problems.append(
+            f"These entries have no recorded frame size to compare with the "
+            f"export's {traced}: {', '.join(unrecorded)}."
+        )
+    if not problems:
+        return
+    problems.append(
+        "Export again with input_height and input_width set to the size of the "
+        "media that the run reads."
+    )
+    raise ValueError(" ".join(problems))
 
 
 def sleap_export_argv(

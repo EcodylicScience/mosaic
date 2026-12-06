@@ -23,7 +23,9 @@ _MODEL_REFERENCES = {
     "ultralytics": ModelReference(field="model_path", kinds=("train-pose",)),
     "trex": ModelReference(field="detect_model", kinds=("train-pose", "train-points")),
     "export-sleap": ModelReference(field="model", kinds=("train-sleap",), many=True),
-    "sleap": ModelReference(field="model_paths", kinds=("train-sleap",), many=True),
+    "sleap": ModelReference(
+        field="model_paths", kinds=("train-sleap", "export-sleap"), many=True
+    ),
     "litpose": ModelReference(field="model_path", kinds=("train-litpose",)),
     "infer-pose": ModelReference(field="model", kinds=("train-pose",)),
     "infer-points": ModelReference(field="model", kinds=("train-points",)),

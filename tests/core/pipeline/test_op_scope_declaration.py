@@ -461,7 +461,7 @@ class TestPublished:
         }
         assert describe_op("sleap")["model_reference"] == {
             "field": "model_paths",
-            "kinds": ["train-sleap"],
+            "kinds": ["train-sleap", "export-sleap"],
             "many": True,
         }
         assert describe_op("transcode")["model_reference"] is None

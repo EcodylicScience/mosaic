@@ -63,7 +63,7 @@ from mosaic.core.pipeline.markers import (
 )
 from mosaic.core.pipeline.dataset_indexes import register_reconcilable_index
 from mosaic.core.pipeline.entry_claim import claim, phase_activity
-from mosaic.core.pipeline.op_identity import op_run_id
+from mosaic.core.pipeline.op_identity import op_run_id, parse_op_run_id
 from mosaic.core.pipeline.placement import EntryAxis
 from mosaic.core.pipeline.tracks_index import media_composition_for
 from mosaic.core.track_library.sleap import (
@@ -100,22 +100,37 @@ from mosaic.tracking.common.tool_input import DecodeProbe, resolve_tool_input
 from mosaic.tracking.model_refs import (
     SLEAP_EMBEDDING_HEAD,
     embedding_dim,
+    ModelReferenceRefusedError,
+    holds_model_weights,
     model_kind_for,
     observed_model_source,
     resolve_model_set,
 )
-from mosaic.tracking.sleap.params import SLEAP_MODEL, SleapParams
+from mosaic.tracking.sleap.exports import (
+    read_export_sidecar,
+    require_export_frame_size,
+    require_export_settings,
+)
+from mosaic.tracking.sleap.params import (
+    SLEAP_MODEL,
+    SleapParams,
+    runtime_model_kind,
+    runtimes_of_kind,
+)
 from mosaic.tracking.sleap import probe as sleap_probe
 from mosaic.tracking.sleap.version import (
+    EXPORT_SLEAP_KIND,
     SLEAP_KIND,
     SLEAP_NN_EMBEDDING_MIN,
     SLEAP_VERSION,
+    TRAIN_SLEAP_KIND,
     require_sleap_nn_at_least,
 )
 
 from .run import (
     SLEAP_ENV,
     SleapNoDetections,
+    SleapRuntime,
     SleapTrackerArgs,
     read_back_embeddings,
     run_sleap_analysis_export,
@@ -224,6 +239,8 @@ def sleap_settings(params: SleapParams, *, model_id: str) -> dict[str, object]:
         "max_instances": params.max_instances,
         "peak_threshold": params.peak_threshold,
         "input_scale": params.input_scale,
+        "runtime": params.runtime,
+        "precision": params.precision,
         "analysis_range": (
             list(params.analysis_range) if params.analysis_range else None
         ),
@@ -522,6 +539,97 @@ def sleap_nn_command(params: SleapParams) -> str:
     return "sleap-nn predict"
 
 
+def _runtime_names(kind: str) -> str:
+    """The runtimes that run the models of *kind*, spelled as a param value."""
+    return " or ".join(f"runtime={runtime!r}" for runtime in runtimes_of_kind(kind))
+
+
+def sleap_model_kind(ds: Dataset, params: SleapParams) -> str:
+    """The op kind that *params*' model references resolve under, or refuse them.
+
+    The runtime gives a path its kind (:func:`~mosaic.tracking.sleap.params.runtime_model_kind`),
+    and a run id names its own. Everything that cannot run is refused here, before
+    the references resolve: a run of the kind another runtime runs, references
+    of both kinds, a directory that holds the files of the other kind, and more
+    than one reference under an exported runtime.
+
+    Args:
+        ds: The dataset, which maps a path that another machine recorded.
+        params: The run's parameters.
+
+    Returns:
+        ``train-sleap`` for a checkpoint run and ``export-sleap`` for an
+        exported one.
+
+    Raises:
+        ModelReferenceRefusedError: A reference is a run of a kind that ``sleap``
+            does not run, or of the wrong kind for the runtime, or the
+            references name both kinds.
+        ValueError: An exported runtime names more than one reference, or a path
+            holds the files of the other kind.
+    """
+    refs = [str(ref) for ref in params.model_paths]
+    expected = runtime_model_kind(params.runtime)
+    # Refuses a run of a kind that no runtime runs, and gives the kind of the
+    # first run id.
+    _ = model_kind_for(SLEAP_KIND, SLEAP_MODEL, refs, path_kind=expected)
+    if params.runtime != "checkpoint" and len(refs) != 1:
+        msg = (
+            f"runtime={params.runtime!r} takes one {expected} export, and "
+            f"model_paths names {len(refs)}. export-sleap stores a top-down pair "
+            "as one export, and an embedding run, which needs a detection model "
+            "beside its embedding model, is not run from an export."
+        )
+        raise ValueError(msg)
+    named = {parsed.kind for ref in refs if (parsed := parse_op_run_id(ref))}
+    if len(named) > 1:
+        raise ModelReferenceRefusedError(
+            f"model_paths names runs of both {' and '.join(sorted(named))}, and "
+            f"one run reads models of one kind: runtime={params.runtime!r} runs "
+            f"{expected} models.",
+            reason="kind_not_accepted",
+            op_kind=SLEAP_KIND,
+            reference=refs[0],
+            accepted_kinds=(expected,),
+        )
+    for ref in refs:
+        parsed = parse_op_run_id(ref)
+        if parsed is None:
+            _refuse_other_directory(ds, ref, expected, params)
+        elif parsed.kind != expected:
+            raise ModelReferenceRefusedError(
+                f"{ref!r} is a run of {parsed.kind}, which {_runtime_names(parsed.kind)} "
+                f"runs, and this run has runtime={params.runtime!r}, which runs "
+                f"{expected} models.",
+                reason="kind_not_accepted",
+                op_kind=SLEAP_KIND,
+                reference=ref,
+                accepted_kinds=(expected,),
+            )
+    return expected
+
+
+def _refuse_other_directory(
+    ds: Dataset, ref: str, expected: str, params: SleapParams
+) -> None:
+    """Refuse a path that holds the weights of a kind other than *expected*.
+
+    Raises:
+        ValueError: *ref* holds no weights of the *expected* kind and holds those
+            of the other. The message names the runtime that runs it.
+    """
+    if holds_model_weights(ds, ref, expected):
+        return
+    for other in (EXPORT_SLEAP_KIND, TRAIN_SLEAP_KIND):
+        if other != expected and holds_model_weights(ds, ref, other):
+            msg = (
+                f"{ref!r} holds {other} files, which {_runtime_names(other)} "
+                f"runs, and this run has runtime={params.runtime!r}, which runs "
+                f"{expected} models."
+            )
+            raise ValueError(msg)
+
+
 def _tracker_args(
     params: SleapParams, *, embedding_run: bool
 ) -> SleapTrackerArgs | None:
@@ -658,25 +766,33 @@ def _embedding_run_shape(
 
 def _probe_sleap_environment(
     *,
+    runtime: SleapRuntime,
     sleap_conda_env: str | None,
     sleap_bin: Path | str | None,
     cancel_token: CancelToken | None,
 ) -> sleap_probe.SleapProbeResponse:
-    """Probe the SLEAP environment and refuse one that cannot export.
+    """Probe the SLEAP environment and refuse one that cannot run *runtime*.
+
+    The environment must write the analysis export, and for ``onnx`` it must run
+    ONNX Runtime. The probe imports the export libraries only for an exported
+    runtime.
 
     Returns:
         What the probe found.
 
     Raises:
         SleapNotFoundError: sleap-io lacks the analysis export in the SLEAP
-            environment.
+            environment, or *runtime* needs a library that does not import.
     """
     probe = sleap_probe.probe_sleap(
         sleap_conda_env=sleap_conda_env,
         sleap_bin=sleap_bin,
+        exported=runtime != "checkpoint",
         cancel_check=cancel_token.is_cancelled if cancel_token is not None else None,
     )
     sleap_probe.require_analysis_export(probe)
+    if runtime == "onnx":
+        sleap_probe.require_onnx_runtime(probe)
     return probe
 
 
@@ -792,18 +908,16 @@ def run_sleap(
     # variant is recorded -- a recorded variant naming weights that could not be
     # found describes a run that never happened.
     #
-    # Resolved under the *training* kind the declaration accepts, not this
-    # tracker's. A reference may be a path or a registered training ``run_id``,
-    # and a run_id resolves against ``models/<kind>/index.csv``, the index the
-    # row was written into, which ``train-sleap`` owns. No op writes a
-    # ``models/sleap/`` index, so under ``SLEAP_KIND`` only a path would resolve
-    # and a model trained here could not be named by its run id. The artifact
-    # shape is unaffected: ``MODEL_KINDS`` declares ``train-sleap`` as SLEAP's own
-    # spec for this.
+    # Resolved under the kind the runtime picks, ``train-sleap`` for a checkpoint
+    # and ``export-sleap`` for an export, not this tracker's. A reference may be
+    # a path or a registered ``run_id``, and a run_id resolves against
+    # ``models/<kind>/index.csv``, the index of the op that wrote the row. No op
+    # writes a ``models/sleap/`` index, so under ``SLEAP_KIND`` only a path would
+    # resolve and a model made by another op could not be named by its run id.
+    # The artifact shape is unaffected: ``MODEL_KINDS`` declares each of those
+    # kinds as SLEAP's spec for its runtime.
     refs = [str(m) for m in params.model_paths]
-    resolved_models = resolve_model_set(
-        ds, refs, model_kind_for(SLEAP_KIND, SLEAP_MODEL, refs)
-    )
+    resolved_models = resolve_model_set(ds, refs, sleap_model_kind(ds, params))
     # A run of the wrong shape is refused before the mint, as an unresolvable
     # reference is. So is a model without a vector length, a SLEAP environment
     # that cannot write the analysis export, and a sleap-nn release that cannot
@@ -811,6 +925,7 @@ def run_sleap(
     embedding_run = _embedding_run_shape(refs, resolved_models.model_types, params)
     dim = embedding_dim(resolved_models) if embedding_run else 0
     probe = _probe_sleap_environment(
+        runtime=params.runtime,
         sleap_conda_env=sleap_conda_env,
         sleap_bin=sleap_bin,
         cancel_token=ctx.cancel_token if ctx is not None else cancel_token,
@@ -832,6 +947,17 @@ def run_sleap(
     work_items = resolve_work_items(
         ds, scope_entries, kind=SLEAP_KIND, media=params.media
     )
+    exported: dict[str, str] = {}
+    if params.runtime != "checkpoint":
+        # The graph's baked settings and traced size, refused before the mint.
+        sidecar = read_export_sidecar(resolved_models.path)
+        require_export_settings(
+            sidecar,
+            peak_threshold=params.peak_threshold,
+            max_instances=params.max_instances,
+        )
+        require_export_frame_size(work_items.items, sidecar)
+        exported = {"export_onnx_digest": resolved_models.artifacts[0].digest}
     minted = mint_tracker_run(
         ds,
         kind=SLEAP_KIND,
@@ -848,6 +974,7 @@ def run_sleap(
             # The release that predicted, on every run. sleap-nn 0.4 differs
             # from 0.3.5 without a switch (GPU crop cutting, SLP format 3.0).
             "sleap_nn_version": probe.sleap_nn_version,
+            **exported,
             **embedding_observed,
         },
     )
@@ -923,6 +1050,7 @@ def run_sleap(
                 batch_size=params.batch_size,
                 frames=frames_arg,
                 input_scale=params.input_scale,
+                runtime=params.runtime,
                 device=params.device,
                 extra_settings=params.sleap_extra_settings,
                 idle_timeout=idle,

@@ -80,6 +80,7 @@ _RULE_REACHING: dict[str, dict[str, dict[str, object]]] = {
     "sleap": {
         "max_tracks": {"max_tracks": 2, "candidates_method": "local_queues"},
         "input_scale_one_model": {"input_scale": 0.5},
+        "exported_runtime": {"runtime": "onnx", "precision": "fp32"},
     },
     "ultralytics": {"tracker_overrides": {"tracker_overrides": {"track_buffer": 60}}},
     "train-sleap": {

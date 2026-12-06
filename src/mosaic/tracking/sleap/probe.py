@@ -70,6 +70,7 @@ __all__ = [
     "require_embedding_labels",
     "require_identity_labels",
     "require_onnx_export",
+    "require_onnx_runtime",
     "require_sleap_nn",
 ]
 
@@ -356,6 +357,27 @@ def require_onnx_export(probe: SleapProbeResponse) -> None:
         "the SLEAP environment resolved, and "
         f"{' and '.join(missing)} cannot be imported there, so a model cannot be "
         f"exported to ONNX and verified. {SLEAP_EXPORT_BOOTSTRAP}"
+    )
+
+
+def require_onnx_runtime(probe: SleapProbeResponse) -> None:
+    """Refuse an environment that cannot run an ONNX export.
+
+    ``sleap-nn predict --runtime onnx`` runs the graph through ``onnxruntime``.
+    ``onnx`` itself is not needed to run one, so the probe's ``onnx`` finding is
+    not read.
+
+    Raises:
+        SleapNotFoundError: ``onnxruntime`` did not import. The message names the
+            import error and the extra that installs it.
+    """
+    if probe.onnxruntime_version:
+        return
+    reason = probe.onnxruntime_import_error or "it is not installed"
+    raise SleapNotFoundError(
+        "the SLEAP environment resolved, and onnxruntime cannot be imported "
+        f"there ({reason}), so an ONNX export cannot be run. "
+        f"{SLEAP_EXPORT_BOOTSTRAP}"
     )
 
 

@@ -109,6 +109,16 @@ SleapScoringMethod = Literal["oks", "cosine_sim", "iou", "euclidean_dist"]
 SleapMatchingMethod = Literal["hungarian", "greedy"]
 """How the SLEAP tracker assigns detections to tracks from those scores."""
 
+SleapRuntime = Literal["checkpoint", "onnx"]
+"""What runs the model: the trained checkpoint, or an ONNX export.
+
+A checkpoint run sends no ``--runtime``. sleap-nn ignores the option for a
+checkpoint, and its ``auto`` default would let the exports installed on a machine
+choose the computation."""
+
+SleapPrecision = Literal["fp32", "fp16", "bf16"]
+"""The precision a model runs at. Only ``fp32`` runs on every runtime."""
+
 # The device families sleap-nn names as they are. A CUDA index is the other
 # spelling mosaic accepts, and is translated.
 _DEVICE_FAMILIES: Final = frozenset({"cpu", "cuda", "mps"})
@@ -447,6 +457,7 @@ def sleap_predict_argv(
     max_instances: int | None,
     frames: str | None,
     input_scale: float | None,
+    runtime: SleapRuntime,
     device: str | None,
     extra_settings: Mapping[str, object] | None,
 ) -> list[str]:
@@ -454,15 +465,16 @@ def sleap_predict_argv(
 
     The verb comes first, because this CLI dispatches on a subcommand, and the
     video is named by ``-i``: a positional path is an unexpected argument to it.
-    ``--integral_refinement`` is always sent with :data:`_INTEGRAL_REFINEMENT`,
-    and ``--runtime`` never. The tracker's options follow the shared ones,
-    then ``--save_embeddings``, then *extra_settings*.
+    ``--integral_refinement`` is always sent with :data:`_INTEGRAL_REFINEMENT`.
+    ``--runtime`` is sent only for an exported runtime, and never as ``auto``.
+    The tracker's options follow the shared ones, then ``--save_embeddings``,
+    then *extra_settings*.
 
     Args:
         video_path: The input, passed as ``-i``.
         output_slp: The predictions ``.slp``, passed as ``-o``.
         models: The model directories, passed as repeated ``-m`` options in
-            order.
+            order. An exported runtime names its one export directory.
         tracker: The tracking options, or ``None`` for no tracking, which sends
             no tracking option at all.
         save_embeddings: Whether to save each detection's appearance vector into
@@ -477,6 +489,8 @@ def sleap_predict_argv(
         frames: ``--frames``, sent when set.
         input_scale: ``--input_scale``, sent when set. It overrides the scale
             every model was trained at.
+        runtime: ``checkpoint`` sends no runtime option, and ``onnx`` sends
+            ``--runtime onnx``.
         device: Translated by :func:`sleap_device_args`.
         extra_settings: Additional ``sleap-nn predict`` options, appended last.
 
@@ -507,6 +521,8 @@ def sleap_predict_argv(
     if input_scale is not None:
         args.extend(["--input_scale", str(input_scale)])
     args.extend(["--integral_refinement", _INTEGRAL_REFINEMENT])
+    if runtime != "checkpoint":
+        args.extend(["--runtime", runtime])
     args.extend(sleap_device_args(device))
     if tracker is not None:
         args.extend(tracker.argv())
@@ -528,6 +544,7 @@ def run_sleap_predict(
     batch_size: int = SLEAP_DEFAULT_BATCH_SIZE,
     frames: str | None = None,
     input_scale: float | None = None,
+    runtime: SleapRuntime = "checkpoint",
     device: str | None = None,
     extra_settings: Mapping[str, object] | None = None,
     idle_timeout: float = 900,
@@ -565,6 +582,8 @@ def run_sleap_predict(
         input_scale: The factor every frame is resized by before the model
             reads it, passed as ``--input_scale``. ``None`` uses the scale each
             model was trained at.
+        runtime: ``checkpoint`` runs the trained models, and ``onnx`` runs the
+            one export directory that *model_paths* names.
         device: Translated by :func:`sleap_device_args`.
         extra_settings: Additional ``sleap-nn predict`` options passed as
             ``--key value`` pairs.
@@ -607,6 +626,7 @@ def run_sleap_predict(
         max_instances=max_instances,
         frames=frames,
         input_scale=input_scale,
+        runtime=runtime,
         device=device,
         extra_settings=extra_settings,
     )

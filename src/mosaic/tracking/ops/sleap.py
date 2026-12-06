@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, ClassVar
 from mosaic.core.pipeline.ops import Op, OpIdentity, register_op
 from mosaic.tracking.sleap.dataset_runs import (
     run_sleap,
+    sleap_model_kind,
     sleap_nn_command,
     sleap_settings,
 )
@@ -70,24 +71,26 @@ class SleapOp(Op[SleapParams]):
     ) -> OpIdentity:
         """What a SLEAP run with these settings will be called.
 
-        The model set resolves under the *training* kind the declaration accepts
-        rather than this tracker's, matching ``run_sleap``: a registered
-        reference resolves against the index the training op wrote, and
-        ``MODEL_KINDS`` declares ``train-sleap`` as SLEAP's own artifact shape
-        for exactly this.
+        The model set resolves under the kind that the runtime runs
+        (``train-sleap`` or ``export-sleap``) rather than this tracker's,
+        matching ``run_sleap``: a registered reference resolves against the index
+        of the op that wrote it, and ``MODEL_KINDS`` declares that op's kind as
+        SLEAP's artifact shape for exactly this.
 
         Raises:
             ModelReferenceRefusedError: A reference in ``model_paths`` is a run
-                id of a training kind SLEAP does not run.
+                id of a kind SLEAP does not run, or of the kind that another
+                runtime runs, or the references name both kinds.
+            ValueError: An exported runtime names more than one reference, or a
+                path holds the files of the other kind.
         """
         from mosaic.tracking.common.mint import planned_model_id, tracker_identity
-        from mosaic.tracking.model_refs import model_kind_for
 
         refs = list(params.model_paths)
         settings = sleap_settings(
             params,
             model_id=planned_model_id(
-                ds, self.kind, refs, model_kind_for(self.kind, SLEAP_MODEL, refs)
+                ds, self.kind, refs, sleap_model_kind(ds, params)
             ),
         )
         return tracker_identity(self.kind, self.version, settings)

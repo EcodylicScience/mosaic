@@ -1251,6 +1251,7 @@ def run_case(
             max_instances=None,
             frames=frames,
             input_scale=None,
+            runtime="checkpoint",
             device=device,
             extra_settings=None,
         )

@@ -69,6 +69,7 @@ __all__ = [
     "SLEAP_EMBEDDING_HEAD",
     "SLEAP_TOPDOWN_EXPORT",
     "embedding_dim",
+    "holds_model_weights",
     "model_id_for_ref",
     "model_id_for_ref_set",
     "model_kind_for",
@@ -928,6 +929,32 @@ def resolve_model(ds: Dataset, ref: str, kind: str) -> ResolvedModel:
         members=(digest,),
         model_types=(_model_type_of(artifact, spec),),
     )
+
+
+def holds_model_weights(ds: Dataset | None, ref: str, kind: str) -> bool:
+    """Return whether the directory that path *ref* names holds weights of *kind*.
+
+    Reads the weights role of the kind's spec alone, so a directory that lacks a
+    config or a sidecar still holds the weights of its kind. A path that is not a
+    directory, and a kind whose artifact is not one, hold none.
+
+    Args:
+        ds: Maps an absolute path that another machine recorded, or ``None``.
+        ref: A path reference.
+        kind: Selects the spec in :data:`MODEL_KINDS`.
+    """
+    spec = spec_for(kind)
+    directory = _probe_path(ds, ref)
+    if spec.shape != "directory" or not directory.is_dir():
+        return False
+    for role in spec.roles:
+        if role.role != "weights":
+            continue
+        try:
+            return _resolve_role(directory, role, spec) is not None
+        except FileNotFoundError:
+            return False
+    return False
 
 
 def _looked_up(ref: str, reference: Path, spec: ModelKindSpec) -> bool:
