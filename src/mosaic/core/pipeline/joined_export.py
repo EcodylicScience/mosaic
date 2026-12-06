@@ -109,6 +109,7 @@ from mosaic.core.media.store_division import MediaRowKey, StoreWindow
 from mosaic.core.params import Declared
 from mosaic.core.pipeline._utils import ResolvedScope, hash_params, staging_path
 from mosaic.core.params import Params
+from mosaic.core.pipeline.encoder_requirement import require_encoder
 from mosaic.core.pipeline.entry_claim import held_export
 from mosaic.core.pipeline.ops import Op, OpIdentity, register_op
 from mosaic.core.pipeline.run_commands import mosaic_run_command
@@ -209,7 +210,9 @@ should hear about it rather than wait.
 _REENCODE_DESCRIPTION = (
     "Normalise clips whose stream profile differs from the rest before joining "
     "them, instead of refusing. Off by default: it re-encodes, which costs time "
-    "and a generation of quality, so it is opted into rather than inherited."
+    "and a generation of quality, so it is opted into rather than inherited. "
+    "Re-encoding to H.264 or HEVC needs an ffmpeg built with libx264 or libx265, "
+    "which an LGPL build lacks."
 )
 
 
@@ -786,6 +789,44 @@ def _joined_frame_rate(facts: list[MediaFacts], dest: Path) -> float:
     return rate
 
 
+def _require_reencode_encoder(
+    codec: str, odd_names: Sequence[str], total: int, dest: Path
+) -> None:
+    """Refuse the join unless ffmpeg can re-encode *odd_names* to *codec*.
+
+    Checked before any clip is re-encoded, because a build without the encoder
+    otherwise fails inside the first encode with ffmpeg's own text, which names
+    neither the missing encoder nor what to install.
+
+    Args:
+        codec: The codec of the profile that the odd clips are re-encoded to.
+        odd_names: The file names of the clips to re-encode.
+        total: How many clips the join holds.
+        dest: The joined file, which the message names.
+
+    Raises:
+        TranscodeError: If mosaic declares no encoder for *codec*, or the ffmpeg on
+            ``PATH`` does not list it.
+    """
+    named = ", ".join(odd_names[:3]) + (" ..." if len(odd_names) > 3 else "")
+    encoder = _ENCODERS.get(codec)
+    if encoder is None:
+        message = (
+            f"{dest.name}: {len(odd_names)} of {total} clips ({named}) would have "
+            f"to be re-encoded to {codec!r} to join the rest, and mosaic declares "
+            f"no encoder for that codec (it knows {', '.join(sorted(_ENCODERS))}). "
+            f"Make the clips uniform with `mosaic run --kind transcode` instead."
+        )
+        raise TranscodeError(message)
+    require_encoder(
+        encoder,
+        reason=(
+            f"{dest.name}: {len(odd_names)} of {total} clips ({named}) have to be "
+            f"re-encoded to {codec} to join the rest, which {encoder} does"
+        ),
+    )
+
+
 def _normalise_clip(
     source: Path,
     clip: MediaFacts,
@@ -809,17 +850,13 @@ def _normalise_clip(
     demuxer does not rescale between them, so the re-encoded clip's timestamps
     landed 62x too large and every frame after it was addressed wrongly. Writing
     the clip in its neighbours' ticks means its numbers mean what theirs mean.
+
+    *profile* is one whose codec has an entry in ``_ENCODERS`` and whose encoder
+    ffmpeg lists, which :func:`_require_reencode_encoder` checks before any clip is
+    re-encoded.
     """
     codec, pixel_format = profile
-    encoder = _ENCODERS.get(codec)
-    if encoder is None:
-        message = (
-            f"{source.name} would have to be re-encoded to {codec!r} to join its "
-            f"siblings, and mosaic declares no encoder for that codec (it knows "
-            f"{', '.join(sorted(_ENCODERS))}). Make the clips uniform with "
-            f"`mosaic run --kind transcode` instead."
-        )
-        raise TranscodeError(message)
+    encoder = _ENCODERS[codec]
     _ = run_to_completion(
         [
             "ffmpeg",
@@ -882,7 +919,8 @@ def write_joined_export(
 
     Raises:
         TranscodeError: If the clips disagree on frame geometry; if they
-            disagree on stream profile and *reencode* is off; if normalising one
+            disagree on stream profile and *reencode* is off; if *reencode* needs
+            an encoder that the ffmpeg on ``PATH`` lacks; if normalising one
             of them changes its frame count; or if the join does not decode to
             exactly the sum of the clips' own counts.
     """
@@ -914,6 +952,10 @@ def write_joined_export(
             f"just the odd ones in the majority profile before joining."
         )
         raise TranscodeError(message)
+    if odd:
+        _require_reencode_encoder(
+            majority[0], [paths[i].name for i in odd], len(paths), dest
+        )
     # The ticks every clip in this join is written in. Taken from a clip already
     # in the majority profile, never from an outlier: an outlier is about to be
     # re-encoded, and an encoder picks a tick rate of its own that no other clip
@@ -924,30 +966,30 @@ def write_joined_export(
     # Normalised beside the partial and swept with it, so an interrupted run
     # leaves no half-encoded clip at a name a later run would trust.
     normalised: list[Path] = []
-    for i in odd:
-        temp = dest.with_name(f"{dest.stem}.normalised{i}{dest.suffix}")
-        _normalise_clip(paths[i], facts[i], majority, temp, timescale=timescale)
-        normalised.append(temp)
-        paths = [*paths[:i], temp, *paths[i + 1 :]]
-    write_concat_listing(paths, listing)
-    # One uniform grid for the whole join, imposed rather than inherited. The
-    # concat demuxer's own arithmetic is what this op exists to distrust: it
-    # offsets each segment by the previous one's duration in the *first* clip's
-    # ticks, so any clip that counts differently lands at the wrong timestamp
-    # and drags every frame after it along. Restamping by packet index makes
-    # that arithmetic unreachable -- frame `i` is at `i` ticks*period, whatever
-    # the inputs disagreed about.
-    #
-    # `PTS-DTS` is carried through unchanged, which is what preserves B-frame
-    # reordering: the concat demuxer shifts both ends of that difference
-    # equally, so the difference itself is the one quantity it cannot corrupt.
-    restamp = restamp_expression(
-        timescale=timescale,
-        fps=_joined_frame_rate(facts, dest),
-        origin=first_packet_dts(paths[0]),
-    )
     keep_partial = False
     try:
+        for i in odd:
+            temp = dest.with_name(f"{dest.stem}.normalised{i}{dest.suffix}")
+            normalised.append(temp)
+            _normalise_clip(paths[i], facts[i], majority, temp, timescale=timescale)
+            paths = [*paths[:i], temp, *paths[i + 1 :]]
+        write_concat_listing(paths, listing)
+        # One uniform grid for the whole join, imposed rather than inherited. The
+        # concat demuxer's own arithmetic is what this op exists to distrust: it
+        # offsets each segment by the previous one's duration in the *first* clip's
+        # ticks, so any clip that counts differently lands at the wrong timestamp
+        # and drags every frame after it along. Restamping by packet index makes
+        # that arithmetic unreachable -- frame `i` is at `i` ticks*period, whatever
+        # the inputs disagreed about.
+        #
+        # `PTS-DTS` is carried through unchanged, which is what preserves B-frame
+        # reordering: the concat demuxer shifts both ends of that difference
+        # equally, so the difference itself is the one quantity it cannot corrupt.
+        restamp = restamp_expression(
+            timescale=timescale,
+            fps=_joined_frame_rate(facts, dest),
+            origin=first_packet_dts(paths[0]),
+        )
         _ = run_to_completion(
             [
                 "ffmpeg",

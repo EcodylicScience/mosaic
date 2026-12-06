@@ -36,7 +36,6 @@ from mosaic_media.ffmpeg import (
     not_found_message,
     timed_out_message,
 )
-from mosaic_media.hwaccel import encoder_available
 from mosaic_media.transcode import TranscodeError
 from pydantic import Field, model_validator
 
@@ -60,6 +59,7 @@ from mosaic.core.pipeline.consumed_camera import (
     first_cameras,
     resolve_entry_media,
 )
+from mosaic.core.pipeline.encoder_requirement import require_encoder
 from mosaic.core.pipeline.entry_claim import (
     kept_claimed,
     release_entry,
@@ -493,24 +493,6 @@ def open_variant_writer(
     return FFmpegVideoWriter(
         path, width, height, fps, av1_crf=quality, hwaccel=params.allow_hardware
     )
-
-
-def _require_libx264() -> None:
-    """Refuse an H.264 variant when ffmpeg cannot encode H.264.
-
-    Raises:
-        TranscodeError: If ffmpeg is not on ``PATH``, or does not list
-            ``libx264``.
-    """
-    if encoder_available("libx264"):
-        return
-    message = (
-        "an 'h264' variant is written with libx264, and the ffmpeg on PATH is "
-        "missing or built without it. H.264 is only needed for a decoder that "
-        "cannot read AV1. Use the default 'av1' codec, or install an ffmpeg that "
-        "includes libx264."
-    )
-    raise TranscodeError(message)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1172,7 +1154,14 @@ class PreprocessOp(Op[PreprocessParams]):
         entries = sorted(scope.entries)
         ctx.set_total(len(entries))
         if params.codec == "h264":
-            _require_libx264()
+            require_encoder(
+                "libx264",
+                reason="an 'h264' variant is written with libx264",
+                advice=(
+                    "H.264 is only needed for a decoder that cannot read AV1, so "
+                    "use the default 'av1' codec where the decoder reads it."
+                ),
+            )
 
         # Every entry is resolved and checked before any is decoded. A recipe that
         # does not fit one entry is refused before a file is written.

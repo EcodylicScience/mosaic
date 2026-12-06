@@ -30,7 +30,7 @@ from mosaic.core.entry import Entry
 from mosaic.core.helpers import make_entry_key
 from mosaic.core.media.preprocess import FrameMap, Placement
 from mosaic.core.media.video_io import open_frame_reader
-from mosaic.core.pipeline import entry_claim, preprocess
+from mosaic.core.pipeline import encoder_requirement, entry_claim, preprocess
 from mosaic.core.pipeline.graph.lanes import TRANSCODE_LANE, lane_for_step
 from mosaic.core.pipeline.identity_scheme import read_identity_scheme
 from mosaic.core.pipeline.job import CancelToken, Cancelled
@@ -80,6 +80,7 @@ from tests.helpers import (
     add_media_variant,
     assert_tree_unchanged,
     count_index_reads,
+    encoders_listed,
     entry_error_lines,
     hold_first_call,
     index_media_sequence,
@@ -1619,12 +1620,11 @@ def test_an_h264_variant_keeps_the_colors_of_its_source(tmp_path: Path) -> None:
 def test_an_h264_variant_is_refused_by_name_without_libx264(
     three_entry_dataset: Dataset, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def only_av1(name: str) -> bool:
-        return name == "libsvtav1"
+    monkeypatch.setattr(
+        encoder_requirement, "encoder_available", encoders_listed("libsvtav1")
+    )
 
-    monkeypatch.setattr(preprocess, "encoder_available", only_av1)
-
-    with pytest.raises(TranscodeError, match="missing or built without it"):
+    with pytest.raises(TranscodeError, match="built without libx264"):
         _ = run_op(
             three_entry_dataset,
             _KIND,

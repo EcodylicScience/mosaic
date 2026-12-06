@@ -97,6 +97,7 @@ What lives where:
 - ``gpu_cards`` stands in for ``nvidia-smi``, and keeps a test from leasing a
   real GPU card.
 - ``index_locks`` probes from a child process whether an index's lock is held.
+- ``encoders`` lists the encoders that a test says the ffmpeg build has.
 - ``overlapping_runs`` holds the first of two runs over one entry at a seam in its
   write while the second starts, and reports how each ended.
 - ``processes`` contains a child program that appends to a file, a sleeper
@@ -314,6 +315,7 @@ from tests.helpers.dropped_frames import (
     dropped_frame_tracks,
     mean_rate,
 )
+from tests.helpers.encoders import encoders_listed
 from tests.helpers.entry_outcomes import report_of, written_by_worker
 from tests.helpers.entry_points import (
     AcmeEntryPoint,
@@ -1201,6 +1203,7 @@ __all__ = [
     "dot_image",
     "export_entry_store",
     "dotted_values",
+    "encoders_listed",
     "entry_clips",
     "entry_error_lines",
     "report_of",

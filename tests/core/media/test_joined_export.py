@@ -36,7 +36,7 @@ from mosaic.core.media.facts_columns import (
     store_facts,
 )
 from mosaic.core.media.video_io import FFmpegVideoWriter, open_frame_reader
-from mosaic.core.pipeline import joined_export
+from mosaic.core.pipeline import encoder_requirement, joined_export
 from mosaic.core.pipeline._utils import hash_params
 from mosaic.core.pipeline.entry_claim import EXPORT_CLAIMS_DIRECTORY
 from mosaic.core.pipeline.joined_export import (
@@ -74,6 +74,7 @@ from tests.helpers import (
     add_media_sequence,
     add_transcode_derivative,
     clip_facts,
+    encoders_listed,
     latest_snapshot,
     make_dataset,
     run_overlapping,
@@ -443,6 +444,121 @@ def test_a_codec_mosaic_declares_no_encoder_for_is_refused_by_name(
             tmp_path / "j.mp4",
             reencode=True,
         )
+
+
+@pytest.mark.parametrize(
+    ("majority", "odd", "encoder"),
+    [
+        pytest.param("h264", "av1", "libx264", id="h264"),
+        pytest.param("av1", "h264", "libsvtav1", id="av1"),
+        pytest.param("hevc", "h264", "libx265", id="hevc"),
+    ],
+)
+def test_a_reencode_is_refused_by_name_when_ffmpeg_lacks_the_encoder(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    majority: str,
+    odd: str,
+    encoder: str,
+) -> None:
+    """Nothing is encoded, probed or written when the target's encoder is absent."""
+    profiles = [(majority, "yuv420p")] * 5 + [(odd, "yuv420p")] * 4
+    facts = _clips_in(profiles)
+    paths = [tmp_path / "clips" / f"c{i}.mp4" for i in range(len(facts))]
+    dest = tmp_path / "joins" / "j.mp4"
+    ran: list[str] = []
+
+    def forbidden(*args: object, **kwargs: object) -> None:
+        ran.append(repr(args))
+        raise AssertionError("the refusal comes before any ffmpeg or ffprobe run")
+
+    monkeypatch.setattr(encoder_requirement, "encoder_available", encoders_listed())
+    monkeypatch.setattr(joined_export, "run_to_completion", forbidden)
+    monkeypatch.setattr(joined_export, "stream_timescale", forbidden)
+
+    with pytest.raises(TranscodeError) as refused:
+        _ = write_joined_export(paths, facts, dest, reencode=True)
+
+    message = str(refused.value)
+    assert ran == []
+    assert f"built without {encoder}" in message
+    assert f"re-encoded to {majority}" in message
+    assert "c5.mp4, c6.mp4, c7.mp4 ..." in message
+    assert "c8.mp4" not in message.replace("c5.mp4, c6.mp4, c7.mp4 ...", "")
+    assert ("LGPL" in message) is (encoder != "libsvtav1")
+    assert not dest.parent.exists() or not list(dest.parent.iterdir())
+
+
+def test_a_uniform_join_does_not_need_the_encoder(
+    ds: Dataset, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With nothing to re-encode, an encoder absent from ffmpeg changes nothing."""
+    resolved = ds.resolve_media("", "sess")
+    monkeypatch.setattr(encoder_requirement, "encoder_available", encoders_listed())
+
+    written = write_joined_export(
+        list(resolved.paths), list(resolved.facts), tmp_path / "j.mp4", reencode=True
+    )
+
+    assert written == 2 * CLIP_FRAMES
+
+
+def _files_beside(dest: Path) -> list[str]:
+    return sorted(path.name for path in dest.parent.iterdir())
+
+
+def test_a_clip_with_no_frame_rate_leaves_no_listing_beside_the_destination(
+    ds: Dataset, tmp_path: Path
+) -> None:
+    """The listing is written before the rate is read, and is swept either way."""
+    resolved = ds.resolve_media("", "sess")
+    paths = list(resolved.paths)
+    facts = [dataclasses.replace(clip, fps=0.0) for clip in resolved.facts]
+    dest = tmp_path / "joins" / "j.mp4"
+
+    with pytest.raises(TranscodeError, match="no frame rate"):
+        _ = write_joined_export(paths, facts, dest)
+
+    assert _files_beside(dest) == []
+
+
+def test_a_failed_normalisation_sweeps_the_clips_already_normalised(
+    ds: Dataset, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The second odd clip fails after the first one, and itself, were written."""
+    resolved = ds.resolve_media("", "sess")
+    path = resolved.paths[0]
+    clip = resolved.facts[0]
+    odd = dataclasses.replace(clip, codec_name="av1")
+    paths = [path, path, path, path]
+    facts = [clip, clip, odd, odd]
+    dest = tmp_path / "joins" / "j.mp4"
+    monkeypatch.setattr(
+        encoder_requirement, "encoder_available", encoders_listed("libx264")
+    )
+    normalised: list[Path] = []
+
+    def normalise_first_only(
+        source: Path,
+        clip: MediaFacts,
+        profile: tuple[str, str],
+        target: Path,
+        *,
+        timescale: int,
+    ) -> None:
+        _ = shutil.copyfile(source, target)
+        if normalised:
+            message = f"{source.name} could not be re-encoded"
+            raise TranscodeError(message)
+        normalised.append(target)
+
+    monkeypatch.setattr(joined_export, "_normalise_clip", normalise_first_only)
+
+    with pytest.raises(TranscodeError, match="could not be re-encoded"):
+        _ = write_joined_export(paths, facts, dest, reencode=True)
+
+    assert len(normalised) == 1, "the first odd clip was written before the failure"
+    assert _files_beside(dest) == []
 
 
 def test_a_join_that_does_not_line_up_is_refused_and_not_published(

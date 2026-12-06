@@ -855,7 +855,7 @@ Join one entry's clips into the single video an external tool opens.
 
 | Parameter | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- |
-| `reencode` | `boolean` | `false` |  | Normalise clips whose stream profile differs from the rest before joining them, instead of refusing. Off by default: it re-encodes, which costs time and a generation of quality, so it is opted into rather than inherited. |
+| `reencode` | `boolean` | `false` |  | Normalise clips whose stream profile differs from the rest before joining them, instead of refusing. Off by default: it re-encodes, which costs time and a generation of quality, so it is opted into rather than inherited. Re-encoding to H.264 or HEVC needs an ffmpeg built with libx264 or libx265, which an LGPL build lacks. |
 
 #### `export-store`
 
