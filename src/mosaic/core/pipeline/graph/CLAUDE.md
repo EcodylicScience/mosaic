@@ -383,7 +383,8 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   source matching its exact name, because the raw scans do not walk a `files` source. The
   module imports nothing from `behavior` and reads the report through `read_run_report`
   (`tests/cli/test_cli_pipeline_score.py`).
-- A writer of tracks that takes no scope (`convert-tracks`) does not make the media
+- A writer of tracks that a recipe plans with no scope (`plans_without_scope`: `scope_takes =
+  "none"` or `entries_from_sources`, as `convert-tracks` declares) does not make the media
   universe the target. On a dataset with no tracks, a graph holding one leaves its
   `scope_dependent` features and its scoped ops unresolved with an
   `IdentityUnresolved` naming the conversion; scope-free features keep their identity

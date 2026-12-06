@@ -1208,6 +1208,14 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
   After a conversion stopped part way (a killed run), `plan_recipe` shows the
   `convert-tracks` step short by the raw files left, and submitting again converts only
   those. A request whose driver died reads `orphaned` and does not block the new one.
+- To import some entries of a source, run the op with a scope instead of converting
+  every entry or making a second dataset: `mosaic run --kind convert-tracks --params
+  '{"source_format": "..."}'` takes `--entries`, `--groups`, `--sequences` and
+  `--scope`, read against the raw sources, so it works with no media and with media
+  that covers only some entries. A scope that names no raw entry is refused. A recipe
+  step takes no scope. `params_by_format` gives each format its own converter
+  settings, including a format whose files do not merge; a format it does not name
+  takes only the top-level settings, and a named format's entry overrides them.
 - A train/test split is one request: step scopes narrow single steps
   (`--step-scope 'fit={"groups": ["train"]}'`). A step reading another through
   `inputs` or `tracks` must be narrowed to entries the other covers; a params

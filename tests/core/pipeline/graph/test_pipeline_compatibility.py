@@ -477,7 +477,7 @@ def test_convert_labels_declares_writes_labels() -> None:
     converter = catalog.entries["convert-tracks"]
     assert converter.produces.writes_tracks
     assert not converter.consumes.reads_media
-    assert converter.scope_takes == "none"
+    assert converter.scope_takes == "any"
 
 
 def test_the_media_domain_ops_are_the_ones_that_write_media() -> None:

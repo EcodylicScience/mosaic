@@ -107,7 +107,6 @@ class TestTheDeclarationsAreWhatWeIntend:
         assert free == {
             "convert-labels",
             "convert-points",
-            "convert-tracks",
             "export-sleap",
             "prepare-embedding-data",
             "prepare-training-data",
@@ -119,6 +118,11 @@ class TestTheDeclarationsAreWhatWeIntend:
             "train-sleap",
             "train-litpose",
         }
+
+    def test_the_ops_a_recipe_plans_without_a_scope(self) -> None:
+        sourced = {kind for kind, op in OPS.items() if op.entries_from_sources}
+        assert sourced == {"convert-tracks"}
+        assert OPS["convert-tracks"].scope_takes == "any"
 
     def test_the_scope_dependent_ops(self) -> None:
         dependent = {kind for kind, op in OPS.items() if op.scope_dependent}

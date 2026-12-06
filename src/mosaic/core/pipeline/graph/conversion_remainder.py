@@ -1,10 +1,10 @@
 """What a conversion step has left to convert, read from the raw index.
 
-``convert-tracks`` takes no scope, so a plan measuring it against the tables the
-dataset holds would read a conversion that stopped part way as complete. Its
-work is the raw rows of its format, so the plan measures it against them: each
-entry that the rows name, and each raw file that names no sequence, is held when
-a table of the step's variant answers for it.
+A recipe plans ``convert-tracks`` with no scope, so a plan measuring it against
+the tables the dataset holds would read a conversion that stopped part way as
+complete. Its work is the raw rows of its format, so the plan measures it against
+them: each entry that the rows name, and each raw file that names no sequence, is
+held when a table of the step's variant answers for it.
 
 A file that names no sequence is expanded into entries of its own that only
 reading it can list. Until a table of the variant records it as its source, it

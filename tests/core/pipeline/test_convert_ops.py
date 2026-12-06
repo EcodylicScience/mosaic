@@ -29,6 +29,7 @@ from tests.helpers import (
     make_dataset,
     tree_snapshot,
     unpickling_member,
+    write_media_index,
     write_trex_npz,
 )
 
@@ -203,17 +204,181 @@ def test_convert_labels_plan_identity_names_the_labels_variant(tmp_path: Path) -
     assert set(read_labels_index(ds, "behavior")["run_id"]) == {variant}
 
 
-@pytest.mark.parametrize("kind", ["convert-tracks", "convert-labels"])
-def test_convert_ops_refuse_a_scope(tmp_path: Path, kind: str) -> None:
+def test_convert_labels_refuses_a_scope(tmp_path: Path) -> None:
     ds = _dataset(tmp_path)
 
     with pytest.raises(ScopeRefused, match="takes no entry scope"):
         _ = run_op(
             ds,
-            kind,
+            "convert-labels",
             {"source_format": "calms21_npy"},
             scope=Scope(entries=[("train", "s1")]),
         )
+
+
+def _converted_entries(ds: Dataset) -> list[tuple[str, str]]:
+    index = read_tracks_index(ds)
+    return sorted(zip(index["group"], index["sequence"], strict=True))
+
+
+def test_convert_tracks_converts_only_the_scoped_entries_of_a_multi_sequence_file(
+    tmp_path: Path,
+) -> None:
+    """A file naming no sequence expands into entries, and only the named ones convert."""
+    ds = _dataset(tmp_path)
+
+    run_id = run_op(
+        ds,
+        "convert-tracks",
+        {"source_format": "calms21_npy"},
+        scope=Scope(entries=[("train", "s2"), ("test", "s3")]),
+    )
+
+    assert run_id == ds.track_conversion_variant("calms21_npy")
+    assert _converted_entries(ds) == [("test", "s3"), ("train", "s2")]
+    snapshot = latest_snapshot(ds)
+    assert snapshot["entries_written"] == 2
+
+
+def test_a_scoped_run_leaves_the_other_entries_for_a_later_run(tmp_path: Path) -> None:
+    ds = _dataset(tmp_path)
+
+    _ = run_op(
+        ds,
+        "convert-tracks",
+        {"source_format": "calms21_npy"},
+        scope=Scope(entries=[("train", "s1")]),
+    )
+    _ = run_op(ds, "convert-tracks", {"source_format": "calms21_npy"})
+
+    assert _converted_entries(ds) == [("test", "s3"), ("train", "s1"), ("train", "s2")]
+
+
+def test_convert_tracks_scope_narrows_the_files_that_merge_per_sequence(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    raw = ds.base_dir / "raw"
+    for sequence in ("one", "two"):
+        write_trex_npz(raw / f"{sequence}_fish0.npz")
+    _ = ds.index_tracks_raw([raw], patterns=["*.npz"], src_format="trex_npz")
+
+    _ = run_op(
+        ds,
+        "convert-tracks",
+        {"source_format": "trex_npz"},
+        scope=Scope(entries=[("", "two")]),
+    )
+
+    assert _converted_entries(ds) == [("", "two")]
+
+
+@pytest.mark.parametrize(
+    ("scope", "expected"),
+    [
+        (Scope(groups=["train"]), [("train", "s1"), ("train", "s2")]),
+        (Scope(sequences=["s3"]), [("test", "s3")]),
+        (Scope(groups=["train"], sequences=["s2"]), [("train", "s2")]),
+    ],
+    ids=["groups", "sequences", "both"],
+)
+def test_a_group_or_sequence_scope_reads_the_raw_sources_not_the_media_index(
+    tmp_path: Path, scope: Scope, expected: list[tuple[str, str]]
+) -> None:
+    """A dataset imported from tracks alone has no media index to enumerate."""
+    ds = _dataset(tmp_path)
+
+    _ = run_op(ds, "convert-tracks", {"source_format": "calms21_npy"}, scope=scope)
+
+    assert _converted_entries(ds) == expected
+
+
+def test_a_group_scope_converts_the_whole_group_when_media_covers_part_of_it(
+    tmp_path: Path,
+) -> None:
+    ds = _dataset(tmp_path)
+    write_media_index(ds, ["s1"])
+
+    _ = run_op(
+        ds,
+        "convert-tracks",
+        {"source_format": "calms21_npy"},
+        scope=Scope(groups=["train"]),
+    )
+
+    assert _converted_entries(ds) == [("train", "s1"), ("train", "s2")]
+
+
+def test_a_group_scope_narrows_rows_that_each_name_their_sequence(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    raw = ds.base_dir / "raw"
+    for sequence in ("one", "two"):
+        write_trex_npz(raw / f"{sequence}_fish0.npz")
+    _ = ds.index_tracks_raw([raw], patterns=["*.npz"], src_format="trex_npz")
+
+    _ = run_op(
+        ds,
+        "convert-tracks",
+        {"source_format": "trex_npz"},
+        scope=Scope(sequences=["two"]),
+    )
+
+    assert _converted_entries(ds) == [("", "two")]
+
+
+def test_a_group_scope_that_names_no_raw_group_converts_nothing_and_says_so(
+    tmp_path: Path,
+) -> None:
+    ds = _dataset(tmp_path)
+
+    with pytest.raises(ValueError, match="names no entry"):
+        _ = run_op(
+            ds,
+            "convert-tracks",
+            {"source_format": "calms21_npy"},
+            scope=Scope(groups=["absent"]),
+        )
+
+    assert len(read_tracks_index(ds)) == 0
+
+
+def test_a_scope_that_names_no_raw_entry_converts_nothing_and_says_so(
+    tmp_path: Path,
+) -> None:
+    ds = _dataset(tmp_path)
+
+    with pytest.raises(ValueError, match="names no entry"):
+        _ = run_op(
+            ds,
+            "convert-tracks",
+            {"source_format": "calms21_npy"},
+            scope=Scope(entries=[("train", "absent")]),
+        )
+
+    assert len(read_tracks_index(ds)) == 0
+
+
+def test_a_failed_entry_of_a_scoped_run_is_an_entry_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = calms21_dataset(tmp_path / "ds", {"train": {"a": {"s1": 4, "s2": 4, "s3": 4}}})
+    fail_calms21_sequence(monkeypatch, "s2")
+
+    with pytest.raises(RuntimeError, match="failed on 1 raw file"):
+        _ = run_op(
+            ds,
+            "convert-tracks",
+            {"source_format": "calms21_npy"},
+            scope=Scope(entries=[("train", "s1"), ("train", "s2")]),
+        )
+
+    snapshot = latest_snapshot(ds)
+    assert (snapshot["entries_written"], snapshot["entries_failed"]) == (1, 1)
+    [line] = entry_error_lines(ds, snapshot["execution_id"])
+    assert make_entry_key("train", "s2") in line
+    assert _converted_entries(ds) == [("train", "s1")]
 
 
 def test_run_log_records_entries_written_and_variant(tmp_path: Path) -> None:

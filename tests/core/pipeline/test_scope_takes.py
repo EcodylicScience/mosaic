@@ -202,8 +202,9 @@ class TestRunOpRefusesAScope:
     def test_run_op_resolves_the_scope_and_checks_it(self) -> None:
         """Read out of the source, where a mock cannot hide a missing call."""
         called = names_called_by(ops_module, "run_op")
-        assert "resolve_scope" in called
+        assert "resolve_op_scope" in called
         assert "check_scope_takes" in called
+        assert "resolve_scope" in names_called_by(ops_module, "resolve_op_scope")
 
     def test_no_op_body_checks_its_own_scope(self) -> None:
         """One rule, in one place. An op accepts the scope it is handed."""

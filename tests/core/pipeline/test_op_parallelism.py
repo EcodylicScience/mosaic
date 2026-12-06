@@ -39,6 +39,7 @@ from mosaic.core.pipeline.parallelism import ParallelSettings
 from mosaic.core.pipeline.tracks_identity import tracks_variant_root
 from mosaic.core.pipeline.tracks_index import read_tracks_index, write_tracks_row
 from mosaic.core.pipeline.writers import write_parquet_atomic
+from mosaic.core.scope import Scope
 import mosaic.tracking.ops.resample as resample_module
 from mosaic.tracking import register_ops
 from tests.helpers import (
@@ -317,11 +318,12 @@ def test_index_rows_follow_the_raw_index_whichever_file_finishes_first(
         params: dict[str, object],
         overwrite: bool,
         facts: ConversionFacts | None = None,
+        scope: Scope | None = None,
     ) -> TrackFileOutcome:
         # g0 finishes last and g5 first.
         position = int(str(raw_row["group"]).removeprefix("g") or 0)
         time.sleep(0.05 * (5 - position))
-        return convert(self, raw_row, params, overwrite, facts)
+        return convert(self, raw_row, params, overwrite, facts, scope)
 
     monkeypatch.setattr(Dataset, "convert_track_file", slower_when_earlier)
 
@@ -627,10 +629,11 @@ def test_the_file_that_finishes_last_does_not_replace_the_entry_of_the_first(
         params: dict[str, object],
         overwrite: bool,
         facts: ConversionFacts | None = None,
+        scope: Scope | None = None,
     ) -> TrackFileOutcome:
         if str(raw_row["abs_path"]).endswith("g3.npy"):
             time.sleep(0.5)
-        return convert(self, raw_row, params, overwrite, facts)
+        return convert(self, raw_row, params, overwrite, facts, scope)
 
     monkeypatch.setattr(Dataset, "convert_track_file", slow_fourth_file)
 

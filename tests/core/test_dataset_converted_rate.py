@@ -20,12 +20,14 @@ from typer.testing import CliRunner
 from mosaic.cli import app
 from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline.tracks_index import read_tracks_index
+from mosaic.core.pipeline.tracks_raw_index import TracksRawIndexScope
 from mosaic.core.track_converter import FrameRateUnknownError
 from tests.helpers import (
     MediaClip,
     make_dataset,
     write_media_index,
     write_sleap_analysis_h5,
+    write_trex_npz,
 )
 
 FRAMES = 6
@@ -382,3 +384,51 @@ def test_a_rewritten_media_index_is_read_again(
 
     assert dataset.measured_entry_fps("", "s1") == 20.0
     assert len(reads) == 2
+
+
+def _mixed_dataset(tmp_path: Path) -> Dataset:
+    """A dataset whose raw index holds a SLEAP file and a TRex file."""
+    dataset = make_dataset(tmp_path / "ds")
+    raw = dataset.get_root("tracks_raw")
+    write_sleap_analysis_h5(
+        raw / "sleap" / "s1.h5", np.random.default_rng(0).random((FRAMES, 1, 1, 2))
+    )
+    write_trex_npz(raw / "trex" / "t1_fish0.npz")
+    dataset.write_tracks_raw_index(
+        [
+            TracksRawIndexScope(
+                directory=raw / "sleap",
+                group="",
+                sequence="s1",
+                src_format="sleap_analysis_h5",
+            ),
+            TracksRawIndexScope(
+                directory=raw / "trex", group="", sequence="t1", src_format="trex_npz"
+            ),
+        ],
+        patterns=["*.h5", "*.npz"],
+    )
+    return dataset
+
+
+@pytest.mark.parametrize("merge", [False, True], ids=["single-file", "merged"])
+def test_params_by_format_reaches_a_sleap_file_beside_a_trex_one(
+    tmp_path: Path, merge: bool
+) -> None:
+    dataset = _mixed_dataset(tmp_path)
+    params: dict[str, object] = {
+        "params_by_format": {"sleap_analysis_h5": {"fps": 45.0}}
+    }
+
+    outcome = dataset.convert_all_tracks(params=params, merge_per_sequence=merge)
+
+    assert outcome.ok
+    assert outcome.converted == 2
+    table = dataset.load_tracks("", "s1")
+    np.testing.assert_allclose(
+        np.asarray(table["time"], dtype=float),
+        np.asarray(table["frame"], dtype=float) / 45.0,
+    )
+    assert dataset.track_conversion_variant("sleap_analysis_h5", params) in set(
+        read_tracks_index(dataset)["run_id"]
+    )

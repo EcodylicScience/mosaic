@@ -43,6 +43,7 @@ from mosaic.runlog import read_run, run_log_dir
 from mosaic.core.selections import save_selection
 from tests.helpers import (
     MediaClip,
+    calms21_dataset,
     make_dataset,
     tag_table,
     write_media_index,
@@ -716,6 +717,74 @@ def test_a_scope_free_op_is_refused_a_scope_at_the_command_line(
 
     assert result.exit_code != 0
     assert "train-pose takes no entry scope" in result.output
+
+
+def test_convert_tracks_run_converts_only_the_entries_the_flag_names(
+    tmp_path: Path,
+) -> None:
+    ds = calms21_dataset(tmp_path / "ds", {"train": {"a": {"s1": 4, "s2": 4}}})
+
+    result = runner.invoke(
+        app,
+        [
+            "run",
+            "--manifest",
+            str(ds.manifest_path),
+            "--kind",
+            "convert-tracks",
+            "--params",
+            json.dumps({"source_format": "calms21_npy"}),
+            "--entries",
+            "train:s2",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    index = read_tracks_index(ds)
+    assert list(zip(index["group"], index["sequence"], strict=True)) == [
+        ("train", "s2")
+    ]
+
+
+def test_convert_tracks_run_takes_a_group_and_a_scope_object_without_media(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.helpers import entry_error_lines, fail_calms21_sequence, latest_snapshot
+
+    ds = calms21_dataset(
+        tmp_path / "ds", {"train": {"a": {"s1": 4, "s2": 4}}, "test": {"a": {"s3": 4}}}
+    )
+    base = [
+        "run",
+        "--manifest",
+        str(ds.manifest_path),
+        "--kind",
+        "convert-tracks",
+        "--params",
+        json.dumps({"source_format": "calms21_npy"}),
+    ]
+
+    grouped = runner.invoke(app, [*base, "--groups", "test"])
+
+    assert grouped.exit_code == 0, grouped.output
+    index = read_tracks_index(ds)
+    assert list(zip(index["group"], index["sequence"], strict=True)) == [("test", "s3")]
+
+    fail_calms21_sequence(monkeypatch, "s2")
+    scoped = runner.invoke(
+        app,
+        [
+            *base,
+            "--scope",
+            json.dumps({"entries": [["train", "s1"], ["train", "s2"]]}),
+        ],
+    )
+
+    assert scoped.exit_code != 0
+    snapshot = latest_snapshot(ds)
+    assert (snapshot["entries_written"], snapshot["entries_failed"]) == (1, 1)
+    [line] = entry_error_lines(ds, snapshot["execution_id"])
+    assert "train__s2" in line
 
 
 def test_a_scope_free_op_is_not_refused_when_no_scope_is_named(

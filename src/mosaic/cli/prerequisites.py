@@ -134,7 +134,12 @@ def prerequisites_command(
     # Imported in the body, so --help and the other verbs stay import-light.
     from pydantic import ValidationError
 
-    from mosaic.core.pipeline.ops import ScopeRefused, check_scope_takes, registered_op
+    from mosaic.core.pipeline.ops import (
+        ScopeRefused,
+        check_scope_takes,
+        registered_op,
+        resolve_op_scope,
+    )
     from mosaic.core.strict_model import terse
     from mosaic.tracking import plan_prerequisites, register_ops
 
@@ -148,7 +153,7 @@ def prerequisites_command(
     register_ops()
     try:
         op = registered_op(kind)
-        resolved = ds.resolve_scope(scope)
+        resolved = resolve_op_scope(ds, op, scope)
         check_scope_takes(kind, op.scope_takes, resolved)
         with stdout_to_stderr():
             plan = plan_prerequisites(

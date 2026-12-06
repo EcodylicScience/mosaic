@@ -107,7 +107,7 @@ from ..inventory.scan import (
     run_covered_entries,
 )
 from ..models import PREPARED_DATA_KINDS
-from ..ops import IdentityDeferred, OpIdentity, check_scope_takes
+from ..ops import IdentityDeferred, OpIdentity, check_scope_takes, resolve_op_scope
 from ..plan_reads import PlanReads
 from ..preprocess_layout import PREPROCESS_KIND
 from ..label_series import TAG_TABLE_KEY, TAGS_SERIES, LabelRevisionRef
@@ -213,6 +213,7 @@ __all__ = [
     "coverage_against",
     "is_stalled",
     "plan_pipeline",
+    "plans_without_scope",
     "step_target",
     "takes_no_entries",
 ]
@@ -680,12 +681,26 @@ def step_target(planned: PlannedStep, plan: Plan) -> frozenset[Entry]:
     return plan.scope
 
 
+def plans_without_scope(kind: str) -> bool:
+    """Whether a recipe plans op *kind* with no scope.
+
+    An op declaring ``scope_takes = "none"`` reads no entry. One declaring
+    ``entries_from_sources`` writes the entries of its own raw sources, which
+    nothing enumerates before it runs. A scope given to such an op alone narrows
+    what it reads, and a recipe never gives it one.
+    """
+    op_cls = op_class_for_kind(kind)
+    return op_cls is not None and (
+        op_cls.scope_takes == "none" or op_cls.entries_from_sources
+    )
+
+
 def takes_no_entries(planned: PlannedStep) -> bool:
-    """Whether *planned* is an op that declares ``scope_takes = "none"``."""
-    if planned.kind != "op":
-        return False
-    op_cls = op_class_for_kind(planned.spec.op_kind)
-    return op_cls is not None and op_cls.scope_takes == "none"
+    """Whether a recipe plans *planned* as an op with no scope.
+
+    See :func:`plans_without_scope`.
+    """
+    return planned.kind == "op" and plans_without_scope(planned.spec.op_kind)
 
 
 def asked_of(planned: PlannedStep, plan: Plan) -> tuple[Entry, ...]:
@@ -699,7 +714,7 @@ def asked_of(planned: PlannedStep, plan: Plan) -> tuple[Entry, ...]:
     truthy, and testing the selector itself keeps the whole-scope answer from
     ever being given.
 
-    An op declaring ``scope_takes = "none"`` is the one step that computes no
+    An op that :func:`plans_without_scope` is the one step that computes no
     entry, and it returns ``()``. Its unset selector means it covers none of
     them, inverting the rule above. The callers of this function query the
     failure store by entry, and reading the whole plan scope here would
@@ -1072,13 +1087,13 @@ def plan_pipeline(
                 scope=narrowing,
                 bound=exempt,
             )
-        # A converter of raw files takes no scope and writes whatever entries its
-        # files hold. Those entries need not have media. The media universe is
-        # therefore not its target, as it is a tracker's.
+        # A converter of raw files is planned with no scope and writes whatever
+        # entries its files hold. Those entries need not have media. The media
+        # universe is therefore not its target, as it is a tracker's.
         unscoped_writers = frozenset(
             name
             for name, declared in catalog.entries.items()
-            if declared.produces.writes_tracks and declared.scope_takes == "none"
+            if declared.produces.writes_tracks and plans_without_scope(name)
         )
         intended = intended_scope(
             ds,
@@ -1402,7 +1417,7 @@ def _plan_step(
         inherited is None
         and deferred_by is not None
         and isinstance(step, OpStepSpec)
-        and declared.scope_takes != "none"
+        and not plans_without_scope(step.kind)
     ):
         # Before the op is asked for an identity: a scoped op over the empty
         # target is refused by its scope check, or names its run from an index
@@ -1926,8 +1941,8 @@ def _step_scope_problems(
 ) -> list[Problem]:
     """What is wrong with the step scopes of a plan, at ``step_scopes.<id>``.
 
-    A key naming no step, a scope on a step that takes none (an op declaring
-    ``scope_takes = "none"``, or a step a ``bind`` resolves), a scope naming
+    A key naming no step, a scope on a step that takes none (an op that
+    :func:`plans_without_scope`, or a step a ``bind`` resolves), a scope naming
     cameras, which a request refuses, and a scope that selects no entry are
     refused. The last is skipped while a conversion of
     this graph defers the entries, and the step refuses it when it runs. A
@@ -1946,10 +1961,14 @@ def _step_scope_problems(
         if step is None:
             found.append(Problem("", where, f"no step {step_id!r} in this recipe"))
             continue
-        if isinstance(step, OpStepSpec) and catalog.entries[step.kind].scope_takes == (
-            "none"
-        ):
-            message = f"{step.kind} takes no entry scope, so it cannot be narrowed"
+        if isinstance(step, OpStepSpec) and plans_without_scope(step.kind):
+            if catalog.entries[step.kind].scope_takes == "none":
+                message = f"{step.kind} takes no entry scope, so it cannot be narrowed"
+            else:
+                message = (
+                    f"{step.kind} converts every entry of its raw sources in a "
+                    "recipe, so it cannot be narrowed"
+                )
             found.append(Problem(step_id, where, message))
             continue
         if step_id in bind:
@@ -2716,7 +2735,7 @@ def _resolve_op_step(
     # worth saying so before anything is enqueued. The scope is the one the step
     # will run under, and the message comes from the same checker the runner
     # uses. A plan and a run refuse the same scope in the same words.
-    scope = ds.resolve_scope(spec.entries)
+    scope = resolve_op_scope(ds, op_cls, spec.entries)
     check_scope_takes(step.kind, op_cls.scope_takes, scope)
     try:
         identity = op_cls().plan_identity(ds, params, scope)
@@ -3475,7 +3494,7 @@ def _op_scope(
     already covered.
     """
     op_cls = op_class_for_kind(kind)
-    if op_cls is not None and op_cls.scope_takes == "none":
+    if plans_without_scope(kind):
         return Scope()
     if op_cls is not None and op_cls.per_entry:
         return _named(sorted(target - linked_only or target))

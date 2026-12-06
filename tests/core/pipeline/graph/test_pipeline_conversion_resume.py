@@ -1,8 +1,9 @@
 """A conversion that stopped part way is pending, and a resubmit converts the rest.
 
-``convert-tracks`` takes no scope, so a plan that measured it against the tables
-the dataset already held would read a variant with 6 of 10 raw files converted as
-complete. The plan measures it against the raw index rows of its format.
+A recipe plans ``convert-tracks`` with no scope, so a plan that measured it
+against the tables the dataset already held would read a variant with 6 of 10 raw
+files converted as complete. The plan measures it against the raw index rows of
+its format.
 """
 
 from __future__ import annotations

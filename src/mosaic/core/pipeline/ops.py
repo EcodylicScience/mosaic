@@ -348,6 +348,17 @@ class Op(Generic[P]):
     identifier for two different computations.
     """
 
+    entries_from_sources: ClassVar[bool] = False
+    """Whether the entries this op writes are those its own raw sources hold.
+
+    A recipe plans such an op as it plans one that takes no scope: it is not asked
+    for the plan's entries, its sources decide what it writes, and the entries need
+    no media. A scope given to the op alone, as ``mosaic run`` or :func:`run_op`
+    gives one, narrows what it reads, as ``convert-tracks`` does. :func:`run_op`
+    leaves such a scope unresolved against the originals index, and the op reads
+    its ``groups`` and ``sequences`` against its sources.
+    """
+
     per_entry: ClassVar[bool] = False
     """Whether each entry's output depends on that entry alone.
 
@@ -588,6 +599,28 @@ def _overrides_republish(op_cls: type[Op[Any]]) -> bool:
     )
 
 
+def resolve_op_scope(
+    ds: "Dataset", op_cls: type[Op[Params]], scope: "Scope | None"
+) -> "ResolvedScope":
+    """Resolve *scope* for an op of class *op_cls*.
+
+    An op whose entries come from its own raw sources
+    (:attr:`Op.entries_from_sources`) is not enumerated against the originals
+    index: its entries need no media, and an index that holds some of them would
+    shrink a group to those. Its resolved scope names the entries the caller wrote
+    out, and the op reads ``groups`` and ``sequences`` from the selector against
+    its sources. Any other op resolves through
+    :meth:`~mosaic.core.dataset.Dataset.resolve_scope`.
+    """
+    if not op_cls.entries_from_sources:
+        return ds.resolve_scope(scope)
+    from mosaic.core.pipeline._utils import ResolvedScope
+    from mosaic.core.scope import Scope
+
+    selector = scope if scope is not None else Scope()
+    return ResolvedScope(entries=selector.entry_pairs or set(), selector=selector)
+
+
 def run_op(
     ds: "Dataset",
     kind: str,
@@ -618,9 +651,8 @@ def run_op(
         track: Whether to write a run-log for the attempt.
         progress_callback: Where per-entry progress is reported.
         cancel_token: How a caller asks the run to stop.
-        scope: What to cover. Resolved through
-            :meth:`~mosaic.core.dataset.Dataset.resolve_scope`, checked against
-            the op's ``scope_takes`` declaration, and handed to the op.
+        scope: What to cover. Resolved through :func:`resolve_op_scope`, checked
+            against the op's ``scope_takes`` declaration, and handed to the op.
         overwrite: Whether the op recomputes what is already there. Every op
             reads it from here. Two attempts differing only in it produce the
             same run identifier.
@@ -643,8 +675,10 @@ def run_op(
         RepublishUnsupported: *republish* was asked of an op without a
             republish path.
         ScopeRefused: *scope* is one the op's declaration does not accept.
-        FileNotFoundError: *scope* names groups or sequences and the originals
-            index does not exist.
+        FileNotFoundError: *scope* names groups or sequences, the op does not
+            take its entries from its own raw sources
+            (:attr:`Op.entries_from_sources`), and the originals index does not
+            exist.
         Cancelled: The run was cancelled, including by killing a tool it ran.
     """
     op_cls = registered_op(kind)
@@ -661,7 +695,7 @@ def run_op(
     # The seam every op reads its scope from, and the one place a scope is
     # refused. Resolved here so one enumeration answers for every op, and checked
     # here so no op implements an arity rule of its own.
-    resolved = ds.resolve_scope(scope)
+    resolved = resolve_op_scope(ds, op_cls, scope)
     check_scope_takes(kind, op.scope_takes, resolved)
     with job_context(
         ds,

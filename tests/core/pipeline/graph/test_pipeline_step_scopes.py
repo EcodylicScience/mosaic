@@ -187,7 +187,7 @@ def test_a_step_scope_on_an_unscoped_op_or_a_bound_step_is_a_problem(
     bound_plan = plan_pipeline(split, _recipe(SPEED), request=request, refuse=False)
 
     assert _where(op_plan) == [("tracks", "step_scopes.tracks")]
-    assert "takes no entry scope" in op_plan.problems[0].message
+    assert "cannot be narrowed" in op_plan.problems[0].message
     # The bind names no run of the dataset, which is a problem of its own.
     assert _where(bound_plan) == [
         ("speed", "step_scopes.speed"),

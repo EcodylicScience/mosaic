@@ -20,10 +20,15 @@ a tracks step above it, the variant is read from the tracks index, over the entr
 the label files name when the index holds several variants, which reads those files.
 
 **A conversion reads the raw rows of its format that its converter selects.**
-Neither op takes a scope. What a dataset converts is decided by its scan
-sources, which stay with the user, and by a label converter's selection under
-its params. The plan refuses a format that ``tracks_raw`` or ``labels_raw``
-holds no row of, and a label selection of none.
+``convert-tracks`` takes a scope and converts the entries it names, whichever
+raw file holds them, so a second import of one format converts only its own
+files. An unset scope converts every entry of the format. Its ``groups`` and
+``sequences`` select among the entries of the raw sources, so a dataset with no
+media, or media for some of the entries, converts as the scope says. The scope
+narrows the rows and is no part of the variant. ``convert-labels`` takes none: what it
+converts is decided by its scan sources, which stay with the user, and by the
+converter's selection under its params. The plan refuses a format that
+``tracks_raw`` or ``labels_raw`` holds no row of, and a label selection of none.
 
 **A file that fails is reported and then fails the attempt**, as
 ``resample-tracks`` does: each failure is an ``entry_error`` on the run-log, and
@@ -147,7 +152,8 @@ class ConvertTracksOp(Op[ConvertTracksParams]):
     """Convert one format's raw tracks into a tracks variant.
 
     Its progress counts the raw files of the format, and ``entries_written``
-    counts the entries they produce, those it found current included.
+    counts the entries they produce, those it found current included. A scope
+    narrows it to the entries it names.
     """
 
     kind = "convert-tracks"
@@ -155,8 +161,9 @@ class ConvertTracksOp(Op[ConvertTracksParams]):
     domain = "tracking"
     version = "0.1"
     writes_tracks = True
-    scope_takes = "none"
+    scope_takes = "any"
     scope_dependent = False
+    entries_from_sources = True
     parallelizable = True
     Params = ConvertTracksParams
 
@@ -197,6 +204,7 @@ class ConvertTracksOp(Op[ConvertTracksParams]):
             merge_per_sequence=params.merge_per_sequence,
             group_from=params.group_from,
             source_format=params.source_format,
+            scope=None if scope.selector.is_unset else scope.selector,
             progress=progress,
             cancel_check=ctx.check_cancel,
             on_failure=ctx.entry_failed,

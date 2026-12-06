@@ -25,6 +25,28 @@ ds.convert_all_tracks()
 `--source-format` converts the raw files of one format only, and `--json` reports the
 tracks variants the conversion wrote into.
 
+`--params` takes one set of converter settings. A dataset that holds several formats
+gives each its own under `params_by_format`. A format the mapping does not name takes only
+the top-level settings, and a named format's entry overrides them:
+
+```bash
+mosaic convert-tracks -m dataset.yaml \
+    --params '{"params_by_format": {"sleap_analysis_h5": {"fps": 45.0}}}'
+```
+
+To convert some entries only, run the op with a scope. A file that holds several
+sequences converts the ones the scope names:
+
+```bash
+mosaic run -m dataset.yaml --kind convert-tracks \
+    --params '{"source_format": "sleap_analysis_h5"}' --entries group_a:seq_1
+```
+
+`--groups` and `--sequences` select among the entries of the raw sources, so they work
+on a dataset with no media and on one whose media covers only some of its entries. A
+scope that names no entry of the raw sources is refused. A recipe's `convert-tracks`
+step takes no scope: it converts every entry of its format.
+
 A run in which some entries fail reports `partial` and exits 0. A run in which every
 entry fails reports `failed` and exits 1; `converted` counts only the entries written
 or already current. `--json` also gives `written`, the tables this call wrote, and

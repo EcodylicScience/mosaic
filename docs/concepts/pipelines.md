@@ -74,8 +74,8 @@ before the conversion runs. Which entries the conversion writes is not known unt
 runs. On a dataset with no tracks yet, a step whose identity covers its entries, and
 an op that is asked for entries, are left unresolved with the conversion as the
 reason, rather than named over no entries. Each is named at its own start, when the
-tracks exist. A conversion takes no scope, and on a dataset that already holds tracks
-the plan covers those.
+tracks exist. A recipe plans a conversion with no scope (a standalone `mosaic run` can
+narrow one), and on a dataset that already holds tracks the plan covers those.
 
 ## A step scope narrows one step
 

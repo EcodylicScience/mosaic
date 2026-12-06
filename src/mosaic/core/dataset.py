@@ -2178,8 +2178,11 @@ def _convert_track_file_in_worker(
     params: dict[str, object],
     overwrite: bool,
     facts: ConversionFacts,
+    scope: Scope | None,
 ) -> TrackFileOutcome:
-    return worker_dataset(ref).convert_track_file(raw_row, params, overwrite, facts)
+    return worker_dataset(ref).convert_track_file(
+        raw_row, params, overwrite, facts, scope
+    )
 
 
 def _convert_track_merge_in_worker(
@@ -11309,6 +11312,7 @@ class Dataset:
         params: dict[str, object],
         overwrite: bool,
         facts: ConversionFacts | None = None,
+        scope: Scope | None = None,
     ) -> TrackFileOutcome:
         """Convert one raw file and return what it produced, writing no index row.
 
@@ -11319,11 +11323,14 @@ class Dataset:
         failed. A sequence that fails in a file that holds several does not fail the
         file: the outcome's ``entry_failures`` records it and the file's other
         sequences convert. A schema refusal (``TrackSchemaError``) raises, because it
-        is the answer the caller asked for.
+        is the answer the caller asked for. *scope*, when given, narrows a file that
+        holds several sequences to those it selects.
         """
         outcome = TrackFileOutcome()
         try:
-            self._convert_track_file_into(raw_row, params, overwrite, outcome, facts)
+            self._convert_track_file_into(
+                raw_row, params, overwrite, outcome, facts, scope
+            )
         except TrackSchemaError:
             raise
         except Exception as exc:
@@ -11371,6 +11378,7 @@ class Dataset:
         overwrite: bool,
         outcome: TrackFileOutcome,
         facts: ConversionFacts | None = None,
+        scope: Scope | None = None,
     ) -> None:
         """Convert one raw file, filling *outcome* as it goes.
 
@@ -11380,13 +11388,14 @@ class Dataset:
         ``TrackSchemaError``, is recorded in ``outcome.entry_failures`` and the loop
         goes on to the next. A ``TrackSchemaError``, a failure of
         ``enumerate_sequences`` and a failure of a file that names its sequence
-        raise.
+        raise. *scope*, when given, leaves out the sequences of such a file that it
+        does not select: they are neither converted nor covered.
         """
         src_format = str(raw_row["src_format"])
         src_path = self.resolve_path(raw_row["abs_path"])
 
         converter = get_track_converter(src_format)
-        conv_params = self._converter_params(converter, params)
+        conv_params = self._converter_params(converter, params, src_format)
         # Asked of the converter rather than of the manifest. A dataset-level
         # ``standard_format`` was the wrong altitude: one dataset legitimately
         # holds tables from several converters, and only the converter knows
@@ -11433,6 +11442,7 @@ class Dataset:
             # shared by every sequence after it.
             frames_asked = False
             file_frames_read: int | None = None
+            selected = None if scope is None else scope.selecting()
             for g, s in pairs:
                 # canonical (with '/')
                 canon_seq = s
@@ -11441,6 +11451,8 @@ class Dataset:
                 out_group_canon = canon_group_infile
                 if policy in {"filename", "both"} and group_value:
                     out_group_canon = group_value
+                if selected is not None and not selected((out_group_canon, canon_seq)):
+                    continue
 
                 outcome.covered.append((out_group_canon, canon_seq))
                 # The output path: make_entry_key does the safe-name encoding.
@@ -11760,6 +11772,7 @@ class Dataset:
         group_from: Optional[str] = None,
         *,
         source_format: str | None = None,
+        scope: Scope | None = None,
         progress: Callable[[int, int], None] | None = None,
         cancel_check: Callable[[], None] | None = None,
         on_failure: Callable[[str, BaseException], None] | None = None,
@@ -11780,7 +11793,9 @@ class Dataset:
         Parameters
         ----------
         params : dict | None
-            Extra parameters to pass to converters.
+            Extra parameters to pass to converters. ``params_by_format`` maps a
+            format to the overrides of that format alone, and reaches every
+            format, whether or not it merges per sequence.
         overwrite : bool
             If True, overwrite existing output files.
         merge_per_sequence : bool | None
@@ -11807,6 +11822,14 @@ class Dataset:
         source_format : str | None
             Convert only the raw rows of this ``src_format``. None converts
             every row. A format with no row raises ``ValueError``.
+        scope : Scope | None
+            Convert only the entries it selects, read against the raw sources
+            and not the media index: its ``groups`` and ``sequences`` name the
+            entries the raw files hold. A row that names its sequence converts
+            when the scope selects it, and a file that names none converts the
+            sequences of it that the scope selects. None converts every entry,
+            and a scope that selects no entry of the raw sources raises
+            ``ValueError``.
         progress : callable | None
             Called as ``progress(done, total)`` with the raw rows handled so far.
         cancel_check : callable | None
@@ -11852,6 +11875,16 @@ class Dataset:
                 raise ValueError(msg)
 
         df = _converting_rows(df)
+        if scope is not None:
+            # A row with a blank sequence holds several, and the conversion keeps
+            # the ones that *scope* selects.
+            selected = scope.selecting()
+            df = df[
+                [
+                    not sequence or selected((group, sequence))
+                    for group, sequence in zip(df["group"], df["sequence"], strict=True)
+                ]
+            ]
         total = int(len(df))
         handled = 0
 
@@ -11913,7 +11946,7 @@ class Dataset:
         committer = TableCommitter(self, overwrite=overwrite)
         # Files that a run killed before this one left staged are no table of any
         # row, and a worker of this run stages under names of its own.
-        variant_ids = self._conversion_variant_ids(df, params, group_from)
+        variant_ids = self._conversion_variant_ids(df, params)
         for variant_id in variant_ids:
             _ = sweep_staged(tracks_variant_root(self.get_root("tracks"), variant_id))
         facts = self._conversion_facts(variant_ids)
@@ -11986,7 +12019,7 @@ class Dataset:
         try:
             for index, work in enumerate(
                 self._track_conversion_work(
-                    df, merging, params, group_from, overwrite, ref, facts
+                    df, merging, params, group_from, overwrite, ref, facts, scope
                 )
             ):
                 if cancel_check is not None:
@@ -12011,7 +12044,15 @@ class Dataset:
         finally:
             pool.close()
 
-        self._warn_superseded_entries(covered, present)
+        if scope is None:
+            self._warn_superseded_entries(covered, present)
+        elif not covered and not failures:
+            of_format = "" if source_format is None else f" of format {source_format}"
+            msg = (
+                f"The scope names no entry{of_format} in tracks_raw/index.csv: "
+                f"{scope.model_dump(exclude_none=True)}."
+            )
+            raise ValueError(msg)
         outcome = ConversionOutcome(
             converted=sum(
                 1 for entry in covered if make_entry_key(*entry) not in unconverted
@@ -12107,7 +12148,6 @@ class Dataset:
         self,
         df: pd.DataFrame,
         params: dict[str, object] | None,
-        group_from: str,
     ) -> set[str]:
         """The tracks variants that converting the raw rows of *df* writes into.
 
@@ -12120,18 +12160,14 @@ class Dataset:
             for fmt, path in zip(df["src_format"], df["abs_path"])
         }
         pairs = {(fmt, 0) for fmt, _ in corrections} | corrections
-        call_params = {**(params or {}), "group_from": group_from}
         ids: set[str] = set()
         for fmt, correction in pairs:
             if not fmt:
                 continue
             try:
                 converter = get_track_converter(fmt)
-                for named in (
-                    self._converter_params(converter, call_params),
-                    self._converter_params(converter, params, fmt),
-                ):
-                    ids.add(_track_variant_id(converter, named, correction))
+                named = self._converter_params(converter, params, fmt)
+                ids.add(_track_variant_id(converter, named, correction))
             except Exception:
                 continue
         return ids
@@ -12145,6 +12181,7 @@ class Dataset:
         overwrite: bool,
         ref: Dataset | str,
         facts: ConversionFacts,
+        scope: Scope | None,
     ) -> Iterator[_TrackWork]:
         """Yield the calls that convert the raw rows of *df*, in the order they run.
 
@@ -12170,6 +12207,7 @@ class Dataset:
                     call_params,
                     overwrite,
                     facts if not sequence else facts.restricted_to([(group, sequence)]),
+                    scope,
                 ),
             )
 
