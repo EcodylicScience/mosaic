@@ -45,6 +45,7 @@ from mosaic.tracking.common.sleap_export_files import (
     MOSAIC_EXPORT_FILENAME,
     ONNX_MODEL_FILENAME,
     SIDECAR_REMEDY,
+    TRAINING_CONFIG_FILENAMES,
 )
 from mosaic.tracking.registration import register_ops
 from mosaic.core.pipeline.tracks_identity import observed_models
@@ -276,7 +277,7 @@ _SLEAP_SPEC: Final = ModelKindSpec(
     arity="ordered",
     roles=(RoleSpec(role="weights", names=_SLEAP_CHECKPOINTS, glob="*.ckpt"),),
     payload_prefix="sleap",
-    config_names=("training_config.yaml", "training_config.json"),
+    config_names=TRAINING_CONFIG_FILENAMES,
     model_types=_SLEAP_HEADS,
     head_configs_path=("model_config", "head_configs"),
     label="SLEAP model",

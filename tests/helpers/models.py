@@ -13,7 +13,7 @@ import pandas as pd
 
 from mosaic.core.pipeline.models import model_index_path, model_run_root
 from mosaic.tracking.ops.trained_models import TrainedModelIndexRow, trained_model_index
-from tests.helpers.sleap import write_sleap_model
+from tests.helpers.sleap import ModelSizes, write_sleap_model
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
@@ -89,6 +89,7 @@ def register_sleap_model(
     *,
     head: str = "",
     data_path: Path | None = None,
+    sizes: ModelSizes | None = None,
 ) -> Path:
     """Write and register one finished ``train-sleap`` model directory.
 
@@ -99,12 +100,17 @@ def register_sleap_model(
         head: The head that the directory's training config selects, or ``""``
             for a directory with no training config.
         data_path: What the run trained on, or ``None`` for nothing recorded.
+        sizes: The backbone stride, scale and crop size that the training config
+            declares, or ``None`` for a config that declares none.
 
     Returns:
         The model directory, which holds ``best.ckpt``.
     """
     directory = write_sleap_model(
-        model_run_root(ds, "train-sleap", run_id) / "model", weights, head=head
+        model_run_root(ds, "train-sleap", run_id) / "model",
+        weights,
+        head=head,
+        sizes=sizes,
     )
     register_trained_model(
         ds,

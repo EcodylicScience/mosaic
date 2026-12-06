@@ -381,6 +381,22 @@ def install_fake_sleap(
     return installed
 
 
+@dataclass(frozen=True, slots=True)
+class ModelSizes:
+    """What a training config says about the size of the input of a model.
+
+    Attributes:
+        max_stride: The ``max_stride`` of the backbone.
+        scale: The ``data_config.preprocessing.scale`` the model was trained at.
+        crop_size: The ``data_config.preprocessing.crop_size`` of a centered
+            instance model, ``None`` for a config that sets none.
+    """
+
+    max_stride: int
+    scale: float = 1.0
+    crop_size: int | None = None
+
+
 def write_sleap_export(
     directory: Path,
     onnx: bytes = b"onnx",
@@ -388,6 +404,8 @@ def write_sleap_export(
     model_type: str = "centered_instance",
     channels: int = 1,
     sidecar: SleapExportSidecar | None = None,
+    trained: Mapping[str, ModelSizes] | None = None,
+    crop_size: int = 64,
 ) -> Path:
     """Write an export directory at *directory*, and return it.
 
@@ -395,7 +413,11 @@ def write_sleap_export(
     an ``export_metadata.json`` as sleap-nn 0.3.5 writes it: *model_type*, the
     *channels* of its input, and for ``topdown`` a ``crop_size`` and checkpoint
     paths that name both heads, which a text scan would read as a head. With *sidecar*, it also holds the
-    ``mosaic_export.json`` that ``export-sleap`` writes.
+    ``mosaic_export.json`` that ``export-sleap`` writes. *trained* maps ``""`` for
+    the one model of a single export, or ``centroid`` and ``centered_instance``
+    for a top-down pair, to the sizes of the training config that sleap-nn
+    copies into the directory. A ``topdown`` export records *crop_size* as the
+    crop it was exported with, which may differ from the crop of the config.
     """
     directory.mkdir(parents=True, exist_ok=True)
     _ = (directory / ONNX_MODEL_FILENAME).write_bytes(onnx)
@@ -405,11 +427,16 @@ def write_sleap_export(
         "input_channels": channels,
     }
     if model_type == "topdown":
-        metadata["crop_size"] = [64, 64]
+        metadata["crop_size"] = [crop_size, crop_size]
         metadata["checkpoint_path"] = (
             "centroid:/m/centroid/best.ckpt;centered_instance:/m/instance/best.ckpt"
         )
     _ = (directory / EXPORT_METADATA_FILENAME).write_text(json.dumps(metadata))
+    for label, sizes in (trained or {}).items():
+        head = label or model_type
+        name = f"training_config_{label}.yaml" if label else "training_config.yaml"
+        config = _merged_training_config(head, 128, sizes)
+        _ = (directory / name).write_text(yaml.safe_dump(config, sort_keys=False))
     if sidecar is not None:
         write_export_sidecar(directory, sidecar)
     return directory
@@ -442,6 +469,7 @@ def write_sleap_model(
     head: str = "",
     merged: bool = False,
     embedding_dim: object = 128,
+    sizes: ModelSizes | None = None,
 ) -> Path:
     """Write a SLEAP model directory at *directory*, and return it.
 
@@ -458,13 +486,15 @@ def write_sleap_model(
     the ``centroid`` node, so the document's scalar values name a head that was not
     trained. A merged config without *head* configures no head. A merged
     ``embedding`` config declares *embedding_dim* as the vector length, and
-    leaves the key out when it is ``None``.
+    leaves the key out when it is ``None``. With *sizes*, the config is the merged
+    one, and it also holds the backbone's ``max_stride``, the preprocessing
+    ``scale`` and, when it has one, the ``crop_size``.
     """
     directory.mkdir(parents=True, exist_ok=True)
     _ = (directory / "best.ckpt").write_bytes(weights)
-    if merged:
+    if merged or sizes is not None:
         config = yaml.safe_dump(
-            _merged_training_config(head, embedding_dim), sort_keys=False
+            _merged_training_config(head, embedding_dim, sizes), sort_keys=False
         )
         _ = (directory / "training_config.yaml").write_text(config)
     elif head:
@@ -501,8 +531,14 @@ EMBEDDING_TRACKER_SETTINGS: Final[dict[str, object]] = {
 """The tracker settings that a sleap run with an embedding model requires."""
 
 
-def _merged_training_config(head: str, embedding_dim: object) -> dict[str, object]:
-    """Return the merged training config of a sleap-nn model of *head*."""
+def _merged_training_config(
+    head: str, embedding_dim: object, sizes: ModelSizes | None = None
+) -> dict[str, object]:
+    """Return the merged training config of a sleap-nn model of *head*.
+
+    With *sizes*, it also declares the preprocessing and the ``max_stride`` of the
+    backbone, which sleap-nn writes into every config it trains.
+    """
     nodes = list(_MERGED_NODES)
     confmaps: dict[str, object] = {
         "part_names": nodes,
@@ -525,11 +561,19 @@ def _merged_training_config(head: str, embedding_dim: object) -> dict[str, objec
         "symmetries": [],
         "name": "skeleton",
     }
+    data_config: dict[str, object] = {"skeletons": [skeleton]}
+    unet: dict[str, object] = {"filters": 32}
+    if sizes is not None:
+        data_config["preprocessing"] = {
+            "scale": sizes.scale,
+            "crop_size": sizes.crop_size,
+        }
+        unet["max_stride"] = sizes.max_stride
     return {
-        "data_config": {"skeletons": [skeleton]},
+        "data_config": data_config,
         "model_config": {
             "backbone_config": {
-                "unet": {"filters": 32},
+                "unet": unet,
                 "convnext": None,
                 "swint": None,
             },

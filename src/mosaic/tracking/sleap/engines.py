@@ -36,15 +36,13 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Final
 
-from pydantic import BaseModel, ConfigDict
-
 from mosaic.core.pipeline._utils import hash_params
 from mosaic.tracking.common.sleap_export_files import (
     EXPORT_METADATA_FILENAME,
     MOSAIC_EXPORT_FILENAME,
     ONNX_MODEL_FILENAME,
 )
-from mosaic.tracking.sleap.exports import SleapExportSidecar
+from mosaic.tracking.sleap.exports import SleapExportSidecar, read_export_metadata
 from mosaic.tracking.sleap.probe import SleapProbeResponse
 from mosaic.tracking.sleap.run import (
     SleapPrecision,
@@ -241,16 +239,6 @@ class SleapEngine:
 
     key: str
     directory: Path
-
-
-class _ExportMetadata(BaseModel):
-    """The keys of ``export_metadata.json`` that fix an engine's profile."""
-
-    model_config = ConfigDict(extra="ignore")
-
-    model_type: str
-    input_channels: int
-    crop_size: tuple[int, int] | None = None
 
 
 # Run by the SLEAP interpreter. Its only inputs are argv: the export directory,
@@ -459,9 +447,7 @@ def ensure_engine(
             os.replace(final, discarded)
         shutil.rmtree(discarded, ignore_errors=True)
 
-    metadata = _ExportMetadata.model_validate_json(
-        (export_dir / EXPORT_METADATA_FILENAME).read_text(encoding="utf-8")
-    )
+    metadata = read_export_metadata(export_dir)
     shapes = engine_shapes(
         metadata.model_type,
         metadata.crop_size,

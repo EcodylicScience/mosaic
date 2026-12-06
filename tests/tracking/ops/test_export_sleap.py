@@ -32,6 +32,7 @@ from mosaic.tracking.sleap.exports import (
 
 from tests.helpers import (
     FakeSleap,
+    ModelSizes,
     install_fake_sleap,
     make_dataset,
     register_sleap_model,
@@ -45,6 +46,10 @@ _INSTANCE = "train-sleap.0.3-bbbbbbbbbb"
 _BOTTOMUP = "train-sleap.0.3-cccccccccc"
 _EMBEDDING = "train-sleap.0.3-dddddddddd"
 _SIZE: dict[str, object] = {"input_height": 480, "input_width": 640}
+_STRIDED_BOTTOMUP = "train-sleap.0.3-eeeeeeeeee"
+_STRIDED_CENTROID = "train-sleap.0.3-ffffffffff"
+_STRIDED_INSTANCE = "train-sleap.0.3-gggggggggg"
+_MISALIGNED_CROP = "train-sleap.0.3-hhhhhhhhhh"
 
 
 def _dataset(tmp_path: Path) -> Dataset:
@@ -54,6 +59,34 @@ def _dataset(tmp_path: Path) -> Dataset:
     _ = register_sleap_model(ds, _INSTANCE, b"instance", head="centered_instance")
     _ = register_sleap_model(ds, _BOTTOMUP, b"bottomup", head="bottomup")
     _ = register_sleap_model(ds, _EMBEDDING, b"embedding", head="embedding")
+    _ = register_sleap_model(
+        ds,
+        _STRIDED_BOTTOMUP,
+        b"strided bottomup",
+        head="bottomup",
+        sizes=ModelSizes(max_stride=16, scale=0.5),
+    )
+    _ = register_sleap_model(
+        ds,
+        _STRIDED_CENTROID,
+        b"strided centroid",
+        head="centroid",
+        sizes=ModelSizes(max_stride=16, scale=0.5),
+    )
+    _ = register_sleap_model(
+        ds,
+        _STRIDED_INSTANCE,
+        b"strided instance",
+        head="centered_instance",
+        sizes=ModelSizes(max_stride=16, scale=1.0, crop_size=96),
+    )
+    _ = register_sleap_model(
+        ds,
+        _MISALIGNED_CROP,
+        b"misaligned crop",
+        head="centered_instance",
+        sizes=ModelSizes(max_stride=16, scale=1.0, crop_size=100),
+    )
     return ds
 
 
@@ -488,3 +521,166 @@ def test_an_input_scale_ends_the_argv() -> None:
     )
 
     assert argv[-2:] == ["--input-scale", "0.5"]
+
+
+# --- an input that is not a multiple of the stride ---------------------------
+
+_STRIDE_ADVICE = (
+    r"below 0\.4\.0 do not pad.*multiple of the stride.*runtime=\"checkpoint\""
+)
+
+
+def test_a_scaled_height_that_is_not_a_multiple_of_the_stride_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _dataset(tmp_path)
+    fake = install_fake_sleap(monkeypatch)
+
+    _assert_refused(
+        ds,
+        fake,
+        (_STRIDED_BOTTOMUP,),
+        rf"{_STRIDED_BOTTOMUP}.*height 570.*scaled by 0\.5 is 285.*stride of 16"
+        rf".*{_STRIDE_ADVICE}",
+        input_height=570,
+    )
+
+
+def test_a_scaled_width_that_is_not_a_multiple_of_the_stride_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _dataset(tmp_path)
+    fake = install_fake_sleap(monkeypatch)
+
+    _assert_refused(
+        ds,
+        fake,
+        (_STRIDED_BOTTOMUP,),
+        rf"{_STRIDED_BOTTOMUP}.*width 650.*scaled by 0\.5 is 325.*stride of 16",
+        input_width=650,
+    )
+
+
+def test_an_input_scale_of_the_export_replaces_the_trained_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The model trained at 0.5 is aligned at 576 rows, and 0.3 of 576 is 172."""
+    ds = _dataset(tmp_path)
+    fake = install_fake_sleap(monkeypatch)
+
+    _assert_refused(
+        ds,
+        fake,
+        (_STRIDED_BOTTOMUP,),
+        r"height 576.*scaled by 0\.3 is 172.*stride of 16",
+        input_height=576,
+        input_scale=0.3,
+    )
+
+
+def test_a_crop_that_is_not_a_multiple_of_the_stride_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _dataset(tmp_path)
+    fake = install_fake_sleap(monkeypatch)
+
+    _assert_refused(
+        ds,
+        fake,
+        (_STRIDED_CENTROID, _MISALIGNED_CROP),
+        rf"{_MISALIGNED_CROP}.*crop height 100.*scaled by 1\.0 is 100.*stride of 16"
+        r".*Train the centered_instance model with a crop_size.*multiple of its "
+        r"max_stride.*runtime=\"checkpoint\"",
+        input_height=576,
+    )
+
+
+def test_the_advice_for_a_crop_is_not_to_pad_the_media(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _dataset(tmp_path)
+    _ = install_fake_sleap(monkeypatch)
+
+    with pytest.raises(ValueError) as caught:
+        _ = _export(ds, _STRIDED_CENTROID, _MISALIGNED_CROP, input_height=576)
+
+    assert "pad the media" not in str(caught.value)
+
+
+def test_the_advice_for_a_frame_is_not_to_train_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _dataset(tmp_path)
+    _ = install_fake_sleap(monkeypatch)
+
+    with pytest.raises(ValueError) as caught:
+        _ = _export(ds, _STRIDED_BOTTOMUP, input_height=570)
+
+    message = str(caught.value)
+    assert "Crop or pad the media" in message
+    assert "crop_size" not in message
+
+
+def test_a_single_centered_instance_model_is_judged_by_the_frame_it_is_traced_at(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """sleap-nn traces it at the frame size, so its unaligned crop is not judged."""
+    ds = _dataset(tmp_path)
+    fake = install_fake_sleap(monkeypatch)
+
+    _ = _export(ds, _MISALIGNED_CROP)
+
+    assert len(fake.exported) == 1
+
+
+def test_a_single_centered_instance_model_is_refused_for_an_unaligned_frame(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _dataset(tmp_path)
+    fake = install_fake_sleap(monkeypatch)
+
+    _assert_refused(
+        ds,
+        fake,
+        (_MISALIGNED_CROP,),
+        rf"{_MISALIGNED_CROP}.*frame height 570 scaled by 1\.0 is 570.*stride of 16",
+        input_height=570,
+    )
+
+
+def test_the_centroid_stage_of_a_pair_is_judged_by_the_frame_size(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _dataset(tmp_path)
+    fake = install_fake_sleap(monkeypatch)
+
+    _assert_refused(
+        ds,
+        fake,
+        (_STRIDED_CENTROID, _STRIDED_INSTANCE),
+        rf"{_STRIDED_CENTROID}.*height 570.*is 285.*stride of 16",
+        input_height=570,
+    )
+
+
+def test_aligned_sizes_are_exported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _dataset(tmp_path)
+    fake = install_fake_sleap(monkeypatch)
+
+    _ = _export(ds, _STRIDED_BOTTOMUP, input_height=576, input_width=640)
+    _ = _export(ds, _STRIDED_CENTROID, _STRIDED_INSTANCE, input_height=576)
+
+    assert len(fake.exported) == 2
+
+
+def test_a_model_without_a_declared_stride_is_not_judged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _dataset(tmp_path)
+    fake = install_fake_sleap(monkeypatch)
+
+    _ = _export(ds, _BOTTOMUP, input_height=571, input_width=641)
+
+    assert len(fake.exported) == 1

@@ -19,7 +19,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ConfigDict, ValidationError
 
 from mosaic.core.strict_model import StrictModel, located
 from mosaic.tracking.common.sleap_export_files import (
@@ -33,6 +33,13 @@ from mosaic.tracking.sleap.run import (
     run_sleap_script,
     sleap_invocation,
 )
+from mosaic.tracking.sleap.stride import (
+    InputKind,
+    ScaledInput,
+    require_stride_aligned_inputs,
+    scaled_input_of_config,
+    training_config_in,
+)
 from mosaic.core.pipeline.toolenv import missing_output_error
 
 if TYPE_CHECKING:
@@ -40,10 +47,13 @@ if TYPE_CHECKING:
 
 __all__ = [
     "EXPORT_DIRECTORY",
+    "SleapExportMetadata",
     "SleapExportSidecar",
+    "read_export_metadata",
     "read_export_sidecar",
     "require_export_frame_size",
     "require_export_settings",
+    "require_export_stride_alignment",
     "run_sleap_export",
     "sleap_export_argv",
     "write_export_sidecar",
@@ -80,6 +90,39 @@ class SleapExportSidecar(StrictModel):
     max_instances: int
     run_id: str
     sleap_nn_version: str
+
+
+class SleapExportMetadata(BaseModel):
+    """The keys of ``export_metadata.json`` that mosaic reads.
+
+    Attributes:
+        model_type: The model type of the export, ``topdown`` for a pair.
+        input_channels: The channels of the graph's input.
+        crop_size: The crop of a top-down or centered-instance export as
+            ``(height, width)``, which records a ``--crop-size`` override.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    model_type: str
+    input_channels: int
+    crop_size: tuple[int, int] | None = None
+
+
+def read_export_metadata(directory: Path) -> SleapExportMetadata:
+    """Read the keys of the ``export_metadata.json`` of the export *directory*.
+
+    Raises:
+        ValueError: The file is not an export's metadata. The message names the
+            file and the fields that are wrong.
+        FileNotFoundError: *directory* holds no ``export_metadata.json``.
+    """
+    path = directory / EXPORT_METADATA_FILENAME
+    try:
+        return SleapExportMetadata.model_validate_json(path.read_text(encoding="utf-8"))
+    except ValidationError as exc:
+        msg = f"{path} is not the metadata of a sleap-nn export: {located(exc)}"
+        raise ValueError(msg) from exc
 
 
 def write_export_sidecar(directory: Path, sidecar: SleapExportSidecar) -> Path:
@@ -198,6 +241,56 @@ def require_export_frame_size(
         "media that the run reads."
     )
     raise ValueError(" ".join(problems))
+
+
+def require_export_stride_alignment(
+    directory: Path, sidecar: SleapExportSidecar
+) -> None:
+    """Refuse an export whose scaled input is not a multiple of its model's stride.
+
+    sleap-nn releases below 0.4 do not pad an exported input to the stride, so the
+    keypoints of such an export are scaled along the misaligned axis. The release
+    that made the graph decides, from the sidecar, and not the one that runs it: an
+    export made outside mosaic by another release carries its own. The strides and
+    scales come from the training configs that sleap-nn copied into *directory*,
+    and the crop of a top-down export from ``export_metadata.json``, which records
+    the crop it was exported with. An export that holds no config is left to its
+    release.
+
+    Args:
+        directory: The export directory.
+        sidecar: Its sidecar, which holds the traced size, the scale baked in and
+            the release that exported it.
+
+    Raises:
+        ValueError: A scaled size is not a multiple of the stride. The message
+            names the model, the dimension, the scaled size and the stride.
+    """
+    frame = (sidecar.input_height, sidecar.input_width)
+    stages: tuple[tuple[str, InputKind, str, tuple[int, int] | None], ...]
+    if training_config_in(directory, "centroid") is not None:
+        stages = (
+            ("centroid", "frame", "the centroid model of the export", frame),
+            (
+                "centered_instance",
+                "crop",
+                "the centered_instance model of the export",
+                read_export_metadata(directory).crop_size,
+            ),
+        )
+    else:
+        stages = (("", "frame", "the model of the export", frame),)
+    inputs: list[ScaledInput] = []
+    for label, kind, name, size in stages:
+        config = training_config_in(directory, label)
+        if config is None or size is None:
+            continue
+        scaled = scaled_input_of_config(
+            config, name=name, kind=kind, size=size, input_scale=sidecar.input_scale
+        )
+        if scaled is not None:
+            inputs.append(scaled)
+    require_stride_aligned_inputs(inputs, sleap_nn_version=sidecar.sleap_nn_version)
 
 
 def sleap_export_argv(

@@ -48,6 +48,7 @@ from tests.helpers import (
     add_media_variant,
     finish_media_variant,
     MediaClip,
+    ModelSizes,
     install_fake_sleap,
     make_dataset,
     record_variant_recipe,
@@ -427,6 +428,195 @@ def test_every_entry_of_the_wrong_size_is_named(
         _ = dataset_runs.run_sleap(ds, _onnx([export]))
 
     assert "vid1 (640x480), vid2 (640x480)" in str(caught.value)
+
+
+# --- the stride of the input --------------------------------------------------
+
+
+def _sidecar(*, version: str = "0.3.5") -> SleapExportSidecar:
+    """The sidecar of a 640x480 export traced with the trained scale."""
+    return SleapExportSidecar(
+        input_height=480,
+        input_width=640,
+        input_scale=None,
+        peak_threshold=0.2,
+        max_instances=20,
+        run_id="export-sleap.0.1-aaaaaaaaaa",
+        sleap_nn_version=version,
+    )
+
+
+def _made_elsewhere(
+    tmp_path: Path,
+    sizes: ModelSizes,
+    *,
+    version: str = "0.3.5",
+    model_type: str = "bottomup",
+) -> str:
+    """Write an export of one model of *sizes*, as another machine's sleap-nn would."""
+    directory = write_sleap_export(
+        tmp_path / "elsewhere",
+        model_type=model_type,
+        sidecar=_sidecar(version=version),
+        trained={"": sizes},
+    )
+    return str(directory)
+
+
+def test_a_height_that_the_stride_does_not_divide_is_refused_before_a_variant(
+    tmp_path: Path, fake: FakeSleap
+) -> None:
+    """The scaled height is 240, and 32 does not divide it. The width, 320, is fine."""
+    ds = _dataset(tmp_path)
+    export = _made_elsewhere(tmp_path, ModelSizes(max_stride=32, scale=0.5))
+
+    with pytest.raises(ValueError) as caught:
+        _ = dataset_runs.run_sleap(ds, _onnx([export]))
+
+    message = str(caught.value)
+    assert "frame height 480 scaled by 0.5 is 240" in message
+    assert "max_stride of 32" in message
+    assert "width" not in message
+    assert 'runtime="checkpoint"' in message
+    _nothing_recorded(ds, fake)
+
+
+def test_a_width_that_the_stride_does_not_divide_is_refused_before_a_variant(
+    tmp_path: Path, fake: FakeSleap
+) -> None:
+    """The scaled width is 320, and 48 does not divide it. The height, 240, is fine."""
+    ds = _dataset(tmp_path)
+    export = _made_elsewhere(tmp_path, ModelSizes(max_stride=48, scale=0.5))
+
+    with pytest.raises(ValueError, match=r"frame width 640 scaled by 0\.5 is 320"):
+        _ = dataset_runs.run_sleap(ds, _onnx([export]))
+
+    _nothing_recorded(ds, fake)
+
+
+def _pair(tmp_path: Path, *, config_crop: int, exported_crop: int, stride: int) -> str:
+    """Write a top-down export whose metadata records *exported_crop*."""
+    directory = write_sleap_export(
+        tmp_path / "pair",
+        model_type="topdown",
+        sidecar=_sidecar(),
+        trained={
+            "centroid": ModelSizes(max_stride=16, scale=0.5),
+            "centered_instance": ModelSizes(max_stride=stride, crop_size=config_crop),
+        },
+        crop_size=exported_crop,
+    )
+    return str(directory)
+
+
+def test_a_crop_that_the_stride_does_not_divide_is_refused_under_tensorrt(
+    tmp_path: Path, cache: Path, fake: FakeSleap
+) -> None:
+    ds = _dataset(tmp_path)
+    export = _pair(tmp_path, config_crop=100, exported_crop=100, stride=16)
+
+    with pytest.raises(ValueError) as caught:
+        _ = dataset_runs.run_sleap(ds, _tensorrt([export]))
+
+    message = str(caught.value)
+    assert "crop height 100 scaled by 1.0 is 100" in message
+    assert "Train the centered_instance model with a crop_size" in message
+    assert "pad the media" not in message
+    _nothing_recorded(ds, fake)
+    assert fake.built == []
+
+
+def test_the_crop_of_the_export_decides_not_the_crop_of_the_config(
+    tmp_path: Path, fake: FakeSleap
+) -> None:
+    """An export made at crop 352 over a config of 336 is aligned to a stride of 32."""
+    ds = _dataset(tmp_path)
+    export = _pair(tmp_path, config_crop=336, exported_crop=352, stride=32)
+
+    _ = dataset_runs.run_sleap(ds, _onnx([export]))
+
+    assert len(fake.track_settings) == 1
+
+
+def test_a_crop_override_that_the_stride_does_not_divide_is_refused(
+    tmp_path: Path, fake: FakeSleap
+) -> None:
+    """The config's crop 352 is aligned to a stride of 32, and the export used 336."""
+    ds = _dataset(tmp_path)
+    export = _pair(tmp_path, config_crop=352, exported_crop=336, stride=32)
+
+    with pytest.raises(ValueError, match=r"crop height 336 scaled by 1\.0 is 336"):
+        _ = dataset_runs.run_sleap(ds, _onnx([export]))
+
+    _nothing_recorded(ds, fake)
+
+
+def test_a_single_centered_instance_export_is_judged_by_the_frame(
+    tmp_path: Path, fake: FakeSleap
+) -> None:
+    """Its crop of 100 is not a multiple of 16, and its frame 480x640 is."""
+    ds = _dataset(tmp_path)
+    export = _made_elsewhere(
+        tmp_path,
+        ModelSizes(max_stride=16, scale=1.0, crop_size=100),
+        model_type="centered_instance",
+    )
+
+    _ = dataset_runs.run_sleap(ds, _onnx([export]))
+
+    assert len(fake.track_settings) == 1
+
+
+def test_a_single_centered_instance_export_with_an_unaligned_frame_is_refused(
+    tmp_path: Path, fake: FakeSleap
+) -> None:
+    ds = _dataset(tmp_path)
+    export = _made_elsewhere(
+        tmp_path,
+        ModelSizes(max_stride=32, scale=0.5, crop_size=96),
+        model_type="centered_instance",
+    )
+
+    with pytest.raises(ValueError, match=r"frame height 480 scaled by 0\.5 is 240"):
+        _ = dataset_runs.run_sleap(ds, _onnx([export]))
+
+    _nothing_recorded(ds, fake)
+
+
+def test_a_size_that_the_stride_divides_runs(tmp_path: Path, fake: FakeSleap) -> None:
+    ds = _dataset(tmp_path)
+    export = _pair(tmp_path, config_crop=96, exported_crop=96, stride=16)
+
+    _ = dataset_runs.run_sleap(ds, _onnx([export]))
+
+    assert len(fake.track_settings) == 1
+
+
+def test_the_release_that_made_the_export_decides_not_the_running_one(
+    tmp_path: Path, fake: FakeSleap
+) -> None:
+    """The environment runs 0.3.5, and an export of 0.4 is padded in its graph."""
+    ds = _dataset(tmp_path)
+    export = _made_elsewhere(
+        tmp_path, ModelSizes(max_stride=32, scale=0.5), version="0.4.0a0"
+    )
+
+    _ = dataset_runs.run_sleap(ds, _onnx([export]))
+
+    assert len(fake.track_settings) == 1
+
+
+def test_a_release_below_0_4_that_made_the_export_is_judged_in_a_0_4_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _dataset(tmp_path)
+    fake = install_fake_sleap(monkeypatch, FakeSleap(version="0.4.0"))
+    export = _made_elsewhere(tmp_path, ModelSizes(max_stride=32, scale=0.5))
+
+    with pytest.raises(ValueError, match=r"frame height 480 scaled by 0\.5 is 240"):
+        _ = dataset_runs.run_sleap(ds, _onnx([export]))
+
+    _nothing_recorded(ds, fake)
 
 
 # --- the probe and the other params -------------------------------------------

@@ -118,6 +118,7 @@ from mosaic.tracking.sleap.exports import (
     read_export_sidecar,
     require_export_frame_size,
     require_export_settings,
+    require_export_stride_alignment,
 )
 from mosaic.tracking.sleap.params import (
     SLEAP_MODEL,
@@ -1034,6 +1035,7 @@ def run_sleap(
             max_instances=params.max_instances,
         )
         require_export_frame_size(work_items.items, sidecar)
+        require_export_stride_alignment(resolved_models.path, sidecar)
         onnx_digest = resolved_models.artifacts[0].digest
         exported = {"export_onnx_digest": onnx_digest}
         if params.runtime == "tensorrt":

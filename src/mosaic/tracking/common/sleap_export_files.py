@@ -21,5 +21,13 @@ EXPORT_METADATA_FILENAME: Final = "export_metadata.json"
 MOSAIC_EXPORT_FILENAME: Final = "mosaic_export.json"
 """The sidecar that ``export-sleap`` writes into an export directory."""
 
+TRAINING_CONFIG_FILENAMES: Final = ("training_config.yaml", "training_config.json")
+"""The training config of a SLEAP model, in the order a reader tries them.
+
+A model directory holds one, and ``sleap-nn export`` copies it into the export
+directory, with ``_centroid`` or ``_centered_instance`` before the suffix for each
+model of a top-down pair.
+"""
+
 SIDECAR_REMEDY: Final = "Make an export with the export-sleap op, which writes it."
 """What to do about an export directory that has no sidecar."""

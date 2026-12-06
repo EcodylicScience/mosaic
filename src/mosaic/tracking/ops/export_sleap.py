@@ -49,6 +49,13 @@ from mosaic.tracking.ops.train import finalize_training, train_run_id
 from mosaic.tracking.ops.trained_models import linked_training_complete
 from mosaic.tracking.sleap import exports as sleap_exports
 from mosaic.tracking.sleap import probe as sleap_probe
+from mosaic.tracking.sleap.stride import (
+    ScaledInput,
+    config_crop_size,
+    require_stride_aligned_inputs,
+    scaled_input_of_config,
+    training_config_in,
+)
 from mosaic.tracking.sleap.version import (
     EXPORT_SLEAP_KIND,
     SLEAP_NN_BELOW,
@@ -214,6 +221,41 @@ def _refuse_unexportable(resolved: ResolvedModel, references: list[str]) -> None
     raise ExportSleapInvalid(msg)
 
 
+def _scaled_inputs(
+    resolved: ResolvedModel, references: list[str], params: ExportSleapParams
+) -> list[ScaledInput]:
+    """The input of each network that the export resizes, from the training configs.
+
+    The frame size reaches every model, because mosaic always passes
+    ``--input-height`` and ``--input-width``, except the instance stage of a pair,
+    which takes the crop of its config. A model whose directory holds no config,
+    or whose config declares no stride, is left to sleap-nn.
+    """
+    inputs: list[ScaledInput] = []
+    for index, (reference, path) in enumerate(zip(references, resolved.paths)):
+        config = training_config_in(path)
+        if config is None:
+            continue
+        instance_stage = len(references) > 1 and index == 1
+        size = (
+            config_crop_size(config)
+            if instance_stage
+            else (params.input_height, params.input_width)
+        )
+        if size is None:
+            continue
+        scaled = scaled_input_of_config(
+            config,
+            name=reference,
+            kind="crop" if instance_stage else "frame",
+            size=size,
+            input_scale=params.input_scale,
+        )
+        if scaled is not None:
+            inputs.append(scaled)
+    return inputs
+
+
 @register_op
 class ExportSleapOp(Op[ExportSleapParams]):
     """Store a SLEAP model, or a top-down pair, as one ONNX graph."""
@@ -297,6 +339,10 @@ class ExportSleapOp(Op[ExportSleapParams]):
         sleap_probe.require_sleap_nn(probe)
         require_sleap_nn_below(probe, SLEAP_NN_BELOW)
         sleap_probe.require_onnx_export(probe)
+        require_stride_aligned_inputs(
+            _scaled_inputs(resolved, references, params),
+            sleap_nn_version=probe.sleap_nn_version,
+        )
 
         run_root = model_run_root(ds, self.kind, run_id)
         run_root.mkdir(parents=True, exist_ok=True)
