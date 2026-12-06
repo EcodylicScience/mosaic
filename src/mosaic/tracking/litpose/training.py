@@ -37,12 +37,12 @@ from mosaic.core.pipeline.toolenv import (
     subprocess_env,
     tool_invocation,
 )
+from mosaic.tracking.common.cuda_devices import CUDA_VISIBLE_DEVICES, visible_devices
 from mosaic.tracking.litpose.run import LITPOSE_ENV, LitposeError
 
 logger = logging.getLogger(__name__)
 
 __all__ = [
-    "CUDA_VISIBLE_DEVICES",
     "LITPOSE_BACKBONE_CHECKPOINTS",
     "LITPOSE_LOADER_WORKER_KEY",
     "LitposeDevicePlacement",
@@ -185,16 +185,6 @@ def epoch_coupled_assignments(max_epochs: int) -> dict[str, JsonValue]:
     }
 
 
-CUDA_VISIBLE_DEVICES: Final = "CUDA_VISIBLE_DEVICES"
-"""What selects a GPU for Lightning Pose, because nothing in its config does.
-
-``training.num_gpus`` is a *count*, and ``lightning_pose.train`` builds its
-Trainer with ``accelerator="gpu"`` and ``devices=cfg.training.num_gpus``. So
-there is no config key naming device 1, and the selection has to reach the
-process from outside it.
-"""
-
-
 @dataclass(frozen=True, slots=True)
 class LitposeDevicePlacement:
     """How a device request reaches Lightning Pose, split by where it lands.
@@ -252,7 +242,7 @@ def litpose_device_placement(
     if parts and all(part.isdigit() for part in parts):
         return LitposeDevicePlacement(
             assignments={"training.num_gpus": len(parts)},
-            env_overlay={CUDA_VISIBLE_DEVICES: _visible(parts, inherited)},
+            env_overlay={CUDA_VISIBLE_DEVICES: visible_devices(parts, inherited)},
         )
     msg = (
         f"unusable device {device!r}: Lightning Pose trains on CUDA, fixing "
@@ -260,26 +250,6 @@ def litpose_device_placement(
         f"comma-separated list of CUDA indices such as '0' or '0,1'."
     )
     raise ValueError(msg)
-
-
-def _visible(indices: list[str], inherited: str | None) -> str:
-    """*indices* as a ``CUDA_VISIBLE_DEVICES`` value, read within *inherited*.
-
-    Raises:
-        ValueError: an index names a device the inherited list does not hold.
-    """
-    if inherited is None:
-        return ",".join(indices)
-    visible = [entry.strip() for entry in inherited.split(",") if entry.strip()]
-    beyond = [index for index in indices if int(index) >= len(visible)]
-    if beyond:
-        msg = (
-            f"device index {', '.join(beyond)} is beyond the {len(visible)} "
-            f"device(s) this process may use (CUDA_VISIBLE_DEVICES="
-            f"{inherited!r}); indices count within that list"
-        )
-        raise ValueError(msg)
-    return ",".join(visible[int(index)] for index in indices)
 
 
 def _final_backbone(assignments: Mapping[str, JsonValue]) -> JsonValue:

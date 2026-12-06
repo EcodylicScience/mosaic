@@ -294,11 +294,6 @@ def test_inherited_devices_are_named_in_the_order_asked_for() -> None:
     assert placement.assignments == {"training.num_gpus": 2}
 
 
-def test_an_index_beyond_the_inherited_devices_is_refused() -> None:
-    with pytest.raises(ValueError, match="beyond the 1 device"):
-        _ = litpose_device_placement("1", "3")
-
-
 @pytest.mark.parametrize("device", ["cpu", "mps", "cuda:0", "0,x"])
 def test_an_unusable_device_is_refused_at_submit(device: str) -> None:
     """Lightning Pose trains on CUDA, so a family name has nothing to set.

@@ -276,6 +276,9 @@ def test_sleap_leaves_this_shape(
         "slp_path",
         "analysis_h5_path",
         "n_vectors_unmatched",
+        "engine_key",
+        "tensorrt_version",
+        "gpu_name",
     ]
     assert got["index_rows"] == 1
     assert got["run_params_keys"] == [

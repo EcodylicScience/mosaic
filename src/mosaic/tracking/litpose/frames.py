@@ -44,6 +44,7 @@ from mosaic.core.pipeline.toolenv import (
 )
 from mosaic.core.strict_model import StrictModel
 from mosaic.core.wording import counted
+from mosaic.tracking.common.cuda_devices import CUDA_VISIBLE_DEVICES
 from mosaic.tracking.common.release import release_numbers
 from mosaic.tracking.frame_predictions.adapter import (
     AdapterResult,
@@ -53,10 +54,7 @@ from mosaic.tracking.frame_predictions.adapter import (
 from mosaic.tracking.frame_predictions.errors import PredictFramesUnavailable
 from mosaic.tracking.frame_predictions.params import PredictFramesParams
 from mosaic.tracking.litpose.run import LITPOSE_ENV, LitposeError
-from mosaic.tracking.litpose.training import (
-    CUDA_VISIBLE_DEVICES,
-    litpose_device_placement,
-)
+from mosaic.tracking.litpose.training import litpose_device_placement
 from mosaic.tracking.model_refs import ResolvedModel
 
 logger = logging.getLogger(__name__)

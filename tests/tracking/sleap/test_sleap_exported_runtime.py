@@ -1,15 +1,16 @@
-"""A ``sleap`` run of an ONNX export, with ``runtime="onnx"``.
+"""A ``sleap`` run of an export, with ``runtime="onnx"`` or ``runtime="tensorrt"``.
 
 The export is the model, so what the run may differ from it in is refused before a
 run root or a tracks variant exists: the kind of the references against the
 runtime, the settings that the graph bakes in, the frame size it was traced at,
-and an environment without ONNX Runtime. ``sleap-nn`` and the probe are faked.
+an environment without ONNX Runtime, and, for an engine, one without TensorRT, a
+CUDA device or fast fp16. ``sleap-nn``, the probe and the engine build are faked.
 """
 
 from __future__ import annotations
 
 import shutil
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 import pytest
@@ -17,6 +18,11 @@ from pydantic import ValidationError
 
 import mosaic.tracking.sleap.dataset_runs as dataset_runs
 from mosaic.core.dataset import Dataset
+from mosaic.core.pipeline.markers import (
+    INFLIGHT_MARKER_NAME,
+    InflightMarker,
+    read_inflight,
+)
 from mosaic.core.pipeline.models import model_run_root
 from mosaic.core.pipeline.ops import run_op
 from mosaic.core.pipeline.preprocess import PreprocessParams
@@ -28,13 +34,14 @@ from mosaic.core.pipeline.tracks_index import read_tracks_index
 from mosaic.tracking import register_ops
 from mosaic.tracking.common.scope import TrackerWorkItem
 from mosaic.tracking.model_refs import resolve_model_set
+from mosaic.tracking.sleap.engines import ENGINE_CACHE_VARIABLE, engine_key
 from mosaic.tracking.sleap.exports import (
     EXPORT_DIRECTORY,
     SleapExportSidecar,
     require_export_frame_size,
 )
 from mosaic.tracking.sleap.params import SleapParams
-from mosaic.tracking.sleap.run import SleapNotFoundError
+from mosaic.tracking.sleap.run import SleapError, SleapNotFoundError
 
 from tests.helpers import (
     FakeSleap,
@@ -106,6 +113,20 @@ def _observed(ds: Dataset) -> Mapping[str, str]:
 @pytest.fixture
 def fake(monkeypatch: pytest.MonkeyPatch) -> FakeSleap:
     return install_fake_sleap(monkeypatch)
+
+
+@pytest.fixture
+def cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """An engine cache under the test's directory, away from the user's own."""
+    root = tmp_path / "engines"
+    monkeypatch.setenv(ENGINE_CACHE_VARIABLE, str(root))
+    return root
+
+
+def _tensorrt(models: list[str], **fields: object) -> SleapParams:
+    return SleapParams.model_validate(
+        {"model_paths": models, "runtime": "tensorrt", **fields}
+    )
 
 
 # --- a run of an export -------------------------------------------------------
@@ -466,12 +487,25 @@ def test_an_export_run_takes_one_reference_and_a_pair_is_refused(
 @pytest.mark.parametrize(
     ("fields", "pattern"),
     [
-        ({"runtime": "checkpoint", "precision": "fp16"}, r"precision='fp16'.*TensorRT"),
-        ({"runtime": "onnx", "precision": "fp16"}, r"precision='fp16'.*TensorRT"),
+        (
+            {"runtime": "checkpoint", "precision": "fp16"},
+            r"precision='fp16'.*TensorRT.*runtime='tensorrt'",
+        ),
+        (
+            {"runtime": "onnx", "precision": "fp16"},
+            r"precision='fp16'.*TensorRT.*runtime='tensorrt'",
+        ),
         ({"runtime": "checkpoint", "precision": "bf16"}, r"precision='bf16'.*0\.4"),
         ({"runtime": "onnx", "precision": "bf16"}, r"precision='bf16'.*0\.4"),
+        ({"runtime": "tensorrt", "precision": "bf16"}, r"precision='bf16'.*0\.4"),
     ],
-    ids=["fp16-checkpoint", "fp16-onnx", "bf16-checkpoint", "bf16-onnx"],
+    ids=[
+        "fp16-checkpoint",
+        "fp16-onnx",
+        "bf16-checkpoint",
+        "bf16-onnx",
+        "bf16-tensorrt",
+    ],
 )
 def test_a_precision_the_runtime_cannot_run_is_refused(
     fields: dict[str, str], pattern: str
@@ -520,3 +554,558 @@ def test_an_entry_without_a_recorded_frame_size_is_refused(tmp_path: Path) -> No
 
     with pytest.raises(ValueError, match=r"no recorded frame size.*640x480.*vid1"):
         require_export_frame_size([item], sidecar)
+
+
+# --- runtime tensorrt ----------------------------------------------------------
+
+
+def _sleap_rows(ds: Dataset) -> list[dict[str, str]]:
+    frame = dataset_runs.sleap_index(dataset_runs.sleap_index_path(ds)).read()
+    return [
+        {str(k): str(v) for k, v in row.items()} for row in frame.to_dict("records")
+    ]
+
+
+def test_a_tensorrt_run_publishes_and_predicts_with_the_cached_engine(
+    tmp_path: Path, cache: Path, fake: FakeSleap
+) -> None:
+    ds = _dataset(tmp_path)
+    export = _export(ds)
+
+    _ = dataset_runs.run_sleap(ds, _tensorrt([export]))
+
+    (terms,) = fake.built_terms
+    engine = cache / engine_key(terms)
+    (settings,) = fake.track_settings
+    assert settings["runtime"] == "tensorrt"
+    assert settings["model_paths"] == [engine]
+    assert (engine / "model.trt").is_file()
+    assert (engine / "engine.json").is_file()
+    assert terms.precision == "fp32"
+    assert terms.cuda_device == "RTX Fake (compute capability 8.9)"
+    assert terms.tensorrt_version == "10.9.0.34"
+    assert len(read_tracks_index(ds)) == 1
+    assert fake.probed_for_export[-1] is True
+
+
+def test_a_bare_copy_of_an_export_builds_an_engine(
+    tmp_path: Path, cache: Path, fake: FakeSleap
+) -> None:
+    ds = _dataset(tmp_path)
+    copy = tmp_path / "copy"
+    _ = shutil.copytree(_export_directory(ds, _export(ds)), copy)
+
+    _ = dataset_runs.run_sleap(ds, _tensorrt([str(copy)]))
+
+    assert len(fake.built) == 1
+    assert len(read_tracks_index(ds)) == 1
+
+
+def test_the_engine_is_built_for_the_precision_and_the_batch_the_run_states(
+    tmp_path: Path, cache: Path, fake: FakeSleap
+) -> None:
+    ds = _dataset(tmp_path)
+
+    _ = dataset_runs.run_sleap(
+        ds, _tensorrt([_export(ds)], precision="fp16", batch_size=2)
+    )
+
+    (terms,) = fake.built_terms
+    assert (terms.precision, terms.max_batch) == ("fp16", 2)
+    (shapes,) = fake.built_shapes
+    assert shapes.maximum == (2, 1, 960, 1280)
+
+
+def test_the_row_records_the_engine_the_tensorrt_version_and_the_gpu(
+    tmp_path: Path, cache: Path, fake: FakeSleap
+) -> None:
+    ds = _dataset(tmp_path)
+
+    _ = dataset_runs.run_sleap(ds, _tensorrt([_export(ds)]))
+
+    (row,) = _sleap_rows(ds)
+    assert row["engine_key"] == engine_key(fake.built_terms[0])
+    assert row["tensorrt_version"] == "10.9.0.34"
+    assert row["gpu_name"] == "RTX Fake (compute capability 8.9)"
+
+
+def test_a_reused_entry_keeps_the_engine_and_the_card_that_produced_it(
+    tmp_path: Path, cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _dataset(tmp_path)
+    first = install_fake_sleap(monkeypatch)
+    export = _export(ds)
+    params = _tensorrt([export])
+    _ = dataset_runs.run_sleap(ds, params)
+    (before,) = _sleap_rows(ds)
+    assert before["gpu_name"] == "RTX Fake (compute capability 8.9)"
+
+    second = install_fake_sleap(
+        monkeypatch,
+        FakeSleap(
+            cuda_device="RTX Other (compute capability 8.0)",
+            tensorrt_version="10.9.1.0",
+        ),
+    )
+    _ = dataset_runs.run_sleap(ds, params)
+
+    assert second.track_settings == []
+    assert second.built == []
+    (after,) = _sleap_rows(ds)
+    assert after["engine_key"] == engine_key(first.built_terms[0])
+    assert after["gpu_name"] == "RTX Fake (compute capability 8.9)"
+    assert after["tensorrt_version"] == "10.9.0.34"
+
+
+def test_a_run_whose_entries_are_all_reused_builds_no_engine(
+    tmp_path: Path, cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _dataset(tmp_path)
+    _ = install_fake_sleap(monkeypatch)
+    params = _tensorrt([_export(ds)])
+    _ = dataset_runs.run_sleap(ds, params)
+    built_before = sorted(path.name for path in cache.iterdir())
+
+    second = install_fake_sleap(
+        monkeypatch, FakeSleap(cuda_device="RTX Other (compute capability 8.0)")
+    )
+    _ = dataset_runs.run_sleap(ds, params)
+
+    assert second.track_settings == []
+    assert second.built == []
+    assert second.build_overlays == []
+    assert sorted(path.name for path in cache.iterdir()) == built_before
+    assert len(_sleap_rows(ds)) == 1
+
+
+def test_a_build_holds_the_claim_of_its_entry_and_refreshes_it(
+    tmp_path: Path, cache: Path, fake: FakeSleap
+) -> None:
+    ds = _dataset(tmp_path)
+    export = _export(ds)
+    held: list[list[InflightMarker]] = []
+
+    def track_claims() -> list[InflightMarker]:
+        found = [
+            read_inflight(path.parent)
+            for path in ds.base_dir.rglob(INFLIGHT_MARKER_NAME)
+        ]
+        return [marker for marker in found if marker and marker.phase == "track"]
+
+    def during_build(on_activity: Callable[[str], None] | None) -> None:
+        held.append(track_claims())
+        assert on_activity is not None
+        on_activity("building")
+        held.append(track_claims())
+
+    fake.during_build = during_build
+
+    _ = dataset_runs.run_sleap(ds, _tensorrt([export]))
+
+    (before,), (after,) = held
+    assert after.execution_id == before.execution_id
+    assert after.expires_at > before.expires_at
+
+
+def test_one_engine_is_built_for_every_entry_that_predicts(
+    tmp_path: Path, cache: Path, fake: FakeSleap
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    write_media_index(
+        ds,
+        [
+            MediaClip(sequence="vid1", frame_count=100),
+            MediaClip(sequence="vid2", frame_count=100),
+        ],
+    )
+    _ = register_sleap_model(ds, _BOTTOMUP, b"bottomup", head="bottomup")
+
+    _ = dataset_runs.run_sleap(ds, _tensorrt([_export(ds)]))
+
+    assert len(fake.track_settings) == 2
+    assert len(fake.built) == 1
+    assert {row["engine_key"] for row in _sleap_rows(ds)} == {
+        engine_key(fake.built_terms[0])
+    }
+    assert {str(settings["model_paths"]) for settings in fake.track_settings} == {
+        str([cache / engine_key(fake.built_terms[0])])
+    }
+
+
+def test_a_recomputed_entry_names_the_engine_and_the_card_of_this_run(
+    tmp_path: Path, cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _dataset(tmp_path)
+    _ = install_fake_sleap(monkeypatch)
+    export = _export(ds)
+    params = _tensorrt([export])
+    _ = dataset_runs.run_sleap(ds, params)
+
+    second = install_fake_sleap(
+        monkeypatch,
+        FakeSleap(
+            cuda_device="RTX Other (compute capability 8.0)",
+            tensorrt_version="10.9.1.0",
+        ),
+    )
+    _ = dataset_runs.run_sleap(ds, params, overwrite=True)
+
+    assert len(second.track_settings) == 1
+    (row,) = _sleap_rows(ds)
+    assert row["engine_key"] == engine_key(second.built_terms[0])
+    assert row["gpu_name"] == "RTX Other (compute capability 8.0)"
+    assert row["tensorrt_version"] == "10.9.1.0"
+
+
+def test_a_checkpoint_and_an_onnx_row_leave_the_engine_columns_blank(
+    tmp_path: Path, cache: Path, fake: FakeSleap
+) -> None:
+    ds = _dataset(tmp_path)
+    _ = dataset_runs.run_sleap(ds, SleapParams(model_paths=[_BOTTOMUP]))
+    _ = dataset_runs.run_sleap(ds, _onnx([_export(ds)]))
+
+    rows = _sleap_rows(ds)
+
+    assert len(rows) == 2
+    for row in rows:
+        assert (row["engine_key"], row["tensorrt_version"], row["gpu_name"]) == (
+            "",
+            "",
+            "",
+        )
+    assert fake.built == []
+
+
+def test_a_second_run_reuses_the_engine(
+    tmp_path: Path, cache: Path, fake: FakeSleap
+) -> None:
+    ds = _dataset(tmp_path)
+    export = _export(ds)
+
+    first = dataset_runs.run_sleap(ds, _tensorrt([export]))
+    second = dataset_runs.run_sleap(ds, _tensorrt([export], tracking=False))
+
+    assert first != second
+    assert len(fake.built) == 1
+    rows = _sleap_rows(ds)
+    assert {row["engine_key"] for row in rows} == {engine_key(fake.built_terms[0])}
+
+
+def test_a_run_with_another_precision_builds_another_engine(
+    tmp_path: Path, cache: Path, fake: FakeSleap
+) -> None:
+    ds = _dataset(tmp_path)
+    export = _export(ds)
+
+    _ = dataset_runs.run_sleap(ds, _tensorrt([export]))
+    _ = dataset_runs.run_sleap(ds, _tensorrt([export], precision="fp16"))
+
+    assert len(fake.built) == 2
+    assert len({engine_key(terms) for terms in fake.built_terms}) == 2
+
+
+def test_the_runtime_and_the_precision_of_an_engine_enter_the_run_id() -> None:
+    def run_id(**fields: object) -> str:
+        params = SleapParams.model_validate({"model_paths": ["m"], **fields})
+        settings = dataset_runs.sleap_settings(params, model_id="0123456789abcdef")
+        return dataset_runs.sleap_run_id(settings)
+
+    assert run_id(runtime="tensorrt") != run_id(runtime="onnx")
+    assert run_id(runtime="tensorrt") != run_id(runtime="tensorrt", precision="fp16")
+
+
+def test_the_device_does_not_enter_the_run_id() -> None:
+    def run_id(**fields: object) -> str:
+        params = SleapParams.model_validate(
+            {"model_paths": ["m"], "runtime": "tensorrt", **fields}
+        )
+        settings = dataset_runs.sleap_settings(params, model_id="0123456789abcdef")
+        return dataset_runs.sleap_run_id(settings)
+
+    assert run_id(device="0") == run_id(device="cuda") == run_id()
+
+
+def test_the_probe_the_build_and_the_run_share_the_card_the_device_selects(
+    tmp_path: Path, cache: Path, fake: FakeSleap, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _dataset(tmp_path)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "GPU-aa,GPU-bb")
+
+    _ = dataset_runs.run_sleap(ds, _tensorrt([_export(ds)], device="1"))
+
+    overlay = {"CUDA_VISIBLE_DEVICES": "GPU-bb"}
+    assert fake.probe_overlays[-1] == overlay
+    assert fake.build_overlays == [overlay]
+    (settings,) = fake.track_settings
+    assert settings["env_overlay"] == overlay
+
+
+def test_an_unset_device_leaves_the_inherited_cards_alone(
+    tmp_path: Path, cache: Path, fake: FakeSleap, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _dataset(tmp_path)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "GPU-aa,GPU-bb")
+
+    _ = dataset_runs.run_sleap(ds, _tensorrt([_export(ds)]))
+
+    assert fake.probe_overlays[-1] == {}
+    assert fake.build_overlays == [{}]
+
+
+def test_an_index_beyond_the_inherited_cards_is_refused_before_anything_runs(
+    tmp_path: Path, cache: Path, fake: FakeSleap, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _dataset(tmp_path)
+    export = _export(ds)
+    probed_before = fake.probed
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "3")
+
+    with pytest.raises(ValueError, match="beyond the 1 device"):
+        _ = dataset_runs.run_sleap(ds, _tensorrt([export], device="1"))
+
+    _nothing_recorded(ds, fake)
+    assert fake.probed == probed_before
+    assert fake.built == []
+
+
+# --- what a tensorrt run refuses before it records anything -----------------------
+
+
+def test_an_environment_without_tensorrt_is_refused_naming_the_extra_and_onnx(
+    tmp_path: Path, cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _dataset(tmp_path)
+    _ = install_fake_sleap(monkeypatch)
+    export = _export(ds)
+    fake = install_fake_sleap(monkeypatch, FakeSleap(has_tensorrt=False))
+
+    with pytest.raises(SleapNotFoundError) as caught:
+        _ = dataset_runs.run_sleap(ds, _tensorrt([export]))
+
+    message = str(caught.value)
+    assert "tensorrt" in message
+    assert "sleap-nn[export-gpu,tensorrt]" in message
+    assert 'runtime="onnx"' in message
+    _nothing_recorded(ds, fake)
+    assert fake.built == []
+
+
+def test_a_machine_without_a_cuda_device_is_refused_naming_the_extra_and_onnx(
+    tmp_path: Path, cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _dataset(tmp_path)
+    _ = install_fake_sleap(monkeypatch)
+    export = _export(ds)
+    fake = install_fake_sleap(monkeypatch, FakeSleap(has_cuda=False))
+
+    with pytest.raises(SleapNotFoundError) as caught:
+        _ = dataset_runs.run_sleap(ds, _tensorrt([export]))
+
+    message = str(caught.value)
+    assert "no CUDA device is visible" in message
+    assert "sleap-nn[export-gpu,tensorrt]" in message
+    assert 'runtime="onnx"' in message
+    _nothing_recorded(ds, fake)
+
+
+def test_tensorrt_11_is_refused_before_anything_is_recorded(
+    tmp_path: Path, cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _dataset(tmp_path)
+    _ = install_fake_sleap(monkeypatch)
+    export = _export(ds)
+    fake = install_fake_sleap(monkeypatch, FakeSleap(tensorrt_version="11.0.1"))
+
+    with pytest.raises(SleapNotFoundError) as caught:
+        _ = dataset_runs.run_sleap(ds, _tensorrt([export]))
+
+    message = str(caught.value)
+    assert "TensorRT 10 or earlier" in message
+    assert "tensorrt 10.x wheel" in message
+    _nothing_recorded(ds, fake)
+    assert fake.built == []
+
+
+def test_tensorrt_10_is_accepted(
+    tmp_path: Path, cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _dataset(tmp_path)
+    _ = install_fake_sleap(monkeypatch)
+    export = _export(ds)
+    fake = install_fake_sleap(monkeypatch, FakeSleap(tensorrt_version="10.9.0.34"))
+
+    _ = dataset_runs.run_sleap(ds, _tensorrt([export]))
+
+    assert len(fake.built) == 1
+
+
+def test_fp16_without_fast_fp16_is_refused_naming_fp32(
+    tmp_path: Path, cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _dataset(tmp_path)
+    _ = install_fake_sleap(monkeypatch)
+    export = _export(ds)
+    fake = install_fake_sleap(monkeypatch, FakeSleap(fast_fp16=False))
+
+    with pytest.raises(SleapNotFoundError) as caught:
+        _ = dataset_runs.run_sleap(ds, _tensorrt([export], precision="fp16"))
+
+    message = str(caught.value)
+    assert "fast fp16" in message
+    assert 'precision="fp32"' in message
+    _nothing_recorded(ds, fake)
+    assert fake.built == []
+
+
+def test_fp32_on_a_device_without_fast_fp16_runs(
+    tmp_path: Path, cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _dataset(tmp_path)
+    _ = install_fake_sleap(monkeypatch)
+    export = _export(ds)
+    fake = install_fake_sleap(monkeypatch, FakeSleap(fast_fp16=False))
+
+    _ = dataset_runs.run_sleap(ds, _tensorrt([export]))
+
+    assert len(fake.built) == 1
+
+
+def test_a_directory_without_the_sidecar_is_refused_under_tensorrt(
+    tmp_path: Path, cache: Path, fake: FakeSleap
+) -> None:
+    ds = _dataset(tmp_path)
+    bare = write_sleap_export(tmp_path / "bare", model_type="bottomup")
+
+    with pytest.raises(FileNotFoundError, match=r"mosaic_export\.json.*export-sleap"):
+        _ = dataset_runs.run_sleap(ds, _tensorrt([str(bare)]))
+
+    _nothing_recorded(ds, fake)
+    assert fake.built == []
+
+
+def test_media_of_another_size_than_the_exports_is_refused_under_tensorrt(
+    tmp_path: Path, cache: Path, fake: FakeSleap
+) -> None:
+    ds = _dataset(tmp_path)
+    export = _export(ds, input_height=240, input_width=320)
+
+    with pytest.raises(ValueError, match=r"320x240.*vid1 \(640x480\)"):
+        _ = dataset_runs.run_sleap(ds, _tensorrt([export]))
+
+    _nothing_recorded(ds, fake)
+    assert fake.built == []
+
+
+def test_a_peak_threshold_other_than_the_exports_is_refused_under_tensorrt(
+    tmp_path: Path, cache: Path, fake: FakeSleap
+) -> None:
+    ds = _dataset(tmp_path)
+    export = _export(ds, peak_threshold=0.4)
+
+    with pytest.raises(ValueError, match=r"peak_threshold=0\.2.*export's 0\.4"):
+        _ = dataset_runs.run_sleap(ds, _tensorrt([export]))
+
+    _nothing_recorded(ds, fake)
+    assert fake.built == []
+
+
+def test_a_training_run_id_is_refused_under_tensorrt(
+    tmp_path: Path, cache: Path, fake: FakeSleap
+) -> None:
+    ds = _dataset(tmp_path)
+
+    with pytest.raises(ValueError, match=r"run of train-sleap.*runtime='checkpoint'"):
+        _ = dataset_runs.run_sleap(ds, _tensorrt([_BOTTOMUP]))
+
+    _nothing_recorded(ds, fake)
+
+
+def test_a_checkpoint_run_is_not_probed_for_tensorrt_and_builds_nothing(
+    tmp_path: Path, cache: Path, fake: FakeSleap
+) -> None:
+    ds = _dataset(tmp_path)
+
+    _ = dataset_runs.run_sleap(ds, SleapParams(model_paths=[_BOTTOMUP]))
+
+    assert fake.probed_for_export == [False]
+    assert fake.probe_overlays == [{}]
+    assert fake.built == []
+
+
+# --- a build that fails ---------------------------------------------------------
+
+
+def test_a_failed_build_fails_the_run_and_leaves_no_row_and_no_staging_directory(
+    tmp_path: Path, cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _dataset(tmp_path)
+    _ = install_fake_sleap(monkeypatch)
+    export = _export(ds)
+    fake = install_fake_sleap(
+        monkeypatch, FakeSleap(engine_build_error="out of memory")
+    )
+
+    with pytest.raises(SleapError, match="out of memory"):
+        _ = dataset_runs.run_sleap(ds, _tensorrt([export]))
+
+    assert fake.tracked == []
+    assert _sleap_rows(ds) == []
+    assert list(cache.iterdir()) == []
+
+
+# --- the params -----------------------------------------------------------------
+
+
+@pytest.mark.parametrize("device", ["cpu", "mps"])
+def test_a_device_that_is_not_cuda_is_refused_under_tensorrt(device: str) -> None:
+    with pytest.raises(ValidationError, match=rf"device='{device}'.*TensorRT"):
+        _ = _tensorrt(["export"], device=device)
+
+
+@pytest.mark.parametrize("device", [None, "auto", "cuda", "0", "cuda:1"])
+def test_a_cuda_device_is_accepted_under_tensorrt(device: str | None) -> None:
+    assert _tensorrt(["export"], device=device).device == device
+
+
+def test_a_list_of_devices_is_refused_under_tensorrt() -> None:
+    with pytest.raises(ValidationError, match="unusable device"):
+        _ = _tensorrt(["export"], device="0,1")
+
+
+@pytest.mark.parametrize("runtime", ["checkpoint", "onnx"])
+def test_a_cpu_device_is_accepted_where_it_runs(runtime: str) -> None:
+    params = SleapParams.model_validate(
+        {"model_paths": ["m"], "runtime": runtime, "device": "cpu"}
+    )
+
+    assert params.device == "cpu"
+
+
+def test_fp16_is_accepted_with_tensorrt() -> None:
+    assert _tensorrt(["export"], precision="fp16").precision == "fp16"
+
+
+def test_input_scale_with_tensorrt_is_refused_naming_the_export_field() -> None:
+    with pytest.raises(ValidationError) as caught:
+        _ = _tensorrt(["export"], input_scale=0.5)
+
+    message = str(caught.value)
+    assert "input_scale=0.5" in message
+    assert "runtime='tensorrt'" in message
+    assert "export-sleap's input_scale" in message
+
+
+def test_two_references_are_refused_under_tensorrt(
+    tmp_path: Path, cache: Path, fake: FakeSleap
+) -> None:
+    ds = _dataset(tmp_path)
+
+    with pytest.raises(ValueError, match=r"runtime='tensorrt' takes one export-sleap"):
+        _ = dataset_runs.run_sleap(ds, _tensorrt([_export(ds), _BOTTOMUP]))
+
+    _nothing_recorded(ds, fake)
+
+
+def test_the_extra_settings_may_not_set_the_engine_runtime() -> None:
+    with pytest.raises(ValidationError, match="runtime"):
+        _ = SleapParams(model_paths=["m"], sleap_extra_settings={"runtime": "tensorrt"})

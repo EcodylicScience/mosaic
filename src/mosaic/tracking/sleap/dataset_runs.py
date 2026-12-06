@@ -43,8 +43,9 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
@@ -53,7 +54,7 @@ import numpy as np
 import pandas as pd
 
 from mosaic.core.helpers import make_entry_key, text_cell
-from mosaic.core.pipeline._utils import atomic_write
+from mosaic.core.pipeline._utils import atomic_write, new_execution_id
 from mosaic.core.pipeline.appearance import read_appearance
 from mosaic.core.pipeline.index_csv import IndexCSV
 from mosaic.core.pipeline.job import CancelToken, JobContext
@@ -80,6 +81,7 @@ from mosaic.tracking.common.bridge import (
     reusable_tracks_table,
     tracks_table_path,
 )
+from mosaic.tracking.common.cuda_devices import CUDA_VISIBLE_DEVICES
 from mosaic.tracking.common.driver import EntryJob, run_tracker
 from mosaic.tracking.common.entry import (
     AdoptEvidence,
@@ -106,6 +108,12 @@ from mosaic.tracking.model_refs import (
     observed_model_source,
     resolve_model_set,
 )
+from mosaic.tracking.sleap.engines import (
+    EngineTerms,
+    SleapEngine,
+    engine_terms,
+    ensure_engine,
+)
 from mosaic.tracking.sleap.exports import (
     read_export_sidecar,
     require_export_frame_size,
@@ -130,11 +138,13 @@ from mosaic.tracking.sleap.version import (
 from .run import (
     SLEAP_ENV,
     SleapNoDetections,
+    SleapPrecision,
     SleapRuntime,
     SleapTrackerArgs,
     read_back_embeddings,
     run_sleap_analysis_export,
     run_sleap_predict,
+    sleap_tensorrt_placement,
 )
 
 if TYPE_CHECKING:
@@ -171,6 +181,11 @@ class SleapIndexRow(TrackerRunRowBase):
     It is a string so that it reads blank where nothing was measured: a row
     written before the column and a run without an embedding model. A reused
     tracks table is not measured again, and its row keeps the recorded count.
+
+    ``engine_key``, ``tensorrt_version`` and ``gpu_name`` name the TensorRT
+    engine a ``tensorrt`` run used and the card it ran on, and are blank for
+    every other run. They are provenance and enter no identifier: two builds of
+    one engine key can differ, and the row says which engine produced the entry.
     """
 
     model_id: str = ""
@@ -178,6 +193,9 @@ class SleapIndexRow(TrackerRunRowBase):
     slp_path: str = ""
     analysis_h5_path: str = ""
     n_vectors_unmatched: str = ""
+    engine_key: str = ""
+    tensorrt_version: str = ""
+    gpu_name: str = ""
 
 
 def sleap_index(path: Path) -> IndexCSV[SleapIndexRow]:
@@ -185,18 +203,54 @@ def sleap_index(path: Path) -> IndexCSV[SleapIndexRow]:
     return tracker_index(path, SleapIndexRow)
 
 
-def _recorded_unmatched(ds: Dataset, run_id: str) -> dict[tuple[str, str], str]:
-    """Return the ``n_vectors_unmatched`` cell of *run_id*'s row of each entry."""
+_RECORDED_CELLS: Final = (
+    "n_vectors_unmatched",
+    "engine_key",
+    "tensorrt_version",
+    "gpu_name",
+)
+"""The cells of a row that a reused entry keeps as they were recorded.
+
+None of them is measured when an entry is reused. The unmatched count belongs to
+the table that was bridged, and the engine columns to the engine and the card
+that predicted, which a later run on another card did not use."""
+
+
+def _recorded_cells(ds: Dataset, run_id: str) -> dict[tuple[str, str], dict[str, str]]:
+    """Return :data:`_RECORDED_CELLS` of *run_id*'s row of each entry."""
     path = sleap_index_path(ds)
     if not path.exists():
         return {}
     index = sleap_index(path).read()
     return {
-        (text_cell(row.get("group")), text_cell(row.get("sequence"))): text_cell(
-            row.get("n_vectors_unmatched")
-        )
+        (text_cell(row.get("group")), text_cell(row.get("sequence"))): {
+            name: text_cell(row.get(name)) for name in _RECORDED_CELLS
+        }
         for _, row in index[index["run_id"] == run_id].iterrows()
     }
+
+
+def _entry_cells(
+    recorded: Mapping[str, str],
+    *,
+    recomputed: bool,
+    engine: SleapEngine | None,
+    probe: sleap_probe.SleapProbeResponse,
+) -> dict[str, str]:
+    """The cells of an entry's row that the run does not measure itself.
+
+    The unmatched count and, for a reused entry, the engine columns stand as
+    recorded. An entry predicted by this run names this run's engine, the
+    TensorRT version and the card, and a run without an engine leaves them blank.
+    """
+    cells = {name: recorded.get(name, "") for name in _RECORDED_CELLS}
+    if recomputed:
+        cells.update(
+            engine_key=engine.key if engine is not None else "",
+            tensorrt_version=probe.tensorrt_version if engine is not None else "",
+            gpu_name=probe.cuda_device if engine is not None else "",
+        )
+    return cells
 
 
 # --- Settings -------------------------------------------------------------
@@ -767,32 +821,42 @@ def _embedding_run_shape(
 def _probe_sleap_environment(
     *,
     runtime: SleapRuntime,
+    precision: SleapPrecision,
+    env_overlay: Mapping[str, str],
     sleap_conda_env: str | None,
     sleap_bin: Path | str | None,
     cancel_token: CancelToken | None,
 ) -> sleap_probe.SleapProbeResponse:
     """Probe the SLEAP environment and refuse one that cannot run *runtime*.
 
-    The environment must write the analysis export, and for ``onnx`` it must run
-    ONNX Runtime. The probe imports the export libraries only for an exported
-    runtime.
+    The environment must write the analysis export. For ``onnx`` it must run ONNX
+    Runtime, and for ``tensorrt`` it must import TensorRT and see a CUDA device
+    under *env_overlay*, with fast fp16 when *precision* is ``fp16``. The probe
+    imports the export libraries only for an exported runtime.
 
     Returns:
         What the probe found.
 
     Raises:
         SleapNotFoundError: sleap-io lacks the analysis export in the SLEAP
-            environment, or *runtime* needs a library that does not import.
+            environment, or *runtime* needs a library or a device that is not
+            there.
     """
     probe = sleap_probe.probe_sleap(
         sleap_conda_env=sleap_conda_env,
         sleap_bin=sleap_bin,
         exported=runtime != "checkpoint",
+        env_overlay=env_overlay,
         cancel_check=cancel_token.is_cancelled if cancel_token is not None else None,
     )
     sleap_probe.require_analysis_export(probe)
     if runtime == "onnx":
         sleap_probe.require_onnx_runtime(probe)
+    if runtime == "tensorrt":
+        sleap_probe.require_tensorrt(probe)
+        sleap_probe.require_engine_builder(probe)
+        if precision == "fp16":
+            sleap_probe.require_fast_fp16(probe)
     return probe
 
 
@@ -918,6 +982,16 @@ def run_sleap(
     # kinds as SLEAP's spec for its runtime.
     refs = [str(m) for m in params.model_paths]
     resolved_models = resolve_model_set(ds, refs, sleap_model_kind(ds, params))
+    # Under tensorrt the card is chosen by CUDA_VISIBLE_DEVICES, which the probe,
+    # the engine build and the run all see. An index beyond the inherited list is
+    # refused here, before the probe.
+    env_overlay: Mapping[str, str] = (
+        sleap_tensorrt_placement(
+            params.device, os.environ.get(CUDA_VISIBLE_DEVICES)
+        ).env_overlay
+        if params.runtime == "tensorrt"
+        else {}
+    )
     # A run of the wrong shape is refused before the mint, as an unresolvable
     # reference is. So is a model without a vector length, a SLEAP environment
     # that cannot write the analysis export, and a sleap-nn release that cannot
@@ -926,6 +1000,8 @@ def run_sleap(
     dim = embedding_dim(resolved_models) if embedding_run else 0
     probe = _probe_sleap_environment(
         runtime=params.runtime,
+        precision=params.precision,
+        env_overlay=env_overlay,
         sleap_conda_env=sleap_conda_env,
         sleap_bin=sleap_bin,
         cancel_token=ctx.cancel_token if ctx is not None else cancel_token,
@@ -948,6 +1024,7 @@ def run_sleap(
         ds, scope_entries, kind=SLEAP_KIND, media=params.media
     )
     exported: dict[str, str] = {}
+    terms: EngineTerms | None = None
     if params.runtime != "checkpoint":
         # The graph's baked settings and traced size, refused before the mint.
         sidecar = read_export_sidecar(resolved_models.path)
@@ -957,7 +1034,16 @@ def run_sleap(
             max_instances=params.max_instances,
         )
         require_export_frame_size(work_items.items, sidecar)
-        exported = {"export_onnx_digest": resolved_models.artifacts[0].digest}
+        onnx_digest = resolved_models.artifacts[0].digest
+        exported = {"export_onnx_digest": onnx_digest}
+        if params.runtime == "tensorrt":
+            terms = engine_terms(
+                sidecar,
+                onnx_digest=onnx_digest,
+                precision=params.precision,
+                batch_size=params.batch_size,
+                probe=probe,
+            )
     minted = mint_tracker_run(
         ds,
         kind=SLEAP_KIND,
@@ -982,6 +1068,42 @@ def run_sleap(
         print("[run_sleap] No media entries match the given scope.", file=sys.stderr)
         return minted.run_id
 
+    run_token = ctx.cancel_token if ctx is not None else cancel_token
+
+    engine_slot: list[SleapEngine] = []
+
+    def engine_for_run(on_activity: Callable[[str], None]) -> SleapEngine | None:
+        """Build the engine of the run, or find it in the cache, on the first call.
+
+        Nothing for a run that predicts with the checkpoints or the ONNX graph.
+        An entry whose output is reused never calls this, so a run that
+        predicts nothing builds nothing. Later calls return the first engine.
+        *on_activity* is the first caller's liveness callback: the build can
+        run for more than the claim of the entry lasts. A failed build is not
+        remembered: it raises through the entry, which ends the run after the
+        mint.
+        """
+        if terms is None:
+            return None
+        if not engine_slot:
+            engine_slot.append(
+                ensure_engine(
+                    resolved_models.path,
+                    terms,
+                    attempt=ctx.execution_id if ctx is not None else new_execution_id(),
+                    idle_timeout=params.idle_timeout,
+                    max_runtime=params.max_runtime,
+                    env_overlay=env_overlay,
+                    sleap_conda_env=sleap_conda_env,
+                    sleap_bin=sleap_bin,
+                    cancel_check=run_token.is_cancelled
+                    if run_token is not None
+                    else None,
+                    on_activity=on_activity,
+                )
+            )
+        return engine_slot[0]
+
     # sleap-nn predict takes a frame selection as one "start-end" token.
     analysis_range = params.analysis_range
     frames_arg = f"{analysis_range[0]}-{analysis_range[1]}" if analysis_range else None
@@ -990,7 +1112,7 @@ def run_sleap(
     decode_probe = DecodeProbe(
         SLEAP_ENV.placed(conda_env=sleap_conda_env, bin_path=sleap_bin)
     )
-    recorded_unmatched = _recorded_unmatched(ds, minted.run_id)
+    recorded_cells = _recorded_cells(ds, minted.run_id)
     tracker = _tracker_args(params, embedding_run=embedding is not None)
 
     def track_one(job: EntryJob) -> SleapIndexRow | None:
@@ -1022,10 +1144,20 @@ def run_sleap(
             params_hash=minted.params_hash,
             item=item,
         )
+        engine: SleapEngine | None = None
         if reusable is None:
+            # The claim comes first, because a build can run for longer than
+            # the claim that opening the entry took. Taking it clears nothing.
+            track_claim = claim(seq_ctx, work_dir, "track", idle)
+            on_activity = phase_activity(seq_ctx, work_dir, track_claim, idle)
+            # Built before the entry's marker and outputs are cleared, so a
+            # failed build leaves the entry as it was.
+            engine = engine_for_run(on_activity)
+            predicted_models = (
+                [engine.directory] if engine is not None else resolved_models.paths
+            )
             clear_phase_marker(work_dir, "track")
             clear_outputs(work_dir, SLEAP_KIND, "track")
-            track_claim = claim(seq_ctx, work_dir, "track", idle)
             seq_ctx.progress.on_phase("track", item.key)
             # SLEAP opens the path itself, so an imgstore recording resolves to
             # the plain video export-store wrote for it. Resolved here rather
@@ -1038,11 +1170,10 @@ def run_sleap(
                 decode_probe=decode_probe,
                 cancel_check=seq_ctx.cancel_token.is_cancelled,
             )
-            on_activity = phase_activity(seq_ctx, work_dir, track_claim, idle)
             nothing_to_embed = run_sleap_predict(
                 tool_input,
                 slp_path,
-                model_paths=resolved_models.paths,
+                model_paths=predicted_models,
                 tracker=tracker,
                 save_embeddings=embedding is not None,
                 max_instances=params.max_instances,
@@ -1053,6 +1184,7 @@ def run_sleap(
                 runtime=params.runtime,
                 device=params.device,
                 extra_settings=params.sleap_extra_settings,
+                env_overlay=env_overlay,
                 idle_timeout=idle,
                 max_runtime=params.max_runtime,
                 sleap_conda_env=sleap_conda_env,
@@ -1125,6 +1257,12 @@ def run_sleap(
                 on_activity=phase_activity(seq_ctx, work_dir, readback_claim, idle),
             )
 
+        cells = _entry_cells(
+            recorded_cells.get((item.group, item.sequence), {}),
+            recomputed=recomputed,
+            engine=engine,
+            probe=probe,
+        )
         row = SleapIndexRow(
             run_id=minted.run_id,
             group=item.group,
@@ -1155,8 +1293,10 @@ def run_sleap(
                 "" if no_detections else job.ds.relative_to_root(h5_path)
             ),
             media=item.media,
-            # A reused table measures nothing, so its recorded count stands.
-            n_vectors_unmatched=recorded_unmatched.get((item.group, item.sequence), ""),
+            n_vectors_unmatched=cells["n_vectors_unmatched"],
+            engine_key=cells["engine_key"],
+            tensorrt_version=cells["tensorrt_version"],
+            gpu_name=cells["gpu_name"],
         )
 
         if not params.convert_to_tracks:

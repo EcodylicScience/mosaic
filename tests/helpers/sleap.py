@@ -36,8 +36,8 @@ against labels it describes.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Final, TypedDict
 
@@ -49,7 +49,15 @@ from pydantic import TypeAdapter
 from mosaic.core.annotations.model import AnnotationSet
 from mosaic.tracking.common.sleap_export_files import (
     EXPORT_METADATA_FILENAME,
+    MOSAIC_EXPORT_FILENAME,
     ONNX_MODEL_FILENAME,
+)
+from mosaic.tracking.sleap.engines import (
+    ENGINE_FILENAME,
+    ENGINE_RECORD_FILENAME,
+    EngineShapes,
+    EngineTerms,
+    engine_key,
 )
 from mosaic.tracking.sleap.exports import (
     SleapExportSidecar,
@@ -64,6 +72,7 @@ from mosaic.tracking.sleap.frames import (
 from mosaic.tracking.sleap.probe import SleapProbeResponse
 from mosaic.tracking.sleap.run import (
     SleapAnalysisExportResult,
+    SleapError,
     SleapNoDetections,
 )
 
@@ -103,9 +112,32 @@ class FakeSleap:
     probed_for_export: list[bool] = field(default_factory=list[bool])
     exported: list[Path] = field(default_factory=list[Path])
     export_argv: list[list[str]] = field(default_factory=list[list[str]])
+    has_tensorrt: bool = True
+    has_cuda: bool = True
+    fast_fp16: bool = True
+    tensorrt_version: str = "10.9.0.34"
+    cuda_device: str = "RTX Fake (compute capability 8.9)"
+    engine_build_error: str = ""
+    build_activity: list[Callable[[str], None] | None] = field(
+        default_factory=list[Callable[[str], None] | None]
+    )
+    during_build: Callable[[Callable[[str], None] | None], None] | None = None
+    probe_overlays: list[Mapping[str, str]] = field(
+        default_factory=list[Mapping[str, str]]
+    )
+    built: list[Path] = field(default_factory=list[Path])
+    built_terms: list[EngineTerms] = field(default_factory=list[EngineTerms])
+    built_shapes: list[EngineShapes] = field(default_factory=list[EngineShapes])
+    build_overlays: list[Mapping[str, str]] = field(
+        default_factory=list[Mapping[str, str]]
+    )
 
     def probe(
-        self, *_args: object, exported: bool = False, **_kwargs: object
+        self,
+        *_args: object,
+        exported: bool = False,
+        env_overlay: Mapping[str, str] | None = None,
+        **_kwargs: object,
     ) -> SleapProbeResponse:
         """Count the call, and report sleap-nn at :attr:`version`.
 
@@ -113,10 +145,14 @@ class FakeSleap:
         is false. A probe that asks for the export libraries, with *exported*,
         also reports ONNX and ONNX Runtime, each unless :attr:`has_onnx` or
         :attr:`has_onnxruntime` is false, in which case its import error is
-        reported instead.
+        reported instead, and TensorRT at :attr:`tensorrt_version` with fast fp16
+        as :attr:`fast_fp16` says, and the CUDA device :attr:`cuda_device`, unless
+        :attr:`has_tensorrt` or :attr:`has_cuda` is false. The overlay of each
+        call is kept in :attr:`probe_overlays`.
         """
         self.probed += 1
         self.probed_for_export.append(exported)
+        self.probe_overlays.append(dict(env_overlay or {}))
         found = SleapProbeResponse(
             has_sleap_nn=True,
             sleap_nn_version=self.version,
@@ -135,7 +171,53 @@ class FakeSleap:
             found.onnxruntime_import_error = (
                 "ModuleNotFoundError: No module named 'onnxruntime'"
             )
+        if self.has_tensorrt:
+            found.tensorrt_version = self.tensorrt_version
+            found.tensorrt_fast_fp16 = self.fast_fp16
+        else:
+            found.tensorrt_import_error = (
+                "ModuleNotFoundError: No module named 'tensorrt'"
+            )
+        if self.has_cuda:
+            found.cuda_device = self.cuda_device
+        else:
+            found.cuda_device_error = "RuntimeError: no CUDA device is visible"
         return found
+
+    def build_engine(
+        self,
+        export_dir: Path,
+        staging: Path,
+        terms: EngineTerms,
+        shapes: EngineShapes,
+        *,
+        env_overlay: Mapping[str, str] | None = None,
+        on_activity: Callable[[str], None] | None = None,
+        **_kwargs: object,
+    ) -> None:
+        """Record the call, and write the directory that the build snippet writes.
+
+        The *on_activity* callback is kept in :attr:`build_activity`. The build
+        reports one line of output through it, or hands it to
+        :attr:`during_build` when that is set.
+
+        Raises:
+            SleapError: :attr:`engine_build_error` is set, as a build that exits
+                non-zero.
+        """
+        self.built.append(staging)
+        self.built_terms.append(terms)
+        self.built_shapes.append(shapes)
+        self.build_overlays.append(dict(env_overlay or {}))
+        self.build_activity.append(on_activity)
+        if self.during_build is not None:
+            self.during_build(on_activity)
+        elif on_activity is not None:
+            on_activity("building")
+        if self.engine_build_error:
+            staging.mkdir(parents=True, exist_ok=True)
+            raise SleapError(["build-engine"], 1, "", self.engine_build_error)
+        write_engine_files(export_dir, staging, terms)
 
     def export(
         self,
@@ -247,21 +329,51 @@ _FAKE_TRACK: Final = "track_0"
 """The name of the one track that :class:`FakeSleap` exports and reads back."""
 
 
+def write_engine_files(export_dir: Path, staging: Path, terms: EngineTerms) -> None:
+    """Write into *staging* what the engine build snippet writes for *export_dir*.
+
+    The export's files except the sidecar and ``model.onnx``, a ``model.trt``,
+    the copied ``export_metadata.json`` with ``export_format``, ``precision`` and
+    ``max_batch_size`` set, and ``engine.json`` last.
+    """
+    staging.mkdir(parents=True, exist_ok=True)
+    for source in export_dir.iterdir():
+        if source.name not in (MOSAIC_EXPORT_FILENAME, ONNX_MODEL_FILENAME):
+            _ = (staging / source.name).write_bytes(source.read_bytes())
+    _ = (staging / ENGINE_FILENAME).write_bytes(
+        b"engine of " + terms.onnx_digest.encode()
+    )
+    metadata_path = staging / EXPORT_METADATA_FILENAME
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    metadata.update(
+        export_format="tensorrt",
+        precision=terms.precision,
+        max_batch_size=terms.max_batch,
+    )
+    _ = metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
+    record = {"key": engine_key(terms), "terms": asdict(terms), "built_at": "now"}
+    _ = (staging / ENGINE_RECORD_FILENAME).write_text(
+        json.dumps(record), encoding="utf-8"
+    )
+
+
 def install_fake_sleap(
     monkeypatch: pytest.MonkeyPatch, fake: FakeSleap | None = None
 ) -> FakeSleap:
     """Replace the tracker's SLEAP seams and the SLEAP probe with *fake*.
 
-    The seams are ``sleap-nn predict``, ``sleap-nn export``, the analysis export
-    and the readback of tracked instances. Without *fake*, a new
-    :class:`FakeSleap` is installed and returned.
+    The seams are ``sleap-nn predict``, ``sleap-nn export``, the TensorRT engine
+    build, the analysis export and the readback of tracked instances. Without
+    *fake*, a new :class:`FakeSleap` is installed and returned.
     """
     import mosaic.tracking.sleap.dataset_runs as dataset_runs
+    import mosaic.tracking.sleap.engines as sleap_engines
     import mosaic.tracking.sleap.exports as sleap_exports
     import mosaic.tracking.sleap.probe as sleap_probe
 
     installed = fake if fake is not None else FakeSleap()
     monkeypatch.setattr(sleap_probe, "probe_sleap", installed.probe)
+    monkeypatch.setattr(sleap_engines, "build_engine", installed.build_engine)
     monkeypatch.setattr(sleap_exports, "run_sleap_export", installed.export)
     monkeypatch.setattr(dataset_runs, "run_sleap_predict", installed.predict)
     monkeypatch.setattr(dataset_runs, "run_sleap_analysis_export", installed.convert)
@@ -274,19 +386,24 @@ def write_sleap_export(
     onnx: bytes = b"onnx",
     *,
     model_type: str = "centered_instance",
+    channels: int = 1,
     sidecar: SleapExportSidecar | None = None,
 ) -> Path:
     """Write an export directory at *directory*, and return it.
 
     It holds ``model.onnx`` with *onnx*, whose digest is the export's identity, and
-    an ``export_metadata.json`` as sleap-nn 0.3.5 writes it: *model_type*, and
-    for ``topdown`` a ``crop_size`` and checkpoint paths that name both heads,
-    which a text scan would read as a head. With *sidecar*, it also holds the
+    an ``export_metadata.json`` as sleap-nn 0.3.5 writes it: *model_type*, the
+    *channels* of its input, and for ``topdown`` a ``crop_size`` and checkpoint
+    paths that name both heads, which a text scan would read as a head. With *sidecar*, it also holds the
     ``mosaic_export.json`` that ``export-sleap`` writes.
     """
     directory.mkdir(parents=True, exist_ok=True)
     _ = (directory / ONNX_MODEL_FILENAME).write_bytes(onnx)
-    metadata: dict[str, object] = {"model_type": model_type, "export_format": "onnx"}
+    metadata: dict[str, object] = {
+        "model_type": model_type,
+        "export_format": "onnx",
+        "input_channels": channels,
+    }
     if model_type == "topdown":
         metadata["crop_size"] = [64, 64]
         metadata["checkpoint_path"] = (

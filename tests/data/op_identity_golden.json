@@ -66,6 +66,7 @@
   "sleap/run-id-settings-embedding": "sleap.1.7-53ad7e1d6e",
   "sleap/run-id-settings-media": "sleap.1.7-84fba89bac",
   "sleap/single-model": "ea5d207ade",
+  "sleap/tensorrt-fp16": "13f433ebe4",
   "sleap/top-down": "11221047c4",
   "tracks/assign-arenas-variant": "assign-arenas.0.1-2887891943",
   "tracks/convert-variant": "convert-calms21_npy.0.4-3d47f5c74c",

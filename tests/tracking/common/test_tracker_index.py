@@ -155,16 +155,25 @@ def test_an_absent_root_lists_empty_but_typed(ds: Dataset) -> None:
         "slp_path",
         "analysis_h5_path",
         "n_vectors_unmatched",
+        "engine_key",
+        "tensorrt_version",
+        "gpu_name",
     ]
 
 
 # --- the unmatched-vector count --------------------------------------------
 
 
-def test_the_unmatched_vector_count_is_the_last_sleap_column() -> None:
+def test_the_unmatched_vector_count_precedes_the_engine_columns() -> None:
     fields = SleapIndexRow.__dataclass_fields__
-    assert list(fields)[-1] == "n_vectors_unmatched"
-    assert fields["n_vectors_unmatched"].default == ""
+    assert list(fields)[-4:] == [
+        "n_vectors_unmatched",
+        "engine_key",
+        "tensorrt_version",
+        "gpu_name",
+    ]
+    for name in ("n_vectors_unmatched", "engine_key", "tensorrt_version", "gpu_name"):
+        assert fields[name].default == ""
 
 
 def test_a_row_written_before_the_unmatched_vector_count_reads_blank(

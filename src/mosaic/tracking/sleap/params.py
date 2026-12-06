@@ -36,6 +36,7 @@ from mosaic.tracking.sleap.run import (
     SleapRuntime,
     SleapScoringMethod,
     sleap_device_args,
+    sleap_tensorrt_placement,
 )
 from mosaic.tracking.sleap.version import (
     EXPORT_SLEAP_KIND,
@@ -47,8 +48,8 @@ __all__ = ["SLEAP_MODEL", "SleapParams", "runtime_model_kind", "runtimes_of_kind
 
 _MODEL_PATHS_DESCRIPTION = (
     "One trained SLEAP model directory, or two for a top-down model "
-    "(centroid, then centered-instance). With runtime onnx, one export-sleap "
-    "export, by run id or directory."
+    "(centroid, then centered-instance). With runtime onnx or tensorrt, one "
+    "export-sleap export, by run id or directory."
 )
 
 _TRACKING_DESCRIPTION = (
@@ -114,7 +115,11 @@ _INPUT_SCALE_DESCRIPTION = (
 
 _RUNTIME_DESCRIPTION = (
     "What runs the model: checkpoint runs the train-sleap models named in "
-    "model_paths, and onnx runs one export-sleap export, sent as --runtime onnx. "
+    "model_paths, onnx runs one export-sleap export, and tensorrt runs an "
+    "engine built from one, sent as --runtime. An engine is built on the "
+    "machine that runs it, before the first entry, and kept in "
+    "MOSAIC_SLEAP_ENGINE_CACHE, else ~/.cache/mosaic/sleap-engines, for later "
+    "runs. It needs a CUDA device, so cpu and mps are refused for device. "
     "An export bakes in its peak threshold, its instance cap, its input scale and "
     "the frame size it was traced at, so a run of one needs the same "
     "peak_threshold, at most that max_instances, no input_scale, and media of "
@@ -123,9 +128,9 @@ _RUNTIME_DESCRIPTION = (
 
 _PRECISION_DESCRIPTION = (
     "The precision the model runs at. fp32 runs on every runtime. fp16 is the "
-    "build precision of a TensorRT engine, and bf16 and fp16 on a checkpoint need "
-    "sleap-nn 0.4, so this release accepts fp32 alone for a checkpoint or an ONNX "
-    "export."
+    "build precision of a TensorRT engine, so it needs runtime tensorrt and a "
+    "GPU with fast fp16. bf16 and fp16 on a checkpoint need sleap-nn 0.4, so this "
+    "release accepts fp32 alone for a checkpoint or an ONNX export."
 )
 
 _BATCH_SIZE_DESCRIPTION = "The inference batch size."
@@ -301,10 +306,11 @@ class SleapParams(TrackerOpParams, MediaInputParams):
         if self.precision == "bf16":
             msg = (
                 "precision='bf16' needs sleap-nn 0.4 or later, and this release "
-                "runs checkpoints and ONNX exports at fp32 alone."
+                "runs checkpoints, ONNX exports and TensorRT engines at fp32 or "
+                "fp16."
             )
             raise ValueError(msg)
-        if self.precision == "fp16":
+        if self.precision == "fp16" and self.runtime != "tensorrt":
             later = (
                 " A checkpoint runs at fp16 from sleap-nn 0.4 or later."
                 if self.runtime == "checkpoint"
@@ -312,10 +318,25 @@ class SleapParams(TrackerOpParams, MediaInputParams):
             )
             msg = (
                 "precision='fp16' is the build precision of a TensorRT engine, "
-                f"and runtime={self.runtime!r} builds none; it runs at fp32."
-                f"{later}"
+                f"and runtime={self.runtime!r} builds none; set "
+                "runtime='tensorrt' to run an export at fp16, or leave "
+                f"precision at fp32.{later}"
             )
             raise ValueError(msg)
+        return self
+
+    @model_validator(mode="after")
+    def _tensorrt_runs_on_cuda(self) -> Self:
+        """Refuse a device that a TensorRT engine cannot run on.
+
+        :func:`~mosaic.tracking.sleap.run.sleap_tensorrt_placement` is the
+        rule: ``cpu`` and ``mps`` are refused, and so is a list of devices. A
+        subclass without ``runtime`` or ``device`` returns without a verdict.
+        """
+        if not has_fields(self, "runtime", "device"):
+            return self
+        if self.runtime == "tensorrt":
+            _ = sleap_tensorrt_placement(self.device, None)
         return self
 
     @model_validator(mode="after")
@@ -355,6 +376,7 @@ import the op.
 _RUNTIME_KINDS: Final[dict[SleapRuntime, str]] = {
     "checkpoint": TRAIN_SLEAP_KIND,
     "onnx": EXPORT_SLEAP_KIND,
+    "tensorrt": EXPORT_SLEAP_KIND,
 }
 
 
@@ -362,8 +384,8 @@ def runtime_model_kind(runtime: SleapRuntime) -> str:
     """The op kind whose models *runtime* runs.
 
     A path has no kind of its own, so the runtime gives it one: a checkpoint
-    directory is a ``train-sleap`` model, and an export directory an
-    ``export-sleap`` one.
+    directory is a ``train-sleap`` model, and an export directory, which ``onnx``
+    runs and ``tensorrt`` builds an engine from, an ``export-sleap`` one.
     """
     return _RUNTIME_KINDS[runtime]
 

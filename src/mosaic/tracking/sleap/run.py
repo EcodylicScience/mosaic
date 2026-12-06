@@ -65,6 +65,7 @@ from mosaic.core.pipeline.toolenv import (
     tool_invocation,
 )
 from mosaic.core.track_library.sleap import read_appearance_readback
+from mosaic.tracking.common.cuda_devices import CUDA_VISIBLE_DEVICES, visible_devices
 
 logger = logging.getLogger(__name__)
 
@@ -109,12 +110,13 @@ SleapScoringMethod = Literal["oks", "cosine_sim", "iou", "euclidean_dist"]
 SleapMatchingMethod = Literal["hungarian", "greedy"]
 """How the SLEAP tracker assigns detections to tracks from those scores."""
 
-SleapRuntime = Literal["checkpoint", "onnx"]
-"""What runs the model: the trained checkpoint, or an ONNX export.
+SleapRuntime = Literal["checkpoint", "onnx", "tensorrt"]
+"""What runs the model: the trained checkpoint, an ONNX export, or a TensorRT
+engine built from one.
 
 A checkpoint run sends no ``--runtime``. sleap-nn ignores the option for a
-checkpoint, and its ``auto`` default would let the exports installed on a machine
-choose the computation."""
+checkpoint, and its ``auto`` default would let the exports and engines installed
+on a machine choose the computation."""
 
 SleapPrecision = Literal["fp32", "fp16", "bf16"]
 """The precision a model runs at. Only ``fp32`` runs on every runtime."""
@@ -370,10 +372,12 @@ def run_sleap_script(
     cancel_check: Callable[[], bool] | None = None,
     on_output: Callable[[str], None] | None = None,
     on_activity: Callable[[str], None] | None = None,
+    env_overlay: Mapping[str, str] | None = None,
 ) -> tuple[str, str]:
     """Execute a SLEAP console script with *args* and return (stdout, stderr).
 
-    *invocation* is the argv prefix from :func:`sleap_invocation`. *cancel_check*,
+    *invocation* is the argv prefix from :func:`sleap_invocation`. *env_overlay*
+    is laid over the environment that the script runs in. *cancel_check*,
     when supplied, is polled while SLEAP runs; if it fires, the whole process
     group is killed and
     :class:`mosaic.core.pipeline.subprocess_util.ProcessCancelled` propagates.
@@ -388,7 +392,7 @@ def run_sleap_script(
 
     stdout, stderr, returncode = run_supervised(
         cmd,
-        env=subprocess_env(),
+        env=subprocess_env(env_overlay),
         cancel_check=cancel_check,
         timeout=max_runtime,
         idle_timeout=idle_timeout,
@@ -445,6 +449,66 @@ def sleap_device_args(device: str | None) -> list[str]:
     raise ValueError(msg)
 
 
+@dataclass(frozen=True, slots=True)
+class SleapTensorrtPlacement:
+    """Where a TensorRT run lands, split by how sleap-nn is told.
+
+    Attributes:
+        device_args: The ``-d`` argument. sleap-nn's TensorRT backend takes
+            ``cuda`` or ``auto`` and runs on the current CUDA device, so it is
+            always ``-d cuda``.
+        env_overlay: Variables laid over ``subprocess_env()``: the
+            ``CUDA_VISIBLE_DEVICES`` that makes the requested card the current
+            one, or nothing where *device* leaves the choice open.
+    """
+
+    device_args: tuple[str, ...]
+    env_overlay: Mapping[str, str]
+
+
+def sleap_tensorrt_placement(
+    device: str | None, inherited: str | None
+) -> SleapTensorrtPlacement:
+    """Where *device* sends a ``runtime="tensorrt"`` run.
+
+    ``None``, empty, ``auto`` and ``cuda`` keep the inherited
+    ``CUDA_VISIBLE_DEVICES``, which a queue worker or a SLURM allocation has
+    narrowed, and run on its first card. One index, ``0`` or ``cuda:0``, narrows
+    that list to its entry of that number, so an index counts within the devices
+    this process may use. The probe, the engine build and the run share the
+    overlay, which is why the card that builds an engine is the card that runs
+    it.
+
+    Args:
+        device: The run's ``device``.
+        inherited: The ``CUDA_VISIBLE_DEVICES`` of the launching process, or
+            ``None`` where it sets none. ``None`` also stands for a caller that
+            asks only whether *device* is usable.
+
+    Returns:
+        The ``-d`` argument and the environment overlay.
+
+    Raises:
+        ValueError: *device* is ``cpu`` or ``mps``, which a TensorRT engine
+            cannot run on; is unusable as :func:`sleap_device_args` says, a list
+            of devices included; or names an index beyond *inherited*.
+    """
+    if device in ("cpu", "mps"):
+        msg = (
+            f"device={device!r} cannot run a TensorRT engine, which runs on a "
+            "CUDA card. Give 'cuda', 'auto' or a CUDA index such as '0', or use "
+            "runtime='onnx' to run an export on the CPU."
+        )
+        raise ValueError(msg)
+    _ = sleap_device_args(device)
+    overlay: dict[str, str] = {}
+    if device is not None and device not in ("", "auto", "cuda"):
+        overlay[CUDA_VISIBLE_DEVICES] = visible_devices(
+            [device.removeprefix("cuda:")], inherited
+        )
+    return SleapTensorrtPlacement(device_args=("-d", "cuda"), env_overlay=overlay)
+
+
 def sleap_predict_argv(
     video_path: Path,
     output_slp: Path,
@@ -489,9 +553,12 @@ def sleap_predict_argv(
         frames: ``--frames``, sent when set.
         input_scale: ``--input_scale``, sent when set. It overrides the scale
             every model was trained at.
-        runtime: ``checkpoint`` sends no runtime option, and ``onnx`` sends
-            ``--runtime onnx``.
-        device: Translated by :func:`sleap_device_args`.
+        runtime: ``checkpoint`` sends no runtime option, and ``onnx`` and
+            ``tensorrt`` send ``--runtime`` with their name. Under ``tensorrt``,
+            *models* names the one cached engine directory.
+        device: Translated by :func:`sleap_device_args`, and under ``tensorrt``
+            by :func:`sleap_tensorrt_placement`, which sends ``-d cuda`` and
+            leaves the card to ``CUDA_VISIBLE_DEVICES``.
         extra_settings: Additional ``sleap-nn predict`` options, appended last.
 
     Returns:
@@ -523,7 +590,10 @@ def sleap_predict_argv(
     args.extend(["--integral_refinement", _INTEGRAL_REFINEMENT])
     if runtime != "checkpoint":
         args.extend(["--runtime", runtime])
-    args.extend(sleap_device_args(device))
+    if runtime == "tensorrt":
+        args.extend(sleap_tensorrt_placement(device, None).device_args)
+    else:
+        args.extend(sleap_device_args(device))
     if tracker is not None:
         args.extend(tracker.argv())
     if save_embeddings:
@@ -547,6 +617,7 @@ def run_sleap_predict(
     runtime: SleapRuntime = "checkpoint",
     device: str | None = None,
     extra_settings: Mapping[str, object] | None = None,
+    env_overlay: Mapping[str, str] | None = None,
     idle_timeout: float = 900,
     max_runtime: float | None = None,
     sleap_conda_env: str | None = None,
@@ -582,11 +653,16 @@ def run_sleap_predict(
         input_scale: The factor every frame is resized by before the model
             reads it, passed as ``--input_scale``. ``None`` uses the scale each
             model was trained at.
-        runtime: ``checkpoint`` runs the trained models, and ``onnx`` runs the
-            one export directory that *model_paths* names.
-        device: Translated by :func:`sleap_device_args`.
+        runtime: ``checkpoint`` runs the trained models, ``onnx`` runs the one
+            export directory that *model_paths* names, and ``tensorrt`` runs the
+            one engine directory it names.
+        device: Translated by :func:`sleap_device_args`, or by
+            :func:`sleap_tensorrt_placement` under ``tensorrt``.
         extra_settings: Additional ``sleap-nn predict`` options passed as
             ``--key value`` pairs.
+        env_overlay: Variables laid over the environment that sleap-nn runs in.
+            A ``tensorrt`` run passes the overlay of
+            :func:`sleap_tensorrt_placement`.
         idle_timeout: Kill the subprocess after this many seconds with no output.
         max_runtime: Optional absolute wall-clock ceiling.
         sleap_conda_env: Run SLEAP inside this conda env (overrides
@@ -642,6 +718,7 @@ def run_sleap_predict(
             cancel_check=cancel_check,
             on_output=on_output,
             on_activity=on_activity,
+            env_overlay=env_overlay,
         )
     except SleapError as error:
         if not save_embeddings:

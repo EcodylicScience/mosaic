@@ -59,6 +59,7 @@ class Launched:
     writes_output: bool = True
     exit_code: int = 0
     stderr: str = ""
+    env_overlay: Mapping[str, str] | None = None
 
 
 @pytest.fixture
@@ -71,9 +72,14 @@ def launched(monkeypatch: pytest.MonkeyPatch) -> Launched:
         return [f"/fake/bin/{script}"]
 
     def fake_run(
-        _invocation: list[str], args: list[str], **_kwargs: object
+        _invocation: list[str],
+        args: list[str],
+        *,
+        env_overlay: Mapping[str, str] | None = None,
+        **_kwargs: object,
     ) -> tuple[str, str]:
         seen.args = list(args)
+        seen.env_overlay = env_overlay
         if seen.exit_code:
             raise SleapError(
                 ["sleap-nn", *args], seen.exit_code, seen.stdout, seen.stderr
@@ -289,6 +295,64 @@ def test_a_checkpoint_run_hands_no_runtime_to_the_launcher(
     _run_pose(tmp_path)
 
     assert "--runtime" not in launched.args
+
+
+def _tensorrt(tmp_path: Path, device: str | None = None) -> list[str]:
+    """The argv of a ``tensorrt`` run, whose one model is a cached engine."""
+    return sleap_predict_argv(
+        tmp_path / "v.mp4",
+        tmp_path / "out.slp",
+        [tmp_path / "engines" / "0123456789"],
+        tracker=SleapTrackerArgs(),
+        save_embeddings=False,
+        peak_threshold=0.2,
+        batch_size=4,
+        max_instances=None,
+        frames=None,
+        input_scale=None,
+        runtime="tensorrt",
+        device=device,
+        extra_settings=None,
+    )
+
+
+def test_a_tensorrt_run_sends_the_runtime_and_the_engine_directory_as_its_one_model(
+    tmp_path: Path,
+) -> None:
+    argv = _tensorrt(tmp_path)
+
+    assert _value_of(argv, "--runtime") == "tensorrt"
+    assert _value_of(argv, "-m") == str(tmp_path / "engines" / "0123456789")
+    assert "auto" not in argv
+    assert _value_of(argv, "--integral_refinement") == "integral"
+
+
+@pytest.mark.parametrize("device", [None, "auto", "cuda", "0", "cuda:1"])
+def test_a_tensorrt_run_always_sends_the_cuda_flag_and_never_an_index(
+    tmp_path: Path, device: str | None
+) -> None:
+    """The card is chosen by ``CUDA_VISIBLE_DEVICES``, because sleap-nn's TensorRT
+    backend takes ``cuda`` or ``auto`` and runs on the current device."""
+    argv = _tensorrt(tmp_path, device)
+
+    assert _value_of(argv, "-d") == "cuda"
+    assert not [token for token in argv if token.startswith("cuda:")]
+
+
+def test_a_tensorrt_run_hands_its_overlay_to_the_launcher(
+    tmp_path: Path, launched: Launched
+) -> None:
+    _ = run_sleap_predict(
+        tmp_path / "v.mp4",
+        tmp_path / "out.slp",
+        model_paths=[tmp_path / "engines" / "0123456789"],
+        tracker=None,
+        runtime="tensorrt",
+        env_overlay={"CUDA_VISIBLE_DEVICES": "3"},
+    )
+
+    assert _value_of(launched.args, "--runtime") == "tensorrt"
+    assert launched.env_overlay == {"CUDA_VISIBLE_DEVICES": "3"}
 
 
 # --- the argv that carries over -------------------------------------------------

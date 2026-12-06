@@ -266,6 +266,15 @@ OP_CASES: tuple[OpCase, ...] = (
         case_id="sleap/onnx",
         params=_op_params("sleap", model_paths=["models/sleap_export"], runtime="onnx"),
     ),
+    OpCase(
+        case_id="sleap/tensorrt-fp16",
+        params=_op_params(
+            "sleap",
+            model_paths=["models/sleap_export"],
+            runtime="tensorrt",
+            precision="fp16",
+        ),
+    ),
     # --- litpose --------------------------------------------------------------
     OpCase(
         case_id="litpose/single-model",
