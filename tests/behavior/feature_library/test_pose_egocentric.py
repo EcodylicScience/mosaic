@@ -37,8 +37,7 @@ from mosaic.core.pipeline.types import Result
 from mosaic.core.schema import TRACK_SCHEMAS, TrackSchema, register_track_schema
 from mosaic.core.spaces import TRACK_SPACES, TrackSpace
 
-from tests.helpers import add_tracks_table, make_dataset
-from tests.helpers.runlog import latest_events
+from tests.helpers import add_tracks_table, latest_events, make_dataset
 
 # A small quadruped in its own frame: +x forward, +y its left, +z up, meters.
 # The hips' midpoint is the origin, so each keypoint's egocentric coordinates
