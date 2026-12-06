@@ -17,11 +17,31 @@ label of its own direction, and a row no label covers is unlabeled and dropped,
 never class 0. A pair output holds each pair twice per frame, and
 ``perspective`` says which rows to score (:data:`~mosaic.core.evaluation.Perspective`).
 
+**Labeled rows with no prediction.** An upstream feature drops rows, such as the
+frames of a pair where one animal is untracked, and a model that is scored only on
+the rows it predicts is rewarded for dropping the hard ones. With
+``unpredicted="miss"``, the default, the rows scored are every labeled row of each
+label file: each frame and individuals that an event covers whose class is not
+unlabeled, including an explicit background event, in the row space of the
+prediction table (:func:`~mosaic.core.pipeline.loading.unpredicted_label_rows`).
+Such a row with no prediction row, or a missing prediction, is a false negative of
+its labeled class and a hit or a false positive of no class
+(:data:`~mosaic.core.evaluation.NO_CLASS`). A frame the file leaves to its
+background class has no event, so it is not a row. Under an int ``perspective``
+only the labeled rows of that direction count, ``pooled`` counts both as separate
+rows, and ``mean_probabilities`` counts a pair once per frame. A labeled entry that
+the step's scope names and no input holds counts in full, and has no row in the
+output. With ``unpredicted="skip"`` only the rows a table holds with a prediction
+are scored. The report's ``n_unpredicted`` and ``n_unpredicted_entries`` count the
+misses, and each output row's ``n_unpredicted`` those of its entry.
+
 **Two modes.** ``classifier`` scores predicted classes. ``clusters`` scores a
 clustering: through ``label_map`` when one is given, a map fitted on other
 entries by ``fit-label-map``, and otherwise through the majority mapping of the
-scored rows themselves, whose accuracy is the clustering's purity and which no
-row is held out of. The report's ``label_map_source`` says which, and the
+rows that have a cluster, whose accuracy is the clustering's purity when none is
+unpredicted and which no row is held out of. A row with no prediction has no
+cluster, so it is a miss through the map and is left out of the majority map and
+of the agreement scores. The report's ``label_map_source`` says which, and the
 cluster by class counts are ``cluster_confusion.parquet``.
 
 **Several inputs are one stack.** Give the step several classifier runs over
@@ -57,8 +77,10 @@ this step's another.
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, ClassVar, Literal, Self, final, override
+from typing import TYPE_CHECKING, Annotated, ClassVar, Literal, Self, final, override
 
 import numpy as np
 import pandas as pd
@@ -66,6 +88,7 @@ from pydantic import Field, model_validator
 
 from mosaic.core.pipeline.feature_levels import RelatesLevel
 from mosaic.core.evaluation import (
+    NO_CLASS,
     ClassificationScores,
     ClassScore,
     EvaluationReport,
@@ -91,7 +114,12 @@ from mosaic.core.pipeline.column_contract import (
     Requirement,
     kept,
 )
-from mosaic.core.pipeline.loading import labels_for_rows
+from mosaic.core.pipeline.loading import (
+    RowLayout,
+    UnpredictedRows,
+    labels_for_rows,
+    unpredicted_label_rows,
+)
 from mosaic.core.pipeline.types import (
     COLUMNS as C,
 )
@@ -105,8 +133,11 @@ from mosaic.core.pipeline.types import (
 from mosaic.core.pipeline.feature_levels import EmitsLevel
 from mosaic.core.pipeline.writers import write_parquet_atomic
 from mosaic.core.resample import check_bootstrap_settings
+from mosaic.core.scope import Scope
 
 from .classifier_common import (
+    UNPREDICTED_DESCRIPTION,
+    Unpredicted,
     label_controls_in_play,
     probability_classes,
     refuse_unpredicted_classes,
@@ -114,6 +145,9 @@ from .classifier_common import (
 from .fit_label_map import LabelMapRef, read_label_map
 from .helpers import ensure_columns, entry_identity
 from .registry import register_feature
+
+if TYPE_CHECKING:
+    from mosaic.core.pipeline._utils import ResolvedScope
 
 METRICS_FILE = "metrics.json"
 """The report a run writes, an :class:`~mosaic.core.evaluation.EvaluationReport`."""
@@ -136,9 +170,6 @@ _CLUSTER_KEYS = (
     "n_clusters",
 )
 """The scores of :func:`cluster_label_scores` that the report keeps."""
-
-_WRONG: int = -2
-"""What a cluster outside the label map scores as: a class no label holds."""
 
 _LABELS_DESCRIPTION = (
     "The ground-truth labels to score against, resolved from "
@@ -163,6 +194,14 @@ _PERSPECTIVE_DESCRIPTION = (
     "'pooled' for both, or 'mean_probabilities' to average a pair's two rows. "
     "Unset scores the rows as they are, and refuses rows of more than one "
     "perspective."
+)
+_UNPREDICTED_DESCRIPTION = (
+    UNPREDICTED_DESCRIPTION
+    + " A labeled entry that the step's scope names and no input holds counts "
+    "in full. Under mean_probabilities a pair is one row whichever direction the "
+    "label names. In clusters mode a missed row has no cluster: it is a miss "
+    "of its class in the scores through the label map, and is left out of the "
+    "majority map and of the cluster agreement scores."
 )
 _MISSING_LABEL_DESCRIPTION = (
     "What an entry with no label file does: drop leaves it out of the score, "
@@ -193,6 +232,45 @@ _LABEL_MAP_DESCRIPTION = (
 )
 
 
+@dataclass(frozen=True)
+class _EntryRows:
+    """One entry's scored rows, and the rows it left out or scored as misses.
+
+    Attributes:
+        frame: ``_label`` and ``_prediction`` of each scored row.
+        n_unlabeled: Rows left out because no label covers them.
+        n_missing: Rows of the input whose prediction is missing.
+        n_conflicting: Pairs dropped for carrying two labels.
+        n_unpredicted: Scored rows with no prediction.
+    """
+
+    frame: pd.DataFrame
+    n_unlabeled: int
+    n_missing: int
+    n_conflicting: int
+    n_unpredicted: int
+
+
+@dataclass
+class _Totals:
+    """What a run counts over its entries, beside the scored rows."""
+
+    n_entries: int = 0
+    n_unlabeled: int = 0
+    n_missing: int = 0
+    n_conflicting: int = 0
+    n_unpredicted: int = 0
+    n_unpredicted_entries: int = 0
+
+    def add(self, entry: _EntryRows) -> None:
+        """Count one entry that has a table."""
+        self.n_entries += 1
+        self.n_unlabeled += entry.n_unlabeled
+        self.n_missing += entry.n_missing
+        self.n_conflicting += entry.n_conflicting
+        self.n_unpredicted += entry.n_unpredicted
+
+
 @final
 @register_feature
 class EvaluateLabels:
@@ -212,7 +290,7 @@ class EvaluateLabels:
 
     category = "summary"
     name = "evaluate-labels"
-    version = "0.2"
+    version = "0.3"
     parallelizable = False
     scope_dependent = True
     fits = False  # it scores a model's output and learns nothing from it
@@ -235,6 +313,7 @@ class EvaluateLabels:
         adds=(
             Column("n_scored"),
             Column("n_unlabeled"),
+            Column("n_unpredicted"),
             Column("accuracy"),
             Column("macro_f1"),
             Prefix("tp_"),
@@ -264,6 +343,7 @@ class EvaluateLabels:
             int | Literal["pooled", "mean_probabilities"] | None,
             Declared(_PERSPECTIVE_DESCRIPTION),
         ] = None
+        unpredicted: Annotated[Unpredicted, Declared(_UNPREDICTED_DESCRIPTION)] = "miss"
         missing_label: Annotated[
             Literal["drop", "error"], Declared(_MISSING_LABEL_DESCRIPTION)
         ] = "drop"
@@ -327,8 +407,14 @@ class EvaluateLabels:
         self._contingency: pd.DataFrame | None = None
         self._names: dict[int, str] = {}
         self._controls_in_play: bool = False
+        self._scope = Scope()
+        self._layout: RowLayout | None = None
 
     # --- Feature protocol ---
+
+    def set_scope(self, scope: ResolvedScope) -> None:
+        """Take the selector that names which labeled entries the score covers."""
+        self._scope = scope.selector
 
     def load_state(
         self,
@@ -342,6 +428,7 @@ class EvaluateLabels:
         self._contingency = None
         self._names = {}
         self._controls_in_play = False
+        self._layout = None
         if self.params.label_map is not None and "label_map" in artifact_paths:
             self._label_map = read_label_map(artifact_paths["label_map"])
         path = run_root / METRICS_FILE
@@ -367,21 +454,27 @@ class EvaluateLabels:
         true: list[np.ndarray] = []
         pred: list[np.ndarray] = []
         scored_entries: list[tuple[str, str, np.ndarray, np.ndarray]] = []
-        n_entries = n_unlabeled = n_missing = n_conflicting = 0
+        seen: set[tuple[str, str]] = set()
+        totals = _Totals()
         input_classes: set[int] = set()
         for _key, df in inputs():
+            seen.add(entry_identity(df))
             scored = self._scored(df)
             if scored is None:
                 continue
             input_classes.update(probability_classes(df.columns))
-            n_entries += 1
-            frame, unlabeled, missing, conflicting = scored
-            n_unlabeled += unlabeled
-            n_missing += missing
-            n_conflicting += conflicting
-            true.append(frame["_label"].to_numpy(dtype=np.int32))
-            pred.append(frame["_prediction"].to_numpy(dtype=np.int32))
+            totals.add(scored)
+            true.append(scored.frame["_label"].to_numpy(dtype=np.int32))
+            pred.append(scored.frame["_prediction"].to_numpy(dtype=np.int32))
             group, sequence = entry_identity(df)
+            scored_entries.append((group, sequence, true[-1], pred[-1]))
+        for (group, sequence), absent in self._without_table(seen):
+            totals.n_entries += 1
+            totals.n_unpredicted_entries += 1
+            totals.n_unpredicted += int(absent.labels.size)
+            totals.n_conflicting += absent.n_conflicting
+            true.append(absent.labels.astype(np.int32))
+            pred.append(np.full(absent.labels.size, NO_CLASS, dtype=np.int32))
             scored_entries.append((group, sequence, true[-1], pred[-1]))
         y_true = np.concatenate(true) if true else np.empty(0, dtype=np.int32)
         y_pred = np.concatenate(pred) if pred else np.empty(0, dtype=np.int32)
@@ -389,14 +482,7 @@ class EvaluateLabels:
             refuse_unpredicted_classes(
                 self.name, (int(v) for v in np.unique(y_true)), input_classes
             )
-        self._report = self._evaluate(
-            y_true,
-            y_pred,
-            n_entries=n_entries,
-            n_unlabeled=n_unlabeled,
-            n_missing=n_missing,
-            n_conflicting=n_conflicting,
-        )
+        self._report = self._evaluate(y_true, y_pred, totals)
         if self.params.bootstrap > 0:
             self._report = self._report.model_copy(
                 update={"bootstrap": self._bootstrap(self._report, scored_entries)}
@@ -413,15 +499,16 @@ class EvaluateLabels:
             C.seq_col: sequence,
             "n_scored": 0,
             "n_unlabeled": 0,
+            "n_unpredicted": 0,
             "accuracy": float("nan"),
             "macro_f1": float("nan"),
         }
         y_true = y_pred = np.empty(0, dtype=np.int64)
         if scored is not None:
-            frame, unlabeled, _, _ = scored
-            y_true = frame["_label"].to_numpy(dtype=np.int64)
-            y_pred = frame["_prediction"].to_numpy(dtype=np.int64)
-            row["n_unlabeled"] = unlabeled
+            y_true = scored.frame["_label"].to_numpy(dtype=np.int64)
+            y_pred = scored.frame["_prediction"].to_numpy(dtype=np.int64)
+            row["n_unlabeled"] = scored.n_unlabeled
+            row["n_unpredicted"] = scored.n_unpredicted
         # Every entry names the report's classes, so the rows stack into one table.
         classes = self._report.classes
         scores = self._entry_scores(y_true, y_pred, classes)
@@ -456,12 +543,14 @@ class EvaluateLabels:
 
     # --- scoring ---
 
-    def _scored(self, df: pd.DataFrame) -> tuple[pd.DataFrame, int, int, int] | None:
+    def _scored(self, df: pd.DataFrame) -> _EntryRows | None:
         """One entry's scored rows: ``_label`` and ``_prediction`` beside its keys.
 
-        Returns the rows and how many were unlabeled, held no prediction and
-        were dropped as conflicting pairs, or ``None`` for an entry with no
-        label file under ``missing_label="drop"``.
+        Under ``unpredicted="miss"`` a labeled row with no prediction is scored
+        as :data:`~mosaic.core.evaluation.NO_CLASS`: a row of *df* whose
+        prediction is missing, and a labeled row of the label file that *df* has
+        no row for. Returns ``None`` for an entry with no label file under
+        ``missing_label="drop"``.
         """
         column = self.params.prediction_column
         ensure_columns(df, [C.frame_col, column])
@@ -487,16 +576,100 @@ class EvaluateLabels:
         )
         frame = selected.frame
         missing = frame[column].isna().to_numpy()
-        frame = frame.loc[~missing]
+        counts_misses = self.params.unpredicted == "miss"
+        if not counts_misses:
+            frame = frame.loc[~missing]
         unlabeled = (frame["_label"] == UNLABELED).to_numpy()
         frame = frame.loc[~unlabeled]
         out = pd.DataFrame(
             {
                 "_label": frame["_label"].to_numpy(dtype=np.int64),
-                "_prediction": frame[column].to_numpy(dtype=np.int64),
+                "_prediction": frame[column].fillna(NO_CLASS).to_numpy(dtype=np.int64),
             }
         )
-        return out, int(unlabeled.sum()), int(missing.sum()), selected.n_conflicting
+        n_unpredicted = int(frame[column].isna().sum())
+        n_conflicting = selected.n_conflicting
+        if counts_misses:
+            absent = unpredicted_label_rows(
+                path, self.params.labels, self._layout_of(df), df
+            )
+            out = pd.concat(
+                [
+                    out,
+                    pd.DataFrame(
+                        {
+                            "_label": absent.labels,
+                            "_prediction": np.full(
+                                absent.labels.size, NO_CLASS, dtype=np.int64
+                            ),
+                        }
+                    ),
+                ],
+                ignore_index=True,
+            )
+            n_unpredicted += int(absent.labels.size)
+            n_conflicting += absent.n_conflicting
+        return _EntryRows(
+            frame=out,
+            n_unlabeled=int(unlabeled.sum()),
+            n_missing=int(missing.sum()),
+            n_conflicting=n_conflicting,
+            n_unpredicted=n_unpredicted,
+        )
+
+    def _layout_of(self, df: pd.DataFrame) -> RowLayout:
+        """The rows of *df* as the label file's events address them.
+
+        Under an int ``perspective`` only the labeled rows of that direction
+        count. Unset, a table of one perspective counts that direction alone, as
+        its rows are scored, and ``pooled`` counts both directions. The layout of
+        the first entry with rows is kept for an entry that has no table.
+        """
+        perspective = self.params.perspective
+        direction = perspective if isinstance(perspective, int) else None
+        if perspective is None and "perspective" in df.columns:
+            held = df["perspective"].dropna().unique()
+            direction = int(held[0]) if len(held) == 1 else None
+        layout = RowLayout.of(
+            df, direction=direction, undirected=perspective == "mean_probabilities"
+        )
+        if df.empty:
+            return self._layout or layout
+        self._layout = self._layout or layout
+        return layout
+
+    def _without_table(
+        self, seen: set[tuple[str, str]]
+    ) -> Iterator[tuple[tuple[str, str], UnpredictedRows]]:
+        """The labeled entries the scope names that no input holds, with their rows.
+
+        Nothing under ``unpredicted="skip"``, nor for a step whose scope names no
+        entry: an unset scope leaves the entries to the inputs, whose runs may
+        cover only part of the dataset, as the runs of one fold do. An entry
+        with no labeled row is not yielded.
+
+        Raises:
+            ValueError: No input entry gave the layout of the rows, so the
+                labeled rows of the others cannot be laid out.
+        """
+        if self.params.unpredicted != "miss" or self._scope.is_unset:
+            return
+        selected = self._scope.selecting()
+        for entry in sorted(self._labels_lookup):
+            if entry in seen or not selected(entry):
+                continue
+            if self._layout is None:
+                msg = (
+                    "[evaluate-labels] no input entry holds a row, so the labeled "
+                    f"rows of ({entry[0]!r}, {entry[1]!r}) cannot be laid out. "
+                    "Score the entries the inputs hold, or set unpredicted to 'skip'."
+                )
+                raise ValueError(msg)
+            absent = unpredicted_label_rows(
+                self._labels_lookup[entry], self.params.labels, self._layout
+            )
+            if absent.labels.size:
+                yield entry, absent
 
     def _entry_scores(
         self, y_true: np.ndarray, y_pred: np.ndarray, classes: list[int]
@@ -549,34 +722,32 @@ class EvaluateLabels:
             return predictions
         mapping = self._label_map
         return np.array(
-            [mapping.get(int(value), _WRONG) for value in predictions], dtype=np.int64
+            [mapping.get(int(value), NO_CLASS) for value in predictions],
+            dtype=np.int64,
         )
 
     def _evaluate(
-        self,
-        y_true: np.ndarray,
-        y_pred: np.ndarray,
-        *,
-        n_entries: int,
-        n_unlabeled: int,
-        n_missing: int,
-        n_conflicting: int,
+        self, y_true: np.ndarray, y_pred: np.ndarray, totals: _Totals
     ) -> EvaluationReport:
         """The report over every scored row of every entry."""
         clusters: dict[str, float | int | bool] = {}
         source: LabelMapSource = ""
         if self.params.mode == "clusters":
+            # A row with no prediction has no cluster: the map and the agreement
+            # scores read the rows that have one.
+            clustered = y_pred != NO_CLASS
+            with_cluster = (y_true[clustered], y_pred[clustered])
             if self.params.label_map is not None:
                 source = "fit-label-map"
             else:
                 source = "scored_rows"
-                self._label_map = majority_mapping(y_true, y_pred)
-            scored = cluster_label_scores(y_true, y_pred)
+                self._label_map = majority_mapping(*with_cluster)
+            scored = cluster_label_scores(*with_cluster)
             for key in _CLUSTER_KEYS:
                 value = scored[key]
                 if isinstance(value, bool | int | float):
                     clusters[key] = value
-            self._contingency = cluster_contingency(y_true, y_pred)
+            self._contingency = cluster_contingency(*with_cluster)
         mapped = self._mapped(y_pred)
         classes = self.params.classes
         if self.params.mode == "clusters":
@@ -585,16 +756,18 @@ class EvaluateLabels:
         scores = classification_scores(
             y_true, mapped, classes=classes, average_over=self.params.average_over
         )
-        listed = [value for value in scores["classes"] if value != _WRONG]
+        listed = [value for value in scores["classes"] if value != NO_CLASS]
         keep = [scores["classes"].index(value) for value in listed]
         confusion = np.asarray(scores["confusion"])[np.ix_(keep, keep)]
         return EvaluationReport(
             mode=self.params.mode,
-            n_entries=n_entries,
+            n_entries=totals.n_entries,
             n_scored=scores["n_samples"],
-            n_unlabeled=n_unlabeled,
-            n_missing_prediction=n_missing,
-            n_conflicting=n_conflicting,
+            n_unlabeled=totals.n_unlabeled,
+            n_missing_prediction=totals.n_missing,
+            n_unpredicted=totals.n_unpredicted,
+            n_unpredicted_entries=totals.n_unpredicted_entries,
+            n_conflicting=totals.n_conflicting,
             perspective=self.params.perspective,
             accuracy=scores["accuracy"],
             macro_f1=scores["macro_f1"],
@@ -612,7 +785,7 @@ class EvaluateLabels:
                     predicted=row["predicted"],
                 )
                 for row in scores["per_class"]
-                if row["label"] != _WRONG
+                if row["label"] != NO_CLASS
             ],
             confusion=confusion.astype(int).tolist(),
             clusters=clusters,

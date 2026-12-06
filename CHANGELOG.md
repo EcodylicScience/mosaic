@@ -8,6 +8,38 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: evaluate-labels and tune-threshold score labeled rows with no prediction
+
+`evaluate-labels` moves from `0.2` to `0.3` and `tune-threshold` from `0.1` to
+`0.2`. Both gain `unpredicted` (`"miss"` or `"skip"`, default `"miss"`), which enters
+their run ids, so a step recomputes under a new run id and the runs under the old ones
+stay where they are.
+
+- A labeled row of a label file that the input holds no row for, or holds with a
+  missing prediction, was left out of the score. An upstream feature that drops rows,
+  such as the frames of a pair with an untracked animal, therefore raised the score of
+  the model downstream. Under `"miss"` such a row is a false negative of its labeled
+  class and a hit or a false positive of no class. `"skip"` scores as before.
+- `evaluate-labels` scores every labeled row of each label file: each frame and
+  individuals that an event covers whose class is not unlabeled, after `mask` and
+  `remap`, in the rows of the prediction table (a pair row per direction, a row per
+  individual, or a row per frame). `perspective` limits it to one direction, and
+  `mean_probabilities` counts a pair once. A labeled entry that the step's scope names
+  and no input holds counts in full, and a step with no scope counts none. In
+  `clusters` mode a missed row is a miss through the label map and is left out of the
+  majority map and the cluster agreement scores.
+- `metrics.json` gains `n_unpredicted` and `n_unpredicted_entries`, each output row
+  gains `n_unpredicted`, and `pool_reports` adds the counts. `n_scored` and each
+  class's `support` include the missed rows, `confusion` does not, and an entry with no
+  table has no output row.
+- `tune-threshold` counts each such row of a fold entry as a false negative at every
+  candidate threshold, in its fold, so both the chosen cuts and the plain and nested
+  estimates move. Its report gains `unpredicted` and `n_unpredicted`.
+- Python API: `mosaic.core.pipeline.loading.unpredicted_label_rows` lists the labeled
+  rows that no row covers, and `mosaic.core.evaluation.NO_CLASS` is the class such a
+  row is predicted as. `mosaic.core.helpers.label_events` reads a label file's events,
+  and `matching_events` is public.
+
 ## Unreleased: Faster SLEAP inference
 
 Every `sleap` run id moves once, and a `sleap` run recomputes under its new

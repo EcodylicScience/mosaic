@@ -1270,6 +1270,11 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
   `"mean_probabilities"`), and `average_over` to leave a catch-all class such as
   `other` out of the macro F1. It writes `metrics.json` in its run directory
   (https://ecodylicscience.github.io/mosaic/guides/analysis/classifier-score-and-evaluate/).
+  It scores a labeled row that the classifier's output lacks as a miss
+  (`n_unpredicted`), so a model gains nothing by dropping frames, and `unpredicted: "skip"`
+  scores the predicted rows alone. Narrow the step to the held-out groups, so that a
+  labeled entry with no output counts in full. `tune-threshold` takes the same
+  `unpredicted` setting.
 - A SLEAP labels file's behavior bouts convert with `convert-labels`
   (`source_format: "sleap_slp_events"`, kind `behavior`, `pip install
   "mosaic-behavior[sleap-io]"`). `classes` names the behaviors (ids 1 to K, 0 is

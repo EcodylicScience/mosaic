@@ -73,6 +73,15 @@ that many resamples of the entries, drawn with `bootstrap_seed` and as wide as
 `bootstrap_confidence`. Each of its output rows is one entry's own score, with its true
 positives, false positives and false negatives per class (`tp_<class>`, `fp_<class>`,
 `fn_<class>`). A row no label covers is left out and counted in `n_unlabeled`.
+A labeled row of the label file that the input has no row for, such as a frame a pair
+feature dropped because one animal was untracked, or whose prediction is missing, is a
+miss: a false negative of its labeled class and a hit or a false positive of none, counted
+in `n_unpredicted`. Scoring only the rows a model predicts would reward a model for
+dropping the frames it finds hard. `"unpredicted": "skip"` scores the predicted rows
+alone. A labeled entry that the step's scope names and no input holds counts in full
+(`n_unpredicted_entries`), and has no output row. A step with no scope leaves the entries
+to its inputs. A frame the label file leaves to its background class has no event and is
+not a row.
 `perspective` chooses which rows of a pair output are scored: one perspective, both
 (`"pooled"`), or the mean of a pair's two probability vectors
 (`"mean_probabilities"`). It refuses pair rows of both perspectives unless it is set.

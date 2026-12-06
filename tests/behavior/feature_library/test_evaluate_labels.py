@@ -35,6 +35,7 @@ from mosaic.core.evaluation import (
     pool_reports,
 )
 from mosaic.core.helpers import make_entry_key
+from mosaic.core.pipeline._utils import ResolvedScope
 from mosaic.core.pipeline.run_tables import declared_run_tables
 from mosaic.core.pipeline.types import InputStream, Result
 from mosaic.core.scope import Scope
@@ -354,7 +355,7 @@ def _report_of(run_root: Path) -> EvaluationReport:
 
 
 def test_the_version_names_the_report_that_says_where_its_map_came_from() -> None:
-    assert EvaluateLabels.version == "0.2"
+    assert EvaluateLabels.version == "0.3"
 
 
 def test_a_report_says_where_its_label_map_came_from(tmp_path: Path) -> None:
@@ -1340,3 +1341,450 @@ def test_the_bootstrap_settings_enter_the_identity_only_when_they_are_used() -> 
     assert not {"bootstrap", "bootstrap_seed", "bootstrap_confidence"} & plain.keys()
     assert used != plain
     assert len({str(plain), str(used), str(reseeded), str(wider)}) == 4
+
+
+# --- labeled rows with no prediction ---------------------------------------------
+
+
+def _without(frame: pd.DataFrame, frames: list[int]) -> pd.DataFrame:
+    """*frame* without its rows at *frames*, as an upstream feature drops them."""
+    return frame.loc[~frame["frame"].isin(frames)].reset_index(drop=True)
+
+
+def _both_directions(path: Path, forward: int = 2, backward: int = 3) -> Path:
+    """Events of both directions: 0 to 1 is class 0 then 1, 1 to 0 is *backward*."""
+    events = [(frame, 0, 1, forward if frame < 5 else 1) for frame in range(FRAMES)]
+    events += [(frame, 1, 0, backward) for frame in range(FRAMES)]
+    return write_sparse_labels(path, events)
+
+
+def _scope(feature: EvaluateLabels, scope: Scope) -> EvaluateLabels:
+    feature.set_scope(ResolvedScope(selector=scope))
+    return feature
+
+
+def _per_class(report: EvaluationReport, label: int) -> tuple[int, int, float]:
+    score = next(score for score in report.per_class if score.label == label)
+    return score.support, score.predicted, score.recall
+
+
+PERFECT = [0] * 5 + [1] * 5
+
+
+def test_a_labeled_row_the_input_lacks_is_a_missed_row(tmp_path: Path) -> None:
+    rows = _without(_rows("g", "s", PERFECT), [8, 9])
+    lookup = {("g", "s"): _labels(tmp_path / "labels.npz")}
+
+    outputs = _run(
+        _feature({"perspective": 0}), {("g", "s"): rows}, lookup, tmp_path / "run"
+    )
+
+    report = _report_of(tmp_path / "run")
+    assert (report.n_scored, report.n_unpredicted) == (10, 2)
+    assert report.accuracy == pytest.approx(0.8)
+    assert _per_class(report, 1) == (5, 3, 0.6)
+    assert report.confusion == [[5, 0], [0, 3]]
+    row = outputs[0].iloc[0]
+    assert row["n_unpredicted"] == 2
+    assert [int(row[c]) for c in ("tp_1", "fp_1", "fn_1", "fp_0", "fn_0")] == [
+        3,
+        0,
+        2,
+        0,
+        0,
+    ]
+
+
+def test_skip_scores_only_the_rows_the_input_holds(tmp_path: Path) -> None:
+    rows = _without(_rows("g", "s", PERFECT), [8, 9])
+    lookup = {("g", "s"): _labels(tmp_path / "labels.npz")}
+
+    _ = _run(
+        _feature({"perspective": 0, "unpredicted": "skip"}),
+        {("g", "s"): rows},
+        lookup,
+        tmp_path / "run",
+    )
+
+    report = _report_of(tmp_path / "run")
+    assert (report.n_scored, report.n_unpredicted) == (8, 0)
+    assert report.accuracy == 1.0
+    assert _per_class(report, 1) == (3, 3, 1.0)
+
+
+def test_a_prediction_that_is_not_a_number_is_a_missed_row(tmp_path: Path) -> None:
+    rows = _rows("g", "s", PERFECT).astype({"predicted_label": float})
+    rows.loc[rows["frame"].isin([8, 9]), "predicted_label"] = np.nan
+    lookup = {("g", "s"): _labels(tmp_path / "labels.npz")}
+
+    _ = _run(_feature({"perspective": 0}), {("g", "s"): rows}, lookup, tmp_path / "a")
+    _ = _run(
+        _feature({"perspective": 0, "unpredicted": "skip"}),
+        {("g", "s"): rows},
+        lookup,
+        tmp_path / "b",
+    )
+
+    missed, skipped = _report_of(tmp_path / "a"), _report_of(tmp_path / "b")
+    assert (missed.n_scored, missed.n_missing_prediction, missed.n_unpredicted) == (
+        10,
+        2,
+        2,
+    )
+    assert _per_class(missed, 1) == (5, 3, 0.6)
+    assert (skipped.n_scored, skipped.n_missing_prediction) == (8, 2)
+
+
+def test_an_unlabeled_row_with_no_prediction_is_not_a_missed_row(
+    tmp_path: Path,
+) -> None:
+    rows = _without(_rows("g", "s", PERFECT), [8, 9])
+    labels = write_sparse_labels(
+        tmp_path / "labels.npz",
+        [
+            (frame, 0, 1, (0 if frame < 5 else 1) if frame < 8 else -1)
+            for frame in range(FRAMES)
+        ],
+    )
+
+    _ = _run(
+        _feature({"perspective": 0}),
+        {("g", "s"): rows},
+        {("g", "s"): labels},
+        tmp_path / "run",
+    )
+
+    report = _report_of(tmp_path / "run")
+    assert (report.n_scored, report.n_unpredicted, report.accuracy) == (8, 0, 1.0)
+
+
+def test_pooled_counts_each_direction_of_a_missing_frame(tmp_path: Path) -> None:
+    rows = _without(_rows("g", "s", PERFECT), [9])
+    lookup = {("g", "s"): _both_directions(tmp_path / "labels.npz")}
+
+    _ = _run(
+        _feature({"perspective": "pooled"}),
+        {("g", "s"): rows},
+        lookup,
+        tmp_path / "run",
+    )
+
+    report = _report_of(tmp_path / "run")
+    assert (report.n_scored, report.n_unpredicted) == (20, 2)
+    assert _per_class(report, 1)[0] == 5
+    assert _per_class(report, 3)[0] == 10
+
+
+def test_an_int_perspective_enumerates_the_labeled_rows_of_its_direction(
+    tmp_path: Path,
+) -> None:
+    rows = _without(_rows("g", "s", PERFECT), [9])
+    lookup = {("g", "s"): _both_directions(tmp_path / "labels.npz")}
+
+    _ = _run(_feature({"perspective": 1}), {("g", "s"): rows}, lookup, tmp_path / "b")
+    _ = _run(_feature({"perspective": 0}), {("g", "s"): rows}, lookup, tmp_path / "a")
+
+    backward, forward = _report_of(tmp_path / "b"), _report_of(tmp_path / "a")
+    assert (backward.n_scored, backward.n_unpredicted) == (10, 1)
+    assert _per_class(backward, 3)[0] == 10
+    assert (forward.n_scored, forward.n_unpredicted) == (10, 1)
+    assert _per_class(forward, 1)[0] == 5
+
+
+def test_a_single_perspective_table_is_enumerated_in_its_own_direction(
+    tmp_path: Path,
+) -> None:
+    rows = _without(_rows("g", "s", PERFECT), [9])
+    rows = rows.loc[rows["perspective"] == 0]
+    lookup = {("g", "s"): _both_directions(tmp_path / "labels.npz")}
+
+    _ = _run(_feature(), {("g", "s"): rows}, lookup, tmp_path / "run")
+
+    report = _report_of(tmp_path / "run")
+    assert (report.n_scored, report.n_unpredicted) == (10, 1)
+
+
+def test_a_self_head_scores_the_labeled_row_of_each_animal(tmp_path: Path) -> None:
+    frames = [f for f in range(FRAMES) if f != 9]
+    rows = pd.DataFrame(
+        {
+            "group": "g",
+            "sequence": "s",
+            "frame": frames,
+            "id": 0,
+            "predicted_label": [0 if f < 5 else 1 for f in frames],
+        }
+    )
+    events = [(f, 0, -1, 0 if f < 5 else 1) for f in range(FRAMES)]
+    events += [(f, 1, -1, 0) for f in range(FRAMES)]
+    labels = write_sparse_labels(tmp_path / "labels.npz", events)
+
+    _ = _run(_feature(), {("g", "s"): rows}, {("g", "s"): labels}, tmp_path / "run")
+
+    report = _report_of(tmp_path / "run")
+    assert (report.n_scored, report.n_unpredicted) == (20, 11)
+    assert _per_class(report, 1) == (5, 4, 0.8)
+
+
+def test_mean_probabilities_counts_a_pair_that_has_no_row_once(tmp_path: Path) -> None:
+    rows = _probabilities(_without(_rows("g", "s", PERFECT), [9]), [0, 1])
+    lookup = {("g", "s"): _both_directions(tmp_path / "labels.npz", 1, 1)}
+
+    _ = _run(
+        _feature({"perspective": "mean_probabilities"}),
+        {("g", "s"): rows},
+        lookup,
+        tmp_path / "run",
+    )
+
+    report = _report_of(tmp_path / "run")
+    assert (report.n_scored, report.n_unpredicted) == (10, 1)
+    assert report.n_conflicting == 0
+
+
+def test_a_remapped_class_is_missed_as_its_target_and_a_masked_one_is_not(
+    tmp_path: Path,
+) -> None:
+    rows = _without(_rows("g", "s", PERFECT), [8, 9])
+    lookup = {("g", "s"): _labels(tmp_path / "labels.npz", first=0, second=2)}
+
+    _ = _run(
+        _feature({"perspective": 0, "labels": {"kind": "behavior", "remap": {2: 1}}}),
+        {("g", "s"): rows},
+        lookup,
+        tmp_path / "remap",
+    )
+    _ = _run(
+        _feature({"perspective": 0, "labels": {"kind": "behavior", "mask": [2]}}),
+        {("g", "s"): rows},
+        lookup,
+        tmp_path / "mask",
+    )
+
+    remapped, masked = _report_of(tmp_path / "remap"), _report_of(tmp_path / "mask")
+    assert (remapped.n_scored, remapped.n_unpredicted) == (10, 2)
+    assert _per_class(remapped, 1) == (5, 3, 0.6)
+    assert (masked.n_scored, masked.n_unpredicted, masked.n_unlabeled) == (5, 0, 3)
+
+
+def _entries_and_lookup(
+    tmp_path: Path,
+) -> tuple[dict[tuple[str, str], pd.DataFrame], dict[tuple[str, str], Path]]:
+    """Entry ``s`` is predicted, and entries ``t`` and ``u`` are labeled and not."""
+    entries = {("g", "s"): _rows("g", "s", PERFECT)}
+    lookup = {("g", name): _labels(tmp_path / f"{name}.npz") for name in ("s", "t")}
+    lookup[("h", "u")] = _labels(tmp_path / "u.npz")
+    return entries, lookup
+
+
+def test_a_labeled_entry_of_the_scope_with_no_prediction_is_missed_in_full(
+    tmp_path: Path,
+) -> None:
+    entries, lookup = _entries_and_lookup(tmp_path)
+    feature = _scope(_feature({"perspective": 0}), Scope(groups=["g"]))
+
+    outputs = _run(feature, entries, lookup, tmp_path / "run")
+
+    report = _report_of(tmp_path / "run")
+    assert (report.n_entries, report.n_unpredicted_entries) == (2, 1)
+    assert (report.n_scored, report.n_unpredicted) == (20, 10)
+    assert report.accuracy == pytest.approx(0.5)
+    assert _per_class(report, 1) == (10, 5, 0.5)
+    assert len(outputs) == 1
+
+
+def test_a_scope_that_names_no_labeled_entry_without_prediction_scores_none(
+    tmp_path: Path,
+) -> None:
+    entries, lookup = _entries_and_lookup(tmp_path)
+    feature = _scope(_feature({"perspective": 0}), Scope(entries=[("g", "s")]))
+
+    _ = _run(feature, entries, lookup, tmp_path / "run")
+
+    report = _report_of(tmp_path / "run")
+    assert (report.n_entries, report.n_unpredicted_entries, report.n_scored) == (
+        1,
+        0,
+        10,
+    )
+
+
+def test_an_unset_scope_leaves_the_entries_to_the_inputs(tmp_path: Path) -> None:
+    entries, lookup = _entries_and_lookup(tmp_path)
+
+    _ = _run(_feature({"perspective": 0}), entries, lookup, tmp_path / "run")
+
+    report = _report_of(tmp_path / "run")
+    assert (report.n_entries, report.n_unpredicted_entries, report.n_scored) == (
+        1,
+        0,
+        10,
+    )
+
+
+def test_skip_leaves_an_entry_with_no_prediction_out(tmp_path: Path) -> None:
+    entries, lookup = _entries_and_lookup(tmp_path)
+    feature = _scope(
+        _feature({"perspective": 0, "unpredicted": "skip"}), Scope(groups=["g"])
+    )
+
+    _ = _run(feature, entries, lookup, tmp_path / "run")
+
+    report = _report_of(tmp_path / "run")
+    assert (report.n_entries, report.n_unpredicted_entries, report.n_scored) == (
+        1,
+        0,
+        10,
+    )
+
+
+def test_the_entry_counts_of_a_run_with_missed_rows_pool_to_its_report(
+    tmp_path: Path,
+) -> None:
+    entries = {
+        ("g", "a"): _without(_rows("g", "a", PERFECT), [3, 8, 9]),
+        ("g", "b"): _rows("g", "b", [0] * 5 + [0] * 5),
+    }
+    lookup = {("g", name): _labels(tmp_path / f"{name}.npz") for name in "ab"}
+
+    outputs = _run(_feature({"perspective": 0}), entries, lookup, tmp_path / "run")
+
+    report = _report_of(tmp_path / "run")
+    pooled = pool_entry_counts(pd.concat(outputs, ignore_index=True))
+    assert pooled["macro_f1"] == report.macro_f1
+    assert pooled["accuracy"] == report.accuracy
+    assert pooled["kappa"] == report.kappa
+    assert report.n_unpredicted == 3
+
+
+def test_a_bootstrap_resamples_the_entries_it_missed_in_full(tmp_path: Path) -> None:
+    entries, lookup = _entries_and_lookup(tmp_path)
+    feature = _scope(
+        _feature({"perspective": 0, "bootstrap": 20, "bootstrap_seed": 1}),
+        Scope(groups=["g"]),
+    )
+
+    _ = _run(feature, entries, lookup, tmp_path / "run")
+
+    bootstrap = _report_of(tmp_path / "run").bootstrap
+    assert bootstrap is not None
+    assert bootstrap.n_entries == 2
+
+
+def test_clusters_a_label_map_names_are_scored_with_the_missed_rows(
+    tmp_path: Path,
+) -> None:
+    rows = _without(
+        _rows("g", "s", [7] * 5 + [9] * 5).rename(
+            columns={"predicted_label": "cluster"}
+        ),
+        [8, 9],
+    )
+    label_map = tmp_path / "label_map.parquet"
+    pd.DataFrame({"cluster": [7, 9], "label": [0, 1], "n_rows": [5, 5]}).to_parquet(
+        label_map
+    )
+    lookup = {("g", "s"): _labels(tmp_path / "labels.npz")}
+
+    _ = _run(
+        _feature(_cluster_params(label_map={"feature": "fit-label-map"})),
+        {("g", "s"): rows},
+        lookup,
+        tmp_path / "run",
+        artifacts={"label_map": label_map},
+    )
+
+    report = _report_of(tmp_path / "run")
+    assert (report.n_scored, report.n_unpredicted) == (10, 2)
+    assert report.accuracy == pytest.approx(0.8)
+    assert _per_class(report, 1) == (5, 3, 0.6)
+    assert report.clusters["purity"] == 1.0
+    assert report.clusters["n_clusters"] == 2
+
+
+def test_the_majority_map_of_clusters_is_fitted_on_the_rows_with_a_cluster(
+    tmp_path: Path,
+) -> None:
+    rows = _without(
+        _rows("g", "s", [3] * 4 + [4] * 6).rename(
+            columns={"predicted_label": "cluster"}
+        ),
+        [8, 9],
+    )
+    lookup = {("g", "s"): _labels(tmp_path / "labels.npz")}
+
+    _ = _run(_feature(_cluster_params()), {("g", "s"): rows}, lookup, tmp_path / "run")
+
+    report = _report_of(tmp_path / "run")
+    assert report.label_map == {3: 0, 4: 1}
+    assert report.accuracy == pytest.approx(0.7)
+    assert report.clusters["purity"] == pytest.approx(7 / 8)
+    contingency = pd.read_parquet(tmp_path / "run" / CLUSTER_CONFUSION_FILE)
+    counts = contingency[[c for c in contingency.columns if c.startswith("class_")]]
+    assert int(counts.to_numpy().sum()) == 8
+
+
+def test_clusters_in_skip_mode_score_only_the_rows_with_a_cluster(
+    tmp_path: Path,
+) -> None:
+    rows = _without(
+        _rows("g", "s", [3] * 4 + [4] * 6).rename(
+            columns={"predicted_label": "cluster"}
+        ),
+        [8, 9],
+    )
+    lookup = {("g", "s"): _labels(tmp_path / "labels.npz")}
+
+    _ = _run(
+        _feature(_cluster_params(unpredicted="skip")),
+        {("g", "s"): rows},
+        lookup,
+        tmp_path / "run",
+    )
+
+    report = _report_of(tmp_path / "run")
+    assert (report.n_scored, report.n_unpredicted) == (8, 0)
+    assert report.accuracy == pytest.approx(report.clusters["purity"])
+
+
+def test_the_engine_hands_the_scope_to_a_run_that_scores_an_entry_with_no_table(
+    tmp_path: Path,
+) -> None:
+    """The labeled entries of the test group, which the speed run never read, are missed."""
+    from mosaic.core.pipeline.graph import Recipe, run_pipeline
+    from mosaic.core.pipeline.run import run_feature
+    from tests.helpers import CONVERT_LABELS_STEP, CONVERT_TRACKS_STEP
+
+    ds = _stack_dataset(tmp_path / "ds")
+    speed = Recipe.model_validate(
+        {
+            "schema_version": 1,
+            "name": "speed",
+            "steps": [
+                CONVERT_TRACKS_STEP,
+                CONVERT_LABELS_STEP,
+                {
+                    "id": "whole",
+                    "type": "feature",
+                    "feature": "speed-angvel",
+                    "inputs": ["tracks"],
+                    "tracks": {"step": "tracks"},
+                },
+            ],
+        }
+    )
+    _ = run_pipeline(ds, speed, step_scopes={"whole": Scope(groups=["train"])})
+    evaluate = EvaluateLabels(
+        EvaluateLabels.Inputs((Result(feature="speed-angvel__from__tracks"),)),
+        {"labels": {"kind": "behavior"}, "prediction_column": "speed"},
+    )
+
+    result = run_feature(ds, evaluate, scope=Scope(groups=["train", "test"]))
+
+    [metrics] = (ds.get_root("features")).glob(
+        f"evaluate-labels*/{result.run_id}/{METRICS_FILE}"
+    )
+    report = _report_of(metrics.parent)
+    assert (report.n_entries, report.n_unpredicted_entries) == (4, 2)
+    assert report.n_unpredicted > 0
+    assert report.n_scored > report.n_unpredicted

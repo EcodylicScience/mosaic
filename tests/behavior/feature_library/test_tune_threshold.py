@@ -458,6 +458,168 @@ def test_the_plain_estimate_is_what_the_consumer_output_scores_with_missing_rows
     )
 
 
+# --- Labeled rows with no row in the input ---------------------------------------
+
+
+def _drop_half_the_positives(study: _Study) -> np.ndarray:
+    """Remove the even-framed positive rows from every table.
+
+    Returns:
+        Whether each pooled row of ``study.rows()`` stays in its table.
+    """
+    kept: list[np.ndarray] = []
+    for entry in sorted(study.folds):
+        drop = (study.truth[entry] == 1) & (np.arange(FRAMES) % 2 == 0)
+        kept.append(~drop)
+        table = study.tables[entry]
+        dropped = table["frame"].isin(np.flatnonzero(drop))
+        study.tables[entry] = table.loc[~dropped].reset_index(drop=True)
+    return np.concatenate(kept)
+
+
+def _best_cut_with_misses(
+    probs1: np.ndarray, truth: np.ndarray, kept: np.ndarray
+) -> float:
+    """The first grid threshold of the highest F1 when a row not *kept* is never positive."""
+    best, best_value = DEFAULT_GRID[0], -1.0
+    for limit in DEFAULT_GRID:
+        value = _binary_f1(truth, (probs1 >= limit) & kept)
+        if value > best_value:
+            best, best_value = limit, value
+    return best
+
+
+def test_a_labeled_row_the_input_lacks_is_a_fixed_miss_at_every_threshold(
+    tmp_path: Path,
+) -> None:
+    study = _noise(tmp_path)
+    probs, truth, _ = study.rows()
+    kept = _drop_half_the_positives(study)
+
+    _, run = _tuned(study, metric="pooled_f1", classes=[1], nested=False)
+
+    expected = _best_cut_with_misses(probs[:, 1], truth, kept)
+    report = _report(run)
+    assert read_thresholds(run / THRESHOLDS_FILE)[1] == expected
+    assert report["n_rows"] == len(truth)
+    assert report["n_unpredicted"] == int((~kept).sum())
+    assert report["plain"]["value"] == pytest.approx(
+        _binary_f1(truth, (probs[:, 1] >= expected) & kept)
+    )
+
+
+def test_the_nested_estimate_scores_a_fold_s_missed_rows_too(tmp_path: Path) -> None:
+    study = _noise(tmp_path)
+    probs, truth, fold = study.rows()
+    kept = _drop_half_the_positives(study)
+
+    _, run = _tuned(study, metric="pooled_f1", classes=[1])
+
+    positive = np.zeros(len(truth), dtype=bool)
+    for k in sorted(set(fold)):
+        train = fold != k
+        cut = _best_cut_with_misses(probs[train, 1], truth[train], kept[train])
+        positive[fold == k] = (probs[fold == k, 1] >= cut) & kept[fold == k]
+    nested = _report(run)["nested"]
+    assert nested["n_rows"] == len(truth)
+    assert nested["value"] == pytest.approx(_binary_f1(truth, positive))
+
+
+def test_skip_tunes_on_the_rows_the_input_holds(tmp_path: Path) -> None:
+    study = _noise(tmp_path)
+    probs, truth, _ = study.rows()
+    kept = _drop_half_the_positives(study)
+
+    _, run = _tuned(
+        study, metric="pooled_f1", classes=[1], nested=False, unpredicted="skip"
+    )
+
+    expected = _best_cut(probs[kept, 1], truth[kept], DEFAULT_GRID)
+    report = _report(run)
+    assert read_thresholds(run / THRESHOLDS_FILE)[1] == expected
+    assert (report["n_rows"], report["n_unpredicted"]) == (int(kept.sum()), 0)
+    assert report["plain"]["value"] == pytest.approx(
+        _binary_f1(truth[kept], probs[kept, 1] >= expected)
+    )
+
+
+def test_a_missed_row_lowers_the_value_a_skipped_one_flatters(tmp_path: Path) -> None:
+    study = _Study(tmp_path)
+    _ = _drop_half_the_positives(study)
+
+    _, missed = _tuned(study, "miss", metric="pooled_f1", classes=[1])
+    _, skipped = _tuned(
+        study, "skip", metric="pooled_f1", classes=[1], unpredicted="skip"
+    )
+
+    assert _report(missed)["plain"]["value"] < _report(skipped)["plain"]["value"]
+    assert _report(missed)["nested"]["value"] < _report(skipped)["nested"]["value"]
+
+
+def test_macro_f1_counts_the_missed_rows_against_their_class(tmp_path: Path) -> None:
+    study = _Study(tmp_path, classes=3)
+    _ = _drop_half_the_positives(study)
+
+    _, missed = _tuned(study, "miss", nested=False)
+    _, skipped = _tuned(study, "skip", nested=False, unpredicted="skip")
+
+    assert _report(missed)["n_unpredicted"] > 0
+    assert _report(missed)["plain"]["value"] < _report(skipped)["plain"]["value"]
+
+
+def test_only_the_missed_rows_of_a_fold_block_count(tmp_path: Path) -> None:
+    study = _Study(tmp_path)
+    for entry, table in study.tables.items():
+        study.tables[entry] = table.loc[
+            ~table["frame"].isin(list(range(50, 60)) + list(range(110, 120)))
+        ].reset_index(drop=True)
+
+    _, run = _tuned(study, blocks=BLOCKS, metric="pooled_f1", classes=[1], nested=False)
+
+    report = _report(run)
+    assert report["n_unpredicted"] == 6 * 10
+    assert report["n_rows"] == 6 * 160
+
+
+def _pairs(study: _Study) -> None:
+    """Rewrite each entry as pair rows of 0 and 1 in both directions, labeled each way."""
+    for entry, table in list(study.tables.items()):
+        forward = table.drop(columns="id").assign(id1=0, id2=1, perspective=0)
+        backward = table.drop(columns="id").assign(id1=1, id2=0, perspective=1)
+        study.tables[entry] = pd.concat([forward, backward]).reset_index(drop=True)
+        events: list[Event] = []
+        for frame, label in enumerate(study.truth[entry]):
+            events.append((frame, 0, 1, int(label)))
+            events.append((frame, 1, 0, int(label)))
+        study.files[entry] = write_sparse_labels(
+            study.root / "labels" / f"{entry[1]}.npz", events
+        )
+
+
+def test_a_perspective_counts_the_missed_rows_of_its_direction(tmp_path: Path) -> None:
+    study = _Study(tmp_path)
+    _pairs(study)
+    for entry, table in study.tables.items():
+        study.tables[entry] = table.loc[~table["frame"].between(10, 29)].reset_index(
+            drop=True
+        )
+
+    _, one = _tuned(
+        study, "one", metric="pooled_f1", classes=[1], nested=False, perspective=0
+    )
+    _, both = _tuned(study, "both", metric="pooled_f1", classes=[1], nested=False)
+
+    assert _report(one)["n_unpredicted"] == 6 * 20
+    assert _report(one)["n_rows"] == 6 * FRAMES
+    assert _report(both)["n_unpredicted"] == 6 * 40
+    assert _report(both)["n_rows"] == 6 * 2 * FRAMES
+
+
+def test_the_version_names_the_rule_that_counts_missed_rows() -> None:
+    assert TuneThresholdFeature.version == "0.2"
+    assert _feature().params.unpredicted == "miss"
+
+
 # --- The edge of the grid ---------------------------------------------------------
 
 

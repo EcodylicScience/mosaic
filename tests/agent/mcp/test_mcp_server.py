@@ -1261,7 +1261,13 @@ def test_report_resource_returns_the_evaluation_metrics(tmp_path: Path) -> None:
     report = read["report"]
     assert report["mode"] == "clusters"
     assert report["n_entries"] == 2
-    assert report["accuracy"] == pytest.approx(report["clusters"]["purity"])
+    # The majority map is fitted on the rows that have a cluster, and a labeled
+    # row with none is a miss, so accuracy is purity less those rows' share.
+    with_cluster = report["n_scored"] - report["n_unpredicted"]
+    assert report["n_unpredicted"] > 0
+    assert report["accuracy"] == pytest.approx(
+        report["clusters"]["purity"] * with_cluster / report["n_scored"]
+    )
 
 
 # ------------------------------------------------------------ run-table resource

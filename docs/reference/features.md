@@ -859,7 +859,7 @@ Per-frame group-level collective-motion metrics (Tunstrom et al. 2013).
 
 ### `evaluate-labels`
 
-Version `0.2` &middot; `mosaic.behavior.feature_library.evaluate_labels.EvaluateLabels` &middot; Track spaces `image_px`, `plane_cm`, `world_m`
+Version `0.3` &middot; `mosaic.behavior.feature_library.evaluate_labels.EvaluateLabels` &middot; Track spaces `image_px`, `plane_cm`, `world_m`
 
 Score a run's predictions or clusters against ground-truth labels.
 
@@ -870,6 +870,7 @@ Score a run's predictions or clusters against ground-truth labels.
 | `prediction_column` | `string` | `"predicted_label"` |  | The column holding each row's prediction: a class in classifier mode, a cluster in clusters mode. |
 | `probability_prefix` | `string` | `"prob_"` |  | The prefix of the per-class probability columns that perspective 'mean_probabilities' averages, as prob_<class>. |
 | `perspective` | `integer` \| `"pooled"` \| `"mean_probabilities"` \| `None` | `null` |  | Which rows of a pair output to score: the rows of one perspective, 'pooled' for both, or 'mean_probabilities' to average a pair's two rows. Unset scores the rows as they are, and refuses rows of more than one perspective. |
+| `unpredicted` | `"miss"` \| `"skip"` | `"miss"` |  | What a labeled row with no prediction counts as: a labeled row of the label file that the input holds no row for, such as a frame an upstream feature dropped, or holds with no prediction. miss counts it as a false negative of its labeled class and as a hit or a false positive of no class. skip leaves it out of the score, which rewards a model for dropping the frames it finds hard. A labeled entry that the step's scope names and no input holds counts in full. Under mean_probabilities a pair is one row whichever direction the label names. In clusters mode a missed row has no cluster: it is a miss of its class in the scores through the label map, and is left out of the majority map and of the cluster agreement scores. |
 | `missing_label` | `"drop"` \| `"error"` | `"drop"` |  | What an entry with no label file does: drop leaves it out of the score, error fails the run. |
 | `classes` | list of `integer` \| `None` | `null` |  | The classes to report, in order. Unset reports every class a row holds or is predicted as. |
 | `average_over` | list of `integer` \| `None` | `null` |  | The classes macro_f1 averages over, such as every behavior but other. Unset averages over every class a scored row holds. |
@@ -2104,7 +2105,7 @@ Neural sequence classifier: a registered head on runs of consecutive frames.
 
 ### `tune-threshold`
 
-Version `0.1` &middot; `mosaic.behavior.feature_library.tune_threshold.TuneThresholdFeature` &middot; Track spaces `image_px`, `plane_cm`, `world_m`
+Version `0.2` &middot; `mosaic.behavior.feature_library.tune_threshold.TuneThresholdFeature` &middot; Track spaces `image_px`, `plane_cm`, `world_m`
 
 Choose the probability thresholds of a cross-validated classifier.
 
@@ -2117,6 +2118,7 @@ Choose the probability thresholds of a cross-validated classifier.
 | `grid` | list of `number` | _constructed_ |  | The thresholds tried for each class, ascending and between 0 and 1. A tie goes to the lowest. The default is fine below 0.1 and steps by 0.05 above, because a rare class is best cut low. |
 | `nested` | `boolean` | `true` |  | Also estimate how the tuning generalizes, by choosing the thresholds of each fold on the rows of the other folds and scoring that fold with them. The report then gives this nested estimate beside the plain one, which is optimistic because the thresholds were chosen on the rows it scores. |
 | `perspective` | `integer` \| `None` | `null` |  | Which rows of a pair output to tune on: the rows of this perspective, as evaluate-labels scores one. Unset, every row. |
+| `unpredicted` | `"miss"` \| `"skip"` | `"miss"` |  | What a labeled row with no prediction counts as: a labeled row of the label file that the input holds no row for, such as a frame an upstream feature dropped, or holds with no prediction. miss counts it as a false negative of its labeled class and as a hit or a false positive of no class. skip leaves it out of the score, which rewards a model for dropping the frames it finds hard. Such a row cannot be thresholded, so it is a false negative at every candidate threshold, which lowers the reported F1 and moves the chosen cut. It counts in the fold of its entry, or of its block. |
 | `default_class` | `integer` | _required_ |  | The class of a row that no tuned class claims, as in the decision_threshold of a classifier. It takes no threshold of its own: it is saved with 1.0, which keeps it out of the competition for a row. The step that applies the thresholds takes the same value as its default_class. |
 
 ??? note "`GroundTruthLabelsSource`"

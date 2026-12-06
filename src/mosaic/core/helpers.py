@@ -229,7 +229,7 @@ def _rows_of_filter(
     return rows.astype(np.int64, copy=False)
 
 
-def _matching_events(
+def matching_events(
     feature_frames: np.ndarray,
     row_ids: np.ndarray,
     frames: np.ndarray,
@@ -355,53 +355,56 @@ def _row_events(
     :func:`load_labels_for_feature_frames` documents the arguments. *reader*
     names the public function a ``segments_v1`` file is refused for.
     """
+    events = _read_label_events(path, reader)
+    if not events.dense:
+        if individual_filter is not None:
+            row_ids = _rows_of_filter(individual_filter, len(feature_frames))
+            positions, matches = matching_events(
+                feature_frames, row_ids, events.frames, events.individual_ids
+            )
+        else:
+            positions, matches = _frame_events(
+                feature_frames,
+                events.frames,
+                events.individual_ids,
+                deduplicate_symmetric=deduplicate_symmetric,
+            )
+        matched = positions >= 0
+        labels = np.empty(len(feature_frames), dtype=np.int64)
+        labels[matched] = events.labels[positions[matched]]
+        if not matched.all():
+            labels[~matched] = (
+                label_file_background(path) if default_label is None else default_label
+            )
+        return RowEvents(positions=positions, matches=matches, labels=labels)
+
+    dense = events.labels
+    # Every frame inside a dense file is labeled, so a frame outside it is
+    # outside the annotation.
+    inside = (feature_frames >= 0) & (feature_frames < len(dense))
+    positions = np.where(inside, feature_frames, -1).astype(np.int64)
+    labels = np.full(
+        len(feature_frames),
+        UNLABELED if default_label is None else default_label,
+        dtype=np.int64,
+    )
+    labels[inside] = dense[feature_frames[inside]]
+    return RowEvents(
+        positions=positions, matches=inside.astype(np.int64), labels=labels
+    )
+
+
+def label_file_background(path: "str | Path") -> int:
+    """The class a frame no event of the label file at *path* covers takes.
+
+    :func:`label_background_id` for an event file, and :data:`UNLABELED` for a
+    dense file, whose frames are all labeled and whose outside is unannotated.
+    """
+    path = Path(path)
     with np.load(path, allow_pickle=True) as npz:
-        fmt = detect_label_format(npz)
-        if fmt == "individual_pair_v1":
-            frames = np.asarray(npz["frames"], dtype=np.int64).ravel()
-            event_labels = np.asarray(npz["labels"], dtype=np.int64).ravel()
-            event_ids = _event_ids(npz)
-            if individual_filter is not None:
-                row_ids = _rows_of_filter(individual_filter, len(feature_frames))
-                positions, matches = _matching_events(
-                    feature_frames, row_ids, frames, event_ids
-                )
-            else:
-                positions, matches = _frame_events(
-                    feature_frames,
-                    frames,
-                    event_ids,
-                    deduplicate_symmetric=deduplicate_symmetric,
-                )
-            matched = positions >= 0
-            labels = np.empty(len(feature_frames), dtype=np.int64)
-            labels[matched] = event_labels[positions[matched]]
-            if not matched.all():
-                labels[~matched] = (
-                    label_background_id(path, npz)
-                    if default_label is None
-                    else default_label
-                )
-            return RowEvents(positions=positions, matches=matches, labels=labels)
-
-        if "labels" in _npz_keys(npz):
-            dense = np.asarray(npz["labels"], dtype=np.int64).ravel()
-            # Every frame inside a dense file is labeled, so a frame outside it is
-            # outside the annotation.
-            inside = (feature_frames >= 0) & (feature_frames < len(dense))
-            positions = np.where(inside, feature_frames, -1).astype(np.int64)
-            labels = np.full(
-                len(feature_frames),
-                UNLABELED if default_label is None else default_label,
-                dtype=np.int64,
-            )
-            labels[inside] = dense[feature_frames[inside]]
-            return RowEvents(
-                positions=positions, matches=inside.astype(np.int64), labels=labels
-            )
-
-        refuse_segments_only(fmt, path, reader)
-        raise ValueError(f"Cannot load labels from {path}: unknown format '{fmt}'")
+        if detect_label_format(npz) == "individual_pair_v1":
+            return label_background_id(path, npz)
+    return UNLABELED
 
 
 def detect_label_format(npz_data: "dict[str, object] | np.lib.npyio.NpzFile") -> str:
@@ -818,6 +821,66 @@ def events_for_frames(
         deduplicate_symmetric=True,
         reader="events_for_frames",
     )
+
+
+@dataclass(frozen=True)
+class LabelEvents:
+    """The events of a label file, in file order.
+
+    Attributes:
+        frames: The frame of each event.
+        labels: The class of each event, before label controls.
+        individual_ids: The ``(id1, id2)`` of each event, shape ``(n, 2)``. ``-1``
+            is a wildcard: ``(i, -1)`` labels an individual and ``(-1, -1)`` the
+            scene.
+        dense: Whether the file is dense, one event per frame from frame 0.
+    """
+
+    frames: np.ndarray
+    labels: np.ndarray
+    individual_ids: np.ndarray
+    dense: bool = False
+
+
+def label_events(path: "str | Path") -> LabelEvents:
+    """The events of the label file at *path*, as the file states them.
+
+    A dense file is one scene event per frame it holds, labeled with the frame's
+    class, so a frame the file labels :data:`UNLABELED` is an event of that class.
+
+    Args:
+        path: The ``.npz`` label file.
+
+    Returns:
+        The file's events (:class:`LabelEvents`).
+
+    Raises:
+        SegmentsOnlyLabels: The file is ``segments_v1``, which holds no frames.
+        ValueError: The file is of no known label format.
+    """
+    return _read_label_events(Path(path), "label_events")
+
+
+def _read_label_events(path: Path, reader: str) -> LabelEvents:
+    """The events of the label file at *path*, refusing ``segments_v1`` for *reader*."""
+    with np.load(path, allow_pickle=True) as npz:
+        fmt = detect_label_format(npz)
+        if fmt == "individual_pair_v1":
+            return LabelEvents(
+                frames=np.asarray(npz["frames"], dtype=np.int64).ravel(),
+                labels=np.asarray(npz["labels"], dtype=np.int64).ravel(),
+                individual_ids=_event_ids(npz),
+            )
+        if "labels" in _npz_keys(npz):
+            dense = np.asarray(npz["labels"], dtype=np.int64).ravel()
+            return LabelEvents(
+                frames=np.arange(len(dense), dtype=np.int64),
+                labels=dense,
+                individual_ids=np.full((len(dense), 2), -1, dtype=np.int64),
+                dense=True,
+            )
+        refuse_segments_only(fmt, path, reader)
+        raise ValueError(f"Cannot load labels from {path}: unknown format '{fmt}'")
 
 
 def chunk_sequence(

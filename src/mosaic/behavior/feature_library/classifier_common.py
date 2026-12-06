@@ -88,6 +88,7 @@ __all__ = [
     "FOLD_TABLE_FILE",
     "THRESHOLDS_FILE",
     "TUNED_DECISION_THRESHOLD_DESCRIPTION",
+    "UNPREDICTED_DESCRIPTION",
     "CV_BLOCKS_PER_SEQUENCE_DESCRIPTION",
     "CV_CONTINUOUS_GROUPS_DESCRIPTION",
     "CV_GAP_FRAMES_DESCRIPTION",
@@ -110,6 +111,7 @@ __all__ = [
     "RunningMoments",
     "ThresholdsArtifact",
     "TunedDecisionThreshold",
+    "Unpredicted",
     "assemble_prediction",
     "balanced_class_weights",
     "block_fold_table",
@@ -180,6 +182,18 @@ DERIVED_FIT_SCOPE_REMEDY: Final = (
     "entries of its input's cv_folds.parquet, because it fits on their "
     "out-of-fold output. Once it has fitted, a wider scope applies the stored "
     "result to the new entries and fits nothing again."
+)
+
+type Unpredicted = Literal["miss", "skip"]
+"""What a labeled row with no prediction counts as: ``miss`` or ``skip``."""
+
+UNPREDICTED_DESCRIPTION: Final = (
+    "What a labeled row with no prediction counts as: a labeled row of the "
+    "label file that the input holds no row for, such as a frame an upstream "
+    "feature dropped, or holds with no prediction. miss counts it as a false "
+    "negative of its labeled class and as a hit or a false positive of no "
+    "class. skip leaves it out of the score, which rewards a model for "
+    "dropping the frames it finds hard."
 )
 
 DECISION_THRESHOLD_DESCRIPTION: Final = (

@@ -17,10 +17,15 @@ import pandas as pd
 
 from ..filter_bounds import TimeWindow
 from ..helpers import (
+    UNLABELED,
+    LabelEvents,
     RowEvents,
     events_for_frames,
     filter_time_range,
+    label_events,
+    label_file_background,
     load_labels_for_feature_frames,
+    matching_events,
 )
 from ..schema import ARENA_COLUMN
 from ..scope import Scope
@@ -1704,6 +1709,381 @@ def events_for_rows(path: Path, df: pd.DataFrame) -> RowEvents:
     return events_for_frames(
         path, _row_frames(df), individual_filter=row_individual_pairs(df)
     )
+
+
+@dataclass(frozen=True)
+class RowLayout:
+    """The rows of a prediction table, as the events of a label file address them.
+
+    Attributes:
+        shape: ``pair`` for rows of ``id1`` and ``id2``, ``individual`` for rows
+            of ``id``, and ``frame`` for rows with no integer ids, which a frame
+            alone aligns to a label.
+        direction: For ``pair`` rows, the one perspective whose rows are scored:
+            ``0`` is the row whose ``id1`` is the lower id and ``1`` the row whose
+            ``id1`` is the higher, the rule every pair feature writes its
+            ``perspective`` column by. ``None`` scores every direction.
+        undirected: Whether a pair is one row per frame whichever direction an
+            event names it in, as ``mean_probabilities`` scores it.
+    """
+
+    shape: Literal["pair", "individual", "frame"]
+    direction: int | None = None
+    undirected: bool = False
+
+    @classmethod
+    def of(
+        cls, df: pd.DataFrame, *, direction: int | None = None, undirected: bool = False
+    ) -> RowLayout:
+        """The layout of the rows of *df*, with the direction and pairing given."""
+        if row_individual_pairs(df) is None:
+            return cls("frame")
+        if "id1" in df.columns and "id2" in df.columns:
+            return cls("pair", direction, undirected)
+        return cls("individual")
+
+
+@dataclass(frozen=True)
+class UnpredictedRows:
+    """The labeled rows that no prediction row covers.
+
+    Attributes:
+        frames: The frame of each row.
+        labels: The class of each row, after the labels source's ``mask`` and
+            ``remap``. Never :data:`~mosaic.core.helpers.UNLABELED`.
+        n_conflicting: Undirected pairs no row covers that are dropped because
+            their two directions carry different labels, the class a direction no
+            event names being the file's background. A pair a row covers is
+            counted by the scorer.
+    """
+
+    frames: npt.NDArray[np.int64]
+    labels: npt.NDArray[np.int64]
+    n_conflicting: int = 0
+
+
+def unpredicted_label_rows(
+    path: Path,
+    labels: LabelsSource,
+    layout: RowLayout,
+    df: pd.DataFrame | None = None,
+) -> UnpredictedRows:
+    """The labeled rows of the label file at *path* that no row of *df* covers.
+
+    A scorer that walks the rows of a prediction table never meets a labeled row
+    the table lacks, so a model that drops hard frames would be scored on the
+    rest. This enumerates the rows the file labels, in the row space of the
+    table (*layout*), and keeps the ones no row matches. The file's own events
+    are the rows, so a frame the file leaves to its background class is not one.
+
+    A row is one a prediction table of that layout would hold and an event
+    labels: ``(frame, id1, id2)`` for ``pair`` rows, in both directions of each
+    named pair, and ``(frame, id)`` for ``individual`` rows, where an event
+    ``(i, j)`` labels the row of ``i``. Its class is the one :func:`labels_for_rows`
+    gives it, the last event matching it by the wildcard rule, then the labels
+    source's ``mask`` and ``remap``, so a row whose class is
+    :data:`~mosaic.core.helpers.UNLABELED` is not one. A row no event labels is
+    not one, so a frame the file leaves to its background class holds none. An
+    event of an individual or of the scene counts once when it labels none of
+    those rows. Rows with no ids are one per ``frame``, labeled by its last event,
+    with the reverse of a stored pair dropped. A row is covered when some
+    row of *df* at its frame matches it by the same wildcard rule.
+
+    Args:
+        path: The ``.npz`` label file of the entry.
+        labels: The labels source *path* was resolved for.
+        layout: The rows of the prediction table. Under a ``direction`` only the
+            keys of that direction, and the rows of that ``perspective``, count.
+        df: The entry's prediction rows, with a ``frame`` column, or ``None`` for
+            an entry with no table, whose every labeled row is then unpredicted.
+
+    Returns:
+        The labeled rows with no prediction row, in order of frame.
+
+    Raises:
+        SegmentsOnlyLabels: The file is ``segments_v1``, which holds no frames.
+        ValueError: *df* has no ``frame`` column.
+    """
+    events = label_events(path)
+    table = pd.DataFrame(
+        {
+            "frame": events.frames,
+            "first": events.individual_ids[:, 0],
+            "second": events.individual_ids[:, 1],
+            "label": events.labels,
+        }
+    )
+    if layout.shape == "frame":
+        first, second = table["first"], table["second"]
+        table = table.loc[(first <= second) | (first < 0) | (second < 0)]
+        table = table.assign(first=-1, second=-1)
+    elif layout.shape == "individual":
+        table = table.assign(second=-1)
+    keys = (
+        table.groupby(["frame", "first", "second"], sort=True)["label"]
+        .last()
+        .reset_index()
+    )
+    keys["label"] = _with_controls(labels, keys["label"].to_numpy())
+    keys = keys.loc[keys["label"] != UNLABELED]
+    n_conflicting = 0
+    if layout.shape == "pair" and layout.undirected:
+        keys, conflicting = _undirected_keys(path, events, keys, labels)
+        n_conflicting = int((~_covered_keys(conflicting, layout, df)).sum())
+    elif layout.shape != "frame":
+        keys = _directed_keys(path, events, keys, labels, layout)
+    covered = _covered_keys(keys, layout, df)
+    left = keys.loc[~covered]
+    return UnpredictedRows(
+        frames=left["frame"].to_numpy(dtype=np.int64),
+        labels=left["label"].to_numpy(dtype=np.int64),
+        n_conflicting=n_conflicting,
+    )
+
+
+def _ordered_ids(first: pd.Series, second: pd.Series) -> tuple[pd.Series, pd.Series]:
+    """*first* and *second* with each pair of two ids put lowest first."""
+    both = (first >= 0) & (second >= 0)
+    return (
+        first.where(~both, np.minimum(first, second)),
+        second.where(~both, np.maximum(first, second)),
+    )
+
+
+def _with_controls(
+    labels: LabelsSource, values: npt.ArrayLike
+) -> npt.NDArray[np.int64]:
+    """*values* after the ``mask`` and ``remap`` of *labels*, when it has them."""
+    if isinstance(labels, GroundTruthLabelsSource):
+        return labels.relabel(values)
+    return np.asarray(values, dtype=np.int64)
+
+
+def _directed_keys(
+    path: Path,
+    events: LabelEvents,
+    keys: pd.DataFrame,
+    labels: LabelsSource,
+    layout: RowLayout,
+) -> pd.DataFrame:
+    """The rows of the pairs, or of the individuals, that *events* label.
+
+    The rows considered are those of the individuals the events name: both
+    directions of each named pair, or each named individual. A row counts when an
+    event labels it, by the wildcard rule, and takes the label :func:`labels_for_rows`
+    gives it: the last matching event, so a later event of an individual or of the
+    scene overrides an earlier event of the pair, then ``mask`` and ``remap``. A row
+    left :data:`~mosaic.core.helpers.UNLABELED` is dropped, and a ``direction`` keeps
+    the pairs whose first id is the lower one for ``0`` and the higher one for ``1``.
+    A frame a file leaves to its background class holds no row. The keys of an
+    individual or scene event that label none of these rows are counted once, as no
+    row of theirs is known.
+
+    Args:
+        path: The label file of *events*.
+        events: The file's events.
+        keys: The rows of the events, one per distinct key.
+        labels: The labels source, whose controls apply.
+        layout: The rows of the prediction table, ``pair`` or ``individual``.
+
+    Returns:
+        The rows, with ``frame``, ``first``, ``second`` and ``label``.
+    """
+    ids = events.individual_ids
+    pair = layout.shape == "pair"
+    named = (ids[:, 0] >= 0) & (ids[:, 1] >= 0)
+    if pair:
+        candidates = pd.DataFrame(
+            {
+                "frame": np.tile(events.frames[named], 2),
+                "first": np.concatenate([ids[named, 0], ids[named, 1]]),
+                "second": np.concatenate([ids[named, 1], ids[named, 0]]),
+            }
+        )
+    else:
+        individual = (ids[:, 0] >= 0) & (ids[:, 1] < 0)
+        candidates = pd.DataFrame(
+            {
+                "frame": np.concatenate(
+                    [
+                        events.frames[named],
+                        events.frames[named],
+                        events.frames[individual],
+                    ]
+                ),
+                "first": np.concatenate(
+                    [ids[named, 0], ids[named, 1], ids[individual, 0]]
+                ),
+                "second": -1,
+            }
+        )
+    candidates = (
+        candidates.drop_duplicates()
+        .sort_values(["frame", "first", "second"])
+        .reset_index(drop=True)
+    )
+    frames = candidates["frame"].to_numpy(dtype=np.int64)
+    row_ids = candidates[["first", "second"]].to_numpy(dtype=np.int64)
+    positions, _ = matching_events(frames, row_ids, events.frames, ids)
+    free = _unlabeled_by(keys, frames, row_ids, individual=not pair)
+    rows = candidates.loc[positions >= 0]
+    rows = rows.assign(
+        label=_row_labels(
+            path,
+            events,
+            labels,
+            rows["frame"].to_numpy(dtype=np.int64),
+            rows["first"].to_numpy(dtype=np.int64),
+            rows["second"].to_numpy(dtype=np.int64),
+        )
+    )
+    if pair and layout.direction is not None:
+        lower_first = rows["first"] < rows["second"]
+        rows = rows.loc[lower_first == (layout.direction == 0)]
+    names = ["frame", "first", "second", "label"]
+    return pd.concat([rows.loc[rows["label"] != UNLABELED, names], free[names]])
+
+
+def _unlabeled_by(
+    keys: pd.DataFrame,
+    row_frames: npt.NDArray[np.int64],
+    row_ids: npt.NDArray[np.int64],
+    *,
+    individual: bool,
+) -> pd.DataFrame:
+    """The keys of an individual or scene event that none of the given rows matches.
+
+    A key a named row matches labels that row, which is then its own row, and
+    counts there. The rest are the rows such an event labels that no event names,
+    counted once.
+    """
+    wildcard_mask = keys["first"] < 0
+    if not individual:
+        wildcard_mask = wildcard_mask | (keys["second"] < 0)
+    wildcard: pd.DataFrame = keys.loc[wildcard_mask]
+    _, matched = matching_events(
+        wildcard["frame"].to_numpy(dtype=np.int64),
+        wildcard[["first", "second"]].to_numpy(dtype=np.int64),
+        row_frames,
+        row_ids,
+    )
+    names = ["frame", "first", "second", "label"]
+    unmatched: pd.DataFrame = wildcard.loc[matched == 0, names]
+    return unmatched
+
+
+def _undirected_keys(
+    path: Path, events: LabelEvents, keys: pd.DataFrame, labels: LabelsSource
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """The rows of the undirected pairs *events* name, and the conflicting pairs.
+
+    A pair is one row, which ``mean_probabilities`` labels from its two
+    directions and drops when they differ. Each direction takes the label that
+    :func:`labels_for_rows` gives its row: the last event matching it by the
+    wildcard rule, else the file's background class, then ``mask`` and ``remap``.
+    A direction left :data:`~mosaic.core.helpers.UNLABELED` is ignored, so a pair
+    conflicts only when both are labeled and differ. A pair with neither labeled is
+    no row. The keys of an individual or scene event stay rows only when no pair
+    row they label exists.
+
+    Args:
+        path: The label file of *events*.
+        events: The file's events.
+        keys: The rows of the events, one per distinct key.
+        labels: The labels source, whose controls apply.
+
+    Returns:
+        The rows and the conflicting pairs, each with ``frame``, ``first``,
+        ``second`` (``first`` the lower id) and ``label``.
+    """
+    ids = events.individual_ids
+    named = (ids[:, 0] >= 0) & (ids[:, 1] >= 0)
+    pairs = (
+        pd.DataFrame(
+            {
+                "frame": events.frames[named],
+                "first": np.minimum(ids[named, 0], ids[named, 1]),
+                "second": np.maximum(ids[named, 0], ids[named, 1]),
+            }
+        )
+        .drop_duplicates()
+        .sort_values(["frame", "first", "second"])
+        .reset_index(drop=True)
+    )
+    frames = pairs["frame"].to_numpy(dtype=np.int64)
+    low = pairs["first"].to_numpy(dtype=np.int64)
+    high = pairs["second"].to_numpy(dtype=np.int64)
+    forward = _row_labels(path, events, labels, frames, low, high)
+    backward = _row_labels(path, events, labels, frames, high, low)
+    disagree = (forward != UNLABELED) & (backward != UNLABELED) & (forward != backward)
+    pairs["label"] = np.where(forward != UNLABELED, forward, backward)
+    is_row = (forward != UNLABELED) | (backward != UNLABELED)
+    both_directions = np.column_stack(
+        [np.concatenate([low, high]), np.concatenate([high, low])]
+    )
+    free = _unlabeled_by(
+        keys, np.concatenate([frames, frames]), both_directions, individual=False
+    )
+    names = ["frame", "first", "second", "label"]
+    pair_rows: pd.DataFrame = pairs.loc[is_row & ~disagree, names]
+    return pd.concat([pair_rows, free[names]]), pairs.loc[disagree, names]
+
+
+def _row_labels(
+    path: Path,
+    events: LabelEvents,
+    labels: LabelsSource,
+    frames: npt.NDArray[np.int64],
+    first: npt.NDArray[np.int64],
+    second: npt.NDArray[np.int64],
+) -> npt.NDArray[np.int64]:
+    """The label :func:`labels_for_rows` gives the row of each id pair at *frames*."""
+    positions, _ = matching_events(
+        frames, np.column_stack([first, second]), events.frames, events.individual_ids
+    )
+    matched = positions >= 0
+    raw = np.empty(len(frames), dtype=np.int64)
+    raw[matched] = events.labels[positions[matched]]
+    if not matched.all():
+        raw[~matched] = label_file_background(path)
+    return _with_controls(labels, raw)
+
+
+def _covered_keys(
+    keys: pd.DataFrame, layout: RowLayout, df: pd.DataFrame | None
+) -> npt.NDArray[np.bool_]:
+    """Whether a row of *df* matches each of *keys*.
+
+    A key of an individual or of the scene, in a ``pair`` layout, asks whether the
+    table holds a row of that individual at that frame, as the first or the second
+    id and whatever its perspective, because the rows of the perspective or of the
+    low-first order never hold every individual first.
+    """
+    frames = keys["frame"].to_numpy(dtype=np.int64)
+    if df is None or df.empty:
+        return np.zeros(len(keys), dtype=np.bool_)
+    rows = df
+    if layout.direction is not None and "perspective" in rows.columns:
+        rows = rows.loc[rows["perspective"] == layout.direction]
+    row_frames = _row_frames(rows).astype(np.int64)
+    ids = None if layout.shape == "frame" else row_individual_pairs(rows)
+    if ids is None:
+        return np.isin(frames, row_frames)
+    if layout.undirected:
+        first, second = _ordered_ids(pd.Series(ids[:, 0]), pd.Series(ids[:, 1]))
+        ids = np.column_stack([first, second])
+    key_ids = keys[["first", "second"]].to_numpy(dtype=np.int64)
+    _, matches = matching_events(frames, key_ids, row_frames, ids)
+    covered = matches > 0
+    if layout.shape == "pair":
+        every = row_individual_pairs(df)
+        if every is not None:
+            every_frames = _row_frames(df).astype(np.int64)
+            _, forward = matching_events(frames, key_ids, every_frames, every)
+            _, backward = matching_events(frames, key_ids, every_frames, every[:, ::-1])
+            wildcard = (key_ids < 0).any(axis=1)
+            covered = np.where(wildcard, (forward > 0) | (backward > 0), covered)
+    return covered
 
 
 def _row_frames(df: pd.DataFrame) -> np.ndarray:

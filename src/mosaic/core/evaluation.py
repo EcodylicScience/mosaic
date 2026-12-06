@@ -33,7 +33,7 @@ from __future__ import annotations
 import math
 import re
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal, TypedDict
+from typing import TYPE_CHECKING, Final, Literal, TypedDict
 
 import numpy as np
 import pandas as pd
@@ -57,6 +57,7 @@ if TYPE_CHECKING:
 __all__ = [
     "PREDICTION_COLUMN",
     "LABEL_COLUMN",
+    "NO_CLASS",
     "AlignedLabels",
     "BootstrapScores",
     "ClassF1Interval",
@@ -114,6 +115,16 @@ type LabelMapSource = Literal["", "scored_rows", "fit-label-map"]
 the rows the report scored, which makes the accuracy the clustering's purity and
 leaves the map not held out. ``"fit-label-map"`` is a map fitted on other
 entries and referenced through ``label_map``.
+"""
+
+NO_CLASS: Final = -2
+"""The predicted class of a row that no class stands for.
+
+A labeled row with no prediction, and a cluster outside the label map, are
+predicted as it. It is never a true class, so the row is a false negative of its
+labeled class and a hit or a false positive for no class, and the reports leave
+it out of their classes. It is not :data:`~mosaic.core.helpers.UNLABELED`, which
+marks a row no label covers.
 """
 
 PREDICTION_COLUMN = "prediction"
@@ -707,7 +718,20 @@ class EvaluationReport(StrictModel):
         n_entries: Entries scored.
         n_scored: Rows scored.
         n_unlabeled: Rows dropped because no label covers them.
-        n_missing_prediction: Rows dropped because they hold no prediction.
+        n_missing_prediction: Rows of the input whose prediction is missing
+            (not a number), whether labeled or not.
+        n_unpredicted: Labeled rows with no prediction that were scored as
+            misses (:data:`NO_CLASS`): a row of the input whose prediction is
+            missing, a labeled row of the label file that the input holds no row
+            for, and every labeled row of an entry with no table. ``0`` where
+            the run skipped them, and in a report saved before the field existed.
+            They are in ``n_scored`` and in each class's ``support``, and in no
+            class's ``predicted`` or in ``confusion``, so a class's row of
+            ``confusion`` sums to its ``support`` less the rows predicted as
+            :data:`NO_CLASS`: its unpredicted rows and, in clusters mode, the
+            rows whose cluster the label map lacks.
+        n_unpredicted_entries: Entries of ``n_entries`` that have a label file
+            and no table at all.
         n_conflicting: Pairs dropped because their two rows carry different
             labels, under ``mean_probabilities``.
         perspective: Which rows were scored (:data:`Perspective`).
@@ -747,6 +771,8 @@ class EvaluationReport(StrictModel):
     n_scored: int
     n_unlabeled: int
     n_missing_prediction: int
+    n_unpredicted: int = 0
+    n_unpredicted_entries: int = 0
     n_conflicting: int = 0
     perspective: int | Literal["pooled", "mean_probabilities"] | None = None
     accuracy: float
@@ -1221,6 +1247,8 @@ def pool_reports(reports: Sequence[EvaluationReport]) -> EvaluationReport:
         n_scored=n_scored,
         n_unlabeled=sum(report.n_unlabeled for report in reports),
         n_missing_prediction=sum(report.n_missing_prediction for report in reports),
+        n_unpredicted=sum(report.n_unpredicted for report in reports),
+        n_unpredicted_entries=sum(report.n_unpredicted_entries for report in reports),
         n_conflicting=sum(report.n_conflicting for report in reports),
         perspective=first.perspective,
         accuracy=int(np.trace(confusion)) / n_scored if n_scored else 0.0,

@@ -80,6 +80,11 @@ the result:
   input's `cv_folds.parquet`, so `tune-threshold` and a fitted-weight
   `probability-ensemble` downstream find the folds where they find a classifier's.
 
+`tune-threshold` counts a labeled row that its input has no row for as a false negative
+at every cut, as `evaluate-labels` does (`unpredicted`, `"miss"` by default), so the
+chosen cut and the reported F1 do not flatter a model that drops frames. `"skip"` tunes on
+the rows the input holds, and the report's `n_unpredicted` counts the rows.
+
 Cuts chosen by `tune-threshold` were scored on the probabilities of its input, and
 smoothing changes them. A `decision_threshold` that names a `tune-threshold` run is
 therefore accepted only with `method` set to `none`, and only for the run tuned on this

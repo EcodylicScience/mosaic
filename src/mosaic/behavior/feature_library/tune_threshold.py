@@ -47,6 +47,17 @@ frame the classifier has no series for, is scored as a prediction of ``default_c
 the class the rule assigns it and evaluate-labels counts. It is not left out, because
 the estimates would then be better than the output they describe.
 
+**Labeled rows with no row.** An upstream feature drops rows, and thresholds chosen
+on the rows that remain flatter a model that drops the hard ones. With
+``unpredicted="miss"``, the default, every labeled row of a fold entry's label file
+that the input holds no row for
+(:func:`~mosaic.core.pipeline.loading.unpredicted_label_rows`) is a false negative of
+its labeled class at every candidate threshold, because no threshold can predict a
+row that has no probabilities. It enters the plain and the nested estimate in its
+fold, and so moves the chosen cut. The report's ``n_unpredicted`` counts them.
+``skip`` tunes on the rows the input holds. Under ``perspective`` only the labeled
+rows of that direction count, and a block table leaves out a row in no block.
+
 **Blocks.** An input fitted with ``cv_unit="block"`` writes a fold table with one row per
 block, and a row's fold is the fold of the block its frame falls in. A labeled row in
 no block is left out of the tuning, and the nested estimate leaves out a whole fold's
@@ -78,6 +89,7 @@ from pydantic import Field, model_validator
 
 from mosaic.core.pipeline.feature_levels import RelatesLevel
 from mosaic.core.entry import Entry
+from mosaic.core.evaluation import NO_CLASS
 from mosaic.core.helpers import UNLABELED
 from mosaic.core.params import Declared, Params
 from mosaic.core.spaces import TRACK_SPACES, TrackSpace
@@ -89,7 +101,11 @@ from mosaic.core.pipeline.column_contract import (
     Provides,
     Requirement,
 )
-from mosaic.core.pipeline.loading import labels_for_rows
+from mosaic.core.pipeline.loading import (
+    RowLayout,
+    labels_for_rows,
+    unpredicted_label_rows,
+)
 from mosaic.core.pipeline.types import (
     DependencyLookup,
     GroundTruthLabelsSource,
@@ -104,7 +120,9 @@ from mosaic.core.pipeline.writers import write_parquet_atomic
 from .classifier_common import (
     DERIVED_FIT_SCOPE_REMEDY,
     THRESHOLDS_FILE,
+    UNPREDICTED_DESCRIPTION,
     FoldLookup,
+    Unpredicted,
     assemble_prediction,
     pooled_class_scores,
     predicted_labels,
@@ -215,6 +233,13 @@ _DEFAULT_CLASS_DESCRIPTION = (
     "thresholds takes the same value as its default_class."
 )
 
+_UNPREDICTED_DESCRIPTION = (
+    UNPREDICTED_DESCRIPTION
+    + " Such a row cannot be thresholded, so it is a false negative at every "
+    "candidate threshold, which lowers the reported F1 and moves the chosen "
+    "cut. It counts in the fold of its entry, or of its block."
+)
+
 _PERSPECTIVE_DESCRIPTION = (
     "Which rows of a pair output to tune on: the rows of this perspective, as "
     "evaluate-labels scores one. Unset, every row."
@@ -252,9 +277,12 @@ class _Rows:
     """The labeled out-of-fold rows of every fold entry, pooled.
 
     Attributes:
-        probabilities: One row per labeled row, one column per class.
+        probabilities: One row per labeled row, one column per class. NaN for a
+            row the input lacks.
         truth: The true class of each row, as its position in the labels.
         fold: The fold of the entry each row came from.
+        unpredicted: Whether the input holds no row for it. A threshold cannot
+            predict such a row.
     """
 
     def __init__(
@@ -262,14 +290,21 @@ class _Rows:
         probabilities: npt.NDArray[np.float64],
         truth: npt.NDArray[np.intp],
         fold: npt.NDArray[np.int64],
+        unpredicted: npt.NDArray[np.bool_],
     ) -> None:
         self.probabilities = probabilities
         self.truth = truth
         self.fold = fold
+        self.unpredicted = unpredicted
 
     def where(self, mask: npt.NDArray[np.bool_]) -> _Rows:
         """Return the rows of *mask*."""
-        return _Rows(self.probabilities[mask], self.truth[mask], self.fold[mask])
+        return _Rows(
+            self.probabilities[mask],
+            self.truth[mask],
+            self.fold[mask],
+            self.unpredicted[mask],
+        )
 
 
 class _Tuner:
@@ -299,6 +334,11 @@ class _Tuner:
         self.average_over = average_over
         self.grid = grid
         self._label_array = np.asarray(labels, dtype=np.intp)
+        self._no_class = (
+            int(np.searchsorted(self._label_array, NO_CLASS))
+            if NO_CLASS in labels
+            else None
+        )
 
     def rule(self, tuned: Mapping[int, float]) -> dict[int, float]:
         """Return every class's threshold given the tuned ones.
@@ -318,11 +358,18 @@ class _Tuner:
         }
 
     def predict(self, rows: _Rows, tuned: Mapping[int, float]) -> npt.NDArray[np.intp]:
-        """Return the position in the labels of the class each row is assigned to."""
+        """Return the position in the labels of the class each row is assigned to.
+
+        A row the input lacks is assigned :data:`~mosaic.core.evaluation.NO_CLASS`
+        whatever the thresholds.
+        """
         assigned = predicted_labels(
             rows.probabilities, self.classes, self.rule(tuned), self.default_class
         )
-        return np.searchsorted(self._label_array, assigned).astype(np.intp)
+        positions = np.searchsorted(self._label_array, assigned).astype(np.intp)
+        if self._no_class is not None:
+            positions[rows.unpredicted] = self._no_class
+        return positions
 
     def value_of(
         self, truth: npt.NDArray[np.intp], predicted: npt.NDArray[np.intp]
@@ -399,7 +446,7 @@ class TuneThresholdFeature:
     category = "global"
     costly_fit = False  # a fit scores a grid of thresholds and reads no model
     name = "tune-threshold"
-    version = "0.1"
+    version = "0.2"
     parallelizable = True
     # fit() streams the input but scores only the entries of its ``cv_folds.parquet``
     # and skips the others before touching state.
@@ -449,6 +496,7 @@ class TuneThresholdFeature:
         )
         nested: Annotated[bool, Declared(_NESTED_DESCRIPTION)] = True
         perspective: Annotated[int | None, Declared(_PERSPECTIVE_DESCRIPTION)] = None
+        unpredicted: Annotated[Unpredicted, Declared(_UNPREDICTED_DESCRIPTION)] = "miss"
         default_class: Annotated[int, Declared(_DEFAULT_CLASS_DESCRIPTION)]
 
         @model_validator(mode="after")
@@ -600,6 +648,7 @@ class TuneThresholdFeature:
         probability_blocks: list[npt.NDArray[np.float64]] = []
         truth_blocks: list[npt.NDArray[np.int64]] = []
         fold_blocks: list[npt.NDArray[np.int64]] = []
+        unpredicted_blocks: list[npt.NDArray[np.bool_]] = []
         for _, df in inputs():
             entry = entry_identity(df)
             if entry not in fold_entries:
@@ -614,6 +663,7 @@ class TuneThresholdFeature:
                 if not classes:
                     raise ValueError(_NO_PROBABILITIES)
             perspective = self.params.perspective
+            whole = df
             if perspective is not None:
                 ensure_columns(df, ["perspective"])
                 df = df.loc[df["perspective"] == perspective]
@@ -626,6 +676,22 @@ class TuneThresholdFeature:
             probability_blocks.append(probs[keep])
             truth_blocks.append(labels[keep])
             fold_blocks.append(row_folds[keep].astype(np.int64))
+            unpredicted_blocks.append(np.zeros(int(keep.sum()), dtype=np.bool_))
+            if self.params.unpredicted == "miss":
+                absent = unpredicted_label_rows(
+                    label_file,
+                    self.params.labels,
+                    RowLayout.of(whole, direction=perspective),
+                    whole,
+                )
+                absent_folds = folds.folds(entry, absent.frames)
+                inside = absent_folds >= 0
+                probability_blocks.append(
+                    np.full((int(inside.sum()), len(classes)), np.nan)
+                )
+                truth_blocks.append(absent.labels[inside])
+                fold_blocks.append(absent_folds[inside].astype(np.int64))
+                unpredicted_blocks.append(np.ones(int(inside.sum()), dtype=np.bool_))
 
         refuse_entries_outside_scope(
             self.name,
@@ -653,6 +719,7 @@ class TuneThresholdFeature:
             np.concatenate(probability_blocks),
             truth.astype(np.intp),
             np.concatenate(fold_blocks),
+            np.concatenate(unpredicted_blocks),
         )
         return classes, rows, len(seen)
 
@@ -701,11 +768,14 @@ class TuneThresholdFeature:
         if self._controls_in_play:
             refuse_unpredicted_classes(self.name, present, classes)
         labels = sorted(set(classes) | present | {params.default_class})
+        if rows.unpredicted.any():
+            labels = sorted({*labels, NO_CLASS})
         position = {label: index for index, label in enumerate(labels)}
         pooled = _Rows(
             rows.probabilities,
             np.array([position[int(v)] for v in rows.truth], dtype=np.intp),
             rows.fold,
+            rows.unpredicted,
         )
         tuner = _Tuner(
             classes=classes,
@@ -730,6 +800,8 @@ class TuneThresholdFeature:
             "grid": list(params.grid),
             "n_entries": n_entries,
             "n_rows": int(pooled.truth.size),
+            "unpredicted": params.unpredicted,
+            "n_unpredicted": int(pooled.unpredicted.sum()),
             "thresholds": {str(c): chosen[c] for c in tuned},
             "passes": passes,
             "plain": {"value": plain, "curves": tuner.curves(pooled, chosen)},
