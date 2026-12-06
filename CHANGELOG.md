@@ -390,6 +390,103 @@ No identifier and no default table moves. The media index gains two columns.
   rows, and the media inventory counts the rows needing a transcode by reason under
   `needs_transcode:<reason>`.
 
+## Unreleased: classifier folds keep a divided recording whole, and the lightning-action rnn head
+
+`lightning-action` is at version `0.7`, so each of its run ids moves. A classifier
+trained on a dataset with a divided recording gets a new run id.
+
+- Fixed: the cross-validation folds of `xgboost`, `sequence-classifier` and
+  `lightning-action` keep the sequences of a continuous group together, so a fold no
+  longer holds out one division of a recording and trains on its neighbors. The three
+  gain `cv_continuous_groups`, which the run sets from the dataset's declared
+  continuous groups that hold a train entry of the templates run. A training set
+  without a divided recording keeps its folds and run ids. One with a divided recording
+  gets folds that hold out whole recordings, and a new run id. No version moves.
+- Fixed: `lightning-action` (version `0.7`) takes `rnn_type` (`lstm` or `gru`) and
+  `bidirectional` for its `rnn` head, which always built a unidirectional LSTM. It
+  takes `num_workers`, which stays out of the run id and defaults to 1, so a fit
+  completes where `/dev/shm` is 64 MB.
+
+## Unreleased: global-kmeans fits on cuda with cuML only, and kpms checkpoint params
+
+`kpms` is at version `0.2`, so every `kpms` run id moves. No `global-kmeans` run id
+moves.
+
+- Changed: `global-kmeans` `device` accepts only `cpu` and `cuda`. A `cuda` fit
+  requires cuML (25.02 or newer) and raises `CumlNotInstalled` where cuML is not
+  importable, instead of fitting with scikit-learn under the same run id. The model
+  bundle records the library that fit it, and a `cuda` run refuses a cached or named
+  scikit-learn fit. docs/installation.md describes installing cuML.
+- Changed: `kpms` (version `0.2`) drops its `resume` param, because a fit checkpoints
+  into a temporary directory deleted when the fit ends and never found a checkpoint to
+  resume from. `save_every_n_iters` no longer enters the run id.
+
+## Unreleased: the content of authored labels enters a feature's run id
+
+Every existing `id-tag-columns` run over `id_tags_v1` labels, and every consumer pinned
+to it, gets a new run id once, and so does `extract-labeled-templates` over an
+authored `behavior` kind. A feature that reads no authored labels keeps its run id.
+`id-tag-columns` stays at version `0.1`.
+
+- Fixed: an authored label row (an `id_tags` file, or a `behavior` kind written by
+  `convert_labels_custom`) records no `run_id`, so editing its file left the run id of
+  every feature that reads it unchanged and the cache served the old output. A feature
+  run now hashes one digest of the authored label files it reads (`_labels_content`),
+  measured off disk over the whole dataset and omitted when the feature reads none.
+  `params.json` records it as `_scope.labels_content`, and `fit_scope.json` as
+  `labels_content`. An edit of one sequence's labels renames the run, which recomputes
+  it and its consumers. Converting the same file content again keeps the run id. A
+  labels kind whose rows record a `run_id` adds no term.
+- Fixed: `id-tag-columns` gives a sequence without a labels file null field columns
+  instead of an empty table, so a consumer's merged frame carries the same columns for
+  every sequence. With `fields` unset, every entry carries the sorted union of the
+  fields of all labels files read. A labels file that cannot be read fails the run and
+  names the file, where it was skipped as if absent.
+- Fixed: the `meta__<key>` arrays of a labels file are sequence metadata and never
+  become columns, and a sequence with several ids no longer loses all its tags to
+  them. A numpy float or bool tag keeps its value and type. `Dataset.load_id_labels`
+  and `id-tag-columns` read the file through one reader,
+  `mosaic.core.pipeline.id_tags.read_id_tags`.
+
+## Unreleased: per-clip merges, groups from several folders, Tracktor frames, pose confidences and scoped conversions
+
+The Tracktor converters are at version `0.2` and `movement-filter-interpolate` at
+version `0.2`, so their variant and run ids move. A per-file conversion that set
+`params_by_format` for its format gets a new variant id. A manifest whose group path
+pattern has several capture groups is written at version 8. The published
+declaration of `convert-tracks` changes from `scope_takes: "none"` to `"any"`.
+
+- Fixed: merging the per-clip files of one sequence (a `merges_per_sequence` converter
+  such as `trex_npz`, or `--merge-per-sequence`) refuses an individual whose frame
+  range overlaps in two files, naming the entry, the id and both ranges. Before, only a
+  repeated (frame, id) row was refused, so clips numbered from zero that share no row
+  (for example frames 0, 2, 4 and 1, 3, 5) merged onto one axis.
+- Added: a tracks or labels source's `--group-path-pattern` with several capture
+  groups names the group from all of them, joined by `__` (for example `N10__wtA` from
+  two folders). A manifest with such a pattern is written at version 8, which an older
+  mosaic refuses to open. A manifest below version 8 with such a pattern took the
+  first capture alone as the group, so it is refused until its extra groups are
+  non-capturing, `(?:...)`, or its `manifest_version` is 8.
+- Fixed: the Tracktor converters (`tracktor_corrected_tsv`, `tracktor_raw_csv`,
+  version `0.2`) write `frame` as the release's frame minus 1, the video's frame index
+  counted from 0, where it was the release's own number, one ahead of its video. The
+  release's frame 62 is frame 61, and a file with a frame below 1 is refused.
+  `first_frame` keeps counting in the release's numbering (default 62). Tables
+  converted with `0.1` are stale and convert again.
+- Fixed: `movement-filter-interpolate` (version `0.2`) and `to_movement_dataset` read
+  each keypoint's confidence from the `poseP` column of its own suffix. Tables with
+  1-based or named suffixes, or with dropped keypoints, got another keypoint's
+  confidence or the default. `mosaic.core.pose_columns` gains
+  `pose_confidence_columns`.
+- Added: `convert-tracks` takes a scope (`mosaic run --kind convert-tracks --entries
+  group:sequence`, or `--groups`, `--sequences` and `--scope`) and converts only the
+  entries it names, read against the raw sources, so it works with no media. A scope
+  that names no entry of the raw sources is refused. A recipe still plans the step with
+  no scope, and a step scope on it is refused.
+- Fixed: `params_by_format` reaches formats that do not merge per sequence, so a SLEAP
+  file beside a TRex file converts at the rate named for it. A format that
+  `params_by_format` does not name takes the top-level converter settings.
+
 ## 0.28.0: run tables, Tracktor rows and carried columns, and the idTracker MATLAB and 3D workflow HDF5 formats
 
 ### The 3D workflow's HDF5
