@@ -30,6 +30,7 @@ from mosaic.core.pose_columns import (
     keypoint_suffixes,
     pose_column_pairs,
     pose_column_triplets,
+    pose_confidence_columns,
     reindex_contiguous,
 )
 
@@ -377,3 +378,67 @@ def test_a_keypoint_without_its_z_is_not_a_triplet() -> None:
 
 def test_a_2d_table_has_no_triplets() -> None:
     assert pose_column_triplets(_numbered(3)) == []
+
+
+def _confidence_columns(suffixes: list[str], *, scored: list[str]) -> list[str | None]:
+    columns = [f"pose{axis}{s}" for s in suffixes for axis in ("X", "Y")]
+    columns += [f"poseP{s}" for s in scored]
+    return pose_confidence_columns(columns)
+
+
+def test_zero_based_confidence_follows_each_pair() -> None:
+    assert _confidence_columns(["0", "1", "2"], scored=["0", "1", "2"]) == [
+        "poseP0",
+        "poseP1",
+        "poseP2",
+    ]
+
+
+def test_one_based_confidence_keeps_each_keypoints_own_column() -> None:
+    """Keypoint 1 reads poseP1, not the missing poseP0 by position."""
+    assert _confidence_columns(["1", "2", "3"], scored=["1", "2", "3"]) == [
+        "poseP1",
+        "poseP2",
+        "poseP3",
+    ]
+
+
+def test_named_confidence_follows_the_named_suffix() -> None:
+    assert _confidence_columns(["nose", "tail"], scored=["nose", "tail"]) == [
+        "posePnose",
+        "posePtail",
+    ]
+
+
+def test_a_dropped_keypoint_does_not_shift_the_others_confidence() -> None:
+    """Suffixes 0, 2, 3 read poseP0, poseP2, poseP3, never poseP1."""
+    assert _confidence_columns(["0", "2", "3"], scored=["0", "1", "2", "3"]) == [
+        "poseP0",
+        "poseP2",
+        "poseP3",
+    ]
+
+
+def test_a_pair_without_a_score_column_has_none() -> None:
+    assert _confidence_columns(["0", "1", "2"], scored=["0", "2"]) == [
+        "poseP0",
+        None,
+        "poseP2",
+    ]
+
+
+def test_a_half_pair_contributes_no_confidence_entry() -> None:
+    columns = ["poseX0", "poseY0", "poseX1", "poseP0", "poseP1"]
+
+    assert pose_confidence_columns(columns) == ["poseP0"]
+
+
+def test_no_pose_columns_has_no_confidence_columns() -> None:
+    assert pose_confidence_columns(["frame", "poseP0"]) == []
+
+
+def test_confidence_columns_align_with_the_pairs() -> None:
+    columns = ["poseP10", "poseX10", "poseY10", "poseX2", "poseY2", "poseP2"]
+
+    assert pose_confidence_columns(columns) == ["poseP2", "poseP10"]
+    assert len(pose_confidence_columns(columns)) == len(pose_column_pairs(columns))

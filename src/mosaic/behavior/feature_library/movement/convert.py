@@ -16,7 +16,7 @@ import numpy as np
 import pandas as pd
 from numpy.typing import NDArray
 
-from mosaic.core.pose_columns import pose_column_pairs
+from mosaic.core.pose_columns import pose_column_pairs, pose_confidence_columns
 from mosaic.core.pipeline.column_contract import (
     POSE_X,
     AnyOf,
@@ -108,14 +108,8 @@ def movement_arrays(
     pose_pairs = pose_column_pairs(df.columns)
     n_pose_kp = len(pose_pairs)
 
-    # Detect confidence columns (poseP0, poseP1, ...)
-    conf_cols: list[str | None] = []
-    for i in range(n_pose_kp):
-        pcol = f"poseP{i}"
-        if pcol in df.columns:
-            conf_cols.append(pcol)
-        else:
-            conf_cols.append(None)
+    # Each pair's score is the poseP column of its own suffix
+    conf_cols = pose_confidence_columns(df.columns)
     has_confidence = any(c is not None for c in conf_cols)
 
     # --- Build keypoint list ---

@@ -76,7 +76,7 @@ class MovementFilterInterpolate:
 
     category = "per-frame"
     name = "movement-filter-interpolate"
-    version = "0.1"
+    version = "0.2"
     parallelizable = True
     scope_dependent = False
     relates: RelatesLevel = "none"

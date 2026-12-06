@@ -251,7 +251,7 @@ Per-(frame, id) local order parameters (Tunstrom et al. 2013, Fig 7B/D).
 
 ### `movement-filter-interpolate`
 
-Version `0.1` &middot; `mosaic.behavior.feature_library.movement.filter_interp.MovementFilterInterpolate` &middot; Track spaces `image_px`, `plane_cm`
+Version `0.2` &middot; `mosaic.behavior.feature_library.movement.filter_interp.MovementFilterInterpolate` &middot; Track spaces `image_px`, `plane_cm`
 
 Filter low-confidence points and interpolate gaps using ``movement``.
 

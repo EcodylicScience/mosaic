@@ -35,6 +35,7 @@ __all__ = [
     "keypoint_suffixes",
     "pose_column_pairs",
     "pose_column_triplets",
+    "pose_confidence_columns",
     "reindex_contiguous",
 ]
 
@@ -97,6 +98,31 @@ def pose_column_triplets(columns: Iterable[str]) -> list[tuple[str, str, str]]:
         (f"poseX{suffix}", f"poseY{suffix}", f"poseZ{suffix}")
         for suffix in keypoint_suffixes(column_names, "poseX")
         if f"poseY{suffix}" in present and f"poseZ{suffix}" in present
+    ]
+
+
+def pose_confidence_columns(columns: Iterable[str]) -> list[str | None]:
+    """Return the ``poseP`` score column of each pair :func:`pose_column_pairs` returns.
+
+    A keypoint's score is named by its suffix, not by its position among the
+    pairs: with 1-based suffixes, a dropped keypoint or named suffixes, the two
+    differ.
+
+    Args:
+        columns: Column names to scan.
+
+    Returns:
+        One entry per ``pose_column_pairs(columns)`` pair, in the same order:
+        ``poseP<suffix>`` where that column is present and ``None`` where it is
+        not.
+    """
+    column_names = list(columns)
+    present = set(column_names)
+    suffixes = [
+        x_column[len("poseX") :] for x_column, _ in pose_column_pairs(column_names)
+    ]
+    return [
+        f"poseP{suffix}" if f"poseP{suffix}" in present else None for suffix in suffixes
     ]
 
 
