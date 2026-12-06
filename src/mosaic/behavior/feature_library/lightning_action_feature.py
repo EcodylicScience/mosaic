@@ -61,7 +61,7 @@ from mosaic.core.pipeline.feature_levels import RelatesLevel
 from mosaic.core.pipeline.writers import write_parquet_atomic
 from mosaic.core.entry import Entry
 from mosaic.core.helpers import UNLABELED
-from mosaic.core.params import Declared
+from mosaic.core.params import HASH_EXCLUDE, Declared
 from mosaic.core.spaces import TRACK_SPACES, TrackSpace
 from mosaic.core.pipeline.column_contract import (
     META_COLUMNS_KEPT,
@@ -319,7 +319,26 @@ _LABELS_DESCRIPTION = (
 
 _HEAD_DESCRIPTION = (
     "Temporal encoder architecture: dtcn (dilated temporal convolution), "
-    "rnn (LSTM/GRU), or temporalmlp."
+    "rnn (LSTM or GRU, a unidirectional LSTM unless rnn_type and bidirectional "
+    "say otherwise), or temporalmlp."
+)
+
+_RNN_TYPE_DESCRIPTION = (
+    "Recurrent cell of the rnn head: lstm or gru. Ignored by the other heads."
+)
+
+_BIDIRECTIONAL_DESCRIPTION = (
+    "Whether the rnn head reads each window in both directions, which doubles "
+    "the width of its output. The default reads forward only. Ignored by the "
+    "other heads."
+)
+
+_NUM_WORKERS_DESCRIPTION = (
+    "Number of worker processes that load training batches. The workers pass "
+    "batches through shared memory, so a container with the default 64 MB "
+    "/dev/shm, such as a Docker container or a Kubernetes pod, needs the "
+    "default of 1. A higher count loads faster where shared memory allows it. "
+    "Prediction always loads in the calling process."
 )
 
 _NUM_HID_UNITS_DESCRIPTION = "Number of hidden units in the temporal encoder's layers."
@@ -452,7 +471,10 @@ class LightningActionFeature(FitReporting):
     # ``learning_rate`` and ``weight_decay`` take effect.
     # 0.6: the run id no longer covers the step's scope. The ``templates`` run
     # names the training set, so a wider scope applies the fit it has.
-    version = "0.6"
+    # 0.7: ``rnn_type`` and ``bidirectional`` reach the rnn head, which built a
+    # unidirectional LSTM whatever it was asked for, and ``num_workers`` reaches
+    # the training loader, which started four workers whatever the shared memory.
+    version = "0.7"
     parallelizable = False  # one loaded network per instance, on one device
     # The fit streams the step's inputs but trains only on the entries that
     # ``templates`` assigned to train, and skips the others before touching state.
@@ -495,6 +517,10 @@ class LightningActionFeature(FitReporting):
         num_hid_units: Annotated[
             int, Field(ge=1), Declared(_NUM_HID_UNITS_DESCRIPTION)
         ] = 64
+        rnn_type: Annotated[Literal["lstm", "gru"], Declared(_RNN_TYPE_DESCRIPTION)] = (
+            "lstm"
+        )
+        bidirectional: Annotated[bool, Declared(_BIDIRECTIONAL_DESCRIPTION)] = False
         num_layers: Annotated[int, Field(ge=1), Declared(_NUM_LAYERS_DESCRIPTION)] = 2
         num_lags: Annotated[
             int, Field(ge=1), Declared(_NUM_LAGS_DESCRIPTION, unit="frames")
@@ -529,6 +555,10 @@ class LightningActionFeature(FitReporting):
             str, Field(examples=["cpu", "gpu"]), Declared(_DEVICE_DESCRIPTION)
         ] = "gpu"
         random_state: Annotated[int, Declared(_RANDOM_STATE_DESCRIPTION)] = 42
+        # HASH_EXCLUDE: how batches are loaded changes the speed, not the model.
+        num_workers: Annotated[
+            int, Field(ge=1), HASH_EXCLUDE, Declared(_NUM_WORKERS_DESCRIPTION)
+        ] = 1
         # --- Cross-validation ---
         cv_folds: Annotated[
             int | None, Field(ge=2), Declared(_CV_FOLDS_DESCRIPTION)
@@ -1086,6 +1116,8 @@ class LightningActionFeature(FitReporting):
                 "input_size": n_features,
                 "output_size": n_classes,
                 "head": p.head,
+                "rnn_type": p.rnn_type,
+                "bidirectional": p.bidirectional,
                 "num_hid_units": p.num_hid_units,
                 "num_layers": p.num_layers,
                 "num_lags": p.num_lags,
@@ -1099,6 +1131,7 @@ class LightningActionFeature(FitReporting):
                 "device": p.device,
                 "sequence_length": p.sequence_length,
                 "seed": seed,
+                "num_workers": p.num_workers,
                 "train_probability": 0.9,
                 "val_probability": 0.1,
             },

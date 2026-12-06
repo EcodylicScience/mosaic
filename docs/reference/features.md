@@ -1867,7 +1867,7 @@ Fits keypoint-MoSeq to keypoint tracks and applies it, in a runner process.
 
 ### `lightning-action`
 
-Version `0.6` &middot; `mosaic.behavior.feature_library.lightning_action_feature.LightningActionFeature` &middot; Track spaces `image_px`, `plane_cm`, `world_m`
+Version `0.7` &middot; `mosaic.behavior.feature_library.lightning_action_feature.LightningActionFeature` &middot; Track spaces `image_px`, `plane_cm`, `world_m`
 
 Supervised temporal action segmentation via lightning-action.
 
@@ -1876,8 +1876,10 @@ Supervised temporal action segmentation via lightning-action.
 | `templates` | `LabeledTemplatesRef` \| `None` | `null` |  | The extract-labeled-templates run whose train entries the model fits on. Only its template_provenance.parquet is read: the model trains on the frame runs of those entries, not on the sampled templates. An entry the run lists as test, or does not list, never trains. The run names the training set, so the step's scope is not part of its identity: a wider scope applies the fit it has and does not fit again. Mutually exclusive with model. |
 | `model` | `LightningActionModelArtifact` \| `None` | _constructed_ |  | Pre-fitted model to load instead of training. Mutually exclusive with templates. |
 | `labels` | `GroundTruthLabelsSource` \| `None` | `null` |  | The per-frame ground-truth labels that the frames of the training entries are aligned to, resolved from labels/<kind>/index.csv. A frame no label covers is left out of training. Required with templates. |
-| `head` | `"temporalmlp"` \| `"rnn"` \| `"dtcn"` | `"dtcn"` |  | Temporal encoder architecture: dtcn (dilated temporal convolution), rnn (LSTM/GRU), or temporalmlp. |
+| `head` | `"temporalmlp"` \| `"rnn"` \| `"dtcn"` | `"dtcn"` |  | Temporal encoder architecture: dtcn (dilated temporal convolution), rnn (LSTM or GRU, a unidirectional LSTM unless rnn_type and bidirectional say otherwise), or temporalmlp. |
 | `num_hid_units` | `integer` | `64` | >= `1` | Number of hidden units in the temporal encoder's layers. |
+| `rnn_type` | `"lstm"` \| `"gru"` | `"lstm"` |  | Recurrent cell of the rnn head: lstm or gru. Ignored by the other heads. |
+| `bidirectional` | `boolean` | `false` |  | Whether the rnn head reads each window in both directions, which doubles the width of its output. The default reads forward only. Ignored by the other heads. |
 | `num_layers` | `integer` | `2` | >= `1` | Number of layers in the temporal encoder. |
 | `num_lags` | `integer` | `4` | >= `1` | Number of temporal lags the encoder convolves over. Used by the temporalmlp and dtcn heads and ignored by rnn. [frames] |
 | `activation` | `string` | `"lrelu"` |  | Activation function used in the temporal encoder. Known values are relu, lrelu, sigmoid, tanh and linear. |
@@ -1891,6 +1893,7 @@ Supervised temporal action segmentation via lightning-action.
 | `weight_classes` | `boolean` | `true` |  | Weight the training loss by inverse class frequency, to correct for class imbalance. |
 | `device` | `string` | `"gpu"` |  | Which device trains the model. Known values are cpu and gpu. The step is offered to a GPU worker whichever it is, and gpu trains on the CPU where the machine has no CUDA device. |
 | `random_state` | `integer` | `42` |  | The random seed for model initialization and training. The model fitted on every training run uses it as it is, and each fold's model a seed derived from it. |
+| `num_workers` | `integer` | `1` | >= `1` | Number of worker processes that load training batches. The workers pass batches through shared memory, so a container with the default 64 MB /dev/shm, such as a Docker container or a Kubernetes pod, needs the default of 1. A higher count loads faster where shared memory allows it. Prediction always loads in the calling process. |
 | `cv_folds` | `integer` \| `None` | `null` |  | Unset, one model is fitted and scores every entry. Set to K (at least 2), the training entries of the templates are dealt into K folds and K more package models are trained, each on the training runs outside one fold, so a fit costs K more GPU training runs. A training entry is then scored by the model that did not see it, and every other entry by the model fitted on all training runs. The fold of each entry is in cv_folds.parquet. With cv_unit block, the folds hold out blocks of frames and not whole entries. Needs templates and is refused beside model. |
 | `cv_seed` | `integer` | `0` |  | The seed that deals the training sequences into folds. It changes the folds and nothing else, so runs that differ in random_state are compared on the same folds. Other than 0 only with cv_folds. |
 | `cv_unit` | `"sequence"` \| `"block"` | `"sequence"` |  | What cross-validation holds out. sequence holds out whole training sequences, so a fold's models never see a held-out sequence. block cuts each labeled sequence into cv_blocks_per_sequence contiguous blocks of frames, deals the blocks into the folds, and holds one block out at a time, so that a dataset with one training sequence still has a cross-validated score. A block's frames are not independent of the frames beside it, so block is optimistic where sequences are the unit you generalize over; use cv_gap_frames to drop the frames around a held-out block from training. Only with cv_folds. |

@@ -54,7 +54,7 @@
   "keypoint-kinematics/heading": "0.2-a09845edd5",
   "label-predictions/default": "0.1-255c6d47c6",
   "label-statistics/default": "0.2-fdec8babe5",
-  "lightning-action/templates": "0.6-c854cd6953",
+  "lightning-action/templates": "0.7-9b93159045",
   "local-order-metrics/params-shells": "0.1-51839a5ea7",
   "local-order-metrics/radius-body-scale": "0.1-70fcbe7241",
   "local-order-metrics/radius-position": "0.1-128153b692",

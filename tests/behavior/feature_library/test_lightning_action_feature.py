@@ -466,12 +466,82 @@ def test_the_config_puts_the_optimizer_where_the_package_reads_it(
         "seed": 42,
         "train_probability": 0.9,
         "val_probability": 0.1,
+        "num_workers": 1,
     }
     # The frames are standardized before they are written, so the package must not
     # standardize each file again.
     assert package.config_value("data", "transforms") == []
     assert package.config_value("model", "input_size") == len(_FEATURES)
     assert package.config_value("model", "output_size") == len(_CLASSES)
+
+
+def test_the_rnn_options_reach_the_model_section(
+    tmp_path: Path, package: LightningActionRecorder
+) -> None:
+    frames = list(range(20))
+    tables = {
+        entry: (_table(entry, frames, code=code), _events(frames, _cycling))
+        for entry, code in ((A, 1.0), (B, 2.0))
+    }
+    study = _study(tmp_path, tables, train=[A, B])
+
+    _fit(study, tables, head="rnn", rnn_type="gru", bidirectional=True)
+
+    # The package reads both keys from `config["model"]` when it builds the head.
+    assert package.config_value("model", "rnn_type") == "gru"
+    assert package.config_value("model", "bidirectional") is True
+
+
+def test_the_rnn_options_default_to_a_unidirectional_lstm(
+    tmp_path: Path, package: LightningActionRecorder
+) -> None:
+    frames = list(range(20))
+    tables = {
+        entry: (_table(entry, frames, code=code), _events(frames, _cycling))
+        for entry, code in ((A, 1.0), (B, 2.0))
+    }
+    study = _study(tmp_path, tables, train=[A, B])
+
+    _fit(study, tables, head="rnn")
+
+    assert package.config_value("model", "rnn_type") == "lstm"
+    assert package.config_value("model", "bidirectional") is False
+
+
+def test_the_loader_worker_count_reaches_the_training_section(
+    tmp_path: Path, package: LightningActionRecorder
+) -> None:
+    frames = list(range(20))
+    tables = {
+        entry: (_table(entry, frames, code=code), _events(frames, _cycling))
+        for entry, code in ((A, 1.0), (B, 2.0))
+    }
+    study = _study(tmp_path, tables, train=[A, B])
+
+    _fit(study, tables, num_workers=3)
+
+    assert package.config_value("training", "num_workers") == 3
+
+
+def _identity(**overrides: object) -> dict[str, object]:
+    params = LightningActionFeature.Params.model_validate(_fit_params(**overrides))
+    return params.identity_dump()
+
+
+def test_the_loader_worker_count_is_not_part_of_the_run_identity() -> None:
+    one = _identity(num_workers=1)
+    four = _identity(num_workers=4)
+
+    assert one == four
+
+
+def test_the_rnn_options_are_part_of_the_run_identity() -> None:
+    lstm = _identity(rnn_type="lstm")
+    gru = _identity(rnn_type="gru")
+    bidirectional = _identity(bidirectional=True)
+
+    assert lstm != gru
+    assert lstm != bidirectional
 
 
 # --- Standardization -----------------------------------------------------------
@@ -694,7 +764,7 @@ def test_a_loaded_model_reads_its_prediction_batches_in_this_process(
     assert package.predict_workers == [0]
 
 
-def test_a_model_that_was_just_fitted_predicts_in_process_and_trained_with_the_defaults(
+def test_a_model_that_was_just_fitted_predicts_in_process_and_trained_with_one_worker(
     tmp_path: Path, package: LightningActionRecorder
 ) -> None:
     frames = list(range(20))
@@ -708,10 +778,9 @@ def test_a_model_that_was_just_fitted_predicts_in_process_and_trained_with_the_d
     fitted.apply(_table(C, list(range(12)), code=3.0))
 
     assert package.predict_workers == [0]
-    # Training reads its workers from the config it is given, which names none.
-    training = package.config_value("training")
-    assert isinstance(training, dict)
-    assert "num_workers" not in training
+    # Training reads its workers from the config it is given, and prediction's
+    # in-process loading leaves that config as it is.
+    assert package.config_value("training", "num_workers") == 1
 
 
 def test_a_decision_threshold_leaves_the_rows_no_class_clears_at_the_default_class(
