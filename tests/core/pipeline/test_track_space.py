@@ -214,6 +214,34 @@ def test_a_track_shaped_result_reads_the_space_of_the_tracks_behind_it(
     assert scope.track_spaces == {"image_px"}
 
 
+def test_the_resolved_scope_records_one_set_of_spaces_per_input(
+    tmp_path: Path,
+) -> None:
+    """A spaceless input keeps its own empty set rather than vanishing in the union."""
+    manifest = new_dataset_manifest(name="spaces", base_dir=tmp_path / "dataset")
+    dataset = Dataset(manifest_path=manifest).load(ensure_roots=True)
+    add_tracks_table(
+        dataset,
+        "convert-x0.0.1-0000000000",
+        world_track_table("", "seq_0", n_rows=10),
+        std_format="registered_elsewhere_v1",
+    )
+    produced = run_feature(dataset, _PassThrough())
+    reference = Result(feature=produced.feature, run_id=produced.run_id)
+
+    _, tracks_first = build_manifest(dataset, TrackInputs(("tracks", reference)))
+    _, result_first = build_manifest(dataset, TrackInputs((reference, "tracks")))
+
+    assert tracks_first.input_track_spaces == (frozenset(), frozenset({"world_m"}))
+    assert result_first.input_track_spaces == (frozenset({"world_m"}), frozenset())
+    assert tracks_first.track_spaces == {"world_m"}
+
+
+def test_a_single_tracks_input_records_its_space(tmp_path: Path) -> None:
+    _, scope = build_manifest(_dataset(tmp_path, "mosaic_v1"), Inputs(("tracks",)))
+    assert scope.input_track_spaces == (frozenset({"image_px"}),)
+
+
 def test_a_planar_feature_is_refused_a_track_result_carrying_z(tmp_path: Path) -> None:
     dataset = _dataset(tmp_path, "mosaic_world_v1")
     produced = run_feature(dataset, _PassThrough())

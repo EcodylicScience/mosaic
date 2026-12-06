@@ -133,6 +133,13 @@ class ResolvedScope:
     registered in this process contributes nothing, because nothing can be said
     about it. What :func:`~mosaic.core.pipeline.track_space.refuse_unsupported_track_space`
     checks a feature's ``track_spaces`` against. Never hashed."""
+    input_track_spaces: tuple[frozenset[TrackSpace], ...] = ()
+    """The spaces of each input, in input order: what ``track_spaces`` unions. A
+    ``"tracks"`` input holds the spaces of its in-scope schemas, a track-shaped
+    ``Result`` the spaces behind it, and an input of unknown space, or one that is
+    not track-shaped, an empty set. The union hides such an input beside a known
+    one, and a feature that must judge each input reads this instead. Never
+    hashed."""
     input_tracks_compositions: Mapping[tuple[str, str], str] | None = None
     """Per entry, the tracks compositions a run with a feature input read: each
     input's cell joined with ``+`` in input order, ``""`` when every part is

@@ -690,14 +690,20 @@ def test_features_list_filters_by_track_space_and_shows_the_spaces() -> None:
     )
     plain = runner.invoke(app, ["features", "list", "--track-space", "world_m"])
     unfiltered = runner.invoke(app, ["features", "list"])
-    described = runner.invoke(app, ["features", "describe", "pose-egocentric"])
+    described = runner.invoke(app, ["features", "describe", "pair-world"])
     refused = runner.invoke(app, ["features", "list", "--track-space", "polar"])
 
     by_name = {row["name"]: row for row in every}
     names = {row["name"] for row in world}
     assert by_name["heading"]["track_spaces"] == ["image_px", "plane_cm"]
-    assert by_name["pose-egocentric"]["track_spaces"] == ["world_m"]
+    assert by_name["pose-egocentric"]["track_spaces"] == [
+        "image_px",
+        "plane_cm",
+        "world_m",
+    ]
+    assert by_name["pair-world"]["track_spaces"] == ["world_m"]
     assert "pose-egocentric" in names
+    assert "pair-world" in names
     assert "heading" not in names
     assert RESULT_READING_FEATURES <= names
     assert names == {row["name"] for row in every if "world_m" in row["track_spaces"]}
@@ -705,7 +711,7 @@ def test_features_list_filters_by_track_space_and_shows_the_spaces() -> None:
     assert plain.exit_code == 0
     assert "spaces" in plain.stdout.splitlines()[0].split("\t")
     pose_row = next(
-        line for line in plain.stdout.splitlines() if line.startswith("pose-egocentric")
+        line for line in plain.stdout.splitlines() if line.startswith("pair-world")
     )
     assert "world_m" in pose_row.split("\t")
     heading_row = next(

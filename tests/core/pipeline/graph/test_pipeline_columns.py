@@ -566,14 +566,16 @@ def test_a_planar_tracks_reader_is_offered_no_world_frame_provider() -> None:
 
 
 def test_a_world_frame_tracks_reader_is_offered_no_planar_provider() -> None:
-    """``pose-egocentric`` as a reader that also takes inputs of any row shape.
+    """A reader of the world space alone, with inputs of any row shape.
 
     As registered it requires the track shape, which neither provider's output
     keeps, so the track space would never be the reason one is left out.
     """
-    world = _declared("pose-egocentric")
+    reader = _declared("pair-world")
     any_shape = replace(
-        world, consumes=replace(world.consumes, requires_track_shape=False)
+        reader,
+        consumes=replace(reader.consumes, requires_track_shape=False),
+        track_spaces=("world_m",),
     )
 
     assert _speed_providers(any_shape) == ["pair-world"]

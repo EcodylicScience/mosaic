@@ -649,7 +649,7 @@ TRACK_SPACES_DECLARED: dict[str, frozenset[TrackSpace]] = {
     "derive-columns": _EVERY_SPACE,
     "track-coverage": _EVERY_SPACE,
     "body-length": _EVERY_SPACE,
-    "pose-egocentric": frozenset({"world_m"}),
+    "pose-egocentric": _EVERY_SPACE,
     "pair-world": frozenset({"world_m"}),
     "pair-posedistance-pca": _EVERY_SPACE,
     "roi-occupancy": frozenset({"image_px"}),

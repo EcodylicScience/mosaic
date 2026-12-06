@@ -446,6 +446,19 @@ def test_a_derived_result_shows_its_reader_no_space(world: Dataset) -> None:
     assert after.track_space_refusals == {}
 
 
+def test_a_derived_result_over_pixel_tracks_shows_its_reader_no_space(
+    pixel: Dataset,
+) -> None:
+    """``pose-egocentric`` computes in the image plane too, and its result reads on."""
+    plan = plan_pipeline(pixel, POSE_CLUSTERS)
+
+    assert plan.track_space_refusals == {}
+    _ = run_pipeline(pixel, POSE_CLUSTERS)
+    after = plan_pipeline(pixel, POSE_CLUSTERS)
+    assert after.is_complete
+    assert after.track_space_refusals == {}
+
+
 _WAVELET: dict[str, JsonValue] = {
     "id": "wavelet",
     "type": "feature",
@@ -526,6 +539,17 @@ def test_a_map_chain_through_pose_egocentric_plans_without_problems(
     assert plan.problems == ()
     assert plan.track_space_refusals == {}
     assert submit_request(world, POSE_MAP).request
+
+
+def test_a_map_chain_through_pose_egocentric_plans_over_pixel_tracks(
+    pixel: Dataset,
+) -> None:
+    """The chain over a ``mosaic_v1`` dataset plans with no problem or refusal."""
+    plan = plan_pipeline(pixel, POSE_MAP, refuse=False)
+
+    assert plan.problems == ()
+    assert plan.track_space_refusals == {}
+    assert submit_request(pixel, POSE_MAP).request
 
 
 PAIR_MAP = read_recipe(

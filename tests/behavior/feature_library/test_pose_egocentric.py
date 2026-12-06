@@ -10,6 +10,9 @@ depends on.
 
 from __future__ import annotations
 
+import json
+import re
+from collections.abc import Iterator
 from pathlib import Path
 
 import numpy as np
@@ -18,12 +21,24 @@ import pytest
 from pydantic import ValidationError
 
 from mosaic.behavior.feature_library.pose_egocentric import PoseEgocentric
+from mosaic.behavior.feature_library.trajectory_smooth import TrajectorySmooth
 from mosaic.core.dataset import Dataset
+from mosaic.core.kinematics import angle_from_two_points
+from mosaic.core.pipeline._utils import ResolvedScope
 from mosaic.core.pipeline.index import feature_run_root
-from mosaic.core.pipeline.run import run_feature
-from mosaic.core.pipeline.track_space import TrackSpaceRefused, feature_track_spaces
+from mosaic.core.pipeline.manifest import build_manifest
+from mosaic.core.pipeline.parallelism import process_capable
+from mosaic.core.pipeline.run import AllEntriesFailed, run_feature
+from mosaic.core.pipeline.track_space import (
+    feature_track_spaces,
+    refuse_unsupported_track_space,
+)
+from mosaic.core.pipeline.types import Result
+from mosaic.core.schema import TRACK_SCHEMAS, TrackSchema, register_track_schema
+from mosaic.core.spaces import TRACK_SPACES, TrackSpace
 
 from tests.helpers import add_tracks_table, make_dataset
+from tests.helpers.runlog import latest_events
 
 # A small quadruped in its own frame: +x forward, +y its left, +z up, meters.
 # The hips' midpoint is the origin, so each keypoint's egocentric coordinates
@@ -43,6 +58,11 @@ BASE_PARAMS: dict[str, object] = {"origin": [0, 1], "lateral": [0, 1]}
 CONTEXT_PARAMS: dict[str, object] = {**BASE_PARAMS, "context": True}
 HEADING_PARAMS: dict[str, object] = {"origin": [0, 1], "heading": [2, 5]}
 CONTEXT_COLUMNS = ["body_yaw", "origin_x", "origin_y", "origin_z"]
+PLANE_CONTEXT_COLUMNS = ["body_yaw", "origin_x", "origin_y"]
+
+# The same animal seen from above in the image plane: x forward, y its left in the
+# body's own frame, in centimeters.
+PLANE_SKELETON = SKELETON[:, :2] * 100.0
 
 
 def _yaw_matrix(yaw: float) -> np.ndarray:
@@ -256,6 +276,168 @@ def test_a_midline_skeleton_records_bend_and_pitch_about_its_pectoral_point() ->
     assert out["ego_z0"].iloc[0] == pytest.approx(0.01, abs=1e-6)
     assert out["ego_y2"].iloc[0] == pytest.approx(0.02, abs=1e-6)
     assert out["ego_z2"].iloc[0] == pytest.approx(-0.015, abs=1e-6)
+
+
+# --- the image-plane frame ----------------------------------------------------
+
+
+def _place_plane(
+    skeleton: np.ndarray, yaw: float, at: tuple[float, float]
+) -> np.ndarray:
+    """The 2D skeleton turned by *yaw* and set down at *at*, in image coordinates.
+
+    ``y`` points down, so the body's forward is ``(cos, sin)`` and its left, the
+    side that is up on screen, is ``(sin, -cos)``.
+    """
+    c, s = np.cos(yaw), np.sin(yaw)
+    to_image = np.array([[c, s], [s, -c]])
+    return skeleton @ to_image.T + np.asarray(at)
+
+
+def _plane_table(
+    points: np.ndarray, *, identity: int = 0, sequence: str = "seq"
+) -> pd.DataFrame:
+    """A ``mosaic_v1`` table for one individual, from ``(n, K, 2)`` points."""
+    n, n_keypoints, _ = points.shape
+    frame = np.arange(n, dtype=np.int64)
+    columns: dict[str, object] = {
+        "frame": frame,
+        "time": frame / 30.0,
+        "id": np.full(n, identity, dtype=np.int64),
+        "group": [""] * n,
+        "sequence": [sequence] * n,
+        "X": points[:, :, 0].mean(axis=1),
+        "Y": points[:, :, 1].mean(axis=1),
+    }
+    for k in range(n_keypoints):
+        for a, axis in enumerate("XY"):
+            columns[f"pose{axis}{k}"] = points[:, k, a]
+    return pd.DataFrame(columns)
+
+
+def _plane_still(
+    yaw: float,
+    at: tuple[float, float],
+    n: int = 4,
+    skeleton: np.ndarray = PLANE_SKELETON,
+) -> pd.DataFrame:
+    placed = _place_plane(skeleton, yaw, at)
+    return _plane_table(np.repeat(placed[None], n, axis=0))
+
+
+def _plane_ego(out: pd.DataFrame, k: int) -> np.ndarray:
+    return out[[f"ego_x{k}", f"ego_y{k}"]].to_numpy(dtype=np.float64)
+
+
+@pytest.mark.parametrize(
+    "params", [BASE_PARAMS, HEADING_PARAMS], ids=["lateral", "heading"]
+)
+@pytest.mark.parametrize("yaw", [0.0, 0.7, np.pi / 2, 2.5, -1.2, np.pi - 1e-3])
+def test_a_turned_and_moved_planar_body_comes_back_as_its_skeleton(
+    params: dict[str, object], yaw: float
+) -> None:
+    at = (150.0, -40.0)
+    out = PoseEgocentric(params={**params, "context": True}).apply(
+        _plane_still(yaw, at)
+    )
+
+    for k in range(len(PLANE_SKELETON)):
+        np.testing.assert_allclose(
+            _plane_ego(out, k), np.tile(PLANE_SKELETON[k], (4, 1)), atol=1e-4
+        )
+    np.testing.assert_allclose(
+        _wrapped(out["body_yaw"].to_numpy() - yaw), 0.0, atol=1e-6
+    )
+    np.testing.assert_allclose(
+        out[["origin_x", "origin_y"]].to_numpy(), np.tile(at, (4, 1)), atol=1e-3
+    )
+
+
+def test_facing_screen_right_what_is_up_on_screen_is_left() -> None:
+    """A keypoint at a smaller ``y`` is up on screen, and the body's left."""
+    points = np.array([[[0.0, 0.0], [2.0, 0.0], [0.0, -1.0], [-1.0, 0.0]]])
+    table = _plane_table(points)
+    params: dict[str, object] = {"origin": [0], "heading": [1, 3]}
+    out = PoseEgocentric(params=params).apply(table)
+    assert out["ego_y2"].iloc[0] == pytest.approx(1.0, abs=1e-6)
+    assert out["ego_x1"].iloc[0] == pytest.approx(2.0, abs=1e-6)
+
+    mirrored = table.copy()
+    mirrored[[f"poseY{k}" for k in range(4)]] *= -1
+    flipped = PoseEgocentric(params=params).apply(mirrored)
+    assert flipped["ego_y2"].iloc[0] == pytest.approx(-1.0, abs=1e-6)
+    assert flipped["ego_x1"].iloc[0] == pytest.approx(2.0, abs=1e-6)
+
+
+def test_planar_heading_and_lateral_agree_where_the_pair_is_perpendicular() -> None:
+    table = _plane_still(2.1, (30.0, 80.0), n=3)
+    by_lateral = PoseEgocentric(params=CONTEXT_PARAMS).apply(table)
+    by_heading = PoseEgocentric(params={**HEADING_PARAMS, "context": True}).apply(table)
+    pd.testing.assert_frame_equal(by_lateral, by_heading, atol=1e-4)
+
+
+@pytest.mark.parametrize("yaw", [0.3, 2.9, -2.9, -0.4])
+def test_the_planar_body_yaw_is_the_angle_of_the_heading_feature(yaw: float) -> None:
+    """Both turn from stored ``+x`` toward stored ``+y``, whatever the unit."""
+    table = _plane_still(yaw, (5.0, 7.0), n=2)
+    out = PoseEgocentric(params={**HEADING_PARAMS, "context": True}).apply(table)
+    front = table[["poseX2", "poseY2"]].to_numpy(dtype=np.float64)
+    rear = table[["poseX5", "poseY5"]].to_numpy(dtype=np.float64)
+    np.testing.assert_allclose(
+        _wrapped(out["body_yaw"].to_numpy() - angle_from_two_points(front, rear)),
+        0.0,
+        atol=1e-6,
+    )
+
+
+def test_a_planar_table_writes_no_height_columns() -> None:
+    table = _plane_still(0.5, (1.0, 2.0), n=3)
+    posture = PoseEgocentric(params=BASE_PARAMS).apply(table)
+    assert not [c for c in posture.columns if c.startswith("ego_z")]
+    assert {f"ego_{a}{k}" for a in "xy" for k in range(len(PLANE_SKELETON))} <= set(
+        posture.columns
+    )
+
+    with_context = PoseEgocentric(params=CONTEXT_PARAMS).apply(table)
+    assert set(PLANE_CONTEXT_COLUMNS) <= set(with_context.columns)
+    assert "origin_z" not in with_context.columns
+    assert not [c for c in with_context.columns if c.startswith("ego_z")]
+
+
+def test_planar_scale_by_divides_by_the_hip_to_shoulder_distance() -> None:
+    params = {**CONTEXT_PARAMS, "scale_by": [[0, 1], [3, 4]]}
+    out = PoseEgocentric(params=params).apply(_plane_still(0.9, (10.0, 20.0)))
+    body = np.linalg.norm(
+        PLANE_SKELETON[[3, 4]].mean(axis=0) - PLANE_SKELETON[[0, 1]].mean(axis=0)
+    )
+    np.testing.assert_allclose(
+        _plane_ego(out, 2), np.tile(PLANE_SKELETON[2] / body, (4, 1)), atol=1e-6
+    )
+    np.testing.assert_allclose(out["origin_x"], 10.0, atol=1e-3)
+
+
+def test_a_planar_gap_is_interpolated_up_to_max_gap() -> None:
+    points = np.stack(
+        [_place_plane(PLANE_SKELETON, 0.0, (1.0 * i, 0.0)) for i in range(8)]
+    )
+    table = _plane_table(points)
+    table.loc[table["frame"].isin([3, 4]), ["poseX2", "poseY2"]] = np.nan
+
+    filled = PoseEgocentric(params={**BASE_PARAMS, "max_gap": 2}).apply(table)
+    np.testing.assert_allclose(
+        _plane_ego(filled, 2), np.tile(PLANE_SKELETON[2], (8, 1)), atol=1e-4
+    )
+    left = PoseEgocentric(params=BASE_PARAMS).apply(table)
+    assert left.loc[left["frame"].isin([3, 4]), "ego_x2"].isna().all()
+
+
+def test_a_planar_zero_pair_vector_leaves_the_frame_undefined() -> None:
+    collapsed = PLANE_SKELETON.copy()
+    collapsed[1] = collapsed[0]
+    out = PoseEgocentric(params=CONTEXT_PARAMS).apply(_plane_table(collapsed[None]))
+    assert out.filter(like="ego_").isna().all(axis=None)
+    assert np.isnan(out["body_yaw"].iloc[0])
+    assert out[["origin_x", "origin_y"]].notna().all(axis=None)
 
 
 # --- where it is undefined ----------------------------------------------------
@@ -665,14 +847,6 @@ def test_the_heading_is_interpolated_along_the_shorter_arc() -> None:
 # --- refusals -----------------------------------------------------------------
 
 
-def test_a_planar_table_is_refused_by_name() -> None:
-    planar = _still(0.0, (0.0, 0.0, 0.0)).drop(
-        columns=["Z", *(f"poseZ{k}" for k in range(6))]
-    )
-    with pytest.raises(ValueError, match=r"pose-egocentric.*2D ones only"):
-        _ = PoseEgocentric(params=BASE_PARAMS).apply(planar)
-
-
 def test_a_world_table_with_a_keypoint_lacking_its_height_is_refused() -> None:
     table = _still(0.0, (0.0, 0.0, 0.0)).drop(columns=["poseZ3"])
     with pytest.raises(ValueError, match=r"pose-egocentric.*no poseZ column"):
@@ -775,28 +949,263 @@ def _dataset(base: Path, table: pd.DataFrame, std_format: str) -> Dataset:
     return dataset
 
 
-def test_the_feature_declares_the_world_space_only() -> None:
-    assert feature_track_spaces(PoseEgocentric(params=BASE_PARAMS)) == {"world_m"}
+def test_the_feature_declares_every_track_space() -> None:
+    assert feature_track_spaces(PoseEgocentric(params=BASE_PARAMS)) == set(TRACK_SPACES)
 
 
 def test_run_feature_computes_the_posture_of_a_world_table(tmp_path: Path) -> None:
     ds = _dataset(tmp_path, _still(1.3, (0.6, -0.2, 0.05), n=6), "mosaic_world_v1")
     result = run_feature(ds, PoseEgocentric(params=CONTEXT_PARAMS))
-    assert result.run_id is not None
-
-    written = sorted(
-        feature_run_root(ds, result.feature, result.run_id).glob("*.parquet")
-    )
-    assert len(written) == 1
-    out = pd.read_parquet(written[0])
-    assert len(out) == 6
+    out = _written(ds, result.feature, result.run_id, 6)
     np.testing.assert_allclose(_ego(out, 2), np.tile(SKELETON[2], (6, 1)), atol=1e-6)
     np.testing.assert_allclose(out["body_yaw"], 1.3, atol=1e-6)
 
 
-def test_run_feature_refuses_a_pixel_table(tmp_path: Path) -> None:
-    """Refused for its space before any keypoint is read, whatever columns it has."""
+@pytest.mark.parametrize("schema", ["mosaic_v1", "mosaic_cm_v1"])
+def test_run_feature_computes_the_posture_of_a_planar_table(
+    tmp_path: Path, schema: str
+) -> None:
+    ds = _dataset(tmp_path, _plane_still(1.3, (60.0, -20.0), n=6), schema)
+    result = run_feature(ds, PoseEgocentric(params=CONTEXT_PARAMS))
+    out = _written(ds, result.feature, result.run_id, 6)
+    np.testing.assert_allclose(
+        _plane_ego(out, 2), np.tile(PLANE_SKELETON[2], (6, 1)), atol=1e-4
+    )
+    np.testing.assert_allclose(out["body_yaw"], 1.3, atol=1e-6)
+    assert "ego_z2" not in out.columns
+
+
+def _written(ds: Dataset, feature: str, run_id: str | None, rows: int) -> pd.DataFrame:
+    assert run_id is not None
+    written = sorted(feature_run_root(ds, feature, run_id).glob("*.parquet"))
+    assert len(written) == 1
+    out = pd.read_parquet(written[0])
+    assert len(out) == rows
+    return out
+
+
+def _entry_error(ds: Dataset) -> str:
+    """The message of the one entry error that the latest attempt logged."""
+    (event,) = latest_events(ds, "entry_error")
+    return str(json.loads(str(event["error"]))["message"])
+
+
+def test_run_feature_refuses_a_planar_table_carrying_poseZ(tmp_path: Path) -> None:
+    """The declared space wins over the columns: pixels with a height are refused."""
     ds = _dataset(tmp_path, _still(0.0, (0.0, 0.0, 0.0)), "mosaic_v1")
-    with pytest.raises(TrackSpaceRefused):
+    with pytest.raises(AllEntriesFailed):
         _ = run_feature(ds, PoseEgocentric(params=BASE_PARAMS))
+    assert re.search(r"declare the 2D space image_px", _entry_error(ds))
     assert not any(ds.get_root("features").rglob("*.parquet"))
+
+
+@pytest.fixture
+def spaceless_schema() -> Iterator[str]:
+    register_track_schema(TrackSchema(name="spaceless_root", required={"frame"}))
+    try:
+        yield "spaceless_root"
+    finally:
+        _ = TRACK_SCHEMAS.pop("spaceless_root", None)
+
+
+def test_a_planar_table_of_unknown_space_passes_the_plan_and_fails_each_entry(
+    tmp_path: Path, spaceless_schema: str
+) -> None:
+    ds = _dataset(tmp_path, _plane_still(0.0, (0.0, 0.0)), spaceless_schema)
+    feature = PoseEgocentric(params=BASE_PARAMS)
+    _, scope = build_manifest(ds, feature.inputs)
+    refuse_unsupported_track_space(
+        feature_track_spaces(feature), feature.name, scope.track_spaces
+    )
+
+    with pytest.raises(AllEntriesFailed):
+        _ = run_feature(ds, feature)
+    assert re.search(r"space is unknown.*spaceless_root", _entry_error(ds))
+    assert not any(ds.get_root("features").rglob("*.parquet"))
+
+
+def test_a_world_shaped_table_of_unknown_space_computes_its_posture(
+    tmp_path: Path, spaceless_schema: str
+) -> None:
+    ds = _dataset(tmp_path, _still(0.4, (0.1, 0.2, 0.0), n=5), spaceless_schema)
+    result = run_feature(ds, PoseEgocentric(params=CONTEXT_PARAMS))
+    out = _written(ds, result.feature, result.run_id, 5)
+    np.testing.assert_allclose(_ego(out, 2), np.tile(SKELETON[2], (5, 1)), atol=1e-6)
+
+
+def test_a_track_input_of_unknown_space_beside_planar_tracks_is_refused_by_name(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(tmp_path / "dataset")
+    unknown = "convert-u.0.1-uuuuuuuuuu"
+    known = "convert-k.0.1-kkkkkkkkkk"
+    add_tracks_table(
+        ds, unknown, _plane_still(0.0, (0.0, 0.0)), std_format="elsewhere_v1"
+    )
+    produced = run_feature(ds, TrajectorySmooth(), tracks_run_id=unknown)
+    add_tracks_table(ds, known, _plane_still(0.0, (0.0, 0.0)), std_format="mosaic_v1")
+    reference = Result(feature=produced.feature, run_id=produced.run_id)
+    both = PoseEgocentric(
+        inputs=PoseEgocentric.Inputs(("tracks", reference)), params=BASE_PARAMS
+    )
+
+    with pytest.raises(AllEntriesFailed):
+        _ = run_feature(ds, both, tracks_run_id=known)
+    assert re.search(
+        rf"space is unknown.*{produced.feature} run {produced.run_id}",
+        _entry_error(ds),
+    )
+
+
+# --- the declared space chooses the frame -------------------------------------
+
+_WORLD: frozenset[TrackSpace] = frozenset({"world_m"})
+_PIXELS: frozenset[TrackSpace] = frozenset({"image_px"})
+_CENTIMETERS: frozenset[TrackSpace] = frozenset({"plane_cm"})
+_UNKNOWN: frozenset[TrackSpace] = frozenset()
+
+_UPSTREAM = Result(feature="upstream", run_id="upstream-run")
+
+
+def _feature_over(spaces: tuple[frozenset[TrackSpace], ...]) -> PoseEgocentric:
+    """A feature with one input per entry of *spaces*, with that scope set."""
+    items = ("tracks", *(_UPSTREAM for _ in spaces[1:]))
+    feature = PoseEgocentric(inputs=PoseEgocentric.Inputs(items), params=CONTEXT_PARAMS)
+    feature.set_scope(
+        ResolvedScope(
+            input_track_spaces=spaces,
+            tracks_schemas={("", "seq"): "elsewhere_v1"},
+            feature_inputs=tuple(("upstream", "upstream-run") for _ in spaces[1:]),
+        )
+    )
+    return feature
+
+
+_THREE_D = _still(0.6, (1.0, 2.0, 0.0), n=3)
+_TWO_D = _plane_still(0.6, (1.0, 2.0), n=3)
+
+
+@pytest.mark.parametrize(
+    ("spaces", "table", "is_3d"),
+    [
+        ((_WORLD,), _THREE_D, True),
+        ((_PIXELS,), _TWO_D, False),
+        ((_CENTIMETERS,), _TWO_D, False),
+        ((_UNKNOWN,), _THREE_D, True),
+        ((_UNKNOWN, _WORLD), _THREE_D, True),
+        ((_WORLD, _WORLD), _THREE_D, True),
+        ((_PIXELS, _PIXELS), _TWO_D, False),
+    ],
+    ids=[
+        "world-3d",
+        "pixels-2d",
+        "centimeters-2d",
+        "unknown-3d",
+        "unknown-and-world-3d",
+        "two-world-3d",
+        "two-pixels-2d",
+    ],
+)
+def test_the_declared_space_and_the_table_shape_agreeing_choose_the_frame(
+    spaces: tuple[frozenset[TrackSpace], ...], table: pd.DataFrame, is_3d: bool
+) -> None:
+    out = _feature_over(spaces).apply(table)
+    assert ("ego_z2" in out.columns) is is_3d
+    assert ("origin_z" in out.columns) is is_3d
+    assert out["body_yaw"].iloc[0] == pytest.approx(0.6, abs=1e-5)
+
+
+@pytest.mark.parametrize(
+    ("spaces", "table", "message"),
+    [
+        ((_WORLD,), _TWO_D, r"declare world_m but.*no Z or poseZ"),
+        ((_PIXELS,), _THREE_D, r"declare the 2D space image_px.*Z or poseZ"),
+        ((_CENTIMETERS,), _THREE_D, r"declare the 2D space plane_cm.*Z or poseZ"),
+        ((_UNKNOWN, _PIXELS), _THREE_D, r"declare the 2D space image_px.*Z or poseZ"),
+        (
+            (_PIXELS, _CENTIMETERS),
+            _TWO_D,
+            r"more than one space \(image_px, plane_cm\)",
+        ),
+        ((_PIXELS, _WORLD), _THREE_D, r"more than one space \(image_px, world_m\)"),
+        ((_UNKNOWN,), _TWO_D, r"space is unknown"),
+        ((_UNKNOWN, _PIXELS), _TWO_D, r"space is unknown"),
+        ((_UNKNOWN, _WORLD), _TWO_D, r"space is unknown"),
+    ],
+    ids=[
+        "world-2d",
+        "pixels-3d",
+        "centimeters-3d",
+        "unknown-and-pixels-3d",
+        "pixels-and-centimeters",
+        "pixels-and-world",
+        "unknown-2d",
+        "unknown-and-pixels-2d",
+        "unknown-and-world-2d",
+    ],
+)
+def test_a_table_the_declared_space_does_not_allow_is_refused_with_its_remedy(
+    spaces: tuple[frozenset[TrackSpace], ...], table: pd.DataFrame, message: str
+) -> None:
+    with pytest.raises(ValueError, match=rf"pose-egocentric.*{message}"):
+        _ = _feature_over(spaces).apply(table)
+
+
+def test_the_remedy_of_a_space_and_columns_refusal_names_the_world_schema() -> None:
+    with pytest.raises(ValueError, match=r"mosaic_world_v1 for 3D keypoints"):
+        _ = _feature_over((_PIXELS,)).apply(_THREE_D)
+
+
+def test_the_remedy_for_an_unregistered_schema_is_to_register_it() -> None:
+    with pytest.raises(ValueError) as raised:
+        _ = _feature_over((_UNKNOWN,)).apply(_TWO_D)
+    message = str(raised.value)
+    assert "elsewhere_v1" in message
+    assert "register_track_schema" in message
+    assert "in the process that runs the step" in message
+
+
+def test_the_remedy_for_a_schema_without_a_space_is_to_declare_one(
+    spaceless_schema: str,
+) -> None:
+    feature = PoseEgocentric(params=BASE_PARAMS)
+    feature.set_scope(
+        ResolvedScope(
+            input_track_spaces=(_UNKNOWN,),
+            tracks_schemas={("", "seq"): spaceless_schema},
+        )
+    )
+    with pytest.raises(ValueError, match=r"spaceless_root.*declare the schema's space"):
+        _ = feature.apply(_TWO_D)
+
+
+def test_the_remedy_for_a_feature_input_without_a_space_names_its_run() -> None:
+    with pytest.raises(ValueError, match=r"upstream.*upstream-run"):
+        _ = _feature_over((_PIXELS, _UNKNOWN)).apply(_TWO_D)
+
+
+def test_a_feature_without_a_scope_takes_the_frame_of_the_table() -> None:
+    feature = PoseEgocentric(params=CONTEXT_PARAMS)
+    assert "ego_z2" in feature.apply(_THREE_D).columns
+    assert "ego_z2" not in feature.apply(_TWO_D).columns
+
+
+@pytest.mark.parametrize(
+    "spaces", [(), (_PIXELS, _PIXELS)], ids=["none", "more-than-inputs"]
+)
+def test_a_scope_that_records_a_space_per_input_wrongly_is_an_error(
+    spaces: tuple[frozenset[TrackSpace], ...],
+) -> None:
+    feature = PoseEgocentric(params=CONTEXT_PARAMS)
+    feature.set_scope(ResolvedScope(input_track_spaces=spaces))
+    with pytest.raises(ValueError, match=r"pose-egocentric.*one space per input"):
+        _ = feature.apply(_TWO_D)
+
+
+def test_an_image_px_input_with_a_plane_cm_input_is_refused_as_mixed() -> None:
+    with pytest.raises(ValueError, match=r"more than one space"):
+        _ = _feature_over((_PIXELS, _CENTIMETERS)).apply(_TWO_D)
+
+
+def test_a_feature_with_a_scope_runs_in_threads_when_processes_are_asked_for() -> None:
+    assert not process_capable(PoseEgocentric(params=BASE_PARAMS))

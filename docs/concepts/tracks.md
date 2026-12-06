@@ -36,8 +36,10 @@ drawn as pixels, with a warning. Convert a `trex_v1` table with `mosaic upgrade-
 
 Each feature likewise declares the spaces it computes in. A planar feature, such as the
 pose and pair features that read `X` and `Y`, refuses a world-frame table, and
-`pose-egocentric` and `pair-world`, which compute in 3D, refuse a planar one. The run is
-refused with `schema_family_mismatch` before anything is computed. A recipe is refused
+`pair-world`, which computes in 3D, refuses a planar one. `pose-egocentric` computes in
+every space: it runs the 3D body frame on a world-frame table and the image-plane frame
+on a pixel or centimeter table. The run is refused with `schema_family_mismatch` before
+anything is computed. A recipe is refused
 when it is planned or, for tracks the recipe itself writes, when the step starts.
 Features whose computation does not depend on the space (`keypoint-kinematics` measures
 in the table's own units) and features that read no spatial column (the aggregates)

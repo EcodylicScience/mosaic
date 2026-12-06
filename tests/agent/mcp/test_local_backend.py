@@ -550,16 +550,26 @@ def test_step_types_are_filtered_by_the_track_space_they_compute_in(
         )
     )
     details = _call(
-        backend, "describe_step_types", StepTypes, names=["pose-egocentric", "heading"]
+        backend,
+        "describe_step_types",
+        StepTypes,
+        names=["pose-egocentric", "pair-world", "heading"],
     ).details
 
     assert "heading" not in world
-    assert {"pose-egocentric", "convert-tracks", "keypoint-kinematics"} <= set(world)
+    assert {
+        "pose-egocentric",
+        "pair-world",
+        "convert-tracks",
+        "keypoint-kinematics",
+    } <= set(world)
     assert RESULT_READING_FEATURES <= set(world)
-    assert "pose-egocentric" not in image
+    assert "pair-world" not in image
+    assert "pose-egocentric" in image
     assert {"heading", "convert-tracks"} <= set(image)
     assert {detail.name: detail.track_spaces for detail in details} == {
-        "pose-egocentric": ("world_m",),
+        "pose-egocentric": ("image_px", "plane_cm", "world_m"),
+        "pair-world": ("world_m",),
         "heading": ("image_px", "plane_cm"),
     }
 

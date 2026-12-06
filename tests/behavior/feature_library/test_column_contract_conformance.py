@@ -13,7 +13,8 @@ such as the templates that a clustering fits on, joins the chain too. The chain
 runs in memory, one small tracks table through the real merge, and a global
 feature fits on its merged input before it applies. The tracks are the planar
 :func:`_tracks`, or their 3D lift :func:`_world_tracks` for a feature whose
-``track_spaces`` holds no planar space. Validation's
+``track_spaces`` holds no planar space. A feature that declares both also runs
+over the lift, in :data:`WORLD_CASES`. Validation's
 ``resolved_columns`` over the same recipe gives the columns each output must and
 may contain.
 
@@ -818,6 +819,35 @@ def test_a_feature_writes_the_columns_it_declares(slug: str, tmp_path: Path) -> 
     assert_writes_declared_columns(
         slug, predicted, output, passed, declares_empty=provides.is_empty
     )
+
+
+WORLD_CASES: tuple[str, ...] = ("pose-egocentric",)
+"""Features that declare a planar space and also run over a 3D table.
+
+:func:`_planar` selects the planar tracks for each of them, so the 3D table
+needs a case of its own.
+"""
+
+
+@pytest.mark.parametrize("slug", WORLD_CASES)
+def test_a_feature_of_every_space_writes_its_declared_columns_over_a_world_table(
+    slug: str, tmp_path: Path
+) -> None:
+    recipe = _chain(slug)
+    predicted = resolved_columns(recipe)[slug]
+    entries: Entries = ((SEQUENCE, _world_tracks()),)
+    ran = _run(recipe, tmp_path, slug, entries)[slug]
+    merged, output = ran.merged[SEQUENCE], ran.outputs[SEQUENCE]
+    provides = declared_provides(FEATURES[_class_name(slug)])
+    assert provides is not None
+
+    passed: set[str] = (
+        {str(column) for column in merged.columns} if provides.passthrough else set()
+    )
+    assert_writes_declared_columns(
+        slug, predicted, output, passed, declares_empty=provides.is_empty
+    )
+    assert {"ego_z0", "ego_z1", "ego_z2"} <= {str(column) for column in output.columns}
 
 
 @pytest.mark.parametrize("slug", SLUGS)

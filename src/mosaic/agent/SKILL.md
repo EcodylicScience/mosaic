@@ -375,20 +375,27 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   referencing it. Do not rescale a tracks table yourself. The overlay and the crop
   features refuse a table recorded in centimeters (`trex_v1`, `mosaic_cm_v1`) and one in
   the world frame. `mosaic upgrade-tracks` converts a `trex_v1` table to pixels.
+- To cluster each animal's posture over pixel or centimeter tracks, run
+  `pose-egocentric` with the `origin` keypoints and a `heading` (front, rear) or
+  `lateral` (left, right) pair, then the template chain and `global-kmeans`. It writes
+  `ego_x{k}` and `ego_y{k}` in the image-plane frame, `x` right and `y` down, and
+  `ego_y` is the subject's left only in a view that is not mirrored. It refuses a table
+  of unknown space and one whose columns disagree with its space, each entry failing
+  with the remedy, and it does so when the step runs, not when it is planned.
 - A 3D table (`mosaic_world_v1`, from the `zebrafish_3d_workflow_csv`,
   `zebrafish_3d_workflow_h5`, `sdannce_mat` and `synthetic_3d` converters) is in
   **meters** in a right-handed world frame with +Z up, and `Z` is the body center's
   height. The media calibration does not apply to it. Run `pose-egocentric` (keypoints
-  in each animal's body frame), `pair-world` (distance, bearing and elevation between
-  animals, in float64), `keypoint-kinematics` (per-keypoint speeds in m/s),
+  in each animal's body frame, in 3D here), `pair-world` (distance, bearing and elevation
+  between animals, in float64), `keypoint-kinematics` (per-keypoint speeds in m/s),
   `pair-posedistance-pca` with `dimensions: 3` and `body-length` with `dimensions: 3`
   (the length along a keypoint chain in 3D) on it. A planar feature refuses it with
   `schema_family_mismatch`, as a recipe does when it is planned or, for tracks the
   recipe itself writes, when the step starts. `pair-posedistance-pca` at its default
   `dimensions: 2` accepts the table when planned and fails when the step runs, with a
   message that names `dimensions: 3`: the fit fails, or each entry of a step that
-  applies a `model` fails. `pose-egocentric` and `pair-world` refuse a pixel or
-  centimeter table. A feature whose computation does not depend on the space
+  applies a `model` fails. `pair-world` refuses a pixel or centimeter table, and
+  `pose-egocentric` runs on one in the image plane. A feature whose computation does not depend on the space
   (`keypoint-kinematics`, `label-statistics`) or that reads no spatial column (the
   aggregates) accepts every space. So do the steps that read only the results of earlier
   steps (such as `global-kmeans`, `global-tsne`, `arhmm` and `xgboost`) and the two

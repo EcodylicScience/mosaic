@@ -343,6 +343,9 @@ def build_manifest(
     variants: tuple[str, ...] = ()
     tracks_schemas: dict[tuple[str, str], str] = {}
     result_spaces: set[TrackSpace] = set()
+    # ``None`` marks the tracks input, whose spaces are read from the schemas of
+    # the entries that survive the intersection.
+    per_input_spaces: list[frozenset[TrackSpace] | None] = []
     upstream_runs: list[tuple[str, str | None]] = []
     feature_inputs: list[tuple[str, str]] = []
     # ``None`` marks the tracks input, whose compositions are read once the
@@ -355,6 +358,7 @@ def build_manifest(
             input_result = _resolve_tracks(ds, tracks_run_id, selector, on_missing_run)
             variants = input_result.tracks_variants
             tracks_schemas = input_result.tracks_schemas
+            per_input_spaces.append(None)
             per_input_tracks.append(None)
             per_input_roots.append({})
         else:
@@ -365,11 +369,14 @@ def build_manifest(
                 selector,
                 on_missing_run,
             )
+            input_spaces: set[TrackSpace] = set()
             if getattr(type(inputs), "_track_input", False):
                 _ensure_track_shaped(item.feature, input_result.path_map_all)
                 if _track_result_is_world(input_result.path_map_all):
-                    result_spaces.add("world_m")
-                result_spaces |= _upstream_spaces(ds, item.feature, input_result)
+                    input_spaces.add("world_m")
+                input_spaces |= _upstream_spaces(ds, item.feature, input_result)
+            result_spaces |= input_spaces
+            per_input_spaces.append(frozenset(input_spaces))
             upstream_runs.append((item.feature, item.run_id))
             feature_inputs.append((item.feature, input_result.run_id))
             per_input_tracks.append(input_result.tracks_compositions)
@@ -412,6 +419,10 @@ def build_manifest(
         compositions=compositions,
         tracks_schemas=shared_schemas,
         track_spaces=frozenset(result_spaces) | schema_spaces(shared_schemas.values()),
+        input_track_spaces=tuple(
+            schema_spaces(shared_schemas.values()) if spaces is None else spaces
+            for spaces in per_input_spaces
+        ),
         input_tracks_compositions=(
             join_input_cells(
                 [

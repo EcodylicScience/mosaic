@@ -46,10 +46,11 @@ animal's own frame), `trajectory-smooth`, `body-scale`, `body-length` (length al
 chain of keypoints, or one a tracker measured), `scale-to-cm`, `scale-to-bl` (lengths in
 body lengths, for comparing animals of different sizes), `individual-wavelet` (the log
 power of chosen columns at a band of frequencies, or with `method` the MotionMapper
-log amplitude), `track-subsample`, and, for 3D tracks in the world frame,
-`pose-egocentric` (each keypoint in the animal's own body frame, from a left-right pair
-or a front-rear pair of keypoints), and `roi-occupancy` (which regions of an arena each
-position lies in; see [Time in regions](#time-in-regions)).
+log amplitude), `track-subsample`, `pose-egocentric` (each keypoint in the animal's own
+body frame, from a left-right pair or a front-rear pair of keypoints, over 2D and 3D
+tracks; see [Posture in the body frame](#posture-in-the-body-frame)), and
+`roi-occupancy` (which regions of an arena each position lies in; see
+[Time in regions](#time-in-regions)).
 
 `body-length` reports the median over each individual's rows of the length along a
 chain of keypoints. `statistic` takes `median`, `mean` or `percentile` (with
@@ -393,14 +394,47 @@ over time. For a percentage, follow it with `derive-columns`, for example
 `xy_frames_none / n_frames * 100`. The feature reads finiteness alone, so it runs over a
 table in any track space.
 
+## Posture in the body frame
+
+`pose-egocentric` writes `ego_x{k}` and `ego_y{k}` for each keypoint `k`, and over 3D
+tracks `ego_z{k}`, in a frame that follows the animal. Feed them to the template chain
+and `global-kmeans` to cluster posture, as `pair-posedistance-pca` does for a pair. The
+declared space of the tracks chooses the frame:
+
+- A pixel or centimeter table (`image_px`, `plane_cm`) runs the image-plane frame in the
+  stored coordinates, `x` right and `y` down. With `heading` (front, rear), forward is
+  `front - rear` and `ego_y` points to the side that is up on screen when the body faces
+  screen right. With `lateral` (left, right), that side is `left - right` and forward is
+  a quarter turn from it. There is no `ego_z`.
+- A world-frame table (`mosaic_world_v1`) runs the 3D frame: +Z stays world up, and the
+  frame turns with the body about the vertical axis only.
+
+In a view from above that is not mirrored, `ego_y` is the subject's left in both frames.
+In a mirrored view, such as a camera below the arena or a flipped image, `heading`'s
+`ego_y` is the subject's right and `lateral`'s forward points backward. Compare
+recordings of one view with each other, and do not mix opposite views.
+
+`context: true` adds `body_yaw`, `origin_x`, `origin_y` and, over 3D tracks, `origin_z`.
+`body_yaw` turns from stored `+x` toward stored `+y`: counterclockwise seen from above
+over 3D tracks, clockwise on screen over 2D tracks, which is the sign of `heading`'s
+angle for the same front and rear keypoints. `context` stays off by default in both
+modes, so a model fitted on every numeric column does not read it.
+
+The step refuses an entry, with a message that names the remedy, when the table's
+columns disagree with its declared space (a pixel table carrying `poseZ*`, or a world
+table without them), when its inputs declare more than one space, and when a 2D table's
+space is unknown. A 3D table of unknown space runs the 3D frame. These refusals come when
+the step runs, not when it is planned, because the table's columns are read then. When
+worker processes are asked for, the step runs in threads.
+
 ## Features and track spaces
 
 A feature declares the spaces it computes in. Tracks are in pixels, centimeters or, for
 3D data, world meters (see [what a tracker
 reports](../../concepts/tracks.md#spatial-columns-are-in-one-of-three-spaces)). Most
 features that read `X` and `Y` are planar and refuse a world-frame table, except
-`body-length` with `dimensions: 3`; `pose-egocentric` and `pair-world` refuse a planar
-one. The refusal is `schema_family_mismatch`. It comes before anything runs, from a run
+`body-length` with `dimensions: 3`; `pair-world` refuses a planar one, and
+`pose-egocentric` runs the body frame of the table's space. The refusal is `schema_family_mismatch`. It comes before anything runs, from a run
 and from a recipe when it is planned or, for tracks the recipe itself writes, when the
 step starts. Features whose computation does not depend on the space
 (`keypoint-kinematics` measures in the table's own units, meters on a world table) and

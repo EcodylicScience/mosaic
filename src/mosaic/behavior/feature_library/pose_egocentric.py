@@ -1,14 +1,21 @@
-"""Each individual's 3D keypoints, expressed in its own body frame.
+"""Each individual's keypoints, expressed in its own body frame.
 
-A world-frame table says where every keypoint is in the room. Posture is not
+A track table says where every keypoint is in the room or in the image. Posture is not
 that. Two animals holding one pose at opposite ends of an arena, facing opposite
-ways, carry entirely different world coordinates, and a clustering of world
+ways, carry entirely different coordinates, and a clustering of the stored
 coordinates separates places and headings before it separates anything an animal
 does with its body. This feature removes position and heading, the two
 quantities a body frame is defined to absorb, and passes on what is left.
 
 The frame is built from keypoints the caller names, because which landmarks span
-a body is a fact about the skeleton rather than something to infer:
+a body is a fact about the skeleton rather than something to infer. Which frame
+is the declared space of the tracks: a world-frame table (``world_m``) runs the
+3D frame below, and a pixel or centimeter table (``image_px``, ``plane_cm``)
+runs the image-plane frame after it. A table whose columns disagree with its
+declared space, a 2D table of unknown space and inputs of different spaces are
+refused rather than guessed.
+
+The 3D frame:
 
 - **Origin**: the mean of the ``origin`` keypoints, both hips for instance.
 - **+Z**: world up, ``(0, 0, 1)``.
@@ -26,6 +33,17 @@ frame tilted to follow the spine would rotate the rearing out of the numbers
 that are supposed to show it. For the same reason ``ego_z`` is height above the
 origin along world up.
 
+The image-plane frame uses the stored coordinates, ``x`` right and ``y`` down, in
+the table's unit. The origin is the same mean. Forward is ``front - rear``
+normalized for ``heading``, and left is ``(f_y, -f_x)``: the side that is up on
+screen when the body faces screen right. For ``lateral``, left is ``left -
+right`` normalized and forward is ``(-l_y, l_x)``. It writes no ``ego_z``. In a
+view from above that is not mirrored, left is the subject's left. In a mirrored
+view (a camera below the arena, or a flipped image) the ``heading`` frame's
+``ego_y`` is the subject's right and the ``lateral`` frame's forward points
+backward, so recordings of one view compare with each other and recordings of
+opposite views do not.
+
 The clustering and sequence features (``global-scaler``, ``global-tsne``,
 ``global-kmeans``, ``arhmm``) take ``Result`` inputs only, so this is also the
 step through which a world-frame table's posture reaches them.
@@ -33,7 +51,7 @@ step through which a world-frame table's posture reaches them.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, ClassVar, Self, final
@@ -60,11 +78,18 @@ from mosaic.core.pipeline.column_contract import (
     Provides,
     Requirement,
 )
+from mosaic.core.pipeline._utils import ResolvedScope
 from mosaic.core.pipeline.types import COLUMNS as C
 from mosaic.core.pipeline.types import DependencyLookup, InputStream, TrackInputs
 from mosaic.core.pipeline.feature_levels import EmitsLevel
 from mosaic.core.pipeline.feature_levels import RelatesLevel
-from mosaic.core.spaces import TrackSpace
+from mosaic.core.schema import (
+    LEGACY_SCHEMA,
+    TRACK_SCHEMAS,
+    schema_family,
+    schema_space,
+)
+from mosaic.core.spaces import TRACK_SPACES, TrackSpace
 
 from .derivatives import (
     BoolArray,
@@ -76,7 +101,15 @@ from .derivatives import (
 )
 from .helpers import meta_columns, wrap_angle
 from .registry import register_feature
-from .world_frame import FrameKind, KeypointRef, body_axes, world_points
+from .world_frame import (
+    BodyAxes,
+    FrameKind,
+    KeypointRef,
+    body_axes,
+    image_plane_axes,
+    plane_points,
+    world_points,
+)
 
 __all__ = ["PoseEgocentric"]
 
@@ -94,15 +127,19 @@ _ORIGIN_DESCRIPTION = (
 _LATERAL_DESCRIPTION = (
     "The (left, right) keypoint pair, by index or by name. The horizontal part of "
     "left minus right is the subject's left, the body frame's +Y, and forward is "
-    "+Y cross up. Left and right are the subject's own, not the camera's. Set "
-    "exactly one of lateral and heading."
+    "+Y cross up. Left and right are the subject's own, not the camera's. Over a "
+    "2D table, left is the side that is up on screen when the body faces screen "
+    "right, so in a mirrored view (a camera below the arena, or a flipped image) "
+    "forward points backward. Set exactly one of lateral and heading."
 )
 
 _HEADING_DESCRIPTION = (
     "The (front, rear) keypoint pair, by index or by name, such as head and "
     "tail base on a midline skeleton. The horizontal part of front minus rear is "
-    "forward, the body frame's +X, and the subject's left is up cross +X. Set "
-    "exactly one of lateral and heading."
+    "forward, the body frame's +X, and the subject's left is up cross +X. Over a "
+    "2D table, left is the side that is up on screen when the body faces screen "
+    "right, so in a mirrored view (a camera below the arena, or a flipped image) "
+    "ego_y is the subject's right. Set exactly one of lateral and heading."
 )
 
 _KEYPOINT_NAMES_DESCRIPTION = (
@@ -115,8 +152,8 @@ _KEYPOINT_NAMES_DESCRIPTION = (
 _KEYPOINTS_DESCRIPTION = (
     "Which keypoints to express in the body frame and emit, by index or by name. "
     "An index is a keypoint's position in the table's keypoint order, and keypoint "
-    "k is emitted as ego_x{k}, ego_y{k} and ego_z{k}. Unset, every keypoint the "
-    "table carries."
+    "k is emitted as ego_x{k}, ego_y{k} and, over a 3D table, ego_z{k}. Unset, "
+    "every keypoint the table carries."
 )
 
 _SCALE_BY_DESCRIPTION = (
@@ -127,10 +164,13 @@ _SCALE_BY_DESCRIPTION = (
 )
 
 _CONTEXT_DESCRIPTION = (
-    "Also emit body_yaw and origin_x/y/z: where the body frame sits and which way "
-    "it faces. They are context, not posture, and a model fitted on every numeric "
-    "column (arhmm, the template features) would fit them as posture; body_yaw "
-    "jumps by 2 pi where it wraps. Off by default for that reason."
+    "Also emit body_yaw and origin_x/y, and origin_z over a 3D table: where the "
+    "body frame sits and which way it faces. body_yaw turns from stored +x toward "
+    "stored +y: counterclockwise seen from above over a 3D table, clockwise on "
+    "screen over a 2D one. They are context, not posture, and a model fitted on "
+    "every numeric column (arhmm, the template features) would fit them as "
+    "posture; body_yaw jumps by 2 pi where it wraps. Off by default for that "
+    "reason."
 )
 
 _MAX_GAP_DESCRIPTION = (
@@ -148,8 +188,9 @@ class _Plan:
     """The parameters' keypoint references, resolved against one table.
 
     Attributes:
-        keypoints: The coordinate triplet of every keypoint the table carries,
-            in keypoint order.
+        keypoints: The coordinate triplet (pair, over a 2D table) of every
+            keypoint the table carries, in keypoint order. Its dimension is the
+            frame's.
         origin: The keypoints whose mean is the origin.
         kind: Whether ``pair`` is a lateral or a heading pair.
         pair: The (left, right) or (front, rear) keypoints.
@@ -165,17 +206,37 @@ class _Plan:
     scale: tuple[tuple[int, ...], tuple[int, ...]] | None
 
 
-def _centroid(frame: pd.DataFrame, triplets: Sequence[tuple[str, ...]]) -> FloatArray:
-    """The mean of *triplets*, NaN on any row missing one of them.
+PointReader = Callable[[pd.DataFrame, tuple[str, ...]], FloatArray]
+"""Reads one keypoint's columns as points: ``world_points`` or ``plane_points``."""
+
+
+def _centroid(
+    frame: pd.DataFrame,
+    keypoints: Sequence[tuple[str, ...]],
+    read: PointReader,
+) -> FloatArray:
+    """The mean of *keypoints*, NaN on any row missing one of them.
 
     A plain mean on purpose, not ``nanmean``. A centroid of whichever keypoints
     were detected is a different point on every row that detects a different
     set, and the difference would arrive downstream as movement of the body.
     """
-    total = np.zeros((len(frame), 3), dtype=np.float64)
-    for triplet in triplets:
-        total += world_points(frame, triplet)
-    return total / len(triplets)
+    total = read(frame, keypoints[0]).copy()
+    for columns in keypoints[1:]:
+        total += read(frame, columns)
+    return total / len(keypoints)
+
+
+def _schema_remedy(name: str) -> str:
+    """What to do about a tracks schema whose space is not known."""
+    label = name or "the legacy schema"
+    if schema_family(name or LEGACY_SCHEMA) in TRACK_SCHEMAS:
+        return f"The schema {label} declares no space; declare the schema's space."
+    return (
+        f"The schema {label} is not registered in this process: import the "
+        "package that registers the schema, or register it with "
+        "register_track_schema, in the process that runs the step."
+    )
 
 
 def _segment_bounds(segment: IntArray) -> tuple[IntArray, IntArray]:
@@ -286,21 +347,25 @@ class _GapFill:
 @final
 @register_feature
 class PoseEgocentric:
-    """Per-frame 3D keypoints in each individual's own body frame.
+    """Per-frame keypoints in each individual's own body frame.
 
     One row per input row, keyed by ``frame`` and ``id`` with the metadata
     columns carried through, and these measurements as float32:
 
-    - ``ego_x{k}``, ``ego_y{k}``, ``ego_z{k}`` for each emitted keypoint, ``k``
-      its position in the table's keypoint order: forward, leftward and upward
-      of the origin, in the table's length unit (meters for a world table), or
-      as a fraction of the body size under ``scale_by``. This is the posture.
+    - ``ego_x{k}``, ``ego_y{k}``, and over a 3D table ``ego_z{k}``, for each
+      emitted keypoint, ``k`` its position in the table's keypoint order:
+      forward, leftward and upward of the origin, in the table's length unit
+      (meters for a world table), or as a fraction of the body size under
+      ``scale_by``. This is the posture.
 
     With ``context`` set, also:
 
-    - ``body_yaw``: the direction of +X in the world XY plane, radians
-      counterclockwise from world +X seen from above, in ``[-pi, pi)``.
-    - ``origin_x``, ``origin_y``, ``origin_z``: where the origin is in the world.
+    - ``body_yaw``: the direction of +X, radians in ``[-pi, pi)``, turning from
+      stored +x toward stored +y. Over a world table that is counterclockwise
+      seen from above. Over a 2D table it is clockwise on screen, the sign of
+      the ``heading`` feature's angle for the same front and rear keypoints.
+    - ``origin_x``, ``origin_y``, and over a 3D table ``origin_z``: where the
+      origin is, in the table's coordinates.
 
     ``body_yaw`` and ``origin_*`` are context -- where the body frame sits and
     which way it faces -- and not posture, so a model fitted on every numeric
@@ -314,8 +379,13 @@ class PoseEgocentric:
     keypoints. A keypoint missing any one axis is missing. ``max_gap`` then
     fills short interior runs.
 
-    Runs on world-frame tables (``mosaic_world_v1``) only. Field documentation
-    is on
+    The declared space of the tracks chooses the frame: a world-frame table
+    (``mosaic_world_v1``) the 3D frame, a pixel or centimeter table the
+    image-plane frame, which has no ``ego_z`` or ``origin_z``. A table whose
+    columns disagree with its space, a 2D table of unknown space and inputs of
+    different spaces are refused per entry. A 3D-shaped table of unknown space
+    runs the 3D frame. Defining ``set_scope`` runs the feature in threads when
+    worker processes are asked for. Field documentation is on
     :class:`~mosaic.behavior.feature_library.pose_egocentric.PoseEgocentric.Params`.
     """
 
@@ -332,23 +402,26 @@ class PoseEgocentric:
     emits: EmitsLevel = "individual"
     # Gaps are filled and the body size is a median along each individual's rows.
     follows_ids: bool = True
-    track_spaces: ClassVar[frozenset[TrackSpace]] = frozenset({"world_m"})
+    track_spaces: ClassVar[frozenset[TrackSpace]] = frozenset(TRACK_SPACES)
     requires: ClassVar[tuple[Requirement, ...]] = (
         Column(C.frame_col),
         Column(C.id_col),
         POSE_X,
         POSE_Y,
-        Prefix("poseZ"),
     )
     provides: ClassVar[Provides] = Provides(
         conditional=(
             Conditional(Prefix("ego_x")),
             Conditional(Prefix("ego_y")),
-            Conditional(Prefix("ego_z")),
+            Conditional(Prefix("ego_z"), when_present=Prefix("poseZ")),
             Conditional(Column("body_yaw"), when_param="context"),
             Conditional(Column("origin_x"), when_param="context"),
             Conditional(Column("origin_y"), when_param="context"),
-            Conditional(Column("origin_z"), when_param="context"),
+            Conditional(
+                Column("origin_z"),
+                when_param="context",
+                when_present=Prefix("poseZ"),
+            ),
             *META_COLUMNS_KEPT,
         ),
     )
@@ -442,6 +515,15 @@ class PoseEgocentric:
     ):
         self.inputs = inputs
         self.params = self.Params.from_overrides(params)
+        self._scope: ResolvedScope | None = None
+
+    def set_scope(self, scope: ResolvedScope) -> None:
+        """Record the run's scope, whose spaces choose each entry's frame.
+
+        Nothing is refused here: the shape of a table is known only once its
+        columns are read, so the checks run in ``apply``.
+        """
+        self._scope = scope
 
     def load_state(
         self,
@@ -475,27 +557,33 @@ class PoseEgocentric:
         segment: IntArray = groups.to_numpy().astype(np.int64)
         columns = plan.keypoints.columns
 
-        origin = _centroid(df, [columns[k] for k in plan.origin])
+        three_d = plan.keypoints.three_d
+        read: PointReader = world_points if three_d else plane_points
+        axis_names = "xyz" if three_d else "xy"
+        origin = _centroid(df, [columns[k] for k in plan.origin], read)
         first, second = plan.pair
-        axes = body_axes(
-            world_points(df, columns[first]) - world_points(df, columns[second]),
-            plan.kind,
+        vector = read(df, columns[first]) - read(df, columns[second])
+        axes: BodyAxes = (
+            body_axes(vector, plan.kind)
+            if three_d
+            else image_plane_axes(vector, plan.kind)
         )
         scale = (
-            self._body_size(df, columns, plan.scale, segment)
+            self._body_size(df, columns, plan.scale, segment, read)
             if plan.scale is not None
             else None
         )
 
         measured: dict[str, FloatArray] = {}
         for k in plan.emit:
-            offset = world_points(df, columns[k]) - origin
-            ego = (
+            offset = read(df, columns[k]) - origin
+            ego = [
                 offset[:, 0] * axes.forward_x + offset[:, 1] * axes.forward_y,
                 offset[:, 0] * axes.left_x + offset[:, 1] * axes.left_y,
-                np.where(axes.oriented, offset[:, 2], np.nan),
-            )
-            for axis, values in zip("xyz", ego, strict=True):
+            ]
+            if three_d:
+                ego.append(np.where(axes.oriented, offset[:, 2], np.nan))
+            for axis, values in zip(axis_names, ego, strict=True):
                 measured[f"ego_{axis}{k}"] = values if scale is None else values / scale
         if self.params.context:
             # arctan2 returns +pi or -pi for a backward heading depending on the
@@ -503,7 +591,7 @@ class PoseEgocentric:
             measured["body_yaw"] = wrap_angle(
                 np.arctan2(axes.forward_y, axes.forward_x)
             )
-            for axis, values in zip("xyz", origin.T, strict=True):
+            for axis, values in zip(axis_names, origin.T, strict=True):
                 measured[f"origin_{axis}"] = values
 
         frames = df[C.frame_col].to_numpy(dtype=np.float64)
@@ -544,6 +632,87 @@ class PoseEgocentric:
             out[column] = filled.astype(np.float32)
         return out
 
+    def _check_space(self, three_d: bool) -> None:
+        """Refuse a table the declared spaces of the inputs do not allow.
+
+        The frame is the shape of the table, so what is decided here is whether
+        the declared spaces agree with that shape. Before ``set_scope`` there is
+        nothing to compare with and the shape alone decides.
+
+        Args:
+            three_d: Whether the merged table carries ``Z`` or ``poseZ*``.
+
+        Raises:
+            ValueError: As each refusal in the module docstring describes.
+        """
+        scope = self._scope
+        if scope is None:
+            return
+        spaces = scope.input_track_spaces
+        if len(spaces) != len(self.inputs.root):
+            raise ValueError(
+                f"{self.name}: the run recorded {len(spaces)} track spaces for "
+                f"{len(self.inputs.root)} inputs, and the frame is chosen from "
+                "one space per input"
+            )
+        known: set[TrackSpace] = {space for each in spaces for space in each}
+        if len(known) > 1:
+            listing = ", ".join(sorted(known))
+            raise ValueError(
+                f"{self.name}: the inputs declare more than one space "
+                f"({listing}). Convert the inputs to one space."
+            )
+        if any(not each for each in spaces):
+            if not three_d:
+                raise ValueError(
+                    f"{self.name}: a 2D table is read in the image plane only "
+                    f"when its space is declared, and an input's space is "
+                    f"unknown. {self._unknown_space_remedies(scope)}"
+                )
+            if known - {"world_m"}:
+                raise self._columns_refusal(known, three_d)
+            return
+        if (known == {"world_m"}) != three_d:
+            raise self._columns_refusal(known, three_d)
+
+    def _columns_refusal(self, known: set[TrackSpace], three_d: bool) -> ValueError:
+        """The refusal of a table whose columns disagree with its declared space."""
+        remedy = (
+            "Convert the tracks to the schema of their space (mosaic_world_v1 "
+            "for 3D keypoints), or drop the stray columns."
+        )
+        if three_d:
+            space = ", ".join(sorted(known))
+            return ValueError(
+                f"{self.name}: the tracks declare the 2D space {space} but this "
+                f"table carries Z or poseZ* columns. {remedy}"
+            )
+        return ValueError(
+            f"{self.name}: the tracks declare world_m but this table carries no "
+            f"Z or poseZ* columns. {remedy}"
+        )
+
+    def _unknown_space_remedies(self, scope: ResolvedScope) -> str:
+        """What to do about each input whose space the run could not record."""
+        remedies: list[str] = []
+        feature_inputs = iter(scope.feature_inputs)
+        inputs = zip(self.inputs.root, scope.input_track_spaces, strict=True)
+        for item, spaces in inputs:
+            if not isinstance(item, str):
+                feature, run_id = next(feature_inputs, (item.feature, item.run_id))
+                if not spaces:
+                    remedies.append(
+                        f"The feature input {feature} run {run_id} records no "
+                        "space: its tracks are of unknown space."
+                    )
+            elif not spaces:
+                remedies.extend(
+                    _schema_remedy(name)
+                    for name in sorted(set(scope.tracks_schemas.values()))
+                    if schema_space(name) is None
+                )
+        return " ".join(remedies)
+
     def _plan(self, df: pd.DataFrame) -> _Plan:
         """Resolve every keypoint reference in the parameters against *df*."""
         p = self.params
@@ -551,20 +720,14 @@ class PoseEgocentric:
             df,
             p.keypoint_names,
             self.name,
-            mixed_axes_hint="A body frame needs every keypoint's height.",
+            mixed_axes_hint="A 3D body frame needs every keypoint's height.",
             no_keypoints_hint=(
                 "A body frame is spanned by keypoints; a table with only a "
                 "centroid has one point per individual and no posture to express "
                 "in it."
             ),
         )
-        if not keypoints.three_d:
-            raise ValueError(
-                f"{self.name} needs 3D keypoint columns (poseX*/poseY*/poseZ*) and "
-                "this table carries 2D ones only. A body frame is built about "
-                "world up, which a planar table does not have; it runs on a "
-                "world-frame table (mosaic_world_v1)."
-            )
+        self._check_space(keypoints.three_d)
         n_keypoints = len(keypoints.columns)
 
         def indices(param: str, refs: Sequence[KeypointRef]) -> tuple[int, ...]:
@@ -603,6 +766,7 @@ class PoseEgocentric:
         columns: Sequence[tuple[str, ...]],
         groups: tuple[tuple[int, ...], tuple[int, ...]],
         segment: IntArray,
+        read: PointReader,
     ) -> FloatArray:
         """Each row's body size: its segment's median distance between the groups.
 
@@ -613,8 +777,8 @@ class PoseEgocentric:
         segment with no measurable size has undefined coordinates rather than
         infinite ones.
         """
-        first = _centroid(df, [columns[k] for k in groups[0]])
-        second = _centroid(df, [columns[k] for k in groups[1]])
+        first = _centroid(df, [columns[k] for k in groups[0]], read)
+        second = _centroid(df, [columns[k] for k in groups[1]], read)
         distance = pd.Series(np.linalg.norm(first - second, axis=1))
         size = distance.groupby(segment).transform("median").to_numpy(dtype=np.float64)
         return np.where(np.isfinite(size) & (size > 0), size, np.nan)

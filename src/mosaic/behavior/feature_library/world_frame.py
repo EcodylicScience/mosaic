@@ -1,9 +1,15 @@
-"""The yaw-only body frame and the 3D point reading of the world-frame features.
+"""The body frames and the point readings of the features that turn a pair into axes.
 
 ``pose-egocentric`` and ``pair-world`` both turn a keypoint pair into a body
 frame that rotates about world up only, and both read a keypoint as one 3D
 point. One definition keeps the two features' frames, and their notion of a
 vertical pair, the same.
+
+``pose-egocentric`` also runs over a 2D table. Its frame is that of
+:func:`body_axes` seen in the image plane: coordinates are the table's stored
+ones, ``x`` right and ``y`` down, and the left axis is the side that is up on
+screen when the body faces screen right. :func:`image_plane_axes` builds it and
+:func:`plane_points` reads a keypoint for it.
 """
 
 from __future__ import annotations
@@ -22,6 +28,8 @@ __all__ = [
     "FrameKind",
     "KeypointRef",
     "body_axes",
+    "image_plane_axes",
+    "plane_points",
     "world_points",
 ]
 
@@ -61,6 +69,13 @@ class BodyAxes:
     oriented: BoolArray
 
 
+def _whole_points(frame: pd.DataFrame, columns: tuple[str, ...]) -> FloatArray:
+    """The *columns* of each row as one point, NaN in every axis when any is."""
+    points = keypoint_positions(frame, columns, np.arange(len(frame), dtype=np.int64))
+    points[np.isnan(points).any(axis=1)] = np.nan
+    return points
+
+
 def world_points(frame: pd.DataFrame, columns: tuple[str, ...]) -> FloatArray:
     """One point's ``(n_rows, 3)`` world coordinates, as float64.
 
@@ -72,9 +87,19 @@ def world_points(frame: pd.DataFrame, columns: tuple[str, ...]) -> FloatArray:
         frame: The table.
         columns: The point's x, y and z columns.
     """
-    points = keypoint_positions(frame, columns, np.arange(len(frame), dtype=np.int64))
-    points[np.isnan(points).any(axis=1)] = np.nan
-    return points
+    return _whole_points(frame, columns)
+
+
+def plane_points(frame: pd.DataFrame, columns: tuple[str, ...]) -> FloatArray:
+    """One point's ``(n_rows, 2)`` image-plane coordinates, as float64.
+
+    A row missing either axis is missing both, as in :func:`world_points`.
+
+    Args:
+        frame: The table.
+        columns: The point's x and y columns.
+    """
+    return _whole_points(frame, columns)
 
 
 def body_axes(vector: FloatArray, kind: FrameKind) -> BodyAxes:
@@ -112,4 +137,34 @@ def body_axes(vector: FloatArray, kind: FrameKind) -> BodyAxes:
         left_x=-unit_y,
         left_y=unit_x,
         oriented=oriented,
+    )
+
+
+def image_plane_axes(vector: FloatArray, kind: FrameKind) -> BodyAxes:
+    """The body's axes in the image plane from each row's pair vector.
+
+    The plane has ``y`` down, so the frame is :func:`body_axes` of the vector
+    reflected in ``y``, with the ``y`` components of the result reflected back.
+    Both frames then share one definition and one tolerance. Facing ``+x`` the
+    left axis is ``-y``, the side that is up on screen.
+
+    Args:
+        vector: ``(n_rows, 2)``, left minus right for a lateral pair and front
+            minus rear for a heading pair, in the table's coordinates.
+        kind: Which of the two *vector* is.
+
+    Returns:
+        The axes in the table's coordinates, NaN on a row where the vector is
+        missing or zero.
+    """
+    flat = np.zeros((len(vector), 3), dtype=np.float64)
+    flat[:, 0] = vector[:, 0]
+    flat[:, 1] = -vector[:, 1]
+    axes = body_axes(flat, kind)
+    return BodyAxes(
+        forward_x=axes.forward_x,
+        forward_y=-axes.forward_y,
+        left_x=axes.left_x,
+        left_y=-axes.left_y,
+        oriented=axes.oriented,
     )
