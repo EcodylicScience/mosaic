@@ -32,7 +32,7 @@ import pandas as pd
 import yaml
 
 from mosaic.core.json_value import JsonValue
-from mosaic.core.narrowing import is_str_mapping
+from mosaic.core.narrowing import is_str_mapping, value_at
 from mosaic.core.pipeline._utils import hash_params
 from mosaic.core.pipeline.error_kind import ClassifiedError, ErrorKind
 from mosaic.user_paths import user_path
@@ -535,11 +535,7 @@ def _configured_head(document: object, spec: ModelKindSpec) -> str | None:
     """
     if not spec.head_configs_path:
         return None
-    node = document
-    for key in spec.head_configs_path:
-        if not is_str_mapping(node):
-            return None
-        node = node.get(key)
+    node = value_at(document, *spec.head_configs_path)
     if not is_str_mapping(node):
         return None
     configured = [head for head, value in node.items() if value is not None]
@@ -601,11 +597,7 @@ def _keyed_model_type(document: object, spec: ModelKindSpec) -> str:
     ``""`` when the key is absent, holds no string, or holds a token that *spec*
     does not list. The text of the document is not read for any other token.
     """
-    node = document
-    for key in spec.model_type_key:
-        if not is_str_mapping(node):
-            return ""
-        node = node.get(key)
+    node = value_at(document, *spec.model_type_key)
     if isinstance(node, str) and node in spec.model_types:
         return node
     return ""
@@ -669,9 +661,8 @@ def embedding_dim(resolved: ResolvedModel) -> int:
         raise ValueError(msg)
     artifact = resolved.artifacts[resolved.model_types.index(SLEAP_EMBEDDING_HEAD)]
     text = _config_text(artifact.root, _SLEAP_SPEC)
-    node = None if text is None else _parsed_config(text)
-    for key in _EMBEDDING_DIM_PATH:
-        node = node.get(key) if is_str_mapping(node) else None
+    document = None if text is None else _parsed_config(text)
+    node = value_at(document, *_EMBEDDING_DIM_PATH)
     if isinstance(node, int) and not isinstance(node, bool) and node > 0:
         return node
     location = ".".join(_EMBEDDING_DIM_PATH)

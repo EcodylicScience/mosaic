@@ -1029,6 +1029,44 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
   window cannot be combined with `media`.
 - A `sleap` run is silent while it predicts, so it allows each entry
   `max(idle_timeout, 0.05 s x frames)` of silence. Raise `idle_timeout` on a slow GPU.
+- `input_scale` and `runtime="tensorrt"` make a `sleap` run faster, and each
+  has a refusal beside it
+  (https://ecodylicscience.github.io/mosaic/guides/tracking/run-a-tracker/#faster-sleap-inference).
+  Each choice changes what the model computes and makes a new variant. Tell the
+  user, and compare it with `runtime="checkpoint"`, the default.
+  - `input_scale` takes one model, and a top-down pair refuses it. For a faster
+    pair, train the centroid model with `train-sleap`'s `input_scale`
+    (https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/#train-at-a-lower-resolution).
+    `train-sleap`'s `filters` sets a unet's width. It is refused with
+    `base_model`, `convnext` and `swint`.
+  - `export-sleap` stores a model, or a centroid then centered-instance pair,
+    as ONNX, the portable form that a TensorRT engine is built from, and
+    `runtime="onnx"` runs it through ONNX Runtime. Do not claim a speed for it.
+    It needs `input_height` and `input_width`, the size of the media that the
+    run reads. It bakes in `peak_threshold`, `max_instances` and `input_scale`.
+    A `sleap` run with `runtime="onnx"` or `"tensorrt"` names the export by run
+    id. It refuses another `peak_threshold`, a `max_instances` above the
+    export's, an `input_scale`, frames of another size and a `runtime` that
+    does not match the model. sleap-nn marks its export experimental. Tell the
+    user to check an export's results against `runtime="checkpoint"` before
+    relying on them. Do not quote an accuracy or a speed.
+  - With sleap-nn below 0.4.0, the scaled frame height and width must be
+    multiples of each model's `max_stride`, and a frame that fails is refused.
+    Crop or pad the media. The instance `crop_size` of a top-down pair, scaled
+    by the centered-instance model's scale, must be a multiple of its
+    `max_stride` too. Train the centered-instance model again with such a
+    `crop_size` in `sleap_overrides`. `runtime="checkpoint"` runs either case
+    as it is.
+  - `runtime="tensorrt"` needs an NVIDIA GPU, `sleap-nn[export-gpu,tensorrt]`
+    and, below sleap-nn 0.4, TensorRT 10. `precision` is `fp32` or `fp16`. The
+    run refuses `fp16` on a card without fast fp16, `bf16`, and `cpu` or `mps`.
+    The engine is built at the first entry that predicts. It is cached in
+    `MOSAIC_SLEAP_ENGINE_CACHE`, outside the dataset and outside every run id.
+    Two builds of one engine can differ in the last digits.
+  - `export-sleap` and `train-sleap` refuse sleap-nn 0.4.0 and later, its
+    pre-releases included.
+- A `sleap` run whose only model is a centroid model publishes a table of one
+  keypoint.
 - A `sleap` model list that ends in an embedding model (a `train-sleap` run with
   `head=embedding`) is an embedding run. It tracks by appearance and writes an appearance
   table, `tracks/<variant>/appearance/<entry>.parquet`, beside each tracks table. Set

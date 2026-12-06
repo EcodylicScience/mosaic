@@ -7,9 +7,9 @@ returns maps that cover a different extent than the input, so the keypoints that
 the graph reports are scaled along that axis. A release from 0.4 on pads the
 input, and the check does not judge it.
 
-:func:`require_stride_aligned_inputs` is the one refusal. The functions that
-build its :class:`ScaledInput` read the training config of a model, which a
-model directory and an export directory both hold.
+:func:`require_stride_aligned_inputs` is the one refusal.
+:func:`scaled_stage_inputs` builds its :class:`ScaledInput` from the training
+configs of a model directory or an export directory.
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ from typing import Final, Literal
 
 import yaml
 
-from mosaic.core.narrowing import is_object_list, is_str_mapping
+from mosaic.core.narrowing import is_object_list, is_str_mapping, value_at
 from mosaic.tracking.common.release import release_numbers
 from mosaic.tracking.common.sleap_export_files import TRAINING_CONFIG_FILENAMES
 from mosaic.tracking.sleap.version import SLEAP_NN_BELOW
@@ -31,7 +31,7 @@ __all__ = [
     "ScaledInput",
     "config_crop_size",
     "require_stride_aligned_inputs",
-    "scaled_input_of_config",
+    "scaled_stage_inputs",
     "training_config_in",
 ]
 
@@ -40,8 +40,9 @@ type InputKind = Literal["frame", "crop"]
 _ADVICE: Final[dict[InputKind, str]] = {
     "frame": "Crop or pad the media so the scaled size is a multiple of the stride.",
     "crop": (
-        "Train the centered_instance model with a crop_size that is a multiple of "
-        "its max_stride, because padding the media does not change a crop."
+        "Train the centered_instance model with a crop_size that, scaled by the "
+        "model's scale, is a multiple of its max_stride, because padding the "
+        "media does not change a crop."
     ),
 }
 """What to do about a misaligned input, by its kind."""
@@ -87,7 +88,8 @@ def require_stride_aligned_inputs(
         ValueError: A scaled height or width is not a multiple of the stride. The
             message names each model, the dimension, the scaled size and the
             stride, and says how to satisfy it: crop or pad the media for a
-            frame, train with another ``crop_size`` for a crop.
+            frame, train with a ``crop_size`` whose scaled size is a multiple of the
+            stride for a crop.
     """
     if release_numbers(sleap_nn_version) >= release_numbers(SLEAP_NN_BELOW):
         return
@@ -131,35 +133,47 @@ def training_config_in(directory: Path, label: str = "") -> Path | None:
     return None
 
 
-def scaled_input_of_config(
-    config: Path,
+def scaled_stage_inputs(
+    stages: Sequence[tuple[str, Path | None]],
     *,
-    name: str,
-    kind: InputKind,
-    size: tuple[int, int],
+    frame: tuple[int, int],
+    crop: tuple[int, int] | None,
     input_scale: float | None,
-) -> ScaledInput | None:
-    """Return the input that the graph of the model of *config* resizes.
+) -> list[ScaledInput]:
+    """Return the input that the graph resizes at each stage of an export.
+
+    A single model takes the frame. In a top-down pair the centroid stage takes
+    the frame and the instance stage takes the crop that the graph cuts.
 
     Args:
-        config: The model's training config, which gives the stride and the scale.
-        name: What the message calls the model.
-        kind: ``frame`` or ``crop``.
-        size: The height and width of the input before scaling: the traced frame,
-            or the crop that the instance stage is exported with.
-        input_scale: What ``--input-scale`` overrides the config's scale with, or
+        stages: The name that the message gives a stage and the training config of
+            its model, which gives the stride and the scale. A single model has
+            one stage, a pair the centroid stage and then the instance stage.
+        frame: The height and width of the traced frame.
+        crop: The height and width of the crop that the instance stage is exported
+            with, or ``None`` where it is not known.
+        input_scale: What ``--input-scale`` overrides the configs' scales with, or
             ``None``.
 
     Returns:
-        ``None`` when the config does not declare the stride of the backbone or a
-        scale. The check leaves such a model to sleap-nn.
+        The inputs of the stages whose config declares the stride of the backbone
+        and a scale, and whose size is known. The check leaves any other stage to
+        sleap-nn.
     """
-    document = _read(config)
-    stride = _max_stride(_field(document, "model_config", "backbone_config"))
-    scale = input_scale if input_scale is not None else _scale(document)
-    if stride is None or scale is None:
-        return None
-    return ScaledInput(name, kind, size[0], size[1], scale, stride)
+    inputs: list[ScaledInput] = []
+    for index, (name, config) in enumerate(stages):
+        instance_stage = index == 1
+        size = crop if instance_stage else frame
+        if config is None or size is None:
+            continue
+        document = _read(config)
+        stride = _max_stride(value_at(document, "model_config", "backbone_config"))
+        scale = input_scale if input_scale is not None else _scale(document)
+        if stride is None or scale is None:
+            continue
+        kind: InputKind = "crop" if instance_stage else "frame"
+        inputs.append(ScaledInput(name, kind, size[0], size[1], scale, stride))
+    return inputs
 
 
 def config_crop_size(config: Path) -> tuple[int, int] | None:
@@ -167,7 +181,7 @@ def config_crop_size(config: Path) -> tuple[int, int] | None:
 
     ``None`` when the config sets none or one that is not whole numbers.
     """
-    crop = _field(_read(config), "data_config", "preprocessing", "crop_size")
+    crop = value_at(_read(config), "data_config", "preprocessing", "crop_size")
     sizes = crop if is_object_list(crop) else [crop]
     if len(sizes) not in (1, 2):
         return None
@@ -186,19 +200,12 @@ def _read(config: Path) -> object:
         return None
 
 
-def _field(document: object, *path: str) -> object:
-    node = document
-    for key in path:
-        node = node.get(key) if is_str_mapping(node) else None
-    return node
-
-
 def _max_stride(backbones: object) -> int | None:
     """The ``max_stride`` of the one backbone that the config sets."""
     if not is_str_mapping(backbones):
         return None
     for backbone in backbones.values():
-        stride = _field(backbone, "max_stride")
+        stride = value_at(backbone, "max_stride")
         if isinstance(stride, int) and not isinstance(stride, bool) and stride > 0:
             return stride
     return None
@@ -206,7 +213,7 @@ def _max_stride(backbones: object) -> int | None:
 
 def _scale(document: object) -> float | None:
     """The preprocessing scale, the first of a list as sleap-nn reads it."""
-    scale = _field(document, "data_config", "preprocessing", "scale")
+    scale = value_at(document, "data_config", "preprocessing", "scale")
     if is_object_list(scale):
         scale = scale[0] if scale else None
     if isinstance(scale, (int, float)) and not isinstance(scale, bool) and scale > 0:

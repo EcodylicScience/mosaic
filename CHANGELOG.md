@@ -8,6 +8,83 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: Faster SLEAP inference
+
+Every `sleap` run id moves once, and a `sleap` run recomputes under its new
+name. The run ids and versions of `train-sleap` and `predict-frames` stay.
+
+- `SLEAP_VERSION` moves from `1.6` to `1.7`. Run roots and tracks variants
+  named `sleap.1.6-*` are named `sleap.1.7-*`.
+- Every SLEAP inference runs `sleap-nn predict`: a pose run with or without
+  tracking, an embedding run and the frame adapter. `sleap-nn track` is no
+  longer run. Every run sends `--integral_refinement integral`, sleap-nn 0.3's
+  default. A later sleap-nn release that changes the default leaves the
+  computation of the same params as it was. The installed release is recorded
+  as `sleap_nn_version` in each run's provenance and is outside every
+  identifier.
+- Python API, a break with no alias: `run_sleap_track` and `SleapTrackResult`
+  are removed. `mosaic.tracking.sleap.run_sleap_predict` runs every inference.
+  It takes the tracking options as a `SleapTrackerArgs` value, or `None` for no
+  tracking, and returns a `SleapNoDetections` report or `None`.
+  `sleap_track_device_args` is now `sleap_device_args`. `SleapTrackerArgs` and
+  `SleapNoDetections` are exported from `mosaic.tracking.sleap`. The `track`
+  phase name and its markers on disk keep their names, and a finished entry is
+  still found.
+- A `sleap` run whose only model is a centroid model runs and publishes a table
+  of one keypoint. sleap-nn's `track` refused it.
+- The two verbs agree. The cases were a bottom-up model, a top-down pair, a
+  single-instance model, a frame range and the frames of `predict-frames`, each
+  on CUDA and on CPU. `track` and `predict` gave the same instance counts, NaN
+  patterns and track assignments, with keypoints within 1e-3 px.
+  `predict-frames` therefore keeps its version. On CUDA the point scores of a
+  top-down pair differ in their last digits. sleap-nn runs `track` through its
+  earlier inference pipeline and `predict` through its newer one. Each verb
+  repeated alone gives identical scores. The code path is the cause, and
+  run-to-run noise is not.
+- `sleap` gains `input_scale`, `runtime` (`checkpoint`, `onnx` or `tensorrt`)
+  and `precision` (`fp32`, `fp16` or `bf16`). All three are hashed. An fp16
+  run, a TensorRT run and a run at another scale are new variants. `bf16` is
+  declared for a later sleap-nn release and refused now. `input_scale` is
+  accepted for one model. `sleap_extra_settings` may not name `input_scale`,
+  `runtime` or `precision`.
+- `train-sleap` gains `input_scale`, the training resolution, and `filters`,
+  the base width of a UNet. Both are dropped from the identity while unset. No
+  existing run id moves. `filters` is refused with `base_model` and with a
+  convnext or swint backbone.
+- The new op `export-sleap` (version `0.1`, category `train`) stores one model
+  or a top-down pair as an ONNX graph. The settings baked into the graph are
+  written to `mosaic_export.json`. The op registers a model of kind
+  `export-sleap` in `models/export-sleap/index.csv`. `sleap` names it by run id
+  like a training run, or by a directory that contains `mosaic_export.json`.
+  Its params are `model`, `peak_threshold`, `max_instances`, `input_scale`,
+  `input_height`, `input_width` and `idle_timeout`. All of them except
+  `idle_timeout` are part of the run id.
+- `sleap` with `runtime="onnx"` or `"tensorrt"` refuses frames of another size
+  than the export was traced at, a `peak_threshold` other than the export's, a
+  `max_instances` above its cap and an `input_scale`, each before the run is
+  minted. `runtime` must match the kind of the model it is given.
+- sleap-nn releases below 0.4 do not pad an exported input to its model's
+  `max_stride`. When the scaled size is not a multiple of the stride, the
+  keypoints are scaled along that axis. `export-sleap` refuses such an export.
+  `sleap` refuses to run one made elsewhere and judges it by the release in its
+  sidecar.
+- A `tensorrt` run builds its engine from the stored ONNX graph, once per
+  machine, at the first entry that predicts. `MOSAIC_SLEAP_ENGINE_CACHE` names
+  the cache, and `~/.cache/mosaic/sleap-engines` is the default. The cache is
+  outside every dataset, and its key is outside every identifier. `engine_key`,
+  `tensorrt_version` and `gpu_name` are new columns of the `sleap` index, blank
+  unless the run is `tensorrt`. The builder times its kernels on the card. Two
+  builds of one key can therefore differ in the last digits of the keypoints.
+  Runs that use one engine agree. A run on another host, cache root, batch size
+  or sleap-nn release can build another engine and differ, and the columns say
+  which engine each entry used. A `tensorrt` run is the exception to one run id
+  giving one output.
+- With sleap-nn below 0.4, `tensorrt` needs TensorRT 10. TensorRT 11 or later
+  is refused with the instruction to install a 10.x wheel. `fp16` is refused on
+  a card without fast fp16.
+- `train-sleap` and `export-sleap` refuse sleap-nn 0.4.0 and later, its
+  pre-releases included. `sleap` accepts sleap-nn 0.4.
+
 ## Unreleased: a label file without its index row is converted again
 
 No identifier and no default table moves.

@@ -673,7 +673,7 @@ def test_the_attempt_records_the_sleap_nn_command_it_runs(
         _ = dr.run_sleap(ds, params)
 
     assert latest_snapshot(ds)["target"] == "sleap-nn predict"
-    assert dr.sleap_nn_command(params) == "sleap-nn predict"
+    assert dr.sleap_nn_command() == "sleap-nn predict"
 
 
 # --- an entry with no detections ---------------------------------------------

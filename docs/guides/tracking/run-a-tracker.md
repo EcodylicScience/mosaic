@@ -41,10 +41,11 @@ defaults, and the ops reference has all four —
 [ultralytics](../../reference/ops.md#ultralytics). A `--set` value is read as JSON when
 it parses as JSON, so a list or a dictionary passes on one flag.
 
-Parameters are part of the `run_id`, so changing one produces a new run rather than
-overwriting the old one. The exceptions are the knobs describing *how* a run happened
-rather than what it produced — `batch_size`, `device`, `precision`, `idle_timeout` —
-so retuning throughput costs you no recompute.
+Parameters are part of the `run_id`. Changing one produces a new run and keeps
+the old one. The exceptions are `batch_size`, `device` and `idle_timeout`, and
+`precision` for `litpose` and `ultralytics`. They describe how a run happened
+and leave its output unchanged. A run retuned in them is reused. A `sleap` run
+hashes its `precision`.
 
 A `sleap` run is silent while it predicts: sleap-nn prints nothing while it detects or
 embeds when its output is a pipe. A 54,000-frame entry was silent for about 30 minutes
@@ -60,7 +61,7 @@ for. The four differ, because the tools do:
 | Tracker | Parameter | Reaches the tool as |
 | --- | --- | --- |
 | `trex` | `convert_extra_settings`, `track_extra_settings` | entries in TRex's settings, one dictionary per phase |
-| `sleap` | `sleap_extra_settings` | `--key value` arguments appended to `sleap-nn track`, or to `sleap-nn predict` on an embedding run |
+| `sleap` | `sleap_extra_settings` | `--key value` arguments appended to `sleap-nn predict` |
 | `litpose` | `litpose_overrides` | Hydra `key=value` overrides on the model's own config |
 | `ultralytics` | `tracker_overrides` | fields of the tracker backend's config table |
 
@@ -109,6 +110,126 @@ float columns `emb_0`, `emb_1` and on. The tracks index records its path in
 An entry in which sleap-nn finds no detection gets an empty tracks table and an empty
 appearance table. [Identify individuals by appearance](../analysis/identify-individuals.md)
 uses the tables to name the animals.
+
+## Faster SLEAP inference
+
+A lower `input_scale` and a TensorRT engine each make a `sleap` run faster. The
+ONNX export of a model is the portable form that mosaic builds the engine from,
+and `runtime="onnx"` runs it through ONNX Runtime. Each of these changes what
+the model computes and is part of the `run_id`. An fp16 run, a TensorRT run and
+a run at another scale are new variants beside the checkpoint run.
+`runtime="checkpoint"`, the default, is the run to compare them with.
+
+!!! warning "The onnx and tensorrt runtimes are experimental in sleap-nn"
+
+    They rely on sleap-nn's export, which sleap-nn marks experimental. Its
+    [export guide](https://nn.sleap.ai/latest/guides/export/) describes it. Before you
+    rely on the tracks of an export, run the same media with `runtime="checkpoint"` and
+    check that the results agree for your animals.
+
+A `sleap` run whose only model is a centroid model runs and publishes a table
+of one keypoint.
+
+### Input scale
+
+`input_scale` resizes every frame before the model reads it. Unset, each model
+keeps the scale it was trained at. It is accepted for a single model. A
+top-down pair refuses it, because it would rescale the instance crops too. For
+a faster top-down pair, train the centroid model at a lower scale with
+`train-sleap`'s
+[`input_scale`](train-a-pose-model.md#train-at-a-lower-resolution). `sleap`
+reads that scale back for the stage. An export bakes its scale in, and the run
+refuses `input_scale` beside `runtime="onnx"` or `"tensorrt"`.
+
+### Export a model
+
+`export-sleap` stores a `train-sleap` model as an ONNX graph, and a top-down
+pair as one graph. It needs `sleap-nn[export]` in the SLEAP environment
+([Installation](../../installation.md#sleap)).
+
+```bash
+mosaic run -m dataset.yaml --kind export-sleap \
+    --params '{"model": ["<train-sleap run id>"], "input_height": 1080, "input_width": 1920}'
+```
+
+For a pair, give the centroid run and then the centered-instance run. An
+embedding model cannot be exported.
+
+The graph bakes in `peak_threshold` (0.2), `max_instances` (20), `input_scale`
+and the frame size it was traced at. Change any of them by exporting again.
+`input_height` and `input_width` must be the size of the media that the run
+reads. That is the media variant when `media` names one. `input_scale` is
+accepted for a single model.
+
+Run the export by its run id, or by the directory that `export-sleap` wrote.
+The directory contains `mosaic_export.json`.
+
+```bash
+mosaic track sleap -m dataset.yaml --set runtime=onnx \
+    --set 'model_paths=["<export-sleap run id>"]'
+```
+
+The run refuses an export whose settings it would not use:
+
+- a `peak_threshold` other than the export's, and a `max_instances` above its
+  cap;
+- frames of another size than the traced one, and entries whose size is not
+  recorded;
+- a directory without `mosaic_export.json`, such as one that `sleap-nn export`
+  wrote;
+- a `runtime` that does not match the model: `onnx` and `tensorrt` run exports,
+  and `checkpoint` runs `train-sleap` models.
+
+### Stride refusal
+
+With sleap-nn below 0.4.0, an export does not pad its input to the stride of
+the model. The graph resizes each frame to `int(size x scale)`. When the result
+is not a multiple of the model's `max_stride`, the keypoints are scaled along
+that axis. Both `export-sleap` and a `sleap` run of an export refuse such an
+input. The message names the model, the dimension, the scaled size and the
+stride. The run judges an export by the sleap-nn release in
+`mosaic_export.json`, the release that made the graph.
+
+- **A frame.** The scaled height and width must be multiples of the
+  `max_stride` of each model. Crop the media, for example with a
+  [`crop` variant](../media/preprocess.md), or pad it to such a size.
+- **The instance crop of a top-down pair.** The `crop_size` of the
+  centered-instance model, scaled by that model's scale, must be a multiple of
+  its `max_stride`. Padding the media does not change it. Train the
+  centered-instance model again with such a `crop_size`, set in
+  `sleap_overrides` as `data_config.preprocessing.crop_size`.
+
+`runtime="checkpoint"` runs either case as it is. From sleap-nn 0.4 an export
+pads its input, and the check does not apply.
+
+### TensorRT
+
+`runtime="tensorrt"` runs an engine. mosaic builds it from the export on the
+machine that runs it. `precision` is `fp32` or `fp16`, the precision the engine
+is built at. It needs an NVIDIA GPU and `sleap-nn[export-gpu,tensorrt]` in the
+SLEAP environment.
+
+- With sleap-nn below 0.4, install TensorRT 10. TensorRT 11 or later is refused
+  with the instruction to install a 10.x wheel.
+- `fp16` needs a card with fast fp16, and a run on another card is refused.
+  `bf16` is not available under `tensorrt`.
+- `device` is unset, `auto`, `cuda` or one CUDA index. `cpu`, `mps` and a list
+  of devices are refused.
+
+The engine is built at the first entry that predicts. Every later run with the
+same export, settings, precision, batch size, card, TensorRT version and
+sleap-nn release reuses it. It is kept in the folder that
+`MOSAIC_SLEAP_ENGINE_CACHE` names, `~/.cache/mosaic/sleap-engines` unless set.
+The folder is outside every dataset, and an engine is not part of the `run_id`.
+A run on an export from a linked dataset leaves that dataset unchanged.
+Deleting the folder makes the next run build its engines again.
+
+The builder times kernels on the card. Two builds of one engine can therefore
+differ in the last digits of the keypoints. Runs that share an engine agree. A
+run on another host, cache folder, batch size or sleap-nn release can build
+another engine and differ. The `sleap` index records `engine_key`,
+`tensorrt_version` and `gpu_name` for each entry. The row says which engine
+produced it.
 
 ## From Python
 

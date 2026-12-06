@@ -196,7 +196,7 @@ a [clone](#install-from-source).
 | Install it yourself | Used by | Tell mosaic where it is |
 | ------------------- | ------- | ----------------------- |
 | [**TRex**](https://trex.run) | `mosaic track trex` | `MOSAIC_TREX_CONDA_ENV`, or `MOSAIC_TREX_BIN` for the binary itself |
-| [**SLEAP**](https://sleap.ai) | `mosaic track sleap`, the `train-sleap` op | `MOSAIC_SLEAP_CONDA_ENV`, or `MOSAIC_SLEAP_BIN` |
+| [**SLEAP**](https://sleap.ai) | `mosaic track sleap`, the `train-sleap` and `export-sleap` ops | `MOSAIC_SLEAP_CONDA_ENV`, or `MOSAIC_SLEAP_BIN` |
 | [**Lightning Pose**](https://lightning-pose.readthedocs.io) | `mosaic track litpose`, the `train-litpose` op | `MOSAIC_LITPOSE_CONDA_ENV`, or `MOSAIC_LITPOSE_BIN` |
 | [**Ultralytics**](https://github.com/ultralytics/ultralytics) | `mosaic track ultralytics`, the `infer-pose` and `train-pose` ops | `MOSAIC_ULTRALYTICS_CONDA_ENV`, or `MOSAIC_ULTRALYTICS_BIN` for the environment's `yolo` script |
 | [**POLO**](https://github.com/mooch443/POLO) | the `infer-points` and `train-points` ops | `MOSAIC_POLO_CONDA_ENV`, or `MOSAIC_POLO_BIN` for the environment's `yolo` script |
@@ -296,13 +296,30 @@ uv tool install "sleap[nn]"
 ```
 
 This puts `sleap-convert` on `$PATH`, where mosaic finds it. `sleap-nn` itself need
-not be on `$PATH`, because mosaic runs `sleap-nn track` and `sleap-nn predict` from
-the same environment.
+not be on `$PATH`, because mosaic runs `sleap-nn predict` from the same environment
+for every inference.
 Installed into a conda environment instead, name it with
 `export MOSAIC_SLEAP_CONDA_ENV=sleap`. Such an environment needs only `sleap-nn`,
 because mosaic writes the analysis export with the `sleap-io` that it brings. Any
 other environment with only `sleap-nn`, such as a virtual environment, is named
 with `export MOSAIC_SLEAP_BIN=<env>/bin/sleap-nn`.
+
+**Add the export extras to run a model as ONNX or TensorRT.** `export-sleap`
+and `runtime="onnx"` need `sleap-nn[export]` in the same environment.
+`runtime="tensorrt"` needs `sleap-nn[export-gpu,tensorrt]` and an NVIDIA GPU:
+
+```bash
+pip install "sleap-nn[export]"
+pip install "sleap-nn[export-gpu,tensorrt]"
+```
+
+With sleap-nn below 0.4, install TensorRT 10. A TensorRT 11 or later is
+refused. A run that lacks one of these names the extra to install before it
+starts. sleap-nn marks its export experimental, and
+[Faster SLEAP inference](guides/tracking/run-a-tracker.md#faster-sleap-inference)
+says what to check before relying on it. mosaic builds a TensorRT engine at the
+first entry that predicts. It keeps the engine in the folder that
+`MOSAIC_SLEAP_ENGINE_CACHE` names, `~/.cache/mosaic/sleap-engines` unless set.
 
 **Give it an OpenCV that decodes AV1.** SLEAP reads video through OpenCV, and the
 Linux OpenCV wheel from PyPI lacks an AV1 decoder. In a conda environment, replace
@@ -557,6 +574,10 @@ digest is the image that was tested.
   pose-training weights with
   [`MOSAIC_PRETRAINED_DIR`](#stock-weights-without-network-access), and HiDRA's with
   `MOSAIC_HIDRA_MODELS_ROOT`.
+- The gpu images do not yet include `sleap-nn[export-gpu,tensorrt]`, so a `sleap` run in
+  them cannot use `runtime="tensorrt"`. In an environment that has them, an engine is
+  cached under `HOME=/tmp`, and each container then builds a separate engine. Mount a
+  folder and set `MOSAIC_SLEAP_ENGINE_CACHE` to it for the containers to share engines.
 - The images show no windows: mosaic uses `opencv-python-headless`, and `show_window`
   defaults to `False`.
 - Docker's default 64 MB `/dev/shm` is too small for PyTorch data-loader workers, and a

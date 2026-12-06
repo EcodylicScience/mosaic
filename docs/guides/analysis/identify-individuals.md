@@ -35,7 +35,7 @@ training and validation label shards.
 
 ```bash
 mosaic run -m dataset.yaml --kind prepare-embedding-data --params '{
-  "sleap_run_id": "sleap.1.6-<digest>",
+  "sleap_run_id": "sleap.1.7-<digest>",
   "train_entries": [{"group": "cage1", "sequence": "20250922"}],
   "val_entries":   [{"group": "cage1", "sequence": "20250929"}]
 }'
@@ -102,7 +102,7 @@ entry is that individual.
 
 ```bash
 mosaic run -m dataset.yaml --kind assign-identities --params '{
-  "source_tracks_run_id": "sleap.1.6-<digest>",
+  "source_tracks_run_id": "sleap.1.7-<digest>",
   "references": [
     {"identity": "A", "entry": {"group": "cage1", "sequence": "20250922"}, "id": 0},
     {"identity": "B", "entry": {"group": "cage1", "sequence": "20250922"}, "id": 1},

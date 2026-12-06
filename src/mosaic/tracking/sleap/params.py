@@ -44,7 +44,13 @@ from mosaic.tracking.sleap.version import (
     TRAIN_SLEAP_KIND,
 )
 
-__all__ = ["SLEAP_MODEL", "SleapParams", "runtime_model_kind", "runtimes_of_kind"]
+__all__ = [
+    "SLEAP_MODEL",
+    "SleapParams",
+    "refuse_input_scale_over_models",
+    "runtime_model_kind",
+    "runtimes_of_kind",
+]
 
 _MODEL_PATHS_DESCRIPTION = (
     "One trained SLEAP model directory, or two for a top-down model "
@@ -117,7 +123,7 @@ _RUNTIME_DESCRIPTION = (
     "What runs the model: checkpoint runs the train-sleap models named in "
     "model_paths, onnx runs one export-sleap export, and tensorrt runs an "
     "engine built from one, sent as --runtime. An engine is built on the "
-    "machine that runs it, before the first entry, and kept in "
+    "machine that runs it, at the first entry that predicts, and kept in "
     "MOSAIC_SLEAP_ENGINE_CACHE, else ~/.cache/mosaic/sleap-engines, for later "
     "runs. It needs a CUDA device, so cpu and mps are refused for device. "
     "An export bakes in its peak threshold, its instance cap, its input scale and "
@@ -260,16 +266,9 @@ class SleapParams(TrackerOpParams, MediaInputParams):
         """
         if not has_fields(self, "input_scale", "model_paths"):
             return self
-        if self.input_scale is not None and len(self.model_paths) > 1:
-            msg = (
-                f"input_scale={self.input_scale} is accepted for one model, and "
-                f"model_paths names {len(self.model_paths)}: it would rescale "
-                "every stage of a top-down pair, the instance crops included, and "
-                "an embedding run does not honor it. Train the centroid model at "
-                "a lower scale with train-sleap's input_scale to make a top-down "
-                "model faster."
-            )
-            raise ValueError(msg)
+        refuse_input_scale_over_models(
+            self.input_scale, len(self.model_paths), "model_paths", embedding=True
+        )
         return self
 
     @model_validator(mode="after")
@@ -378,6 +377,36 @@ _RUNTIME_KINDS: Final[dict[SleapRuntime, str]] = {
     "onnx": EXPORT_SLEAP_KIND,
     "tensorrt": EXPORT_SLEAP_KIND,
 }
+
+
+def refuse_input_scale_over_models(
+    input_scale: float | None, count: int, field: str, *, embedding: bool = False
+) -> None:
+    """Refuse an input scale over more than one model.
+
+    ``--input_scale`` overrides the trained scale of every stage, so on a
+    top-down pair it rescales the instance crops too.
+
+    Args:
+        input_scale: The scale, or ``None`` when unset.
+        count: The number of models that *field* names.
+        field: The name of the model field, for the message.
+        embedding: Whether the run also refuses the scale for an embedding model,
+            which the message then says.
+
+    Raises:
+        ValueError: A scale is set and *count* is above one.
+    """
+    if input_scale is None or count <= 1:
+        return
+    honor = ", and an embedding run does not honor it" if embedding else ""
+    msg = (
+        f"input_scale={input_scale} is accepted for one model, and {field} names "
+        f"{count}: it would rescale every stage of a top-down pair, the instance "
+        f"crops included{honor}. Train the centroid model at a lower scale with "
+        "train-sleap's input_scale to make a top-down model faster."
+    )
+    raise ValueError(msg)
 
 
 def runtime_model_kind(runtime: SleapRuntime) -> str:

@@ -49,11 +49,12 @@ from mosaic.tracking.ops.train import finalize_training, train_run_id
 from mosaic.tracking.ops.trained_models import linked_training_complete
 from mosaic.tracking.sleap import exports as sleap_exports
 from mosaic.tracking.sleap import probe as sleap_probe
+from mosaic.tracking.sleap.params import refuse_input_scale_over_models
 from mosaic.tracking.sleap.stride import (
     ScaledInput,
     config_crop_size,
     require_stride_aligned_inputs,
-    scaled_input_of_config,
+    scaled_stage_inputs,
     training_config_in,
 )
 from mosaic.tracking.sleap.version import (
@@ -173,15 +174,7 @@ class ExportSleapParams(Params):
         """
         if not has_fields(self, "input_scale", "model"):
             return self
-        if self.input_scale is not None and len(self.model) > 1:
-            msg = (
-                f"input_scale={self.input_scale} is accepted for one model, and "
-                f"model names {len(self.model)}: it would rescale every stage of a "
-                "top-down pair, the instance crops included. Train the centroid "
-                "model at a lower scale with train-sleap's input_scale to make a "
-                "top-down model faster."
-            )
-            raise ValueError(msg)
+        refuse_input_scale_over_models(self.input_scale, len(self.model), "model")
         return self
 
 
@@ -231,29 +224,14 @@ def _scaled_inputs(
     which takes the crop of its config. A model whose directory holds no config,
     or whose config declares no stride, is left to sleap-nn.
     """
-    inputs: list[ScaledInput] = []
-    for index, (reference, path) in enumerate(zip(references, resolved.paths)):
-        config = training_config_in(path)
-        if config is None:
-            continue
-        instance_stage = len(references) > 1 and index == 1
-        size = (
-            config_crop_size(config)
-            if instance_stage
-            else (params.input_height, params.input_width)
-        )
-        if size is None:
-            continue
-        scaled = scaled_input_of_config(
-            config,
-            name=reference,
-            kind="crop" if instance_stage else "frame",
-            size=size,
-            input_scale=params.input_scale,
-        )
-        if scaled is not None:
-            inputs.append(scaled)
-    return inputs
+    configs = [training_config_in(path) for path in resolved.paths]
+    instance = configs[1] if len(configs) > 1 else None
+    return scaled_stage_inputs(
+        list(zip(references, configs)),
+        frame=(params.input_height, params.input_width),
+        crop=config_crop_size(instance) if instance is not None else None,
+        input_scale=params.input_scale,
+    )
 
 
 @register_op

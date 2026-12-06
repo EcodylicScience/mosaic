@@ -589,8 +589,8 @@ def test_a_crop_that_is_not_a_multiple_of_the_stride_is_refused(
         fake,
         (_STRIDED_CENTROID, _MISALIGNED_CROP),
         rf"{_MISALIGNED_CROP}.*crop height 100.*scaled by 1\.0 is 100.*stride of 16"
-        r".*Train the centered_instance model with a crop_size.*multiple of its "
-        r"max_stride.*runtime=\"checkpoint\"",
+        r".*Train the centered_instance model with a crop_size.*scaled by the "
+        r"model's scale.*multiple of its max_stride.*runtime=\"checkpoint\"",
         input_height=576,
     )
 

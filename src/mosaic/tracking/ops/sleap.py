@@ -59,7 +59,7 @@ class SleapOp(Op[SleapParams]):
     Params = SleapParams
 
     def target(self, params: SleapParams, scope: ResolvedScope) -> str:
-        return sleap_nn_command(params)
+        return sleap_nn_command()
 
     def plan_identity(
         self,

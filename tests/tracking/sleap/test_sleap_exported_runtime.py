@@ -37,7 +37,6 @@ from mosaic.tracking.model_refs import resolve_model_set
 from mosaic.tracking.sleap.engines import ENGINE_CACHE_VARIABLE, engine_key
 from mosaic.tracking.sleap.exports import (
     EXPORT_DIRECTORY,
-    SleapExportSidecar,
     require_export_frame_size,
 )
 from mosaic.tracking.sleap.params import SleapParams
@@ -46,6 +45,7 @@ from mosaic.tracking.sleap.run import SleapError, SleapNotFoundError
 from tests.helpers import (
     FakeSleap,
     add_media_variant,
+    export_sidecar,
     finish_media_variant,
     MediaClip,
     ModelSizes,
@@ -433,19 +433,6 @@ def test_every_entry_of_the_wrong_size_is_named(
 # --- the stride of the input --------------------------------------------------
 
 
-def _sidecar(*, version: str = "0.3.5") -> SleapExportSidecar:
-    """The sidecar of a 640x480 export traced with the trained scale."""
-    return SleapExportSidecar(
-        input_height=480,
-        input_width=640,
-        input_scale=None,
-        peak_threshold=0.2,
-        max_instances=20,
-        run_id="export-sleap.0.1-aaaaaaaaaa",
-        sleap_nn_version=version,
-    )
-
-
 def _made_elsewhere(
     tmp_path: Path,
     sizes: ModelSizes,
@@ -457,7 +444,7 @@ def _made_elsewhere(
     directory = write_sleap_export(
         tmp_path / "elsewhere",
         model_type=model_type,
-        sidecar=_sidecar(version=version),
+        sidecar=export_sidecar(sleap_nn_version=version),
         trained={"": sizes},
     )
     return str(directory)
@@ -499,7 +486,7 @@ def _pair(tmp_path: Path, *, config_crop: int, exported_crop: int, stride: int) 
     directory = write_sleap_export(
         tmp_path / "pair",
         model_type="topdown",
-        sidecar=_sidecar(),
+        sidecar=export_sidecar(),
         trained={
             "centroid": ModelSizes(max_stride=16, scale=0.5),
             "centered_instance": ModelSizes(max_stride=stride, crop_size=config_crop),
@@ -521,6 +508,7 @@ def test_a_crop_that_the_stride_does_not_divide_is_refused_under_tensorrt(
     message = str(caught.value)
     assert "crop height 100 scaled by 1.0 is 100" in message
     assert "Train the centered_instance model with a crop_size" in message
+    assert "scaled by the model's scale" in message
     assert "pad the media" not in message
     _nothing_recorded(ds, fake)
     assert fake.built == []
@@ -729,15 +717,7 @@ def test_the_default_runtime_and_precision_are_a_checkpoint_at_fp32() -> None:
 
 
 def test_an_entry_without_a_recorded_frame_size_is_refused(tmp_path: Path) -> None:
-    sidecar = SleapExportSidecar(
-        input_height=480,
-        input_width=640,
-        input_scale=None,
-        peak_threshold=0.2,
-        max_instances=20,
-        run_id="export-sleap.0.1-aaaaaaaaaa",
-        sleap_nn_version="0.3.5",
-    )
+    sidecar = export_sidecar()
     item = TrackerWorkItem(
         group="", sequence="vid1", key="vid1", video_paths=(tmp_path / "vid1.mp4",)
     )

@@ -302,6 +302,7 @@ def test_copied_variables_are_written_as_given(tmp_path: Path) -> None:
         "MOSAIC_ALLOW_TOOL_CODECS": "1",
         "MOSAIC_ALLOW_TOOL_PIXEL_FORMATS": "yuv444p",
         "MOSAIC_HIDRA_MODELS_ROOT": "~/hidra",
+        "MOSAIC_SLEAP_ENGINE_CACHE": "/mnt/engines",
         "MOSAIC_PRETRAINED_DIR": "/mnt/pretrained",
         "MOSAIC_TREX_DISPLAY": ":99",
         "MOSAIC_RAW_ARRAY_LIMIT_BYTES": "1000",
@@ -320,6 +321,7 @@ def test_copied_variables_are_written_as_given(tmp_path: Path) -> None:
         "MOSAIC_ALLOW_TOOL_CODECS": "1",
         "MOSAIC_ALLOW_TOOL_PIXEL_FORMATS": "yuv444p",
         "MOSAIC_HIDRA_MODELS_ROOT": "~/hidra",
+        "MOSAIC_SLEAP_ENGINE_CACHE": "/mnt/engines",
         "MOSAIC_PRETRAINED_DIR": "/mnt/pretrained",
         "MOSAIC_TREX_DISPLAY": ":99",
     }

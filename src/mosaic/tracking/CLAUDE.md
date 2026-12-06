@@ -70,7 +70,33 @@ extraction, and mosaic's side of the external Ultralytics and POLO environments.
   follow an animal (`carries_tracklets`). A bridge
   failure goes through `publish_or_record`, and the caller still writes the index row.
 
-## The SLEAP embedding run
+## SLEAP inference
+
+- Every inference runs `sleap-nn predict` through `run_sleap_predict`
+  (`sleap/run.py`), built from one argv function, `sleap_predict_argv`: a pose
+  run, a tracked run, an embedding run, an exported model and the frame
+  adapter. No path runs `sleap-nn track`.
+- Every option whose default differs between sleap-nn releases is sent. One set
+  of params then means one computation on every release.
+  `--integral_refinement integral` is the pinned one, and changing a pinned
+  value bumps `SLEAP_VERSION`. The installed release is provenance on the run's
+  `observed` and is outside every identifier.
+- `runtime` and `precision` are hashed. `export-sleap` (`ops/export_sleap.py`)
+  stores a model as ONNX with `mosaic_export.json` (`sleap/exports.py`). The
+  sidecar records the traced size and the baked settings, which sleap-nn 0.3
+  does not. A run reads it and refuses a mismatch before it mints.
+- The TensorRT engine cache (`sleap/engines.py`) is outside every dataset,
+  under `MOSAIC_SLEAP_ENGINE_CACHE`, and the engine key is outside every
+  identifier. A run records `engine_key`, `tensorrt_version` and `gpu_name` on
+  its index row. Two builds of one key can differ, and a host reuses one engine
+  per key (`tests/tracking/sleap/test_sleap_engines.py`).
+- `sleap/stride.py` refuses an export whose scaled input is not a multiple of
+  its model's `max_stride` under sleap-nn below 0.4.0. It judges by the release
+  in the sidecar. `export-sleap` and `train-sleap` refuse 0.4.0 and later
+  (`require_sleap_nn_below`), because 0.4 changes an export and a training
+  without a switch.
+
+### The embedding run
 
 - A `sleap` model list whose last model is an embedding model is an embedding run
   (`_embedding_run_shape` in `sleap/dataset_runs.py`). It runs `sleap-nn predict`,

@@ -75,8 +75,39 @@ training then succeeds and produces a model that learned none. Annotations reach
 mosaic as COCO carry identity in each annotation's `track_id`; CVAT point exports
 carry none, so a set built from one trains the other four heads only.
 
-The `embedding` head trains a model that tells animals apart by how they look. See
-[Train an embedding model](#train-an-embedding-model).
+The `embedding` head trains a model that tells animals apart by how they look.
+See [Train an embedding model](#train-an-embedding-model).
+
+### Train at a lower resolution
+
+`train-sleap` takes `input_scale`, the factor the images are resized by before
+training. The model trains at that resolution, and `sleap` reads the scale back
+for each stage. Inference therefore runs at it too. A lower scale makes
+training and inference faster and the model less accurate. `filters` sets the
+base width of a `unet` backbone, which defaults to sleap-nn's 32. A smaller
+width is faster in the same way. A training that sets neither keeps its run id.
+
+```bash
+mosaic run -m dataset.yaml --kind train-sleap \
+    --params '{"labels": "<prepare-training-data run id>", "input_scale": 0.5, "filters": 16}'
+```
+
+- **A faster top-down model.** Train the centroid model at a lower
+  `input_scale`. `sleap`'s own `input_scale` is refused for a pair, because it
+  would rescale the crops as well.
+- **`base_model`.** A fine-tune keeps the width of its base model's weights.
+  `filters` with `base_model` is refused. Train without `base_model`, or leave
+  `filters` unset.
+- **`convnext` and `swint`.** Their width is `backbone_size`, and `filters` is
+  refused with them.
+- **`sleap_overrides`.** The keys that the two fields write,
+  `data_config.preprocessing.scale` and
+  `model_config.backbone_config.unet.filters`, are refused there once the field
+  is set. One key would have two values.
+
+An exported model keeps its scale in the graph and needs frames whose scaled
+size suits its stride.
+[Faster SLEAP inference](run-a-tracker.md#faster-sleap-inference) covers both.
 
 ## 4. Use it
 

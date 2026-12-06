@@ -3,7 +3,7 @@
 This leaf module imports only the standard library.
 Parsed JSON and YAML documents, class attributes read with ``getattr`` and a
 library's metadata mappings are typed ``object``. Their readers narrow them
-through these predicates.
+through these predicates and read a nested key through :func:`value_at`.
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ __all__ = [
     "is_object_set",
     "is_object_tuple",
     "is_str_mapping",
+    "value_at",
 ]
 
 
@@ -50,3 +51,15 @@ def is_object_tuple(value: object) -> TypeIs[tuple[object, ...]]:
 def is_object_set(value: object) -> TypeIs[AbstractSet[object]]:
     """Whether *value* is a set or a frozenset, read as a set of anything."""
     return isinstance(value, (set, frozenset))
+
+
+def value_at(document: object, *path: str) -> object:
+    """Return the value that the keys of *path* reach in nested mappings.
+
+    ``None`` when a key is absent or a step before the last is not a mapping. An
+    empty *path* returns *document*.
+    """
+    node = document
+    for key in path:
+        node = node.get(key) if is_str_mapping(node) else None
+    return node

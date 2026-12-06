@@ -34,10 +34,8 @@ from mosaic.tracking.sleap.run import (
     sleap_invocation,
 )
 from mosaic.tracking.sleap.stride import (
-    InputKind,
-    ScaledInput,
     require_stride_aligned_inputs,
-    scaled_input_of_config,
+    scaled_stage_inputs,
     training_config_in,
 )
 from mosaic.core.pipeline.toolenv import missing_output_error
@@ -266,30 +264,27 @@ def require_export_stride_alignment(
         ValueError: A scaled size is not a multiple of the stride. The message
             names the model, the dimension, the scaled size and the stride.
     """
-    frame = (sidecar.input_height, sidecar.input_width)
-    stages: tuple[tuple[str, InputKind, str, tuple[int, int] | None], ...]
-    if training_config_in(directory, "centroid") is not None:
-        stages = (
-            ("centroid", "frame", "the centroid model of the export", frame),
-            (
-                "centered_instance",
-                "crop",
-                "the centered_instance model of the export",
-                read_export_metadata(directory).crop_size,
-            ),
-        )
+    centroid = training_config_in(directory, "centroid")
+    stages: list[tuple[str, Path | None]]
+    crop: tuple[int, int] | None
+    if centroid is None:
+        stages = [("the model of the export", training_config_in(directory))]
+        crop = None
     else:
-        stages = (("", "frame", "the model of the export", frame),)
-    inputs: list[ScaledInput] = []
-    for label, kind, name, size in stages:
-        config = training_config_in(directory, label)
-        if config is None or size is None:
-            continue
-        scaled = scaled_input_of_config(
-            config, name=name, kind=kind, size=size, input_scale=sidecar.input_scale
-        )
-        if scaled is not None:
-            inputs.append(scaled)
+        stages = [
+            ("the centroid model of the export", centroid),
+            (
+                "the centered_instance model of the export",
+                training_config_in(directory, "centered_instance"),
+            ),
+        ]
+        crop = read_export_metadata(directory).crop_size
+    inputs = scaled_stage_inputs(
+        stages,
+        frame=(sidecar.input_height, sidecar.input_width),
+        crop=crop,
+        input_scale=sidecar.input_scale,
+    )
     require_stride_aligned_inputs(inputs, sleap_nn_version=sidecar.sleap_nn_version)
 
 

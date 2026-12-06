@@ -126,7 +126,7 @@ _ID_DESCRIPTION = (
 )
 
 _SOURCE_TRACKS_RUN_ID_DESCRIPTION = (
-    "The tracks variant to relabel, e.g. 'sleap.1.6-abc123def0'. Each scoped "
+    "The tracks variant to relabel, e.g. 'sleap.1.7-abc123def0'. Each scoped "
     "entry's row must record an appearance table."
 )
 

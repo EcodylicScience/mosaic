@@ -33,9 +33,8 @@ from mosaic.tracking.model_refs import (
     spec_for,
 )
 
-from mosaic.tracking.sleap.exports import SleapExportSidecar
-
 from tests.helpers import (
+    export_sidecar,
     make_dataset,
     register_trained_model,
     write_litpose_model,
@@ -480,21 +479,10 @@ def test_an_unregistered_kind_is_a_single_weights_file(tmp_path: Path) -> None:
 # --- a SLEAP export ---------------------------------------------------------
 
 
-def _sidecar(run_id: str) -> SleapExportSidecar:
-    return SleapExportSidecar(
-        input_height=480,
-        input_width=640,
-        input_scale=None,
-        peak_threshold=0.2,
-        max_instances=20,
-        run_id=run_id,
-        sleap_nn_version="0.3.5",
-    )
-
-
 def test_an_export_directory_resolves_to_its_three_files(tmp_path: Path) -> None:
     export = write_sleap_export(
-        tmp_path / "export", sidecar=_sidecar("export-sleap.0.1-aaaaaaaaaa")
+        tmp_path / "export",
+        sidecar=export_sidecar(run_id="export-sleap.0.1-aaaaaaaaaa"),
     )
 
     resolved = resolve_model_set(None, [str(export)], "export-sleap")
@@ -512,7 +500,9 @@ def test_a_pairs_model_type_is_read_from_its_key_and_not_scanned(
 ) -> None:
     """The metadata of a pair names both heads in its checkpoint paths."""
     export = write_sleap_export(
-        tmp_path / "export", model_type="topdown", sidecar=_sidecar("a-run")
+        tmp_path / "export",
+        model_type="topdown",
+        sidecar=export_sidecar(run_id="a-run"),
     )
     metadata = (export / "export_metadata.json").read_text()
     assert "centered_instance" in metadata and "centroid" in metadata
@@ -524,7 +514,9 @@ def test_a_pairs_model_type_is_read_from_its_key_and_not_scanned(
 
 def test_a_single_models_export_reads_as_its_head(tmp_path: Path) -> None:
     export = write_sleap_export(
-        tmp_path / "export", model_type="bottomup", sidecar=_sidecar("a-run")
+        tmp_path / "export",
+        model_type="bottomup",
+        sidecar=export_sidecar(run_id="a-run"),
     )
 
     assert (
@@ -534,7 +526,9 @@ def test_a_single_models_export_reads_as_its_head(tmp_path: Path) -> None:
 
 def test_a_model_type_the_kind_does_not_list_reads_as_none(tmp_path: Path) -> None:
     """The key decides alone: a value outside the kind's types is not looked for in the text."""
-    export = write_sleap_export(tmp_path / "export", sidecar=_sidecar("a-run"))
+    export = write_sleap_export(
+        tmp_path / "export", sidecar=export_sidecar(run_id="a-run")
+    )
     _ = (export / "export_metadata.json").write_text(
         json.dumps(
             {
@@ -549,7 +543,9 @@ def test_a_model_type_the_kind_does_not_list_reads_as_none(tmp_path: Path) -> No
 
 def test_a_bare_export_is_named_by_the_digest_of_its_model(tmp_path: Path) -> None:
     ds = make_dataset(tmp_path / "ds", save=False)
-    export = write_sleap_export(tmp_path / "export", sidecar=_sidecar("a-run"))
+    export = write_sleap_export(
+        tmp_path / "export", sidecar=export_sidecar(run_id="a-run")
+    )
 
     resolved = resolve_model(ds, str(export), "export-sleap")
 
@@ -567,17 +563,17 @@ def test_two_copies_of_one_graph_with_different_sidecars_are_one_model(
     first = write_sleap_export(
         tmp_path / "first",
         b"one graph",
-        sidecar=_sidecar("export-sleap.0.1-aaaaaaaaaa"),
+        sidecar=export_sidecar(run_id="export-sleap.0.1-aaaaaaaaaa"),
     )
     second = write_sleap_export(
         tmp_path / "second",
         b"one graph",
-        sidecar=_sidecar("export-sleap.0.1-bbbbbbbbbb"),
+        sidecar=export_sidecar(run_id="export-sleap.0.1-bbbbbbbbbb"),
     )
     other = write_sleap_export(
         tmp_path / "other",
         b"another graph",
-        sidecar=_sidecar("export-sleap.0.1-aaaaaaaaaa"),
+        sidecar=export_sidecar(run_id="export-sleap.0.1-aaaaaaaaaa"),
     )
 
     ids = [
@@ -591,7 +587,9 @@ def test_two_copies_of_one_graph_with_different_sidecars_are_one_model(
 
 def test_a_copy_of_an_export_directory_keeps_its_identity(tmp_path: Path) -> None:
     ds = make_dataset(tmp_path / "ds", save=False)
-    export = write_sleap_export(tmp_path / "export", sidecar=_sidecar("a-run"))
+    export = write_sleap_export(
+        tmp_path / "export", sidecar=export_sidecar(run_id="a-run")
+    )
     copy = tmp_path / "copy"
     _ = shutil.copytree(export, copy)
 

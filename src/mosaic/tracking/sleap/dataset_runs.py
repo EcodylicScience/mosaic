@@ -584,13 +584,12 @@ _EMBEDDING_DETECTION_HEADS: Final = frozenset(
 """The model types, in run order, that an embedding model may follow."""
 
 
-def sleap_nn_command(params: SleapParams) -> str:
-    """Name the sleap-nn command a run with *params* runs, as its attempt records it.
+def sleap_nn_command() -> str:
+    """Name the sleap-nn command a run runs, as its attempt records it.
 
     Provenance, never identity. Every inference, pose or embedding, runs
     ``sleap-nn predict``.
     """
-    _ = params
     return "sleap-nn predict"
 
 
@@ -1357,7 +1356,7 @@ def run_sleap(
     return run_tracker(
         ds,
         kind=SLEAP_KIND,
-        target=sleap_nn_command(params),
+        target=sleap_nn_command(),
         minted=minted,
         work_items=work_items,
         index=sleap_index(sleap_index_path(ds)),

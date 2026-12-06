@@ -25,7 +25,7 @@ tracks/
 ├── convert-trex_npz.0.2-6bb5efbf05/     hash of the conversion recipe
 │   ├── day1__trial01.parquet
 │   └── day1__trial07.parquet
-├── sleap.1.6-d490e1bd63/                a tracker run with an embedding model
+├── sleap.1.7-d490e1bd63/                a tracker run with an embedding model
 │   ├── day1__trial01.parquet
 │   ├── day1__trial07.parquet
 │   └── appearance/                      one vector per tracked detection

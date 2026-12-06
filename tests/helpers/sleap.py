@@ -397,6 +397,24 @@ class ModelSizes:
     crop_size: int | None = None
 
 
+def export_sidecar(**fields: object) -> SleapExportSidecar:
+    """The sidecar of a 640x480 export traced at the trained scale, by sleap-nn 0.3.5.
+
+    Each of *fields* replaces the field of that name.
+    """
+    values: dict[str, object] = {
+        "input_height": 480,
+        "input_width": 640,
+        "input_scale": None,
+        "peak_threshold": 0.2,
+        "max_instances": 20,
+        "run_id": "export-sleap.0.1-aaaaaaaaaa",
+        "sleap_nn_version": "0.3.5",
+        **fields,
+    }
+    return SleapExportSidecar.model_validate(values)
+
+
 def write_sleap_export(
     directory: Path,
     onnx: bytes = b"onnx",

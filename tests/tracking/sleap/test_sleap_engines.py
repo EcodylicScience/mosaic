@@ -29,11 +29,11 @@ from mosaic.tracking.sleap.engines import (
     engine_terms,
     ensure_engine,
 )
-from mosaic.tracking.sleap.exports import SleapExportSidecar
 from mosaic.tracking.sleap.probe import SleapProbeResponse
 from mosaic.tracking.sleap.run import SleapError, sleap_tensorrt_placement
 from tests.helpers import (
     FakeSleap,
+    export_sidecar,
     install_fake_sleap,
     write_engine_files,
     write_sleap_export,
@@ -56,20 +56,6 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> FakeSleap:
     return install_fake_sleap(monkeypatch)
 
 
-def _sidecar(**fields: object) -> SleapExportSidecar:
-    values: dict[str, object] = {
-        "input_height": 480,
-        "input_width": 640,
-        "input_scale": None,
-        "peak_threshold": 0.2,
-        "max_instances": 20,
-        "run_id": "export-sleap.0.1-aaaaaaaaaa",
-        "sleap_nn_version": "0.3.5",
-        **fields,
-    }
-    return SleapExportSidecar.model_validate(values)
-
-
 def _probe(**fields: object) -> SleapProbeResponse:
     values: dict[str, object] = {
         "sleap_nn_version": "0.3.5",
@@ -83,7 +69,7 @@ def _probe(**fields: object) -> SleapProbeResponse:
 def _terms(**fields: object) -> EngineTerms:
     return replace(
         engine_terms(
-            _sidecar(),
+            export_sidecar(),
             onnx_digest="0123abcd",
             precision="fp32",
             batch_size=4,
@@ -96,7 +82,7 @@ def _terms(**fields: object) -> EngineTerms:
 def _export(tmp_path: Path, name: str = "export", **fields: object) -> Path:
     """A bare export directory of a bottom-up model, with its sidecar."""
     return write_sleap_export(
-        tmp_path / name, model_type="bottomup", sidecar=_sidecar(**fields)
+        tmp_path / name, model_type="bottomup", sidecar=export_sidecar(**fields)
     )
 
 
@@ -229,7 +215,9 @@ def test_the_key_is_one_digest_of_the_terms() -> None:
 
 
 def test_the_terms_read_the_baked_settings_and_not_the_exports_provenance() -> None:
-    renamed = _sidecar(run_id="export-sleap.0.1-bbbbbbbbbb", sleap_nn_version="0.3.4")
+    renamed = export_sidecar(
+        run_id="export-sleap.0.1-bbbbbbbbbb", sleap_nn_version="0.3.4"
+    )
 
     again = engine_terms(
         renamed, onnx_digest="0123abcd", precision="fp32", batch_size=4, probe=_probe()
@@ -255,7 +243,7 @@ def test_the_build_is_handed_the_shapes_of_a_bare_export(
     tmp_path: Path, cache: Path, fake: FakeSleap
 ) -> None:
     export = write_sleap_export(
-        tmp_path / "bare", model_type="bottomup", channels=3, sidecar=_sidecar()
+        tmp_path / "bare", model_type="bottomup", channels=3, sidecar=export_sidecar()
     )
 
     engine = _ensure(export, _terms(max_batch=4))
@@ -271,7 +259,7 @@ def test_a_top_down_bundle_is_built_at_the_full_frame_profile(
     tmp_path: Path, cache: Path, fake: FakeSleap
 ) -> None:
     export = write_sleap_export(
-        tmp_path / "pair", model_type="topdown", sidecar=_sidecar()
+        tmp_path / "pair", model_type="topdown", sidecar=export_sidecar()
     )
 
     _ = _ensure(export, _terms(max_batch=2))
@@ -285,7 +273,7 @@ def test_a_centered_instance_export_with_a_crop_is_built_at_the_crop_profile(
     tmp_path: Path, cache: Path, fake: FakeSleap
 ) -> None:
     export = write_sleap_export(
-        tmp_path / "instance", model_type="centered_instance", sidecar=_sidecar()
+        tmp_path / "instance", model_type="centered_instance", sidecar=export_sidecar()
     )
     metadata = export / "export_metadata.json"
     document = json.loads(metadata.read_text(encoding="utf-8"))

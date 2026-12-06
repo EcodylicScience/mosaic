@@ -78,6 +78,7 @@ def test_the_advice_follows_the_kind_of_each_problem() -> None:
     assert "Crop or pad the media" in str(only_frame.value)
     assert "crop_size" not in str(only_frame.value)
     assert "Train the centered_instance model" in str(only_crop.value)
+    assert "scaled by the model's scale" in str(only_crop.value)
     assert "pad the media" not in str(only_crop.value)
     assert "Crop or pad the media" in str(both.value)
     assert "Train the centered_instance model" in str(both.value)
