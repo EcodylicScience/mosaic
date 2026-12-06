@@ -284,6 +284,35 @@ tables is unchanged.
   the remedy. These refusals come when the step runs, not when it is planned. The
   feature runs in threads when worker processes are asked for.
 
+## Unreleased: a failed tool's whole output, TRex pixel formats and unrouted entries
+
+No identifier and no default table moves. The media index gains two columns.
+
+- Changed: a failed external tool's error message quotes the first and last 2000
+  characters of each output stream and says how many it left out, where it kept only
+  the last 500. Both streams are kept whole in `.mosaic/runs/<execution id>.<tool>.log`
+  beside the run-log, also for an entry a run loses to a tool, a decode probe's codec
+  refusal and the Lightning Pose version probe. The `failed` and `entry_error` run-log
+  events name the file in `tool_log`, which `mosaic status`, `mosaic runs`,
+  `mosaic runs errors` and the MCP run status show. A report of a failed run quotes a
+  recorded message longer than 2000 characters by its start and its end around a line
+  that counts the omitted characters.
+- Fixed: TRex is refused an H.264 file that is not 8-bit 4:2:0 (such as `yuv444p` or a
+  10-bit format) before it starts, naming the pixel format and the H.264 media variant
+  as the remedy, instead of failing inside TRex with "Cannot generate segmentation: EOF
+  before anything was written". A tool decoder declares the pixel formats it reads per
+  codec (`ToolDecoder.pixel_formats`). `MOSAIC_ALLOW_TOOL_PIXEL_FORMATS` hands such a
+  file over for an environment that decodes in software.
+- Fixed: a tracker run (sleap, trex, litpose, ultralytics) and an inference op
+  (`infer-pose`, `infer-points`, `infer-localizer`) fail an entry alone when it requires
+  an analysis transcode it lacks, with an `entry_error` that keeps its traceback and a
+  `partial` report, and go on with the other entries. Before, the first such entry ended
+  the run. A run that loses every entry raises `AllEntriesFailed`. The media index
+  records why each row needs a transcode in `analysis_transcode_reasons` and
+  `stream_transcode_reasons`, `mosaic reprobe-media --apply` fills them for existing
+  rows, and the media inventory counts the rows needing a transcode by reason under
+  `needs_transcode:<reason>`.
+
 ## 0.28.0: run tables, Tracktor rows and carried columns, and the idTracker MATLAB and 3D workflow HDF5 formats
 
 ### The 3D workflow's HDF5
