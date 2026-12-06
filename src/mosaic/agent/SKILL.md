@@ -1031,7 +1031,10 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
   published in the source video's pixels and frames. Do not add crop offsets. A frame
   window cannot be combined with `media`.
 - A `sleap` run is silent while it predicts, so it allows each entry
-  `max(idle_timeout, 0.05 s x frames)` of silence. Raise `idle_timeout` on a slow GPU.
+  `max(idle_timeout, s_per_frame x frames)` of silence, with 0.05 s per frame on a GPU
+  and 1 s on a CPU (`device` `cpu`, or `auto` where no CUDA device is visible). The
+  timeout error names the frames, the per-frame budget, the device and `idle_timeout`.
+  Raise `idle_timeout` on a slower device.
 - `input_scale` and `runtime="tensorrt"` make a `sleap` run faster, and each
   has a refusal beside it
   (https://ecodylicscience.github.io/mosaic/guides/tracking/run-a-tracker/#faster-sleap-inference).

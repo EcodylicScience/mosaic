@@ -198,17 +198,18 @@ if _exported:
                 )
         except Exception as exc:
             _found["tensorrt_fast_fp16_error"] = f"{type(exc).__name__}: {exc}"
-    try:
-        import torch
 
-        if not torch.cuda.is_available():
-            raise RuntimeError("no CUDA device is visible")
-        _major, _minor = torch.cuda.get_device_capability()
-        _found["cuda_device"] = (
-            f"{torch.cuda.get_device_name()} (compute capability {_major}.{_minor})"
-        )
-    except Exception as exc:
-        _found["cuda_device_error"] = f"{type(exc).__name__}: {exc}"
+try:
+    import torch
+
+    if not torch.cuda.is_available():
+        raise RuntimeError("no CUDA device is visible")
+    _major, _minor = torch.cuda.get_device_capability()
+    _found["cuda_device"] = (
+        f"{torch.cuda.get_device_name()} (compute capability {_major}.{_minor})"
+    )
+except Exception as exc:
+    _found["cuda_device_error"] = f"{type(exc).__name__}: {exc}"
 
 if _labels_path:
     try:
@@ -273,10 +274,8 @@ class SleapProbeResponse(BaseModel):
             the probe was not asked for.
         cuda_device: The name and compute capability of the current CUDA device
             under the probe's environment overlay, such as ``NVIDIA RTX 2000 Ada
-            Generation (compute capability 8.9)``. Empty when none is visible or
-            the probe was not asked for the export libraries.
-        cuda_device_error: Why no CUDA device was reported, empty when one was or
-            the probe was not asked for.
+            Generation (compute capability 8.9)``. Empty when none is visible.
+        cuda_device_error: Why no CUDA device was reported, empty when one was.
     """
 
     has_sleap_nn: bool = False
@@ -332,10 +331,11 @@ def probe_sleap(
         sleap_conda_env: Run in this conda env, overriding the environment.
         sleap_bin: A SLEAP console script naming the install, overriding the
             environment.
-        exported: Also report whether ONNX, ONNX Runtime and TensorRT import and
-            which CUDA device is current, which a run that stores or runs an
-            exported model needs. Off by default, because the imports cost
-            seconds that a run of checkpoints does not need.
+        exported: Also report whether ONNX, ONNX Runtime and TensorRT import,
+            which a run that stores or runs an exported model needs. Off by
+            default, because the imports cost seconds that a run of
+            checkpoints does not need. The CUDA device is reported either way,
+            because the idle budget of a run reads it.
         env_overlay: Variables laid over the subprocess environment. A
             ``tensorrt`` run passes the ``CUDA_VISIBLE_DEVICES`` that the build
             and the run use, so the probe reports the card that will run.

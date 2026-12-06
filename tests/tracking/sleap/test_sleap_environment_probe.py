@@ -328,10 +328,10 @@ def test_the_device_is_the_one_the_overlay_selects(
     assert probe.cuda_device == "RTX Fake 3 (compute capability 8.9)"
 
 
-def test_tensorrt_and_the_device_are_not_imported_unless_the_probe_asks(
+def test_tensorrt_is_not_imported_unless_the_probe_asks(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    imports = _tensorrt_libraries(tmp_path / "stub", tensorrt=False, cuda=False)
+    imports = _tensorrt_libraries(tmp_path / "stub", tensorrt=False)
     _ = install_fake_tool_python(
         monkeypatch, SLEAP_ENV, tmp_path / "bin", imports=imports
     )
@@ -339,8 +339,35 @@ def test_tensorrt_and_the_device_are_not_imported_unless_the_probe_asks(
     probe = probe_sleap()
 
     assert probe.tensorrt_version == probe.tensorrt_import_error == ""
-    assert probe.cuda_device == probe.cuda_device_error == ""
     assert probe.tensorrt_fast_fp16 is False
+
+
+def test_the_cuda_device_is_reported_without_the_export_libraries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    imports = _tensorrt_libraries(tmp_path / "stub")
+    _ = install_fake_tool_python(
+        monkeypatch, SLEAP_ENV, tmp_path / "bin", imports=imports
+    )
+
+    probe = probe_sleap()
+
+    assert probe.cuda_device == "RTX Fake all (compute capability 8.9)"
+    assert probe.cuda_device_error == ""
+
+
+def test_a_missing_cuda_device_is_reported_without_the_export_libraries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    imports = _tensorrt_libraries(tmp_path / "stub", cuda=False)
+    _ = install_fake_tool_python(
+        monkeypatch, SLEAP_ENV, tmp_path / "bin", imports=imports
+    )
+
+    probe = probe_sleap()
+
+    assert probe.cuda_device == ""
+    assert "no CUDA device is visible" in probe.cuda_device_error
 
 
 def test_a_tensorrt_that_does_not_import_is_reported_with_its_error(

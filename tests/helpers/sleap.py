@@ -118,6 +118,7 @@ class FakeSleap:
     tensorrt_version: str = "10.9.0.34"
     cuda_device: str = "RTX Fake (compute capability 8.9)"
     engine_build_error: str = ""
+    predict_error: BaseException | None = None
     build_activity: list[Callable[[str], None] | None] = field(
         default_factory=list[Callable[[str], None] | None]
     )
@@ -142,13 +143,13 @@ class FakeSleap:
         """Count the call, and report sleap-nn at :attr:`version`.
 
         The report holds the analysis export unless :attr:`has_analysis_export`
+        is false, and the CUDA device :attr:`cuda_device` unless :attr:`has_cuda`
         is false. A probe that asks for the export libraries, with *exported*,
         also reports ONNX and ONNX Runtime, each unless :attr:`has_onnx` or
         :attr:`has_onnxruntime` is false, in which case its import error is
         reported instead, and TensorRT at :attr:`tensorrt_version` with fast fp16
-        as :attr:`fast_fp16` says, and the CUDA device :attr:`cuda_device`, unless
-        :attr:`has_tensorrt` or :attr:`has_cuda` is false. The overlay of each
-        call is kept in :attr:`probe_overlays`.
+        as :attr:`fast_fp16` says, unless :attr:`has_tensorrt` is false. The
+        overlay of each call is kept in :attr:`probe_overlays`.
         """
         self.probed += 1
         self.probed_for_export.append(exported)
@@ -158,6 +159,10 @@ class FakeSleap:
             sleap_nn_version=self.version,
             has_analysis_export=self.has_analysis_export,
         )
+        if self.has_cuda:
+            found.cuda_device = self.cuda_device
+        else:
+            found.cuda_device_error = "RuntimeError: no CUDA device is visible"
         if not exported:
             return found
         if self.has_onnx:
@@ -178,10 +183,6 @@ class FakeSleap:
             found.tensorrt_import_error = (
                 "ModuleNotFoundError: No module named 'tensorrt'"
             )
-        if self.has_cuda:
-            found.cuda_device = self.cuda_device
-        else:
-            found.cuda_device_error = "RuntimeError: no CUDA device is visible"
         return found
 
     def build_engine(
@@ -275,7 +276,8 @@ class FakeSleap:
         *save_embeddings*, to :attr:`predicted`. The settings recorded hold
         *save_embeddings* beside the other keyword arguments. An embedding run
         returns sleap-nn's report when :attr:`detects` is false, else ``None``,
-        as ``run_sleap_predict`` does.
+        as ``run_sleap_predict`` does. A run raises :attr:`predict_error` after it
+        records the call, when that is set.
         """
         settings = {"save_embeddings": save_embeddings, **kwargs}
         if save_embeddings:
@@ -289,6 +291,8 @@ class FakeSleap:
         else:
             self.tracked.append(Path(video_path))
             self.track_settings.append(settings)
+        if self.predict_error is not None:
+            raise self.predict_error
         out = Path(output_slp)
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_bytes(b"slp")

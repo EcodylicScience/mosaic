@@ -50,8 +50,11 @@ hashes its `precision`.
 A `sleap` run is silent while it predicts: sleap-nn prints nothing while it detects or
 embeds when its output is a pipe. A 54,000-frame entry was silent for about 30 minutes
 of pose inference, and an embedding run adds about 20 more.
-The run therefore allows each entry `max(idle_timeout, 0.05 s x frames)` of silence, and
-a slower GPU needs a larger `idle_timeout`.
+The run therefore allows each entry `max(idle_timeout, s x frames)` of silence, where
+`s` is 0.05 s per frame on a GPU and 1 s on a CPU. A run is on a CPU when `device` is
+`cpu`, or when `device` is unset or `auto` and no CUDA device is visible. The error that
+ends a silent run names the frames, the per-frame budget, the device and `idle_timeout`.
+A device slower than that budget needs a larger `idle_timeout`.
 
 ### Settings mosaic does not declare
 

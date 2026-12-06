@@ -33,6 +33,7 @@ from mosaic.core.pipeline.markers import (
     phase_marker_path,
 )
 from mosaic.core.pipeline.run import AllEntriesFailed
+from mosaic.core.pipeline.subprocess_util import IdleTimeoutExpired
 from mosaic.core.pipeline.tracks_identity import (
     read_variant_sidecar,
     tracks_variant_root,
@@ -41,6 +42,7 @@ from mosaic.core.pipeline.tracks_index import read_tracks_index
 from mosaic.runlog import read_entry_error_keys, run_log_dir
 from mosaic.tracking.model_refs import resolve_model_set
 from mosaic.tracking.sleap.dataset_runs import sleap_index_path, sleap_run_root
+from mosaic.tracking.sleap.idle_budget import SleapIdleTimeoutExpired
 from mosaic.tracking.sleap.params import SleapParams
 from mosaic.tracking.sleap.run import SleapTrackerArgs
 
@@ -801,6 +803,44 @@ def test_an_embedding_entry_without_a_frame_count_waits_an_hour(
 
     assert sleap.predict_settings[0]["idle_timeout"] == 3600
     assert claimed == [3600] * 3
+
+
+def test_a_cpu_entry_waits_a_second_per_frame(
+    ds: Dataset, model: Path, sleap: FakeSleap, claimed: list[float]
+) -> None:
+    """The 100 frames of the stub video earn 100 s on a CPU, over an idle limit of 1 s."""
+    params = SleapParams(model_paths=[str(model)], idle_timeout=1, device="cpu")
+
+    _ = dr.run_sleap(ds, params)
+
+    assert sleap.track_settings[0]["idle_timeout"] == pytest.approx(100.0)
+    assert claimed == [pytest.approx(100.0)] * 2
+
+
+def test_an_open_device_without_a_cuda_device_waits_a_second_per_frame(
+    ds: Dataset, model: Path, sleap: FakeSleap, claimed: list[float]
+) -> None:
+    sleap.has_cuda = False
+
+    _ = dr.run_sleap(ds, SleapParams(model_paths=[str(model)], idle_timeout=1))
+
+    assert sleap.track_settings[0]["idle_timeout"] == pytest.approx(100.0)
+
+
+def test_an_idle_timeout_of_a_cpu_entry_names_its_budget(
+    ds: Dataset, model: Path, sleap: FakeSleap
+) -> None:
+    sleap.predict_error = IdleTimeoutExpired(["sleap-nn", "track"], 100.0)
+    params = SleapParams(model_paths=[str(model)], idle_timeout=1, device="cpu")
+
+    with pytest.raises(SleapIdleTimeoutExpired) as raised:
+        _ = dr.run_sleap(ds, params)
+
+    message = str(raised.value)
+    assert "100 frames" in message
+    assert "1.0 s per frame" in message
+    assert "device cpu" in message
+    assert "idle_timeout 1.0" in message
 
 
 def test_an_idle_limit_above_the_frame_allowance_is_kept(

@@ -36,7 +36,7 @@ An entry in which sleap-nn finds nothing to embed is an empty entry. Its
 ``.slp``, nothing is exported or read back, and an empty tracks table and an
 empty appearance table are published. sleap-nn prints nothing while it predicts
 or embeds, so each entry waits for silence in proportion to its frames
-(:func:`_entry_idle_limit`).
+(:func:`_entry_idle_budget`).
 """
 
 from __future__ import annotations
@@ -127,6 +127,7 @@ from mosaic.tracking.sleap.params import (
     runtimes_of_kind,
 )
 from mosaic.tracking.sleap import probe as sleap_probe
+from mosaic.tracking.sleap.idle_budget import IdleBudget, entry_idle_budget
 from mosaic.tracking.sleap.version import (
     EXPORT_SLEAP_KIND,
     SLEAP_KIND,
@@ -879,35 +880,29 @@ class _EmbeddingRun:
     dim: int
 
 
-IDLE_SECONDS_PER_FRAME: Final = 0.05
-"""How long an entry may stay silent per frame, about twice the measured time per
-frame of the embedding stage and 1.6 times that of pose inference."""
-
-IDLE_UNKNOWN_LENGTH_SECONDS: Final = 3600.0
-"""How long an entry of unknown length may stay silent."""
-
-
-def _entry_idle_limit(params: SleapParams, axis: EntryAxis) -> float:
+def _entry_idle_budget(
+    params: SleapParams, axis: EntryAxis, probe: sleap_probe.SleapProbeResponse
+) -> IdleBudget:
     """Return how long one entry's SLEAP calls may run without output.
 
     sleap-nn prints nothing while it predicts or embeds when its output is a
-    pipe. A run therefore allows :data:`IDLE_SECONDS_PER_FRAME` per frame when
-    that exceeds ``params.idle_timeout``. The frames are the analyzed range under
-    ``analysis_range``, and otherwise the entry's
-    :attr:`~mosaic.core.pipeline.placement.EntryAxis.media_frames`. An entry of
-    unknown length allows :data:`IDLE_UNKNOWN_LENGTH_SECONDS`.
-
-    Returns:
-        The idle limit in seconds.
+    pipe. A run therefore allows each frame the time that its device needs when
+    that exceeds ``params.idle_timeout`` (:mod:`~mosaic.tracking.sleap.idle_budget`).
+    The frames are the analyzed range under ``analysis_range``, and otherwise the
+    entry's :attr:`~mosaic.core.pipeline.placement.EntryAxis.media_frames`. The
+    probe says whether a device left to sleap-nn is a CUDA device.
     """
     if params.analysis_range is not None:
         first, last = params.analysis_range
         frames: int | None = last - first + 1
     else:
         frames = axis.media_frames
-    if frames is None:
-        return max(params.idle_timeout, IDLE_UNKNOWN_LENGTH_SECONDS)
-    return max(params.idle_timeout, IDLE_SECONDS_PER_FRAME * frames)
+    return entry_idle_budget(
+        idle_timeout=params.idle_timeout,
+        frames=frames,
+        device=params.device,
+        cuda_visible=bool(probe.cuda_device),
+    )
 
 
 def _write_no_detections(
@@ -1124,7 +1119,8 @@ def run_sleap(
         readback_path = work_dir / f"{item.key}.embeddings.npz"
         no_detections_path = work_dir / f"{item.key}.no-detections.json"
         axis = item.entry_axis(windowed=bool(params.frame_window))
-        idle = _entry_idle_limit(params, axis)
+        budget = _entry_idle_budget(params, axis, probe)
+        idle = budget.limit
 
         # A .slp alone appears as inference proceeds; the .h5 only after the
         # export finished, so requiring both is what distinguishes a finished
@@ -1171,28 +1167,29 @@ def run_sleap(
                 decode_probe=decode_probe,
                 cancel_check=seq_ctx.cancel_token.is_cancelled,
             )
-            nothing_to_embed = run_sleap_predict(
-                tool_input,
-                slp_path,
-                model_paths=predicted_models,
-                tracker=tracker,
-                save_embeddings=embedding is not None,
-                max_instances=params.max_instances,
-                peak_threshold=params.peak_threshold,
-                batch_size=params.batch_size,
-                frames=frames_arg,
-                input_scale=params.input_scale,
-                runtime=params.runtime,
-                device=params.device,
-                extra_settings=params.sleap_extra_settings,
-                env_overlay=env_overlay,
-                idle_timeout=idle,
-                max_runtime=params.max_runtime,
-                sleap_conda_env=sleap_conda_env,
-                sleap_bin=sleap_bin,
-                cancel_check=seq_ctx.cancel_token.is_cancelled,
-                on_activity=on_activity,
-            )
+            with budget.explaining_expiry():
+                nothing_to_embed = run_sleap_predict(
+                    tool_input,
+                    slp_path,
+                    model_paths=predicted_models,
+                    tracker=tracker,
+                    save_embeddings=embedding is not None,
+                    max_instances=params.max_instances,
+                    peak_threshold=params.peak_threshold,
+                    batch_size=params.batch_size,
+                    frames=frames_arg,
+                    input_scale=params.input_scale,
+                    runtime=params.runtime,
+                    device=params.device,
+                    extra_settings=params.sleap_extra_settings,
+                    env_overlay=env_overlay,
+                    idle_timeout=idle,
+                    max_runtime=params.max_runtime,
+                    sleap_conda_env=sleap_conda_env,
+                    sleap_bin=sleap_bin,
+                    cancel_check=seq_ctx.cancel_token.is_cancelled,
+                    on_activity=on_activity,
+                )
             if nothing_to_embed is None:
                 slp_out = slp_path
             else:
@@ -1230,16 +1227,17 @@ def run_sleap(
         # existence of its output rather than on a completion marker.
         if not no_detections and (recomputed or not h5_path.exists()):
             export_claim = claim(seq_ctx, work_dir, "track", idle)
-            _ = run_sleap_analysis_export(
-                slp_out,
-                h5_path,
-                idle_timeout=idle,
-                max_runtime=params.max_runtime,
-                sleap_conda_env=sleap_conda_env,
-                sleap_bin=sleap_bin,
-                cancel_check=seq_ctx.cancel_token.is_cancelled,
-                on_activity=phase_activity(seq_ctx, work_dir, export_claim, idle),
-            )
+            with budget.explaining_expiry():
+                _ = run_sleap_analysis_export(
+                    slp_out,
+                    h5_path,
+                    idle_timeout=idle,
+                    max_runtime=params.max_runtime,
+                    sleap_conda_env=sleap_conda_env,
+                    sleap_bin=sleap_bin,
+                    cancel_check=seq_ctx.cancel_token.is_cancelled,
+                    on_activity=phase_activity(seq_ctx, work_dir, export_claim, idle),
+                )
 
         # The readback of an embedding run's vectors is ensured on the same
         # rule as the export, and publishes through its own ``.partial`` file.
