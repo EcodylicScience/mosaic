@@ -220,7 +220,7 @@ def add_source(
             help=(
                 "Tracks/labels only: regex searched in the file's path relative "
                 "to the source, with '/' separators; its capture groups, joined "
-                "by '__', are the group. Excludes --group-pattern and "
+                "by '_', are the group. Excludes --group-pattern and "
                 "--group-from."
             ),
         ),

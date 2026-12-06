@@ -333,10 +333,10 @@ def test_a_batch_naming_a_colliding_entry_is_refused_before_any_table_moves(
     tmp_path: Path,
 ) -> None:
     ds = make_dataset(tmp_path / "ds")
-    _ = _commit(TableCommitter(ds, overwrite=False), [_staged(ds, "x", 0, "a__b")])
+    _ = _commit(TableCommitter(ds, overwrite=False), [_staged(ds, "a__x", 0)])
     fresh, repeated = _staged(ds, "fresh", 1), _staged(ds, "fresh", 3)
-    # Joined with its group, this entry names the key of ("a__b", "x").
-    colliding = _staged(ds, "b__x", 2, "a")
+    # Joined with its group, this entry names the key of ("", "a__x").
+    colliding = _staged(ds, "x", 2, "a")
     committer = TableCommitter(ds, overwrite=False)
     _ = committer.add([fresh, repeated])
     _ = committer.add([colliding])
@@ -347,4 +347,4 @@ def test_a_batch_naming_a_colliding_entry_is_refused_before_any_table_moves(
     held = [fresh.staged, repeated.staged, colliding.staged]
     assert all(path.exists() for path in held)
     assert not fresh.row.out_path.exists()
-    assert _sequences(ds) == ["x"]
+    assert _sequences(ds) == ["a__x"]

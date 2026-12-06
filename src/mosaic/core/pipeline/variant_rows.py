@@ -18,6 +18,7 @@ from mosaic.core.entry import (
     make_entry_key,
     parse_entry_key,
     validate_entry_name,
+    validate_group_name,
 )
 from mosaic.core.helpers import text_cell
 from mosaic.core.pipeline.op_identity import OpRunId, parse_op_run_id
@@ -59,7 +60,7 @@ def validated_entries(pairs: Iterable[tuple[object, object]]) -> list[Entry]:
     """
     return [
         (
-            validate_entry_name(text_cell(group), "group"),
+            validate_group_name(text_cell(group)),
             validate_entry_name(text_cell(sequence), "sequence"),
         )
         for group, sequence in pairs

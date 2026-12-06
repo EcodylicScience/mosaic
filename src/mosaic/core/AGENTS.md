@@ -58,6 +58,12 @@ importing `mosaic.tracking` registers neither.
 - **An entry name is one path component.** `validate_entry_name` (`core/entry.py`)
   refuses `/`, `\` and NUL at write boundaries and on no read path
   (`tests/core/pipeline/test_tracks_index.py`).
+- **A group never holds `__` or ends in `_`**, which would run into the separator
+  `parse_entry_key` splits a key at. `validate_group_name` refuses it at the write
+  boundaries that name a group (the raw scan, the tracks and labels index writers, a
+  promotion, a converter's entry), and a `group_path_pattern` with several captures
+  joins them with `_`
+  (`tests/core/test_entry_tokens.py`, `tests/core/test_scan_sources.py`).
 
 ## Dataset roots
 

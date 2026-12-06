@@ -23,8 +23,10 @@ from mosaic.core.entry import (
     entry_key_collision,
     entry_token,
     parse_entry_tokens,
+    validate_entry_name,
+    validate_group_name,
 )
-from mosaic.core.helpers import is_nameless_entry, make_entry_key
+from mosaic.core.helpers import is_nameless_entry, make_entry_key, parse_entry_key
 from mosaic.core.pipeline import entry_keys
 from mosaic.core.pipeline.index_lock import index_lock
 from mosaic.core.pipeline.tracks_index import read_tracks_index, tracks_index_path
@@ -35,6 +37,53 @@ from tests.helpers import (
     track_table,
     write_media_index,
 )
+
+
+@pytest.mark.parametrize("group", ["N10_wtA", "_lead", "a-b", "a b", "a%2Fb"])
+@pytest.mark.parametrize("sequence", ["trial1", "day1__trial1", "a b"])
+def test_a_key_reads_back_the_group_and_sequence_it_was_built_from(
+    group: str, sequence: str
+) -> None:
+    assert parse_entry_key(make_entry_key(group, sequence)) == (group, sequence)
+
+
+def test_a_group_holding_a_double_underscore_is_refused_naming_the_rule() -> None:
+    with pytest.raises(
+        ValueError, match="group 'N10__wtA' may not contain '__'"
+    ) as raised:
+        _ = validate_group_name("N10__wtA")
+
+    assert "separates a group from its sequence" in str(raised.value)
+
+
+@pytest.mark.parametrize("group", ["wt_", "a_", "N10_wtA_"])
+def test_a_group_ending_in_an_underscore_is_refused_naming_the_rule(
+    group: str,
+) -> None:
+    with pytest.raises(ValueError, match="may not contain '__' or end in '_'"):
+        _ = validate_group_name(group)
+
+
+def test_the_advice_for_a_group_joins_levels_with_one_underscore() -> None:
+    with pytest.raises(ValueError, match="Join the levels with '_' instead") as raised:
+        _ = validate_group_name("N10/wtA")
+
+    assert "'__'" not in str(raised.value)
+
+
+def test_the_advice_for_a_sequence_joins_levels_with_a_double_underscore() -> None:
+    with pytest.raises(ValueError, match="Join the levels with '__' instead"):
+        _ = validate_entry_name("day1/trial1", "sequence")
+
+
+def test_a_group_name_is_returned_unchanged() -> None:
+    assert validate_group_name("N10_wtA") == "N10_wtA"
+
+
+def test_a_group_name_is_checked_as_an_entry_name_too() -> None:
+    with pytest.raises(ValueError, match="group may not contain a forward slash"):
+        _ = validate_group_name("a/b")
+
 
 _CASES: list[tuple[list[str], list[tuple[str, str]]]] = [
     (["g:seq"], [("g", "seq")]),

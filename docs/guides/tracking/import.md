@@ -149,7 +149,8 @@ same source searches the sequence that the path named, and
 `--group-path-pattern` applies as it does without a sequence pattern. Give it
 several capture groups to name the group from several folders:
 `--group-path-pattern '^([^/]+)/([^/]+)/'` makes `N10/wtA/...` the group
-`N10__wtA`.
+`N10_wtA`. A group may not hold `__` or end in `_`, so a scan stops at a folder named
+with one, naming the group, and indexes nothing.
 
 - **A file the pattern misses is not indexed.** The scan reports one
   `sequence_path_pattern_missed` finding for the source, with the number of

@@ -6032,9 +6032,9 @@ class Dataset:
         # display_name column is additive and lets a listing show both.
         #
         # parse_hierarchy still reads the **token**. validate_entry_name's error
-        # text steers users to encode hierarchy there with "__", and a factor
-        # parsed out of a freely-relabelled string would change meaning the
-        # moment someone renamed a sequence for readability.
+        # text steers users to encode a sequence's hierarchy there with "__",
+        # and a factor parsed out of a freely-relabelled string would change
+        # meaning the moment someone renamed a sequence for readability.
         labels = self.display_names()
         df["display_name"] = [
             labels.get((str(group), str(sequence)), str(sequence))

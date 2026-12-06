@@ -35,7 +35,11 @@ from typing import TYPE_CHECKING, Final
 
 import pandas as pd
 
-from mosaic.core.entry import EntryKeyCollisionError, validate_entry_name
+from mosaic.core.entry import (
+    EntryKeyCollisionError,
+    validate_entry_name,
+    validate_group_name,
+)
 from mosaic.core.helpers import entry_directory, make_entry_key
 from mosaic.core.pipeline.entry_keys import key_collision_at_write
 from mosaic.core.pipeline.index_csv import index_records
@@ -188,7 +192,7 @@ def promote_correction(
     """
     from mosaic.core.pipeline.tracks_raw_index import TracksRawIndexScope
 
-    group = validate_entry_name(group, "group")
+    group = validate_group_name(group)
     sequence = validate_entry_name(sequence, "sequence")
     # Refused before any file is copied. A dry run reports it as blocked, and
     # *force* does not lift it.

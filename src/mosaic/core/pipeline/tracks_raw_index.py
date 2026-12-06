@@ -71,7 +71,7 @@ import pandas as pd
 
 from mosaic.core.pipeline.composition import SourceMember
 
-from mosaic.core.entry import validate_entry_name
+from mosaic.core.entry import validate_entry_name, validate_group_name
 from mosaic.core.helpers import make_entry_key
 from mosaic.core.narrowing import is_object_list, is_str_mapping
 from mosaic.core.pipeline._utils import atomic_write
@@ -810,7 +810,7 @@ def group_for_path(
 
     * *group_from_path*, when given, names the group and never misses.
     * *path_re*, when given, searches the path of *path* below *path_root*. The
-      group is its capture groups that matched something, joined with ``__`` in
+      group is its capture groups that matched something, joined with ``_`` in
       order, so a group can name several folders.
     * Under *multi_sequences_per_file*, the group is the file's stem or its
       parent folder's name per *group_from*, or empty, and *group_re* does not
@@ -829,7 +829,7 @@ def group_for_path(
         found = path_re.search(_path_below(path_root, path))
         if found is None:
             return None
-        return "__".join(capture for capture in found.groups() if capture)
+        return "_".join(capture for capture in found.groups() if capture)
     if multi_sequences_per_file:
         if group_from == "filename":
             return path.stem
@@ -958,7 +958,7 @@ def build_tracks_raw_row(
     the row's ``companions`` cell.
     """
     return {
-        "group": validate_entry_name(group, "group"),
+        "group": validate_group_name(group),
         "sequence": validate_entry_name(sequence, "sequence"),
         "abs_path": to_store_path(path),
         "src_format": src_format,

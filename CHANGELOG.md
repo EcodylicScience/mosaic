@@ -494,11 +494,13 @@ declaration of `convert-tracks` changes from `scope_takes: "none"` to `"any"`.
   repeated (frame, id) row was refused, so clips numbered from zero that share no row
   (for example frames 0, 2, 4 and 1, 3, 5) merged onto one axis.
 - Added: a tracks or labels source's `--group-path-pattern` with several capture
-  groups names the group from all of them, joined by `__` (for example `N10__wtA` from
-  two folders). A manifest with such a pattern is written at version 8, which an older
-  mosaic refuses to open. A manifest below version 8 with such a pattern took the
-  first capture alone as the group, so it is refused until its extra groups are
-  non-capturing, `(?:...)`, or its `manifest_version` is 8.
+  groups names the group from all of them, joined by `_` (for example `N10_wtA` from
+  two folders). A group that holds `__` or ends in `_` is refused where it is named
+  (a scan, an index write, a promotion, a converter's entry). A manifest with such a
+  pattern is written at version 8, which an older mosaic refuses to open. A manifest
+  below version 8 with such a pattern took the first capture alone as the group, so it
+  is refused until its extra groups are non-capturing, `(?:...)`, or its
+  `manifest_version` is 8.
 - Fixed: the Tracktor converters (`tracktor_corrected_tsv`, `tracktor_raw_csv`,
   version `0.2`) write `frame` as the release's frame minus 1, the video's frame index
   counted from 0, where it was the release's own number, one ahead of its video. The

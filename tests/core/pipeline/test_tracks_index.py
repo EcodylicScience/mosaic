@@ -2283,12 +2283,12 @@ def test_a_batch_replaces_the_row_an_earlier_write_made_for_an_entry(
 
 def test_a_batch_with_a_colliding_entry_writes_none_of_it(tmp_path: Path) -> None:
     ds = _dataset(tmp_path)
-    write_tracks_rows(ds, [_draft(ds, "x", group="a__b")])
+    write_tracks_rows(ds, [_draft(ds, "a__x")])
 
     with pytest.raises(EntryKeyCollisionError):
-        write_tracks_rows(ds, [_draft(ds, "fresh"), _draft(ds, "b__x", group="a")])
+        write_tracks_rows(ds, [_draft(ds, "fresh"), _draft(ds, "x", group="a")])
 
-    assert list(read_tracks_index(ds)["sequence"]) == ["x"]
+    assert list(read_tracks_index(ds)["sequence"]) == ["a__x"]
 
 
 def test_an_empty_batch_creates_no_index(tmp_path: Path) -> None:

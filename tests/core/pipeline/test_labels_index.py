@@ -488,14 +488,14 @@ def test_a_batch_of_label_drafts_with_a_colliding_entry_writes_none_of_it(
     tmp_path: Path,
 ) -> None:
     ds = make_dataset(tmp_path / "ds", save=False, ensure_roots=False)
-    write_labels_rows(ds, [_labels_draft(ds, "x", group="a__b")])
+    write_labels_rows(ds, [_labels_draft(ds, "a__x")])
 
     with pytest.raises(EntryKeyCollisionError):
         write_labels_rows(
-            ds, [_labels_draft(ds, "fresh"), _labels_draft(ds, "b__x", group="a")]
+            ds, [_labels_draft(ds, "fresh"), _labels_draft(ds, "x", group="a")]
         )
 
-    assert list(read_labels_index(ds, "behavior")["sequence"]) == ["x"]
+    assert list(read_labels_index(ds, "behavior")["sequence"]) == ["a__x"]
 
 
 def test_a_batch_of_label_drafts_of_two_kinds_is_refused_and_writes_none_of_it(

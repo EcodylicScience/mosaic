@@ -35,6 +35,7 @@ __all__ = [
     "parse_entry_tokens",
     "to_safe_name",
     "validate_entry_name",
+    "validate_group_name",
 ]
 
 
@@ -118,13 +119,49 @@ def validate_entry_name(value: str, field: str) -> str:
     """
     for char, name in _ENTRY_NAME_FORBIDDEN:
         if char in value:
+            advice = (
+                "Join the levels with '_' instead."
+                if field == "group"
+                else "Join the levels with '__' instead, which parse_hierarchy "
+                "reads by default. A joined sequence in the empty group must not "
+                "spell another entry's group and sequence, which share its key."
+            )
             raise ValueError(
                 f"{field} may not contain a {name}: {value!r}. An entry name has "
-                "to be usable as a single path component. Join the levels with "
-                "'__' instead, which parse_hierarchy reads by default. A joined "
-                "sequence in the empty group must not spell another entry's "
-                "group and sequence, which share its key."
+                f"to be usable as a single path component. {advice}"
             )
+    return value
+
+
+def validate_group_name(value: str) -> str:
+    """Reject a group that is not one path component or that breaks its key.
+
+    A group is the level of a key before its first ``__``
+    (:func:`parse_entry_key`). A group that holds ``__`` would read back as a
+    shorter group and a longer sequence, and a group that ends in ``_`` would
+    run into the separator (``wt_`` and ``b`` key as ``wt___b``, which reads
+    back as ``wt`` and ``_b``). A group named from several folders joins them
+    with ``_``. A sequence may hold ``__``, which ``parse_hierarchy`` reads as
+    further levels.
+
+    Enforced at the write boundaries, as :func:`validate_entry_name` is, and on
+    no read path.
+
+    Returns *value* unchanged, so it can wrap an assignment.
+
+    Raises:
+        ValueError: naming the group and the rule, or the character
+            :func:`validate_entry_name` refuses.
+    """
+    _ = validate_entry_name(value, "group")
+    if "__" in value or value.endswith("_"):
+        raise ValueError(
+            f"group {value!r} may not contain '__' or end in '_', which would "
+            "run into the '__' that separates a group from its sequence in an "
+            "entry key. Name a group from several folders with a single '_' "
+            "between them, and rename a folder or a group that holds '__' or "
+            "ends in '_'."
+        )
     return value
 
 
@@ -165,10 +202,11 @@ def parse_entry_key(key: str) -> tuple[str, str]:
     control plane creates has ``group=""``. A key written before collisions were
     refused may belong to ``("", "a__b")`` and parses as ``("a", "b")``.
 
-    The key is split on the first ``__``, as it was built. The group is one level,
-    and a sequence containing ``__`` (which ``parse_hierarchy`` reads as further
-    levels) keeps it. Both halves are percent-decoded, and a name that needed
-    encoding round-trips.
+    The key is split on the first ``__``, as it was built. The group never holds
+    ``__`` or ends in ``_`` (:func:`validate_group_name`), and a sequence
+    containing ``__`` (which ``parse_hierarchy`` reads as further levels) keeps
+    it. Both halves are percent-decoded, and a name that needed encoding
+    round-trips.
     """
     safe_group, separator, safe_sequence = key.partition("__")
     if not separator:

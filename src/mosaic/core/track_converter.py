@@ -50,7 +50,7 @@ from typing import Annotated, Any, ClassVar, Final, Generic, TypeVar, final, ove
 import pandas as pd
 from pydantic import Field
 
-from mosaic.core.entry import validate_entry_name
+from mosaic.core.entry import validate_entry_name, validate_group_name
 from mosaic.core.params import (
     HASH_EXCLUDE,
     Declared,
@@ -152,7 +152,7 @@ class EntryHints:
     time_offset: float | None = None
 
     def __post_init__(self) -> None:
-        _ = validate_entry_name(self.group, "group")
+        _ = validate_group_name(self.group)
         _ = validate_entry_name(self.sequence, "sequence")
         if self.fps is not None and not (math.isfinite(self.fps) and self.fps > 0):
             msg = (

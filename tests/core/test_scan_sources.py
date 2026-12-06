@@ -17,6 +17,7 @@ from typing import Literal
 import pytest
 
 from mosaic.core.dataset import Dataset, new_dataset_manifest
+from mosaic.core.entry import make_entry_key, parse_entry_key
 from mosaic.core.manifest import (
     LabelsScanSource,
     MediaScanSource,
@@ -1152,7 +1153,7 @@ class TestSourcesOverOneFolder:
 
 
 class TestAGroupNamedFromSeveralFolders:
-    """A ``group_path_pattern`` with several captures joins them with ``__``."""
+    """A ``group_path_pattern`` with several captures joins them with ``_``."""
 
     def test_identically_named_files_index_one_entry_per_recording(
         self, tmp_path: Path
@@ -1182,10 +1183,15 @@ class TestAGroupNamedFromSeveralFolders:
             for row in dataset.read_tracks_raw_index()
         )
         assert named == [
-            ("N10__wtA", "day1__trial1_5mm"),
-            ("N10__wtB", "day1__trial1_5mm"),
-            ("N11__wtA", "day2__trial1_5mm"),
+            ("N10_wtA", "day1__trial1_5mm"),
+            ("N10_wtB", "day1__trial1_5mm"),
+            ("N11_wtA", "day2__trial1_5mm"),
         ]
+        for group, sequence in named:
+            assert parse_entry_key(make_entry_key(group, sequence)) == (
+                group,
+                sequence,
+            )
 
     def test_a_capture_that_names_nothing_is_left_out_of_the_group(
         self, tmp_path: Path
@@ -1209,7 +1215,54 @@ class TestAGroupNamedFromSeveralFolders:
         _ = dataset.scan_tracks()
 
         groups = sorted(str(row["group"]) for row in dataset.read_tracks_raw_index())
-        assert groups == ["N10__wtA", "N11"]
+        assert groups == ["N10_wtA", "N11"]
+
+    def test_a_capture_holding_a_double_underscore_is_refused(
+        self, tmp_path: Path
+    ) -> None:
+        dataset = make_dataset(tmp_path)
+        base = tmp_path / "raw"
+        touch_files(base / "N10__x" / "wtA" / "a.csv")
+        dataset.add_scan_source(
+            TracksScanSource(
+                id="idt",
+                path=str(base),
+                patterns=("*.csv",),
+                src_format="calms21_npy",
+                group_path_pattern=r"^([^/]+)/([^/]+)/",
+            )
+        )
+
+        with pytest.raises(
+            ValueError, match=r"group 'N10__x_wtA' may not contain '__'"
+        ):
+            _ = dataset.scan_tracks()
+
+        assert not (dataset.get_root("tracks_raw") / "index.csv").exists()
+
+    @pytest.mark.parametrize("folder", ["a_", "wt_"])
+    def test_a_group_ending_in_an_underscore_is_refused(
+        self, tmp_path: Path, folder: str
+    ) -> None:
+        dataset = make_dataset(tmp_path)
+        base = tmp_path / "raw"
+        touch_files(base / folder / "a.csv")
+        dataset.add_scan_source(
+            TracksScanSource(
+                id="idt",
+                path=str(base),
+                patterns=("*.csv",),
+                src_format="calms21_npy",
+                group_path_pattern=r"^([^/]+)/",
+            )
+        )
+
+        with pytest.raises(
+            ValueError, match=rf"group '{folder}' may not .* end in '_'"
+        ):
+            _ = dataset.scan_tracks()
+
+        assert not (dataset.get_root("tracks_raw") / "index.csv").exists()
 
 
 class TestASequenceNamedFromThePath:

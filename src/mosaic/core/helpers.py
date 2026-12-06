@@ -1101,7 +1101,9 @@ def parse_hierarchy(
     Parameters
     ----------
     group : str
-        The group name (may be compound, e.g. "experiment_A__arena_1")
+        The group name. A group written now is one level, as
+        :func:`~mosaic.core.entry.validate_group_name` refuses ``__``; an older
+        group may be compound, e.g. "experiment_A__arena_1"
     sequence : str
         The sequence name (may be compound, e.g. "day_015__hour_14")
     level_names : list[str]

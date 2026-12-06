@@ -248,9 +248,11 @@ A dataset is a directory with `dataset.yaml` and named roots
   group pattern misses is not indexed: the finding gives the `count` and a `sample` of
   paths, so fix the pattern and scan again. `--group-pattern` searches the file stem;
   `--group-path-pattern` searches the path below the source, for a group that is a
-  folder, or several: its capture groups are joined by `__`. `--sequence-path-pattern`
-  does the same for the sequence, when every recording has one file name and its
-  folders tell them apart: its capture groups, joined by `__`, are the sequence.
+  folder, or several: its capture groups are joined by `_`. A group may not hold `__`
+  (the entry key's separator) or end in `_`, and a scan stops at a folder name that
+  does, indexing nothing. `--sequence-path-pattern` does the same for the sequence,
+  when every recording has one file name and its folders tell them apart: its
+  capture groups, joined by `__`, are the sequence.
   Anchor it with `^` and `$`. A file it misses is not indexed and is reported as
   `sequence_path_pattern_missed` (or `..._unmatched`). It is refused beside
   `--multi-sequences-per-file` and for a format that merges files into a sequence.

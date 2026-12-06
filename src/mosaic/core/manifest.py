@@ -158,7 +158,7 @@ Only a dataset with a source that declares it writes 7
 (:func:`written_manifest_version`).
 
 8 let a ``group_path_pattern`` with several capture groups name the group from
-all of them, joined by ``__``. Older code reads the same field and takes the
+all of them, joined by ``_``. Older code reads the same field and takes the
 first capture alone, so it would name every group differently. Only a dataset
 with a source whose group pattern has more than one capture group writes 8.
 """
@@ -638,7 +638,7 @@ class RawScanSource(ScanSource):
             multi-sequence files only.
         group_path_pattern: Regex searched in the file's path relative to
             *path*, with ``/`` separators, whose capture groups, joined by
-            ``__`` in order, are the group. It reaches folders, which the stem
+            ``_`` in order, are the group. It reaches folders, which the stem
             does not.
         sequence_path_pattern: Regex searched in the file's path relative to
             *path*, with ``/`` separators, whose capture groups, joined by
@@ -1494,7 +1494,7 @@ def _refuse_unnamed_extra_captures(manifest: DatasetManifest, declared: int) -> 
             f"source {source.id!r} declares group_path_pattern "
             f"{source.group_path_pattern!r} with several capture groups at "
             f"manifest version {declared}. Before version 8 only the first "
-            "capture named the group; now every capture does, joined by '__', "
+            "capture named the group; now every capture does, joined by '_', "
             "which would rename the groups already indexed. Make the extra "
             "groups non-capturing, (?:...), to keep the names, or set "
             "manifest_version: 8 to take the joined names."

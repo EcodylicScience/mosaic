@@ -408,13 +408,17 @@ A tracks or labels source can name each entry's group from its path. `--group-pa
 is a regex searched in the file stem, as the converter names the sequence, and its
 first capture group is the group. `--group-path-pattern` is searched in the file's
 path relative to the source, with `/` separators, so it reaches a folder. Its capture
-groups, joined by `__` in order, are the group, so a group can name several folders:
+groups, joined by `_` in order, are the group, so a group can name several folders:
 
 ```bash
 mosaic sources add -m ~/dataset/dataset.yaml --kind tracks \
     --path /data/release --patterns '*.csv' --src-format deeplabcut \
     --group-path-pattern 'Behavior_data/([^/]+)/'
 ```
+
+A group may not hold `__` or end in `_`, which would run into the `__` that separates
+a group from its sequence in an entry key. A scan stops at a file whose group would,
+naming the group, and indexes nothing.
 
 A source takes one of the two group patterns. A manifest with a `--group-path-pattern`
 source is written at version 5, and at version 8 when the pattern has more than one
