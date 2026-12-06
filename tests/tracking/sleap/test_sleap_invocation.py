@@ -2,8 +2,8 @@
 
 Covers :func:`mosaic.tracking.sleap.run.sleap_invocation` (how a SLEAP console
 script is launched: in a conda env, via a sibling of an explicit binary, or
-beside ``sleap-convert`` on ``$PATH``) and the ``_run_sleap`` wiring, without
-invoking the real SLEAP.
+beside ``sleap-convert`` on ``$PATH``) and the ``run_sleap_script`` wiring,
+without invoking the real SLEAP.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from mosaic.tracking.sleap import run as sleap_run
 from mosaic.tracking.sleap.run import (
     SLEAP_ENV,
     SleapNotFoundError,
-    _run_sleap,
+    run_sleap_script,
     sleap_invocation,
 )
 from tests.helpers import FAKE_CONDA, fake_path_lookup, isolate_tool_location
@@ -135,10 +135,10 @@ def test_conda_uses_conda_exe_fallback(monkeypatch: pytest.MonkeyPatch):
     )
 
 
-# --- _run_sleap wires invocation + args into the supervised subprocess call ---
+# --- run_sleap_script wires invocation + args into the supervised call ---
 
 
-def test_run_sleap_threads_invocation_and_neutralizes_mpl(
+def test_run_sleap_script_threads_invocation_and_neutralizes_mpl(
     monkeypatch: pytest.MonkeyPatch,
 ):
     captured: dict[str, object] = {}
@@ -151,7 +151,7 @@ def test_run_sleap_threads_invocation_and_neutralizes_mpl(
     monkeypatch.setattr(sleap_run, "run_supervised", fake_supervised)
     monkeypatch.setenv("MPLBACKEND", "module://matplotlib_inline.backend_inline")
 
-    out, err = _run_sleap(
+    out, err = run_sleap_script(
         ["/p/bin/conda", "run", "-n", "sleap", "sleap-nn"],
         ["video.mp4", "-o", "out.slp"],
         idle_timeout=5,

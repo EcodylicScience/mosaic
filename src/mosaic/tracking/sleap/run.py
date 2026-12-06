@@ -70,7 +70,7 @@ logger = logging.getLogger(__name__)
 
 # sleap-nn's own CLI, shipped by the sleap-nn distribution. It dispatches on a
 # subcommand, so the verb is argv[1] rather than part of the script name.
-_SLEAP_NN_SCRIPT: Final = "sleap-nn"
+SLEAP_NN_SCRIPT: Final = "sleap-nn"
 _SLEAP_PREDICT_SUBCOMMAND: Final = "predict"
 _INTEGRAL_REFINEMENT: Final = "integral"
 """The value of ``--integral_refinement`` that every inference sends.
@@ -351,7 +351,7 @@ def _flatten_extra(extra: Mapping[str, object] | None) -> list[str]:
     return args
 
 
-def _run_sleap(
+def run_sleap_script(
     invocation: list[str],
     args: list[str],
     *,
@@ -602,9 +602,9 @@ def run_sleap_predict(
     )
 
     try:
-        stdout, stderr = _run_sleap(
+        stdout, stderr = run_sleap_script(
             sleap_invocation(
-                _SLEAP_NN_SCRIPT, sleap_conda_env=sleap_conda_env, sleap_bin=sleap_bin
+                SLEAP_NN_SCRIPT, sleap_conda_env=sleap_conda_env, sleap_bin=sleap_bin
             ),
             args,
             idle_timeout=idle_timeout,

@@ -52,17 +52,20 @@ from mosaic.tracking.sleap.run import SLEAP_ENV, SleapError, run_sleap_predict
 logger = logging.getLogger(__name__)
 
 __all__ = [
+    "FRAMES_NAME",
+    "PLACEHOLDER_SCHEMA",
     "SleapFrameAdapter",
     "SleapFrameReadback",
     "SleapInstanceReadback",
     "SleapReadback",
+    "frames_only",
     "read_sleap_predictions",
 ]
 
-_PLACEHOLDER_SCHEMA: Final = KeypointSchema(names=("kp0",))
+PLACEHOLDER_SCHEMA: Final = KeypointSchema(names=("kp0",))
 """The pose of the frames-only input when the model's training recorded none."""
 
-_FRAMES_NAME: Final = "frames.slp"
+FRAMES_NAME: Final = "frames.slp"
 """What the frames-only input is called, in the work directory."""
 
 _PREDICTED_NAME: Final = "predicted.slp"
@@ -303,7 +306,7 @@ def _tool_pose(readback: SleapReadback) -> KeypointSchema:
     )
 
 
-def _frames_only(
+def frames_only(
     images: Sequence[FrameImage], schema: KeypointSchema, root: Path
 ) -> AnnotationSet:
     """Return one frame per image and no objects, rooted at the dataset *root*.
@@ -376,8 +379,8 @@ class SleapFrameAdapter:
         """
         _ = probe
         frames_slp = write_slp(
-            _frames_only(images, self.schema or _PLACEHOLDER_SCHEMA, self.images_root),
-            work_dir / _FRAMES_NAME,
+            frames_only(images, self.schema or PLACEHOLDER_SCHEMA, self.images_root),
+            work_dir / FRAMES_NAME,
             cancel_check=cancel_check,
             on_output=on_output,
         )

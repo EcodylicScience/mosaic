@@ -11,8 +11,8 @@ Every inference, pose or embedding, tracked or not, runs ``predict``. sleap-nn's
 ``track`` verb is the legacy pipeline and no mosaic path reaches it. What the two
 verbs do not share -- the subcommand, the video named by ``-i``, the device
 spelling, the tracking options and the pinned refinement -- is what these tests pin
-hardest. ``sleap_invocation`` and ``_run_sleap`` are stubbed, which asserts *which
-script is asked for* without a SLEAP install to locate.
+hardest. ``sleap_invocation`` and ``run_sleap_script`` are stubbed, which asserts
+*which script is asked for* without a SLEAP install to locate.
 """
 
 from __future__ import annotations
@@ -83,7 +83,7 @@ def launched(monkeypatch: pytest.MonkeyPatch) -> Launched:
         return (seen.stdout, seen.stderr)
 
     monkeypatch.setattr(sleap_run, "sleap_invocation", fake_invocation)
-    monkeypatch.setattr(sleap_run, "_run_sleap", fake_run)
+    monkeypatch.setattr(sleap_run, "run_sleap_script", fake_run)
     return seen
 
 
