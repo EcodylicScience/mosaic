@@ -948,6 +948,41 @@ def test_a_run_recording_a_label_revision_reconciles_as_ok(
     assert termed_root.exists()
 
 
+def test_a_run_recording_labels_content_reconciles_as_ok(
+    scenario_dataset: Dataset, registered_feature: type[Feature]
+) -> None:
+    """A run named over authored label content replays it from ``params.json``."""
+    del registered_feature
+    ds = scenario_dataset
+    plain_id = _run(ds)
+    feature = _ReconcileFeature()
+    contented_id = compute_run_id(
+        feature, None, None, ResolvedScope(labels_content=("a1b2c3d4e5",))
+    )[0]
+    assert contented_id != plain_id
+
+    storage = _storage(ds)
+    plain_root = feature_run_root(ds, storage, plain_id)
+    contented_root = feature_run_root(ds, storage, contented_id)
+    _ = shutil.move(str(plain_root), str(contented_root))
+    _ = feature_index(feature_index_path(ds, storage)).remap_run_id(
+        plain_id,
+        contented_id,
+        path_rewrite=lambda stored: ds.relative_to_root(
+            contented_root / Path(stored).name
+        ),
+    )
+    params_path = contented_root / "params.json"
+    recorded = json.loads(params_path.read_text())
+    recorded["_scope"]["labels_content"] = ["a1b2c3d4e5"]
+    params_path.write_text(json.dumps(recorded))
+
+    report = ds.reconcile(apply=True)
+
+    _only_finding(report, "ok")
+    assert report.findings[0].new_address == contented_id
+
+
 class _TagReconcileFeature(_TracksFeature):
     """The reconcile test feature, reading the ``treatment`` sequence tag."""
 

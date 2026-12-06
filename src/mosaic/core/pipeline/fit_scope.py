@@ -166,6 +166,10 @@ class FitScope:
     artifact's run says what it was fitted over (``known`` is False when it
     cannot).
 
+    ``labels_content`` is the digests of the authored label files the fit read,
+    sorted, and ``None`` for a record written before it existed or whose upstream
+    fit has none. It is recorded, never hashed into a run id.
+
     ``state_digest`` is the digest of the files ``save_state`` wrote
     (:func:`saved_state_digest`), and ``""`` when unknown. It is recorded, never
     hashed into a run id.
@@ -188,6 +192,7 @@ class FitScope:
     state_digest: str = ""
     inputs: tuple[FitEntryInputs, ...] | None = None
     execution_id: str = ""
+    labels_content: tuple[str, ...] | None = None
 
 
 RUN_BOOKKEEPING: Final = frozenset(
@@ -591,6 +596,7 @@ def derive_fit_scope(
             entries=tuple(sorted(resolved.entries)),
             tracks_variants=tuple(sorted(resolved.tracks_variants)),
             labels_variants=tuple(sorted(resolved.labels_variants)),
+            labels_content=tuple(sorted(resolved.labels_content)),
             fitted_at=now_iso(),
             identity_scheme=FEATURE_IDENTITY_SCHEME,
             source="stream",
@@ -604,16 +610,19 @@ def derive_fit_scope(
         entries: set[tuple[str, str]] = set()
         tracks: set[str] = set()
         labels: set[str] = set()
+        content: set[str] = set()
         for _, upstream in pinned:
             if upstream is not None:
                 entries.update(upstream.entries or ())
                 tracks.update(upstream.tracks_variants or ())
                 labels.update(upstream.labels_variants or ())
+                content.update(upstream.labels_content or ())
         scope = FitScope(
             scope_dependent=False,
             entries=tuple(sorted(entries)),
             tracks_variants=tuple(sorted(tracks)),
             labels_variants=tuple(sorted(labels)),
+            labels_content=tuple(sorted(content)),
             fitted_at=now_iso(),
             identity_scheme=FEATURE_IDENTITY_SCHEME,
             source="artifacts",
@@ -700,6 +709,9 @@ def write_fit_scope(run_root: Path, scope: FitScope) -> None:
         ),
         "labels_variants": (
             None if scope.labels_variants is None else sorted(scope.labels_variants)
+        ),
+        "labels_content": (
+            None if scope.labels_content is None else sorted(scope.labels_content)
         ),
         "fitted_at": scope.fitted_at,
         "identity_scheme": scope.identity_scheme,
@@ -931,6 +943,7 @@ def read_fit_scope(run_root: Path, *, strict: bool = False) -> FitScope | None:
         entries=entries,
         tracks_variants=None if unknown else _strings(raw.get("tracks_variants")),
         labels_variants=None if unknown else _strings(raw.get("labels_variants")),
+        labels_content=None if unknown else _strings(raw.get("labels_content")),
         fitted_at=str(raw.get("fitted_at", "")),
         identity_scheme=str(raw.get("identity_scheme", "")),
         source=source,

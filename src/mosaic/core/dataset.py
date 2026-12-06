@@ -191,9 +191,9 @@ from .typed_attribute import TypedAttributeType, TypedAttributeValue
 from .pipeline._utils import (
     ResolvedScope,
     atomic_write,
-    coerce_np as _coerce_np,
     now_iso as _now_iso,
 )
+from .pipeline.id_tags import read_id_tags
 from .pipeline.placement import place_converted
 from .pipeline.appearance import recorded_appearance_path
 from .pipeline.scan_claim import ScanClaim, Unclaimed
@@ -13483,6 +13483,7 @@ class Dataset:
 
         Raises:
             FileNotFoundError: No labels of *kind* exist.
+            IdTagsUnreadable: A labels file cannot be read.
         """
         selector = scope if scope is not None else Scope()
         df = select_label_variant_rows(labels_rows(self, kind), labels_run_id)
@@ -13513,34 +13514,14 @@ class Dataset:
             path = self.resolve_path(abs_path)
             if not path.exists():
                 continue
-            with np.load(path, allow_pickle=True) as npz:
-                ids = npz["ids"]
-                meta = {}
-                field_arrays: dict[str, np.ndarray] = {}
-                for key in npz.files:
-                    if key == "ids":
-                        continue
-                    if key.startswith("meta__"):
-                        meta[key.split("meta__", 1)[1]] = _coerce_np(npz[key][0])
-                        continue
-                    field_arrays[key] = npz[key]
-                per_id: dict[Any, dict[str, Any]] = {}
-                for idx_id, raw_id in enumerate(ids):
-                    id_value = _coerce_np(raw_id)
-                    tags: dict[str, Any] = {}
-                    for field, arr in field_arrays.items():
-                        if arr.shape[0] == ids.shape[0]:
-                            tags[field] = _coerce_np(arr[idx_id])
-                        else:
-                            tags[field] = _coerce_np(arr[0])
-                    per_id[id_value] = tags
+            id_tags = read_id_tags(path)
             result[(group, sequence)] = {
                 "group": group,
                 "sequence": sequence,
                 "sequence_safe": safe_seq,
                 "path": str(path),
-                "labels": per_id,
-                "metadata": meta,
+                "labels": id_tags.tags,
+                "metadata": id_tags.metadata,
             }
         return result
 

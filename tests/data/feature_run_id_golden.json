@@ -43,6 +43,8 @@
   "heading/default": "0.1-ace8a796bc",
   "hidra/default": "0.4-4317c6bb2e",
   "id-tag-columns/default": "0.1-360e7720af",
+  "id-tag-columns/labels-content-a": "0.1-eac55219ef",
+  "id-tag-columns/labels-content-b": "0.1-ada6d26584",
   "id-tag-columns/labels-one-variant": "0.1-e538ec7fa1",
   "id-tag-columns/no-labels-variant": "0.1-0ed02bfded",
   "individual-aggregate/column-speed": "0.3-f7f80f41cb",

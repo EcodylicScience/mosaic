@@ -160,6 +160,7 @@ from .fit_scope import (
     saved_state_digest,
     write_fit_scope,
 )
+from .labels_content import authored_labels_digest
 from .labels_index import labels_rows, select_label_variant_rows
 from .resolve import resolution_payload, resolve_references
 from .run_tables import RunTablesMissing, check_run_tables
@@ -1537,6 +1538,12 @@ def compute_run_id(
     on the ``time`` column and never reads a frame rate. It follows the
     omit-when-absent rule: a run with no window digests as it always has.
 
+    ``_labels_content`` is the digests of the authored label files a run read, one
+    for each labels source that selects any, sorted, under the same omit-when-absent
+    rule. An authored row records no variant, so ``_labels`` names nothing for it.
+    The digest covers the sorted ``(kind, group, sequence, file digest)`` of each
+    authored row, and it is recorded in ``params.json`` under ``_scope``.
+
     ``_label_revisions`` is the label series revisions a run read, as the sorted
     ``[key, digest]`` pairs of ``scope.label_revisions``, under the same
     omit-when-absent rule. The digest of a tag read covers the definitions of the
@@ -1592,6 +1599,11 @@ def compute_run_id(
         # reads no labels -- almost all of them -- digests exactly as before and
         # the golden corpus moves only for the labels-consuming features.
         hashable["_labels"] = sorted(scope.labels_variants)
+    if scope.labels_content:
+        # The content of the authored label files a run read. An authored row has
+        # no variant for `_labels` to name, so this is the only term that moves
+        # when its file is edited. Same omit-when-absent rule.
+        hashable["_labels_content"] = sorted(scope.labels_content)
     if scope.label_revisions:
         # The label series revisions a run read, as the sorted ``[key, digest]``
         # pairs. The origin, the revision number and the payload digest are
@@ -1733,6 +1745,7 @@ def resolve_feature_identity(
             compositions=compositions,
         )
     resolved.labels_variants = resolve_labels_variants(ds, feature, labels_run_id)
+    resolved.labels_content = resolve_labels_content(ds, feature, labels_run_id)
     tags = feature_tag_read(ds, feature, tag_revision, tag_payload)
     if tags is not None:
         resolved.label_revisions = (tags[1],)
@@ -1925,6 +1938,11 @@ def build_run_params_payload(
                 for (group, sequence), per_root in sorted(scope.compositions.items())
             },
             **({} if tag_read is None else {"tag_read": tag_read.model_dump()}),
+            **(
+                {"labels_content": sorted(scope.labels_content)}
+                if scope.labels_content
+                else {}
+            ),
         },
         "_resolved": [*resolved, *series_revisions],
         "_fit_references": [
@@ -3125,6 +3143,7 @@ def _run_feature_impl(
     # labels_run_id is threaded into _resolve_dependencies below, so the variant
     # the identity is built from is the variant the fit actually reads.
     resolved.labels_variants = resolve_labels_variants(ds, feature, labels_run_id)
+    resolved.labels_content = resolve_labels_content(ds, feature, labels_run_id)
 
     # The tag table a feature reads is resolved once, here, and the same revision
     # feeds the identifier and the lookup handed to the feature below, so an
@@ -4899,6 +4918,19 @@ def _build_labels_lookup(
     return lookup
 
 
+def _labels_source_kinds(feature: Feature) -> list[str]:
+    """The kind of each labels source among the params fields of *feature*."""
+    params = getattr(feature, "params", None)
+    if params is None:
+        return []
+    kinds: list[str] = []
+    for field_name in type(params).model_fields:
+        value = getattr(params, field_name, None)
+        if isinstance(value, LabelsSource) and value.kind:
+            kinds.append(value.kind)
+    return kinds
+
+
 def resolve_labels_variants(
     ds: Dataset, feature: Feature, labels_run_id: str | None = None
 ) -> tuple[str, ...]:
@@ -4910,8 +4942,9 @@ def resolve_labels_variants(
     Each such field's kind is resolved through :func:`select_label_variant_rows`
     (labelled supersedes unlabelled, two genuine recipes raise), and every
     non-empty variant it names is collected. Authored kinds (empty ``run_id``)
-    contribute nothing, exactly as unlabelled tracks do, so a dataset with no
-    label recipe keeps the identifiers it already has.
+    contribute nothing here, exactly as unlabelled tracks do, so a dataset with no
+    label recipe keeps the identifiers it already has. Their content reaches the
+    identifier through :func:`resolve_labels_content`.
 
     A non-empty *labels_run_id* is taken as given, without reading the index,
     as a pinned ``tracks_run_id`` is. A graph that converts its labels pins the
@@ -4919,21 +4952,43 @@ def resolve_labels_variants(
     index would leave the term out of the planned identifier that the executed
     one carries. Where the variant's rows exist the two answers are one.
     """
-    params = getattr(feature, "params", None)
-    if params is None:
-        return ()
     variants: set[str] = set()
-    for field_name in type(params).model_fields:
-        value = getattr(params, field_name, None)
-        if isinstance(value, LabelsSource) and value.kind:
-            if labels_run_id:
-                variants.add(labels_run_id)
-                continue
-            resolved = select_label_variant_rows(
-                labels_rows(ds, value.kind), labels_run_id
-            )
-            variants.update(str(r) for r in resolved["run_id"] if str(r))
+    for kind in _labels_source_kinds(feature):
+        if labels_run_id:
+            variants.add(labels_run_id)
+            continue
+        resolved = select_label_variant_rows(labels_rows(ds, kind), labels_run_id)
+        variants.update(str(r) for r in resolved["run_id"] if str(r))
     return tuple(sorted(variants))
+
+
+def resolve_labels_content(
+    ds: Dataset, feature: Feature, labels_run_id: str | None = None
+) -> tuple[str, ...]:
+    """The content digest of each authored labels kind this feature's params read.
+
+    Selects the rows of each labels source as :func:`resolve_labels_variants`
+    does, and digests those that record no ``run_id`` with
+    :func:`~mosaic.core.pipeline.labels_content.authored_labels_digest`, measured
+    off disk over the whole dataset before any narrowing. The prediction of an
+    identifier and the run that executes it both read it here.
+
+    A non-empty *labels_run_id* names a recipe, whose rows are not authored, so it
+    answers nothing and reads no index.
+
+    Returns:
+        One digest for each kind that selects an authored row, sorted and
+        deduplicated, empty when no source selects one.
+    """
+    if labels_run_id:
+        return ()
+    digests: set[str] = set()
+    for kind in _labels_source_kinds(feature):
+        rows = select_label_variant_rows(labels_rows(ds, kind), labels_run_id)
+        digest = authored_labels_digest(ds, kind, rows)
+        if digest is not None:
+            digests.add(digest)
+    return tuple(sorted(digests))
 
 
 def _find_merged_column(column: str, input_index: int, df: pd.DataFrame) -> str | None:

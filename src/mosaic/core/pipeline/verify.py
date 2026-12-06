@@ -100,6 +100,7 @@ from .run import (
     build_output_path,
     compute_run_id,
     fit_input_stream,
+    resolve_labels_content,
     resolve_labels_variants,
 )
 from .resolve import resolve_references
@@ -690,6 +691,7 @@ def _build(ds: Dataset, planned: PlannedStep, plan: Plan, n_threads: int) -> _Re
             projection=input_projection(feature),
         )
     resolved.labels_variants = resolve_labels_variants(ds, feature, spec.labels_run_id)
+    resolved.labels_content = resolve_labels_content(ds, feature, spec.labels_run_id)
     # Resolved once: the same table gives the term of the identity and the lookup
     # the feature is handed.
     tags = feature_tag_read(ds, feature, _tag_revision(ds, planned, plan))

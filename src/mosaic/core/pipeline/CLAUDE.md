@@ -105,13 +105,18 @@ are in `graph/CLAUDE.md`.
 
 - `compute_run_id` (`run.py`) names a feature run `<version>-<10 hex>` over `_params`
   (`identity_dump()`), `_inputs` and `_frame_range`, plus `_scope_entries`, `_tracks`,
-  `_labels`, `_label_revisions` (the sorted `[key, digest]` of each label series
-  revision read, never its origin, number or payload digest; a tag read's digest covers
-  the definitions of the named tags, each name and its type, and no value),
-  `_overlap_frames` and `_definition` (a feature definition's source digest) only when
-  present. A new term is omitted when absent, which leaves existing identifiers
-  unchanged (`tests/core/pipeline/test_feature_run_id_golden.py`). The neighbors an
-  overlapped entry read are recorded on its row and left out of the identifier.
+  `_labels`, `_labels_content` (the sorted digests of the authored label files read: an
+  authored row has no variant for `_labels` to name; `resolve_labels_content`, recorded
+  as `_scope.labels_content`), `_label_revisions` (the sorted `[key, digest]` of each
+  label series revision read, never its origin, number or payload digest; a tag read's
+  digest covers the definitions of the named tags, each name and its type, and no
+  value), `_overlap_frames` and `_definition` (a feature definition's source digest)
+  only when present. A new term is omitted when absent, which leaves existing
+  identifiers unchanged (`tests/core/pipeline/test_feature_run_id_golden.py`). The
+  neighbors an overlapped entry read are recorded on its row and left out of the
+  identifier.
+- `id_tags.read_id_tags` is the one reader of the `id_tags_v1` format, shared by
+  `Dataset.load_id_labels` and `id-tag-columns`.
 - `resolve_labels_variants` takes a pinned `labels_run_id` as given, as a pinned
   `tracks_run_id` is, so a run planned before its labels are converted is named as it
   executes (`tests/core/pipeline/test_labels_identity.py`).

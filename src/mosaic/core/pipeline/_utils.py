@@ -81,6 +81,13 @@ class ResolvedScope:
     deduplicated, empty when nothing said -- and enters the identifier through its
     own ``compute_run_id`` term for the same reason.
 
+    ``labels_content`` is the digest of the authored label rows a run reads, one
+    for each labels source that selects any, sorted and deduplicated. An authored
+    row records no variant, so ``labels_variants`` leaves it out and an edit of its
+    file would leave the identifier in place. The digest is measured off disk over
+    the whole dataset, collected before the narrowing like ``labels_variants``, and
+    enters the identifier through a term of its own, omitted when empty.
+
     ``label_revisions`` is the label series revisions a run read, one term for
     each. Like ``labels_variants`` it is collected before the narrowing and
     enters the identifier through a term of its own, omitted when empty. Only
@@ -113,6 +120,7 @@ class ResolvedScope:
     frame_end: int | None = None
     tracks_variants: tuple[str, ...] = ()
     labels_variants: tuple[str, ...] = ()
+    labels_content: tuple[str, ...] = ()
     label_revisions: tuple[LabelRevisionTerm, ...] = ()
     compositions: Mapping[tuple[str, str], Mapping[str, str]] = field(
         default_factory=dict

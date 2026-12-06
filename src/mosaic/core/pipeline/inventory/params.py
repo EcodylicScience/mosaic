@@ -168,6 +168,8 @@ class ScopeBlock(BaseModel):
     disjoint entries rather than over the entries they all hold, and is
     ``None`` in a file written before the key existed. ``tag_read`` records the
     tag revision a run that reads tags read, and is ``None`` for any other run.
+    ``labels_content`` records the digests of the authored label files the run
+    read, and is empty for a run that read none.
     """
 
     model_config = ConfigDict(extra="ignore")
@@ -180,6 +182,7 @@ class ScopeBlock(BaseModel):
     stacks_inputs: bool | None = None
     compositions: dict[str, dict[str, str]] = Field(default_factory=dict)
     tag_read: TagReadRecord | None = None
+    labels_content: list[str] = Field(default_factory=list)
 
 
 def _pairs(entries: list[list[str]]) -> set[tuple[str, str]]:

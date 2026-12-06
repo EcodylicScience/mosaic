@@ -69,6 +69,10 @@ class Case:
             ``scope_dependent`` feature that declares the matching root, and is
             omitted from the payload otherwise -- which is why every pre-existing
             case is unaffected.
+        labels_content: The digests of the authored label files a run read, as a
+            literal that stands in for what the resolver would measure off disk.
+            Omitted from the payload when empty, so no pre-existing case is
+            affected.
         label_revisions: The label series revisions a run read. Omitted from the
             payload when empty, so no pre-existing case is affected.
         overlap_frames: The neighbour-context width an overlapped run read.
@@ -86,6 +90,7 @@ class Case:
     overlap_frames: int = 0
     tracks_variants: tuple[str, ...] = field(default_factory=tuple)
     labels_variants: tuple[str, ...] = field(default_factory=tuple)
+    labels_content: tuple[str, ...] = field(default_factory=tuple)
     label_revisions: tuple[LabelRevisionTerm, ...] = field(default_factory=tuple)
     compositions: tuple[tuple[str, str, tuple[tuple[str, str], ...]], ...] = field(
         default_factory=tuple
@@ -1010,6 +1015,32 @@ CASES: tuple[Case, ...] = (
         },
         labels_variants=("convert-labels-boris_aggregated_csv.0.1-cccccccccc",),
     ),
+    # --- the content of the authored labels a run read ---
+    #
+    # An authored label row records no run id, so the content of its file reaches
+    # the identifier through a term of its own. The pair differs only in that term,
+    # and the term is a literal that stands in for the digest the resolver measures
+    # off disk. It is omitted when empty, so no case without it moves.
+    Case(
+        case_id="id-tag-columns/labels-content-a",
+        feature="id-tag-columns",
+        params={
+            "labels": {"kind": "id_tags"},
+            "label_kind": "id_tags",
+            "fields": ["focal"],
+        },
+        labels_content=("a1b2c3d4e5",),
+    ),
+    Case(
+        case_id="id-tag-columns/labels-content-b",
+        feature="id-tag-columns",
+        params={
+            "labels": {"kind": "id_tags"},
+            "label_kind": "id_tags",
+            "fields": ["focal"],
+        },
+        labels_content=("f6e5d4c3b2",),
+    ),
     # --- the tag table revision a run read ---
     #
     # sequence-tag-columns reads the sequence tags it names, so the term over them
@@ -1097,6 +1128,7 @@ def _identifier(case: Case) -> str:
         entries=set(case.scope),
         tracks_variants=case.tracks_variants,
         labels_variants=case.labels_variants,
+        labels_content=case.labels_content,
         label_revisions=case.label_revisions,
         compositions={
             (group, sequence): dict(pairs)

@@ -2409,7 +2409,7 @@ Attach per-id label fields from labels/<label_kind> to each frame.
 | --- | --- | --- | --- | --- |
 | `labels` | `LabelsSource` | _constructed_ |  | The label dependency to load. Its kind is kept in sync with label_kind, which overwrites it when the two differ. |
 | `label_kind` | `string` | `"id_tags"` |  | The labels/<kind> subdirectory read for dependency resolution. Overwrites labels.kind at construction when the two differ. |
-| `fields` | list of `string` \| `None` | `null` |  | Which label fields to attach as columns. Unset, every field found in the labels file is attached. |
+| `fields` | list of `string` \| `None` | `null` |  | Which label fields to attach as columns. Unset, every field found in any labels file is attached, so every entry carries the same columns. A file's sequence metadata (its meta__ arrays) is not a field and is never attached. |
 | `field_renames` | `object` \| `None` | `null` |  | A mapping from a label field's original name to its output column name. Unset, every field keeps its original name. |
 
 ??? note "`LabelsSource`"

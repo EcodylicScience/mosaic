@@ -52,13 +52,15 @@ made from has changed since.
 
 That change is detected by comparison, not by the identifier. A `run_id` covers the
 recipe of each input, not its content, so re-converting tracks from changed source files
-or re-transcoding media leaves every downstream identifier as it was. What each run read
-is recorded beside it and compared with the present. A feature run whose tracks, declared
-roots or upstream runs changed reads `complete-but-drifted`, and so does a run that
-reads a fit fitted again under its run id. The next `run_feature`, `mosaic run` or
-recipe rerun recomputes those entries and serves the rest. A tracker run over
-re-transcoded media reports `complete-but-drifted`. A feature run whose rows predate a
-recorded composition reads `complete-but-drifted` until its next run.
+or re-transcoding media leaves every downstream identifier as it was. Authored labels
+have no recipe, so they enter the identifier by their content: editing an id-tags file
+or a converted behavior label file gives every feature that reads it a new `run_id`.
+What each run read is recorded beside it and compared with the present. A feature run
+whose tracks, declared roots or upstream runs changed reads `complete-but-drifted`, and
+so does a run that reads a fit fitted again under its run id. The next `run_feature`,
+`mosaic run` or recipe rerun recomputes those entries and serves the rest. A tracker run
+over re-transcoded media reports `complete-but-drifted`. A feature run whose rows
+predate a recorded composition reads `complete-but-drifted` until its next run.
 
 A fit is compared the same way. It records the inputs it read: its training entries'
 tracks, declared roots and upstream runs, and the fits it read, such as its templates. A

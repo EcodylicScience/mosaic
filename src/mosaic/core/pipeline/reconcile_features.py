@@ -187,6 +187,7 @@ class _RunRead:
     compositions: dict[tuple[str, str], dict[str, str]]
     tracks_old: tuple[str, ...]
     labels_old: tuple[str, ...]
+    labels_content: tuple[str, ...]
     label_revisions: tuple[LabelRevisionTerm, ...]
     records_resolutions: bool
     upstream_feature_runs: tuple[str, ...]
@@ -262,6 +263,7 @@ class FeatureReconciler:
             compositions=compositions,
             tracks_old=tracks_old,
             labels_old=labels_old,
+            labels_content=tuple(params.scope.labels_content) if params else (),
             label_revisions=params.label_revisions() if params else (),
             records_resolutions=params is not None and params.records_resolutions,
             upstream_feature_runs=upstream,
@@ -552,6 +554,7 @@ class FeatureReconciler:
             frame_end=read.frame_end,
             tracks_variants=tracks_new,
             labels_variants=labels_new,
+            labels_content=read.labels_content,
             label_revisions=read.label_revisions,
             compositions=read.compositions,
         )

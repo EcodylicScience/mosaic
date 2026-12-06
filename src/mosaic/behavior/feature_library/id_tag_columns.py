@@ -1,13 +1,15 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
-from typing import Annotated, Any, ClassVar, cast, final
+from typing import Annotated, ClassVar, final
 
 import numpy as np
 import pandas as pd
 from pydantic import Field
 
 from mosaic.core.pipeline.feature_levels import RelatesLevel
+from mosaic.core.pipeline.id_tags import IdTagsUnreadable, read_id_tags
 from mosaic.core.pipeline.column_contract import (
     Column,
     ParamColumn,
@@ -40,28 +42,16 @@ _LABEL_KIND_DESCRIPTION = (
 )
 
 _FIELDS_DESCRIPTION = (
-    "Which label fields to attach as columns. Unset, every field found "
-    "in the labels file is attached."
+    "Which label fields to attach as columns. Unset, every field found in any "
+    "labels file is attached, so every entry carries the same columns. A "
+    "file's sequence metadata (its meta__ arrays) is not a field and is never "
+    "attached."
 )
 
 _FIELD_RENAMES_DESCRIPTION = (
     "A mapping from a label field's original name to its output column "
     "name. Unset, every field keeps its original name."
 )
-
-
-def _stored_value(value: object) -> object:
-    """Return *value* as the Python object that a label file stored.
-
-    A NumPy integer becomes ``int``, any other NumPy scalar its ``.item()``, and
-    any other object stays as it is, so text keeps its zeros and a float or a bool
-    keeps its kind.
-    """
-    if isinstance(value, np.integer):
-        return int(cast("np.integer[Any]", value))
-    if isinstance(value, np.generic):
-        return cast("object", value.item())
-    return value
 
 
 @final
@@ -74,6 +64,10 @@ class IdTagColumns:
 
     Outputs per row (same granularity as input tracks/feature):
       frame/time/id/group/sequence + one column per requested label field.
+
+    An entry without a labels file, and an id its file does not name, get a null
+    in each field column. A labels file that cannot be read fails the run and names
+    the file. The run's identifier covers the content of the label files it reads.
 
     Field documentation is on
     :class:`~mosaic.behavior.feature_library.id_tag_columns.IdTagColumns.Params`.
@@ -130,7 +124,8 @@ class IdTagColumns:
         # Sync labels.kind with label_kind so _resolve_dependencies finds the right dir
         if self.params.label_kind != self.params.labels.kind:
             self.params.labels = LabelsSource(kind=self.params.label_kind)
-        self._labels: dict[tuple[str, str], dict] = {}
+        self._labels: dict[tuple[str, str], dict[object, dict[str, object]]] = {}
+        self._fields: list[str] = []
 
     def load_state(
         self,
@@ -143,24 +138,18 @@ class IdTagColumns:
         for (group, sequence), path in labels_lookup.items():
             if not path.exists():
                 continue
-            try:
-                if path.suffix == ".npz":
-                    data = np.load(path, allow_pickle=True)
-                    ids = data.get("ids", data.get("id", np.array([])))
-                    fields = [k for k in data.keys() if k not in ("ids", "id")]
-                    labels: dict = {}
-                    for idx, fid in enumerate(ids):
-                        labels[_stored_value(fid)] = {
-                            f: _stored_value(data[f][idx]) for f in fields
-                        }
-                    self._labels[(group, sequence)] = labels
-                elif path.suffix == ".json":
-                    import json
-
-                    raw = json.loads(path.read_text())
-                    self._labels[(group, sequence)] = raw.get("labels", {})
-            except Exception:
-                continue
+            if path.suffix == ".npz":
+                self._labels[(group, sequence)] = read_id_tags(path).tags
+            elif path.suffix == ".json":
+                self._labels[(group, sequence)] = _read_json_labels(path)
+        self._fields = sorted(
+            {
+                name
+                for per_id in self._labels.values()
+                for tags in per_id.values()
+                for name in tags
+            }
+        )
         return True
 
     def fit(self, inputs: InputStream) -> None:
@@ -174,17 +163,11 @@ class IdTagColumns:
             return pd.DataFrame()
 
         group_val, sequence_val = entry_identity(df)
-        labels = self._labels.get((group_val, sequence_val))
-        if not labels:
-            return pd.DataFrame()
+        labels = self._labels.get((group_val, sequence_val), {})
 
         fields = self.params.fields
         if fields is None:
-            field_set: set[str] = set()
-            for tags in labels.values():
-                if tags:
-                    field_set.update(tags.keys())
-            fields = sorted(field_set)
+            fields = self._fields
         rename_map = self.params.field_renames or {}
 
         out = identity_columns(df)
@@ -197,3 +180,18 @@ class IdTagColumns:
             )
 
         return out
+
+
+def _read_json_labels(path: Path) -> dict[object, dict[str, object]]:
+    """The per-id tags of a JSON labels file.
+
+    Raises:
+        IdTagsUnreadable: The file is not JSON or holds no ``labels`` object.
+    """
+    try:
+        raw = json.loads(path.read_text())
+        labels = raw.get("labels", {})
+    except (OSError, ValueError, AttributeError) as error:
+        message = f"cannot read the id tags of {path}: {error}"
+        raise IdTagsUnreadable(message) from error
+    return labels
