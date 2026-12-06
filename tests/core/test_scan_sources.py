@@ -1151,6 +1151,67 @@ class TestSourcesOverOneFolder:
         assert raw_index_bytes(dataset, kind) == before
 
 
+class TestAGroupNamedFromSeveralFolders:
+    """A ``group_path_pattern`` with several captures joins them with ``__``."""
+
+    def test_identically_named_files_index_one_entry_per_recording(
+        self, tmp_path: Path
+    ) -> None:
+        dataset = make_dataset(tmp_path)
+        base = tmp_path / "raw"
+        touch_files(
+            base / "N10" / "wtA" / "day1" / "trial1_5mm" / "segm" / "traj.csv",
+            base / "N10" / "wtB" / "day1" / "trial1_5mm" / "segm" / "traj.csv",
+            base / "N11" / "wtA" / "day2" / "trial1_5mm" / "segm" / "traj.csv",
+        )
+        dataset.add_scan_source(
+            TracksScanSource(
+                id="idt",
+                path=str(base),
+                patterns=("*.csv",),
+                src_format="calms21_npy",
+                group_path_pattern=r"^([^/]+)/([^/]+)/",
+                sequence_path_pattern=r"/(day[^/]+)/([^/]+)/segm/",
+            )
+        )
+
+        _ = dataset.scan_tracks()
+
+        named = sorted(
+            (str(row["group"]), str(row["sequence"]))
+            for row in dataset.read_tracks_raw_index()
+        )
+        assert named == [
+            ("N10__wtA", "day1__trial1_5mm"),
+            ("N10__wtB", "day1__trial1_5mm"),
+            ("N11__wtA", "day2__trial1_5mm"),
+        ]
+
+    def test_a_capture_that_names_nothing_is_left_out_of_the_group(
+        self, tmp_path: Path
+    ) -> None:
+        dataset = make_dataset(tmp_path)
+        base = tmp_path / "raw"
+        touch_files(
+            base / "N10" / "wtA" / "a.csv",
+            base / "N11" / "b.csv",
+        )
+        dataset.add_scan_source(
+            TracksScanSource(
+                id="idt",
+                path=str(base),
+                patterns=("*.csv",),
+                src_format="calms21_npy",
+                group_path_pattern=r"^([^/]+)/(?:([^/]+)/)?",
+            )
+        )
+
+        _ = dataset.scan_tracks()
+
+        groups = sorted(str(row["group"]) for row in dataset.read_tracks_raw_index())
+        assert groups == ["N10__wtA", "N11"]
+
+
 class TestASequenceNamedFromThePath:
     """A source that declares ``sequence_path_pattern`` names sequences by folder."""
 

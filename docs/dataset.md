@@ -407,7 +407,8 @@ A files source indexes every file it lists that exists, whatever its suffix.
 A tracks or labels source can name each entry's group from its path. `--group-pattern`
 is a regex searched in the file stem, as the converter names the sequence, and its
 first capture group is the group. `--group-path-pattern` is searched in the file's
-path relative to the source, with `/` separators, so it reaches a folder:
+path relative to the source, with `/` separators, so it reaches a folder. Its capture
+groups, joined by `__` in order, are the group, so a group can name several folders:
 
 ```bash
 mosaic sources add -m ~/dataset/dataset.yaml --kind tracks \
@@ -416,7 +417,11 @@ mosaic sources add -m ~/dataset/dataset.yaml --kind tracks \
 ```
 
 A source takes one of the two group patterns. A manifest with a `--group-path-pattern`
-source is written at version 5, which an older mosaic refuses to open.
+source is written at version 5, and at version 8 when the pattern has more than one
+capture group. An older mosaic refuses to open either. A manifest written before
+version 8 whose pattern has several capture groups took the first alone as the group,
+so mosaic refuses to open it until its extra groups are non-capturing, `(?:...)`, or
+its `manifest_version` is 8.
 
 `--sequence-path-pattern` names the sequence in the same way, from the path below the
 source. Its capture groups, joined by `__` in order, are the sequence, in place of the

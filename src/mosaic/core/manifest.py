@@ -76,6 +76,7 @@ __all__ = [
     "MANIFEST_VERSION",
     "NOTES_MAX_CHARS",
     "SEQUENCE_PATH_MANIFEST_VERSION",
+    "SEVERAL_FOLDER_GROUP_MANIFEST_VERSION",
     "SPLIT_ROLES",
     "TAGS_MAX_COUNT",
     "TAG_DESCRIPTION_MAX_LENGTH",
@@ -121,7 +122,7 @@ __all__ = [
 ]
 
 
-MANIFEST_VERSION: Final = 7
+MANIFEST_VERSION: Final = 8
 """The newest manifest format this code reads and writes.
 
 Bumped only for a change that older code would misread. Reading tolerates any
@@ -155,7 +156,15 @@ models (:func:`migrate_to_current`).
 unknown keys, so older code would meet one as a schema error naming a field.
 Only a dataset with a source that declares it writes 7
 (:func:`written_manifest_version`).
+
+8 let a ``group_path_pattern`` with several capture groups name the group from
+all of them, joined by ``__``. Older code reads the same field and takes the
+first capture alone, so it would name every group differently. Only a dataset
+with a source whose group pattern has more than one capture group writes 8.
 """
+
+SEVERAL_FOLDER_GROUP_MANIFEST_VERSION: Final = 8
+"""The version that a dataset with a source grouping by several captures writes."""
 
 SEQUENCE_PATH_MANIFEST_VERSION: Final = 7
 """The version that a dataset with a source naming sequences by path writes."""
@@ -628,8 +637,9 @@ class RawScanSource(ScanSource):
             the sequence, whose first capture group is the group. Outside
             multi-sequence files only.
         group_path_pattern: Regex searched in the file's path relative to
-            *path*, with ``/`` separators, whose first capture group is the
-            group. It reaches a folder, which the stem does not.
+            *path*, with ``/`` separators, whose capture groups, joined by
+            ``__`` in order, are the group. It reaches folders, which the stem
+            does not.
         sequence_path_pattern: Regex searched in the file's path relative to
             *path*, with ``/`` separators, whose capture groups, joined by
             ``__`` in order, name the sequence in place of the converter's rule
@@ -1441,6 +1451,9 @@ def migrate_to_current(
 
     Raises:
         ManifestVersionError: If *data* declares a version newer than this code.
+        ValueError: If *data* is below version 8 and a source's
+            ``group_path_pattern`` has several capture groups, which version 8
+            reads as a joined group name.
     """
     declared_raw = data.get("manifest_version", 1)
     declared = declared_raw if isinstance(declared_raw, int) else 1
@@ -1456,11 +1469,37 @@ def migrate_to_current(
     if declared < LINKS_MANIFEST_VERSION and _LIBRARIES_KEY in data:
         data = _libraries_as_links(data)
     manifest = DatasetManifest.model_validate({**data, "manifest_version": declared})
+    if declared < SEVERAL_FOLDER_GROUP_MANIFEST_VERSION:
+        _refuse_unnamed_extra_captures(manifest, declared)
     manifest.roots = backfill_roots(manifest.roots)
     manifest.manifest_version = max(declared, UNDIVIDED_MANIFEST_VERSION)
     current = manifest.manifest_version
     manifest.migrated_from = declared if declared != current else None
     return manifest
+
+
+def _refuse_unnamed_extra_captures(manifest: DatasetManifest, declared: int) -> None:
+    """Refuse a manifest below version 8 whose group pattern has several captures.
+
+    Below version 8 only the first capture named the group. From 8 on every
+    capture does, so reading such a pattern as it stands would rename each group
+    and strand the tables converted under the old names.
+
+    Raises:
+        ValueError: If a tracks or labels source declares a ``group_path_pattern``
+            with more than one capture group.
+    """
+    for source in _several_capture_group_sources(manifest):
+        msg = (
+            f"source {source.id!r} declares group_path_pattern "
+            f"{source.group_path_pattern!r} with several capture groups at "
+            f"manifest version {declared}. Before version 8 only the first "
+            "capture named the group; now every capture does, joined by '__', "
+            "which would rename the groups already indexed. Make the extra "
+            "groups non-capturing, (?:...), to keep the names, or set "
+            "manifest_version: 8 to take the joined names."
+        )
+        raise ValueError(msg)
 
 
 def _libraries_as_links(data: dict[str, JsonValue]) -> dict[str, JsonValue]:
@@ -1641,11 +1680,25 @@ def _link_payload(link: DatasetLink) -> dict[str, JsonValue]:
     return payload
 
 
+def _several_capture_group_sources(manifest: DatasetManifest) -> list[RawScanSource]:
+    """The tracks and labels sources whose group path pattern has several captures."""
+    return [
+        source
+        for kind in ("tracks", "labels")
+        for source in manifest.sources.of_kind(kind)
+        if isinstance(source, RawScanSource)
+        and source.group_path_pattern is not None
+        and re.compile(source.group_path_pattern).groups > 1
+    ]
+
+
 def written_manifest_version(manifest: DatasetManifest) -> int:
     """Return the version that *manifest* is written at.
 
-    It is :data:`SEQUENCE_PATH_MANIFEST_VERSION` when a tracks or labels source
-    declares a ``sequence_path_pattern``, ahead of the others,
+    It is :data:`SEVERAL_FOLDER_GROUP_MANIFEST_VERSION` when a tracks or labels
+    source declares a ``group_path_pattern`` with more than one capture group,
+    ahead of the others, :data:`SEQUENCE_PATH_MANIFEST_VERSION` when a tracks or
+    labels source declares a ``sequence_path_pattern``, ahead of the rest,
     :data:`LINKS_MANIFEST_VERSION` when the manifest declares a link,
     :data:`GROUP_PATH_MANIFEST_VERSION` when a tracks or labels source declares a
     ``group_path_pattern``, :data:`DIVISION_MANIFEST_VERSION` when a media source
@@ -1662,13 +1715,16 @@ def written_manifest_version(manifest: DatasetManifest) -> int:
         for kind in ("tracks", "labels")
         for source in manifest.sources.of_kind(kind)
     )
+    several_folder_grouped = bool(_several_capture_group_sources(manifest))
     path_sequenced = any(
         isinstance(source, RawScanSource) and source.sequence_path_pattern is not None
         for kind in ("tracks", "labels")
         for source in manifest.sources.of_kind(kind)
     )
     needed = (
-        SEQUENCE_PATH_MANIFEST_VERSION
+        SEVERAL_FOLDER_GROUP_MANIFEST_VERSION
+        if several_folder_grouped
+        else SEQUENCE_PATH_MANIFEST_VERSION
         if path_sequenced
         else LINKS_MANIFEST_VERSION
         if manifest.links

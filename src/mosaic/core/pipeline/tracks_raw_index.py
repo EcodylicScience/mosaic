@@ -809,7 +809,9 @@ def group_for_path(
     not asked. Otherwise at most one rule applies, in this order:
 
     * *group_from_path*, when given, names the group and never misses.
-    * *path_re*, when given, searches the path of *path* below *path_root*.
+    * *path_re*, when given, searches the path of *path* below *path_root*. The
+      group is its capture groups that matched something, joined with ``__`` in
+      order, so a group can name several folders.
     * Under *multi_sequences_per_file*, the group is the file's stem or its
       parent folder's name per *group_from*, or empty, and *group_re* does not
       apply.
@@ -825,7 +827,9 @@ def group_for_path(
         return str(group_from_path(path))
     if path_re is not None and path_root is not None:
         found = path_re.search(_path_below(path_root, path))
-        return None if found is None else found.group(1) or ""
+        if found is None:
+            return None
+        return "__".join(capture for capture in found.groups() if capture)
     if multi_sequences_per_file:
         if group_from == "filename":
             return path.stem

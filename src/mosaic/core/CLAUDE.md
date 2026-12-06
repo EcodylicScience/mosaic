@@ -90,12 +90,15 @@ importing `mosaic.tracking` registers neither.
 
 - `manifest.py` defines the format as pydantic models. A read migrates an older version
   in memory and writes nothing, and a newer version raises `ManifestVersionError`. The
-  `MANIFEST_VERSION` docstring says when to bump it. A manifest is written at 7 only
-  when a tracks or labels source declares a `sequence_path_pattern`, at 6 only
+  `MANIFEST_VERSION` docstring says when to bump it. A manifest is written at 8 only
+  when a tracks or labels source declares a `group_path_pattern` with more than one
+  capture group, at 7 only when one declares a `sequence_path_pattern`, at 6 only
   when it declares a link (`links`), at 5 only when a tracks or labels source declares a
   `group_path_pattern`, and at 4 only when a media source declares a `division` or a
   write raised it for division rows (`written_manifest_version`), and every other at
-  `UNDIVIDED_MANIFEST_VERSION`. `DatasetManifest` keeps unknown top-level keys in
+  `UNDIVIDED_MANIFEST_VERSION`. A read of a manifest below 8 refuses a
+  `group_path_pattern` with several capture groups, which version 8 reads as a joined
+  name. `DatasetManifest` keeps unknown top-level keys in
   `preserved`, while sources and tags refuse unknown keys
   (`tests/core/test_dataset_manifest.py`).
 - A `Dataset` setter checks the manifest it would make before holding it

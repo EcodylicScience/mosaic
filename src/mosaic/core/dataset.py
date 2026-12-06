@@ -10308,10 +10308,11 @@ class Dataset:
             no file is reported.
         group_path_pattern : str | None
             Regex searched in each file's path relative to *group_path_root*,
-            with ``/`` separators. Its first capture group is the group. It
-            reaches a folder, which ``group_pattern`` does not, and applies in
-            both ``multi_sequences_per_file`` modes. A pattern that matches no
-            file is reported. Mutually exclusive with ``group_pattern``,
+            with ``/`` separators. Its capture groups that match something,
+            joined by ``__`` in order, are the group. It reaches folders, which
+            ``group_pattern`` does not, and applies in both
+            ``multi_sequences_per_file`` modes. A pattern that matches no file
+            is reported. Mutually exclusive with ``group_pattern``,
             ``group_from`` and ``group_from_path``.
         group_path_root : Path | None
             The directory the path pattern's paths are relative to. Required with

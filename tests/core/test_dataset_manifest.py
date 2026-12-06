@@ -26,6 +26,7 @@ from mosaic.core.manifest import (
     MANIFEST_VERSION,
     NOTES_MAX_CHARS,
     SEQUENCE_PATH_MANIFEST_VERSION,
+    SEVERAL_FOLDER_GROUP_MANIFEST_VERSION,
     TAGS_MAX_COUNT,
     UNDIVIDED_MANIFEST_VERSION,
     DatasetLink,
@@ -973,6 +974,97 @@ class TestDivision:
             )
 
 
+class TestGroupFromSeveralFolders:
+    """A group pattern with several captures, and version 8."""
+
+    def test_a_pattern_with_two_captures_writes_version_8(self) -> None:
+        source = TracksScanSource(
+            id="d", path="/data/d", group_path_pattern=r"^([^/]+)/([^/]+)/"
+        )
+        manifest = DatasetManifest(sources=ScanSources(tracks=(source,)))
+        assert (
+            manifest_payload(manifest)["manifest_version"]
+            == SEVERAL_FOLDER_GROUP_MANIFEST_VERSION
+            == 8
+        )
+
+    def test_it_outranks_a_sequence_pattern_and_a_link(self) -> None:
+        manifest = DatasetManifest(
+            links=(DatasetLink(id="src", path="../source"),),
+            sources=ScanSources(
+                tracks=(
+                    TracksScanSource(
+                        id="d",
+                        path="/data/d",
+                        group_path_pattern=r"^([^/]+)/([^/]+)/",
+                        sequence_path_pattern=r"/(day[^/]+)/",
+                    ),
+                )
+            ),
+        )
+        assert manifest_payload(manifest)["manifest_version"] == 8
+
+    def test_a_pattern_with_one_capture_stays_at_version_5(self) -> None:
+        source = TracksScanSource(
+            id="d", path="/data/d", group_path_pattern=r"^([^/]+)/(?:x)/"
+        )
+        manifest = DatasetManifest(sources=ScanSources(tracks=(source,)))
+        assert manifest_payload(manifest)["manifest_version"] == 5
+
+    @staticmethod
+    def _declared(
+        version: int, pattern: str, kind: str = "tracks"
+    ) -> dict[str, JsonValue]:
+        payload = manifest_payload(
+            DatasetManifest(
+                sources=ScanSources(
+                    tracks=(
+                        TracksScanSource(
+                            id="d", path="/data/d", group_path_pattern=r"^([^/]+)/"
+                        ),
+                    )
+                )
+            )
+        )
+        sources = payload["sources"]
+        assert isinstance(sources, dict)
+        listed = sources[kind]
+        assert isinstance(listed, list)
+        entry = listed[0]
+        assert isinstance(entry, dict)
+        entry["group_path_pattern"] = pattern
+        payload["manifest_version"] = version
+        return payload
+
+    @pytest.mark.parametrize("version", [5, 6, 7])
+    def test_an_older_manifest_with_two_captures_is_refused_not_renamed(
+        self, version: int
+    ) -> None:
+        declared = self._declared(version, r"^(N\d+)/(wt|mut)/")
+        with pytest.raises(ValueError, match=r"source 'd'.*non-capturing"):
+            _ = migrate_to_current(declared)
+
+    def test_an_older_manifest_with_one_capture_group_is_read_as_before(self) -> None:
+        declared = self._declared(7, r"^(N\d+)/(?:wt|mut)/")
+        manifest = migrate_to_current(declared)
+        assert manifest.migrated_from is None
+
+    def test_a_version_8_manifest_with_two_captures_is_read(self) -> None:
+        declared = self._declared(8, r"^(N\d+)/(wt|mut)/")
+        assert migrate_to_current(declared).manifest_version == 8
+
+    def test_version_8_under_version_7_code_raises(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import mosaic.core.manifest as manifest_module
+
+        path = tmp_path / "dataset.yaml"
+        _ = path.write_text("manifest_version: 8\nname: d\n", encoding="utf-8")
+        monkeypatch.setattr(manifest_module, "MANIFEST_VERSION", 7)
+        with pytest.raises(ManifestVersionError, match="declares version 8"):
+            _ = read_manifest(path)
+
+
 class TestSequencePath:
     """A source that names its sequences from the path, and version 7."""
 
@@ -1210,9 +1302,9 @@ class TestLinks:
 
         assert manifest_payload(manifest)["manifest_version"] == 6
 
-    def test_version_8_is_refused(self) -> None:
-        with pytest.raises(ManifestVersionError, match="declares version 8"):
-            _ = migrate_to_current({"manifest_version": 8})
+    def test_version_9_is_refused(self) -> None:
+        with pytest.raises(ManifestVersionError, match="declares version 9"):
+            _ = migrate_to_current({"manifest_version": 9})
 
     def test_two_links_may_not_share_an_id(self) -> None:
         with pytest.raises(ValidationError, match="share the id 'src'"):

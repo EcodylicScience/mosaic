@@ -1382,7 +1382,7 @@ class ManageDatasetInput(ToolInput):
     group_path_pattern: str | None = Field(
         default=None,
         description=(
-            "add_source, tracks or labels: path regex; first group is the group."
+            "add_source, tracks or labels: path regex; its groups name the group."
         ),
     )
     sequence_path_pattern: str | None = Field(

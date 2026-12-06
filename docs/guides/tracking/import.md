@@ -124,7 +124,10 @@ The file `2/batchA/day3/trial07/segm/trajectories.mat` is then the entry with
 group `2` and sequence `batchA__day3__trial07`, converted to
 `tracks/<variant>/2__batchA__day3__trial07.parquet`. A `--group-pattern` on the
 same source searches the sequence that the path named, and
-`--group-path-pattern` applies as it does without a sequence pattern.
+`--group-path-pattern` applies as it does without a sequence pattern. Give it
+several capture groups to name the group from several folders:
+`--group-path-pattern '^([^/]+)/([^/]+)/'` makes `N10/wtA/...` the group
+`N10__wtA`.
 
 - **A file the pattern misses is not indexed.** The scan reports one
   `sequence_path_pattern_missed` finding for the source, with the number of
