@@ -22,7 +22,7 @@ from typing import Final
 
 from tests.helpers import REPO_ROOT, TESTS_ROOT
 
-_SCANNED_FILES: Final = ("CLAUDE.md", "CONTRIBUTING.md", "README.md", "pyproject.toml")
+_SCANNED_FILES: Final = ("AGENTS.md", "CONTRIBUTING.md", "README.md", "pyproject.toml")
 _SCANNED_TREES: Final = ("src", "tests", "docs", "notebooks", ".github")
 _UNSCANNED_TREES: Final = frozenset(
     Path("docs", name) for name in ("plans", "specs", "issues", "drafts")
@@ -100,7 +100,7 @@ def test_the_scan_reads_the_documents_that_name_tests() -> None:
     names = {name for name, _ in _scanned_texts()}
 
     assert {
-        "CLAUDE.md",
+        "AGENTS.md",
         "pyproject.toml",
         ".github/workflows/ci.yml",
         "docs/guides/tracking/write-a-converter.md",

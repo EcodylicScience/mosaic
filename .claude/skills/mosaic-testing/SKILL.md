@@ -5,7 +5,7 @@ description: "Run and read the mosaic toolkit's tests. Load before running pytes
 
 # Testing mosaic
 
-Placement and helper rules are in `tests/CLAUDE.md` and `CONTRIBUTING.md` (section
+Placement and helper rules are in `tests/AGENTS.md` and `CONTRIBUTING.md` (section
 "Running the tests"). This skill is the run procedure.
 
 ## Targeted runs, here
@@ -16,7 +16,7 @@ Placement and helper rules are in `tests/CLAUDE.md` and `CONTRIBUTING.md` (secti
 ```
 
 - `LOCATE_TESTS_ALWAYS` in `.claude/settings.json` adds `tests/meta` to every
-  selection. The meta tests catch most half-finished changes, and `tests/CLAUDE.md`
+  selection. The meta tests catch most half-finished changes, and `tests/AGENTS.md`
   names what fails each one.
 - `addopts` in `pyproject.toml` runs `-n auto` and `-m "not slow"`. Pass `-n0` for a
   debugger, `-s`, or to tell an interference failure from a real one.
@@ -89,11 +89,11 @@ names in added lines.
 
 Before reporting work done, run `mosaic-check` and the full suite through
 `mosaic-suite`. CI skips the type check and runs the unmarked slow tests only weekly
-(`CLAUDE.md`, section "Commands and definition of done").
+(`AGENTS.md`, section "Commands and definition of done").
 
 ## When many tests fail at once
 
 A crash in many unrelated tests, `BPT trap`, `AVFFrameReceiver is implemented in
 both`, a missing `flock` or a full disk points at the machine instead of the change.
-Check the machine before the code, and see `CLAUDE.md`, section "Development
+Check the machine before the code, and see `AGENTS.md`, section "Development
 environment", on the one ffmpeg build per environment.

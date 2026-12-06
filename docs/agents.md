@@ -894,5 +894,5 @@ directory is inside, if any.
 
 Work in a directory of your own, outside the mosaic clone. An agent started inside
 the checkout reads the developer guide for changing mosaic itself,
-[CLAUDE.md](https://github.com/EcodylicScience/mosaic/blob/main/CLAUDE.md), instead
+[AGENTS.md](https://github.com/EcodylicScience/mosaic/blob/main/AGENTS.md), instead
 of this setup.

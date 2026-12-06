@@ -9,7 +9,7 @@ The converter's params declare the id policy alone, ``relabel_after_gap``, becau
 params and cannot read the file. A tracks variant then names the policy. The file
 records its rate. The params derive from ``TrackConvertParams`` and have no
 ``fps`` field, as the rule for a file that records its own time has it
-(``core/CLAUDE.md``, "Track converters and schemas").
+(``core/AGENTS.md``, "Track converters and schemas").
 
 **Each dimension is its own format.** A converter declares one ``output_schema``
 for all of its files (``trex.py``). ``synthetic`` writes ``mosaic_v1``, in pixels

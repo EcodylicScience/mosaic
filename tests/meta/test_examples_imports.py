@@ -3,7 +3,7 @@
 ``mosaic examples list`` and a notebook's first cell read the catalog and fetch an
 example before anything imports pandas, so importing either loads no
 ``mosaic.core``, numpy, pandas or cv2. The library packages do not import
-``mosaic.examples``, which keeps the layering of CLAUDE.md free of an edge to it.
+``mosaic.examples``, which keeps the layering of AGENTS.md free of an edge to it.
 """
 
 from __future__ import annotations

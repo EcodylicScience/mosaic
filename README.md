@@ -147,7 +147,7 @@ origin, license and citation of each component.
 
 See [CONTRIBUTING.md](https://github.com/EcodylicScience/mosaic/blob/main/CONTRIBUTING.md), and please open an issue before making large
 changes. To contribute with an AI coding agent,
-[CLAUDE.md](https://github.com/EcodylicScience/mosaic/blob/main/CLAUDE.md) is the
+[AGENTS.md](https://github.com/EcodylicScience/mosaic/blob/main/AGENTS.md) is the
 developer orientation.
 
 ## License

@@ -1,0 +1,539 @@
+# mosaic.core
+
+This directory owns the dataset (its roots, manifest and scans), the track converters
+and schemas, the parameter vocabulary, and media I/O. The guide in `core/pipeline/`
+covers that package. Layering and the `Params` hashing rule are in the root guide.
+
+## Imports
+
+- `core/__init__.py` binds every public name on access, and its module-scope imports
+  are standard library only. Importing a leaf loads neither pandas nor h5py
+  (`tests/meta/test_core_lazy_exports.py`).
+- `entry`, `params`, `strict_model` and `individuals` are leaves, and `length_columns`
+  imports the standard library only (`tests/meta/test_core_params_is_a_leaf.py`).
+  `manifest.py` and `track_converter.py` import nothing from `dataset.py`.
+- `expressions` parses at module scope with the standard library alone and imports
+  numpy inside `evaluate`, so the column contract reads an expression's names without
+  numpy. It is not in `LEAF_MODULES`, whose walk reads function bodies. The test
+  reads its module-level statements and checks that importing it loads no numpy.
+- `ensure_track_converters_registered` imports `track_library` on every call, and
+  `ensure_label_converters_registered` returns when `LABEL_CONVERTERS` is non-empty. Do
+  not guard the first on emptiness. A caller who registers a converter first would lose
+  every built-in (`test_registering_a_converter_first_keeps_the_built_ins` in
+  `tests/core/track_library/test_track_converters.py`). The first call of a process also
+  loads the converters that installed packages declare in `mosaic.track_converters`.
+- `core/media/` imports nothing from `behavior` or `tracking`. It does import
+  `core.pipeline` modules (`media_index`, `joined_export`, `index_lock`, `provenance`).
+- `core/media/__init__.py` and `core/media/preprocess/__init__.py` bind their names
+  on access. A module that `Dataset` or the inventory imports defers its import of
+  `video_io`, `imgstore_io` or a step module into the function that reads frames
+  (`tests/meta/test_media_lazy_exports.py`).
+  Frame sampling for annotation is in `tracking/frame_extraction/`.
+
+## Upward imports
+
+`core` imports upward only inside functions, at the sites below. Any other upward
+import is a layering break.
+
+- `core/__init__.py` `__getattr__` re-exports `register_feature` on first access, which
+  keeps `core` and `behavior` out of an import cycle.
+- `label_converter.ensure_label_converters_registered()` imports
+  `behavior.label_library` to fill `LABEL_CONVERTERS`.
+- `core/pipeline/graph/resolve.py` reads `FEATURES` (`tests/meta/test_graph_imports.py`),
+  calls `mosaic.tracking.register_ops` to fill `OPS`, imports a feature
+  definition's toolkit models by `ref` (`toolkit_model_for_ref`), and fills the
+  built-in registries for a definition's check (`fill_builtin_registries`).
+- `core/pipeline/run.py` imports a feature's module by its `__module__` to rebuild the
+  feature in a worker process. For a `mosaic_definitions.` module it first opens the
+  manifest read-only and registers the dataset's definitions directory with the
+  definition finder (`register_definitions_root`).
+
+`tracking` adds its runs to `core`'s views through `register_inventory_contributor`
+(`tests/core/pipeline/inventory/test_inventory_contributors.py`) and
+`register_reconcilable_index`. `mosaic.tracking.register_ops` registers both, and
+importing `mosaic.tracking` registers neither.
+
+## Entry names
+
+- **An entry name is one path component.** `validate_entry_name` (`core/entry.py`)
+  refuses `/`, `\` and NUL at write boundaries and on no read path
+  (`tests/core/pipeline/test_tracks_index.py`).
+
+## Dataset roots
+
+- A root resolves inside the dataset (`validate_root_inside`). A scan source may point
+  anywhere and is not created or walked at load time.
+- An absolute root resolves through the path map (`MOSAIC_PATH_MAP`, `remap_roots`):
+  as written when it exists, else under the map, else as written. `get_root` and
+  `_ensure_roots` do this, so a pod creates no directory under the recorded prefix. The
+  manifest keeps the roots as recorded, and `remap_roots` never writes into it. With no
+  map `get_root` returns before the stat (`tests/core/test_dataset_path_map.py`).
+- `backfill_roots` (`manifest.py`) fills an absent root and leaves a present one where
+  it is. It does not fill `media_raw`, which may be absent. Media accessors therefore
+  resolve through `Dataset.resolve_media_root()`.
+- Code reads each tracker working root from `TRACKING_ROOTS`
+  (`tests/core/pipeline/test_tracking_roots.py`).
+- A walk of the dataset for user content skips four things by path, because
+  `exclude_patterns` match basenames only: `_tracking/` by path component
+  (`is_under_tracking_root`), `feature_definitions/` by path component
+  (`is_under_definitions_root`), media variants by resolved path
+  (`media_variant_filter`) and label series by their marker (`is_under_label_series`).
+  `_probe_dir_rows` checks the first three and `iter_track_files` the first, second
+  and fourth, through `SourceFileFilter` (`source_file_filter`), the one per-file
+  rule of the tracks and labels walk. A new walk checks each that applies
+  (`tests/core/pipeline/test_tracking_roots.py`,
+  `tests/core/media/preprocess/test_preprocess_index.py`).
+- `feature_definitions` is a declared root: the first open that is not read-only
+  creates it, a read-only open creates nothing, and `reindex` leaves it alone.
+
+## Manifest
+
+- `manifest.py` defines the format as pydantic models. A read migrates an older version
+  in memory and writes nothing, and a newer version raises `ManifestVersionError`. The
+  `MANIFEST_VERSION` docstring says when to bump it. A manifest is written at 8 only
+  when a tracks or labels source declares a `group_path_pattern` with more than one
+  capture group, at 7 only when one declares a `sequence_path_pattern`, at 6 only
+  when it declares a link (`links`), at 5 only when a tracks or labels source declares a
+  `group_path_pattern`, and at 4 only when a media source declares a `division` or a
+  write raised it for division rows (`written_manifest_version`), and every other at
+  `UNDIVIDED_MANIFEST_VERSION`. A read of a manifest below 8 refuses a
+  `group_path_pattern` with several capture groups, which version 8 reads as a joined
+  name. `DatasetManifest` keeps unknown top-level keys in
+  `preserved`, while sources and tags refuse unknown keys
+  (`tests/core/test_dataset_manifest.py`).
+- A `Dataset` setter checks the manifest it would make before holding it
+  (`Dataset._adopt_manifest`). A refused value does not reach `save`
+  (`TestARefusedSetterLeavesTheManifest`).
+- A declared absolute source or link path resolves through the path map as a root does
+  (`Dataset._resolve_declared_path`), so a link written under another machine's prefix
+  opens in a pod (`tests/core/test_dataset_links.py`).
+- `write_manifest` is atomic. A writer that may race another goes through
+  `Dataset.mutate_manifest`, which re-reads and writes under `index_lock`.
+  `declare_scan_source`, `undeclare_scan_source` and `update_tags` are the locked
+  forms of the source and tag edits, which the MCP's `manage_dataset` calls. The CLI's
+  `sources add` and that tool build a source through `scan_source_from_fields`
+  (`source_fields.py`, `tests/core/test_source_fields.py`).
+- Dataset tags use the grammar in `typed_attribute.py`, which mosaic-api shares. It
+  imports only the standard library and `json_value`, both pydantic-free. The
+  `JSON_OBJECT` adapter is in `json_object.py`
+  (`tests/meta/test_typed_attribute_imports.py`). Keep dataset concepts out of it.
+- `continuous_groups` refuses an empty or repeated name
+  (`test_the_empty_group_cannot_be_continuous`). `Dataset.set_continuous_groups` also
+  refuses `__` or `:` in a name, the name of an empty-group sequence, and a group with
+  no indexed entry, and a manifest declaring such a name still loads. Each sequence of a
+  continuous group resolves to its own media rows. A division's
+  `ResolvedMedia.first_frame` is its row's `first_frame` cell. Any other sequence's sums
+  the media frames of the sequences before it in name order (`_MemberPlacement` in
+  `dataset.py`). A group mixing division rows with other rows places none, and neither
+  does an undeclared group holding a division row. Readers map a tracks frame through
+  `ResolvedMedia.sequence_frame`.
+  A sequence that cannot be placed still resolves for a join or a transcode, and its
+  `first_frame` raises (`tests/core/media/test_continuous_group_media.py`).
+  `Dataset.sequence_first_frames` reads it for many entries, one per camera, and is
+  the one reader for media drift and label conversion. Label conversion refuses dense
+  labels for a sequence that starts past frame 0 or cannot be placed, and reads a
+  sequence that no member precedes as frame 0 without its media
+  (`tests/core/pipeline/test_labels_index.py`).
+  `overlap_frames` checks the declaration against recorded frame extents
+  (`core/pipeline/manifest.py`).
+- `Dataset.lookup_order(kind)` is the one way to read a linked dataset's data. It
+  returns the dataset, then each reachable link that provides the kind. A link opens
+  with `ensure_roots=False` and `opened_as_link`, which limits links to one level. An
+  unreachable link is skipped with one warning and listed by
+  `Dataset.unreachable_links`. No code writes, renames, locks or deletes a path under a
+  link (`tests/meta/test_link_reads.py`).
+- `Dataset.adopt_raw_rows(source)` writes a new dataset's raw rows to name `source`'s
+  files. The link to `source` comes first, and the call raises `ValueError` without it.
+  The stored form follows the link's path. Under a relative link, a cell is relative
+  when its file lies inside the directory that the link's `..` steps lead to
+  (`link_tree`) and neither the link's path nor the file's passes through a symlink
+  (`tree_relative_cell`, `core/stored_paths.py`), and absolute otherwise. Under an
+  absolute link every cell is absolute (`tests/core/test_dataset_links.py`).
+- **A stored path follows one rule.** A dataset's own cells are relative to its base
+  directory. The cells `adopt_raw_rows` writes take the link's form, except a file
+  outside the link's tree or behind a symlink. Every other writer stores a path outside
+  the dataset absolute through `Dataset.relative_to_root`, annotation revisions
+  (`anchored_keypoint_set`) included. A path map repairs an absolute cell and leaves a
+  relative one that names another dataset as it is.
+- **A cell written under `MOSAIC_PATH_MAP` keeps the recorded prefix.** A path outside
+  the dataset that lies under a destination of the environment's pairs is written under
+  that pair's source, by `relative_to_root` and `adopt_raw_rows`, so the shared index
+  keeps the form the writing machine reads. The longest destination wins. A pair added
+  by `remap_roots` is not reversed, and one for a source the environment maps drops
+  that source's reversed pair. `IndexRowBase` checks an absolute `abs_path` through the
+  environment's map (`tests/core/test_dataset_path_map.py`,
+  `tests/core/pipeline/test_index_portability.py`).
+- `splits` maps a named group to `train`, `test` or `sealed`. It is a top-level key
+  and moved no `MANIFEST_VERSION`, so older code preserves it without enforcing it.
+  Read it through `core/splits.py` (`role_of`, `groups_with_role`, `held_out_groups`)
+  and write it only through `Dataset.set_splits` and `remove_splits`
+  (`tests/core/test_splits.py`).
+
+## Scans
+
+- A source kind is bare (`SourceKind`) and the root it feeds ends in `_raw`, joined by
+  `_RAW_ROOT_FOR_KIND`. Scanners are named for the kind (`scan_tracks`). A reader name
+  ends in `_raw` only where two indexes would share a name (`read_tracks_raw_index`
+  beside `read_tracks_index`).
+- A scan replaces the rows its sources claim (`ScanClaim` in
+  `core/pipeline/scan_claim.py`) and keeps every other row unless
+  `prune_unsourced=True`. A scan claims through `Dataset.scan_claim`, which claims
+  nothing for a source whose path is missing, so an unmounted share keeps its rows
+  (`source_claim` is the claim a removal uses). A tracks source and a labels source
+  without `series` own the paths below their directory that their
+  `SourceFileFilter` accepts, plus the resolved target of each file their walk
+  finds, so a symlink to another name or outside the directory stays theirs
+  (`source_claim`). A media source and a series source own their whole subtree. A
+  scan of a tracks or labels directory source claims its whole subtree less what
+  the kind's other declared sources own (`_rescan_claim`, `Unclaimed`), plus its
+  walk, so a rescan after narrowing drops what the source no longer takes and
+  keeps a sibling's rows. A row whose file is gone is claimed without asking the
+  others. Their claim is built once per scan, and only when a row under the folder
+  whose file exists, or a missed file, asks for it. A removal (`source_removal`)
+  counts and drops what the source owns and no other source of its kind owns.
+- `overlapping_sources` refuses, at declaration, two sources of one kind that could
+  claim one file. Two tracks or labels directory sources without `series` whose paths
+  are equal or nested are refused only for a file both walks reach, by resolved path,
+  when their shared tree exists (`shared_source_files`, `SourcesShareFiles`). A scan
+  checks the same pairs that hold a source it scans, `only=` included, and refuses
+  before any index write. Media sources, series sources, file sources and a shared
+  tree that does not exist keep the refusal by path (`tests/core/test_scan_sources.py`).
+- `prune_unsourced` drops every row no scanned source claims, so on a restricted scan
+  (`only=`) it is refused when a declared source the scan leaves out shares a folder,
+  equal or nested, with one it scans (`_refuse_restricted_prune`): that source's rows
+  would read as claimed by no source. The refusal comes before any index write. Without
+  such a sibling a restricted prune drops the unscanned sources' rows as it always did
+  (`tests/core/test_scan_sources.py`).
+- A media scan re-measures every row but keeps the identity cells a caller assigned
+  through `MediaIndexScope` (`Dataset._keep_assigned_identity`) unless `reassign=True`,
+  and keeps a store's assigned division rows (`_keep_assigned_divisions`).
+- A dividing media source and a division `MediaIndexScope` both divide through
+  `Dataset._divided_rows`, which plans each recording with
+  `media/division_index.py` and raises every refusal before a row is written
+  (`tests/core/media/test_divided_store_scan.py`). Its rows replace every row of the
+  store, and the recording is then declared continuous. The manifest is raised to 4
+  before the index write and the groups are declared after it. A re-division is
+  refused while `Dataset.entry_outputs` lists an output of the recording's entries,
+  which needs `mosaic.tracking.register_ops()` for the tracking kinds. The undivided
+  row of a store is checked on that store's entries alone, also when other stores of
+  its camera are divided. A write that indexes a divided store whole (a scan without
+  a division, `reassign=True`, a scope without a division) is a re-division of its
+  division rows' entries, and a recording with no division row left leaves
+  `continuous_groups` under the index lock before the index write
+  (`Dataset._undivided_recordings`, `_withdraw_undivided`). After the write each
+  division without a sequence label is labeled by its start on the store's local
+  clock (`division_display_name`, `tests/core/pipeline/test_sequence_labels.py`).
+- A scan or a division write keeps a row's `cm_per_pixel` by its row key, then by its
+  file when every row of the file agrees, then by the divided recording and camera
+  when every row of those agrees (`Dataset._keep_calibration`). `media_calibration`
+  refuses two scales in one camera, and cameras that differ without `camera=`
+  (`tests/core/media/test_media_calibration.py`).
+- A scan reports what it drops as `ScanFinding`s (`scan_findings.py`): `scan_media`,
+  `scan_tracks` and `scan_labels` return them, and `mosaic scan --json` and the MCP's
+  `manage_dataset` print them (`tests/core/test_scan_findings.py`). A new place where a
+  scan drops a file reports through a `FindingLog`, never a bare `print`. The CSV import
+  of sequence tags reports each row that names no entry as `row_unmatched` with its
+  `line`.
+- A file that a declared `group_pattern` or `group_path_pattern` misses is not indexed.
+  `group_for_path` (`core/pipeline/tracks_raw_index.py`) decides each file's group and
+  returns `None` for a miss, and `_plan_raw_rows` skips it and reports one
+  `group_pattern_missed` finding per source with a `count` and up to `MISSED_SAMPLE`
+  paths. A pattern that misses every file reports `group_pattern_unmatched` or
+  `group_path_pattern_unmatched` alone. A file's sequence comes from one
+  `SequenceRule` (`sequence_rule`), the converter's stem rule or a
+  `sequence_path_pattern` searched in the path below the source; a file it misses is
+  reported as `sequence_path_pattern_missed` (or `..._unmatched`) and has no group, and
+  a group pattern is judged over the files the sequence rule named. A source with
+  `group_from`, or an indexer given `group_from_path`, misses nothing. A rescan drops
+  the raw row of a file an earlier scan indexed with an empty group, and leaves its
+  converted table.
+- A tracks scan refuses two distinct files that name one entry, unless their format
+  merges several files into one sequence (`RawEntryNamedTwice`, `entries_named_twice`,
+  `format_merges_per_sequence`), because a conversion keeps one. `_scan_raw_sources`
+  plans every selected source (`_plan_raw_rows`), checks the planned rows with the
+  committed rows no plan replaces, and only then commits each pass. `_commit_raw_rows`
+  checks again under the lock. A blank sequence, a promoted correction and a labels
+  source are exempt (`tests/core/test_scan_sources.py`). A `sequence_path_pattern` is
+  refused beside a merging format or `multi_sequences_per_file`, and a capture that
+  names nothing is refused, before any write.
+- `TrackConverter.companion_files(path)` lists the files beside a raw file that
+  `convert` may read: existing, sorted, in its directory, never the file itself. It
+  reads no file's content and takes no params, because a scan has none. `convert` reads
+  beside its source only what it lists (`conformance.py` checks the list). A scan
+  records each as a `{name, size_bytes, mtime_iso, md5}` record in the row's
+  `companions` cell, compact JSON sorted by name, and `source_members_from_rows` adds
+  each digest to the sequence's `tracks_raw` composition. A changed companion makes a
+  conversion stale under its unchanged run id. A converter that lists none keeps its
+  composition, and a cell that does not parse is refused under the lock before the
+  write. `_prior_digests` reuses a companion's digest by its size and mtime, as a
+  source's.
+- `mosaic scan --checksum-workers` (`checksum_workers` of `scan_tracks`, `scan_labels`
+  and the indexers) sets the threads that hash tracks and labels files and their
+  companions, never media. It is a throughput setting: it enters no manifest field and
+  no identifier, and the rows are the same for any count.
+- A labels source with `series` goes to `Dataset.index_label_series` instead of
+  `_plan_raw_rows`. Series rows are not pruned as unsourced.
+- A media write raises `StoreGroupingError` (`core/pipeline/media_index.py`) for
+  imgstores it cannot group: a synchronized set of two or more stores with divergent
+  base names or a store without `camera_serial`, two recordings that derive one entry,
+  and unsynchronized stores of distinct serials under one `MediaIndexScope`. A scan
+  checks the serial and entry rules after it restores assigned identity, against the
+  kept rows of each entry it writes as well. `camera_serial` is a fact column outside
+  every composition (`tests/core/media/test_index_media_imgstore.py`).
+
+## Arenas
+
+- `regions.py` declares the shapes (`circle`, `ring`, `rect`, `polygon`), the named
+  `Roi` and the polygon's validity check, and imports pydantic, the standard library,
+  `params` and `strict_model` only (`tests/meta/test_core_params_is_a_leaf.py`). It
+  holds no numpy.
+- `region_geometry.py` is the numpy half: signed distance, containment, placement
+  against an arena's boundary, the center distance and the boundary estimate. It imports
+  numpy, the standard library and `regions` only, and neither `arenas.py`, `regions.py`
+  nor `agent/mcp/spec.py` imports it (`tests/meta/test_core_params_is_a_leaf.py`).
+- `arenas.py` declares a layout and its lookup order, and imports pydantic,
+  `entry`, `recording` and `regions` only (`tests/meta/test_core_params_is_a_leaf.py`).
+  An arena's `boundary` (a circle or a polygon, told apart by `kind`) and `rois` leave
+  a dump when `None` or empty (`Field(exclude_if=...)`), so a layout without them keeps
+  its digest and its file bytes (`tests/core/test_arenas.py`).
+  `ArenaLayout.assignment_digest()` is the digest with every boundary and region of
+  interest cleared. It equals `digest()` for a layout without them.
+  `pipeline/arena_index.py` stores one JSON file per `(RecordingKey, camera)` and a row
+  of `arenas/index.csv` with its digest. `Dataset.set_arena_layout` is
+  `Dataset.set_arena_layouts` with one key. The batch checks every key, then writes
+  every file and row under one hold of the index lock, so a refused batch writes
+  nothing. Both refuse keys that name no recording. `arena_layout` and
+  `arena_layouts` write nothing (`tests/core/test_arenas.py`).
+- One lookup finds a layout in the index rows (`tests/core/pipeline/test_arena_index.py`).
+  `read_arena_index_rows` reads the rows without opening a file, `entry_arena_row`
+  finds the row that an entry's cameras look up (the order of `layout_lookup_order`,
+  skipping a sequence-less key of a group that is not divided, refusing cameras whose
+  rows differ in digest), and `read_arena_layout` reads that row's file against its
+  digest. `Dataset.arena_layout` and `assign-arenas` read through them, so a caller
+  parses only the files it needs, where `read_arena_layouts` parses every layout. The
+  rows read as `IndexedLayout`, which checks no path, so a row's absolute path from
+  another machine is resolved through `path_map` when its file is read.
+  `arena_guard.entry_arena_count` counts an entry's arenas from the rows' `n_arenas`
+  (`indexed_arena_rows`, through `cached_arena_lookup`), so a run of an `arena-blind`
+  feature opens no layout file (`tests/core/pipeline/test_arena_guard.py`).
+- `assign-arenas` (`tracking/ops/assign_arenas.py`) writes `arena` and per-arena ids.
+  A layout's assignment digest is recorded in each row's composition and its run id,
+  not in its variant id, so a boundary or a region of interest moves none of them
+  (`tests/tracking/ops/test_assign_arenas.py`). An unreadable index or a key declared
+  twice refuses the op. A layout file that is missing, unparsable or edited against its
+  row fails the entries whose row names it, and a file no entry of the scope needs is
+  not read.
+- A feature that declares `arenas` in `consumed_roots` records the entry's layout digest
+  as its `arenas` composition ([core.pipeline guide](pipeline/AGENTS.md#compositions)).
+
+## The `group` column
+
+- `group` is required and may be empty. It is a namespace in the entry key, or the name
+  of a recording declared in `continuous_groups`. Analysis grouping lives in
+  mosaic-api's tags, and an arbitrary subset is `Scope(entries=[...])` (`scope.py`),
+  since `groups` and `sequences` combine as a cross product.
+- `core/recording.py` is the one rule naming an entry's recording: its continuous group,
+  else the entry. Code does not group by the raw `group` column to mean a recording,
+  and only `manifest.py`, `recording.py`, the `Dataset` accessors and the echo of the
+  declared list in `dataset_summary` read the declaration
+  (`tests/core/test_recording.py`).
+- A write refuses a new entry whose key equals another entry's, such as `("", "a__b")`
+  beside `("a", "b")`, and an empty-group sequence named like a continuous group,
+  through `Dataset.refuse_entry_key_collision` (`core/dataset.py`), which combines the
+  key rule of `core/entry.py` with the name rule of `core/recording.py`. Rows already in
+  an index keep resolving (`tests/core/test_entry_tokens.py`). A replacing media or
+  tracks_raw write checks against the entries that survive it and those another index
+  still names (`entries_kept_beside`), and a scan checks the entries left after assigned
+  identity is restored (`tests/core/media/test_media_index_entry_names.py`).
+- Only the sequences of a continuous group have neighbors for `overlap_frames`
+  (`build_manifest` in `core/pipeline/manifest.py`), and only their frame extents are
+  read, under the tracks variant that the inputs read. A sequence of the empty group or
+  of an undeclared group reads only its own frames, and the run notes their count on
+  stderr instead of refusing (`tests/core/pipeline/test_run_feature.py`).
+
+## Track converters and schemas
+
+- `TrackConverter.output_schema` is the one place a converter names its schema
+  (`TrackingRoot.output_schema` for a tracker). Registration does not check its
+  `trex_v1` default. Declare a schema on every new converter, and bump `version` to
+  change it.
+- A converter writes its schema's space, with `X`/`Y` at the body center: pixels for a
+  tracker or a source recorded in them, meters in the world frame for a 3D one, which
+  also writes `Z` and records the transform it applied in its params
+  (`zebrafish_3d_workflow_csv`, `zebrafish_3d_workflow_h5`, `sdannce_mat`). A 3D
+  converter takes `meters_per_unit` and `axes` through `track_library/world_frame.py`
+  (`WorldAxes`, `to_world`, `animal_columns`, `stacked_table`). `animal_columns` takes
+  `center_keypoints` for a center over the leading keypoints alone, as the HDF5's
+  `arrays: both` needs. A centroid-only converter writes no
+  `poseX*`/`poseY*` columns and does not copy `X`/`Y` into them. A source whose pixel
+  factor is lost declares `mosaic_cm_v1`. TREx specifics are in the
+  `track_library/trex.py` module docstring
+  (`tests/core/track_library/test_trex_converter_units.py`).
+- The installed converters load through `mosaic/entry_points.py`, after the built-ins. A
+  refused entry point is recorded (`refused_track_converters`) and never raised from the
+  load, and `get_track_converter` of its name raises the message. A built-in format has
+  no `__` and an installed one has (`tests/meta/test_track_format_names.py`).
+  `builtin_track_converters` is the set that the generated reference and the README
+  counts read. `register_track_converter` refuses a format held by a class of another
+  module or qualified name, and a class of the same module and name replaces it, so a
+  notebook cell run again keeps working. An installed converter's variant is minted as a
+  built-in's, and its distribution is recorded in the tracks index's
+  `converter_distribution` and never hashed
+  (`tests/core/track_library/test_installed_track_converters.py`).
+- A converter that keeps empty frames declares `keep_empty_frames: KeepEmptyFrames`
+  (`track_converter.py`) and drops it at its default with
+  `self.drop_at_default(super().identity_dump(), ("keep_empty_frames",))`, so an
+  existing variant stays. A converter whose file records its frame count overrides
+  `frames_read`, never the final `try_frames_read` that guards it. Every conversion
+  records the count, and `backfill_frames_read` rereads it from the source.
+- A converter reads HDF5 datasets through `checked_hdf5_datasets` (a lookup of named
+  datasets, each checked and none read, within the array limit) and strings through
+  `read_hdf5_strings`, both in `track_library/safe_load.py`, and imports h5py inside the
+  function that opens the file (`sleap.py`, `zebrafish_3d_workflow.py`).
+- A converter loads a MAT-file only through `load_mat_variables` (or lists it with
+  `mat_file_variables`) in `track_library/safe_load.py`, which refuses a v7.3 file and
+  one past `MOSAIC_RAW_ARRAY_LIMIT_BYTES` first
+  (`tests/meta/test_converters_do_not_unpickle.py`).
+- A converter reads a CSV's header with `read_csv_header` and its cells with
+  `read_numeric_csv` (`track_library/csv_columns.py`), which the 3D workflow CSV and
+  `idtrackerai_csv` share.
+- A file that records its own frame rate, or a JSON or MAT companion that does, passes
+  it to `conversion_rate` as `explicit`, so it ranks after `fps` and before the media's
+  rate. `idtracker.py` does so for `idtracker_matlab_mat` and `idtrackerai_csv`.
+- A converter does not compute a `DERIVED_COLUMNS` quantity. `mosaic_v1` forbids them,
+  and `ensure_track_schema` raises `ForbiddenTrackColumnError` whatever `strict` says. A
+  tracker that measures one declares a schema with `allows`, as `trex_v2` does.
+- A converter carries the columns its source records, under the source's name or a
+  declared rename, and computes none of them (`mosaic_v1`'s description). The Tracktor
+  `carry` is the closed table `CARRIED_COLUMNS`. A carried length name joins
+  `CARRIED_LENGTH_NAMES` in `core/length_columns.py`, the one classifier that the
+  converters and `scale-to-cm` and `scale-to-bl` share, and moves both features'
+  `version`. A rename that disagrees with the column's kind is refused, and so is a name
+  in a point family (`KEYPOINT_PREFIXES` and `POINT_SET_PREFIXES` in
+  `core/length_columns.py`) or one containing `#`
+  (`tests/core/track_library/test_tracktor.py`).
+- `TrackConverter.correction_format` is `None` when a correction of the format is
+  promoted as the format. A name means `convert` cannot run without a companion that
+  `companion_files` finds by the source's name, which a correction landed alone as
+  `corrected.rev<N>` lacks, and `promote_correction` refuses the format and names that
+  one (`format_correction_format`, `tests/core/pipeline/test_promotion.py`). The
+  conformance check requires an override of `companion_files` and a registered format
+  other than its own.
+- `ensure_track_schema` raises `UnknownTrackSchemaError` for an unregistered name and
+  accepts any unlisted column (`tests/core/track_library/test_track_schema.py`).
+- `pose_axes` and `all_or_none` on a schema make `ensure_track_schema` raise
+  `IncompleteTrackColumnsError` whatever `strict` says, for a keypoint missing an axis
+  and for a partly present column group. An extension inherits `pose_axes` and may not
+  change it, and its `all_or_none` groups add to its base's (`mosaic_world_v1`).
+- A new schema joins a family through `extends`. `mosaic_cm_v1` shares
+  `STANDARD_COLUMNS` instead, to stay out of the pixel family. `LEGACY_SCHEMA` is what a
+  blank recorded schema means. That schema, `trex_v1` (centimeters, `X` at the head),
+  stays registered so archived datasets keep resolving. Do not use it for new data.
+- **A schema family declares its `space`**, `image_px`, `plane_cm` or `world_m`, and an
+  extension inherits it and may not change it. `space` is optional, so a third-party
+  root schema registers without one. The overlay and the crops refuse a `plane_cm` or a
+  `world_m` table, and draw a table of unknown space (no `space`, or a schema this
+  process never registered) as pixels with a warning (`require_pixel_positions`,
+  `tests/behavior/visualization_library/test_crop_centroid_fallback.py`). They judge the
+  table they were handed, from `ResolvedScope.tracks_schemas` or the variant the caller
+  pinned. A blank schema is `LEGACY_SCHEMA`, so it is refused.
+- A converter receives its entry through `EntryHints`, which is not a `Params` and is
+  not hashed (`test_no_converter_can_hash_an_entry_name`). Its `fps` is the measured
+  frame rate of the entry's media, `None` when unmeasured. A converter of a file that
+  records no rate takes it through `conversion_rate`: `fps`, else `hints.fps`, else
+  `fallback_fps`, which the dataset fills from `fps_default`, else a refusal
+  (`TimedTrackConvertParams`, `tests/core/track_library/test_conversion_rate.py`).
+  `convert_all_tracks` hands `hints.fps` only to such a converter, so a TRex import
+  keeps TRex's timing.
+  A converter of a file that records its own time (`tracktor`) reads it, takes no rate
+  and writes no `fps` or `frame_rate` column
+  (`tests/core/track_library/test_tracktor.py`).
+- A synthetic file declares every generator parameter, and the converter's params
+  declare the id policy alone (`relabel_after_gap`). The file's checksum then identifies
+  the sequence, and `TrackConverter.tracklets(params)` answers from the params. Each
+  dimension is a separate format, `synthetic` (`mosaic_v1`) and `synthetic_3d`
+  (`mosaic_world_v1`), and each window schema is a separate format (`window_mosaic_v1`,
+  `window_trex_v2`, `window_mosaic_cm_v1`, `window_mosaic_world_v1`), because a
+  converter declares one `output_schema`. A window converter reads its source dataset
+  inside `convert`, imports the dataset and the tracks index there, and writes nothing
+  to it (`tests/core/track_library/test_synthetic_converter.py`,
+  `tests/core/track_library/test_window_converter.py`).
+- **`core/timebase.py` is the one reading of `time`.** `step_seconds` gives the seconds
+  between rows, `uniform_grid_rate` a rate measured as the frame span over the time span
+  with a warning on uneven steps, `row_seconds` the seconds each row stands for, per
+  series, `frame_step` the frame gap of a decimated table, `last_frames_at_or_before`
+  and `first_frames_at_or_after` the frame of an event second, as a floor and as a
+  ceiling. A feature takes no frame rate of its own, and `resample-tracks` interpolates
+  on `time`. It imports numpy and the standard-library `mosaic.runlog`, whose
+  `time_irregular_sentence` is the one wording of the uneven-time warning
+  (`tests/core/test_timebase.py`).
+- **A `ClockedLabelConverter` maps event seconds through a `TrackClock`,** which
+  `convert_all_labels` builds from each entry's tracks
+  (`_EntryTracks` in `dataset.py`, which reads the tracks index and selects the
+  variants once per conversion). An entry that used it is on the tracks table's axis
+  and records `tracks_raw` beside `labels_raw`. The label variant id names the tracks
+  variant the labels were placed on (`tracks_variant` in the hashed params,
+  `clocked_label_identity_params`): the pinned `tracks_run_id`, else the variant the
+  entries the labels name resolve to, else `None` for a dataset with no tracks. An
+  index with one variant names it at once, and one with several converts the label
+  files without a clock to find the entries they name. Named entries on different
+  variants, or on none of several, raise `TracksPlacementRefused`. A named entry
+  with no tracks in the variant gets no file: it is a failed entry (`entry_error`,
+  `LabelConversionOutcome.failed_entries`, `partial` in the CLI), and
+  `AllEntriesFailed` when every entry is lost. The planner gives a `convert-labels`
+  step the variant of the one tracks step above it as its `tracks_run_id`, so the run
+  uses it, or leaves the step unresolved
+  (`tests/behavior/label_library/test_event_seconds_on_tracks.py`,
+  `tests/core/pipeline/graph/test_pipeline_label_order.py`).
+- A `segments_v1` label file contains the segment sidecar alone. `label-statistics`
+  reads it, and every reader of a label file's frames refuses it through
+  `refuse_segments_only` (`core/label_intervals.py`). A new reader calls it too
+  (`tests/core/test_label_intervals.py`).
+
+## Parameter models
+
+- `Params.identity_dump` drops `HASH_EXCLUDE` fields at the top level only, and a knob
+  inside a nested config model is hashed. A top-level `NestedParams` value, such as a
+  labels source, dumps through its own `identity_dump()`, one level deep. A field added
+  to one leaves its unset value out of that dump, or every run id reading it moves.
+  A field declares its prose with
+  `Declared(...)` in its `Annotated`. A `Field(description=...)` overrides it, and
+  `tests/meta/test_params_declaration.py` refuses one.
+
+## Media I/O
+
+- Read through `open_frame_reader` or `MultiVideoReader` (`media/video_io.py`). Every
+  read names a `ReadTarget`, and `verified_read_facts` (`media/read_target.py`) checks
+  injected facts against it. The raw `.h264` rule is in the `video_io` module docstring
+  (`tests/core/media/test_media_probe_facade.py`).
+- imgstore reads do not import the `imgstore` package, which only test fixtures use to
+  write stores (`tests/core/media/test_imgstore_io.py`). A track table's `frame` is
+  imgstore's contiguous `frame_index`.
+- A store's facts are measured by `measure_store` (`media/imgstore_io.py`): the codec
+  in the first chunk's header, or an image store's `format`, and the timing of the
+  chunk indexes' frame times. Its row's size and mtime come from `store_stat`, never
+  from the directory inode. `verified_read_facts` passes store facts for every target,
+  and `NativeStore` gates each video chunk at `"raw"` as it opens it
+  (`tests/core/media/test_store_read_gate.py`).
+- `media/store_division.py` imports only standard-library leaves. Chunk ids alone
+  decide a division's frames, and a store's clock only names it. A frozen division is
+  reused or refused, and is not recomputed (`tests/core/media/test_store_division.py`).
+- A divided store has one media row per division, sharing the store's `abs_path`.
+  The seven trailing division cells (`DIVISION_COLUMNS`) are blank on an undivided
+  row. A row is keyed by `media_row_key` (path and chunks): the scan dedupe,
+  `_dedupe_scope_rows`, `_keep_assigned_identity`, `_keep_calibration`, the write
+  path's prior rows and facts cache, and `MediaRows` key on it. A lookup of a row
+  takes `ResolvedMedia.row_keys`. Sites that mean the file keep `abs_path`:
+  `_row_claimed`, `reprobe-media` (one `probe_store` per store), prune, path
+  rewriting and the summary's video counts (`tests/core/media/test_division_rows.py`).
+- A division's `ResolvedMedia.time_offset` and `Dataset.division_facts` come from
+  `_recording_divided`, which reads a recording's rows once. A converted table and a
+  tool's table of a division are moved by its first frame and that offset. The offset
+  continues an adjacent division before it at that row's rate and is taken from the
+  store clock after a gap, a store boundary or a missing division
+  (`tests/core/media/test_divided_store_end_to_end.py`).
+- A reader of a division opens its path on `ResolvedMedia.windows`, and local
+  frame `k` is store frame `chunk_first * chunksize + k`. A reader of an entry's
+  clips takes `windows` as a required keyword. A window whose chunk is absent or
+  unindexed is refused, and other windows read on
+  (`tests/core/media/test_store_window_reads.py`).

@@ -1,0 +1,120 @@
+# tests
+
+This directory owns the test suite, its shared helpers, and the meta tests that check
+the repository's conventions.
+
+The placement, import and conftest rules are "Where a test goes" in
+[CONTRIBUTING.md](../CONTRIBUTING.md), and the commands are "Running the tests" there.
+
+## Running
+
+- Use `-n0` also to bisect a failure caused by another test in the same worker.
+- Keep `--dist worksteal`. A case costs anywhere from microseconds to a video
+  encode, and a static split leaves workers idle at the end of a run.
+- `tests/conftest.py` freezes the objects that outlive collection, and again every
+  100 tests, so that the collections that `run_feature` makes between entries walk
+  only what the current test made. Without it a pipeline test runs about three times
+  slower late in a worker.
+- Warnings are errors, every `xfail` is strict, and an empty parametrize fails
+  collection (`[tool.pytest.ini_options]` in `pyproject.toml`).
+
+## Shared code
+
+- A helper imports the feature library only inside the function that needs it.
+- A new `importorskip` (or module-level `find_spec` probe) names a module that a
+  CI job installs, listed in the `CI_*_MODULES` tuples of
+  `tests/helpers/environment.py`. A guard on a base dependency fails too
+  (`test_optional_dependency_coverage.py`).
+- A golden file under `tests/data/` is read and written through `read_golden` and
+  `write_golden`, and `MOSAIC_UPDATE_GOLDEN=1` rewrites it. A golden test's failure
+  message gives `regenerate_command(__name__)`.
+
+## Meta test failure conditions
+
+CONTRIBUTING.md gives the conditions of `test_suite_layout.py` and
+`test_repository_references.py`.
+
+- `test_pytest_config.py`: drift in `addopts`, the markers, or the CI workflows'
+  selection by marker.
+- `test_optional_dependency_messages.py`: an install hint or `require` call naming
+  an undeclared extra, or a self-referential extra that does not resolve.
+- `test_examples_imports.py`: importing `mosaic.examples.catalog` or
+  `mosaic.examples.fetch` loading `mosaic.core`, numpy, pandas or cv2, or a module
+  under `core`, `behavior`, `tracking` or `agent` importing `mosaic.examples`.
+- `test_helpers_imports.py`: `import tests.helpers` importing the feature library.
+- `test_fresh_interpreter.py`: `run_fresh` not failing a child that outlives its
+  timeout.
+- `test_graph_imports.py`: `core.pipeline.graph` importing the feature library or a
+  submodule at import, an exported name that does not resolve, or a module other
+  than `resolve` importing `FEATURES`.
+- `test_entry_task_imports.py`: `core/pipeline/entry_task.py` naming `run`, `job`,
+  `mosaic.runlog`, `entry_claim` or an index module in its own imports.
+- `test_status_imports.py`: the import or a call of a status reader, a request
+  lister or the entry-error report, or the import of the cancel module, loading
+  pandas, cv2, av or the feature library, or `import mosaic.runlog` or
+  `import mosaic.run_cost` loading pydantic.
+- `test_external_tool_separation.py`: an import across a separated tool's
+  boundary, a declaration of the tool in mosaic's dependencies, Ultralytics runner
+  subcommands that differ from `RunnerSubcommand`, or a subcommand's request or
+  response declared outside the protocol module.
+- `test_lmt_analysis_pin.py`: the install page, the import guide or the lmt-env README
+  naming no 40-digit lmt-analysis commit or more than one, or naming different ones.
+- `test_behavior_import_is_torch_free.py`: `import mosaic.behavior` importing torch.
+- `test_core_lazy_exports.py`: `mosaic.core` binding a name at import, or a leaf
+  import loading pandas or h5py.
+- `test_pipeline_lazy_exports.py`: `mosaic.core.pipeline` importing a submodule at
+  import, or importing it loading cv2, av or pandas.
+- `test_tracking_lazy_exports.py`: `mosaic.tracking`, `tracking.common`,
+  `tracking.frame_extraction`, `tracking.frame_predictions` or `tracking.ops`
+  importing a submodule at import, an exported name that does not resolve, or an
+  inventory read, a frame-predictions index or reader, or the selections index
+  loading a tracker subpackage, a trainer, frame extraction, cv2, av or the
+  feature library.
+- `test_media_lazy_exports.py`: `mosaic.core.media` or `core.media.preprocess`
+  importing a frame reader or a step at import, an exported name that does not
+  resolve, or `import mosaic.core.dataset` loading cv2 or av.
+- `test_lazy_export_identity.py`: a public name of a package that binds names
+  through `lazy_export` that equals a submodule basename, or that resolves to an
+  object other than the one its table names.
+- `test_core_params_is_a_leaf.py`: `core.entry`, `core.individuals` or
+  `core.strict_model` importing mosaic, `core.params` beyond `strict_model`, or
+  `core.regions` beyond pydantic, the standard library, `params` and
+  `strict_model`, `core.region_geometry` beyond numpy, the standard library and
+  `regions`, `mosaic.entry_points` or `core.length_columns` importing anything
+  but the standard library, `agent/mcp/spec.py` importing
+  `core.region_geometry`, `core/expressions.py` importing anything outside the
+  standard library at module scope, or `import mosaic.core.expressions` loading
+  numpy.
+- `test_params_declaration.py`: a parameter field without a description
+  declaration, a declared fact missing from the schema, or a ratchet that grew.
+- `test_unwired_fields.py`: a field declared `unwired=` that is now wired.
+- `test_progress_reporting.py`: a job that declares a progress total and reports none.
+- `test_docs_assets.py`: the two hero diagrams differing in words, geometry or
+  palette rules, or a README count that no longer matches its registry.
+- `test_agent_guide.py`: a site URL in `src/mosaic/agent/SKILL.md` with no page
+  under `docs/`, a wheel without the guide, or a wheel that ships a `CLAUDE.md` or
+  an `AGENTS.md`.
+- `test_developer_guides.py`: an `AGENTS.md` without a sibling `CLAUDE.md` that
+  holds only `@AGENTS.md`, or a `CLAUDE.md` without a sibling `AGENTS.md`.
+- `test_guide_sizes.py`: `docs/guides/analysis/train-a-classifier.md` at 5,000
+  characters or more.
+- `test_tools_import.py`: a script under `tools/` that fails to import.
+- `test_agent_layering.py`: a module under `core`, `behavior` or `tracking` that
+  imports `mosaic.agent`.
+- `test_behavior_tracking_layering.py`: a module under `behavior` that imports
+  `mosaic.tracking`, or one under `tracking` that imports `mosaic.behavior`, by any
+  statement, relative import, literal `import_module` or `__import__` call, or
+  string naming a module of the other package, other than the deprecated alias in
+  `behavior/__init__.py`; or that alias gone while its exemption remains.
+- `test_agent_never_writes_splits.py`: a module under `mosaic.agent` whose syntax tree
+  stores an attribute or item named `splits`, calls `set_splits`, `remove_splits`,
+  `mutate_manifest`, `write_manifest` or `save`, or updates `splits` through
+  `model_copy` or `setattr`.
+- `test_shared_tool_cap.py`: more than 16 tools in `mosaic.agent.mcp.spec.TOOLS`.
+- `test_converters_do_not_unpickle.py`: a module under `core/track_library/` or
+  `behavior/label_library/` other than `safe_load.py` that passes `allow_pickle`
+  as anything but `False`, calls `load` or `loads` of `pickle`, `joblib`, `dill`
+  or `cloudpickle`, or names `read_hdf`, `read_pickle`, `HDFStore`, `Unpickler`,
+  `loadmat` or `whosmat`.
+- `test_storage_name_marker.py`: a feature slug or a literal input name that contains
+  `~`, the shortened storage-name marker.

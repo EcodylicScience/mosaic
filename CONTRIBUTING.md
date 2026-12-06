@@ -126,7 +126,7 @@ pip does not read that table.
   `_binding`, the one module that imports the SDK.
 - Ultralytics, POLO, keypoint-MoSeq, VAME and lmt-analysis run only as separate programs
   in environments the user builds. No extra or dependency group declares them. The
-  [behavior](src/mosaic/behavior/CLAUDE.md) and [tracking](src/mosaic/tracking/CLAUDE.md)
+  [behavior](src/mosaic/behavior/AGENTS.md) and [tracking](src/mosaic/tracking/AGENTS.md)
   guides give the runners and the separation test. keypoint-MoSeq's non-commercial
   license cannot combine with the AGPL. Do not bundle it into a packaged installer.
 - Model weights come from their hubs or from the user. [NOTICE](NOTICE) states their
@@ -252,7 +252,9 @@ src/mosaic/
 
 `.claude/skills/` has the skills for work on this repository: `mosaic-worktree`,
 `mosaic-testing`, `extending-mosaic` and `mosaic-release`. A skill that a session loads
-from another open repository applies only to that repository.
+from another open repository applies only to that repository. `.agents/skills` is a
+symlink to `.claude/skills`, where Codex reads the same skills. The hooks below run
+under Claude Code only.
 
 `.claude/settings.json` runs these PreToolUse hooks from `.claude/skills/tools/`:
 
@@ -276,9 +278,10 @@ stay in `.claude/settings.local.json` and on that machine.
   package they exercise (see [Where a test goes](#where-a-test-goes)).
 - Update docs/notebooks if user-facing behavior changes, and update
   `src/mosaic/agent/SKILL.md` when the change alters what a user does.
-- Guidance for coding agents is the root [CLAUDE.md](CLAUDE.md) plus the
-  `CLAUDE.md` files in subdirectories, each loaded when an agent works in that
-  directory.
+- Guidance for coding agents is the root [AGENTS.md](AGENTS.md) plus the
+  `AGENTS.md` files in subdirectories. Each `CLAUDE.md` beside them holds only
+  `@AGENTS.md`, which makes Claude Code read the same file
+  (`tests/meta/test_developer_guides.py`). Edit the `AGENTS.md`.
 
 ## Releasing
 

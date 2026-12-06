@@ -1,12 +1,12 @@
 ---
 name: extending-mosaic
-description: "The checklist for adding or changing a plugin of the mosaic toolkit: a feature (@register_feature), an op (@register_op), a track or label converter, a media step (@register_media_step), a tracker, a CLI verb, or an MCP tool. Load before adding one, before changing a registered plugin's params, output or identity, and before finishing such a branch. Each entry names the files to touch, the guarding conformance and meta tests, and the follow-ups agents most often miss: the version bump, the goldens, docs/reference regeneration, the README counts, the CHANGELOG entry, and the users' agent guide. The rules themselves stay in CLAUDE.md and the area guides, and this skill cites them. Triggers: new feature, add a feature, register_feature, new op, register_op, converter, register_track_converter, register_label_converter, media step, register_media_step, MediaStepSpec, new tracker, TrackingRoot, new CLI command, Typer, new MCP tool, TOOLS, params change, bump version, gen_docs_reference, docs/reference, README counts, CHANGELOG."
+description: "The checklist for adding or changing a plugin of the mosaic toolkit: a feature (@register_feature), an op (@register_op), a track or label converter, a media step (@register_media_step), a tracker, a CLI verb, or an MCP tool. Load before adding one, before changing a registered plugin's params, output or identity, and before finishing such a branch. Each entry names the files to touch, the guarding conformance and meta tests, and the follow-ups agents most often miss: the version bump, the goldens, docs/reference regeneration, the README counts, the CHANGELOG entry, and the users' agent guide. The rules themselves stay in AGENTS.md and the area guides, and this skill cites them. Triggers: new feature, add a feature, register_feature, new op, register_op, converter, register_track_converter, register_label_converter, media step, register_media_step, MediaStepSpec, new tracker, TrackingRoot, new CLI command, Typer, new MCP tool, TOOLS, params change, bump version, gen_docs_reference, docs/reference, README counts, CHANGELOG."
 ---
 
 # Extending mosaic
 
 New functionality is almost always a plugin. The registrars and their registries are
-the table in `CLAUDE.md`, section "Registries". Read the area guide of the package you
+the table in `AGENTS.md`, section "Registries". Read the area guide of the package you
 work in before you start. This skill lists what a change must also touch.
 
 ## Every plugin change
@@ -15,7 +15,7 @@ work in before you start. This skill lists what a change must also touch.
    `Declared(...)` (`tests/meta/test_params_declaration.py`). `HASH_EXCLUDE` marks
    throughput knobs only.
 2. **Version.** A field, default or output that changes meaning bumps the plugin's
-   `version` (`CLAUDE.md`, "Params are Pydantic").
+   `version` (`AGENTS.md`, "Params are Pydantic").
 3. **Goldens.** An identity that moves fails `tests/core/pipeline/test_feature_run_id_golden.py`
    or `tests/core/pipeline/test_op_identity_golden.py`. Rewrite with
    `MOSAIC_UPDATE_GOLDEN=1` only when the move is intended, and explain every moved
@@ -44,10 +44,10 @@ work in before you start. This skill lists what a change must also touch.
 
 ## Feature (`@register_feature`)
 
-- The protocol and its required attributes: `src/mosaic/behavior/CLAUDE.md`, "Feature
+- The protocol and its required attributes: `src/mosaic/behavior/AGENTS.md`, "Feature
   protocol". The module joins the imports of `behavior/feature_library/__init__.py`, or
   `behavior/visualization_library/__init__.py` for media.
-- `requires`, `provides` and `prerequisites`: `src/mosaic/core/pipeline/graph/CLAUDE.md`,
+- `requires`, `provides` and `prerequisites`: `src/mosaic/core/pipeline/graph/AGENTS.md`,
   "Declarations and the registries". An optional package loads through its
   prerequisite (`OptionalModule.load()`).
 - `declares_every_read = True` reads the input tables for the declared columns alone.
@@ -57,7 +57,7 @@ work in before you start. This skill lists what a change must also touch.
 - Guards: `tests/behavior/feature_library/test_feature_conformance.py`,
   `test_column_contract_conformance.py`, and the step-detail size
   `MAX_STEP_TYPE_DETAIL_CHARS` (`agent/mcp/spec.py`).
-- Output goes through `run_feature()` and `write_parquet_atomic` (`CLAUDE.md`,
+- Output goes through `run_feature()` and `write_parquet_atomic` (`AGENTS.md`,
   "Cross-cutting invariants"). Seed every random state.
 
 ## Op (`@register_op`)
@@ -65,11 +65,11 @@ work in before you start. This skill lists what a change must also touch.
 - A tracking op's module is listed in `REGISTERING_MODULES`
   (`tracking/registration.py`, `tests/tracking/test_registration.py`). A core op's
   module is listed in `CORE_OP_MODULES` (`core/pipeline/ops.py`).
-- Identity: `<kind>.<version>-<10 hex>` (`src/mosaic/core/pipeline/CLAUDE.md`,
+- Identity: `<kind>.<version>-<10 hex>` (`src/mosaic/core/pipeline/AGENTS.md`,
   "Identifiers").
 - A job that declares a progress total reports progress
   (`tests/meta/test_progress_reporting.py`). A failed entry is reported instead of dropped
-  (`CLAUDE.md`, "A run reports its losses").
+  (`AGENTS.md`, "A run reports its losses").
 - Every validator on the `Params` model gives mosaic's answer, or no verdict, on a
   subclass that lacks any one field (mosaic-api builds such subclasses):
   - A field validator declares `check_fields=False`.
@@ -85,12 +85,12 @@ work in before you start. This skill lists what a change must also touch.
 
 - The steps are in the docstring of `src/mosaic/core/track_library/__init__.py`
   ("Adding a New Track Converter"), starting from `track_converter_template.py`.
-- Declare `output_schema` and its family's `space`: `src/mosaic/core/CLAUDE.md`, "Track
+- Declare `output_schema` and its family's `space`: `src/mosaic/core/AGENTS.md`, "Track
   converters and schemas".
 
 ## Label converter (`register_label_converter`)
 
-- Add the call to `behavior/label_library/__init__.py` (`src/mosaic/behavior/CLAUDE.md`,
+- Add the call to `behavior/label_library/__init__.py` (`src/mosaic/behavior/AGENTS.md`,
   "Label converter registration").
 
 ## Media step (`@register_media_step`)
@@ -99,11 +99,11 @@ work in before you start. This skill lists what a change must also touch.
   `MediaStepSpec` union in `core/media/preprocess/specs.py`
   (`tests/core/media/preprocess/test_media_steps.py`).
 - A variant is consumed by name and published in source space
-  (`src/mosaic/tracking/CLAUDE.md`, "Cross-package rules").
+  (`src/mosaic/tracking/AGENTS.md`, "Cross-package rules").
 
 ## Tracker
 
-- `src/mosaic/tracking/CLAUDE.md`, "Wiring a tracker": a `TrackingRoot` row in
+- `src/mosaic/tracking/AGENTS.md`, "Wiring a tracker": a `TrackingRoot` row in
   `core/pipeline/tracking_roots.py` with `output_schema` set, publication through
   `publish_tracks_table`, and the tool's `ToolDecoder`.
 - Guard: `tests/tracking/common/test_tracker_conformance.py`, which names the missing
@@ -122,7 +122,7 @@ work in before you start. This skill lists what a change must also touch.
 
 ## MCP tool
 
-- `src/mosaic/agent/CLAUDE.md`, "Tool contract": one entry in `TOOLS`
+- `src/mosaic/agent/AGENTS.md`, "Tool contract": one entry in `TOOLS`
   (`agent/mcp/spec.py`), the `ToolBackend` method of the same name, a library function
   with a CLI `--json` verb beside its concept, and `narrowing` and `confirm_when` where
   they apply.

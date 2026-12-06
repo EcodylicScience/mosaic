@@ -100,5 +100,7 @@ def test_the_wheel_ships_the_guide_and_no_developer_guide(tmp_path: Path) -> Non
     with zipfile.ZipFile(wheel) as archive:
         names = archive.namelist()
     assert "mosaic/agent/SKILL.md" in names
-    developer_guides = [name for name in names if Path(name).name == "CLAUDE.md"]
+    developer_guides = [
+        name for name in names if Path(name).name in {"CLAUDE.md", "AGENTS.md"}
+    ]
     assert not developer_guides, developer_guides
