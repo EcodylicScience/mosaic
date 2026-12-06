@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import (
+    TYPE_CHECKING,
     Annotated,
     ClassVar,
     Literal,
@@ -54,6 +55,7 @@ from .classifier_common import (
     DEFAULT_CLASS_DESCRIPTION,
     CvBlock,
     CvBlocksPerSequence,
+    CvContinuousGroups,
     CvRecord,
     CvGapFrames,
     CvGroupBy,
@@ -67,6 +69,7 @@ from .classifier_common import (
     block_fold_table,
     block_rows,
     check_cross_validation,
+    continuous_groups_of_training,
     check_folds,
     cv_record,
     deal_blocks,
@@ -88,6 +91,9 @@ from .helpers import (
     write_bundle,
 )
 from .named_model import named_model_file
+
+if TYPE_CHECKING:
+    from mosaic.core.dataset import Dataset
 from .registry import register_feature
 
 log = logging.getLogger(__name__)
@@ -341,6 +347,7 @@ class XgboostFeature(FitReporting):
         cv_blocks_per_sequence: CvBlocksPerSequence = None
         cv_gap_frames: CvGapFrames = 0
         cv_group_by: CvGroupBy = None
+        cv_continuous_groups: CvContinuousGroups = ()
         # Not HASH_EXCLUDE: a GPU histogram build need not give the model a CPU one does.
         device: Annotated[Literal["cpu", "cuda"], Declared(_DEVICE_DESCRIPTION)] = "cpu"
         # HASH_EXCLUDE: the threads of a fit change its time and not its model. One
@@ -374,6 +381,7 @@ class XgboostFeature(FitReporting):
                 cv_blocks_per_sequence=self.cv_blocks_per_sequence,
                 cv_gap_frames=self.cv_gap_frames,
                 cv_group_by=self.cv_group_by,
+                cv_continuous_groups=self.cv_continuous_groups,
             )
             return self
 
@@ -387,7 +395,10 @@ class XgboostFeature(FitReporting):
             without ``cv_group_by`` has the identity it had before that setting existed.
             """
             return drop_unused_cv_settings(
-                super().identity_dump(), self.cv_unit, self.cv_group_by
+                super().identity_dump(),
+                self.cv_unit,
+                self.cv_group_by,
+                self.cv_continuous_groups,
             )
 
     def __init__(
@@ -411,6 +422,12 @@ class XgboostFeature(FitReporting):
         self._fold_of: dict[tuple[str, str], int] = {}
         self._blocks: FoldLookup | None = None
         self._cv_table: pd.DataFrame | None = None
+
+    def pin_from_dataset(self, ds: Dataset) -> None:
+        """Set ``cv_continuous_groups`` from the continuous groups the dataset declares."""
+        self.params.cv_continuous_groups = continuous_groups_of_training(
+            ds, self.params, self.params
+        )
 
     def load_state(
         self,
@@ -695,6 +712,7 @@ class XgboostFeature(FitReporting):
             k,
             self.params.cv_seed,
             self.params.cv_group_by,
+            self.params.cv_continuous_groups,
         )
 
         row_fold = np.array([fold_of.get(key, -1) for key in keys], dtype=np.intp)

@@ -427,12 +427,55 @@ def test_a_mapping_of_every_entry_to_its_own_key_deals_as_without_one() -> None:
 def test_more_folds_than_ties_is_refused_naming_the_classifier() -> None:
     with pytest.raises(
         ValueError,
-        match=(
-            r"^\[clf\] cannot deal 6 train entries, tied by cv_group_by into 3 "
-            r"ties, into 4 folds"
-        ),
+        match=r"^\[clf\] cannot deal 6 train entries, tied into 3 ties, into 4 folds",
     ):
         deal_folds("clf", TRAIN, 4, 0, GROUP_BY)
+
+
+RECORDING = [("rec", f"h{i}") for i in range(4)]
+WITH_RECORDING = TRAIN + RECORDING
+
+
+def test_the_sequences_of_a_continuous_group_share_a_fold() -> None:
+    for seed in range(5):
+        folds = deal_folds("clf", WITH_RECORDING, 3, seed, None, ("rec",))
+
+        assert len({folds[entry] for entry in RECORDING}) == 1
+        assert set(folds) == set(WITH_RECORDING)
+
+
+def test_a_dataset_without_continuous_entries_keeps_its_folds() -> None:
+    plain = deal_folds("clf", TRAIN, 3, 4)
+
+    assert deal_folds("clf", TRAIN, 3, 4, None, ("rec",)) == plain
+    assert deal_folds("clf", TRAIN, 3, 4, GROUP_BY, ("rec",)) == deal_folds(
+        "clf", TRAIN, 3, 4, GROUP_BY
+    )
+
+
+def test_a_tie_by_key_reaches_the_whole_recording() -> None:
+    group_by: dict[str, str | list[str]] = {"rec:h0": "mouse-a", "g:s0": "mouse-a"}
+
+    folds = deal_folds("clf", WITH_RECORDING, 3, 0, group_by, ("rec",))
+
+    assert len({folds[entry] for entry in [*RECORDING, ("g", "s0")]}) == 1
+
+
+def test_the_folds_of_a_recording_do_not_depend_on_the_order_of_the_entries() -> None:
+    folds = deal_folds("clf", WITH_RECORDING, 3, 2, None, ("rec",))
+
+    assert deal_folds("clf", WITH_RECORDING[::-1], 3, 2, None, ("rec",)) == folds
+
+
+def test_a_recording_counts_once_toward_the_folds_that_can_be_dealt() -> None:
+    assert (
+        len(set(deal_folds("clf", WITH_RECORDING, 7, 0, None, ("rec",)).values())) == 7
+    )
+
+    with pytest.raises(
+        ValueError, match=r"^\[clf\] cannot deal 10 train entries, tied into 7 ties"
+    ):
+        deal_folds("clf", WITH_RECORDING, 8, 0, None, ("rec",))
 
 
 def test_a_mapping_is_read_in_one_canonical_spelling() -> None:
@@ -892,10 +935,12 @@ def test_the_block_settings_leave_the_identity_of_the_sequence_unit() -> None:
             "cv_blocks_per_sequence": 3,
             "cv_gap_frames": 5,
             "cv_group_by": None,
+            "cv_continuous_groups": (),
         }
 
     block = dumped()
     del block["cv_group_by"]
+    del block["cv_continuous_groups"]
     assert drop_unused_cv_settings(dumped(), "sequence", None) == {"cv_folds": 3}
     assert drop_unused_cv_settings(dumped(), "block", None) == block
 
@@ -908,6 +953,7 @@ def test_an_unset_tie_mapping_leaves_the_identity_and_a_set_one_stays() -> None:
             "cv_blocks_per_sequence": None,
             "cv_gap_frames": 0,
             "cv_group_by": group_by,
+            "cv_continuous_groups": (),
         }
 
     assert drop_unused_cv_settings(dumped(None), "sequence", None) == {"cv_folds": 3}
@@ -915,6 +961,24 @@ def test_an_unset_tie_mapping_leaves_the_identity_and_a_set_one_stays() -> None:
     assert drop_unused_cv_settings(dumped(mapping), "sequence", mapping) == {
         "cv_folds": 3,
         "cv_group_by": mapping,
+    }
+
+
+def test_no_continuous_groups_leave_the_identity_and_named_ones_stay() -> None:
+    def dumped(groups: tuple[str, ...]) -> dict[str, object]:
+        return {
+            "cv_folds": 3,
+            "cv_unit": "sequence",
+            "cv_blocks_per_sequence": None,
+            "cv_gap_frames": 0,
+            "cv_group_by": None,
+            "cv_continuous_groups": groups,
+        }
+
+    assert drop_unused_cv_settings(dumped(()), "sequence", None, ()) == {"cv_folds": 3}
+    assert drop_unused_cv_settings(dumped(("rec",)), "sequence", None, ("rec",)) == {
+        "cv_folds": 3,
+        "cv_continuous_groups": ("rec",),
     }
 
 

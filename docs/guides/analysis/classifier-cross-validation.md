@@ -97,8 +97,9 @@ What the score does not cover:
   held-out sequence's class totals set how many rows of the other folds are kept. No
   label of a held-out sequence enters the model that scores it.
 - A fold is a set of sequences, unless `cv_unit` is `block` (below). If several
-  sequences come from one animal, one session or one recording, a fold that splits them
-  leaks across them. Name that link with `cv_group_by` (below).
+  sequences come from one animal or one session, a fold that splits them leaks across
+  them. Name that link with `cv_group_by` (below). The divisions of one recording that
+  the dataset declares as a continuous group stay in one fold without it.
 
 ## Hold out the sequences of one animal together
 
@@ -127,6 +128,22 @@ them, such as an animal, a session or a recording:
 - `cv_group_by` needs `cv_folds` and the sequence unit, and enters the run id. Two
   spellings of one mapping (key order, value order, a string or a one-item list) are one
   run.
+
+## Divided recordings stay in one fold
+
+The sequences of a group that the dataset declares in `continuous_groups` are time
+divisions of one recording, and the folds keep them together: no fold holds out one hour
+of a recording and trains on the next. A training set that holds such a group sets
+`cv_continuous_groups` on `xgboost`, `sequence-classifier` and `lightning-action` to the
+groups, when the run resolves its references. The setting enters the run id, so a fit
+under a changed declaration is a new run. A training set without a divided recording
+leaves it empty, and its folds and run id are those of earlier releases.
+
+- A divided recording counts as one tie, so `cv_folds` is at most the number of
+  recordings and undivided entries. A recording is dealt like a tie of `cv_group_by`,
+  and a key that reaches one of its sequences ties the whole recording.
+- Do not set `cv_continuous_groups` yourself. The run replaces the value, and it needs
+  `cv_folds` and the sequence unit.
 
 ## Cross-validate one training sequence by blocks
 

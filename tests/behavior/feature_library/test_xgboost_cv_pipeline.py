@@ -405,3 +405,84 @@ def test_one_training_sequence_has_a_cross_validated_score_by_block(
     )
     assert report.n_entries == 1
     assert report.n_scored > 0
+
+
+RECORDING = [("rec", f"r{i}") for i in range(1, 5)]
+SOLO = [("solo", "s1"), ("solo", "s2"), ("solo", "s3")]
+RECORDED = Scope(groups=["rec", "solo"])
+RECORDED_SCOPES = {"labeled": RECORDED, "classifier": RECORDED, "evaluate": RECORDED}
+
+
+def divided_dataset(base: Path, *, declared: bool) -> Dataset:
+    """Four sequences of group `rec` and two of group `solo`, `rec` declared continuous."""
+    ds = calms21_dataset(
+        base,
+        {
+            "rec": {"a": {name: 240 for _, name in RECORDING}},
+            "solo": {"a": {name: 240 for _, name in SOLO}},
+        },
+        seed=11,
+        n_classes=3,
+    )
+    if declared:
+        ds.set_continuous_groups(["rec"])
+    return ds
+
+
+def folds_of(ds: Dataset, run: PipelineRun) -> dict[tuple[str, str], int]:
+    outcome = next(o for o in run.outcomes if o.step_id == "classifier")
+    planned = plan_pipeline(ds, recipe(cv_folds=2), step_scopes=RECORDED_SCOPES)
+    root = ds.get_root("features") / planned.step("classifier").storage_name
+    table = pd.read_parquet(root / str(outcome.run_id) / "cv_folds.parquet")
+    return dict(zip(zip(table["group"], table["sequence"]), table["fold"]))
+
+
+def classifier_run_id(run: PipelineRun) -> str:
+    return str(next(o for o in run.outcomes if o.step_id == "classifier").run_id)
+
+
+def test_the_sequences_of_a_divided_recording_fall_in_one_fold(tmp_path: Path) -> None:
+    ds = divided_dataset(tmp_path / "ds", declared=True)
+
+    run = run_pipeline(ds, recipe(cv_folds=2), step_scopes=RECORDED_SCOPES)
+
+    fold_of = folds_of(ds, run)
+    assert sorted(fold_of) == sorted(RECORDING + SOLO)
+    assert len({fold_of[entry] for entry in RECORDING}) == 1
+    assert {fold_of[entry] for entry in SOLO} == {1 - fold_of[RECORDING[0]]}
+
+
+def test_an_undeclared_recording_is_dealt_by_sequence_under_another_run_id(
+    tmp_path: Path,
+) -> None:
+    declared = divided_dataset(tmp_path / "declared", declared=True)
+    plain = divided_dataset(tmp_path / "plain", declared=False)
+
+    divided = run_pipeline(declared, recipe(cv_folds=2), step_scopes=RECORDED_SCOPES)
+    undivided = run_pipeline(plain, recipe(cv_folds=2), step_scopes=RECORDED_SCOPES)
+
+    assert len({folds_of(plain, undivided)[entry] for entry in RECORDING}) == 2
+    assert classifier_run_id(divided) != classifier_run_id(undivided)
+
+
+def test_a_training_set_without_a_divided_recording_keeps_its_run_id(
+    tmp_path: Path,
+) -> None:
+    solo = Scope(groups=["solo"])
+    scopes = {"labeled": solo, "classifier": solo, "evaluate": solo}
+    declared = divided_dataset(tmp_path / "declared", declared=True)
+    plain = divided_dataset(tmp_path / "plain", declared=False)
+
+    with_recording = run_pipeline(declared, recipe(cv_folds=2), step_scopes=scopes)
+    without = run_pipeline(plain, recipe(cv_folds=2), step_scopes=scopes)
+
+    assert classifier_run_id(with_recording) == classifier_run_id(without)
+
+
+def test_the_planned_run_id_is_the_run_id_of_the_run(tmp_path: Path) -> None:
+    ds = divided_dataset(tmp_path / "ds", declared=True)
+    run = run_pipeline(ds, recipe(cv_folds=2), step_scopes=RECORDED_SCOPES)
+
+    planned = plan_pipeline(ds, recipe(cv_folds=2), step_scopes=RECORDED_SCOPES)
+
+    assert planned.step("classifier").run_id == classifier_run_id(run)

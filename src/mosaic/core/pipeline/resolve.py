@@ -72,6 +72,7 @@ from typing import TYPE_CHECKING, TypeGuard
 from .definitions.fit_run import refuse_unpinned_model
 from .track_universe import current_run_id
 from .types import Feature, Result
+from .types.feature import PinsFromDataset
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
@@ -105,6 +106,10 @@ def resolve_references(ds: Dataset, feature: Feature) -> tuple[Resolution, ...]:
     Already-pinned references are left exactly as the caller wrote them --
     resolution never overrides an explicit choice, and re-running the pass is a
     no-op.
+
+    A feature that declares ``pin_from_dataset`` then sets the params fields
+    that name dataset state, such as the continuous groups its folds keep
+    together (:class:`~mosaic.core.pipeline.types.feature.PinsFromDataset`).
 
     Call it *before* ``compute_run_id``. Afterwards is the defect it fixes.
 
@@ -147,6 +152,9 @@ def resolve_references(ds: Dataset, feature: Feature) -> tuple[Resolution, ...]:
             record = _pin(ds, value, f"params.{field_name}")
             if record is not None:
                 resolutions.append(record)
+
+    if isinstance(feature, PinsFromDataset):
+        feature.pin_from_dataset(ds)
 
     return tuple(resolutions)
 

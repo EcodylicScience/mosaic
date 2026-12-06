@@ -799,10 +799,82 @@ class TestGroupBy:
             cv_group_by={"g:s00": "a", "g:s01": "a", "g:s02": "b", "g:s03": "b"},
         )
 
-        with pytest.raises(
-            ValueError, match=r"^\[xgboost\] .*tied by cv_group_by into 2 ties"
-        ):
+        with pytest.raises(ValueError, match=r"^\[xgboost\] .*tied into 2 ties"):
             feature.fit(NO_INPUT)
+
+
+class TestContinuousGroups:
+    @staticmethod
+    def _digest(**extra: object) -> str:
+        return run_id_digest(XgboostFeature.Params.from_overrides({**PARAMS, **extra}))
+
+    @staticmethod
+    def _world(root: Path) -> World:
+        per_class = {0: 12, 1: 12}
+        train = {("rec", f"h{i}"): per_class for i in range(4)} | {
+            ("solo", "a"): per_class,
+            ("solo", "b"): per_class,
+        }
+        return make_world(root, train)
+
+    def test_no_groups_is_the_identity_of_a_run_without_the_setting(self) -> None:
+        params = XgboostFeature.Params.from_overrides({**PARAMS, "cv_folds": 3})
+
+        assert params.cv_continuous_groups == ()
+        assert "cv_continuous_groups" not in params.identity_dump()
+        assert self._digest(cv_folds=3, cv_continuous_groups=[]) == self._digest(
+            cv_folds=3
+        )
+
+    def test_groups_change_the_identity_and_their_order_does_not(self) -> None:
+        listed = self._digest(cv_folds=3, cv_continuous_groups=["b", "a", "b"])
+
+        assert listed == self._digest(cv_folds=3, cv_continuous_groups=["a", "b"])
+        assert listed != self._digest(cv_folds=3)
+        assert listed != self._digest(cv_folds=3, cv_continuous_groups=["a"])
+
+    @pytest.mark.parametrize(
+        "extra", [{}, {"cv_folds": 3, "cv_unit": "block"}], ids=["no-folds", "block"]
+    )
+    def test_groups_without_folds_or_by_block_are_refused(
+        self, extra: dict[str, object]
+    ) -> None:
+        with pytest.raises(ValueError, match="cv_continuous_groups"):
+            XgboostFeature.Params.from_overrides(
+                {**PARAMS, "cv_continuous_groups": ["rec"], **extra}
+            )
+
+    def test_the_sequences_of_a_recording_share_a_fold_and_are_held_out_together(
+        self, tmp_path: Path, fits: list[FitCall]
+    ) -> None:
+        world = self._world(tmp_path / "templates")
+        number = {entry: i for i, entry in enumerate(world.frames)}
+        recording = [entry for entry in world.frames if entry[0] == "rec"]
+
+        feature, _ = fitted(
+            world, tmp_path / "run", cv_folds=2, cv_continuous_groups=["rec"]
+        )
+        feature.save_state(tmp_path / "run")
+
+        folds = sidecar(tmp_path / "run")
+        fold_of = dict(zip(zip(folds["group"], folds["sequence"]), folds["fold"]))
+        assert len({fold_of[entry] for entry in recording}) == 1
+        held = {fold_of[entry] for entry in recording}.pop()
+        for fold in (0, 1):
+            seen = fits[fold].entries
+            assert seen.isdisjoint({number[e] for e in recording}) == (fold == held)
+
+    def test_without_the_group_a_recording_is_dealt_by_sequence(
+        self, tmp_path: Path
+    ) -> None:
+        world = self._world(tmp_path / "templates")
+        feature, _ = fitted(world, tmp_path / "run", cv_folds=2)
+        feature.save_state(tmp_path / "run")
+
+        folds = sidecar(tmp_path / "run")
+
+        fold_of = dict(zip(zip(folds["group"], folds["sequence"]), folds["fold"]))
+        assert len({fold_of[e] for e in fold_of if e[0] == "rec"}) == 2
 
 
 class TestRefusals:

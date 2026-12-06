@@ -99,6 +99,7 @@ from .classifier_common import (
     FIT_SCOPE_REMEDY,
     DEFAULT_CLASS_DESCRIPTION,
     CvBlocksPerSequence,
+    CvContinuousGroups,
     CvRecord,
     CvGapFrames,
     CvGroupBy,
@@ -111,6 +112,7 @@ from .classifier_common import (
     assemble_prediction,
     block_rows,
     check_cross_validation,
+    continuous_groups_of_training,
     cv_record,
     deal_runs,
     drop_unused_cv_settings,
@@ -136,6 +138,8 @@ from .sequence_training import sub_seed
 
 if TYPE_CHECKING:
     import numpy.typing as npt
+
+    from mosaic.core.dataset import Dataset
 
 log = logging.getLogger(__name__)
 
@@ -534,6 +538,7 @@ class LightningActionFeature(FitReporting):
         cv_blocks_per_sequence: CvBlocksPerSequence = None
         cv_gap_frames: CvGapFrames = 0
         cv_group_by: CvGroupBy = None
+        cv_continuous_groups: CvContinuousGroups = ()
         # --- Inference ---
         decision_threshold: DecisionThreshold = None
         default_class: Annotated[int, Declared(_DEFAULT_CLASS_DESCRIPTION)]
@@ -562,6 +567,7 @@ class LightningActionFeature(FitReporting):
                 cv_blocks_per_sequence=self.cv_blocks_per_sequence,
                 cv_gap_frames=self.cv_gap_frames,
                 cv_group_by=self.cv_group_by,
+                cv_continuous_groups=self.cv_continuous_groups,
             )
             return self
 
@@ -574,7 +580,10 @@ class LightningActionFeature(FitReporting):
             setting at its default then, so leaving them out loses nothing.
             """
             dumped = drop_unused_cv_settings(
-                super().identity_dump(), self.cv_unit, self.cv_group_by
+                super().identity_dump(),
+                self.cv_unit,
+                self.cv_group_by,
+                self.cv_continuous_groups,
             )
             if self.cv_folds is None:
                 del dumped["cv_folds"]
@@ -612,6 +621,12 @@ class LightningActionFeature(FitReporting):
         self._cv_table: pd.DataFrame | None = None
 
     # --- Feature protocol ---
+
+    def pin_from_dataset(self, ds: Dataset) -> None:
+        """Set ``cv_continuous_groups`` from the continuous groups the dataset declares."""
+        self.params.cv_continuous_groups = continuous_groups_of_training(
+            ds, self.params, self.params
+        )
 
     def load_state(
         self,

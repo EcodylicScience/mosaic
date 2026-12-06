@@ -97,6 +97,7 @@
   "scale-to-cm/default": "0.3-c4a726ae48",
   "sequence-aggregate/column-speed": "0.5-437a94ac59",
   "sequence-classifier/cv-grouped": "0.2-76c790b99a",
+  "sequence-classifier/cv-recordings": "0.2-a4939fa478",
   "sequence-classifier/label-remap": "0.2-6cd0a58058",
   "sequence-classifier/label-smoothing": "0.2-43e40221f4",
   "sequence-classifier/tcn-cross-validated": "0.2-37a5b31e70",
@@ -140,6 +141,7 @@
   "visual-network/default": "0.2-b53770683b",
   "xgboost/cv-block": "0.5-e9b536ef79",
   "xgboost/cv-grouped": "0.5-af82d63169",
+  "xgboost/cv-recordings": "0.5-43586756cc",
   "xgboost/cv-sequence": "0.5-1d641a8689",
   "xgboost/templates": "0.5-1f76e63650"
 }

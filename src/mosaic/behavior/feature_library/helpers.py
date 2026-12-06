@@ -1048,7 +1048,8 @@ def cv_fold_assignment(
             ties.
         seed: Changes the folds and nothing else.
         ties: The tie of each entry, such as a component of entries that share
-            an animal. Unset, every entry is a tie by itself.
+            an animal or the divisions of one recording. Unset, every entry is
+            a tie by itself.
 
     Returns:
         The fold, from 0, of each entry.
@@ -1069,9 +1070,7 @@ def cv_fold_assignment(
         )
         members.setdefault(tie, []).append(entry)
     if n_folds > len(members):
-        tied = (
-            "" if ties is None else f", tied by cv_group_by into {len(members)} ties,"
-        )
+        tied = "" if ties is None else f", tied into {len(members)} ties,"
         msg = (
             f"cannot deal {len(unique)} train entries{tied} into {n_folds} folds. "
             f"Lower the number of folds to at most {len(members)}"

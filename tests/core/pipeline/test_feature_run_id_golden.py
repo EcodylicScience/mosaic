@@ -672,6 +672,32 @@ CASES: tuple[Case, ...] = (
         labels_variants=("convert-labels-calms21_npy.0.3-dddddddddd",),
     ),
     Case(
+        case_id="xgboost/cv-recordings",
+        feature="xgboost",
+        inputs=[{"feature": "global-scaler"}],
+        params={
+            "templates": _TEMPLATES_REF,
+            "default_class": 0,
+            "cv_folds": 3,
+            "cv_continuous_groups": ["rec", "hive"],
+        },
+    ),
+    Case(
+        case_id="sequence-classifier/cv-recordings",
+        feature="sequence-classifier",
+        inputs=[{"feature": "global-scaler"}],
+        params={
+            "templates": _TEMPLATES_REF,
+            "labels": {"kind": "behavior"},
+            "default_class": 0,
+            "cv_folds": 2,
+            "cv_continuous_groups": ["rec"],
+            "device": "cpu",
+        },
+        scope=(("train", "s1"), ("train", "s2")),
+        labels_variants=("convert-labels-calms21_npy.0.3-dddddddddd",),
+    ),
+    Case(
         case_id="sequence-classifier/cv-grouped",
         feature="sequence-classifier",
         inputs=[{"feature": "global-scaler"}],

@@ -133,6 +133,7 @@ from .classifier_common import (
     FIT_SCOPE_REMEDY,
     DEFAULT_CLASS_DESCRIPTION,
     CvBlocksPerSequence,
+    CvContinuousGroups,
     CvRecord,
     CvGapFrames,
     CvGroupBy,
@@ -146,6 +147,7 @@ from .classifier_common import (
     assemble_prediction,
     block_rows,
     check_cross_validation,
+    continuous_groups_of_training,
     cv_record,
     deal_runs,
     drop_unused_cv_settings,
@@ -192,6 +194,8 @@ from .sequence_training import (
 if TYPE_CHECKING:
     import numpy.typing as npt
     from torch import nn
+
+    from mosaic.core.dataset import Dataset
 
 log = logging.getLogger(__name__)
 
@@ -668,6 +672,7 @@ class SequenceClassifier(FitReporting):
         cv_blocks_per_sequence: CvBlocksPerSequence = None
         cv_gap_frames: CvGapFrames = 0
         cv_group_by: CvGroupBy = None
+        cv_continuous_groups: CvContinuousGroups = ()
         # Not HASH_EXCLUDE: a GPU and a CPU need not give one model.
         device: Annotated[Literal["cpu", "cuda"], Declared(_DEVICE_DESCRIPTION)] = (
             "cuda"
@@ -746,6 +751,7 @@ class SequenceClassifier(FitReporting):
                 cv_blocks_per_sequence=self.cv_blocks_per_sequence,
                 cv_gap_frames=self.cv_gap_frames,
                 cv_group_by=self.cv_group_by,
+                cv_continuous_groups=self.cv_continuous_groups,
             )
             return self
 
@@ -760,7 +766,10 @@ class SequenceClassifier(FitReporting):
             the identity it had before those settings existed.
             """
             dumped = drop_unused_cv_settings(
-                super().identity_dump(), self.cv_unit, self.cv_group_by
+                super().identity_dump(),
+                self.cv_unit,
+                self.cv_group_by,
+                self.cv_continuous_groups,
             )
             dumped = self.drop_at_default(dumped, ("label_smoothing", "init_from"))
             options = self.head_options()
@@ -807,6 +816,12 @@ class SequenceClassifier(FitReporting):
         self._networks: dict[int, nn.Module] = {}
 
     # --- Feature protocol ---
+
+    def pin_from_dataset(self, ds: Dataset) -> None:
+        """Set ``cv_continuous_groups`` from the continuous groups the dataset declares."""
+        self.params.cv_continuous_groups = continuous_groups_of_training(
+            ds, self.params, self.params
+        )
 
     def load_state(
         self,

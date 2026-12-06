@@ -1301,6 +1301,10 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
   Training entries that share a key, directly or through a chain, fall into one fold, so
   `cv_folds` is at most the number of ties. Take the keys from the sequence tags in
   mosaic-api. It needs `cv_folds` and the sequence unit.
+- The sequences of a declared continuous group are the divisions of one recording and
+  always fall in one fold, so `cv_folds` is at most the number of recordings and
+  undivided entries. The run sets `cv_continuous_groups` itself, and it is empty
+  without a divided recording in the training set.
 - With one training sequence there is nothing to hold out, and `cv_folds` refuses it. Set
   `cv_unit: "block"` on `xgboost`, `sequence-classifier` or `lightning-action`: each
   sequence is cut into `cv_blocks_per_sequence` blocks of frames, a fold holds blocks

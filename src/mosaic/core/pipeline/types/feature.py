@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
-from typing import Protocol, final, runtime_checkable
+from typing import TYPE_CHECKING, Protocol, final, runtime_checkable
 
 import pandas as pd
 
@@ -11,6 +11,9 @@ from mosaic.core.entry import Entry
 from mosaic.core.pipeline.types.inputs import InputsLike
 from mosaic.core.params import Params
 from mosaic.core.pipeline.feature_levels import EmitsLevel
+
+if TYPE_CHECKING:
+    from mosaic.core.dataset import Dataset
 
 DependencyLookup = dict[tuple[str, str], Path]
 
@@ -54,6 +57,7 @@ class Feature(Protocol):
       (crops, overlay) in addition to the table that the feature is handed.
     - ``bind_run_root(run_root)``: see :class:`BindsRunRoot`.
     - ``bind_fit_inputs(digest)``: see :class:`ResumesFits`.
+    - ``pin_from_dataset(ds)``: see :class:`PinsFromDataset`.
     - ``set_scope(resolved)``: passes the run's chosen tracks variant to a
       feature that resolves tracks itself.
     - ``set_tracklets(by_entry)``: see :class:`SetsTracklets`.
@@ -291,6 +295,21 @@ class ResumesFits(Protocol):
     """
 
     def bind_fit_inputs(self, digest: str) -> None: ...
+
+
+@runtime_checkable
+class PinsFromDataset(Protocol):
+    """Declares the ``pin_from_dataset`` hook of a feature whose identity names dataset state.
+
+    A feature may hash a setting that only the dataset knows, such as the
+    continuous groups its folds keep together. ``resolve_references`` calls this
+    hook after it pinned the feature's references and before the run id is
+    computed, so that execution and prediction hash the same value. The hook
+    sets a params field in place, and the field survives a process worker's
+    rebuild of the params.
+    """
+
+    def pin_from_dataset(self, ds: Dataset) -> None: ...
 
 
 @runtime_checkable

@@ -43,6 +43,8 @@ from mosaic.core.entry import Entry, entry_token, parse_entry_tokens
 from mosaic.core.evaluation import CountScores, pool_entry_counts
 from mosaic.core.narrowing import is_str_mapping
 from mosaic.core.params import Declared
+from mosaic.core.pipeline.fit_scope import fit_references
+from mosaic.core.pipeline.index import fit_state_root, resolve_artifact_file
 from mosaic.core.pipeline.inventory.params import read_run_params
 from mosaic.core.pipeline.label_lineage import lineage_label_controls
 from mosaic.core.pipeline.types import (
@@ -53,12 +55,14 @@ from mosaic.core.pipeline.types import (
     ParquetArtifact,
     ParquetLoadSpec,
 )
+from mosaic.core.recording import RecordingKey, recording_of
 from mosaic.core.track_quality import consecutive_runs
 
 from .helpers import (
     cv_block_assignment,
     cv_block_bounds,
     cv_fold_assignment,
+    entries_of_templates,
     meta_columns,
     out_of_fold_choice,
     scored_entry,
@@ -69,6 +73,8 @@ if TYPE_CHECKING:
 
     import numpy.typing as npt
 
+    from mosaic.core.dataset import Dataset
+    from mosaic.core.params import Params
     from mosaic.core.pipeline.job import CancelToken
     from mosaic.core.pipeline.progress import ProgressCallback
 
@@ -83,11 +89,13 @@ __all__ = [
     "THRESHOLDS_FILE",
     "TUNED_DECISION_THRESHOLD_DESCRIPTION",
     "CV_BLOCKS_PER_SEQUENCE_DESCRIPTION",
+    "CV_CONTINUOUS_GROUPS_DESCRIPTION",
     "CV_GAP_FRAMES_DESCRIPTION",
     "CV_GROUP_BY_DESCRIPTION",
     "CV_UNIT_DESCRIPTION",
     "CvBlock",
     "CvBlocksPerSequence",
+    "CvContinuousGroups",
     "CvRecord",
     "CvGapFrames",
     "CvGroupBy",
@@ -109,6 +117,7 @@ __all__ = [
     "block_rows",
     "check_cross_validation",
     "check_folds",
+    "continuous_groups_of_training",
     "cv_record",
     "deal_blocks",
     "deal_folds",
@@ -326,16 +335,38 @@ CvGroupBy = Annotated[
 """The type of a classifier's ``cv_group_by`` parameter."""
 
 
+CV_CONTINUOUS_GROUPS_DESCRIPTION: Final = (
+    "The continuous groups that hold a training entry, whose sequences are "
+    "divisions of one recording and fall in one fold. The run sets it from the "
+    "dataset, so leave it unset. Only with cv_folds and cv_unit sequence."
+)
+
+
+def _canonical_groups(value: Iterable[str]) -> tuple[str, ...]:
+    """Return *value* sorted, each group once."""
+    return tuple(sorted(set(value)))
+
+
+CvContinuousGroups = Annotated[
+    tuple[str, ...],
+    AfterValidator(_canonical_groups),
+    Declared(CV_CONTINUOUS_GROUPS_DESCRIPTION),
+]
+"""The type of a classifier's ``cv_continuous_groups`` parameter."""
+
+
 def drop_unused_cv_settings(
     dumped: dict[str, object],
     cv_unit: Literal["sequence", "block"],
     cv_group_by: Mapping[str, str | list[str]] | None,
+    cv_continuous_groups: Collection[str] = (),
 ) -> dict[str, object]:
     """Return *dumped* without the cross-validation settings that the run leaves unused.
 
     A classifier's ``identity_dump`` calls this, so that a run hashes as it did
     before a setting it does not use existed: the block settings when the unit is
-    the sequence, and ``cv_group_by`` when it is unset. ``check_cross_validation``
+    the sequence, ``cv_group_by`` when it is unset, and ``cv_continuous_groups``
+    when it is empty. ``check_cross_validation``
     leaves the block settings at their defaults under the sequence unit, so
     leaving them out loses nothing.
 
@@ -343,6 +374,7 @@ def drop_unused_cv_settings(
         dumped: The hashed params of the classifier, which this changes in place.
         cv_unit: The classifier's ``cv_unit``.
         cv_group_by: The classifier's ``cv_group_by``.
+        cv_continuous_groups: The classifier's ``cv_continuous_groups``.
 
     Returns:
         *dumped*.
@@ -352,6 +384,8 @@ def drop_unused_cv_settings(
             del dumped[name]
     if cv_group_by is None:
         del dumped["cv_group_by"]
+    if not cv_continuous_groups:
+        del dumped["cv_continuous_groups"]
     return dumped
 
 
@@ -364,6 +398,7 @@ def check_cross_validation(
     cv_blocks_per_sequence: int | None = None,
     cv_gap_frames: int = 0,
     cv_group_by: Mapping[str, str | list[str]] | None = None,
+    cv_continuous_groups: Collection[str] = (),
 ) -> int | None:
     """Refuse cross-validation settings that cannot describe one fit.
 
@@ -383,6 +418,8 @@ def check_cross_validation(
             not train on.
         cv_group_by: The tie keys of each entry, which keep tied entries in one
             fold of whole entries.
+        cv_continuous_groups: The continuous groups whose sequences stay in one
+            fold, which fold dealing by sequence alone uses.
 
     Returns:
         The blocks per sequence the fit cuts: the one given, else ``cv_folds``
@@ -390,9 +427,10 @@ def check_cross_validation(
         back, so that naming the default and leaving it out are one run id.
 
     Raises:
-        ValueError: ``cv_seed``, a block setting or ``cv_group_by`` is set
-            without what it needs, ``cv_group_by`` is set under the block unit,
-            or ``cv_folds`` is set beside a ``model``.
+        ValueError: ``cv_seed``, a block setting, ``cv_group_by`` or
+            ``cv_continuous_groups`` is set without what it needs,
+            ``cv_group_by`` or ``cv_continuous_groups`` is set under the block
+            unit, or ``cv_folds`` is set beside a ``model``.
     """
     block_settings = [
         name
@@ -415,6 +453,12 @@ def check_cross_validation(
                 "cv_group_by ties entries into the folds of cv_folds, which is not set"
             )
             raise ValueError(msg)
+        if cv_continuous_groups:
+            msg = (
+                "cv_continuous_groups keeps the sequences of a recording in one "
+                "fold of cv_folds, which is not set"
+            )
+            raise ValueError(msg)
         return None
     if model_given:
         msg = (
@@ -431,6 +475,13 @@ def check_cross_validation(
         msg = (
             "cv_group_by ties whole entries into one fold, and cv_unit block deals "
             "blocks of frames. Use cv_group_by with cv_unit sequence"
+        )
+        raise ValueError(msg)
+    if cv_continuous_groups:
+        msg = (
+            "cv_continuous_groups keeps whole sequences of a recording in one "
+            "fold, and cv_unit block deals blocks of frames. Use "
+            "cv_continuous_groups with cv_unit sequence"
         )
         raise ValueError(msg)
     return cv_folds if cv_blocks_per_sequence is None else cv_blocks_per_sequence
@@ -636,12 +687,15 @@ def _tie_components(
     feature: str,
     train_entries: Iterable[Entry],
     group_by: Mapping[str, str | list[str]],
+    continuous_groups: Collection[str],
 ) -> dict[Entry, Entry]:
     """Return the tie of each train entry: the smallest entry linked to it by shared keys.
 
     Two train entries that share a key are linked, and so are the entries of a
-    chain of links. An entry outside the train entries links nothing, and the
-    entries the mapping names outside them are counted in a warning.
+    chain of links. The entries of one continuous group are linked too, as the
+    divisions of one recording. An entry outside the train entries links
+    nothing, and the entries the mapping names outside them are counted in a
+    warning.
     """
     root = {entry: entry for entry in train_entries}
 
@@ -650,6 +704,14 @@ def _tie_components(
             entry = root[entry]
         return entry
 
+    def link(entry: Entry, other: Entry) -> None:
+        mine, theirs = find(entry), find(other)
+        root[max(mine, theirs)] = min(mine, theirs)
+
+    first_of_recording: dict[RecordingKey, Entry] = {}
+    for entry in sorted(root):
+        key = recording_of(continuous_groups, *entry)
+        link(entry, first_of_recording.setdefault(key, entry))
     first_of_key: dict[str, Entry] = {}
     outside: set[Entry] = set()
     for token, keys in group_by.items():
@@ -658,8 +720,7 @@ def _tie_components(
             outside.add(entry)
             continue
         for key in [keys] if isinstance(keys, str) else keys:
-            mine, theirs = find(entry), find(first_of_key.setdefault(key, entry))
-            root[max(mine, theirs)] = min(mine, theirs)
+            link(entry, first_of_key.setdefault(key, entry))
     if outside:
         log.warning(
             "[%s] cv_group_by names %d entries outside the train entries, and "
@@ -676,12 +737,16 @@ def deal_folds(
     folds: int,
     seed: int,
     group_by: Mapping[str, str | list[str]] | None = None,
+    continuous_groups: Collection[str] = (),
 ) -> dict[Entry, int]:
     """Deal the train entries into *folds* folds, keeping tied entries together.
 
     Wraps :func:`~mosaic.behavior.feature_library.helpers.cv_fold_assignment`,
     so that every classifier deals alike. The ties are the components of the
-    train entries that *group_by* links through shared keys.
+    train entries that *group_by* links through shared keys, with the train
+    entries of each continuous group linked as the divisions of one recording.
+    A train entry outside every continuous group is a tie by itself, so a
+    dataset without divided recordings deals as it always has.
 
     Args:
         feature: The classifier, which a refusal and a warning name.
@@ -690,19 +755,57 @@ def deal_folds(
         seed: The seed that deals them.
         group_by: The tie keys of each entry token, as ``cv_group_by`` holds
             them. Unset, every entry is a tie by itself.
+        continuous_groups: The groups whose sequences are time divisions of one
+            recording, which stay in one fold.
 
     Raises:
         ValueError: Naming *feature*, when *folds* is below 2 or above the
             number of ties.
     """
     ties = (
-        None if group_by is None else _tie_components(feature, train_entries, group_by)
+        _tie_components(feature, train_entries, group_by or {}, continuous_groups)
+        if group_by is not None or continuous_groups
+        else None
     )
     try:
         return cv_fold_assignment(train_entries, folds, seed, ties)
     except ValueError as exc:
         msg = f"[{feature}] {exc}"
         raise ValueError(msg) from exc
+
+
+def continuous_groups_of_training(
+    ds: Dataset, params: Params, settings: CvSettings
+) -> tuple[str, ...]:
+    """Return the continuous groups that hold a train entry, for ``cv_continuous_groups``.
+
+    The groups are those the dataset declares as continuous and the train
+    entries of the pinned templates run belong to, so that the run id names
+    them. It is empty without ``cv_folds``, under the block unit, without a
+    templates run whose provenance lists its train entries, and for a training
+    set without a divided recording. Call it with the references pinned.
+
+    Args:
+        ds: The dataset that declares the continuous groups and holds the
+            templates run.
+        params: The classifier's params, which name the templates run.
+        settings: The same params, as their cross-validation settings.
+    """
+    if settings.cv_folds is None or settings.cv_unit != "sequence":
+        return ()
+    reference = next(
+        (r for r in fit_references(params) if r.field == "templates"), None
+    )
+    root = None if reference is None else fit_state_root(ds, reference)
+    if reference is None or root is None or reference.pattern is None:
+        return ()
+    path = resolve_artifact_file(
+        reference.field, reference.feature, root, reference.pattern
+    )
+    train = None if path is None else entries_of_templates(path, "train")
+    return _canonical_groups(
+        {group for group, _ in train or [] if ds.recording_kind(group) == "divided"}
+    )
 
 
 def fold_rows(fold_of: Mapping[tuple[str, str], int]) -> list[tuple[str, str, int]]:
@@ -1052,6 +1155,11 @@ class CvSettings(Protocol):
         """The tie keys of each entry."""
         ...
 
+    @property
+    def cv_continuous_groups(self) -> Collection[str]:
+        """The continuous groups whose sequences stay in one fold."""
+        ...
+
 
 @dataclass(frozen=True)
 class RunFolds[R: LabeledRun]:
@@ -1111,7 +1219,12 @@ def deal_runs[R: LabeledRun](
     assert folds is not None
     if settings.cv_unit == "sequence":
         fold_of = deal_folds(
-            feature, train_entries, folds, settings.cv_seed, settings.cv_group_by
+            feature,
+            train_entries,
+            folds,
+            settings.cv_seed,
+            settings.cv_group_by,
+            settings.cv_continuous_groups,
         )
         table = _runs_fold_table(fold_of, runs, classes)
         check_folds(feature, folds, table, classes, rows="labeled frames")

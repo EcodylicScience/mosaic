@@ -152,7 +152,7 @@ class TestTiedFoldAssignment:
         with pytest.raises(
             ValueError,
             match=(
-                r"cannot deal 23 train entries, tied by cv_group_by into 3 ties, "
+                r"cannot deal 23 train entries, tied into 3 ties, "
                 r"into 4 folds. Lower the number of folds to at most 3"
             ),
         ):
