@@ -22,6 +22,8 @@ import pandas as pd
 
 from mosaic.core.pipeline.index_stamp import IndexStamp
 from mosaic.core.pipeline.parquet_reader import ParquetFooterMemo
+from mosaic.core.pipeline.process_liveness import snapshot_liveness
+from mosaic.runlog import read_runs, run_log_dir
 
 
 __all__ = ["IndexReader"]
@@ -41,6 +43,7 @@ class IndexReader:
         )
         self._frames: dict[Path, pd.DataFrame] = {}
         self._stamps: dict[Path, IndexStamp] = {}
+        self._attempts: dict[Path, dict[str, bool]] = {}
 
     def frame(self, path: Path, reader: Callable[[], pd.DataFrame]) -> pd.DataFrame:
         """The frame at *path*, read once per instance.
@@ -72,6 +75,29 @@ class IndexReader:
             frame = pd.DataFrame()
         self._frames[key] = frame
         return frame
+
+    def run_ended(self, base_dir: Path, run_id: str) -> bool:
+        """Whether every attempt that named *run_id* in *base_dir*'s run-logs has ended.
+
+        An attempt has ended when its log records a terminal event, or when
+        :func:`~mosaic.core.pipeline.process_liveness.snapshot_liveness` finds its
+        process gone. One that may still run, or that cannot be judged, has not.
+        A run that no log names has no attempt to have ended, and reads ``False``.
+
+        The logs of a dataset are read once per instance, at the first call. The
+        run-log files are not stamped, so a held inventory does not notice an
+        attempt that ends without writing an index row.
+        """
+        key = self._key(run_log_dir(base_dir))
+        ended = self._attempts.get(key)
+        if ended is None:
+            ended = dict[str, bool]()
+            for snapshot in read_runs(key):
+                name = snapshot["run_id"]
+                settled = snapshot_liveness(snapshot) in ("ended", "dead")
+                ended[name] = ended.get(name, True) and settled
+            self._attempts[key] = ended
+        return ended.get(run_id, False)
 
     def stamps(self) -> dict[Path, IndexStamp]:
         """What this reader touched, and what it looked like. A copy."""

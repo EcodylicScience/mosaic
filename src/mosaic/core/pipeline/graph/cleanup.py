@@ -1432,7 +1432,7 @@ def _may_still_run(
     snapshot: RunLogSnapshot, *, now: datetime.datetime | None = None
 ) -> bool:
     """Whether an attempt's process may still run: ``alive``, or ``unknown`` elsewhere."""
-    from .liveness import is_local, snapshot_liveness
+    from ..process_liveness import is_local, snapshot_liveness
 
     liveness = snapshot_liveness(snapshot, now=now)
     return liveness == "alive" or (

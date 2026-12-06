@@ -524,10 +524,11 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   through that wait, a share of `MAX_WAIT_SECONDS` each per round, until any or all
   read other than `running`. `orphaned` ends it without joining `TERMINAL_STATUSES`
   (`test_request_wait.py`, which injects `sleep` and `monotonic`).
-- `liveness.py` is the one rule for whether an attempt's process may still run
-  (`alive`, `unknown`, `dead`, `ended`): an earlier boot of this host, then a local
+- `../process_liveness.py` is the one rule for whether an attempt's process may still
+  run (`alive`, `unknown`, `dead`, `ended`): an earlier boot of this host, then a local
   pid, then ten declared intervals of silence. A job's `started` event declares the
   interval, and a thread in `JsonlRunLog` writes `alive` after each silent one.
+  `liveness.py` applies that rule to a rollup step (`step_liveness`), and
   `may_still_run` keeps the pre-liveness answers for a run-log without an interval:
   `unknown` on another host may run, here it may not (`test_pipeline_liveness.py`).
 - `run_request` (`run.py`) runs each unfinished step's `step_argv` as a process of its

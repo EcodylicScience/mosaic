@@ -583,6 +583,8 @@ from tests.helpers.runlog import (
     latest_events,
     latest_snapshot,
     logged_events,
+    leave_unfinished_without_rows,
+    record_ended_attempt,
     record_open_attempt,
     write_reader_params,
 )
@@ -1340,6 +1342,8 @@ __all__ = [
     "stepped_individual",
     "run_fresh",
     "run_id_digest",
+    "leave_unfinished_without_rows",
+    "record_ended_attempt",
     "record_open_attempt",
     "run_id_of",
     "run_modes",

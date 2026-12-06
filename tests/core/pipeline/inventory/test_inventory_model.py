@@ -110,6 +110,7 @@ _BASE = {
     "orphan_files": False,
     "drifted": False,
     "finished": True,
+    "ended": False,
 }
 
 
@@ -141,6 +142,37 @@ _BASE = {
                 "any_covered": True,
                 "orphan_files": True,
                 "finished": False,
+            },
+            "complete",
+        ),
+        # An unfinished run that has ended is not in progress: no attempt will
+        # write the rows its files are ahead of.
+        (
+            {
+                "satisfied": True,
+                "any_covered": True,
+                "orphan_files": True,
+                "finished": False,
+                "ended": True,
+            },
+            "inconsistent",
+        ),
+        (
+            {
+                "any_covered": True,
+                "orphan_files": True,
+                "finished": False,
+                "ended": True,
+            },
+            "inconsistent",
+        ),
+        # An ended run whose files and rows agree has nothing to name.
+        (
+            {
+                "satisfied": True,
+                "any_covered": True,
+                "finished": False,
+                "ended": True,
             },
             "complete",
         ),

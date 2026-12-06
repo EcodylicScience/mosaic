@@ -94,6 +94,38 @@ def record_open_attempt(ds: Dataset, run_id: str, *, target: str) -> str:
     return execution_id
 
 
+def record_ended_attempt(ds: Dataset, run_id: str, *, target: str) -> str:
+    """Record a feature attempt that named *run_id* and failed, as a killed run's log ends.
+
+    Returns:
+        The attempt's execution id.
+    """
+    from mosaic.runlog import record_exited_attempt
+
+    execution_id = record_open_attempt(ds, run_id, target=target)
+    record_exited_attempt(run_log_dir(ds.base_dir), execution_id, "failed")
+    return execution_id
+
+
+def leave_unfinished_without_rows(
+    ds: Dataset, storage: str, sequences: tuple[str, ...]
+) -> None:
+    """Rewrite *storage*'s index as a run leaves it when it ends before its last append.
+
+    The rows of *sequences* are removed while their outputs stay, and no row
+    records a finish.
+    """
+    import pandas as pd
+
+    from mosaic.core.pipeline.index import feature_index_path
+
+    path = feature_index_path(ds, storage)
+    frame = pd.read_csv(path, dtype=str, keep_default_na=False)
+    frame = frame[~frame["sequence"].isin(sequences)]
+    frame["finished_at"] = ""
+    frame.to_csv(path, index=False)
+
+
 def write_reader_params(
     ds: Dataset, storage: str, run_id: str, reads: tuple[str, str]
 ) -> None:

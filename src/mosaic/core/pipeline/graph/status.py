@@ -50,7 +50,8 @@ from mosaic.runlog import (
 from ..error_envelope import ErrorEnvelope, error_envelope
 from ..refusal import Refusal, RefusalReason
 from .driver_lease import lease_is_live, live_step_process, read_driver_lease
-from .liveness import snapshot_liveness, step_liveness
+from ..process_liveness import snapshot_liveness
+from .liveness import step_liveness
 from .model import GraphModel
 from .rollup import RequestStatus, request_rollup, request_verdict
 

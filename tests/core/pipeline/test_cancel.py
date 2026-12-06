@@ -28,7 +28,7 @@ from mosaic.core.pipeline.cancel import (
     cancel_request,
 )
 from mosaic.core.pipeline.error_envelope import error_envelope
-from mosaic.core.pipeline.graph import liveness as liveness_module
+from mosaic.core.pipeline import process_liveness as liveness_module
 from mosaic.core.pipeline.graph import (
     STEP_CANCEL_GRACE_SECONDS,
     Request,

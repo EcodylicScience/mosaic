@@ -78,6 +78,7 @@ from tests.helpers import (
     add_tracks_table,
     add_tracks_variant,
     kmeans_fit,
+    leave_unfinished_without_rows,
     make_dataset,
     JOIN_STEPS,
     JoinAlpha,
@@ -90,6 +91,8 @@ from tests.helpers import (
     reconvert_entry,
     result_run_root,
     run_step,
+    record_ended_attempt,
+    record_open_attempt,
     record_path_calls,
     registered_features,
     run_fresh,
@@ -362,6 +365,72 @@ def test_a_row_naming_a_deleted_output_is_inconsistent(
     assert record is not None
     assert record.status == "inconsistent"
     assert record.orphan_rows == frozenset({("", "seq_b")})
+
+
+def _feature_record(ds: Dataset, run_id: str) -> AnyRecord:
+    record = inventory(ds, kinds=["feature"]).record(
+        FeatureRunRef(name=STORAGE, run_id=run_id)
+    )
+    assert record is not None
+    return record
+
+
+def test_an_ended_run_with_a_file_without_a_row_is_inconsistent(
+    scenario_dataset: Dataset,
+) -> None:
+    """The run ended before it recorded ``seq_b``, so nothing will, and the run
+    must not read complete over a file the index does not name."""
+    run_id = _run(scenario_dataset)
+    leave_unfinished_without_rows(scenario_dataset, STORAGE, ("seq_b",))
+    _ = record_ended_attempt(scenario_dataset, run_id, target=STORAGE)
+
+    record = _feature_record(scenario_dataset, run_id)
+
+    assert record.status == "inconsistent"
+    assert record.orphan_files == frozenset({("", "seq_b")})
+    assert record.coverage.covered == frozenset({("", "seq_a"), ("", "seq_b")})
+    assert record.ended
+
+
+def test_a_run_with_an_attempt_still_running_is_not_called_damaged(
+    scenario_dataset: Dataset,
+) -> None:
+    run_id = _run(scenario_dataset)
+    leave_unfinished_without_rows(scenario_dataset, STORAGE, ("seq_b",))
+    _ = record_ended_attempt(scenario_dataset, run_id, target=STORAGE)
+    _ = record_open_attempt(scenario_dataset, run_id, target=STORAGE)
+
+    record = _feature_record(scenario_dataset, run_id)
+
+    assert record.status == "complete"
+    assert record.orphan_files == frozenset({("", "seq_b")})
+    assert not record.ended
+
+
+def test_an_unfinished_run_with_no_run_log_is_not_called_damaged(
+    scenario_dataset: Dataset,
+) -> None:
+    """Without a log there is no evidence that the run ended."""
+    run_id = _run(scenario_dataset)
+    leave_unfinished_without_rows(scenario_dataset, STORAGE, ("seq_b",))
+    shutil.rmtree(scenario_dataset.base_dir / ".mosaic" / "runs", ignore_errors=True)
+
+    record = _feature_record(scenario_dataset, run_id)
+
+    assert record.status == "complete"
+    assert not record.ended
+
+
+def test_a_finished_run_with_a_file_without_a_row_is_inconsistent_without_a_log(
+    scenario_dataset: Dataset,
+) -> None:
+    run_id = _run(scenario_dataset)
+    index_path = feature_index_path(scenario_dataset, STORAGE)
+    frame = pd.read_csv(index_path, dtype=str, keep_default_na=False)
+    frame[frame["sequence"] != "seq_b"].to_csv(index_path, index=False)
+    shutil.rmtree(scenario_dataset.base_dir / ".mosaic" / "runs", ignore_errors=True)
+
+    assert _feature_record(scenario_dataset, run_id).status == "inconsistent"
 
 
 def test_a_scope_free_run_is_complete_over_the_entries_it_was_asked_for(

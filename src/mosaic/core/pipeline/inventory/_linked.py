@@ -205,6 +205,7 @@ def merged_record(
         finished_at=next(
             (record.finished_at for record in records if record.finished_at), ""
         ),
+        ended=any(record.ended for record in records),
         extra={key: frozenset(values) for key, values in extra.items()},
         linked_only=frozenset(coverage.present - own_present)
         if fills_linked_only

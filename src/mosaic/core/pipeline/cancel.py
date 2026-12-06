@@ -10,7 +10,7 @@ A run-log has one writer. A cancel therefore records an attempt itself only when
 the attempt's process has exited, or when its step has not started and a driver
 will not start it. A process on another host is not signalled. An attempt there
 is recorded ``cancelled`` once its run-log proves the process gone
-(:mod:`~mosaic.core.pipeline.graph.liveness`): its host rebooted, or it declared a
+(:mod:`~mosaic.core.pipeline.process_liveness`): its host rebooted, or it declared a
 liveness interval and fell silent. An attempt whose liveness this host cannot
 judge, as one written before mosaic recorded liveness, is recorded only when the
 caller asserts that its process has exited (``assume_exited``, ``mosaic cancel
@@ -41,7 +41,8 @@ from mosaic.runlog import (
 from .error_kind import ClassifiedError, ErrorKind
 from .graph.cancel_grace import STEP_CANCEL_GRACE_SECONDS
 from .graph.driver_lease import lease_is_live, lease_step_may_run, read_driver_lease
-from .graph.liveness import is_local, snapshot_liveness, step_liveness
+from .graph.liveness import step_liveness
+from .process_liveness import is_local, snapshot_liveness
 from .graph.rollup import RequestStatus, request_rollup
 from .graph.store import load_request
 from .markers import boots_differ, current_boot_id, process_running_since
@@ -205,7 +206,7 @@ def cancel_attempt(
     (:func:`~mosaic.runlog.record_exited_attempt`): its pid exited here, or names
     a process that began after the attempt's ``started`` record, as a pid reused
     after a reboot does, or its host rebooted, or it declared a liveness interval
-    and fell silent on another host (:mod:`~mosaic.core.pipeline.graph.liveness`).
+    and fell silent on another host (:mod:`~mosaic.core.pipeline.process_liveness`).
     Such a process is not signalled. An attempt whose process received the signal
     keeps its run-log as it is, because that process records how it ended.
 
@@ -479,7 +480,7 @@ def _other_host(
     the lease is :data:`~mosaic.core.pipeline.graph.driver_lease.STALE_STEP_SECONDS`
     old or *assume_exited* is given. A started step there may still run unless its
     run-log proves it ``dead``, or it is ``unknown`` and *assume_exited* is given
-    (:mod:`~mosaic.core.pipeline.graph.liveness`).
+    (:mod:`~mosaic.core.pipeline.process_liveness`).
 
     Raises:
         CannotSignal: *assume_exited* names a step on another host whose run-log

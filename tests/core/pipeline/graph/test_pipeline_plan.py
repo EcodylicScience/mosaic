@@ -112,7 +112,10 @@ from tests.helpers import (
     definitions_forgotten,
     finish_media_variant,
     install_fake_trex,
+    leave_unfinished_without_rows,
     make_dataset,
+    record_ended_attempt,
+    record_open_attempt,
     record_path_calls,
     write_trex_npz,
     run_speed,
@@ -718,6 +721,110 @@ def test_a_partly_covered_step_reports_what_is_covered(tracked: Dataset) -> None
     assert again.spec.entries == Scope(entries=[("", "seq_b")]), (
         "ask only for what is missing"
     )
+
+
+_SPEED_RECIPE = Recipe.model_validate(
+    {
+        "steps": [
+            {
+                "id": "speed",
+                "type": "feature",
+                "feature": "speed-angvel",
+                "inputs": ["tracks"],
+            }
+        ]
+    }
+)
+_SPEED_STORAGE = "speed-angvel__from__tracks"
+
+
+def _ended_before_recording(
+    dataset: Dataset, computed: tuple[str, ...], unrecorded: tuple[str, ...]
+) -> str:
+    """Compute speed over *computed*, then leave *unrecorded* with a file and no row.
+
+    The run ends without a finish, as one does when its last index append fails.
+
+    Returns:
+        The run's identifier.
+    """
+    speed = plan_pipeline(dataset, _SPEED_RECIPE).step("speed")
+    result = run_feature(
+        dataset,
+        build_step_feature(speed.spec),
+        scope=Scope(entries=[("", sequence) for sequence in computed]),
+        track=False,
+    )
+    run_id = str(result.run_id)
+    leave_unfinished_without_rows(dataset, _SPEED_STORAGE, unrecorded)
+    _ = record_ended_attempt(dataset, run_id, target=_SPEED_STORAGE)
+    return run_id
+
+
+def _recorded_sequences(dataset: Dataset, run_id: str) -> set[str]:
+    frame = feature_index(feature_index_path(dataset, _SPEED_STORAGE)).read()
+    return set(frame.loc[frame["run_id"] == run_id, "sequence"])
+
+
+def test_an_ended_run_with_every_file_present_and_a_row_missing_is_not_complete(
+    tracked: Dataset,
+) -> None:
+    """The run ended after writing ``seq_b`` and before recording it.
+
+    Its resubmit asks for ``seq_b`` and the run then has a row for every file.
+    """
+    run_id = _ended_before_recording(tracked, ("seq_a", "seq_b"), ("seq_b",))
+
+    again = plan_pipeline(tracked, _SPEED_RECIPE).step("speed")
+
+    assert again.run_id == run_id
+    assert again.status == "inconsistent"
+    assert not again.is_complete
+    assert again.spec.entries == Scope(entries=[("", "seq_b")])
+    assert again.reason == CoverageShort(covered=1, target=2, missing=(("", "seq_b"),))
+    _ = run_feature(
+        tracked,
+        build_step_feature(again.spec),
+        scope=again.spec.entries,
+        track=False,
+    )
+    assert _recorded_sequences(tracked, run_id) == {"seq_a", "seq_b"}
+    assert plan_pipeline(tracked, _SPEED_RECIPE).step("speed").is_complete
+
+
+def test_an_ended_run_with_missing_files_and_a_missing_row_is_asked_for_both(
+    tmp_path: Path,
+) -> None:
+    dataset = make_dataset(tmp_path / "three")
+    add_tracks_variant(
+        dataset, VARIANT, "seq_a", "seq_b", "seq_c", std_format="mosaic_v1"
+    )
+    run_id = _ended_before_recording(dataset, ("seq_a", "seq_b"), ("seq_b",))
+
+    again = plan_pipeline(dataset, _SPEED_RECIPE).step("speed")
+
+    assert again.run_id == run_id
+    assert not again.is_complete
+    assert again.spec.entries == Scope(entries=[("", "seq_b"), ("", "seq_c")])
+    _ = run_feature(
+        dataset,
+        build_step_feature(again.spec),
+        scope=again.spec.entries,
+        track=False,
+    )
+    assert _recorded_sequences(dataset, run_id) == {"seq_a", "seq_b", "seq_c"}
+    assert plan_pipeline(dataset, _SPEED_RECIPE).step("speed").is_complete
+
+
+def test_a_run_whose_attempt_is_still_running_is_not_asked_for_its_unrecorded_entries(
+    tracked: Dataset,
+) -> None:
+    run_id = _ended_before_recording(tracked, ("seq_a", "seq_b"), ("seq_b",))
+    _ = record_open_attempt(tracked, run_id, target=_SPEED_STORAGE)
+
+    again = plan_pipeline(tracked, _SPEED_RECIPE).step("speed")
+
+    assert again.is_complete
 
 
 def test_drift_outside_the_target_leaves_the_step_complete(tmp_path: Path) -> None:

@@ -50,6 +50,7 @@ STATUS_IMPORTS = (
     "from mosaic.core.pipeline.graph import driver_alive, read_driver_lease",
     "import mosaic.core.pipeline.gpu_lease",
     "import mosaic.core.pipeline.graph.liveness",
+    "import mosaic.core.pipeline.process_liveness",
     "import mosaic.core.pipeline.graph.retirement",
     "import mosaic.core.pipeline.graph.saved",
     "import mosaic.core.pipeline.graph.patch",

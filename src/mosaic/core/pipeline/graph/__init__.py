@@ -138,10 +138,12 @@ if TYPE_CHECKING:
         lane_for_step as lane_for_step,
         resource_class_of as resource_class_of,
     )
-    from .liveness import (
+    from ..process_liveness import (
         attempt_liveness as attempt_liveness,
-        may_still_run as may_still_run,
         snapshot_liveness as snapshot_liveness,
+    )
+    from .liveness import (
+        may_still_run as may_still_run,
         step_liveness as step_liveness,
     )
     from .model import (
@@ -539,9 +541,9 @@ _MODULE_OF: Final[dict[str, str]] = {
     "lane_for": ".lanes",
     "lane_for_step": ".lanes",
     "resource_class_of": ".lanes",
-    "attempt_liveness": ".liveness",
+    "attempt_liveness": "..process_liveness",
     "may_still_run": ".liveness",
-    "snapshot_liveness": ".liveness",
+    "snapshot_liveness": "..process_liveness",
     "step_liveness": ".liveness",
     "SCHEMA_VERSION": ".model",
     "BoundRef": ".model",

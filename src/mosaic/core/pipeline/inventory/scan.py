@@ -332,6 +332,7 @@ def _status_for(
     files: frozenset[Entry],
     drift: tuple[Entry, ...],
     finished: bool,
+    ended: bool = False,
 ) -> ArtifactStatus:
     """Row-and-file agreement plus coverage, through the one status rule.
 
@@ -347,6 +348,7 @@ def _status_for(
         orphan_files=bool(files - rows),
         drifted=bool(drift),
         finished=finished,
+        ended=ended,
     )
 
 
@@ -504,6 +506,11 @@ def _feature_runs(
                 covers_all=on_disk.covers_all,
             )
             started, finished_at, finished = finish_state(run_rows)
+            ended = (
+                not finished
+                and bool(files - rows)
+                and reader.run_ended(ds.base_dir, run_id)
+            )
             refit = _drifted_fit(ds, name, run_id, read.params, drift_reads)
             scheme = read_identity_scheme(run_root)
             drift = drifted_entries(
@@ -520,7 +527,7 @@ def _feature_runs(
                     name=name,
                     run_id=run_id,
                     coverage=coverage,
-                    status=_status_for(coverage, rows, files, drift, finished),
+                    status=_status_for(coverage, rows, files, drift, finished, ended),
                     run_root=run_root,
                     index_path=index_path,
                     params=read.params,
@@ -533,6 +540,7 @@ def _feature_runs(
                     identity_scheme=scheme,
                     started_at=started,
                     finished_at=finished_at,
+                    ended=ended,
                     upstreams=tuple(
                         sorted(read.params.consumed_run_ids()) if read.params else ()
                     ),

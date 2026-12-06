@@ -58,7 +58,7 @@ interval in which nothing else was written, so a reader on any host can tell a s
 attempt from a dead one. ``alive`` is an event and not a status. A consumer judging an
 attempt by its silence uses a time-to-live of at least twice
 :data:`LIVENESS_INTERVAL_SECONDS`; mosaic's own rule
-(``mosaic.core.pipeline.graph.liveness``) waits :data:`LIVENESS_STALE_INTERVALS`
+(``mosaic.core.pipeline.process_liveness``) waits :data:`LIVENESS_STALE_INTERVALS`
 intervals.
 
 The reader helpers reduce a log back to the same dict shape the SQLite ``runs`` row exposed,
@@ -752,7 +752,7 @@ provably gone: its pid exited, its host rebooted, or it declared a liveness
 interval and fell silent for :data:`LIVENESS_STALE_INTERVALS` of them. ``alive``
 is one whose process is provably running, or whose run-log is current. ``unknown``
 is one that this reader cannot check, as a process on another host whose run-log
-declares no interval. The rule is ``mosaic.core.pipeline.graph.liveness``.
+declares no interval. The rule is ``mosaic.core.pipeline.process_liveness``.
 """
 
 

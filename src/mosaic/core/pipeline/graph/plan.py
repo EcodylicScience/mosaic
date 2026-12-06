@@ -3249,6 +3249,14 @@ class ArtifactView:
     Filled for a feature run and a tracks variant, and empty for every other
     kind.
     """
+    unrecorded: frozenset[Entry] = frozenset()
+    """The target's entries whose file has no index row, in a run that is damaged.
+
+    Filled for a feature run whose status is ``inconsistent``, which no attempt is
+    writing, so the entries are the step's work: the run serves or computes each
+    and records its row. Empty for every other kind, and for a run in progress,
+    whose files are ahead of its rows.
+    """
     refit: FitDrift | None = None
     """What changed under the run's fit, ``None`` while the inputs of its fit
     are unchanged, and for every kind but a feature run.
@@ -3342,12 +3350,18 @@ def coverage_against(
     # with every entry it was asked for reads complete to an inventory and is
     # short of a scope naming one more. The record's status would then report a
     # step as done while its coverage said two of three.
+    status = reclassify(record, coverage)
     return ArtifactView(
         coverage=coverage,
-        status=reclassify(record, coverage),
+        status=status,
         drift=record.drift,
         finished=bool(record.finished_at),
         linked_only=linked_only,
+        unrecorded=(
+            frozenset(entry for entry in target if entry in record.orphan_files)
+            if isinstance(ref, FeatureRunRef) and status == "inconsistent"
+            else frozenset()
+        ),
         refit=record.refit,
     )
 
@@ -3496,6 +3510,11 @@ def _entries_for(
     A complete feature step whose run drifted inside its target is asked for
     those entries (:func:`_drift_work`), which ``run_feature`` recomputes under
     the same run id.
+
+    A feature run that ended with a file and no index row is asked for that
+    entry too, since the step's remainder would otherwise leave its row unwritten.
+    ``run_feature`` serves the file and records the row, or computes the entry
+    again.
     """
     if isinstance(step, OpStepSpec):
         return _op_scope(step.kind, target, view.linked_only)
@@ -3503,7 +3522,7 @@ def _entries_for(
         return _named(sorted(target))
     if view.status in COMPLETE_STATUSES:
         return _named(list(_drift_work("feature", view.status, view.drift, target)))
-    return _named(sorted(view.coverage.missing))
+    return _named(sorted(view.coverage.missing | view.unrecorded))
 
 
 def _named(entries: list[Entry]) -> Scope:
@@ -3533,7 +3552,8 @@ def _reason_for(
     expected to hold what they have not produced.
 
     A complete step with drift work (:func:`_drift_work`) waits only on its
-    parents. Its coverage is whole and is not short.
+    parents. Its coverage is whole and is not short. An entry whose file has no
+    row is counted short with the missing ones.
     """
     if base.reason is not None:
         return base.reason
@@ -3549,9 +3569,9 @@ def _reason_for(
     if blocking:
         return DepsIncomplete(blocking=blocking)
     if coverage.covered and not has_drift_work:
-        missing = tuple(sorted(coverage.missing))
+        missing = tuple(sorted(coverage.missing | view.unrecorded))
         return CoverageShort(
-            covered=len(coverage.covered),
+            covered=len(coverage.covered - view.unrecorded),
             target=len(coverage.target),
             missing=missing[:MISSING_SAMPLE],
         )

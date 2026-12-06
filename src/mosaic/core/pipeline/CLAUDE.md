@@ -20,6 +20,13 @@ are in `graph/CLAUDE.md`.
   lists them, and the request and run status wires carry both. The event is neither a
   status nor terminal, and a reader that predates it folds the log as before
   (`tests/core/test_irregular_time_notices.py`).
+- **A feature run with files ahead of its rows is `inconsistent` once it has ended.**
+  `process_liveness.py` is the one rule for whether an attempt's process may still run.
+  The inventory reads it over the run-logs (`IndexReader.run_ended`) for an unfinished
+  run that holds a file without a row, and a plan asks such a run for those entries
+  (`ArtifactView.unrecorded`). A run no log names has not ended
+  (`tests/core/pipeline/inventory/test_inventory_scan.py`,
+  `tests/core/pipeline/graph/test_pipeline_plan.py`).
 - **A read site uses a per-kind lookup, and a write site an own-address function.** A
   dataset reads linked data through `tracks_rows`, `feature_rows`, `feature_run_roots`,
   `feature_run_file`, `feature_run_file_location`, `fit_state_root`,

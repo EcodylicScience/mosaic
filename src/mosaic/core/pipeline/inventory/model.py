@@ -370,6 +370,13 @@ class ArtifactRecord[KeyT]:
     identity_scheme: str = ""
     started_at: str = ""
     finished_at: str = ""
+    ended: bool = False
+    """Whether every attempt that named this run has ended, read from the run-logs.
+
+    Read only for a feature run that has no finish and holds a file without an
+    index row, the one case whose status it decides, and ``False`` for every other
+    artifact. A run with no attempt in the run-logs has not ended.
+    """
     upstreams: tuple[str, ...] = ()
     extra: dict[str, frozenset[str]] = field(default_factory=dict)
     """Per-kind detail with nowhere else to live, e.g. transcode's two remedies.
@@ -409,6 +416,7 @@ def classify(
     orphan_files: bool,
     drifted: bool,
     finished: bool,
+    ended: bool = False,
 ) -> ArtifactStatus:
     """The one place an artifact's status is decided.
 
@@ -418,9 +426,11 @@ def classify(
     Precedence, highest first:
 
     1. ``inconsistent`` -- the index and the files disagree. **Except** while the
-       run is unfinished: outputs are written before their index rows, so files
-       ahead of rows is what a run in progress looks like, and calling that
-       damage would make every live run red.
+       run is unfinished and may still be writing: outputs are written before their
+       index rows, so files ahead of rows is what a run in progress looks like, and
+       calling that damage would make every live run red. A run that ended without
+       recording a finish has no writer left to catch its rows up, so its files
+       ahead of rows are damage.
     2. ``complete-but-drifted`` -- satisfied, but a source moved underneath it.
        Superseded is not invalid.
     3. ``complete``.
@@ -438,11 +448,12 @@ def classify(
         drifted: Whether any recorded source composition has moved.
         finished: Whether the run recorded a finish. An unfinished run is
             expected to have files ahead of rows.
+        ended: Whether no attempt of an unfinished run may still be writing.
 
     Returns:
         The status, which is never stored anywhere.
     """
-    if orphan_rows or (orphan_files and finished):
+    if orphan_rows or (orphan_files and (finished or ended)):
         return "inconsistent"
     if satisfied and drifted:
         return "complete-but-drifted"
@@ -468,6 +479,9 @@ class _StatusFacts(Protocol):
     @property
     def finished_at(self) -> str: ...
 
+    @property
+    def ended(self) -> bool: ...
+
 
 def reclassify[KeyT](record: _StatusFacts, coverage: Coverage[KeyT]) -> ArtifactStatus:
     """Return *record*'s status measured over *coverage*, another target's coverage.
@@ -492,6 +506,7 @@ def reclassify[KeyT](record: _StatusFacts, coverage: Coverage[KeyT]) -> Artifact
         orphan_files=bool(record.orphan_files),
         drifted=bool(record.drift),
         finished=bool(record.finished_at),
+        ended=record.ended,
     )
 
 

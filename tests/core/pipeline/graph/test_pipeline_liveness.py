@@ -15,7 +15,7 @@ from mosaic.core.pipeline.graph import (
     may_still_run,
     step_liveness,
 )
-from mosaic.core.pipeline.graph import liveness as liveness_module
+from mosaic.core.pipeline import process_liveness as liveness_module
 from mosaic.core.pipeline.markers import boots_differ
 from mosaic.runlog import LIVENESS_STALE_INTERVALS
 from tests.helpers import exited_pid

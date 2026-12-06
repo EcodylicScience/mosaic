@@ -38,8 +38,12 @@ dataset gains one, and running it again fills it in. A step that depends on its 
 makes a different run over more sequences, and its run does not read short of them.
 
 Truth is on disk, so a stale view is impossible rather than merely unlikely.
-`inconsistent` is judged only on a *finished* run: outputs are written before their
-index rows, so files ahead of rows is what a run in progress looks like, not damage.
+`inconsistent` names files ahead of rows only on a run that has finished or ended:
+outputs are written before their index rows, so files ahead of rows is what a run in
+progress looks like, not damage. A run that stopped without finishing, as one does
+when its last index write fails or its process is killed, reads `inconsistent` once
+every attempt in its run-log has ended. A recipe rerun then computes the entries
+that have no file and records the rows of the files that have none.
 
 `--entry`, `--status-not` and `--tracks-run-id` narrow the listing, and `--limit`
 pages it: the last line names the `--cursor` that lists the next page. Each artifact
