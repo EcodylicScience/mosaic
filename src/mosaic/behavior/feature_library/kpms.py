@@ -371,18 +371,17 @@ _PARALLEL_MESSAGE_PASSING_DESCRIPTION = (
     "the JAX backend is not the CPU."
 )
 
-_RESUME_DESCRIPTION = (
-    "Continue fitting from a previously saved checkpoint, falling back to "
-    "a fresh fit when none exists."
-)
-
 _DOWNSAMPLE_RATE_DESCRIPTION = (
     "Keep every Nth frame of the tracks before fitting. Unset, no "
     "downsampling is applied. Not applied when the fitted model is later "
     "used to label new tracks."
 )
 
-_SAVE_EVERY_N_ITERS_DESCRIPTION = "How often keypoint-moseq writes a fit checkpoint."
+_SAVE_EVERY_N_ITERS_DESCRIPTION = (
+    "How often keypoint-moseq writes a fit checkpoint into a temporary "
+    "directory that is deleted when the fit ends. It does not change the "
+    "fitted model, and a fit does not resume from a checkpoint."
+)
 
 _NUM_ITERS_APPLY_DESCRIPTION = (
     "How long resampling runs when applying a fitted model to new tracks."
@@ -455,7 +454,7 @@ class KpmsFeature:
     resource_class = "gpu"
     name = "kpms"
     tool: ClassVar[str] = KPMS_TOOL_NAME
-    version = "0.1"
+    version = "0.2"
     parallelizable = False
     # The entries in scope are the training set, so a fit hashes them. A run given
     # a ``model`` applies it to each entry alone and hashes none.
@@ -529,12 +528,13 @@ class KpmsFeature:
         parallel_message_passing: Annotated[
             bool | None, Declared(_PARALLEL_MESSAGE_PASSING_DESCRIPTION)
         ] = None
-        resume: Annotated[bool, Declared(_RESUME_DESCRIPTION)] = True
         downsample_rate: Annotated[
             int | None, Declared(_DOWNSAMPLE_RATE_DESCRIPTION)
         ] = Field(default=None, ge=1)
         save_every_n_iters: Annotated[
-            int, Declared(_SAVE_EVERY_N_ITERS_DESCRIPTION, unit="iterations")
+            int,
+            HASH_EXCLUDE,
+            Declared(_SAVE_EVERY_N_ITERS_DESCRIPTION, unit="iterations"),
         ] = Field(default=25, ge=1)
         num_iters_apply: Annotated[
             int, Declared(_NUM_ITERS_APPLY_DESCRIPTION, unit="iterations")
@@ -722,7 +722,6 @@ class KpmsFeature:
             mixed_map_iters=params.mixed_map_iters,
             parallel_message_passing=params.parallel_message_passing,
             save_every_n_iters=params.save_every_n_iters,
-            resume=params.resume,
             kappa_ar=params.kappa_ar,
             kappa_full=params.kappa_full,
             num_iters_ar=params.num_iters_ar,

@@ -92,7 +92,13 @@ def add_track(payload, emit):
 def fit(payload, emit):
     global FITTED
     request = Fit.model_validate(payload)
-    record("fit", keys=sorted(TRACKS), bodyparts=request.config.bodyparts)
+    record(
+        "fit",
+        keys=sorted(TRACKS),
+        bodyparts=request.config.bodyparts,
+        save_every=request.config.save_every_n_iters,
+        resume=request.config.resume,
+    )
     print(f"fit: {len(TRACKS)} recordings")
     time.sleep(FIT_SECONDS)
     MODEL["keys"] = sorted(TRACKS)
@@ -242,6 +248,33 @@ def test_a_fit_is_applied_in_the_run_that_fits_it(
     assert "fit: 4 recordings" in (run_root / "kpms_server.log").read_text()
     assert_process_exited(pid, "run_feature did not close the feature")
     assert list(scratch.iterdir()) == [], "close left the exchange directory"
+
+
+def test_a_checkpoint_interval_is_not_part_of_the_run_identity(
+    fake: _FakeKpms, dataset: Dataset
+) -> None:
+    """The interval only paces checkpoints that the runner deletes when the fit ends."""
+    first = run_feature(dataset, fake.feature(save_every_n_iters=25))
+
+    again = run_feature(dataset, fake.feature(save_every_n_iters=10))
+
+    assert again.run_id == first.run_id
+    assert again.cache_hit is True
+    assert fake.journal.details("fit", "save_every") == [25]
+
+
+def test_a_fit_asks_for_no_resume(fake: _FakeKpms, dataset: Dataset) -> None:
+    """A fit has no checkpoint directory of an earlier fit to resume from."""
+    _ = run_feature(dataset, fake.feature())
+
+    assert fake.journal.details("fit", "resume") == [False]
+
+
+def test_resume_is_not_a_param() -> None:
+    """A control that never takes effect is not offered, so it cannot mint a run_id."""
+    assert "resume" not in KpmsFeature.Params.model_fields
+    with pytest.raises(ValueError, match="resume"):
+        _ = KpmsFeature.Params.from_overrides(kpms_params(resume=False))
 
 
 def test_a_rerun_is_a_cache_hit_that_starts_no_runner(

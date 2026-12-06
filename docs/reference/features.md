@@ -1807,7 +1807,7 @@ Ward hierarchical clustering on templates with per-sequence 1-NN assignment. It 
 
 ### `kpms`
 
-Version `0.1` &middot; `mosaic.behavior.feature_library.kpms.KpmsFeature` &middot; Track spaces `image_px`, `plane_cm`
+Version `0.2` &middot; `mosaic.behavior.feature_library.kpms.KpmsFeature` &middot; Track spaces `image_px`, `plane_cm`
 
 Fits keypoint-MoSeq to keypoint tracks and applies it, in a runner process.
 
@@ -1829,9 +1829,8 @@ Fits keypoint-MoSeq to keypoint tracks and applies it, in a runner process.
 | `remove_outliers` | `boolean` | `true` |  | Interpolate keypoints identified as outliers by their distance from the per-frame medoid, before fitting. |
 | `mixed_map_iters` | `integer` \| `None` | `null` |  | How many passes jax_moseq's mixed-map dispatch performs. A value of 1 or below is ignored. [iterations] |
 | `parallel_message_passing` | `boolean` \| `None` | `null` |  | Use keypoint-moseq's associative-scan Kalman sampling, faster to run and slower to compile. Unset, keypoint-moseq enables it when the JAX backend is not the CPU. |
-| `resume` | `boolean` | `true` |  | Continue fitting from a previously saved checkpoint, falling back to a fresh fit when none exists. |
 | `downsample_rate` | `integer` \| `None` | `null` |  | Keep every Nth frame of the tracks before fitting. Unset, no downsampling is applied. Not applied when the fitted model is later used to label new tracks. |
-| `save_every_n_iters` | `integer` | `25` | >= `1` | How often keypoint-moseq writes a fit checkpoint. [iterations] |
+| `save_every_n_iters` | `integer` | `25` | >= `1` | How often keypoint-moseq writes a fit checkpoint into a temporary directory that is deleted when the fit ends. It does not change the fitted model, and a fit does not resume from a checkpoint. [iterations] |
 | `num_iters_apply` | `integer` | `500` | >= `1` | How long resampling runs when applying a fitted model to new tracks. [iterations] |
 
 ??? note "`JoblibLoadSpec`"
