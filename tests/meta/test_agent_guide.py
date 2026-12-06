@@ -42,6 +42,17 @@ def test_every_site_url_in_the_guide_names_a_docs_page() -> None:
     assert not missing, f"{GUIDE} links pages that docs/ does not hold: {missing}"
 
 
+def test_the_tracktor_bullet_states_the_frame_shift_and_links_its_section() -> None:
+    text = GUIDE.read_text(encoding="utf-8")
+    start = text.index("- A Tracktor table (")
+    bullet = text[start : text.index("\n- ", start + 1)]
+    flat = " ".join(bullet.split())
+    assert "minus 1" in flat, "the bullet omits the frame shift"
+    assert "numbering" in flat and "`first_frame`" in flat, bullet
+    link = SITE_URL + "guides/tracking/import/#tracktor-tables-carry-their-own-time"
+    assert link in flat, f"the bullet does not link {link}"
+
+
 def build_inputs() -> list[str]:
     """The tracked and unignored files a wheel is built from, relative to the root."""
     if shutil.which("git") is None:

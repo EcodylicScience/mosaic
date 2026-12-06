@@ -409,6 +409,9 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   `seconds_total`, because the recording drops frames and no frame rate gives a frame's
   time. The raw format reads that time from the corrected `.tsv` beside it. The table
   is in pixels, so scale it with `scale-to-cm` and an explicit `cm_per_pixel`.
+  A table's `frame` is the release's frame minus 1, and `first_frame` counts in the
+  release's numbering, so its default 62 makes frame 61 the first row
+  (https://ecodylicscience.github.io/mosaic/guides/tracking/import/#tracktor-tables-carry-their-own-time).
   A conversion drops the rows whose position is `NA`, and `keep_empty_frames` keeps them
   (with `first_frame: 0` for the early frames). `carry` on `tracktor_corrected_tsv`
   writes columns the files record: `seconds_diff`, `pos_x_wma`, `pos_y_wma`,
