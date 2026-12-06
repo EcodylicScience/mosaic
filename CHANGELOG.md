@@ -487,6 +487,61 @@ declaration of `convert-tracks` changes from `scope_takes: "none"` to `"any"`.
   file beside a TRex file converts at the rate named for it. A format that
   `params_by_format` does not name takes the top-level converter settings.
 
+## Unreleased: a locked reconcile, label variants in a request, CalMS21 Task 3 kinds and the media output check
+
+`calms21_npy` is at version `0.4`, so a rerun of an existing CalMS21 conversion gets a
+new variant. `egocentric-crop` tables gain two columns under the same run ids. No other
+identifier moves.
+
+- Fixed: `mosaic reconcile --apply` and `Dataset.reconcile(apply=True)` hold an
+  exclusive dataset lock for the whole pass. Runs, ops, Dataset index writes, track,
+  label and id-tag conversions, a pipeline's cleanup and `Pipeline.clean` (not a dry
+  run) hold it shared. Either side refuses at once and names the holder, and a refused
+  cleanup is recorded as failed without failing its request. A relocation records its
+  move first, and the next apply finishes a move that was cut off between the
+  directory move and the index rewrite. `--stop-on-error` (`stop_on_error=True`)
+  raises `ReconcileStopped` at the first error before any later move and names the
+  findings already applied. On Windows, which has no flock, neither side takes the
+  lock: `--apply` runs as before, and the recorded moves and `--stop-on-error` still
+  apply.
+- Added: a request can name the label variant each step reads, one per label kind.
+  `mosaic pipeline plan`, `submit` and `run` take a repeatable `--labels-run-id
+  KIND=VARIANT`, `submit_request` and `run_pipeline` take `labels_run_ids`, and so do
+  the MCP tools `plan_recipe` and `submit_pipeline`. A step planned with a named
+  variant has the same run id as `mosaic run --feature --labels-run-id`. Without one,
+  an executed step reading a label kind where an entry holds two labeled variants is
+  refused with `variant_ambiguous`, naming the entry, the kind, the variants and the
+  request field. It applies at plan, submit and the step's start, and it no longer
+  fails a pinned step or a step that reads no labels. A named variant the dataset does
+  not hold is a plan problem at `labels`. A request file with `labels_run_ids` loads
+  only in a mosaic that has this field. `mosaic run --graph-request --labels-run-id`
+  now names `mosaic pipeline submit --labels-run-id`.
+- Fixed: the `calms21_npy` label converter (version `0.4`) no longer names every task
+  with the Task 1 vocabulary. It reads each sequence's `metadata.vocab`: Task 1 and
+  Task 2 sequences keep the `behavior` kind and its ids, and a Task 3 sequence
+  converts into the kind that its behavior names (such as `approach`), with `other`
+  as id 0 and the behavior as id 1, so no kind holds two meanings of an id. A
+  vocabulary that is neither of the two is refused, naming the sequence. A converter
+  whose files name kinds of their own (`data_named_kinds`, as `calms21_npy` does)
+  refuses a conversion of a kind that none of the selected files' sequences belong
+  to, but only while that kind holds no labels, and the message lists the kinds the
+  files hold. Every other converter that parses to nothing keeps recording its empty
+  files.
+- Fixed: a `media` feature renders an entry again when a file it wrote is missing, by
+  default, through a pipeline step, a settle, an input-size read and the live
+  `Pipeline`. A lost `overlay` video, `egocentric-crop` video or frame directory, or
+  `interaction-crop-pipeline` clip is restored by the next run, and the entries that are
+  whole stay as they are. `run_feature` runs a feature's own `check_output` on every
+  cache-hit candidate, so its `check_output` argument (and `Dataset.run_feature`'s) now
+  adds only the full parquet read, where it ran the feature's validator in place of that
+  read (a change to the published Python API). A step's input size counts the entries
+  that fail the check, so the queue sizes the re-render. `egocentric-crop` tables gain
+  `video` and `frames` columns, so their bytes change under the same run ids, and each
+  cached table without them is rendered once. A dataset that links another renders a
+  linked `egocentric-crop` run in full once, into its own run root, and leaves the
+  linked dataset unchanged. Status reads (the inventory, `pipeline status`,
+  `Pipeline.status` and the API rows) still count parquets only.
+
 ## 0.28.0: run tables, Tracktor rows and carried columns, and the idTracker MATLAB and 3D workflow HDF5 formats
 
 ### The 3D workflow's HDF5
