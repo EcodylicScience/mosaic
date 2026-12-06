@@ -17,7 +17,12 @@ SUBJECT_ID_MAP_DESCRIPTION = (
     "scene-level, recorded as [-1, -1]."
 )
 
-PAIR_BEHAVIORS_DESCRIPTION = "Behavior names that are symmetric pair interactions."
+PAIR_BEHAVIORS_DESCRIPTION = (
+    "Behavior names that involve two subjects. The partner of such an event is "
+    "the one value of its modifiers (split on '|') that names another subject of "
+    "the same observation, and the event is written as [s, p] and [p, s] on each "
+    "frame. An event with no such value, or with several, is refused."
+)
 
 BACKGROUND_LABEL_DESCRIPTION = (
     "The label used when no behavior is active, conventionally at ID 0."
@@ -45,4 +50,8 @@ FPS_COL_DESCRIPTION = "Column name for the FPS value."
 
 CATEGORY_COL_DESCRIPTION = "Column name for the behavioral category."
 
-MODIFIERS_COL_DESCRIPTION = "Column name for the modifiers."
+CATEGORY_COL_UNWIRED = "The converter reads no behavioral category."
+
+MODIFIERS_COL_DESCRIPTION = (
+    "Column name for the modifiers, whose values name the partner of a pair behavior."
+)

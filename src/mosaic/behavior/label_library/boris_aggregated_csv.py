@@ -15,7 +15,8 @@ Key features:
 - Handles both STATE events (with duration) and POINT events (instantaneous)
 - Supports multiple subjects per observation
 - Handles "No focal subject" behaviors
-- Preserves behavioral categories and modifiers as metadata
+- Reads the partner of a pair behavior from the Modifiers column
+- Reads no behavioral category
 
 References
 ----------
@@ -37,6 +38,7 @@ from mosaic.behavior.label_library._boris_descriptions import (
     BEHAVIOR_COL_DESCRIPTION,
     BEHAVIOR_TYPE_COL_DESCRIPTION,
     CATEGORY_COL_DESCRIPTION,
+    CATEGORY_COL_UNWIRED,
     FPS_COL_DESCRIPTION,
     FPS_DESCRIPTION,
     INCLUDE_POINT_EVENTS_DESCRIPTION,
@@ -50,6 +52,11 @@ from mosaic.behavior.label_library._boris_descriptions import (
     SUBJECT_ID_MAP_DESCRIPTION,
 )
 from mosaic.core.helpers import to_safe_name
+from mosaic.behavior.label_library._boris_events import (
+    BORIS_COLUMNS,
+    boris_records_by_sequence,
+    boris_sparse_events,
+)
 from mosaic.behavior.label_library._event_frames import EventFrames
 from mosaic.core.label_converter import (
     ClockedLabelConverter,
@@ -67,12 +74,13 @@ _DELIMITER_DESCRIPTION = (
 class BorisAggregatedCSVParams(LabelConvertParams):
     """Parameters for the BORIS aggregated-events converter.
 
-    Every field determines the parsed labels -- the delimiter and FPS decide how
-    the file is read and how times become frames, the column names select which
-    columns are parsed, and the id maps and ``background_label`` decide which
-    events survive and which individual IDs they carry -- so all are hashed.
-    ``group_from`` (on the base) is entry policy, and is excluded from identity
-    there.
+    Every field but ``category_col`` determines the parsed labels -- the
+    delimiter and FPS decide how the file is read and how times become frames,
+    the column names select which columns are parsed, and the id maps and
+    ``background_label`` decide which events survive and which individual IDs
+    they carry. ``category_col`` is read by no converter and changes nothing,
+    and it is hashed with the rest. ``group_from`` (on the base) is entry
+    policy, and is excluded from identity there.
     """
 
     delimiter: Annotated[str, Declared(_DELIMITER_DESCRIPTION)] = "\t"
@@ -91,21 +99,25 @@ class BorisAggregatedCSVParams(LabelConvertParams):
         bool, Declared(INCLUDE_POINT_EVENTS_DESCRIPTION)
     ] = True
     observation_col: Annotated[str, Declared(OBSERVATION_COL_DESCRIPTION)] = (
-        "Observation id"
+        BORIS_COLUMNS.observation
     )
-    subject_col: Annotated[str, Declared(SUBJECT_COL_DESCRIPTION)] = "Subject"
-    behavior_col: Annotated[str, Declared(BEHAVIOR_COL_DESCRIPTION)] = "Behavior"
-    start_col: Annotated[str, Declared(START_COL_DESCRIPTION)] = "Start (s)"
-    stop_col: Annotated[str, Declared(STOP_COL_DESCRIPTION)] = "Stop (s)"
+    subject_col: Annotated[str, Declared(SUBJECT_COL_DESCRIPTION)] = (
+        BORIS_COLUMNS.subject
+    )
+    behavior_col: Annotated[str, Declared(BEHAVIOR_COL_DESCRIPTION)] = (
+        BORIS_COLUMNS.behavior
+    )
+    start_col: Annotated[str, Declared(START_COL_DESCRIPTION)] = BORIS_COLUMNS.start
+    stop_col: Annotated[str, Declared(STOP_COL_DESCRIPTION)] = BORIS_COLUMNS.stop
     behavior_type_col: Annotated[str, Declared(BEHAVIOR_TYPE_COL_DESCRIPTION)] = (
-        "Behavior type"
+        BORIS_COLUMNS.behavior_type
     )
     fps_col: Annotated[str, Declared(FPS_COL_DESCRIPTION)] = "FPS"
-    category_col: Annotated[str, Declared(CATEGORY_COL_DESCRIPTION)] = (
-        "Behavioral category"
-    )
+    category_col: Annotated[
+        str, Declared(CATEGORY_COL_DESCRIPTION, unwired=CATEGORY_COL_UNWIRED)
+    ] = "Behavioral category"
     modifiers_col: Annotated[str, Declared(MODIFIERS_COL_DESCRIPTION)] = (
-        "Modifiers (empty if none)"
+        BORIS_COLUMNS.modifiers
     )
 
 
@@ -128,17 +140,21 @@ class BorisAggregatedCSVConverter(ClockedLabelConverter[BorisAggregatedCSVParams
     BORIS Subject Handling:
     - If subject_id_map provided: Maps subject names to numeric IDs
     - Individual behaviors: [subject_id, -1]
-    - Pair behaviors (in pair_behaviors list): [id1, id2] and [id2, id1] (symmetric)
+    - Pair behaviors (in pair_behaviors list): [id1, id2] and [id2, id1] (symmetric),
+      where id2 is the subject that the event's modifiers name. An event whose
+      modifiers name no other subject of the observation, or several, is refused,
+      as is one whose subject or partner is missing from subject_id_map.
     - "No focal subject": [-1, -1] (scene-level labels)
 
     Usage
     -----
-    >>> # Individual behaviors with subject mapping
+    >>> # Individual behaviors with subject mapping; a trophallaxis event's
+    >>> # Modifiers column names the partner, such as "bee_1"
     >>> dataset.convert_all_labels(
     ...     kind="behavior",
     ...     source_format="boris_aggregated_csv",
     ...     subject_id_map={"bee_0": 0, "bee_1": 1, "bee_2": 2},
-    ...     pair_behaviors=["trophallaxis"],  # Symmetric pair behaviors
+    ...     pair_behaviors=["trophallaxis"],  # Written to both partners
     ... )
     >>>
     >>> # Scene-level labels (no focal subject)
@@ -154,7 +170,9 @@ class BorisAggregatedCSVConverter(ClockedLabelConverter[BorisAggregatedCSVParams
     label_format = "individual_pair_v1"
     # 0.2: the background is id 0 even when it occurs in the data, and the file
     # records it as ``background_id``, so a frame without an event reads as it.
-    version = "0.5"
+    # 0.6: an event of a ``pair_behaviors`` behavior is written as ``[s, p]`` and
+    # ``[p, s]``, its partner read from the modifiers.
+    version = "0.6"
     Params = BorisAggregatedCSVParams
 
     def convert(
@@ -227,10 +245,12 @@ class BorisAggregatedCSVConverter(ClockedLabelConverter[BorisAggregatedCSVParams
         # Handle NaN in subject column (treat as no focal subject)
         df[subj_col] = df[subj_col].fillna(params.no_focal_subject_name)
 
+        records = boris_records_by_sequence(df, params)
+
         entries: list[LabelEntry] = []
 
         # Process each (observation, subject) combination as a sequence
-        for (obs_id, subject), obs_subj_df in df.groupby([obs_col, subj_col]):
+        for (obs_id, subject), _ in df.groupby([obs_col, subj_col]):
             # Create sequence identifier
             # Format: observation_id__subject_name
             obs_safe = to_safe_name(str(obs_id))
@@ -238,12 +258,11 @@ class BorisAggregatedCSVConverter(ClockedLabelConverter[BorisAggregatedCSVParams
             seq_val = f"{obs_safe}__{subj_safe}"
 
             # Convert events to sparse individual_pair_v1 format
-            event_frames, event_labels, individual_ids = self._convert_to_sparse_events(
-                obs_subj_df,
+            event_frames, event_labels, individual_ids = boris_sparse_events(
+                records.get((str(obs_id), str(subject)), []),
                 label_name_to_id,
                 EventFrames(fps, clock, group_val, seq_val),
                 params,
-                str(subject),
             )
 
             # Build npz payload
@@ -307,125 +326,3 @@ class BorisAggregatedCSVConverter(ClockedLabelConverter[BorisAggregatedCSVParams
             return str(raw_row.get("group", "") or "")
         else:
             return source_group
-
-    def _convert_to_sparse_events(
-        self,
-        df: pd.DataFrame,
-        label_map: dict[str, int],
-        frame_map: EventFrames,
-        params: BorisAggregatedCSVParams,
-        subject: str,
-    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """
-        Convert BORIS event table to sparse individual_pair_v1 format.
-
-        Parameters
-        ----------
-        df : pd.DataFrame
-            Events for a single (observation, subject) pair
-        label_map : dict
-            Behavior name to ID mapping
-        frame_map : EventFrames
-            Where each event second lands on the entry's frames
-        params : BorisAggregatedCSVParams
-            Converter parameters
-        subject : str
-            Subject name from BORIS
-
-        Returns
-        -------
-        frames : np.ndarray
-            Frame indices, shape (n_events,), dtype int32
-        labels : np.ndarray
-            Behavior labels, shape (n_events,), dtype int32
-        individual_ids : np.ndarray
-            Individual IDs, shape (n_events, 2), dtype int32
-        """
-        behavior_col = params.behavior_col
-        start_col = params.start_col
-        stop_col = params.stop_col
-        behavior_type_col = params.behavior_type_col
-        background_id = label_map[params.background_label]
-        include_point = params.include_point_events
-        subject_id_map = params.subject_id_map
-        pair_behaviors = params.pair_behaviors or []
-
-        # Determine subject_id
-        if subject_id_map and subject in subject_id_map:
-            subject_id = subject_id_map[subject]
-        elif subject == params.no_focal_subject_name:
-            subject_id = -1  # Scene-level
-        else:
-            subject_id = -1  # Default to scene-level if no mapping
-
-        # Collect all events
-        event_frames_list = []
-        event_labels_list = []
-        individual_ids_list = []
-
-        # Process each event
-        for _, row in df.iterrows():
-            behavior = row[behavior_col]
-            behavior_id = label_map.get(behavior, background_id)
-
-            # Skip background labels (sparse format)
-            if behavior_id == background_id:
-                continue
-
-            start_time = row[start_col]
-            stop_time = row[stop_col]
-
-            # Convert times to frames
-            span = frame_map.span(float(start_time), float(stop_time))
-            if span is None:
-                continue
-            start_frame, stop_frame = span
-
-            # Check if this is a point event
-            if behavior_type_col in df.columns:
-                behavior_type = str(row[behavior_type_col]).upper()
-                is_point = behavior_type == "POINT"
-            else:
-                # If no behavior type column, infer from start == stop
-                is_point = abs(start_time - stop_time) < 1e-6
-
-            # Generate frame range
-            if is_point:
-                if not include_point:
-                    continue
-                frame_range = [start_frame]
-            else:
-                frame_range = range(start_frame, stop_frame + 1)
-
-            # Check if this is a pair behavior
-            is_pair_behavior = behavior in pair_behaviors
-
-            # Add events for each frame
-            for frame in frame_range:
-                if frame < 0:
-                    continue
-
-                if is_pair_behavior:
-                    # Pair behavior: need to find the other subject(s)
-                    # For now, use [-1, -1] placeholder
-                    # User should handle pair creation in custom code if needed
-                    individual_ids_list.append([subject_id, -1])
-                else:
-                    # Individual behavior: [subject_id, -1]
-                    individual_ids_list.append([subject_id, -1])
-
-                event_frames_list.append(frame)
-                event_labels_list.append(behavior_id)
-
-        # Convert to numpy arrays
-        if len(event_frames_list) == 0:
-            # No events: return empty arrays
-            frames = np.array([], dtype=np.int32)
-            labels = np.array([], dtype=np.int32)
-            individual_ids = np.zeros((0, 2), dtype=np.int32)
-        else:
-            frames = np.array(event_frames_list, dtype=np.int32)
-            labels = np.array(event_labels_list, dtype=np.int32)
-            individual_ids = np.array(individual_ids_list, dtype=np.int32)
-
-        return frames, labels, individual_ids

@@ -14,7 +14,7 @@ at one call site, and comes with an unmarked control asserting a field the same
 region does read, because a ``strict`` xfail reports every failure as an xfail.
 
 ``test_every_unwired_field_is_recorded_by_a_test`` ties the declarations and the
-records together in both directions. No field declares ``unwired=`` today.
+records together in both directions.
 """
 
 from __future__ import annotations
@@ -37,7 +37,16 @@ _SRC = Path(mosaic.__file__ or "").resolve().parent
 # Every ``unwired=`` declaration under ``src/mosaic/``, keyed by its module path
 # and field name, mapped to the test that records it. A test is named by its
 # file's name and its own, so the record survives a move between directories.
-_RECORDED_BY: dict[tuple[str, str], str] = {}
+_RECORDED_BY: dict[tuple[str, str], str] = {
+    (
+        "behavior/label_library/boris_aggregated_csv.py",
+        "category_col",
+    ): "test_boris_category_column.py::test_the_behavioral_category_reaches_the_file",
+    (
+        "behavior/label_library/boris_pandas_pickle.py",
+        "category_col",
+    ): "test_boris_category_column.py::test_the_behavioral_category_reaches_the_file",
+}
 
 
 def _declares_unwired(annotation: ast.expr) -> bool:

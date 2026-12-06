@@ -1042,7 +1042,7 @@ def _labels_clocked_variant(tracks_variant: str | None) -> str:
     # renaming its key would move every such variant on disk.
     return labels_run_id(
         label_converter_op("boris_aggregated_csv"),
-        "0.5",
+        "0.6",
         label_convert_variant_payload(
             "behavior", clocked_label_identity_params({"fps": 30.0}, tracks_variant)
         ),
