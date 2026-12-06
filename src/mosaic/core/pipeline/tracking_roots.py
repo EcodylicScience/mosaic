@@ -28,8 +28,8 @@ are written and reach this table through registration, not import.
 from __future__ import annotations
 
 import textwrap
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
 from typing import Final, Literal, Protocol
 
 from mosaic_media.transcode import TranscodeError
@@ -169,6 +169,17 @@ class ToolDecoder:
             building the tool's input makes it in another codec.
             ``MOSAIC_ALLOW_TOOL_CODECS`` still hands such a file over, for a
             reader that has since gained the codec.
+        pixel_formats: For a codec, the only pixel formats that this tool's
+            decoder reads, by their ffmpeg names. A file in that codec and any
+            other pixel format is refused at once, without the probe. A codec
+            that is not a key has no limit. A decoder that opens a file and then
+            fails on its first frame reads zero frames and exits 0, which a
+            codec check cannot see. TREx decodes on the GPU, and NVDEC reads
+            H.264 only as 8-bit 4:2:0. ``MOSAIC_ALLOW_TOOL_PIXEL_FORMATS`` still
+            hands such a file over, for an environment that decodes in software.
+            TRex decodes AV1 in software through libdav1d, as measured on a GPU
+            older than Ampere, so the missing hardware AV1 decoder needs no
+            declaration here.
     """
 
     stack: str
@@ -176,13 +187,23 @@ class ToolDecoder:
     probe: str = ""
     remedy: str = ""
     never_reads: frozenset[str] = frozenset()
+    pixel_formats: Mapping[str, frozenset[str]] = field(
+        default_factory=dict[str, frozenset[str]]
+    )
 
     def __post_init__(self) -> None:
-        """Refuse a codec declared both read and never read.
+        """Refuse an inconsistent declaration.
 
         Raises:
-            ValueError: If ``also_reads`` and ``never_reads`` share a codec.
+            ValueError: If ``also_reads`` and ``never_reads`` share a codec, or a
+                codec in ``pixel_formats`` lists no pixel format.
         """
+        empty = sorted(
+            codec for codec, formats in self.pixel_formats.items() if not formats
+        )
+        if empty:
+            message = f"{self.stack} declares no pixel format that it reads for {empty}"
+            raise ValueError(message)
         both = self.also_reads & self.never_reads
         if both:
             message = f"{self.stack} declares {sorted(both)} both read and never read"
@@ -443,6 +464,28 @@ class TrackingRoot:
         return ()
 
 
+_TREX_DECODER: Final = ToolDecoder(
+    stack=(
+        "its own environment's libavcodec, which it links directly, and which "
+        "opens video with hardware acceleration"
+    ),
+    also_reads=frozenset({"av1"}),
+    remedy=(
+        "measured against a conda TREx environment, whose libavcodec "
+        "links libdav1d; if yours does not, "
+        "`ffmpeg -decoders | grep dav1d` in that environment says so"
+    ),
+    pixel_formats={"h264": frozenset({"yuv420p", "yuvj420p"})},
+)
+"""What TREx decodes, shared by the root that tracks and the root that converts.
+
+TREx 2.0.1 retries another device only when a codec fails to open. NVDEC opens
+H.264 in any pixel format and fails on the first frame of anything but 8-bit
+4:2:0, after which TREx reads zero frames and stops with an error about
+segmentation. The pixel formats are those of NVIDIA's decoder support matrix.
+"""
+
+
 TRACKING_ROOTS: Final[dict[str, TrackingRoot]] = {
     root.key: root
     for root in (
@@ -452,15 +495,7 @@ TRACKING_ROOTS: Final[dict[str, TrackingRoot]] = {
         # nothing, so it is not in `outputs`.
         TrackingRoot(
             key="trex",
-            decoder=ToolDecoder(
-                stack="its own environment's libavcodec, which it links directly",
-                also_reads=frozenset({"av1"}),
-                remedy=(
-                    "measured against a conda TREx environment, whose libavcodec "
-                    "links libdav1d; if yours does not, "
-                    "`ffmpeg -decoders | grep dav1d` in that environment says so"
-                ),
-            ),
+            decoder=_TREX_DECODER,
             retention="tracker",
             output_schema="trex_v2",
             outputs=("*.pv", "*.settings", "*.results", "data/*.npz"),
@@ -489,15 +524,7 @@ TRACKING_ROOTS: Final[dict[str, TrackingRoot]] = {
         # would put a stale tracking state where a later run could reach it.
         TrackingRoot(
             key="trex-convert",
-            decoder=ToolDecoder(
-                stack="its own environment's libavcodec, which it links directly",
-                also_reads=frozenset({"av1"}),
-                remedy=(
-                    "measured against a conda TREx environment, whose libavcodec "
-                    "links libdav1d; if yours does not, "
-                    "`ffmpeg -decoders | grep dav1d` in that environment says so"
-                ),
-            ),
+            decoder=_TREX_DECODER,
             retention="conversion",
             # Inert: nothing bridges from this root, and it is spelled rather
             # than defaulted because the default is the legacy centimetre schema.

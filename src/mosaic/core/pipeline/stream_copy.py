@@ -64,6 +64,7 @@ __all__ = [
     "copy_time_base",
     "first_packet_dts",
     "header_codec",
+    "header_codec_and_pixel_format",
     "restamp_expression",
     "setts_prescales",
     "stream_timescale",
@@ -161,10 +162,21 @@ def header_codec(path: Path) -> str:
     ``""``. A codec gate passes it, and the tool that cannot open the file reports
     the error. A store export encodes chunks of an unknown codec.
     """
+    return header_codec_and_pixel_format(path)[0]
+
+
+def header_codec_and_pixel_format(path: Path) -> tuple[str, str]:
+    """Return *path*'s video codec name and pixel format from its header.
+
+    One header read answers both. A header that does not read answers two empty
+    strings, as :func:`header_codec` does for the codec, and a stream that states
+    no pixel format answers ``""`` for it.
+    """
     try:
-        return read_header(path).codec_name
+        header = read_header(path)
     except MediaProbeError:
-        return ""
+        return "", ""
+    return header.codec_name, header.pixel_format
 
 
 def stream_timescale(path: Path) -> int:

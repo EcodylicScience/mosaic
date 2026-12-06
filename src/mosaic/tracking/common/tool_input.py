@@ -21,7 +21,8 @@ Two boundaries, one per way a tool reads (``TrackingRoot.reads``):
   it. The runner decodes each file with mosaic-media's reader in the tool's
   environment, so no Ultralytics code opens a path.
 
-:func:`refuse_undecodable_codec` checks the codec of each file handed over. A tool
+:func:`refuse_undecodable_codec` checks the codec of each file handed over, and the
+pixel format of a codec that the tool reads only in some. A tool
 that declares a decode probe is tested in its environment by a
 :class:`DecodeProbe`, which runs the probe program there and remembers for the
 rest of the run a codec that decodes.
@@ -62,7 +63,10 @@ from mosaic.core.pipeline.store_export import (
     export_codec,
     readable_chunks,
 )
-from mosaic.core.pipeline.stream_copy import header_codec
+from mosaic.core.pipeline.stream_copy import (
+    header_codec,
+    header_codec_and_pixel_format,
+)
 from mosaic.core.pipeline.subprocess_util import run_supervised
 from mosaic.core.pipeline.toolenv import (
     FailedToolStreams,
@@ -103,6 +107,7 @@ __all__ = [
 ]
 
 _ALLOW_CODECS_VAR: Final = "MOSAIC_ALLOW_TOOL_CODECS"
+_ALLOW_PIXEL_FORMATS_VAR: Final = "MOSAIC_ALLOW_TOOL_PIXEL_FORMATS"
 _DECODE_PROBE_TIMEOUT_SECONDS: Final = 300.0
 """How long one decode probe may run. DALI's start on a GPU takes most of it."""
 
@@ -122,6 +127,12 @@ class StoreExportStaleError(StoreExportMissingError):
     """
 
 
+def _environment_names(variable: str) -> frozenset[str]:
+    """Return the comma-separated names in environment variable *variable*, in lower case."""
+    extra = os.environ.get(variable, "")
+    return frozenset(part.strip().lower() for part in extra.split(",") if part.strip())
+
+
 def _operator_allowed_codecs() -> frozenset[str]:
     """The codecs that ``MOSAIC_ALLOW_TOOL_CODECS`` names, in lower case.
 
@@ -133,8 +144,18 @@ def _operator_allowed_codecs() -> frozenset[str]:
     broken one. It also overrides ``never_reads``, for a reader that has since
     gained the codec.
     """
-    extra = os.environ.get(_ALLOW_CODECS_VAR, "")
-    return frozenset(part.strip().lower() for part in extra.split(",") if part.strip())
+    return _environment_names(_ALLOW_CODECS_VAR)
+
+
+def _operator_allowed_pixel_formats() -> frozenset[str]:
+    """The pixel formats that ``MOSAIC_ALLOW_TOOL_PIXEL_FORMATS`` names, in lower case.
+
+    A comma-separated list of ffmpeg pixel format names. It widens what a tool's
+    declaration reads and never narrows it. It exists for an environment whose
+    decoder reads a format that the declaration says it does not, such as TREx on
+    a host without a GPU, which decodes in software.
+    """
+    return _environment_names(_ALLOW_PIXEL_FORMATS_VAR)
 
 
 def _allowed_codecs(decoder: ToolDecoder) -> frozenset[str]:
@@ -341,6 +362,12 @@ def refuse_undecodable_codec(
     A tool without a decoder for a file reads zero frames and exits 0. The refusal
     stops the run before it records that empty result as a success.
 
+    A codec that the tool reads only in some pixel formats is also checked against
+    the file's pixel format, from the header and without a probe. TREx decodes
+    H.264 on the GPU, and NVDEC reads it only as 8-bit 4:2:0, so TREx is refused a
+    4:4:4 file at once. ``MOSAIC_ALLOW_TOOL_PIXEL_FORMATS`` names a pixel format
+    to hand over anyway, for an environment that decodes in software.
+
     A kind without a registered root gets the conservative declaration, which
     lists only the baseline.
 
@@ -366,8 +393,52 @@ def refuse_undecodable_codec(
     """
     root = TRACKING_ROOTS.get(kind)
     decoder = root.decoder if root is not None else CONSERVATIVE_DECODER
-    codec = header_codec(path)
-    if not codec or codec in _allowed_codecs(decoder):
+    codec, pixel_format = header_codec_and_pixel_format(path)
+    if not codec:
+        return
+    _refuse_unread_codec(
+        ds,
+        path,
+        codec,
+        decoder,
+        kind=kind,
+        group=group,
+        sequence=sequence,
+        variant=variant,
+        decode_probe=decode_probe,
+        cancel_check=cancel_check,
+    )
+    _refuse_unread_pixel_format(
+        ds,
+        path,
+        codec,
+        pixel_format,
+        decoder,
+        kind=kind,
+        group=group,
+        sequence=sequence,
+        variant=variant,
+    )
+
+
+def _refuse_unread_codec(
+    ds: "Dataset",
+    path: Path,
+    codec: str,
+    decoder: ToolDecoder,
+    *,
+    kind: str,
+    group: str,
+    sequence: str,
+    variant: VariantSource | None,
+    decode_probe: DecodeProbe | None,
+    cancel_check: Callable[[], bool] | None,
+) -> None:
+    """Raise unless *decoder* may be handed *codec*, as the codec half of the check.
+
+    See :func:`refuse_undecodable_codec`.
+    """
+    if codec in _allowed_codecs(decoder):
         return
     streams: FailedToolStreams | None = None
     remedy = f"\n    {decoder.remedy}." if decoder.remedy else ""
@@ -421,6 +492,46 @@ def refuse_undecodable_codec(
         f"    {setting} {_ALLOW_CODECS_VAR}={codec}."
     )
     raise ToolCodecError(message, streams=streams)
+
+
+def _refuse_unread_pixel_format(
+    ds: "Dataset",
+    path: Path,
+    codec: str,
+    pixel_format: str,
+    decoder: ToolDecoder,
+    *,
+    kind: str,
+    group: str,
+    sequence: str,
+    variant: VariantSource | None,
+) -> None:
+    """Raise when *decoder* reads *codec* only in other pixel formats than *pixel_format*.
+
+    The header states the pixel format, so the check needs no GPU and no tool
+    environment. A header that states none is handed over, as an unreadable
+    header is.
+    """
+    limit = decoder.pixel_formats.get(codec)
+    if not limit or not pixel_format:
+        return
+    if pixel_format in limit | _operator_allowed_pixel_formats():
+        return
+    reads = ", ".join(sorted(limit))
+    remake = (
+        "" if variant is None else _remake_remedy(ds, kind, group, sequence, variant)
+    )
+    message = (
+        f"[{kind}] ({group}, {sequence}) resolves to {path.name}, which is "
+        f"{codec} in pixel format {pixel_format}. {kind} decodes with "
+        f"{decoder.stack}, which reads {codec} only as {reads}. It opens such a "
+        f"file, fails on its first frame, and then reads zero frames.\n"
+        f"    Hand {kind} the video as {codec} in {sorted(limit)[0]}, for example "
+        f"as a media variant in {codec}, which mosaic encodes as yuv420p.{remake}\n"
+        f"    If this environment does decode {pixel_format}, set "
+        f"{_ALLOW_PIXEL_FORMATS_VAR}={pixel_format}."
+    )
+    raise ToolCodecError(message)
 
 
 def _remake_remedy(

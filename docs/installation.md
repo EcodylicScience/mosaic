@@ -255,6 +255,18 @@ refused an AV1 file at once, without a test, and reads an H.264 media variant
 instead. `MOSAIC_ALLOW_TOOL_CODECS=av1` skips the test for SLEAP and the refusal for
 Lightning Pose.
 
+TRex decodes H.264 on the GPU with hardware acceleration, and NVIDIA's decoder reads
+H.264 only as 8-bit 4:2:0 (`yuv420p`). A 4:4:4 or 10-bit H.264 file opens, fails on its
+first frame, and TRex then stops with "Cannot generate segmentation: EOF before
+anything was written". Mosaic reads the pixel format from the file's header and refuses
+such a file for TRex before it starts, naming the format. Hand TRex an H.264 media
+variant instead, which mosaic encodes as `yuv420p`. The Ultralytics tracker and
+`infer-pose` read the same file through software decoding.
+`MOSAIC_ALLOW_TOOL_PIXEL_FORMATS=yuv444p` hands TRex such a file anyway, for an
+environment that decodes in software, such as a host without a GPU. TRex decodes AV1 in
+software through libdav1d, as measured on a GPU older than Ampere, so the missing
+hardware AV1 decoder needs no pixel-format declaration.
+
 A GPU older than Turing (compute capability below 7.5), such as a GTX 1080 Ti, limits
 every codec. It needs builds that still contain kernels for it:
 
