@@ -11,8 +11,10 @@ import socket
 from pathlib import Path
 
 import pandas as pd
+import pytest
 
 from mosaic.core.dataset import Dataset
+from mosaic.core.manifest import TracksScanSource
 from mosaic.core.pipeline.graph import (
     CoverageShort,
     Recipe,
@@ -469,3 +471,54 @@ def test_a_label_file_that_gains_entries_is_converted(tmp_path: Path) -> None:
     plan = plan_pipeline(ds, recipe)
     assert plan.step("labels").is_complete
     assert plan.pending == ()
+
+
+def _two_format_recipe(order: tuple[str, ...]) -> Recipe:
+    """One ``convert-tracks`` step per format, in *order*."""
+    return read_recipe(
+        {
+            "steps": [
+                {
+                    "id": f"convert_{source_format}",
+                    "type": "op",
+                    "kind": "convert-tracks",
+                    "params": {"source_format": source_format},
+                }
+                for source_format in order
+            ]
+        }
+    )
+
+
+def _two_format_dataset(root: Path) -> Dataset:
+    """Two TREx exports and a CalMS21 file of two sequences, scanned and unconverted."""
+    ds = calms21_dataset(root, {"train": {"a": {"s1": 4, "s2": 3}}})
+    raw = ds.base_dir / "raw"
+    for number in range(2):
+        write_trex_npz(raw / f"t{number}_fish0.npz")
+    ds.add_scan_source(
+        TracksScanSource(
+            id="trex", path=str(raw), patterns=("*.npz",), src_format="trex_npz"
+        )
+    )
+    _ = ds.scan_tracks()
+    return ds
+
+
+@pytest.mark.parametrize(
+    "order", [("trex_npz", "calms21_npy"), ("calms21_npy", "trex_npz")]
+)
+def test_two_convert_steps_of_different_formats_both_finish(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], order: tuple[str, ...]
+) -> None:
+    """The second step writes entries outside what the plan held for the first."""
+    ds = _two_format_dataset(tmp_path / "ds")
+    recipe = _two_format_recipe(order)
+    _ = capsys.readouterr()
+
+    run = run_pipeline(ds, recipe)
+
+    assert [outcome.state for outcome in run.outcomes] == ["ran", "ran"]
+    assert len(read_tracks_index(ds)) == 4
+    assert plan_pipeline(ds, recipe).pending == ()
+    assert "claimed by no current raw source" not in capsys.readouterr().err

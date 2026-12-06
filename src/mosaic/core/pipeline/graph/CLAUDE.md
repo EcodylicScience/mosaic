@@ -391,10 +391,13 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   converting step covers no entry, and its whole-dataset caution says to convert first
   (`_plan_cautions`, `tests/agent/mcp/test_dataset_tools.py`). A plan covering a dataset that holds
   tracks records what each of its `convert-tracks` steps adds to the tracks universe in
-  `Plan.conversion_adds` (`ConversionAdds`, filled from the remainders `_conversion_view` measures,
+  `Plan.conversion_adds` (`ConversionAdds`, filled from the remainders `conversion_view` measures,
   so the raw index is read once per step), outside the fingerprint, the wire and plan equality, and
   the whole-dataset caution names it. A step whose artifact reads complete after its
-  attempt is not stalled.
+  attempt is not stalled, and `_measured` measures a `convert-tracks` attempt through
+  `conversion_view` too, so a step that writes entries outside the plan's scope, such as
+  the second of two formats, is complete once every raw row of its format is converted
+  (`test_pipeline_conversion_resume.py`).
 - A `convert-labels` step is measured against the raw files its converter selects
   (`_label_conversion_view`, `label_conversion_remainder`). A selected file that no row of
   the labels variant names as its source with the checksum the raw row has now stands in the

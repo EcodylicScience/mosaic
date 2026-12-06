@@ -243,6 +243,7 @@ from .pipeline.media_index import (
 )
 from .pipeline.tracks_identity import (
     convert_variant_payload,
+    converted_format,
     converter_op,
     tracks_run_id,
     tracks_variant_root,
@@ -1363,6 +1364,14 @@ class _ScopedMediaRows:
     def entry(self) -> Entry:
         """The ``(group, sequence)`` pair as indexed."""
         return (self.group, self.sequence)
+
+
+def _from_formats(producer: str, formats: Collection[str]) -> bool:
+    """Whether a table of *producer* is one a conversion from *formats* answers for.
+
+    An unlabelled table names no producer and no format, so it counts for any.
+    """
+    return not producer or converted_format(producer) in formats
 
 
 def _one_value(values: Collection[str] | None) -> str:
@@ -5350,8 +5359,15 @@ class Dataset:
 
         return results
 
-    def _entry_stamps(self) -> dict[tuple[str, str], str]:
+    def _entry_stamps(
+        self, formats: Collection[str] | None = None
+    ) -> dict[tuple[str, str], str]:
         """``(group, sequence) -> latest started_at`` across that entry's rows.
+
+        Given *formats*, a row counts when a conversion from one of those
+        ``src_format`` values wrote its table, or when it names no producer, as
+        the unlabelled tables of an index written before variants do. Unset, every
+        row counts.
 
         ``started_at`` is stamped fresh by ``RunIndexRowBase`` on every append, so
         comparing it across a conversion says which entries that conversion
@@ -5370,6 +5386,8 @@ class Dataset:
         """
         stamps: dict[tuple[str, str], str] = {}
         for _, row in read_tracks_index(self).iterrows():
+            if formats is not None and not _from_formats(str(row["producer"]), formats):
+                continue
             entry = (str(row["group"]), str(row["sequence"]))
             stamp = str(row["started_at"])
             if stamp > stamps.get(entry, ""):
@@ -5458,7 +5476,9 @@ class Dataset:
         recorded = text_cell(rows.iloc[-1].get("consumed_composition", ""))
         return not recorded or recorded == current
 
-    def _warn_superseded_entries(self, covered: set[tuple[str, str]]) -> None:
+    def _warn_superseded_entries(
+        self, covered: set[tuple[str, str]], formats: Collection[str]
+    ) -> None:
         """Say when the index holds entries no current raw source claims.
 
         A converter that changes how it spells an entry writes rows under the new
@@ -5470,7 +5490,10 @@ class Dataset:
         because it was already current -- collected as the branches walked them
         rather than predicted, since an enumerable format expands one file into
         many sequences that its raw row does not name. Anything indexed and not
-        in it is a spelling no source produces any more.
+        in it is a spelling no source produces any more. Only the entries of
+        tables that a conversion from one of *formats* wrote are compared, because
+        a call converting one format reaches no entry of another and says nothing
+        about them.
 
         The previous test was "an entry this call did not rewrite", which named
         **every** entry on a cached re-run: a conversion that correctly writes
@@ -5482,7 +5505,7 @@ class Dataset:
         """
         if not covered:
             return
-        indexed = set(self._entry_stamps())
+        indexed = set(self._entry_stamps(formats))
         gone = sorted(indexed - covered)
         if not gone:
             return
@@ -11927,7 +11950,7 @@ class Dataset:
         finally:
             pool.close()
 
-        self._warn_superseded_entries(covered)
+        self._warn_superseded_entries(covered, present)
         outcome = ConversionOutcome(
             converted=sum(
                 1 for entry in covered if make_entry_key(*entry) not in unconverted

@@ -236,7 +236,7 @@ def reconvert_entry(
     Stands for a conversion of the entry from changed sources: the table is
     written back under its variant, its positions multiplied by *scale*, and
     its row records the new composition, which a run reading the entry
-    compares.
+    compares, and the raw file the row named before.
     """
     group, sequence = entry
     rows = read_tracks_index(ds)
@@ -247,12 +247,14 @@ def reconvert_entry(
     assert not selected.empty
     for _, row in selected.iterrows():
         table = _scaled(pd.read_parquet(ds.resolve_path(str(row["abs_path"]))), scale)
+        source = str(row["source_abs_path"])
         add_tracks_table(
             ds,
             str(row["run_id"]),
             table,
             std_format=str(row["std_format"]),
             consumed_composition=composition,
+            source=ds.resolve_path(source) if source else "",
         )
 
 

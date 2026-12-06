@@ -50,6 +50,7 @@ from mosaic.runlog import (
 from ..entry_claim import RunRootHeld
 from ..input_size import by_rows
 from ..inventory.cache import InventoryCache
+from ..convert_ops import ConvertTracksOp
 from ..inventory.model import ArtifactRef, FeatureRunRef
 from ..job import Cancelled
 from ..ops import run_op
@@ -71,6 +72,7 @@ from .plan import (
     Plan,
     PlannedStep,
     asked_of,
+    conversion_view,
     coverage_against,
     is_stalled,
     step_target,
@@ -887,19 +889,26 @@ def _measured(
     """
     _ = inventory.revalidate()
     target = step_target(planned, plan)
-    view = coverage_against(
-        inventory.get(scope=Scope(entries=sorted(target)) if target else None),
-        _produced_ref(planned, outcome.run_id),
-        target,
+    converts = planned.spec.op_kind == ConvertTracksOp.kind
+    # A conversion writes entries that the plan's scope did not hold, so its
+    # variant is read whole and its target grows by what the variant now holds.
+    inv = inventory.get(
+        scope=Scope(entries=sorted(target)) if target and not converts else None
     )
+    produced = _produced_ref(planned, outcome.run_id)
+    view = coverage_against(inv, produced, target)
+    if converts:
+        target = target | view.coverage.present
+        view = coverage_against(inv, produced, target)
+        view, _ = conversion_view(ds, planned.spec.params, planned, inv, view)
+        target = view.coverage.target
     measured = replace(outcome, covered=view.held, target=len(target))
     if outcome.subset:
         # A subset leaves the rest of the target to the step's own attempt, and
         # one whose entries were already computed has not stalled.
         return measured
     # An artifact that reads complete after the attempt did not stall, whatever
-    # the count: a conversion planned before its entries exist is measured
-    # against an empty target, where nothing can move.
+    # the count.
     if view.status not in COMPLETE_STATUSES and is_stalled(
         exited_clean=True,
         terminal=True,

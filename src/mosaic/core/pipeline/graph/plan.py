@@ -184,6 +184,7 @@ if TYPE_CHECKING:
     from mosaic_media import MediaProbeError
 
     from mosaic.core.dataset import Dataset
+    from mosaic.core.json_value import JsonValue
     from mosaic.core.manifest import DatasetLink, SplitRole
     from mosaic.core.params import Params
 
@@ -208,6 +209,7 @@ __all__ = [
     "Stalled",
     "WaitingOnResource",
     "asked_of",
+    "conversion_view",
     "coverage_against",
     "is_stalled",
     "plan_pipeline",
@@ -1479,7 +1481,9 @@ def _plan_step(
 
     view = coverage_against(inv, base.artifact, target)
     if isinstance(step, OpStepSpec) and step.kind == ConvertTracksOp.kind:
-        view = _conversion_view(ds, step, base, inv, view, remainders)
+        view, remainder = conversion_view(ds, step.params, base, inv, view)
+        if remainder is not None:
+            remainders[step.id] = remainder
     if isinstance(step, OpStepSpec) and step.kind == ConvertLabelsOp.kind:
         view = _label_conversion_view(ds, step, base, inv, view)
     pinned = _pinned_view(pinned_inv, base.artifact, target)
@@ -2903,14 +2907,13 @@ def _op_artifact(kind: str, identity: OpIdentity, params: Params) -> ArtifactRef
     return None
 
 
-def _conversion_view(
+def conversion_view(
     ds: Dataset,
-    step: OpStepSpec,
+    params: Mapping[str, JsonValue],
     base: PlannedStep,
     inv: DatasetInventory,
     view: ArtifactView,
-    remainders: dict[str, ConversionRemainder],
-) -> ArtifactView:
+) -> tuple[ArtifactView, ConversionRemainder | None]:
     """What a ``convert-tracks`` step holds, measured against the raw rows it reads.
 
     The step takes no scope, so its target is the tables that exist, and a
@@ -2921,23 +2924,27 @@ def _conversion_view(
     entries outside it. An entry that no raw row names is not this step's work and
     reads held.
 
-    A step whose identity is unresolved, or whose params do not build, keeps
+    The plan measures a step before it runs and a step driver measures it after
+    its attempt, through this one function. An attempt that converts every raw
+    row of its format therefore reads complete, whatever entries of other formats
+    the dataset holds.
+
+    A step whose identity is unresolved, or whose *params* do not build, keeps
     *view*: its problems are reported elsewhere. Otherwise the remainder is
-    recorded in *remainders* under the step's id.
+    returned beside the view.
     """
     if base.run_id is None:
-        return view
+        return view, None
     try:
-        params = ConvertTracksParams.model_validate(step.params)
+        convert_params = ConvertTracksParams.model_validate(params)
     except ValueError:
-        return view
-    remainder = conversion_remainder(ds, params, base.run_id)
-    remainders[step.id] = remainder
+        return view, None
+    remainder = conversion_remainder(ds, convert_params, base.run_id)
     target = view.coverage.target | remainder.target
     coverage = Coverage[Entry](target=target, present=target - remainder.missing)
     record = inv.record(base.artifact) if base.artifact is not None else None
     status = view.status if record is None else reclassify(record, coverage)
-    return replace(view, coverage=coverage, status=status)
+    return replace(view, coverage=coverage, status=status), remainder
 
 
 def _label_conversion_view(
