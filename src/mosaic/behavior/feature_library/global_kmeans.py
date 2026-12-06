@@ -6,15 +6,15 @@ Extracted from features.py as part of feature_library modularization.
 
 from __future__ import annotations
 
-import sys
 from pathlib import Path
-from typing import Annotated, ClassVar, Literal, TypedDict, final
+from typing import Annotated, ClassVar, Literal, NotRequired, TypedDict, final
 
 import numpy as np
 import pandas as pd
 from pydantic import Field
 from sklearn.cluster import KMeans as _SklearnKMeans
 
+from mosaic.core.pipeline.error_kind import ClassifiedError, ErrorKind
 from mosaic.core.pipeline.feature_levels import RelatesLevel
 from mosaic.core.spaces import TRACK_SPACES, TrackSpace
 from mosaic.core.pipeline.column_contract import (
@@ -69,15 +69,17 @@ _RANDOM_STATE_DESCRIPTION = "The random seed for k-means initialization."
 
 _N_INIT_DESCRIPTION = (
     "How many k-means initializations to run, keeping the best. auto "
-    "leaves the count to scikit-learn's own default policy."
+    "leaves the count to the implementation's own default policy: "
+    "scikit-learn's on cpu and cuML's on cuda."
 )
 
 _MAX_ITER_DESCRIPTION = "The maximum number of iterations for one k-means run."
 
 _DEVICE_DESCRIPTION = (
-    "The compute device. cuda places the step on a GPU lane and uses cuML's "
-    "GPU-accelerated k-means when available, falling back to scikit-learn "
-    "otherwise."
+    "The compute device. cpu fits with scikit-learn. cuda places the step on a "
+    "GPU lane and fits with cuML's GPU k-means, which requires cuML 25.02 or "
+    "newer and refuses the run where cuML is not installed. A cuda run never "
+    "applies or reuses a scikit-learn fit."
 )
 
 _LABEL_ARTIFACT_POINTS_DESCRIPTION = (
@@ -85,32 +87,82 @@ _LABEL_ARTIFACT_POINTS_DESCRIPTION = (
 )
 
 
+type KMeansImplementation = Literal["scikit-learn", "cuml"]
+"""The library whose estimator a bundle holds."""
+
+_INSTALL_CUML = (
+    "Install cuML (RAPIDS, 25.02 or newer, built for your CUDA version) as "
+    "docs/installation.md describes, or set device to cpu."
+)
+
+
 class KMeansModelBundle(TypedDict):
     kmeans: _SklearnKMeans
     feature_columns: list[str]
     version: str
+    implementation: NotRequired[KMeansImplementation]
+    """The library that fit ``kmeans``. A bundle written before it was recorded has none."""
 
 
-def _get_kmeans_class(device: str) -> type[_SklearnKMeans]:
-    """Return the appropriate KMeans class for the requested device.
+class CumlNotInstalled(ClassifiedError, ImportError):
+    """``device="cuda"`` was asked for on an installation without cuML."""
 
-    When ``device="cuda"``, tries to import cuML's GPU-accelerated KMeans.
-    Falls back to scikit-learn KMeans (with a warning) if cuML is unavailable.
+    error_kind: ClassVar[ErrorKind] = "unavailable"
+
+
+def _fitting_class(device: Literal["cpu", "cuda"]) -> type[_SklearnKMeans]:
+    """Return the KMeans class that fits on ``device``.
+
+    Raises:
+        CumlNotInstalled: ``device`` is ``"cuda"`` and cuML cannot be imported.
+            No other implementation fits in its place, because the run id names
+            the device and not the library.
     """
-    if device == "cuda":
-        try:
-            from cuml.cluster import (  # pyright: ignore[reportMissingImports]
-                KMeans as _CumlKMeans,  # pyright: ignore[reportUnknownVariableType]
-            )
+    if device == "cpu":
+        return _SklearnKMeans
+    try:
+        from cuml.cluster import (  # pyright: ignore[reportMissingImports]
+            KMeans as _CumlKMeans,  # pyright: ignore[reportUnknownVariableType]
+        )
+    except ImportError as error:
+        msg = f"[global-kmeans] device='cuda' fits with cuML, which is not importable. {_INSTALL_CUML}"
+        raise CumlNotInstalled(msg) from error
+    return _CumlKMeans  # pyright: ignore[reportUnknownVariableType]
 
-            return _CumlKMeans  # pyright: ignore[reportUnknownVariableType]
-        except ImportError:
-            print(
-                "[global-kmeans] cuML not available; falling back to sklearn KMeans. "
-                "Install cuml for GPU acceleration.",
-                file=sys.stderr,
-            )
-    return _SklearnKMeans
+
+def _implementation_of(bundle: KMeansModelBundle) -> KMeansImplementation:
+    """The library that fit the bundle's estimator.
+
+    Read from the recorded field, and from the estimator's module for a bundle
+    that predates it.
+    """
+    recorded = bundle.get("implementation")
+    if recorded is not None:
+        return recorded
+    root = type(bundle["kmeans"]).__module__.partition(".")[0]
+    return "cuml" if root == "cuml" else "scikit-learn"
+
+
+def _check_bundle_matches_device(
+    bundle: KMeansModelBundle, device: Literal["cpu", "cuda"], where: Path, remedy: str
+) -> None:
+    """Refuse a scikit-learn fit under a ``device="cuda"`` run.
+
+    A ``cpu`` run applies a bundle of either library, because a fitted model's
+    centers are the same numbers to apply. A ``cuda`` run id means a cuML fit,
+    so a scikit-learn estimator stored under it is refused.
+
+    Raises:
+        ValueError: ``device`` is ``"cuda"`` and the bundle holds a different
+            library's estimator.
+    """
+    found = _implementation_of(bundle)
+    if device == "cuda" and found != "cuml":
+        msg = (
+            f"[global-kmeans] {where} holds a {found} fit, and device='cuda' "
+            f"means a cuML fit. {remedy}"
+        )
+        raise ValueError(msg)
 
 
 class KMeansModelArtifact(JoblibArtifact[KMeansModelBundle]):
@@ -203,9 +255,7 @@ class GlobalKMeansClustering:
         max_iter: Annotated[int, Declared(_MAX_ITER_DESCRIPTION)] = Field(
             default=300, ge=1
         )
-        device: Annotated[
-            str, Field(examples=["cpu", "cuda"]), Declared(_DEVICE_DESCRIPTION)
-        ] = "cpu"
+        device: Annotated[Literal["cpu", "cuda"], Declared(_DEVICE_DESCRIPTION)] = "cpu"
         label_artifact_points: Annotated[
             bool, Declared(_LABEL_ARTIFACT_POINTS_DESCRIPTION)
         ] = True
@@ -223,6 +273,7 @@ class GlobalKMeansClustering:
         self.fits = self.params.model is None
 
         self._kmeans: _SklearnKMeans | None = None
+        self._implementation: KMeansImplementation | None = None
         self._feature_columns: list[str] | None = None
         self._artifact_labels: np.ndarray | None = None
         self._templates: np.ndarray | None = None
@@ -236,6 +287,7 @@ class GlobalKMeansClustering:
         dependency_lookups: dict[str, DependencyLookup],
     ) -> bool:
         self._kmeans = None
+        self._implementation = None
         self._feature_columns = None
         self._artifact_labels = None
         self._templates = None
@@ -244,7 +296,14 @@ class GlobalKMeansClustering:
         cached_path = run_root / "model.joblib"
         if cached_path.exists():
             bundle: KMeansModelBundle = KMeansModelArtifact().from_path(cached_path)
+            _check_bundle_matches_device(
+                bundle,
+                self.params.device,
+                cached_path,
+                f"Delete {cached_path} and run again to fit with cuML.",
+            )
             self._kmeans = bundle["kmeans"]
+            self._implementation = _implementation_of(bundle)
             self._feature_columns = bundle["feature_columns"]
             return True
 
@@ -252,7 +311,14 @@ class GlobalKMeansClustering:
         if self.params.model is not None:
             path = named_model_file(self.name, self.params.model, artifact_paths)
             bundle = self.params.model.from_path(path)
+            _check_bundle_matches_device(
+                bundle,
+                self.params.device,
+                path,
+                "Name a model that a device='cuda' run fit, or set device to cpu.",
+            )
             self._kmeans = bundle["kmeans"]
+            self._implementation = _implementation_of(bundle)
             self._feature_columns = bundle["feature_columns"]
             return True
 
@@ -282,13 +348,16 @@ class GlobalKMeansClustering:
             )
             raise ValueError(msg)
 
-        KMeansCls = _get_kmeans_class(self.params.device)
+        KMeansCls = _fitting_class(self.params.device)
         self._kmeans = KMeansCls(
             n_clusters=self.params.k,
             n_init=self.params.n_init,
             random_state=self.params.random_state,
             max_iter=self.params.max_iter,
         ).fit(self._templates)
+        self._implementation = (
+            "cuml" if self.params.device == "cuda" else "scikit-learn"
+        )
 
         if self.params.label_artifact_points:
             self._artifact_labels = self._kmeans.predict(self._templates)
@@ -311,7 +380,7 @@ class GlobalKMeansClustering:
         return out
 
     def save_state(self, run_root: Path) -> None:
-        if self._kmeans is None:
+        if self._kmeans is None or self._implementation is None:
             return
         run_root.mkdir(parents=True, exist_ok=True)
 
@@ -319,6 +388,7 @@ class GlobalKMeansClustering:
             "kmeans": self._kmeans,
             "feature_columns": self._feature_columns or [],
             "version": self.version,
+            "implementation": self._implementation,
         }
 
         centers = np.asarray(self._kmeans.cluster_centers_, dtype=np.float32)

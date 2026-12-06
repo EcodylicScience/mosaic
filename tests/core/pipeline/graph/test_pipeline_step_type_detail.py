@@ -94,7 +94,7 @@ def test_identifier_fields_carry_no_reference_flag() -> None:
     rows = {row.path: row for row in step_type_detail("global-kmeans").params}
 
     assert rows["device"].reference is None
-    assert rows["device"].type == "string"
+    assert rows["device"].type == '"cpu" | "cuda"'
 
 
 def test_a_feature_reports_its_class_scope_dependence() -> None:

@@ -1537,9 +1537,9 @@ Global K-Means clustering on templates loaded via load_state. Per-sequence clust
 | `model` | `KMeansModelArtifact` \| `None` | _constructed_ |  | A pre-fitted k-means model artifact to load instead of fitting one. Mutually exclusive with templates. |
 | `k` | `integer` | `100` | >= `1` | The number of clusters. Fitting raises when the templates have fewer rows than k. |
 | `random_state` | `integer` | `42` |  | The random seed for k-means initialization. |
-| `n_init` | `"auto"` \| `integer` | `"auto"` |  | How many k-means initializations to run, keeping the best. auto leaves the count to scikit-learn's own default policy. |
+| `n_init` | `"auto"` \| `integer` | `"auto"` |  | How many k-means initializations to run, keeping the best. auto leaves the count to the implementation's own default policy: scikit-learn's on cpu and cuML's on cuda. |
 | `max_iter` | `integer` | `300` | >= `1` | The maximum number of iterations for one k-means run. |
-| `device` | `string` | `"cpu"` |  | The compute device. cuda places the step on a GPU lane and uses cuML's GPU-accelerated k-means when available, falling back to scikit-learn otherwise. |
+| `device` | `"cpu"` \| `"cuda"` | `"cpu"` |  | The compute device. cpu fits with scikit-learn. cuda places the step on a GPU lane and fits with cuML's GPU k-means, which requires cuML 25.02 or newer and refuses the run where cuML is not installed. A cuda run never applies or reuses a scikit-learn fit. |
 | `label_artifact_points` | `boolean` | `true` |  | Assign a cluster label to every template point used for fitting. |
 | `pair_filter` | `NNResult` \| `None` | `null` |  | Unset, every row is read. A nearest-neighbor result narrows the input, while it loads, to rows where one individual in the pair is the other's nearest neighbor. On an input without id1/id2 columns, the filter has no effect. |
 

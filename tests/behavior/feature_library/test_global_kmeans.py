@@ -2,14 +2,23 @@
 
 from __future__ import annotations
 
+import sys
+import types
 from pathlib import Path
 
 import joblib
 import numpy as np
 import pandas as pd
 import pytest
+from pydantic import ValidationError
+from sklearn.cluster import KMeans
 
-from mosaic.behavior.feature_library.global_kmeans import GlobalKMeansClustering
+from mosaic.behavior.feature_library.global_kmeans import (
+    CumlNotInstalled,
+    GlobalKMeansClustering,
+    KMeansModelBundle,
+)
+from mosaic.core.pipeline.types import InputStream
 from tests.helpers import (
     load_results_after_each_failed_write,
     make_sequence_df,
@@ -246,3 +255,191 @@ class TestSaveLoadRoundTrip:
             }
         )
         assert feat.load_state(tmp_path, {}, {}) is False
+
+
+_NO_INPUTS = InputStream(lambda: iter([]), 0)
+"""A fit stream with no entries, for a feature that fits on its templates."""
+
+
+def _install_fake_cuml(monkeypatch: pytest.MonkeyPatch) -> type[KMeans]:
+    """Make ``from cuml.cluster import KMeans`` import a scikit-learn stand-in."""
+
+    class FakeCumlKMeans(KMeans):
+        """Stands in for cuML's estimator on a machine without a GPU."""
+
+    package = types.ModuleType("cuml")
+    cluster = types.ModuleType("cuml.cluster")
+    FakeCumlKMeans.__module__ = "cuml.cluster"
+    FakeCumlKMeans.__qualname__ = "KMeans"
+    cluster.__dict__["KMeans"] = FakeCumlKMeans
+    package.__dict__["cluster"] = cluster
+    monkeypatch.setitem(sys.modules, "cuml", package)
+    monkeypatch.setitem(sys.modules, "cuml.cluster", cluster)
+    return FakeCumlKMeans
+
+
+def _block_cuml(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make ``import cuml`` raise ``ImportError``, as on a machine without it."""
+    monkeypatch.setitem(sys.modules, "cuml", None)
+    monkeypatch.setitem(sys.modules, "cuml.cluster", None)
+
+
+def _templates_feature(device: str, tmp_path: Path) -> GlobalKMeansClustering:
+    """A feature set to fit a small model on templates written under tmp_path."""
+    path = write_templates(tmp_path, make_templates(200, 5))
+    feature = _make_feature(
+        params={**_TEMPLATES_PARAMS, "n_init": 1, "max_iter": 10, "device": device}
+    )
+    assert feature.load_state(tmp_path / "unfitted", {"templates": path}, {}) is False
+    return feature
+
+
+def _fitted_cpu_run_root(tmp_path: Path) -> Path:
+    feat = _fit_feature(tmp_path)
+    run_root = tmp_path / "cpu-run"
+    feat.save_state(run_root)
+    return run_root
+
+
+class TestDeviceParam:
+    @pytest.mark.parametrize("device", ["gpu", "cuda:0", "CUDA", ""])
+    def test_a_device_other_than_cpu_or_cuda_is_refused(self, device: str) -> None:
+        with pytest.raises(ValidationError, match="device"):
+            _ = GlobalKMeansClustering.Params.from_overrides(
+                {**_TEMPLATES_PARAMS, "device": device}
+            )
+
+    @pytest.mark.parametrize("device", ["cpu", "cuda"])
+    def test_cpu_and_cuda_are_accepted(self, device: str) -> None:
+        params = GlobalKMeansClustering.Params.from_overrides(
+            {**_TEMPLATES_PARAMS, "device": device}
+        )
+        assert params.device == device
+
+    def test_the_description_says_cuda_requires_cuml_and_does_not_fall_back(
+        self,
+    ) -> None:
+        schema = GlobalKMeansClustering.Params.model_json_schema()
+        description = schema["properties"]["device"]["description"]
+        assert "requires cuML" in description
+        assert "falling back" not in description
+
+
+class TestCudaWithoutCuml:
+    def test_fit_refuses_before_fitting(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _block_cuml(monkeypatch)
+        feat = _templates_feature("cuda", tmp_path)
+
+        with pytest.raises(CumlNotInstalled, match="cuML") as raised:
+            feat.fit(_NO_INPUTS)
+
+        assert "docs/installation.md" in str(raised.value)
+        assert isinstance(raised.value, ImportError)
+        feat.save_state(tmp_path / "after")
+        assert not (tmp_path / "after" / "model.joblib").exists()
+
+    def test_nothing_is_printed_to_stderr(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        _block_cuml(monkeypatch)
+        feat = _templates_feature("cuda", tmp_path)
+
+        with pytest.raises(CumlNotInstalled):
+            feat.fit(_NO_INPUTS)
+
+        assert capsys.readouterr().err == ""
+
+
+class TestImplementationRecord:
+    def test_a_cpu_fit_records_scikit_learn(self, tmp_path: Path) -> None:
+        run_root = _fitted_cpu_run_root(tmp_path)
+
+        bundle: KMeansModelBundle = joblib.load(run_root / "model.joblib")
+
+        assert bundle.get("implementation") == "scikit-learn"
+
+    def test_a_cuda_fit_records_cuml(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        fake = _install_fake_cuml(monkeypatch)
+        feat = _templates_feature("cuda", tmp_path)
+        feat.fit(_NO_INPUTS)
+        feat.save_state(tmp_path / "cuda-run")
+
+        bundle: KMeansModelBundle = joblib.load(tmp_path / "cuda-run" / "model.joblib")
+
+        assert bundle.get("implementation") == "cuml"
+        assert type(bundle["kmeans"]) is fake
+
+
+class TestCachedBundleMustMatchDevice:
+    def test_a_cuda_run_refuses_a_cached_scikit_learn_fit(self, tmp_path: Path) -> None:
+        run_root = _fitted_cpu_run_root(tmp_path)
+        feat = _make_feature(params={**_TEMPLATES_PARAMS, "device": "cuda"})
+
+        with pytest.raises(ValueError, match="scikit-learn") as raised:
+            _ = feat.load_state(run_root, {}, {})
+
+        message = str(raised.value)
+        assert "cuML" in message
+        assert str(run_root / "model.joblib") in message
+
+    def test_a_cuda_run_refuses_a_legacy_bundle_that_holds_scikit_learn(
+        self, tmp_path: Path
+    ) -> None:
+        run_root = _fitted_cpu_run_root(tmp_path)
+        bundle = joblib.load(run_root / "model.joblib")
+        del bundle["implementation"]
+        joblib.dump(bundle, run_root / "model.joblib")
+        feat = _make_feature(params={**_TEMPLATES_PARAMS, "device": "cuda"})
+
+        with pytest.raises(ValueError, match="scikit-learn"):
+            _ = feat.load_state(run_root, {}, {})
+
+    def test_a_cpu_run_loads_its_cached_fit(self, tmp_path: Path) -> None:
+        run_root = _fitted_cpu_run_root(tmp_path)
+        feat = _make_feature(params=_TEMPLATES_PARAMS)
+
+        assert feat.load_state(run_root, {}, {}) is True
+
+    def test_a_cuda_run_loads_its_own_cached_fit(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _ = _install_fake_cuml(monkeypatch)
+        fitted = _templates_feature("cuda", tmp_path)
+        fitted.fit(_NO_INPUTS)
+        fitted.save_state(tmp_path / "cuda-run")
+        feat = _make_feature(params={**_TEMPLATES_PARAMS, "device": "cuda"})
+
+        assert feat.load_state(tmp_path / "cuda-run", {}, {}) is True
+
+
+class TestNamedModelMustMatchDevice:
+    _MODEL: dict[str, object] = {
+        "feature": "global-kmeans",
+        "run_id": "0.5-aaaaaaaaaa",
+    }
+
+    def test_a_cuda_run_refuses_a_named_scikit_learn_model(
+        self, tmp_path: Path
+    ) -> None:
+        run_root = _fitted_cpu_run_root(tmp_path)
+        feat = _make_feature(params={"model": self._MODEL, "device": "cuda"})
+
+        with pytest.raises(ValueError, match="scikit-learn"):
+            _ = feat.load_state(
+                tmp_path / "apply", {"model": run_root / "model.joblib"}, {}
+            )
+
+    def test_a_cpu_run_applies_a_named_scikit_learn_model(self, tmp_path: Path) -> None:
+        run_root = _fitted_cpu_run_root(tmp_path)
+        feat = _make_feature(params={"model": self._MODEL})
+
+        assert feat.load_state(
+            tmp_path / "apply", {"model": run_root / "model.joblib"}, {}
+        )

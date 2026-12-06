@@ -129,10 +129,18 @@ PyTorch, and on Linux about 4 GB of CUDA wheels.
 | `feral`            | FERAL V-JEPA behavior classifier, training and inference        |
 | `mcp`              | The MCP SDK behind `mosaic agent serve`, [mosaic's tools for an MCP client](agents.md#tools-for-an-mcp-client) such as Claude Code. Not part of `all` |
 
-Two things to know before choosing:
+Three things to know before choosing:
 
 - **`faiss` installs `faiss-cpu`.** On Linux with CUDA, install `faiss-gpu` yourself
   instead.
+- **No extra installs cuML.** `global-kmeans` with `device: cuda` fits with cuML's
+  GPU k-means and stops with an error where cuML cannot be imported. It never fits
+  with scikit-learn in its place. Install cuML 25.02 or newer from RAPIDS, built for
+  your CUDA version, into the same environment, for example
+  `conda install -c rapidsai -c conda-forge cuml`. RAPIDS' install selector gives the
+  command for a pip install. The default `device: cpu` needs none of it. A model that
+  scikit-learn fit under a `cuda` run id is refused: delete the `model.joblib` the
+  error names and run again.
 - **`lightning-action` installs only on a machine with CUDA.** It requires NVIDIA's
   `nvidia-dali-cuda110`. PyPI serves that as a source package whose build needs CUDA,
   and the extra therefore fails to install on macOS and on any machine without CUDA.
@@ -608,6 +616,7 @@ native-Windows build and need **WSL2**:
 | VAME (`vame`)                                                     | Untested, CPU only from PyPI | Yes     | Apple silicon, macOS 14+ |
 | FERAL (`feral`) -- `decord`                                       | Untested                | Yes          | Yes   |
 | GPU kNN (`faiss`, `faiss-gpu`)                                    | No (`faiss-cpu` works)  | Yes          | n/a   |
+| GPU k-means (`global-kmeans` with `device: cuda`, cuML)           | No                      | Yes          | n/a   |
 | imgstore recordings (reading is native)                           | Partial                 | Yes          | Yes   |
 | TRex tracking and pose-model training                             | Partial                 | Yes          | Yes   |
 
