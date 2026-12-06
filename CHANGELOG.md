@@ -170,6 +170,120 @@ ids moves. Every run id downstream of a `global-tsne` run moves with it.
   place of failing on missing templates (and, for `xgboost` and `lightning-action`, a
   fit-time `RuntimeError`).
 
+## Unreleased: label conversions follow their sources, and conversions name their failures
+
+No identifier and no default table moves. A labels variant may hold an
+`empty_sources.json` beside its files.
+
+- Changed: `convert-labels` and `Dataset.convert_all_labels` convert an entry again,
+  without `--overwrite`, when its label file changed since it was converted, compared
+  per source file by checksum. A source without a checksum keeps its files, and the run
+  says how many could not be checked. Two label files that produce the same entry are
+  refused for every converter, naming both. The outcome and `--json` add `reconverted`
+  and `unchecked`.
+- Fixed: a `convert-labels` step planned complete after a raw labels file was added or
+  edited, so `pipeline run` converted nothing. The step now plans partial while a raw
+  file its converter selects has no converted labels from that file as it is now, the
+  plan names those files, and a run converts only them. A file that converts to no
+  entry is recorded in the variant's `empty_sources.json` and is not parsed again while
+  its checksum is unchanged.
+- Fixed: a request with two `convert-tracks` steps of different formats no longer ends
+  in a `coverage_shortfall` refusal at the second step after it has written its tables,
+  and `convert_all_tracks` called with a `source_format` no longer reports the tables of
+  other formats as superseded entries or prints a `drop_entries` call that would delete
+  them.
+- Added: `mosaic convert-tracks --json` and `mosaic convert-labels --json` report
+  `failed_entries`, a list of `{key, entry, error}` for each raw file, sequence or entry
+  that did not convert, in raw index order. `entry` is `{group, sequence}`, or `null`
+  when the failure reached no entry. `failed` stays as their count.
+  `ConversionOutcome` and `LabelConversionOutcome` record each failure as a
+  `ConversionFailure`.
+
+## Unreleased: run-log decoding, entry losses, binned blank rows and unindexed files
+
+`sequence-aggregate` is at version `0.5`, so the run id of every `sequence-aggregate`
+step moves.
+
+- Fixed: a run-log line that is not UTF-8 is skipped like a torn line, and counted in
+  the log read's `skipped_lines`, instead of raising from every run-log reader
+  (`read_run`, `read_runs`, `inflight_state`, `mosaic runs`, `mosaic pipeline status`).
+  `mosaic.runlog.run_log_lines` now takes the log's bytes and returns the lines with
+  the count of lines skipped for not being UTF-8.
+- Fixed: a feature run reports an entry whose output cannot be trimmed for overlap or
+  converted to Arrow as that entry's loss (`entry_error`, `Result.failed_entries`,
+  status `partial`) and goes on with the other entries, instead of ending the run. An
+  `OSError` while writing still ends it.
+- Fixed: with `bin_s`, `sequence-aggregate` (version `0.5`) gives the blank row of a
+  group that a filter or subset leaves no row one row for each bin that a row of the
+  group starts in before the filter, instead of one row with NaN `bin_start` and
+  `bin_end`, so a step that joins it by its bins no longer fails with a missing-bin
+  entry error.
+- Fixed: a feature run that ends without recording a finish and holds a file with no
+  index row now reads inconsistent instead of complete or partial, judged from its
+  run-logs, and a plan asks for the entries that have a file and no row, so one
+  resubmit gives the run a row for every file. The liveness rule moves to
+  `mosaic.core.pipeline.process_liveness`.
+
+## Unreleased: preprocess and exports wait for a held entry, and the joined export's encoder
+
+No identifier and no default table moves.
+
+- Fixed: a `preprocess` run waits for an entry another execution is encoding, then
+  reuses the file the holder published or encodes the entry itself, instead of
+  finishing with that entry skipped. The encode keeps its claim refreshed while ffmpeg
+  finishes the file and while it is counted and probed.
+- Fixed: `export-joined` and `export-store` no longer race when two runs cover one clip
+  set or store at once. Each holds the clip set or store from its reuse check through
+  the write and link registration, and a second run waits for the first and then reuses
+  what it published. Two recipes of one clip set no longer both write a join: the
+  second is refused as a second current join after waiting.
+- Fixed: `export-joined` with `reencode=true` refuses by name, before any clip is
+  re-encoded, when the ffmpeg on `PATH` lacks the majority codec's encoder (`libx264`,
+  `libx265` or `libsvtav1`). The error names the clips, the target codec and the
+  encoder, and notes that an LGPL build never includes `libx264` or `libx265`. The
+  `h264` variant of `preprocess` uses the same check. A failure while re-encoding,
+  listing or reading the frame rate of a join no longer leaves `.normalised<i>` clips or
+  a `.concat.txt` listing beside the destination.
+
+## Unreleased: BORIS pair behaviors, and label names with commas
+
+`boris_aggregated_csv` and `boris_pandas_pickle` are at version `0.6`, so every BORIS
+labels variant gets a new identifier. The `label_ids` and `label_names` cells of a
+labels index are written in a new form, which an older mosaic misreads.
+
+- Fixed: an event of a `pair_behaviors` behavior in a BORIS conversion takes as its
+  partner the one value of its modifiers (split on `|`) that names another subject of
+  the same observation, and is written as `[s, p]` and `[p, s]` on every frame instead
+  of `[s, -1]`. An event with no such value or several, or whose subject or partner
+  lacks an id in `subject_id_map` (or maps both to one id), is refused with its
+  observation, subject, behavior and start time. Conversions that set no
+  `pair_behaviors` write the same arrays. `category_col` is declared unwired because no
+  converter keeps the category. The new `boris_event_records` reader in
+  `mosaic.core.annotations.readers.scored_events` holds the partner rule.
+- Fixed: the `label_ids` and `label_names` cells of a labels index are written as JSON
+  lists, so a label name that contains a comma, such as the BORIS behavior
+  "approach, fast", keeps its id and no longer shifts every later name onto the wrong
+  id. Indexes written before this change still read. `Dataset.get_label_map` refuses a
+  row whose ids and names differ in length, where a comma split a name, and names
+  `mosaic convert-labels --overwrite` to rewrite it, and the artifact preview leaves the
+  class names out of such a row. A custom converter's label ids are written as numbers
+  like every other route's. An older mosaic misreads an index written in the new form,
+  so convert or read such a dataset with this version.
+
+## Unreleased: pose-egocentric over pixel and centimeter tracks
+
+No run id moves, and `pose-egocentric` stays at version `0.1`. Its output over world
+tables is unchanged.
+
+- Added: `pose-egocentric` accepts pixel and centimeter tables (`image_px`, `plane_cm`)
+  as well as world tables. Over 2D tracks it computes each individual's posture in an
+  image-plane body frame (`x` right, `y` down) and writes `ego_x{k}` and `ego_y{k}`,
+  with no `ego_z`, and with `context` it adds `body_yaw`, `origin_x` and `origin_y`. A
+  2D table of unknown space, a table whose columns disagree with its declared space,
+  and inputs of more than one space are refused per entry with a message that names
+  the remedy. These refusals come when the step runs, not when it is planned. The
+  feature runs in threads when worker processes are asked for.
+
 ## 0.28.0: run tables, Tracktor rows and carried columns, and the idTracker MATLAB and 3D workflow HDF5 formats
 
 ### The 3D workflow's HDF5
