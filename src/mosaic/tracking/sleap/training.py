@@ -77,7 +77,6 @@ __all__ = [
     "effective_train_settings",
     "embedding_settings",
     "loader_worker_keys_in",
-    "overridden_keys",
     "sleap_device_overrides",
     "sleap_loader_overrides",
     "sleap_override_collisions",
@@ -1221,7 +1220,7 @@ def sleap_loader_overrides(num_workers: int | None) -> dict[str, JsonValue]:
     return {key: num_workers for key in SLEAP_LOADER_WORKER_KEYS}
 
 
-def overridden_keys(
+def _overridden_keys(
     overrides: Mapping[str, JsonValue], keys: Collection[str]
 ) -> list[str]:
     """The keys of *overrides* that name one of *keys*, however spelled.
@@ -1236,11 +1235,11 @@ def overridden_keys(
 def loader_worker_keys_in(overrides: Mapping[str, JsonValue]) -> list[str]:
     """The keys of *overrides* that set a loader worker count, however spelled.
 
-    Without the prefix handling of :func:`overridden_keys`,
+    Without the prefix handling of :func:`_overridden_keys`,
     ``+trainer_config.train_data_loader.num_workers`` would still reach the
     worker count through a hashed parameter.
     """
-    return overridden_keys(overrides, SLEAP_LOADER_WORKER_KEYS)
+    return _overridden_keys(overrides, SLEAP_LOADER_WORKER_KEYS)
 
 
 _BACKBONE_BLOCK: Final = "model_config.backbone_config.{backbone}"
