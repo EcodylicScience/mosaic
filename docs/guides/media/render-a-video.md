@@ -14,7 +14,8 @@ from mosaic.behavior.visualization_library import Overlay
 ds.run_feature(Overlay(params={"downscale": 0.5, "end": 3000}))
 ```
 
-Output lands in `features/overlay/<run_id>/`, one video per sequence.
+Output lands in `features/overlay/<run_id>/`, one video per sequence. A video you
+delete is rendered again by the next run, and the other sequences are left as they are.
 
 ## Choosing what it draws
 

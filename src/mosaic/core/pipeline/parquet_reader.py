@@ -45,18 +45,23 @@ __all__ = [
     "ParquetFooter",
     "ParquetFooterMemo",
     "ParquetUnreadable",
+    "DISTINCT_BATCH_ROWS",
     "decoded_bytes",
     "iter_column_batches",
     "memoized_footers",
     "output_n_rows",
     "parquet_is_readable",
     "parse_footer",
+    "read_distinct",
     "read_footer",
     "read_head",
     "read_parquet_column_names",
     "release_arrow_memory",
     "summarize_numeric_columns",
 ]
+
+DISTINCT_BATCH_ROWS: Final = 65_536
+"""The rows :func:`read_distinct` reads at a time."""
 
 type ArrowKind = Literal["integer", "floating", "boolean", "string", "other"]
 """The family of a column's Arrow type. A dictionary column takes its values' family."""
@@ -432,6 +437,34 @@ def read_head(path: Path, names: list[str], limit: int) -> list[tuple[object, ..
             if count >= limit:
                 break
     return list(zip(*columns, strict=True))
+
+
+def read_distinct(path: Path, names: Sequence[str]) -> tuple[frozenset[object], ...]:
+    """Return the distinct values of each named column of *path*, in *names* order.
+
+    The file is read :data:`DISTINCT_BATCH_ROWS` rows at a time and each batch is
+    reduced to its distinct values inside Arrow, so the read holds one batch and
+    the distinct values, whatever the row count. A null counts as the value
+    ``None``. A column holding few distinct values over millions of rows costs
+    the decode and nothing more.
+
+    Raises:
+        ParquetUnreadable: The file cannot be read or lacks a named column.
+    """
+    distinct: list[set[object]] = [set() for _ in names]
+    if not names:
+        return ()
+    with _reading(path):
+        batches = pq.ParquetFile(path).iter_batches(
+            batch_size=DISTINCT_BATCH_ROWS, columns=list(names)
+        )
+        for batch in batches:
+            for seen, name in zip(distinct, names, strict=True):
+                values = _compute("unique", batch.column(name))
+                if pa.types.is_dictionary(values.type):
+                    values = values.dictionary_decode()
+                seen.update(values.to_pylist())
+    return tuple(frozenset(seen) for seen in distinct)
 
 
 def decoded_bytes(path: Path, columns: Sequence[str]) -> int:

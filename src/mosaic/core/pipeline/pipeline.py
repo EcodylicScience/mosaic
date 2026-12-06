@@ -42,13 +42,14 @@ from .index import (
 )
 from .inventory.params import read_linked_run_params
 from .resolve import resolve_references
-from .run import resolve_feature_identity
+from .run import entries_failing_output_check, resolve_feature_identity
 from .types import Feature, Inputs, Result, TrackLike
 
 if TYPE_CHECKING:
     from pathlib import Path
 
     from mosaic.core.dataset import Dataset
+    from mosaic.core.entry import Entry
 
 
 # ---------------------------------------------------------------------------
@@ -124,6 +125,15 @@ def build_step_feature(
     state from having been previewed.
     """
     return step.feature_cls(inputs=Inputs(input_items), params=deepcopy(step.params))
+
+
+def _input_items(
+    step: FeatureStep, results: Mapping[str, Result]
+) -> tuple[TrackLike, ...]:
+    """What *step* reads: the results of its input steps, else the tracks."""
+    if step.input_names:
+        return tuple(results[n] for n in step.input_names)
+    return ("tracks",)
 
 
 def _newest_mtime(run_root: "Path") -> str | None:
@@ -262,6 +272,7 @@ class Pipeline:
         self.results: dict[str, Result] = {}
         self.default_run_kwargs: dict = default_run_kwargs or {}
         self._footers: ParquetFooterMemo = ParquetFooterMemo()
+        self._covered: dict[str, frozenset[Entry]] = {}
 
     # -- step registration --------------------------------------------------
 
@@ -306,6 +317,7 @@ class Pipeline:
         and loads no definition.
         """
         with definition_scope(dataset, load=False):
+            self._covered = {}
             mock_results: dict[str, Result] = {}
             stale_steps: set[str] = set()
             resolved: list[dict] = []
@@ -372,12 +384,7 @@ class Pipeline:
                     # Build inputs from upstream results. A KeyError here means an
                     # upstream step failed to construct, and the failure cascades to
                     # this step.
-                    if step.input_names:
-                        input_items = tuple(mock_results[n] for n in step.input_names)
-                    else:
-                        input_items = ("tracks",)
-
-                    feature = build_step_feature(step, input_items)
+                    feature = build_step_feature(step, _input_items(step, mock_results))
                     feat_storage_name = storage_name(feature)
                 except Exception as e:
                     # No mock_results entry is made. A Result named by the short
@@ -474,6 +481,7 @@ class Pipeline:
                 cached = coverage.is_satisfied
                 n_present = len(coverage.present if not target else coverage.covered)
                 n_target = len(target)
+                self._covered[step.name] = coverage.covered
 
                 # Staleness: if this step was marked stale by an upstream,
                 # its cache cannot be trusted
@@ -728,7 +736,11 @@ class Pipeline:
                     run_id=info["expected_run_id"],
                 )
                 run_id = cached.run_id or ""
-                if not _run_drift(dataset, cached.feature, run_id).entries:
+                if not _run_drift(
+                    dataset, cached.feature, run_id
+                ).entries and not self._fails_output_check(
+                    dataset, step, cached.feature, run_id
+                ):
                     self.results[step.name] = cached
                     name = step.feature_cls.__name__
                     print(f"  [{step.name}] {name} -> {run_id} (cached)")
@@ -736,12 +748,7 @@ class Pipeline:
 
             # Not cached — execute. Each step's run_feature() opens its own
             # append-only JSONL run-log (track=True); no shared handle to manage.
-            if step.input_names:
-                input_items = tuple(self.results[n] for n in step.input_names)
-            else:
-                input_items = ("tracks",)
-
-            feature = build_step_feature(step, input_items)
+            feature = build_step_feature(step, _input_items(step, self.results))
             if step.name in force_set:
                 kwargs["overwrite"] = True
 
@@ -755,6 +762,27 @@ class Pipeline:
             print(f"-> {result.run_id}")
 
         return self.results
+
+    def _fails_output_check(
+        self,
+        dataset: Dataset,
+        step: FeatureStep,
+        storage: str,
+        run_id: str,
+    ) -> bool:
+        """Whether a covered entry of *step* fails its feature's own output check.
+
+        A feature without a callable ``check_output`` fails none, and its class is
+        all that is asked. The feature is built over the results of the steps it
+        reads, as it is for a run.
+        """
+        if not callable(getattr(step.feature_cls, "check_output", None)):
+            return False
+        feature = build_step_feature(step, _input_items(step, self.results))
+        covered = self._covered.get(step.name, frozenset())
+        return bool(
+            entries_failing_output_check(dataset, feature, storage, run_id, covered)
+        )
 
     def _build_clean_keep_sets(
         self, resolved: list[dict]

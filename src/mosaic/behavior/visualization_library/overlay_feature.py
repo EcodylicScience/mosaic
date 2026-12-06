@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Annotated, Any, ClassVar
 import pandas as pd
 from pydantic import Field
 
+from mosaic.core.pipeline._utils import FeatureMeta
 from mosaic.core.pipeline.feature_levels import RelatesLevel
 from mosaic.core.helpers import make_entry_key
 from mosaic.core.pipeline.column_contract import Column, Provides, Requirement
@@ -37,6 +38,7 @@ from mosaic.core.params import Declared, Params
 
 from ..feature_library.helpers import entry_identity
 from ..feature_library.registry import register_feature
+from .helpers import named_files_exist
 from .playback import play_video
 
 if TYPE_CHECKING:
@@ -244,6 +246,15 @@ class Overlay:
 
     def save_state(self, run_root: Path) -> None:
         pass
+
+    def check_output(self, meta: FeatureMeta, run_root: Path) -> bool:
+        """Whether the entry's video, named in its ``video`` column, still exists.
+
+        The video sits beside the entry's parquet in *run_root*. It reads
+        nothing that ``load_state`` or ``bind_dataset`` sets, because the
+        pipeline calls it on an instance that has loaded nothing.
+        """
+        return named_files_exist(meta.out_path, run_root, {"video": "file"})
 
     def fit(self, inputs: object) -> None:
         pass

@@ -31,6 +31,7 @@ from mosaic.core.pipeline.run_log import read_runs, run_log_dir
 from mosaic.core.pipeline.types import InputStream
 from mosaic.core.scope import Scope
 from tests.helpers import (
+    SidecarFeature,
     add_track_sequences,
     add_tracks_variant,
     convert_tracks_from_raw,
@@ -162,6 +163,38 @@ def test_complete_run_stays_cached_without_run_logs(tmp_path: Path) -> None:
     if run_dir.exists():
         shutil.rmtree(run_dir)
     assert _resolve(pipe, ds, "speed")["cached"] is True
+
+
+def test_a_cached_step_whose_flag_is_gone_runs_and_restores_it(
+    tmp_path: Path,
+) -> None:
+    ds = _dataset_with_tracks(tmp_path)
+    pipe = Pipeline()
+    pipe.add(FeatureStep("side", SidecarFeature, None))
+    first = pipe.run(ds)["side"]
+    assert first.run_id is not None
+    root = feature_run_root(ds, first.feature, first.run_id)
+    kept = (root / "g__s2.parquet").stat().st_mtime
+    (root / "s1.flag").unlink()
+    SidecarFeature.computed.clear()
+
+    pipe.run(ds)
+
+    assert SidecarFeature.computed == ["s1"]
+    assert (root / "s1.flag").exists()
+    assert (root / "g__s2.parquet").stat().st_mtime == kept
+
+
+def test_a_cached_step_whose_files_are_whole_stays_served(tmp_path: Path) -> None:
+    ds = _dataset_with_tracks(tmp_path)
+    pipe = Pipeline()
+    pipe.add(FeatureStep("side", SidecarFeature, None))
+    _ = pipe.run(ds)
+    SidecarFeature.computed.clear()
+
+    _ = pipe.run(ds)
+
+    assert SidecarFeature.computed == []
 
 
 def test_a_copy_reads_the_sources_complete_run_as_cached(tmp_path: Path) -> None:

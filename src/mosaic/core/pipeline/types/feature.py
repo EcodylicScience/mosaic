@@ -68,7 +68,13 @@ class Feature(Protocol):
       attempt's run-log, and a cancel of the attempt stops the fit.
     - ``close()``: see :class:`ClosesResources`.
     - ``check_output(self, meta, run_root) -> bool``: validates the output of a
-      cache hit, called only when ``run_feature`` is given ``check_output``.
+      cache hit. ``run_feature`` calls it on every candidate cache hit, and the
+      pipeline calls it on a feature instance that has loaded no state, so it
+      reads only its arguments and its params and writes nothing: it resolves
+      files against ``run_root``, the root that holds the parquet (a linked
+      dataset's root included), or against an ``output_root`` param, and never
+      against state that ``load_state`` or ``bind_dataset`` sets. An entry that
+      fails it, or whose call raises, is computed again.
 
     Every registered feature also declares ``follows_ids: bool``, a class
     attribute outside the protocol, as ``relates`` is. It is ``True`` unless

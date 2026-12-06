@@ -173,8 +173,8 @@ def default_check_output(meta: FeatureMeta, run_root: Path) -> bool:
 
     Materializes all column chunks (unlike the footer-only fast path), so
     truncated/corrupt data pages are detected. ``run_root`` is accepted for
-    signature parity with per-feature ``check_output`` overrides but unused
-    here. Returns False on any read error.
+    signature parity with a feature's own ``check_output``, which runs beside
+    this check, and is unused here. Returns False on any read error.
     """
     try:
         pq.read_table(meta.out_path)

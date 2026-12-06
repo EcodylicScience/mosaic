@@ -46,7 +46,8 @@ from ..resolve import resolve_references
 from .claims import FileFailureStore
 from .model import GraphModel
 from .parents import pinned_parents
-from .plan import asked_of, plan_pipeline, step_target
+from .output_check import asked_with_failing, step_failing_entries
+from .plan import plan_pipeline, step_target
 from .quarantine import narrow_by_quarantine
 from .request import load_recipe_for_request
 from .resolve import StepBuildError, build_step_feature
@@ -183,17 +184,21 @@ def step_input_size(ds: Dataset, request: Request, step_id: str) -> StepInputSiz
     Reads only: the plan is made with the request's exclusions as they are, the
     failure store is not written, and no lock is taken.
 
-    A complete, bound or pinned step computes nothing, so it has no entries to
-    compute. Entries quarantined by repeated failures are left out as the step's
-    own attempt leaves them out: with ``request.allow_partial`` the step is planned
-    again without them, which can change its ``run_id`` and, for a
-    ``scope_dependent`` step, its entries. Without it the step would be refused
-    for the shortfall, so ``inputs_ready`` is False with that reason.
+    A bound or pinned step computes nothing, so it has no entries to compute. A
+    complete step computes the entries that fail their feature's own output
+    check. For a media feature that check reads a few columns of each covered
+    entry's output and stats the files they name. Entries quarantined by
+    repeated failures are left out as the step's own attempt leaves them out:
+    with ``request.allow_partial`` the step is planned again without them, which
+    can change its ``run_id`` and, for a ``scope_dependent`` step, its entries.
+    Without it the step would be refused for the shortfall, so ``inputs_ready``
+    is False with that reason.
 
     The plan and the step's feature are made under a ``load=False`` definition
     scope that pins the request's ``definitions``. A ``def:`` step is sized
     against the version the request pinned, from its sidecar, and imports no
-    definition. A caller's disabled scope stays disabled.
+    definition, so a ``def:`` step is sized by its parquets alone. A caller's
+    disabled scope stays disabled.
 
     Args:
         ds: The dataset, which may be opened read-only.
@@ -236,7 +241,8 @@ def _step_input_size(ds: Dataset, request: Request, step_id: str) -> StepInputSi
     plan = plan_without(())
     planned = plan.step(step_id)
     held_back = ""
-    if planned.is_complete:
+    failing = step_failing_entries(ds, request, planned, excluded)
+    if planned.is_complete and not failing:
         # The step's own attempt serves its run and computes nothing.
         asked: tuple[Entry, ...] = ()
     else:
@@ -246,9 +252,14 @@ def _step_input_size(ds: Dataset, request: Request, step_id: str) -> StepInputSi
             step_id,
             allow_partial=request.allow_partial,
             replan=plan_without,
+            failing=failing,
         )
         plan, planned = narrowed.plan, narrowed.planned
-        if planned.is_complete:
+        if narrowed.quarantined and request.allow_partial:
+            failing = step_failing_entries(
+                ds, request, planned, excluded | narrowed.quarantined
+            )
+        if planned.is_complete and not failing:
             asked = ()
         elif narrowed.quarantined and not request.allow_partial:
             asked = tuple(
@@ -256,7 +267,7 @@ def _step_input_size(ds: Dataset, request: Request, step_id: str) -> StepInputSi
             )
             held_back = str(narrowed.shortfall())
         else:
-            asked = asked_of(planned, plan)
+            asked = asked_with_failing(planned, plan, failing)
     target = step_target(planned, plan)
 
     reason = _unready(planned, plan)

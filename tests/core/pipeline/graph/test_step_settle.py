@@ -44,6 +44,7 @@ from mosaic.core.pipeline.refusal import Refusal, ToolUnavailable
 from mosaic.runlog import read_run, read_run_records, run_log_dir, run_log_path
 from tests.helpers import (
     SPEED_OF_CONVERTED_STEP,
+    SidecarFeature,
     add_tracks_variant,
     assert_tree_unchanged,
     calms21_dataset,
@@ -51,7 +52,9 @@ from tests.helpers import (
     converting_recipe,
     make_dataset,
     quarantine_entry,
+    registered_features,
     run_speed,
+    sidecar_recipe,
     tree_snapshot,
 )
 
@@ -538,6 +541,32 @@ def test_a_step_that_only_narrowing_completes_is_declined_as_would_compute(
     outcome = _settle_without_writing(tracked, request, "speed")
 
     assert (outcome.outcome, outcome.reason) == ("declined", "would_compute")
+
+
+def test_a_complete_step_with_a_failing_entry_is_not_attempted_and_writes_nothing(
+    tracked: Dataset,
+) -> None:
+    from mosaic.core.pipeline.index import feature_run_root
+
+    with registered_features(SidecarFeature):
+        first = submit_request(tracked, sidecar_recipe()).request
+        ran = execute_step(tracked, first, "sidecar")
+        root = feature_run_root(
+            tracked, "test-sidecar-output__from__tracks", ran.run_id
+        )
+        (root / "seq_b.flag").unlink()
+        request = submit_request(tracked, sidecar_recipe()).request
+        before = tree_snapshot(tracked.base_dir)
+
+        wire = settle_step(tracked, request, "sidecar", owner=OWNER)
+
+    assert_tree_unchanged(tracked.base_dir, before)
+    assert (wire.settle.outcome, wire.settle.reason) == (
+        "not_attempted",
+        "entries_to_compute",
+    )
+    assert wire.entries_to_compute == 1
+    assert not (root / "seq_b.flag").exists()
 
 
 def test_a_refusal_of_the_settle_is_declined_with_its_reason(

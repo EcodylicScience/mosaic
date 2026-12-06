@@ -46,6 +46,7 @@ from mosaic.core.dataset import Dataset
 from tests.helpers import (
     MockDataset,
     ParallelFeature,
+    SidecarFeature,
     add_track_sequences,
     add_tracks_table,
     add_tracks_variant,
@@ -982,41 +983,6 @@ class _CountingStateless(_StatelessFeature):
         return super().apply(df)
 
 
-class _SidecarFeature(_StatelessFeature):
-    """Feature whose output is only valid if a side-car file also exists.
-
-    Models non-idempotent features (e.g. the crop pipeline writing .mp4s)
-    via a custom check_output() override.
-    """
-
-    name = "test-sidecar"
-
-    def load_state(
-        self,
-        run_root: Path,
-        artifact_paths: dict[str, Path],
-        dependency_lookups: dict[str, dict[tuple[str, str], Path]],
-    ) -> bool:
-        self._run_root = run_root
-        return True
-
-    def apply(self, df: pd.DataFrame) -> pd.DataFrame:
-        (self._run_root / "sidecar.flag").write_text("x")
-        return super().apply(df)
-
-    def check_output(self, meta, run_root) -> bool:
-        return (run_root / "sidecar.flag").exists()
-
-
-class _RaisingCheckFeature(_CountingStateless):
-    """Feature whose custom check_output raises (a buggy validator)."""
-
-    name = "test-raising-check"
-
-    def check_output(self, meta, run_root) -> bool:
-        raise RuntimeError("validator boom")
-
-
 class _NonCallableCheckFeature(_CountingStateless):
     """Feature that mistakenly defines check_output as a non-callable flag."""
 
@@ -1094,36 +1060,22 @@ def test_corrupt_output_recomputes_on_default_path(tmp_path: Path) -> None:
 def test_custom_check_output_triggers_recompute(tmp_path: Path) -> None:
     ds = MockDataset(tmp_path)
     add_track_sequences(ds, ("g", "s1"))
-    r1 = run_feature(ds, _SidecarFeature())
-    run_root = result_run_root(ds, r1)
-    flag = run_root / "sidecar.flag"
+    r1 = run_feature(ds, SidecarFeature())
+    flag = result_run_root(ds, r1) / "s1.flag"
     assert flag.exists()
     flag.unlink()
 
-    # Default fast path: cache hit on existence -> skipped, side-car NOT restored.
-    run_feature(ds, _SidecarFeature(), check_output=False)
-    assert not flag.exists()
+    # A feature's own validator runs on the default call: the side-car is restored.
+    run_feature(ds, SidecarFeature())
+    assert flag.exists()
 
-    # check_output=True: custom validator fails -> recompute restores the side-car.
-    run_feature(ds, _SidecarFeature(), check_output=True)
+    # check_output=True adds the full read and keeps the validator.
+    flag.unlink()
+    run_feature(ds, SidecarFeature(), check_output=True)
     assert flag.exists()
 
 
-def test_raising_custom_check_recomputes_instead_of_crashing(tmp_path: Path) -> None:
-    ds = MockDataset(tmp_path)
-    add_track_sequences(ds, ("g", "s1"))
-
-    f1 = _RaisingCheckFeature()
-    run_feature(ds, f1)
-    assert f1.apply_calls == 1  # first run computes
-
-    # check_output=True: the custom validator raises -> caught -> recompute.
-    f2 = _RaisingCheckFeature()
-    run_feature(ds, f2, check_output=True)  # must not raise
-    assert f2.apply_calls == 1  # recomputed, not skipped, not crashed
-
-
-def test_noncallable_check_output_falls_back_to_default(tmp_path: Path) -> None:
+def test_noncallable_check_output_is_a_cache_hit(tmp_path: Path) -> None:
     ds = MockDataset(tmp_path)
     add_track_sequences(ds, ("g", "s1"))
 
@@ -1131,10 +1083,10 @@ def test_noncallable_check_output_falls_back_to_default(tmp_path: Path) -> None:
     run_feature(ds, f1)
     assert f1.apply_calls == 1
 
-    # A non-callable check_output attribute must not cause a TypeError; the
-    # default validator is used instead, so a valid output is a cache hit.
+    # A non-callable check_output attribute is no validator: it must not cause a
+    # TypeError, and a valid output is a cache hit on the default path.
     f2 = _NonCallableCheckFeature()
-    run_feature(ds, f2, check_output=True)  # must not raise
+    run_feature(ds, f2)  # must not raise
     assert f2.apply_calls == 0
 
 

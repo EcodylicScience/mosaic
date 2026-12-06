@@ -27,7 +27,7 @@ from mosaic_media.io import FFmpegVideoWriter
 from pydantic import Field
 
 from mosaic.core.media.preprocess.appearance import apply_clahe, make_clahe, to_gray
-from mosaic.core.pipeline._utils import ResolvedScope
+from mosaic.core.pipeline._utils import FeatureMeta, ResolvedScope
 from mosaic.core.pipeline.column_contract import Column, Provides, Requirement
 from mosaic.core.pose_columns import (
     configured_pose_pairs,
@@ -69,12 +69,13 @@ from mosaic.behavior.visualization_library._crop_descriptions import (
 )
 from mosaic.behavior.visualization_library.helpers import (
     CROP_CENTER_REQUIRES,
+    crop_output_base,
     create_video_writer,
     infer_angle_degrees,
+    named_files_exist,
     require_pixel_positions,
     safe_crop_with_padding,
 )
-from mosaic.user_paths import user_path
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset, ResolvedMedia
@@ -289,27 +290,19 @@ class InteractionCropPipeline:
         self._run_root = run_root
         return True
 
-    def check_output(self, meta, run_root) -> bool:
+    def check_output(self, meta: FeatureMeta, run_root: Path) -> bool:
         """Deep cache-hit validation for this non-idempotent feature.
 
-        The parquet alone is insufficient: each row references an .mp4 side-car
+        The parquet alone is insufficient: each row names an .mp4 side-car
         (``video_path``) in the output dir. Returns True only if the parquet
-        reads cleanly AND every referenced mp4 exists. ``run_root`` is unused;
-        the output dir is resolved via ``_get_output_dir`` to match ``apply``.
+        reads cleanly AND every named mp4 exists. The output dir is the
+        ``output_root`` param when set and *run_root*, the root that holds the
+        parquet, otherwise. It reads nothing that ``load_state`` or
+        ``bind_dataset`` sets, because the pipeline calls it on an instance
+        that has loaded nothing.
         """
-        try:
-            df = pd.read_parquet(meta.out_path)
-        except Exception:
-            return False
-        if df.empty:
-            return True  # no clips for this sequence -> nothing to verify
-        if "video_path" not in df.columns:
-            return False  # non-empty but structurally wrong -> recompute
-        out_dir = self._get_output_dir(meta.group, meta.sequence)
-        for name in df["video_path"].astype(str):
-            if not (out_dir / name).exists():
-                return False
-        return True
+        base = crop_output_base(self.params.output_root, run_root)
+        return named_files_exist(meta.out_path, base, {"video_path": "file"})
 
     def fit(self, inputs: InputStream) -> None:
         pass
@@ -741,9 +734,8 @@ class InteractionCropPipeline:
         return crop
 
     def _get_output_dir(self, group: str, sequence: str) -> Path:
-        if self.params.output_root:
-            return user_path(self.params.output_root)
-        if self._run_root is not None:
-            return self._run_root
+        base = crop_output_base(self.params.output_root, self._run_root)
+        if base is not None:
+            return base
         media_root = Path(self._ds.get_root("media"))
         return media_root / "interaction_crops"

@@ -21,6 +21,7 @@ from mosaic.core.pipeline.parquet_reader import (
     decoded_bytes,
     memoized_footers,
     output_n_rows,
+    read_distinct,
     read_footer,
     read_parquet_column_names,
 )
@@ -471,3 +472,40 @@ def test_the_decoded_bytes_of_a_torn_file_raise_unreadable(tmp_path: Path) -> No
 
     with pytest.raises(ParquetUnreadable):
         _ = decoded_bytes(path, ["x"])
+
+
+def test_the_distinct_values_come_from_every_batch_of_the_file(tmp_path: Path) -> None:
+    path = tmp_path / "a.parquet"
+    rows = 3 * parquet_reader.DISTINCT_BATCH_ROWS + 5
+    pd.DataFrame(
+        {"video": ["a.mp4"] * (rows - 1) + ["last.mp4"], "n": list(range(rows))}
+    ).to_parquet(path, index=False)
+
+    assert read_distinct(path, ["video"]) == (frozenset({"a.mp4", "last.mp4"}),)
+
+
+def test_the_distinct_values_follow_the_names_and_keep_null(tmp_path: Path) -> None:
+    path = tmp_path / "a.parquet"
+    pd.DataFrame({"a": ["x", None, "x"], "b": ["y", "z", "y"]}).to_parquet(
+        path, index=False
+    )
+
+    assert read_distinct(path, ["b", "a"]) == (
+        frozenset({"y", "z"}),
+        frozenset({"x", None}),
+    )
+
+
+def test_the_distinct_values_of_an_empty_table_are_empty(tmp_path: Path) -> None:
+    path = tmp_path / "a.parquet"
+    pd.DataFrame({"a": pd.Series([], dtype="string")}).to_parquet(path, index=False)
+
+    assert read_distinct(path, ["a"]) == (frozenset(),)
+
+
+def test_the_distinct_values_of_a_torn_file_raise_unreadable(tmp_path: Path) -> None:
+    path = tmp_path / "a.parquet"
+    path.write_bytes(b"not parquet")
+
+    with pytest.raises(ParquetUnreadable):
+        read_distinct(path, ["a"])

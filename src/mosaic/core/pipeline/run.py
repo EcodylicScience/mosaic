@@ -255,6 +255,73 @@ def build_feature_meta(group: str, sequence: str, run_root: Path) -> FeatureMeta
     )
 
 
+def passes_output_check(feature: Feature, meta: FeatureMeta, root: Path) -> bool:
+    """Whether *feature*'s own validator accepts the cached output of *meta*.
+
+    A feature without a callable ``check_output`` accepts every output. A
+    validator that raises must not abort the run, so a raise prints one line to
+    standard error and counts as a failed check.
+
+    Args:
+        feature: The feature, built or not, whose validator is asked.
+        meta: The entry and its output parquet.
+        root: The run root that holds the output.
+
+    Returns:
+        ``False`` when the validator returns a falsy value or raises.
+    """
+    validator = getattr(feature, "check_output", None)
+    if not callable(validator):
+        return True
+    try:
+        return bool(validator(meta, root))
+    except Exception as exc:
+        print(
+            f"[feature:{feature.name}] check_output raised for "
+            f"({meta.group},{meta.sequence}): {exc}",
+            file=sys.stderr,
+        )
+        return False
+
+
+def entries_failing_output_check(
+    ds: Dataset,
+    feature: Feature,
+    storage: str,
+    run_id: str,
+    entries: Iterable[Entry],
+) -> frozenset[Entry]:
+    """The *entries* whose cached output fails *feature*'s own validator.
+
+    Each entry is checked against the first root of the run, the dataset's own
+    first and then a linked dataset's, that holds its parquet. An entry with no
+    parquet in any root is skipped, since coverage already counts it missing.
+
+    Args:
+        ds: The dataset whose run roots are read.
+        feature: The feature, built or not, whose validator is asked.
+        storage: The feature's storage directory name.
+        run_id: The run whose outputs are checked.
+        entries: The ``(group, sequence)`` entries to check.
+
+    Returns:
+        The failing entries. Empty for a feature with no callable
+        ``check_output``.
+    """
+    if not callable(getattr(feature, "check_output", None)):
+        return frozenset()
+    roots = feature_run_roots(ds, storage, run_id)
+    failing: set[Entry] = set()
+    for group, sequence in entries:
+        for root in roots:
+            meta = build_feature_meta(group, sequence, root)
+            if meta.out_path.exists():
+                if not passes_output_check(feature, meta, root):
+                    failing.add((group, sequence))
+                break
+    return frozenset(failing)
+
+
 # --- Dependency resolution ---
 
 
@@ -2880,15 +2947,12 @@ def run_feature(
     filter_end_time : float | None
         If set, only include rows whose ``time`` is < this many seconds.
     check_output : bool, default False
-        When False, a cache hit only requires the output parquet to exist
-        (footer metadata is read for n_rows). When True, each candidate cache
-        hit is deeply validated before being skipped: the default validator
-        fully reads the parquet (pq.read_table); a feature may override
-        validation by defining ``check_output(self, meta, run_root) -> bool``
-        (e.g. to verify side-car media). If validation fails the entry is
-        recomputed. No effect when overwrite=True or when state is not cached.
-        The deep read costs roughly an input-load per entry, so leave it off
-        for routine runs.
+        A feature's own validator, ``check_output(self, meta, run_root) -> bool``
+        (e.g. one that verifies side-car media), always runs on each candidate
+        cache hit, and an entry that fails it is recomputed. When True, each
+        candidate is also read in full before it is skipped (``pq.read_table``),
+        which costs roughly an input-load per entry, so leave it off for routine
+        runs. No effect when overwrite=True or when state is not cached.
     execution_id : str | None
         Reuse an externally minted ULID attempt id (how a Layer-2 subprocess
         inherits its identity); otherwise a fresh one is generated.
@@ -3847,14 +3911,8 @@ def _run_feature_impl(
             # hits are recorded immediately; their keys are excluded from the compute
             # manifest so iter_manifest never loads them.
             # NOTE: ``check_output`` here is the run_feature *parameter* (a bool); the
-            # feature's optional validator is the *attribute* feature.check_output.
-            # Resolved once and reused by the cache-hit pre-pass.
-            custom_check = (
-                getattr(feature, "check_output", None) if check_output else None
-            )
-            if custom_check is not None and not callable(custom_check):
-                custom_check = None  # not a validator method; use the default
-
+            # feature's optional validator is the *attribute* feature.check_output,
+            # which :func:`passes_output_check` runs whatever the parameter says.
             # What each entry recorded consuming, before this run touches the index. A
             # skipped entry carries its own value forward; re-deriving it here would
             # assert that an output not recomputed was built from whatever is true now,
@@ -3950,29 +4008,16 @@ def _run_feature_impl(
             def _servable(meta: FeatureMeta, root: Path) -> _CachedOutput | None:
                 """The cells a cached output under *root* carries, if it may be served.
 
-                ``None`` when the output fails ``check_output``, its footer cannot be
-                read, or a channel's disposition is to recompute. A served entry's
-                blind channels are noted.
+                ``None`` when the output fails the feature's validator or, with
+                ``check_output``, the full parquet read, its footer cannot be
+                read, or a channel's disposition is to recompute. A served
+                entry's blind channels are noted.
                 """
                 group, sequence = meta.group, meta.sequence
-                if check_output:
-                    # A buggy/edge-case validator must not abort the whole run; treat
-                    # any failure as "invalid output" so the entry is recomputed.
-                    try:
-                        ok = (
-                            custom_check(meta, root)
-                            if custom_check is not None
-                            else default_check_output(meta, root)
-                        )
-                    except Exception as exc:
-                        print(
-                            f"[feature:{feature.name}] check_output raised for "
-                            f"({group},{sequence}): {exc}; recomputing.",
-                            file=sys.stderr,
-                        )
-                        ok = False
-                    if not ok:
-                        return None  # corrupt/incomplete -> fall through to recompute
+                if check_output and not default_check_output(meta, root):
+                    return None  # corrupt/incomplete -> fall through to recompute
+                if not passes_output_check(feature, meta, root):
+                    return None
                 # Reading the footer can fail on a truncated/half-written parquet
                 # (e.g. an OOM-killed prior run). Recompute rather than crash.
                 try:

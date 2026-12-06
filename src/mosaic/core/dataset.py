@@ -13992,10 +13992,12 @@ class Dataset:
                 many seconds.
             filter_end_time: Only include rows whose ``time`` is < this many
                 seconds.
-            check_output: When True, deeply validate cached outputs before
-                skipping them (default validator fully reads the parquet; a
-                feature may override via ``check_output``). When False
-                (default), a cache hit only requires the output to exist.
+            check_output: A feature's own ``check_output`` validator always
+                runs on a cached output before it is skipped, and an entry that
+                fails it is recomputed. When True, each cached output is also
+                read in full. When False (default), a cache hit otherwise
+                requires the parquet to exist and the feature's validator, if
+                it has one, to accept it.
             refit: Fit the run again under its run id, whatever its fit
                 record says. See :func:`~mosaic.core.pipeline.run.run_feature`.
             execution_id: Reuse an externally minted ULID attempt id.

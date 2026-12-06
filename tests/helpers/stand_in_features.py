@@ -21,7 +21,9 @@ entries it names until the test releases them, and can make the write or the tri
 entry fail, slow or end in the worker process that computes it, for the tests of how a
 run ends with entries in flight and of what it measures. Its ``unreadable-input`` fault
 fails the load of an entry in the worker process that loads it. :class:`HoldsBC` holds
-``seq_b`` and ``seq_c``.
+``seq_b`` and ``seq_c``. :class:`SidecarFeature` writes a flag file beside each entry and
+accepts a cached entry only while its flag exists, for the tests of a feature's own
+output check.
 """
 
 from __future__ import annotations
@@ -195,6 +197,77 @@ class ParallelFeature(PlainFeature):
             os.kill(os.getpid(), signal.SIGKILL)
         _lose_the_named(df, self.fail_on)
         return df
+
+
+class SidecarFeature:
+    """A per-entry feature whose entry is valid only while its ``<sequence>.flag`` exists.
+
+    Each computed entry writes its flag into the run root its feature loaded. The
+    validator reads only its arguments, as a pipeline calls it on an instance that
+    has loaded nothing. ``checked_roots`` collects the roots the validator receives
+    and ``computed`` the sequences computed, both across instances.
+    """
+
+    name = "test-sidecar-output"
+    version = "0.1"
+    category = "per-frame"
+    parallelizable = False
+    scope_dependent = False
+    accepts_overlap = False
+    emits: EmitsLevel = "as-input"
+    consumed_roots: tuple[str, ...] = ()
+    checked_roots: ClassVar[list[Path]] = []
+    computed: ClassVar[list[str]] = []
+
+    class Inputs(Inputs[TrackInput]):
+        pass
+
+    class Params(Params):
+        pass
+
+    def __init__(
+        self,
+        inputs: SidecarFeature.Inputs | None = None,
+        params: dict[str, object] | None = None,
+    ) -> None:
+        self.inputs: SidecarFeature.Inputs = inputs or self.Inputs(("tracks",))
+        self.params: SidecarFeature.Params = self.Params.from_overrides(params)
+        self._flag_root: Path | None = None
+
+    def load_state(
+        self,
+        run_root: Path,
+        artifact_paths: dict[str, Path],
+        dependency_lookups: dict[str, DependencyLookup],
+    ) -> bool:
+        self._flag_root = run_root
+        return True
+
+    def fit(self, inputs: InputStream) -> None:
+        return None
+
+    def save_state(self, run_root: Path) -> None:
+        return None
+
+    def apply(self, df: pd.DataFrame) -> pd.DataFrame:
+        assert self._flag_root is not None
+        sequence = str(df["sequence"].iloc[0])
+        _ = (self._flag_root / f"{sequence}.flag").write_text("x")
+        self.computed.append(sequence)
+        return df
+
+    def check_output(self, meta: FeatureMeta, run_root: Path) -> bool:
+        self.checked_roots.append(run_root)
+        return (run_root / f"{meta.sequence}.flag").exists()
+
+
+class RaisingSidecarFeature(SidecarFeature):
+    """A :class:`SidecarFeature` whose validator raises."""
+
+    name = "test-sidecar-output-raising"
+
+    def check_output(self, meta: FeatureMeta, run_root: Path) -> bool:
+        raise RuntimeError("validator boom")
 
 
 HOLD_DIRECTORY_VARIABLE = "MOSAIC_TEST_HOLD_DIRECTORY"

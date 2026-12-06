@@ -11,16 +11,23 @@ from __future__ import annotations
 import hashlib
 import warnings
 from collections.abc import Callable, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Tuple, Any, Final, Optional, Dict
+from typing import Tuple, Any, Final, Literal, Optional, Dict, overload
 import numpy as np
 import pandas as pd
 import cv2
 
 from mosaic.core.pipeline.column_contract import AnyOf, Column, Requirement, Template
+from mosaic.core.pipeline.parquet_reader import (
+    ParquetUnreadable,
+    read_distinct,
+    read_footer,
+)
 from mosaic.core.pipeline.tracks_index import select_variant_rows, tracks_rows
 from mosaic.core.pipeline.types import COLUMNS
 from mosaic.core.schema import schema_space
+from mosaic.user_paths import user_path
 
 
 # =============================================================================
@@ -265,6 +272,82 @@ def _extract_centroid(
 # =============================================================================
 # Video I/O Utilities
 # =============================================================================
+
+
+@overload
+def crop_output_base(output_root: str | None, run_root: Path) -> Path: ...
+
+
+@overload
+def crop_output_base(output_root: str | None, run_root: Path | None) -> Path | None: ...
+
+
+def crop_output_base(output_root: str | None, run_root: Path | None) -> Path | None:
+    """The directory a crop feature writes under and its table's paths are relative to.
+
+    Args:
+        output_root: The feature's ``output_root`` param.
+        run_root: The root that holds the entry's parquet, or ``None`` when the
+            feature was not bound to a run.
+
+    Returns:
+        *output_root* as a user path when set, else *run_root*.
+    """
+    return user_path(output_root) if output_root else run_root
+
+
+_STAT_THREADS: Final = 8
+"""The threads that check a table's named paths. A stat on network storage waits
+on a round trip, so eight at once cut the wait of a table naming thousands of
+files by about a factor of ten."""
+
+
+def _is_kind(named: tuple[Path, Literal["file", "dir"]]) -> bool:
+    """Whether the path of *named* is a file or a directory, as its kind says."""
+    path, kind = named
+    return path.is_file() if kind == "file" else path.is_dir()
+
+
+def named_files_exist(
+    out_path: Path,
+    base: Path,
+    columns: Mapping[str, Literal["file", "dir"]],
+) -> bool:
+    """Whether every file an output table names still exists.
+
+    Reads only the named columns of the parquet at *out_path*. A value that is
+    not null names a path relative to *base*, which must be a file or a
+    directory as its column declares. A path that many rows name is checked
+    once.
+
+    Args:
+        out_path: The entry's output parquet.
+        base: The directory the named paths are relative to.
+        columns: Each column that names paths, mapped to ``"file"`` or
+            ``"dir"``.
+
+    Returns:
+        ``True`` for a table with no rows. ``False`` for a table that cannot be
+        read, a table with rows that lacks a column, and a table that names a
+        path that is missing or of the other kind.
+    """
+    try:
+        footer = read_footer(out_path)
+        if footer.n_rows == 0:
+            return True
+        names = list(columns)
+        if not set(names) <= {column.name for column in footer.columns}:
+            return False
+        distinct = read_distinct(out_path, names)
+    except ParquetUnreadable:
+        return False
+    wanted = [
+        (base / str(value), kind)
+        for named, kind in zip(distinct, columns.values(), strict=True)
+        for value in named - {None}
+    ]
+    with ThreadPoolExecutor(max_workers=_STAT_THREADS) as pool:
+        return all(pool.map(_is_kind, wanted))
 
 
 def _scaled_size(base_size: Tuple[int, int], downscale: float) -> Tuple[int, int]:

@@ -368,6 +368,28 @@ def chain_recipe() -> Recipe:
     return Recipe.model_validate(CHAIN_RECIPE)
 
 
+def sidecar_recipe() -> Recipe:
+    """One ``sidecar`` step of the side-car feature over the tracks.
+
+    The feature is :class:`~tests.helpers.stand_in_features.SidecarFeature`, which
+    the test registers for the length of the test.
+    """
+    return Recipe.model_validate(
+        {
+            "schema_version": 1,
+            "name": "a side-car step",
+            "steps": [
+                {
+                    "id": "sidecar",
+                    "type": "feature",
+                    "feature": "test-sidecar-output",
+                    "inputs": ["tracks"],
+                }
+            ],
+        }
+    )
+
+
 def chain_with_sibling_recipe() -> Recipe:
     """The chain recipe and a ``sibling`` step over the tracks that nothing reads.
 

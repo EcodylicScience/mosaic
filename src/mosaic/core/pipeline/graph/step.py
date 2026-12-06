@@ -68,10 +68,10 @@ from .claims import FileFailureStore
 from ..gpu_lease import leased_card
 from .input_size import step_entry_sizes
 from .model import COMPLETE_STATUSES, FeatureStepSpec
+from .output_check import asked_with_failing, step_failing_entries
 from .plan import (
     Plan,
     PlannedStep,
-    asked_of,
     conversion_view,
     coverage_against,
     is_stalled,
@@ -104,7 +104,7 @@ from .subset import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping
+    from collections.abc import Collection, Iterable, Mapping
 
     from mosaic.core.dataset import Dataset
     from mosaic.core.entry import Entry
@@ -630,7 +630,18 @@ def _before_run(
     # refit too: recomputing it would fit over this request's entries under the
     # pin's name. A feature step with drift work runs, and ``run_feature``
     # recomputes its drifted entries and serves the rest.
-    if planned.is_complete and (not (overwrite or refit) or step_id in request.pins):
+    # An entry that fails its feature's own output check keeps a complete step from
+    # being answered from the cache, so the attempt renders it again.
+    failing: frozenset[Entry] = frozenset()
+    if not (overwrite or refit):
+        failing = _failing_entries(
+            ds, request, planned, excluded, subset, load=not settle_only
+        )
+    if (
+        planned.is_complete
+        and not failing
+        and (not (overwrite or refit) or step_id in request.pins)
+    ):
         if settle_only and cancel_token is not None:
             cancel_token.raise_if_cancelled()
         return _cached(ds, planned, attempt=attempt, owner=owner, probe=marker)
@@ -653,14 +664,18 @@ def _before_run(
         step_id,
         allow_partial=request.allow_partial,
         replan=exclude_and_plan,
+        failing=failing,
     )
     if narrowed.quarantined:
         if not request.allow_partial:
             raise narrowed.shortfall()
         plan, planned = narrowed.plan, narrowed.planned
-        if planned.is_complete:
+        failing = _failing_entries(
+            ds, request, planned, excluded, subset, load=not settle_only
+        )
+        if planned.is_complete and not failing:
             return _cached(ds, planned, attempt=attempt, owner=owner, probe=marker)
-    asked = asked_of(planned, plan)
+    asked = asked_with_failing(planned, plan, failing)
     if isinstance(subset, NamedSubset):
         # Every named entry, computed or not: ``run_feature`` serves the computed
         # ones from the cache. One quarantined since the subset was checked has
@@ -707,6 +722,30 @@ def _before_run(
         _probe_record(request, step_id, subset, asked),
         capable,
     )
+
+
+def _failing_entries(
+    ds: Dataset,
+    request: Request,
+    planned: PlannedStep,
+    excluded: Collection[Entry],
+    subset: StepSubset | None,
+    *,
+    load: bool,
+) -> frozenset[Entry]:
+    """The covered entries of *planned* that fail their feature's own output check.
+
+    The feature of a ``def:`` step is built under its definition's own scope, as
+    the run builds it, when *load* is true. Without it no definition is imported,
+    so the declared class has no ``check_output`` and the step answers by its
+    parquets, as ``step_input_size`` sizes it. A named subset answers for its
+    entries alone.
+    """
+    with definition_scope(ds, load=load and is_definition_slug(planned.spec.feature)):
+        failing = step_failing_entries(ds, request, planned, excluded)
+    if isinstance(subset, NamedSubset):
+        failing &= set(subset.entries)
+    return failing
 
 
 def _refuse_subset(

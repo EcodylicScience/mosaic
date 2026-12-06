@@ -49,6 +49,15 @@ VARIANT = "convert-trex.0.2-1111111111"
 
 SEQUENCES = ("seq_a", "seq_b")
 
+_WITH_OUTPUT_CHECK = CANARY_SOURCE.replace(
+    "    accepts_overlap = False\n",
+    "    accepts_overlap = False\n\n"
+    "    def check_output(self, meta, run_root):\n"
+    "        return False\n",
+    1,
+)
+"""``CANARY_SOURCE`` whose feature declares an output check that always fails."""
+
 PAYLOAD = TypeAdapter(dict[str, object])
 
 
@@ -209,12 +218,13 @@ def test_an_unknown_request_exits_1(tracked: Dataset) -> None:
     assert_tree_unchanged(tracked.base_dir, before)
 
 
+@pytest.mark.parametrize("source", [CANARY_SOURCE, _WITH_OUTPUT_CHECK])
 def test_a_definition_step_settles_without_importing_its_definition(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str
 ) -> None:
     canary = tmp_path / "canary.jsonl"
     monkeypatch.setenv(CANARY_VARIABLE, str(canary))
-    dataset = defined_dataset(tmp_path, {CANARY_NAME: CANARY_SOURCE})
+    dataset = defined_dataset(tmp_path, {CANARY_NAME: source})
     recipe = Recipe.model_validate(
         {
             "schema_version": 1,

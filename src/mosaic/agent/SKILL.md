@@ -574,11 +574,13 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
 ## Running features
 
 - A run is named `<version>-<10 hex>`, a hash of its parameters, inputs and frame range.
-  The same call again computes nothing. `--overwrite` (`overwrite=True`) recomputes each
-  entry's output but loads a stored fit and never fits again. To change a result,
-  including a model, change a parameter. Editing output files breaks the cache. To check
-  that a stored result is the one its recipe produces, see `mosaic pipeline verify`
-  below.
+  The same call again computes nothing, except that a feature with its own output check
+  computes an entry that fails it: a media feature (`overlay`, `egocentric-crop`,
+  `interaction-crop-pipeline`) renders again an entry whose video or frames are missing.
+  `--overwrite` (`overwrite=True`) recomputes each entry's output but loads a stored fit
+  and never fits again. To change a result, including a model, change a parameter.
+  Editing output files breaks the cache. To check that a stored result is the one its
+  recipe produces, see `mosaic pipeline verify` below.
 - A fit step fits again under its run id when the inputs its fit read have changed: a
   training entry converted again from changed sources, a declared root or an upstream
   run moved under one, a training entry gone from the dataset, or a fit it reads fitted

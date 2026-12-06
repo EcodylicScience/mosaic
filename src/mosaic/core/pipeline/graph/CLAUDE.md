@@ -341,6 +341,17 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   start. `has_complete_run` asks only whether a complete run exists, which `verify_plan`
   and `score_heldout` read. An op, bound or pinned step is served
   (`test_pipeline_run.py`).
+- An entry that fails its feature's own `check_output` keeps a complete step from the
+  cache. `graph/output_check.py` holds the rule: `step_failing_entries` names the
+  covered entries that fail (an op, bound or pinned step, and a feature with no
+  callable `check_output`, report none), and `asked_with_failing` adds them to what the
+  step computes. `step.py` (`_cached` and the narrowed ask), `quarantine.py` (the
+  `failing` keyword of `narrow_by_quarantine`) and `input_size.py` must agree through
+  these two functions, so the queue sizes the job the attempt runs. A settle declines a
+  step with failing entries (`not_attempted`, `entries_to_compute`) and writes nothing.
+  A `def:` step is checked under `load=False` during a settle, so a settle imports no
+  definition. Quarantined and excluded entries are never reported
+  (`test_pipeline_step_output_check.py`).
 - `_step_scope_problems` refuses a step scope naming no step, on an op that takes no
   scope or a bound step, or selecting nothing, and a reader planned over entries its
   `inputs` or `tracks` parent is not. A params reference and `after` carry no entry

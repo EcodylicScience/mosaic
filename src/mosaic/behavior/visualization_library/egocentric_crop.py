@@ -21,7 +21,7 @@ from pydantic import Field
 
 from mosaic.core.pipeline.feature_levels import RelatesLevel
 from mosaic.core.media.preprocess.appearance import apply_clahe, make_clahe, to_gray
-from mosaic.core.pipeline._utils import ResolvedScope
+from mosaic.core.pipeline._utils import FeatureMeta, ResolvedScope
 from mosaic.core.pipeline.column_contract import (
     Column,
     Conditional,
@@ -44,7 +44,6 @@ from mosaic.core.pipeline.types import (
 from mosaic.core.pipeline.feature_levels import EmitsLevel
 from mosaic.core.params import Declared, Params
 from mosaic.core.pipeline.types.feature import DependencyLookup
-from mosaic.user_paths import user_path
 
 from ..feature_library.helpers import entry_identity
 from ..feature_library.registry import register_feature
@@ -70,8 +69,10 @@ from ._crop_descriptions import (
 from .helpers import (
     CROP_CENTER_REQUIRES,
     compute_heading_angle,
+    crop_output_base,
     create_video_writer,
     infer_angle_degrees,
+    named_files_exist,
     require_pixel_positions,
     safe_crop_with_padding,
 )
@@ -167,6 +168,8 @@ class EgocentricCrop:
             Column("center_x"),
             Column("center_y"),
             Column("heading_angle"),
+            Column("video"),
+            Column("frames"),
         ),
         conditional=(
             Conditional(
@@ -323,6 +326,21 @@ class EgocentricCrop:
 
     def save_state(self, run_root: Path) -> None:
         pass
+
+    def check_output(self, meta: FeatureMeta, run_root: Path) -> bool:
+        """Whether the videos and frame directories the entry's table names exist.
+
+        The ``video`` and ``frames`` columns hold paths relative to the crop
+        base: the ``output_root`` param when set and *run_root*, the root that
+        holds the parquet, otherwise. A table without the columns fails, so a
+        table cached before they existed is rendered once. It reads nothing
+        that ``load_state`` or ``bind_dataset`` sets, because the pipeline
+        calls it on an instance that has loaded nothing.
+        """
+        base = crop_output_base(self.params.output_root, run_root)
+        return named_files_exist(
+            meta.out_path, base, {"video": "file", "frames": "dir"}
+        )
 
     def apply(self, df: pd.DataFrame) -> pd.DataFrame:
         return self.transform(df)
@@ -813,7 +831,8 @@ class EgocentricCrop:
         output_fps = p.output_fps or reader.fps
 
         # Prepare output paths
-        run_root = self._get_run_root(group, sequence)
+        entry_dir = self._entry_dir_name(group, sequence)
+        run_root = self._crop_base() / entry_dir
         run_root.mkdir(parents=True, exist_ok=True)
 
         # Determine output crop size
@@ -821,7 +840,9 @@ class EgocentricCrop:
 
         # For grayscale video output, VideoWriter needs isColor=False
         writer = None
+        video_name: str | None = None
         if p.output_mode in ("video", "both"):
+            video_name = f"{entry_dir}/egocentric_id{target_id}.mp4"
             video_out_path = run_root / f"egocentric_id{target_id}.mp4"
             if p.grayscale:
                 path = Path(video_out_path)
@@ -836,7 +857,9 @@ class EgocentricCrop:
                 )
 
         frames_dir = None
+        frames_name: str | None = None
         if p.output_mode in ("frames", "both"):
+            frames_name = f"{entry_dir}/frames_id{target_id}"
             frames_dir = run_root / f"frames_id{target_id}"
             frames_dir.mkdir(exist_ok=True)
 
@@ -932,6 +955,8 @@ class EgocentricCrop:
                         COLUMNS.id_col: target_id,
                         "group": group,
                         "sequence": sequence,
+                        "video": video_name,
+                        "frames": frames_name,
                     }
 
                     if p.transform_keypoints:
@@ -968,16 +993,19 @@ class EgocentricCrop:
 
         return pd.DataFrame(metadata_rows)
 
-    def _get_run_root(self, group: str, sequence: str) -> Path:
-        """Get the output directory for this run.
+    @staticmethod
+    def _entry_dir_name(group: str, sequence: str) -> str:
+        """The directory of one entry's crops, relative to the crop base."""
+        return f"{group}__{sequence}"
 
-        Uses ``run_root`` from the pipeline (run_id-tagged) when available,
-        falls back to ``media/egocentric_crops/<group>__<sequence>``.
-        Can be overridden via ``output_root`` param.
+    def _crop_base(self) -> Path:
+        """The directory that holds every entry's crop directory.
+
+        The ``output_root`` param when set, else the run root from the
+        pipeline (run_id-tagged), else ``media/egocentric_crops``. The
+        ``video`` and ``frames`` columns are relative to it.
         """
-        if self.params.output_root:
-            return user_path(self.params.output_root) / f"{group}__{sequence}"
-        if self._run_root is not None:
-            return self._run_root / f"{group}__{sequence}"
-        media_root = Path(self._ds.get_root("media"))
-        return media_root / "egocentric_crops" / f"{group}__{sequence}"
+        base = crop_output_base(self.params.output_root, self._run_root)
+        if base is not None:
+            return base
+        return Path(self._ds.get_root("media")) / "egocentric_crops"

@@ -54,8 +54,11 @@ from tests.helpers import (
     converting_recipe,
     invoke_ok,
     make_dataset,
+    SidecarFeature,
     quarantine_entry,
+    registered_features,
     run_speed,
+    sidecar_recipe,
 )
 
 VARIANT = "convert-trex.0.2-1111111111"
@@ -536,3 +539,52 @@ def test_the_verb_refuses_an_unknown_step_and_an_unknown_request(
     assert unknown_step.exit_code != 0
     assert "nowhere" in unknown_step.stderr
     assert unknown_request.exit_code != 0
+
+
+def _complete_sidecar_step(dataset: Dataset) -> Path:
+    """Run the side-car step over every entry, and return its run root."""
+    from mosaic.core.pipeline.index import feature_run_root
+
+    outcome = execute_step(
+        dataset, submit_request(dataset, sidecar_recipe()).request, "sidecar"
+    )
+    return feature_run_root(
+        dataset, "test-sidecar-output__from__tracks", outcome.run_id
+    )
+
+
+def test_a_complete_step_with_a_failing_entry_reports_it_to_compute(
+    tracked: Dataset,
+) -> None:
+    with registered_features(SidecarFeature):
+        root = _complete_sidecar_step(tracked)
+        whole = step_input_size(
+            tracked, submit_request(tracked, sidecar_recipe()).request, "sidecar"
+        )
+        (root / "seq_c.flag").unlink()
+
+        report = step_input_size(
+            tracked, submit_request(tracked, sidecar_recipe()).request, "sidecar"
+        )
+
+    assert whole.entries_to_compute == 0
+    assert report.entries == 4
+    assert report.entries_to_compute == 1
+    assert _entries(report) == [("", "seq_c")]
+    assert report.rows_to_compute == _rows_of(tracked, "seq_c")
+
+
+def test_a_quarantined_failing_entry_is_not_counted_to_compute(
+    tracked: Dataset,
+) -> None:
+    recipe = sidecar_recipe()
+    with registered_features(SidecarFeature):
+        root = _complete_sidecar_step(tracked)
+        (root / "seq_b.flag").unlink()
+        (root / "seq_c.flag").unlink()
+        quarantine_entry(tracked, recipe, "sidecar", "seq_b")
+        request = submit_request(tracked, recipe, allow_partial=True).request
+
+        report = step_input_size(tracked, request, "sidecar")
+
+    assert _entries(report) == [("", "seq_c")]

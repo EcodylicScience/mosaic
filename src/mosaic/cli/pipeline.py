@@ -1548,7 +1548,9 @@ def input_size_command(
     """Say how much one step of a submission reads, and which entries it would compute.
 
     Plans the step as it plans itself when it starts and reads each input file's
-    footer, so no table is read and nothing is written. The report gives the
+    footer, so no table is read and nothing is written, except by a feature that
+    defines its own output check: a media feature reads a few columns of each
+    covered entry's output and stats the files they name. The report gives the
     step's entries and rows, those a plain attempt would compute, and every entry
     to compute with its rows, largest first. Each entry's token is the
     ``group:sequence`` form that names an entry on a command line. Each entry
@@ -1559,8 +1561,9 @@ def input_size_command(
     step the report gives the feature's ``feature_version``, the level it
     ``emits``, the ``params_digest`` of the step's params as they enter its run
     id and whether they equal the feature's defaults (``params_default``), also
-    for a step whose inputs are not ready, and null for an op. A complete, bound
-    or pinned step computes nothing. An entry held back after repeated
+    for a step whose inputs are not ready, and null for an op. A bound or pinned
+    step computes nothing, and a complete step computes the entries that fail
+    their feature's own output check. An entry held back after repeated
     failures is left out, and the step reports ``inputs_ready`` false unless the
     request proceeds without such entries. A step that cannot be measured yet (an
     op, or a step whose inputs are not written) also reports ``inputs_ready``

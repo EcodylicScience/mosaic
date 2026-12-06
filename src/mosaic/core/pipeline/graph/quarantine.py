@@ -16,7 +16,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from .plan import MISSING_SAMPLE, Plan, PlannedStep, asked_of
+from .output_check import asked_with_failing
+from .plan import MISSING_SAMPLE, Plan, PlannedStep
 from .step_preflight import CoverageShortfall
 
 if TYPE_CHECKING:
@@ -66,6 +67,7 @@ def narrow_by_quarantine(
     *,
     allow_partial: bool,
     replan: Callable[[frozenset[Entry]], Plan],
+    failing: frozenset[Entry],
 ) -> Narrowed:
     """Find the quarantined entries of a step and, when allowed, plan without them.
 
@@ -77,13 +79,16 @@ def narrow_by_quarantine(
         replan: Plans the step again with these entries added to those the request
             already excludes. Called only when there are some and *allow_partial*
             is set. A caller that records the exclusion does it in here.
+        failing: The step's entries that fail their feature's own output check,
+            which it is asked for beside the ones it lacks
+            (:func:`~.output_check.asked_with_failing`).
 
     Returns:
         The step as it goes on. Without *allow_partial* the plan is the one given,
         and the caller decides what the quarantined entries mean.
     """
     planned = plan.step(step_id)
-    asked = asked_of(planned, plan)
+    asked = asked_with_failing(planned, plan, failing)
     quarantined = store.quarantined_entries(
         planned.storage_name, planned.run_id or "", asked
     )
