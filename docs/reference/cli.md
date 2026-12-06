@@ -452,6 +452,7 @@ $ mosaic reconcile [OPTIONS]
 * `--apply / --dry-run`: Perform the re-addresses and marker refreshes. Default is a dry-run report.  [default: dry-run]
 * `--force`: Reserved for the destructive path (deleting derivatives whose identity moved but could not be re-addressed); not yet wired.
 * `--only <str>`: Restrict to one artifact kind (repeatable), e.g. --only features.
+* `--stop-on-error`: With --apply, stop at the first error before any later change, and name what was applied. A dry run still lists every error.
 * `--json`: Emit the result as JSON.
 * `--help`: Show this message and exit.
 

@@ -9,7 +9,8 @@ import json
 import os
 import re
 import sys
-from collections.abc import Collection, Iterator, Sequence
+from collections.abc import Collection, Generator, Iterator, Sequence
+from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
 import dataclasses
 from dataclasses import dataclass, field
@@ -18,6 +19,7 @@ from typing import (
     TYPE_CHECKING,
     Any,
     Callable,
+    Concatenate,
     Dict,
     Final,
     Iterable,
@@ -267,6 +269,7 @@ from .pipeline.composition import (
     tracks_raw_composition,
 )
 from .pipeline.index_csv import index_records
+from .pipeline.dataset_lock import shared_dataset_lock
 from .pipeline.index_lock import index_lock
 from .pipeline.label_series import revision_of, series_spec
 from .pipeline.label_series_index import (
@@ -925,6 +928,32 @@ def _refuse_shared_entry_key(
         "or sequence."
     )
     raise ValueError(msg)
+
+
+def _under_shared_dataset_lock[**P, R](
+    purpose: str,
+) -> Callable[
+    [Callable[Concatenate[Dataset, P], R]], Callable[Concatenate[Dataset, P], R]
+]:
+    """Run a public writer of variant directories under the shared dataset lock.
+
+    A conversion outside a job writes variant directories and index rows that
+    ``reconcile(apply=True)`` relocates. It holds the lock shared for the whole
+    call, so a pass in progress refuses it before it writes and a pass started
+    beside it refuses to start.
+    """
+
+    def decorate(
+        method: Callable[Concatenate[Dataset, P], R],
+    ) -> Callable[Concatenate[Dataset, P], R]:
+        @functools.wraps(method)
+        def locked(self: Dataset, *args: P.args, **kwargs: P.kwargs) -> R:
+            with shared_dataset_lock(self.base_dir, purpose=purpose):
+                return method(self, *args, **kwargs)
+
+        return locked
+
+    return decorate
 
 
 def _dataset_base_dir(ds) -> Path:
@@ -3453,7 +3482,7 @@ class Dataset:
         Whatever this dataset held is replaced by the result, so the in-memory
         copy and the file agree afterwards.
         """
-        with index_lock(self.manifest_path):
+        with self._index_write_lock(self.manifest_path):
             current = (
                 read_manifest(self.manifest_path)
                 if self.manifest_path.exists()
@@ -3966,7 +3995,7 @@ class Dataset:
         for rows in raw_rows.values():
             refuse_malformed_companions(rows)
         if media_rows:
-            with index_lock(indexes["media_raw"]):
+            with self._index_write_lock(indexes["media_raw"]):
                 _refuse_adopting_into(indexes["media_raw"])
                 write_media_index_rows(
                     indexes["media_raw"], frame_from_rows(media_rows)
@@ -3975,14 +4004,14 @@ class Dataset:
         for root, rows in raw_rows.items():
             if not rows:
                 continue
-            with index_lock(indexes[root]):
+            with self._index_write_lock(indexes[root]):
                 _refuse_adopting_into(indexes[root])
                 write_tracks_raw_index_rows(
                     indexes[root], _tracks_frame_from_rows(rows)
                 )
             self._adopt_compositions(source, root, rows)
         if derivative_rows:
-            with index_lock(indexes["media"]):
+            with self._index_write_lock(indexes["media"]):
                 _refuse_adopting_into(indexes["media"])
                 write_media_index_rows(
                     indexes["media"], frame_from_rows(derivative_rows)
@@ -4384,7 +4413,7 @@ class Dataset:
             index_path = series_index_path(self, series)
             if not index_path.exists():
                 return 0
-            with index_lock(index_path):
+            with self._index_write_lock(index_path):
                 revisions = index_records(read_label_series(self, series))
                 remaining = [
                     row
@@ -4397,7 +4426,7 @@ class Dataset:
             return len(revisions) - len(remaining)
         if kind == "media":
             index_path = self.get_root(self.resolve_media_root()) / "index.csv"
-            with index_lock(index_path):
+            with self._index_write_lock(index_path):
                 committed = _read_media_index(index_path)
                 kept: list[dict[str, object]] = [
                     dict(row)
@@ -4411,7 +4440,7 @@ class Dataset:
             return len(committed) - len(kept)
 
         index_path = self.get_root(_RAW_ROOT_FOR_KIND[kind]) / "index.csv"
-        with index_lock(index_path):
+        with self._index_write_lock(index_path):
             committed = _read_tracks_raw_index(index_path)
             raw_kept: list[dict[str, object]] = [
                 dict(row)
@@ -4978,6 +5007,19 @@ class Dataset:
         write_manifest(self.manifest_path, self.manifest)
 
     # ---- Helpers ----
+    @contextmanager
+    def _index_write_lock(self, path: Path) -> Generator[None]:
+        """Hold the dataset lock shared, then :func:`index_lock` on *path*.
+
+        A write of an index that no job wraps takes the shared dataset lock as a
+        job does, so ``reconcile(apply=True)`` excludes it. It raises
+        :class:`~mosaic.core.pipeline.dataset_lock.DatasetLockHeld` while a pass
+        holds the lock, before it writes.
+        """
+        with shared_dataset_lock(self.base_dir, purpose=f"write of {path.name}"):
+            with index_lock(path):
+                yield
+
     @property
     def base_dir(self) -> Path:
         """Directory holding the dataset manifest (``dataset.yaml``'s parent).
@@ -5617,7 +5659,7 @@ class Dataset:
         path = tracks_index_path(self)
         if not path.exists():
             return 0
-        with index_lock(path):
+        with self._index_write_lock(path):
             frame = adopt_legacy_columns(pd.read_csv(path, keep_default_na=False))
             keep_mask = [
                 (str(row["group"]), str(row["sequence"])) not in wanted
@@ -5743,6 +5785,7 @@ class Dataset:
         apply: bool = False,
         force: bool = False,
         only: tuple[str, ...] = (),
+        stop_on_error: bool = False,
     ) -> ReconcileReport:
         """Recompute every artifact's identifier and re-address what moved.
 
@@ -5771,11 +5814,37 @@ class Dataset:
                 identity moved but could not be re-addressed); not yet wired.
             only: Restrict to these artifact kinds (e.g. ``("features",)``). Empty
                 means every registered kind.
+            stop_on_error: Under ``apply``, raise at the first error a reconciler
+                would record, before any later change, instead of recording it and
+                going on. A dry run ignores it and collects every error.
 
         Returns:
             A :class:`~mosaic.core.pipeline.reconcile.ReconcileReport` classifying
             every artifact and recording what ``apply`` did.
+
+        Raises:
+            DatasetLockHeld: ``apply`` was asked while a run, or another pass,
+                holds the dataset lock. Nothing was changed. An apply holds the
+                lock exclusive for the whole pass and a run holds it shared.
+            ReconcileStopped: ``stop_on_error`` met an error. It names the
+                findings applied before it.
         """
+        from .pipeline.dataset_lock import exclusive_dataset_lock
+
+        if not apply:
+            return self._reconcile_pass(force, only, stop_on_error, apply=False)
+        with exclusive_dataset_lock(self.base_dir, purpose="reconcile --apply"):
+            return self._reconcile_pass(force, only, stop_on_error, apply=True)
+
+    def _reconcile_pass(
+        self,
+        force: bool,
+        only: tuple[str, ...],
+        stop_on_error: bool,
+        *,
+        apply: bool,
+    ) -> ReconcileReport:
+        """The body of :meth:`reconcile`, under the dataset lock when it applies."""
         import dataclasses
 
         from .pipeline.definitions.scope import definition_scope
@@ -5786,7 +5855,9 @@ class Dataset:
         # definition's run is rebuilt from its sidecar, importing no source.
         with definition_scope(self, load=False):
             reconcilers = identity_reconcilers(self, only)
-            report = run_reconcile(reconcilers, apply=apply, force=force)
+            report = run_reconcile(
+                reconcilers, apply=apply, force=force, stop_on_error=stop_on_error
+            )
 
         # Compose the cheap index-hygiene passes so one command brings a dataset
         # fully current. Only on a full run -- a narrowed ``only`` is asking about
@@ -6559,7 +6630,7 @@ class Dataset:
         # directory claim does not cover, so without this the scan preserves its
         # own rows and appends a duplicate set on every pass.
         claim = claim | self.walked_claim(dedup)
-        with index_lock(out_csv):
+        with self._index_write_lock(out_csv):
             committed = _read_media_index(out_csv)
             prior_order = build_prior_order(committed)
             preserved: list[dict[str, object]] = [
@@ -7555,7 +7626,7 @@ class Dataset:
             for scope in scope_list
             if scope.division is None
         } | entries_of_rows(divided.rows)
-        with index_lock(index_path):
+        with self._index_write_lock(index_path):
             committed = _read_media_index(index_path)
             prior_order = build_prior_order(committed)
             preserved = [
@@ -8618,7 +8689,7 @@ class Dataset:
 
         out_csv = self.get_root(self.resolve_media_root()) / index_filename
         updated = 0
-        with index_lock(out_csv):
+        with self._index_write_lock(out_csv):
             rows = [dict(row) for row in _read_media_index(out_csv)]
             for row in rows:
                 row_group = read_link_cell(row, "group")
@@ -10738,7 +10809,7 @@ class Dataset:
         )
         claim = plan.claim
         out_csv.parent.mkdir(parents=True, exist_ok=True)
-        with index_lock(out_csv):
+        with self._index_write_lock(out_csv):
             committed = _read_tracks_raw_index(out_csv)
             preserved: list[dict[str, object]] = (
                 []
@@ -11061,7 +11132,7 @@ class Dataset:
         ]
 
         claim = self.scan_claim(source)
-        with index_lock(index_path):
+        with self._index_write_lock(index_path):
             committed = index_records(read_label_series(self, spec.name))
             preserved = [row for row in committed if not self._row_claimed(row, claim)]
             merged: list[dict[str, object]] = [
@@ -11235,7 +11306,7 @@ class Dataset:
         # writer that landed rows while this one scanned wrote exactly the rows
         # this one must preserve.
         out_csv.parent.mkdir(parents=True, exist_ok=True)
-        with index_lock(out_csv):
+        with self._index_write_lock(out_csv):
             existing = _read_tracks_raw_index(out_csv)
             preserved = [
                 row for row in existing if not self._row_under_dirs(row, scope_dirs)
@@ -11269,6 +11340,7 @@ class Dataset:
     # ----------------------------
     # Convert one original -> standard (T-Rex-like)
     # ----------------------------
+    @_under_shared_dataset_lock("convert-tracks")
     def convert_one_track(
         self,
         raw_row: pd.Series,
@@ -11764,6 +11836,7 @@ class Dataset:
     # ----------------------------
     # Bulk convert
     # ----------------------------
+    @_under_shared_dataset_lock("convert-tracks")
     def convert_all_tracks(
         self,
         params: Optional[dict[str, object]] = None,
@@ -12404,6 +12477,7 @@ class Dataset:
     # ----------------------------
     # Labels: conversion + indexing
     # ----------------------------
+    @_under_shared_dataset_lock("convert-labels")
     def convert_all_labels(
         self,
         kind: str = "behavior",
@@ -13007,6 +13081,7 @@ class Dataset:
             merged.pop("fps_default")
         return params_cls.from_overrides(merged)
 
+    @_under_shared_dataset_lock("convert-labels")
     def convert_labels_custom(
         self,
         converter_fn: Callable[..., list[dict[str, Any]] | None],
@@ -13256,6 +13331,7 @@ class Dataset:
         )
         return out_path
 
+    @_under_shared_dataset_lock("convert-id-tags")
     def convert_id_tags_from_csv(
         self,
         csv_path: str | Path,

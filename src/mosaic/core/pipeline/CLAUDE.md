@@ -158,6 +158,40 @@ are in `graph/CLAUDE.md`.
   `InventoryCache.revalidate` relies on
   (`test_acquiring_leaves_an_existing_index_unchanged`).
 
+## The dataset lock and reconcile
+
+- `Dataset.reconcile(apply=True)` holds `.mosaic/dataset.lock` exclusive for the whole
+  pass, and `job_context` (every feature run and op, the trackers) holds it shared for
+  an attempt (`dataset_lock.py`). Both refuse at once with `DatasetLockHeld`, naming the
+  holders from the records in `dataset.lock.holders/`, and never wait. Only the thread
+  that holds it exclusive writes through the shared lock. A dry run takes none. A new
+  writer that moves a run root or rewrites a run id takes `shared_dataset_lock`. The
+  index writers of `Dataset` take it through `Dataset._index_write_lock`, and the
+  conversions that run outside a job (`convert_all_tracks`, `convert_one_track`,
+  `convert_all_labels`, `convert_labels_custom`, `convert_id_tags_from_csv`) hold it
+  for the whole call through `_under_shared_dataset_lock`. The writers that delete run
+  roots hold it too: `run_cleanup` (`graph/cleanup.py`, around the removals of every
+  caller of `remove_feature_run` and `finish_feature_run_removal`, refused as a
+  `failed` outcome) and `Pipeline.clean` with `dry_run=False`. An `IndexCSV` written
+  outside all of these does not (`tests/core/pipeline/test_dataset_lock.py`).
+- Windows has no `flock`, so neither side takes the dataset lock there: both
+  `shared_dataset_lock` and `exclusive_dataset_lock` run their block unlocked, and
+  `mosaic reconcile --apply` runs as it did before the lock existed, with no refusal.
+  The recorded moves and `stop_on_error` still apply. Do not make the exclusive mode
+  refuse on Windows: it must not lose a capability it has on `main`
+  (`test_windows_takes_no_lock_in_either_mode`,
+  `test_an_apply_on_windows_runs_unlocked_beside_a_run`).
+- A relocation writes its `MoveRecord` (`reconcile_moves.py`, under
+  `.mosaic/reconcile/moves/`) before it moves, and `_finish_move` repeats from the
+  record: move unless moved, restamp the marker and sidecar, remap the rows. Each
+  reconciler calls `resume_recorded_moves` first, which finishes a record whose new
+  root exists and old one does not, discards one whose old root still exists, and
+  errors on both or neither. A reconciler leaves a run the state marks `pending` to its
+  record.
+- Under `apply` with `stop_on_error`, `PassBuilder.error` raises `ReconcileStopped`,
+  which names the findings applied so far, across kinds
+  (`tests/core/pipeline/test_reconcile.py`).
+
 ## The tracks index
 
 - `write_tracks_row` and `write_tracks_rows` (one read-modify-write for a batch of

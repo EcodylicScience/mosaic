@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import json
 import shutil
+import sys
+import threading
 from collections.abc import Callable, Iterator
 from datetime import datetime, timezone
 from pathlib import Path
@@ -43,7 +45,21 @@ from mosaic.core.pipeline.index import (
 from mosaic.core.pipeline.inventory import FeatureRunRef, inventory
 from mosaic.core.pipeline.ops import run_op
 from mosaic.core.pipeline import reconcile as reconcile_module
-from mosaic.core.pipeline.reconcile import backup_index
+from mosaic.core.pipeline.dataset_lock import DatasetLockHeld, dataset_lock_path
+from mosaic.core.pipeline.index_csv import IndexCSV
+from mosaic.core.pipeline.job import job_context
+from mosaic.core.pipeline.reconcile import (
+    IdentityReconciler,
+    ReconcileFinding,
+    ReconcileReport,
+    ReconcileStopped,
+    backup_index,
+)
+from mosaic.core.pipeline.reconcile_moves import (
+    MoveRecord,
+    pending_moves,
+    relocate_by_record,
+)
 from mosaic.core.pipeline.reconcile_variants import TracksReconciler, relocated_cell
 from mosaic.core.pipeline.run import compute_run_id, run_feature
 from mosaic.core.pipeline.tracks_identity import (
@@ -52,7 +68,11 @@ from mosaic.core.pipeline.tracks_identity import (
     tracks_run_id,
     write_tracks_variant,
 )
-from mosaic.core.pipeline.tracks_index import tracks_index, tracks_index_path
+from mosaic.core.pipeline.tracks_index import (
+    TracksIndexRow,
+    tracks_index,
+    tracks_index_path,
+)
 from mosaic.core.pipeline.types import (
     Feature,
     GroundTruthLabelsSource,
@@ -1611,3 +1631,381 @@ def test_a_backup_made_in_the_same_second_keeps_the_one_before(
     assert first != second
     assert first.read_text() == "before"
     assert second.read_text() == "after"
+
+
+# --- Exclusion, interrupted moves and stopping at the first error ----------
+
+
+def _shift_a_run(ds: Dataset) -> tuple[str, str]:
+    """Run the test feature and move it onto a wrong digest, returning both ids."""
+    true_run_id = _run(ds)
+    fake_run_id, _ = _fabricate_shifted_run(ds, true_run_id, scheme="4")
+    return fake_run_id, true_run_id
+
+
+class _FailsOnce:
+    """Stands in for ``IndexCSV.remap_run_id``, raising on its first call."""
+
+    def __init__(self, original: Callable[..., int]) -> None:
+        self._original = original
+        self.calls = 0
+
+    def __call__(
+        self, index: IndexCSV[TracksIndexRow], *args: object, **kwargs: object
+    ) -> int:
+        self.calls += 1
+        if self.calls == 1:
+            raise OSError(28, "No space left on device")
+        return self._original(index, *args, **kwargs)
+
+
+def test_an_apply_refuses_while_a_run_holds_the_dataset(
+    scenario_dataset: Dataset, registered_feature: type[Feature]
+) -> None:
+    del registered_feature
+    ds = scenario_dataset
+    fake_run_id, _ = _shift_a_run(ds)
+
+    with job_context(ds, kind="feature", target="reconcile-test"):
+        preview = ds.reconcile(only=("features",))
+        with pytest.raises(DatasetLockHeld, match="reconcile-test") as refused:
+            _ = ds.reconcile(apply=True, only=("features",))
+
+    assert "feature reconcile-test" in str(refused.value)
+    _only_finding(preview, "identity_shift_relocatable")
+    assert _run_root(ds, fake_run_id).exists()
+    assert pending_moves(ds.base_dir) == []
+
+
+def test_a_run_is_refused_while_reconcile_applies(
+    scenario_dataset: Dataset,
+    registered_feature: type[Feature],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    del registered_feature
+    ds = scenario_dataset
+    refused: list[Exception] = []
+    real_run_reconcile = reconcile_module.run_reconcile
+
+    def attempt() -> None:
+        try:
+            _ = run_feature(ds, _ReconcileFeature())
+        except DatasetLockHeld as error:
+            refused.append(error)
+
+    def run_reconcile_beside_a_run(
+        reconcilers: list[IdentityReconciler],
+        *,
+        apply: bool,
+        force: bool,
+        stop_on_error: bool = False,
+    ) -> ReconcileReport:
+        worker = threading.Thread(target=attempt)
+        worker.start()
+        worker.join()
+        return real_run_reconcile(
+            reconcilers, apply=apply, force=force, stop_on_error=stop_on_error
+        )
+
+    monkeypatch.setattr(reconcile_module, "run_reconcile", run_reconcile_beside_a_run)
+
+    _ = ds.reconcile(apply=True, only=("features",))
+
+    assert len(refused) == 1
+    assert "reconcile" in str(refused[0])
+    assert not list(ds.get_root("features").glob("*/index.csv"))
+
+
+def test_an_apply_on_windows_runs_unlocked_beside_a_run(
+    scenario_dataset: Dataset,
+    registered_feature: type[Feature],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Windows has no flock: neither side locks, and the pass still relocates."""
+    del registered_feature
+    ds = scenario_dataset
+    fake_run_id, true_run_id = _shift_a_run(ds)
+    dataset_lock_path(ds.base_dir).unlink(missing_ok=True)
+    monkeypatch.setattr(sys, "platform", "win32")
+
+    with job_context(ds, kind="feature", target="reconcile-test"):
+        applied = ds.reconcile(apply=True, only=("features",))
+
+    [done] = [f for f in applied.findings if f.old_address == fake_run_id]
+    assert done.action == "relocated"
+    assert _run_root(ds, true_run_id).exists()
+    assert not _run_root(ds, fake_run_id).exists()
+    assert pending_moves(ds.base_dir) == []
+    assert not dataset_lock_path(ds.base_dir).exists()
+
+
+def test_the_lock_is_free_again_after_an_apply(
+    scenario_dataset: Dataset, registered_feature: type[Feature]
+) -> None:
+    del registered_feature
+    ds = scenario_dataset
+    _ = _run(ds)
+
+    _ = ds.reconcile(apply=True)
+
+    with job_context(ds, kind="feature", target="reconcile-test"):
+        pass
+
+
+def _a_move_to_make(ds: Dataset) -> tuple[MoveRecord, ReconcileFinding]:
+    record = MoveRecord(
+        key="features",
+        old_address="0.1-old",
+        new_address="0.1-new",
+        index_path=str(ds.base_dir / "index.csv"),
+        old_root=str(ds.base_dir / "old"),
+        new_root=str(ds.base_dir / "new"),
+    )
+    finding = ReconcileFinding(
+        key="features",
+        verdict="identity_shift_relocatable",
+        old_address=record.old_address,
+        new_address=record.new_address,
+        index_path=Path(record.index_path),
+        run_root=record.old_root,
+        reason="moved",
+    )
+    return record, finding
+
+
+def test_a_relocation_holds_its_record_through_the_move_and_deletes_it_last(
+    scenario_dataset: Dataset,
+) -> None:
+    record, finding = _a_move_to_make(scenario_dataset)
+    seen: list[list[MoveRecord]] = []
+
+    def finish(made: MoveRecord) -> None:
+        seen.append(pending_moves(scenario_dataset.base_dir))
+        assert made == record
+
+    relocated = relocate_by_record(scenario_dataset, record, finding, finish)
+
+    assert seen == [[record]]
+    assert pending_moves(scenario_dataset.base_dir) == []
+    assert relocated.action == "relocated"
+
+
+def test_a_relocation_that_stops_mid_move_keeps_its_record(
+    scenario_dataset: Dataset,
+) -> None:
+    record, finding = _a_move_to_make(scenario_dataset)
+
+    def finish(made: MoveRecord) -> None:
+        del made
+        raise OSError("No space left")
+
+    with pytest.raises(OSError, match="No space left"):
+        _ = relocate_by_record(scenario_dataset, record, finding, finish)
+
+    assert pending_moves(scenario_dataset.base_dir) == [record]
+
+
+def test_a_move_cut_off_before_the_remap_is_completed_by_the_next_pass(
+    scenario_dataset: Dataset,
+    registered_feature: type[Feature],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    del registered_feature
+    ds = scenario_dataset
+    fake_run_id, true_run_id = _shift_a_run(ds)
+    index_path = feature_index_path(ds, _storage(ds))
+    cut_off = _FailsOnce(IndexCSV[TracksIndexRow].remap_run_id)
+    with monkeypatch.context() as patched:
+        patched.setattr(IndexCSV, "remap_run_id", cut_off)
+        with pytest.raises(OSError, match="No space left"):
+            _ = ds.reconcile(apply=True, only=("features",))
+    true_root = _run_root(ds, true_run_id)
+    assert true_root.exists()
+    assert not _run_root(ds, fake_run_id).exists()
+    assert len(feature_index(index_path).read(run_id=fake_run_id)) == 2
+    assert [record.new_address for record in pending_moves(ds.base_dir)] == [
+        true_run_id
+    ]
+
+    preview = ds.reconcile(only=("features",))
+    assert pending_moves(ds.base_dir) != []
+    assert len(feature_index(index_path).read(run_id=fake_run_id)) == 2
+    [pending] = [f for f in preview.findings if f.old_address == fake_run_id]
+    assert pending.verdict == "identity_shift_relocatable"
+    assert pending.action == "none"
+    assert "interrupted" in pending.reason
+
+    finished = ds.reconcile(apply=True, only=("features",))
+
+    [done] = [f for f in finished.findings if f.old_address == fake_run_id]
+    assert done.action == "relocated"
+    assert done.new_address == true_run_id
+    assert "interrupted" in done.reason
+    assert pending_moves(ds.base_dir) == []
+    assert len(feature_index(index_path).read(run_id=true_run_id)) == 2
+    assert fake_run_id not in set(feature_index(index_path).read()["run_id"])
+    assert read_identity_scheme(true_root) == FEATURE_IDENTITY_SCHEME
+    for stored in feature_index(index_path).read(run_id=true_run_id)["abs_path"]:
+        assert ds.resolve_path(str(stored)).exists()
+    _only_finding(ds.reconcile(only=("features",)), "ok")
+
+
+def test_a_variant_move_cut_off_before_the_remap_is_completed_by_the_next_pass(
+    scenario_dataset: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = scenario_dataset
+    true_id = _make_tracks_variant(ds)
+    fake_id = _fabricate_tracks_shift(ds, true_id, scheme="1")
+    root = ds.get_root("tracks")
+    cut_off = _FailsOnce(IndexCSV[TracksIndexRow].remap_run_id)
+    with monkeypatch.context() as patched:
+        patched.setattr(IndexCSV, "remap_run_id", cut_off)
+        interrupted = ds.reconcile(apply=True, only=("tracks",))
+    assert any("No space left" in error for error in interrupted.errors)
+    assert (root / true_id).exists()
+    assert len(tracks_index(tracks_index_path(ds)).read(run_id=fake_id)) == 2
+
+    finished = ds.reconcile(apply=True, only=("tracks",))
+
+    [done] = [f for f in finished.findings if f.old_address == fake_id]
+    assert done.action == "relocated"
+    assert pending_moves(ds.base_dir) == []
+    frame = tracks_index(tracks_index_path(ds)).read(run_id=true_id)
+    assert len(frame) == 2
+    for stored in frame["abs_path"]:
+        assert ds.resolve_path(str(stored)).exists()
+    refreshed = json.loads((root / true_id / "params.json").read_text())
+    assert refreshed["identity_scheme"] == TRACKS_IDENTITY_SCHEME
+    _only_finding(ds.reconcile(only=("tracks",)), "ok")
+
+
+def test_a_move_recorded_before_it_was_made_is_dropped_by_the_next_pass(
+    scenario_dataset: Dataset,
+    registered_feature: type[Feature],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stop before the move leaves the run in place and the pass moves it."""
+    del registered_feature
+    ds = scenario_dataset
+    fake_run_id, true_run_id = _shift_a_run(ds)
+
+    def refuse_to_move(source: str, destination: str) -> str:
+        raise OSError(5, "Input/output error")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(reconcile_features_module.shutil, "move", refuse_to_move)
+        with pytest.raises(OSError, match="Input/output error"):
+            _ = ds.reconcile(apply=True, only=("features",))
+    assert _run_root(ds, fake_run_id).exists()
+    assert len(pending_moves(ds.base_dir)) == 1
+
+    finished = ds.reconcile(apply=True, only=("features",))
+
+    assert [f.action for f in finished.findings] == ["relocated"]
+    assert pending_moves(ds.base_dir) == []
+    assert _run_root(ds, true_run_id).exists()
+
+
+def _shifted_variant(ds: Dataset, op: str, *, target_taken: bool) -> tuple[str, str]:
+    """Add a variant of *op* that sits on a wrong digest under the old scheme."""
+    params: dict[str, object] = {"threshold": 1}
+    true_id = tracks_run_id(op, _TRACKS_VERSION, convert_variant_payload(params))
+    prefix, digest = true_id.rsplit("-", 1)
+    fake_id = f"{prefix}-{('1' if digest[-1] == '0' else '0')}{digest[1:]}"
+    add_tracks_variant(ds, fake_id, "seq_a", "seq_b")
+    _ = write_tracks_variant(
+        ds.get_root("tracks"), fake_id, op, _TRACKS_VERSION, params
+    )
+    _set_variant_scheme(ds.get_root("tracks") / fake_id, "1")
+    if target_taken:
+        (ds.get_root("tracks") / true_id).mkdir()
+    return fake_id, true_id
+
+
+def test_apply_without_stop_on_error_goes_on_past_an_error(
+    scenario_dataset: Dataset,
+) -> None:
+    ds = scenario_dataset
+    first, first_true = _shifted_variant(ds, "convert-afmt", target_taken=False)
+    taken, _ = _shifted_variant(ds, "convert-bfmt", target_taken=True)
+    last, last_true = _shifted_variant(ds, "convert-cfmt", target_taken=False)
+
+    report = ds.reconcile(apply=True, only=("tracks",))
+
+    assert any("target directory already exists" in e for e in report.errors)
+    root = ds.get_root("tracks")
+    assert (root / first_true).exists() and (root / last_true).exists()
+    assert (root / taken).exists() and (root / first).exists() is False
+    assert (root / last).exists() is False
+
+
+def test_stop_on_error_stops_before_the_next_relocation(
+    scenario_dataset: Dataset,
+) -> None:
+    ds = scenario_dataset
+    first, first_true = _shifted_variant(ds, "convert-afmt", target_taken=False)
+    taken, _ = _shifted_variant(ds, "convert-bfmt", target_taken=True)
+    last, last_true = _shifted_variant(ds, "convert-cfmt", target_taken=False)
+
+    with pytest.raises(ReconcileStopped) as stopped:
+        _ = ds.reconcile(apply=True, only=("tracks",), stop_on_error=True)
+
+    root = ds.get_root("tracks")
+    assert "target directory already exists" in str(stopped.value)
+    assert [f.old_address for f in stopped.value.applied] == [first]
+    assert [f.action for f in stopped.value.applied] == ["relocated"]
+    assert first in str(stopped.value)
+    assert (root / first_true).exists()
+    assert (root / last).is_dir() and not (root / last_true).exists()
+    assert (root / taken).is_dir()
+    assert pending_moves(ds.base_dir) == []
+
+
+def test_stop_on_error_and_recorded_moves_still_apply_on_windows(
+    scenario_dataset: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = scenario_dataset
+    first, first_true = _shifted_variant(ds, "convert-afmt", target_taken=False)
+    _, _ = _shifted_variant(ds, "convert-bfmt", target_taken=True)
+    last, last_true = _shifted_variant(ds, "convert-cfmt", target_taken=False)
+    dataset_lock_path(ds.base_dir).unlink(missing_ok=True)
+    monkeypatch.setattr(sys, "platform", "win32")
+
+    with pytest.raises(ReconcileStopped) as stopped:
+        _ = ds.reconcile(apply=True, only=("tracks",), stop_on_error=True)
+
+    root = ds.get_root("tracks")
+    assert [f.old_address for f in stopped.value.applied] == [first]
+    assert (root / first_true).exists()
+    assert (root / last).is_dir() and not (root / last_true).exists()
+    assert pending_moves(ds.base_dir) == []
+    assert not dataset_lock_path(ds.base_dir).exists()
+
+
+def test_a_dry_run_collects_every_error_whatever_stop_on_error_says(
+    scenario_dataset: Dataset,
+) -> None:
+    ds = scenario_dataset
+    _ = _shifted_variant(ds, "convert-afmt", target_taken=True)
+    _ = _shifted_variant(ds, "convert-bfmt", target_taken=True)
+
+    report = ds.reconcile(only=("tracks",), stop_on_error=True)
+
+    assert len(report.errors) == 2
+
+
+def test_stop_on_error_names_what_earlier_kinds_applied(
+    scenario_dataset: Dataset, registered_feature: type[Feature]
+) -> None:
+    del registered_feature
+    ds = scenario_dataset
+    fake_run_id, true_run_id = _shift_a_run(ds)
+    _run_root(ds, true_run_id).mkdir()
+    variant, variant_true = _shifted_variant(ds, "convert-afmt", target_taken=False)
+
+    with pytest.raises(ReconcileStopped) as stopped:
+        _ = ds.reconcile(apply=True, only=("tracks", "features"), stop_on_error=True)
+
+    assert [f.old_address for f in stopped.value.applied] == [variant]
+    assert (ds.get_root("tracks") / variant_true).exists()
+    assert _run_root(ds, fake_run_id).exists()

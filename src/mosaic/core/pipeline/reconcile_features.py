@@ -68,6 +68,11 @@ from mosaic.core.pipeline.reconcile import (
     backup_index,
     register_identity_reconciler,
 )
+from mosaic.core.pipeline.reconcile_moves import (
+    MoveRecord,
+    relocate_by_record,
+    resume_recorded_moves,
+)
 from mosaic.core.pipeline.loading import (
     CROSS_JOIN_FEATURES,
     entry_summary_join,
@@ -312,13 +317,28 @@ class FeatureReconciler:
     # -- recompute + classify + apply -------------------------------------
 
     def reconcile(
-        self, state: ReconcileState, *, apply: bool, force: bool
+        self,
+        state: ReconcileState,
+        *,
+        apply: bool,
+        force: bool,
+        stop_on_error: bool = False,
     ) -> ReconcilePass:
         del force  # features never delete; the destructive path is a later pass
-        builder = PassBuilder()
+        builder = PassBuilder(stop_on_error=stop_on_error and apply)
+        resume_recorded_moves(
+            self._ds,
+            "features",
+            state,
+            builder,
+            apply=apply,
+            finish=self._finish_move,
+        )
         reads: list[_RunRead] = []
         for storage_name in feature_storages(self._ds):
             for run_id in self._run_ids(storage_name):
+                if state.is_pending("features", run_id):
+                    continue
                 try:
                     reads.append(self._read_run(storage_name, run_id))
                 except Exception as exc:  # noqa: BLE001 - a user feature's constructor can raise anything; the error is listed and the sweep goes on (rw-losses-reported)
@@ -697,23 +717,46 @@ class FeatureReconciler:
         ds = self._ds
         new_run_root = feature_run_root(ds, read.storage_name, finding.new_address)
         builder.backed_up(backup_index(read.index_path))
-        # Directory move first, index rewrite second. The move is deliberately
-        # not under the index lock: it is filesystem work of unbounded duration
-        # and the lock's timeout is tuned for a CSV rewrite.
-        _ = shutil.move(str(read.run_root), str(new_run_root))
-        write_identity_scheme(new_run_root, FEATURE_IDENTITY_SCHEME)
-        self._rewrite_provenance(read, new_run_root)
+        record = MoveRecord(
+            key="features",
+            old_address=read.run_id,
+            new_address=finding.new_address,
+            index_path=str(read.index_path),
+            old_root=str(read.run_root),
+            new_root=str(new_run_root),
+            params_payload=self._provenance_payload(read),
+        )
+        return relocate_by_record(ds, record, finding, self._finish_move)
+
+    def _finish_move(self, record: MoveRecord) -> None:
+        """The steps of a relocation, each safe to repeat from its record.
+
+        Moves the run directory unless it has moved, restamps the marker and the
+        provenance in the new root, and remaps the index rows, which a repeat finds
+        already remapped and leaves.
+        """
+        ds = self._ds
+        old_root = Path(record.old_root)
+        new_root = Path(record.new_root)
+        if old_root.exists() and not new_root.exists():
+            _ = shutil.move(str(old_root), str(new_root))
+        write_identity_scheme(new_root, FEATURE_IDENTITY_SCHEME)
+        if record.params_payload is not None:
+            payload = record.params_payload
+            atomic_write(
+                new_root / "params.json",
+                lambda p: p.write_text(json.dumps(payload, indent=2)),
+            )
 
         def _rewrite(stored: str) -> str:
-            return ds.relative_to_root(new_run_root / Path(stored).name)
+            return ds.relative_to_root(new_root / Path(stored).name)
 
-        _ = feature_index(read.index_path).remap_run_id(
-            read.run_id, finding.new_address, path_rewrite=_rewrite
+        _ = feature_index(Path(record.index_path)).remap_run_id(
+            record.old_address, record.new_address, path_rewrite=_rewrite
         )
-        return finding.with_action("relocated")
 
-    def _rewrite_provenance(self, read: _RunRead, new_run_root: Path) -> None:
-        """Rewrite the moved run's ``params.json`` to record its new upstream ids.
+    def _provenance_payload(self, read: _RunRead) -> dict[str, object] | None:
+        """The ``params.json`` the moved run is given, to record its new upstream ids.
 
         When a run relocates because an upstream moved, its recorded ``_inputs`` and
         ``_resolved`` still name the *old* upstream, so the next pass could not
@@ -724,7 +767,7 @@ class FeatureReconciler:
         same content -- harmless.
         """
         if read.feature is None or read.scope is None:
-            return
+            return None
         # The feature-to-feature and params half of ``_resolved``, from the
         # substituted feature (whose Result ids ``_classify`` pinned to their new
         # values); ``build_run_params_payload`` appends the tracks/labels variants
@@ -750,7 +793,7 @@ class FeatureReconciler:
                         "run_id": value.run_id,
                     }
                 )
-        payload = build_run_params_payload(
+        return build_run_params_payload(
             read.feature,
             read.frame_start,
             read.frame_end,
@@ -767,10 +810,6 @@ class FeatureReconciler:
             asked=read.asked,
             asked_all=read.asked_all,
             tag_read=read.tag_read,
-        )
-        atomic_write(
-            new_run_root / "params.json",
-            lambda p: p.write_text(json.dumps(payload, indent=2)),
         )
 
 

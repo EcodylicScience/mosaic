@@ -188,6 +188,24 @@ mosaic reconcile -m dataset.yaml --apply
 It **re-addresses** an artifact rather than recomputing it, so this is a rename pass
 and not a re-run. Nothing is decoded again and no derivative is re-encoded.
 
+`--apply` takes the whole dataset to itself. While it runs, a `mosaic run`, a tracker, a
+track or label conversion or any other write of the dataset refuses to start and names
+the pass, and `--apply` itself refuses at once, naming the holder, while a run or
+another pass is going. Wait for the runs to end, or stop them, and apply again. The
+exclusion holds across machines only on a filesystem whose locks reach them, such as NFS
+with locking. On Windows neither side takes the lock: `--apply` runs without refusing,
+runs and other writes do not refuse beside it, and you keep other writers of the dataset
+away while it runs. The recorded moves and `--stop-on-error` below work there as
+elsewhere.
+
+Add `--stop-on-error` to stop at the first error a pass would otherwise list and go on
+from, such as a target directory that already exists. The pass then changes nothing
+after it and names what it had already applied. A dry run still lists every error.
+
+A pass cut off while moving a run, by a killed process or a full disk, records the
+move first. Run `--apply` again and it finishes the move, reports it as relocated and
+leaves the run where its new identifier says.
+
 One thing it cannot repair: a pipeline request still in flight. `Request.entries`
 became `Request.scope`, request models forbid unknown fields, and there is no
 migration, so a `.mosaic/pipelines/requests/*.json` written before the upgrade fails

@@ -16,8 +16,9 @@ from typing import Annotated
 import typer
 
 from mosaic.cli._context import load_dataset
-from mosaic.cli._io import emit_json, fail, stdout_to_stderr
+from mosaic.cli._io import emit_json, fail, fail_classified, stdout_to_stderr
 from mosaic.core.pipeline.definitions.scope import definition_scope
+from mosaic.core.pipeline.error_kind import ClassifiedError
 
 
 def reconcile_command(
@@ -50,6 +51,14 @@ def reconcile_command(
             help="Restrict to one artifact kind (repeatable), e.g. --only features.",
         ),
     ] = None,
+    stop_on_error: Annotated[
+        bool,
+        typer.Option(
+            "--stop-on-error",
+            help="With --apply, stop at the first error before any later change, "
+            "and name what was applied. A dry run still lists every error.",
+        ),
+    ] = False,
     as_json: Annotated[
         bool, typer.Option("--json", help="Emit the result as JSON.")
     ] = False,
@@ -81,7 +90,14 @@ def reconcile_command(
     ds = load_dataset(manifest, read_only=not apply)
     try:
         with stdout_to_stderr(), definition_scope(ds, load=False):
-            report = ds.reconcile(apply=apply, force=force, only=only_keys)
+            report = ds.reconcile(
+                apply=apply,
+                force=force,
+                only=only_keys,
+                stop_on_error=stop_on_error,
+            )
+    except ClassifiedError as exc:
+        fail_classified(exc, as_json=as_json)
     except Exception as exc:  # noqa: BLE001 - surface reconcile errors cleanly
         fail(f"reconcile failed: {exc}")
 

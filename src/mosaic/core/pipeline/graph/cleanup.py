@@ -88,6 +88,7 @@ from typing import TYPE_CHECKING, Final, Literal
 
 from mosaic.core.entry import Entry
 
+from ..dataset_lock import shared_dataset_lock
 from ..definitions.scope import definition_scope, scope_version_slugs
 from ..definitions.store import is_definition_slug
 from ..error_kind import ClassifiedError
@@ -646,6 +647,9 @@ def run_cleanup(
     definition scope of *ds*, nested in the caller's, with the digests that
     *request* pinned, and loads no definition.
 
+    The removals hold the dataset lock shared, so a cleanup beside a running
+    ``reconcile --apply`` is refused and returned ``failed``, naming the holder.
+
     A run whose removal raises is recorded as a lost entry and the cleanup goes
     on. The cancel token is read between runs. The cleanup runs again from its
     run-log: a run it removed is not removed twice, and a removal it began is
@@ -694,7 +698,12 @@ def run_cleanup(
         log.set_total(len(spec.approved))
         prior = read_prior_removals(base, spec.execution_id)
         try:
-            with definition_scope(ds, load=False, pins=request.definitions):
+            with (
+                shared_dataset_lock(
+                    base, purpose=f"{CLEANUP_KIND} {request.request_id}"
+                ),
+                definition_scope(ds, load=False, pins=request.definitions),
+            ):
                 outcome = _remove_approved(
                     ds,
                     request,

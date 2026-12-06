@@ -43,6 +43,7 @@ from mosaic import runlog
 from mosaic.version import installed_version
 
 from ._utils import new_execution_id
+from .dataset_lock import shared_dataset_lock
 from .gpu_lease import leased_card
 from .machine import current_machine
 from .markers import current_boot_id, current_pid_namespace
@@ -502,7 +503,12 @@ def job_context(
     step_id: str = "",
     parallel: ParallelSettings | None = None,
 ) -> Generator[JobContext]:
-    """Run a block as a tracked job attempt.
+    """Run a block as a tracked job attempt, holding the dataset lock shared.
+
+    A pass that renames run roots (``Dataset.reconcile(apply=True)``) holds the
+    dataset lock exclusive, so an attempt that starts beside one raises
+    :class:`~mosaic.core.pipeline.dataset_lock.DatasetLockHeld` before it records
+    anything, and a pass refuses to start beside an attempt.
 
     Parameters
     ----------
@@ -537,6 +543,39 @@ def job_context(
     often a notebook kernel that lives on, so no liveness rule could ever read
     the attempt as over.
     """
+    with shared_dataset_lock(ds.base_dir, purpose=f"{kind} {target}"):
+        with _tracked_attempt(
+            ds,
+            kind=kind,
+            target=target,
+            execution_id=execution_id,
+            owner=owner,
+            track=track,
+            progress_callback=progress_callback,
+            cancel_token=cancel_token,
+            total=total,
+            step_id=step_id,
+            parallel=parallel,
+        ) as ctx:
+            yield ctx
+
+
+@contextmanager
+def _tracked_attempt(
+    ds: "Dataset",
+    *,
+    kind: str,
+    target: str,
+    execution_id: str | None = None,
+    owner: str = "",
+    track: bool = True,
+    progress_callback: ProgressCallback | None = None,
+    cancel_token: CancelToken | None = None,
+    total: int = 0,
+    step_id: str = "",
+    parallel: ParallelSettings | None = None,
+) -> Generator[JobContext]:
+    """Run a block as a tracked job attempt, without the dataset lock."""
     execution_id = execution_id or new_execution_id()
 
     run_log: JsonlRunLog | None = None

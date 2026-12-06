@@ -188,6 +188,15 @@ _UNSUPPORTED: Final[frozenset[int]] = frozenset(
 )
 
 
+def lock_refusal_is_unsupported(error: OSError) -> bool:
+    """True when *error* says the filesystem will not lock, not that a holder has it.
+
+    One reading for every lock of the toolkit, so the index locks and the dataset
+    lock tell the two apart the same way.
+    """
+    return error.errno in _UNSUPPORTED and error.errno not in _CONTENDED
+
+
 class IndexLockUnsupported(RuntimeError):
     """This filesystem will not lock, so a dataset on it cannot be written safely.
 
@@ -439,14 +448,14 @@ def _acquire(fd: int, path: Path, timeout: float) -> None:
             _lock_exclusive_nb(fd)
             return
         except OSError as exc:
-            if exc.errno in _UNSUPPORTED and exc.errno not in _CONTENDED:
+            if lock_refusal_is_unsupported(exc):
                 # Fail now rather than at the deadline. Waiting cannot help --
                 # the mount refuses every attempt -- and the timeout message
                 # would name a competing writer that does not exist, sending a
                 # reader looking for a wedged process.
                 raise IndexLockUnsupported(
                     f"the filesystem holding {path} does not support locking "
-                    f"({errno.errorcode.get(exc.errno, exc.errno)}). mosaic "
+                    f"({errno.errorcode.get(exc.errno or 0, exc.errno)}). mosaic "
                     f"refuses to write an index unlocked: concurrent writers "
                     f"silently drop each other's rows. Move the dataset to a "
                     f"mount with working advisory locks."
@@ -483,10 +492,10 @@ def probe_lock_support(directory: Path) -> None:
         try:
             _lock_exclusive_nb(fd)
         except OSError as exc:
-            if exc.errno in _UNSUPPORTED and exc.errno not in _CONTENDED:
+            if lock_refusal_is_unsupported(exc):
                 raise IndexLockUnsupported(
                     f"the filesystem holding {directory} does not support "
-                    f"locking ({errno.errorcode.get(exc.errno, exc.errno)}). "
+                    f"locking ({errno.errorcode.get(exc.errno or 0, exc.errno)}). "
                     f"mosaic refuses to write an index unlocked: concurrent "
                     f"writers silently drop each other's rows."
                 ) from None

@@ -106,6 +106,9 @@ def remove_feature_run(
         retired: The digest of the retired recipe whose request wrote the run,
             ``""`` for a superseded run.
 
+    The caller holds the dataset lock (:func:`~mosaic.core.pipeline.dataset_lock.shared_dataset_lock`),
+    so no ``reconcile --apply`` remaps the run's rows or moves its root meanwhile.
+
     Returns:
         What was removed.
 

@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import importlib
 import shutil
+from pathlib import Path
+from types import SimpleNamespace
 
 import pandas as pd
 import pytest
@@ -19,9 +21,9 @@ from mosaic.core.pipeline.pipeline import CallbackStep, FeatureStep, Pipeline
 
 
 @pytest.fixture
-def fake_dataset():
-    """Minimal placeholder — clean() only passes it through to helpers we patch."""
-    return object()
+def fake_dataset(tmp_path: Path) -> SimpleNamespace:
+    """Minimal placeholder — clean() passes it to helpers we patch and locks its base_dir."""
+    return SimpleNamespace(base_dir=tmp_path / "dataset")
 
 
 def _make_run_dir(root, storage, rid):

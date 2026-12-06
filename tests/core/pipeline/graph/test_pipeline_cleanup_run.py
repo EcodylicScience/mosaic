@@ -11,6 +11,7 @@ from __future__ import annotations
 import importlib
 import os
 import socket
+import threading
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -19,8 +20,10 @@ import pytest
 from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline import feature_run_removal
 from mosaic.core.pipeline.cancel import cancel_request
+from mosaic.core.pipeline.dataset_lock import exclusive_dataset_lock
 from mosaic.core.pipeline.graph import (
     BoundRef,
+    CleanupOutcome,
     Recipe,
     Request,
     execute_step,
@@ -160,6 +163,30 @@ def test_cleanup_is_skipped_when_a_step_did_not_finish(dataset: Dataset) -> None
     status = request_status_wire(dataset.base_dir, request)
     assert status.cleanup is not None
     assert status.cleanup.status == "skipped"
+
+
+def test_a_cleanup_is_refused_while_a_pass_holds_the_dataset_lock(
+    dataset: Dataset,
+) -> None:
+    old = run_speed(dataset, 1)
+    request = _submit(dataset, speed_recipe_stepping(2))
+    _run_steps(dataset, request)
+    outcomes: list[CleanupOutcome] = []
+
+    def attempt() -> None:
+        outcomes.append(run_cleanup(dataset, request, token=CancelToken()))
+
+    with exclusive_dataset_lock(dataset.base_dir, purpose="reconcile"):
+        worker = threading.Thread(target=attempt)
+        worker.start()
+        worker.join()
+
+    [outcome] = outcomes
+    assert outcome.status == "failed"
+    assert "reconcile" in outcome.error
+    assert _exists(dataset, old)
+    assert run_cleanup(dataset, request, token=CancelToken()).status == "finished"
+    assert not _exists(dataset, old)
 
 
 def test_a_cancel_during_cleanup_stops_between_runs(

@@ -43,10 +43,13 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, Protocol
+from typing import TYPE_CHECKING, ClassVar, Literal, Protocol
+
+from mosaic.core.pipeline.error_kind import ClassifiedError
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
+    from mosaic.core.json_value import JsonValue
 
 __all__ = [
     "FindingAction",
@@ -57,6 +60,7 @@ __all__ = [
     "ReconcilePass",
     "ReconcileReport",
     "ReconcileState",
+    "ReconcileStopped",
     "UpstreamRemap",
     "Verdict",
     "backup_index",
@@ -140,6 +144,12 @@ class ReconcileState:
 
     remap: UpstreamRemap = field(default_factory=dict)
     blocked: set[tuple[ReconcileKey, str]] = field(default_factory=set)
+    pending: set[tuple[ReconcileKey, str]] = field(default_factory=set)
+    """Artifacts an interrupted move was recorded for, still named by their old id.
+
+    Their rows name an address whose directory has moved, so a reconciler leaves
+    them to the recorded move and reads no run under that id.
+    """
 
     def record_move(self, key: ReconcileKey, old_id: str, new_id: str) -> None:
         self.remap[(key, old_id)] = new_id
@@ -153,6 +163,9 @@ class ReconcileState:
 
     def is_blocked(self, key: ReconcileKey, old_id: str) -> bool:
         return (key, old_id) in self.blocked
+
+    def is_pending(self, key: ReconcileKey, old_id: str) -> bool:
+        return (key, old_id) in self.pending
 
 
 @dataclass(frozen=True, slots=True)
@@ -191,6 +204,50 @@ class ReconcilePass:
     errors: tuple[str, ...] = ()
 
 
+_UNCHANGED_ACTIONS: tuple[FindingAction, ...] = ("none", "reported")
+
+
+class ReconcileStopped(ClassifiedError):
+    """An apply with ``stop_on_error`` met an error and made no later change.
+
+    ``applied`` lists the findings that changed something before the stop, across
+    every kind, in the order they were applied.
+    """
+
+    error_kind: ClassVar = "conflict"
+
+    def __init__(
+        self, message: str, applied: tuple[ReconcileFinding, ...] = ()
+    ) -> None:
+        self.message = message
+        self.applied = applied
+        listing = (
+            "; ".join(
+                f"{finding.key} {finding.old_address} -> {finding.new_address} "
+                f"({finding.action})"
+                for finding in applied
+            )
+            or "none"
+        )
+        super().__init__(
+            f"reconcile stopped at: {message}. Applied before it: {listing}"
+        )
+
+    def error_detail(self) -> dict[str, JsonValue] | None:
+        return {
+            "error": self.message,
+            "applied": [
+                {
+                    "key": finding.key,
+                    "action": finding.action,
+                    "old_address": finding.old_address,
+                    "new_address": finding.new_address,
+                }
+                for finding in self.applied
+            ],
+        }
+
+
 class IdentityReconciler(Protocol):
     """The forward pass for one artifact kind.
 
@@ -204,7 +261,12 @@ class IdentityReconciler(Protocol):
     depends_on: tuple[ReconcileKey, ...]
 
     def reconcile(
-        self, state: ReconcileState, *, apply: bool, force: bool
+        self,
+        state: ReconcileState,
+        *,
+        apply: bool,
+        force: bool,
+        stop_on_error: bool = False,
     ) -> ReconcilePass:
         """Sweep this kind: read, recompute, classify, and (if apply/force) act.
 
@@ -214,7 +276,8 @@ class IdentityReconciler(Protocol):
         downstream of a blocked parent declines), and returns one finding per
         artifact. Must never raise on a single bad artifact -- catch it, record it
         in ``ReconcilePass.errors`` or as an ``unresolvable_pre_provenance``
-        finding, and continue.
+        finding, and continue. Under ``apply`` with *stop_on_error* the first error
+        recorded raises :class:`ReconcileStopped` instead, before any later change.
         """
         ...
 
@@ -372,7 +435,11 @@ class ReconcileReport:
 
 
 def run_reconcile(
-    reconcilers: list[IdentityReconciler], *, apply: bool, force: bool
+    reconcilers: list[IdentityReconciler],
+    *,
+    apply: bool,
+    force: bool,
+    stop_on_error: bool = False,
 ) -> ReconcileReport:
     """Drive the forward pass over *reconcilers*, bottom-up.
 
@@ -387,7 +454,13 @@ def run_reconcile(
     backups: list[Path] = []
     errors: list[str] = []
     for rec in _ordered(reconcilers):
-        result = rec.reconcile(state, apply=apply, force=force)
+        try:
+            result = rec.reconcile(
+                state, apply=apply, force=force, stop_on_error=stop_on_error
+            )
+        except ReconcileStopped as stopped:
+            earlier = tuple(f for f in findings if f.action not in _UNCHANGED_ACTIONS)
+            raise ReconcileStopped(stopped.message, earlier + stopped.applied) from None
         findings.extend(result.findings)
         backups.extend(result.backups)
         errors.extend(result.errors)
@@ -436,6 +509,8 @@ class PassBuilder:
     findings: list[ReconcileFinding] = field(default_factory=list)
     backups: list[Path] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    stop_on_error: bool = False
+    """Raise :class:`ReconcileStopped` at the first error instead of recording it on."""
 
     def add(self, finding: ReconcileFinding) -> None:
         self.findings.append(finding)
@@ -444,7 +519,13 @@ class PassBuilder:
         self.backups.append(path)
 
     def error(self, message: str) -> None:
+        """Record *message*, or raise :class:`ReconcileStopped` when stopping on it."""
         self.errors.append(message)
+        if self.stop_on_error:
+            raise ReconcileStopped(
+                message,
+                tuple(f for f in self.findings if f.action not in _UNCHANGED_ACTIONS),
+            )
 
     def build(self) -> ReconcilePass:
         return ReconcilePass(

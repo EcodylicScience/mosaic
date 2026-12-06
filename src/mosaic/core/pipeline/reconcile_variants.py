@@ -42,12 +42,18 @@ from mosaic.core.pipeline.labels_index import (
     read_labels_index,
 )
 from mosaic.core.pipeline.op_identity import op_run_id, parse_op_run_id
+from mosaic.core.pipeline.reconcile_moves import (
+    MoveRecord,
+    relocate_by_record,
+    resume_recorded_moves,
+)
 from mosaic.core.pipeline.reconcile import (
     PassBuilder,
     ReconcileFinding,
     ReconcileKey,
     ReconcilePass,
     ReconcileState,
+    ReconcileStopped,
     Verdict,
     backup_index,
     register_identity_reconciler,
@@ -196,13 +202,30 @@ class _VariantReconciler:
     # -- shared flow -------------------------------------------------------
 
     def reconcile(
-        self, state: ReconcileState, *, apply: bool, force: bool
+        self,
+        state: ReconcileState,
+        *,
+        apply: bool,
+        force: bool,
+        stop_on_error: bool = False,
     ) -> ReconcilePass:
         del force  # variants never delete; the destructive path is a later pass
-        builder = PassBuilder()
+        builder = PassBuilder(stop_on_error=stop_on_error and apply)
+        resume_recorded_moves(
+            self._ds,
+            self.key,
+            state,
+            builder,
+            apply=apply,
+            finish=self._finish_move,
+        )
         for site in self._sites():
+            if state.is_pending(self.key, site.run_id):
+                continue
             try:
                 self._process(site, state, builder, apply=apply)
+            except ReconcileStopped:
+                raise
             except Exception as exc:  # noqa: BLE001 - a bad variant must not abort the sweep
                 builder.error(f"{self.key}/{site.run_id}: {exc}")
         return builder.build()
@@ -314,36 +337,59 @@ class _VariantReconciler:
             return finding.with_action("marker_refreshed")
         if finding.verdict != "identity_shift_relocatable":
             return finding.with_action("reported")
-        return self._relocate(site, sidecar, finding, builder)
+        return self._relocate(site, finding, builder)
 
     def _relocate(
         self,
         site: _VariantSite,
-        sidecar: VariantSidecar,
         finding: ReconcileFinding,
         builder: PassBuilder,
     ) -> ReconcileFinding:
-        ds = self._ds
-        old_root = site.variant_root.resolve()
-        new_root = site.parent / finding.new_address
         builder.backed_up(backup_index(site.index_path))
-        # Directory move first, index rewrite second: an atomic index write renames
-        # a new inode over the path, so the row rewrite must be the only write held
-        # under the lock. The sidecar rides inside the moved directory; rewriting it
-        # refreshes the scheme marker to the current one.
-        _ = shutil.move(str(site.variant_root), str(new_root))
-        self._write_variant(site, finding.new_address, sidecar)
+        record = MoveRecord(
+            key=self.key,
+            old_address=site.run_id,
+            new_address=finding.new_address,
+            index_path=str(site.index_path),
+            old_root=str(site.variant_root.resolve()),
+            new_root=str(site.parent / finding.new_address),
+            variant_kind=site.kind,
+        )
+        return relocate_by_record(self._ds, record, finding, self._finish_move)
+
+    def _finish_move(self, record: MoveRecord) -> None:
+        """The steps of a relocation, each safe to repeat from its record.
+
+        Moves the variant directory unless it has moved, rewrites the sidecar it
+        carries with the current scheme, and remaps the index rows, which a repeat
+        finds already remapped and leaves.
+        """
+        ds = self._ds
+        old_root = Path(record.old_root)
+        new_root = Path(record.new_root)
+        if old_root.exists() and not new_root.exists():
+            _ = shutil.move(str(old_root), str(new_root))
+        sidecar = read_variant_sidecar(new_root / "params.json")
+        if sidecar is None:
+            raise ValueError(f"the sidecar of {new_root} is missing or unreadable")
+        moved = _VariantSite(
+            record.old_address,
+            new_root,
+            Path(record.index_path),
+            new_root.parent,
+            record.variant_kind,
+        )
+        self._write_variant(moved, record.new_address, sidecar)
 
         def _rewrite(stored: str) -> str:
             return relocated_cell(ds, stored, old_root, new_root)
 
-        _ = self._index(site.index_path).remap_run_id(
-            site.run_id,
-            finding.new_address,
+        _ = self._index(Path(record.index_path)).remap_run_id(
+            record.old_address,
+            record.new_address,
             path_rewrite=_rewrite,
             path_columns=self.path_columns,
         )
-        return finding.with_action("relocated")
 
 
 def _tracks_terms(sidecar: VariantSidecar) -> dict[str, object]:

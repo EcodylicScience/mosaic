@@ -24,6 +24,7 @@ import pandas as pd
 from mosaic.core.filter_bounds import TimeWindow, check_one_filter_per_boundary
 from mosaic.core.scope import Scope
 
+from .dataset_lock import shared_dataset_lock
 from .definitions.scope import definition_scope
 from .storage_names import derive_storage_name
 from .parquet_reader import ParquetFooterMemo
@@ -806,7 +807,19 @@ class Pipeline:
         -------
         pd.DataFrame
             Summary with columns ``[step, feature, run_id, status, n_files, size_mb, modified]``.
+
+        Raises
+        ------
+        DatasetLockHeld
+            A deleting run while ``reconcile --apply`` holds the dataset lock.
+            A dry run takes no lock.
         """
+        if dry_run:
+            return self._clean(dataset, dry_run=True)
+        with shared_dataset_lock(dataset.base_dir, purpose="pipeline clean"):
+            return self._clean(dataset, dry_run=False)
+
+    def _clean(self, dataset: Dataset, *, dry_run: bool) -> pd.DataFrame:
         import shutil
         from datetime import datetime, timezone
 
