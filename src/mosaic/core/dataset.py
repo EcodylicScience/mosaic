@@ -110,6 +110,7 @@ from .track_converter import (
     ensure_track_converters_registered,
     format_merges_per_sequence,
     get_track_converter,
+    REPEATED_FRAMES_REMEDY,
     merge_on_column_union,
     track_converter_origin,
 )
@@ -2445,13 +2446,6 @@ def shared_source_files(
     return shared
 
 
-_REPEATED_ROW_REMEDY: Final = (
-    "Files of one sequence that are each numbered from frame 0, such as one file "
-    "per clip, repeat their frames when merged. Number the frames across the "
-    "recording in the converter."
-)
-
-
 def _placed_conversion(
     df: pd.DataFrame,
     hints: EntryHints,
@@ -2485,7 +2479,7 @@ def _placed_conversion(
         refuse_repeated_rows(
             placed,
             f"the converted table of entry {entry_token(*entry)!r} ({source})",
-            remedy=_REPEATED_ROW_REMEDY,
+            remedy=REPEATED_FRAMES_REMEDY,
         )
     return placed
 
@@ -12313,11 +12307,14 @@ class Dataset:
                 return outcome
             dfs.append(df_std)
 
+        merged_entry = (text_cell(group), text_cell(sequence))
         try:
             merged_df = _placed_conversion(
-                merge_on_column_union(dfs),
+                merge_on_column_union(
+                    dfs, source=f"entry {entry_token(*merged_entry)!r}"
+                ),
                 hints,
-                (text_cell(group), text_cell(sequence)),
+                merged_entry,
                 f"{group}/{sequence} (merged)",
                 job.division,
             )

@@ -40,6 +40,7 @@ from mosaic.core.track_converter import (
     format_correction_format,
     format_merges_per_sequence,
     get_track_converter,
+    merge_on_column_union,
     register_track_converter,
 )
 from mosaic.core.track_library.calms21 import Calms21Converter, Calms21Params
@@ -1306,18 +1307,20 @@ def test_a_table_already_on_the_recording_axis_is_refused() -> None:
     )["frame"].tolist() == [0, 49]
 
 
-def _trex_clips(tmp_path: Path, *, second_start: int) -> Dataset:
+def _trex_clips(
+    tmp_path: Path, *, second_start: int, first_start: int = 0, step: int = 1
+) -> Dataset:
     """One trial's TRex export of fish 0 in two clip directories, as one entry."""
     from mosaic.core.dataset import new_dataset_manifest
 
     manifest = new_dataset_manifest(name="clips", base_dir=tmp_path / "ds")
     dataset = Dataset(manifest_path=manifest).load(ensure_roots=True)
     raw = dataset.get_root("tracks_raw")
-    for clip, start in (("clipA", 0), ("clipB", second_start)):
+    for clip, start in (("clipA", first_start), ("clipB", second_start)):
         write_trex_npz(
             raw / clip / "trial_fish0.npz",
             n=6,
-            columns={"frame": np.arange(start, start + 6, dtype=np.int64)},
+            columns={"frame": start + step * np.arange(6, dtype=np.int64)},
         )
     _ = dataset.index_tracks_raw(
         [raw / "clipA", raw / "clipB"], patterns="*.npz", src_format="trex_npz"
@@ -1336,14 +1339,14 @@ def _failures(dataset: Dataset, source_format: str | None = None) -> list[str]:
 
 
 def test_merged_clips_each_numbered_from_zero_are_refused(tmp_path: Path) -> None:
-    """Two clips numbered from frame 0 repeat every (frame, id) pair they share."""
+    """Two clips numbered from frame 0 cover the same frames of one individual."""
     dataset = _trex_clips(tmp_path, second_start=0)
 
     heard = _failures(dataset)
 
     assert len(heard) == 1
     assert "'trial'" in heard[0]
-    assert "frame 0 of id 0 appears in more than one row" in heard[0]
+    assert "id 0 covers frames 0 to 5 in one file and frames 0 to 5" in heard[0]
     assert dataset.list_entries() == []
 
 
@@ -1352,6 +1355,58 @@ def test_merged_clips_numbered_across_the_recording_convert(tmp_path: Path) -> N
 
     assert _failures(dataset) == []
     assert len(dataset.load_tracks(group="", sequence="trial")) == 12
+
+
+def test_merged_clips_numbered_across_the_recording_convert_in_either_path_order(
+    tmp_path: Path,
+) -> None:
+    """The later part of the recording sits in the clip that sorts first."""
+    dataset = _trex_clips(tmp_path, first_start=6, second_start=0)
+
+    assert _failures(dataset) == []
+    assert len(dataset.load_tracks(group="", sequence="trial")) == 12
+
+
+def test_merged_clips_whose_frames_interleave_are_refused(tmp_path: Path) -> None:
+    """Frames 0, 2, 4 and 1, 3, 5 share no row, yet both clips start at the origin."""
+    dataset = _trex_clips(tmp_path, first_start=0, second_start=1, step=2)
+
+    heard = _failures(dataset)
+
+    assert len(heard) == 1
+    assert "'trial'" in heard[0]
+    assert "id 0 covers frames 0 to 10 in one file and frames 1 to 11" in heard[0]
+    assert "numbered from frame 0" in heard[0]
+    assert dataset.list_entries() == []
+
+
+def test_merging_files_whose_frame_ranges_touch_but_do_not_overlap_keeps_them() -> None:
+    first = pd.DataFrame({"frame": [0, 1, 2], "id": [0, 0, 0]})
+    second = pd.DataFrame({"frame": [3, 4], "id": [0, 0]})
+
+    merged = merge_on_column_union([second, first])
+
+    assert merged["frame"].tolist() == [3, 4, 0, 1, 2]
+
+
+def test_merging_files_of_different_individuals_ignores_their_frame_ranges() -> None:
+    first = pd.DataFrame({"frame": [0, 1, 2], "id": [0, 0, 0]})
+    second = pd.DataFrame({"frame": [0, 1, 2], "id": [1, 1, 1]})
+
+    assert len(merge_on_column_union([first, second])) == 6
+
+
+def test_merging_files_with_overlapping_ranges_of_an_individual_names_the_source() -> (
+    None
+):
+    first = pd.DataFrame({"frame": [0, 2, 4], "id": [7, 7, 7]})
+    second = pd.DataFrame({"frame": [1, 3, 5], "id": [7, 7, 7]})
+
+    with pytest.raises(
+        ValueError,
+        match=r"^trial: id 7 covers frames 0 to 4 in one file and frames 1 to 5 in another",
+    ):
+        _ = merge_on_column_union([first, second], source="trial")
 
 
 class _RowsFromCsv(TrackConverter[TrackConvertParams]):

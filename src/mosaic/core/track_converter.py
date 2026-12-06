@@ -40,7 +40,7 @@ from __future__ import annotations
 import math
 import re
 import threading
-from collections.abc import Sequence
+from collections.abc import Hashable, Sequence
 from dataclasses import dataclass, field
 from importlib import import_module
 from importlib.metadata import EntryPoint
@@ -70,6 +70,7 @@ __all__ = [
     "TRACK_CONVERTER_GROUP",
     "EntryHints",
     "FrameRateUnknownError",
+    "REPEATED_FRAMES_REMEDY",
     "InstalledConverterState",
     "KeepEmptyFrames",
     "TimedTrackConvertParams",
@@ -89,6 +90,13 @@ __all__ = [
 
 TRACK_CONVERTER_GROUP: Final = "mosaic.track_converters"
 """The entry point group in which an installed package declares track converters."""
+
+REPEATED_FRAMES_REMEDY: Final = (
+    "Files of one sequence that are each numbered from frame 0, such as one file "
+    "per clip, repeat their frames when merged. Number the frames across the "
+    "recording in the converter."
+)
+"""What a refusal of a merged table says to change."""
 
 _INSTALLED_NAME: Final = re.compile(r"[a-z0-9]+(_[a-z0-9]+)*__[a-z0-9_]+")
 """An installed ``src_format``: a namespace and a name joined by ``__``."""
@@ -862,7 +870,9 @@ def _registered_class(src_format: str) -> type[TrackConverter[Any]] | None:
     return TRACK_CONVERTERS.get(src_format)
 
 
-def merge_on_column_union(frames: Sequence[pd.DataFrame]) -> pd.DataFrame:
+def merge_on_column_union(
+    frames: Sequence[pd.DataFrame], *, source: str = "the merged files"
+) -> pd.DataFrame:
     """Concatenate the several files of one sequence, aligned on every column.
 
     What ``merges_per_sequence`` means, as an operation. The files are one per
@@ -871,9 +881,12 @@ def merge_on_column_union(frames: Sequence[pd.DataFrame]) -> pd.DataFrame:
     one and absent for another survives as NaN rather than dropping for the
     whole sequence.
 
-    It does not read ``frame`` or ``id``. Files that are clips of one sequence,
-    each numbered from frame 0, merge into a table in which one frame number
-    names a moment in each clip. No check refuses that table.
+    Files that are clips of one sequence, each numbered from frame 0, would merge
+    into a table in which one frame number names a moment in each clip, so the
+    merge refuses an ``id`` whose frame range in two files overlaps. It compares
+    ranges, not the order of the files, which is the order of their paths. An
+    individual whose ranges in two restarted clips happen to be disjoint passes.
+    A file without a ``frame`` or an ``id`` column takes no part in the check.
 
     Two callers reach it: ``convert_all_tracks``, for files a user uploaded, and
     the TRex bridge, for files the tracker has just written. They had a copy
@@ -882,7 +895,16 @@ def merge_on_column_union(frames: Sequence[pd.DataFrame]) -> pd.DataFrame:
     Reindexing rather than assigning the absent columns in, as both copies did:
     that assignment mutated the frames the converter had just returned, so a
     caller holding one saw columns it never produced appear in it.
+
+    Args:
+        frames: The converted file of each part of the sequence.
+        source: The sequence, which a refusal names.
+
+    Raises:
+        ValueError: If an ``id`` has overlapping frame ranges in two files. The
+            message names *source*, the id and both ranges.
     """
+    _refuse_overlapping_ranges(frames, source)
     seen: set[str] = set()
     for frame in frames:
         seen.update(map(str, frame.columns))
@@ -891,3 +913,31 @@ def merge_on_column_union(frames: Sequence[pd.DataFrame]) -> pd.DataFrame:
         [frame.reindex(columns=all_columns) for frame in frames],
         ignore_index=True,
     )
+
+
+def _refuse_overlapping_ranges(frames: Sequence[pd.DataFrame], source: str) -> None:
+    """Refuse *frames* when one id covers overlapping frame ranges in two of them."""
+    spans: dict[Hashable, list[tuple[float, float]]] = {}
+    for frame in frames:
+        if "frame" not in frame.columns or "id" not in frame.columns:
+            continue
+        extent = frame.groupby("id")["frame"].agg(["min", "max"]).dropna()
+        for identity, low, high in zip(
+            extent.index.tolist(),
+            extent["min"].tolist(),
+            extent["max"].tolist(),
+            strict=True,
+        ):
+            spans.setdefault(identity, []).append((low, high))
+    for identity in sorted(spans, key=str):
+        ordered = sorted(spans[identity])
+        reach = ordered[0]
+        for span in ordered[1:]:
+            if span[0] <= reach[1]:
+                msg = (
+                    f"{source}: id {identity} covers frames {reach[0]:g} to "
+                    f"{reach[1]:g} in one file and frames {span[0]:g} to "
+                    f"{span[1]:g} in another. {REPEATED_FRAMES_REMEDY}"
+                )
+                raise ValueError(msg)
+            reach = span if span[1] > reach[1] else reach

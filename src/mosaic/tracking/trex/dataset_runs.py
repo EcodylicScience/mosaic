@@ -50,6 +50,7 @@ from typing import TYPE_CHECKING, Final
 import pandas as pd
 from pydantic import TypeAdapter
 
+from mosaic.core.entry import entry_token
 from mosaic.core.helpers import make_entry_key
 from mosaic.core.pipeline._utils import hash_params
 from mosaic.core.track_library.trex import is_per_individual_export
@@ -411,7 +412,7 @@ def bridge_npz_to_tracks(
 
     return publish_tracks_table(
         ds,
-        merge_on_column_union(frames),
+        merge_on_column_union(frames, source=f"entry {entry_token(group, sequence)!r}"),
         kind=TREX_KIND,
         group=group,
         sequence=sequence,

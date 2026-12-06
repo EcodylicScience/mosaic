@@ -32,8 +32,8 @@ different hard case, and together they are the fastest way in.
    fails to convert is reported as a failed entry, and the file's other sequences still
    convert. For several files making one sequence, set `merges_per_sequence = True` and
    override `sequence_from_stem`. The two are mutually exclusive. Merged files must
-   number their frames across the sequence, because a repeated (frame, id) row fails the
-   entry.
+   number their frames across the sequence, because a repeated (frame, id) row, or an id
+   whose frame ranges overlap in two of the files, fails the entry.
 2. **Does your tracker measure something `mosaic_v1` forbids?** Velocity, speed,
    heading and the weighted centroid belong to features. If your tracker genuinely
    measures one, declare a schema that `extends="mosaic_v1"` and `allows` exactly

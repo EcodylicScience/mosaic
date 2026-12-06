@@ -262,7 +262,9 @@ extraction, and mosaic's side of the external Ultralytics and POLO environments.
   `tests/tracking/common/test_moved_first_frame_reuse.py`). `media_frames` and
   `frame_axis_verdict` stay local to the sequence. The tracker bridge does not check
   repeated `(frame, id)` pairs. The convert sites refuse them (`_placed_conversion` in
-  `core/dataset.py`), and so does the inference bridge.
+  `core/dataset.py`), and so does the inference bridge. `merge_on_column_union`
+  (`core/track_converter.py`) also refuses an id whose frame ranges overlap in two
+  merged files.
 - No tool joins clips. A `one-file` tool is handed the `export-joined` file
   (`core/pipeline/joined_export.py`) through `resolve_tool_inputs`, after
   `refuse_unjoinable` (`common/scope.py`) has refused clips that cannot be one video. A
