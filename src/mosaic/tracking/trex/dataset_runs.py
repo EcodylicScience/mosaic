@@ -6,7 +6,8 @@ mirroring :func:`mosaic.tracking.extract_frames`:
 
 * it resolves input videos through ``Dataset.resolve_media_scope``, routing
   each entry by its transcode verdict (an analysis-required entry tracks its
-  constant-rate analysis derivative, not the defective original);
+  constant-rate analysis derivative, not the defective original, and an entry
+  that requires one and has none fails alone);
 * computes a content-addressed ``run_id = "trex-<hash(settings)>"`` and writes
   run-addressed artifacts under ``<trex_root>/<run_id>/<group>__<seq>/``;
 * records the attempt in its JSONL run-log (``kind="trex"``, under
@@ -91,7 +92,7 @@ from mosaic.tracking.common.index import (
     tracker_index_path,
 )
 from mosaic.tracking.common.mint import mint_tracker_run, tracker_run_root
-from mosaic.tracking.common.scope import TrackerWorkItem, build_work_items
+from mosaic.tracking.common.scope import TrackerWorkItem, resolve_work_items
 from mosaic.tracking.common.tool_input import resolve_tool_inputs
 from mosaic.tracking.trex.conversion_cache import (
     CONVERSION_STEM,
@@ -868,8 +869,9 @@ def run_trex(
     # Route each scoped entry through the transcode verdict: a clean entry
     # resolves to its original, an analysis-required entry to its constant-rate
     # analysis derivative (so tracks are in the same frame space as the rest of
-    # the pipeline), and a required-but-unlinked entry raises MediaProbeError
-    # here, before any TREx subprocess opens a known-defective original.
+    # the pipeline), and a required-but-unlinked entry fails alone with its
+    # MediaProbeError, before any TREx subprocess opens a known-defective
+    # original.
     #
     # TREx decodes the files itself, so it is given the routed path, or the join
     # of the routed clips. The routed facts are read too, to build the entry's
@@ -879,9 +881,10 @@ def run_trex(
     # instead, and the routed facts time the table when it is mapped back to the
     # entry.
     scope_entries = scope.op_entries if scope is not None else None
-    media_scope = ds.resolve_media_scope(scope_entries)
     # Before the mint, so a run refused for its media records no variant.
-    work_items = build_work_items(ds, media_scope, kind=TREX_KIND, media=params.media)
+    work_items = resolve_work_items(
+        ds, scope_entries, kind=TREX_KIND, media=params.media
+    )
 
     # Settings that define the tracking result -> the content hash.
     settings = trex_settings(
@@ -908,7 +911,7 @@ def run_trex(
     # run root's name and every convert marker's `params_hash` cannot disagree.
     convert_settings = phase_settings(settings, "convert")
 
-    if not media_scope:
+    if not (work_items.items or work_items.failures):
         print("[run_trex] No media entries match the given scope.", file=sys.stderr)
         return minted.run_id
 

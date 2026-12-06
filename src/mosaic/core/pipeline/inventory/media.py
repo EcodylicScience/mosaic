@@ -38,6 +38,7 @@ from mosaic.core.media.facts_columns import (
     derivative_path_for_target,
     media_row_uuid,
     read_link_cell,
+    transcode_reasons,
     transcode_required,
 )
 from mosaic.core.pipeline.composition import composition_drift
@@ -73,6 +74,10 @@ __all__ = [
     "media_derivative_record",
     "media_variant_records",
 ]
+
+
+UNRECORDED_REASON = "unrecorded"
+"""The reason counted for a row that needs a transcode and records none."""
 
 
 def _media_index_path(ds: Dataset, reader: IndexReader) -> Path | None:
@@ -120,6 +125,12 @@ def media_derivative_record(
     row needing a transcode wants ``mosaic run --kind transcode``, and a row with
     no reconstructable measurement wants ``mosaic reprobe-media``. Collapsing
     them would tell a user their corpus is short without saying what to do.
+
+    The rows that need a transcode are also counted by the reason their media
+    index row records, under ``needs_transcode:<reason>``. A row indexed before
+    reasons were recorded counts under ``needs_transcode:unrecorded``, and
+    ``mosaic reprobe-media --apply`` fills it. A row with several reasons counts
+    under each.
     """
     index_path = _media_index_path(ds, reader)
     if index_path is None:
@@ -131,6 +142,7 @@ def media_derivative_record(
     covered: set[str] = set()
     target_keys: set[str] = set()
     needs_transcode: set[str] = set()
+    needs_transcode_by_reason: dict[str, set[str]] = {}
     needs_probe: set[str] = set()
     wanted = scope.selector.entry_pairs
 
@@ -162,6 +174,8 @@ def media_derivative_record(
                 covered.add(key)
             else:
                 needs_transcode.add(key)
+                for reason in transcode_reasons(row, target) or (UNRECORDED_REASON,):
+                    needs_transcode_by_reason.setdefault(reason, set()).add(key)
             continue
 
         if read_link_cell(row, "media_facts"):
@@ -188,6 +202,10 @@ def media_derivative_record(
         extra={
             "needs_transcode": frozenset(needs_transcode),
             "needs_probe": frozenset(needs_probe),
+            **{
+                f"needs_transcode:{reason}": frozenset(keys)
+                for reason, keys in sorted(needs_transcode_by_reason.items())
+            },
         },
     )
 

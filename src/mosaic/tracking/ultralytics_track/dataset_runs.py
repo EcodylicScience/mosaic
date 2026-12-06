@@ -66,7 +66,7 @@ from mosaic.tracking.common.index import (
     tracker_index_path,
 )
 from mosaic.tracking.common.mint import mint_tracker_run, tracker_run_root
-from mosaic.tracking.common.scope import build_work_items
+from mosaic.tracking.common.scope import resolve_work_items
 from mosaic.tracking.common.tool_input import entry_runner_sources
 from mosaic.tracking.common.ultralytics_env import (
     progress_activity,
@@ -408,10 +408,9 @@ def run_ultralytics(
         params, model_id=resolved_model.model_id, tracker_config=tracker_config
     )
     scope_entries = scope.op_entries if scope is not None else None
-    media_scope = ds.resolve_media_scope(scope_entries)
     # Before the mint, so a run refused for its media records no variant.
-    work_items = build_work_items(
-        ds, media_scope, kind=ULTRALYTICS_KIND, media=params.media
+    work_items = resolve_work_items(
+        ds, scope_entries, kind=ULTRALYTICS_KIND, media=params.media
     )
     minted = mint_tracker_run(
         ds,
@@ -428,7 +427,7 @@ def run_ultralytics(
             **observed_model_source(resolved_model),
         },
     )
-    if not media_scope:
+    if not (work_items.items or work_items.failures):
         print(
             "[run_ultralytics] No media entries match the given scope.",
             file=sys.stderr,

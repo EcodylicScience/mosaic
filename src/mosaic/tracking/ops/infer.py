@@ -90,8 +90,10 @@ from mosaic.tracking.common.detection_params import (
 from mosaic.tracking.common.params import DEVICE_INDEX_NOTE
 from mosaic.tracking.common.scope import (
     never_handed_refusal,
+    record_unresolved,
     refuse_unjoinable,
     run_entries,
+    unrouted_failures,
 )
 from mosaic.tracking.common.tool_input import (
     StoreExportMissingError,
@@ -112,6 +114,7 @@ from mosaic.core.pipeline.writers import write_parquet_atomic
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset, ResolvedScopeEntry
+    from mosaic.core.entry import Entry
     from mosaic.core.pipeline._utils import ResolvedScope
 
 
@@ -755,8 +758,9 @@ def _inference_entry(
         )
     else:
         # The runner reads the files itself, gated here because it cannot call
-        # the gate. A required-but-unlinked entry already raised in
-        # resolve_media_scope, before any defective original was opened.
+        # the gate. resolve_media_scope left a required-but-unlinked entry out
+        # of the scope and recorded it as failed, before any defective original
+        # was opened.
         files = entry_runner_sources(
             ds,
             group,
@@ -859,17 +863,21 @@ def _run_inference_op(
     ctx.set_run_id(run_id)
 
     scope_entries = scope.op_entries if scope is not None else None
-    media_scope = ds.resolve_media_scope(scope_entries)
-    if not media_scope:
+    unrouted: dict[Entry, MediaProbeError] = {}
+    media_scope = ds.resolve_media_scope(scope_entries, errors=unrouted)
+    if not (media_scope or unrouted):
         print(f"[{kind}] No media entries match the given scope.")
         return run_id
 
     work: list[_InferenceEntry] = []
-    # Entries whose variant could not be read, by key, and those whose sequence
-    # could not be placed on its recording's frame axis. Each is recorded as
-    # failed here, and counts as attempted and lost below.
+    # Entries whose variant could not be read, by key, and those whose media
+    # could not be routed or whose sequence could not be placed on its recording's
+    # frame axis. Each is recorded as failed here, and counts as attempted and
+    # lost below.
     unread: dict[str, ResolvedScopeEntry] = {}
-    unplaced: set[str] = set()
+    unrouted_entries = unrouted_failures(ds, unrouted)
+    record_unresolved(ctx, unrouted_entries)
+    unplaced = {failure.key for failure in unrouted_entries}
     # Entries whose join or store export cannot be read. They fail the run
     # together, before any model runs.
     unbuilt: list[JoinedExportMissingError | StoreExportMissingError] = []

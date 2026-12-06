@@ -10104,6 +10104,24 @@ class Dataset:
             for block in self._scoped_media_rows(self._load_media_index(), None)
         )
 
+    def media_scope_names(self, entries: Iterable[Entry]) -> dict[Entry, Entry]:
+        """Return the ``(group, sequence)`` that a media scope names each of *entries* by.
+
+        Each key is an entry as indexed, and its value is the pair that
+        :meth:`resolve_media_scope` reports for it. The two differ only for a
+        nameless entry (:func:`~mosaic.core.helpers.is_nameless_entry`), which a
+        scope labels by its first original file's stem. Nothing is routed, so
+        the name of an entry whose media cannot be read is found too. An entry
+        that the originals index does not list is left out.
+
+        Raises:
+            FileNotFoundError: If the originals index does not exist.
+        """
+        return {
+            block.entry: (block.group, block.sequence_label)
+            for block in self._scoped_media_rows(self._load_media_index(), entries)
+        }
+
     def _scoped_media_rows(
         self, df: "pd.DataFrame", entries: Iterable[Entry] | None
     ) -> list[_ScopedMediaRows]:

@@ -67,6 +67,19 @@ FLAT_FACTS_COLUMNS: list[str] = [
 FACTS_JSON_COLUMN = "media_facts"
 FACTS_COLUMNS: list[str] = [*FLAT_FACTS_COLUMNS, FACTS_JSON_COLUMN]
 
+TRANSCODE_REASON_COLUMNS: list[str] = [
+    "analysis_transcode_reasons",
+    "stream_transcode_reasons",
+]
+"""The media index's why of each transcode verdict.
+
+Each holds the sorted reasons of ``Verdict.analysis_reasons`` or
+``Verdict.stream_reasons``, comma separated, and is empty when the verdict has
+none. A row indexed before the columns existed holds empty cells beside a
+verdict that has reasons, which reads as not recorded. A media variant row does
+not carry them.
+"""
+
 MEDIA_INDEX_COLUMNS: list[str] = [
     "name",
     "group",
@@ -91,6 +104,7 @@ MEDIA_INDEX_COLUMNS: list[str] = [
     "codec",
     "media_type",
     *FACTS_COLUMNS,
+    *TRANSCODE_REASON_COLUMNS,
     "video_order",
     # How this row learned its (group, sequence) -- see AssignmentSource. Not a
     # measured fact and never hashed: it says how much to trust the identity the
@@ -166,6 +180,11 @@ _VERDICT_COLUMN_BY_TARGET: dict[Target, str] = {
     "playback": "stream_transcode",
 }
 
+_REASONS_COLUMN_BY_TARGET: dict[Target, str] = {
+    "analysis": "analysis_transcode_reasons",
+    "playback": "stream_transcode_reasons",
+}
+
 TRANSCODE_REQUIRED = "required"
 """The verdict value meaning this row cannot be read without a derivative."""
 
@@ -181,6 +200,21 @@ def derivative_column_for_target(target: Target) -> str:
 def verdict_column_for_target(target: Target) -> str:
     """Return the media-index verdict column a *target* routes on."""
     return _VERDICT_COLUMN_BY_TARGET[target]
+
+
+def reasons_column_for_target(target: Target) -> str:
+    """Return the media-index column that records why a *target*'s verdict is set."""
+    return _REASONS_COLUMN_BY_TARGET[target]
+
+
+def transcode_reasons(row: Mapping[str, object], target: Target) -> tuple[str, ...]:
+    """The reasons that a row records for its *target* verdict, sorted.
+
+    Empty when the row records none: a row indexed before the reasons were
+    recorded, or a verdict without a reason.
+    """
+    cell = read_link_cell(row, reasons_column_for_target(target))
+    return tuple(reason for reason in cell.split(",") if reason)
 
 
 def transcode_required(row: Mapping[str, object], target: Target) -> bool:
@@ -348,6 +382,8 @@ class MediaFactsRow(TypedDict):
     recipe_hash: str
     encoder: str
     media_facts: str
+    analysis_transcode_reasons: str
+    stream_transcode_reasons: str
 
 
 class ProbeMetadata(MediaFactsRow):
@@ -374,6 +410,8 @@ def facts_to_row(facts: MediaFacts, verdict: Verdict) -> MediaFactsRow:
         "recipe_hash": "",
         "encoder": "",
         "media_facts": json.dumps(dataclasses.asdict(facts)),
+        "analysis_transcode_reasons": ",".join(sorted(verdict.analysis_reasons)),
+        "stream_transcode_reasons": ",".join(sorted(verdict.stream_reasons)),
     }
 
 

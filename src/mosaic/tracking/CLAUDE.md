@@ -57,6 +57,12 @@ extraction, and mosaic's side of the external Ultralytics and POLO environments.
   and fails by name on a half-wired tracker: registered op, shared params contract,
   `media` parameter, reconcilable index, golden identity, shared model resolver,
   declared decoder.
+- A tracker resolves its scope through `resolve_work_items` (`common/scope.py`), and an
+  `infer-*` op resolves it with `resolve_media_scope(errors=...)` and
+  `unrouted_failures`. An entry whose media cannot be routed (it requires an analysis
+  transcode and has no derivative) fails alone as a lost entry
+  (`tests/tracking/common/test_unrouted_entries.py`). Frame extraction is not a tracker
+  and keeps the refusal before it samples.
 - Set `output_schema` on the row. Its default is `trex_v1`, the legacy centimeter
   schema, and `test_tracker_conformance.py` does not check it.
 - Every tracker and inference op publishes through `publish_tracks_table`

@@ -26,8 +26,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, TypeVar
 
-from mosaic_media import MediaProbeError
-
 from mosaic.core.pipeline.entry_claim import (
     discard_if_empty,
     open_entry,
@@ -35,10 +33,6 @@ from mosaic.core.pipeline.entry_claim import (
 )
 from mosaic.core.pipeline.index_csv import IndexCSV
 from mosaic.core.pipeline.job import Cancelled, CancelToken, JobContext, job_context
-from mosaic.core.pipeline.preprocess_index import (
-    MediaVariantDriftedError,
-    MediaVariantMissingError,
-)
 from mosaic.core.pipeline.run import AllEntriesFailed
 from mosaic.core.pipeline.subprocess_util import ProcessCancelled
 from mosaic.core.pipeline.tracks_index import recorded_first_frames
@@ -47,9 +41,9 @@ from mosaic.tracking.common.index import TrackerRunRowBase
 from mosaic.tracking.common.mint import MintedRun
 from mosaic.tracking.common.scope import (
     TrackerWorkItem,
-    UnresolvedEntry,
     WorkItems,
     never_handed_refusal,
+    record_unresolved,
 )
 
 if TYPE_CHECKING:
@@ -112,10 +106,11 @@ def run_tracker(
             returned. Minted by the caller, because an unresolvable model must
             abort before any of it is written.
         work_items: The return value of
-            :func:`~mosaic.tracking.common.scope.build_work_items`: one item per
-            entry, and the entries whose media variant could not be read or
-            whose sequence could not be placed. Each of those is recorded as a
-            failed entry before the first item runs, and counts as lost.
+            :func:`~mosaic.tracking.common.scope.resolve_work_items`: one item
+            per entry, and the entries whose media could not be routed, whose
+            media variant could not be read, or whose sequence could not be
+            placed. Each of those is recorded as a failed entry before the first
+            item runs, and counts as lost.
         index: This tracker's run index, already ensured.
         run_entry: The tool-specific work for one entry, returning the row
             that records it -- or ``None`` for an entry worth no row. ``None`` is
@@ -155,7 +150,7 @@ def run_tracker(
     with managed as job:
         job.set_run_id(minted.run_id)
         job.set_total(len(items))
-        _record_unresolved(job, work_items.failures)
+        record_unresolved(job, work_items.failures)
         placed = recorded_first_frames(ds, minted.tracks_variant)
 
         try:
@@ -293,7 +288,7 @@ def run_tracker(
     unplaced = len(failures) - unread
     unresolved = f", {unread} without a readable media variant" if unread else ""
     unplaceable = (
-        f", {unplaced} not placed on the recording's frame axis" if unplaced else ""
+        f", {unplaced} whose media could not be routed or placed" if unplaced else ""
     )
     print(
         f"[{kind}] completed run_id={minted.run_id} "
@@ -301,20 +296,3 @@ def run_tracker(
         f"{unplaceable}) -> {minted.run_root}"
     )
     return minted.run_id
-
-
-def _record_unresolved(job: JobContext, failures: tuple[UnresolvedEntry, ...]) -> None:
-    """Record each entry that the tool could not be handed as failed.
-
-    Each error is raised again inside a handler, because ``entry_failed`` records
-    the traceback of the exception being handled.
-    """
-    for failure in failures:
-        try:
-            raise failure.error
-        except (
-            MediaVariantMissingError,
-            MediaVariantDriftedError,
-            MediaProbeError,
-        ) as exc:
-            job.entry_failed(failure.key, exc)

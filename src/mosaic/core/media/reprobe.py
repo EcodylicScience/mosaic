@@ -64,11 +64,15 @@ from .facts_columns import (
     media_row_key,
     read_link_cell,
     row_facts_or_none,
+    transcode_reasons,
+    verdict_column_for_target,
 )
 from .probe_row import probe_video_metadata
 from .store_division import StoreWindow
 
 if TYPE_CHECKING:
+    from mosaic_media.transcode import Target
+
     from .imgstore_io import StoreProbe
 
 # The six cells a fresh probe always leaves empty because they record a
@@ -344,6 +348,21 @@ def _facts_cell_is_stale(row: Mapping[str, object]) -> bool:
     return row_facts_or_none(row) is None
 
 
+def _reasons_unrecorded(row: Mapping[str, object]) -> bool:
+    """True when the row holds a transcode verdict and not the reasons for it.
+
+    A row indexed before the reason columns existed reads this way. A fresh probe
+    fills the reasons, and a verdict always has at least one, so the row reads as
+    recorded after one patch.
+    """
+    targets: tuple[Target, ...] = ("analysis", "playback")
+    return any(
+        read_link_cell(row, verdict_column_for_target(target))
+        and not transcode_reasons(row, target)
+        for target in targets
+    )
+
+
 def _needs_patch(row: Mapping[str, object], change: IdentityChange) -> bool:
     """True when this row's line would not be written back identically.
 
@@ -362,8 +381,12 @@ def _needs_patch(row: Mapping[str, object], change: IdentityChange) -> bool:
     :func:`_facts_cell_is_stale` is the only detector. Checked ahead of the
     ``"unchanged"`` return, which would otherwise treat the row as settled and
     skip it.
+
+    A verdict without its reasons needs a write for the same reason: the
+    measurement is unchanged and the cells that record why are blank
+    (:func:`_reasons_unrecorded`).
     """
-    if _derivable_cells(row) or _facts_cell_is_stale(row):
+    if _derivable_cells(row) or _facts_cell_is_stale(row) or _reasons_unrecorded(row):
         return True
     if change == "unchanged":
         return False

@@ -44,7 +44,7 @@ reader needs one rate.
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -74,6 +74,7 @@ if TYPE_CHECKING:
 
     from mosaic.core.dataset import Dataset, ResolvedScopeEntry
     from mosaic.core.entry import Entry
+    from mosaic.core.pipeline.job import JobContext
 
 __all__ = [
     "JoinedSourceMismatchError",
@@ -81,8 +82,12 @@ __all__ = [
     "UnresolvedEntry",
     "WorkItems",
     "build_work_items",
+    "never_handed_refusal",
+    "record_unresolved",
     "refuse_unjoinable",
+    "resolve_work_items",
     "run_entries",
+    "unrouted_failures",
 ]
 
 
@@ -305,8 +310,9 @@ class TrackerWorkItem:
 class UnresolvedEntry:
     """An entry that a tool cannot be handed, and why.
 
-    Either its media variant could not be read, or its sequence could not be
-    placed on its recording's frame axis.
+    Its media could not be routed to a file that the tool reads, its media
+    variant could not be read, or its sequence could not be placed on its
+    recording's frame axis.
 
     Attributes:
         group: The entry's group.
@@ -314,8 +320,8 @@ class UnresolvedEntry:
         run_entry: The entry as a run's scope names it, by its indexed key. It
             differs from *group* and *sequence* for a nameless entry, which a
             scope labels by its first file's stem.
-        error: The error that resolving the variant, or placing the sequence,
-            raised.
+        error: The error that routing the media, resolving the variant, or
+            placing the sequence raised.
     """
 
     group: str
@@ -337,9 +343,9 @@ class UnresolvedEntry:
 def never_handed_refusal(kind: str, run_id: str, lost: Iterable[str]) -> str:
     """Return the refusal for a run of *kind* whose tool was handed no entry it lost.
 
-    Each lost entry's media variant could not be read, or its sequence could not
-    be placed on its recording's frame axis. The tool did not run for it and
-    wrote no output to keep.
+    Each lost entry's media could not be routed, its media variant could not be
+    read, or its sequence could not be placed on its recording's frame axis. The
+    tool did not run for it and wrote no output to keep.
 
     Args:
         kind: The op kind of the run.
@@ -359,9 +365,9 @@ class WorkItems:
 
     Attributes:
         items: One work item per entry, in scope order.
-        failures: The entries whose media variant is missing or out of date,
-            and those whose sequence cannot be placed on its recording's frame
-            axis. They fail alone, and the other entries run.
+        failures: The entries whose media cannot be routed, whose media variant
+            is missing or out of date, and whose sequence cannot be placed on its
+            recording's frame axis. They fail alone, and the other entries run.
         media: The media variant that the items read, or ``""`` for the entry media.
     """
 
@@ -376,6 +382,7 @@ def build_work_items(
     *,
     kind: str,
     media: str = "",
+    unrouted: Mapping[Entry, MediaProbeError] | None = None,
 ) -> WorkItems:
     """Collapse a resolved media scope into one work item per entry.
 
@@ -389,10 +396,15 @@ def build_work_items(
         media: The media variant that each entry is read from, or ``""`` to read
             the entry media. A variant's file is resolved for the camera that each
             entry keeps.
+        unrouted: The entries that ``Dataset.resolve_media_scope`` left out of
+            *scope* because their media cannot be routed, each with its error
+            (the ``errors`` argument of that method). Each is returned as a
+            failure.
 
     Returns:
-        The work items, each entry whose variant is missing or out of date, and
-        each entry whose sequence cannot be placed on its recording's frame axis.
+        The work items, each entry whose media cannot be routed, each entry
+        whose variant is missing or out of date, and each entry whose sequence
+        cannot be placed on its recording's frame axis.
 
     Raises:
         JoinedSourceMismatchError: If an entry has clips that disagree on frame
@@ -474,7 +486,86 @@ def build_work_items(
         )
         for (entry, exc), run_entry in zip(lost, named, strict=True)
     )
-    return WorkItems(items=tuple(items), failures=failures, media=media)
+    unroutable = unrouted_failures(ds, unrouted or {})
+    return WorkItems(items=tuple(items), failures=(*unroutable, *failures), media=media)
+
+
+def unrouted_failures(
+    ds: Dataset, unrouted: Mapping[Entry, MediaProbeError]
+) -> tuple[UnresolvedEntry, ...]:
+    """Return one failure for each entry in *unrouted*, in entry order.
+
+    Each is named as the other failures of a run are: by the pair that the media
+    scope reports for it, with the indexed pair as the entry that a run's scope
+    names.
+
+    Args:
+        ds: The dataset, read for the name that a media scope gives each entry.
+        unrouted: The ``errors`` that ``Dataset.resolve_media_scope`` filled.
+    """
+    if not unrouted:
+        return ()
+    names = ds.media_scope_names(unrouted)
+    return tuple(
+        UnresolvedEntry(
+            group=names[entry][0],
+            sequence=names[entry][1],
+            run_entry=entry,
+            error=exc,
+        )
+        for entry, exc in sorted(unrouted.items())
+    )
+
+
+def record_unresolved(job: JobContext, failures: Iterable[UnresolvedEntry]) -> None:
+    """Record each entry that the tool could not be handed as failed.
+
+    Each error is raised again inside a handler, because ``entry_failed`` records
+    the traceback of the exception being handled.
+
+    Args:
+        job: The run's job context, which records each failure.
+        failures: The entries that were lost before the tool could be handed them.
+    """
+    for failure in failures:
+        try:
+            raise failure.error
+        except (
+            MediaVariantMissingError,
+            MediaVariantDriftedError,
+            MediaProbeError,
+        ) as exc:
+            job.entry_failed(failure.key, exc)
+
+
+def resolve_work_items(
+    ds: Dataset,
+    entries: Iterable[Entry] | None,
+    *,
+    kind: str,
+    media: str = "",
+) -> WorkItems:
+    """Resolve the media of *entries* and return a tracker's work items.
+
+    Every tracker begins its run here. An entry whose media cannot be routed, such
+    as one that requires an analysis transcode and has no derivative, is returned
+    as a failure with the routing error. The other entries resolve.
+
+    Args:
+        ds: The dataset.
+        entries: The ``(group, sequence)`` pairs of the run's scope, or ``None``
+            for every indexed entry.
+        kind: The tracker's kind, as :func:`build_work_items` takes it.
+        media: The media variant that each entry is read from, or ``""``.
+
+    Raises:
+        FileNotFoundError: If the media index does not exist.
+        JoinedSourceMismatchError: As :func:`build_work_items` raises it.
+        JoinedExportMissingError: As :func:`build_work_items` raises it.
+    """
+    unrouted: dict[Entry, MediaProbeError] = {}
+    scope = ds.resolve_media_scope(entries, errors=unrouted)
+    return build_work_items(ds, scope, kind=kind, media=media, unrouted=unrouted)
 
 
 def run_entries(

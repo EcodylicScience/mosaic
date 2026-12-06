@@ -48,6 +48,8 @@ WRITABLE_COLUMNS = frozenset(
         "frame_count",
         "analysis_transcode",
         "stream_transcode",
+        "analysis_transcode_reasons",
+        "stream_transcode_reasons",
         "video_uuid",
         "content_digest",
         "media_facts",
@@ -940,6 +942,36 @@ def test_a_second_run_changes_nothing_and_leaves_no_second_backup(
 
     assert first.changed
     assert second.unchanged == 2
+    _assert_second_run_is_a_no_op(index_path, second, after_first, backups_after_first)
+
+
+def test_a_verdict_without_its_reasons_is_rewritten_once(
+    dataset: Dataset, write_cfr_mp4: WriteVideo
+) -> None:
+    """A row indexed before the reasons were recorded gets them, and settles."""
+    clip = dataset.base_dir / "media_raw" / "seq" / "a.mp4"
+    write_cfr_mp4(clip)
+    index_path = _seed(
+        dataset,
+        [
+            _row(
+                name="a.mp4",
+                group="",
+                sequence="seq",
+                abs_path="media_raw/seq/a.mp4",
+                analysis_transcode="required",
+                **_identity(clip),
+            )
+        ],
+    )
+
+    first = dataset.reprobe_media(apply=True)
+    after_first = index_path.read_bytes()
+    backups_after_first = _backups(index_path)
+    second = dataset.reprobe_media(apply=True)
+
+    assert first.rows_patched == 1
+    assert _by_name(dataset)["a.mp4"]["analysis_transcode"] == ""
     _assert_second_run_is_a_no_op(index_path, second, after_first, backups_after_first)
 
 

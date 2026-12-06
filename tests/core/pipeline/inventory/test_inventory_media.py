@@ -37,6 +37,7 @@ from mosaic.core.pipeline.sequence_index import (
 from mosaic.core.scope import Scope
 
 from tests.helpers import (
+    MediaClip,
     add_media_variant,
     add_transcode_derivative,
     finish_media_variant,
@@ -63,6 +64,41 @@ def test_an_already_clean_corpus_reads_complete(scenario_dataset: Dataset) -> No
     assert record.coverage.missing == frozenset()
     assert record.extra["needs_transcode"] == frozenset()
     assert record.extra["needs_probe"] == frozenset()
+
+
+def test_rows_needing_a_transcode_are_counted_by_reason(
+    scenario_dataset: Dataset,
+) -> None:
+    """A user sees how many entries need a transcode, and why, before a run."""
+    write_media_index(
+        scenario_dataset,
+        [
+            MediaClip(sequence="rot_a", rotation=90),
+            MediaClip(sequence="rot_b", rotation=90),
+            "clean",
+        ],
+    )
+
+    record = _record(scenario_dataset)
+
+    assert record is not None
+    assert len(record.extra["needs_transcode"]) == 2
+    assert len(record.extra["needs_transcode:rotated"]) == 2
+    assert "needs_transcode:unrecorded" not in record.extra
+
+
+def test_a_required_row_without_a_recorded_reason_is_counted_as_unrecorded(
+    scenario_dataset: Dataset,
+) -> None:
+    """An index written before the reasons were recorded still reports its count."""
+    write_media_index(scenario_dataset, ["seq_a"])
+    _mark_required(scenario_dataset.get_root("media_raw") / "index.csv")
+
+    record = _record(scenario_dataset)
+
+    assert record is not None
+    assert len(record.extra["needs_transcode"]) == 1
+    assert record.extra["needs_transcode:unrecorded"] == record.extra["needs_transcode"]
 
 
 def test_a_row_needing_a_transcode_is_named_as_needing_one(

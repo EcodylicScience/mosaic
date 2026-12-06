@@ -6,7 +6,8 @@ Job-Contract stage, mirroring :func:`mosaic.tracking.sleap.run_sleap`:
 
 * it resolves input videos through ``Dataset.resolve_media_scope``, routing each
   entry by its transcode verdict (an analysis-required entry tracks its
-  constant-rate analysis derivative, not the defective original);
+  constant-rate analysis derivative, not the defective original, and an entry
+  that requires one and has none fails alone);
 * resolves the trained Lightning Pose model directory to a content digest -- what
   *names* the weights + config, never the path they sit at -- and computes a
   content-addressed ``run_id`` over the resolved settings, writing run-addressed
@@ -69,7 +70,7 @@ from mosaic.tracking.common.index import (
     tracker_index_path,
 )
 from mosaic.tracking.common.mint import mint_tracker_run, tracker_run_root
-from mosaic.tracking.common.scope import build_work_items
+from mosaic.tracking.common.scope import resolve_work_items
 from mosaic.tracking.common.tool_input import DecodeProbe, resolve_tool_input
 from mosaic.tracking.litpose.params import LITPOSE_MODEL, LitposeParams
 from mosaic.tracking.litpose.version import LITPOSE_KIND, LITPOSE_VERSION
@@ -320,10 +321,9 @@ def run_litpose(
 
     settings = litpose_settings(params, model_id=resolved_model.model_id)
     scope_entries = scope.op_entries if scope is not None else None
-    media_scope = ds.resolve_media_scope(scope_entries)
     # Before the mint, so a run refused for its media records no variant.
-    work_items = build_work_items(
-        ds, media_scope, kind=LITPOSE_KIND, media=params.media
+    work_items = resolve_work_items(
+        ds, scope_entries, kind=LITPOSE_KIND, media=params.media
     )
     minted = mint_tracker_run(
         ds,
@@ -338,7 +338,7 @@ def run_litpose(
             **observed_model_source(resolved_model),
         },
     )
-    if not media_scope:
+    if not (work_items.items or work_items.failures):
         print("[run_litpose] No media entries match the given scope.", file=sys.stderr)
         return minted.run_id
     # One probe for the run, in the environment that the run places Lightning Pose

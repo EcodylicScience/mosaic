@@ -17,8 +17,14 @@ from mosaic_media import CHROME_149, DEFAULT_THRESHOLDS, MediaProbeError, derive
 from mosaic.core.dataset import Dataset, new_dataset_manifest
 from mosaic.core.media.facts_columns import facts_to_row, store_facts
 from mosaic.core.pipeline.ops import run_op
+from mosaic.core.pipeline.run import AllEntriesFailed
 
-from tests.helpers import EVEN_STORE_TIMING, install_fake_trex, scope_over
+from tests.helpers import (
+    EVEN_STORE_TIMING,
+    entry_error_lines,
+    install_fake_trex,
+    scope_over,
+)
 
 
 def _derivative_facts_cells() -> dict:
@@ -140,13 +146,21 @@ def test_extract_frames_required_unlinked_raises(tmp_path):
         extract_frames(ds, n_frames=1, method="uniform", parallel_workers=1)
 
 
-def test_infer_required_unlinked_raises(tmp_path):
+def test_infer_required_unlinked_fails_its_entry(tmp_path):
     ds, _original, _ = _routing_dataset(tmp_path, analysis_derivative_path="")
     model = tmp_path / "m.pt"
     model.write_bytes(b"w")
 
-    with pytest.raises(MediaProbeError, match="requires an analysis transcode"):
-        run_op(ds, "infer-pose", {"model": str(model)})
+    # The only entry is lost, so the run fails, and its entry error names why.
+    with pytest.raises(AllEntriesFailed, match="vid1"):
+        run_op(
+            ds,
+            "infer-pose",
+            {"model": str(model)},
+            execution_id="exec-infer-unlinked",
+        )
+    (line,) = entry_error_lines(ds, "exec-infer-unlinked")
+    assert "requires an analysis transcode" in line
 
 
 def test_run_trex_routes_required_row_to_derivative(tmp_path, monkeypatch):
@@ -164,7 +178,7 @@ def test_run_trex_routes_required_row_to_derivative(tmp_path, monkeypatch):
     assert [p.resolve() for p in fake.converted] == [derivative.resolve()]
 
 
-def test_run_trex_required_unlinked_raises(tmp_path, monkeypatch):
+def test_run_trex_required_unlinked_fails_its_entry(tmp_path, monkeypatch):
     ds, _original, _ = _routing_dataset(tmp_path, analysis_derivative_path="")
     import mosaic.tracking.trex.dataset_runs as dr
     from mosaic.tracking.trex.params import TrexParams
@@ -175,7 +189,11 @@ def test_run_trex_required_unlinked_raises(tmp_path, monkeypatch):
     monkeypatch.setattr(dr, "run_trex_convert", _fail)
     monkeypatch.setattr(dr, "run_trex_track", _fail)
 
-    # The required-but-unlinked entry raises during media resolution, before any
-    # TREx subprocess opens the defective original.
-    with pytest.raises(MediaProbeError, match="requires an analysis transcode"):
-        dr.run_trex(ds, TrexParams(), scope_over(("", "vid1")))
+    # The required-but-unlinked entry fails during media resolution, before any
+    # TREx subprocess opens the defective original, and it is the run's only entry.
+    with pytest.raises(AllEntriesFailed, match="vid1"):
+        dr.run_trex(
+            ds, TrexParams(), scope_over(("", "vid1")), execution_id="exec-unlinked"
+        )
+    (line,) = entry_error_lines(ds, "exec-unlinked")
+    assert "requires an analysis transcode" in line

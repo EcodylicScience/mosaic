@@ -6,7 +6,8 @@ mirroring :func:`mosaic.tracking.trex.run_trex`:
 
 * it resolves input videos through ``Dataset.resolve_media_scope``, routing each
   entry by its transcode verdict (an analysis-required entry tracks its
-  constant-rate analysis derivative, not the defective original);
+  constant-rate analysis derivative, not the defective original, and an entry
+  that requires one and has none fails alone);
 * resolves the trained SLEAP model directory(ies) to a content digest -- what
   *names* the weights, never the path they sit at -- and computes a
   content-addressed ``run_id`` over the resolved settings, writing run-addressed
@@ -94,7 +95,7 @@ from mosaic.tracking.common.index import (
     tracker_index_path,
 )
 from mosaic.tracking.common.mint import mint_tracker_run, tracker_run_root
-from mosaic.tracking.common.scope import build_work_items
+from mosaic.tracking.common.scope import resolve_work_items
 from mosaic.tracking.common.tool_input import DecodeProbe, resolve_tool_input
 from mosaic.tracking.model_refs import (
     SLEAP_EMBEDDING_HEAD,
@@ -795,9 +796,10 @@ def run_sleap(
 
     settings = sleap_settings(params, model_id=resolved_models.model_id)
     scope_entries = scope.op_entries if scope is not None else None
-    media_scope = ds.resolve_media_scope(scope_entries)
     # Before the mint, so a run refused for its media records no variant.
-    work_items = build_work_items(ds, media_scope, kind=SLEAP_KIND, media=params.media)
+    work_items = resolve_work_items(
+        ds, scope_entries, kind=SLEAP_KIND, media=params.media
+    )
     minted = mint_tracker_run(
         ds,
         kind=SLEAP_KIND,
@@ -814,7 +816,7 @@ def run_sleap(
             **embedding_observed,
         },
     )
-    if not media_scope:
+    if not (work_items.items or work_items.failures):
         print("[run_sleap] No media entries match the given scope.", file=sys.stderr)
         return minted.run_id
 
