@@ -49,6 +49,10 @@ from mosaic.core.pipeline.pretrained import (
 from mosaic.core.pipeline.subprocess_util import command_summary, run_supervised
 from mosaic.core.pipeline.types import JsonValue
 from mosaic.core.pipeline.toolenv import subprocess_env, tool_invocation
+from mosaic.tracking.common.override_keys import (
+    OverrideCollision,
+    colliding_overrides,
+)
 from mosaic.tracking.sleap.labels import SleapLabelFiles
 from mosaic.tracking.sleap.run import SLEAP_ENV, SleapError
 
@@ -58,10 +62,8 @@ __all__ = [
     "DEFAULT_EMBEDDING_OBJECTIVE",
     "IMAGENET_CHECKPOINTS",
     "PREPARED_EMBEDDING_OBJECTIVE",
-    "SLEAP_FILTERS_KEY",
     "SLEAP_LOADER_WORKER_KEYS",
     "SLEAP_NN_EXECUTABLE",
-    "SLEAP_SCALE_KEY",
     "EmbeddingObjective",
     "EmbeddingPositiveScope",
     "EmbeddingSettings",
@@ -78,6 +80,7 @@ __all__ = [
     "overridden_keys",
     "sleap_device_overrides",
     "sleap_loader_overrides",
+    "sleap_override_collisions",
     "sleap_train_config",
     "train_sleap",
 ]
@@ -1240,11 +1243,164 @@ def loader_worker_keys_in(overrides: Mapping[str, JsonValue]) -> list[str]:
     return overridden_keys(overrides, SLEAP_LOADER_WORKER_KEYS)
 
 
-SLEAP_SCALE_KEY: Final = "data_config.preprocessing.scale"
-"""Where ``input_scale`` is written, the resolution the model trains at."""
+_BACKBONE_BLOCK: Final = "model_config.backbone_config.{backbone}"
+_HEAD_BLOCK: Final = "model_config.head_configs.{head}"
+_BACKBONE_BLOCK_PREFIX: Final = "model_config.backbone_config."
+_HEAD_BLOCK_PREFIX: Final = "model_config.head_configs."
 
-SLEAP_FILTERS_KEY: Final = "model_config.backbone_config.unet.filters"
-"""Where ``filters`` is written, the UNet's base width."""
+_FIXED_PATHS: Final[Mapping[str, str]] = {
+    "data_config.train_labels_path": (
+        "the labels parameter names the training file, and the run identity and "
+        "the data fingerprint cover that file"
+    ),
+    "data_config.val_labels_path": (
+        "the labels parameter names the validation file beside the training "
+        "file, and the run identity and the data fingerprint cover it"
+    ),
+    "data_config.validation_fraction": "set validation_fraction instead",
+    "trainer_config.max_epochs": "set max_epochs instead",
+    "trainer_config.seed": "set seed instead",
+    "trainer_config.ckpt_dir": (
+        "the op looks for the model under its run root, where it writes it"
+    ),
+    "trainer_config.run_name": (
+        "the op looks for the model under its run root, where it writes it"
+    ),
+    "trainer_config.save_ckpt": "the op reads the checkpoint that sleap-nn saves",
+    "model_config.backbone_config": (
+        "the backbone parameter chooses the backbone. Set a key inside the "
+        "section of that backbone to tune it"
+    ),
+    "model_config.head_configs": (
+        "the head parameter chooses the head. Set a key inside the section of "
+        "that head to tune it"
+    ),
+}
+"""The paths the document always writes, each with what to do instead.
+
+Each is written from a field that always has a value, or fixed by the op. The
+document writes ``model_config.pretrained_backbone_weights``,
+``model_config.pretrained_head_weights`` and the accelerator keys only as
+defaults from ``base_model`` and ``device``, so they are not listed and
+``sleap_overrides`` may still set them.
+"""
+
+_SETTING_PATHS: Final[Mapping[str, tuple[str, ...]]] = {
+    "batch_size": (
+        "trainer_config.train_data_loader.batch_size",
+        "trainer_config.val_data_loader.batch_size",
+    ),
+    "backbone_size": (f"{_BACKBONE_BLOCK}.model_type",),
+    "pretrained_backbone": (f"{_BACKBONE_BLOCK}.pre_trained_weights",),
+    "stem_stride": (f"{_BACKBONE_BLOCK}.stem_patch_stride",),
+    "max_stride": (f"{_BACKBONE_BLOCK}.max_stride",),
+    "optimizer": ("trainer_config.optimizer_name",),
+    "learning_rate": ("trainer_config.optimizer.lr",),
+    "ensure_grayscale": ("data_config.preprocessing.ensure_grayscale",),
+    "cache_images": ("data_config.data_pipeline_fw",),
+    "input_scale": ("data_config.preprocessing.scale",),
+    "filters": (f"{_BACKBONE_BLOCK}.filters",),
+}
+"""The paths that each :class:`SleapTrainSettings` field writes when it is set.
+
+An unset setting writes nothing for a pose head, so ``sleap_overrides`` is the
+route to its path. ``{backbone}`` stands for the backbone's name.
+"""
+
+_EMBEDDING_STRIDE_PATHS: Final = (
+    f"{_BACKBONE_BLOCK}.output_stride",
+    f"{_HEAD_BLOCK}.embedding.output_stride",
+)
+"""The further paths that ``max_stride`` writes for the embedding head."""
+
+
+def _setting_paths(
+    name: str, head: SleapHead | None, backbone: SleapBackbone | None
+) -> list[str]:
+    """The paths the setting *name* writes, for the *head* and *backbone* named.
+
+    A path inside the backbone's block needs *backbone*, and one inside the
+    head's block needs *head*. Without it the path is not known and is omitted.
+    """
+    templates = list(_SETTING_PATHS[name])
+    if name == "max_stride" and head == "embedding":
+        templates.extend(_EMBEDDING_STRIDE_PATHS)
+    paths: list[str] = []
+    for template in templates:
+        if "{backbone}" in template and backbone is None:
+            continue
+        if "{head}" in template and head is None:
+            continue
+        paths.append(template.format(backbone=backbone, head=head))
+    return paths
+
+
+def _wrong_section_reason(
+    path: str, head: SleapHead | None, backbone: SleapBackbone | None
+) -> str | None:
+    """Why *path* is refused for naming a backbone or head other than the typed one."""
+    for prefix, block, typed, noun in (
+        (_BACKBONE_BLOCK_PREFIX, "backbone_config", backbone, "backbone"),
+        (_HEAD_BLOCK_PREFIX, "head_configs", head, "head"),
+    ):
+        if typed is None or not path.startswith(prefix):
+            continue
+        named = path.removeprefix(prefix).split(".", 1)[0]
+        if named != typed:
+            return (
+                f"the {noun} parameter chooses the {noun}, {typed}, and {block} "
+                f"holds the {named} section of another. Set {noun} to train it"
+            )
+    return None
+
+
+def sleap_override_collisions(
+    overrides: Mapping[str, JsonValue],
+    *,
+    head: SleapHead | None,
+    backbone: SleapBackbone | None,
+    set_settings: Collection[str],
+) -> list[OverrideCollision]:
+    """The keys of *overrides* that shadow what the document writes.
+
+    A key collides when it names a path in :data:`_FIXED_PATHS`, a path written
+    by a setting named in *set_settings*, the block of the typed backbone or head
+    as a whole, or a section holding any of them. A key inside the typed
+    backbone's or head's own block tunes it and does not collide, and a key
+    naming another backbone's or head's block does. Each key is compared with
+    its Hydra prefix removed.
+
+    Args:
+        overrides: The ``sleap_overrides`` bag.
+        head: The typed head, ``None`` where the caller does not decide it.
+        backbone: The typed backbone, ``None`` where the caller does not decide it.
+        set_settings: The names of the :class:`SleapTrainSettings` fields that
+            are set.
+    """
+    written = dict(_FIXED_PATHS)
+    if backbone is not None:
+        written[_BACKBONE_BLOCK.format(backbone=backbone)] = (
+            "the backbone parameter chooses the backbone. Set a key inside this "
+            "section to tune it"
+        )
+    if head is not None:
+        written[_HEAD_BLOCK.format(head=head)] = (
+            "the head parameter chooses the head. Set a key inside this section "
+            "to tune it"
+        )
+    for name in sorted(set_settings):
+        for path in _setting_paths(name, head, backbone):
+            written[path] = f"set {name} instead"
+    collisions = colliding_overrides(
+        overrides, written, path_of=lambda key: _hydra_key(key)[1]
+    )
+    held = {collision.key for collision in collisions}
+    for key in overrides:
+        path = _hydra_key(key)[1]
+        reason = _wrong_section_reason(path, head, backbone)
+        if key not in held and reason is not None:
+            collisions.append(OverrideCollision(key, path, path, reason))
+    return collisions
 
 
 _TRAIN_CONSUMER: Final = "train-sleap"

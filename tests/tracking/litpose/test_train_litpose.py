@@ -36,6 +36,7 @@ from mosaic.tracking.ops.train_litpose import TrainLitposeParams
 from tests.helpers import (
     dotted_values,
     make_dataset,
+    narrowed_params,
     pretrained_folder,
     write_litpose_model,
 )
@@ -534,6 +535,69 @@ def test_the_coupled_keys_reach_the_trainer(
     assert "training.check_val_every_n_epoch=1" in argv
     assert "training.unfreezing_epoch=1" in argv
     assert "training.lr_scheduler_params.multisteplr.milestones=[1, 2]" in argv
+
+
+@pytest.mark.parametrize(
+    ("key", "named"),
+    [
+        ("training.max_epochs", "max_epochs"),
+        ("model.model_type", "model_type"),
+        ("model.backbone", "backbone"),
+        ("model", "model.model_type"),
+        ("training", "training.max_epochs"),
+    ],
+)
+def test_an_override_naming_a_path_a_field_sets_is_refused(
+    key: str, named: str
+) -> None:
+    with pytest.raises(ValidationError) as caught:
+        _ = TrainLitposeParams(project="p", litpose_overrides={key: 500})
+
+    assert f"litpose_overrides may not set {key}" in str(caught.value)
+    assert named in str(caught.value)
+
+
+def test_a_section_holding_the_typed_paths_is_refused_as_a_mapping() -> None:
+    with pytest.raises(ValidationError, match="may not set training"):
+        _ = TrainLitposeParams(
+            project="p", litpose_overrides={"training": {"max_epochs": 500}}
+        )
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"model.checkpoint": "w.ckpt"},
+        {"training.num_gpus": 2},
+        {"training.unfreezing_epoch": 0},
+        {"training.min_epochs": 3},
+        {"data.image_resize_dims.height": 256},
+    ],
+)
+def test_an_override_the_op_leaves_to_the_bag_is_accepted(
+    overrides: dict[str, JsonValue],
+) -> None:
+    params = TrainLitposeParams(project="p", litpose_overrides=overrides)
+
+    assert params.litpose_overrides == overrides
+
+
+def test_a_narrowed_model_still_refuses_the_paths_it_does_not_decide() -> None:
+    narrowed = narrowed_params(TrainLitposeParams, {"max_epochs", "device"})
+
+    with pytest.raises(ValidationError, match="may not set"):
+        _ = narrowed.model_validate(
+            {"project": "p", "litpose_overrides": {"training.max_epochs": 5}}
+        )
+
+
+def test_the_overrides_description_names_what_is_refused() -> None:
+    schema = TrainLitposeParams.model_json_schema()
+    description = schema["properties"]["litpose_overrides"]["description"]
+
+    assert "over model_type" not in description
+    assert "device" in description
+    assert "refused" in description
 
 
 def test_an_override_still_beats_a_derived_key(

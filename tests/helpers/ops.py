@@ -93,8 +93,14 @@ _RULE_REACHING: dict[str, dict[str, dict[str, object]]] = {
         "scale_and_width_beside_overrides": {
             "input_scale": 0.5,
             "filters": 16,
-            "sleap_overrides": {"trainer_config.seed": 1},
+            "sleap_overrides": {"trainer_config.profiler": "simple"},
         },
+    },
+    "train-litpose": {
+        "overrides_beside_typed_fields": {
+            "max_epochs": 10,
+            "litpose_overrides": {"training.unfreezing_epoch": 0},
+        }
     },
     "train-pose": {"train_overrides": {"train_overrides": {"lr0": 0.01}}},
     "train-points": {"train_overrides": {"train_overrides": {"lr0": 0.01}}},

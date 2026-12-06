@@ -11,10 +11,11 @@ exists the question has been answered.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, ClassVar, Literal
+from typing import TYPE_CHECKING, Annotated, ClassVar, Final, Literal, Self
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 
 from mosaic.core.pipeline.file_digest import file_digest
 from mosaic.core.pipeline.entry_claim import claim_run_root, phase_activity
@@ -27,6 +28,11 @@ from mosaic.core.params import (
     HASH_EXCLUDE,
     Declared,
     Params,
+    has_fields,
+)
+from mosaic.tracking.common.override_keys import (
+    colliding_overrides,
+    refuse_colliding_overrides,
 )
 from mosaic.tracking.common.params import DEVICE_INDEX_NOTE
 from mosaic.tracking.common.training_progress import epoch_reporter
@@ -95,11 +101,13 @@ _BACKBONE_DESCRIPTION = (
 )
 
 _LITPOSE_OVERRIDES_DESCRIPTION = (
-    "Hydra key=value overrides applied last, over model_type, backbone and "
-    "max_epochs as well as anything else Lightning Pose exposes with no "
-    "field here. A key set here wins over base_model where they would set "
-    "the same key. The data-loader worker count is refused here: set "
-    "num_workers, which leaves the run identity alone."
+    "Hydra key=value overrides applied last, for anything Lightning Pose "
+    "exposes with no field here. A key set here wins over base_model and "
+    "device, which only default their keys. A key naming model.model_type, "
+    "model.backbone or training.max_epochs is refused, and so is the model or "
+    "training section that holds them: set model_type, backbone or max_epochs "
+    "instead. The data-loader worker count is refused here: set num_workers, "
+    "which leaves the run identity alone."
 )
 
 _DEVICE_DESCRIPTION = (
@@ -107,6 +115,14 @@ _DEVICE_DESCRIPTION = (
     "indices. auto takes whatever Lightning Pose finds. There is no cpu "
     "setting: Lightning Pose fixes its trainer's accelerator to gpu."
 ) + DEVICE_INDEX_NOTE
+
+
+_TYPED_PATHS: Final[Mapping[str, str]] = {
+    "model.model_type": "set model_type instead",
+    "model.backbone": "set backbone instead",
+    "training.max_epochs": "set max_epochs instead",
+}
+"""The config paths a field sets, each with the field to set instead."""
 
 
 class TrainLitposeParams(Params):
@@ -184,6 +200,25 @@ class TrainLitposeParams(Params):
             )
             raise ValueError(msg)
         return value
+
+    @model_validator(mode="after")
+    def _written_keys_are_not_overridden(self) -> Self:
+        """Refuse a ``litpose_overrides`` key that a typed field sets.
+
+        The bag is merged last, so a key naming ``model.model_type``,
+        ``model.backbone`` or ``training.max_epochs`` wins over the field. The run
+        identity then holds both, the progress total and the model index read the
+        typed epochs, and the epoch-coupled keys stay derived from them.
+        ``base_model`` and ``device`` only default ``model.checkpoint`` and
+        ``training.num_gpus``, and a key of the epoch-coupled set overrides one
+        derived key alone, so the bag may set those. A subclass without
+        ``litpose_overrides`` returns without a verdict.
+        """
+        if not has_fields(self, "litpose_overrides"):
+            return self
+        collisions = colliding_overrides(self.litpose_overrides or {}, _TYPED_PATHS)
+        refuse_colliding_overrides("litpose_overrides", collisions)
+        return self
 
 
 @register_op

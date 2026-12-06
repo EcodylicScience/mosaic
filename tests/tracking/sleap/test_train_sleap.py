@@ -75,6 +75,7 @@ from tests.helpers import (
     dotted_values,
     install_sleap_probe_subprocess,
     make_dataset,
+    narrowed_params,
     pretrained_folder,
     read_string_golden,
     regenerate_command,
@@ -934,22 +935,70 @@ def test_filters_with_a_base_model_is_refused_naming_the_base_width() -> None:
         )
 
 
+_UNET: Final = "model_config.backbone_config.unet"
+_CONVNEXT: Final = "model_config.backbone_config.convnext"
+
+
 @pytest.mark.parametrize(
-    ("field", "value", "key"),
+    ("fields", "field", "key"),
     [
-        ("input_scale", 0.5, "data_config.preprocessing.scale"),
-        ("filters", 16, "model_config.backbone_config.unet.filters"),
+        ({"input_scale": 0.5}, "input_scale", "data_config.preprocessing.scale"),
+        ({"filters": 16}, "filters", f"{_UNET}.filters"),
+        (
+            {"batch_size": 8},
+            "batch_size",
+            "trainer_config.train_data_loader.batch_size",
+        ),
+        (
+            {"batch_size": 8},
+            "batch_size",
+            "trainer_config.val_data_loader.batch_size",
+        ),
+        (
+            {"backbone": "convnext", "backbone_size": "small"},
+            "backbone_size",
+            f"{_CONVNEXT}.model_type",
+        ),
+        (
+            {"backbone": "convnext", "pretrained_backbone": True},
+            "pretrained_backbone",
+            f"{_CONVNEXT}.pre_trained_weights",
+        ),
+        (
+            {"backbone": "convnext", "stem_stride": 2},
+            "stem_stride",
+            f"{_CONVNEXT}.stem_patch_stride",
+        ),
+        ({"max_stride": 32}, "max_stride", f"{_UNET}.max_stride"),
+        (
+            {"head": "embedding", "max_stride": 16},
+            "max_stride",
+            f"{_UNET}.output_stride",
+        ),
+        (
+            {"head": "embedding", "max_stride": 16},
+            "max_stride",
+            "model_config.head_configs.embedding.embedding.output_stride",
+        ),
+        ({"optimizer": "Adam"}, "optimizer", "trainer_config.optimizer_name"),
+        ({"learning_rate": 1e-3}, "learning_rate", "trainer_config.optimizer.lr"),
+        (
+            {"ensure_grayscale": True},
+            "ensure_grayscale",
+            "data_config.preprocessing.ensure_grayscale",
+        ),
+        ({"cache_images": True}, "cache_images", "data_config.data_pipeline_fw"),
     ],
 )
 @pytest.mark.parametrize("form", ["", "+", "++", "~"])
 def test_an_override_of_a_key_a_set_field_writes_is_refused_naming_the_field(
-    field: str, value: object, key: str, form: str
+    fields: dict[str, object], field: str, key: str, form: str
 ) -> None:
     with pytest.raises(ValidationError, match=f"sleap_overrides.*{key}.*{field}"):
         _ = TrainSleapParams.model_validate(
             {
                 "labels": "labels.slp",
-                field: value,
+                **fields,
                 "sleap_overrides": {f"{form}{key}": 1},
             }
         )
@@ -959,7 +1008,10 @@ def test_an_override_of_a_key_a_set_field_writes_is_refused_naming_the_field(
     ("overrides", "unset_field"),
     [
         ({"data_config.preprocessing.scale": 0.25}, "input_scale"),
-        ({"model_config.backbone_config.unet.filters": 24}, "filters"),
+        ({f"{_UNET}.filters": 24}, "filters"),
+        ({"trainer_config.optimizer.lr": 5e-4}, "learning_rate"),
+        ({"trainer_config.train_data_loader.batch_size": 8}, "batch_size"),
+        ({"data_config.preprocessing.ensure_grayscale": True}, "ensure_grayscale"),
     ],
 )
 def test_an_override_of_a_key_whose_field_is_unset_is_accepted(
@@ -971,6 +1023,130 @@ def test_an_override_of_a_key_whose_field_is_unset_is_accepted(
 
     assert getattr(params, unset_field) is None
     assert params.sleap_overrides == overrides
+
+
+@pytest.mark.parametrize(
+    ("key", "named"),
+    [
+        ("trainer_config.max_epochs", "max_epochs"),
+        ("trainer_config.seed", "seed"),
+        ("data_config.validation_fraction", "validation_fraction"),
+        ("data_config.train_labels_path", "labels"),
+        ("data_config.val_labels_path", "labels"),
+        ("trainer_config.ckpt_dir", "run root"),
+        ("trainer_config.run_name", "run root"),
+        ("trainer_config.save_ckpt", "checkpoint"),
+        ("model_config.backbone_config", "backbone"),
+        ("model_config.head_configs", "head"),
+        ("trainer_config", "trainer_config.max_epochs"),
+        ("data_config", "data_config.train_labels_path"),
+        ("model_config", "model_config.backbone_config"),
+        (f"{_UNET}", "backbone"),
+        ("model_config.head_configs.centered_instance", "head"),
+        (f"{_CONVNEXT}.model_type", "backbone"),
+        ("model_config.head_configs.bottomup.confmaps", "head"),
+    ],
+)
+@pytest.mark.parametrize("form", ["", "+", "++", "~"])
+def test_an_override_of_a_path_the_op_always_sets_is_refused(
+    key: str, named: str, form: str
+) -> None:
+    with pytest.raises(ValidationError) as caught:
+        _ = TrainSleapParams.model_validate(
+            {"labels": "labels.slp", "sleap_overrides": {f"{form}{key}": 1}}
+        )
+
+    assert f"sleap_overrides may not set {form}{key}" in str(caught.value)
+    assert named in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"trainer_config": {"max_epochs": 500}},
+        {"data_config.train_labels_path": ["other.slp"]},
+        {"++trainer_config.max_epochs": 500},
+    ],
+)
+def test_an_override_of_epochs_labels_or_a_whole_section_is_refused(
+    overrides: dict[str, JsonValue],
+) -> None:
+    with pytest.raises(ValidationError, match="sleap_overrides may not set"):
+        _ = TrainSleapParams.model_validate(
+            {"labels": "labels.slp", "sleap_overrides": overrides}
+        )
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"model_config.pretrained_backbone_weights": "w.ckpt"},
+        {"model_config.pretrained_head_weights": "w.ckpt"},
+        {"trainer_config.trainer_accelerator": "mps"},
+        {"trainer_config.trainer_device_indices": [1]},
+        {"data_config.preprocessing.ensure_rgb": True},
+        {f"{_UNET}.up_blocks": 3},
+        {"model_config.head_configs.centered_instance.confmaps.sigma": 2.5},
+        {"trainer_config.eval.enabled": True},
+        {"+trainer_config.profiler": "simple"},
+    ],
+)
+def test_an_override_the_op_leaves_to_the_bag_is_accepted(
+    overrides: dict[str, JsonValue],
+) -> None:
+    params = TrainSleapParams.model_validate(
+        {"labels": "labels.slp", "backbone": "unet", "sleap_overrides": overrides}
+    )
+
+    assert params.sleap_overrides == overrides
+
+
+def test_a_key_inside_the_typed_backbone_section_is_accepted() -> None:
+    overrides: dict[str, JsonValue] = {f"{_CONVNEXT}.depths": [3, 3, 9, 3]}
+
+    params = TrainSleapParams.model_validate(
+        {"labels": "labels.slp", "backbone": "convnext", "sleap_overrides": overrides}
+    )
+
+    assert params.sleap_overrides == overrides
+
+
+def test_a_key_naming_another_backbone_than_the_typed_one_is_refused() -> None:
+    with pytest.raises(ValidationError, match=r"convnext.*backbone"):
+        _ = TrainSleapParams.model_validate(
+            {
+                "labels": "labels.slp",
+                "backbone": "unet",
+                "sleap_overrides": {f"{_CONVNEXT}.depths": [3, 3, 9, 3]},
+            }
+        )
+
+
+def test_a_key_naming_another_head_than_the_typed_one_is_refused() -> None:
+    with pytest.raises(ValidationError, match=r"bottomup.*head"):
+        _ = TrainSleapParams.model_validate(
+            {
+                "labels": "labels.slp",
+                "head": "centroid",
+                "sleap_overrides": {"model_config.head_configs.bottomup.pafs": {}},
+            }
+        )
+
+
+def test_a_narrowed_model_still_refuses_the_paths_it_does_not_decide() -> None:
+    narrowed = narrowed_params(TrainSleapParams, {"head", "backbone", "seed"})
+
+    with pytest.raises(ValidationError, match="may not set"):
+        _ = narrowed.model_validate(
+            {"labels": "labels.slp", "sleap_overrides": {"trainer_config.seed": 1}}
+        )
+    params = narrowed.model_validate(
+        {
+            "labels": "labels.slp",
+            "sleap_overrides": {f"{_CONVNEXT}.depths": [3, 3, 9, 3]},
+        }
+    )
+    assert params.sleap_overrides is not None
 
 
 @pytest.mark.parametrize(
@@ -1525,9 +1701,9 @@ def test_an_embedding_run_on_one_cuda_index_trains(
 @pytest.mark.parametrize(
     "overrides",
     [
-        {"+trainer_config.seed": 1},
+        {"+trainer_config.trainer_devices": 1},
         {"~trainer_config.profiler": None},
-        {"~trainer_config.seed": 3},
+        {"~trainer_config.trainer_devices": 3},
         {"~trainer_config.trainer_devices": None},
     ],
     ids=["+present", "~absent", "~other-value", "~devices"],
@@ -1546,9 +1722,9 @@ def test_a_pose_run_refuses_an_override_that_hydra_rejects(
     params: dict[str, object] = {
         "labels": str(labels),
         "max_epochs": 1,
-        "sleap_overrides": {"+trainer_config.seed": 1},
+        "sleap_overrides": {"+data_config.provider": "LabelsReader"},
     }
-    _assert_refused(ds, params, seen, r"\+trainer_config\.seed")
+    _assert_refused(ds, params, seen, r"\+data_config\.provider")
 
 
 def test_a_finished_run_records_the_sleap_nn_version(
@@ -1865,9 +2041,11 @@ def test_an_override_the_config_carries_is_assigned_bare(
 ) -> None:
     """Hydra's bare form is right for a key the written document holds."""
     argv = _run_and_capture(
-        tmp_path, monkeypatch, {"sleap_overrides": {"trainer_config.seed": 7}}
+        tmp_path,
+        monkeypatch,
+        {"sleap_overrides": {"data_config.preprocessing.ensure_rgb": True}},
     )
-    assert "trainer_config.seed=7" in _assignments(argv)
+    assert "data_config.preprocessing.ensure_rgb=true" in _assignments(argv)
 
 
 def test_an_override_the_config_does_not_carry_is_appended(

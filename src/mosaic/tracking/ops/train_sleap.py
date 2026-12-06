@@ -60,6 +60,7 @@ from mosaic.tracking.ops._train_descriptions import (
     LOADER_WORKERS_DESCRIPTION,
     MAX_RUNTIME_DESCRIPTION,
 )
+from mosaic.tracking.common.override_keys import refuse_colliding_overrides
 from mosaic.tracking.sleap.labels import (
     SHARD_TRAIN_DIRECTORY,
     SHARD_VALIDATION_DIRECTORY,
@@ -85,16 +86,14 @@ from mosaic.tracking.sleap.training import (
     SleapHead,
     SleapOptimizer,
     SleapTrainConfig,
-    SLEAP_FILTERS_KEY,
-    SLEAP_SCALE_KEY,
     SleapTrainSettings,
     effective_train_config,
     effective_train_settings,
     embedding_settings,
     loader_worker_keys_in,
-    overridden_keys,
     sleap_device_overrides,
     sleap_loader_overrides,
+    sleap_override_collisions,
     sleap_train_config,
 )
 from mosaic.tracking.sleap.version import (
@@ -234,9 +233,15 @@ _SLEAP_OVERRIDES_DESCRIPTION = (
     "anything sleap-nn exposes with no field here. A key the generated "
     "config does not carry is appended for you, so it needs no + prefix; a "
     "key written with an explicit + or ~ is passed through as written. A key "
-    "set here wins over base_model and device where they would set the same "
-    "key. The data-loader worker count is refused here: set num_workers, "
-    "which leaves the run identity alone. An embedding run sizes its crops "
+    "set here wins over base_model and device, which only default their "
+    "keys. A key naming a path that a field or the op sets is refused, and so "
+    "is a section that holds one: the epochs, the seed, the validation "
+    "fraction, the label files, where the model is saved, and the backbone and "
+    "head sections other than the chosen ones, as well as the keys of each "
+    "field that is set. A key inside the chosen backbone or head section tunes "
+    "it and is accepted. The data-loader worker count is refused here: set "
+    "num_workers, which leaves the run identity alone. An embedding run sizes "
+    "its crops "
     "from the labels, and data_config.preprocessing.crop_size sets the size. "
     "sleap-nn raises trainer_config.train_steps_per_epoch to "
     "trainer_config.min_train_steps_per_epoch without a message. A shorter "
@@ -737,25 +742,31 @@ class TrainSleapParams(Params):
 
     @model_validator(mode="after")
     def _written_keys_are_not_overridden(self) -> Self:
-        """Refuse a ``sleap_overrides`` key that a set field already writes.
+        """Refuse a ``sleap_overrides`` key that the op writes from its own fields.
 
-        One key with two values is ambiguous. A subclass without
-        ``sleap_overrides`` or the field returns without a verdict for it.
+        One path with two values is ambiguous, and the run identity, the progress
+        total and the model index read the typed one while sleap-nn trains on the
+        other. The refused paths are the fixed ones the document always writes,
+        the paths of each setting that is set, and the backbone and head sections
+        other than the typed ones. ``base_model`` and ``device`` only default
+        their paths, so the bag may set those. A subclass without ``head``,
+        ``backbone``, a setting or ``sleap_overrides`` decides only what it
+        declares, and the full model decides the rest.
         """
-        for name, key in (
-            ("input_scale", SLEAP_SCALE_KEY),
-            ("filters", SLEAP_FILTERS_KEY),
-        ):
-            if not has_fields(self, name, "sleap_overrides"):
-                continue
-            if getattr(self, name) is None:
-                continue
-            if overridden_keys(self.sleap_overrides or {}, (key,)):
-                msg = (
-                    f"sleap_overrides sets {key}, which {name}={getattr(self, name)} "
-                    f"writes. Set it through {name} alone."
-                )
-                raise ValueError(msg)
+        if not has_fields(self, "sleap_overrides"):
+            return self
+        set_settings = [
+            field.name
+            for field in dataclasses.fields(SleapTrainSettings)
+            if has_fields(self, field.name) and getattr(self, field.name) is not None
+        ]
+        collisions = sleap_override_collisions(
+            self.sleap_overrides or {},
+            head=self.head if has_fields(self, "head") else None,
+            backbone=self.backbone if has_fields(self, "backbone") else None,
+            set_settings=set_settings,
+        )
+        refuse_colliding_overrides("sleap_overrides", collisions)
         return self
 
     # A consumer that sets the device itself narrows the field out of the model it

@@ -100,10 +100,16 @@ mosaic run -m dataset.yaml --kind train-sleap \
   `filters` unset.
 - **`convnext` and `swint`.** Their width is `backbone_size`, and `filters` is
   refused with them.
-- **`sleap_overrides`.** The keys that the two fields write,
+- **`sleap_overrides`.** A key that a typed field or the op writes is refused,
+  and so is a section that holds one. That covers the epoch count, the seed,
+  the validation fraction, the label paths, the checkpoint directory, the run
+  name, and the path of every typed setting that is set, such as
   `data_config.preprocessing.scale` and
-  `model_config.backbone_config.unet.filters`, are refused there once the field
-  is set. One key would have two values.
+  `model_config.backbone_config.unet.filters`. One key would have two values.
+  Keys inside the chosen backbone or head section, and the `base_model` and
+  `device` defaults, stay allowed. On Lightning Pose the same holds for
+  `model.model_type`, `model.backbone` and `training.max_epochs`. The
+  [ops reference](../../reference/ops.md) lists each refusal.
 
 An exported model keeps its scale in the graph and needs frames whose scaled
 size suits its stride.
