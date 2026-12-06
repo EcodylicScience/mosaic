@@ -83,7 +83,7 @@ What lives where:
   ``infer-points`` and for the ``predict-images`` call of a yolo-pose or POLO
   frame adapter. ``ultralytics`` also writes the marked PNGs of a
   ``predict-images`` request. ``sleap`` also stands in for the SLEAP
-  environment's probe, for the input writer, ``sleap-nn track`` and the
+  environment's probe, for the input writer, ``sleap-nn predict`` and the
   readback of a SLEAP frame adapter, and for the labels writer of a sleap
   preparation. It also writes the readback ``.npz`` of tracked instances and a
   stand-in ``sleap_io`` package that a snippet's source runs against.

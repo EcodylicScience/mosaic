@@ -291,7 +291,7 @@ print(f"sleap_io read frame 0 with shape {frame.shape}")
 )
 """SLEAP's decode probe, which reads frame 0 with ``sleap_io.load_video``.
 
-``sleap-nn track`` and ``predict`` read video through sleap-io, which reads
+``sleap-nn predict`` reads video through sleap-io, which reads
 through OpenCV whenever OpenCV is importable. When OpenCV cannot decode the
 codec, sleap-io raises, and the probe exits 1 with its message.
 """

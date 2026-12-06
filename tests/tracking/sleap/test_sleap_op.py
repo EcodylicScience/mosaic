@@ -67,7 +67,7 @@ def test_sleap_op_run_id_matches_standalone_run_sleap(
         scope=Scope(entries=[absent]),
     )
     assert direct == via_op
-    assert direct.startswith("sleap.1.6-")
+    assert direct.startswith("sleap.1.7-")
 
 
 def test_sleap_params_exclude_throughput_from_run_id():
@@ -284,7 +284,7 @@ def test_an_embedding_model_set_runs_after_one_probe(
         scope=Scope(entries=[("", "nonexistent")]),
     )
 
-    assert run_id.startswith("sleap.1.6-")
+    assert run_id.startswith("sleap.1.7-")
     assert fake.probed == 1
 
 
@@ -458,3 +458,26 @@ def test_a_tracked_sleap_run_records_tracklets_and_an_untracked_one_does_not(
 
     index = read_tracks_index(ds)
     assert [str(value) for value in index["carries_tracklets"]] == [cell]
+
+
+def test_a_lone_centroid_model_publishes_a_one_keypoint_table(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``predict`` writes a single-node ``centroid`` skeleton, which ``track`` refused."""
+    fake = install_fake_sleap(monkeypatch)
+    ds = stub_media_dataset(tmp_path, ["vid1"])
+    models = write_sleap_model_set(tmp_path, "centroid")
+
+    _ = dataset_runs.run_sleap(ds, SleapParams(model_paths=models))
+
+    assert len(fake.tracked) == 1
+    row = read_tracks_index(ds).iloc[0]
+    assert int(row["n_rows"]) == fake.frames
+    table = pd.read_parquet(ds.resolve_path(str(row["abs_path"])))
+    assert [column for column in table.columns if column.startswith("poseX")] == [
+        "poseX0"
+    ]
+    index = pd.read_csv(
+        dataset_runs.sleap_index_path(ds), dtype=str, keep_default_na=False
+    )
+    assert list(index["model_type"]) == ["centroid"]

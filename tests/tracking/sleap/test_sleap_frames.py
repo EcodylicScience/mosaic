@@ -1,8 +1,8 @@
-"""The SLEAP frame adapter, which predicts extracted images with ``sleap-nn track``.
+"""The SLEAP frame adapter, which predicts extracted images with ``sleap-nn predict``.
 
 The adapter writes the request's images as a frames-only ``.slp``, runs
-``sleap-nn track`` on it without tracking, and reads the predictions back. A fake
-stands in for the writer, the track call and the readback. The readback tests
+``sleap-nn predict`` on it without tracking, and reads the predictions back. A fake
+stands in for the writer, the predict call and the readback. The readback tests
 stand in for the SLEAP interpreter alone.
 """
 
@@ -31,7 +31,7 @@ from mosaic.tracking.sleap.frames import (
     SleapInstanceReadback,
     read_sleap_predictions,
 )
-from mosaic.tracking.sleap.run import SleapError, sleap_track_device_args
+from mosaic.tracking.sleap.run import SleapError, sleap_device_args
 from tests.helpers import FakeSleapFrames, install_fake_sleap_frames, sleap_instance
 
 SLEAP_RUN: Final = "train-sleap.0.3-abcdef0123"
@@ -151,7 +151,7 @@ def test_the_input_names_each_image_by_its_key_under_the_dataset_root(
     ]
 
 
-# --- sleap-nn track ------------------------------------------------------------------
+# --- sleap-nn predict ------------------------------------------------------------------
 
 
 def test_sleap_nn_predicts_the_input_with_the_models_and_no_tracking(
@@ -176,7 +176,7 @@ def test_sleap_nn_predicts_the_input_with_the_models_and_no_tracking(
         tmp_path / "centroid",
         tmp_path / "instance",
     ]
-    assert call.settings["tracking"] is False
+    assert call.settings["tracker"] is None
     assert call.settings["peak_threshold"] == 0.3
     assert call.settings["max_instances"] == 2
     assert call.settings["batch_size"] == 8
@@ -193,7 +193,7 @@ def test_the_device_reaches_sleap_nn_and_auto_sends_none(
 
     given = fake.tracked[0].settings["device"]
     assert isinstance(given, str)
-    assert sleap_track_device_args(given) == sent
+    assert sleap_device_args(given) == sent
 
 
 def test_sleap_nn_output_reaches_on_output_through_on_activity_alone(

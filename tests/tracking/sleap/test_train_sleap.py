@@ -1495,7 +1495,7 @@ def test_the_trained_model_resolves_back_as_a_sleap_model(
     resolved = resolve_model(ds, run_id, "train-sleap")
 
     assert resolved.model_id == run_id, "named by its run, not a digest"
-    assert resolved.path.is_dir(), "a directory, which is what sleap-nn track wants"
+    assert resolved.path.is_dir(), "a directory, which is what sleap-nn predict wants"
     assert [p.name for p in resolved.significant_files] == ["best.ckpt"]
 
 

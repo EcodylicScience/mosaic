@@ -33,7 +33,7 @@ from mosaic.tracking.sleap.run import (
     SleapFeatures,
     SleapMatchingMethod,
     SleapScoringMethod,
-    sleap_track_device_args,
+    sleap_device_args,
 )
 from mosaic.tracking.sleap.version import SLEAP_KIND, TRAIN_SLEAP_KIND
 
@@ -94,8 +94,7 @@ _MAX_TRACKS_DESCRIPTION = (
 _PEAK_THRESHOLD_DESCRIPTION = "The minimum confidence for a detected peak."
 
 _SLEAP_EXTRA_SETTINGS_DESCRIPTION = (
-    "Additional sleap-nn track options, or sleap-nn predict options on an "
-    "embedding run, sent as --key value pairs. A boolean "
+    "Additional sleap-nn predict options, sent as --key value pairs. A boolean "
     "value becomes a bare --key flag when true and is omitted when false, and a "
     "None value is skipped."
 )
@@ -113,8 +112,8 @@ class SleapParams(TrackerOpParams, MediaInputParams):
     """Parameters for the ``sleap`` tracking op and for ``run_sleap``."""
 
     window_fields = ("analysis_range",)
-    # `--frames` is the one `sleap-nn track` option that selects a video's frames
-    # by index (sleap_nn/cli.py, sleap-nn 0.3.1), and `analysis_range` is sent as
+    # `--frames` is the one `sleap-nn predict` option that selects a video's frames
+    # by index (sleap_nn/cli.py, sleap-nn 0.3.5), and `analysis_range` is sent as
     # it. The options that filter by annotation status read a .slp and only warn
     # on a video.
     extra_settings_window_keys = {"sleap_extra_settings": ("frames",)}
@@ -125,9 +124,11 @@ class SleapParams(TrackerOpParams, MediaInputParams):
     # the weights, never the paths themselves.
     model_paths: Annotated[list[str], Declared(_MODEL_PATHS_DESCRIPTION)]
     # tracking (part of the run_id identity). Named for the sleap-nn options
-    # they are sent as; the defaults are sleap-nn track's own (no
-    # optical flow, fixed-window candidates, keypoint OKS, hungarian matching, a
-    # five-frame window).
+    # they are sent as, and every one is sent with `-t`, because `predict`
+    # resolves an unset candidates method, features and scoring method from the
+    # model. The values are no optical flow, fixed-window candidates, keypoint
+    # OKS, hungarian matching and a five-frame window. A track cap resolves to
+    # `local_queues` under `predict`, which is why `max_tracks` requires it.
     tracking: Annotated[bool, Declared(_TRACKING_DESCRIPTION)] = True
     use_flow: Annotated[bool, Declared(_USE_FLOW_DESCRIPTION)] = False
     candidates_method: Annotated[
@@ -176,13 +177,13 @@ class SleapParams(TrackerOpParams, MediaInputParams):
     def _device_is_usable(cls, value: str | None) -> str | None:
         """Refuse a device sleap-nn cannot be given, at submit time.
 
-        :func:`~mosaic.tracking.sleap.run.sleap_track_device_args` is the
+        :func:`~mosaic.tracking.sleap.run.sleap_device_args` is the
         translation, and calling it here refuses an unusable spelling before the
         job is scheduled rather than on a GPU node once it runs. ``check_fields``
         is off so that a consumer that sets the device itself can declare a
         subclass without the field, as the training ops' validators allow.
         """
-        _ = sleap_track_device_args(value)
+        _ = sleap_device_args(value)
         return value
 
     @model_validator(mode="after")

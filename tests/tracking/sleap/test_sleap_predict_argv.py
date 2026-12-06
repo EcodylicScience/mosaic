@@ -1,4 +1,4 @@
-"""SLEAP inference runs ``sleap-nn track``, and nothing about it is left implicit.
+"""SLEAP inference runs ``sleap-nn predict``, and nothing about it is left implicit.
 
 The ``sleap`` distribution ships two inference scripts, ``sleap-track`` and
 ``sleap-nn-track``, and on sleap-nn 0.3.3 both fail: each imports
@@ -7,15 +7,17 @@ The ``sleap`` distribution ships two inference scripts, ``sleap-track`` and
 modules it imports. ``sleap-nn-track`` is the near-miss worth a test of its own:
 it is present, it runs, and it fails with a message about a missing package.
 
-Most of the argv carries over from the legacy CLI. What does not -- the
-subcommand, the video named by ``-i``, the device spelling and every tracking
-option -- is what the benchmark that motivated this never exercised, so those are
-pinned hardest here. ``sleap_invocation`` and ``_run_sleap`` are stubbed, which
-asserts *which script is asked for* without a SLEAP install to locate.
+Every inference, pose or embedding, tracked or not, runs ``predict``. sleap-nn's
+``track`` verb is the legacy pipeline and no mosaic path reaches it. What the two
+verbs do not share -- the subcommand, the video named by ``-i``, the device
+spelling, the tracking options and the pinned refinement -- is what these tests pin
+hardest. ``sleap_invocation`` and ``_run_sleap`` are stubbed, which asserts *which
+script is asked for* without a SLEAP install to locate.
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -25,12 +27,14 @@ from pydantic import ValidationError
 from mosaic.tracking.sleap import run as sleap_run
 from mosaic.tracking.sleap.params import SleapParams
 from mosaic.tracking.sleap.run import (
+    SleapCandidatesMethod,
     SleapError,
     SleapFeatures,
     SleapScoringMethod,
+    SleapTrackerArgs,
     run_sleap_predict,
-    run_sleap_track,
-    sleap_track_device_args,
+    sleap_device_args,
+    sleap_predict_argv,
 )
 
 _TRACKING_OPTIONS = (
@@ -93,31 +97,154 @@ def _assert_no_legacy_namespace(args: list[str]) -> None:
     assert not [a for a in args if a.startswith("--tracking.")], args
 
 
+_APPEARANCE_TRACKER = SleapTrackerArgs(
+    features="embeddings",
+    scoring_method="cosine_sim",
+    candidates_method="local_queues",
+    max_tracks=4,
+)
+
+
+def _pose(
+    tmp_path: Path,
+    *,
+    tracker: SleapTrackerArgs | None = None,
+    peak_threshold: float = 0.2,
+    batch_size: int = 4,
+    max_instances: int | None = None,
+    frames: str | None = None,
+    device: str | None = None,
+    extra_settings: Mapping[str, object] | None = None,
+) -> list[str]:
+    """The argv of a pose run over ``v.mp4`` and one model ``m``."""
+    return sleap_predict_argv(
+        tmp_path / "v.mp4",
+        tmp_path / "out.slp",
+        [Path("m")],
+        tracker=tracker,
+        save_embeddings=False,
+        peak_threshold=peak_threshold,
+        batch_size=batch_size,
+        max_instances=max_instances,
+        frames=frames,
+        device=device,
+        extra_settings=extra_settings,
+    )
+
+
+def _run_pose(
+    tmp_path: Path,
+    *,
+    tracker: SleapTrackerArgs | None = None,
+    peak_threshold: float = 0.2,
+    batch_size: int = 4,
+    max_instances: int | None = None,
+    frames: str | None = None,
+    device: str | None = None,
+    extra_settings: Mapping[str, object] | None = None,
+) -> None:
+    _ = run_sleap_predict(
+        tmp_path / "v.mp4",
+        tmp_path / "out.slp",
+        model_paths=["m"],
+        tracker=tracker,
+        peak_threshold=peak_threshold,
+        batch_size=batch_size,
+        max_instances=max_instances,
+        frames=frames,
+        device=device,
+        extra_settings=extra_settings,
+    )
+
+
+def _embedding(tmp_path: Path) -> list[str]:
+    """The argv of an embedding run over ``v.mp4``, with the default settings."""
+    return sleap_predict_argv(
+        tmp_path / "v.mp4",
+        tmp_path / "out.slp",
+        [Path("detect"), Path("embed")],
+        tracker=_APPEARANCE_TRACKER,
+        save_embeddings=True,
+        peak_threshold=0.2,
+        batch_size=4,
+        max_instances=None,
+        frames=None,
+        device=None,
+        extra_settings=None,
+    )
+
+
 # --- which script ------------------------------------------------------------
 
 
 def test_inference_asks_for_sleap_nns_own_cli(
     tmp_path: Path, launched: Launched
 ) -> None:
-    run_sleap_track(tmp_path / "v.mp4", tmp_path / "out.slp", model_paths=["m"])
+    _run_pose(tmp_path, tracker=SleapTrackerArgs())
 
     assert launched.script == "sleap-nn", (
         "not sleap-nn-track, the sleap wrapper that imports a module sleap-nn "
         "removed, and not the legacy sleap-track, which imports it too"
     )
-    assert launched.args[0] == "track", "sleap-nn dispatches on a subcommand"
+    assert launched.args[0] == "predict", "sleap-nn dispatches on a subcommand"
 
 
-# --- the argv that carries over, and the part that does not ---------------------
+@pytest.mark.parametrize(
+    "tracker", [None, SleapTrackerArgs()], ids=["untracked", "tracked"]
+)
+def test_every_pose_run_is_a_predict_run(
+    tmp_path: Path, launched: Launched, tracker: SleapTrackerArgs | None
+) -> None:
+    _run_pose(tmp_path, tracker=tracker)
+
+    assert launched.args[0] == "predict"
+    assert "track" not in launched.args
+
+
+def test_no_inference_argv_names_the_legacy_track_verb(tmp_path: Path) -> None:
+    for argv in (
+        _pose(tmp_path),
+        _pose(tmp_path, tracker=SleapTrackerArgs()),
+        _embedding(tmp_path),
+    ):
+        assert argv[0] == "predict"
+        assert "track" not in argv
+
+
+# --- the pinned defaults -----------------------------------------------------
+
+
+def test_integral_refinement_is_pinned_in_every_argv(tmp_path: Path) -> None:
+    """sleap-nn 0.4 changes this default to ``auto``, which is DARK refinement."""
+    for argv in (
+        _pose(tmp_path),
+        _pose(tmp_path, tracker=SleapTrackerArgs()),
+        _embedding(tmp_path),
+    ):
+        assert _value_of(argv, "--integral_refinement") == "integral"
+
+
+def test_the_runtime_is_never_sent(tmp_path: Path) -> None:
+    """``--runtime auto`` is the default of ``predict``, and mosaic sends no value."""
+    for argv in (
+        _pose(tmp_path),
+        _pose(tmp_path, tracker=SleapTrackerArgs()),
+        _embedding(tmp_path),
+    ):
+        assert "--runtime" not in argv
+        assert "auto" not in argv
+
+
+# --- the argv that carries over -------------------------------------------------
 
 
 def test_the_video_is_named_by_flag_and_never_positionally(
     tmp_path: Path, launched: Launched
 ) -> None:
-    """A positional path reaches ``sleap-nn track`` as an unexpected argument."""
+    """A positional path reaches ``sleap-nn predict`` as an unexpected argument."""
     video, out = tmp_path / "v.mp4", tmp_path / "out.slp"
 
-    run_sleap_track(video, out, model_paths=["m"])
+    _run_pose(tmp_path)
 
     assert launched.args[1:5] == ["-i", str(video), "-o", str(out)]
     assert launched.args.count(str(video)) == 1
@@ -129,8 +256,11 @@ def test_an_ordered_model_pair_survives_in_order(
     """Top-down reads the centroid model first; reversed, it scores nothing."""
     centroid, instance = tmp_path / "centroid", tmp_path / "centered"
 
-    run_sleap_track(
-        tmp_path / "v.mp4", tmp_path / "out.slp", model_paths=[centroid, instance]
+    _ = run_sleap_predict(
+        tmp_path / "v.mp4",
+        tmp_path / "out.slp",
+        model_paths=[centroid, instance],
+        tracker=None,
     )
 
     models = [launched.args[i + 1] for i, a in enumerate(launched.args) if a == "-m"]
@@ -140,28 +270,21 @@ def test_an_ordered_model_pair_survives_in_order(
 def test_peak_threshold_and_batch_size_always_reach_the_tool(
     tmp_path: Path, launched: Launched
 ) -> None:
-    run_sleap_track(
-        tmp_path / "v.mp4",
-        tmp_path / "out.slp",
-        model_paths=["m"],
-        peak_threshold=0.3,
-        batch_size=8,
-    )
+    _run_pose(tmp_path, peak_threshold=0.3, batch_size=8)
 
     assert _value_of(launched.args, "--peak_threshold") == "0.3"
     assert _value_of(launched.args, "--batch_size") == "8"
+    assert "-b" not in launched.args
+
+
+def test_a_pose_run_sends_the_default_batch_size_too(tmp_path: Path) -> None:
+    assert _value_of(_pose(tmp_path), "--batch_size") == "4"
 
 
 def test_max_instances_and_frames_reach_the_tool_when_given(
     tmp_path: Path, launched: Launched
 ) -> None:
-    run_sleap_track(
-        tmp_path / "v.mp4",
-        tmp_path / "out.slp",
-        model_paths=["m"],
-        max_instances=3,
-        frames="0-99",
-    )
+    _run_pose(tmp_path, max_instances=3, frames="0-99")
 
     assert _value_of(launched.args, "-n") == "3"
     assert _value_of(launched.args, "--frames") == "0-99"
@@ -170,7 +293,7 @@ def test_max_instances_and_frames_reach_the_tool_when_given(
 def test_max_instances_and_frames_are_absent_when_not_given(
     tmp_path: Path, launched: Launched
 ) -> None:
-    run_sleap_track(tmp_path / "v.mp4", tmp_path / "out.slp", model_paths=["m"])
+    _run_pose(tmp_path)
 
     assert "-n" not in launched.args
     assert "--frames" not in launched.args
@@ -179,14 +302,13 @@ def test_max_instances_and_frames_are_absent_when_not_given(
 # --- tracking ----------------------------------------------------------------
 
 
-def test_tracking_off_sends_no_tracking_option(
+def test_an_untracked_run_sends_no_tracking_option(
     tmp_path: Path, launched: Launched
 ) -> None:
-    run_sleap_track(
-        tmp_path / "v.mp4", tmp_path / "out.slp", model_paths=["m"], tracking=False
-    )
+    _run_pose(tmp_path, tracker=None)
 
     assert not [a for a in launched.args if a in _TRACKING_OPTIONS], launched.args
+    assert "--save_embeddings" not in launched.args
     _assert_no_legacy_namespace(launched.args)
 
 
@@ -195,11 +317,12 @@ def test_the_default_tracker_is_spelled_out_in_full(
 ) -> None:
     """Every option is sent, so no sleap-nn default can move under a run_id.
 
-    sleap-nn's ``track`` and ``predict`` already disagree on the default
-    ``--candidates_method``. The other defaults are sleap-nn's own: no optical
-    flow, keypoint OKS, hungarian, five frames.
+    sleap-nn's ``track`` and ``predict`` disagree on the default
+    ``--candidates_method``, ``--features`` and ``--scoring_method``, which
+    ``predict`` resolves from the model when they are unset. All three are sent.
+    The other defaults are sleap-nn's own: no optical flow, hungarian, five frames.
     """
-    run_sleap_track(tmp_path / "v.mp4", tmp_path / "out.slp", model_paths=["m"])
+    _run_pose(tmp_path, tracker=SleapTrackerArgs())
 
     tracking = launched.args[launched.args.index("-t") :]
     assert tracking == [
@@ -232,15 +355,15 @@ def test_each_tracking_option_reaches_the_tool_as_given(
     features: SleapFeatures,
     scoring_method: SleapScoringMethod,
 ) -> None:
-    run_sleap_track(
-        tmp_path / "v.mp4",
-        tmp_path / "out.slp",
-        model_paths=["m"],
-        use_flow=False,
-        features=features,
-        scoring_method=scoring_method,
-        track_matching_method="greedy",
-        tracking_window_size=12,
+    _run_pose(
+        tmp_path,
+        tracker=SleapTrackerArgs(
+            use_flow=False,
+            features=features,
+            scoring_method=scoring_method,
+            track_matching_method="greedy",
+            tracking_window_size=12,
+        ),
     )
 
     args = launched.args
@@ -254,28 +377,39 @@ def test_each_tracking_option_reaches_the_tool_as_given(
     _assert_no_legacy_namespace(args)
 
 
+def test_optical_flow_is_a_bare_flag(tmp_path: Path) -> None:
+    assert "--use_flow" in _pose(tmp_path, tracker=SleapTrackerArgs(use_flow=True))
+    assert "--use_flow" not in _pose(tmp_path, tracker=SleapTrackerArgs())
+
+
+@pytest.mark.parametrize("candidates", ["fixed_window", "local_queues"])
+def test_the_candidates_method_is_always_sent_with_the_tracker(
+    tmp_path: Path, candidates: SleapCandidatesMethod
+) -> None:
+    """``predict`` would resolve an unset one itself, and from the model."""
+    argv = _pose(tmp_path, tracker=SleapTrackerArgs(candidates_method=candidates))
+
+    assert _value_of(argv, "--candidates_method") == candidates
+
+
 def test_a_track_cap_is_sent_with_local_queues(
     tmp_path: Path, launched: Launched
 ) -> None:
-    run_sleap_track(
-        tmp_path / "v.mp4",
-        tmp_path / "out.slp",
-        model_paths=["m"],
-        candidates_method="local_queues",
-        max_tracks=4,
+    _run_pose(
+        tmp_path,
+        tracker=SleapTrackerArgs(candidates_method="local_queues", max_tracks=4),
     )
 
     assert _value_of(launched.args, "--candidates_method") == "local_queues"
     assert _value_of(launched.args, "--max_tracks") == "4"
 
 
-def test_extra_settings_are_sleap_nn_track_options_appended_last(
+def test_extra_settings_are_sleap_nn_predict_options_appended_last(
     tmp_path: Path, launched: Launched
 ) -> None:
-    run_sleap_track(
-        tmp_path / "v.mp4",
-        tmp_path / "out.slp",
-        model_paths=["m"],
+    _run_pose(
+        tmp_path,
+        tracker=SleapTrackerArgs(),
         extra_settings={"of_img_scale": 0.5, "use_kalman": True, "gui": False},
     )
 
@@ -306,13 +440,11 @@ def test_the_device_is_respelled_not_dropped(
     device. Sent through bare, ``"0"`` selects nothing, and a run asked for GPU 1
     would land wherever torch chose. ``"cuda"`` is a request for CUDA, not a
     preference: it fails where CUDA is absent rather than falling back."""
-    assert sleap_track_device_args(device) == expected
+    assert sleap_device_args(device) == expected
 
 
 def test_the_device_reaches_the_tool(tmp_path: Path, launched: Launched) -> None:
-    run_sleap_track(
-        tmp_path / "v.mp4", tmp_path / "out.slp", model_paths=["m"], device="0"
-    )
+    _run_pose(tmp_path, device="0")
 
     assert _value_of(launched.args, "-d") == "cuda:0"
 
@@ -363,14 +495,19 @@ def test_centroid_is_not_a_feature() -> None:
 # --- the embedding run -----------------------------------------------------------
 
 
-def test_predict_sends_the_whole_appearance_tracker(
+def test_an_embedding_run_sends_the_whole_appearance_tracker(
     tmp_path: Path, launched: Launched
 ) -> None:
     """Every tracking option is sent, and the vectors are saved into the file."""
     video, out = tmp_path / "v.mp4", tmp_path / "e1.predictions.slp"
 
     empty = run_sleap_predict(
-        video, out, model_paths=["detect", "embed"], max_tracks=4, device="0"
+        video,
+        out,
+        model_paths=["detect", "embed"],
+        tracker=_APPEARANCE_TRACKER,
+        save_embeddings=True,
+        device="0",
     )
 
     assert empty is None
@@ -387,78 +524,102 @@ def test_predict_sends_the_whole_appearance_tracker(
         "embed",
         "--peak_threshold",
         "0.2",
+        "--integral_refinement",
+        "integral",
         "-d",
         "cuda:0",
         "-t",
+        "--candidates_method",
+        "local_queues",
         "--features",
         "embeddings",
         "--scoring_method",
         "cosine_sim",
-        "--candidates_method",
-        "local_queues",
-        "--save_embeddings",
-        "slp",
         "--track_matching_method",
         "hungarian",
         "--tracking_window_size",
         "5",
         "--max_tracks",
         "4",
+        "--save_embeddings",
+        "slp",
     ]
 
 
-def test_predict_sends_the_models_in_order(tmp_path: Path, launched: Launched) -> None:
+def test_an_embedding_run_sends_the_models_in_order(
+    tmp_path: Path, launched: Launched
+) -> None:
     """The embedding model is last, after the detection models."""
     models = [tmp_path / "centroid", tmp_path / "centered", tmp_path / "embed"]
 
-    run_sleap_predict(tmp_path / "v.mp4", tmp_path / "out.slp", model_paths=models)
+    _ = run_sleap_predict(
+        tmp_path / "v.mp4",
+        tmp_path / "out.slp",
+        model_paths=models,
+        tracker=_APPEARANCE_TRACKER,
+        save_embeddings=True,
+    )
 
     sent = [launched.args[i + 1] for i, a in enumerate(launched.args) if a == "-m"]
     assert sent == [str(m) for m in models]
 
 
-def test_predict_sends_the_batch_size_only_when_it_is_not_the_default(
+def test_an_embedding_run_sends_the_batch_size_only_when_it_is_not_the_default(
     tmp_path: Path, launched: Launched
 ) -> None:
     """The default batch size sends no ``-b``, which sets the embedder's batch too."""
-    run_sleap_predict(tmp_path / "v.mp4", tmp_path / "out.slp", model_paths=["m"])
+    _ = run_sleap_predict(
+        tmp_path / "v.mp4",
+        tmp_path / "out.slp",
+        model_paths=["m"],
+        tracker=_APPEARANCE_TRACKER,
+        save_embeddings=True,
+    )
     assert "-b" not in launched.args
     assert "--batch_size" not in launched.args
 
-    run_sleap_predict(
-        tmp_path / "v.mp4", tmp_path / "out.slp", model_paths=["m"], batch_size=16
+    _ = run_sleap_predict(
+        tmp_path / "v.mp4",
+        tmp_path / "out.slp",
+        model_paths=["m"],
+        tracker=_APPEARANCE_TRACKER,
+        save_embeddings=True,
+        batch_size=16,
     )
     assert _value_of(launched.args, "-b") == "16"
     assert "--batch_size" not in launched.args
 
 
-def test_predict_translates_the_shared_options_as_track_does(
+def test_an_embedding_run_translates_the_shared_options_as_a_pose_run_does(
     tmp_path: Path, launched: Launched
 ) -> None:
-    run_sleap_track(
-        tmp_path / "v.mp4",
-        tmp_path / "out.slp",
-        model_paths=["m"],
-        candidates_method="local_queues",
+    _run_pose(
+        tmp_path,
+        tracker=SleapTrackerArgs(candidates_method="local_queues", max_tracks=5),
         max_instances=3,
         frames="0-99",
         peak_threshold=0.3,
         device="cpu",
-        max_tracks=5,
     )
     tracked = launched.args
 
-    run_sleap_predict(
+    _ = run_sleap_predict(
         tmp_path / "v.mp4",
         tmp_path / "out.slp",
         model_paths=["m"],
-        tracking_window_size=9,
-        track_matching_method="greedy",
+        tracker=SleapTrackerArgs(
+            features="embeddings",
+            scoring_method="cosine_sim",
+            candidates_method="local_queues",
+            tracking_window_size=9,
+            track_matching_method="greedy",
+            max_tracks=5,
+        ),
+        save_embeddings=True,
         max_instances=3,
         frames="0-99",
         peak_threshold=0.3,
         device="cpu",
-        max_tracks=5,
     )
     predicted = launched.args
 
@@ -468,29 +629,43 @@ def test_predict_translates_the_shared_options_as_track_does(
     assert _value_of(predicted, "--track_matching_method") == "greedy"
 
 
-def test_predict_omits_the_optional_options_when_not_given(
+def test_an_embedding_run_omits_the_optional_options_when_not_given(
     tmp_path: Path, launched: Launched
 ) -> None:
-    run_sleap_predict(tmp_path / "v.mp4", tmp_path / "out.slp", model_paths=["m"])
+    _ = run_sleap_predict(
+        tmp_path / "v.mp4",
+        tmp_path / "out.slp",
+        model_paths=["m"],
+        tracker=SleapTrackerArgs(
+            features="embeddings",
+            scoring_method="cosine_sim",
+            candidates_method="local_queues",
+        ),
+        save_embeddings=True,
+    )
 
     for option in ("-n", "--max_tracks", "--frames", "-d", "--use_flow"):
         assert option not in launched.args
 
 
-def test_predict_appends_the_extra_settings_last(
+def test_an_embedding_run_appends_the_extra_settings_last(
     tmp_path: Path, launched: Launched
 ) -> None:
     """A flag such as ``--link_tracklets`` follows every option mosaic sends."""
-    run_sleap_predict(
+    _ = run_sleap_predict(
         tmp_path / "v.mp4",
         tmp_path / "out.slp",
         model_paths=["m"],
-        max_tracks=2,
+        tracker=_APPEARANCE_TRACKER,
+        save_embeddings=True,
         extra_settings={"link_tracklets": True, "of_img_scale": 0.5, "gui": False},
     )
 
     assert launched.args[-3:] == ["--link_tracklets", "--of_img_scale", "0.5"]
     assert launched.args.index("--max_tracks") < launched.args.index("--link_tracklets")
+    assert launched.args.index("--save_embeddings") < launched.args.index(
+        "--link_tracklets"
+    )
 
 
 @pytest.mark.parametrize(
@@ -500,7 +675,7 @@ def test_predict_appends_the_extra_settings_last(
         "No detections found in v.mp4 to embed.",
     ],
 )
-def test_predict_reports_an_empty_entry(
+def test_an_embedding_run_reports_an_empty_entry(
     tmp_path: Path, launched: Launched, message: str
 ) -> None:
     """Either usage error sleap-nn 0.3.5 exits with is an entry with no instance."""
@@ -508,7 +683,11 @@ def test_predict_reports_an_empty_entry(
     launched.stderr = f"loading\nError: {message}\n"
 
     empty = run_sleap_predict(
-        tmp_path / "v.mp4", tmp_path / "out.slp", model_paths=["m"]
+        tmp_path / "v.mp4",
+        tmp_path / "out.slp",
+        model_paths=["m"],
+        tracker=_APPEARANCE_TRACKER,
+        save_embeddings=True,
     )
 
     assert empty is not None
@@ -517,17 +696,36 @@ def test_predict_reports_an_empty_entry(
     assert not (tmp_path / "out.slp").exists()
 
 
-def test_predict_fails_on_another_non_zero_exit(
+def test_a_pose_run_raises_on_that_exit_rather_than_reporting_an_empty_entry(
+    tmp_path: Path, launched: Launched
+) -> None:
+    """Only an embedding run maps the usage error, as a pose run did under ``track``."""
+    launched.exit_code = 2
+    launched.stderr = (
+        "Error: No detections to embed: the labels contain no instances.\n"
+    )
+
+    with pytest.raises(SleapError):
+        _run_pose(tmp_path, tracker=SleapTrackerArgs())
+
+
+def test_a_run_fails_on_another_non_zero_exit(
     tmp_path: Path, launched: Launched
 ) -> None:
     launched.exit_code = 2
     launched.stderr = "Error: no such option: --features\n"
 
     with pytest.raises(SleapError):
-        run_sleap_predict(tmp_path / "v.mp4", tmp_path / "out.slp", model_paths=["m"])
+        _ = run_sleap_predict(
+            tmp_path / "v.mp4",
+            tmp_path / "out.slp",
+            model_paths=["m"],
+            tracker=_APPEARANCE_TRACKER,
+            save_embeddings=True,
+        )
 
 
-def test_predict_ignores_the_phrase_on_a_clean_exit(
+def test_the_phrase_on_a_clean_exit_is_not_an_empty_entry(
     tmp_path: Path, launched: Launched
 ) -> None:
     """Only a failed run is an empty entry: a clean one without output is lost."""
@@ -535,18 +733,26 @@ def test_predict_ignores_the_phrase_on_a_clean_exit(
     launched.writes_output = False
 
     with pytest.raises(FileNotFoundError):
-        run_sleap_predict(tmp_path / "v.mp4", tmp_path / "out.slp", model_paths=["m"])
+        _ = run_sleap_predict(
+            tmp_path / "v.mp4",
+            tmp_path / "out.slp",
+            model_paths=["m"],
+            tracker=_APPEARANCE_TRACKER,
+            save_embeddings=True,
+        )
 
 
-def test_predict_without_output_or_notice_fails(
+def test_a_run_without_output_or_notice_fails(
     tmp_path: Path, launched: Launched
 ) -> None:
     launched.writes_output = False
 
     with pytest.raises(FileNotFoundError):
-        run_sleap_predict(tmp_path / "v.mp4", tmp_path / "out.slp", model_paths=["m"])
+        _run_pose(tmp_path)
 
 
-def test_predict_refuses_an_empty_model_list(tmp_path: Path) -> None:
+def test_a_run_refuses_an_empty_model_list(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="model directory"):
-        run_sleap_predict(tmp_path / "v.mp4", tmp_path / "out.slp", model_paths=[])
+        _ = run_sleap_predict(
+            tmp_path / "v.mp4", tmp_path / "out.slp", model_paths=[], tracker=None
+        )

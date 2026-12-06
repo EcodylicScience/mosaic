@@ -260,7 +260,7 @@ Score the predictions of one model's predict-frames runs against annotations.
 
 #### `sleap`
 
-Version `1.6` &middot; `mosaic.tracking.ops.sleap.SleapOp` &middot; resource class `gpu`
+Version `1.7` &middot; `mosaic.tracking.ops.sleap.SleapOp` &middot; resource class `gpu`
 
 Run SLEAP (infer + track) over scoped videos, bridging results into ``tracks/``.
 
@@ -282,7 +282,7 @@ Run SLEAP (infer + track) over scoped videos, bridging results into ``tracks/``.
 | `max_instances` | `integer` \| `None` | `null` |  | The maximum number of instances to detect per frame. |
 | `peak_threshold` | `number` | `0.2` |  | The minimum confidence for a detected peak. |
 | `analysis_range` | tuple of (`integer`, `integer`) \| `None` | `null` |  | The first and last frame to analyze. Unset, SLEAP analyzes the whole video. |
-| `sleap_extra_settings` | `object` \| `None` | `null` |  | Additional sleap-nn track options, or sleap-nn predict options on an embedding run, sent as --key value pairs. A boolean value becomes a bare --key flag when true and is omitted when false, and a None value is skipped. |
+| `sleap_extra_settings` | `object` \| `None` | `null` |  | Additional sleap-nn predict options, sent as --key value pairs. A boolean value becomes a bare --key flag when true and is omitted when false, and a None value is skipped. |
 | `batch_size` | `integer` | `4` |  | The inference batch size. |
 | `device` | `string` \| `None` | `null` |  | The device to run inference on: cpu, cuda, mps, a CUDA index such as 0, or cuda:<index>. Unset and auto leave the choice to sleap-nn; a named device fails where it is absent. A GPU index counts within the GPUs the run may use: under a queue worker pinned to one GPU, or a cluster allocation, 0 is the first GPU it was given. A GPU step of a local request is given one card, which 0 names, and another index is refused. |
 

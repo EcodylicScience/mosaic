@@ -40,11 +40,11 @@ train-sleap reads it off a labels run id to choose the embedding objective, so
 it is here, beside the kinds that op already reads.
 """
 
-SLEAP_VERSION: Final = "1.6"
+SLEAP_VERSION: Final = "1.7"
 """The declared compatibility version of the SLEAP integration.
 
-Seeded at ``1.6`` to mark the SLEAP release line this integration targets, so
-``tracks/sleap.1.6-<digest>/`` reads legibly against the SLEAP version a human
+Named for the SLEAP release line this integration targets, so
+``tracks/sleap.1.7-<digest>/`` reads legibly against the SLEAP version a human
 knows. It is still the *integration's* number, **declared, never detected**: it
 is not read from the installed ``sleap-nn``. Deriving it from the installed
 tool would invalidate every tracks variant on every upstream patch release for
@@ -53,6 +53,11 @@ change -- typically at an upstream major/minor release, or when the settings
 this integration builds stop meaning what they meant. What the installed SLEAP
 reports is provenance, recorded on the index row / variant ``observed``, and
 never part of identity.
+
+``1.7`` moved every inference from sleap-nn's legacy ``track`` verb to ``predict``,
+with ``--integral_refinement integral`` pinned against the ``auto`` default of
+sleap-nn 0.4. The two verbs differ in defaults and in which models they accept,
+so the variants of ``1.6`` are not the variants of ``1.7``.
 
 ``SleapOp.version`` and the standalone ``run_sleap`` both read this, so the two
 entry points cannot drift into naming one run two ways.

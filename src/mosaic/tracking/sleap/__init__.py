@@ -1,9 +1,9 @@
 """SLEAP CLI integration for pose inference + identity tracking.
 
 This module wraps the SLEAP command-line interface, enabling mosaic to run
-``sleap-nn track`` inference + tracking headlessly against a pre-trained SLEAP
-model, or ``sleap-nn predict`` appearance tracking when the last model is an
-embedding model, and bridge the results into standardized tracks.
+``sleap-nn predict`` inference + tracking headlessly against a pre-trained SLEAP
+model, or appearance tracking when the last model is an embedding model, and
+bridge the results into standardized tracks.
 
 Requires:
     An environment with ``sleap-nn`` and its ``sleap-io`` (https://sleap.ai).
@@ -18,12 +18,19 @@ Requires:
 
 Usage
 -----
->>> from mosaic.tracking.sleap import run_sleap_track, run_sleap_analysis_export
->>>
->>> result = run_sleap_track(
-...     "video.mp4", "out/video.predictions.slp", model_paths=["models/centroid"],
+>>> from mosaic.tracking.sleap import (
+...     SleapTrackerArgs, run_sleap_analysis_export, run_sleap_predict,
 ... )
->>> analysis = run_sleap_analysis_export(result.slp_path, "out/video.analysis.h5")
+>>>
+>>> _ = run_sleap_predict(
+...     "video.mp4",
+...     "out/video.predictions.slp",
+...     model_paths=["models/centroid"],
+...     tracker=SleapTrackerArgs(),
+... )
+>>> analysis = run_sleap_analysis_export(
+...     "out/video.predictions.slp", "out/video.analysis.h5"
+... )
 
 The dataset-level entry point runs it as a tracked, tracks-integrated job:
 
@@ -45,21 +52,23 @@ from mosaic.tracking.sleap.params import SleapParams
 from mosaic.tracking.sleap.run import (
     SleapAnalysisExportResult,
     SleapError,
+    SleapNoDetections,
     SleapNotFoundError,
-    SleapTrackResult,
+    SleapTrackerArgs,
     run_sleap_analysis_export,
-    run_sleap_track,
+    run_sleap_predict,
 )
 
 __all__ = [
     "SleapAnalysisExportResult",
     "SleapError",
     "SleapIndexRow",
+    "SleapNoDetections",
     "SleapNotFoundError",
     "SleapParams",
-    "SleapTrackResult",
+    "SleapTrackerArgs",
     "list_sleap_runs",
     "run_sleap",
     "run_sleap_analysis_export",
-    "run_sleap_track",
+    "run_sleap_predict",
 ]

@@ -1,12 +1,13 @@
 """Stand in for SLEAP in the tests of the SLEAP tracker, frame adapter and preparation.
 
 ``run_sleap`` calls SLEAP through module-level seams in ``sleap/dataset_runs.py``:
-``sleap-nn track``, ``sleap-nn predict``, the analysis export and the readback
-of tracked instances. :func:`install_fake_sleap` replaces them with a
-:class:`FakeSleap`, whose inference writes a ``.slp`` and whose export writes a
-small, converter-readable analysis ``.h5``. A test runs the whole tracker
-protocol without a model. Its ``predict`` stands in for ``run_sleap_predict``,
-and writes a ``.slp`` or reports ``No detections to embed``. Its ``readback``
+``sleap-nn predict``, the analysis export and the readback of tracked instances.
+:func:`install_fake_sleap` replaces them with a :class:`FakeSleap`, whose
+inference writes a ``.slp`` and whose export writes a small, converter-readable
+analysis ``.h5``. A test runs the whole tracker protocol without a model. Its
+``predict`` stands in for ``run_sleap_predict``, serves a pose run and an
+embedding run, and writes a ``.slp`` or, for an embedding run, reports
+``No detections to embed``. Its ``readback``
 writes the ``.npz`` of an embedding run, one unit vector per frame.
 :func:`write_sleap_model` writes the model directory that a run names.
 :func:`record_slp_writes` stands in for the labels writer of a sleap
@@ -14,7 +15,7 @@ preparation.
 
 :func:`install_fake_sleap_frames` stands in for the SLEAP environment's probe and
 for the three calls of a SLEAP frame adapter: the frames-only ``.slp`` writer,
-``sleap-nn track`` and the readback of its predictions. Its
+``sleap-nn predict`` and the readback of its predictions. Its
 :class:`FakeSleapFrames` predicts on the images of the frames-only input and
 reports them in reverse order, as sleap-io's grouping by image shape can
 reorder them. Like sleap-nn 0.2.0 and 0.3.1, it reports every image of the input
@@ -52,7 +53,6 @@ from mosaic.tracking.sleap.probe import SleapProbeResponse
 from mosaic.tracking.sleap.run import (
     SleapAnalysisExportResult,
     SleapNoDetections,
-    SleapTrackResult,
 )
 
 from tests.helpers.tracks import write_sleap_analysis_h5
@@ -62,7 +62,10 @@ from tests.helpers.tracks import write_sleap_analysis_h5
 class FakeSleap:
     """Recording stand-ins for the SLEAP phases of a tracker run.
 
-    The export holds one track, :data:`_FAKE_TRACK`, in every frame of
+    Its ``predict`` records a pose run in :attr:`tracked` and
+    :attr:`track_settings`, and an embedding run, which asks for
+    ``save_embeddings``, in :attr:`predicted` and :attr:`predict_settings`. The
+    export holds one track, :data:`_FAKE_TRACK`, in every frame of
     :attr:`frames`, with every keypoint NaN in :attr:`nan_frames`. The readback
     of an embedding run records that track in every frame, with a unit vector
     of :attr:`dim` components, ``e_(frame mod dim)``, except in
@@ -97,31 +100,34 @@ class FakeSleap:
             has_analysis_export=self.has_analysis_export,
         )
 
-    def track(
-        self, video_path: Path, output_slp: Path, **kwargs: object
-    ) -> SleapTrackResult:
-        self.tracked.append(Path(video_path))
-        self.track_settings.append(kwargs)
-        out = Path(output_slp)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_bytes(b"slp")
-        return SleapTrackResult(slp_path=out, stdout="", stderr="")
-
     def predict(
-        self, video_path: Path, output_slp: Path, **kwargs: object
+        self,
+        video_path: Path,
+        output_slp: Path,
+        *,
+        save_embeddings: bool = False,
+        **kwargs: object,
     ) -> SleapNoDetections | None:
-        """Record the call, and write a ``.slp`` unless :attr:`detects` is false.
+        """Record the call, and write a ``.slp`` unless the run finds nothing to embed.
 
-        Returns sleap-nn's report when the video had no detection, else
-        ``None``, as ``run_sleap_predict`` does.
+        A pose run goes to :attr:`tracked`, and an embedding run, with
+        *save_embeddings*, to :attr:`predicted`. The settings recorded hold
+        *save_embeddings* beside the other keyword arguments. An embedding run
+        returns sleap-nn's report when :attr:`detects` is false, else ``None``,
+        as ``run_sleap_predict`` does.
         """
-        self.predicted.append(Path(video_path))
-        self.predict_settings.append(kwargs)
-        if not self.detects:
-            return SleapNoDetections(
-                message="No detections to embed",
-                argv=("sleap-nn", "predict", "-i", str(video_path)),
-            )
+        settings = {"save_embeddings": save_embeddings, **kwargs}
+        if save_embeddings:
+            self.predicted.append(Path(video_path))
+            self.predict_settings.append(settings)
+            if not self.detects:
+                return SleapNoDetections(
+                    message="No detections to embed",
+                    argv=("sleap-nn", "predict", "-i", str(video_path)),
+                )
+        else:
+            self.tracked.append(Path(video_path))
+            self.track_settings.append(settings)
         out = Path(output_slp)
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_bytes(b"slp")
@@ -167,8 +173,8 @@ def install_fake_sleap(
 ) -> FakeSleap:
     """Replace the tracker's SLEAP seams and the SLEAP probe with *fake*.
 
-    The seams are ``sleap-nn track``, ``sleap-nn predict``, the analysis
-    export and the readback of tracked instances. Without *fake*, a new
+    The seams are ``sleap-nn predict``, the analysis export and the readback
+    of tracked instances. Without *fake*, a new
     :class:`FakeSleap` is installed and returned.
     """
     import mosaic.tracking.sleap.dataset_runs as dataset_runs
@@ -176,7 +182,6 @@ def install_fake_sleap(
 
     installed = fake if fake is not None else FakeSleap()
     monkeypatch.setattr(sleap_probe, "probe_sleap", installed.probe)
-    monkeypatch.setattr(dataset_runs, "run_sleap_track", installed.track)
     monkeypatch.setattr(dataset_runs, "run_sleap_predict", installed.predict)
     monkeypatch.setattr(dataset_runs, "run_sleap_analysis_export", installed.convert)
     monkeypatch.setattr(dataset_runs, "read_back_embeddings", installed.readback)
@@ -370,7 +375,7 @@ class SleapInput:
 
 @dataclass(frozen=True, slots=True)
 class SleapTrackCall:
-    """One ``sleap-nn track`` call of a SLEAP frame adapter.
+    """One ``sleap-nn predict`` call of a SLEAP frame adapter.
 
     Attributes:
         input_slp: The ``.slp`` predicted on.
@@ -391,7 +396,7 @@ class SleapTrackCall:
 class FakeSleapFrames:
     """Stand in for a SLEAP environment that predicts on extracted images.
 
-    The fake ``sleap-nn track`` predicts ``instances(image)`` in each image of
+    The fake ``sleap-nn predict`` predicts ``instances(image)`` in each image of
     its input, and prints one line on its ``on_activity``. The readback lists
     each image under ``reported(image)`` as an image of the file's videos, and
     reports each image as a frame, in reverse input order.
@@ -455,7 +460,7 @@ class FakeSleapFrames:
         _ = path.write_bytes(b"frames")
         return path
 
-    def track(
+    def predict(
         self,
         video_path: Path,
         output_slp: Path,
@@ -463,7 +468,7 @@ class FakeSleapFrames:
         on_activity: Callable[[str], None] | None = None,
         on_output: Callable[[str], None] | None = None,
         **kwargs: object,
-    ) -> SleapTrackResult:
+    ) -> None:
         """Record the call, predict on the input's images, and print one line."""
         call = SleapTrackCall(
             input_slp=Path(video_path),
@@ -480,7 +485,6 @@ class FakeSleapFrames:
             self.during(call)
         if on_activity is not None:
             on_activity(f"predicted {len(images)} frames")
-        return SleapTrackResult(slp_path=call.output_slp, stdout="", stderr="")
 
     def readback(
         self, predicted: Path, answer: Path, **_kwargs: object
@@ -528,7 +532,7 @@ def install_fake_sleap_frames(
     installed = fake if fake is not None else FakeSleapFrames()
     monkeypatch.setattr(sleap_probe, "probe_sleap", installed.probe)
     monkeypatch.setattr(sleap_frames, "write_slp", installed.write_slp)
-    monkeypatch.setattr(sleap_frames, "run_sleap_track", installed.track)
+    monkeypatch.setattr(sleap_frames, "run_sleap_predict", installed.predict)
     monkeypatch.setattr(sleap_frames, "read_sleap_predictions", installed.readback)
     return installed
 

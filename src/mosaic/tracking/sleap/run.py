@@ -2,11 +2,13 @@
 
 This module wraps ``sleap-nn``, for headless batch pose inference + tracking of
 animal videos, and the SLEAP environment's ``python``, which writes the analysis
-HDF5 that mosaic bridges into standardized tracks with ``sleap-io``. Inference runs
-``sleap-nn track``, or ``sleap-nn predict`` when the last model is an embedding
-model, which tracks by appearance and saves each detection's vector. A snippet run
-by the SLEAP interpreter reads the tracked instances of a predictions file and
-their appearance vectors back (:func:`read_back_embeddings`).
+HDF5 that mosaic bridges into standardized tracks with ``sleap-io``. Every
+inference runs ``sleap-nn predict`` (:func:`run_sleap_predict`): pose, pose with
+tracking, and an embedding model, which tracks by appearance and saves each
+detection's vector. sleap-nn's ``track`` verb is its legacy pipeline, and nothing
+here runs it. A snippet run by the SLEAP interpreter reads the tracked instances
+of a predictions file and their appearance vectors back
+(:func:`read_back_embeddings`).
 
 **Inference is sleap-nn's own CLI, not a wrapper around it.** The ``sleap``
 distribution ships two inference scripts of its own, ``sleap-track`` and
@@ -68,9 +70,16 @@ logger = logging.getLogger(__name__)
 
 # sleap-nn's own CLI, shipped by the sleap-nn distribution. It dispatches on a
 # subcommand, so the verb is argv[1] rather than part of the script name.
-_SLEAP_TRACK_SCRIPT: Final = "sleap-nn"
-_SLEAP_TRACK_SUBCOMMAND: Final = "track"
+_SLEAP_NN_SCRIPT: Final = "sleap-nn"
 _SLEAP_PREDICT_SUBCOMMAND: Final = "predict"
+_INTEGRAL_REFINEMENT: Final = "integral"
+"""The value of ``--integral_refinement`` that every inference sends.
+
+sleap-nn 0.3.5 defaults ``predict`` to ``integral``, and 0.4 defaults it to
+``auto``, which is DARK refinement for ``centered_instance`` and
+``multi_class_topdown`` models. Sending the value keeps one set of params meaning
+one computation on every release. Changing it bumps
+:data:`~mosaic.tracking.sleap.version.SLEAP_VERSION`."""
 _NO_DETECTIONS: Final = re.compile(
     r"No detections to embed|No detections found in .* to embed"
 )
@@ -160,13 +169,52 @@ SLEAP_ENV: Final = ToolEnv(
 # ---------------------------------------------------------------------------
 
 
-@dataclass
-class SleapTrackResult:
-    """Result of a SLEAP inference + tracking run."""
+@dataclass(frozen=True, slots=True)
+class SleapTrackerArgs:
+    """The tracking options of one ``sleap-nn predict`` run.
 
-    slp_path: Path
-    stdout: str
-    stderr: str
+    Every option is sent, so that no sleap-nn default moves under an unchanged
+    ``run_id``: ``predict`` resolves an unset ``--candidates_method``,
+    ``--features`` and ``--scoring_method`` from the model, and ``track`` used
+    other defaults for them. The defaults here are the values of
+    :class:`~mosaic.tracking.sleap.params.SleapParams`.
+
+    Attributes:
+        use_flow: ``--use_flow``: shift candidate poses by optical flow before
+            matching.
+        candidates_method: ``--candidates_method``.
+        features: ``--features``: what a detection and a candidate are compared
+            by.
+        scoring_method: ``--scoring_method``: how that comparison is scored.
+        track_matching_method: ``--track_matching_method``.
+        tracking_window_size: ``--tracking_window_size``: how many frames, or
+            instances per track, are kept as candidates.
+        max_tracks: ``--max_tracks``, the cap on the number of tracks, which
+            sleap-nn enforces only under ``local_queues`` candidates. Not sent
+            when ``None``.
+    """
+
+    use_flow: bool = False
+    candidates_method: SleapCandidatesMethod = "fixed_window"
+    features: SleapFeatures = "keypoints"
+    scoring_method: SleapScoringMethod = "oks"
+    track_matching_method: SleapMatchingMethod = "hungarian"
+    tracking_window_size: int = 5
+    max_tracks: int | None = None
+
+    def argv(self) -> list[str]:
+        """The argv tokens that turn tracking on and set each of its options."""
+        tokens = ["-t"]
+        if self.use_flow:
+            tokens.append("--use_flow")
+        tokens.extend(["--candidates_method", self.candidates_method])
+        tokens.extend(["--features", self.features])
+        tokens.extend(["--scoring_method", self.scoring_method])
+        tokens.extend(["--track_matching_method", self.track_matching_method])
+        tokens.extend(["--tracking_window_size", str(self.tracking_window_size)])
+        if self.max_tracks is not None:
+            tokens.extend(["--max_tracks", str(self.max_tracks)])
+        return tokens
 
 
 @dataclass(frozen=True, slots=True)
@@ -349,8 +397,8 @@ def _run_sleap(
 # ---------------------------------------------------------------------------
 
 
-def sleap_track_device_args(device: str | None) -> list[str]:
-    """The ``-d`` argument that puts ``sleap-nn track`` or ``predict`` on *device*.
+def sleap_device_args(device: str | None) -> list[str]:
+    """The ``-d`` argument that puts ``sleap-nn predict`` on *device*.
 
     sleap-nn takes one torch device string, where the rest of mosaic spells a
     device as a family name or a bare CUDA index. Sent through as it is, ``"0"``
@@ -387,202 +435,80 @@ def sleap_track_device_args(device: str | None) -> list[str]:
     raise ValueError(msg)
 
 
-def _inference_args(
-    subcommand: str,
+def sleap_predict_argv(
     video_path: Path,
     output_slp: Path,
     models: Sequence[Path],
     *,
+    tracker: SleapTrackerArgs | None,
+    save_embeddings: bool,
     peak_threshold: float,
-    batch_args: Sequence[str],
+    batch_size: int,
     max_instances: int | None,
     frames: str | None,
     device: str | None,
-    tracker_args: Sequence[str],
-    max_tracks: int | None,
     extra_settings: Mapping[str, object] | None,
 ) -> list[str]:
-    """Build the argv that ``sleap-nn track`` and ``sleap-nn predict`` share.
+    """Build the argv of every ``sleap-nn predict`` inference mosaic runs.
 
     The verb comes first, because this CLI dispatches on a subcommand, and the
     video is named by ``-i``: a positional path is an unexpected argument to it.
-    *tracker_args* are the caller's tracking options, sent before *max_tracks*
-    and the extra settings. *batch_args* is the batch size option with its
-    value, which the two subcommands spell differently, or empty.
+    ``--integral_refinement`` is always sent with :data:`_INTEGRAL_REFINEMENT`,
+    and ``--runtime`` never. The tracker's options follow the shared ones,
+    then ``--save_embeddings``, then *extra_settings*.
+
+    Args:
+        video_path: The input, passed as ``-i``.
+        output_slp: The predictions ``.slp``, passed as ``-o``.
+        models: The model directories, passed as repeated ``-m`` options in
+            order.
+        tracker: The tracking options, or ``None`` for no tracking, which sends
+            no tracking option at all.
+        save_embeddings: Whether to save each detection's appearance vector into
+            the ``.slp``, as an embedding run does. It selects the batch option:
+            an embedding run sends ``-b`` only when *batch_size* is not
+            :data:`SLEAP_DEFAULT_BATCH_SIZE`, because ``-b`` also sets the
+            embedding stage's crop batch, which is 64 without it. Any other run
+            sends ``--batch_size`` always.
+        peak_threshold: ``--peak_threshold``.
+        batch_size: The inference batch size.
+        max_instances: ``-n``, sent when set.
+        frames: ``--frames``, sent when set.
+        device: Translated by :func:`sleap_device_args`.
+        extra_settings: Additional ``sleap-nn predict`` options, appended last.
+
+    Returns:
+        The argv after the ``sleap-nn`` script, starting with ``predict``.
+
+    Raises:
+        ValueError: *device* is unusable.
     """
-    args: list[str] = [subcommand, "-i", str(video_path), "-o", str(output_slp)]
+    args: list[str] = [
+        _SLEAP_PREDICT_SUBCOMMAND,
+        "-i",
+        str(video_path),
+        "-o",
+        str(output_slp),
+    ]
     for model in models:
         args.extend(["-m", str(model)])
     args.extend(["--peak_threshold", str(peak_threshold)])
-    args.extend(batch_args)
+    if not save_embeddings:
+        args.extend(["--batch_size", str(batch_size)])
+    elif batch_size != SLEAP_DEFAULT_BATCH_SIZE:
+        args.extend(["-b", str(batch_size)])
     if max_instances is not None:
         args.extend(["-n", str(max_instances)])
     if frames is not None:
         args.extend(["--frames", frames])
-    args.extend(sleap_track_device_args(device))
-    args.extend(tracker_args)
-    if max_tracks is not None:
-        args.extend(["--max_tracks", str(max_tracks)])
+    args.extend(["--integral_refinement", _INTEGRAL_REFINEMENT])
+    args.extend(sleap_device_args(device))
+    if tracker is not None:
+        args.extend(tracker.argv())
+    if save_embeddings:
+        args.extend(["--save_embeddings", "slp"])
     args.extend(_flatten_extra(extra_settings))
     return args
-
-
-def run_sleap_track(
-    video_path: Path | str,
-    output_slp: Path | str,
-    *,
-    model_paths: Sequence[Path | str],
-    tracking: bool = True,
-    use_flow: bool = False,
-    candidates_method: SleapCandidatesMethod = "fixed_window",
-    features: SleapFeatures = "keypoints",
-    scoring_method: SleapScoringMethod = "oks",
-    track_matching_method: SleapMatchingMethod = "hungarian",
-    tracking_window_size: int = 5,
-    max_tracks: int | None = None,
-    max_instances: int | None = None,
-    peak_threshold: float = 0.2,
-    batch_size: int = SLEAP_DEFAULT_BATCH_SIZE,
-    frames: str | None = None,
-    device: str | None = None,
-    extra_settings: Mapping[str, object] | None = None,
-    idle_timeout: float = 900,
-    max_runtime: float | None = None,
-    sleap_conda_env: str | None = None,
-    sleap_bin: Path | str | None = None,
-    cancel_check: Callable[[], bool] | None = None,
-    on_output: Callable[[str], None] | None = None,
-    on_activity: Callable[[str], None] | None = None,
-) -> SleapTrackResult:
-    """Run SLEAP inference + tracking on a video, writing a ``.slp`` file.
-
-    Invokes ``sleap-nn track`` against one or more trained model directories
-    (two for top-down: centroid + centered instance), assigning ``Track``
-    identities across frames when *tracking*.
-
-    Every tracking option is sent explicitly rather than left to sleap-nn's
-    defaults. Its ``track`` and ``predict`` subcommands already disagree on
-    ``--candidates_method``, and a default that moves under an unchanged
-    ``run_id`` is a differently configured tracker that still produces
-    plausible tracks.
-
-    Parameters
-    ----------
-    video_path : path
-        Input video file (or a ``.slp`` for re-tracking existing predictions),
-        passed as ``-i``.
-    output_slp : path
-        Destination ``.slp`` predictions file (passed as ``-o``).
-    model_paths : sequence of paths
-        One trained SLEAP model directory, or two for a top-down model
-        (centroid, then centered-instance), passed as repeated ``-m`` flags in
-        order.
-    tracking : bool
-        Assign cross-frame identities (``-t``). When False, no tracking option
-        is sent at all.
-    use_flow : bool
-        ``--use_flow``: shift candidate poses by optical flow before matching.
-    candidates_method : str
-        ``--candidates_method``: ``fixed_window`` or ``local_queues``.
-    features : str
-        ``--features``: what a detection and a candidate are compared by.
-    scoring_method : str
-        ``--scoring_method``: how that comparison is scored.
-    track_matching_method : str
-        ``--track_matching_method``: ``hungarian`` or ``greedy``.
-    tracking_window_size : int
-        ``--tracking_window_size``: how many frames, or instances per track,
-        are kept as candidates.
-    max_tracks : int, optional
-        ``--max_tracks``: cap on the number of tracks. sleap-nn applies it only
-        with ``local_queues`` candidates.
-    max_instances : int, optional
-        ``-n`` cap on instances per frame.
-    peak_threshold : float
-        Minimum confidence for a detected peak.
-    batch_size : int
-        Inference batch size (throughput only).
-    frames : str, optional
-        Frame selection, e.g. ``"0-1000"`` or ``"1,2,3"``.
-    device : str, optional
-        Translated by :func:`sleap_track_device_args`; ``None`` / ``"auto"``
-        lets sleap-nn choose.
-    extra_settings : mapping, optional
-        Additional ``sleap-nn track`` options passed as ``--key value`` pairs.
-    idle_timeout : float
-        Kill the subprocess after this many seconds with no output (inactivity
-        watchdog; default 900).
-    max_runtime : float, optional
-        Optional absolute wall-clock ceiling.
-    sleap_conda_env : str, optional
-        Run SLEAP inside this conda env (overrides ``MOSAIC_SLEAP_CONDA_ENV``).
-    sleap_bin : path, optional
-        Path to a SLEAP console script (overrides ``MOSAIC_SLEAP_BIN``).
-
-    Returns
-    -------
-    SleapTrackResult
-        The path to the written ``.slp`` file.
-
-    Raises
-    ------
-    SleapNotFoundError
-        If no SLEAP install can be located.
-    SleapError
-        If SLEAP exits with a non-zero return code.
-    FileNotFoundError
-        If the expected ``.slp`` output is not found after inference.
-    ValueError
-        If *model_paths* is empty, or *device* is unusable.
-    """
-    video_path = Path(video_path)
-    output_slp = Path(output_slp)
-    output_slp.parent.mkdir(parents=True, exist_ok=True)
-    models = [Path(m) for m in model_paths]
-    if not models:
-        raise ValueError("run_sleap_track requires at least one model directory")
-
-    tracker_args: list[str] = []
-    if tracking:
-        tracker_args.append("-t")
-        if use_flow:
-            tracker_args.append("--use_flow")
-        tracker_args.extend(["--candidates_method", candidates_method])
-        tracker_args.extend(["--features", features])
-        tracker_args.extend(["--scoring_method", scoring_method])
-        tracker_args.extend(["--track_matching_method", track_matching_method])
-        tracker_args.extend(["--tracking_window_size", str(tracking_window_size)])
-    args = _inference_args(
-        _SLEAP_TRACK_SUBCOMMAND,
-        video_path,
-        output_slp,
-        models,
-        peak_threshold=peak_threshold,
-        batch_args=["--batch_size", str(batch_size)],
-        max_instances=max_instances,
-        frames=frames,
-        device=device,
-        tracker_args=tracker_args,
-        max_tracks=max_tracks if tracking else None,
-        extra_settings=extra_settings,
-    )
-
-    stdout, stderr = _run_sleap(
-        sleap_invocation(
-            _SLEAP_TRACK_SCRIPT, sleap_conda_env=sleap_conda_env, sleap_bin=sleap_bin
-        ),
-        args,
-        idle_timeout=idle_timeout,
-        max_runtime=max_runtime,
-        cancel_check=cancel_check,
-        on_output=on_output,
-        on_activity=on_activity,
-    )
-
-    if not output_slp.exists():
-        raise missing_output_error("SLEAP", output_slp, stdout, stderr)
-
-    return SleapTrackResult(slp_path=output_slp, stdout=stdout, stderr=stderr)
 
 
 def run_sleap_predict(
@@ -590,9 +516,8 @@ def run_sleap_predict(
     output_slp: Path | str,
     *,
     model_paths: Sequence[Path | str],
-    track_matching_method: SleapMatchingMethod = "hungarian",
-    tracking_window_size: int = 5,
-    max_tracks: int | None = None,
+    tracker: SleapTrackerArgs | None,
+    save_embeddings: bool = False,
     max_instances: int | None = None,
     peak_threshold: float = 0.2,
     batch_size: int = SLEAP_DEFAULT_BATCH_SIZE,
@@ -607,34 +532,31 @@ def run_sleap_predict(
     on_output: Callable[[str], None] | None = None,
     on_activity: Callable[[str], None] | None = None,
 ) -> SleapNoDetections | None:
-    """Run ``sleap-nn predict`` with an embedding model and track by appearance.
+    """Run ``sleap-nn predict`` on a video, writing a ``.slp`` file.
 
-    The last of *model_paths* is the embedding model, and the ones before it
-    are the detection models. The run tracks by the cosine similarity of the
-    appearance vectors, matches against the last instances of each track, and
-    saves the vectors into the predictions ``.slp``. Every one of those options
-    is sent. A sleap-nn release that changes a default then changes no output
-    under an unchanged run id. The batch
-    size is sent as ``-b`` only when it differs from
-    :data:`SLEAP_DEFAULT_BATCH_SIZE`. ``-b`` also sets the embedding stage's crop
-    batch, which is 64 without it. The default batch size leaves the embedder
-    at 64.
+    The one function that runs sleap-nn for inference: pose with or without
+    tracking, and an embedding model. The argv comes from
+    :func:`sleap_predict_argv`. Every option whose default differs between
+    sleap-nn releases is sent, so a release that changes a default changes no
+    output under an unchanged run id.
 
     Args:
-        video_path: Input video file, passed as ``-i``.
+        video_path: Input video file, or a ``.slp``, passed as ``-i``.
         output_slp: Destination ``.slp`` predictions file, passed as ``-o``.
-        model_paths: The detection models, then the embedding model, passed as
-            repeated ``-m`` flags in order.
-        track_matching_method: ``--track_matching_method``.
-        tracking_window_size: ``--tracking_window_size``: how many instances per
-            track are kept as candidates.
-        max_tracks: ``--max_tracks``, the cap on the number of tracks.
+        model_paths: One trained SLEAP model directory, or two for a top-down
+            model (centroid, then centered instance). An embedding run names the
+            detection models and then the embedding model. Passed as repeated
+            ``-m`` options in order.
+        tracker: The tracking options, or ``None`` to assign no identity.
+        save_embeddings: Save the appearance vectors into the ``.slp``, as an
+            embedding run does. Only such a run maps sleap-nn's "No detections"
+            usage error to a return value.
         max_instances: Cap on instances per frame.
         peak_threshold: Minimum confidence for a detected peak.
-        batch_size: Inference batch size, sent as ``-b`` when it is not the
-            default. It sets the detection batch and the embedding crop batch.
+        batch_size: Inference batch size, which sets the detection batch and,
+            with *save_embeddings*, the embedding crop batch.
         frames: Frame selection, e.g. ``"0-1000"``.
-        device: Translated by :func:`sleap_track_device_args`.
+        device: Translated by :func:`sleap_device_args`.
         extra_settings: Additional ``sleap-nn predict`` options passed as
             ``--key value`` pairs.
         idle_timeout: Kill the subprocess after this many seconds with no output.
@@ -648,12 +570,13 @@ def run_sleap_predict(
         on_activity: Called with each line of either output stream.
 
     Returns:
-        sleap-nn's report when the video has no instance to embed, else
-        ``None``. Then *output_slp* does not exist.
+        sleap-nn's report when an embedding run's video has no instance to
+        embed, else ``None``. Then *output_slp* does not exist.
 
     Raises:
         SleapNotFoundError: No SLEAP install could be located.
-        SleapError: SLEAP exited non-zero for a reason other than an empty video.
+        SleapError: SLEAP exited non-zero, other than an embedding run's empty
+            video.
         FileNotFoundError: It exited cleanly and wrote no *output_slp*.
         ValueError: *model_paths* is empty, or *device* is unusable.
     """
@@ -664,43 +587,24 @@ def run_sleap_predict(
     if not models:
         raise ValueError("run_sleap_predict requires at least one model directory")
 
-    args = _inference_args(
-        _SLEAP_PREDICT_SUBCOMMAND,
+    args = sleap_predict_argv(
         video_path,
         output_slp,
         models,
+        tracker=tracker,
+        save_embeddings=save_embeddings,
         peak_threshold=peak_threshold,
-        batch_args=(
-            ["-b", str(batch_size)] if batch_size != SLEAP_DEFAULT_BATCH_SIZE else []
-        ),
+        batch_size=batch_size,
         max_instances=max_instances,
         frames=frames,
         device=device,
-        tracker_args=[
-            "-t",
-            "--features",
-            "embeddings",
-            "--scoring_method",
-            "cosine_sim",
-            "--candidates_method",
-            "local_queues",
-            "--save_embeddings",
-            "slp",
-            "--track_matching_method",
-            track_matching_method,
-            "--tracking_window_size",
-            str(tracking_window_size),
-        ],
-        max_tracks=max_tracks,
         extra_settings=extra_settings,
     )
 
     try:
         stdout, stderr = _run_sleap(
             sleap_invocation(
-                _SLEAP_TRACK_SCRIPT,
-                sleap_conda_env=sleap_conda_env,
-                sleap_bin=sleap_bin,
+                _SLEAP_NN_SCRIPT, sleap_conda_env=sleap_conda_env, sleap_bin=sleap_bin
             ),
             args,
             idle_timeout=idle_timeout,
@@ -710,6 +614,8 @@ def run_sleap_predict(
             on_activity=on_activity,
         )
     except SleapError as error:
+        if not save_embeddings:
+            raise
         found = _NO_DETECTIONS.search(error.stderr) or _NO_DETECTIONS.search(
             error.stdout
         )

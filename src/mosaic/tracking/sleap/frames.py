@@ -1,7 +1,7 @@
 """Predicts extracted frames with a trained SLEAP model, in the SLEAP environment.
 
 A request's images are written as a frames-only ``.slp`` that references each
-PNG where it is. ``sleap-nn track`` predicts every frame of it without tracking.
+PNG where it is. ``sleap-nn predict`` predicts every frame of it without tracking.
 A snippet run by the SLEAP interpreter then reads the predicted ``.slp`` back as
 JSON. Each reported frame is matched to its request image by its resolved path.
 Two entries' images that share a file name therefore keep their own predictions.
@@ -47,7 +47,7 @@ from mosaic.tracking.frame_predictions.adapter import (
 from mosaic.tracking.frame_predictions.params import PredictFramesParams
 from mosaic.tracking.model_refs import ResolvedModel
 from mosaic.tracking.sleap.labels import write_slp
-from mosaic.tracking.sleap.run import SLEAP_ENV, SleapError, run_sleap_track
+from mosaic.tracking.sleap.run import SLEAP_ENV, SleapError, run_sleap_predict
 
 logger = logging.getLogger(__name__)
 
@@ -196,7 +196,7 @@ def read_sleap_predictions(
     """Read the predicted ``.slp`` at *predicted* in the SLEAP environment.
 
     Args:
-        predicted: The ``.slp`` that ``sleap-nn track`` wrote.
+        predicted: The ``.slp`` that ``sleap-nn predict`` wrote.
         answer: Where the snippet writes its JSON answer.
         cancel_check: Polled while the snippet runs.
         on_activity: Called with each line of either output stream.
@@ -345,7 +345,7 @@ class SleapFrameAdapter:
         on_output: Callable[[str], None],
         cancel_check: Callable[[], bool],
     ) -> AdapterResult:
-        """Predict *images* with ``sleap-nn track``, and read the predictions back.
+        """Predict *images* with ``sleap-nn predict``, and read the predictions back.
 
         Each object has the model's nodes with their scores, the instance score
         and the name of its track. A node that the model did not place is an
@@ -382,11 +382,11 @@ class SleapFrameAdapter:
             on_output=on_output,
         )
         predicted = work_dir / _PREDICTED_NAME
-        _ = run_sleap_track(
+        _ = run_sleap_predict(
             frames_slp,
             predicted,
             model_paths=model.paths,
-            tracking=False,
+            tracker=None,
             peak_threshold=params.peak_threshold,
             max_instances=params.max_instances,
             batch_size=params.batch_size,

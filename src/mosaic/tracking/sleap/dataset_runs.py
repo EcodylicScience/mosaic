@@ -18,7 +18,7 @@ mirroring :func:`mosaic.tracking.trex.run_trex`:
   ``tracks/<variant>/<group>__<seq>.parquet`` via the registered
   ``sleap_analysis_h5`` converter.
 
-There is one expensive, gated phase -- ``track`` (``sleap-nn track`` inference
+There is one expensive, gated phase -- ``track`` (``sleap-nn predict`` inference
 + identity tracking, producing a ``.slp``). Its completion marker lets a killed
 run resume without re-running inference. The cheap, deterministic analysis
 export (sleap-io's, producing the ``.h5`` the converter reads) is not
@@ -26,8 +26,8 @@ marker-gated: it is re-run only when its output is missing or the inference was
 recomputed.
 
 A model list whose last model is an embedding model makes an embedding run. Its
-``track`` phase runs ``sleap-nn predict``, which tracks by appearance and saves
-each detection's vector in the ``.slp``. After the export, the vectors are read
+``track`` phase tracks by appearance and saves each detection's vector in the
+``.slp``. After the export, the vectors are read
 back into ``<entry_key>.embeddings.npz``, which is ensured like the export, and
 the bridge publishes them as an appearance table beside the tracks table.
 
@@ -116,10 +116,10 @@ from mosaic.tracking.sleap.version import (
 from .run import (
     SLEAP_ENV,
     SleapNoDetections,
+    SleapTrackerArgs,
     read_back_embeddings,
     run_sleap_analysis_export,
     run_sleap_predict,
-    run_sleap_track,
 )
 
 if TYPE_CHECKING:
@@ -488,13 +488,17 @@ def _appearance_for(
 # --- Model checks ---------------------------------------------------------
 
 
-_EMBEDDING_TRACKER: Final = (
-    ("features", "embeddings"),
-    ("scoring_method", "cosine_sim"),
-    ("candidates_method", "local_queues"),
+_EMBEDDING_TRACKER: Final = SleapTrackerArgs(
+    features="embeddings",
+    scoring_method="cosine_sim",
+    candidates_method="local_queues",
 )
 """The tracker settings of an embedding run, the configuration that appearance
-tracking was validated with."""
+tracking was validated with. Its matching method, window and cap come from the
+params."""
+
+_EMBEDDING_TRACKER_FIELDS: Final = ("features", "scoring_method", "candidates_method")
+"""The fields of :data:`_EMBEDDING_TRACKER` that the params must state."""
 
 _IDENTITY_CLASS_HEADS: Final = frozenset(
     {"multi_class_bottomup", "multi_class_topdown"}
@@ -510,14 +514,44 @@ _EMBEDDING_DETECTION_HEADS: Final = frozenset(
 def sleap_nn_command(params: SleapParams) -> str:
     """Name the sleap-nn command a run with *params* runs, as its attempt records it.
 
-    Provenance, never identity. ``features="embeddings"`` is the setting that
-    every embedding run needs and that only an embedding run is allowed
-    (:func:`_embedding_run_shape`), so it names the command before the models
-    are resolved.
+    Provenance, never identity. Every inference, pose or embedding, runs
+    ``sleap-nn predict``.
     """
-    if params.features == "embeddings":
-        return "sleap-nn predict"
-    return "sleap-nn track"
+    _ = params
+    return "sleap-nn predict"
+
+
+def _tracker_args(
+    params: SleapParams, *, embedding_run: bool
+) -> SleapTrackerArgs | None:
+    """Build the tracker options a run hands ``sleap-nn predict``.
+
+    A pose run tracks as its params say, and sends no tracker when
+    ``tracking`` is off. An embedding run tracks by appearance with
+    :data:`_EMBEDDING_TRACKER`, whose settings :func:`_embedding_run_shape` has
+    checked the params hold, and the params' matching method, window and cap.
+
+    Returns:
+        The tracker, or ``None`` for a run that assigns no identity.
+    """
+    if embedding_run:
+        return dataclasses.replace(
+            _EMBEDDING_TRACKER,
+            track_matching_method=params.track_matching_method,
+            tracking_window_size=params.tracking_window_size,
+            max_tracks=params.max_tracks,
+        )
+    if not params.tracking:
+        return None
+    return SleapTrackerArgs(
+        use_flow=params.use_flow,
+        candidates_method=params.candidates_method,
+        features=params.features,
+        scoring_method=params.scoring_method,
+        track_matching_method=params.track_matching_method,
+        tracking_window_size=params.tracking_window_size,
+        max_tracks=params.max_tracks,
+    )
 
 
 def _embedding_run_shape(
@@ -606,9 +640,12 @@ def _embedding_run_shape(
             "are written only beside a published tracks table."
         )
         raise ValueError(msg)
-    settings = params.model_dump(include={key for key, _ in _EMBEDDING_TRACKER})
-    if any(settings[key] != value for key, value in _EMBEDDING_TRACKER):
-        stated = [f"{key}={value!r}" for key, value in _EMBEDDING_TRACKER]
+    settings = params.model_dump(include=set(_EMBEDDING_TRACKER_FIELDS))
+    required_values = {
+        key: getattr(_EMBEDDING_TRACKER, key) for key in _EMBEDDING_TRACKER_FIELDS
+    }
+    if any(settings[key] != value for key, value in required_values.items()):
+        stated = [f"{key}={value!r}" for key, value in required_values.items()]
         required = f"{', '.join(stated[:-1])} and {stated[-1]}"
         msg = (
             f"An embedding run needs {required}, the tracker configuration that "
@@ -642,11 +679,8 @@ def _probe_sleap_environment(
     return probe
 
 
-def _require_embedding_release(probe: sleap_probe.SleapProbeResponse) -> str:
+def _require_embedding_release(probe: sleap_probe.SleapProbeResponse) -> None:
     """Refuse a SLEAP environment whose sleap-nn cannot predict with an embedding model.
-
-    Returns:
-        The installed sleap-nn version.
 
     Raises:
         SleapNotFoundError: sleap_nn does not import in the SLEAP environment.
@@ -655,15 +689,13 @@ def _require_embedding_release(probe: sleap_probe.SleapProbeResponse) -> str:
     """
     sleap_probe.require_sleap_nn(probe)
     require_sleap_nn_at_least(probe, SLEAP_NN_EMBEDDING_MIN)
-    return probe.sleap_nn_version
 
 
 @dataclass(frozen=True, slots=True)
 class _EmbeddingRun:
-    """What an embedding run knows of its embedding model and its sleap-nn."""
+    """What an embedding run knows of its embedding model."""
 
     dim: int
-    sleap_nn_version: str
 
 
 IDLE_SECONDS_PER_FRAME: Final = 0.05
@@ -785,14 +817,13 @@ def run_sleap(
     embedding: _EmbeddingRun | None = None
     embedding_observed: dict[str, str] = {}
     if embedding_run:
-        release = _require_embedding_release(probe)
+        _require_embedding_release(probe)
         embedding_observed = {
             # The shape check puts the embedding model last.
             "embedding_model_id": resolved_models.members[-1],
             "embedding_dim": str(dim),
-            "sleap_nn_version": release,
         }
-        embedding = _EmbeddingRun(dim=dim, sleap_nn_version=release)
+        embedding = _EmbeddingRun(dim=dim)
 
     settings = sleap_settings(params, model_id=resolved_models.model_id)
     scope_entries = scope.op_entries if scope is not None else None
@@ -813,6 +844,9 @@ def run_sleap(
             "model_id": resolved_models.model_id,
             "model_type": "+".join(resolved_models.model_types),
             **observed_model_source(resolved_models),
+            # The release that predicted, on every run. sleap-nn 0.4 differs
+            # from 0.3.5 without a switch (GPU crop cutting, SLP format 3.0).
+            "sleap_nn_version": probe.sleap_nn_version,
             **embedding_observed,
         },
     )
@@ -820,7 +854,7 @@ def run_sleap(
         print("[run_sleap] No media entries match the given scope.", file=sys.stderr)
         return minted.run_id
 
-    # sleap-nn track and predict take a frame selection as one "start-end" token.
+    # sleap-nn predict takes a frame selection as one "start-end" token.
     analysis_range = params.analysis_range
     frames_arg = f"{analysis_range[0]}-{analysis_range[1]}" if analysis_range else None
     # One probe for the run, in the environment that the run places SLEAP in. A
@@ -829,6 +863,7 @@ def run_sleap(
         SLEAP_ENV.placed(conda_env=sleap_conda_env, bin_path=sleap_bin)
     )
     recorded_unmatched = _recorded_unmatched(ds, minted.run_id)
+    tracker = _tracker_args(params, embedding_run=embedding is not None)
 
     def track_one(job: EntryJob) -> SleapIndexRow | None:
         """One entry: the gated inference phase, the ensured export and readback, the bridge."""
@@ -876,62 +911,35 @@ def run_sleap(
                 cancel_check=seq_ctx.cancel_token.is_cancelled,
             )
             on_activity = phase_activity(seq_ctx, work_dir, track_claim, idle)
-            if embedding is not None:
-                nothing_to_embed = run_sleap_predict(
-                    tool_input,
-                    slp_path,
-                    model_paths=resolved_models.paths,
-                    track_matching_method=params.track_matching_method,
-                    tracking_window_size=params.tracking_window_size,
-                    max_tracks=params.max_tracks,
-                    max_instances=params.max_instances,
-                    peak_threshold=params.peak_threshold,
-                    batch_size=params.batch_size,
-                    frames=frames_arg,
-                    device=params.device,
-                    extra_settings=params.sleap_extra_settings,
-                    idle_timeout=idle,
-                    max_runtime=params.max_runtime,
-                    sleap_conda_env=sleap_conda_env,
-                    sleap_bin=sleap_bin,
-                    cancel_check=seq_ctx.cancel_token.is_cancelled,
-                    on_activity=on_activity,
-                )
-                if nothing_to_embed is None:
-                    slp_out = slp_path
-                else:
-                    _write_no_detections(
-                        no_detections_path,
-                        nothing_to_embed,
-                        sleap_nn_version=embedding.sleap_nn_version,
-                    )
-                    slp_out = no_detections_path
+            nothing_to_embed = run_sleap_predict(
+                tool_input,
+                slp_path,
+                model_paths=resolved_models.paths,
+                tracker=tracker,
+                save_embeddings=embedding is not None,
+                max_instances=params.max_instances,
+                peak_threshold=params.peak_threshold,
+                batch_size=params.batch_size,
+                frames=frames_arg,
+                device=params.device,
+                extra_settings=params.sleap_extra_settings,
+                idle_timeout=idle,
+                max_runtime=params.max_runtime,
+                sleap_conda_env=sleap_conda_env,
+                sleap_bin=sleap_bin,
+                cancel_check=seq_ctx.cancel_token.is_cancelled,
+                on_activity=on_activity,
+            )
+            if nothing_to_embed is None:
+                slp_out = slp_path
             else:
-                slp_out = run_sleap_track(
-                    tool_input,
-                    slp_path,
-                    model_paths=resolved_models.paths,
-                    tracking=params.tracking,
-                    use_flow=params.use_flow,
-                    candidates_method=params.candidates_method,
-                    features=params.features,
-                    scoring_method=params.scoring_method,
-                    track_matching_method=params.track_matching_method,
-                    tracking_window_size=params.tracking_window_size,
-                    max_tracks=params.max_tracks,
-                    max_instances=params.max_instances,
-                    peak_threshold=params.peak_threshold,
-                    batch_size=params.batch_size,
-                    frames=frames_arg,
-                    device=params.device,
-                    extra_settings=params.sleap_extra_settings,
-                    idle_timeout=idle,
-                    max_runtime=params.max_runtime,
-                    sleap_conda_env=sleap_conda_env,
-                    sleap_bin=sleap_bin,
-                    cancel_check=seq_ctx.cancel_token.is_cancelled,
-                    on_activity=on_activity,
-                ).slp_path
+                # Only an embedding run maps sleap-nn's usage error to a report.
+                _write_no_detections(
+                    no_detections_path,
+                    nothing_to_embed,
+                    sleap_nn_version=probe.sleap_nn_version,
+                )
+                slp_out = no_detections_path
             track_marker = record_phase(
                 job.ds,
                 work_dir,

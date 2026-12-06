@@ -1,6 +1,6 @@
 """End-to-end ``run_sleap`` reuse and provenance, without a real SLEAP binary.
 
-``sleap-nn track`` and the analysis export are replaced with recording fakes (the shape
+``sleap-nn predict`` and the analysis export are replaced with recording fakes (the shape
 established in ``test_trex_run_markers.py``): the fake inference writes a ``.slp``
 and the fake export writes a small, converter-readable analysis ``.h5``. This
 exercises the Job-Contract machinery -- content ``run_id``, phase-marker reuse,
@@ -42,6 +42,7 @@ from mosaic.runlog import read_entry_error_keys, run_log_dir
 from mosaic.tracking.model_refs import resolve_model_set
 from mosaic.tracking.sleap.dataset_runs import sleap_index_path, sleap_run_root
 from mosaic.tracking.sleap.params import SleapParams
+from mosaic.tracking.sleap.run import SleapTrackerArgs
 
 from tests.helpers import (
     EMBEDDING_TRACKER_SETTINGS,
@@ -89,7 +90,7 @@ def test_a_fresh_run_infers_converts_and_bridges(
 ) -> None:
     run_id = dr.run_sleap(ds, SleapParams(model_paths=[str(model)]))
 
-    assert run_id.startswith("sleap.1.6-")
+    assert run_id.startswith("sleap.1.7-")
     assert sleap.tracked and sleap.converted  # both phases ran once
     # the run wrote a .slp and an .analysis.h5 into the run root
     seq_dir = sleap_run_root(ds, run_id) / "vid1"
@@ -101,7 +102,7 @@ def test_a_fresh_run_infers_converts_and_bridges(
     assert len(tracks) == 1
     row = tracks.iloc[0]
     assert str(row["producer"]) == "sleap"
-    assert str(row["run_id"]).startswith("sleap.1.6-")
+    assert str(row["run_id"]).startswith("sleap.1.7-")
     assert str(row["producer_run_id"]) == run_id
     assert int(row["n_rows"]) == 6
 
@@ -197,7 +198,7 @@ def test_every_tracking_setting_reaches_the_tool(
 ) -> None:
     """A setting ``run_sleap`` forgot to pass would run at the tool's default.
 
-    ``run_sleap_track`` gives each option a default, so an omission is silent:
+    ``SleapTrackerArgs`` gives each option a default, so an omission is silent:
     the run_id would name the params while the tracker ran something else. Each
     value here differs from that default.
     """
@@ -220,15 +221,17 @@ def test_every_tracking_setting_reaches_the_tool(
     dr.run_sleap(ds, params)
 
     (settings,) = sleap.track_settings
+    assert settings["tracker"] == SleapTrackerArgs(
+        use_flow=False,
+        candidates_method="local_queues",
+        features="centroids",
+        scoring_method="euclidean_dist",
+        track_matching_method="greedy",
+        tracking_window_size=9,
+        max_tracks=3,
+    )
+    assert settings["save_embeddings"] is False
     expected: dict[str, object] = {
-        "tracking": True,
-        "use_flow": False,
-        "candidates_method": "local_queues",
-        "features": "centroids",
-        "scoring_method": "euclidean_dist",
-        "track_matching_method": "greedy",
-        "tracking_window_size": 9,
-        "max_tracks": 3,
         "max_instances": 2,
         "peak_threshold": 0.4,
         "batch_size": 16,
@@ -236,6 +239,46 @@ def test_every_tracking_setting_reaches_the_tool(
         "extra_settings": {"of_img_scale": 0.5},
     }
     assert {key: settings.get(key) for key in expected} == expected
+
+
+def test_an_untracked_run_hands_the_tool_no_tracker(
+    ds: Dataset, model: Path, sleap: FakeSleap
+) -> None:
+    _ = dr.run_sleap(ds, SleapParams(model_paths=[str(model)], tracking=False))
+
+    (settings,) = sleap.track_settings
+    assert settings["tracker"] is None
+
+
+def test_an_embedding_run_hands_the_tool_the_appearance_tracker(
+    ds: Dataset, tmp_path: Path, sleap: FakeSleap
+) -> None:
+    _ = dr.run_sleap(
+        ds,
+        SleapParams.model_validate(
+            {
+                "model_paths": write_sleap_model_set(
+                    tmp_path / "models", "bottomup", "embedding"
+                ),
+                **EMBEDDING_TRACKER_SETTINGS,
+                "track_matching_method": "greedy",
+                "tracking_window_size": 7,
+                "max_tracks": 3,
+            }
+        ),
+    )
+
+    (settings,) = sleap.predict_settings
+    assert settings["tracker"] == SleapTrackerArgs(
+        use_flow=False,
+        candidates_method="local_queues",
+        features="embeddings",
+        scoring_method="cosine_sim",
+        track_matching_method="greedy",
+        tracking_window_size=7,
+        max_tracks=3,
+    )
+    assert settings["save_embeddings"] is True
 
 
 # --- different weights are a different run ---------------------------------
@@ -363,7 +406,7 @@ def test_a_training_run_id_reaches_the_weights_that_run_produced(
 
     run_id = dr.run_sleap(ds, SleapParams(model_paths=[training_run_id]))
 
-    assert run_id.startswith("sleap.1.6-")
+    assert run_id.startswith("sleap.1.7-")
     assert sleap.tracked, "the run resolved its model but never inferred"
     sidx = pd.read_csv(sleap_index_path(ds))
     assert str(sidx.iloc[0]["model_id"]) == training_run_id
@@ -599,17 +642,13 @@ def test_a_run_without_an_embedding_model_writes_no_appearance(
     assert sleap.predicted == []
     assert sleap.read_back == []
     assert str(read_tracks_index(ds).iloc[0]["appearance_abs_path"]) == ""
-    assert not {"embedding_model_id", "embedding_dim", "sleap_nn_version"} & set(
-        _observed(ds)
-    )
+    observed = _observed(ds)
+    assert not {"embedding_model_id", "embedding_dim"} & set(observed)
+    assert observed["sleap_nn_version"] == sleap.version
 
 
 @pytest.mark.parametrize("via_op", [True, False], ids=["op", "run_sleap"])
-@pytest.mark.parametrize(
-    ("embedding", "target"),
-    [(True, "sleap-nn predict"), (False, "sleap-nn track")],
-    ids=["embedding", "pose"],
-)
+@pytest.mark.parametrize("embedding", [True, False], ids=["embedding", "pose"])
 def test_the_attempt_records_the_sleap_nn_command_it_runs(
     ds: Dataset,
     tmp_path: Path,
@@ -617,7 +656,6 @@ def test_the_attempt_records_the_sleap_nn_command_it_runs(
     sleap: FakeSleap,
     *,
     embedding: bool,
-    target: str,
     via_op: bool,
 ) -> None:
     from mosaic.core.pipeline.ops import run_op
@@ -634,7 +672,8 @@ def test_the_attempt_records_the_sleap_nn_command_it_runs(
     else:
         _ = dr.run_sleap(ds, params)
 
-    assert latest_snapshot(ds)["target"] == target
+    assert latest_snapshot(ds)["target"] == "sleap-nn predict"
+    assert dr.sleap_nn_command(params) == "sleap-nn predict"
 
 
 # --- an entry with no detections ---------------------------------------------
