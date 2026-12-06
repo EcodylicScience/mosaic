@@ -8,11 +8,12 @@ neighboring entries' inputs. The task reads the entry's inputs and writes the en
 output, and nothing else. The run's process alone writes the index and the run-log,
 from the report the task returns.
 
-An entry error (missing pair rows, the column check, the arena refusal, ``apply``)
-raises, and the run records it as the entry's loss. An input failure (any other
-error of the load) and an output failure (the trim, the write) are returned as an
-:class:`~mosaic.core.pipeline.entry_pool.EntryFailure`, and the run raises it as its
-own failure.
+An entry error (missing pair rows, the column check, the arena refusal, ``apply``, a
+trim or an Arrow conversion that refuses the entry's data) raises, and the run records
+it as the entry's loss. An input failure (any other error of the load) and an output
+failure (any other error of the trim or the write, an ``OSError`` above all) are
+returned as an :class:`~mosaic.core.pipeline.entry_pool.EntryFailure`, and the run
+raises it as its own failure.
 """
 
 from __future__ import annotations
@@ -61,7 +62,12 @@ from .parquet_reader import (
     memoized_footers,
     release_arrow_memory,
 )
-from .writers import FeatureOutput, trim_feature_output, write_output
+from .writers import (
+    FeatureOutput,
+    is_entry_output_error,
+    trim_feature_output,
+    write_output,
+)
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
@@ -362,10 +368,11 @@ def run_entry(
 
     Returns:
         The report of the output written or of a load of no rows, or the
-        failure of the load, the trim or the write, with its error as raised.
-        A load's failure is any error of the load other than missing entry rows:
-        an unreadable or corrupt input, a neighboring entry's input or a neighbor
-        table, or a time window over rows without ``time``.
+        failure of the load, the trim or the write, with its error as raised,
+        which ends the run. A load's failure is any error of the load other
+        than missing entry rows: an unreadable or corrupt input, a neighboring
+        entry's input or a neighbor table, or a time window over rows without
+        ``time``. A trim's or a write's failure is any ``OSError``.
 
     Raises:
         EntryRowsMissing: An input holds no rows for the entry while the merge needs
@@ -374,7 +381,10 @@ def run_entry(
         MissingInputColumns: The input lacks a column the feature requires.
         ArenaBlindFeature: The feature is arena-blind and the input spans arenas.
         Exception: Whatever ``apply`` raises, or the error of a notice that does
-            not pickle.
+            not pickle, or the entry's own error in its output: a trim's
+            refusal, or Arrow's refusal to convert it
+            (:func:`~mosaic.core.pipeline.writers.is_entry_output_error`). Each
+            ends that entry alone.
     """
     selector: CoreSelector | None = None
     if isinstance(task.source, EntryLoad):
@@ -419,6 +429,8 @@ def run_entry(
         )
         _ = write_output(task.meta, output, create_parent=False)
     except Exception as error:
+        if is_entry_output_error(error):
+            raise
         return EntryFailure.capture(task.key, error, portable=False)
     del output, table
     with suppress(Exception):

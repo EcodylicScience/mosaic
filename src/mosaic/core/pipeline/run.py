@@ -848,12 +848,13 @@ class FeatureWorker:
             The report of the output written or of a load of no rows, with the
             worker's own memory and, when this task built the feature, the build's
             seconds, or the failure of the load (an input failure), the trim or
-            the write (an output failure).
+            the write (an output failure, an ``OSError`` above all).
 
         Raises:
             Exception: The entry's error: a failed build, missing pair rows, a
-                missing input column, an arena-blind input that spans arenas, or
-                whatever ``apply`` raises.
+                missing input column, an arena-blind input that spans arenas,
+                whatever ``apply`` raises, or a trim or an Arrow conversion that
+                refuses the entry's data.
         """
         feature = self._feature
         build_seconds = 0.0

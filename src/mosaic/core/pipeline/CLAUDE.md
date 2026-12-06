@@ -542,10 +542,12 @@ are in `graph/CLAUDE.md`.
   initializer (`start_feature_worker`) builds nothing. The worker reads its base before
   the load, which for the task that built the feature contains the feature's state, with
   nothing subtracted, because a run hands a process worker no table. An input failure
-  (any load error but `EntryRowsMissing`) and a trim or write failure return as an
-  `EntryFailure`, and the run raises it.
-  `EntryRowsMissing`, the one base of an entry that loses the rows its merge needs, and
-  any other entry error raise in the task and are recorded as an `entry_error`. The task
+  (any load error but `EntryRowsMissing`) and a trim or write failure that is not the
+  entry's own (an `OSError`) return as an `EntryFailure`, and the run raises it.
+  `EntryRowsMissing`, the one base of an entry that loses the rows its merge needs, a
+  trim or an Arrow conversion that refuses the entry's data (`is_entry_output_error` in
+  `writers.py`) and any other entry error raise in the task and are recorded as an
+  `entry_error`. The task
   loads its entry's input, with the load's `expands_individuals`, `pair_filter` and
   `overlap`, unless the feature is the cross join, which loads in the parent through
   `iter_manifest` and hands the task the table. Under overlap the run names the

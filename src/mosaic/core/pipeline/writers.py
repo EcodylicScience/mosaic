@@ -14,6 +14,23 @@ if TYPE_CHECKING:
 FeatureOutput = pd.DataFrame | None
 
 
+# --- What an entry's own output can raise ---
+
+
+def is_entry_output_error(error: Exception) -> bool:
+    """Whether *error*, raised while trimming or writing one entry's output, is the entry's own.
+
+    The entry's own are the errors of its data: a refusal of the trim and Arrow's
+    refusal to convert its table, which raise ``ValueError`` (``ArrowInvalid``),
+    ``TypeError`` (``ArrowTypeError``) or ``NotImplementedError``. Each ends that
+    entry and no other. An ``OSError`` is the machine's, a full disk or a lost run
+    root, and ends the run.
+    """
+    if isinstance(error, OSError):
+        return False
+    return isinstance(error, ValueError | TypeError | NotImplementedError)
+
+
 # --- Trimming ---
 
 

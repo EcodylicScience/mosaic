@@ -431,3 +431,68 @@ def test_a_neighbor_without_per_entry_rows_gives_no_context(tmp_path: Path) -> N
     assert (df["frame"] > selector.last).any()
     _key, df, selector = loaded[1]
     assert (df["frame"] < selector.first).any()
+
+
+# --- an output that cannot be written ---------------------------------------------
+
+
+class _WritesAnUnwritableFrame(_Stub):
+    """Returns, for ``_DOOMED``, a frame whose object column Arrow cannot convert.
+
+    A process worker builds the feature from its inputs and params, so the
+    constructor takes both.
+    """
+
+    name = "test-unwritable"
+
+    class Inputs(Inputs[TrackInput]):
+        pass
+
+    def __init__(
+        self,
+        inputs: _WritesAnUnwritableFrame.Inputs,
+        params: dict[str, object] | None = None,
+    ) -> None:
+        super().__init__(params)
+        self.inputs: _WritesAnUnwritableFrame.Inputs = inputs
+
+    def apply(self, df: pd.DataFrame) -> pd.DataFrame:
+        if str(df["sequence"].iloc[0]) == _DOOMED:
+            return pd.DataFrame(
+                {"frame": df["frame"], "value": [1, "one"] * (len(df) // 2)}
+            )
+        return pd.DataFrame({"frame": df["frame"], "value": 1.0})
+
+
+@pytest.mark.parametrize("mode", _MODES, ids=lambda mode: mode.name)
+def test_an_output_that_cannot_be_written_fails_the_entry_and_the_run_is_partial(
+    tmp_path: Path, mode: RunMode
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    add_track_sequences(ds, ("g", "s1"), ("g", _DOOMED), n_rows=6, n_ids=2)
+
+    result = run_feature(
+        ds,
+        _WritesAnUnwritableFrame(_WritesAnUnwritableFrame.Inputs(("tracks",))),
+        **mode.run_kwargs(),
+    )
+
+    assert_ran_in_mode(ds, mode, entries=1)
+    assert result.failed_entries == (make_entry_key("g", _DOOMED),)
+    (event,) = latest_events(ds, "entry_error")
+    assert event["key"] == make_entry_key("g", _DOOMED)
+    assert latest_snapshot(ds)["status"] == "finished"
+    assert latest_snapshot(ds)["entries_failed"] == 1
+    assert set(result_outputs(ds, result)) == {make_entry_key("g", "s1")}
+
+
+def test_every_output_that_cannot_be_written_is_a_failed_run(tmp_path: Path) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    add_track_sequences(ds, ("g", _DOOMED), n_rows=6, n_ids=2)
+
+    with pytest.raises(AllEntriesFailed):
+        _ = run_feature(
+            ds, _WritesAnUnwritableFrame(_WritesAnUnwritableFrame.Inputs(("tracks",)))
+        )
+
+    assert latest_snapshot(ds)["status"] == "failed"

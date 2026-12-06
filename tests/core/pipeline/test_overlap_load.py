@@ -38,7 +38,7 @@ from mosaic.core.pipeline.entry_pool import EntryPool
 from mosaic.core.pipeline.entry_task import EntryLoad, EntryTask
 from mosaic.core.pipeline.loading import input_projection
 from mosaic.core.pipeline.parallelism import process_capable
-from mosaic.core.pipeline.run import run_feature
+from mosaic.core.pipeline.run import AllEntriesFailed, run_feature
 from mosaic.core.pipeline.tracks_index import backfill_frame_extents
 from mosaic.core.pipeline.types import Result
 from mosaic.core.scope import Scope
@@ -54,6 +54,7 @@ from tests.helpers import (
     assert_lost_the_entry_without_pair_rows,
     assert_ran_in_mode,
     latest_events,
+    latest_snapshot,
     make_dataset,
     neighbor_cells,
     observed,
@@ -258,11 +259,14 @@ def test_an_entry_outside_a_continuous_group_reads_no_context_and_the_run_notes_
 def test_an_entry_outside_a_group_is_still_trimmed(
     tmp_path: Path, mode: RunMode
 ) -> None:
-    """A summary without a frame axis cannot be trimmed, whether or not the entry has neighbors."""
+    """A summary without a frame axis cannot be trimmed, whether or not the entry has neighbors.
+
+    The refusal is the entry's loss, and the only entry lost makes the run fail.
+    """
     ds = _dataset(tmp_path)
     assert process_capable(_PerEntrySummary())
 
-    with pytest.raises(ValueError, match="overlap trimming needs the") as raised:
+    with pytest.raises(AllEntriesFailed):
         _ = _run(
             ds,
             mode,
@@ -272,7 +276,12 @@ def test_an_entry_outside_a_group_is_still_trimmed(
         )
 
     assert_ran_in_mode(ds, mode, entries=0)
-    assert_ended_without_an_entry_error(ds, raised.value)
+    assert latest_snapshot(ds)["status"] == "failed"
+    (event,) = latest_events(ds, "entry_error")
+    assert event["key"] == _key("c", "c1")
+    error = json.loads(str(event["error"]))
+    assert error["type"] == "ValueError"
+    assert "overlap trimming needs the" in error["message"]
 
 
 @pytest.mark.parametrize("mode", _MODES, ids=lambda mode: mode.name)

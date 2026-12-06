@@ -214,6 +214,16 @@ class _ShiftsItsFrames(ParallelFeature):
         return df.assign(frame=df["frame"] + 10_000)
 
 
+class _WritesMixedTypes(ParallelFeature):
+    """Returns its input with an object column of an integer and strings, which Arrow refuses."""
+
+    name = "test-writes-mixed-types"
+
+    def apply(self, df: pd.DataFrame) -> pd.DataFrame:
+        mixed: list[object] = [1, *["one"] * (len(df) - 1)]
+        return df.assign(mixed=pd.Series(mixed, index=df.index, dtype=object))
+
+
 def _continuous_group(directory: Path) -> Dataset:
     """Group ``g`` of ``s1``, ``s2`` and ``s3`` on one frame axis, two individuals a frame."""
     ds = make_dataset(directory)
@@ -450,19 +460,23 @@ def test_a_notice_that_does_not_pickle_raises_before_the_write(
 # --- output failures return --------------------------------------------------------------
 
 
-def test_a_trim_error_returns_a_failure_and_writes_nothing(
-    run_root: Path, tmp_path: Path
-) -> None:
+def test_a_trim_error_raises_and_writes_nothing(run_root: Path, tmp_path: Path) -> None:
     manifest = _group_manifest(_continuous_group(tmp_path / "ds"))
 
-    failure = _failure(
-        run_entry(
+    with pytest.raises(ValueError, match="overlap trimming kept no rows"):
+        _ = run_entry(
             _ShiftsItsFrames(), _overlapped_task(run_root, manifest, _MIDDLE), None
         )
-    )
 
-    assert failure.key == _MIDDLE
-    assert isinstance(failure.error, ValueError)
+    assert list(run_root.iterdir()) == []
+
+
+def test_an_output_arrow_cannot_convert_raises_and_writes_nothing(
+    run_root: Path,
+) -> None:
+    with pytest.raises(ValueError, match="Could not convert"):
+        _ = run_entry(_WritesMixedTypes(), _task(run_root), None)
+
     assert list(run_root.iterdir()) == []
 
 
@@ -1148,9 +1162,12 @@ def _failures(
         patched.setattr(entry_task, "write_output", _raise_unpicklable)
         yield _failure(run_entry_in_process(ParallelFeature(), _task(run_root)))
     manifest = _group_manifest(_continuous_group(tmp_path / "ds"))
+    following = manifest[_MIDDLE].next_file_specs
+    assert following is not None
+    _ = following[0][0].write_bytes(b"not a parquet file")
     yield _failure(
         run_entry(
-            _ShiftsItsFrames(), _overlapped_task(run_root, manifest, _MIDDLE), None
+            ParallelFeature(), _overlapped_task(run_root, manifest, _MIDDLE), None
         )
     )
     yield _failure(run_entry(ParallelFeature(), _task(run_root / "removed"), None))
@@ -1161,11 +1178,11 @@ def test_a_failure_of_each_kind_survives_pickle(
 ) -> None:
     failures = list(_failures(run_root, tmp_path, monkeypatch))
 
-    assert [type(failure.error) for failure in failures] == [
-        OSError,
-        RuntimeError,
-        ValueError,
-        FileNotFoundError,
+    assert [type(failure.error).__name__ for failure in failures] == [
+        "OSError",
+        "RuntimeError",
+        "ArrowInvalid",
+        "FileNotFoundError",
     ]
     for failure in failures:
         crossed = _crossed(failure)

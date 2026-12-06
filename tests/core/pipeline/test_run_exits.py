@@ -131,8 +131,8 @@ class HoldsBCOnAFullDisk(HoldsBC):
     fault_on = ("seq_a",)
 
 
-class HoldsBCWithOverlapUntrimmable(HoldsBCWithOverlap):
-    """A :class:`HoldsBCWithOverlap` whose process workers fail to trim ``seq_a``."""
+class ReleasedWithOverlapUntrimmable(ReleasedWithOverlap):
+    """A :class:`ReleasedWithOverlap` whose process workers fail to trim ``seq_a``."""
 
     fault = "trim"
     fault_on = ("seq_a",)
@@ -855,13 +855,13 @@ def test_an_output_error_ends_the_run_with_the_outputs_in_flight_recorded(
 
 
 @pytest.mark.parametrize("mode", _PARALLEL)
-def test_a_trim_error_ends_the_run_with_the_outputs_in_flight_recorded(
+def test_a_trim_error_is_an_entry_error_and_not_an_exit(
     exits: Exits, mode: Mode
 ) -> None:
     real_trim = entry_task_module.trim_feature_output
     options = RunOptions(overlap_frames=1)
     feature = (
-        HoldsBCWithOverlap() if mode == "thread" else HoldsBCWithOverlapUntrimmable()
+        ReleasedWithOverlap() if mode == "thread" else ReleasedWithOverlapUntrimmable()
     )
 
     def trim(df: FeatureOutput, selector: CoreSelector) -> FeatureOutput:
@@ -873,20 +873,19 @@ def test_a_trim_error_ends_the_run_with_the_outputs_in_flight_recorded(
     with pytest.MonkeyPatch.context() as faults:
         if mode == "thread":
             faults.setattr(entry_task_module, "trim_feature_output", trim)
-        with pytest.raises(ValueError, match="could not be trimmed"):
-            _ = exits.run(feature, mode, "TESTEXITTRIM", options)
+        result = exits.run(feature, mode, "TESTEXITTRIM", options)
 
-    _check_exit(
-        exits,
-        "TESTEXITTRIM",
-        status="failed",
-        failed=set(),
-        rows=frozenset(_HELD),
-        mode=mode,
-        rerun=ReleasedWithOverlap(),
-        options=options,
-    )
-    assert exits.settles == [True]
+    assert exits.settles == []
+    assert [parse_entry_key(key)[1] for key in result.failed_entries] == ["seq_a"]
+    (error,) = logged_events(exits.ds.base_dir, "TESTEXITTRIM", "entry_error")
+    assert parse_entry_key(str(error["key"]))[1] == "seq_a"
+    assert "could not be trimmed" in str(error["error"])
+    snapshot = read_run(run_log_dir(exits.ds.base_dir), "TESTEXITTRIM")
+    assert snapshot is not None
+    assert snapshot["status"] == "finished"
+    assert result.run_id is not None
+    index = _indexed(exits.ds, result.run_id)
+    assert sorted(index["sequence"]) == ["seq_b", "seq_c", "seq_d"]
 
 
 @pytest.mark.parametrize("mode", _PARALLEL)
