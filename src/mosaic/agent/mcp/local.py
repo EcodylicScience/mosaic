@@ -2639,7 +2639,7 @@ def _run_summary(snapshot: RunLogSnapshot) -> RunSummary:
         entries_failed=snapshot["entries_failed"],
         entries_written=snapshot["entries_written"],
         cache_hit=snapshot["cache_hit"],
-        error=recorded_error(snapshot["error_json"]),
+        error=recorded_error(snapshot["error_json"], snapshot["tool_log"]),
         host=snapshot["host"],
         heartbeat_at=snapshot["heartbeat_at"],
         phase=snapshot["phase"],

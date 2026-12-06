@@ -40,7 +40,9 @@ the memory and the cost the attempt has measured so far. ``probe`` marks an atte
 that runs a probe or a named subset of a step. ``entry_error``, ``entries_written``,
 ``cache_hit``, ``frame_axis_mismatch``, ``frame_tail_short``, ``columns_dropped`` and
 ``rows_dropped`` report what it lost and left, ``alive`` its liveness, and
-``finished``, ``failed`` and ``cancelled`` end it. The removal of a superseded run adds
+``finished``, ``failed`` and ``cancelled`` end it. A ``failed`` or ``entry_error``
+event may carry ``tool_log``, the name of a file beside the log that keeps a failed
+tool's whole output (:func:`tool_log_path`). The removal of a superseded run adds
 ``run_removing``, ``run_removed`` and ``run_kept``. A reader ignores an event it does
 not know, and a field that a log lacks reads as empty, so an old log reduces as it
 did.
@@ -69,8 +71,10 @@ from __future__ import annotations
 
 import dataclasses
 import datetime
+import hashlib
 import json
 import os
+import re
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -111,6 +115,7 @@ __all__ = [
     "changed_at_or_after",
     "error_fields",
     "error_summary",
+    "excerpt",
     "fold_run_records",
     "last_attempt_records",
     "list_runs",
@@ -142,6 +147,7 @@ __all__ = [
     "run_log_lines",
     "run_log_path",
     "sweep_levels",
+    "tool_log_path",
     "written_since",
 ]
 
@@ -264,6 +270,7 @@ class RunLogSnapshot(TypedDict):
     heartbeat_at: str
     finished_at: str
     error_json: str
+    tool_log: str
     progress_done: int
     progress_total: int
     entries_failed: int
@@ -605,7 +612,42 @@ class ProbeRecord:
 
 
 ERROR_MESSAGE_LIMIT: Final = 2000
-"""The most characters of a recorded message that a report quotes."""
+"""The most characters of a recorded message that a report quotes.
+
+A longer message is quoted as its start and its end around a line that counts
+the cut (:func:`excerpt`), so the report still ends with the tool's own final
+message.
+"""
+
+_REPORT_HEAD: Final = ERROR_MESSAGE_LIMIT // 4
+"""How many characters of a message's start a report keeps."""
+
+
+def excerpt(text: str, *, head: int, tail: int, note: str = "") -> str:
+    """Return *text* whole, or its start and its end around a line that counts the cut.
+
+    A failure names its cause where it chooses: a command-line parser prints its
+    complaint first and its usage after, a Python tool ends with its exception,
+    and a tool that logs as it works names the cause somewhere between. The start
+    and the end are the two places a cause most often is, and the line between
+    them says so, so a reader knows text is missing.
+
+    Args:
+        text: The text to quote.
+        head: How many characters of its start to keep.
+        tail: How many characters of its end to keep.
+        note: A sentence that follows the count on the line between the two, such as
+            where the whole text is kept. ``""`` adds none.
+
+    Returns:
+        *text* when it holds at most ``head + tail`` characters, and otherwise
+        its start, the line that counts the omitted characters, and its end.
+    """
+    if len(text) <= head + tail:
+        return text
+    omitted = len(text) - head - tail
+    marker = f"[... {omitted} characters omitted.{' ' + note if note else ''} ...]"
+    return f"{text[:head]}\n{marker}\n{text[-tail:]}"
 
 
 class ErrorSummary(TypedDict):
@@ -614,8 +656,8 @@ class ErrorSummary(TypedDict):
     Attributes:
         type: The exception class name, ``""`` for a refusal or a blob that names
             none.
-        message: The sentence a person reads, at most
-            :data:`ERROR_MESSAGE_LIMIT` characters.
+        message: The sentence a person reads. Of a longer message than
+            :data:`ERROR_MESSAGE_LIMIT` characters, its start and its end.
     """
 
     type: str
@@ -632,6 +674,8 @@ class EntryErrorRecord(TypedDict):
             type, message and traceback.
         error_type: The exception class name in the blob, ``""`` for a refusal.
         message: The message in the blob (:func:`error_summary`).
+        tool_log: The name of the file beside the run-log that keeps the failed
+            tool's whole output, ``""`` when the failure is not a tool's.
         recorded_at: When the attempt recorded the failure.
     """
 
@@ -639,6 +683,7 @@ class EntryErrorRecord(TypedDict):
     error_json: str
     error_type: str
     message: str
+    tool_log: str
     recorded_at: str
 
 
@@ -853,6 +898,29 @@ def run_log_dir(base_dir: Path | str) -> Path:
 def run_log_path(base_dir: Path | str, execution_id: str) -> Path:
     """Return the JSONL path for one attempt (``.../<execution_id>.jsonl``)."""
     return run_log_dir(base_dir) / f"{execution_id}.jsonl"
+
+
+def tool_log_path(
+    base_dir: Path | str, execution_id: str, tool: str, entry: str = ""
+) -> Path:
+    """Return the file that keeps a failed tool's whole output beside its run-log.
+
+    The path is ``<execution_id>.<tool>.log`` in :func:`run_log_dir`, with *tool*
+    lower-cased and every run of characters outside letters and digits replaced
+    by one hyphen, so ``T-Rex`` is ``t-rex``. A tool that fails for several
+    entries of one attempt keeps a file for each: *entry* adds its name in the
+    same form and a digest of the name, which tells ``a/b`` from ``a-b``.
+    """
+    name = f"{execution_id}.{_slug(tool, 'tool')}"
+    if entry:
+        digest = hashlib.sha256(entry.encode("utf-8")).hexdigest()[:8]
+        name = f"{name}.{_slug(entry, 'entry')}-{digest}"
+    return run_log_dir(base_dir) / f"{name}.log"
+
+
+def _slug(text: str, fallback: str) -> str:
+    """*text* lower-cased, with each run of other characters than letters and digits a hyphen."""
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-") or fallback
 
 
 # ---------------------------------------------------------------------------
@@ -1087,15 +1155,27 @@ class JsonlRunLog:
         """Terminal: the attempt completed successfully."""
         _ = self._write("finished", {}, end=True)
 
-    def failed(self, error_json: str = "") -> None:
-        """Terminal: the attempt raised (``error_json`` is a captured-error blob)."""
-        _ = self._write("failed", {"error": error_json}, end=True)
+    def failed(self, error_json: str = "", *, tool_log: str = "") -> None:
+        """Terminal: the attempt raised (``error_json`` is a captured-error blob).
+
+        Args:
+            error_json: The captured-error blob.
+            tool_log: The name of the file beside this run-log that keeps a
+                failed tool's whole output, written as ``tool_log`` only when
+                set.
+        """
+        fields: dict[str, Any] = {"error": error_json}
+        if tool_log:
+            fields["tool_log"] = tool_log
+        _ = self._write("failed", fields, end=True)
 
     def cancelled(self) -> None:
         """Terminal: the attempt was cooperatively cancelled."""
         _ = self._write("cancelled", {}, end=True)
 
-    def entry_failed(self, key: str, error_json: str = "") -> None:
+    def entry_failed(
+        self, key: str, error_json: str = "", *, tool_log: str = ""
+    ) -> None:
         """One entity failed; the attempt continues.
 
         Deliberately NOT a terminal event and deliberately not a new status. A
@@ -1111,8 +1191,18 @@ class JsonlRunLog:
         extension point, so a required sixth method would break any backend
         outside this repository. The failure goes to the run-log, which is the
         channel that survives the queue sending the child's stderr to DEVNULL.
+
+        Args:
+            key: The entity.
+            error_json: The captured-error blob.
+            tool_log: The name of the file beside this run-log that keeps a
+                failed tool's whole output, written as ``tool_log`` only when
+                set.
         """
-        self._emit("entry_error", key=key, error=error_json)
+        fields: dict[str, Any] = {"key": key, "error": error_json}
+        if tool_log:
+            fields["tool_log"] = tool_log
+        _ = self._write("entry_error", fields)
 
     def frame_axis_mismatch(self, key: str, *, read: int, media: int) -> None:
         """One entry's tool read *read* frames of media that holds *media*.
@@ -1672,6 +1762,7 @@ def fold_run_records(
         "heartbeat_at": "",
         "finished_at": "",
         "error_json": "",
+        "tool_log": "",
         "progress_done": 0,
         "progress_total": 0,
         "entries_failed": 0,
@@ -1768,6 +1859,7 @@ def fold_run_records(
             snap["finished_at"] = ts
             if ev == "failed":
                 snap["error_json"] = record_text(rec, "error")
+                snap["tool_log"] = record_text(rec, "tool_log")
     return snap
 
 
@@ -2072,6 +2164,7 @@ def read_entry_errors(
                 "error_json": error_json,
                 "error_type": summary["type"],
                 "message": summary["message"],
+                "tool_log": record_text(rec, "tool_log"),
                 "recorded_at": record_text(rec, "t"),
             }
         )
@@ -2218,7 +2311,9 @@ def error_summary(error_json: str) -> ErrorSummary:
     """Return the exception type and message that an ``error_json`` blob records.
 
     The message of a blob that is not a JSON object is the blob itself. An absent
-    field, or one that is not a string, reads as ``""``.
+    field, or one that is not a string, reads as ``""``. A message longer than
+    :data:`ERROR_MESSAGE_LIMIT` reads as its start and its end, with the cut counted
+    between them.
 
     Args:
         error_json: The blob that an attempt or one of its entries recorded.
@@ -2228,11 +2323,20 @@ def error_summary(error_json: str) -> ErrorSummary:
     """
     fields = error_fields(error_json)
     if fields is None:
-        return {"type": "", "message": error_json[:ERROR_MESSAGE_LIMIT]}
+        return {"type": "", "message": _reported(error_json)}
     return {
         "type": record_text(fields, "type")[:ERROR_MESSAGE_LIMIT],
-        "message": record_text(fields, "message")[:ERROR_MESSAGE_LIMIT],
+        "message": _reported(record_text(fields, "message")),
     }
+
+
+def _reported(message: str) -> str:
+    """*message* as a report quotes it: whole, or within :data:`ERROR_MESSAGE_LIMIT`."""
+    return excerpt(
+        message,
+        head=_REPORT_HEAD,
+        tail=ERROR_MESSAGE_LIMIT - _REPORT_HEAD,
+    )
 
 
 def read_run_progress(

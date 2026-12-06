@@ -65,6 +65,7 @@ from mosaic.core.pipeline.store_export import (
 from mosaic.core.pipeline.stream_copy import header_codec
 from mosaic.core.pipeline.subprocess_util import run_supervised
 from mosaic.core.pipeline.toolenv import (
+    FailedToolStreams,
     ToolEnv,
     captured_output,
     subprocess_env,
@@ -170,6 +171,8 @@ class ProbeVerdict:
         import_failed: True when the probe exited
             ``DECODE_PROBE_IMPORT_FAILED``. The interpreter did not import the
             tool's reader, and the file was not read.
+        streams: The probe's whole standard output and standard error, or
+            ``None`` when it did not run to its end.
     """
 
     decoded: bool
@@ -177,6 +180,7 @@ class ProbeVerdict:
     environment: str
     output: str
     import_failed: bool = False
+    streams: tuple[str, str] | None = None
 
 
 class DecodeProbe:
@@ -296,6 +300,7 @@ def _run_decode_probe(
         environment=environment,
         output=captured_output(stdout, stderr),
         import_failed=returncode == DECODE_PROBE_IMPORT_FAILED,
+        streams=(stdout, stderr),
     )
 
 
@@ -364,6 +369,7 @@ def refuse_undecodable_codec(
     codec = header_codec(path)
     if not codec or codec in _allowed_codecs(decoder):
         return
+    streams: FailedToolStreams | None = None
     remedy = f"\n    {decoder.remedy}." if decoder.remedy else ""
     if codec in codecs_never_read(decoder):
         finding = (
@@ -383,6 +389,8 @@ def refuse_undecodable_codec(
         )
         if verdict.decoded:
             return
+        if verdict.streams is not None:
+            streams = FailedToolStreams(kind, *verdict.streams)
         measured = (
             f"    Environment: {verdict.environment}\n"
             f"{textwrap.indent(verdict.output, '  ')}"
@@ -412,7 +420,7 @@ def refuse_undecodable_codec(
         f"{codec}. {kind} decodes with {decoder.stack}{finding}{remedy}{remake}\n"
         f"    {setting} {_ALLOW_CODECS_VAR}={codec}."
     )
-    raise ToolCodecError(message)
+    raise ToolCodecError(message, streams=streams)
 
 
 def _remake_remedy(

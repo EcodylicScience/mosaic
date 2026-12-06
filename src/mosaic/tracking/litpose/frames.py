@@ -36,6 +36,7 @@ from mosaic.core.annotations.pose_predictions import PredictedObject
 from mosaic.core.pipeline.subprocess_util import command_summary, run_supervised
 from mosaic.core.pipeline.toolenv import (
     PROBE_DEADLINE_FLOOR_SECONDS,
+    ToolReplyError,
     captured_output,
     missing_output_error,
     subprocess_env,
@@ -215,7 +216,7 @@ def probe_litpose_version(*, cancel_check: Callable[[], bool] | None = None) -> 
     Raises:
         LitposeNotFoundError: No Lightning Pose install could be located.
         LitposeError: The probe exited non-zero.
-        ValueError: The probe exited zero without printing a version.
+        ToolReplyError: The probe exited zero without printing a version.
     """
     cmd = [*tool_invocation(LITPOSE_ENV, executable="python"), "-c", _VERSION_SNIPPET]
     logger.info("Running: %s", command_summary(cmd, LitposeError.head))
@@ -233,7 +234,9 @@ def probe_litpose_version(*, cancel_check: Callable[[], bool] | None = None) -> 
             "The Lightning Pose environment did not print a version.\n"
             f"{captured_output(stdout, stderr)}"
         )
-        raise ValueError(message)
+        raise ToolReplyError(
+            message, tool="Lightning Pose", stdout=stdout, stderr=stderr
+        )
     return version
 
 

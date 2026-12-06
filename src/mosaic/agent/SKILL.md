@@ -1106,6 +1106,11 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
   `coverage_shortfall` is answered with `--allow-partial` (`allow_partial=True`), and
   only once the user accepts results over fewer entries. Details:
   https://ecodylicscience.github.io/mosaic/concepts/pipelines/.
+- A failed external tool's message quotes the start and the end of each output stream
+  and says how many characters it left out. When the cause is not in it, read the file
+  that `tool_log` of `mosaic runs --json`, `error.tool_log` of `mosaic status --json`
+  and `error.tool_log` of each entry in `mosaic runs errors --json` name. It sits
+  beside the run-log and keeps both streams whole.
 - Reason `run_root_held`: another execution is fitting or training the same run. Wait
   for the holder that `detail` names to end (`mosaic runs` lists it), then rerun, which
   reuses its result. Run `mosaic release` only for a holder that is dead, and never

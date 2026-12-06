@@ -399,6 +399,16 @@ nothing else was written. One writer, append-only, so it is NFS-safe. These file
 ephemeral: bounded by the work, at most one `alive` line a minute, and safe to age
 out.
 
+When an external tool fails, the error message quotes the start and the end of each
+of its output streams and says how many characters it left out. The attempt's
+`failed` event then has a `tool_log` field naming the file
+`<execution_id>.<tool>.log` beside the run-log, which keeps the whole of both
+streams. An entry that a run loses to a tool's failure and carries on has the same
+field on its `entry_error` event, naming `<execution_id>.<tool>.<entry>-<digest>.log`.
+`mosaic runs`, `mosaic status` and `read_run` show the field as `tool_log`, and
+`read_entry_errors` lists it for each entry. Read the file when the cause is not in
+the message.
+
 ```python
 from mosaic.runlog import read_runs, read_run, run_log_dir
 

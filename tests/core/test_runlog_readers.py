@@ -30,6 +30,7 @@ from mosaic.runlog import (
     read_entry_error_keys,
     read_entry_errors,
     read_machine,
+    read_run,
     read_run_progress,
     read_runs,
     run_log_dir,
@@ -85,6 +86,37 @@ def test_entry_errors_are_read_in_order_up_to_the_limit_and_counted(
     assert record["error_json"] == '{"type": "ValueError", "message": "boom 0"}'
     assert (record["error_type"], record["message"]) == ("ValueError", "boom 0")
     assert record["recorded_at"]
+
+
+def test_an_entry_error_names_the_tool_log_it_recorded(tmp_path: Path) -> None:
+    with _log(tmp_path, "E1") as log:
+        log.started(kind="feature", target="speed")
+        log.entry_failed("g__s0", '{"type": "HidraExitError"}', tool_log="E1.hidra.log")
+        log.entry_failed("g__s1", '{"type": "ValueError"}')
+        log.finished()
+
+    page = read_entry_errors(run_log_dir(tmp_path), "E1")
+
+    assert [record["tool_log"] for record in page["items"]] == ["E1.hidra.log", ""]
+
+
+def test_a_failed_snapshot_names_the_tool_log_its_failed_event_recorded(
+    tmp_path: Path,
+) -> None:
+    with _log(tmp_path, "E1") as log:
+        log.started(kind="trex", target="t")
+        log.failed('{"type": "ToolExitError"}', tool_log="E1.t-rex.log")
+    with _log(tmp_path, "E2") as log:
+        log.started(kind="trex", target="t")
+        log.failed('{"type": "RuntimeError"}')
+
+    named = read_run(run_log_dir(tmp_path), "E1")
+    unnamed = read_run(run_log_dir(tmp_path), "E2")
+
+    assert named is not None
+    assert unnamed is not None
+    assert named["tool_log"] == "E1.t-rex.log"
+    assert unnamed["tool_log"] == ""
 
 
 def test_entry_error_keys_are_read_in_order_with_their_blobs_unparsed(
@@ -155,10 +187,17 @@ def test_an_error_summary_reads_the_type_and_message_of_a_blob(
     assert error_summary(error_json) == {"type": error_type, "message": message}
 
 
-def test_an_error_summary_quotes_at_most_the_message_limit() -> None:
-    long = "x" * (runlog.ERROR_MESSAGE_LIMIT + 10)
+def test_an_error_summary_quotes_the_start_and_end_of_a_message_over_the_limit() -> (
+    None
+):
+    long = "a" * 600 + "m" * 5000 + "z" * 1500
 
-    assert error_summary(long)["message"] == long[: runlog.ERROR_MESSAGE_LIMIT]
+    message = error_summary(long)["message"]
+
+    assert message.startswith("a" * 500)
+    assert message.endswith("z" * 1500)
+    assert "5100 characters omitted" in message
+    assert len(message) < runlog.ERROR_MESSAGE_LIMIT + 100
 
 
 def test_progress_events_keep_their_legacy_shape(tmp_path: Path) -> None:

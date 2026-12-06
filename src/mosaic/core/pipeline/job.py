@@ -36,6 +36,7 @@ import traceback
 from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING, TypeAlias
 
 from mosaic import runlog
@@ -54,6 +55,7 @@ from .progress import (
 )
 from .refusal import Refusal
 from .run_log import JsonlRunLog, run_log_path
+from .toolenv import failed_tool_streams
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
@@ -155,13 +157,48 @@ def _capture_error(exc: BaseException, step_id: str) -> str:
     """
     if isinstance(exc, Refusal):
         return exc.error_json(step_id)
+    message = str(exc)
+    if failed_tool_streams(exc) is None:
+        message = message[:2000]
     return json.dumps(
         {
             "type": type(exc).__name__,
-            "message": str(exc)[:2000],
+            "message": message,
             "traceback": traceback.format_exc()[:8000],
         }
     )
+
+
+def _keep_tool_output(
+    base_dir: Path, execution_id: str, exc: BaseException, entry: str = ""
+) -> str:
+    """Write the whole output of a failed tool beside the run-log, and name the file.
+
+    A message keeps the start and the end of each stream, and a tool names its
+    cause anywhere in between. The file outlives the process, so the cause stays
+    readable after a pod is gone.
+
+    Args:
+        base_dir: The base directory of the dataset whose run-log records the attempt.
+        execution_id: The attempt.
+        exc: The failure.
+        entry: The entity that the attempt lost to *exc* and carried on, or
+            ``""`` when *exc* ends the attempt.
+
+    Returns:
+        The file's name beside the run-log, or ``""`` when *exc* carries no tool's
+        output or the file could not be written.
+    """
+    streams = failed_tool_streams(exc)
+    if streams is None:
+        return ""
+    path = runlog.tool_log_path(base_dir, execution_id, streams.tool, entry)
+    try:
+        _ = path.write_text(streams.log_text(), encoding="utf-8", errors="replace")
+    except OSError as error:
+        print(f"[job] could not keep the tool's output: {error}", file=sys.stderr)
+        return ""
+    return path.name
 
 
 @dataclass
@@ -178,6 +215,8 @@ class JobContext:
     step_id: str = ""
     parallel: ParallelSettings = field(default_factory=ParallelSettings)
     """How many entries the attempt may compute at once, and how."""
+    base_dir: Path | None = None
+    """The base directory of the dataset whose run-log records the attempt."""
     run_id: str | None = None
     failed_keys: list[str] = field(default_factory=list)
     _total: int = 0
@@ -263,7 +302,14 @@ class JobContext:
         """
         self.failed_keys.append(key)
         if self.run_log is not None:
-            self.run_log.entry_failed(key, _capture_error(exc, self.step_id))
+            tool_log = ""
+            if self.base_dir is not None:
+                tool_log = _keep_tool_output(
+                    self.base_dir, self.execution_id, exc, entry=key
+                )
+            self.run_log.entry_failed(
+                key, _capture_error(exc, self.step_id), tool_log=tool_log
+            )
 
     def entry_failed_unless_cancelled(self, key: str, exc: Exception) -> None:
         """Record that one entity failed, or raise :class:`Cancelled` from *exc*.
@@ -522,6 +568,7 @@ def job_context(
         run_log=run_log,
         progress=progress,
         cancel_token=token,
+        base_dir=ds.base_dir,
         owner=owner,
         step_id=step_id,
         parallel=parallel or ParallelSettings(),
@@ -558,7 +605,10 @@ def job_context(
     except Exception as exc:
         if run_log is not None:
             _flush_progress(ctx)
-            run_log.failed(_capture_error(exc, step_id))
+            run_log.failed(
+                _capture_error(exc, step_id),
+                tool_log=_keep_tool_output(ds.base_dir, execution_id, exc),
+            )
         raise
     else:
         if run_log is not None:

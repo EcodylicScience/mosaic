@@ -19,6 +19,7 @@ import numpy as np
 import pytest
 
 from mosaic.core.annotations.model import Keypoint, KeypointSchema
+from mosaic.core.pipeline.toolenv import FailedToolStreams, failed_tool_streams
 from mosaic.tracking.frame_predictions.adapter import (
     AdapterResult,
     FrameAdapter,
@@ -181,6 +182,26 @@ def test_a_probe_without_a_version_raises(
 
     with pytest.raises(raised):
         _ = probe_litpose_version()
+
+
+def test_a_probe_that_prints_no_version_carries_its_whole_streams(
+    monkeypatch: pytest.MonkeyPatch, fake: FakeLitposeFrames
+) -> None:
+    """A run keeps the streams in a file, so the message may quote an excerpt."""
+    _ = fake
+
+    def silent(cmd: Sequence[str], **_kwargs: object) -> tuple[str, str, int]:
+        _ = cmd
+        return ("\n", "a" * 9000, 0)
+
+    monkeypatch.setattr("mosaic.tracking.litpose.frames.run_supervised", silent)
+
+    with pytest.raises(ValueError) as caught:
+        _ = probe_litpose_version()
+
+    assert failed_tool_streams(caught.value) == FailedToolStreams(
+        "Lightning Pose", "\n", "a" * 9000
+    )
 
 
 # --- the prediction snippet ----------------------------------------------------------

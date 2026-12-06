@@ -25,7 +25,12 @@ import pytest
 from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline.job import Cancelled, CancelToken
 from mosaic.core.pipeline.subprocess_util import ProcessCancelled
-from mosaic.core.pipeline.toolenv import ToolEnv, ToolNotFoundError, tool_invocation
+from mosaic.core.pipeline.toolenv import (
+    ToolEnv,
+    ToolNotFoundError,
+    failed_tool_streams,
+    tool_invocation,
+)
 from mosaic.core.pipeline.tracking_roots import (
     DECODE_PROBE_IMPORT_FAILED,
     TRACKING_ROOTS,
@@ -150,6 +155,39 @@ def test_a_file_that_the_environment_cannot_decode_is_refused_with_its_output(
     assert 'conda install -c conda-forge "py-opencv=*=headless*"' in message
     assert "--update-all" in message
     assert "MOSAIC_ALLOW_TOOL_CODECS=av1" in message
+
+
+def test_a_probe_cause_printed_before_a_long_help_text_is_in_the_refusal(
+    tmp_path: Path, write_cfr_mp4: WriteVideo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The refusal quotes the probe's output, and a long usage text must not hide the cause."""
+    ds = _av1_dataset(tmp_path, write_cfr_mp4)
+    usage = "\n".join(f"  --option-{number}  help text" for number in range(500))
+    _ = install_fake_tool_python(
+        monkeypatch,
+        SLEAP_ENV,
+        tmp_path / "bin",
+        exit_code=1,
+        output=f"{_SLEAP_FAILURE}\nusage: probe [options]\n{usage}",
+    )
+
+    with pytest.raises(ToolCodecError) as refused:
+        refuse_undecodable_codec(
+            ds,
+            _clip(ds),
+            kind="sleap",
+            group="",
+            sequence="s",
+            decode_probe=DecodeProbe(SLEAP_ENV),
+        )
+
+    message = str(refused.value)
+    assert _SLEAP_FAILURE in message
+    assert "characters omitted" in message
+    streams = failed_tool_streams(refused.value)
+    assert streams is not None
+    assert streams.tool == "sleap"
+    assert "option-499" in streams.log_text()
 
 
 def test_a_refusal_is_not_remembered_for_the_codec(

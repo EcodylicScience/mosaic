@@ -122,6 +122,17 @@ def test_a_blob_that_is_not_an_object_is_reported_as_its_text() -> None:
     assert recorded_error("") is None
 
 
+def test_a_recorded_error_names_the_tool_log_it_was_given() -> None:
+    blob = '{"type": "ToolExitError", "message": "exited with code 1"}'
+
+    named = recorded_error(blob, "E1.t-rex.log")
+    unnamed = recorded_error(blob)
+
+    assert named is not None
+    assert unnamed is not None
+    assert (named.tool_log, unnamed.tool_log) == ("E1.t-rex.log", "")
+
+
 def test_an_absent_run_reads_as_none(tmp_path: Path) -> None:
     assert run_status_wire(tmp_path, "MISSING") is None
 

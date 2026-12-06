@@ -25,6 +25,11 @@ from mosaic.core.pipeline.preview import PreviewInvalid, PreviewNotFound
 from mosaic.core.pipeline.pretrained import PretrainedWeightsMissing
 from mosaic.core.pipeline.index import FitDrift
 from mosaic.core.pipeline.refusal import Refusal, RefusalReason, ToolUnavailable
+from mosaic.core.pipeline.toolenv import (
+    ToolReplyError,
+    failed_tool_streams,
+    missing_output_error,
+)
 from mosaic.core.pipeline.run_matrix import (
     AmbiguousRunLeaf,
     RunColumnsConflict,
@@ -233,3 +238,16 @@ def test_a_classified_error_survives_pickle_with_its_kind_and_detail(
     assert str(restored) == str(error)
     assert restored.error_kind == error.error_kind
     assert restored.error_detail() == error.error_detail()
+
+
+def test_a_tool_failure_survives_a_trip_through_a_process_worker() -> None:
+    """A process pool rebuilds the error its worker raised from a pickle."""
+    for error in (
+        missing_output_error("SLEAP", Path("/w/v.slp"), "out", "err"),
+        ToolReplyError("no reply", tool="SLEAP", stdout="out", stderr="err"),
+    ):
+        restored = _round_trip(error)
+
+        assert type(restored) is type(error)
+        assert str(restored) == str(error)
+        assert failed_tool_streams(restored) == failed_tool_streams(error)

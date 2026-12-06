@@ -32,10 +32,18 @@ from mosaic.core.pipeline.job import (
     cancel_check,
     job_context,
 )
+from mosaic.core.pipeline.graph.status import run_status_wire
 from mosaic.core.pipeline.markers import current_boot_id, current_pid_namespace
 from mosaic.core.pipeline.progress import CompositeProgressCallback
 from mosaic.core.pipeline.refusal import Refusal
 from mosaic.core.pipeline.run import run_feature
+from mosaic.core.pipeline.toolenv import (
+    FailedToolStreams,
+    ToolExitError,
+    ToolReplyError,
+    missing_output_error,
+)
+from mosaic.core.pipeline.tracking_roots import ToolCodecError
 from mosaic.core.pipeline.run_log import (
     JsonlRunLog,
     read_run,
@@ -274,6 +282,208 @@ def test_failure_marks_failed_with_error(tmp_path: Path):
     failed = read_runs(_run_dir(ds), status="failed")
     assert len(failed) == 1
     assert "kaboom" in failed[0]["error_json"]
+
+
+class _TRexLike(ToolExitError):
+    tool_name = "T-Rex"
+
+
+_LONG_STDERR = (
+    "[FFMPEG] Error reading frame 0\n"
+    + "".join(f"[main.cpp] shutdown line {number}\n" for number in range(1500))
+    + "[main.cpp:959] Cannot generate segmentation"
+)
+_LONG_STDOUT = "".join(f"progress {number}\n" for number in range(1500))
+
+
+def test_a_failed_tool_keeps_its_whole_output_in_a_file_the_failed_event_names(
+    tmp_path: Path,
+) -> None:
+    """The cause sat far above the last lines, so the whole stream outlives the pod."""
+    ds = make_dataset(tmp_path / "ds")
+    execution_id = new_execution_id()
+
+    with pytest.raises(_TRexLike):
+        with job_context(ds, kind="trex", target="t", execution_id=execution_id):
+            raise _TRexLike(["trex"], 1, _LONG_STDOUT, _LONG_STDERR)
+
+    (failed,) = logged_events(ds.base_dir, execution_id, "failed")
+    name = f"{execution_id}.t-rex.log"
+    assert failed["tool_log"] == name
+    kept = (run_log_dir(ds.base_dir) / name).read_text()
+    assert "Error reading frame 0" in kept
+    assert "shutdown line 700" in kept
+    assert "progress 700" in kept
+    assert kept.index("progress 0") < kept.index("Error reading frame 0")
+
+
+def test_the_recorded_message_of_a_failed_tool_is_not_cut_to_2000_characters(
+    tmp_path: Path,
+) -> None:
+    """The excerpt ends with the tool's final message, which the record must keep."""
+    ds = make_dataset(tmp_path / "ds")
+    execution_id = new_execution_id()
+
+    with pytest.raises(_TRexLike):
+        with job_context(ds, kind="trex", target="t", execution_id=execution_id):
+            raise _TRexLike(["trex"], 1, "", _LONG_STDERR)
+
+    logged = read_run(run_log_dir(ds.base_dir), execution_id)
+    assert logged is not None
+    message = json.loads(logged["error_json"])["message"]
+    assert "Error reading frame 0" in message
+    assert "Cannot generate segmentation" in message
+    assert "characters omitted" in message
+
+
+def test_a_report_of_a_failed_tool_keeps_the_cause_and_names_the_cut(
+    tmp_path: Path,
+) -> None:
+    """A report quotes a bounded message, and the tool's own message ends it."""
+    ds = make_dataset(tmp_path / "ds")
+    execution_id = new_execution_id()
+
+    with pytest.raises(_TRexLike):
+        with job_context(ds, kind="trex", target="t", execution_id=execution_id):
+            raise _TRexLike(["trex"], 1, _LONG_STDOUT, _LONG_STDERR)
+
+    status = run_status_wire(ds.base_dir, execution_id)
+    assert status is not None
+    assert status.error is not None
+    message = status.error.message
+    logged = read_run(run_log_dir(ds.base_dir), execution_id)
+    assert logged is not None
+    assert len(message) < len(json.loads(logged["error_json"])["message"])
+    assert "Cannot generate segmentation" in message
+    assert "characters omitted" in message
+    assert status.error.tool_log == f"{execution_id}.t-rex.log"
+
+
+def test_a_tool_that_exited_without_its_output_keeps_its_streams_in_a_file(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    execution_id = new_execution_id()
+    missing = missing_output_error("SLEAP", Path("/w/v.slp"), _LONG_STDOUT, "quiet")
+
+    with pytest.raises(FileNotFoundError):
+        with job_context(ds, kind="sleap", target="t", execution_id=execution_id):
+            raise missing
+
+    (failed,) = logged_events(ds.base_dir, execution_id, "failed")
+    name = f"{execution_id}.sleap.log"
+    assert failed["tool_log"] == name
+    kept = (run_log_dir(ds.base_dir) / name).read_text()
+    assert "progress 700" in kept
+    assert "quiet" in kept
+
+
+def test_an_entry_lost_to_a_tool_failure_keeps_its_whole_output_in_a_file_of_its_own(
+    tmp_path: Path,
+) -> None:
+    """A feature run carries on past a failed entry, and its message is cut like any other."""
+    ds = make_dataset(tmp_path / "ds")
+    execution_id = new_execution_id()
+
+    with job_context(ds, kind="feature", target="t", execution_id=execution_id) as ctx:
+        for key in ("g/s0", "g/s1"):
+            try:
+                raise _TRexLike(["trex"], 1, _LONG_STDOUT, _LONG_STDERR)
+            except ToolExitError as exc:
+                ctx.entry_failed(key, exc)
+
+    first, second = logged_events(ds.base_dir, execution_id, "entry_error")
+    names = [first["tool_log"], second["tool_log"]]
+    assert len(set(names)) == 2
+    for name in names:
+        assert isinstance(name, str)
+        assert name.startswith(f"{execution_id}.t-rex.")
+        kept = (run_log_dir(ds.base_dir) / name).read_text()
+        assert "Error reading frame 0" in kept
+        assert "progress 700" in kept
+
+
+def test_an_entry_lost_to_a_failure_that_is_not_a_tool_failure_keeps_no_tool_log(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    execution_id = new_execution_id()
+
+    with job_context(ds, kind="feature", target="t", execution_id=execution_id) as ctx:
+        try:
+            raise RuntimeError("kaboom")
+        except RuntimeError as exc:
+            ctx.entry_failed("g/s0", exc)
+
+    (lost,) = logged_events(ds.base_dir, execution_id, "entry_error")
+    assert "tool_log" not in lost
+
+
+def test_a_refusal_that_quotes_a_tools_streams_keeps_them_in_a_file(
+    tmp_path: Path,
+) -> None:
+    """The decode probe's refusal quotes an excerpt, so the streams must outlive it."""
+    ds = make_dataset(tmp_path / "ds")
+    execution_id = new_execution_id()
+    refusal = ToolCodecError(
+        "the probe did not decode av1",
+        streams=FailedToolStreams("sleap", _LONG_STDOUT, _LONG_STDERR),
+    )
+
+    with pytest.raises(ToolCodecError):
+        with job_context(ds, kind="sleap", target="t", execution_id=execution_id):
+            raise refusal
+
+    (failed,) = logged_events(ds.base_dir, execution_id, "failed")
+    name = f"{execution_id}.sleap.log"
+    assert failed["tool_log"] == name
+    assert "Error reading frame 0" in (run_log_dir(ds.base_dir) / name).read_text()
+
+
+def test_a_tool_that_printed_no_usable_reply_keeps_its_streams_in_a_file(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    execution_id = new_execution_id()
+
+    with pytest.raises(ValueError, match="did not print a version"):
+        with job_context(ds, kind="litpose", target="t", execution_id=execution_id):
+            raise ToolReplyError(
+                "The tool did not print a version.",
+                tool="Lightning Pose",
+                stdout=_LONG_STDOUT,
+                stderr="",
+            )
+
+    (failed,) = logged_events(ds.base_dir, execution_id, "failed")
+    assert failed["tool_log"] == f"{execution_id}.lightning-pose.log"
+
+
+def test_a_failure_that_is_not_a_tool_failure_keeps_no_tool_log(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    execution_id = new_execution_id()
+
+    with pytest.raises(RuntimeError):
+        with job_context(ds, kind="t", target="t", execution_id=execution_id):
+            raise RuntimeError("kaboom")
+
+    (failed,) = logged_events(ds.base_dir, execution_id, "failed")
+    assert "tool_log" not in failed
+    assert [path.name for path in run_log_dir(ds.base_dir).iterdir()] == [
+        f"{execution_id}.jsonl"
+    ]
+
+
+def test_an_untracked_failed_tool_writes_no_file(tmp_path: Path) -> None:
+    ds = make_dataset(tmp_path / "ds")
+
+    with pytest.raises(_TRexLike):
+        with job_context(ds, kind="trex", target="t", track=False):
+            raise _TRexLike(["trex"], 1, "", _LONG_STDERR)
+
+    assert not run_log_dir(ds.base_dir).exists()
 
 
 class _Declined(Refusal):

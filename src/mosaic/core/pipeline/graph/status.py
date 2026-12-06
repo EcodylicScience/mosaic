@@ -145,11 +145,14 @@ class RecordedErrorWire(GraphModel):
         refusal: The refusal as an :class:`ErrorEnvelope` of kind ``refused``, when
             the blob names a ``RefusalReason``. Its detail contains every key of
             the blob beside ``reason``, ``step`` and ``message``.
+        tool_log: The name of the file beside the run-log that keeps a failed
+            tool's whole output, ``""`` when the failure is not a tool's.
     """
 
     type: str
     message: str
     refusal: ErrorEnvelope | None
+    tool_log: str = ""
 
 
 class TimeIrregularWire(GraphModel):
@@ -234,6 +237,7 @@ class RunStatusWire(GraphModel):
     heartbeat_at: str
     finished_at: str
     error_json: str
+    tool_log: str
     progress_done: int
     progress_total: int
     entries_failed: int
@@ -514,7 +518,7 @@ class RetirableRecipeWire(GraphModel):
     open: bool
 
 
-def recorded_error(error_json: str) -> RecordedErrorWire | None:
+def recorded_error(error_json: str, tool_log: str = "") -> RecordedErrorWire | None:
     """Parse an ``error_json`` blob that an attempt or an entry recorded.
 
     :func:`~mosaic.runlog.error_summary` reads the type and the message. A blob
@@ -524,11 +528,12 @@ def recorded_error(error_json: str) -> RecordedErrorWire | None:
 
     Args:
         error_json: The blob, ``""`` for an attempt or entry that recorded none.
+        tool_log: The file that keeps a failed tool's whole output, ``""`` for none.
 
     Returns:
         The parsed failure, or ``None`` for an empty blob.
     """
-    return _recorded_error(error_json, error_summary(error_json))
+    return _recorded_error(error_json, error_summary(error_json), tool_log)
 
 
 def run_status_wire(
@@ -567,7 +572,7 @@ def run_status_wire(
         progress_fraction=_fraction(
             snapshot["progress_done"], snapshot["progress_total"]
         ),
-        error=recorded_error(snapshot["error_json"]),
+        error=recorded_error(snapshot["error_json"], snapshot["tool_log"]),
         failed_entries=failed,
         failed_entries_has_more=has_more,
         time_irregular=irregular,
@@ -767,7 +772,7 @@ def cleanup_status_wire(
         spec.execution_id,
         approved=len(spec.approved),
         status=_cleanup_status(status),
-        error=recorded_error(attempt.error_json),
+        error=recorded_error(attempt.error_json, attempt.tool_log),
     )
 
 
@@ -804,7 +809,9 @@ def retirement_status_wire(
         execution_id,
         approved=approved,
         status=_cleanup_status(status),
-        error=None if snapshot is None else recorded_error(snapshot["error_json"]),
+        error=None
+        if snapshot is None
+        else recorded_error(snapshot["error_json"], snapshot["tool_log"]),
     )
 
 
@@ -1047,7 +1054,7 @@ def _step_status(
         progress_done=attempt.progress_done,
         progress_total=attempt.progress_total,
         progress_fraction=_fraction(attempt.progress_done, attempt.progress_total),
-        error=recorded_error(attempt.error_json),
+        error=recorded_error(attempt.error_json, attempt.tool_log),
         failed_entries=failed,
         failed_entries_has_more=has_more,
         entries_time_irregular=attempt.entries_time_irregular,
@@ -1108,21 +1115,29 @@ def failed_entry(record: EntryErrorRecord) -> FailedEntryWire:
     return FailedEntryWire(
         key=record["key"],
         recorded_at=record["recorded_at"],
-        error=_recorded_error(record["error_json"], summary),
+        error=_recorded_error(record["error_json"], summary, record["tool_log"]),
     )
 
 
-def _recorded_error(error_json: str, summary: ErrorSummary) -> RecordedErrorWire | None:
+def _recorded_error(
+    error_json: str, summary: ErrorSummary, tool_log: str = ""
+) -> RecordedErrorWire | None:
     """*error_json* as a :class:`RecordedErrorWire`, with *summary* read from it."""
     if not error_json.strip():
         return None
     refusal = _recorded_refusal(error_json, summary["message"])
     if refusal is None:
         return RecordedErrorWire(
-            type=summary["type"], message=summary["message"], refusal=None
+            type=summary["type"],
+            message=summary["message"],
+            refusal=None,
+            tool_log=tool_log,
         )
     return RecordedErrorWire(
-        type="", message=summary["message"], refusal=error_envelope(refusal)
+        type="",
+        message=summary["message"],
+        refusal=error_envelope(refusal),
+        tool_log=tool_log,
     )
 
 

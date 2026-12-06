@@ -79,6 +79,8 @@ class StepAttempt:
         status: What its run-log says, or ``""`` where it has not written one.
         run_id: What it recorded producing, or ``""``.
         error_json: What it recorded going wrong, or ``""``.
+        tool_log: The file beside its run-log that keeps a failed tool's whole
+            output, or ``""``.
         entries_failed: How many entities it lost while carrying on.
         entries_written: How many entries it left holding an output row.
         entries_time_irregular: How many uneven-time events it recorded.
@@ -119,6 +121,7 @@ class StepAttempt:
     status: str = ""
     run_id: str = ""
     error_json: str = ""
+    tool_log: str = ""
     entries_failed: int = 0
     entries_written: int = 0
     entries_time_irregular: int = 0
@@ -300,6 +303,7 @@ def _attempt(logs: Path, step_id: str, execution_id: str) -> StepAttempt:
         status=snapshot["status"],
         run_id=snapshot["run_id"],
         error_json=snapshot["error_json"],
+        tool_log=snapshot["tool_log"],
         entries_failed=snapshot["entries_failed"],
         entries_written=snapshot["entries_written"],
         entries_time_irregular=snapshot["entries_time_irregular"],

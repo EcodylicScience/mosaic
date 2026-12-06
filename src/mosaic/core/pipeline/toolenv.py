@@ -35,25 +35,30 @@ from __future__ import annotations
 import os
 import shutil
 import sys
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import ClassVar, Final, Literal
 
 from mosaic.core.pipeline.pretrained import link_stock_checkpoints
 from mosaic.core.pipeline.subprocess_util import command_summary, foreign_environment
+from mosaic.runlog import excerpt
 from mosaic.user_paths import user_path
 
 __all__ = [
     "BinMode",
+    "FailedToolStreams",
     "ToolEnv",
     "ToolExitError",
     "ToolInvocation",
     "ToolNotFoundError",
+    "ToolOutputMissingError",
+    "ToolReplyError",
     "captured_output",
     "conda_executable",
     "conda_invocation",
     "display_overlay",
+    "failed_tool_streams",
     "PROBE_DEADLINE_FLOOR_SECONDS",
     "interpreter_refusal",
     "locate_tool",
@@ -81,39 +86,96 @@ inference, which report per batch, and raising their bound would blunt the one
 thing supervising them.
 """
 
-_TAIL: Final = 500
-"""How much of each captured stream a failure message echoes."""
+_EXCERPT_HEAD: Final = 2000
+"""How many characters from the start of each captured stream a failure message keeps."""
+
+_EXCERPT_TAIL: Final = 2000
+"""How many characters from the end of each captured stream a failure message keeps."""
 
 _CONDA_EPILOGUE: Final = "ERROR conda.cli.main_run:"
 """Where ``conda run``'s own report of the failure begins.
 
 ``conda run`` appends this *after* the child's output, and it echoes the entire
-command -- for Lightning Pose, an inline program of a dozen lines. Tailing the
-raw stream therefore lands squarely inside conda's echo and never reaches the
-child's traceback, which is how a real ``nvidia-dali is required for video
-inference`` arrived as a screenful of the snippet mosaic had just sent.
+command -- for Lightning Pose, an inline program of a dozen lines. Quoting the
+end of the raw stream therefore lands squarely inside conda's echo and never
+reaches the child's traceback, which is how a real ``nvidia-dali is required for
+video inference`` arrived as a screenful of the snippet mosaic had just sent.
 """
 
 
+def _own_output(stream: str) -> str:
+    """The child's own text of *stream*, without the launcher's epilogue."""
+    own, _, _ = stream.partition(_CONDA_EPILOGUE)
+    return own.strip()
+
+
+def _excerpt(text: str) -> str:
+    """*text* whole, or its start and its end around a line that counts the cut."""
+    return excerpt(
+        text,
+        head=_EXCERPT_HEAD,
+        tail=_EXCERPT_TAIL,
+        note="A tracked run keeps the whole stream in its tool log beside its run-log.",
+    )
+
+
 def captured_output(stdout: str, stderr: str) -> str:
-    """The tail of both streams, labelled, for a message about a failed run.
+    """The start and end of both streams, labelled, for a message about a failed run.
 
     **Both** streams, because which one carries the reason is the tool's choice
-    and not a stable one, and the tail is taken from the child's own output
-    rather than from the launcher's epilogue after it.
+    and not a stable one. Each is quoted whole when it is short, and as its start
+    and its end with the cut named when it is not. The text is taken from the
+    child's own output rather than from the launcher's epilogue after it.
     """
     parts: list[str] = []
     for name, stream in (("Stdout", stdout), ("Stderr", stderr)):
-        own, _, _ = stream.partition(_CONDA_EPILOGUE)
-        tail = own.strip()[-_TAIL:]
-        if tail:
-            parts.append(f"  {name} (last {_TAIL} chars): {tail}")
+        text = _own_output(stream)
+        if text:
+            parts.append(f"  {name}: {_excerpt(text)}")
     return "\n".join(parts) if parts else "  The tool printed nothing."
+
+
+class _KeepsToolStreams(Exception):
+    """An error of a tool that carries the whole of its output.
+
+    Attributes:
+        tool: The tool's name.
+        stdout: What the tool wrote to standard output, whole.
+        stderr: What the tool wrote to standard error, whole.
+    """
+
+    def __init__(self, message: str, *, tool: str, stdout: str, stderr: str) -> None:
+        super().__init__(message)
+        self.tool: str = tool
+        self.stdout: str = stdout
+        self.stderr: str = stderr
+
+    def __reduce__(self) -> tuple[Callable[..., BaseException], tuple[object, ...]]:
+        """Rebuild from the keyword-only arguments, so a process worker can raise it."""
+        return (
+            _rebuild_with_streams,
+            (type(self), str(self), self.tool, self.stdout, self.stderr),
+        )
+
+
+def _rebuild_with_streams(
+    cls: type[_KeepsToolStreams], message: str, tool: str, stdout: str, stderr: str
+) -> _KeepsToolStreams:
+    """Return the *cls* that a pickle of it stands for."""
+    return cls(message, tool=tool, stdout=stdout, stderr=stderr)
+
+
+class ToolOutputMissingError(_KeepsToolStreams, FileNotFoundError):
+    """A tool exited successfully and its expected output is not there."""
+
+
+class ToolReplyError(_KeepsToolStreams, ValueError):
+    """A tool exited successfully and printed nothing that the caller can use."""
 
 
 def missing_output_error(
     tool: str, expected: Path, stdout: str, stderr: str
-) -> FileNotFoundError:
+) -> ToolOutputMissingError:
     """The tool exited *successfully* and its expected output is not there.
 
     Worth its own helper because the exit code has already said "fine" and this
@@ -123,10 +185,13 @@ def missing_output_error(
     ``sleap-nn is not installed`` and returns 0, which read, without the streams,
     as the unactionable ``Expected .slp file not found after inference``.
     """
-    return FileNotFoundError(
+    return ToolOutputMissingError(
         f"{tool} exited successfully but did not write its expected output:\n"
         f"  Expected: {expected}\n"
-        f"{captured_output(stdout, stderr)}"
+        f"{captured_output(stdout, stderr)}",
+        tool=tool,
+        stdout=stdout,
+        stderr=stderr,
     )
 
 
@@ -184,6 +249,40 @@ class ToolExitError(RuntimeError):
             f"  Command: {command_summary(cmd, type(self).head)}\n"
             f"{captured_output(stdout, stderr)}"
         )
+
+
+@dataclass(frozen=True, slots=True)
+class FailedToolStreams:
+    """The whole output of a tool whose failure a run records.
+
+    Attributes:
+        tool: The tool's name, as its failure words it.
+        stdout: What the tool wrote to standard output.
+        stderr: What the tool wrote to standard error.
+    """
+
+    tool: str
+    stdout: str
+    stderr: str
+
+    def log_text(self) -> str:
+        """Both streams, labelled and whole, as the file a run keeps."""
+        return f"=== stdout ===\n{self.stdout}\n=== stderr ===\n{self.stderr}\n"
+
+
+def failed_tool_streams(error: BaseException) -> FailedToolStreams | None:
+    """The streams that *error* carries, or ``None`` when it carries none.
+
+    A tool's failure carries its streams as its own attributes. Another error
+    that quotes an excerpt of a tool's output, a refusal for one, carries them
+    as a ``tool_streams`` attribute.
+    """
+    if isinstance(error, ToolExitError):
+        return FailedToolStreams(type(error).tool_name, error.stdout, error.stderr)
+    if isinstance(error, _KeepsToolStreams):
+        return FailedToolStreams(error.tool, error.stdout, error.stderr)
+    carried: object = getattr(error, "tool_streams", None)
+    return carried if isinstance(carried, FailedToolStreams) else None
 
 
 @dataclass(frozen=True, slots=True)

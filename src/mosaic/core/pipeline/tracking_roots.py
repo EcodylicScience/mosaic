@@ -36,6 +36,7 @@ from mosaic_media.transcode import TranscodeError
 
 from mosaic.core.pipeline.markers import PhaseName
 from mosaic.core.pipeline.refusal import Refusal
+from mosaic.core.pipeline.toolenv import FailedToolStreams
 
 __all__ = [
     "DECODE_PROBE_IMPORT_FAILED",
@@ -214,10 +215,17 @@ class ToolCodecError(Refusal, TranscodeError):
     A refusal, ``undecodable_codec``. A tracker raises it when it reaches the
     entry, and the attempt ends there, so entries before it in the same run may
     already be published. An inference op raises it before any entry runs.
+
+    Attributes:
+        tool_streams: The whole output of the decode probe whose excerpt the
+            message quotes, or ``None`` when no probe produced output.
     """
 
-    def __init__(self, message: str) -> None:
+    def __init__(
+        self, message: str, *, streams: FailedToolStreams | None = None
+    ) -> None:
         super().__init__(message, reason="undecodable_codec")
+        self.tool_streams: FailedToolStreams | None = streams
 
 
 DECODE_PROBE_IMPORT_FAILED: Final = 3

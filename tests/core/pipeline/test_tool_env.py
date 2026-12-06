@@ -830,9 +830,9 @@ def test_the_exit_error_also_quotes_stdout() -> None:
 def test_the_launchers_own_epilogue_does_not_crowd_out_the_tools_error() -> None:
     """``conda run`` appends its report, echoing the whole command, after the child.
 
-    Tailing the raw stream lands inside that echo and never reaches the
-    traceback, which is how a real "nvidia-dali is required for video inference"
-    was delivered as a screenful of the snippet mosaic had just sent.
+    Quoting the end of the raw stream lands inside that echo and never reaches
+    the traceback, which is how a real "nvidia-dali is required for video
+    inference" was delivered as a screenful of the snippet mosaic had just sent.
     """
     stderr = (
         "ImportError: nvidia-dali is required for video inference\n"
@@ -844,6 +844,81 @@ def test_the_launchers_own_epilogue_does_not_crowd_out_the_tools_error() -> None
     text = str(_FakeExit(["tool"], 1, "", stderr))
 
     assert "nvidia-dali is required" in text
+    assert "lightning_pose.api" not in text
+
+
+_USAGE_BLOCK = "\n".join(
+    f"  --option-{number}  help text of option {number}" for number in range(400)
+)
+"""A usage text of about 20 KB, longer than any bound a message could keep."""
+
+
+def test_a_cause_printed_before_a_long_usage_block_reaches_the_exit_message() -> None:
+    """A command-line parser names its complaint first and prints its usage after.
+
+    The tail of such a stream is the end of the usage text, so a bound that keeps
+    only the end shows a reader no sign of what was wrong.
+    """
+    stderr = (
+        f"error: unknown key 'bogus_setting'\nusage: tool [options]\n{_USAGE_BLOCK}"
+    )
+
+    text = str(_FakeExit(["tool"], 2, "", stderr))
+
+    assert "unknown key 'bogus_setting'" in text
+    assert "option-399" in text, "the end of the stream was dropped"
+
+
+def test_a_cause_printed_before_a_long_usage_block_reaches_the_missing_output() -> None:
+    stdout = f"error: unknown key 'bogus_setting'\n{_USAGE_BLOCK}"
+
+    text = str(missing_output_error("T-Rex", Path("/w/v.pv"), stdout, ""))
+
+    assert "unknown key 'bogus_setting'" in text
+    assert "option-399" in text
+
+
+def test_a_stream_cut_to_an_excerpt_says_how_much_it_omitted() -> None:
+    """The middle is discarded, so the text names the cut and the size of what it hides."""
+    stderr = "head\n" + "x" * 20000 + "\ntail"
+
+    text = str(_FakeExit(["tool"], 1, "", stderr))
+
+    assert "characters omitted" in text
+    assert text.count("x") < 20000
+    assert len(text) < 8000
+
+
+def test_a_stream_within_the_excerpt_is_quoted_whole_and_unmarked() -> None:
+    stderr = "first line\n" + "y" * 3000 + "\nlast line"
+
+    text = str(_FakeExit(["tool"], 1, "", stderr))
+
+    assert "first line" in text
+    assert "y" * 3000 in text
+    assert "last line" in text
+    assert "omitted" not in text
+
+
+def test_each_stream_is_cut_by_itself() -> None:
+    """A long stdout does not crowd out the reason a short stderr gives."""
+    text = str(_FakeExit(["tool"], 1, "z" * 30000, "the short reason"))
+
+    assert "the short reason" in text
+    assert text.count("omitted") == 1
+
+
+def test_the_epilogue_is_dropped_from_a_stream_that_is_cut_too() -> None:
+    stderr = (
+        "error: the real cause\n"
+        + _USAGE_BLOCK
+        + "\nERROR conda.cli.main_run:execute(125): `conda run python -c\n"
+        + "from lightning_pose.api import Model\n" * 40
+    )
+
+    text = str(_FakeExit(["tool"], 1, "", stderr))
+
+    assert "the real cause" in text
     assert "lightning_pose.api" not in text
 
 
