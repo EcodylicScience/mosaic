@@ -466,14 +466,17 @@ are in `graph/CLAUDE.md`.
   holds. `preprocess` takes its held entries up after the others through
   `wait_for_entry`, because a skipped variant reads as a finished run to the tracker
   chained after it, and keeps its claim refreshed through the encoder's close and the
-  file's count and probe
-  (`tests/core/media/preprocess/test_preprocess_op.py`). One-shot ops claim their
-  run root through `claim_run_root` in `entry_claim.py`, which raises the
-  `run_root_held` refusal (`RunRootHeld`) when a live claim holds it.
-  A split per-entry op such as `extract-frames`, whose shards run at once under one
-  run id, claims each camera through `held_entries` and leaves a camera another live
-  execution holds to it, because a claim on the run root would refuse every shard
-  but one.
+  file's count and probe (`tests/core/media/preprocess/test_preprocess_op.py`).
+  `export-joined` and `export-store` write one file from a fixed partial name, so each
+  holds its clip set or store through `held_export`, claimed under
+  `media/claims/<kind>/<key>` and waited for, and makes its reuse check and its
+  second-current-join check under it (`tests/core/media/test_joined_export.py`,
+  `tests/core/media/test_store_export.py`). One-shot ops claim their run root through
+  `claim_run_root` in `entry_claim.py`, which raises the `run_root_held` refusal
+  (`RunRootHeld`) when a live claim holds it. A split per-entry op such as
+  `extract-frames`, whose shards run at once under one run id, claims each camera
+  through `held_entries` and leaves a camera another live execution holds to it,
+  because a claim on the run root would refuse every shard but one.
 - Outside `Pipeline.clean`, a whole feature run is removed only through
   `remove_feature_run` (`feature_run_removal.py`): an intent record with the run's
   `params.json` in the cleanup's run-log, then the index rows, then the directory,

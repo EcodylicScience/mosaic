@@ -19,6 +19,10 @@ refresh callbacks keep that claim alive too. A training op attaches
 :func:`phase_activity` to its tool's output, or :class:`ClaimRefreshingProgress` to
 an in-process trainer's callbacks.
 
+An export op writes one file beside its address from a fixed partial name, so two
+runs of it must not overlap. It holds what it writes through :func:`held_export`,
+which waits for a holder and keeps its own claim refreshed while it writes.
+
 A feature fit holds its run root through :func:`held_run_root`, which a timer
 keeps refreshed and which is released on leaving it, because apply runs after the
 fit on the same root and is not exclusive.
@@ -62,6 +66,8 @@ if TYPE_CHECKING:
 
 __all__ = [
     "ENTRY_WAIT_POLL_SECONDS",
+    "EXPORT_CLAIMS_DIRECTORY",
+    "EXPORT_CLAIM_IDLE_SECONDS",
     "INFLIGHT_REFRESH_SECONDS",
     "ClaimRefreshingProgress",
     "RunRootHeld",
@@ -70,6 +76,7 @@ __all__ = [
     "discard_if_empty",
     "empty_claimed_run_root",
     "held_entries",
+    "held_export",
     "held_run_root",
     "kept_claimed",
     "kept_claims",
@@ -96,6 +103,23 @@ ENTRY_WAIT_POLL_SECONDS: Final = 30.0
 
 Well inside the run-log's liveness window, and short against an encode, which
 is the wait's usual length.
+"""
+
+
+EXPORT_CLAIMS_DIRECTORY: Final = "claims"
+"""Where an export's claims live, under the ``media`` root.
+
+Apart from the ``joined`` and ``transcode`` kind directories, whose pruners
+read any entry of theirs that is not an export as a stray.
+"""
+
+EXPORT_CLAIM_IDLE_SECONDS: Final = 60.0
+"""How long an export's claim lasts without a refresh.
+
+A timer refreshes it while the export writes. A killed execution leaves its claim
+standing until it expires, which is never sooner than ``INFLIGHT_MIN_TTL_SECONDS``
+(30 minutes), or until its run-log reaches a terminal status, which frees the
+claim at once. ``mosaic release`` does not walk ``media/claims``.
 """
 
 
@@ -345,6 +369,51 @@ def wait_for_entry(
             )
         ctx.heartbeat()
         _ = ctx.cancel_token.wait(ENTRY_WAIT_POLL_SECONDS)
+
+
+@contextmanager
+def held_export(
+    ds: Dataset, ctx: JobContext, kind: str, key: str
+) -> Generator[InflightMarker]:
+    """Hold *key* of an export op for the block, waiting while another run holds it.
+
+    The claim is the directory ``media/claims/<kind>/<key>``, taken through
+    :func:`wait_for_entry`. Skipping a held key would let a stage chained after
+    the export start before its file exists, so a run waits and then decides
+    again what the holder left: it reuses a published file and writes one
+    otherwise. The block therefore makes its reuse check under the claim. A
+    timer keeps the claim refreshed while the block writes, and the claim is
+    released, and its directory removed when empty, on leaving, whatever the
+    block raised.
+
+    Args:
+        ds: The dataset whose run-logs say whether a holder is still running.
+        ctx: This execution's context, which the wait heartbeats and checks for a
+            cancel.
+        kind: The op's kind, named in the wait's message and in the claim's path.
+        key: What the op writes, as one name: a clip set's identity, a store's.
+
+    Yields:
+        This execution's claim.
+
+    Raises:
+        Cancelled: A cancel was requested while waiting.
+    """
+    work_dir, marker = wait_for_entry(
+        ds,
+        ctx,
+        ds.get_root("media") / EXPORT_CLAIMS_DIRECTORY / kind,
+        key,
+        kind=kind,
+        overwrite=False,
+        idle_seconds=EXPORT_CLAIM_IDLE_SECONDS,
+    )
+    try:
+        with kept_claimed(work_dir, marker, EXPORT_CLAIM_IDLE_SECONDS):
+            yield marker
+    finally:
+        release_entry(work_dir, ctx.execution_id)
+        discard_if_empty(work_dir)
 
 
 def release_entry(work_dir: Path, execution_id: str = "") -> None:

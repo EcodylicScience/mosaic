@@ -70,6 +70,7 @@ from mosaic.core.media.store_division import StoreWindow
 from mosaic.core.media.store_rate import store_rate_mismatch
 from mosaic.core.media.video_io import FFmpegVideoWriter, open_frame_reader
 from mosaic.core.pipeline._utils import ResolvedScope, hash_params, staging_path
+from mosaic.core.pipeline.entry_claim import held_export
 from mosaic.core.pipeline.ops import Op, OpIdentity, register_op
 from mosaic.core.pipeline.transcode import (
     TRANSCODE_KIND_DIRECTORY,
@@ -387,6 +388,19 @@ def unnamed_stores(stores: Iterable[EntryStore]) -> list[Path]:
     ]
 
 
+def _fresh_row(
+    ds: "Dataset", scope: ResolvedScope, source_uuid: str, fallback: "pd.Series"
+) -> "pd.Series":
+    """The media-index row of the store named *source_uuid*, read again.
+
+    *fallback* when the index no longer lists the store.
+    """
+    for store in _stores_for(ds, scope):
+        if media_row_uuid(row_mapping(store.row)) == source_uuid:
+            return store.row
+    return fallback
+
+
 def _store_uuids(ds: "Dataset", scope: ResolvedScope) -> list[str]:
     """Each store's identity, read from the index rather than probed.
 
@@ -411,8 +425,10 @@ class StoreExportOp(Op[StoreExportParams]):
 
     Reuse is decided per store by the recipe-addressed filename plus the forward
     link, and ``overwrite`` opens that gate. An attempt that passes it re-encodes
-    and relinks an export already on disk. That is how a file written by a
-    build whose output is no longer trusted is replaced.
+    and relinks an export already on disk. That is how a file written by a build
+    whose output is no longer trusted is replaced. Each store is held from the
+    check to its forward link, and a second run of the store waits and then
+    decides again.
     """
 
     kind = "export-store"
@@ -507,65 +523,72 @@ class StoreExportOp(Op[StoreExportParams]):
             )
             window = entry_store.window
             ctx.check_cancel()
-            label = f"{group}/{sequence}[{index}]"
-            dest = (
-                export_root / f"{source_uuids[index]}.{recipe_hash}.{EXPORT_TARGET}.mp4"
-            )
-            derivative_rel = relative_to_anchor(dest, media_root)
+            # The claim covers the store, whatever the recipe: both write a file
+            # at their own address and then claim the one forward link.
+            with held_export(ds, ctx, self.kind, source_uuids[index]):
+                # Read again under the claim: a run that waited for the holder finds
+                # the link the holder wrote, and reuses what it published.
+                row = _fresh_row(ds, scope, source_uuids[index], row)
+                label = f"{group}/{sequence}[{index}]"
+                dest = (
+                    export_root
+                    / f"{source_uuids[index]}.{recipe_hash}.{EXPORT_TARGET}.mp4"
+                )
+                derivative_rel = relative_to_anchor(dest, media_root)
 
-            # The name carries the whole recipe, so a file at this path is this
-            # recipe's output. The link is checked too, and it is a completion
-            # marker only because registration writes the back-link row first and
-            # the forward link last: an interrupted registration leaves an
-            # unlinked file, which this re-exports, rather than a linked file with
-            # no row, which nothing repairs.
-            already_linked = (
-                derivative_cell(row_mapping(row), EXPORT_TARGET) == derivative_rel
-            )
-            if dest.is_file() and already_linked and not overwrite:
-                ctx.progress.on_phase("export-store", f"{label}: reused")
+                # The name carries the whole recipe, so a file at this path is this
+                # recipe's output. The link is checked too, and it is a completion
+                # marker only because registration writes the back-link row first and
+                # the forward link last: an interrupted registration leaves an
+                # unlinked file, which this re-exports, rather than a linked file with
+                # no row, which nothing repairs.
+                already_linked = (
+                    derivative_cell(row_mapping(row), EXPORT_TARGET) == derivative_rel
+                )
+                if dest.is_file() and already_linked and not overwrite:
+                    ctx.progress.on_phase("export-store", f"{label}: reused")
+                    ctx.heartbeat(done=(index + 1) * _TICKS)
+                    continue
+
+                # Copied when the recorder already wrote video, encoded only when it
+                # did not. The choice is made per store and reported, because the two
+                # differ by two orders of magnitude in time and by everything in
+                # fidelity.
+                chunks = copyable_chunks(store, window)
+                if chunks:
+                    ctx.progress.on_phase(
+                        "export-store",
+                        f"{label}: {store.name}, copying {len(chunks)} chunks",
+                    )
+                    facts = copy_export(
+                        store, dest, chunks, _store_timing(store, window), ctx, index
+                    )
+                    encoder = ""
+                else:
+                    ctx.progress.on_phase("export-store", f"{label}: {store.name}")
+                    encoder = write_export(
+                        store, dest, row, params.av1_crf, ctx, index, window=window
+                    )
+                    facts = probe_media(dest)
+
+                verdict = derive(facts, CHROME_149, media_thresholds())
+                set_back_link(
+                    ds,
+                    group,
+                    sequence,
+                    store,
+                    dest,
+                    facts,
+                    verdict,
+                    video_order,
+                    source_video_uuid=source_uuids[index],
+                    recipe_hash=recipe_hash,
+                    encoder=encoder,
+                )
+                set_forward_link(
+                    ds, store, source_uuids[index], derivative_rel, EXPORT_TARGET
+                )
                 ctx.heartbeat(done=(index + 1) * _TICKS)
-                continue
-
-            # Copied when the recorder already wrote video, encoded only when it
-            # did not. The choice is made per store and reported, because the two
-            # differ by two orders of magnitude in time and by everything in
-            # fidelity.
-            chunks = copyable_chunks(store, window)
-            if chunks:
-                ctx.progress.on_phase(
-                    "export-store",
-                    f"{label}: {store.name}, copying {len(chunks)} chunks",
-                )
-                facts = copy_export(
-                    store, dest, chunks, _store_timing(store, window), ctx, index
-                )
-                encoder = ""
-            else:
-                ctx.progress.on_phase("export-store", f"{label}: {store.name}")
-                encoder = write_export(
-                    store, dest, row, params.av1_crf, ctx, index, window=window
-                )
-                facts = probe_media(dest)
-
-            verdict = derive(facts, CHROME_149, media_thresholds())
-            set_back_link(
-                ds,
-                group,
-                sequence,
-                store,
-                dest,
-                facts,
-                verdict,
-                video_order,
-                source_video_uuid=source_uuids[index],
-                recipe_hash=recipe_hash,
-                encoder=encoder,
-            )
-            set_forward_link(
-                ds, store, source_uuids[index], derivative_rel, EXPORT_TARGET
-            )
-            ctx.heartbeat(done=(index + 1) * _TICKS)
 
         return run_id
 

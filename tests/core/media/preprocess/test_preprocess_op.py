@@ -74,17 +74,20 @@ from mosaic.core.scope import Scope
 from mosaic.runlog import parse_instant, reduce_run_log, run_log_path
 
 from tests.helpers import (
+    GatedSeam,
     IndexReads,
     MediaClip,
     add_media_variant,
     assert_tree_unchanged,
     count_index_reads,
     entry_error_lines,
+    hold_first_call,
     index_media_sequence,
     make_dataset,
     paint_frame_code,
     printed_command_words,
     read_frame_code,
+    run_overlapping,
     tree_snapshot,
     write_h264_mp4,
     write_media_index,
@@ -888,12 +891,6 @@ def _release_after(delay: float, held: Path) -> threading.Timer:
     return timer
 
 
-@pytest.fixture
-def quick_polling(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Look at a held entry every few milliseconds instead of every half minute."""
-    monkeypatch.setattr(entry_claim, "ENTRY_WAIT_POLL_SECONDS", 0.02)
-
-
 @pytest.mark.media
 @pytest.mark.usefixtures("quick_polling")
 def test_a_run_waits_for_a_held_entry_and_then_encodes_it(
@@ -1017,23 +1014,15 @@ def test_a_run_encodes_its_other_entries_before_waiting_for_a_held_one(
     assert _entries_written(ds, "deferring") == 2
 
 
-class _GatedWriter:
-    """Holds the first frame until the test opens the gate, so an encode takes a while."""
+class _HeldWriter:
+    """Passes frames to *inner*, holding the first one at *seam*."""
 
-    def __init__(
-        self, inner: VariantWriter, encoding: threading.Event, gate: threading.Event
-    ) -> None:
+    def __init__(self, inner: VariantWriter, seam: GatedSeam) -> None:
         self._inner = inner
-        self._encoding = encoding
-        self._gate = gate
-        self._gated = False
+        self._write = hold_first_call(inner.write, seam)
 
     def write(self, frame: Image) -> None:
-        if not self._gated:
-            self._gated = True
-            self._encoding.set()
-            assert self._gate.wait(60.0)
-        self._inner.write(frame)
+        self._write(frame)
 
     def close(self) -> None:
         self._inner.close()
@@ -1056,31 +1045,21 @@ def test_two_executions_of_one_entry_and_recipe_encode_it_once(
 ) -> None:
     ds = make_dataset(tmp_path / "ds")
     _entry(ds, "s", [(12, 30.0)])
-    encoding = threading.Event()
-    gate = threading.Event()
-    spy = _WriterSpy(
-        monkeypatch, wrap=lambda inner: _GatedWriter(inner, encoding, gate)
-    )
+    seam = GatedSeam()
+    spy = _WriterSpy(monkeypatch, wrap=lambda inner: _HeldWriter(inner, seam))
     run_ids: dict[str, str] = {}
 
-    def run(execution_id: str) -> None:
-        run_ids[execution_id] = _run(ds, [_GRAYSCALE], execution_id=execution_id)
+    def run(execution_id: str) -> Callable[[], None]:
+        def call() -> None:
+            run_ids[execution_id] = _run(ds, [_GRAYSCALE], execution_id=execution_id)
 
-    first = threading.Thread(target=run, args=("first",))
-    second = threading.Thread(target=run, args=("second",))
-    first.start()
-    assert encoding.wait(60.0)
-    second.start()
-    err = ""
-    deadline = time.monotonic() + 60.0
-    while "waiting" not in err and time.monotonic() < deadline:
-        err += capsys.readouterr().err
-        time.sleep(0.02)
-    gate.set()
-    first.join()
-    second.join()
+        return call
 
-    assert "waiting" in err
+    outcome = run_overlapping(seam, run("first"), run("second"), capsys)
+
+    assert outcome.first is None
+    assert outcome.second is None
+    assert "waiting" in outcome.stderr
     assert run_ids["first"] == run_ids["second"]
     assert len(spy.opened) == 1
     for execution_id in ("first", "second"):

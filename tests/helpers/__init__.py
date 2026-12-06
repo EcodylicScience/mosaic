@@ -97,6 +97,8 @@ What lives where:
 - ``gpu_cards`` stands in for ``nvidia-smi``, and keeps a test from leasing a
   real GPU card.
 - ``index_locks`` probes from a child process whether an index's lock is held.
+- ``overlapping_runs`` holds the first of two runs over one entry at a seam in its
+  write while the second starts, and reports how each ended.
 - ``processes`` contains a child program that appends to a file, a sleeper
   command, checks of whether a process stopped writing to it or exited, a kill of
   the listed processes still running, the line children of a test, a cancel fired
@@ -829,6 +831,12 @@ from tests.helpers.tracks import (
 )
 from tests.helpers.identity import run_id_digest
 from tests.helpers.index_locks import index_locked_out
+from tests.helpers.overlapping_runs import (
+    GatedSeam,
+    OverlappingRuns,
+    hold_first_call,
+    run_overlapping,
+)
 from tests.helpers.gpu_cards import (
     TWO_CARDS,
     install_fake_nvidia_smi,
@@ -1216,6 +1224,10 @@ __all__ = [
     "image_mark",
     "index_a_second_origin",
     "index_locked_out",
+    "GatedSeam",
+    "OverlappingRuns",
+    "hold_first_call",
+    "run_overlapping",
     "index_media_sequence",
     "index_session",
     "is_third_party_source",

@@ -19,6 +19,7 @@ from __future__ import annotations
 import dataclasses
 import shutil
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 from typing import override
 
@@ -35,7 +36,9 @@ from mosaic.core.media.facts_columns import (
     store_facts,
 )
 from mosaic.core.media.video_io import FFmpegVideoWriter, open_frame_reader
+from mosaic.core.pipeline import joined_export
 from mosaic.core.pipeline._utils import hash_params
+from mosaic.core.pipeline.entry_claim import EXPORT_CLAIMS_DIRECTORY
 from mosaic.core.pipeline.joined_export import (
     CURRENT_JOINED_PARAMS,
     JoinedExportMissingError,
@@ -48,6 +51,7 @@ from mosaic.core.pipeline.joined_export import (
     joined_recipe_hash,
     joined_run_id,
     joined_source_uid,
+    joins_of,
     parse_joined_name,
     write_joined_export,
 )
@@ -58,17 +62,21 @@ from mosaic.core.pipeline.media_index import (
 )
 from mosaic.core.pipeline.ops import run_op
 from mosaic.core.pipeline.progress import NullProgressCallback
+from mosaic.core.pipeline.stream_copy import coded_frame_count
 from mosaic.core.scope import Scope
 from mosaic.tracking.common.scope import build_work_items
 from mosaic.tracking.common.tool_input import resolve_tool_inputs
 from tests.helpers import (
     CHILD_TIMEOUT_SECONDS,
     EVEN_STORE_TIMING,
+    GatedSeam,
+    hold_first_call,
     add_media_sequence,
     add_transcode_derivative,
     clip_facts,
     latest_snapshot,
     make_dataset,
+    run_overlapping,
 )
 
 pytestmark = pytest.mark.media
@@ -843,3 +851,99 @@ def test_the_restamped_recipe_addresses_a_different_file(ds: Dataset) -> None:
     assert JoinedExportOp.version == "0.2"
     assert joined_recipe_hash(params) != _earlier_recipe(params)
     assert _earlier_recipe(params) not in current_joined_recipes()
+
+
+# --- two runs over one clip set -------------------------------------------
+#
+# A join is minutes of ffmpeg into a fixed partial beside its destination. Two runs
+# that both found nothing at the recipe address wrote into one partial file, and
+# the second to rename it failed at the rename of a file the first had moved.
+
+
+@pytest.fixture
+def concat_seam(monkeypatch: pytest.MonkeyPatch) -> GatedSeam:
+    """Hold the first ffmpeg run of the join, counting every one.
+
+    The clips are uniform, so the concat is the only ffmpeg run of a join.
+    """
+    seam = GatedSeam()
+    monkeypatch.setattr(
+        joined_export,
+        "run_to_completion",
+        hold_first_call(joined_export.run_to_completion, seam),
+    )
+    return seam
+
+
+def _join_run(
+    ds: Dataset, execution_id: str, params: dict[str, object]
+) -> Callable[[], str]:
+    def run() -> str:
+        return run_op(
+            ds,
+            "export-joined",
+            params,
+            scope=Scope(entries=[("", "sess")]),
+            execution_id=execution_id,
+        )
+
+    return run
+
+
+@pytest.mark.usefixtures("quick_polling")
+def test_two_runs_of_one_clip_set_and_recipe_write_the_join_once(
+    ds: Dataset,
+    concat_seam: GatedSeam,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    outcome = run_overlapping(
+        concat_seam,
+        _join_run(ds, "first", {}),
+        _join_run(ds, "second", {}),
+        capsys,
+    )
+
+    assert outcome.first is None
+    assert outcome.second is None
+    assert "waiting" in outcome.stderr
+    assert concat_seam.calls == 1, "the waiting run joined the clips again"
+    joined = joined_export_path(
+        ds,
+        joined_source_uid(list(ds.resolve_media("", "sess").facts)),
+        joined_recipe_hash(JoinedExportParams()),
+    )
+    assert coded_frame_count(joined) == 2 * CLIP_FRAMES
+    assert sorted(path.name for path in joined.parent.iterdir()) == [joined.name]
+    assert not list((ds.get_root("media") / EXPORT_CLAIMS_DIRECTORY).glob("*/*")), (
+        "a finished join left its claim directory"
+    )
+
+
+@pytest.mark.usefixtures("quick_polling")
+def test_two_runs_of_one_clip_set_in_two_recipes_leave_one_current_join(
+    ds: Dataset,
+    concat_seam: GatedSeam,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    outcome = run_overlapping(
+        concat_seam,
+        _join_run(ds, "first", {}),
+        _join_run(ds, "second", {"reencode": True}),
+        capsys,
+    )
+
+    assert outcome.first is None
+    assert isinstance(outcome.second, TranscodeError)
+    assert "another current recipe" in str(outcome.second)
+    assert concat_seam.calls == 1, "the refused run wrote a join"
+    source_uid = joined_source_uid(list(ds.resolve_media("", "sess").facts))
+    current, superseded = joins_of(ds.get_root("media"), source_uid)
+    assert [path.name for path in current] == [
+        joined_export_path(
+            ds, source_uid, joined_recipe_hash(JoinedExportParams())
+        ).name
+    ]
+    assert superseded == []
+    assert sorted(path.name for path in current[0].parent.iterdir()) == [
+        current[0].name
+    ]

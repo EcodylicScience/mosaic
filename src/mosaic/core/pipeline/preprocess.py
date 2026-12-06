@@ -295,11 +295,12 @@ def preprocess_identity(params: PreprocessParams) -> OpIdentity:
 
 
 _ENCODE_IDLE_SECONDS: Final = 600.0
-"""The longest one entry goes without a decoded frame refreshing its claim.
+"""How long a claim on an entry lasts without a refresh, before the grace.
 
-The quiet stretches are opening a clip or seeking into it, and counting and
-probing the encoded file. Frames arrive far more often than this while the
-encode runs.
+A timer re-stamps the claim through the whole encode, including the encoder's
+close and the count and probe of its file, and every decoded frame refreshes it
+too. The value bounds the gap between those refreshes, and what a killed process
+leaves standing.
 """
 
 _H264_FINISH_TIMEOUT_SECONDS: Final = 3600.0

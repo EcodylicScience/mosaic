@@ -25,6 +25,7 @@ from mosaic.core.dataset import Dataset
 from mosaic.core.media.facts_columns import media_row_uuid, row_mapping
 from mosaic.core.media.imgstore_io import is_imgstore
 from mosaic.core.media.video_io import open_frame_reader
+from mosaic.core.pipeline.entry_claim import EXPORT_CLAIMS_DIRECTORY
 from mosaic.core.pipeline.media_index import write_media_index_rows
 from mosaic.core.pipeline.ops import OpIdentity, ScopeRefused, run_op
 from mosaic.core.media.store_rate import STORE_RATE_TOLERANCE, store_rate_mismatch
@@ -56,8 +57,11 @@ from mosaic.tracking.common.tool_input import (
 
 from tests.helpers import (
     DIVISION_CREATED_UTC,
+    GatedSeam,
+    hold_first_call,
     MakeStore,
     read_frame_code,
+    run_overlapping,
     store_dataset,
     video_store_maker,
     write_division_rows,
@@ -1184,3 +1188,91 @@ def test_each_division_of_a_store_exports_its_window_under_its_uid(
         f"transcode/{exports[str(row['video_uuid'])].name}" for row in (first, second)
     ]
     assert list(linked["analysis_derivative_path"])[2] == ""
+
+
+# --- two runs over one store ----------------------------------------------
+#
+# Both ways of writing an export go through a fixed partial beside the recipe
+# address. Two runs that both found nothing there wrote into that one file, and
+# the encode path published it on the first run's frame count alone.
+
+
+def _copy_seam(monkeypatch: pytest.MonkeyPatch) -> GatedSeam:
+    """Hold the first ffmpeg concat of a copied export, counting every one."""
+    seam = GatedSeam()
+    monkeypatch.setattr(
+        store_export,
+        "run_to_completion",
+        hold_first_call(store_export.run_to_completion, seam),
+    )
+    return seam
+
+
+def _encode_seam(monkeypatch: pytest.MonkeyPatch) -> GatedSeam:
+    """Hold the first read of a store for an encode, counting every one."""
+    seam = GatedSeam()
+    monkeypatch.setattr(
+        store_export,
+        "open_frame_reader",
+        hold_first_call(store_export.open_frame_reader, seam),
+    )
+    return seam
+
+
+def _export_run(
+    ds: Dataset, group: str, sequence: str, execution_id: str
+) -> Callable[[], str]:
+    def run() -> str:
+        return run_op(
+            ds,
+            "export-store",
+            StoreExportParams(av1_crf=_LOSSLESS),
+            scope=Scope(entries=[(group, sequence)]),
+            execution_id=execution_id,
+        )
+
+    return run
+
+
+@pytest.mark.usefixtures("quick_polling")
+@pytest.mark.parametrize("how", ["copy", "encode"])
+def test_two_runs_over_one_store_export_it_once(
+    how: str,
+    tmp_path: Path,
+    make_media_dataset: Callable[[Path], Dataset],
+    make_imgstore: MakeStore,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    ds, group, sequence = _store_dataset(
+        tmp_path,
+        make_media_dataset,
+        video_store_maker([5, 5, 2]) if how == "copy" else make_imgstore,
+    )
+    seam = _copy_seam(monkeypatch) if how == "copy" else _encode_seam(monkeypatch)
+
+    outcome = run_overlapping(
+        seam,
+        _export_run(ds, group, sequence, "first"),
+        _export_run(ds, group, sequence, "second"),
+        capsys,
+    )
+
+    assert outcome.first is None
+    assert outcome.second is None
+    assert "waiting" in outcome.stderr
+    assert seam.calls == 1, "the waiting run exported the store again"
+    exports = _exports(ds)
+    assert len(exports) == 1
+    assert coded_frame_count(exports[0]) == 12
+    derivatives = pd.read_csv(ds.get_root("media") / "index.csv", dtype=str).fillna("")
+    assert len(derivatives) == 1
+    assert _originals(ds).iloc[0]["analysis_derivative_path"] == (
+        f"transcode/{exports[0].name}"
+    )
+    assert sorted(path.name for path in exports[0].parent.iterdir()) == [
+        exports[0].name
+    ]
+    assert not list((ds.get_root("media") / EXPORT_CLAIMS_DIRECTORY).glob("*/*")), (
+        "a finished export left its claim directory"
+    )

@@ -109,6 +109,7 @@ from mosaic.core.media.store_division import MediaRowKey, StoreWindow
 from mosaic.core.params import Declared
 from mosaic.core.pipeline._utils import ResolvedScope, hash_params, staging_path
 from mosaic.core.params import Params
+from mosaic.core.pipeline.entry_claim import held_export
 from mosaic.core.pipeline.ops import Op, OpIdentity, register_op
 from mosaic.core.pipeline.run_commands import mosaic_run_command
 from mosaic.core.pipeline.stream_copy import (
@@ -1049,8 +1050,9 @@ def _refuse_a_second_current_join(
     the op refuses up front. The two recipes are both valid, so which one to keep
     is a person's call and not this op's.
 
-    Two runs of different recipes starting at the same moment can both pass this
-    check. The tracker's own refusal still catches the result.
+    The op calls this under the claim on the clip set, so two runs of different
+    recipes take it in turn: the second sees the first's join and refuses.
+    Someone adding a join by hand still leaves the tracker's own refusal to catch it.
     """
     others = [path for path in current if path != dest]
     if not others:
@@ -1112,6 +1114,10 @@ class JoinedExportOp(Op[JoinedExportParams]):
     ordered composition of the clips *and* the recipe, so a file at that path is
     this clip set joined this way. ``overwrite`` rewrites it, which is how a file
     left by a build no longer trusted is replaced.
+
+    A run holds a claim on the clip set from its check for a join to the end of its
+    write, and a second run of the clips waits for it, whatever the recipe. It then
+    reuses the join, or is refused by the check below.
 
     A second *current* join of the same clips is refused before anything is
     written, because a tracker refuses an entry that has two. A join left by an
@@ -1194,6 +1200,28 @@ class JoinedExportOp(Op[JoinedExportParams]):
             )
             raise TranscodeError(message)
 
+        # One claim for the clip set, whatever the recipe: two runs of one recipe
+        # would write one partial file, and two recipes would each pass the check
+        # for a second current join before either had written.
+        with held_export(ds, ctx, self.kind, source_uid):
+            self._join(
+                ds, params, ctx, group, sequence, paths, facts, source_uid, overwrite
+            )
+        return run_id
+
+    def _join(
+        self,
+        ds: "Dataset",
+        params: JoinedExportParams,
+        ctx: "JobContext",
+        group: str,
+        sequence: str,
+        paths: list[Path],
+        facts: list[MediaFacts],
+        source_uid: str,
+        overwrite: bool,
+    ) -> None:
+        """Reuse the join of this clip set, or write it, under the clip set's claim."""
         dest = joined_export_path(ds, source_uid, joined_recipe_hash(params))
         current, superseded = joins_of(ds.get_root("media"), source_uid)
         _refuse_a_second_current_join(group, sequence, dest, current)
@@ -1202,7 +1230,7 @@ class JoinedExportOp(Op[JoinedExportParams]):
             _report_superseded(ctx, group, sequence, superseded)
             ctx.entries_written(1)
             ctx.heartbeat(done=1)
-            return run_id
+            return
 
         ctx.check_cancel()
         note = ""
@@ -1228,4 +1256,3 @@ class JoinedExportOp(Op[JoinedExportParams]):
         # ambiguity that hid a recipe-addressing bug behind a clean exit.
         ctx.entries_written(1)
         ctx.heartbeat(done=1)
-        return run_id
