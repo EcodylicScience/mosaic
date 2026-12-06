@@ -156,7 +156,10 @@ is measured in the seconds it covers. For a summary per window, set `bin_s` on
 bin_s)`, anchored at time 0 of the recording, and the output has one row per entry or
 individual and bin, with `bin_start` and `bin_end` in seconds. A bin that no row starts
 in is not written, and `duration` and `share` credit a row that crosses a bin edge to
-each bin by the seconds it overlaps.
+each bin by the seconds it overlaps. When the filters leave a group of a
+`sequence-aggregate` no row, its blank row is written in each bin that a row of the
+group starts in before the filters, so a step that joins the output by its bins finds a
+row in each of them.
 
 `first_pass`, which needs `threshold`, writes `<column>_first_pass`: the smallest value
 of `order_col` among the rows that pass the comparison, and NaN for a group where no row

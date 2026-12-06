@@ -1351,10 +1351,13 @@ def test_the_dense_blank_rows_are_the_full_grid_of_each_group() -> None:
 
     blank = blank_reduction(table, params, KEYS)
 
-    assert blank["group"].tolist() == ["A"] * 4 + ["B"] * 4
-    assert blank["value_bin"].tolist() == [0, 1, 2, 3] * 2
+    assert blank["group"].tolist() == ["A"] * 16 + ["B"] * 16
+    assert (
+        blank["value_bin"].tolist()
+        == [0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3] * 2
+    )
+    assert blank["bin_start"].tolist() == [0.0, 0.625, 1.25, 1.875] * 8
     assert blank["value_bin"].dtype == pd.Int64Dtype()
-    assert blank["bin_start"].isna().all()
     assert (blank["value_count"] == 0).all()
     assert (blank["value_duration"] == 0.0).all()
     assert blank["value_mean"].isna().all()
@@ -1365,6 +1368,86 @@ def test_the_dense_blank_rows_are_the_full_grid_of_each_group() -> None:
         "bin_start",
         "bin_end",
         "value_count",
+    ]
+
+
+def _timed_groups() -> pd.DataFrame:
+    """Group ``A`` has rows in bins 0 and 2 of 1 s, group ``B`` in bin 1 only."""
+    return pd.DataFrame(
+        {
+            "group": ["A", "A", "A", "B", "B"],
+            "sequence": "S",
+            "time": [0.25, 0.5, 2.0, 1.5, 1.75],
+            "value": 1.0,
+        }
+    )
+
+
+def test_a_blank_row_of_a_binned_aggregate_carries_each_bin_of_its_groups_rows() -> (
+    None
+):
+    params = AggregateParams(columns=["value"], aggs=["count", "mean"], bin_s=1.0)
+
+    out = blank_reduction(_timed_groups(), params, KEYS)
+
+    assert list(out.columns) == [
+        "group",
+        "sequence",
+        "bin_start",
+        "bin_end",
+        "value_count",
+        "value_mean",
+    ]
+    assert out["group"].tolist() == ["A", "A", "B"]
+    assert out["bin_start"].tolist() == [0.0, 2.0, 1.0]
+    assert out["bin_end"].tolist() == [1.0, 3.0, 2.0]
+    assert out["value_count"].tolist() == [0, 0, 0]
+    assert out["value_mean"].isna().all()
+
+
+def test_a_blank_row_has_the_bins_that_the_reduction_of_the_same_rows_has() -> None:
+    table = _timed_groups()
+    params = AggregateParams(columns=["value"], aggs=["count"], bin_s=1.0)
+
+    kept = reduce_column(table, params, KEYS, who=WHO, pairs="each_perspective")
+    blank = blank_reduction(table, params, KEYS)
+
+    pd.testing.assert_frame_equal(
+        blank[["group", "sequence", "bin_start", "bin_end"]],
+        kept[["group", "sequence", "bin_start", "bin_end"]],
+    )
+
+
+def test_a_row_without_a_time_gives_a_blank_row_no_bin() -> None:
+    table = _timed_groups()
+    table.loc[table["group"] == "B", "time"] = np.nan
+    params = AggregateParams(columns=["value"], aggs=["count"], bin_s=1.0)
+
+    out = blank_reduction(table, params, KEYS)
+
+    assert out["group"].tolist() == ["A", "A"]
+    assert out["bin_start"].notna().all()
+
+
+def test_a_blank_subset_row_carries_the_bins_of_its_groups_rows() -> None:
+    table = _timed_groups()
+    params = AggregateParams(
+        columns=["value"],
+        aggs=["count"],
+        bin_s=1.0,
+        subsets={"y": "value > 5", "x": "value > 6"},
+    )
+
+    out = blank_reduction(table, params, KEYS, subsets=["y", "x"])
+
+    names = ["group", "sequence", "subset", "bin_start"]
+    assert out[names].values.tolist() == [
+        ["A", "S", "x", 0.0],
+        ["A", "S", "x", 2.0],
+        ["A", "S", "y", 0.0],
+        ["A", "S", "y", 2.0],
+        ["B", "S", "x", 1.0],
+        ["B", "S", "y", 1.0],
     ]
 
 

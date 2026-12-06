@@ -26,13 +26,15 @@ FRAMES = 40
 BIN_SECONDS = 0.5
 
 
-def _recipe(bin_s: float | None) -> Recipe:
+def _recipe(bin_s: float | None, recording_filter: str | None = None) -> Recipe:
     """``derive-columns`` over ``individual-aggregate`` and ``sequence-aggregate``.
 
     The individual summary averages ``X`` and the recording summary averages
-    ``Y``, so the derived column ``gap`` reads one column of each.
+    ``Y``, so the derived column ``gap`` reads one column of each. A
+    *recording_filter* is the recording summary's ``filter_expr``.
     """
     binned = {} if bin_s is None else {"bin_s": bin_s}
+    filtered = {} if recording_filter is None else {"filter_expr": recording_filter}
     return Recipe.model_validate(
         {
             "schema_version": 1,
@@ -50,7 +52,12 @@ def _recipe(bin_s: float | None) -> Recipe:
                     "type": "feature",
                     "feature": "sequence-aggregate",
                     "inputs": ["tracks"],
-                    "params": {"columns": ["Y"], "aggs": ["mean"], **binned},
+                    "params": {
+                        "columns": ["Y"],
+                        "aggs": ["mean"],
+                        **binned,
+                        **filtered,
+                    },
                 },
                 {
                     "id": "gap",
@@ -131,3 +138,24 @@ def test_each_individual_row_of_a_bin_gets_its_bins_value(tracked: Dataset) -> N
         for _, row in table.iterrows():
             assert row["Y_mean"] == pytest.approx(per_bin[row["bin_start"]])
             assert row["bin_end"] == pytest.approx(row["bin_start"] + BIN_SECONDS)
+
+
+def test_a_recording_the_filter_empties_still_joins_each_individual_row_of_a_bin(
+    tracked: Dataset,
+) -> None:
+    recipe = _recipe(BIN_SECONDS, recording_filter="sequence == 'seq_a'")
+
+    run_id = _gap_run(tracked, recipe)
+
+    emptied = _run_table(tracked, run_id, "seq_b")
+    tracks = _tracks("seq_b")
+    starts = {
+        float(edge)
+        for edge in np.floor(tracks["time"].to_numpy() / BIN_SECONDS) * BIN_SECONDS
+    }
+    assert len(emptied) == len(starts) * tracks["id"].nunique()
+    assert set(emptied["bin_start"]) == starts
+    np.testing.assert_allclose(emptied["bin_end"], emptied["bin_start"] + BIN_SECONDS)
+    assert emptied["Y_mean"].isna().all()
+    kept = _run_table(tracked, run_id, "seq_a")
+    assert kept["Y_mean"].notna().all()

@@ -256,7 +256,9 @@ _BIN_S_DESCRIPTION = (
     "edge's index, or a billionth of a bin if that is more. The output "
     "gains bin_start and bin_end, in seconds, after the keys, and has one "
     "row per reduced group and bin. A bin that no row starts in is not "
-    "written. duration and share weigh a row by the seconds of the interval "
+    "written, and the blank row that sequence-aggregate writes for a group "
+    "that the filters leave no row is written in each bin that a row of the "
+    "group starts in before them. duration and share weigh a row by the seconds of the interval "
     "from its time to the next frame of its individual: a row that crosses "
     "a bin edge gives each bin the seconds it overlaps, and seconds that "
     "fall in a bin where the group has no row starting are dropped. The "
@@ -2124,13 +2126,15 @@ def blank_reduction(
     aggregation, ``first_pass`` among them, is NaN. ``share`` is NaN in the column of
     each of ``params.categories``, in their order, and writes no column when that is
     unset, since the entry has no value to name one. A row whose key is null belongs to
-    no group. With ``params.bin_s`` the row of each group has NaN ``bin_start`` and
-    ``bin_end`` after the keys: no row of the entry starts in a bin, and the row keeps
-    the entry, its kept labels and the columns that an entry with rows writes. With
-    *subsets*, each group has one such row for each name, in the ``subset`` column that
-    follows the keys. With ``value_bins`` the row has a null ``<column>_bin`` of the
-    nullable integer type for each entry, after the subset, and under ``dense`` the
-    group has a row for every bin of the grid instead.
+    no group. With ``params.bin_s`` each group has one row for each bin that a row of
+    it starts in before the filter, with that bin's ``bin_start`` and ``bin_end`` after
+    the keys, so a join on the bins finds the row. A row whose time is null starts in no
+    bin, and a group none of whose rows has a time has no row. Each row keeps the entry,
+    its kept labels and the columns that an entry with rows writes. With *subsets*, each
+    group has one such row for each name, in the ``subset`` column that follows the
+    keys. With ``value_bins`` the row has a null ``<column>_bin`` of the nullable
+    integer type for each entry, after the subset, and under ``dense`` the group has a
+    row for every bin of the grid instead, in each of its time bins.
 
     Args:
         df: The rows before the filter, which hold the keys and the kept columns.
@@ -2140,10 +2144,12 @@ def blank_reduction(
             result without a ``subset`` column.
 
     Returns:
-        The blank rows, sorted by ``keys`` and then ``subset``.
+        The blank rows, sorted by ``keys``, ``subset``, the value bins and then
+        ``bin_start``.
 
     Raises:
-        ValueError: A kept column takes more than one value in a group of ``df``.
+        ValueError: A kept column takes more than one value in a group of ``df``, or
+            ``params.bin_s`` is set and ``df`` has no ``time`` column.
     """
     kept = tuple(params.keep_columns)
     _refuse_a_varying_column(df, keys, kept)
@@ -2164,8 +2170,12 @@ def blank_reduction(
         )
         edges_at += 1
     if params.bin_s is not None:
-        blank.insert(edges_at, BIN_START, np.nan)
-        blank.insert(edges_at + 1, BIN_END, np.nan)
+        blank = _in_the_bins_of_the_rows(blank, df, params.bin_s, keys, edges_at)
+        order = [*keys]
+        if subsets is not None:
+            order.append(SUBSET)
+        order += [_bin_key(entry.column) for entry in params.value_bins or ()]
+        blank = blank.sort_values([*order, BIN_START], kind="stable", ignore_index=True)
     for column in params.columns:
         for agg in params.aggs:
             if agg == "share":
@@ -2177,6 +2187,47 @@ def blank_reduction(
             else:
                 blank[f"{column}_{agg}"] = 0.0 if agg in PAIR_COUNTING_AGGS else np.nan
     return blank
+
+
+def _in_the_bins_of_the_rows(
+    blank: pd.DataFrame,
+    rows: pd.DataFrame,
+    bin_s: float,
+    keys: Sequence[str],
+    at: int,
+) -> pd.DataFrame:
+    """*blank* with a row for each bin that a row of its group starts in.
+
+    Args:
+        blank: The blank rows, one or more for each group of *keys*.
+        rows: The rows before the filter, which hold the keys and the time.
+        bin_s: The length of a bin in seconds.
+        keys: The columns that group the rows.
+        at: The position of the ``bin_start`` column, followed by ``bin_end``.
+
+    Returns:
+        *blank* repeated for each bin of its group, with the bins' columns inserted.
+
+    Raises:
+        ValueError: *rows* has no ``time`` column.
+    """
+    if C.time_col not in rows.columns:
+        raise ValueError(
+            f"blank rows are binned by the {C.time_col!r} column, which the table "
+            f"lacks: it has {sorted(map(str, rows.columns))}. {_BIN_TIME_SENTENCE}"
+        )
+    index = _bin_index(rows[C.time_col].to_numpy(dtype=np.float64), bin_s)
+    starts = (
+        pd.DataFrame({key: rows[key].to_numpy() for key in keys})
+        .assign(**_bin_edges(index, bin_s))
+        .dropna()
+        .drop_duplicates()
+    )
+    binned = blank.merge(starts, how="inner", on=list(keys))
+    edges = binned.pop(BIN_START), binned.pop(BIN_END)
+    binned.insert(at, BIN_START, edges[0])
+    binned.insert(at + 1, BIN_END, edges[1])
+    return binned
 
 
 def _with_blank_bins(

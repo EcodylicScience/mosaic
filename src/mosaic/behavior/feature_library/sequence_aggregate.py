@@ -97,13 +97,15 @@ class SequenceAggregate:
     An entry whose ``filter_expr`` keeps no row still writes its row, with 0 for
     ``sum``, ``count`` and ``duration`` and NaN for every other aggregation, so that
     every entry of a run has the same columns. ``share`` is NaN in each column of
-    ``categories``, and writes none when that is unset. With ``bin_s`` that row has NaN
-    ``bin_start`` and ``bin_end``, since no row of the entry starts in a bin.
+    ``categories``, and writes none when that is unset. With ``bin_s`` the entry has that
+    row for each bin that a row of its group starts in before the filter, so a step that
+    joins this output by its bins finds a row in each bin; a group none of whose rows
+    has a time has no row.
 
     With ``subsets``, each subset that keeps no row of the entry writes that blank row
     too, for every group of the entry, so that every entry has a row for each subset.
     With ``value_bins``, a blank row has a null ``<column>_bin``, and with ``dense`` it
-    is the full grid of bins for each group of the entry.
+    is the full grid of bins for each group of the entry, in each of its time bins.
 
     This feature does not filter ``bad_frame`` automatically. Either consume upstream
     output that has already filtered them, or pass
@@ -114,7 +116,8 @@ class SequenceAggregate:
     name = "sequence-aggregate"
     # 0.3: an entry whose filter keeps no row writes a row of zero counts and NaN.
     # 0.4: the duration and share aggregations write seconds and time fractions.
-    version = "0.4"
+    # 0.5: a blank row of a binned entry has the bins its group's rows start in.
+    version = "0.5"
     parallelizable = True
     scope_dependent = False
     relates: RelatesLevel = "none"

@@ -1734,7 +1734,9 @@ def test_a_kept_label_may_change_from_one_bin_to_the_next() -> None:
     assert out["phase"].tolist() == ["a", "b"]
 
 
-def test_a_filter_that_keeps_nothing_leaves_one_blank_row_without_a_bin() -> None:
+def test_a_filter_that_keeps_nothing_leaves_a_blank_row_for_each_bin_of_its_rows() -> (
+    None
+):
     out = _apply(
         {
             "columns": ["value"],
@@ -1754,12 +1756,11 @@ def test_a_filter_that_keeps_nothing_leaves_one_blank_row_without_a_bin() -> Non
         "value_count",
         "value_duration",
     ]
-    assert len(out) == 1
-    assert np.isnan(out["bin_start"].iloc[0])
-    assert np.isnan(out["bin_end"].iloc[0])
-    assert np.isnan(out["value_mean"].iloc[0])
-    assert out["value_count"].tolist() == [0]
-    assert out["value_duration"].tolist() == [0.0]
+    assert out["bin_start"].tolist() == [0.0, 60.0]
+    assert out["bin_end"].tolist() == [60.0, 120.0]
+    assert out["value_mean"].isna().all()
+    assert out["value_count"].tolist() == [0, 0]
+    assert out["value_duration"].tolist() == [0.0, 0.0]
 
 
 def test_a_blank_entry_has_the_columns_of_an_entry_that_keeps_rows_with_bin_s() -> None:
@@ -1902,9 +1903,7 @@ def test_an_empty_subset_writes_a_blank_row_for_each_group_of_the_entry() -> Non
     assert kept["value_sum"].tolist() == [6.0, 15.0]
 
 
-def test_a_blank_subset_row_has_empty_bins_and_the_columns_of_a_row_with_values() -> (
-    None
-):
+def test_a_blank_subset_row_has_the_bins_and_columns_of_a_row_with_values() -> None:
     out = _apply(
         {
             "columns": ["value"],
@@ -1924,10 +1923,9 @@ def test_a_blank_subset_row_has_empty_bins_and_the_columns_of_a_row_with_values(
         "value_mean",
         "value_count",
     ]
-    assert out["subset"].tolist() == ["none", "some", "some"]
-    assert np.isnan(out["bin_start"].iloc[0])
-    assert np.isnan(out["bin_end"].iloc[0])
-    assert out["bin_start"].iloc[1:].tolist() == [0.0, 1.0]
+    assert out["subset"].tolist() == ["none", "none", "some", "some"]
+    assert out["bin_start"].tolist() == [0.0, 1.0, 0.0, 1.0]
+    assert out["bin_end"].tolist() == [1.0, 2.0, 1.0, 2.0]
 
 
 def test_a_filter_that_keeps_nothing_writes_a_blank_row_for_each_subset() -> None:
