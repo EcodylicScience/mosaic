@@ -542,6 +542,33 @@ identifier moves.
   linked dataset unchanged. Status reads (the inventory, `pipeline status`,
   `Pipeline.status` and the API rows) still count parquets only.
 
+## Unreleased: SLEAP idle limits by device, and training overrides that a field sets
+
+No identifier moves. `train-sleap` and `train-litpose` now refuse some requests that
+ran before.
+
+- Fixed: a SLEAP run on a CPU was killed by an idle limit sized for a GPU. An entry's
+  limit is the larger of `idle_timeout` and its frames times a per-frame budget of 1 s
+  on a CPU or 0.05 s on a GPU. A `device` of `auto` or unset counts as a GPU where the
+  environment probe sees a CUDA device, and as a CPU otherwise. The probe now reports
+  the CUDA device on every call. An entry of unknown length is budgeted as 72,000
+  frames, so a GPU run keeps its 3,600 s. The expiry is raised as
+  `SleapIdleTimeoutExpired`, a subclass of `IdleTimeoutExpired`, and its message names
+  the frames, the per-frame budget, the device and `idle_timeout`.
+- Changed, a refusal of requests that ran before: `train-sleap` and `train-litpose`
+  refuse a `sleap_overrides` or `litpose_overrides` key that names a config path a
+  field or the op sets, or a section that holds one, and name the field to set
+  instead. On SLEAP that covers the epochs, the seed, the validation fraction, both
+  label files, the checkpoint directory, the run name, `save_ckpt`, the backbone and
+  head sections other than the chosen ones, and the keys of each typed setting that is
+  set. Hydra's `+`, `++` and `~` prefixes do not escape it. On Lightning Pose it covers
+  `model.model_type`, `model.backbone`, `training.max_epochs` and the `model` and
+  `training` sections. Before, such a key silently won, so one training had two run
+  ids, the progress and the model index read the typed epochs, and a key like
+  `trainer_config.ckpt_dir` failed a run that had already trained. Keys inside the
+  chosen backbone or head section, the `base_model` and `device` defaults, and
+  Lightning Pose's epoch-coupled keys stay accepted. No run id changes.
+
 ## 0.28.0: run tables, Tracktor rows and carried columns, and the idTracker MATLAB and 3D workflow HDF5 formats
 
 ### The 3D workflow's HDF5
