@@ -34,6 +34,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
+from pydantic import TypeAdapter, ValidationError
+
 from ._utils import atomic_write, json_ready
 from .op_identity import op_run_id
 
@@ -48,7 +50,9 @@ __all__ = [
     "label_converter_op",
     "labels_run_id",
     "labels_variant_root",
+    "read_empty_label_sources",
     "read_labels_variant",
+    "write_empty_label_sources",
     "write_labels_variant",
 ]
 
@@ -188,6 +192,44 @@ def write_labels_variant(
     path = root / "params.json"
     atomic_write(path, lambda p: p.write_text(json.dumps(record, indent=2)))
     return path
+
+
+_EMPTY_SOURCES: Final = TypeAdapter(dict[str, str])
+
+EMPTY_SOURCES_FILE: Final = "empty_sources.json"
+"""The file of a label variant that names the raw files it parsed to no entry."""
+
+
+def write_empty_label_sources(variant_root: Path, sources: Mapping[str, str]) -> None:
+    """Record the raw label files that *variant_root*'s conversion parsed to no entry.
+
+    A file that holds no sequence converts without a row, so the index cannot say
+    it was converted. The record names each such file by its stored path with the
+    checksum it had when it was parsed. It is provenance and is hashed into no
+    identity. An empty *sources* removes the file.
+
+    Args:
+        variant_root: ``labels/<kind>/<run_id>``.
+        sources: Each file's stored path mapped to its checksum, ``""`` when it
+            has none.
+    """
+    path = variant_root / EMPTY_SOURCES_FILE
+    if not sources:
+        path.unlink(missing_ok=True)
+        return
+    atomic_write(
+        path,
+        lambda p: p.write_text(json.dumps(dict(sources), indent=2, sort_keys=True)),
+    )
+
+
+def read_empty_label_sources(variant_root: Path) -> dict[str, str]:
+    """What :func:`write_empty_label_sources` recorded, ``{}`` when absent or unreadable."""
+    path = variant_root / EMPTY_SOURCES_FILE
+    try:
+        return _EMPTY_SOURCES.validate_json(path.read_text())
+    except (OSError, ValidationError):
+        return {}
 
 
 def read_labels_variant(variant_root: Path) -> VariantSidecar | None:

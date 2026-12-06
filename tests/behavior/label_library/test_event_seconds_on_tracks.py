@@ -18,6 +18,7 @@ import pytest
 
 from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline.convert_ops import ConvertLabelsParams
+from mosaic.core.pipeline.graph import plan_pipeline, read_recipe, run_pipeline
 from mosaic.core.pipeline.labels_identity import read_labels_variant
 from mosaic.core.pipeline.labels_index import (
     labels_index_path,
@@ -453,6 +454,71 @@ def test_a_later_conversion_fills_an_entry_once_its_tracks_exist(
 
     assert (outcome.written, outcome.skipped, outcome.failed_entries) == (1, 1, ())
     assert _label_files(ds) == ["obs__ant", "other__ant"]
+
+
+def test_a_resubmitted_pipeline_converts_a_file_whose_entries_all_lacked_tracks(
+    tmp_path: Path,
+) -> None:
+    ds = _dataset(tmp_path, with_tracks=True)
+    uploads = tmp_path / "uploads"
+    uploads.mkdir()
+    _boris_observations(OBSERVATION).to_pickle(uploads / "a.pkl")
+    _boris_observations("other").to_pickle(uploads / "b.pkl")
+    ds.index_labels_raw([uploads], patterns=["*.pkl"], src_format="boris_pandas_pickle")
+    recipe = read_recipe(
+        {
+            "steps": [
+                {
+                    "id": "labels",
+                    "type": "op",
+                    "kind": "convert-labels",
+                    "params": {
+                        "source_format": "boris_pandas_pickle",
+                        "tracks_run_id": VARIANT,
+                    },
+                }
+            ]
+        }
+    )
+    outcome = ds.convert_all_labels(
+        kind="behavior", source_format="boris_pandas_pickle", tracks_run_id=VARIANT
+    )
+    assert outcome.failed_entries == (("", "other__ant"),)
+    assert plan_pipeline(ds, recipe).step("labels").status == "partial"
+    late = dropped_frame_tracks(ids=(0,), sequence="other__ant")
+    add_tracks_table(ds, VARIANT, late, std_format="mosaic_v1")
+
+    _ = run_pipeline(ds, recipe)
+
+    assert _label_files(ds) == ["obs__ant", "other__ant"]
+    assert plan_pipeline(ds, recipe).pending == ()
+
+
+def test_a_resubmitted_pipeline_leaves_a_lost_entry_of_a_converted_file(
+    tmp_path: Path,
+) -> None:
+    ds = _dataset(tmp_path, with_tracks=True)
+    _index_pickle(ds, tmp_path, _boris_observations(OBSERVATION, "other"))
+    recipe = read_recipe(
+        {
+            "steps": [
+                {
+                    "id": "labels",
+                    "type": "op",
+                    "kind": "convert-labels",
+                    "params": {"source_format": "boris_pandas_pickle"},
+                }
+            ]
+        }
+    )
+    _ = ds.convert_all_labels(kind="behavior", source_format="boris_pandas_pickle")
+    late = dropped_frame_tracks(ids=(0,), sequence="other__ant")
+    add_tracks_table(ds, VARIANT, late, std_format="mosaic_v1")
+
+    assert plan_pipeline(ds, recipe).step("labels").is_complete
+    _ = run_pipeline(ds, recipe)
+
+    assert _label_files(ds) == [SEQUENCE]
 
 
 def test_losing_every_entry_registers_no_variant_and_fails_the_step(

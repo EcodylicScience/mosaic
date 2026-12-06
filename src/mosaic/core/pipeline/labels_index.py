@@ -34,7 +34,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass, fields
 from pathlib import Path
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, Literal
 
 import numpy as np
 import pandas as pd
@@ -54,6 +54,7 @@ from mosaic.core.pipeline.index_csv import (
 )
 from mosaic.core.pipeline.labels_identity import (
     labels_variant_root,
+    read_empty_label_sources,
     read_labels_variant,
 )
 from mosaic.core.pipeline.linked_rows import LINK_ID_COLUMN, merge_linked_rows
@@ -78,17 +79,23 @@ __all__ = [
     "LABELS_INDEX_COLUMNS",
     "LABELS_INDEX_PATH_COLUMNS",
     "LABELS_ROWS_PATH_COLUMNS",
+    "LabelSourceState",
     "LabelsIndexRow",
     "LabelsRowDraft",
+    "RecordedLabelSource",
     "adopt_legacy_label_columns",
     "empty_labels_frame",
     "index_labels_variant",
     "labels_index",
     "labels_index_path",
+    "label_source_is_kept",
+    "label_source_state",
     "labels_rows",
     "legacy_labels_view",
     "read_labels_index",
     "readable_label_kinds",
+    "recorded_empty_label_sources",
+    "recorded_label_sources",
     "select_label_variant_rows",
     "write_labels_row",
     "write_labels_rows",
@@ -274,6 +281,113 @@ def labels_rows(ds: Dataset, label_kind: str) -> pd.DataFrame:
         _LABELS_ROW_KEYS,
         LABELS_ROWS_PATH_COLUMNS,
     )
+
+
+LabelSourceState = Literal["missing", "current", "unchecked", "changed"]
+"""How an entry's label file stands against the source it is converted from now.
+
+``missing`` has no row, ``current`` names the same source with the same checksum,
+``unchecked`` cannot be compared because a path or a checksum is missing, and
+``changed`` names another source or another checksum.
+"""
+
+RecordedLabelSource = tuple[Path | None, str]
+"""The resolved source a labels row records (``None`` when it names none) and
+that source's checksum (``""`` when it has none)."""
+
+
+def recorded_label_sources(
+    ds: Dataset, rows: pd.DataFrame
+) -> dict[Entry, RecordedLabelSource]:
+    """The source file and checksum that each of *rows* records.
+
+    Args:
+        ds: The dataset that resolves the stored paths.
+        rows: Labels index rows of one variant, from :func:`read_labels_index`
+            or :func:`labels_rows`.
+
+    Returns:
+        Each entry of *rows* mapped to the resolved path of the source its file
+        was converted from and that source's checksum.
+    """
+    named = [str(cell) for cell in rows["source_abs_path"] if cell]
+    resolved = iter(ds.resolve_paths(named))
+    return {
+        (group, sequence): (next(resolved).resolve() if source else None, md5)
+        for group, sequence, source, md5 in zip(
+            rows["group"],
+            rows["sequence"],
+            rows["source_abs_path"],
+            rows["source_md5"],
+            strict=True,
+        )
+    }
+
+
+def recorded_empty_label_sources(
+    ds: Dataset, label_kind: str, variant: str
+) -> dict[Path, str]:
+    """The raw files that a conversion of *variant* parsed to no entry, with checksums.
+
+    A file that holds no sequence leaves no row, so the rows record nothing of it.
+    The conversion records it beside the variant, and each dataset of
+    ``ds.lookup_order("labels")`` is read, so a copy that links the dataset
+    converted from the same files holds them.
+
+    Args:
+        ds: The dataset that resolves the stored paths.
+        label_kind: The label kind.
+        variant: The labels variant.
+
+    Returns:
+        Each file's resolved path mapped to its checksum at that parse, ``""`` when
+        it had none. Writes nothing.
+    """
+    held: dict[Path, str] = {}
+    for linked in ds.lookup_order("labels"):
+        stored = read_empty_label_sources(
+            labels_variant_root(linked.dataset.get_root("labels") / label_kind, variant)
+        )
+        files = linked.dataset.resolve_paths(stored)
+        for file, md5 in zip(files, stored.values(), strict=True):
+            held.setdefault(file.resolve(), md5)
+    return held
+
+
+def label_source_state(
+    recorded: RecordedLabelSource | None, source: Path, md5: str
+) -> LabelSourceState:
+    """How a recorded source stands against the file converted from now.
+
+    The one comparison that a conversion and the plan of its step share. A file
+    is kept as ``current`` or ``unchecked`` and converted again as ``changed``.
+
+    Args:
+        recorded: What the entry's row records, or ``None`` for an entry with no
+            row.
+        source: The resolved raw file the entry would be converted from.
+        md5: That file's checksum, ``""`` when it has none.
+    """
+    if recorded is None:
+        return "missing"
+    recorded_source, recorded_md5 = recorded
+    if recorded_source is None:
+        return "unchecked"
+    if recorded_source != source:
+        return "changed"
+    if not recorded_md5 or not md5:
+        return "unchecked"
+    return "current" if recorded_md5 == md5 else "changed"
+
+
+def label_source_is_kept(state: LabelSourceState) -> bool:
+    """Whether a label file in *state* is kept by a conversion.
+
+    The one rule that the conversion and the plan of its step share: a file
+    converted from the source as it is now, or from one that cannot be compared,
+    is kept, and any other is converted.
+    """
+    return state in ("current", "unchecked")
 
 
 def readable_label_kinds(ds: Dataset) -> list[str]:

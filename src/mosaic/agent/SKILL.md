@@ -498,7 +498,10 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   variant the entries the labels name have, and refuses entries on different ones. An
   entry with no tracks in that variant gets no label file and is reported as a failed
   entry (`partial`); convert its tracks and run `mosaic convert-labels` again. A
-  resubmitted pipeline reads the labels step complete and does not retry it.
+  resubmitted pipeline runs the step only when some raw file has no entry whose label
+  file was converted from that file as it is now, and a run then converts every lost
+  entry. A file with another converted entry is not planned unless another file makes
+  the step run, so run `mosaic convert-labels` again for it.
 - Velocity, speed and heading angle come from features. The `mosaic_v1` schema refuses
   them in a tracks table. Run `speed-angvel`, or `heading` with its method chosen.
 - Keypoints are optional. Features defined on keypoints refuse a table without them.

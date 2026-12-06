@@ -125,7 +125,11 @@ from ..track_space import TrackSpaceRefused
 from .digest import recipe_digest
 from .heldout import deferred_scope_problem, held_out_fit_problem
 from .compatibility import Reach
-from .conversion_remainder import ConversionRemainder, conversion_remainder
+from .conversion_remainder import (
+    ConversionRemainder,
+    conversion_remainder,
+    label_conversion_remainder,
+)
 from .lanes import lane_for
 from .model import (
     BOUND_STATUS,
@@ -1476,6 +1480,8 @@ def _plan_step(
     view = coverage_against(inv, base.artifact, target)
     if isinstance(step, OpStepSpec) and step.kind == ConvertTracksOp.kind:
         view = _conversion_view(ds, step, base, inv, view, remainders)
+    if isinstance(step, OpStepSpec) and step.kind == ConvertLabelsOp.kind:
+        view = _label_conversion_view(ds, step, base, inv, view)
     pinned = _pinned_view(pinned_inv, base.artifact, target)
     if pinned is not None:
         view = pinned
@@ -2932,6 +2938,44 @@ def _conversion_view(
     record = inv.record(base.artifact) if base.artifact is not None else None
     status = view.status if record is None else reclassify(record, coverage)
     return replace(view, coverage=coverage, status=status)
+
+
+def _label_conversion_view(
+    ds: Dataset,
+    step: OpStepSpec,
+    base: PlannedStep,
+    inv: DatasetInventory,
+    view: ArtifactView,
+) -> ArtifactView:
+    """What a ``convert-labels`` step holds, measured against the raw files it reads.
+
+    A labels variant is looked up whole, so one that exists reads converted
+    however many raw files were scanned after it was written. A raw file that
+    the converter selects and no row of the variant names as its source is
+    unconverted work (:func:`~.conversion_remainder.label_conversion_remainder`).
+    A step with none keeps *view*, so a dataset that is partly annotated still
+    reads converted. Otherwise the unconverted files stand in the target beside
+    the entries the variant holds, and the step reads partial.
+
+    A step whose variant is not recorded, whose identity is unresolved, or whose
+    params do not build keeps *view*: it reads absent, or its problems are
+    reported elsewhere. The stand-ins stay out of the tracks universe the plan
+    reports, because labels add no entry to it.
+    """
+    record = inv.record(base.artifact) if base.artifact is not None else None
+    if record is None or not base.labels_variant:
+        return view
+    try:
+        params = ConvertLabelsParams.model_validate(step.params)
+        remainder = label_conversion_remainder(ds, params, base.labels_variant)
+    except ValueError:
+        return view
+    if not remainder.missing:
+        return view
+    coverage = Coverage[Entry](
+        target=remainder.target, present=remainder.target - remainder.missing
+    )
+    return replace(view, coverage=coverage, status=reclassify(record, coverage))
 
 
 def _conversion_adds(

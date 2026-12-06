@@ -10,6 +10,8 @@ from __future__ import annotations
 import socket
 from pathlib import Path
 
+import pandas as pd
+
 from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline.graph import (
     CoverageShort,
@@ -35,6 +37,7 @@ from tests.helpers import (
     calms21_dataset,
     exited_pid,
     make_dataset,
+    write_calms21_npy,
     write_trex_npz,
 )
 
@@ -268,3 +271,201 @@ def test_a_copy_of_a_converted_source_has_no_missing_entry(tmp_path: Path) -> No
 
     assert remainder.target == frozenset(CONVERTED_ENTRIES)
     assert remainder.missing == frozenset()
+
+
+def _convert_both_recipe() -> Recipe:
+    """A CalMS21 conversion of the tracks and of the labels of the same files."""
+    return read_recipe(
+        {
+            "steps": [
+                {
+                    "id": "tracks",
+                    "type": "op",
+                    "kind": "convert-tracks",
+                    "params": {"source_format": "calms21_npy"},
+                },
+                {
+                    "id": "labels",
+                    "type": "op",
+                    "kind": "convert-labels",
+                    "params": {"source_format": "calms21_npy"},
+                },
+            ]
+        }
+    )
+
+
+def _label_stamps(ds: Dataset) -> dict[str, int]:
+    return {
+        str(path): path.stat().st_mtime_ns
+        for path in sorted(ds.get_root("labels").rglob("*.npz"))
+    }
+
+
+def _converted_then_added(root: Path) -> Dataset:
+    """A converted CalMS21 dataset that gains a second raw file, scanned only."""
+    ds = calms21_dataset(root, {"train": {"a": {"s1": 4, "s2": 3}}})
+    _ = run_pipeline(ds, _convert_both_recipe())
+    write_calms21_npy(ds.base_dir / "raw" / "test.npy", {"a": {"s3": 5}})
+    _ = ds.scan_tracks()
+    _ = ds.scan_labels()
+    return ds
+
+
+def test_a_converted_labels_step_plans_complete(tmp_path: Path) -> None:
+    ds = calms21_dataset(tmp_path / "ds", {"train": {"a": {"s1": 4, "s2": 3}}})
+    recipe = _convert_both_recipe()
+    assert not plan_pipeline(ds, recipe).step("labels").is_complete
+
+    _ = run_pipeline(ds, recipe)
+
+    plan = plan_pipeline(ds, recipe)
+    assert plan.step("labels").is_complete
+    assert plan.pending == ()
+
+
+def test_a_raw_file_added_after_conversion_leaves_the_labels_step_pending(
+    tmp_path: Path,
+) -> None:
+    ds = _converted_then_added(tmp_path / "ds")
+
+    plan = plan_pipeline(ds, _convert_both_recipe())
+
+    step = plan.step("labels")
+    assert not step.is_complete
+    assert step.status == "partial"
+    assert step.coverage.missing == {("", "raw/test.npy")}
+    assert (len(step.coverage.covered), len(step.coverage.target)) == (2, 3)
+    assert plan.step("tracks").coverage.missing == {("", "raw/test.npy")}
+
+
+def test_a_resubmit_converts_only_the_added_labels_file(tmp_path: Path) -> None:
+    ds = _converted_then_added(tmp_path / "ds")
+    recipe = _convert_both_recipe()
+    before = _label_stamps(ds)
+
+    run = run_pipeline(ds, recipe)
+
+    assert [outcome.state for outcome in run.outcomes] == ["ran", "ran"]
+    after = _label_stamps(ds)
+    assert len(after) == len(before) + 1
+    assert all(after[path] == stamp for path, stamp in before.items())
+    assert plan_pipeline(ds, recipe).pending == ()
+
+
+def test_a_labels_row_with_no_source_leaves_no_file_unconverted(
+    tmp_path: Path,
+) -> None:
+    """A conversion keeps a row that names no source, so the plan cannot name a file."""
+    ds = _converted_then_added(tmp_path / "ds")
+    index = ds.get_root("labels") / "behavior" / "index.csv"
+    rows = pd.read_csv(index, keep_default_na=False, dtype=str)
+    rows["source_abs_path"] = ""
+    rows.to_csv(index, index=False)
+
+    plan = plan_pipeline(ds, _convert_both_recipe())
+
+    assert plan.step("labels").is_complete
+
+
+def test_a_raw_file_edited_in_place_leaves_the_labels_step_pending(
+    tmp_path: Path,
+) -> None:
+    """A labels file converted from a source whose checksum changed is not current."""
+    ds = calms21_dataset(tmp_path / "ds", {"train": {"a": {"s1": 4, "s2": 3}}})
+    recipe = _convert_both_recipe()
+    _ = run_pipeline(ds, recipe)
+    write_calms21_npy(ds.base_dir / "raw" / "train.npy", {"a": {"s1": 4, "s2": 5}})
+    _ = ds.scan_labels()
+
+    plan = plan_pipeline(ds, recipe)
+
+    step = plan.step("labels")
+    assert not step.is_complete
+    assert step.status == "partial"
+    assert step.coverage.missing == {("", "raw/train.npy")}
+
+
+def _labels_recipe() -> Recipe:
+    return read_recipe(
+        {
+            "steps": [
+                {
+                    "id": "labels",
+                    "type": "op",
+                    "kind": "convert-labels",
+                    "params": {"source_format": "calms21_npy"},
+                }
+            ]
+        }
+    )
+
+
+def _converted_then_emptied(root: Path) -> Dataset:
+    """A converted CalMS21 dataset that gains a label file with no sequences."""
+    ds = calms21_dataset(root, {"train": {"a": {"s1": 4, "s2": 3}}})
+    _ = ds.convert_all_tracks()
+    _ = run_pipeline(ds, _labels_recipe())
+    write_calms21_npy(ds.base_dir / "raw" / "empty.npy", {"a": {}})
+    _ = ds.scan_labels()
+    return ds
+
+
+def test_a_label_file_with_no_entries_plans_complete_after_one_run(
+    tmp_path: Path,
+) -> None:
+    """A file that converts to nothing is a valid input, and one run settles it."""
+    ds = _converted_then_emptied(tmp_path / "ds")
+    recipe = _labels_recipe()
+    before = plan_pipeline(ds, recipe).step("labels")
+    assert before.status == "partial"
+    assert before.coverage.missing == {("", "raw/empty.npy")}
+
+    run = run_pipeline(ds, recipe)
+
+    assert [outcome.state for outcome in run.outcomes] == ["ran"]
+    plan = plan_pipeline(ds, recipe)
+    assert plan.step("labels").is_complete
+    assert plan.pending == ()
+
+
+def test_a_label_file_with_no_entries_is_not_parsed_again(tmp_path: Path) -> None:
+    ds = _converted_then_emptied(tmp_path / "ds")
+    recipe = _labels_recipe()
+    _ = run_pipeline(ds, recipe)
+    stamps = _label_stamps(ds)
+
+    run = run_pipeline(ds, recipe)
+
+    assert [outcome.state for outcome in run.outcomes] == ["cached"]
+    assert _label_stamps(ds) == stamps
+
+
+def test_a_label_file_with_no_entries_that_changes_is_pending_again(
+    tmp_path: Path,
+) -> None:
+    ds = _converted_then_emptied(tmp_path / "ds")
+    recipe = _labels_recipe()
+    _ = run_pipeline(ds, recipe)
+    write_calms21_npy(ds.base_dir / "raw" / "empty.npy", {"b": {}})
+    _ = ds.scan_labels()
+
+    step = plan_pipeline(ds, recipe).step("labels")
+
+    assert step.status == "partial"
+    assert step.coverage.missing == {("", "raw/empty.npy")}
+
+
+def test_a_label_file_that_gains_entries_is_converted(tmp_path: Path) -> None:
+    ds = _converted_then_emptied(tmp_path / "ds")
+    recipe = _labels_recipe()
+    _ = run_pipeline(ds, recipe)
+    write_calms21_npy(ds.base_dir / "raw" / "empty.npy", {"b": {"s9": 5}})
+    _ = ds.scan_labels()
+    assert plan_pipeline(ds, recipe).step("labels").status == "partial"
+
+    _ = run_pipeline(ds, recipe)
+
+    plan = plan_pipeline(ds, recipe)
+    assert plan.step("labels").is_complete
+    assert plan.pending == ()

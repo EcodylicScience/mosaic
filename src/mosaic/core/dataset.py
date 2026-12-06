@@ -21,7 +21,6 @@ from typing import (
     Dict,
     Final,
     Iterable,
-    Literal,
     Mapping,
     Optional,
     Tuple,
@@ -255,6 +254,8 @@ from .pipeline.labels_identity import (
     label_converter_op,
     labels_run_id,
     labels_variant_root,
+    read_empty_label_sources,
+    write_empty_label_sources,
     write_labels_variant,
 )
 from .pipeline.composition import (
@@ -340,9 +341,14 @@ from .pipeline.tracks_index import (
 )
 from .pipeline.labels_index import (
     LABELS_INDEX_PATH_COLUMNS,
+    LabelSourceState,
+    RecordedLabelSource,
+    label_source_is_kept,
+    label_source_state,
     labels_index_path,
     labels_rows,
     read_labels_index,
+    recorded_label_sources,
     select_label_variant_rows,
     write_labels_row,
 )
@@ -2154,15 +2160,6 @@ def raw_row_cells(row: pd.Series) -> tuple[str, str]:
     return text_cell(row.get("group", "")), text_cell(row.get("sequence", ""))
 
 
-_LabelSourceState = Literal["missing", "current", "unchecked", "changed"]
-"""How an entry's label file stands against the source it is converted from now.
-
-``missing`` has no file or no row, ``current`` names the same source with the same
-checksum, ``unchecked`` cannot be compared because a checksum is missing, and
-``changed`` names another source or another checksum.
-"""
-
-
 @dataclass(frozen=True, slots=True)
 class LabelConversionOutcome:
     """What one ``convert_all_labels`` call did.
@@ -2171,18 +2168,21 @@ class LabelConversionOutcome:
         variant: The labels variant the call minted and wrote into.
         written: Label files written by this call, those of entries converted
             again included.
-        skipped: Label files kept because the index already records them and the
-            call did not overwrite.
+        skipped: Label files kept because the index records them as converted
+            from the source's current content, or from a source that cannot be
+            compared because it or the row has no checksum.
         reconverted: The written files that replaced a file converted from a
             source that has changed since: another file, or the same file with
             another checksum.
         unchecked: The kept files whose source could not be compared with the
-            one they were converted from, because either has no checksum.
+            one they were converted from, because the row names no source or
+            either has no checksum.
         failed_entries: The entries whose labels were not written, because a
             converter of second-based events has no tracks for them in the
             variant it places labels on. A direct conversion writes them once
-            their tracks exist. A pipeline resubmit reads the labels variant
-            complete and does not retry them.
+            their tracks exist. A pipeline resubmit runs the step only when some
+            raw file has no row of the variant that records the file's current
+            checksum, and a run then converts every lost entry.
     """
 
     variant: str
@@ -12326,7 +12326,9 @@ class Dataset:
             no tracks, and refuses entries that resolve to different variants.
             An entry with no tracks in the variant is not converted: it is a
             failed entry of the outcome. A direct conversion writes it once its
-            tracks exist, and a pipeline resubmit does not retry it.
+            tracks exist. A pipeline resubmit runs the step only when some raw
+            file has no entry with a kept label file, and a run that happens
+            then converts every lost entry.
         on_failure : callable, optional
             Called as ``on_failure(entry_key, error)`` for each entry that is not
             converted for want of tracks, from inside the handler of the error.
@@ -12427,6 +12429,10 @@ class Dataset:
         unchecked = 0
         changed: set[Entry] = set()
         lost: list[Entry] = []
+        # The files parsed this run by stored path, and those that held no entry.
+        # A file with no entry leaves no row, so the variant records it.
+        parsed: set[str] = set()
+        empty: dict[str, str] = {}
         total = int(len(df_raw))
         # A file counts as converted only when the index holds its row: a write
         # that stopped between the file and its row leaves a file to convert again.
@@ -12437,22 +12443,15 @@ class Dataset:
         source_resolved = Path()
         source_md5 = ""
 
-        def source_state(group: str, sequence: str) -> _LabelSourceState:
+        def source_state(group: str, sequence: str) -> LabelSourceState:
             path = variant_root / f"{make_entry_key(group, sequence)}.npz"
             recorded = indexed.get((group, sequence))
             if recorded is None or not path.exists():
                 return "missing"
-            recorded_source, recorded_md5 = recorded
-            if recorded_source is None:
-                return "unchecked"
-            if recorded_source != source_resolved:
-                return "changed"
-            if not recorded_md5 or not source_md5:
-                return "unchecked"
-            return "current" if recorded_md5 == source_md5 else "changed"
+            return label_source_state(recorded, source_resolved, source_md5)
 
         def is_kept(group: str, sequence: str) -> bool:
-            return source_state(group, sequence) in ("current", "unchecked")
+            return label_source_is_kept(source_state(group, sequence))
 
         # A converter of second-based events maps them to the frames of each
         # entry's tracks, which :class:`_EntryTracks` reads on demand.
@@ -12479,7 +12478,11 @@ class Dataset:
                 if isinstance(converter, ClockedLabelConverter)
                 else converter.convert(input_path, conv_params, raw_row)
             )
+            stored_source = self.relative_to_root(src_path)
+            parsed.add(stored_source)
+            empty[stored_source] = source_md5
             for entry in entries:
+                _ = empty.pop(stored_source, None)
                 key = make_entry_key(entry.group, entry.sequence)
                 # One row records one source, so an entry that two files produce
                 # would be rewritten from each in turn.
@@ -12492,7 +12495,7 @@ class Dataset:
                 )
                 out_path = variant_root / f"{key}.npz"
                 state = source_state(entry.group, entry.sequence)
-                if state in ("current", "unchecked"):
+                if label_source_is_kept(state):
                     skipped += 1
                     unchecked += state == "unchecked"
                     continue
@@ -12567,6 +12570,7 @@ class Dataset:
                 ),
             )
         written = len(pending)
+        self._record_empty_label_sources(variant_root, parsed, empty)
         reconverted = sum(
             (entry.group, entry.sequence) in changed for entry, *_ in pending
         )
@@ -12633,9 +12637,27 @@ class Dataset:
             unchecked=unchecked,
         )
 
+    def _record_empty_label_sources(
+        self, variant_root: Path, parsed: set[str], empty: Mapping[str, str]
+    ) -> None:
+        """Record which label files held no entry, among those a conversion parsed.
+
+        Args:
+            variant_root: The labels variant's directory.
+            parsed: The stored paths of every file the conversion parsed.
+            empty: The stored paths of those that held no entry, with checksums.
+        """
+        recorded = read_empty_label_sources(variant_root)
+        current = {
+            source: md5 for source, md5 in recorded.items() if source not in parsed
+        }
+        current.update(empty)
+        if current != recorded:
+            write_empty_label_sources(variant_root, current)
+
     def _indexed_label_sources(
         self, kind: str, variant: str
-    ) -> dict[Entry, tuple[Path | None, str]]:
+    ) -> dict[Entry, RecordedLabelSource]:
         """The source file and checksum that each row of *variant* records.
 
         Args:
@@ -12643,28 +12665,11 @@ class Dataset:
             variant: The labels variant.
 
         Returns:
-            Each entry the *kind* index holds a row of *variant* for, mapped to
-            the resolved path of the source its file was converted from (``None``
-            when the row names none) and that source's checksum (``""`` when it
-            has none).
+            What :func:`recorded_label_sources` returns for the rows of
+            *variant* in the *kind* index.
         """
         rows = read_labels_index(self, kind)
-        rows = rows[rows["run_id"] == variant]
-        named = [str(cell) for cell in rows["source_abs_path"] if cell]
-        resolved = iter(self.resolve_paths(named))
-        return {
-            (group, sequence): (
-                next(resolved).resolve() if source else None,
-                md5,
-            )
-            for group, sequence, source, md5 in zip(
-                rows["group"],
-                rows["sequence"],
-                rows["source_abs_path"],
-                rows["source_md5"],
-                strict=True,
-            )
-        }
+        return recorded_label_sources(self, rows[rows["run_id"] == variant])
 
     def _label_entries(
         self,

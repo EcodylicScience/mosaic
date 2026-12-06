@@ -1,4 +1,4 @@
-"""What a ``convert-tracks`` step has left to convert, read from the raw index.
+"""What a conversion step has left to convert, read from the raw index.
 
 ``convert-tracks`` takes no scope, so a plan measuring it against the tables the
 dataset holds would read a conversion that stopped part way as complete. Its
@@ -11,6 +11,14 @@ reading it can list. Until a table of the variant records it as its source, it
 stands in the target as an entry of group ``""`` named by its path. Once one
 does, the stand-in leaves the target and the file's own entries are the
 variant's, so a file converted in part reads converted.
+
+A ``convert-labels`` step is measured the same way against ``labels_raw``, for
+the rows its converter selects. A labels variant covers the entries its files
+annotate, which need not be the dataset's entries, so the labels step's target
+is the entries the variant holds and a stand-in for each selected file that no
+row of the variant names as its source. A file that holds no sequence has no row to
+name it, so the variant records the files it parsed to nothing, and one of them at
+its present checksum is held as a file with a row is.
 """
 
 from __future__ import annotations
@@ -22,13 +30,29 @@ from typing import TYPE_CHECKING
 
 from mosaic.core.entry import Entry
 from mosaic.core.pipeline.inventory.scan import existing_tracks_records
+from mosaic.core.pipeline.labels_index import (
+    RecordedLabelSource,
+    label_source_is_kept,
+    label_source_state,
+    labels_rows,
+    recorded_empty_label_sources,
+    recorded_label_sources,
+)
 from mosaic.core.pipeline.tracks_index import tracks_rows
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
-    from mosaic.core.pipeline.convert_ops import ConvertTracksParams
+    from mosaic.core.pipeline.convert_ops import (
+        ConvertLabelsParams,
+        ConvertTracksParams,
+    )
 
-__all__ = ["ConversionRemainder", "conversion_remainder", "stand_ins"]
+__all__ = [
+    "ConversionRemainder",
+    "conversion_remainder",
+    "label_conversion_remainder",
+    "stand_ins",
+]
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,6 +100,64 @@ def conversion_remainder(
     return ConversionRemainder(
         target=entries | unconverted,
         missing=(entries - held_entries) | unconverted,
+        unnamed=unconverted,
+    )
+
+
+def label_conversion_remainder(
+    ds: Dataset, params: ConvertLabelsParams, variant: str
+) -> ConversionRemainder:
+    """Measure the raw rows that *params*' converter selects against *variant*.
+
+    A selected file is held when a row of the labels variant names it as its
+    source and records the checksum the raw row has now, as
+    :func:`~mosaic.core.pipeline.labels_index.label_source_state` compares them
+    for a conversion, so a file edited since is not held. A file that the
+    variant's conversion parsed to no entry has no row, and is held when the
+    variant records it at the checksum the raw row has now. Every other selected
+    file stands in the target as an entry of group ``""`` named by its path,
+    because only reading it lists its entries. The target adds the entries that
+    the variant holds, which are present. A variant with a row that names no
+    source reads no file as unconverted. The variant is read through the links
+    of *ds*, so a copy that links the dataset converted from the same files
+    holds them.
+
+    Reads the raw index and the labels indexes of *ds* and its links, and
+    writes nothing.
+    """
+    rows = ds.label_rows_to_convert(params.kind, params.source_format, params.params)
+    held_rows = labels_rows(ds, params.kind)
+    held_rows = held_rows[held_rows["run_id"] == variant]
+    held = frozenset(zip(held_rows["group"], held_rows["sequence"], strict=True))
+    recorded = recorded_label_sources(ds, held_rows)
+    if any(source is None for source, _ in recorded.values()):
+        # A row with no source cannot say which file it came from, and a
+        # conversion keeps such a row, so no file can be read as unconverted.
+        return ConversionRemainder(
+            target=held, missing=frozenset(), unnamed=frozenset()
+        )
+    by_source: dict[Path, list[RecordedLabelSource]] = {}
+    for row in recorded.values():
+        if row[0] is not None:
+            by_source.setdefault(row[0], []).append(row)
+    empty = recorded_empty_label_sources(ds, params.kind, variant)
+    pending: list[Path] = []
+    for _, raw_row in rows.iterrows():
+        file = ds.resolve_path(raw_row["abs_path"])
+        resolved = file.resolve()
+        md5 = str(raw_row.get("md5", "") or "")
+        recorded_rows = list(by_source.get(resolved, ()))
+        if resolved in empty:
+            recorded_rows.append((resolved, empty[resolved]))
+        if not any(
+            label_source_is_kept(label_source_state(row, resolved, md5))
+            for row in recorded_rows
+        ):
+            pending.append(file)
+    unconverted = stand_ins(ds, pending)
+    return ConversionRemainder(
+        target=held | unconverted,
+        missing=unconverted,
         unnamed=unconverted,
     )
 

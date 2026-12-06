@@ -395,6 +395,17 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   so the raw index is read once per step), outside the fingerprint, the wire and plan equality, and
   the whole-dataset caution names it. A step whose artifact reads complete after its
   attempt is not stalled.
+- A `convert-labels` step is measured against the raw files its converter selects
+  (`_label_conversion_view`, `label_conversion_remainder`). A selected file that no row of
+  the labels variant names as its source with the checksum the raw row has now stands in the
+  target, so a file scanned after the conversion, or edited in place since, reads the step
+  partial and a run converts it. `label_source_state` is the comparison that
+  `convert_all_labels` shares. A file that parses to no entry has no row, so the
+  conversion records it with its checksum in the variant's `empty_sources.json`
+  (`recorded_empty_label_sources`), and the plan holds it at that checksum. A step with no
+  such file keeps the whole-variant lookup, because a variant covers the annotated entries
+  and not the dataset's. Its stand-ins are not in `Plan.conversion_adds`
+  (`tests/core/pipeline/graph/test_pipeline_conversion_resume.py`).
 - `Plan.growth` (`GrowthNote`, `_growth_notes` in `plan.py`) is filled for a plan asked for
   no narrowing, from the inventory the plan already holds, so it adds no index read
   (`test_pipeline_plan_scale.py`). For each feature step neither bound nor pinned it names a
