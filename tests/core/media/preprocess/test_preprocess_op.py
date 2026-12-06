@@ -11,6 +11,8 @@ any entry is decoded.
 from __future__ import annotations
 
 import json
+import threading
+import time
 from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 
@@ -28,11 +30,16 @@ from mosaic.core.entry import Entry
 from mosaic.core.helpers import make_entry_key
 from mosaic.core.media.preprocess import FrameMap, Placement
 from mosaic.core.media.video_io import open_frame_reader
-from mosaic.core.pipeline import preprocess
+from mosaic.core.pipeline import entry_claim, preprocess
 from mosaic.core.pipeline.graph.lanes import TRANSCODE_LANE, lane_for_step
 from mosaic.core.pipeline.identity_scheme import read_identity_scheme
 from mosaic.core.pipeline.job import CancelToken, Cancelled
-from mosaic.core.pipeline.markers import new_inflight, read_inflight, write_inflight
+from mosaic.core.pipeline.markers import (
+    clear_inflight,
+    new_inflight,
+    read_inflight,
+    write_inflight,
+)
 from mosaic.core.pipeline.op_identity import OP_IDENTITY_SCHEME
 from mosaic.core.pipeline.ops import run_op
 from mosaic.core.pipeline.preprocess import (
@@ -64,7 +71,7 @@ from mosaic.core.pipeline.run import AllEntriesFailed
 from mosaic.core.pipeline.tracks_index import media_composition_for
 from mosaic.core.pipeline.variant_source import VariantLookup
 from mosaic.core.scope import Scope
-from mosaic.runlog import reduce_run_log, run_log_path
+from mosaic.runlog import parse_instant, reduce_run_log, run_log_path
 
 from tests.helpers import (
     IndexReads,
@@ -852,36 +859,274 @@ def test_an_encoder_killed_by_a_cancel_is_a_cancel_and_not_a_lost_entry(
     assert entry_error_lines(ds, "killed") == []
 
 
-def test_an_entry_held_by_another_execution_is_skipped(
-    three_entry_dataset: Dataset, capsys: pytest.CaptureFixture[str]
-) -> None:
-    params = _params([_crop(0, 0, 32, 24)])
-    run_id = preprocess_identity(params).run_id
-    held = media_variant_work_root(three_entry_dataset, run_id) / "A__one"
+_HOLDER = "someone-else"
+
+
+def _hold(ds: Dataset, sequence: str, *, expired: bool = False) -> Path:
+    """Write a claim by another execution on *sequence*'s working directory.
+
+    Returns:
+        The claimed directory. A live claim expires an hour from now, and an
+        expired one a day ago, with no run-log of its holder to say it ended.
+    """
+    run_id = preprocess_identity(_params([_GRAYSCALE])).run_id
+    held = media_variant_work_root(ds, run_id) / sequence
     held.mkdir(parents=True)
-    write_inflight(
-        held,
-        new_inflight(
-            execution_id="someone-else",
-            host="other-host",
-            pid=1,
-            phase=None,
-            idle_seconds=3600.0,
-        ),
+    claim = new_inflight(
+        execution_id=_HOLDER, host="other-host", pid=1, phase=None, idle_seconds=3600.0
     )
+    if expired:
+        claim = claim.model_copy(update={"expires_at": "2000-01-01T00:00:00+00:00"})
+    write_inflight(held, claim)
+    return held
 
-    assert (
-        run_op(
-            three_entry_dataset,
+
+def _release_after(delay: float, held: Path) -> threading.Timer:
+    """Start the timer that has the holder of *held* release it after *delay*."""
+    timer = threading.Timer(delay, clear_inflight, (held,), {"execution_id": _HOLDER})
+    timer.start()
+    return timer
+
+
+@pytest.fixture
+def quick_polling(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Look at a held entry every few milliseconds instead of every half minute."""
+    monkeypatch.setattr(entry_claim, "ENTRY_WAIT_POLL_SECONDS", 0.02)
+
+
+@pytest.mark.media
+@pytest.mark.usefixtures("quick_polling")
+def test_a_run_waits_for_a_held_entry_and_then_encodes_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    _entry(ds, "s", [(12, 30.0)])
+    spy = _WriterSpy(monkeypatch)
+    held = _hold(ds, "s")
+    timer = _release_after(0.5, held)
+
+    run_id = _run(ds, [_GRAYSCALE], execution_id="waiting")
+    timer.join()
+
+    assert media_variant_path(ds, run_id, "", "s", "").is_file()
+    assert _row(ds, run_id)["encoder"]
+    assert len(spy.opened) == 1
+    assert _entries_written(ds, "waiting") == 1
+    snapshot = reduce_run_log(run_log_path(ds.base_dir, "waiting"))
+    assert snapshot is not None
+    assert snapshot["status"] == "finished"
+    assert read_inflight(held) is None
+
+
+@pytest.mark.media
+@pytest.mark.usefixtures("quick_polling")
+def test_a_waiting_run_heartbeats_while_it_waits(tmp_path: Path) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    _entry(ds, "s", [(12, 30.0)])
+    held = _hold(ds, "s")
+    timer = _release_after(0.6, held)
+
+    _ = _run(ds, [_GRAYSCALE], execution_id="waiting")
+    timer.join()
+
+    events = [
+        json.loads(line)["ev"]
+        for line in run_log_path(ds.base_dir, "waiting").read_text().splitlines()
+    ]
+    first_entry_end = events.index("entry_end")
+    assert "heartbeat" in events[:first_entry_end]
+
+
+@pytest.mark.media
+@pytest.mark.usefixtures("quick_polling")
+def test_a_cancel_ends_the_wait_and_leaves_the_holders_claim(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    _entry(ds, "s", [(12, 30.0)])
+    spy = _WriterSpy(monkeypatch)
+    held = _hold(ds, "s")
+    token = CancelToken()
+    timer = threading.Timer(0.3, token.cancel)
+    timer.start()
+
+    with pytest.raises(Cancelled):
+        _ = run_op(
+            ds,
             _KIND,
-            params,
-            scope=Scope(entries=[("A", "one")]),
+            {"steps": [_GRAYSCALE]},
+            scope=Scope(entries=[("", "s")]),
+            cancel_token=token,
+            execution_id="cancelled",
         )
-        == run_id
-    )
+    timer.join()
 
-    assert "held by another execution" in capsys.readouterr().err
-    assert _variant_files(three_entry_dataset) == []
+    snapshot = reduce_run_log(run_log_path(ds.base_dir, "cancelled"))
+    assert snapshot is not None
+    assert snapshot["status"] == "cancelled"
+    assert spy.opened == []
+    holder = read_inflight(held)
+    assert holder is not None
+    assert holder.execution_id == _HOLDER
+
+
+@pytest.mark.media
+@pytest.mark.usefixtures("quick_polling")
+def test_an_expired_claim_is_taken_and_the_entry_encoded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    _entry(ds, "s", [(12, 30.0)])
+    spy = _WriterSpy(monkeypatch)
+    _ = _hold(ds, "s", expired=True)
+
+    run_id = _run(ds, [_GRAYSCALE], execution_id="taking")
+
+    assert media_variant_path(ds, run_id, "", "s", "").is_file()
+    assert len(spy.opened) == 1
+    assert _entries_written(ds, "taking") == 1
+
+
+@pytest.mark.media
+@pytest.mark.usefixtures("quick_polling")
+def test_a_run_encodes_its_other_entries_before_waiting_for_a_held_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The run holds no claim while it waits, so a peer waiting on it cannot deadlock."""
+    ds = make_dataset(tmp_path / "ds")
+    _entry(ds, "a_held", [(12, 30.0)])
+    _entry(ds, "b_free", [(12, 30.0)], base=50)
+    spy = _WriterSpy(monkeypatch)
+    held = _hold(ds, "a_held")
+    run_id = preprocess_identity(_params([_GRAYSCALE])).run_id
+    free_variant = media_variant_path(ds, run_id, "", "b_free", "")
+
+    def release_once_free_is_published() -> None:
+        deadline = time.monotonic() + 60.0
+        while not free_variant.is_file() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        clear_inflight(held, execution_id=_HOLDER)
+
+    watcher = threading.Thread(target=release_once_free_is_published)
+    watcher.start()
+
+    _ = _run(ds, [_GRAYSCALE], ("a_held", "b_free"), execution_id="deferring")
+    watcher.join()
+
+    assert [path.parent.name for path in spy.opened] == ["b_free", "a_held"]
+    assert _entries_written(ds, "deferring") == 2
+
+
+class _GatedWriter:
+    """Holds the first frame until the test opens the gate, so an encode takes a while."""
+
+    def __init__(
+        self, inner: VariantWriter, encoding: threading.Event, gate: threading.Event
+    ) -> None:
+        self._inner = inner
+        self._encoding = encoding
+        self._gate = gate
+        self._gated = False
+
+    def write(self, frame: Image) -> None:
+        if not self._gated:
+            self._gated = True
+            self._encoding.set()
+            assert self._gate.wait(60.0)
+        self._inner.write(frame)
+
+    def close(self) -> None:
+        self._inner.close()
+
+    @property
+    def frames_written(self) -> int:
+        return self._inner.frames_written
+
+    @property
+    def encoder_name(self) -> str:
+        return self._inner.encoder_name
+
+
+@pytest.mark.media
+@pytest.mark.usefixtures("quick_polling")
+def test_two_executions_of_one_entry_and_recipe_encode_it_once(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    _entry(ds, "s", [(12, 30.0)])
+    encoding = threading.Event()
+    gate = threading.Event()
+    spy = _WriterSpy(
+        monkeypatch, wrap=lambda inner: _GatedWriter(inner, encoding, gate)
+    )
+    run_ids: dict[str, str] = {}
+
+    def run(execution_id: str) -> None:
+        run_ids[execution_id] = _run(ds, [_GRAYSCALE], execution_id=execution_id)
+
+    first = threading.Thread(target=run, args=("first",))
+    second = threading.Thread(target=run, args=("second",))
+    first.start()
+    assert encoding.wait(60.0)
+    second.start()
+    err = ""
+    deadline = time.monotonic() + 60.0
+    while "waiting" not in err and time.monotonic() < deadline:
+        err += capsys.readouterr().err
+        time.sleep(0.02)
+    gate.set()
+    first.join()
+    second.join()
+
+    assert "waiting" in err
+    assert run_ids["first"] == run_ids["second"]
+    assert len(spy.opened) == 1
+    for execution_id in ("first", "second"):
+        snapshot = reduce_run_log(run_log_path(ds.base_dir, execution_id))
+        assert snapshot is not None
+        assert snapshot["status"] == "finished"
+        assert snapshot["entries_written"] == 1
+    assert ("", "s", "") in media_variant_rows(ds, run_ids["second"])
+
+
+@pytest.mark.media
+def test_an_encode_keeps_its_claim_refreshed_while_the_file_is_counted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The refresh covers the encoder's close and the count and probe of its file.
+
+    Frames refresh the claim as they arrive. Closing an H.264 file can take
+    minutes, and no frame arrives then.
+    """
+    ds = make_dataset(tmp_path / "ds")
+    _entry(ds, "s", [(12, 30.0)])
+    monkeypatch.setattr(entry_claim, "INFLIGHT_REFRESH_SECONDS", 0.05)
+    run_id = preprocess_identity(_params([_GRAYSCALE])).run_id
+    work_dir = media_variant_work_root(ds, run_id) / "s"
+    real_count = preprocess.coded_frame_count
+    stamps: list[str] = []
+
+    def slow_count(path: Path) -> int:
+        def stamp() -> str:
+            claim = read_inflight(work_dir)
+            assert claim is not None
+            return claim.expires_at
+
+        stamps.append(stamp())
+        time.sleep(0.4)
+        stamps.append(stamp())
+        return real_count(path)
+
+    monkeypatch.setattr(preprocess, "coded_frame_count", slow_count)
+
+    _ = _run(ds, [_GRAYSCALE])
+
+    before, after = (parse_instant(stamp) for stamp in stamps)
+    assert before is not None
+    assert after is not None
+    assert after > before
 
 
 # --- refusals ---------------------------------------------------------------

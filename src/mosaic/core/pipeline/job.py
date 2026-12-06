@@ -88,6 +88,14 @@ class CancelToken:
     def is_cancelled(self) -> bool:
         return self._event.is_set()
 
+    def wait(self, timeout: float) -> bool:
+        """Sleep up to *timeout* seconds, ending early on a cancel.
+
+        Returns:
+            Whether a cancel has been requested.
+        """
+        return self._event.wait(timeout)
+
     def raise_if_cancelled(self) -> None:
         if self._event.is_set():
             raise Cancelled()

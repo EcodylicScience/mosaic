@@ -22,7 +22,7 @@ import dataclasses
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
@@ -61,12 +61,15 @@ from mosaic.core.pipeline.consumed_camera import (
     resolve_entry_media,
 )
 from mosaic.core.pipeline.entry_claim import (
-    open_entry,
+    kept_claimed,
     release_entry,
+    take_entry,
     throttled_refresh,
+    wait_for_entry,
 )
 from mosaic.core.pipeline.identity_scheme import write_identity_scheme
 from mosaic.core.pipeline.job import Cancelled
+from mosaic.core.pipeline.markers import InflightMarker
 from mosaic.core.pipeline.op_identity import OP_IDENTITY_SCHEME, op_run_id
 from mosaic.core.pipeline.ops import Op, OpIdentity, register_op
 from mosaic.core.pipeline.preprocess_index import (
@@ -913,7 +916,7 @@ def _write_variant(
     run_id: str,
     plan: _EntryPlan,
     work_dir: Path,
-    refresh_claim: Callable[[], bool],
+    marker: InflightMarker,
 ) -> None:
     """Encode one entry's variant, count it, publish it and record its row.
 
@@ -931,44 +934,50 @@ def _write_variant(
     dest = media_variant_path(ds, run_id, plan.group, plan.sequence, plan.camera)
     dest.parent.mkdir(parents=True, exist_ok=True)
     partial = staging_path(work_dir / dest.name)
+    refresh_claim = throttled_refresh(work_dir, marker, _ENCODE_IDLE_SECONDS)
     final = plan.final
     expected = final.frames.count
     keep_partial = False
-    try:
-        writer = open_variant_writer(
-            params, partial, final.width, final.height, final.fps
-        )
+    # A timer keeps the claim fresh through the whole encode. No frame arrives
+    # while the encoder finishes its file, which can take minutes, nor while the
+    # file is counted and probed, and a claim left to its last frame could expire
+    # there, so that a peer would encode into the partial.
+    with kept_claimed(work_dir, marker, _ENCODE_IDLE_SECONDS):
         try:
-            functions = _bind(params.steps, plan.start)
-            for frame in _source_frames(plan):
-                writer.write(_render(frame, functions))
-                if refresh_claim():
-                    ctx.heartbeat()
-                    ctx.check_cancel()
+            writer = open_variant_writer(
+                params, partial, final.width, final.height, final.fps
+            )
+            try:
+                functions = _bind(params.steps, plan.start)
+                for frame in _source_frames(plan):
+                    writer.write(_render(frame, functions))
+                    if refresh_claim():
+                        ctx.heartbeat()
+                        ctx.check_cancel()
+            finally:
+                writer.close()
+            coded = coded_frame_count(partial)
+            if coded != expected:
+                keep_partial = True
+                message = (
+                    f"{plan.key}: the encode has {coded} frames where the steps "
+                    f"select {expected}. It is not published, and it is kept at "
+                    f"{partial} for inspection."
+                )
+                raise TranscodeError(message)
+            facts = probe_media(partial)
+            if facts.frame_count != expected:
+                keep_partial = True
+                message = (
+                    f"{plan.key}: the encode has {expected} frames but its timestamps "
+                    f"place only {facts.frame_count}, and a reader that seeks by time "
+                    f"misses frames. It is kept at {partial} for inspection."
+                )
+                raise TranscodeError(message)
+            _ = partial.replace(dest)
         finally:
-            writer.close()
-        coded = coded_frame_count(partial)
-        if coded != expected:
-            keep_partial = True
-            message = (
-                f"{plan.key}: the encode has {coded} frames where the steps "
-                f"select {expected}. It is not published, and it is kept at "
-                f"{partial} for inspection."
-            )
-            raise TranscodeError(message)
-        facts = probe_media(partial)
-        if facts.frame_count != expected:
-            keep_partial = True
-            message = (
-                f"{plan.key}: the encode has {expected} frames but its timestamps "
-                f"place only {facts.frame_count}, and a reader that seeks by time "
-                f"misses frames. It is kept at {partial} for inspection."
-            )
-            raise TranscodeError(message)
-        _ = partial.replace(dest)
-    finally:
-        if not keep_partial:
-            partial.unlink(missing_ok=True)
+            if not keep_partial:
+                partial.unlink(missing_ok=True)
     upstream_video_uuid = (
         plan.source.facts.video_uuid if isinstance(plan.source, VariantSource) else ""
     )
@@ -994,6 +1003,71 @@ def _write_variant(
         f"{plan.key}: {writer.frames_written} frames -> {dest.name} "
         f"({writer.encoder_name})",
     )
+
+
+@dataclass
+class _Tally:
+    """What a run has settled so far: the variant rows it read and its counts."""
+
+    rows: dict[CameraEntry, dict[str, str]]
+    written: int = 0
+    reused: int = 0
+    failed: int = 0
+
+
+def _settle_entry(
+    ds: Dataset,
+    ctx: JobContext,
+    params: PreprocessParams,
+    run_id: str,
+    plan: _EntryPlan,
+    opened: tuple[Path, InflightMarker],
+    overwrite: bool,
+    tally: _Tally,
+) -> None:
+    """Reuse or encode one entry whose claim is held, and release the claim.
+
+    Args:
+        ds: The dataset.
+        ctx: The run's context.
+        params: The recipe.
+        run_id: The variant's run identifier.
+        plan: The entry.
+        opened: The entry's working directory and this execution's claim on it.
+        overwrite: Whether to encode the entry even when its file is current.
+        tally: The run's counts, which this updates.
+
+    Raises:
+        Cancelled: A cancel was requested.
+    """
+    work_dir, marker = opened
+    try:
+        dest = media_variant_path(ds, run_id, plan.group, plan.sequence, plan.camera)
+        reusable = False
+        if not overwrite and dest.is_file():
+            reusable = _reusable(tally.rows.get(plan.camera_entry), plan)
+            if not reusable:
+                # Read again, since another execution may have written the
+                # entry after the rows were read. Only an entry about to be
+                # encoded reads them again.
+                tally.rows = media_variant_rows(ds, run_id)
+                reusable = _reusable(tally.rows.get(plan.camera_entry), plan)
+        if reusable:
+            tally.reused += 1
+            ctx.progress.on_phase(PREPROCESS_KIND, f"{plan.key}: reused")
+        else:
+            _write_variant(ds, ctx, params, run_id, plan, work_dir, marker)
+        tally.written += 1
+    except Cancelled:
+        raise
+    except Exception as exc:
+        ctx.entry_failed_unless_cancelled(plan.key, exc)
+        tally.failed += 1
+    finally:
+        release_entry(work_dir, ctx.execution_id)
+    # The count includes cache hits. A resumed run and a fresh one report the
+    # same coverage.
+    ctx.entries_written(tally.written)
 
 
 def _record_recipe(ds: Dataset, params: PreprocessParams, run_id: str) -> None:
@@ -1114,15 +1188,33 @@ class PreprocessOp(Op[PreprocessParams]):
                 failed += 1
 
         _record_recipe(ds, params, run_id)
-        rows = media_variant_rows(ds, run_id)
         work_root = media_variant_work_root(ds, run_id)
-        written = 0
-        reused = 0
-        held = 0
+        tally = _Tally(rows=media_variant_rows(ds, run_id), failed=failed)
+        # An entry another execution holds is taken up after the others, so this
+        # run never waits for a peer while holding a claim the peer may need.
+        deferred: list[tuple[int, _EntryPlan]] = []
+        settled = len(entries) - len(plans)
         for position, plan in enumerate(plans):
             ctx.check_cancel()
+            opened = take_entry(
+                ds,
+                ctx,
+                work_root,
+                plan.key,
+                overwrite=overwrite,
+                idle_seconds=_ENCODE_IDLE_SECONDS,
+            )
+            if opened is None:
+                deferred.append((position, plan))
+                continue
             ctx.progress.on_entry_start(position, len(plans), plan.key)
-            opened = open_entry(
+            _settle_entry(ds, ctx, params, run_id, plan, opened, overwrite, tally)
+            settled += 1
+            ctx.progress.on_entry_end(position + 1, len(plans), plan.key)
+            ctx.heartbeat(done=settled)
+        for position, plan in deferred:
+            ctx.progress.on_entry_start(position, len(plans), plan.key)
+            opened = wait_for_entry(
                 ds,
                 ctx,
                 work_root,
@@ -1131,66 +1223,25 @@ class PreprocessOp(Op[PreprocessParams]):
                 overwrite=overwrite,
                 idle_seconds=_ENCODE_IDLE_SECONDS,
             )
-            if opened is None:
-                held += 1
-            else:
-                work_dir, marker = opened
-                try:
-                    dest = media_variant_path(
-                        ds, run_id, plan.group, plan.sequence, plan.camera
-                    )
-                    reusable = False
-                    if not overwrite and dest.is_file():
-                        reusable = _reusable(rows.get(plan.camera_entry), plan)
-                        if not reusable:
-                            # Read again, since another execution may have
-                            # written the entry after the rows were read. Only
-                            # an entry about to be encoded reads them again.
-                            rows = media_variant_rows(ds, run_id)
-                            reusable = _reusable(rows.get(plan.camera_entry), plan)
-                    if reusable:
-                        reused += 1
-                        ctx.progress.on_phase(PREPROCESS_KIND, f"{plan.key}: reused")
-                    else:
-                        _write_variant(
-                            ds,
-                            ctx,
-                            params,
-                            run_id,
-                            plan,
-                            work_dir,
-                            throttled_refresh(work_dir, marker, _ENCODE_IDLE_SECONDS),
-                        )
-                    written += 1
-                except Cancelled:
-                    raise
-                except Exception as exc:
-                    ctx.entry_failed_unless_cancelled(plan.key, exc)
-                    failed += 1
-                finally:
-                    release_entry(work_dir, ctx.execution_id)
-                # The count includes cache hits. A resumed run and a fresh one
-                # report the same coverage.
-                ctx.entries_written(written)
+            _settle_entry(ds, ctx, params, run_id, plan, opened, overwrite, tally)
+            settled += 1
             ctx.progress.on_entry_end(position + 1, len(plans), plan.key)
-            ctx.heartbeat(done=len(entries) - len(plans) + position + 1)
+            ctx.heartbeat(done=settled)
 
         media_variant_index(media_variant_index_path(ds)).mark_finished(run_id)
-        ctx.entries_written(written)
-        if entries and reused == len(entries):
+        ctx.entries_written(tally.written)
+        if entries and tally.reused == len(entries):
             ctx.cache_hit()
-        attempted = len(entries) - held
-        if attempted and failed == attempted:
+        if entries and tally.failed == len(entries):
             message = (
-                f"[{PREPROCESS_KIND}] every one of {attempted} attempted entries "
-                f"failed, and {run_id} did not write a variant file. The per-entry "
+                f"[{PREPROCESS_KIND}] every one of {len(entries)} entries failed, "
+                f"and {run_id} did not write a variant file. The per-entry "
                 f"errors are in this attempt's run-log."
             )
             raise AllEntriesFailed(message)
-        held_note = f", {held} held by another execution" if held else ""
         run_root = media_variant_run_root(ds, run_id)
         print(
             f"[{PREPROCESS_KIND}] completed run_id={run_id} "
-            f"({written}/{len(entries)} entries{held_note}) -> {run_root}"
+            f"({tally.written}/{len(entries)} entries) -> {run_root}"
         )
         return run_id

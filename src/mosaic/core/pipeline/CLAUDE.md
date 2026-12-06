@@ -460,9 +460,14 @@ are in `graph/CLAUDE.md`.
   inputs asked for the same entry first (`_input_coverage_problems`,
   `tests/behavior/feature_library/test_evaluate_labels.py`). It sees what each input is
   asked for, not what a scope-free run already holds, so the manifest keeps its check.
-- Trackers, `infer-*` and `preprocess` claim each entry through `open_entry`
-  (`entry_claim.py`) with an exclusive create, and release and refresh check
-  ownership (`tests/core/pipeline/test_run_markers.py`). One-shot ops claim their
+- Trackers, `infer-*` and `preprocess` claim each entry with an exclusive create
+  (`take_entry` in `entry_claim.py`), and release and refresh check ownership
+  (`tests/core/pipeline/test_run_markers.py`). `open_entry` skips an entry a live claim
+  holds. `preprocess` takes its held entries up after the others through
+  `wait_for_entry`, because a skipped variant reads as a finished run to the tracker
+  chained after it, and keeps its claim refreshed through the encoder's close and the
+  file's count and probe
+  (`tests/core/media/preprocess/test_preprocess_op.py`). One-shot ops claim their
   run root through `claim_run_root` in `entry_claim.py`, which raises the
   `run_root_held` refusal (`RunRootHeld`) when a live claim holds it.
   A split per-entry op such as `extract-frames`, whose shards run at once under one

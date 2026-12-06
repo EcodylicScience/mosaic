@@ -5,6 +5,9 @@ before touching anything, re-stamps the claim while its work runs, and releases 
 claim in a ``finally`` whatever happened. The trackers and the ``infer-*`` ops
 follow this lifecycle. It lives in ``core`` because ``core`` may not import
 ``tracking``, and a stage in ``core`` that works per entry needs the same claim.
+:func:`open_entry` skips an entry another execution holds. A stage whose output a
+later stage reads, such as ``preprocess``, takes it through :func:`wait_for_entry`
+instead, which waits until the holder lets go.
 
 A one-shot op is the whole batch, so it takes its run root through
 :func:`claim_run_root` instead, which raises :class:`RunRootHeld` when another
@@ -58,6 +61,7 @@ if TYPE_CHECKING:
     from mosaic.core.pipeline.job import JobContext
 
 __all__ = [
+    "ENTRY_WAIT_POLL_SECONDS",
     "INFLIGHT_REFRESH_SECONDS",
     "ClaimRefreshingProgress",
     "RunRootHeld",
@@ -73,7 +77,9 @@ __all__ = [
     "phase_activity",
     "release_entry",
     "renew_run_root_claim",
+    "take_entry",
     "throttled_refresh",
+    "wait_for_entry",
 ]
 
 INFLIGHT_REFRESH_SECONDS: Final = 15.0
@@ -82,6 +88,14 @@ INFLIGHT_REFRESH_SECONDS: Final = 15.0
 A tool's progress bar can redraw many times a second, so the throttle keeps that
 from becoming a per-line disk write, while staying well inside the run-log
 heartbeat cadence and any plausible idle window.
+"""
+
+
+ENTRY_WAIT_POLL_SECONDS: Final = 30.0
+"""How often a run waiting on a held entry tries its claim again.
+
+Well inside the run-log's liveness window, and short against an encode, which
+is the wait's usual length.
 """
 
 
@@ -208,13 +222,12 @@ class ClaimRefreshingProgress:
         _ = self._refresh()
 
 
-def open_entry(
+def take_entry(
     ds: Dataset,
     ctx: JobContext,
     run_root: Path,
     key: str,
     *,
-    kind: str,
     overwrite: bool,
     idle_seconds: float = 0.0,
 ) -> tuple[Path, InflightMarker] | None:
@@ -227,10 +240,11 @@ def open_entry(
     unprotected for its whole run.
 
     ``overwrite``'s tree removal happens after the claim succeeds: clearing first
-    would delete a peer's work and the claim saying so. A contended entry is
-    skipped, not raised, so one sequence cannot end a batch. An expired or orphaned
+    would delete a peer's work and the claim saying so. An expired or orphaned
     claim is stealable -- otherwise a killed run locks its directory forever -- so
-    it is unlinked and the create retried once.
+    it is unlinked and the create retried once. A live claim of another execution
+    returns ``None`` and says nothing: :func:`open_entry` skips such an entry and
+    :func:`wait_for_entry` waits for it.
     """
     work_dir = run_root / key
     work_dir.mkdir(parents=True, exist_ok=True)
@@ -254,10 +268,6 @@ def open_entry(
         if state in {"expired", "orphaned"} and attempt == 0:
             clear_inflight(work_dir)
             continue
-        print(
-            f"[{kind}] {key} is held by another execution; skipping it.",
-            file=sys.stderr,
-        )
         return None
 
     if overwrite:
@@ -265,6 +275,76 @@ def open_entry(
         work_dir.mkdir(parents=True, exist_ok=True)
         _ = try_create_inflight(work_dir, marker)
     return work_dir, marker
+
+
+def open_entry(
+    ds: Dataset,
+    ctx: JobContext,
+    run_root: Path,
+    key: str,
+    *,
+    kind: str,
+    overwrite: bool,
+    idle_seconds: float = 0.0,
+) -> tuple[Path, InflightMarker] | None:
+    """Take this entry as :func:`take_entry` does, and skip it when it is held.
+
+    A contended entry is skipped, not raised, so one sequence cannot end a batch.
+    The skip is reported on standard error. A stage whose output the next stage
+    needs does not skip: it waits through :func:`wait_for_entry`.
+    """
+    taken = take_entry(
+        ds, ctx, run_root, key, overwrite=overwrite, idle_seconds=idle_seconds
+    )
+    if taken is None:
+        print(
+            f"[{kind}] {key} is held by another execution; skipping it.",
+            file=sys.stderr,
+        )
+    return taken
+
+
+def wait_for_entry(
+    ds: Dataset,
+    ctx: JobContext,
+    run_root: Path,
+    key: str,
+    *,
+    kind: str,
+    overwrite: bool,
+    idle_seconds: float = 0.0,
+) -> tuple[Path, InflightMarker]:
+    """Take this entry, waiting for another execution that holds it to let it go.
+
+    The claim is tried again every :data:`ENTRY_WAIT_POLL_SECONDS` until the
+    holder releases it, reaches a terminal status or lets it expire. The caller
+    then decides the entry as it decides any other, so it reuses what the
+    holder published and does its own work when the holder published nothing.
+
+    The wait checks for a cancel on every poll, and ends as soon as one arrives.
+    It heartbeats on every poll, so a run-log reader sees a live execution. A
+    caller waits only while it holds no claim of its own, or two executions that
+    each wait for the other's entry would wait forever.
+
+    Raises:
+        Cancelled: A cancel was requested while waiting.
+    """
+    announced = False
+    while True:
+        ctx.check_cancel()
+        taken = take_entry(
+            ds, ctx, run_root, key, overwrite=overwrite, idle_seconds=idle_seconds
+        )
+        if taken is not None:
+            return taken
+        if not announced:
+            announced = True
+            print(
+                f"[{kind}] {key} is held by another execution; waiting for it.",
+                file=sys.stderr,
+            )
+        ctx.heartbeat()
+        _ = ctx.cancel_token.wait(ENTRY_WAIT_POLL_SECONDS)
 
 
 def release_entry(work_dir: Path, execution_id: str = "") -> None:
