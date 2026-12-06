@@ -8,7 +8,13 @@ from typing import Annotated, cast
 import typer
 
 from mosaic.cli._context import load_dataset
-from mosaic.cli._io import emit_json, fail, load_json_arg, stdout_to_stderr
+from mosaic.cli._io import (
+    emit_json,
+    fail,
+    failure_json,
+    load_json_arg,
+    stdout_to_stderr,
+)
 
 
 def convert_tracks_command(
@@ -106,6 +112,9 @@ def convert_tracks_command(
                 "written": outcome.converted - outcome.current,
                 "current": outcome.current,
                 "failed": outcome.failed,
+                "failed_entries": [
+                    failure_json(failure) for failure in outcome.failures
+                ],
                 "variants": list(outcome.variants),
             }
         )

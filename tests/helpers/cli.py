@@ -11,6 +11,7 @@ from typer.testing import CliRunner, Result
 from mosaic.cli import app
 
 _PAYLOAD: Final = TypeAdapter(dict[str, object])
+_FAILED_ENTRIES: Final = TypeAdapter(list[dict[str, object]])
 
 
 def invoke_ok(args: Sequence[str]) -> Result:
@@ -29,3 +30,8 @@ def invoke_ok(args: Sequence[str]) -> Result:
 def invoke_json(args: Sequence[str]) -> dict[str, object]:
     """Run ``mosaic`` with *args*, assert it exited 0, and return its JSON object."""
     return _PAYLOAD.validate_json(invoke_ok(args).stdout)
+
+
+def failed_entries(payload: dict[str, object]) -> list[dict[str, object]]:
+    """The ``failed_entries`` of a conversion command's JSON, each a JSON object."""
+    return _FAILED_ENTRIES.validate_python(payload["failed_entries"])

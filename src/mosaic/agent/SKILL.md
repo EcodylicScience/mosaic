@@ -272,7 +272,10 @@ A dataset is a directory with `dataset.yaml` and named roots
   refused when a source it leaves out shares a folder with it.
 - `mosaic convert-tracks --json` reports `written` and `current` beside `converted`. A
   second conversion into a dataset that holds the first reports the first as `current`
-  and rewrites nothing.
+  and rewrites nothing. `failed_entries` lists each raw file or sequence that did not
+  convert, in raw index order, as `key`, `entry` (`group` and `sequence`, or `null` when
+  the failure reached no entry) and `error`. `convert-labels --json` lists the entries
+  that have no tracks in the same fields.
 - A recording split into clips is one entry, with frames numbered across its clips.
   Divide a recording into the sequences of a continuous group only for parts kept as
   separate sequences, following
@@ -512,7 +515,8 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   notebook is not found by either:
   https://ecodylicscience.github.io/mosaic/guides/tracking/write-a-converter/.
 - A converter refuses a raw file it cannot load without unpickling or within
-  `MOSAIC_RAW_ARRAY_LIMIT_BYTES`, and `convert-tracks` reports it as an entry error.
+  `MOSAIC_RAW_ARRAY_LIMIT_BYTES`, and `convert-tracks` reports it as an entry error and
+  in `failed_entries`.
   A CalMS21 `.npy`, a BORIS `.pkl` and a DeepLabCut `.h5` of an unrecognized layout
   load only with `MOSAIC_TRUST_PICKLED_FILES=1`. Never set that variable yourself. When
   a refusal names it, use the JSON or CSV form of the data (CalMS21 `.json`, BORIS

@@ -13,6 +13,7 @@ from mosaic.core.dataset import Dataset
 from tests.helpers import (
     calms21_dataset,
     fail_calms21_sequence,
+    failed_entries,
     invoke_json,
     make_dataset,
     write_calms21_npy,
@@ -43,6 +44,7 @@ def test_convert_labels_json_reports_variant_and_counts(tmp_path: Path) -> None:
         "reconverted": 0,
         "unchecked": 0,
         "failed": 0,
+        "failed_entries": [],
     }
 
 
@@ -67,6 +69,7 @@ def test_convert_tracks_json_reports_variants(tmp_path: Path) -> None:
         "written": 1,
         "current": 0,
         "failed": 0,
+        "failed_entries": [],
         "variants": [planned],
     }
 
@@ -132,6 +135,10 @@ def test_convert_tracks_reports_partial_and_exits_zero_when_some_entries_convert
     payload = json.loads(result.stdout)
     assert payload["status"] == "partial"
     assert (payload["converted"], payload["failed"]) == (1, 1)
+    (failure,) = payload["failed_entries"]
+    assert failure["key"] == str(ds.base_dir / "raw" / "bad_fish0.npz")
+    assert failure["entry"] == {"group": "", "sequence": "bad"}
+    assert failure["error"]
 
 
 def test_a_failed_conversion_says_so_in_text_and_exits_non_zero(
@@ -159,3 +166,22 @@ def test_convert_tracks_reports_partial_when_a_sequence_of_a_file_fails(
     payload = json.loads(result.stdout)
     assert payload["status"] == "partial"
     assert (payload["converted"], payload["failed"]) == (2, 1)
+    (failure,) = payload["failed_entries"]
+    assert failure["key"] == "train__s2"
+    assert failure["entry"] == {"group": "train", "sequence": "s2"}
+    assert "sequence s2 cannot be converted" in failure["error"]
+
+
+def test_convert_tracks_names_each_failed_file_in_raw_index_order(
+    tmp_path: Path,
+) -> None:
+    ds = _trex_dataset(tmp_path, good=("good",), bad=("b", "a"))
+
+    payload = invoke_json(["convert-tracks", "-m", str(ds.manifest_path), "--json"])
+
+    failures = failed_entries(payload)
+    assert payload["failed"] == len(failures) == 2
+    named = [Path(str(failure["key"])).name for failure in failures]
+    order = [Path(row["abs_path"]).name for row in ds.read_tracks_raw_index()]
+    assert sorted(named) == ["a_fish0.npz", "b_fish0.npz"]
+    assert named == sorted(named, key=order.index)

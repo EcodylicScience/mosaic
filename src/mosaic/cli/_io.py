@@ -30,7 +30,7 @@ from mosaic.user_paths import user_path
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from mosaic.core.dataset import Dataset
+    from mosaic.core.dataset import ConversionFailure, Dataset
     from mosaic.core.pipeline.error_kind import ClassifiedError
     from mosaic.core.pipeline.label_series import LabelRevisionRef
     from mosaic.core.pipeline.refusal import Refusal
@@ -293,6 +293,20 @@ def log(message: str) -> None:
 def emit_json(payload: object) -> None:
     """Emit one JSON value to stdout (the machine-readable ``--json`` output)."""
     typer.echo(json.dumps(payload, indent=2, default=str))
+
+
+def failure_json(failure: ConversionFailure) -> dict[str, object]:
+    """One failed file, sequence or entry of a conversion, as the commands report it.
+
+    The ``entry`` is ``{"group": ..., "sequence": ...}``, or ``null`` for a failure
+    that did not reach an entry.
+    """
+    entry = (
+        None
+        if failure.entry is None
+        else {"group": failure.entry[0], "sequence": failure.entry[1]}
+    )
+    return {"key": failure.key, "entry": entry, "error": failure.error}
 
 
 def fail_classified(

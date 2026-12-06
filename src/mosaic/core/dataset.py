@@ -830,23 +830,28 @@ class _EntryTracks:
         return 0.0
 
 
-def _report_missing_tracks(
-    entry: LabelEntry,
-    variant: str,
-    on_failure: Callable[[str, BaseException], None] | None,
-) -> None:
-    """Hand *on_failure* the loss of an entry that has no tracks in *variant*."""
-    if on_failure is None:
-        return
+def _missing_tracks_error(entry: LabelEntry, variant: str) -> TracksPlacementRefused:
+    """The error of an entry that has no tracks in *variant*."""
     msg = (
         f"the entry {entry_token(entry.group, entry.sequence)!r} has no tracks in "
         f"the variant {variant!r}, so its labels are not converted. Convert its "
         "tracks and convert the labels again."
     )
+    return TracksPlacementRefused(msg)
+
+
+def _report_missing_tracks(
+    entry: LabelEntry,
+    error: TracksPlacementRefused,
+    on_failure: Callable[[str, BaseException], None] | None,
+) -> None:
+    """Hand *on_failure* the loss of an entry that has no tracks, as *error*."""
+    if on_failure is None:
+        return
     try:
-        raise TracksPlacementRefused(msg)
-    except TracksPlacementRefused as error:
-        on_failure(make_entry_key(entry.group, entry.sequence), error)
+        raise error
+    except TracksPlacementRefused as raised:
+        on_failure(make_entry_key(entry.group, entry.sequence), raised)
 
 
 def _label_identity_params(
@@ -1914,6 +1919,24 @@ class _DividedRows:
 
 
 @dataclass(frozen=True, slots=True)
+class ConversionFailure:
+    """One raw file, sequence or entry that a conversion did not convert.
+
+    Attributes:
+        key: What the failure is recorded under: the raw file's path, or the key of
+            a sequence or an entry.
+        error: The error text.
+        entry: The ``(group, sequence)`` entry the failure belongs to, when the
+            conversion had reached one. A file that failed before it named an entry
+            has none.
+    """
+
+    key: str
+    error: str
+    entry: Entry | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class ConversionOutcome:
     """What one ``convert_all_tracks`` call actually did.
 
@@ -1925,9 +1948,9 @@ class ConversionOutcome:
     converted: int
     """The entries whose tables the call wrote or found current. An entry that
     failed is not among them."""
-    failed: int
+    failures: tuple[ConversionFailure, ...] = ()
     """The raw files, merged sequences, and sequences of a file that holds
-    several, that failed."""
+    several, that failed, in the order of the raw index."""
     variants: tuple[str, ...] = ()
     """The tracks variants this call minted, sorted. One per converter and
     correction revision it reached, whether its tables were written or skipped
@@ -1938,9 +1961,14 @@ class ConversionOutcome:
     written."""
 
     @property
+    def failed(self) -> int:
+        """The count of *failures*."""
+        return len(self.failures)
+
+    @property
     def ok(self) -> bool:
         """Did every sequence the run attempted convert?"""
-        return self.failed == 0
+        return not self.failures
 
     @property
     def lost_everything(self) -> bool:
@@ -2186,7 +2214,7 @@ class LabelConversionOutcome:
         unchecked: The kept files whose source could not be compared with the
             one they were converted from, because the row names no source or
             either has no checksum.
-        failed_entries: The entries whose labels were not written, because a
+        failures: The entries whose labels were not written, because a
             converter of second-based events has no tracks for them in the
             variant it places labels on. A direct conversion writes them once
             their tracks exist. A pipeline resubmit runs the step only when some
@@ -2197,19 +2225,24 @@ class LabelConversionOutcome:
     variant: str
     written: int
     skipped: int
-    failed_entries: tuple[Entry, ...] = ()
+    failures: tuple[ConversionFailure, ...] = ()
     reconverted: int = 0
     unchecked: int = 0
 
     @property
+    def failed_entries(self) -> tuple[Entry, ...]:
+        """The entries of *failures*."""
+        return tuple(failure.entry for failure in self.failures if failure.entry)
+
+    @property
     def ok(self) -> bool:
         """Did every entry the call attempted convert?"""
-        return not self.failed_entries
+        return not self.failures
 
     @property
     def lost_everything(self) -> bool:
         """Did the call attempt entries, and write or keep none of them?"""
-        return bool(self.failed_entries) and self.written + self.skipped == 0
+        return bool(self.failures) and self.written + self.skipped == 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -11844,7 +11877,7 @@ class Dataset:
         # Sequences that raised, so the return value can say so. A refusal under
         # ``strict_schema`` never lands here: it propagates, because it is the
         # answer the caller asked for rather than a mishap to survive.
-        failures: list[str] = []
+        failures: list[ConversionFailure] = []
 
         # Every entry the raw sources name, filled as the conversions finish. What
         # is indexed but absent from this is an old spelling -- see
@@ -11870,7 +11903,7 @@ class Dataset:
         def report_lost(lost: EntryFailure) -> None:
             """Report a table that was gone when it was published, as a failure."""
             print(f"[WARN] {lost.error}", file=sys.stderr)
-            failures.append(lost.key)
+            failures.append(ConversionFailure(key=lost.key, error=str(lost.error)))
             unconverted.add(lost.key)
             if on_failure is not None:
                 lost.record(on_failure)
@@ -11893,13 +11926,23 @@ class Dataset:
                     f"{failure.key}: {failure.error}",
                     file=sys.stderr,
                 )
-                failures.append(failure.key)
+                failures.append(
+                    ConversionFailure(
+                        key=failure.key, error=str(failure.error), entry=entry
+                    )
+                )
                 unconverted.add(make_entry_key(*entry))
                 if on_failure is not None:
                     failure.record(on_failure)
             if result.failure is not None:
                 print(result.warning, file=sys.stderr)
-                failures.append(result.failure.key)
+                failures.append(
+                    ConversionFailure(
+                        key=result.failure.key,
+                        error=str(result.failure.error),
+                        entry=result.failed_entry,
+                    )
+                )
                 if result.failed_entry is not None:
                     unconverted.add(make_entry_key(*result.failed_entry))
                 if on_failure is not None:
@@ -11955,7 +11998,7 @@ class Dataset:
             converted=sum(
                 1 for entry in covered if make_entry_key(*entry) not in unconverted
             ),
-            failed=len(failures),
+            failures=tuple(failures),
             variants=tuple(sorted(minted)),
             current=sum(
                 1
@@ -11964,9 +12007,10 @@ class Dataset:
             ),
         )
         if failures and merging:
+            names = ", ".join(sorted(failure.key for failure in failures))
             print(
                 f"[convert-tracks] converted {outcome.converted} sequence(s); "
-                f"{outcome.failed} failed: {', '.join(sorted(failures))}",
+                f"{outcome.failed} failed: {names}",
                 file=sys.stderr,
             )
         return outcome
@@ -12451,7 +12495,7 @@ class Dataset:
         skipped = 0
         unchecked = 0
         changed: set[Entry] = set()
-        lost: list[Entry] = []
+        lost: list[ConversionFailure] = []
         # The files parsed this run by stored path, and those that held no entry.
         # A file with no entry leaves no row, so the variant records it.
         parsed: set[str] = set()
@@ -12529,8 +12573,15 @@ class Dataset:
                     and tracks.variant is not None
                     and not tracks.has_tracks(entry.group, entry.sequence)
                 ):
-                    lost.append((entry.group, entry.sequence))
-                    _report_missing_tracks(entry, tracks.variant, on_failure)
+                    error = _missing_tracks_error(entry, tracks.variant)
+                    lost.append(
+                        ConversionFailure(
+                            key=make_entry_key(entry.group, entry.sequence),
+                            error=str(error),
+                            entry=(entry.group, entry.sequence),
+                        )
+                    )
+                    _report_missing_tracks(entry, error, on_failure)
                     continue
                 converted.append((entry, out_path, src_path, source_md5))
             if progress is not None:
@@ -12604,7 +12655,7 @@ class Dataset:
                 variant=variant,
                 written=0,
                 skipped=0,
-                failed_entries=tuple(lost),
+                failures=tuple(lost),
             )
 
         registration: dict[str, JsonValue] = {
@@ -12655,7 +12706,7 @@ class Dataset:
             variant=variant,
             written=written,
             skipped=skipped,
-            failed_entries=tuple(lost),
+            failures=tuple(lost),
             reconverted=reconverted,
             unchecked=unchecked,
         )

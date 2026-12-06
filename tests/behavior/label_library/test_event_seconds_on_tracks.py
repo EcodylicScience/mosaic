@@ -30,6 +30,7 @@ from mosaic.core.pipeline.tracks_index import read_tracks_index
 
 from tests.helpers import (
     entry_error_lines,
+    failed_entries,
     latest_snapshot,
     add_tracks_table,
     invoke_json,
@@ -275,6 +276,29 @@ def test_the_cli_reports_a_lost_entry_as_partial(tmp_path: Path) -> None:
         1,
         1,
     )
+
+
+def test_the_cli_names_a_lost_entry_with_its_error(tmp_path: Path) -> None:
+    ds = _dataset(tmp_path, with_tracks=True)
+    _index_pickle(ds, tmp_path, _boris_observations(OBSERVATION, "other"))
+
+    payload = invoke_json(
+        [
+            "convert-labels",
+            "-m",
+            str(ds.manifest_path),
+            "--source-format",
+            "boris_pandas_pickle",
+            "--json",
+        ]
+    )
+
+    (failure,) = failed_entries(payload)
+    assert failure["key"] == "other__ant"
+    assert failure["entry"] == {"group": "", "sequence": "other__ant"}
+    error = str(failure["error"])
+    assert "has no tracks in the variant" in error
+    assert VARIANT in error
 
 
 def test_the_cli_takes_a_tracks_run_id(tmp_path: Path) -> None:

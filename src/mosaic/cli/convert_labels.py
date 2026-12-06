@@ -8,7 +8,13 @@ from typing import Annotated, cast
 import typer
 
 from mosaic.cli._context import load_dataset
-from mosaic.cli._io import emit_json, fail, load_json_arg, stdout_to_stderr
+from mosaic.cli._io import (
+    emit_json,
+    fail,
+    failure_json,
+    load_json_arg,
+    stdout_to_stderr,
+)
 
 
 def convert_labels_command(
@@ -78,7 +84,10 @@ def convert_labels_command(
                 "skipped": outcome.skipped,
                 "reconverted": outcome.reconverted,
                 "unchecked": outcome.unchecked,
-                "failed": len(outcome.failed_entries),
+                "failed": len(outcome.failures),
+                "failed_entries": [
+                    failure_json(failure) for failure in outcome.failures
+                ],
             }
         )
     else:

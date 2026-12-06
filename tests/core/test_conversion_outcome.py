@@ -167,7 +167,7 @@ def test_a_copy_reports_its_sources_enumerated_tables_current_and_writes_no_tabl
 
 
 def test_nothing_to_convert_is_not_a_loss() -> None:
-    outcome = ConversionOutcome(converted=0, failed=0)
+    outcome = ConversionOutcome(converted=0)
 
     assert outcome.ok
     assert not outcome.lost_everything

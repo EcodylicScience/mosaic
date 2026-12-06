@@ -230,7 +230,7 @@ from tests.helpers.conversion_memory import (
     one_large_child,
 )
 from tests.helpers.column_contract import assert_writes_declared_columns, mirrored_rows
-from tests.helpers.cli import invoke_json, invoke_ok
+from tests.helpers.cli import failed_entries, invoke_json, invoke_ok
 from tests.helpers.datasets import make_dataset
 from tests.helpers.feature_definitions import (
     APPLYING_NAME,
@@ -1208,6 +1208,7 @@ __all__ = [
     "listed_pids",
     "extract_entry_camera",
     "fail_calms21_sequence",
+    "failed_entries",
     "fake_tool_probe",
     "finish_media_variant",
     "image_mark",
