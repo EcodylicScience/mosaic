@@ -3,7 +3,7 @@
 
 # Ops
 
-30 ops are registered. An op is the unit `mosaic run --kind <kind>`
+31 ops are registered. An op is the unit `mosaic run --kind <kind>`
 executes: a tracker, a model training or inference run, a frame extraction, or
 a media operation. Features transform tables that already exist; ops are what
 produce them and what reaches outside the process.
@@ -281,6 +281,7 @@ Run SLEAP (infer + track) over scoped videos, bridging results into ``tracks/``.
 | `max_tracks` | `integer` \| `None` | `null` |  | The maximum number of tracks, sent as --max_tracks. sleap-nn enforces it only through local_queues candidates, so it requires that candidates_method. |
 | `max_instances` | `integer` \| `None` | `null` |  | The maximum number of instances to detect per frame. |
 | `peak_threshold` | `number` | `0.2` |  | The minimum confidence for a detected peak. |
+| `input_scale` | `number` \| `None` | `null` |  | The factor every frame is resized by before the model reads it, sent as --input_scale. Unset uses the scale each model was trained at. Lower is faster and less accurate. |
 | `analysis_range` | tuple of (`integer`, `integer`) \| `None` | `null` |  | The first and last frame to analyze. Unset, SLEAP analyzes the whole video. |
 | `sleap_extra_settings` | `object` \| `None` | `null` |  | Additional sleap-nn predict options, sent as --key value pairs. A boolean value becomes a bare --key flag when true and is omitted when false, and a None value is skipped. |
 | `batch_size` | `integer` | `4` |  | The inference batch size. |
@@ -653,6 +654,22 @@ Predict a trained model on the frames of one extraction run, per entry camera.
 
 ### train
 
+#### `export-sleap`
+
+Version `0.1` &middot; `mosaic.tracking.ops.export_sleap.ExportSleapOp` &middot; resource class `gpu`
+
+Store a SLEAP model, or a top-down pair, as one ONNX graph.
+
+| Parameter | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- |
+| `model` | list of `string` | _required_ |  | One train-sleap run to export, or the two runs of a top-down model: the centroid model, then the centered_instance model. An embedding model is refused, because sleap-nn exports a model that runs on its own. |
+| `peak_threshold` | `number` | `0.2` | >= `0.0`, <= `1.0` | The minimum confidence of a detected peak, baked into the graph and sent as --peak-threshold. Changing it means exporting again. |
+| `max_instances` | `integer` | `20` | >= `1` | The most instances the graph returns per frame, baked into the graph and sent as --max-instances. Inference with the export enforces this cap: a frame with more animals loses the extra instances, so export with the cap the animals need. 20 is sleap-nn's own default. |
+| `input_scale` | `number` \| `None` | `null` |  | The factor every frame is resized by inside the graph, sent as --input-scale. Unset keeps the scale each model was trained at. Accepted for one model: on a top-down pair it would rescale the instance crops too. Lower is faster and less accurate. |
+| `input_height` | `integer` | _required_ | >= `1` | The frame height the graph is traced at, sent as --input-height. It must be the height of the media the export runs on. [px] |
+| `input_width` | `integer` | _required_ | >= `1` | The frame width the graph is traced at, sent as --input-width. It must be the width of the media the export runs on. [px] |
+| `idle_timeout` | `number` | `1800` |  | How long sleap-nn export may go without output before it is killed. An export traces the graph and then checks it against PyTorch, which is slow on a large model. [s] |
+
 #### `train-litpose`
 
 Version `0.1` &middot; `mosaic.tracking.ops.train_litpose.TrainLitposeOp` &middot; resource class `gpu`
@@ -764,6 +781,8 @@ Train a SLEAP model, registering the directory it produces.
 | `learning_rate` | `number` \| `None` | `null` |  | The optimizer's learning rate. Unset, a pose head keeps sleap-nn's default and an embedding head takes the value that trained the four-mice embedding model, 1e-4. |
 | `ensure_grayscale` | `boolean` \| `None` | `null` |  | Whether the images are converted to one channel. Unset, a pose head keeps sleap-nn's default and an embedding head takes the value that trained the four-mice embedding model, false: color can tell animals apart. Set true for grayscale video. Refused true with pretrained_backbone on a pose head, which sleap-nn trains on RGB. |
 | `cache_images` | `boolean` \| `None` | `null` |  | Whether sleap-nn holds the decoded images in host memory, which is faster and costs about 17 GB for 2,880 RGB 1080p frames. Unset, a pose head keeps sleap-nn's default and an embedding head takes the value that trained the four-mice embedding model, false. |
+| `input_scale` | `number` \| `None` | `null` |  | The factor the images are resized by before training, which is the resolution the model trains at and the one inference reads back for each stage. Unset keeps sleap-nn's default of 1. A centroid model trained at a lower scale makes top-down inference faster. Written as data_config.preprocessing.scale, so it is refused in sleap_overrides. |
+| `filters` | `integer` \| `None` | `null` |  | The base width of a unet backbone, the number of filters of its first level; the other levels grow from it, and a smaller width is faster and less accurate. Unset keeps sleap-nn's default of 32. Refused with convnext and swint, whose width is backbone_size, and with base_model, whose width a fine-tune keeps. Written as model_config.backbone_config.unet.filters, so it is refused in sleap_overrides. |
 | `sleap_overrides` | `object` \| `None` | `null` |  | Hydra key=value overrides applied over the generated config, for anything sleap-nn exposes with no field here. A key the generated config does not carry is appended for you, so it needs no + prefix; a key written with an explicit + or ~ is passed through as written. A key set here wins over base_model and device where they would set the same key. The data-loader worker count is refused here: set num_workers, which leaves the run identity alone. An embedding run sizes its crops from the labels, and data_config.preprocessing.crop_size sets the size. sleap-nn raises trainer_config.train_steps_per_epoch to trainer_config.min_train_steps_per_epoch without a message. A shorter epoch sets both. |
 | `device` | `string` | `"auto"` |  | Which accelerator trains the model. auto leaves the choice to sleap-nn; cpu, gpu and mps each name a family; a comma-separated list of CUDA indices such as 0 or 0,1 names devices within the gpu family. A GPU index counts within the GPUs the run may use: under a queue worker pinned to one GPU, or a cluster allocation, 0 is the first GPU it was given. A GPU step of a local request is given one card, which 0 names, and another index is refused. |
 | `idle_timeout` | `number` | `1800` |  | How long the training subprocess may go without output before it is killed. A generous default, because an epoch on a large set is slow and a watchdog must not mistake slow for dead. [s] |

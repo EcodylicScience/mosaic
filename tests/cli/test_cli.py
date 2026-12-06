@@ -752,6 +752,7 @@ _REGISTERED_OP_KINDS: frozenset[str] = frozenset(
         "resample-tracks",
         "train-sleap",
         "train-litpose",
+        "export-sleap",
         "convert-tracks",
         "convert-labels",
         "predict-frames",

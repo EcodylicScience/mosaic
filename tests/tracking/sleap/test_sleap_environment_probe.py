@@ -10,6 +10,7 @@ from mosaic.tracking.sleap.probe import (
     SleapProbeResponse,
     probe_sleap,
     require_analysis_export,
+    require_onnx_export,
 )
 from mosaic.tracking.sleap.run import SLEAP_ENV, SleapNotFoundError
 from tests.helpers import install_fake_tool_python, write_stub_sleap_io
@@ -86,3 +87,131 @@ def test_a_missing_export_is_refused_with_the_install_that_provides_it() -> None
 
 def test_a_present_export_is_accepted() -> None:
     require_analysis_export(SleapProbeResponse(has_analysis_export=True))
+
+
+def _export_libraries(
+    directory: Path, *, onnx: bool = True, onnxruntime: bool = True
+) -> Path:
+    """Write stand-in ``onnx`` and ``onnxruntime`` packages, or ones that fail to import."""
+    for name, importable, body in (
+        ("onnx", onnx, "__version__ = '1.17.0'\n"),
+        (
+            "onnxruntime",
+            onnxruntime,
+            "__version__ = '1.20.0'\n"
+            "def get_available_providers():\n"
+            "    return ['CUDAExecutionProvider', 'CPUExecutionProvider']\n",
+        ),
+    ):
+        package = directory / name
+        package.mkdir(parents=True)
+        _ = (package / "__init__.py").write_text(
+            body if importable else f"raise ImportError('No module named {name}')\n",
+            encoding="utf-8",
+        )
+    return directory
+
+
+def test_the_export_libraries_are_reported_when_the_probe_asks_for_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    imports = _export_libraries(tmp_path / "stub")
+    _ = install_fake_tool_python(
+        monkeypatch, SLEAP_ENV, tmp_path / "bin", imports=imports
+    )
+
+    probe = probe_sleap(exported=True)
+
+    assert probe.onnx_version == "1.17.0"
+    assert probe.onnx_import_error == ""
+    assert probe.onnxruntime_version == "1.20.0"
+    assert probe.onnxruntime_providers == [
+        "CUDAExecutionProvider",
+        "CPUExecutionProvider",
+    ]
+    assert probe.onnxruntime_import_error == ""
+
+
+def test_the_export_libraries_are_not_imported_unless_the_probe_asks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    imports = _export_libraries(tmp_path / "stub", onnx=False, onnxruntime=False)
+    _ = install_fake_tool_python(
+        monkeypatch, SLEAP_ENV, tmp_path / "bin", imports=imports
+    )
+
+    probe = probe_sleap()
+
+    assert probe.onnx_version == probe.onnx_import_error == ""
+    assert probe.onnxruntime_version == probe.onnxruntime_import_error == ""
+    assert probe.onnxruntime_providers == []
+
+
+def test_a_library_that_does_not_import_is_reported_with_its_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    imports = _export_libraries(tmp_path / "stub", onnx=False)
+    _ = install_fake_tool_python(
+        monkeypatch, SLEAP_ENV, tmp_path / "bin", imports=imports
+    )
+
+    probe = probe_sleap(exported=True)
+
+    assert probe.onnx_version == ""
+    assert "ImportError: No module named onnx" in probe.onnx_import_error
+    assert probe.onnxruntime_version == "1.20.0"
+
+
+def test_a_probe_response_reads_the_export_fields_back() -> None:
+    probe = SleapProbeResponse.model_validate(
+        {
+            "onnx_version": "1.17.0",
+            "onnx_import_error": "",
+            "onnxruntime_version": "1.20.0",
+            "onnxruntime_providers": ["CPUExecutionProvider"],
+            "onnxruntime_import_error": "",
+        }
+    )
+
+    assert probe.onnx_version == "1.17.0"
+    assert probe.onnxruntime_providers == ["CPUExecutionProvider"]
+    assert SleapProbeResponse().onnxruntime_providers == []
+
+
+@pytest.mark.parametrize(
+    ("probe", "missing"),
+    [
+        (
+            SleapProbeResponse(
+                onnx_import_error="ModuleNotFoundError: No module named 'onnx'",
+                onnxruntime_version="1.20.0",
+            ),
+            "onnx",
+        ),
+        (
+            SleapProbeResponse(
+                onnx_version="1.17.0",
+                onnxruntime_import_error=(
+                    "ModuleNotFoundError: No module named 'onnxruntime'"
+                ),
+            ),
+            "onnxruntime",
+        ),
+    ],
+    ids=["onnx", "onnxruntime"],
+)
+def test_a_missing_export_library_is_refused_with_the_extra_that_provides_it(
+    probe: SleapProbeResponse, missing: str
+) -> None:
+    with pytest.raises(SleapNotFoundError) as caught:
+        require_onnx_export(probe)
+
+    message = str(caught.value)
+    assert f"No module named '{missing}'" in message
+    assert "sleap-nn[export]" in message
+
+
+def test_both_export_libraries_are_accepted() -> None:
+    require_onnx_export(
+        SleapProbeResponse(onnx_version="1.17.0", onnxruntime_version="1.20.0")
+    )

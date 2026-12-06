@@ -40,6 +40,12 @@ from mosaic.core.pipeline.file_digest import file_digest
 from mosaic.core.pipeline.models import model_index_path
 from mosaic.core.pipeline.op_identity import parse_op_run_id
 from mosaic.core.pipeline.ops import registered_op
+from mosaic.tracking.common.sleap_export_files import (
+    EXPORT_METADATA_FILENAME,
+    MOSAIC_EXPORT_FILENAME,
+    ONNX_MODEL_FILENAME,
+    SIDECAR_REMEDY,
+)
 from mosaic.tracking.registration import register_ops
 from mosaic.core.pipeline.tracks_identity import observed_models
 
@@ -61,6 +67,7 @@ __all__ = [
     "Role",
     "RoleSpec",
     "SLEAP_EMBEDDING_HEAD",
+    "SLEAP_TOPDOWN_EXPORT",
     "embedding_dim",
     "model_id_for_ref",
     "model_id_for_ref_set",
@@ -119,8 +126,11 @@ Arity = Literal["one", "ordered"]
 directories are passed in sequence and swapping them is a different model.
 """
 
-Role = Literal["weights", "config"]
-"""What a significant file *is*, so identity can name it without naming a path."""
+Role = Literal["weights", "config", "sidecar"]
+"""What a significant file *is*, so identity can name it without naming a path.
+
+``sidecar`` is a file that a mosaic op writes beside what a tool produced, such as
+the ``mosaic_export.json`` of an ONNX export."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -142,6 +152,8 @@ class RoleSpec:
         in_identity: Whether this role's digest reaches the identity payload.
             Separate from *required* because SLEAP's config is read, for
             ``model_type``, but deliberately not named.
+        remedy: What to do when a required file is absent, appended to the
+            error that names it.
     """
 
     role: Role
@@ -151,6 +163,7 @@ class RoleSpec:
     prefer: str = ""
     required: bool = True
     in_identity: bool = True
+    remedy: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -178,6 +191,12 @@ class ModelKindSpec:
             lists one entry per head, null but the head the model was trained
             with. A config that has the mapping is read from it alone. Empty for
             a kind whose config has no such mapping.
+        model_type_key: The keys from the config's root to a scalar that names
+            the model type. A config read this way gives that value when
+            *model_types* lists it and ``""`` otherwise, and its text is not
+            scanned: a SLEAP top-down export names ``topdown`` there, beside
+            checkpoint paths that name both of its heads. Empty for a kind whose
+            config has no such key.
         label: How the kind is named in an error a human reads.
     """
 
@@ -188,6 +207,7 @@ class ModelKindSpec:
     config_names: tuple[str, ...] = ()
     model_types: tuple[str, ...] = ()
     head_configs_path: tuple[str, ...] = ()
+    model_type_key: tuple[str, ...] = ()
     label: str = "model"
 
 
@@ -222,6 +242,32 @@ _LITPOSE_MODEL_TYPES: Final[tuple[str, ...]] = (
     "heatmap_mhcrnn",
     "regression",
     "heatmap",
+)
+
+SLEAP_TOPDOWN_EXPORT: Final = "topdown"
+"""The model type of an export of a top-down pair, which sleap-nn names itself."""
+
+_SLEAP_EXPORT_SPEC: Final = ModelKindSpec(
+    shape="directory",
+    arity="one",
+    # Weights first, so a directory with no graph reports that rather than a
+    # missing sidecar. The metadata and the sidecar are provenance: two copies of
+    # one graph are one model, whatever run or release wrote them.
+    roles=(
+        RoleSpec(role="weights", names=(ONNX_MODEL_FILENAME,)),
+        RoleSpec(role="config", names=(EXPORT_METADATA_FILENAME,), in_identity=False),
+        RoleSpec(
+            role="sidecar",
+            names=(MOSAIC_EXPORT_FILENAME,),
+            in_identity=False,
+            remedy=SIDECAR_REMEDY,
+        ),
+    ),
+    payload_prefix="sleap_export",
+    config_names=(EXPORT_METADATA_FILENAME,),
+    model_types=(SLEAP_TOPDOWN_EXPORT, *_SLEAP_HEADS),
+    model_type_key=("model_type",),
+    label="SLEAP export",
 )
 
 _SLEAP_SPEC: Final = ModelKindSpec(
@@ -263,6 +309,8 @@ MODEL_KINDS: Final[Mapping[str, ModelKindSpec]] = {
     # inheritance from a collision. Saying it here makes the intent checkable,
     # and keeps the fallback for kinds nobody has thought about yet.
     "train-sleap": _SLEAP_SPEC,
+    # What export-sleap writes: one ONNX graph of a model or of a top-down pair.
+    "export-sleap": _SLEAP_EXPORT_SPEC,
     "train-litpose": _LITPOSE_SPEC,
     # TREx's visual-identification weights. The file is ``identity_model.pth``
     # and the path TREx is handed is the extensionless stem beside it, so the
@@ -440,8 +488,10 @@ def _resolve_role(directory: Path, role: RoleSpec, spec: ModelKindSpec) -> Path 
     if not role.required:
         return None
     wanted = " / ".join(role.names) or role.glob
+    remedy = f". {role.remedy}" if role.remedy else ""
     raise FileNotFoundError(
-        f"No {spec.label} {role.role} ({wanted}) found in directory: {directory}"
+        f"No {spec.label} {role.role} ({wanted}) found in directory: "
+        f"{directory}{remedy}"
     )
 
 
@@ -506,6 +556,9 @@ def _read_model_type(directory: Path, spec: ModelKindSpec) -> str:
     whichever token came first in :data:`ModelKindSpec.model_types`, regardless
     of what was trained.
 
+    A kind that declares :attr:`ModelKindSpec.model_type_key` is read from that
+    key alone (:func:`_keyed_model_type`).
+
     A kind that declares :attr:`ModelKindSpec.head_configs_path` is read from
     that mapping wherever the config has one (:func:`_configured_head`). What the
     whole document selects is read otherwise, for every other kind and for a
@@ -524,6 +577,8 @@ def _read_model_type(directory: Path, spec: ModelKindSpec) -> str:
     if text is None:
         return ""
     document = _parsed_config(text)
+    if spec.model_type_key:
+        return _keyed_model_type(document, spec)
     configured = _configured_head(document, spec)
     if configured is not None:
         return configured
@@ -535,6 +590,22 @@ def _read_model_type(directory: Path, spec: ModelKindSpec) -> str:
     for token in spec.model_types:
         if token in text:
             return token
+    return ""
+
+
+def _keyed_model_type(document: object, spec: ModelKindSpec) -> str:
+    """The model type that *document* names at :attr:`ModelKindSpec.model_type_key`.
+
+    ``""`` when the key is absent, holds no string, or holds a token that *spec*
+    does not list. The text of the document is not read for any other token.
+    """
+    node = document
+    for key in spec.model_type_key:
+        if not is_str_mapping(node):
+            return ""
+        node = node.get(key)
+    if isinstance(node, str) and node in spec.model_types:
+        return node
     return ""
 
 

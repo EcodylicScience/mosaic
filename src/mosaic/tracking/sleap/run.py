@@ -446,6 +446,7 @@ def sleap_predict_argv(
     batch_size: int,
     max_instances: int | None,
     frames: str | None,
+    input_scale: float | None,
     device: str | None,
     extra_settings: Mapping[str, object] | None,
 ) -> list[str]:
@@ -474,6 +475,8 @@ def sleap_predict_argv(
         batch_size: The inference batch size.
         max_instances: ``-n``, sent when set.
         frames: ``--frames``, sent when set.
+        input_scale: ``--input_scale``, sent when set. It overrides the scale
+            every model was trained at.
         device: Translated by :func:`sleap_device_args`.
         extra_settings: Additional ``sleap-nn predict`` options, appended last.
 
@@ -501,6 +504,8 @@ def sleap_predict_argv(
         args.extend(["-n", str(max_instances)])
     if frames is not None:
         args.extend(["--frames", frames])
+    if input_scale is not None:
+        args.extend(["--input_scale", str(input_scale)])
     args.extend(["--integral_refinement", _INTEGRAL_REFINEMENT])
     args.extend(sleap_device_args(device))
     if tracker is not None:
@@ -522,6 +527,7 @@ def run_sleap_predict(
     peak_threshold: float = 0.2,
     batch_size: int = SLEAP_DEFAULT_BATCH_SIZE,
     frames: str | None = None,
+    input_scale: float | None = None,
     device: str | None = None,
     extra_settings: Mapping[str, object] | None = None,
     idle_timeout: float = 900,
@@ -556,6 +562,9 @@ def run_sleap_predict(
         batch_size: Inference batch size, which sets the detection batch and,
             with *save_embeddings*, the embedding crop batch.
         frames: Frame selection, e.g. ``"0-1000"``.
+        input_scale: The factor every frame is resized by before the model
+            reads it, passed as ``--input_scale``. ``None`` uses the scale each
+            model was trained at.
         device: Translated by :func:`sleap_device_args`.
         extra_settings: Additional ``sleap-nn predict`` options passed as
             ``--key value`` pairs.
@@ -597,6 +606,7 @@ def run_sleap_predict(
         batch_size=batch_size,
         max_instances=max_instances,
         frames=frames,
+        input_scale=input_scale,
         device=device,
         extra_settings=extra_settings,
     )

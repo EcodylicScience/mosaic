@@ -161,6 +161,10 @@ PARAMS_ONLY: dict[str, str] = {
         "a preparation names its tracker run, and its row records the "
         "predictions files it read"
     ),
+    "export-sleap": (
+        "an export names the identity of the models that its references resolve "
+        "to, and reads no data file"
+    ),
     "retire-recipes": (
         "a retirement names its approval, which lists the runs it removes, and "
         "reads no data file"

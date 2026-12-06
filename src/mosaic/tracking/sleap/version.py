@@ -33,6 +33,14 @@ selects SLEAP's artifact shape; the two names answer different questions, which
 is exactly what ``spec_for`` is written to keep apart.
 """
 
+EXPORT_SLEAP_KIND: Final = "export-sleap"
+"""The op kind that stores a SLEAP model as ONNX.
+
+Here for the reason :data:`TRAIN_SLEAP_KIND` is: the model references name it as
+the kind whose index a registered export resolves against, and they cannot import
+the op module.
+"""
+
 PREPARE_EMBEDDING_DATA_KIND: Final = "prepare-embedding-data"
 """The op kind that cuts embedding training labels from a sleap tracker run.
 
@@ -71,6 +79,16 @@ embedding model.
 The installed release is provenance and enters no identifier.
 """
 
+SLEAP_NN_BELOW: Final = "0.4.0"
+"""The first sleap-nn release that ``train-sleap`` and ``export-sleap`` refuse.
+
+0.4 changes training and export results without a switch: the single-device
+sample order, the warmup, the validation frames of a centroid model and the
+traced graph of an export. No document makes a 0.4 training reproduce a 0.3.5
+one, and an unchanged run id over a different model cannot be detected, so
+their identities cover the releases below this one.
+"""
+
 
 def require_sleap_nn_at_least(probe: SleapProbeResponse, minimum: str) -> None:
     """Refuse a sleap-nn release older than *minimum*.
@@ -94,5 +112,34 @@ def require_sleap_nn_at_least(probe: SleapProbeResponse, minimum: str) -> None:
         f"The SLEAP environment has sleap-nn {installed!r}, and this needs "
         f"{minimum} or later. Install a later release in the environment that "
         "MOSAIC_SLEAP_CONDA_ENV or MOSAIC_SLEAP_BIN names."
+    )
+    raise ValueError(message)
+
+
+def require_sleap_nn_below(probe: SleapProbeResponse, maximum: str) -> None:
+    """Refuse a sleap-nn release from *maximum* on.
+
+    Compares the leading release numbers, which read a pre-release as its
+    release: ``0.4.0a2`` is ``(0, 4, 0)`` and is refused under ``"0.4.0"``,
+    with its release and every later one.
+
+    Args:
+        probe: The probe of the SLEAP environment.
+        maximum: The first refused release, such as :data:`SLEAP_NN_BELOW`.
+
+    Raises:
+        ValueError: The installed release is *maximum* or later, or names no
+            release. The message names both versions.
+    """
+    installed = probe.sleap_nn_version
+    numbers = release_numbers(installed)
+    if numbers and numbers < release_numbers(maximum):
+        return
+    message = (
+        f"The SLEAP environment has sleap-nn {installed!r}, and this needs a "
+        f"release below {maximum}, a pre-release of {maximum} included: later "
+        "releases change training and export results without a switch. Point "
+        "MOSAIC_SLEAP_CONDA_ENV or MOSAIC_SLEAP_BIN at an environment with an "
+        f"earlier release, such as {SLEAP_NN_EMBEDDING_MIN}."
     )
     raise ValueError(message)

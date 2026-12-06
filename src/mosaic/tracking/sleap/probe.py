@@ -43,7 +43,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from mosaic.core.pipeline.subprocess_util import command_summary, run_supervised
 from mosaic.core.pipeline.toolenv import (
@@ -69,6 +69,7 @@ __all__ = [
     "require_analysis_export",
     "require_embedding_labels",
     "require_identity_labels",
+    "require_onnx_export",
     "require_sleap_nn",
 ]
 
@@ -86,16 +87,22 @@ SLEAP_IO_BOOTSTRAP: str = (
 )
 """How to turn an environment that cannot export into one that can."""
 
+SLEAP_EXPORT_BOOTSTRAP: str = (
+    "install the export extra of sleap-nn ('pip install \"sleap-nn[export]\"') "
+    "into the environment MOSAIC_SLEAP_CONDA_ENV / MOSAIC_SLEAP_BIN names."
+)
+"""How to turn an environment that cannot store a model as ONNX into one that can."""
+
 # Run by the SLEAP interpreter. Its only inputs are argv -- the labels file, or
-# an empty string for none, and where to write the answer -- so no path is ever
-# interpolated into this source. It reports and never refuses: an import that
-# fails and a labels file that will not load are both findings, written out for
-# mosaic to decide about.
+# an empty string for none, where to write the answer, and whether to look for
+# the export libraries -- so no path is ever interpolated into this source. It
+# reports and never refuses: an import that fails and a labels file that will not
+# load are both findings, written out for mosaic to decide about.
 _PROBE_SNIPPET: str = """
 import json
 import sys
 
-_labels_path, _out = sys.argv[1], sys.argv[2]
+_labels_path, _out, _exported = sys.argv[1], sys.argv[2], sys.argv[3] == "1"
 _found = {
     "has_sleap_nn": False,
     "sleap_nn_version": "",
@@ -106,6 +113,11 @@ _found = {
     "n_labeled_frames": 0,
     "n_tracks": 0,
     "labels_load_error": "",
+    "onnx_version": "",
+    "onnx_import_error": "",
+    "onnxruntime_version": "",
+    "onnxruntime_providers": [],
+    "onnxruntime_import_error": "",
 }
 
 try:
@@ -127,6 +139,23 @@ try:
         _found["analysis_export_error"] = "sleap_io has no save_analysis_h5"
 except Exception as exc:
     _found["analysis_export_error"] = f"{type(exc).__name__}: {exc}"
+
+if _exported:
+    try:
+        import onnx
+
+        _found["onnx_version"] = str(getattr(onnx, "__version__", "unknown"))
+    except Exception as exc:
+        _found["onnx_import_error"] = f"{type(exc).__name__}: {exc}"
+    try:
+        import onnxruntime
+
+        _found["onnxruntime_version"] = str(
+            getattr(onnxruntime, "__version__", "unknown")
+        )
+        _found["onnxruntime_providers"] = list(onnxruntime.get_available_providers())
+    except Exception as exc:
+        _found["onnxruntime_import_error"] = f"{type(exc).__name__}: {exc}"
 
 if _labels_path:
     try:
@@ -167,6 +196,16 @@ class SleapProbeResponse(BaseModel):
             carries identity, which is what the ``multi_class_`` heads need.
         labels_load_error: Why the labels would not load, empty when they did
             or when none was probed.
+        onnx_version: The installed ONNX version, empty when it did not import
+            or the probe was not asked for the export libraries.
+        onnx_import_error: Why ONNX did not import, empty when it did or was not
+            asked for.
+        onnxruntime_version: The installed ONNX Runtime version, empty as
+            *onnx_version* is.
+        onnxruntime_providers: The execution providers that ONNX Runtime
+            reports, in its order of preference.
+        onnxruntime_import_error: Why ONNX Runtime did not import, empty when
+            it did or was not asked for.
     """
 
     has_sleap_nn: bool = False
@@ -178,6 +217,11 @@ class SleapProbeResponse(BaseModel):
     n_labeled_frames: int = 0
     n_tracks: int = 0
     labels_load_error: str = ""
+    onnx_version: str = ""
+    onnx_import_error: str = ""
+    onnxruntime_version: str = ""
+    onnxruntime_providers: list[str] = Field(default_factory=list[str])
+    onnxruntime_import_error: str = ""
 
 
 def probe_sleap(
@@ -187,6 +231,7 @@ def probe_sleap(
     max_runtime: float | None = None,
     sleap_conda_env: str | None = None,
     sleap_bin: str | Path | None = None,
+    exported: bool = False,
     cancel_check: Callable[[], bool] | None = None,
 ) -> SleapProbeResponse:
     """What the located SLEAP environment holds, and what *labels_path* carries.
@@ -209,6 +254,9 @@ def probe_sleap(
         sleap_conda_env: Run in this conda env, overriding the environment.
         sleap_bin: A SLEAP console script naming the install, overriding the
             environment.
+        exported: Also report whether ONNX and ONNX Runtime import, which a run
+            that stores or runs an exported model needs. Off by default, because
+            the imports cost time that a run of checkpoints does not need.
         cancel_check: Polled while the subprocess runs.
 
     Returns:
@@ -231,6 +279,7 @@ def probe_sleap(
             _PROBE_SNIPPET,
             str(labels_path) if labels_path is not None else "",
             str(response_path),
+            "1" if exported else "0",
         ]
         logger.info("Running: %s", command_summary(cmd, SleapError.head))
         stdout, stderr, returncode = run_supervised(
@@ -279,6 +328,34 @@ def require_analysis_export(probe: SleapProbeResponse) -> None:
         "the SLEAP environment resolved, and sleap_io.save_analysis_h5 is not "
         f"available there ({reason}), so the analysis export of a tracker run "
         f"cannot be written. {SLEAP_IO_BOOTSTRAP}"
+    )
+
+
+def require_onnx_export(probe: SleapProbeResponse) -> None:
+    """Refuse an environment that cannot export a model to ONNX and check it.
+
+    sleap-nn writes the graph with ``onnx`` and compares it with the PyTorch
+    output through ``onnxruntime``, and skips that comparison with a warning when
+    ``onnxruntime`` is absent. A probe of the export libraries is the input.
+
+    Raises:
+        SleapNotFoundError: ``onnx`` or ``onnxruntime`` did not import. The
+            message names each missing module and the extra that installs it.
+    """
+    missing = [
+        f"{name} ({error})"
+        for name, version, error in (
+            ("onnx", probe.onnx_version, probe.onnx_import_error),
+            ("onnxruntime", probe.onnxruntime_version, probe.onnxruntime_import_error),
+        )
+        if not version
+    ]
+    if not missing:
+        return
+    raise SleapNotFoundError(
+        "the SLEAP environment resolved, and "
+        f"{' and '.join(missing)} cannot be imported there, so a model cannot be "
+        f"exported to ONNX and verified. {SLEAP_EXPORT_BOOTSTRAP}"
     )
 
 

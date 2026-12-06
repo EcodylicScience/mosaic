@@ -282,6 +282,7 @@ def test_sleap_leaves_this_shape(
         "analysis_range",
         "candidates_method",
         "features",
+        "input_scale",
         "max_instances",
         "max_tracks",
         "model",

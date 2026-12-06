@@ -19,7 +19,6 @@ What the capture settled, and what these hold:
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
@@ -255,10 +254,13 @@ def test_train_sleap_reports_the_epochs_its_trainer_prints(
     from mosaic.core.pipeline.ops import run_op
     from mosaic.runlog import reduce_run_log, run_log_dir
     from mosaic.tracking import register_ops
-    from mosaic.tracking.sleap import probe as probe_module
     from mosaic.tracking.sleap import training as training_module
 
-    from tests.helpers import make_dataset, write_sleap_model
+    from tests.helpers import (
+        install_sleap_probe_subprocess,
+        make_dataset,
+        write_sleap_model,
+    )
 
     register_ops()
     ds = make_dataset(tmp_path, save=False)
@@ -267,12 +269,7 @@ def test_train_sleap_reports_the_epochs_its_trainer_prints(
         _ = (tmp_path / "bin" / name).write_text("")
     monkeypatch.setenv("MOSAIC_SLEAP_BIN", str(tmp_path / "bin" / "sleap-nn"))
 
-    def probe(argv: Sequence[str], **kw: object) -> tuple[str, str, int]:
-        answer: dict[str, object] = {"has_sleap_nn": True, "n_tracks": 2}
-        _ = Path(argv[argv.index("-c") + 3]).write_text(json.dumps(answer))
-        return ("probed", "", 0)
-
-    monkeypatch.setattr(probe_module, "run_supervised", probe)
+    _ = install_sleap_probe_subprocess(monkeypatch)
 
     def train(
         argv: Sequence[str],

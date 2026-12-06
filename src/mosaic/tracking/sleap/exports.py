@@ -1,0 +1,228 @@
+"""A SLEAP model stored as ONNX, and the sidecar that says how it was made.
+
+``sleap-nn export`` traces a model into one ONNX graph that bakes in settings
+which an inference run would otherwise choose: the peak threshold, the instance
+cap and the input scale. sleap-nn 0.3.5 records none of them for a pose model, and
+not the frame size it traced at either, so ``export-sleap`` writes
+``mosaic_export.json`` beside ``export_metadata.json``
+(:class:`SleapExportSidecar`). A copy of the directory keeps it, and an inference
+run reads the traced size and the baked settings from it, for a registered export
+and for a bare one.
+
+:func:`run_sleap_export` is the one function that runs ``sleap-nn export``. Its
+argv comes from :func:`sleap_export_argv`.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+from pathlib import Path
+from typing import Final
+
+from pydantic import ValidationError
+
+from mosaic.core.strict_model import StrictModel, located
+from mosaic.tracking.common.sleap_export_files import (
+    EXPORT_METADATA_FILENAME,
+    MOSAIC_EXPORT_FILENAME,
+    ONNX_MODEL_FILENAME,
+    SIDECAR_REMEDY,
+)
+from mosaic.tracking.sleap.run import (
+    SLEAP_NN_SCRIPT,
+    run_sleap_script,
+    sleap_invocation,
+)
+from mosaic.core.pipeline.toolenv import missing_output_error
+
+__all__ = [
+    "EXPORT_DIRECTORY",
+    "SleapExportSidecar",
+    "read_export_sidecar",
+    "run_sleap_export",
+    "sleap_export_argv",
+    "write_export_sidecar",
+]
+
+EXPORT_DIRECTORY: Final = "export"
+"""The directory under a run root that sleap-nn exports into."""
+
+_SLEAP_EXPORT_SUBCOMMAND: Final = "export"
+_ONNX_FORMAT: Final = "onnx"
+
+
+class SleapExportSidecar(StrictModel):
+    """What an export was traced and baked with.
+
+    Provenance for a copy of the directory, and the input of an inference run:
+    the run refuses frames of another size than the graph was traced at.
+
+    Attributes:
+        input_height: The frame height the graph was traced at.
+        input_width: The frame width the graph was traced at.
+        input_scale: The input scale baked into the graph, ``None`` when the
+            graph keeps each model's trained scale.
+        peak_threshold: The peak threshold baked into the graph.
+        max_instances: The instance cap baked into the graph.
+        run_id: The ``export-sleap`` run that wrote the directory.
+        sleap_nn_version: The sleap-nn release that exported it.
+    """
+
+    input_height: int
+    input_width: int
+    input_scale: float | None
+    peak_threshold: float
+    max_instances: int
+    run_id: str
+    sleap_nn_version: str
+
+
+def write_export_sidecar(directory: Path, sidecar: SleapExportSidecar) -> Path:
+    """Write *sidecar* into the export *directory*, and return its path."""
+    path = directory / MOSAIC_EXPORT_FILENAME
+    _ = path.write_text(sidecar.model_dump_json(indent=2) + "\n", encoding="utf-8")
+    return path
+
+
+def read_export_sidecar(directory: Path) -> SleapExportSidecar:
+    """Read the sidecar of the export *directory*.
+
+    Raises:
+        FileNotFoundError: *directory* holds no ``mosaic_export.json``. The
+            message names ``export-sleap`` as the way to make an export that does.
+        ValueError: The file is not a sidecar. The message names the file and the
+            fields that are wrong.
+    """
+    path = directory / MOSAIC_EXPORT_FILENAME
+    if not path.is_file():
+        msg = (
+            f"The export directory {directory} holds no {MOSAIC_EXPORT_FILENAME}. "
+            f"{SIDECAR_REMEDY}"
+        )
+        raise FileNotFoundError(msg)
+    try:
+        return SleapExportSidecar.model_validate_json(path.read_text(encoding="utf-8"))
+    except ValidationError as exc:
+        msg = f"{path} is not an export-sleap sidecar: {located(exc)}"
+        raise ValueError(msg) from exc
+
+
+def sleap_export_argv(
+    model_paths: Sequence[Path],
+    export_dir: Path,
+    *,
+    peak_threshold: float,
+    max_instances: int,
+    input_height: int,
+    input_width: int,
+    input_scale: float | None,
+) -> list[str]:
+    """The ``sleap-nn`` argv that exports *model_paths* to ONNX in *export_dir*.
+
+    ``--verify`` stays at sleap-nn's default, on, so an export whose output
+    differs from PyTorch fails in sleap-nn. ``--device`` stays at its default
+    too: the graph holds no device.
+
+    Args:
+        model_paths: One model directory, or a top-down pair, centroid first.
+        export_dir: Where sleap-nn writes the graph and its metadata.
+        peak_threshold: Baked into the graph as the minimum peak confidence.
+        max_instances: Baked into the graph as the instance cap.
+        input_height: The frame height to trace at.
+        input_width: The frame width to trace at.
+        input_scale: Overrides the trained scale of every stage, or ``None`` to
+            keep each stage's own.
+
+    Returns:
+        The argv after the executable, starting with ``export``.
+    """
+    argv = [
+        _SLEAP_EXPORT_SUBCOMMAND,
+        *(str(path) for path in model_paths),
+        "-o",
+        str(export_dir),
+        "--format",
+        _ONNX_FORMAT,
+        "--peak-threshold",
+        str(peak_threshold),
+        "--max-instances",
+        str(max_instances),
+        "--input-height",
+        str(input_height),
+        "--input-width",
+        str(input_width),
+    ]
+    if input_scale is not None:
+        argv.extend(["--input-scale", str(input_scale)])
+    return argv
+
+
+def run_sleap_export(
+    model_paths: Sequence[Path],
+    export_dir: Path,
+    *,
+    peak_threshold: float,
+    max_instances: int,
+    input_height: int,
+    input_width: int,
+    input_scale: float | None,
+    idle_timeout: float,
+    max_runtime: float | None = None,
+    sleap_conda_env: str | None = None,
+    sleap_bin: Path | str | None = None,
+    cancel_check: Callable[[], bool] | None = None,
+    on_activity: Callable[[str], None] | None = None,
+) -> Path:
+    """Run ``sleap-nn export`` on *model_paths*, writing an ONNX model.
+
+    The one function that runs it. The argv comes from :func:`sleap_export_argv`.
+
+    Args:
+        model_paths: One model directory, or a top-down pair, centroid first.
+        export_dir: Where sleap-nn writes ``model.onnx`` and
+            ``export_metadata.json``.
+        peak_threshold: Baked into the graph as the minimum peak confidence.
+        max_instances: Baked into the graph as the instance cap.
+        input_height: The frame height to trace at.
+        input_width: The frame width to trace at.
+        input_scale: Overrides the trained scale of every stage, or ``None``.
+        idle_timeout: Kill the subprocess after this many seconds with no output.
+        max_runtime: Optional absolute wall-clock ceiling.
+        sleap_conda_env: Run SLEAP inside this conda env (overrides
+            ``MOSAIC_SLEAP_CONDA_ENV``).
+        sleap_bin: Path to a SLEAP console script (overrides
+            ``MOSAIC_SLEAP_BIN``).
+        cancel_check: Polled while sleap-nn runs.
+        on_activity: Called with each line of either output stream.
+
+    Returns:
+        *export_dir*.
+
+    Raises:
+        SleapNotFoundError: No SLEAP install could be located.
+        SleapError: sleap-nn exited non-zero.
+        FileNotFoundError: It exited cleanly and wrote no model or no metadata.
+    """
+    argv = sleap_export_argv(
+        model_paths,
+        export_dir,
+        peak_threshold=peak_threshold,
+        max_instances=max_instances,
+        input_height=input_height,
+        input_width=input_width,
+        input_scale=input_scale,
+    )
+    stdout, stderr = run_sleap_script(
+        sleap_invocation(
+            SLEAP_NN_SCRIPT, sleap_conda_env=sleap_conda_env, sleap_bin=sleap_bin
+        ),
+        argv,
+        idle_timeout=idle_timeout,
+        max_runtime=max_runtime,
+        cancel_check=cancel_check,
+        on_activity=on_activity,
+    )
+    for name in (ONNX_MODEL_FILENAME, EXPORT_METADATA_FILENAME):
+        if not (export_dir / name).is_file():
+            raise missing_output_error("SLEAP", export_dir / name, stdout, stderr)
+    return export_dir

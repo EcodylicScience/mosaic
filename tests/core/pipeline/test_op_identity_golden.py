@@ -256,6 +256,12 @@ OP_CASES: tuple[OpCase, ...] = (
             peak_threshold=0.3,
         ),
     ),
+    OpCase(
+        case_id="sleap/input-scale",
+        params=_op_params(
+            "sleap", model_paths=["models/sleap_bottomup"], input_scale=0.5
+        ),
+    ),
     # --- litpose --------------------------------------------------------------
     OpCase(
         case_id="litpose/single-model",
@@ -333,6 +339,32 @@ OP_CASES: tuple[OpCase, ...] = (
             seed=7,
             validation_fraction=0.2,
             sleap_overrides={"trainer_config.optimizer.lr": 0.0005},
+        ),
+    ),
+    OpCase(
+        case_id="train-sleap/input-scale",
+        params=_op_params(
+            "train-sleap",
+            labels="labels/session.slp",
+            head="centroid",
+            backbone="unet",
+            max_epochs=10,
+            seed=7,
+            validation_fraction=0.2,
+            input_scale=0.5,
+        ),
+    ),
+    OpCase(
+        case_id="train-sleap/filters",
+        params=_op_params(
+            "train-sleap",
+            labels="labels/session.slp",
+            head="centered_instance",
+            backbone="unet",
+            max_epochs=10,
+            seed=7,
+            validation_fraction=0.2,
+            filters=16,
         ),
     ),
     # --- convert --------------------------------------------------------------
@@ -760,6 +792,7 @@ def _sleap_run_id_settings(media: str = "") -> str:
         max_tracks=4,
         max_instances=4,
         peak_threshold=0.2,
+        input_scale=None,
         analysis_range=None,
         sleap_extra_settings=None,
         media=media,
@@ -788,6 +821,7 @@ def _sleap_run_id_settings_embedding() -> str:
         max_tracks=4,
         max_instances=4,
         peak_threshold=0.2,
+        input_scale=None,
         analysis_range=None,
         sleap_extra_settings={"link_tracklets": True},
     )
@@ -891,6 +925,29 @@ def _train_sleap_run_id() -> str:
         _op_params("train-sleap", labels="labels/session.slp", max_epochs=10),
         "deadbeefcafe",
         "",
+    )
+
+
+def _export_sleap_run_id(model: list[str], base: str, **values: object) -> str:
+    """The run id of an export of *model*, whose resolved identity is *base*.
+
+    *base* is a training run id for one registered model and the content digest
+    of the set for a top-down pair, the two values ``ExportSleapOp`` mints with.
+    The reference list is not part of the identity. The registered version
+    reaches the line through the visible segment, as ``_train_sleap_run_id``'s does.
+    """
+    return train_run_id(
+        "export-sleap",
+        OPS["export-sleap"].version,
+        _op_params(
+            "export-sleap",
+            model=model,
+            input_height=480,
+            input_width=640,
+            **values,
+        ),
+        "",
+        base,
     )
 
 
@@ -1415,6 +1472,17 @@ FUNCTION_CASES: dict[str, Callable[[], str]] = {
     "train-pose/run-id": _train_run_id,
     "train-pose/run-id-bare-base": _train_run_id_from_a_bare_path,
     "train-sleap/run-id": _train_sleap_run_id,
+    "export-sleap/single": lambda: _export_sleap_run_id(
+        ["train-sleap.0.3-aaaaaaaaaa"],
+        "train-sleap.0.3-aaaaaaaaaa",
+        input_scale=0.5,
+        max_instances=5,
+    ),
+    "export-sleap/pair": lambda: _export_sleap_run_id(
+        ["train-sleap.0.3-aaaaaaaaaa", "train-sleap.0.3-bbbbbbbbbb"],
+        "0123456789abcdef",
+        peak_threshold=0.3,
+    ),
     "infer-points/run-id": _infer_run_id,
     "convert-points/run-id": _convert_points_run_id,
     "prepare-training-data/run-id": _prepare_run_id,
@@ -1498,6 +1566,7 @@ def test_every_family_is_covered() -> None:
         "train-localizer",
         "train-sleap",
         "train-litpose",
+        "export-sleap",
         "convert-points",
         "prepare-training-data",
         "prepare-embedding-data",

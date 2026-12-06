@@ -30,6 +30,11 @@ _MINIMAL: dict[str, dict[str, object]] = {
     },
     "convert-tracks": {"source_format": "calms21_npy"},
     "export-joined": {},
+    "export-sleap": {
+        "model": ["train-sleap.0.3-aaaaaaaaaa"],
+        "input_height": 480,
+        "input_width": 640,
+    },
     "export-store": {},
     "extract-frames": {"n_frames": 1},
     "infer-localizer": {"model": "models/infer-localizer/run/best.pt"},
@@ -71,8 +76,20 @@ _MINIMAL: dict[str, dict[str, object]] = {
 }
 
 _RULE_REACHING: dict[str, dict[str, dict[str, object]]] = {
-    "sleap": {"max_tracks": {"max_tracks": 2, "candidates_method": "local_queues"}},
+    "export-sleap": {"input_scale_one_model": {"input_scale": 0.5}},
+    "sleap": {
+        "max_tracks": {"max_tracks": 2, "candidates_method": "local_queues"},
+        "input_scale_one_model": {"input_scale": 0.5},
+    },
     "ultralytics": {"tracker_overrides": {"tracker_overrides": {"track_buffer": 60}}},
+    "train-sleap": {
+        "filters_on_unet": {"filters": 16},
+        "scale_and_width_beside_overrides": {
+            "input_scale": 0.5,
+            "filters": 16,
+            "sleap_overrides": {"trainer_config.seed": 1},
+        },
+    },
     "train-pose": {"train_overrides": {"train_overrides": {"lr0": 0.01}}},
     "train-points": {"train_overrides": {"train_overrides": {"lr0": 0.01}}},
     "prepare-training-data": {

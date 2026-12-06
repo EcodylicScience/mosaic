@@ -99,6 +99,12 @@ _SLEAP_EXTRA_SETTINGS_DESCRIPTION = (
     "None value is skipped."
 )
 
+_INPUT_SCALE_DESCRIPTION = (
+    "The factor every frame is resized by before the model reads it, sent as "
+    "--input_scale. Unset uses the scale each model was trained at. Lower is "
+    "faster and less accurate."
+)
+
 _BATCH_SIZE_DESCRIPTION = "The inference batch size."
 
 _DEVICE_DESCRIPTION = (
@@ -106,6 +112,10 @@ _DEVICE_DESCRIPTION = (
     "or cuda:<index>. Unset and auto leave the choice to sleap-nn; a named "
     "device fails where it is absent."
 ) + DEVICE_INDEX_NOTE
+
+
+_TYPED_SETTINGS: Final = frozenset({"input_scale"})
+"""The ``sleap-nn predict`` options that a typed field of :class:`SleapParams` sets."""
 
 
 class SleapParams(TrackerOpParams, MediaInputParams):
@@ -149,6 +159,9 @@ class SleapParams(TrackerOpParams, MediaInputParams):
     max_tracks: Annotated[int | None, Declared(_MAX_TRACKS_DESCRIPTION)] = None
     max_instances: Annotated[int | None, Declared(_MAX_INSTANCES_DESCRIPTION)] = None
     peak_threshold: Annotated[float, Declared(_PEAK_THRESHOLD_DESCRIPTION)] = 0.2
+    input_scale: Annotated[
+        float | None, Field(gt=0), Declared(_INPUT_SCALE_DESCRIPTION)
+    ] = None
     analysis_range: Annotated[
         tuple[int, int] | None, Declared(_ANALYSIS_RANGE_DESCRIPTION)
     ] = None
@@ -185,6 +198,49 @@ class SleapParams(TrackerOpParams, MediaInputParams):
         """
         _ = sleap_device_args(value)
         return value
+
+    @field_validator("sleap_extra_settings", check_fields=False)
+    @classmethod
+    def _typed_settings_are_not_extra(
+        cls, value: dict[str, JsonValue] | None
+    ) -> dict[str, JsonValue] | None:
+        """Refuse a setting that has a typed field, naming the field.
+
+        Everything in ``sleap_extra_settings`` reaches the run identity, so the
+        same scale spelled there would name one run two ways.
+        """
+        shadowed = sorted(_TYPED_SETTINGS.intersection(value or {}))
+        if shadowed:
+            names = ", ".join(shadowed)
+            msg = (
+                f"sleap_extra_settings may not set {names}: set the typed field "
+                "of the same name instead."
+            )
+            raise ValueError(msg)
+        return value
+
+    @model_validator(mode="after")
+    def _input_scale_needs_one_model(self) -> Self:
+        """Refuse an input scale over more than one model.
+
+        ``--input_scale`` overrides the trained scale of every stage, so on a
+        top-down pair it rescales the instance crops too, and an embedding run
+        refuses it. A subclass without ``input_scale`` or ``model_paths``
+        returns without a verdict.
+        """
+        if not has_fields(self, "input_scale", "model_paths"):
+            return self
+        if self.input_scale is not None and len(self.model_paths) > 1:
+            msg = (
+                f"input_scale={self.input_scale} is accepted for one model, and "
+                f"model_paths names {len(self.model_paths)}: it would rescale "
+                "every stage of a top-down pair, the instance crops included, and "
+                "an embedding run does not honor it. Train the centroid model at "
+                "a lower scale with train-sleap's input_scale to make a top-down "
+                "model faster."
+            )
+            raise ValueError(msg)
+        return self
 
     @model_validator(mode="after")
     def _max_tracks_has_local_queues(self) -> Self:

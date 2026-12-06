@@ -9,7 +9,10 @@ analysis ``.h5``. A test runs the whole tracker protocol without a model. Its
 embedding run, and writes a ``.slp`` or, for an embedding run, reports
 ``No detections to embed``. Its ``readback``
 writes the ``.npz`` of an embedding run, one unit vector per frame.
-:func:`write_sleap_model` writes the model directory that a run names.
+:func:`write_sleap_model` writes the model directory that a run names. Its
+``export`` stands in for ``run_sleap_export``, and records the argv of the call
+and writes the directory that ``sleap-nn export`` writes, which
+:func:`write_sleap_export` also writes for a test of the export kind.
 :func:`record_slp_writes` stands in for the labels writer of a sleap
 preparation.
 
@@ -44,6 +47,15 @@ import yaml
 from pydantic import TypeAdapter
 
 from mosaic.core.annotations.model import AnnotationSet
+from mosaic.tracking.common.sleap_export_files import (
+    EXPORT_METADATA_FILENAME,
+    ONNX_MODEL_FILENAME,
+)
+from mosaic.tracking.sleap.exports import (
+    SleapExportSidecar,
+    sleap_export_argv,
+    write_export_sidecar,
+)
 from mosaic.tracking.sleap.frames import (
     SleapFrameReadback,
     SleapInstanceReadback,
@@ -85,19 +97,86 @@ class FakeSleap:
     dim: int = 128
     version: str = "0.3.5"
     has_analysis_export: bool = True
+    has_onnx: bool = True
+    has_onnxruntime: bool = True
     probed: int = 0
+    probed_for_export: list[bool] = field(default_factory=list[bool])
+    exported: list[Path] = field(default_factory=list[Path])
+    export_argv: list[list[str]] = field(default_factory=list[list[str]])
 
-    def probe(self, *_args: object, **_kwargs: object) -> SleapProbeResponse:
+    def probe(
+        self, *_args: object, exported: bool = False, **_kwargs: object
+    ) -> SleapProbeResponse:
         """Count the call, and report sleap-nn at :attr:`version`.
 
         The report holds the analysis export unless :attr:`has_analysis_export`
-        is false.
+        is false. A probe that asks for the export libraries, with *exported*,
+        also reports ONNX and ONNX Runtime, each unless :attr:`has_onnx` or
+        :attr:`has_onnxruntime` is false, in which case its import error is
+        reported instead.
         """
         self.probed += 1
-        return SleapProbeResponse(
+        self.probed_for_export.append(exported)
+        found = SleapProbeResponse(
             has_sleap_nn=True,
             sleap_nn_version=self.version,
             has_analysis_export=self.has_analysis_export,
+        )
+        if not exported:
+            return found
+        if self.has_onnx:
+            found.onnx_version = "1.17.0"
+        else:
+            found.onnx_import_error = "ModuleNotFoundError: No module named 'onnx'"
+        if self.has_onnxruntime:
+            found.onnxruntime_version = "1.20.0"
+            found.onnxruntime_providers = ["CPUExecutionProvider"]
+        else:
+            found.onnxruntime_import_error = (
+                "ModuleNotFoundError: No module named 'onnxruntime'"
+            )
+        return found
+
+    def export(
+        self,
+        model_paths: Sequence[Path],
+        export_dir: Path,
+        *,
+        peak_threshold: float,
+        max_instances: int,
+        input_height: int,
+        input_width: int,
+        input_scale: float | None,
+        **_kwargs: object,
+    ) -> Path:
+        """Record the call, and write the directory ``sleap-nn export`` writes.
+
+        The argv recorded in :attr:`export_argv` is the one
+        :func:`~mosaic.tracking.sleap.exports.sleap_export_argv` builds. The
+        directory holds ``model.onnx`` and an ``export_metadata.json`` whose
+        ``model_type`` is the head of a single model, or ``topdown`` for a pair,
+        as sleap-nn 0.3.5 writes it.
+        """
+        from mosaic.tracking.model_refs import resolve_model_set
+
+        models = [Path(model) for model in model_paths]
+        self.exported.append(Path(export_dir))
+        self.export_argv.append(
+            sleap_export_argv(
+                models,
+                Path(export_dir),
+                peak_threshold=peak_threshold,
+                max_instances=max_instances,
+                input_height=input_height,
+                input_width=input_width,
+                input_scale=input_scale,
+            )
+        )
+        heads = resolve_model_set(None, [str(model) for model in models], "sleap")
+        model_type = heads.model_types[0] if len(models) == 1 else "topdown"
+        named = b"+".join(model.name.encode() for model in models)
+        return write_sleap_export(
+            Path(export_dir), b"onnx of " + named, model_type=model_type
         )
 
     def predict(
@@ -173,19 +252,50 @@ def install_fake_sleap(
 ) -> FakeSleap:
     """Replace the tracker's SLEAP seams and the SLEAP probe with *fake*.
 
-    The seams are ``sleap-nn predict``, the analysis export and the readback
-    of tracked instances. Without *fake*, a new
+    The seams are ``sleap-nn predict``, ``sleap-nn export``, the analysis export
+    and the readback of tracked instances. Without *fake*, a new
     :class:`FakeSleap` is installed and returned.
     """
     import mosaic.tracking.sleap.dataset_runs as dataset_runs
+    import mosaic.tracking.sleap.exports as sleap_exports
     import mosaic.tracking.sleap.probe as sleap_probe
 
     installed = fake if fake is not None else FakeSleap()
     monkeypatch.setattr(sleap_probe, "probe_sleap", installed.probe)
+    monkeypatch.setattr(sleap_exports, "run_sleap_export", installed.export)
     monkeypatch.setattr(dataset_runs, "run_sleap_predict", installed.predict)
     monkeypatch.setattr(dataset_runs, "run_sleap_analysis_export", installed.convert)
     monkeypatch.setattr(dataset_runs, "read_back_embeddings", installed.readback)
     return installed
+
+
+def write_sleap_export(
+    directory: Path,
+    onnx: bytes = b"onnx",
+    *,
+    model_type: str = "centered_instance",
+    sidecar: SleapExportSidecar | None = None,
+) -> Path:
+    """Write an export directory at *directory*, and return it.
+
+    It holds ``model.onnx`` with *onnx*, whose digest is the export's identity, and
+    an ``export_metadata.json`` as sleap-nn 0.3.5 writes it: *model_type*, and
+    for ``topdown`` a ``crop_size`` and checkpoint paths that name both heads,
+    which a text scan would read as a head. With *sidecar*, it also holds the
+    ``mosaic_export.json`` that ``export-sleap`` writes.
+    """
+    directory.mkdir(parents=True, exist_ok=True)
+    _ = (directory / ONNX_MODEL_FILENAME).write_bytes(onnx)
+    metadata: dict[str, object] = {"model_type": model_type, "export_format": "onnx"}
+    if model_type == "topdown":
+        metadata["crop_size"] = [64, 64]
+        metadata["checkpoint_path"] = (
+            "centroid:/m/centroid/best.ckpt;centered_instance:/m/instance/best.ckpt"
+        )
+    _ = (directory / EXPORT_METADATA_FILENAME).write_text(json.dumps(metadata))
+    if sidecar is not None:
+        write_export_sidecar(directory, sidecar)
+    return directory
 
 
 _MERGED_HEADS: Final = (
@@ -535,6 +645,48 @@ def install_fake_sleap_frames(
     monkeypatch.setattr(sleap_frames, "run_sleap_predict", installed.predict)
     monkeypatch.setattr(sleap_frames, "read_sleap_predictions", installed.readback)
     return installed
+
+
+def install_sleap_probe_subprocess(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    has_sleap_nn: bool = True,
+    n_tracks: int = 2,
+    labels_load_error: str = "",
+    sleap_nn_version: str = "0.3.5",
+) -> list[list[str]]:
+    """Answer the SLEAP probe subprocess with the response it would write.
+
+    The probe is a real subprocess launch, so a test that reaches it without
+    this runs whatever stub ``MOSAIC_SLEAP_BIN`` names. Every response holds a
+    readable *sleap_nn_version* unless *has_sleap_nn* is false, because the
+    training ops refuse an environment whose release they cannot read.
+
+    Returns:
+        The argv of each probe launch, in order.
+    """
+    import mosaic.tracking.sleap.probe as probe_module
+
+    seen: list[list[str]] = []
+    found = {
+        "has_sleap_nn": has_sleap_nn,
+        "sleap_nn_version": sleap_nn_version if has_sleap_nn else "",
+        "sleap_nn_import_error": (
+            "" if has_sleap_nn else "ModuleNotFoundError: No module named 'sleap_nn'"
+        ),
+        "sleap_io_version": "0.9.2",
+        "n_labeled_frames": 12,
+        "n_tracks": n_tracks,
+        "labels_load_error": labels_load_error,
+    }
+
+    def run(argv: Sequence[str], **_kwargs: object) -> tuple[str, str, int]:
+        seen.append(list(argv))
+        _ = Path(argv[argv.index("-c") + 3]).write_text(json.dumps(found))
+        return ("probed", "", 0)
+
+    monkeypatch.setattr(probe_module, "run_supervised", run)
+    return seen
 
 
 @dataclass(frozen=True, slots=True)

@@ -223,6 +223,7 @@ def sleap_settings(params: SleapParams, *, model_id: str) -> dict[str, object]:
         "max_tracks": params.max_tracks if tracking else None,
         "max_instances": params.max_instances,
         "peak_threshold": params.peak_threshold,
+        "input_scale": params.input_scale,
         "analysis_range": (
             list(params.analysis_range) if params.analysis_range else None
         ),
@@ -921,6 +922,7 @@ def run_sleap(
                 peak_threshold=params.peak_threshold,
                 batch_size=params.batch_size,
                 frames=frames_arg,
+                input_scale=params.input_scale,
                 device=params.device,
                 extra_settings=params.sleap_extra_settings,
                 idle_timeout=idle,

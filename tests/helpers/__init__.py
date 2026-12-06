@@ -84,8 +84,9 @@ What lives where:
   frame adapter. ``ultralytics`` also writes the marked PNGs of a
   ``predict-images`` request. ``sleap`` also stands in for the SLEAP
   environment's probe, for the input writer, ``sleap-nn predict`` and the
-  readback of a SLEAP frame adapter, and for the labels writer of a sleap
-  preparation. It also writes the readback ``.npz`` of tracked instances and a
+  readback of a SLEAP frame adapter, for ``sleap-nn export``, and for the labels
+  writer of a sleap preparation. It also writes the readback ``.npz`` of tracked
+  instances, the directory of a SLEAP export, and a
   stand-in ``sleap_io`` package that a snippet's source runs against.
   ``litpose`` also stands in for the Lightning Pose interpreter that runs the
   version probe and the prediction snippet of a Lightning Pose frame adapter.
@@ -882,10 +883,12 @@ from tests.helpers.sleap import (
     StubSavedLabels,
     install_fake_sleap,
     install_fake_sleap_frames,
+    install_sleap_probe_subprocess,
     read_stub_labels,
     record_slp_writes,
     sleap_instance,
     write_appearance_readback,
+    write_sleap_export,
     write_sleap_model,
     write_sleap_model_set,
     write_stub_sleap_io,
@@ -1243,6 +1246,7 @@ __all__ = [
     "install_fake_predict_images",
     "install_fake_sleap",
     "install_fake_sleap_frames",
+    "install_sleap_probe_subprocess",
     "install_fake_tool_python",
     "install_fake_trex",
     "fit_lightning_action",
@@ -1491,6 +1495,7 @@ __all__ = [
     "write_slp",
     "converted_sleap_dataset",
     "add_counted_row",
+    "write_sleap_export",
     "write_sleap_model",
     "write_sleap_model_set",
     "write_stub_sleap_io",

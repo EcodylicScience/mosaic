@@ -24,6 +24,7 @@ REGISTERING_MODULES: Final = (
     "mosaic.tracking.ops.assign_arenas",
     "mosaic.tracking.ops.assign_identities",
     "mosaic.tracking.ops.convert",
+    "mosaic.tracking.ops.export_sleap",
     "mosaic.tracking.ops.infer",
     "mosaic.tracking.ops.litpose",
     "mosaic.tracking.ops.predict_frames",

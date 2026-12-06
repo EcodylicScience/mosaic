@@ -18,7 +18,7 @@ import csv
 import dataclasses
 import shutil
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, ClassVar, Final, Self
+from typing import TYPE_CHECKING, Annotated, ClassVar, Final, Self, override
 
 from pydantic import Field, field_validator, model_validator
 
@@ -85,20 +85,25 @@ from mosaic.tracking.sleap.training import (
     SleapHead,
     SleapOptimizer,
     SleapTrainConfig,
+    SLEAP_FILTERS_KEY,
+    SLEAP_SCALE_KEY,
     SleapTrainSettings,
     effective_train_config,
     effective_train_settings,
     embedding_settings,
     loader_worker_keys_in,
+    overridden_keys,
     sleap_device_overrides,
     sleap_loader_overrides,
     sleap_train_config,
 )
 from mosaic.tracking.sleap.version import (
     PREPARE_EMBEDDING_DATA_KIND,
+    SLEAP_NN_BELOW,
     SLEAP_NN_EMBEDDING_MIN,
     TRAIN_SLEAP_KIND,
     require_sleap_nn_at_least,
+    require_sleap_nn_below,
 )
 
 if TYPE_CHECKING:
@@ -198,6 +203,23 @@ _ENSURE_GRAYSCALE_DESCRIPTION = (
 _CACHE_IMAGES_DESCRIPTION = (
     "Whether sleap-nn holds the decoded images in host memory, which is faster "
     "and costs about 17 GB for 2,880 RGB 1080p frames." + _UNSET_NOTE + ", false."
+)
+
+_INPUT_SCALE_DESCRIPTION = (
+    "The factor the images are resized by before training, which is the "
+    "resolution the model trains at and the one inference reads back for each "
+    "stage. Unset keeps sleap-nn's default of 1. A centroid model trained at a "
+    "lower scale makes top-down inference faster. Written as "
+    "data_config.preprocessing.scale, so it is refused in sleap_overrides."
+)
+
+_FILTERS_DESCRIPTION = (
+    "The base width of a unet backbone, the number of filters of its first "
+    "level; the other levels grow from it, and a smaller width is faster and "
+    "less accurate. Unset keeps sleap-nn's default of 32. Refused with convnext "
+    "and swint, whose width is backbone_size, and with base_model, whose width "
+    "a fine-tune keeps. Written as model_config.backbone_config.unet.filters, "
+    "so it is refused in sleap_overrides."
 )
 
 _VALIDATION_FRACTION_DESCRIPTION = (
@@ -623,6 +645,12 @@ class TrainSleapParams(Params):
         bool | None, Declared(_ENSURE_GRAYSCALE_DESCRIPTION)
     ] = None
     cache_images: Annotated[bool | None, Declared(_CACHE_IMAGES_DESCRIPTION)] = None
+    input_scale: Annotated[
+        float | None, Field(gt=0, examples=[0.5]), Declared(_INPUT_SCALE_DESCRIPTION)
+    ] = None
+    filters: Annotated[
+        int | None, Field(ge=1, examples=[16, 32]), Declared(_FILTERS_DESCRIPTION)
+    ] = None
     sleap_overrides: Annotated[
         dict[str, JsonValue] | None, Declared(_SLEAP_OVERRIDES_DESCRIPTION)
     ] = None
@@ -658,7 +686,19 @@ class TrainSleapParams(Params):
             learning_rate=self.learning_rate,
             ensure_grayscale=self.ensure_grayscale,
             cache_images=self.cache_images,
+            input_scale=self.input_scale,
+            filters=self.filters,
         )
+
+    @override
+    def identity_dump(self) -> dict[str, object]:
+        """The fields that define the trained model, less an unset scale and width.
+
+        ``input_scale`` and ``filters`` entered after ``train-sleap.0.3``
+        shipped. A run that leaves them unset trains the model it always did, so
+        the two stay out of the dump at ``None`` and every existing run id holds.
+        """
+        return self.drop_at_default(super().identity_dump(), ("input_scale", "filters"))
 
     @model_validator(mode="after")
     def _settings_are_buildable(self) -> Self:
@@ -671,6 +711,51 @@ class TrainSleapParams(Params):
         if not has_fields(self, "head", "backbone", *settings):
             return self
         _ = effective_train_settings(self.head, self.backbone, self.train_settings())
+        return self
+
+    @model_validator(mode="after")
+    def _filters_keep_the_width_of_a_base_model(self) -> Self:
+        """Refuse a width over a base model, whose weights fix the width.
+
+        A fine-tune loads the base's backbone and head tensors with
+        ``strict=False``, which skips missing keys and still raises on a tensor
+        of another shape, so a width other than the base's fails at the first
+        layer. A subclass without ``filters`` or ``base_model`` returns without
+        a verdict.
+        """
+        if not has_fields(self, "filters", "base_model"):
+            return self
+        if self.filters is not None and self.base_model:
+            msg = (
+                f"filters={self.filters} cannot be set with base_model "
+                f"{self.base_model!r}: a fine-tune keeps the width of its base's "
+                "weights, and another width fails to load them. Unset filters, "
+                "or train without base_model."
+            )
+            raise ValueError(msg)
+        return self
+
+    @model_validator(mode="after")
+    def _written_keys_are_not_overridden(self) -> Self:
+        """Refuse a ``sleap_overrides`` key that a set field already writes.
+
+        One key with two values is ambiguous. A subclass without
+        ``sleap_overrides`` or the field returns without a verdict for it.
+        """
+        for name, key in (
+            ("input_scale", SLEAP_SCALE_KEY),
+            ("filters", SLEAP_FILTERS_KEY),
+        ):
+            if not has_fields(self, name, "sleap_overrides"):
+                continue
+            if getattr(self, name) is None:
+                continue
+            if overridden_keys(self.sleap_overrides or {}, (key,)):
+                msg = (
+                    f"sleap_overrides sets {key}, which {name}={getattr(self, name)} "
+                    f"writes. Set it through {name} alone."
+                )
+                raise ValueError(msg)
         return self
 
     # A consumer that sets the device itself narrows the field out of the model it
@@ -845,6 +930,7 @@ class TrainSleapOp(Op[TrainSleapParams]):
             cancel_check=ctx.cancel_token.is_cancelled,
         )
         require_sleap_nn(probe)
+        require_sleap_nn_below(probe, SLEAP_NN_BELOW)
         require_identity_labels(probe, params.head, files.train[0])
         if settings is not None:
             require_sleap_nn_at_least(probe, SLEAP_NN_EMBEDDING_MIN)

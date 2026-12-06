@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pandas as pd
 import pytest
+from pydantic import ValidationError
 
 import mosaic.tracking.sleap.dataset_runs as dataset_runs
 from mosaic.core.dataset import Dataset
@@ -481,3 +482,94 @@ def test_a_lone_centroid_model_publishes_a_one_keypoint_table(
         dataset_runs.sleap_index_path(ds), dtype=str, keep_default_na=False
     )
     assert list(index["model_type"]) == ["centroid"]
+
+
+# --- input_scale ---------------------------------------------------------------
+
+
+def test_input_scale_enters_the_run_id_and_unset_is_a_distinct_term() -> None:
+    from mosaic.tracking.sleap.dataset_runs import sleap_run_id, sleap_settings
+
+    def run_id(**fields: object) -> str:
+        params = SleapParams.model_validate({"model_paths": ["m"], **fields})
+        return sleap_run_id(sleap_settings(params, model_id="0123456789abcdef"))
+
+    assert (
+        sleap_settings(SleapParams(model_paths=["m"]), model_id="x")["input_scale"]
+        is None
+    )
+    assert run_id(input_scale=0.5) != run_id()
+    assert run_id(input_scale=0.5) != run_id(input_scale=0.25)
+    assert run_id(input_scale=0.5) == run_id(input_scale=0.5)
+
+
+@pytest.mark.parametrize("value", [0, 0.0, -0.5])
+def test_input_scale_must_be_positive(value: float) -> None:
+    with pytest.raises(ValidationError, match="input_scale"):
+        _ = SleapParams(model_paths=["m"], input_scale=value)
+
+
+@pytest.mark.parametrize(
+    "model_paths",
+    [["centroid", "instance"], ["detect", "other", "embedding"]],
+    ids=["top-down-pair", "embedding-set"],
+)
+def test_input_scale_with_more_than_one_model_is_refused_naming_the_training_field(
+    model_paths: list[str],
+) -> None:
+    """``--input_scale`` overrides every stage, the instance crops included."""
+    with pytest.raises(ValidationError) as caught:
+        _ = SleapParams(model_paths=model_paths, input_scale=0.5)
+
+    message = str(caught.value)
+    assert "input_scale" in message
+    assert "one model" in message
+    assert "train-sleap" in message
+    assert "centroid" in message
+
+
+def test_input_scale_with_one_model_is_accepted() -> None:
+    assert SleapParams(model_paths=["m"], input_scale=0.5).input_scale == 0.5
+    assert SleapParams(model_paths=["a", "b"]).input_scale is None
+
+
+def test_input_scale_in_the_extra_settings_is_refused_naming_the_field() -> None:
+    with pytest.raises(ValidationError) as caught:
+        _ = SleapParams(model_paths=["m"], sleap_extra_settings={"input_scale": 0.5})
+
+    message = str(caught.value)
+    assert "sleap_extra_settings" in message
+    assert "input_scale" in message
+    assert "typed" in message
+
+
+def test_other_extra_settings_are_still_accepted() -> None:
+    params = SleapParams(model_paths=["m"], sleap_extra_settings={"queue_maxsize": 8})
+
+    assert params.sleap_extra_settings == {"queue_maxsize": 8}
+
+
+def test_a_run_sends_its_input_scale_to_sleap_nn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = install_fake_sleap(monkeypatch)
+    ds = stub_media_dataset(tmp_path, ["vid1"])
+    models = write_sleap_model_set(tmp_path, "bottomup")
+
+    _ = dataset_runs.run_sleap(ds, SleapParams(model_paths=models, input_scale=0.5))
+
+    (settings,) = fake.track_settings
+    assert settings["input_scale"] == 0.5
+
+
+def test_a_run_without_an_input_scale_sends_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = install_fake_sleap(monkeypatch)
+    ds = stub_media_dataset(tmp_path, ["vid1"])
+    models = write_sleap_model_set(tmp_path, "bottomup")
+
+    _ = dataset_runs.run_sleap(ds, SleapParams(model_paths=models))
+
+    (settings,) = fake.track_settings
+    assert settings["input_scale"] is None

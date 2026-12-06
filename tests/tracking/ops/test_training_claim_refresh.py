@@ -44,7 +44,12 @@ from mosaic.core.pipeline.ops import run_op
 from mosaic.core.pipeline.progress import TrainingProgressCallback
 from mosaic.tracking import register_ops
 
-from tests.helpers import make_dataset, write_litpose_model, write_sleap_model
+from tests.helpers import (
+    install_sleap_probe_subprocess,
+    make_dataset,
+    write_litpose_model,
+    write_sleap_model,
+)
 
 register_ops()
 
@@ -147,30 +152,6 @@ def _point_at(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *tools: str) -> N
         _ = (tmp_path / "bin" / name).write_text("")
 
 
-def _fake_sleap_probe(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Answer the preflight probe without launching anything.
-
-    ``train-sleap`` probes its environment before it claims the root, so a suite
-    that leaves this out runs the empty stub :func:`_point_at` wrote.
-    """
-    import json
-
-    from mosaic.tracking.sleap import probe as probe_module
-
-    def run(argv: Sequence[str], **kw: object) -> tuple[str, str, int]:
-        answer: dict[str, object] = {
-            "has_sleap_nn": True,
-            "sleap_nn_version": "0.3.1",
-            "sleap_io_version": "0.9.2",
-            "n_labeled_frames": 12,
-            "n_tracks": 2,
-        }
-        _ = Path(argv[argv.index("-c") + 3]).write_text(json.dumps(answer))
-        return ("probed", "", 0)
-
-    monkeypatch.setattr(probe_module, "run_supervised", run)
-
-
 def _run_sleap(
     ds: Dataset,
     tmp_path: Path,
@@ -187,7 +168,7 @@ def _run_sleap(
 
     _point_at(tmp_path, monkeypatch, "sleap-nn")
     monkeypatch.setenv("MOSAIC_SLEAP_BIN", str(tmp_path / "bin" / "sleap-nn"))
-    _fake_sleap_probe(monkeypatch)
+    _ = install_sleap_probe_subprocess(monkeypatch)
 
     def run(
         argv: Sequence[str],

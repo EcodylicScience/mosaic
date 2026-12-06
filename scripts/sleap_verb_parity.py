@@ -1250,6 +1250,7 @@ def run_case(
             batch_size=SLEAP_DEFAULT_BATCH_SIZE,
             max_instances=None,
             frames=frames,
+            input_scale=None,
             device=device,
             extra_settings=None,
         )

@@ -13,12 +13,15 @@ by the frozen corpus in ``test_op_identity_golden.py``.
 
 from __future__ import annotations
 
+import json
+import shutil
 from pathlib import Path
 
 import pytest
 
 from mosaic.core.dataset import Dataset
 from mosaic.core.manifest import DatasetLink
+from mosaic.core.pipeline._utils import hash_params
 from mosaic.core.pipeline.file_digest import file_digest
 from mosaic.core.pipeline.models import model_run_root
 from mosaic.tracking.model_refs import (
@@ -30,10 +33,13 @@ from mosaic.tracking.model_refs import (
     spec_for,
 )
 
+from mosaic.tracking.sleap.exports import SleapExportSidecar
+
 from tests.helpers import (
     make_dataset,
     register_trained_model,
     write_litpose_model,
+    write_sleap_export,
     write_sleap_model,
 )
 
@@ -469,3 +475,137 @@ def test_an_unregistered_kind_is_a_single_weights_file(tmp_path: Path) -> None:
     assert resolved.significant_files == (weights,)
     assert resolved.digest == file_digest(weights), "the plain file digest, unwrapped"
     assert "train-pose" not in MODEL_KINDS, "no spec needed for the common case"
+
+
+# --- a SLEAP export ---------------------------------------------------------
+
+
+def _sidecar(run_id: str) -> SleapExportSidecar:
+    return SleapExportSidecar(
+        input_height=480,
+        input_width=640,
+        input_scale=None,
+        peak_threshold=0.2,
+        max_instances=20,
+        run_id=run_id,
+        sleap_nn_version="0.3.5",
+    )
+
+
+def test_an_export_directory_resolves_to_its_three_files(tmp_path: Path) -> None:
+    export = write_sleap_export(
+        tmp_path / "export", sidecar=_sidecar("export-sleap.0.1-aaaaaaaaaa")
+    )
+
+    resolved = resolve_model_set(None, [str(export)], "export-sleap")
+
+    assert resolved.path == export
+    assert [path.name for path in resolved.significant_files] == [
+        "model.onnx",
+        "export_metadata.json",
+        "mosaic_export.json",
+    ]
+
+
+def test_a_pairs_model_type_is_read_from_its_key_and_not_scanned(
+    tmp_path: Path,
+) -> None:
+    """The metadata of a pair names both heads in its checkpoint paths."""
+    export = write_sleap_export(
+        tmp_path / "export", model_type="topdown", sidecar=_sidecar("a-run")
+    )
+    metadata = (export / "export_metadata.json").read_text()
+    assert "centered_instance" in metadata and "centroid" in metadata
+
+    assert (
+        resolve_model_set(None, [str(export)], "export-sleap").model_type == "topdown"
+    )
+
+
+def test_a_single_models_export_reads_as_its_head(tmp_path: Path) -> None:
+    export = write_sleap_export(
+        tmp_path / "export", model_type="bottomup", sidecar=_sidecar("a-run")
+    )
+
+    assert (
+        resolve_model_set(None, [str(export)], "export-sleap").model_type == "bottomup"
+    )
+
+
+def test_a_model_type_the_kind_does_not_list_reads_as_none(tmp_path: Path) -> None:
+    """The key decides alone: a value outside the kind's types is not looked for in the text."""
+    export = write_sleap_export(tmp_path / "export", sidecar=_sidecar("a-run"))
+    _ = (export / "export_metadata.json").write_text(
+        json.dumps(
+            {
+                "model_type": "multi_class_topdown_combined",
+                "checkpoint_path": "centroid",
+            }
+        )
+    )
+
+    assert resolve_model_set(None, [str(export)], "export-sleap").model_type == ""
+
+
+def test_a_bare_export_is_named_by_the_digest_of_its_model(tmp_path: Path) -> None:
+    ds = make_dataset(tmp_path / "ds", save=False)
+    export = write_sleap_export(tmp_path / "export", sidecar=_sidecar("a-run"))
+
+    resolved = resolve_model(ds, str(export), "export-sleap")
+
+    assert resolved.run_id == "", "a path names no run"
+    assert resolved.model_id == hash_params(
+        {"sleap_export_weights": file_digest(export / "model.onnx")}
+    )
+
+
+def test_two_copies_of_one_graph_with_different_sidecars_are_one_model(
+    tmp_path: Path,
+) -> None:
+    """The sidecar's run id and release are provenance, so they name no model."""
+    ds = make_dataset(tmp_path / "ds", save=False)
+    first = write_sleap_export(
+        tmp_path / "first",
+        b"one graph",
+        sidecar=_sidecar("export-sleap.0.1-aaaaaaaaaa"),
+    )
+    second = write_sleap_export(
+        tmp_path / "second",
+        b"one graph",
+        sidecar=_sidecar("export-sleap.0.1-bbbbbbbbbb"),
+    )
+    other = write_sleap_export(
+        tmp_path / "other",
+        b"another graph",
+        sidecar=_sidecar("export-sleap.0.1-aaaaaaaaaa"),
+    )
+
+    ids = [
+        resolve_model(ds, str(path), "export-sleap").model_id
+        for path in (first, second, other)
+    ]
+
+    assert ids[0] == ids[1]
+    assert ids[0] != ids[2]
+
+
+def test_a_copy_of_an_export_directory_keeps_its_identity(tmp_path: Path) -> None:
+    ds = make_dataset(tmp_path / "ds", save=False)
+    export = write_sleap_export(tmp_path / "export", sidecar=_sidecar("a-run"))
+    copy = tmp_path / "copy"
+    _ = shutil.copytree(export, copy)
+
+    assert (
+        resolve_model(ds, str(copy), "export-sleap").model_id
+        == resolve_model(ds, str(export), "export-sleap").model_id
+    )
+
+
+def test_an_export_without_its_sidecar_is_refused_naming_the_op(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(tmp_path / "ds", save=False)
+    export = write_sleap_export(tmp_path / "export")
+
+    with pytest.raises(FileNotFoundError, match=r"mosaic_export\.json.*export-sleap"):
+        _ = resolve_model(ds, str(export), "export-sleap")

@@ -41,7 +41,6 @@ from mosaic.tracking.ops.train_sleap import (
     embedding_objective,
     fingerprint_sleap_labels,
 )
-from mosaic.tracking.sleap import probe as probe_module
 from mosaic.tracking.sleap.probe import (
     SleapProbeResponse,
     require_embedding_labels,
@@ -74,6 +73,7 @@ from mosaic.tracking.sleap.version import PREPARE_EMBEDDING_DATA_KIND
 
 from tests.helpers import (
     dotted_values,
+    install_sleap_probe_subprocess,
     make_dataset,
     pretrained_folder,
     read_string_golden,
@@ -127,46 +127,15 @@ def _point_at_sleap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("MOSAIC_SLEAP_BIN", str(tmp_path / "bin" / "sleap-convert"))
 
 
-def _fake_probe(
-    monkeypatch: pytest.MonkeyPatch,
-    *,
-    has_sleap_nn: bool = True,
-    n_tracks: int = 2,
-    labels_load_error: str = "",
-    sleap_nn_version: str = "0.3.5",
-) -> list[list[str]]:
-    """Stand in for the probe subprocess, writing the answer it would have."""
-    seen: list[list[str]] = []
-    found = {
-        "has_sleap_nn": has_sleap_nn,
-        "sleap_nn_version": sleap_nn_version if has_sleap_nn else "",
-        "sleap_nn_import_error": (
-            "" if has_sleap_nn else "ModuleNotFoundError: No module named 'sleap_nn'"
-        ),
-        "sleap_io_version": "0.9.2",
-        "n_labeled_frames": 12,
-        "n_tracks": n_tracks,
-        "labels_load_error": labels_load_error,
-    }
-
-    def run(argv: Sequence[str], **kw: object) -> tuple[str, str, int]:
-        seen.append(list(argv))
-        _ = Path(argv[argv.index("-c") + 3]).write_text(json.dumps(found))
-        return ("probed", "", 0)
-
-    monkeypatch.setattr(probe_module, "run_supervised", run)
-    return seen
-
-
 @pytest.fixture(autouse=True)
 def _an_environment_that_can_train(monkeypatch: pytest.MonkeyPatch) -> None:
     """Every test here runs against a SLEAP install that holds sleap-nn.
 
     The probe is a real subprocess launch, so without a default every op test
     would try to run the empty stub ``_point_at_sleap`` writes. A test about
-    what the probe found re-patches with ``_fake_probe``.
+    what the probe found re-patches with ``install_sleap_probe_subprocess``.
     """
-    _ = _fake_probe(monkeypatch)
+    _ = install_sleap_probe_subprocess(monkeypatch)
 
 
 # --- the config -------------------------------------------------------------
@@ -794,6 +763,16 @@ def test_an_unset_embedding_setting_can_be_turned_off() -> None:
             SleapTrainSettings(cache_images=True),
             {"data_config.data_pipeline_fw": "torch_dataset_cache_img_memory"},
         ),
+        (
+            "unet",
+            SleapTrainSettings(input_scale=0.5),
+            {"data_config.preprocessing.scale": 0.5},
+        ),
+        (
+            "unet",
+            SleapTrainSettings(filters=16),
+            {"model_config.backbone_config.unet.filters": 16},
+        ),
     ],
     ids=[
         "batch_size",
@@ -806,6 +785,8 @@ def test_an_unset_embedding_setting_can_be_turned_off() -> None:
         "learning_rate",
         "ensure_grayscale",
         "cache_images",
+        "input_scale",
+        "filters",
     ],
 )
 def test_a_pose_head_writes_each_setting_it_is_given(
@@ -908,6 +889,140 @@ def test_an_out_of_range_setting_is_refused_at_submit(
 def test_a_settings_combination_is_refused_by_the_document_builder() -> None:
     with pytest.raises(ValueError, match="stem_stride"):
         _ = _settings_document("centroid", "unet", SleapTrainSettings(stem_stride=2))
+
+
+@pytest.mark.parametrize("head", ["centroid", "embedding"])
+def test_an_unset_resolution_and_width_write_no_key(head: SleapHead) -> None:
+    values = _settings_document(head, "unet", SleapTrainSettings())
+
+    assert "data_config.preprocessing.scale" not in values
+    assert "model_config.backbone_config.unet.filters" not in values
+
+
+def test_an_embedding_document_writes_the_resolution_and_width_it_is_given() -> None:
+    values = _settings_document(
+        "embedding", "unet", SleapTrainSettings(input_scale=0.5, filters=16)
+    )
+
+    assert values["data_config.preprocessing.scale"] == 0.5
+    assert values["model_config.backbone_config.unet.filters"] == 16
+
+
+@pytest.mark.parametrize("backbone", ["convnext", "swint"])
+def test_filters_with_a_hierarchical_backbone_is_refused_naming_backbone_size(
+    backbone: SleapBackbone,
+) -> None:
+    with pytest.raises(
+        ValidationError, match=f"filters.*not to {backbone}.*backbone_size"
+    ):
+        _ = TrainSleapParams.model_validate(
+            {"labels": "labels.slp", "backbone": backbone, "filters": 16}
+        )
+    with pytest.raises(ValueError, match="backbone_size"):
+        _ = _settings_document("centroid", backbone, SleapTrainSettings(filters=16))
+
+
+def test_filters_with_a_base_model_is_refused_naming_the_base_width() -> None:
+    """A fine-tune loads the base's tensors, and a width other than its own fails."""
+    with pytest.raises(ValidationError, match=r"filters.*base_model.*width"):
+        _ = TrainSleapParams.model_validate(
+            {
+                "labels": "labels.slp",
+                "base_model": "train-sleap.0.3-0123456789",
+                "filters": 16,
+            }
+        )
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "key"),
+    [
+        ("input_scale", 0.5, "data_config.preprocessing.scale"),
+        ("filters", 16, "model_config.backbone_config.unet.filters"),
+    ],
+)
+@pytest.mark.parametrize("form", ["", "+", "++", "~"])
+def test_an_override_of_a_key_a_set_field_writes_is_refused_naming_the_field(
+    field: str, value: object, key: str, form: str
+) -> None:
+    with pytest.raises(ValidationError, match=f"sleap_overrides.*{key}.*{field}"):
+        _ = TrainSleapParams.model_validate(
+            {
+                "labels": "labels.slp",
+                field: value,
+                "sleap_overrides": {f"{form}{key}": 1},
+            }
+        )
+
+
+@pytest.mark.parametrize(
+    ("overrides", "unset_field"),
+    [
+        ({"data_config.preprocessing.scale": 0.25}, "input_scale"),
+        ({"model_config.backbone_config.unet.filters": 24}, "filters"),
+    ],
+)
+def test_an_override_of_a_key_whose_field_is_unset_is_accepted(
+    overrides: dict[str, JsonValue], unset_field: str
+) -> None:
+    params = TrainSleapParams.model_validate(
+        {"labels": "labels.slp", "sleap_overrides": overrides}
+    )
+
+    assert getattr(params, unset_field) is None
+    assert params.sleap_overrides == overrides
+
+
+@pytest.mark.parametrize(
+    "fields", [{"input_scale": 0.0}, {"input_scale": -1.0}, {"filters": 0}]
+)
+def test_a_non_positive_resolution_or_width_is_refused_at_submit(
+    fields: dict[str, object],
+) -> None:
+    with pytest.raises(ValidationError, match=next(iter(fields))):
+        _ = TrainSleapParams.model_validate({"labels": "labels.slp", **fields})
+
+
+def test_resolution_and_width_enter_the_run_id_only_when_set(tmp_path: Path) -> None:
+    ds = make_dataset(tmp_path / "ds", save=False)
+    labels = tmp_path / "labels.slp"
+    _ = labels.write_bytes(b"slp")
+    op = TrainSleapOp()
+
+    def run_id(**fields: object) -> str:
+        params = TrainSleapParams.model_validate({"labels": str(labels), **fields})
+        return op.plan_identity(ds, params, ds.resolve_scope(None)).run_id
+
+    assert run_id(input_scale=0.5) != run_id()
+    assert run_id(input_scale=0.5) != run_id(input_scale=0.25)
+    assert run_id(filters=16) != run_id()
+    assert run_id(filters=16) != run_id(filters=24)
+    assert run_id(input_scale=0.5, filters=16) != run_id(filters=16)
+
+
+def test_a_run_that_sets_neither_keeps_the_run_id_it_had_before_the_fields() -> None:
+    """``train-sleap.0.3-b5a7f6e429`` was minted before the two fields existed."""
+    params = TrainSleapParams.model_validate(
+        {"labels": "labels/session.slp", "max_epochs": 10, "batch_size": 8}
+    )
+
+    dumped = params.identity_dump()
+    assert "input_scale" not in dumped
+    assert "filters" not in dumped
+    assert (
+        train_run_id("train-sleap", "0.3", params, "fingerprint", "base")
+        == "train-sleap.0.3-b5a7f6e429"
+    )
+
+
+def test_a_run_writes_its_resolution_and_width_into_the_document(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    argv = _run_and_capture(tmp_path, monkeypatch, {"input_scale": 0.5, "filters": 16})
+
+    values = dotted_values(_written_config(argv))
+    assert values["data_config.preprocessing.scale"] == 0.5
+    assert values["model_config.backbone_config.unet.filters"] == 16
 
 
 def test_an_embedding_run_writes_the_measured_settings(
@@ -1075,7 +1190,7 @@ def test_an_older_sleap_nn_is_refused_for_an_embedding_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     ds, labels, seen = _embedding_setup(tmp_path, monkeypatch)
-    _ = _fake_probe(monkeypatch, sleap_nn_version="0.3.4")
+    _ = install_sleap_probe_subprocess(monkeypatch, sleap_nn_version="0.3.4")
     _assert_refused(
         ds, _embedding_params(labels), seen, r"'0\.3\.4'.*0\.3\.5", by_plan=False
     )
@@ -1085,9 +1200,31 @@ def test_a_pose_run_takes_no_release_floor(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     ds, labels, seen = _labels_and_fake_trainer(tmp_path, monkeypatch)
-    _ = _fake_probe(monkeypatch, sleap_nn_version="0.3.1")
+    _ = install_sleap_probe_subprocess(monkeypatch, sleap_nn_version="0.3.1")
     _ = run_op(ds, "train-sleap", {"labels": str(labels), "max_epochs": 1})
     assert len(seen) == 1
+
+
+@pytest.mark.parametrize("version", ["0.4.0", "0.4.0a2", "0.4.0rc1", "0.5.0"])
+def test_sleap_nn_0_4_is_refused_before_the_root_is_claimed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, version: str
+) -> None:
+    ds, labels, seen = _labels_and_fake_trainer(tmp_path, monkeypatch)
+    _ = install_sleap_probe_subprocess(monkeypatch, sleap_nn_version=version)
+    params: dict[str, object] = {"labels": str(labels), "max_epochs": 1}
+
+    _assert_refused(ds, params, seen, rf"'{version}'.*0\.4\.0", by_plan=False)
+
+
+def test_an_embedding_run_is_refused_on_sleap_nn_0_4_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds, labels, seen = _embedding_setup(tmp_path, monkeypatch)
+    _ = install_sleap_probe_subprocess(monkeypatch, sleap_nn_version="0.4.0a2")
+
+    _assert_refused(
+        ds, _embedding_params(labels), seen, r"'0\.4\.0a2'.*0\.4\.0", by_plan=False
+    )
 
 
 def test_global_id_without_the_declaration_is_refused(
@@ -1249,7 +1386,7 @@ def test_aug_view_trains_on_labels_without_tracks(
 ) -> None:
     """Two views of one crop need neither track names nor a second track."""
     ds, _, seen = _embedding_setup(tmp_path, monkeypatch)
-    _ = _fake_probe(monkeypatch, n_tracks=0)
+    _ = install_sleap_probe_subprocess(monkeypatch, n_tracks=0)
     labels = _labels_with_validation(tmp_path)
     overrides: dict[str, JsonValue] = {f"{_OBJECTIVE}.positives.scope": "aug_view"}
     _ = run_op(ds, "train-sleap", _embedding_params(str(labels), overrides))
@@ -1260,7 +1397,7 @@ def test_one_track_is_refused_for_a_contrastive_scope(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     ds, labels, seen = _embedding_setup(tmp_path, monkeypatch)
-    _ = _fake_probe(monkeypatch, n_tracks=1)
+    _ = install_sleap_probe_subprocess(monkeypatch, n_tracks=1)
     _assert_refused(ds, _embedding_params(labels), seen, "1 track", by_plan=False)
 
 
@@ -1419,7 +1556,7 @@ def test_a_finished_run_records_the_sleap_nn_version(
 ) -> None:
     """Provenance in ``training.json``, which no identifier reads."""
     ds, labels, _ = _labels_and_fake_trainer(tmp_path, monkeypatch)
-    _ = _fake_probe(monkeypatch, sleap_nn_version="0.3.7")
+    _ = install_sleap_probe_subprocess(monkeypatch, sleap_nn_version="0.3.7")
 
     run_id = run_op(ds, "train-sleap", {"labels": str(labels), "max_epochs": 1})
 
@@ -2357,7 +2494,7 @@ def test_an_identity_head_with_no_tracks_never_reaches_the_trainer(
     never going to start.
     """
     ds, labels, seen = _labels_and_fake_trainer(tmp_path, monkeypatch)
-    _ = _fake_probe(monkeypatch, n_tracks=0)
+    _ = install_sleap_probe_subprocess(monkeypatch, n_tracks=0)
 
     with pytest.raises(ValueError, match="carries a track"):
         _ = run_op(
@@ -2379,7 +2516,7 @@ def test_an_identity_head_with_tracked_labels_trains(
 ) -> None:
     """The mirror, so the refusal is not simply refusing everything."""
     ds, labels, seen = _labels_and_fake_trainer(tmp_path, monkeypatch)
-    _ = _fake_probe(monkeypatch, n_tracks=4)
+    _ = install_sleap_probe_subprocess(monkeypatch, n_tracks=4)
 
     _ = run_op(
         ds,
@@ -2394,7 +2531,7 @@ def test_a_finished_run_pays_for_no_probe(
 ) -> None:
     """Probed after the reuse gate, so a cache hit costs no cold import."""
     ds, labels, _ = _labels_and_fake_trainer(tmp_path, monkeypatch)
-    probed = _fake_probe(monkeypatch)
+    probed = install_sleap_probe_subprocess(monkeypatch)
     params = {"labels": str(labels), "max_epochs": 1}
 
     first = run_op(ds, "train-sleap", dict(params))
@@ -2409,7 +2546,7 @@ def test_the_probe_is_handed_the_labels_it_reports_on(
 ) -> None:
     """Both questions are answered from one launch, so both need the file."""
     ds, labels, _ = _labels_and_fake_trainer(tmp_path, monkeypatch)
-    probed = _fake_probe(monkeypatch)
+    probed = install_sleap_probe_subprocess(monkeypatch)
 
     _ = run_op(ds, "train-sleap", {"labels": str(labels), "max_epochs": 1})
     assert str(labels) in probed[0]
@@ -2594,7 +2731,7 @@ def test_the_probe_is_handed_the_first_training_shard(
     ds = make_dataset(tmp_path / "ds", save=False)
     _point_at_sleap(tmp_path, monkeypatch)
     _ = _fake_trainer(monkeypatch)
-    probed = _fake_probe(monkeypatch)
+    probed = install_sleap_probe_subprocess(monkeypatch)
     labels, train, _ = _shard_directory(tmp_path)
 
     _ = run_op(ds, "train-sleap", {"labels": str(labels), "max_epochs": 1})

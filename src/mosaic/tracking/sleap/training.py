@@ -32,7 +32,7 @@ from __future__ import annotations
 import copy
 import logging
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, Literal, NotRequired, TypedDict, get_args
@@ -58,8 +58,10 @@ __all__ = [
     "DEFAULT_EMBEDDING_OBJECTIVE",
     "IMAGENET_CHECKPOINTS",
     "PREPARED_EMBEDDING_OBJECTIVE",
+    "SLEAP_FILTERS_KEY",
     "SLEAP_LOADER_WORKER_KEYS",
     "SLEAP_NN_EXECUTABLE",
+    "SLEAP_SCALE_KEY",
     "EmbeddingObjective",
     "EmbeddingPositiveScope",
     "EmbeddingSettings",
@@ -73,6 +75,7 @@ __all__ = [
     "effective_train_settings",
     "embedding_settings",
     "loader_worker_keys_in",
+    "overridden_keys",
     "sleap_device_overrides",
     "sleap_loader_overrides",
     "sleap_train_config",
@@ -245,6 +248,9 @@ class SleapTrainSettings:
         learning_rate: ``trainer_config.optimizer.lr``.
         ensure_grayscale: ``data_config.preprocessing.ensure_grayscale``.
         cache_images: Whether sleap-nn caches the decoded images in memory.
+        input_scale: ``data_config.preprocessing.scale``, the resolution the
+            model trains at and ``predict`` reads back per stage.
+        filters: The UNet's base width, ``unet.filters``.
     """
 
     batch_size: int | None = None
@@ -256,6 +262,8 @@ class SleapTrainSettings:
     learning_rate: float | None = None
     ensure_grayscale: bool | None = None
     cache_images: bool | None = None
+    input_scale: float | None = None
+    filters: int | None = None
 
 
 _UNSET_TRAIN_SETTINGS: Final = SleapTrainSettings()
@@ -293,12 +301,19 @@ def effective_train_settings(
         ValueError: A combination sleap-nn refuses, or one whose value sleap-nn
             replaces: ``backbone_size``, ``pretrained_backbone`` true or
             ``stem_stride`` with ``unet``, ``backbone_size`` ``large`` with
-            ``swint``, a convnext or swint ``max_stride`` other than 16 times
-            the stem stride, or ``ensure_grayscale`` with ``pretrained_backbone``
+            ``swint``, ``filters`` with convnext or swint, whose width is
+            ``backbone_size``, a convnext or swint ``max_stride`` other than 16
+            times the stem stride, or ``ensure_grayscale`` with ``pretrained_backbone``
             on a pose head, which sleap-nn trains on RGB. The message names the
             fields.
     """
     hierarchical = _hierarchical(backbone)
+    if hierarchical is not None and settings.filters is not None:
+        msg = (
+            f"filters applies to a unet backbone, not to {hierarchical}. Its "
+            "width is set by backbone_size."
+        )
+        raise ValueError(msg)
     if hierarchical is None:
         for name, refused in (
             ("backbone_size", settings.backbone_size is not None),
@@ -344,6 +359,8 @@ def effective_train_settings(
             learning_rate=_or(settings.learning_rate, _EMBEDDING_LEARNING_RATE),
             ensure_grayscale=_or(settings.ensure_grayscale, False),
             cache_images=_or(settings.cache_images, False),
+            input_scale=settings.input_scale,
+            filters=settings.filters,
         )
     if hierarchical is not None:
         _refuse_hierarchical_settings(hierarchical, settings)
@@ -385,6 +402,8 @@ def _backbone_block(
             block["pre_trained_weights"] = _IMAGENET_WEIGHTS[hierarchical][size].enum
         if settings.stem_stride is not None:
             block["stem_patch_stride"] = settings.stem_stride
+    if settings.filters is not None:
+        block["filters"] = settings.filters
     if settings.max_stride is not None:
         block["max_stride"] = settings.max_stride
         if head == "embedding":
@@ -510,6 +529,8 @@ two animals apart. The values are a starting point that no comparison chose.
 class _PreprocessingConfig(TypedDict):
     ensure_rgb: bool
     ensure_grayscale: bool
+    # Written when its setting is set.
+    scale: NotRequired[float]
 
 
 class _IdentityConfig(TypedDict):
@@ -652,6 +673,8 @@ def sleap_train_config(
             "ensure_grayscale": _or(effective.ensure_grayscale, False),
         },
     }
+    if effective.input_scale is not None:
+        data_config["preprocessing"]["scale"] = effective.input_scale
     if effective.cache_images is not None:
         data_config["data_pipeline_fw"] = (
             _CACHED_PIPELINE if effective.cache_images else _STREAMED_PIPELINE
@@ -1195,17 +1218,33 @@ def sleap_loader_overrides(num_workers: int | None) -> dict[str, JsonValue]:
     return {key: num_workers for key in SLEAP_LOADER_WORKER_KEYS}
 
 
+def overridden_keys(
+    overrides: Mapping[str, JsonValue], keys: Collection[str]
+) -> list[str]:
+    """The keys of *overrides* that name one of *keys*, however spelled.
+
+    Each key is compared with its Hydra prefix removed. :func:`_hydra_assignment`
+    passes a ``+``, ``++`` or ``~`` spelling through as written, so a bare
+    comparison would miss ``+trainer_config.train_data_loader.num_workers``.
+    """
+    return sorted(key for key in overrides if _hydra_key(key)[1] in keys)
+
+
 def loader_worker_keys_in(overrides: Mapping[str, JsonValue]) -> list[str]:
     """The keys of *overrides* that set a loader worker count, however spelled.
 
-    Each key is compared with its Hydra prefix removed. :func:`_hydra_assignment`
-    passes a ``+``, ``++`` or ``~`` spelling through as written, so without this
+    Without the prefix handling of :func:`overridden_keys`,
     ``+trainer_config.train_data_loader.num_workers`` would still reach the
     worker count through a hashed parameter.
     """
-    return sorted(
-        key for key in overrides if _hydra_key(key)[1] in SLEAP_LOADER_WORKER_KEYS
-    )
+    return overridden_keys(overrides, SLEAP_LOADER_WORKER_KEYS)
+
+
+SLEAP_SCALE_KEY: Final = "data_config.preprocessing.scale"
+"""Where ``input_scale`` is written, the resolution the model trains at."""
+
+SLEAP_FILTERS_KEY: Final = "model_config.backbone_config.unet.filters"
+"""Where ``filters`` is written, the UNet's base width."""
 
 
 _TRAIN_CONSUMER: Final = "train-sleap"

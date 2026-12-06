@@ -18,7 +18,6 @@ it costs nothing. What these hold, for SLEAP, Lightning Pose and YOLO alike:
 
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
@@ -36,6 +35,7 @@ from mosaic.tracking.ops.train_sleap import TrainSleapParams
 
 from tests.helpers import (
     FakeTrainer,
+    install_sleap_probe_subprocess,
     make_dataset,
     write_data_yaml,
     write_litpose_model,
@@ -126,7 +126,6 @@ class _Sleap:
     """sleap-nn, faked at the two subprocess seams, counting what it trains."""
 
     def __init__(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        from mosaic.tracking.sleap import probe as probe_module
         from mosaic.tracking.sleap import training as training_module
 
         self.argv: list[list[str]] = []
@@ -134,15 +133,10 @@ class _Sleap:
         for name in ("sleap-nn", "python"):
             _ = (tmp_path / "bin" / name).write_text("")
         monkeypatch.setenv("MOSAIC_SLEAP_BIN", str(tmp_path / "bin" / "sleap-nn"))
-        monkeypatch.setattr(probe_module, "run_supervised", self._probe)
+        _ = install_sleap_probe_subprocess(monkeypatch)
         monkeypatch.setattr(training_module, "run_supervised", self._train)
         self.labels = tmp_path / "session.slp"
         _ = self.labels.write_bytes(b"slp")
-
-    def _probe(self, argv: Sequence[str], **kw: object) -> tuple[str, str, int]:
-        answer: dict[str, object] = {"has_sleap_nn": True, "n_tracks": 2}
-        _ = Path(argv[argv.index("-c") + 3]).write_text(json.dumps(answer))
-        return ("probed", "", 0)
 
     def _train(self, argv: Sequence[str], **kw: object) -> tuple[str, str, int]:
         self.argv.append(list(argv))

@@ -113,6 +113,7 @@ def _pose(
     batch_size: int = 4,
     max_instances: int | None = None,
     frames: str | None = None,
+    input_scale: float | None = None,
     device: str | None = None,
     extra_settings: Mapping[str, object] | None = None,
 ) -> list[str]:
@@ -127,6 +128,7 @@ def _pose(
         batch_size=batch_size,
         max_instances=max_instances,
         frames=frames,
+        input_scale=input_scale,
         device=device,
         extra_settings=extra_settings,
     )
@@ -140,6 +142,7 @@ def _run_pose(
     batch_size: int = 4,
     max_instances: int | None = None,
     frames: str | None = None,
+    input_scale: float | None = None,
     device: str | None = None,
     extra_settings: Mapping[str, object] | None = None,
 ) -> None:
@@ -152,6 +155,7 @@ def _run_pose(
         batch_size=batch_size,
         max_instances=max_instances,
         frames=frames,
+        input_scale=input_scale,
         device=device,
         extra_settings=extra_settings,
     )
@@ -169,6 +173,7 @@ def _embedding(tmp_path: Path) -> list[str]:
         batch_size=4,
         max_instances=None,
         frames=None,
+        input_scale=None,
         device=None,
         extra_settings=None,
     )
@@ -297,6 +302,25 @@ def test_max_instances_and_frames_are_absent_when_not_given(
 
     assert "-n" not in launched.args
     assert "--frames" not in launched.args
+
+
+def test_input_scale_reaches_the_tool_when_given(
+    tmp_path: Path, launched: Launched
+) -> None:
+    _run_pose(tmp_path, input_scale=0.5)
+
+    assert _value_of(launched.args, "--input_scale") == "0.5"
+    assert _value_of(_pose(tmp_path, input_scale=0.5), "--input_scale") == "0.5"
+
+
+def test_input_scale_is_absent_when_not_given(
+    tmp_path: Path, launched: Launched
+) -> None:
+    _run_pose(tmp_path)
+
+    assert "--input_scale" not in launched.args
+    assert "--input_scale" not in _pose(tmp_path)
+    assert "--input_scale" not in _embedding(tmp_path)
 
 
 # --- tracking ----------------------------------------------------------------
