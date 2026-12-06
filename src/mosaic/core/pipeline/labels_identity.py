@@ -46,6 +46,7 @@ __all__ = [
     "LABELS_IDENTITY_SCHEME",
     "TRACKS_VARIANT_TERM",
     "clocked_label_identity_params",
+    "discard_empty_labels_variant",
     "label_convert_variant_payload",
     "label_converter_op",
     "labels_run_id",
@@ -230,6 +231,25 @@ def read_empty_label_sources(variant_root: Path) -> dict[str, str]:
         return _EMPTY_SOURCES.validate_json(path.read_text())
     except (OSError, ValidationError):
         return {}
+
+
+def discard_empty_labels_variant(labels_kind_root: Path, run_id: str) -> None:
+    """Remove the record of a variant that no entry was written into.
+
+    The directories go as well when they hold nothing else, so a refused kind
+    leaves no ``labels/<kind>/`` for a listing to find.
+
+    Args:
+        labels_kind_root: The kind's directory, ``labels/<kind>``.
+        run_id: The variant identity from :func:`labels_run_id`.
+    """
+    variant_root = labels_variant_root(labels_kind_root, run_id)
+    (variant_root / "params.json").unlink(missing_ok=True)
+    for root in (variant_root, labels_kind_root):
+        try:
+            root.rmdir()
+        except OSError:
+            return
 
 
 def read_labels_variant(variant_root: Path) -> VariantSidecar | None:

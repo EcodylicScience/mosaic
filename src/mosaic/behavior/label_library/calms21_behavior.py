@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Annotated
 
 import numpy as np
+from pydantic import BaseModel, ConfigDict, ValidationError
 
 from mosaic.core.helpers import UNLABELED
 from mosaic.core.label_converter import (
@@ -28,6 +29,84 @@ BEHAVIOR_LABEL_MAP = {
     2: "mount",
     3: "other_interaction",
 }
+
+# The ``metadata.vocab`` of a Task 1 sequence, which BEHAVIOR_LABEL_MAP names.
+_TASK1_VOCABULARY = {"attack": 0, "investigation": 1, "mount": 2, "other": 3}
+
+# A Task 3 sequence records the one behavior it labels beside this background,
+# for example ``{"approach": 1, "other": 0}``.
+_BACKGROUND_NAME = "other"
+_BEHAVIOR_KIND = "behavior"
+
+
+class _SequenceMetadata(BaseModel):
+    """The part of a sequence's ``metadata`` that names its behaviors."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    vocab: dict[str, int] | None = None
+
+
+def _vocabulary(seq_key: str, seq_dict: Mapping[str, object]) -> dict[str, int] | None:
+    """The ``metadata.vocab`` of one sequence, ``None`` when it records none.
+
+    Raises:
+        ValueError: The vocabulary is not a mapping of names to integer ids.
+    """
+    metadata = seq_dict.get("metadata")
+    if not isinstance(metadata, Mapping):
+        return None
+    try:
+        return _SequenceMetadata.model_validate(metadata).vocab
+    except ValidationError as error:
+        msg = (
+            f"CalMS21 sequence {seq_key!r} records a metadata.vocab that does not "
+            f"map behavior names to integer ids: {error.errors()[0]['msg']}."
+        )
+        raise ValueError(msg) from error
+
+
+def _one_behavior(vocab: Mapping[str, int]) -> str | None:
+    """The behavior that *vocab* names beside the background, ``None`` when it is not one."""
+    others = [name for name in vocab if name != _BACKGROUND_NAME]
+    if len(vocab) != 2 or vocab.get(_BACKGROUND_NAME) != 0 or len(others) != 1:
+        return None
+    [name] = others
+    if vocab[name] != 1 or name.lower() == _BEHAVIOR_KIND:
+        return None
+    return name.lower()
+
+
+def _sequence_kind(seq_key: str, seq_dict: Mapping[str, object]) -> str:
+    """The label kind that the sequence *seq_key* belongs to.
+
+    A sequence that records no vocabulary, or the Task 1 one, is a ``behavior``
+    sequence. A sequence that labels one behavior beside the background belongs
+    to the kind that the behavior names.
+
+    Raises:
+        ValueError: The vocabulary is neither, so no kind names it.
+    """
+    vocab = _vocabulary(seq_key, seq_dict)
+    if vocab is None or vocab == _TASK1_VOCABULARY:
+        return _BEHAVIOR_KIND
+    behavior = _one_behavior(vocab)
+    if behavior is None:
+        msg = (
+            f"CalMS21 sequence {seq_key!r} records the vocabulary {vocab}, which "
+            "is neither one behavior beside 'other' (ids 1 and 0) nor the Task 1 "
+            f"vocabulary {_TASK1_VOCABULARY}. Name its ids in a converter of "
+            "their own rather than guessing them."
+        )
+        raise ValueError(msg)
+    return behavior
+
+
+def _kind_vocabulary(kind: str) -> dict[int, str]:
+    """The class ids of *kind*, each with its name."""
+    if kind == _BEHAVIOR_KIND:
+        return dict(BEHAVIOR_LABEL_MAP)
+    return {0: _BACKGROUND_NAME, 1: kind}
 
 
 def _load_calms21(path: Path):
@@ -67,6 +146,15 @@ class CalMS21BehaviorConverter(LabelConverter[CalMS21BehaviorParams]):
     interactions between resident (ID=0) and intruder (ID=1), implicitly
     resident -> intruder.
 
+    The ``behavior`` kind holds the sequences of Task 1 and Task 2, which record
+    the Task 1 vocabulary or none, under the names of ``BEHAVIOR_LABEL_MAP``. A
+    Task 3 sequence labels one behavior beside ``other``, in its
+    ``metadata.vocab``, and converts under the kind that its behavior names, such
+    as ``approach``, with the ids 0 (``other``) and 1 (the behavior). One kind
+    therefore never holds two meanings of an id. A kind that no sequence of the
+    selected files belongs to is refused while it holds no labels, and a sequence
+    whose vocabulary is neither of the two is refused.
+
     A ``.npy`` source is a pickled dict and loads only with
     ``MOSAIC_TRUST_PICKLED_FILES=1``; a refused file fails the whole conversion.
     The original ``.json`` always loads.
@@ -82,8 +170,12 @@ class CalMS21BehaviorConverter(LabelConverter[CalMS21BehaviorParams]):
     # 0.3: the file records ``background_id = -1``. Every CalMS21 class is a
     # behavior, so a row no event matches -- the intruder-focal row of a pair --
     # is unlabeled rather than class 0.
-    version = "0.3"
+    # 0.4: the names come from each sequence's own vocabulary. A one-behavior
+    # sequence leaves ``behavior`` for the kind of its behavior, so the labels of
+    # a ``behavior`` variant change for a file that holds one.
+    version = "0.4"
     Params = CalMS21BehaviorParams
+    data_named_kinds = True
 
     def convert(
         self,
@@ -95,8 +187,9 @@ class CalMS21BehaviorConverter(LabelConverter[CalMS21BehaviorParams]):
         nested = _load_calms21(src_path)
         entries: list[LabelEntry] = []
 
-        label_ids = np.array(list(BEHAVIOR_LABEL_MAP.keys()), dtype=int)
-        label_names = np.array(list(BEHAVIOR_LABEL_MAP.values()), dtype=object)
+        vocabulary = _kind_vocabulary(self.produced_kind)
+        label_ids = np.array(list(vocabulary.keys()), dtype=int)
+        label_names = np.array(list(vocabulary.values()), dtype=object)
 
         group_from = params.group_from
 
@@ -106,6 +199,10 @@ class CalMS21BehaviorConverter(LabelConverter[CalMS21BehaviorParams]):
 
             for seq_key, seq_dict in seqs.items():
                 if "annotations" not in seq_dict:
+                    continue
+                sequence_kind = _sequence_kind(str(seq_key), seq_dict)
+                self.found_kinds.add(sequence_kind)
+                if sequence_kind != self.produced_kind:
                     continue
 
                 dense_labels = np.asarray(seq_dict["annotations"])
@@ -162,8 +259,8 @@ class CalMS21BehaviorConverter(LabelConverter[CalMS21BehaviorParams]):
                         sequence=seq_val,
                         payload=payload,
                         n_frames=int(dense_labels.shape[0]),
-                        label_ids=tuple(int(i) for i in BEHAVIOR_LABEL_MAP),
-                        label_names=tuple(BEHAVIOR_LABEL_MAP.values()),
+                        label_ids=tuple(vocabulary),
+                        label_names=tuple(vocabulary.values()),
                     )
                 )
 
@@ -171,7 +268,8 @@ class CalMS21BehaviorConverter(LabelConverter[CalMS21BehaviorParams]):
 
     def get_metadata(self) -> dict[str, object]:
         """CalMS21-specific metadata for ``dataset.meta['labels'][kind]``."""
+        vocabulary = _kind_vocabulary(self.produced_kind)
         return {
-            "label_ids": list(BEHAVIOR_LABEL_MAP.keys()),
-            "label_names": list(BEHAVIOR_LABEL_MAP.values()),
+            "label_ids": list(vocabulary.keys()),
+            "label_names": list(vocabulary.values()),
         }

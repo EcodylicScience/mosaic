@@ -254,6 +254,7 @@ from .pipeline.tracks_identity import (
 )
 from .pipeline.labels_identity import (
     clocked_label_identity_params,
+    discard_empty_labels_variant,
     label_convert_variant_payload,
     label_converter_op,
     labels_run_id,
@@ -12719,6 +12720,23 @@ class Dataset:
                 converted.append((entry, out_path, src_path, source_md5))
             if progress is not None:
                 progress(done, total)
+
+        if (
+            converter.data_named_kinds
+            and converter.found_kinds
+            and converter.produced_kind not in converter.found_kinds
+            and not self._indexed_label_sources(kind, variant)
+        ):
+            # The files name kinds of their own and none is this one. A variant
+            # that already holds rows keeps the file as one that converts to
+            # nothing, like any other file without an entry.
+            discard_empty_labels_variant(kind_root, variant)
+            held = ", ".join(sorted(converter.found_kinds))
+            msg = (
+                f"No sequence of the {total} {src_format} files converts to the "
+                f"kind {kind!r}. The files hold the kinds: {held}."
+            )
+            raise ValueError(msg)
 
         # Only a dense payload depends on where its sequence starts.
         starts = self._sequence_starts(

@@ -270,6 +270,18 @@ class LabelConverter(Generic[P]):
         frames_on_tracks_axis: Whether the payload's frames are already the
             frames of the entry's tracks table, so a division's events are not
             moved by its first frame.
+        data_named_kinds: Whether the source names kinds of its own beside
+            ``label_kind``, so that a request for any other kind reaches this
+            converter too. :meth:`convert` then keeps the sequences that belong
+            to the kind in :attr:`produced_kind` and leaves the rest.
+
+    Attributes:
+        produced_kind: The kind this instance converts to. ``label_kind``
+            unless the registry resolved a data-named kind.
+        found_kinds: The kinds of the sequences that :meth:`convert` has read,
+            filled only by a converter of ``data_named_kinds``. A conversion that
+            yields nothing names them, so the caller sees which kinds the files
+            do hold.
     """
 
     src_format: ClassVar[str]
@@ -279,6 +291,11 @@ class LabelConverter(Generic[P]):
     Params: ClassVar[type[LabelConvertParams]] = LabelConvertParams
     refuses_shared_entry_keys: ClassVar[bool] = False
     frames_on_tracks_axis: ClassVar[bool] = False
+    data_named_kinds: ClassVar[bool] = False
+
+    def __init__(self, produced_kind: str | None = None) -> None:
+        self.produced_kind: str = produced_kind or self.label_kind
+        self.found_kinds: set[str] = set()
 
     def selects(self, raw_row: Mapping[str, object], params: P) -> bool:
         """Whether the raw file of *raw_row* converts under *params*.
@@ -471,6 +488,10 @@ def get_label_converter(
 ) -> LabelConverter[LabelConvertParams]:
     """Instantiate the converter registered for *(src_format, label_kind)*.
 
+    A converter of ``data_named_kinds`` that is registered for *src_format* also
+    answers every kind no converter is registered for. The kind is then
+    :attr:`~LabelConverter.produced_kind` of the instance.
+
     Raises:
         ValueError: with the registered pairs listed, because "no converter for
             X" is almost always a typo or a missing import of the module that
@@ -481,6 +502,9 @@ def get_label_converter(
     ensure_label_converters_registered()
     cls = LABEL_CONVERTERS.get((src_format, label_kind))
     if cls is None:
+        for (registered_format, _kind), registered in LABEL_CONVERTERS.items():
+            if registered_format == src_format and registered.data_named_kinds:
+                return registered(label_kind)
         known = (
             ", ".join(f"{s}/{k}" for s, k in sorted(LABEL_CONVERTERS))
             or "(none registered)"

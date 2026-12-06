@@ -1077,6 +1077,7 @@ def write_calms21_npy(
     *,
     seed: int | None = None,
     n_classes: int = 1,
+    vocabularies: Mapping[str, Mapping[str, object]] | None = None,
 ) -> None:
     """Write a CalMS21 ``.npy`` holding several sequences, grouped as it groups them.
 
@@ -1090,25 +1091,31 @@ def write_calms21_npy(
             keypoints walk randomly from this seed and each annotation is drawn
             from ``range(n_classes)``.
         n_classes: How many behavior classes a seeded file draws from.
+        vocabularies: A sequence name mapped to the ``metadata.vocab`` the file
+            records for it. A sequence not listed records no metadata.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     rng = None if seed is None else np.random.default_rng(seed)
 
-    def sequence(n: int) -> dict[str, npt.NDArray[np.generic]]:
+    def sequence(name: str, n: int) -> dict[str, object]:
         if rng is None:
-            return {
+            body: dict[str, object] = {
                 "keypoints": np.zeros((n, 2, 2, 7), dtype=float),
                 "annotations": np.zeros(n, dtype=int),
             }
-        steps = rng.normal(0.0, 1.0, size=(n, 2, 2, 7))
-        start = rng.uniform(100.0, 400.0, size=(1, 2, 2, 1))
-        return {
-            "keypoints": start + np.cumsum(steps, axis=0),
-            "annotations": rng.integers(0, n_classes, size=n),
-        }
+        else:
+            steps = rng.normal(0.0, 1.0, size=(n, 2, 2, 7))
+            start = rng.uniform(100.0, 400.0, size=(1, 2, 2, 1))
+            body = {
+                "keypoints": start + np.cumsum(steps, axis=0),
+                "annotations": rng.integers(0, n_classes, size=n),
+            }
+        if vocabularies is not None and name in vocabularies:
+            body["metadata"] = {"annotator-id": 0, "vocab": dict(vocabularies[name])}
+        return body
 
     payload = {
-        group: {seq: sequence(n) for seq, n in sequences.items()}
+        group: {seq: sequence(seq, n) for seq, n in sequences.items()}
         for group, sequences in pairs.items()
     }
     np.save(path, np.array(payload, dtype=object), allow_pickle=True)

@@ -1276,6 +1276,13 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
   exclusive) in place of the file's events, and `missing_events: "events"` reads a file
   that lacks that key from its own events
   (https://ecodylicscience.github.io/mosaic/guides/analysis/import-labels/#sleap-labels-files).
+- A CalMS21 file names its classes per sequence in `metadata.vocab`. `convert-labels`
+  with `source_format: "calms21_npy"` converts the Task 1 and Task 2 sequences into the
+  `behavior` kind (`attack` 0, `investigation` 1, `mount` 2, `other_interaction` 3). A
+  Task 3 sequence labels one behavior beside `other`, so convert it with the behavior as
+  the kind (`approach`, for one) and give a feature's `labels` that kind. A kind that no
+  sequence of the selected files belongs to is refused while it holds no labels
+  (https://ecodylicscience.github.io/mosaic/guides/analysis/import-labels/).
 - To score predictions made outside mosaic, or one annotator against another, convert a
   per-frame file with `convert-labels` (`source_format: "predictions_table"`, kind
   `predictions`) and read it onto rows with `label-predictions`, which `evaluate-labels`,

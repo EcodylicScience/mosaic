@@ -92,6 +92,15 @@ annotator's per-frame predictions into the `predictions` kind instead: see
 If your annotation tool is not here, the label converter registry works the same way the
 track converter registry does.
 
+A CalMS21 file names its classes in each sequence's `metadata.vocab`. The Task 1 and
+Task 2 sequences convert into the `behavior` kind, with the ids `attack` 0,
+`investigation` 1, `mount` 2 and `other_interaction` 3. A Task 3 sequence labels one
+behavior beside `other`, so it converts into the kind that its behavior names, such as
+`approach`, with `other` 0 and the behavior 1. Convert each kind with its own
+`--kind`, and read it with a labels source of that kind. A kind that no sequence of the
+selected files belongs to is refused while it holds no labels, and so is a sequence
+whose vocabulary is neither of the two.
+
 `lmt_sqlite` reads the same Live Mouse Tracker `.sqlite` that the track converter of
 that name reads, and the kind you convert picks what it reads. The
 [import guide](../tracking/import.md#live-mouse-tracker-databases) has the commands,

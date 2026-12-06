@@ -80,7 +80,7 @@ def test_calms21_labels_declare_no_background(tmp_path: Path) -> None:
     )
 
     assert int(np.asarray(entry.payload["background_id"])) == UNLABELED
-    assert CalMS21BehaviorConverter.version == "0.3"
+    assert CalMS21BehaviorConverter.version == "0.4"
 
 
 @pytest.mark.parametrize("kind", ["csv", "pickle"])

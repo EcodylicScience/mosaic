@@ -132,7 +132,17 @@ class MyConverter(LabelConverter[MyParams]):
 ```
 
 `(src_format, label_kind)` is the registry key -- one raw format can feed two
-kinds. `version` is a **declared** compatibility version and a visible segment of
+kinds.
+
+A converter whose files name kinds of their own sets `data_named_kinds = True`,
+and then also answers every kind that nothing else is registered for under its
+`src_format`. The kind of that conversion is `self.produced_kind`, and `convert`
+returns only the sequences that belong to it. `convert` also adds the kind of each
+sequence it reads to `self.found_kinds`. A conversion of a kind that holds no
+labels yet and finds none of its sequences is refused, and the message lists the
+kinds in `found_kinds`.
+
+`version` is a **declared** compatibility version and a visible segment of
 the label variant identity; bump it by hand when the output semantics change, so
 a bit-identical conversion keeps its identity across an unrelated release.
 
