@@ -43,7 +43,14 @@ converter's does, and the scale is applied by ``scale-to-cm`` with an explicit
 
 **Frames before 62 are dropped** by default (``first_frame``). The release advises
 against them, and the smoothed columns of the corrected table are not defined
-there. Frame numbers keep the file's numbering, which starts at 3.
+there. ``first_frame`` counts in the release's numbering.
+
+**Frame numbers are the video's.** The release numbers its frames from 1: frame 1
+is at ``seconds_total`` 0, and its last frame is the video's frame count. A
+``mosaic_v1`` ``frame`` is the video's frame index, counted from 0, so a table
+holds the release's frame minus 1. The release's frame 62 is frame 61, and a
+file with a frame below 1 is refused. The messages that name a frame of a file
+give the release's number.
 
 **What else is carried.** ``stimuli`` is the looming indicator, ``Y`` or ``N``, on
 every row, as the file spells it: it is pulsed within a window, so a reader takes
@@ -184,9 +191,12 @@ _OUTPUT_COLUMNS: Final = (
 )
 
 _FIRST_FRAME_DESCRIPTION = (
-    "Rows before this frame number are dropped. The release's first frame is 3, "
-    "and 0 keeps every row of the file. The release advises against using "
-    "anything earlier than 62, and its smoothed columns are not defined there."
+    "Rows before this frame are dropped. It counts in the release's numbering, "
+    "which starts at 1, and not in the output's frame index, which is one lower: "
+    "the default 62 makes frame 61 the first row. The release's first recorded "
+    "frame is 3, and 0 keeps every row of the file. The release advises against "
+    "using anything earlier than 62, and its smoothed columns are not defined "
+    "there."
 )
 
 FloatArray = npt.NDArray[np.float64]
@@ -559,10 +569,21 @@ def _carried_from(
 
 
 def _frame_numbers(values: FloatArray, path: Path) -> IntArray:
-    """The frame numbers *values* spell, refusing a number that is not whole."""
+    """The release's frame numbers *values* spell.
+
+    Raises:
+        ValueError: A number is not whole, or is below 1, because the release
+            numbers its frames from 1.
+    """
     if not np.isfinite(values).all() or (values != np.floor(values)).any():
         message = (
             f"{path}: the frame column holds a value that is not a whole frame number"
+        )
+        raise ValueError(message)
+    if len(values) and values.min() < 1:
+        message = (
+            f"{path}: the frame column holds {int(values.min())}, and the release "
+            "numbers its frames from 1"
         )
         raise ValueError(message)
     return values.astype(np.int64)
@@ -662,8 +683,9 @@ def _assemble(
 ) -> pd.DataFrame:
     """The ``mosaic_v1`` table of positions, timed and labeled by the corrected table.
 
-    With *keep_empty_frames*, a row whose position is not finite is kept as NaN
-    ``X`` and ``Y``. Its frame still needs a time. Each entry of *carry* is
+    *frame* and *first_frame* are the release's numbers, and the output's ``frame``
+    is one lower. With *keep_empty_frames*, a row whose position is not finite is
+    kept as NaN ``X`` and ``Y``. Its frame still needs a time. Each entry of *carry* is
     written after the standard columns, in order: a number from *numbers*, which
     holds one value per input row under the source column's name and follows the
     rows the positions keep, and a label from *corrected*.
@@ -700,7 +722,7 @@ def _assemble(
 
     rows = len(frame)
     data: dict[str, object] = {
-        "frame": frame,
+        "frame": frame - 1,
         "time": seconds,
         "id": fly,
         "X": x,
@@ -751,7 +773,7 @@ class TracktorTsvConverter(_TracktorConverter[TracktorParams]):
 
     src_format = "tracktor_corrected_tsv"
     Params: ClassVar[type[TrackConvertParams]] = TracktorParams
-    version = "0.1"
+    version = "0.2"
     # The corrected ids follow the animals.
     carries_tracklets = True
 
@@ -844,7 +866,7 @@ class TracktorRawCsvConverter(_TracktorConverter[TracktorRawParams]):
 
     src_format = "tracktor_raw_csv"
     Params: ClassVar[type[TrackConvertParams]] = TracktorRawParams
-    version = "0.1"
+    version = "0.2"
     # The raw ids swap between animals, which the corrected table undoes.
     carries_tracklets = False
     # A correction landed as corrected.rev<N> has no sibling to time it.

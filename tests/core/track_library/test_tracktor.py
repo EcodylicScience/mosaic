@@ -55,6 +55,7 @@ def _recording(
     *,
     frames: int = 80,
     flies: int = 6,
+    first_frame: int = 3,
     write_tsv: bool = True,
     missing_position: tuple[int, int] | None = None,
 ) -> TracktorRecording:
@@ -62,6 +63,7 @@ def _recording(
         tmp_path,
         frames=frames,
         flies=flies,
+        first_frame=first_frame,
         write_tsv=write_tsv,
         missing_position=missing_position,
     )
@@ -169,9 +171,55 @@ def test_frames_before_the_first_frame_are_dropped(tmp_path: Path) -> None:
 
     table = _tsv(recording.tsv)
 
-    assert table["frame"].min() == 62
-    assert table["frame"].max() == recording.frames.max()
+    assert table["frame"].min() == 61
+    assert table["frame"].max() == recording.frames.max() - 1
     assert len(table) == (recording.frames >= 62).sum() * 6
+
+
+def test_the_releases_first_frame_converts_to_frame_zero(tmp_path: Path) -> None:
+    recording = _recording(tmp_path, first_frame=1)
+    assert recording.seconds[0] == 0.0
+
+    for table in (
+        _tsv(recording.tsv, first_frame=0),
+        _csv(recording.csv, first_frame=0),
+    ):
+        first = table[table["frame"] == 0]
+        assert len(first) == 6
+        assert (first["time"] == 0.0).all()
+        np.testing.assert_array_equal(
+            np.unique(table["frame"].to_numpy()), recording.frames - 1
+        )
+
+
+def test_first_frame_counts_in_the_releases_numbering(tmp_path: Path) -> None:
+    recording = _recording(tmp_path)
+
+    for table in (_tsv(recording.tsv), _csv(recording.csv)):
+        assert table["frame"].min() == 61
+        assert table["frame"].max() == recording.frames.max() - 1
+    kept = _tsv(recording.tsv, first_frame=63)
+    assert kept["frame"].min() == 62
+
+
+def test_a_frame_numbered_below_the_releases_first_is_refused(tmp_path: Path) -> None:
+    recording = _recording(tmp_path, first_frame=0)
+
+    with pytest.raises(ValueError, match="numbers its frames from 1"):
+        _ = _tsv(recording.tsv, first_frame=0)
+
+
+def test_first_frame_states_the_axis_it_reads() -> None:
+    schema = TracktorParams.model_json_schema()
+    description = str(schema["properties"]["first_frame"]["description"])
+
+    assert "release's numbering" in description
+    assert "starts at 1" in description
+
+
+def test_both_formats_are_at_version_0_2() -> None:
+    assert TracktorTsvConverter.version == "0.2"
+    assert TracktorRawCsvConverter.version == "0.2"
 
 
 def test_a_lower_first_frame_keeps_the_frames_the_release_advises_against(
@@ -181,7 +229,7 @@ def test_a_lower_first_frame_keeps_the_frames_the_release_advises_against(
 
     table = _tsv(recording.tsv, first_frame=3)
 
-    assert table["frame"].min() == 3
+    assert table["frame"].min() == 2
     assert len(table) == len(recording.frames) * 6
 
 
@@ -222,7 +270,7 @@ def test_a_row_without_a_position_has_no_row(tmp_path: Path) -> None:
 
     table = _tsv(recording.tsv)
 
-    frame_70 = table[table["frame"] == 70]
+    frame_70 = table[table["frame"] == 69]
     assert sorted(frame_70["id"]) == [1, 2, 4, 5, 6]
     assert len(table) == (recording.frames >= 62).sum() * 6 - 1
 
@@ -232,17 +280,17 @@ def _assert_every_row_kept_with_the_missing_one_empty(
     default: pd.DataFrame,
     recording: TracktorRecording,
 ) -> None:
-    """*kept* holds each ``(frame, id)`` once, with NaN where (70, 3) has no position."""
+    """*kept* holds each ``(frame, id)`` once, with NaN where (release frame 70, fly 3) has no position."""
     assert len(kept) == (recording.frames >= 62).sum() * 6
     assert not kept.duplicated(["frame", "id"]).any()
-    missing = kept[(kept["frame"] == 70) & (kept["id"] == 3)]
+    missing = kept[(kept["frame"] == 69) & (kept["id"] == 3)]
     assert len(missing) == 1
     assert missing["X"].isna().all()
     assert missing["Y"].isna().all()
-    neighbor = kept[(kept["frame"] == 70) & (kept["id"] == 4)]
+    neighbor = kept[(kept["frame"] == 69) & (kept["id"] == 4)]
     assert missing["time"].iloc[0] == neighbor["time"].iloc[0]
     assert missing["stimuli"].iloc[0] == neighbor["stimuli"].iloc[0]
-    others = kept[~((kept["frame"] == 70) & (kept["id"] == 3))]
+    others = kept[~((kept["frame"] == 69) & (kept["id"] == 3))]
     pd.testing.assert_frame_equal(
         others.reset_index(drop=True), default.reset_index(drop=True)
     )
@@ -294,7 +342,7 @@ def test_keep_empty_frames_with_the_first_frame_at_zero_keeps_every_row(
         table = convert(path, first_frame=0, keep_empty_frames=True)
 
         assert len(table) == len(recording.frames) * 6
-        assert table["frame"].min() == recording.frames.min()
+        assert table["frame"].min() == recording.frames.min() - 1
         assert not table.duplicated(["frame", "id"]).any()
 
 
@@ -307,7 +355,7 @@ def test_keep_empty_frames_still_needs_a_time_for_the_frame(tmp_path: Path) -> N
         _blank_raw_position(recording.csv, 70, fly)
 
     default = _csv(recording.csv)
-    assert 70 not in set(default["frame"])
+    assert 69 not in set(default["frame"])
     with pytest.raises(
         ValueError,
         match=r"has frame 70, which its sibling .* lacks, so the frame has no time",
@@ -348,7 +396,7 @@ def test_time_is_the_seconds_total_column(tmp_path: Path) -> None:
     times = table["time"].to_numpy(dtype=np.float64)
     frames = table["frame"].to_numpy(dtype=np.int64)
     np.testing.assert_allclose(times, np.repeat(recording.seconds, 6))
-    np.testing.assert_array_equal(frames, np.repeat(recording.frames, 6))
+    np.testing.assert_array_equal(frames, np.repeat(recording.frames - 1, 6))
 
 
 def test_time_is_not_the_frame_over_a_rate(tmp_path: Path) -> None:
@@ -547,7 +595,7 @@ def test_a_smoothed_column_is_nan_before_frame_62_and_not_after(
 
     table = _tsv(recording.tsv, first_frame=0, carry=_carry(column))
 
-    before = table["frame"] < 62
+    before = table["frame"] < 61
     assert before.any()
     assert table.loc[before, column].isna().all()
     assert table.loc[~before, column].notna().all()
@@ -644,13 +692,13 @@ def test_a_kept_row_without_a_position_carries_the_files_values(
     kept = _tsv(recording.tsv, keep_empty_frames=True, carry=carry)
 
     assert len(kept) == len(default) + 1
-    row = kept[(kept["frame"] == 70) & (kept["id"] == 3)]
+    row = kept[(kept["frame"] == 69) & (kept["id"] == 3)]
     assert len(row) == 1
     assert row["X"].isna().all()
     assert row["pos_x_wma"].iloc[0] == recorded["pos_x_wma"].iloc[0]
     assert row["seconds_diff"].iloc[0] == recorded["seconds_diff"].iloc[0]
     assert row["age"].iloc[0] == str(recorded["age"].iloc[0])
-    others = kept[~((kept["frame"] == 70) & (kept["id"] == 3))]
+    others = kept[~((kept["frame"] == 69) & (kept["id"] == 3))]
     pd.testing.assert_frame_equal(
         others.reset_index(drop=True), default.reset_index(drop=True)
     )
@@ -683,6 +731,7 @@ def test_a_carried_number_follows_the_row_order_of_the_positions(
     assert table["frame"].is_monotonic_increasing
     file = pd.read_csv(recording.tsv, sep="\t", na_values=["NA"])
     file["fly"] = file["id"].str.removeprefix("Fly").astype(int)
+    file["frame"] -= 1
     joined = table.merge(file, left_on=["frame", "id"], right_on=["frame", "fly"])
     assert len(joined) == len(table)
     for column in ("pos_x_wma", "seconds_diff"):
@@ -1197,10 +1246,10 @@ def test_the_raw_table_keeps_the_trackers_ids_and_takes_time_from_the_sibling(
         np.testing.assert_allclose(
             _positions(table, fly), recording.raw[:, fly - 1], atol=1e-9
         )
-    swapped = table[(table["frame"] >= recording.swap_frame) & (table["id"] == 1)]
+    swapped = table[(table["frame"] >= recording.swap_frame - 1) & (table["id"] == 1)]
     corrected = _tsv(recording.tsv, first_frame=3)
     corrected_two = corrected[
-        (corrected["frame"] >= recording.swap_frame) & (corrected["id"] == 2)
+        (corrected["frame"] >= recording.swap_frame - 1) & (corrected["id"] == 2)
     ]
     np.testing.assert_allclose(
         swapped[["X", "Y"]].to_numpy(dtype=np.float64),
@@ -1220,7 +1269,7 @@ def test_the_raw_table_drops_the_same_frames_and_validates(tmp_path: Path) -> No
     )
 
     assert report["missing_required"] == []
-    assert table["frame"].min() == 62
+    assert table["frame"].min() == 61
     assert "center_x" not in table.columns
 
 
@@ -1371,7 +1420,7 @@ def test_a_dataset_converts_a_corrected_file_with_no_frame_rate_anywhere(
     assert row["std_format"] == "mosaic_v1"
     assert row["sequence"] == TRACKTOR_STEM
     table = dataset.load_tracks("", TRACKTOR_STEM)
-    assert table["frame"].min() == 62
+    assert table["frame"].min() == 61
     expected = recording.seconds[recording.frames >= 62]
     np.testing.assert_allclose(
         table[table["id"] == 1]["time"].to_numpy(dtype=np.float64), expected

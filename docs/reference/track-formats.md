@@ -27,8 +27,8 @@ by `mosaic convert-tracks`.
 | `sleap_slp` | `0.1` | `mosaic_v1` | no | no | SLEAP labels ``.slp`` -> a ``mosaic_v1`` table. |
 | `synthetic` | `0.1` | `mosaic_v1` | no | no | A two-dimensional synthetic track file -> a ``mosaic_v1`` table, in pixels. |
 | `synthetic_3d` | `0.1` | `mosaic_world_v1` | no | no | A three-dimensional synthetic track file -> a ``mosaic_world_v1`` table. |
-| `tracktor_corrected_tsv` | `0.1` | `mosaic_v1` | no | no | Corrected Tracktor ``*_tracked_fixed_final.tsv`` -> a ``mosaic_v1`` table. |
-| `tracktor_raw_csv` | `0.1` | `mosaic_v1` | no | no | Raw Tracktor ``*_tracked.csv`` -> a ``mosaic_v1`` table, timed by its sibling. |
+| `tracktor_corrected_tsv` | `0.2` | `mosaic_v1` | no | no | Corrected Tracktor ``*_tracked_fixed_final.tsv`` -> a ``mosaic_v1`` table. |
+| `tracktor_raw_csv` | `0.2` | `mosaic_v1` | no | no | Raw Tracktor ``*_tracked.csv`` -> a ``mosaic_v1`` table, timed by its sibling. |
 | `trex_npz` | `0.3` | `trex_v2` | no | yes | Per-id TRex NPZ -> the standard T-Rex-like table. |
 | `trex_npz_cm` | `0.2` | `mosaic_cm_v1` | no | yes | TRex per-id NPZ kept in the centimeters TRex wrote it in. |
 | `trex_npz_scaled` | `0.2` | `trex_v2` | no | yes | TRex per-id NPZ from before TRex wrote its factor down, told the factor. |
@@ -148,7 +148,7 @@ by `mosaic convert-tracks`.
 | Parameter | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- |
 | `strict_schema` | `boolean` | `false` |  | Raise when the converted table is missing a required column or prefix, instead of printing a validation report. |
-| `first_frame` | `integer` | `62` | >= `0` | Rows before this frame number are dropped. The release's first frame is 3, and 0 keeps every row of the file. The release advises against using anything earlier than 62, and its smoothed columns are not defined there. [frames] |
+| `first_frame` | `integer` | `62` | >= `0` | Rows before this frame are dropped. It counts in the release's numbering, which starts at 1, and not in the output's frame index, which is one lower: the default 62 makes frame 61 the first row. The release's first recorded frame is 3, and 0 keeps every row of the file. The release advises against using anything earlier than 62, and its smoothed columns are not defined there. [frames] |
 | `keep_empty_frames` | `boolean` | `false` |  | Write a row for every frame and individual that the source records, with NaN positions, keypoints and scores where it has none. Unset keeps the converter's default. |
 | `carry` | list of `Carry` | _constructed_ |  | Columns of the corrected table, and of the raw table beside it for the arena center, to write into the table, each a source column and the name it is written under. The source column is one of seconds_diff, pos_x_wma, pos_y_wma, travelled_dist_diff, angle_diff_based, age, N, center_x, center_y. A numeric column is float64 with NA as NaN, a label is the file's one text value, and the arena center must be one finite value through the raw table. The output columns follow this order. tracktor_raw_csv refuses it, because its ids swap between animals and the corrected table's per-fly columns do not follow its rows. |
 
@@ -164,7 +164,7 @@ by `mosaic convert-tracks`.
 | Parameter | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- |
 | `strict_schema` | `boolean` | `false` |  | Raise when the converted table is missing a required column or prefix, instead of printing a validation report. |
-| `first_frame` | `integer` | `62` | >= `0` | Rows before this frame number are dropped. The release's first frame is 3, and 0 keeps every row of the file. The release advises against using anything earlier than 62, and its smoothed columns are not defined there. [frames] |
+| `first_frame` | `integer` | `62` | >= `0` | Rows before this frame are dropped. It counts in the release's numbering, which starts at 1, and not in the output's frame index, which is one lower: the default 62 makes frame 61 the first row. The release's first recorded frame is 3, and 0 keeps every row of the file. The release advises against using anything earlier than 62, and its smoothed columns are not defined there. [frames] |
 | `keep_empty_frames` | `boolean` | `false` |  | Write a row for every frame and individual that the source records, with NaN positions, keypoints and scores where it has none. Unset keeps the converter's default. |
 | `carry` | list of `Carry` | _constructed_ |  | Columns of the corrected table, and of the raw table beside it for the arena center, to write into the table, each a source column and the name it is written under. The source column is one of seconds_diff, pos_x_wma, pos_y_wma, travelled_dist_diff, angle_diff_based, age, N, center_x, center_y. A numeric column is float64 with NA as NaN, a label is the file's one text value, and the arena center must be one finite value through the raw table. The output columns follow this order. tracktor_raw_csv refuses it, because its ids swap between animals and the corrected table's per-fly columns do not follow its rows. |
 

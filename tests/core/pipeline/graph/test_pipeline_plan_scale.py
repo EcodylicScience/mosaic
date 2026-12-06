@@ -43,7 +43,7 @@ from tests.helpers import add_tracks_variant_in_bulk, make_dataset, speed_recipe
 ENTRIES = 2000
 SMALL_ENTRIES = 500
 UNCONVERTED = 100
-VARIANT = "convert-tracktor_corrected_tsv.0.1-56a0218226"
+VARIANT = "convert-tracktor_corrected_tsv.0.2-56a0218226"
 COLD_SECONDS = 8.0
 WARM_SECONDS = 4.0
 GROWTH = 6.0

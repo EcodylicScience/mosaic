@@ -55,7 +55,7 @@ from tests.helpers import (
 
 ENTRIES = 1200
 SMALL = 300
-VARIANT = "convert-tracktor_corrected_tsv.0.1-56a0218226"
+VARIANT = "convert-tracktor_corrected_tsv.0.2-56a0218226"
 WRITES_PER_ENTRY = 0.01
 """The most index writes for each entry that a run of many entries may make."""
 

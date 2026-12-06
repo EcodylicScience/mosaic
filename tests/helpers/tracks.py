@@ -712,7 +712,7 @@ def write_tracktor_recording(
     """
     frame_numbers = np.arange(first_frame, first_frame + frames, dtype=np.int64)
     steps = np.resize(np.array([0.016, 0.020, 0.0175]), frames)
-    seconds = np.cumsum(steps)
+    seconds = np.cumsum(steps) - steps[0]
     corrected = np.empty((frames, flies, 2), dtype=np.float64)
     for fly in range(1, flies + 1):
         corrected[:, fly - 1, 0] = 10 * fly + frame_numbers / 2
