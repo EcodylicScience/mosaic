@@ -31,6 +31,8 @@
   "labels/clocked-on-unlabeled-tracks-variant": "convert-labels-boris_aggregated_csv.0.6-70e1f93709",
   "labels/convert-variant": "convert-labels-calms21_npy.0.1-66b4fd96be",
   "labels/predictions-table-variant": "convert-labels-predictions_table.0.1-4853732a3b",
+  "labels/sleap-classes-variant": "convert-labels-sleap_slp_events.0.1-4f7065868e",
+  "labels/sleap-multi-label-variant": "convert-labels-sleap_slp_events.0.1-a25b7a3a0d",
   "litpose/run-id-settings": "litpose.2.3-0bef161dde",
   "litpose/run-id-settings-media": "litpose.2.3-55d5614760",
   "litpose/single-model": "feac95ad89",

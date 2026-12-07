@@ -27,6 +27,15 @@ on it, and a union is scored when any member is. The converter writes:
 
 A bout past the last labeled frame stops there.
 
+Under ``layout="multi_label"`` the converter writes a ``multi_label_v1`` file
+(:mod:`mosaic.core.multi_label`) instead, and each class is a behavior of its own, with
+the id it has above and no ``none``. A triplet of ``scored_key`` scores each class that
+lists its action on its own row, from frame ``0`` to the file's last labeled frame, so a
+row needs no class scored but the ones it lists. Each bout of a member of a class is a
+bout of that class on its row, and bouts of one row and class may overlap. ``directed``
+may be ``"both"``, which carries pair and self rows in one file. The file holds
+intervals alone, so its size does not grow with the number of frames.
+
 ``events_key`` reads the bouts from the file's provenance instead. Its value lists
 one ``[agent, target, action, start_frame, stop_frame]`` row per bout: the tracks
 by name, ``self`` as the target of a self-directed bout, an event type, and a first
@@ -47,7 +56,7 @@ from __future__ import annotations
 
 import ast
 import json
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import permutations
 from pathlib import Path
@@ -71,6 +80,7 @@ from mosaic.core.label_converter import (
     LabelEntry,
     entry_group,
 )
+from mosaic.core.multi_label import MULTI_LABEL_FORMAT, MultiLabelFile
 from mosaic.core.params import Declared, NestedParams
 from mosaic.core.track_library.sleap_slp import (
     frame_count,
@@ -145,8 +155,19 @@ _CLASSES_DESCRIPTION = (
 
 _DIRECTED_DESCRIPTION = (
     "The rows that carry the classes: 'pair' labels each directed pair (agent, "
-    "target) of tracks, and 'self' labels each track alone, as (mouse, -1). A bout "
-    "of a listed type on the other kind of row refuses the conversion."
+    "target) of tracks, and 'self' labels each track alone, as (mouse, -1). 'both', "
+    "only under layout 'multi_label', carries both kinds of row in one file. A bout "
+    "of a listed type on a kind of row that directed leaves out refuses the "
+    "conversion."
+)
+
+_LAYOUT_DESCRIPTION = (
+    "What the conversion writes: 'classes' writes one class per frame of each "
+    "labeled row, as an individual_pair_v1 file, and 'multi_label' writes a "
+    "multi_label_v1 file of bouts and scored ranges, with each class a behavior of "
+    "its own, overlapping bouts kept and each (agent, target, class) scored on its "
+    "own. Under 'multi_label' there is no none behavior, and overlap must stay "
+    "'refuse'."
 )
 
 _SCORED_KEY_DESCRIPTION = (
@@ -227,7 +248,12 @@ class SleapSlpEventsParams(LabelConvertParams):
         Field(min_length=1),
         Declared(_CLASSES_DESCRIPTION),
     ]
-    directed: Annotated[Literal["pair", "self"], Declared(_DIRECTED_DESCRIPTION)]
+    directed: Annotated[
+        Literal["pair", "self", "both"], Declared(_DIRECTED_DESCRIPTION)
+    ]
+    layout: Annotated[
+        Literal["classes", "multi_label"], Declared(_LAYOUT_DESCRIPTION)
+    ] = "classes"
     scored_key: Annotated[
         str | None, Field(min_length=1), Declared(_SCORED_KEY_DESCRIPTION)
     ] = None
@@ -255,6 +281,30 @@ class SleapSlpEventsParams(LabelConvertParams):
         return classes
 
     @model_validator(mode="after")
+    def _layout_takes_its_own_settings(self) -> Self:
+        """Refuse a setting that the chosen ``layout`` cannot carry.
+
+        Raises:
+            ValueError: ``directed`` is ``"both"`` under ``layout="classes"``, which
+                labels one kind of row, or ``overlap`` is ``"priority"`` under
+                ``layout="multi_label"``, which keeps overlapping bouts.
+        """
+        if self.layout == "classes" and self.directed == "both":
+            msg = (
+                "directed='both' writes pair and self rows into one file, which "
+                "only layout='multi_label' does; set layout='multi_label' or "
+                "directed to 'pair' or 'self'"
+            )
+            raise ValueError(msg)
+        if self.layout == "multi_label" and self.overlap == "priority":
+            msg = (
+                "overlap='priority' has no effect under layout='multi_label', which "
+                "keeps overlapping bouts; leave overlap at 'refuse'"
+            )
+            raise ValueError(msg)
+        return self
+
+    @model_validator(mode="after")
     def _missing_events_needs_a_key(self) -> Self:
         """Refuse a ``missing_events`` that has no ``events_key`` to apply to.
 
@@ -272,15 +322,15 @@ class SleapSlpEventsParams(LabelConvertParams):
 
     @override
     def identity_dump(self) -> dict[str, object]:
-        """The hashed params, with ``events_key`` and ``missing_events`` left out
-        while they hold their defaults, and each class dumped through its own
-        :meth:`EventClass.identity_dump`.
+        """The hashed params, with ``events_key``, ``missing_events`` and ``layout``
+        left out while they hold their defaults, and each class dumped through its
+        own :meth:`EventClass.identity_dump`.
 
-        A conversion that reads the file's events and refuses an absent member has
-        the identity it had before the fields existed.
+        A conversion that reads the file's events, refuses an absent member and
+        writes the classes has the identity it had before the fields existed.
         """
         dumped = self.drop_at_default(
-            super().identity_dump(), ("events_key", "missing_events")
+            super().identity_dump(), ("events_key", "missing_events", "layout")
         )
         dumped["classes"] = [spec.identity_dump() for spec in self.classes]
         return dumped
@@ -366,10 +416,10 @@ def _check_participants(
 def _scored_actions(
     path: Path, key: str, labels: Labels, ids: Mapping[str, int], directed: str
 ) -> dict[Row, set[str]]:
-    """The actions that the file scores on each row of the *directed* kind.
+    """The actions that the file scores on each row of the *directed* kinds.
 
-    A triplet of the other kind scores a row that the conversion does not carry,
-    and is left out.
+    A triplet of a kind that *directed* leaves out scores a row that the conversion
+    does not carry, and is left out.
 
     Raises:
         ValueError: The provenance lacks *key*, its value is no list of
@@ -387,8 +437,8 @@ def _scored_actions(
         _check_participants(
             f"{path}: the triplet {item!r} in {key!r}", agent, target, ids
         )
-        if (target == _SELF_TARGET) == (directed == "self"):
-            row = (ids[agent], UNLABELED if directed == "self" else ids[target])
+        if directed == "both" or (target == _SELF_TARGET) == (directed == "self"):
+            row = (ids[agent], UNLABELED if target == _SELF_TARGET else ids[target])
             scored.setdefault(row, set()).add(action)
     return scored
 
@@ -448,6 +498,41 @@ def _check_event_types(
             raise ValueError(msg)
 
 
+def _all_rows(ids: Mapping[str, int], directed: str) -> list[Row]:
+    """Every row of the *directed* kinds, ascending."""
+    everything = sorted(ids.values())
+    singles = [(track, UNLABELED) for track in everything]
+    pairs = sorted(permutations(everything, 2))
+    if directed == "self":
+        return singles
+    return sorted([*singles, *pairs]) if directed == "both" else pairs
+
+
+def _scored_classes(
+    classes: Sequence[EventClass],
+    scored: Mapping[Row, set[str]] | None,
+    ids: Mapping[str, int],
+    directed: str,
+) -> dict[Row, list[int]]:
+    """The positions of the classes that are scored on each row, per class alone.
+
+    A class is scored on a row when any of its members is, or on every row of the
+    *directed* kinds without a scoring list.
+    """
+    if scored is None:
+        everything = list(range(len(classes)))
+        return {row: everything for row in _all_rows(ids, directed)}
+    by_row = {
+        row: [
+            position
+            for position, spec in enumerate(classes)
+            if actions.intersection(spec.members)
+        ]
+        for row, actions in scored.items()
+    }
+    return {row: scored_on for row, scored_on in by_row.items() if scored_on}
+
+
 def _labeled_rows(
     classes: Sequence[EventClass],
     scored: Mapping[Row, set[str]] | None,
@@ -455,15 +540,9 @@ def _labeled_rows(
     directed: str,
 ) -> list[Row]:
     """The rows of the conversion, ascending: every row where every class is scored."""
-    if scored is None:
-        everything = sorted(ids.values())
-        if directed == "self":
-            return [(track, UNLABELED) for track in everything]
-        return sorted(permutations(everything, 2))
+    on_row = _scored_classes(classes, scored, ids, directed)
     return sorted(
-        row
-        for row, actions in scored.items()
-        if all(actions.intersection(spec.members) for spec in classes)
+        row for row, scored_on in on_row.items() if len(scored_on) == len(classes)
     )
 
 
@@ -627,29 +706,30 @@ def _participant(
     raise ValueError(msg)
 
 
-def _bout_rows(
+def _class_bouts(
     bouts: Sequence[_Bout],
     classes: Sequence[EventClass],
-    rows: Sequence[Row],
     ids: Mapping[str, int],
     directed: str,
     n_frames: int,
-) -> dict[Row, npt.NDArray[np.bool_]]:
-    """The frames that the bouts cover, per labeled row, as a mask per class.
+) -> Iterator[tuple[Row, int, int, int]]:
+    """Each bout of a member of a listed class, once per class that lists its type.
 
-    Returns:
-        For each row, a ``(len(classes), n_frames)`` mask. A bout stops at the
-        last frame of the file.
+    A bout stops at the last frame of the file, and one that starts at or past
+    *n_frames* is left out.
+
+    Yields:
+        The bout's row, the position of its class in *classes*, and its first frame
+        and its end frame, the frame after its last.
 
     Raises:
-        ValueError: A bout of a listed type names no track, or is directed the
-            other way than *directed*, or starts before frame 0.
+        ValueError: A bout of a listed type names no track, or is directed at a
+            kind of row that *directed* leaves out, or starts before frame 0.
     """
     classes_of: dict[str, list[int]] = {}
     for position, spec in enumerate(classes):
         for member in spec.members:
             classes_of.setdefault(member, []).append(position)
-    covers = {row: np.zeros((len(classes), n_frames), dtype=bool) for row in rows}
     for bout in bouts:
         if bout.action not in classes_of:
             continue
@@ -667,11 +747,36 @@ def _bout_rows(
             msg = f"{bout.where} ends before it starts"
             raise ValueError(msg)
         target = _participant(bout, "target", ids) if bout.pair else UNLABELED
-        row = (subject, target)
-        if row not in covers:
+        if bout.first >= n_frames:
             continue
+        end = min(bout.last, n_frames - 1) + 1
         for position in classes_of[bout.action]:
-            covers[row][position, bout.first : min(bout.last, n_frames - 1) + 1] = True
+            yield (subject, target), position, bout.first, end
+
+
+def _bout_rows(
+    bouts: Sequence[_Bout],
+    classes: Sequence[EventClass],
+    rows: Sequence[Row],
+    ids: Mapping[str, int],
+    directed: str,
+    n_frames: int,
+) -> dict[Row, npt.NDArray[np.bool_]]:
+    """The frames that the bouts cover, per labeled row, as a mask per class.
+
+    Returns:
+        For each row, a ``(len(classes), n_frames)`` mask. A bout stops at the
+        last frame of the file.
+
+    Raises:
+        ValueError: A bout is refused as :func:`_class_bouts` refuses it.
+    """
+    covers = {row: np.zeros((len(classes), n_frames), dtype=bool) for row in rows}
+    for row, position, first, end in _class_bouts(
+        bouts, classes, ids, directed, n_frames
+    ):
+        if row in covers:
+            covers[row][position, first:end] = True
     return covers
 
 
@@ -710,8 +815,56 @@ def _row_labels(
     return labels
 
 
+def _multi_label_file(
+    group: str,
+    sequence: str,
+    names: Sequence[str],
+    scored_on: Mapping[Row, Sequence[int]],
+    bouts: Sequence[tuple[Row, int, int, int]],
+    n_frames: int,
+) -> MultiLabelFile:
+    """The ``multi_label_v1`` file of the scored classes and bouts of one entry.
+
+    Each (row, class) is one scored range from frame 0 to *n_frames*, and a bout is
+    kept when its class is scored on its row.
+    """
+    triples = [
+        (row, position + 1)
+        for row, positions in sorted(scored_on.items())
+        for position in positions
+    ]
+    if not n_frames:
+        triples = []
+    kept = [
+        (row, position + 1, first, end)
+        for row, position, first, end in bouts
+        if position in scored_on.get(row, ())
+    ]
+    return MultiLabelFile(
+        group=group,
+        sequence=sequence,
+        label_ids=np.arange(1, len(names) + 1, dtype=np.int32),
+        label_names=np.asarray(names, dtype=np.str_),
+        seg_start_frame=np.array([first for _, _, first, _ in kept], dtype=np.int64),
+        seg_end_frame=np.array([end for _, _, _, end in kept], dtype=np.int64),
+        seg_label=np.array([label for _, label, _, _ in kept], dtype=np.int32),
+        seg_individual=np.array([row[0] for row, _, _, _ in kept], dtype=np.int64),
+        seg_target=np.array([row[1] for row, _, _, _ in kept], dtype=np.int64),
+        scored_individual=np.array([row[0] for row, _ in triples], dtype=np.int64),
+        scored_target=np.array([row[1] for row, _ in triples], dtype=np.int64),
+        scored_label=np.array([label for _, label in triples], dtype=np.int32),
+        scored_start_frame=np.zeros(len(triples), dtype=np.int64),
+        scored_end_frame=np.full(len(triples), n_frames, dtype=np.int64),
+    )
+
+
 class SleapSlpEventsConverter(LabelConverter[SleapSlpEventsParams]):
-    """The bouts of a SLEAP labels file, as per-frame pair or single-track events."""
+    """The bouts of a SLEAP labels file, as per-frame events or as scored intervals.
+
+    ``layout`` chooses between them: ``"classes"`` writes one class per frame of each
+    labeled pair or single-track row, and ``"multi_label"`` writes a ``multi_label_v1``
+    file of bouts and scored ranges.
+    """
 
     src_format = "sleap_slp_events"
     label_kind = "behavior"
@@ -719,6 +872,21 @@ class SleapSlpEventsConverter(LabelConverter[SleapSlpEventsParams]):
     version = "0.1"
     Params = SleapSlpEventsParams
     frames_on_tracks_axis = True
+
+    @override
+    def payload_format(self, params: SleapSlpEventsParams) -> str:
+        """The format of the payloads that :meth:`convert` returns.
+
+        Args:
+            params: The conversion parameters.
+
+        Returns:
+            :data:`~mosaic.core.multi_label.MULTI_LABEL_FORMAT` under
+            ``layout="multi_label"``, else :attr:`label_format`.
+        """
+        if params.layout == "multi_label":
+            return MULTI_LABEL_FORMAT
+        return self.label_format
 
     def convert(
         self,
@@ -730,8 +898,8 @@ class SleapSlpEventsConverter(LabelConverter[SleapSlpEventsParams]):
 
         Args:
             src_path: The SLEAP labels file.
-            params: The classes, the kind of row, the scoring and the source of the
-                bouts.
+            params: The classes, the kind of row, the scoring, the source of the
+                bouts and the layout.
             raw_row: The file's ``labels_raw/index.csv`` row, for its group and
                 sequence.
 
@@ -741,13 +909,13 @@ class SleapSlpEventsConverter(LabelConverter[SleapSlpEventsParams]):
                 type that the file lacks where it is scored, the provenance lacks
                 ``scored_key``, or ``events_key`` unless ``missing_events`` is
                 ``"events"``, the value of either key is malformed, a bout of a
-                listed type names no track or is directed the other way than
-                ``directed``, or two classes overlap under ``overlap="refuse"``.
+                listed type names no track or is directed at a kind of row that
+                ``directed`` leaves out, or two classes overlap under
+                ``overlap="refuse"`` in the ``"classes"`` layout.
             UnsafeRawFileError: A member of the file is refused.
         """
         labels = load_slp(src_path)
         ids = track_ids(labels)
-        track_names = {track: name for name, track in ids.items()}
         n_frames = frame_count(labels)
         scored = (
             None
@@ -757,13 +925,6 @@ class SleapSlpEventsConverter(LabelConverter[SleapSlpEventsParams]):
             )
         )
         _check_event_types(src_path, labels, params.classes, scored)
-        rows = _labeled_rows(params.classes, scored, ids, params.directed)
-        require_dense_within_limit(
-            src_path,
-            n_frames,
-            len(rows) * (len(params.classes) + _PAYLOAD_BYTES_PER_FRAME),
-            "its frames, as masks and label arrays, take",
-        )
         bouts = (
             _file_bouts(src_path, labels)
             if params.events_key is None
@@ -772,6 +933,69 @@ class SleapSlpEventsConverter(LabelConverter[SleapSlpEventsParams]):
                 and params.events_key not in labels.provenance
             )
             else _provenance_bouts(src_path, params.events_key, labels, ids)
+        )
+        group = entry_group(params.group_from, raw_row, "")
+        sequence = str(raw_row.get("sequence", "") or "") or src_path.stem
+        if params.layout == "multi_label":
+            return [
+                self._multi_label_entry(
+                    group, sequence, params, scored, bouts, ids, n_frames
+                )
+            ]
+        return [
+            self._classes_entry(
+                src_path, group, sequence, params, scored, bouts, ids, n_frames
+            )
+        ]
+
+    def _multi_label_entry(
+        self,
+        group: str,
+        sequence: str,
+        params: SleapSlpEventsParams,
+        scored: Mapping[Row, set[str]] | None,
+        bouts: Sequence[_Bout],
+        ids: Mapping[str, int],
+        n_frames: int,
+    ) -> LabelEntry:
+        """The entry of a ``multi_label_v1`` file: no dense arrays, no ``none``."""
+        names = [spec.name for spec in params.classes]
+        file = _multi_label_file(
+            group,
+            sequence,
+            names,
+            _scored_classes(params.classes, scored, ids, params.directed),
+            list(_class_bouts(bouts, params.classes, ids, params.directed, n_frames)),
+            n_frames,
+        )
+        return LabelEntry(
+            group=group,
+            sequence=sequence,
+            payload=dict(file.to_payload()),
+            n_frames=file.n_frames,
+            label_ids=tuple(int(label) for label in file.label_ids),
+            label_names=tuple(names),
+        )
+
+    def _classes_entry(
+        self,
+        src_path: Path,
+        group: str,
+        sequence: str,
+        params: SleapSlpEventsParams,
+        scored: Mapping[Row, set[str]] | None,
+        bouts: Sequence[_Bout],
+        ids: Mapping[str, int],
+        n_frames: int,
+    ) -> LabelEntry:
+        """The entry of an ``individual_pair_v1`` file: one class per frame and row."""
+        track_names = {track: name for name, track in ids.items()}
+        rows = _labeled_rows(params.classes, scored, ids, params.directed)
+        require_dense_within_limit(
+            src_path,
+            n_frames,
+            len(rows) * (len(params.classes) + _PAYLOAD_BYTES_PER_FRAME),
+            "its frames, as masks and label arrays, take",
         )
         covers = _bout_rows(bouts, params.classes, rows, ids, params.directed, n_frames)
         names = [spec.name for spec in params.classes]
@@ -787,8 +1011,6 @@ class SleapSlpEventsConverter(LabelConverter[SleapSlpEventsParams]):
             frames.append(np.arange(n_frames, dtype=np.int32))
             individuals.append(np.tile(np.asarray(row, dtype=np.int32), (n_frames, 1)))
         label_names = (NONE_CLASS, *names)
-        group = entry_group(params.group_from, raw_row, "")
-        sequence = str(raw_row.get("sequence", "") or "") or src_path.stem
         payload: dict[str, object] = {
             "label_format": self.label_format,
             "group": group,
@@ -806,13 +1028,11 @@ class SleapSlpEventsConverter(LabelConverter[SleapSlpEventsParams]):
             "label_names": np.asarray(label_names, dtype=object),
             "background_id": np.int32(UNLABELED),
         }
-        return [
-            LabelEntry(
-                group=group,
-                sequence=sequence,
-                payload=payload,
-                n_frames=n_frames,
-                label_ids=tuple(range(len(label_names))),
-                label_names=label_names,
-            )
-        ]
+        return LabelEntry(
+            group=group,
+            sequence=sequence,
+            payload=payload,
+            n_frames=n_frames,
+            label_ids=tuple(range(len(label_names))),
+            label_names=label_names,
+        )

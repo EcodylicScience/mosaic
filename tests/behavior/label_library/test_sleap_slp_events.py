@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import numpy as np
+import pandas as pd
 import pytest
 from pydantic import ValidationError
 
@@ -22,7 +23,15 @@ from mosaic.behavior.label_library.sleap_slp_events import (
     SleapSlpEventsConverter,
     SleapSlpEventsParams,
 )
+from mosaic.core.helpers import UNLABELED
 from mosaic.core.label_converter import LabelEntry, get_label_converter
+from mosaic.core.multi_label import (
+    MULTI_LABEL_FORMAT,
+    MultiLabelFile,
+    multi_label_rows,
+)
+from mosaic.core.pipeline.loading import labels_for_rows
+from mosaic.core.pipeline.types import GroundTruthLabelsSource
 from mosaic.core.track_library.safe_load import (
     LIMIT_VARIABLE,
     TRUST_VARIABLE,
@@ -1401,6 +1410,67 @@ class TestParams:
         assert "missing_events" not in named.identity_dump()
         assert named.identity_dump()["events_key"] == BOUTS
 
+    def test_an_unset_layout_leaves_the_identity_as_it_was(self) -> None:
+        unset = SleapSlpEventsParams.model_validate(
+            {"classes": ["approach"], "directed": "pair"}
+        )
+        named = SleapSlpEventsParams.model_validate(
+            {"classes": ["approach"], "directed": "pair", "layout": "classes"}
+        )
+        multi = SleapSlpEventsParams.model_validate(
+            {"classes": ["approach"], "directed": "pair", "layout": "multi_label"}
+        )
+
+        assert unset.layout == "classes"
+        assert "layout" not in unset.identity_dump()
+        assert named.identity_dump() == unset.identity_dump()
+        assert multi.identity_dump()["layout"] == "multi_label"
+        assert multi.identity_dump() != unset.identity_dump()
+
+    def test_directed_both_enters_the_identity(self) -> None:
+        base: dict[str, object] = {"classes": ["approach"], "layout": "multi_label"}
+
+        both = SleapSlpEventsParams.model_validate({**base, "directed": "both"})
+        pair = SleapSlpEventsParams.model_validate({**base, "directed": "pair"})
+
+        assert both.identity_dump()["directed"] == "both"
+        assert both.identity_dump() != pair.identity_dump()
+
+    def test_directed_both_is_refused_under_classes(self) -> None:
+        with pytest.raises(ValidationError, match=r"directed='both'.*multi_label"):
+            _ = SleapSlpEventsParams.model_validate(
+                {"classes": ["approach"], "directed": "both"}
+            )
+
+    def test_priority_is_refused_under_multi_label(self) -> None:
+        with pytest.raises(ValidationError, match=r"overlap='priority'.*multi_label"):
+            _ = SleapSlpEventsParams.model_validate(
+                {
+                    "classes": ["approach"],
+                    "directed": "pair",
+                    "layout": "multi_label",
+                    "overlap": "priority",
+                }
+            )
+
+    def test_the_payload_format_follows_the_layout(self) -> None:
+        converter = SleapSlpEventsConverter()
+        classes = SleapSlpEventsParams.model_validate(
+            {"classes": ["approach"], "directed": "pair"}
+        )
+        multi = SleapSlpEventsParams.model_validate(
+            {"classes": ["approach"], "directed": "pair", "layout": "multi_label"}
+        )
+
+        assert converter.payload_format(classes) == "individual_pair_v1"
+        assert converter.payload_format(multi) == MULTI_LABEL_FORMAT
+
+    def test_a_layout_outside_the_closed_set_is_refused(self) -> None:
+        with pytest.raises(ValidationError):
+            _ = SleapSlpEventsParams.model_validate(
+                {"classes": ["approach"], "directed": "pair", "layout": "dense"}
+            )
+
     def test_missing_events_enters_the_identity_when_set(self) -> None:
         base: dict[str, object] = {
             "classes": ["approach"],
@@ -1520,6 +1590,387 @@ class TestParams:
     def test_directed_is_required(self) -> None:
         with pytest.raises(ValidationError):
             _ = SleapSlpEventsParams.model_validate({"classes": ["approach"]})
+
+
+class TestMultiLabel:
+    """``layout="multi_label"`` writes bouts and scored ranges, one triple at a time."""
+
+    TRIPLES = ["mouse1,mouse2,approach", "mouse1,mouse2,attack", "mouse1,mouse3,attack"]
+
+    @staticmethod
+    def _save(tmp_path: Path, entry: LabelEntry) -> Path:
+        path = tmp_path / "labels.npz"
+        arrays = {key: np.asarray(value) for key, value in entry.payload.items()}
+        np.savez(path, allow_pickle=False, **arrays)
+        return path
+
+    def _file_of(self, tmp_path: Path, entry: LabelEntry) -> MultiLabelFile:
+        return MultiLabelFile.from_npz(self._save(tmp_path, entry))
+
+    def _values(
+        self, tmp_path: Path, entry: LabelEntry, row: Row, n_frames: int = N_FRAMES
+    ) -> dict[str, list[int]]:
+        """Each behavior's value on every frame of *row*."""
+        matrix = multi_label_rows(
+            self._save(tmp_path, entry),
+            np.arange(n_frames),
+            np.tile(np.asarray(row), (n_frames, 1)),
+        )
+        return {
+            name: matrix.values[:, column].tolist()
+            for column, name in enumerate(matrix.label_names)
+        }
+
+    @staticmethod
+    def _convert_multi(path: Path, **params: object) -> LabelEntry:
+        return _convert(path, layout="multi_label", **params)
+
+    def test_the_entry_is_a_multi_label_file_of_the_classes(
+        self, tmp_path: Path
+    ) -> None:
+        path = _file(
+            tmp_path,
+            [_bout("approach", "mouse1", "mouse2", 2, 4)],
+            event_types=["attack"],
+        )
+
+        entry = self._convert_multi(
+            path, classes=["approach", "attack"], directed="pair"
+        )
+
+        file = self._file_of(tmp_path, entry)
+        assert entry.payload["label_format"] == MULTI_LABEL_FORMAT
+        assert (entry.group, entry.sequence) == ("lab", "clip")
+        assert entry.label_ids == (1, 2)
+        assert entry.label_names == ("approach", "attack")
+        assert file.label_ids.tolist() == [1, 2]
+        assert file.label_names.tolist() == ["approach", "attack"]
+        assert entry.n_frames == file.n_frames == N_FRAMES
+        assert not {"labels", "frames", "individual_ids", "background_id"} & set(
+            entry.payload
+        )
+
+    def test_each_triple_is_scored_on_its_own(self, tmp_path: Path) -> None:
+        path = _file(
+            tmp_path,
+            [
+                _bout("approach", "mouse1", "mouse2", 2, 3),
+                _bout("attack", "mouse1", "mouse3", 5, 6),
+            ],
+            tracks=("mouse1", "mouse2", "mouse3"),
+            scored=self.TRIPLES,
+        )
+
+        entry = self._convert_multi(
+            path, classes=["approach", "attack"], directed="pair", scored_key=SCORED
+        )
+
+        scored_on_mouse2 = self._values(tmp_path, entry, (0, 1))
+        assert scored_on_mouse2["approach"] == [0, 0, 1, 1, 0, 0, 0, 0, 0, 0]
+        assert scored_on_mouse2["attack"] == [0] * N_FRAMES
+        scored_on_mouse3 = self._values(tmp_path, entry, (0, 2))
+        assert scored_on_mouse3["approach"] == [UNLABELED] * N_FRAMES
+        assert scored_on_mouse3["attack"] == [0, 0, 0, 0, 0, 1, 1, 0, 0, 0]
+        unscored = self._values(tmp_path, entry, (1, 0))
+        assert set(unscored["approach"] + unscored["attack"]) == {UNLABELED}
+
+    def test_a_triple_is_written_once_however_many_members_score_it(
+        self, tmp_path: Path
+    ) -> None:
+        path = _file(
+            tmp_path,
+            [_bout("smell", "mouse1", "mouse2", 3, 4)],
+            event_types=["sniff"],
+            scored=["mouse1,mouse2,sniff", "mouse1,mouse2,smell"],
+        )
+
+        entry = self._convert_multi(
+            path,
+            classes=[{"name": "sniffall", "members": ["sniff", "smell"]}],
+            directed="pair",
+            scored_key=SCORED,
+        )
+
+        file = self._file_of(tmp_path, entry)
+        assert file.scored_individual.tolist() == [0]
+        assert file.scored_target.tolist() == [1]
+        assert file.scored_label.tolist() == [1]
+        assert (file.scored_start_frame.tolist(), file.scored_end_frame.tolist()) == (
+            [0],
+            [N_FRAMES],
+        )
+        assert self._values(tmp_path, entry, (0, 1))["sniffall"] == [
+            0,
+            0,
+            0,
+            1,
+            1,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ]
+
+    def test_overlapping_bouts_are_kept(self, tmp_path: Path) -> None:
+        path = _file(
+            tmp_path,
+            [
+                _bout("approach", "mouse1", "mouse2", 2, 5),
+                _bout("attack", "mouse1", "mouse2", 4, 7),
+                _bout("approach", "mouse1", "mouse2", 5, 8),
+            ],
+        )
+        params = {"classes": ["approach", "attack"], "directed": "pair"}
+
+        entry = self._convert_multi(path, **params)
+
+        values = self._values(tmp_path, entry, (0, 1))
+        assert values["approach"] == [0, 0, 1, 1, 1, 1, 1, 1, 1, 0]
+        assert values["attack"] == [0, 0, 0, 0, 1, 1, 1, 1, 0, 0]
+        assert len(self._file_of(tmp_path, entry).seg_label) == 3
+        with pytest.raises(ValueError, match="cover frames 4-7"):
+            _ = _convert(path, **params)
+
+    def test_without_a_key_every_class_is_scored_on_every_row(
+        self, tmp_path: Path
+    ) -> None:
+        path = _file(
+            tmp_path,
+            tracks=("mouse1", "mouse2", "mouse3"),
+            event_types=["approach", "attack"],
+        )
+
+        entry = self._convert_multi(
+            path, classes=["approach", "attack"], directed="pair"
+        )
+
+        file = self._file_of(tmp_path, entry)
+        scored = set(
+            zip(
+                file.scored_individual.tolist(),
+                file.scored_target.tolist(),
+                file.scored_label.tolist(),
+                strict=True,
+            )
+        )
+        assert scored == {
+            (first, second, label)
+            for first in range(3)
+            for second in range(3)
+            if first != second
+            for label in (1, 2)
+        }
+
+    def test_events_key_bouts_are_read_as_the_classes_layout_reads_them(
+        self, tmp_path: Path
+    ) -> None:
+        path = _file(
+            tmp_path,
+            event_types=["approach"],
+            bouts=[["mouse1", "mouse2", "approach", 2, 5]],
+        )
+
+        entry = self._convert_multi(
+            path, classes=["approach"], directed="pair", events_key=BOUTS
+        )
+
+        assert self._values(tmp_path, entry, (0, 1))["approach"] == [
+            0,
+            0,
+            1,
+            1,
+            1,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ]
+
+    def test_both_scores_pair_and_self_rows_in_one_file(self, tmp_path: Path) -> None:
+        path = _file(
+            tmp_path,
+            [
+                _bout("approach", "mouse1", "mouse2", 1, 2),
+                _bout("rear", "mouse2", None, 6, 7),
+            ],
+            scored=["mouse1,mouse2,approach", "mouse2,self,rear"],
+        )
+
+        entry = self._convert_multi(
+            path, classes=["approach", "rear"], directed="both", scored_key=SCORED
+        )
+
+        pair = self._values(tmp_path, entry, (0, 1))
+        assert pair["approach"][1:3] == [1, 1]
+        assert set(pair["rear"]) == {UNLABELED}
+        single = self._values(tmp_path, entry, (1, -1))
+        assert single["rear"] == [0, 0, 0, 0, 0, 0, 1, 1, 0, 0]
+        assert set(single["approach"]) == {UNLABELED}
+
+    def test_the_other_directions_triplets_are_not_scored(self, tmp_path: Path) -> None:
+        path = _file(
+            tmp_path,
+            [_bout("rear", "mouse2", None, 6, 7)],
+            scored=["mouse1,mouse2,approach", "mouse2,self,rear"],
+        )
+
+        entry = self._convert_multi(
+            path, classes=["approach", "rear"], directed="self", scored_key=SCORED
+        )
+
+        file = self._file_of(tmp_path, entry)
+        assert list(zip(file.scored_individual, file.scored_target, strict=True)) == [
+            (1, UNLABELED)
+        ]
+
+    def test_a_bout_on_an_unscored_row_is_left_out(self, tmp_path: Path) -> None:
+        path = _file(
+            tmp_path,
+            [
+                _bout("approach", "mouse1", "mouse2", 2, 3),
+                _bout("approach", "mouse2", "mouse1", 4, 5),
+                _bout("attack", "mouse1", "mouse2", 4, 5),
+            ],
+            scored=["mouse1,mouse2,approach"],
+        )
+
+        entry = self._convert_multi(
+            path, classes=["approach", "attack"], directed="pair", scored_key=SCORED
+        )
+
+        file = self._file_of(tmp_path, entry)
+        assert file.seg_individual.tolist() == [0]
+        assert file.seg_target.tolist() == [1]
+        assert file.seg_label.tolist() == [1]
+
+    def test_a_bout_stops_at_the_last_frame_and_a_later_bout_is_dropped(
+        self, tmp_path: Path
+    ) -> None:
+        path = _file(
+            tmp_path,
+            [
+                _bout("approach", "mouse1", "mouse2", 8, 14),
+                _bout("attack", "mouse1", "mouse2", N_FRAMES, N_FRAMES + 2),
+            ],
+        )
+
+        entry = self._convert_multi(
+            path, classes=["approach", "attack"], directed="pair"
+        )
+
+        file = self._file_of(tmp_path, entry)
+        assert file.seg_label.tolist() == [1]
+        assert file.seg_start_frame.tolist() == [8]
+        assert file.seg_end_frame.tolist() == [N_FRAMES]
+
+    @pytest.mark.parametrize("layout", ["classes", "multi_label"])
+    def test_both_layouts_refuse_what_the_file_cannot_say(
+        self, tmp_path: Path, layout: str
+    ) -> None:
+        pair_bout = _file(tmp_path, [_bout("rear", "mouse1", "mouse2", 3, 4)])
+        with pytest.raises(ValueError, match=r"'rear'.*directed at another track"):
+            _ = _convert(pair_bout, classes=["rear"], directed="self", layout=layout)
+        early = _file(tmp_path, [_bout("approach", "mouse1", "mouse2", -2, 3)])
+        with pytest.raises(ValueError, match="starts before frame 0"):
+            _ = _convert(early, classes=["approach"], directed="pair", layout=layout)
+        with pytest.raises(ValueError, match="which is none of the file's event types"):
+            _ = _convert(
+                _file(tmp_path, event_types=["approach"]),
+                classes=["approach", "attack"],
+                directed="pair",
+                layout=layout,
+            )
+
+    def test_a_scored_class_is_checked_and_an_unscored_one_is_not(
+        self, tmp_path: Path
+    ) -> None:
+        path = _file(
+            tmp_path, event_types=["approach"], scored=["mouse1,mouse2,approach"]
+        )
+
+        entry = self._convert_multi(
+            path, classes=["approach", "attack"], directed="pair", scored_key=SCORED
+        )
+
+        assert self._file_of(tmp_path, entry).scored_label.tolist() == [1]
+
+    def test_a_file_without_a_labeled_frame_has_nothing_scored_and_no_bouts(
+        self, tmp_path: Path
+    ) -> None:
+        path = _file(
+            tmp_path,
+            [_bout("approach", "mouse1", "mouse2", 2, 4)],
+            n_frames=0,
+            event_types=["approach"],
+        )
+
+        entry = self._convert_multi(path, classes=["approach"], directed="pair")
+
+        file = self._file_of(tmp_path, entry)
+        assert entry.n_frames == file.n_frames == 0
+        assert file.scored_label.size == 0
+        assert file.seg_label.size == 0
+        assert file.label_names.tolist() == ["approach"]
+
+    def test_the_file_is_not_sized_as_dense_arrays(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        labels = slp_labels(
+            {3_000_000: [SlpInstance("mouse1", [(1.0, 2.0)])]},
+            nodes=("nose",),
+            tracks=TRACKS,
+            event_types=["approach"],
+        )
+        path = write_slp(tmp_path / "clip.slp", labels)
+        monkeypatch.delenv(TRUST_VARIABLE, raising=False)
+        monkeypatch.setenv(LIMIT_VARIABLE, "200000")
+
+        entry = self._convert_multi(path, classes=["approach"], directed="pair")
+
+        assert entry.n_frames == 3_000_001
+
+    def test_each_layout_gives_the_same_projected_labels(self, tmp_path: Path) -> None:
+        path = _file(
+            tmp_path,
+            [
+                _bout("approach", "mouse1", "mouse2", 1, 3),
+                _bout("attack", "mouse1", "mouse2", 5, 6),
+                _bout("approach", "mouse2", "mouse1", 2, 4),
+            ],
+            scored=[
+                "mouse1,mouse2,approach",
+                "mouse1,mouse2,attack",
+                "mouse2,mouse1,approach",
+            ],
+        )
+        params: dict[str, object] = {
+            "classes": ["approach", "attack"],
+            "directed": "pair",
+            "scored_key": SCORED,
+        }
+        dense = _rows(_convert(path, **params))
+        multi = self._save(tmp_path, self._convert_multi(path, **params))
+
+        assert set(dense) == {(0, 1)}
+        frame = np.arange(N_FRAMES)
+        for row in [(0, 1), (1, 0)]:
+            rows = pd.DataFrame({"frame": frame, "id1": row[0], "id2": row[1]})
+            for class_id, name in enumerate(["approach", "attack"], start=1):
+                projected = labels_for_rows(
+                    multi, rows, GroundTruthLabelsSource(behavior=name)
+                )
+                if row in dense:
+                    expected = (np.asarray(_row_labels(dense[row])) == class_id).astype(
+                        np.int64
+                    )
+                    assert projected.tolist() == expected.tolist()
+                elif name == "approach":
+                    assert set(projected.tolist()) <= {0, 1}
+                    assert 1 in projected.tolist()
+                else:
+                    assert set(projected.tolist()) == {UNLABELED}
 
 
 class TestRegistration:

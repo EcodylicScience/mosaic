@@ -51,6 +51,7 @@ from mosaic_media import CHROME_149
 from mosaic_media.transcode import ANALYSIS_ENCODING
 
 from mosaic.behavior.label_library.predictions_table import PredictionsTableParams
+from mosaic.behavior.label_library.sleap_slp_events import SleapSlpEventsParams
 from mosaic.core.annotations.projection import KEYPOINTS_SERIES
 from mosaic.core.annotations.keypoint_map import KeypointMap, resolve_keypoint_map
 from mosaic.core.annotations.model import KeypointSchema
@@ -1142,6 +1143,29 @@ def _labels_predictions_table_variant() -> str:
     )
 
 
+def _labels_sleap_variant(**fields: object) -> str:
+    params = SleapSlpEventsParams.model_validate(
+        {
+            "classes": ["attack", {"name": "sniff", "members": ["sniff", "smell"]}],
+            "scored_key": "scored",
+            **fields,
+        }
+    )
+    return labels_run_id(
+        label_converter_op("sleap_slp_events"),
+        "0.1",
+        label_convert_variant_payload("behavior", params.identity_dump()),
+    )
+
+
+def _labels_sleap_classes_variant() -> str:
+    return _labels_sleap_variant(directed="pair")
+
+
+def _labels_sleap_multi_label_variant() -> str:
+    return _labels_sleap_variant(directed="both", layout="multi_label")
+
+
 def _labels_raw_two_files() -> str:
     # Byte-identical members to composition/tracks-raw-two-files, and it MUST mint
     # a different digest: source_composition_payload separates the two roots by
@@ -1469,6 +1493,8 @@ FUNCTION_CASES: dict[str, Callable[[], str]] = {
     "labels/clocked-on-unlabeled-tracks-variant": _labels_clocked_on_unlabeled_tracks_variant,
     "labels/convert-variant": _labels_convert_variant,
     "labels/predictions-table-variant": _labels_predictions_table_variant,
+    "labels/sleap-classes-variant": _labels_sleap_classes_variant,
+    "labels/sleap-multi-label-variant": _labels_sleap_multi_label_variant,
     "trex/run-id-settings": _trex_run_id_settings,
     "trex/conversion-run-id": _trex_conversion_run_id,
     "sleap/run-id-settings": _sleap_run_id_settings,

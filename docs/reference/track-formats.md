@@ -508,4 +508,4 @@ Applied by `mosaic convert-labels --kind <label_kind>`.
 | `lmt_sqlite` | `id_tags` | A Live Mouse Tracker database -> its animals as individual tags. |
 | `lmt_sqlite` | `lmt_events` | A Live Mouse Tracker database -> its events as segments on its tracks. |
 | `predictions_table` | `predictions` | Read a per-frame table of predictions, with optional probabilities and folds. |
-| `sleap_slp_events` | `behavior` | The bouts of a SLEAP labels file, as per-frame pair or single-track events. |
+| `sleap_slp_events` | `behavior` | The bouts of a SLEAP labels file, as per-frame events or as scored intervals. |

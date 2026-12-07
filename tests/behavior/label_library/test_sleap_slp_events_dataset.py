@@ -9,6 +9,7 @@ leave the other unlabeled, and neither the sampler nor the scorer reads it.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import numpy as np
@@ -26,6 +27,7 @@ from mosaic.behavior.feature_library.pair_egocentric import PairEgocentricFeatur
 from mosaic.core.dataset import Dataset
 from mosaic.core.evaluation import EvaluationReport
 from mosaic.core.helpers import UNLABELED, make_entry_key
+from mosaic.core.multi_label import MULTI_LABEL_FORMAT
 from mosaic.core.pipeline.labels_index import read_labels_index
 from mosaic.core.pipeline.loading import labels_for_rows
 from mosaic.core.pipeline.types import GroundTruthLabelsSource, InputStream, Result
@@ -177,3 +179,50 @@ def test_the_pooled_score_reads_the_scored_rows_alone(
     (positive,) = [score for score in report.per_class if score.label == 1]
     assert positive.support == 3
     assert np.isclose(positive.recall, 1.0)
+
+
+def test_the_multi_label_layout_records_its_format_and_labels_the_scored_rows(
+    dataset: Dataset, pair_rows: pd.DataFrame
+) -> None:
+    outcome = dataset.convert_all_labels(
+        kind="behavior",
+        source_format="sleap_slp_events",
+        params={
+            "classes": ["approach"],
+            "directed": "pair",
+            "scored_key": "behaviors_labeled",
+            "layout": "multi_label",
+        },
+    )
+
+    assert outcome.written == 1
+    index = read_labels_index(dataset, "behavior")
+    (row,) = index[index["run_id"] == outcome.variant].to_dict("records")
+    assert row["label_format"] == MULTI_LABEL_FORMAT
+    assert json.loads(str(row["label_names"])) == ["approach"]
+    labels = Dataset(manifest_path=dataset.manifest_path).load().meta["labels"]
+    assert isinstance(labels, dict)
+    registration = labels["behavior"]
+    assert isinstance(registration, dict)
+    assert registration["label_format"] == MULTI_LABEL_FORMAT
+    assert registration["run_id"] == outcome.variant
+    projected = labels_for_rows(
+        dataset.resolve_path(str(row["abs_path"])),
+        pair_rows,
+        GroundTruthLabelsSource(behavior="approach"),
+    )
+    assert projected[(pair_rows["id1"] == 0).to_numpy()].tolist() == [
+        0,
+        0,
+        1,
+        1,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ]
+    assert (
+        projected[(pair_rows["id1"] == 1).to_numpy()].tolist() == [UNLABELED] * N_FRAMES
+    )
