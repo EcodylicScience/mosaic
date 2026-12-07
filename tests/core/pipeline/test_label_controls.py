@@ -1,9 +1,10 @@
-"""``remap`` and ``mask`` on a ground-truth labels source.
+"""``remap``, ``mask`` and ``behavior`` on a ground-truth labels source.
 
 A remap maps a class id of the label file to the id every reader sees, and a
-mask makes the frames of the listed ids unlabeled. The source validates and
-canonicalizes both, relabels an aligned array, and leaves a run's identity
-where it was while both are unset.
+mask makes the frames of the listed ids unlabeled. A behavior picks one
+behavior of a ``multi_label_v1`` file to read as a binary label. The source
+validates and canonicalizes the controls, relabels an aligned array, and leaves
+a run's identity where it was while all are unset.
 """
 
 from __future__ import annotations
@@ -414,14 +415,17 @@ def test_controls_that_change_nothing_leave_the_identity(
 
 @pytest.mark.parametrize("slug", sorted(_CONSUMERS))
 @pytest.mark.parametrize(
-    "labels",
-    [{"remap": {2: 0}}, {"mask": [3]}, {"behavior": "attack"}],
-    ids=["remap", "mask", "behavior"],
+    "labels", [{"remap": {2: 0}}, {"mask": [3]}], ids=["remap", "mask"]
 )
 def test_either_control_changes_the_identity(
     slug: str, labels: dict[str, object]
 ) -> None:
     assert _identity(slug, labels) != _identity(slug, {})
+
+
+@pytest.mark.parametrize("slug", sorted(set(_CONSUMERS) - {"label-statistics"}))
+def test_a_behavior_changes_the_identity_of_a_feature_that_reads_it(slug: str) -> None:
+    assert _identity(slug, {"behavior": "attack"}) != _identity(slug, {})
 
 
 @pytest.mark.parametrize("slug", sorted(_CONSUMERS))

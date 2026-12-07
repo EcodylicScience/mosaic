@@ -3,7 +3,7 @@
 Supervised classification predicts an annotated behavior on frames nobody annotated.
 It needs labels: see [Import behavior annotations](import-labels.md) first.
 
-Four classifiers ship. All are features, so all cache and take a `run_id`.
+Four classifiers ship. All are features and cache by `run_id`.
 
 | Feature | Reads | Install |
 | --- | --- | --- |
@@ -95,8 +95,8 @@ xgb_result = ds.run_feature(XgboostFeature(
 - [Sequence context and networks](classifier-sequence-networks.md): `temporal-stack`,
   wavelets, `lightning-action` and `sequence-classifier`.
 - [Score and evaluate a classifier](classifier-score-and-evaluate.md): XGBoost
-  parameters, held-out scores, label remaps and masks, predictions made outside mosaic,
-  and reading the predictions.
+  parameters, test-group scores, label remaps and masks, one behavior of a multi-label
+  file, predictions made outside mosaic, and reading the predictions.
 - [Classify mouse behavior with HiDRA](hidra.md): pretrained heads for mouse social
   behavior, without labels of your own.
 - [Train a FERAL video classifier](classifier-feral.md): `feral`, from video, in an

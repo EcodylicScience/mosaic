@@ -30,11 +30,11 @@ A bout past the last labeled frame stops there.
 Under ``layout="multi_label"`` the converter writes a ``multi_label_v1`` file
 (:mod:`mosaic.core.multi_label`) instead, and each class is a behavior of its own, with
 the id it has above and no ``none``. A triplet of ``scored_key`` scores each class that
-lists its action on its own row, from frame ``0`` to the file's last labeled frame, so a
+lists its action on its own row, from frame ``0`` to the file's last labeled frame. A
 row needs no class scored but the ones it lists. Each bout of a member of a class is a
 bout of that class on its row, and bouts of one row and class may overlap. ``directed``
 may be ``"both"``, which carries pair and self rows in one file. The file holds
-intervals alone, so its size does not grow with the number of frames.
+intervals alone and does not grow with the number of frames.
 
 ``events_key`` reads the bouts from the file's provenance instead. Its value lists
 one ``[agent, target, action, start_frame, stop_frame]`` row per bout: the tracks

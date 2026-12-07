@@ -662,6 +662,12 @@ def test_the_step_detail_shows_predictions_as_the_default_kind() -> None:
     assert rows["predictions.kind"].default == "predictions"
 
 
+def test_the_step_detail_says_predictions_read_no_behavior() -> None:
+    rows = {row.path: row for row in step_type_detail("label-predictions").params}
+
+    assert "no behavior" in rows["predictions.behavior"].description
+
+
 def test_the_reference_page_shows_predictions_as_the_default_kind() -> None:
     page = (REPO_ROOT / "docs" / "reference" / "features.md").read_text("utf-8")
     section = page.split("### `label-predictions`", 1)[1].split("\n### ", 1)[0]

@@ -2,8 +2,10 @@
 
 Each test writes its file with ``sleap_io.save_slp``. None is recorded. A class is
 a behavior, or a union of several, and a row is a directed pair of tracks or one
-track. A row is labeled where every class is scored on it, and every frame of a
-labeled row that no bout covers is an explicit ``none`` event.
+track. Under the default layout a row is labeled where every class is scored on it,
+and every frame of a labeled row that no bout covers is an explicit ``none`` event.
+Under ``layout="multi_label"`` the file keeps bouts and scored ranges, and each class
+is scored on its own.
 """
 
 from __future__ import annotations

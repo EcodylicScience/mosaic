@@ -919,6 +919,21 @@ def test_a_behavior_on_the_predictions_of_label_predictions_is_refused() -> None
     assert "behavior" in problem.message
 
 
+def test_a_behavior_on_the_labels_of_label_statistics_is_refused() -> None:
+    statistics: Document = {
+        "id": "statistics",
+        "type": "feature",
+        "feature": "label-statistics",
+        "inputs": [{"step": "speed"}],
+        "params": {"labels": {"step": "labels", "behavior": "attack"}},
+    }
+
+    problem = _at(_labels_recipe(statistics), "params")
+
+    assert problem.step == "statistics"
+    assert "label-statistics: labels.behavior is 'attack'" in problem.message
+
+
 def test_a_mask_at_a_field_that_is_not_a_labels_field_is_refused() -> None:
     templates = TEMPLATE_STEPS["extract-templates"]
     kmeans: Document = {

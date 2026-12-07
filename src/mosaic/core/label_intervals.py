@@ -166,7 +166,7 @@ _FRAME_HINT: Final = (
 def integer_vector[Integer: (np.int32, np.int64)](
     name: str, values: ArrayLike, dtype: type[Integer], *, frames: bool = False
 ) -> NDArray[Integer]:
-    """*values* as a 1-D *dtype* array, refusing a float array rather than truncating it.
+    """*values* as a 1-D *dtype* array, refusing a float array instead of truncating.
 
     Args:
         name: What the array is, which opens each message.

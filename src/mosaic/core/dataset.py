@@ -13676,6 +13676,9 @@ class Dataset:
         - label_format: str indicating format version
         - group, sequence, sequence_key: metadata
 
+        A ``segments_v1`` or ``multi_label_v1`` file holds the arrays of its own
+        format in place of ``frames`` and ``labels``.
+
         Which variant is read follows :func:`select_label_variant_rows`: pass
         ``labels_run_id`` to name one. Otherwise each entry takes the variant of
         the nearest dataset that holds a row of it, even an unlabelled row over a
@@ -13783,6 +13786,13 @@ class Dataset:
             - frames: np.ndarray of frame indices
             - labels: np.ndarray of behavior IDs
             - individual_ids: np.ndarray of shape (n_events, 2)
+
+        Raises
+        ------
+        SegmentsOnlyLabels
+            The file is ``segments_v1``.
+        MultiLabelRefused
+            The file is ``multi_label_v1``.
         """
         path, data = self._label_file(group, sequence, kind, None)
         label_format = str(data.get("label_format", ""))
@@ -13850,6 +13860,13 @@ class Dataset:
             - frames: np.ndarray of frame indices (should all equal frame)
             - labels: np.ndarray of behavior IDs
             - individual_ids: np.ndarray or None
+
+        Raises
+        ------
+        SegmentsOnlyLabels
+            The file is ``segments_v1``.
+        MultiLabelRefused
+            The file is ``multi_label_v1``.
         """
         path, data = self._label_file(group, sequence, kind, None)
         label_format = str(data.get("label_format", ""))

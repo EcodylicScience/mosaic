@@ -149,15 +149,47 @@ and steps neither train on nor score them. Both go on `labels`:
   controls of the classifier's labels. A chain without controls is not checked, and a
   class missing from the classifier is scored as missed. That covers a class omitted by
   `n_per_class` and a class with only runs shorter than `min_run`.
-- **A `labels` reference takes the controls.** `{"step": "labels", "remap": {...},
-  "mask": [...]}` reads the labels that step converts, with the controls. Only a
-  `labels` field accepts them. An `inputs`, `tracks` or `templates` reference with
-  `remap` or `mask` is refused.
+- **A `labels` reference takes the controls.**
+  `{"step": "labels", "remap": {...}, "mask": [...]}` reads the labels that step
+  converts, with the controls. Only a `labels` field accepts them. An `inputs`, `tracks`
+  or `templates` reference with `remap`, `mask` or `behavior` is refused.
 - **A setting changes the run id.** A run that reads labels records `remap` and `mask`
   in its `params.json`, and a run with neither keeps the id it had.
 - `evaluate-labels` also takes `label_map`, which maps its predictions and not its
   truth. A `fit-label-map` step takes the same `remap`, and its map then targets the
   remapped classes.
+
+## Select one behavior of a multi-label file
+
+A [`multi_label_v1` file](import-labels.md#behaviors-that-overlap) stores overlapping
+behaviors. A step reads one of them through `behavior` on `labels` and sees a binary
+problem: `1` where the behavior happens, `0` where it was scored as not happening, and
+unlabeled (`-1`) where it was not scored. A labels source and a `labels` step reference
+both take it:
+
+```json
+{"labels": {"step": "labels", "behavior": "sniff"}}
+```
+
+- **Give each step that reads labels the same `behavior`**, as with `remap` and `mask`.
+  A fitted classifier then has the classes `0` and `1`, and `evaluate-labels` names them
+  `none` and the behavior.
+- **A file and `behavior` must agree.** A `multi_label_v1` file read without `behavior`
+  is refused, and the message lists the file's behaviors. A `behavior` on a file of
+  another format is refused too, and so is one that the file lacks.
+- **`mask` and `remap` act on the file's behaviors**, by id, before `behavior` is looked
+  up. `mask: [3]` drops behavior 3, which then cannot be selected. `remap: {"3": 2}`
+  merges behavior 3 into behavior 2, under the file's name for 2: a row is `1` where
+  either happens and scored where either is scored. A remap target must be an id of the
+  file. A name that the controls leave out is refused, and the message lists the
+  behaviors left.
+- **A setting changes the run id.** A run with `behavior` unset keeps the id it had.
+- **A labeled row that the input lacks is a miss**, as above. A row is labeled where a
+  scored range of the behavior, or of a behavior remapped to it, covers its frame.
+- **Readers outside the projection refuse the file** and say so: `overlay` (it draws one
+  class per frame), `mosaic preview` of the labels, `label-predictions` and
+  `label-statistics`. The last two also refuse a set `behavior`, which they would hash
+  into the run id and ignore.
 
 ## Score predictions made outside mosaic
 

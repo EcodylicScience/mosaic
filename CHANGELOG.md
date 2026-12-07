@@ -8,6 +8,65 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: multi_label_v1 labels and behavior on a labels source
+
+No identifier moves. A labels source or a step reference with `behavior` unset, and a
+`sleap_slp_events` conversion with `layout` at its default, hash as they did. Every run
+id, label variant id and golden keeps its value.
+
+- The `multi_label_v1` label format stores bouts of behaviors that may overlap. It also
+  stores scored ranges, the frames on which each `(individual, target, behavior)` was
+  scored. A row and behavior is `1` inside a bout, `0` inside a scored range and outside
+  every bout, and `-1` (unlabeled) elsewhere. A file that breaks a rule of the format is
+  refused on reading, naming the file and the first row.
+- `label_format` takes the value `multi_label_v1` on rows of a labels index. Its
+  `n_frames` is the largest scored end frame, 0 for a file with no scored range, and
+  `index_labels_variant` reads such a file in place. A placed payload moves its bout and
+  scored frames by the recording's first frame. The manifest still records one format
+  per kind, from the last conversion. Each reader uses the format the file records.
+- `LabelConverter.payload_format(params)` returns the `label_format` of the payloads a
+  conversion writes. It defaults to `label_format`, and `Dataset.convert_all_labels`
+  records its value on each index row and in the manifest.
+- `behavior` is a new field of a labels source (`GroundTruthLabelsSource`) and of a
+  recipe step reference that feeds a labels field. It names the behavior of a
+  `multi_label_v1` file to read as `1`, `0` or unlabeled, after `mask` and `remap`,
+  which then act on the file's behaviors. A `multi_label_v1` file read without it, and a
+  `behavior` on a file of another format, are refused. `label-statistics` and
+  `label-predictions` refuse a set `behavior`.
+- Every reader of a label file's frames refuses a `multi_label_v1` file and names the
+  remedy: `load_labels_auto`, `label_events`, `events_for_frames`, `events_for_rows`,
+  `Dataset.get_labels_for_individual`, `Dataset.get_labels_at_frame`, the preview, the
+  overlay's `load_ground_truth_labels` and `label-statistics`.
+- `sleap_slp_events` gains `layout`, `"classes"` by default. `"multi_label"` writes a
+  `multi_label_v1` file: each class is a behavior, `none` is omitted, overlapping bouts
+  stay, and each `(agent, target, class)` is scored separately. It also gains
+  `directed: "both"`, which puts pair and self rows in one file under
+  `layout: "multi_label"`. A file over the size limit of the dense layout with a
+  malformed `events_key` row now reports the malformed row first.
+- `unpredicted_label_rows` lists the labeled rows of a behavior of a `multi_label_v1`
+  file. A table row whose `id2` is `-1` now covers forward only: it covers only the key
+  of the same individual with a second id of `-1`, and a pair key or a key of another
+  individual stays uncovered. The pair tables read against an event file hold no row
+  whose `id2` is `-1`, and its counts do not move. `evaluate-labels` scores a table
+  whose rows are all of one track under direction `-1`.
+- `evaluate-labels` and `feral` read class names through `label_class_names`
+  (`{0: "none", 1: <behavior>}` for a projected file) and `label_vocabulary`. An id
+  without a name takes its number as its name. A file whose `label_names` and
+  `label_ids` differ in length is refused, where it was cut to the shorter or read as
+  empty.
+- The `sequence-classifier` parameter descriptions and the description of the `kind`
+  field of a labels source are shorter, to keep the step's detail under the cap.
+  Behavior is as before.
+- Python API: `mosaic.core.multi_label` (`MultiLabelFile`, `MULTI_LABEL_FORMAT`,
+  `MULTI_LABEL_FRAME_KEYS`, `multi_label_rows`, `controlled_rows`, `refuse_multi_label`,
+  `multi_label_refusal`, `MultiLabelRefused`), `MultiLabelFile.n_frames`,
+  `mosaic.core.pipeline.loading.label_class_names`,
+  `mosaic.core.pipeline.label_controls.LabelBehavior` and
+  `GroundTruthLabelsSource.refuse_behavior(reader, field)`.
+  `mosaic.core.label_intervals.integer_vector` is shared by the readers of `segments_v1`
+  and `multi_label_v1`, and the bound message of a `segments_v1` label now reads
+  `label must fit in int32`.
+
 ## Unreleased: evaluate-labels and tune-threshold score labeled rows with no prediction
 
 `evaluate-labels` moves from `0.2` to `0.3` and `tune-threshold` from `0.1` to

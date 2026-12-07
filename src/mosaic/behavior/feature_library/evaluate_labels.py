@@ -27,7 +27,9 @@ prediction table (:func:`~mosaic.core.pipeline.loading.unpredicted_label_rows`).
 Such a row with no prediction row, or a missing prediction, is a false negative of
 its labeled class and a hit or a false positive of no class
 (:data:`~mosaic.core.evaluation.NO_CLASS`). A frame the file leaves to its
-background class has no event, so it is not a row. Under an int ``perspective``
+background class has no event, so it is not a row. For a ``multi_label_v1`` file read
+through ``labels.behavior``, a labeled row is a frame that a scored range of the
+behavior covers, on the ids of that range. Under an int ``perspective``
 only the labeled rows of that direction count, ``pooled`` counts both as separate
 rows, and ``mean_probabilities`` counts a pair once per frame. A labeled entry that
 the step's scope names and no input holds counts in full, and has no row in the

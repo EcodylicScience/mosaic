@@ -218,7 +218,7 @@ Read a label kind of predictions onto the rows of one input.
     | `kind` | `string` | `"predictions"` | min length `1` | Which labels/<kind> subdirectory the predictions resolve to. Defaults to predictions; another kind resolves the same way, through labels/<kind>/index.csv. |
     | `remap` | `object` \| `None` | `null` |  | Maps a class id of the label file to the id every reader sees, as {file_id: id}. |
     | `mask` | list of `integer` \| `None` | `null` |  | Class ids whose frames are unlabeled, so no step trains on or scores them. |
-    | `behavior` | `string` \| `None` | `null` |  | The behavior of a multi_label_v1 file to read as 1, 0 or unlabeled. |
+    | `behavior` | `string` \| `None` | `null` |  | label-predictions reads no behavior and refuses one. Leave it unset. |
 
 ### `local-order-metrics`
 

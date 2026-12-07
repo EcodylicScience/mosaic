@@ -603,6 +603,17 @@ class LabelStatistics:
         )
 
         @model_validator(mode="after")
+        def _selects_no_behavior(self) -> Self:
+            """Refuse ``labels.behavior`` at construction, before a run id exists.
+
+            The fingerprint reads no behavior, and a set one would be hashed
+            into the run id and ignored.
+            """
+            if isinstance(self.labels, GroundTruthLabelsSource):
+                self.labels.refuse_behavior("label-statistics", "labels")
+            return self
+
+        @model_validator(mode="after")
         def _check_vocabulary(self) -> Self:
             """Refuse at construction, where a raise is visible.
 
@@ -855,12 +866,7 @@ class LabelStatistics:
         its ``remap`` gives every other label its target before the states are
         matched. A file may declare ``-1`` as a label of its own, so a masked
         frame is never mapped to ``-1``.
-
-        Raises:
-            ValueError: *labels* sets a ``behavior``, which selects a behavior of a
-                ``multi_label_v1`` file, and this feature reads none.
         """
-        labels.refuse_behavior(self.name, "labels")
         path = self._entry_label_path(entry, f"labels/{labels.kind} file")
         vocabulary, content, quality_label_ids = self._read_label_file(path, entry)
         ignore = _Ignore(tuple(self.params.ignore), quality_label_ids)
@@ -920,7 +926,8 @@ class LabelStatistics:
         """The file's vocabulary, its content and its quality label ids.
 
         The content is its segments, its events or its dense array. The quality
-        label ids are the file's ``quality_label_ids``, empty when it has none.
+        label ids are the file's ``quality_label_ids``, empty when it has none. A
+        ``multi_label_v1`` file is refused.
 
         Without a sidecar the file is told apart the way
         ``load_labels_for_feature_frames`` tells it apart -- an event file by

@@ -1212,12 +1212,13 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
   test groups is complete when it has the test groups. A run invoked without a scope was
   asked for every entry, and reads `partial` once the dataset gains a sequence.
 - Conversion is a recipe step: `convert-tracks` and `convert-labels` with
-  `source_format`. Scan the sources first. A feature reads the converted tracks
-  through `"tracks": {"step": <id>}` and the converted labels through
-  `"labels": {"step": <id>}`, which may add `"remap": {"2": 0}` and `"mask": [3]`.
-  After a conversion stopped part way (a killed run), `plan_recipe` shows the
-  `convert-tracks` step short by the raw files left, and submitting again converts only
-  those. A request whose driver died reads `orphaned` and does not block the new one.
+  `source_format`. Scan the sources first. A feature reads the converted tracks through
+  `"tracks": {"step": <id>}` and the converted labels through
+  `"labels": {"step": <id>}`, which may add `"remap": {"2": 0}`, `"mask": [3]` and
+  `"behavior": "sniff"`. After a conversion stopped part way (a killed run),
+  `plan_recipe` shows the `convert-tracks` step short by the raw files left, and
+  submitting again converts only those. A request whose driver died reads `orphaned` and
+  does not block the new one.
 - To import some entries of a source, run the op with a scope instead of converting
   every entry or making a second dataset: `mosaic run --kind convert-tracks --params
   '{"source_format": "..."}'` takes `--entries`, `--groups`, `--sequences` and
@@ -1267,6 +1268,12 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
   they are set, `tune-threshold`, a fitted-weight `probability-ensemble` and
   `evaluate-labels` refuse a truth class their input has no `prob_<class>` column for
   (https://ecodylicscience.github.io/mosaic/guides/analysis/classifier-score-and-evaluate/).
+- A `multi_label_v1` file (`sleap_slp_events` with `layout: "multi_label"` and
+  `directed: "both"`) stores behaviors that overlap, each scored on the pairs its
+  annotator chose. A step reads one behavior of it through `behavior` on `labels`, also
+  in a `labels` step reference: `1` where the behavior happens, `0` where it was scored
+  as absent, `-1` elsewhere. Without `behavior`, a reader of frames refuses the file
+  (https://ecodylicscience.github.io/mosaic/guides/analysis/classifier-score-and-evaluate/#select-one-behavior-of-a-multi-label-file).
 - Score a classifier or a clustering with an `evaluate-labels` step, narrowed to the
   held-out groups. Set `perspective` on pair output (`0`, `"pooled"` or
   `"mean_probabilities"`), and `average_over` to leave a catch-all class such as
@@ -1278,18 +1285,19 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
   labeled entry with no output counts in full. `tune-threshold` takes the same
   `unpredicted` setting.
 - A SLEAP labels file's behavior bouts convert with `convert-labels`
-  (`source_format: "sleap_slp_events"`, kind `behavior`, `pip install
-  "mosaic-behavior[sleap-io]"`). `classes` names the behaviors (ids 1 to K, 0 is
-  `none`) or unions of them, and `directed` is `"pair"` or `"self"`. A union that sets
-  `"absent": "allow"` converts files that lack some of its members, which then have no
-  bouts there, so one recipe covers recordings that each annotate a subset; a scored
-  union of which the file holds no member is still refused. Where `scored_key`
-  names the provenance key that lists the annotated `agent,target,action` triplets, a
-  row is labeled only when every class is scored on it, and every other row is
-  unlabeled (`-1`) and read by no fit or score. `events_key` reads the bouts from a
-  provenance list of `[agent, target, action, start_frame, stop_frame]` rows (stop
-  exclusive) in place of the file's events, and `missing_events: "events"` reads a file
-  that lacks that key from its own events
+  (`source_format: "sleap_slp_events"`, kind `behavior`,
+  `pip install "mosaic-behavior[sleap-io]"`). `classes` names the behaviors (ids 1 to K,
+  0 is `none`) or unions of them, and `directed` is `"pair"` or `"self"`, or `"both"`
+  with `layout: "multi_label"`. A union that sets `"absent": "allow"` converts files
+  that lack some of its members, which then have no bouts there, so one recipe covers
+  recordings that each annotate a subset; a scored union of which the file holds no
+  member is still refused. Where `scored_key` names the provenance key that lists the
+  annotated `agent,target,action` triplets, a row is labeled only when every class is
+  scored on it, and every other row is unlabeled (`-1`) and read by no fit or score.
+  `events_key` reads the bouts from a provenance list of
+  `[agent, target, action, start_frame, stop_frame]` rows (stop exclusive) in place of
+  the file's events, and `missing_events: "events"` reads a file that lacks that key
+  from its own events
   (https://ecodylicscience.github.io/mosaic/guides/analysis/import-labels/#sleap-labels-files).
 - A CalMS21 file names its classes per sequence in `metadata.vocab`. `convert-labels`
   with `source_format: "calms21_npy"` converts the Task 1 and Task 2 sequences into the

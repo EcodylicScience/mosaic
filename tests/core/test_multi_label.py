@@ -1,9 +1,9 @@
-"""The ``multi_label_v1`` file refuses what it cannot read frame by frame, and its reader
-gives every row one of three values for every behavior.
+"""A ``multi_label_v1`` file is refused by readers of frames, and its reader gives
+every row one of three values for every behavior.
 
 A row is positive where a bout of the behavior covers it, zero where only a scored
 range does, and unscored elsewhere. Scoring belongs to one directed pair, one
-individual or the scene, so a behavior another pair never scored stays unscored on
+individual or the scene: a behavior another pair never scored stays unscored on
 that pair's rows.
 """
 
@@ -24,6 +24,7 @@ from mosaic.core.multi_label import (
     MultiLabelRows,
     controlled_rows,
     multi_label_rows,
+    multi_label_refusal,
     refuse_multi_label,
 )
 from tests.helpers import (
@@ -229,7 +230,7 @@ def test_an_array_of_pickled_objects_is_refused_by_name(tmp_path: Path) -> None:
         _ = MultiLabelFile.from_npz(path)
 
 
-# Each case replaces keys of a valid file with a second row that offends, so a
+# Each case replaces keys of a valid file with a second row that offends. A
 # message that names a row names row 1.
 _REFUSALS: dict[str, tuple[dict[str, npt.NDArray[np.generic]], str]] = {
     "a two-dimensional array": (
@@ -807,6 +808,25 @@ def test_the_refusal_names_a_labels_source_with_behavior_by_default(
         refuse_multi_label(
             "multi_label_v1", tmp_path / "labels.npz", "load_labels_auto"
         )
+
+
+def test_the_refusal_is_returned_without_a_format_check(tmp_path: Path) -> None:
+    path = tmp_path / "labels.npz"
+
+    refusal = multi_label_refusal(path, "label_class_names", "Set behavior.")
+
+    message = str(refusal)
+    assert isinstance(refusal, MultiLabelRefused)
+    assert str(path) in message
+    assert "multi_label_v1" in message
+    assert "label_class_names" in message
+    assert "Set behavior." in message
+
+
+def test_the_returned_refusal_gives_the_default_remedy(tmp_path: Path) -> None:
+    refusal = multi_label_refusal(tmp_path / "labels.npz", "label_class_names")
+
+    assert "Read it through a labels source with `behavior`." in str(refusal)
 
 
 @pytest.mark.parametrize("label_format", ["segments_v1", "individual_pair_v1", ""])

@@ -1,4 +1,4 @@
-"""The ``multi_label_v1`` label file and the reader that turns it into a rows-by-behaviors matrix.
+"""The ``multi_label_v1`` label file and its reader, a rows-by-behaviors matrix.
 
 An annotation of several behaviors that overlap in time, each scored on the pairs of
 animals its annotator looked at, does not fit the one-label-per-frame arrays of the
@@ -8,9 +8,9 @@ ranges**, the frames on which an annotator decided for one ``(individual, target
 behavior)`` whether the behavior happened. A frame in a bout is positive, a frame in a
 scored range outside every bout is negative, and every other frame is unscored.
 
-========================  ==========  =====================================================
+========================  ==========  ==================================================
 key                       dtype       meaning
-========================  ==========  =====================================================
+========================  ==========  ==================================================
 ``label_format``          str         ``"multi_label_v1"``
 ``group``, ``sequence``   str         the entry the file belongs to
 ``label_ids``             int32       the behavior ids, distinct and not negative
@@ -25,9 +25,9 @@ key                       dtype       meaning
 ``scored_label``          int32       its behavior id
 ``scored_start_frame``    int64       its first frame, inclusive
 ``scored_end_frame``      int64       the frame after its last, exclusive
-========================  ==========  =====================================================
+========================  ==========  ==================================================
 
-The file holds no ``labels``, ``frames``, ``individual_ids`` or ``background_id``, so a
+The file holds no ``labels``, ``frames``, ``individual_ids`` or ``background_id``. A
 reader that does not know the format refuses it instead of misreading it.
 """
 
@@ -51,7 +51,7 @@ from mosaic.core.label_intervals import (
 )
 
 MULTI_LABEL_FORMAT: Final = "multi_label_v1"
-"""The ``label_format`` of a file that holds bouts and scored ranges of several behaviors."""
+"""The ``label_format`` of a file of bouts and scored ranges of several behaviors."""
 
 _SEG_TARGET: Final = "seg_target"
 _SCORED_INDIVIDUAL: Final = "scored_individual"
@@ -109,6 +109,29 @@ class MultiLabelRefused(ValueError):
 _DEFAULT_REMEDY: Final = "Read it through a labels source with `behavior`."
 
 
+def multi_label_refusal(
+    path: Path | str, reader: str, remedy: str = _DEFAULT_REMEDY
+) -> MultiLabelRefused:
+    """The refusal of a ``multi_label_v1`` file for a *reader* of frames.
+
+    A caller that already knows the file's format raises the result.
+
+    Args:
+        path: The file, named in the message.
+        reader: The public function or method that refuses, named in the message.
+        remedy: What the user does instead, ended by its own punctuation. The
+            default sends the reader of a label file's frames to a labels source
+            with ``behavior``.
+
+    Returns:
+        The :class:`MultiLabelRefused` to raise.
+    """
+    return MultiLabelRefused(
+        f"{path} is a {MULTI_LABEL_FORMAT} file, which {reader} cannot read "
+        f"frame by frame. {remedy}"
+    )
+
+
 def refuse_multi_label(
     label_format: str,
     path: Path | str,
@@ -132,10 +155,7 @@ def refuse_multi_label(
         MultiLabelRefused: *label_format* is :data:`MULTI_LABEL_FORMAT`.
     """
     if label_format == MULTI_LABEL_FORMAT:
-        raise MultiLabelRefused(
-            f"{path} is a {MULTI_LABEL_FORMAT} file, which {reader} cannot read "
-            f"frame by frame. {remedy}"
-        )
+        raise multi_label_refusal(path, reader, remedy)
 
 
 def _first(mask: NDArray[np.bool_]) -> int | None:
@@ -202,7 +222,7 @@ def _holds(
     first: NDArray[np.int64],
     stop: NDArray[np.int64],
 ) -> NDArray[np.bool_]:
-    """Whether one of the sorted disjoint ranges holds each of the ranges ``[first, stop)``."""
+    """Whether a sorted disjoint range holds each of the ranges ``[first, stop)``."""
     position = np.searchsorted(starts, first, side="right") - 1
     return (position >= 0) & (stop <= ends[np.maximum(position, 0)])
 
@@ -213,7 +233,7 @@ class MultiLabelFile:
 
     Construction validates every rule of the format and refuses the first
     offending row, naming the file. Arrays are coerced to the dtypes of the
-    format, so a float frame is refused rather than truncated. The order of the
+    format, and a float frame is refused rather than truncated. The order of the
     rows carries no meaning: a reader does not depend on it, and :meth:`to_payload`
     sorts them.
 
@@ -255,7 +275,7 @@ class MultiLabelFile:
                     f"{where}: {key}",
                     getattr(self, key),
                     np.int64,
-                    frames=key.endswith("_frame"),
+                    frames=key in MULTI_LABEL_FRAME_KEYS,
                 ),
             )
         names = np.asarray(self.label_names)
@@ -446,7 +466,7 @@ class MultiLabelFile:
         )
 
     def to_payload(self) -> dict[str, NDArray[np.generic]]:
-        """The arrays to save into a ``.npz``, sorted so one set of intervals is one file.
+        """The arrays to save into a ``.npz``, sorted so a set of intervals is one file.
 
         Bouts and scored ranges are each sorted by ``(label, individual, target,
         start, end)``.
@@ -591,8 +611,8 @@ def multi_label_rows(
     individual row, ``(-1, -1)`` for a row without ids. An interval with ids
     ``(e1, e2)`` matches a row when ``e1`` is ``-1`` or the row's first id is or
     they are equal, and likewise for ``e2``. Every matching bout of a behavior that
-    covers the frame sets ``1``, so overlapping bouts and bouts of several matching
-    intervals all count, and a matching scored range sets ``0`` where no bout did.
+    covers the frame sets ``1``, and overlapping bouts and bouts of several matching
+    intervals all count. A matching scored range sets ``0`` where no bout did.
 
     Args:
         path: The file.
@@ -674,7 +694,7 @@ def controlled_rows(
 
     The mask acts on the file's own ids first: a masked id contributes no cells.
     Then each remaining id sends its cells to its remap target, or to itself. A
-    column's cells are the maximum over the columns sent to it, so a row is
+    column's cells are the maximum over the columns sent to it: a row is
     positive where any member is positive and scored where any member is scored.
     The result has a column for each remap target and each id that is neither
     masked nor remapped, in id order, named as the file names that id. A masked id

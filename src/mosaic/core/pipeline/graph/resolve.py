@@ -1638,9 +1638,9 @@ def resolve_step_spec(
     - a params field declared as a plain ``str`` becomes the bare identifier,
       which is how a model is named;
     - a params field declared as a labels source becomes ``{"kind": ...}``
-      naming the upstream's label kind, with the reference's ``remap`` and
-      ``mask`` when it gives them, and the spec's ``labels_run_id`` pins the
-      labels variant the upstream writes.
+      naming the upstream's label kind, with the reference's ``remap``, ``mask``
+      and ``behavior`` when it gives them, and the spec's ``labels_run_id`` pins
+      the labels variant the upstream writes.
 
     Only top-level params fields are scanned, matching ``resolve_references`` and
     ``Params.identity_dump()``. The dump asks a nested model for its own dump, and

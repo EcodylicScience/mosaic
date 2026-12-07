@@ -424,7 +424,9 @@ def detect_label_format(npz_data: "dict[str, object] | np.lib.npyio.NpzFile") ->
     Returns
     -------
     str
-        One of: "individual_pair_v1", "dense", "unknown"
+        The file's ``label_format`` when it records one, such as ``"segments_v1"``
+        or ``"multi_label_v1"``. Otherwise ``"individual_pair_v1"`` or ``"dense"``
+        by the arrays it holds, else ``"unknown"``.
 
     Examples
     --------
@@ -630,7 +632,9 @@ def load_labels_auto(
     """
     Load labels from NPZ file, auto-detecting format and converting as needed.
 
-    Supports both dense (legacy) and individual_pair_v1 (sparse) formats.
+    Supports both dense (legacy) and individual_pair_v1 (sparse) formats. A
+    ``segments_v1`` or ``multi_label_v1`` file holds no label per frame and is
+    refused.
 
     Parameters
     ----------
@@ -659,6 +663,13 @@ def load_labels_auto(
     np.ndarray or tuple
         If return_format="dense": 1D array of shape (n_frames,)
         If return_format="sparse": tuple of (frames, labels, individual_ids)
+
+    Raises
+    ------
+    MultiLabelRefused
+        The file is ``multi_label_v1``.
+    SegmentsOnlyLabels
+        The file is ``segments_v1``.
 
     Examples
     --------

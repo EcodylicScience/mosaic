@@ -111,6 +111,10 @@ _MISSING_PREDICTIONS_DESCRIPTION = (
     "without a prediction, and error fails the entry."
 )
 
+_PREDICTIONS_BEHAVIOR_DESCRIPTION = (
+    "label-predictions reads no behavior and refuses one. Leave it unset."
+)
+
 
 class PredictionsLabelsSource(GroundTruthLabelsSource):
     """The label source of ``label-predictions``, which reads ``predictions`` unless set."""
@@ -118,6 +122,9 @@ class PredictionsLabelsSource(GroundTruthLabelsSource):
     kind: Annotated[
         str, Field(min_length=1), Declared(_PREDICTIONS_KIND_DESCRIPTION)
     ] = "predictions"
+    behavior: Annotated[
+        str | None, Field(min_length=1), Declared(_PREDICTIONS_BEHAVIOR_DESCRIPTION)
+    ] = None
 
     @model_validator(mode="after")
     def _selects_no_behavior(self) -> Self:

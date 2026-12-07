@@ -134,6 +134,11 @@ class MyConverter(LabelConverter[MyParams]):
 `(src_format, label_kind)` is the registry key -- one raw format can feed two
 kinds.
 
+A converter whose payload format depends on its params overrides
+`payload_format(params)`, which returns the format that `convert` writes. The dataset
+records its value on each index row and in the manifest. `sleap_slp_events` does so, for
+`layout: "multi_label"`.
+
 A converter whose files name kinds of their own sets `data_named_kinds = True`,
 and then also answers every kind that nothing else is registered for under its
 `src_format`. The kind of that conversion is `self.produced_kind`, and `convert`
@@ -754,6 +759,9 @@ Each `LabelEntry.payload` is the `.npz` contents the `Dataset` writes.
     "fps": float,  # Frames per second
 }
 ```
+
+A converter of a format that stores intervals writes the arrays of that format in place
+of `frames` and `labels`, as `multi_label_v1` does (`mosaic.core.multi_label`).
 
 `background_id` says what a reader returns for a frame no event covers. Write the
 background's ID (usually 0), or `-1` when every class is a behavior and such a frame

@@ -495,6 +495,12 @@ importing `mosaic.tracking` registers neither.
   reads it, and every reader of a label file's frames refuses it through
   `refuse_segments_only` (`core/label_intervals.py`). A new reader calls it too
   (`tests/core/test_label_intervals.py`).
+- A `multi_label_v1` file contains bouts and scored ranges and no `labels` key. A reader
+  that selects a behavior reads it through `multi_label_rows` and the projection
+  (`labels_for_rows`, `unpredicted_label_rows`, `core/pipeline/loading.py`). Every other
+  reader of a label file's frames refuses it through `refuse_multi_label`
+  (`core/multi_label.py`), right after it reads the file's format. A new reader calls it
+  too (`tests/core/test_multi_label.py`).
 
 ## Parameter models
 

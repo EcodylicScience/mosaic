@@ -138,11 +138,12 @@ mosaic convert-labels -m dataset.yaml --kind behavior --source-format sleap_slp_
 | Parameter | Does |
 | --- | --- |
 | `classes` | The behaviors, which take the ids 1 to K in this order, and 0 is `none`. A plain name is the event type of that name. `{"name": "sniffall", "members": ["sniff", "sniffface"]}` is a union that any member's bout covers. A union may set `"absent": "allow"` for the files that lack some of its members ([below](#absent-members)). At least one |
-| `directed` | `"pair"` labels each directed pair of tracks, `(agent, target)`, and `"self"` each track alone. A bout of a listed type on the other kind of row refuses the conversion |
+| `directed` | `"pair"` labels each directed pair of tracks, `(agent, target)`, and `"self"` each track alone. `"both"` puts both kinds of row in one file, and only `layout: "multi_label"` takes it. A bout of a listed type on a kind of row that `directed` leaves out refuses the conversion |
+| `layout` | `"classes"` (the default) writes one class per frame of each labeled row. `"multi_label"` writes a [`multi_label_v1` file](#behaviors-that-overlap) of bouts and scored ranges |
 | `scored_key` | The provenance key that lists the scored triplets. Unset scores every class on every row of every track |
 | `events_key` | The provenance key that lists the bouts, read in place of the file's events. Unset reads the file's events |
 | `missing_events` | With `events_key` set: `"refuse"` (the default) fails on a file whose provenance lacks the key, and `"events"` reads that file's bouts from its own events. Setting it without `events_key` is refused |
-| `overlap` | `"refuse"` (the default) fails where two classes cover one row on one frame and names the frames. `"priority"` keeps the class listed first |
+| `overlap` | `"refuse"` (the default) fails where two classes cover one row on one frame and names the frames. `"priority"` keeps the class listed first. Leave it at `"refuse"` under `layout: "multi_label"`, where classes may overlap |
 
 A file may annotate only some of its animals and behaviors. The key that `scored_key`
 names holds the `agent,target,action` triplets that were annotated, as a list or as the
@@ -223,6 +224,63 @@ broken list is not hidden by the fallback.
 Each row of a pair feature then takes the class of its own direction, so
 `mouse1`'s approach to `mouse2` labels the rows focal on `mouse1` and leaves the rows
 focal on `mouse2` unlabeled where the file does not score that direction.
+
+## Behaviors that overlap
+
+A `classes` file stores one class per frame of each row. It cannot say that `mouse1`
+sniffs `mouse2` while rearing, or record behaviors annotated on different pairs of
+animals. `layout: "multi_label"` writes a `multi_label_v1` file, which stores what the
+annotator recorded:
+
+- **Bouts**: a behavior of one acting track on one target over a range of frames. Bouts
+  may overlap, within a behavior and across behaviors.
+- **Scored ranges**: the frames on which the annotator decided, for one
+  `(individual, target, behavior)`, whether the behavior happened. A track of `-1` is
+  the scene as the actor, and self or the scene as the target. A target of `-1` in a
+  bout or a scored range matches every target of its individual. A row of one track,
+  `(mouse, -1)`, takes the bouts and scored ranges of every target of the mouse.
+
+```bash
+mosaic convert-labels -m dataset.yaml --kind behavior --source-format sleap_slp_events \
+    --params '{"classes": ["sniff", "rear"], "directed": "both", "layout": "multi_label",
+               "scored_key": "behaviors_labeled"}'
+```
+
+Each row and behavior takes one of three values, the **scoring rule**:
+
+| Value | When |
+| --- | --- |
+| `1` | A bout of the behavior covers the frame on that row |
+| `0` | Only a scored range of the behavior covers the frame on that row |
+| `-1` | No scored range covers it: the row is **unlabeled** for that behavior |
+
+The converter scores each `(individual, target, behavior)` separately. One row can be
+labeled for `sniff` and unlabeled for `rear`. A frame outside every scored range of a
+behavior is not a negative for it. The file stores intervals, and its size is
+independent of the number of frames.
+
+Under `layout: "multi_label"` the converter reads the parameters above this way:
+
+- Each class is a behavior, with the id it has in `classes`. The file omits `none`.
+- A `scored_key` triplet scores each class listing its action on that row, from frame 0
+  to the file's last frame. Other classes need not be scored on it. Without
+  `scored_key`, every class is scored on every row.
+- A bout is kept on the rows where its class is scored. `directed: "both"` gives pair
+  rows and self rows, `(mouse, -1)`, in one file.
+
+A reader refuses a file that breaks a rule of the format and names the file and the
+first row. For example, a bout needs a scored range of its exact triple: a range of
+`(mouse1, -1, rear)` does not cover the pair bout `(mouse1, mouse2, rear)`.
+
+A file of this format is read one behavior at a time, through `behavior` on a labels
+source: see
+[Select one behavior of a multi-label file](classifier-score-and-evaluate.md#select-one-behavior-of-a-multi-label-file).
+A reader of frames without `behavior` refuses the file and names it.
+
+The manifest records one `label_format` per kind, from the kind's last conversion. A
+`behavior` kind with a `classes` variant and a `multi_label` variant records the format
+of whichever was converted last. Each file is read by the format it records, and its row
+of the labels index records the same. Both variants coexist.
 
 ## Settings worth knowing
 

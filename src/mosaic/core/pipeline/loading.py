@@ -34,6 +34,7 @@ from ..multi_label import (
     MultiLabelFile,
     MultiLabelRows,
     controlled_rows,
+    multi_label_refusal,
     multi_label_rows,
     refuse_multi_label,
 )
@@ -1673,14 +1674,9 @@ def _projection(
     if isinstance(labels, GroundTruthLabelsSource) and labels.behavior is not None:
         return labels, labels.behavior
     names = [str(name) for name in MultiLabelFile.from_npz(path).label_names]
-    refuse_multi_label(
-        MULTI_LABEL_FORMAT,
-        path,
-        reader,
-        f"Set `behavior` on the labels source to one of {names}.",
+    raise multi_label_refusal(
+        path, reader, f"Set `behavior` on the labels source to one of {names}."
     )
-    msg = "refuse_multi_label raises for a multi_label_v1 file"
-    raise AssertionError(msg)
 
 
 def _behavior_column(
@@ -1891,8 +1887,9 @@ class UnpredictedRows:
             ``remap``. Never :data:`~mosaic.core.helpers.UNLABELED`.
         n_conflicting: Undirected pairs no row covers that are dropped because
             their two directions carry different labels, the class a direction no
-            event names being the file's background. A pair a row covers is
-            counted by the scorer.
+            event names being the file's background. A direction that a
+            ``multi_label_v1`` file leaves unscored carries none. A pair a row
+            covers is counted by the scorer.
     """
 
     frames: npt.NDArray[np.int64]
@@ -2009,8 +2006,8 @@ def _members_of(
 ) -> set[int]:
     """The ids of the behaviors of *file* that the controls send to *behavior*.
 
-    Each behavior's own cells are one positive column of a matrix, so the column
-    that the controls give *behavior* holds a positive cell for each behavior
+    Each behavior's own cells are one positive column of a matrix. The column
+    that the controls give *behavior* then holds a positive cell for each behavior
     sent to it.
     """
     count = len(file.label_ids)
@@ -2142,8 +2139,8 @@ def _pair_label(
 ) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.bool_]]:
     """The label of an undirected pair from its two directions' labels.
 
-    A direction left :data:`~mosaic.core.helpers.UNLABELED` is ignored, so the
-    labeled one wins, and a pair whose two directions are labeled and differ
+    A direction left :data:`~mosaic.core.helpers.UNLABELED` is ignored and the
+    labeled one wins. A pair whose two directions are labeled and differ
     conflicts.
 
     Returns:

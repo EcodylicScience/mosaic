@@ -759,20 +759,19 @@ _LABELS_CONVERSION_CELLS: Final = (
 def index_labels_variant(ds: Dataset, label_kind: str, run_id: str) -> int:
     """Record the files already under ``labels/<label_kind>/<run_id>/`` in the index.
 
-    The call reads the dataset's label files and records them without
-    converting: no file is written, moved or renamed. It writes one row per
-    ``<entry key>.npz`` of the variant directory through
-    :func:`write_labels_rows`, in one write. A name that starts with ``.`` (a
-    file being staged) and every file that is not an ``.npz`` are skipped.
+    The call reads the dataset's label files and records them without converting: no
+    file is written, moved or renamed. It writes one row per ``<entry key>.npz`` of the
+    variant directory through :func:`write_labels_rows`, in one write. A name that
+    starts with ``.`` (a file being staged) and every file that is not an ``.npz`` are
+    skipped.
 
     A row records ``producer`` as the kind of *run_id*, and from the file its
-    ``label_format``, ``n_frames`` as one past its last frame (0 for a file
-    without frames, counted on the file's frame axis), and ``label_ids`` and
-    ``label_names`` written as a conversion writes them. A ``multi_label_v1``
-    file holds no frames, so its ``n_frames`` is its largest
-    ``scored_end_frame``, 0 when it scores nothing. The source, its md5 and the
-    consumed source roots and composition stay blank. A rerun writes the same
-    rows apart from ``started_at`` and replaces the earlier ones by key.
+    ``label_format``, ``n_frames`` as one past its last frame (0 for a file without
+    frames, counted on the file's frame axis), and ``label_ids`` and ``label_names``
+    written as a conversion writes them. A ``multi_label_v1`` file holds no frames, so
+    its ``n_frames`` is its largest ``scored_end_frame``, 0 when it scores nothing. The
+    source, its md5 and the consumed source roots and composition stay blank. A rerun
+    writes the same rows apart from ``started_at`` and replaces the earlier ones by key.
 
     Args:
         ds: The dataset that holds the variant.
@@ -889,7 +888,7 @@ def _event_file_facts(loaded: np.lib.npyio.NpzFile, path: Path) -> _FileFacts:
 
 
 def _multi_label_file_facts(path: Path) -> _FileFacts:
-    """The facts of a ``multi_label_v1`` file, which scores ranges and holds no frames."""
+    """The facts of a ``multi_label_v1`` file, which scores ranges and has no frames."""
     file = MultiLabelFile.from_npz(path)
     refuse_unnamed_entry(path, file.group, file.sequence)
     return _FileFacts(

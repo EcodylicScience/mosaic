@@ -302,11 +302,13 @@ files it finds. To drop the row of a file you removed, run `mosaic reindex --app
 A row records what mosaic measures from the file: for tracks, the row count, the
 keypoints, the extent and the pair counts, and for labels the `label_format`, the frame
 count and the label ids and names. The frame count is one past the last frame, so a file
-whose last frame is 899 records 900, and a file without frames records 0. The `producer`
-is the kind that the run id names. The source file, its md5, what the variant consumed
-and, for tracks, the first frame stay blank, because the dataset does not contain the
-source file. With the first frame blank, mosaic reads each table's `frame` values as
-frames of the video counted from its first frame, so copy tables numbered that way.
+whose last frame is 899 records 900, and a file without frames records 0. A
+`multi_label_v1` file holds no frames and records its largest scored end frame, or 0
+when it scores nothing. The `producer` is the kind that the run id names. The source
+file, its md5, what the variant consumed and, for tracks, the first frame stay blank,
+because the dataset does not contain the source file. With the first frame blank, mosaic
+reads each table's `frame` values as frames of the video counted from its first frame,
+so copy tables numbered that way.
 
 Both calls refuse before they write anything, and a refusal leaves the index and the
 files as they were. Each raises `ValueError` for:
@@ -322,10 +324,11 @@ files as they were. Each raises `ValueError` for:
 
 For tracks, it also refuses a table that fails the strict schema check for `std_format`.
 For labels, it also refuses a sidecar whose `kind` is not `label_kind` and a file that
-lacks `label_format`, `frames`, `label_ids`, `label_names`, `group` or `sequence`. An
-entry that shares its key with another entry of the index or of the media index raises
-`EntryKeyCollisionError`. Each call writes its rows in one batch, so after a refusal
-or a collision no row of the variant is written.
+lacks `label_format`, `frames`, `label_ids`, `label_names`, `group` or `sequence`. A
+`multi_label_v1` file needs no `frames`, and is refused where it breaks a rule of its
+format. An entry that shares its key with another entry of the index or of the media
+index raises `EntryKeyCollisionError`. Each call writes its rows in one batch, so after
+a refusal or a collision no row of the variant is written.
 
 ## Add sources and scan
 
