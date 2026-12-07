@@ -855,7 +855,12 @@ class LabelStatistics:
         its ``remap`` gives every other label its target before the states are
         matched. A file may declare ``-1`` as a label of its own, so a masked
         frame is never mapped to ``-1``.
+
+        Raises:
+            ValueError: *labels* sets a ``behavior``, which selects a behavior of a
+                ``multi_label_v1`` file, and this feature reads none.
         """
+        labels.refuse_behavior(self.name, "labels")
         path = self._entry_label_path(entry, f"labels/{labels.kind} file")
         vocabulary, content, quality_label_ids = self._read_label_file(path, entry)
         ignore = _Ignore(tuple(self.params.ignore), quality_label_ids)

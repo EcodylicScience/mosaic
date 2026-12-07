@@ -1,4 +1,4 @@
-"""The types of a labels source's ``remap`` and ``mask``, and the controls found on runs.
+"""The types of a labels source's controls, and the controls found on runs.
 
 A leaf module, so that the recipe model can type a labels reference by them
 without loading the pipeline type library.
@@ -21,8 +21,12 @@ _MASK_DESCRIPTION = (
     "Class ids whose frames are unlabeled, so no step trains on or scores them."
 )
 
-LABEL_CONTROL_FIELDS: Final = ("remap", "mask")
-"""The keys a labels source takes beside its kind: ``remap`` and ``mask``."""
+_BEHAVIOR_DESCRIPTION = (
+    "The behavior of a multi_label_v1 file to read as 1, 0 or unlabeled."
+)
+
+LABEL_CONTROL_FIELDS: Final = ("remap", "mask", "behavior")
+"""The keys a labels source takes beside its kind."""
 
 LabelId: TypeAlias = Annotated[int, Field(ge=0)]
 """A class id of a label file, 0 or more."""
@@ -34,6 +38,11 @@ LabelRemap: TypeAlias = Annotated[
 
 LabelMask: TypeAlias = Annotated[list[LabelId] | None, Declared(_MASK_DESCRIPTION)]
 """A labels source's ``mask``: the class ids whose frames become unlabeled."""
+
+LabelBehavior: TypeAlias = Annotated[
+    str | None, Field(min_length=1), Declared(_BEHAVIOR_DESCRIPTION)
+]
+"""A labels source's ``behavior``: the behavior of a ``multi_label_v1`` file."""
 
 
 @dataclass(frozen=True, slots=True)

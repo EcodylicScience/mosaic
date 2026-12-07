@@ -120,10 +120,10 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   and `_plan` raises it for its own step alone, so a step that reads no labels still
   runs. `save_request` leaves the key out when it is empty
   (`test_pipeline_label_variant_pin.py`).
-  The reference may carry `remap` and `mask`, which the field's labels source takes
-  beside the kind. A params reference is a `ParamsStepRef`; a step's `inputs` and
-  `tracks` stay `StepRef`, which takes neither, and a params reference to any other
-  site is refused for carrying one.
+  The reference may carry `remap`, `mask` and `behavior`, which the field's labels
+  source takes beside the kind. A params reference is a `ParamsStepRef`; a step's
+  `inputs` and `tracks` stay `StepRef`, which takes none of them, and a params
+  reference to any other site is refused for carrying one.
 - The `model` of a `def:` step typed `DefinitionModel | None` is a reference site that
   names a fit of the step's own definition (`definition_model_field`, `resolve.py`). A
   `{"step": ...}` there substitutes as a `Result` does, `{feature, run_id}` of the fit's

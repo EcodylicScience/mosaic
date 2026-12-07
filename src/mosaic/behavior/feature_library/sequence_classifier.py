@@ -392,10 +392,9 @@ _TEMPLATES_DESCRIPTION = (
     "The extract-labeled-templates run whose train entries the model fits on. "
     "Only its template_provenance.parquet is read: the model trains on the "
     "frame runs of those entries, not on the sampled templates. An entry the "
-    "run lists as test, or does not list, never trains. The run names the "
-    "training set, so the step's scope is not part of its identity: a wider "
-    "scope applies the fit it has and does not fit again. Mutually exclusive "
-    "with model."
+    "run lists as test, or does not list, never trains. The step's scope is not "
+    "part of its identity: a wider scope applies the fit it has and does not fit "
+    "again. Mutually exclusive with model."
 )
 
 _MODEL_DESCRIPTION = (
@@ -412,8 +411,8 @@ _INIT_FROM_DESCRIPTION = (
 
 _LABELS_DESCRIPTION = (
     "The per-frame ground-truth labels that the frames of the training entries "
-    "are aligned to, resolved from labels/<kind>/index.csv. A frame no label "
-    "covers is left out of training. Required with templates."
+    "are aligned to. A frame no label covers is left out of training. Required "
+    "with templates."
 )
 
 _COLUMNS_DESCRIPTION = (
@@ -446,8 +445,7 @@ _HEAD_CONFIG_DESCRIPTION = (
     "side, 321 by default. unet takes hidden (64), depth (4), kernel_size (5, "
     "odd) and dropout (0.3): each of depth levels convolves twice and halves the "
     "frames, and it reads at most (4 * (kernel_size // 2) + 1) * (2**depth - 1) "
-    "frames on each side, 135 by default. Options that the chosen head does not "
-    "have are refused."
+    "frames on each side, 135 by default."
 )
 
 _HEAD_REVISION_DESCRIPTION = (
@@ -515,9 +513,8 @@ _CV_FOLDS_DESCRIPTION = (
 
 _DEVICE_DESCRIPTION = (
     "Where the network trains. cuda needs a CUDA device and fails without one. "
-    "cpu is for small fits and tests. The device is part of the run id, since a "
-    "GPU and a CPU need not give one model. The step is offered to a GPU worker "
-    "whichever it is."
+    "The device is part of the run id, since a GPU and a CPU need not give one "
+    "model. The step is offered to a GPU worker whichever it is."
 )
 
 _APPLY_DEVICE_DESCRIPTION = (

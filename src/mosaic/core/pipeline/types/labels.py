@@ -10,9 +10,11 @@ from pydantic import Field, ValidationError, field_validator, model_validator
 
 from mosaic.core.pipeline._loaders import NpzLoadSpec
 from mosaic.core.helpers import UNLABELED
+from mosaic.core.multi_label import MULTI_LABEL_FORMAT
 from mosaic.core.narrowing import is_str_mapping
 from mosaic.core.pipeline.label_controls import (
     LABEL_CONTROL_FIELDS,
+    LabelBehavior,
     LabelMask,
     LabelRemap,
 )
@@ -24,9 +26,8 @@ K = TypeVar("K", bound=str, default=str)
 _KIND_DESCRIPTION = "Which labels/<kind> subdirectory this dependency resolves to."
 
 _GROUND_TRUTH_KIND_DESCRIPTION = (
-    "Which labels/<kind> subdirectory the ground-truth labels resolve to. "
-    "Defaults to behavior; another kind resolves the same way, through "
-    "labels/<kind>/index.csv."
+    "Which labels/<kind> subdirectory the ground-truth labels resolve to, "
+    "through labels/<kind>/index.csv. Defaults to behavior."
 )
 
 # The values of the withdrawn ``source``, ``load`` and ``pattern`` fields, which
@@ -75,6 +76,7 @@ class GroundTruthLabelsSource(LabelsSource[str]):
     ] = "behavior"
     remap: LabelRemap = None
     mask: LabelMask = None
+    behavior: LabelBehavior = None
 
     @model_validator(mode="before")
     @classmethod
@@ -128,7 +130,7 @@ class GroundTruthLabelsSource(LabelsSource[str]):
         return self
 
     def identity_dump(self) -> dict[str, object]:
-        """The ``model_dump()``, without ``remap`` and ``mask`` while they are unset.
+        """The ``model_dump()``, without each control field while it is unset.
 
         The dump also holds ``source``, ``load`` and ``pattern`` at the values
         every source held before those fields were withdrawn. A source without
@@ -141,6 +143,26 @@ class GroundTruthLabelsSource(LabelsSource[str]):
             if dumped[name] is None:
                 del dumped[name]
         return dumped
+
+    def refuse_behavior(self, reader: str, field: str) -> None:
+        """Refuse a set ``behavior`` for a reader that selects no behavior.
+
+        A reader that never reads ``behavior`` would hash it into its run id and
+        ignore it.
+
+        Args:
+            reader: The feature that reads no behavior, named in the message.
+            field: The params field that holds this source, named in the message.
+
+        Raises:
+            ValueError: ``behavior`` is set.
+        """
+        if self.behavior is not None:
+            raise ValueError(
+                f"{reader}: {field}.behavior is {self.behavior!r}, which selects a "
+                f"behavior of a {MULTI_LABEL_FORMAT} file, and {reader} reads no "
+                "behavior. Leave `behavior` unset."
+            )
 
     def relabel(
         self, labels: npt.ArrayLike, *, unlabeled: int = UNLABELED

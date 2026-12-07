@@ -881,6 +881,44 @@ def test_a_labels_reference_may_carry_remap_and_mask() -> None:
     assert _problems(_labels_recipe(_controlled("labeled", reference))) == ()
 
 
+def test_a_labels_reference_may_carry_a_behavior() -> None:
+    reference: Document = {"step": "labels", "behavior": "attack", "mask": [3]}
+
+    assert _problems(_labels_recipe(_controlled("labeled", reference))) == ()
+
+
+def test_a_behavior_at_a_field_that_is_not_a_labels_field_is_refused() -> None:
+    templates = TEMPLATE_STEPS["extract-templates"]
+    kmeans: Document = {
+        "id": "kmeans",
+        "type": "feature",
+        "feature": "global-kmeans",
+        "inputs": [{"step": "speed"}],
+        "params": {"templates": {"step": "templates", "behavior": "attack"}, "k": 2},
+    }
+
+    problem = _at(_labels_recipe(templates, kmeans), "params.templates")
+
+    assert problem.step == "kmeans"
+    assert "behavior" in problem.message
+    assert "labels" in problem.message
+
+
+def test_a_behavior_on_the_predictions_of_label_predictions_is_refused() -> None:
+    predictions: Document = {
+        "id": "read",
+        "type": "feature",
+        "feature": "label-predictions",
+        "inputs": [{"step": "speed"}],
+        "params": {"predictions": {"step": "labels", "behavior": "attack"}},
+    }
+
+    problem = _at(_labels_recipe(predictions), "params.predictions")
+
+    assert problem.step == "read"
+    assert "behavior" in problem.message
+
+
 def test_a_mask_at_a_field_that_is_not_a_labels_field_is_refused() -> None:
     templates = TEMPLATE_STEPS["extract-templates"]
     kmeans: Document = {
@@ -913,7 +951,9 @@ def test_a_remap_at_a_field_that_is_not_a_labels_field_is_refused() -> None:
     assert "remap" in problem.message
 
 
-@pytest.mark.parametrize("control", [{"remap": {"1": 0}}, {"mask": [1]}])
+@pytest.mark.parametrize(
+    "control", [{"remap": {"1": 0}}, {"mask": [1]}, {"behavior": "attack"}]
+)
 def test_an_inputs_item_cannot_carry_label_controls(control: Document) -> None:
     kmeans: Document = {
         "id": "kmeans",
@@ -923,8 +963,15 @@ def test_an_inputs_item_cannot_carry_label_controls(control: Document) -> None:
         "params": {"k": 2},
     }
 
-    with pytest.raises(ValueError, match="remap|mask"):
+    with pytest.raises(ValueError, match="remap|mask|behavior"):
         _ = Recipe.model_validate(_labels_recipe(kmeans))
+
+
+def test_an_empty_behavior_on_a_labels_reference_is_refused() -> None:
+    reference: Document = {"step": "labels", "behavior": ""}
+
+    with pytest.raises(ValueError, match="behavior"):
+        _ = Recipe.model_validate(_labels_recipe(_controlled("labeled", reference)))
 
 
 @pytest.mark.parametrize("control", [{"remap": {"-1": 0}}, {"mask": [-1]}])
@@ -941,19 +988,24 @@ def test_the_label_control_fields_are_the_keys_a_labels_field_adds() -> None:
     from mosaic.core.pipeline.graph.model import ParamsStepRef, StepRef
     from mosaic.core.pipeline.label_controls import (
         LABEL_CONTROL_FIELDS,
+        LabelBehavior,
         LabelMask,
         LabelRemap,
     )
     from mosaic.core.pipeline.types.labels import GroundTruthLabelsSource
 
-    control_types = {get_args(LabelRemap)[0], get_args(LabelMask)[0]}
+    control_types = {
+        get_args(LabelRemap)[0],
+        get_args(LabelMask)[0],
+        get_args(LabelBehavior)[0],
+    }
     source_controls = {
         name
         for name, field in GroundTruthLabelsSource.model_fields.items()
         if field.annotation in control_types
     }
 
-    assert set(LABEL_CONTROL_FIELDS) == {"remap", "mask"}
+    assert set(LABEL_CONTROL_FIELDS) == {"remap", "mask", "behavior"}
     assert set(LABEL_CONTROL_FIELDS) == set(ParamsStepRef.model_fields) - set(
         StepRef.model_fields
     )

@@ -117,6 +117,7 @@ from mosaic.core.pipeline.column_contract import (
 from mosaic.core.pipeline.loading import (
     RowLayout,
     UnpredictedRows,
+    label_class_names,
     labels_for_rows,
     unpredicted_label_rows,
 )
@@ -565,7 +566,7 @@ class EvaluateLabels:
                 raise ValueError(msg)
             return None
         if not self._names:
-            self._names = _class_names(path)
+            self._names = label_class_names(path, self.params.labels)
         rows = df.assign(_label=labels_for_rows(path, df, self.params.labels))
         selected = select_scored_rows(
             rows,
@@ -794,16 +795,6 @@ class EvaluateLabels:
             else {},
             label_map_source=source,
         )
-
-
-def _class_names(path: Path) -> dict[int, str]:
-    """The class names a label file records, by class id, empty when it records none."""
-    with np.load(path, allow_pickle=True) as npz:
-        if "label_ids" not in npz.files or "label_names" not in npz.files:
-            return {}
-        ids = np.asarray(npz["label_ids"]).ravel()
-        names = np.asarray(npz["label_names"]).ravel()
-    return {int(i): str(n) for i, n in zip(ids, names, strict=False)}
 
 
 def read_report(run_root: Path) -> EvaluationReport | None:

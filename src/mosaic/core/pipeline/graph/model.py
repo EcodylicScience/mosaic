@@ -38,7 +38,7 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validat
 
 from mosaic.core.filter_bounds import check_one_filter_per_boundary
 from mosaic.core.json_value import JsonValue
-from mosaic.core.pipeline.label_controls import LabelMask, LabelRemap
+from mosaic.core.pipeline.label_controls import LabelBehavior, LabelMask, LabelRemap
 from mosaic.core.pipeline.label_series import LabelRevisionRef, refuse_other_tag_key
 from mosaic.core.scope import Scope
 
@@ -173,14 +173,15 @@ class StepRef(GraphModel):
 class ParamsStepRef(StepRef):
     """A step reference in a params field, which a labels field may give controls.
 
-    ``remap`` and ``mask`` are the controls of the labels source the reference
-    becomes. They are meaningful only at a labels field, and ``validate`` refuses
-    them anywhere else. A step's ``inputs`` and ``tracks`` are plain
-    :class:`StepRef`, which accepts neither.
+    ``remap``, ``mask`` and ``behavior`` are the controls of the labels source the
+    reference becomes. They are meaningful only at a labels field, and ``validate``
+    refuses them anywhere else. A step's ``inputs`` and ``tracks`` are plain
+    :class:`StepRef`, which accepts none of them.
     """
 
     remap: LabelRemap = None
     mask: LabelMask = None
+    behavior: LabelBehavior = None
 
 
 class StepRun(GraphModel):

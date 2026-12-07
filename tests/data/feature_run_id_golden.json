@@ -14,6 +14,7 @@
   "derive-columns/speed-scaled": "0.1-e52e008c12",
   "egocentric-crop/center-mode-xy": "0.3-08ada24d03",
   "egocentric-crop/default": "0.3-b9ad2c4c3e",
+  "evaluate-labels/behavior": "0.3-a960ffaf8a",
   "evaluate-labels/bootstrap": "0.3-fc3556fcc1",
   "evaluate-labels/classifier": "0.3-7381c590bb",
   "evaluate-labels/clusters-label-map": "0.3-d1e575c930",

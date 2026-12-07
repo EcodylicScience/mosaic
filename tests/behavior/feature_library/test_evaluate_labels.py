@@ -42,6 +42,7 @@ from mosaic.core.scope import Scope
 from tests.helpers import (
     load_results_after_each_failed_write,
     write_lineage_run,
+    write_multi_label_labels,
     write_sparse_labels,
 )
 
@@ -1035,6 +1036,39 @@ def test_a_masked_label_is_unlabeled(tmp_path: Path) -> None:
     assert report.classes == [0]
 
 
+def test_a_projected_file_is_scored_under_the_names_none_and_its_behavior(
+    tmp_path: Path,
+) -> None:
+    path = write_multi_label_labels(
+        tmp_path / "behaviors.npz",
+        [(0, 1, 1, 0, 5)],
+        [(0, 1, 1, 0, 10)],
+        names=["attack", "chase"],
+        group="g",
+        sequence="s",
+    )
+
+    _ = _run(
+        _feature(
+            {
+                "perspective": 0,
+                "unpredicted": "skip",
+                "labels": {"kind": "behavior", "behavior": "chase"},
+            }
+        ),
+        {("g", "s"): _rows("g", "s", [1] * 5 + [0] * 5)},
+        {("g", "s"): path},
+        tmp_path / "run",
+    )
+
+    report = _metrics_of(tmp_path / "run")
+    assert report.accuracy == 1.0
+    assert [(score.label, score.name) for score in report.per_class] == [
+        (0, "none"),
+        (1, "chase"),
+    ]
+
+
 def _probabilities(frame: pd.DataFrame, classes: list[int]) -> pd.DataFrame:
     """*frame* with a ``prob_<class>`` column per class of the input."""
     return frame.assign(**{f"prob_{value}": 0.5 for value in classes})
@@ -1369,6 +1403,39 @@ def _per_class(report: EvaluationReport, label: int) -> tuple[int, int, float]:
 
 
 PERFECT = [0] * 5 + [1] * 5
+
+
+def test_a_dropped_scored_frame_of_a_projected_behavior_is_a_missed_row(
+    tmp_path: Path,
+) -> None:
+    path = write_multi_label_labels(
+        tmp_path / "behaviors.npz",
+        [(0, 1, 0, 0, 5)],
+        [(0, 1, 0, 0, 10)],
+        names=["attack"],
+        group="g",
+        sequence="s",
+    )
+    rows = _without(_rows("g", "s", [1] * 5 + [0] * 5), [8, 9])
+    labels = {"kind": "behavior", "behavior": "attack"}
+
+    _ = _run(
+        _feature({"perspective": 0, "labels": labels}),
+        {("g", "s"): rows},
+        {("g", "s"): path},
+        tmp_path / "missed",
+    )
+    _ = _run(
+        _feature({"perspective": 0, "unpredicted": "skip", "labels": labels}),
+        {("g", "s"): rows},
+        {("g", "s"): path},
+        tmp_path / "skipped",
+    )
+
+    missed, skipped = _report_of(tmp_path / "missed"), _report_of(tmp_path / "skipped")
+    assert (missed.n_scored, missed.n_unpredicted) == (10, 2)
+    assert (skipped.n_scored, skipped.n_unpredicted) == (8, 0)
+    assert missed.accuracy == pytest.approx(0.8)
 
 
 def test_a_labeled_row_the_input_lacks_is_a_missed_row(tmp_path: Path) -> None:

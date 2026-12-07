@@ -19,16 +19,19 @@ from mosaic.behavior.feature_library.classifier_common import probability_classe
 from mosaic.cli._features import feature_class_for_slug
 from mosaic.core.dataset import Dataset
 from mosaic.core.evaluation import EvaluationReport
+from mosaic.core.helpers import UNLABELED
 from mosaic.core.json_value import JsonValue
+from mosaic.core.multi_label import MultiLabelRefused
 from mosaic.core.params import Params
 from mosaic.core.pipeline.graph import PipelineRun, Recipe, plan_pipeline, run_pipeline
-from mosaic.core.pipeline.loading import labels_for_rows
+from mosaic.core.pipeline.loading import label_class_names, labels_for_rows
 from mosaic.core.pipeline.types import GroundTruthLabelsSource, LabelsSource
 from mosaic.core.scope import Scope
 from tests.helpers import (
     CONVERT_LABELS_STEP,
     CONVERT_TRACKS_STEP,
     calms21_dataset,
+    write_multi_label_labels,
     write_sparse_labels,
 )
 
@@ -162,6 +165,205 @@ def test_the_aligner_leaves_another_labels_source_alone(tmp_path: Path) -> None:
     ]
 
 
+# --- one behavior of a multi_label_v1 file ---
+
+_BEHAVIORS = ("attack", "chase", "mount")
+
+_ATTACK = [0, 0, 1, 1, 1, 0, 0, 0, 0, 0]
+_CHASE = [UNLABELED, UNLABELED, 0, 0, 1, 1, 1, 1, 0, 0]
+_MOUNT = [0, 0, 0, 0, 0, 0, UNLABELED, UNLABELED, UNLABELED, UNLABELED]
+_ATTACK_OR_CHASE = [0, 0, 1, 1, 1, 1, 1, 1, 0, 0]
+"""What each behavior of :func:`_behavior_file` reads as on frames 0 to 9."""
+
+
+def _behavior_file(tmp_path: Path) -> Path:
+    """Mouse 0 on mouse 1: attack scored on 0 to 9 and held on 2 to 4, chase scored
+    on 2 to 9 and held on 4 to 7, mount scored on 0 to 5 and never held."""
+    return write_multi_label_labels(
+        tmp_path / "behaviors.npz",
+        [(0, 1, 0, 2, 5), (0, 1, 1, 4, 8)],
+        [(0, 1, 0, 0, 10), (0, 1, 1, 2, 10), (0, 1, 2, 0, 6)],
+        names=_BEHAVIORS,
+        group="g",
+        sequence="s",
+    )
+
+
+def _projected(
+    path: Path, source: GroundTruthLabelsSource, rows: pd.DataFrame | None = None
+) -> list[int]:
+    frame = _rows(10) if rows is None else rows
+    return labels_for_rows(path, frame, source).tolist()
+
+
+def test_a_behavior_reads_as_one_zero_or_unlabeled(tmp_path: Path) -> None:
+    path = _behavior_file(tmp_path)
+
+    assert _projected(path, GroundTruthLabelsSource(behavior="attack")) == _ATTACK
+    assert _projected(path, GroundTruthLabelsSource(behavior="chase")) == _CHASE
+    assert _projected(path, GroundTruthLabelsSource(behavior="mount")) == _MOUNT
+
+
+def test_a_projected_label_is_one_int64_per_row(tmp_path: Path) -> None:
+    source = GroundTruthLabelsSource(behavior="attack")
+
+    labels = labels_for_rows(_behavior_file(tmp_path), _rows(10), source)
+
+    assert labels.dtype == np.int64
+    assert labels.shape == (10,)
+
+
+def test_a_row_of_another_pair_is_unlabeled(tmp_path: Path) -> None:
+    rows = _rows(3).assign(id1=2, id2=0)
+    source = GroundTruthLabelsSource(behavior="attack")
+
+    assert _projected(_behavior_file(tmp_path), source, rows) == [UNLABELED] * 3
+
+
+def test_a_mask_of_another_behavior_changes_nothing(tmp_path: Path) -> None:
+    source = GroundTruthLabelsSource(behavior="attack", mask=[2])
+
+    assert _projected(_behavior_file(tmp_path), source) == _ATTACK
+
+
+def test_a_masked_behavior_is_refused_listing_the_names_left(tmp_path: Path) -> None:
+    source = GroundTruthLabelsSource(behavior="chase", mask=[1])
+
+    with pytest.raises(ValueError, match=r"'chase'.*\['attack', 'mount'\]"):
+        _ = _projected(_behavior_file(tmp_path), source)
+
+
+def test_a_remap_merges_behaviors_positive_and_scored_where_either_is(
+    tmp_path: Path,
+) -> None:
+    path = _behavior_file(tmp_path)
+
+    into_attack = GroundTruthLabelsSource(behavior="attack", remap={1: 0})
+    into_chase = GroundTruthLabelsSource(behavior="chase", remap={0: 1})
+
+    assert _projected(path, into_attack) == _ATTACK_OR_CHASE
+    assert _projected(path, into_chase) == _ATTACK_OR_CHASE
+
+
+def test_a_remapped_behavior_keeps_no_column_of_its_own(tmp_path: Path) -> None:
+    source = GroundTruthLabelsSource(behavior="chase", remap={1: 0})
+
+    with pytest.raises(ValueError, match=r"'chase'.*\['attack', 'mount'\]"):
+        _ = _projected(_behavior_file(tmp_path), source)
+
+
+def test_a_swap_gives_each_behavior_the_cells_of_the_other(tmp_path: Path) -> None:
+    source = GroundTruthLabelsSource(behavior="attack", remap={0: 1, 1: 0})
+
+    assert _projected(_behavior_file(tmp_path), source) == _CHASE
+
+
+def test_a_masked_target_holds_the_cells_sent_to_it_alone(tmp_path: Path) -> None:
+    source = GroundTruthLabelsSource(behavior="attack", remap={1: 0}, mask=[0])
+
+    assert _projected(_behavior_file(tmp_path), source) == _CHASE
+
+
+def test_a_remap_target_outside_the_label_ids_is_refused(tmp_path: Path) -> None:
+    source = GroundTruthLabelsSource(behavior="attack", remap={0: 7})
+
+    with pytest.raises(ValueError, match=r"remap target 7.*\[0, 1, 2\]"):
+        _ = _projected(_behavior_file(tmp_path), source)
+
+
+def test_a_behavior_the_file_lacks_is_refused_listing_its_names(tmp_path: Path) -> None:
+    source = GroundTruthLabelsSource(behavior="fight")
+
+    with pytest.raises(ValueError, match=r"'fight'.*\['attack', 'chase', 'mount'\]"):
+        _ = _projected(_behavior_file(tmp_path), source)
+
+
+@pytest.mark.parametrize(
+    "labels",
+    [GroundTruthLabelsSource(), LabelsSource(kind="behavior")],
+    ids=["ground-truth", "another-source"],
+)
+def test_a_projected_read_without_behavior_is_refused_listing_the_behaviors(
+    tmp_path: Path, labels: LabelsSource
+) -> None:
+    with pytest.raises(
+        MultiLabelRefused,
+        match=r"multi_label_v1.*labels_for_rows.*Set `behavior` on the labels "
+        r"source to one of \['attack', 'chase', 'mount'\]\.",
+    ):
+        _ = labels_for_rows(_behavior_file(tmp_path), _rows(10), labels)
+
+
+def test_a_default_label_is_refused_for_the_format(tmp_path: Path) -> None:
+    source = GroundTruthLabelsSource(behavior="attack")
+
+    with pytest.raises(ValueError, match=r"default_label is 0.*Leave `default_label`"):
+        _ = labels_for_rows(
+            _behavior_file(tmp_path), _rows(10), source, default_label=0
+        )
+
+
+def test_a_behavior_is_refused_on_another_format(tmp_path: Path) -> None:
+    path = write_sparse_labels(tmp_path / "events.npz", [(0, 0, 1, 1)], names=_NAMES)
+    source = GroundTruthLabelsSource(behavior="attack")
+
+    with pytest.raises(
+        ValueError,
+        match=r"labels\.behavior is 'attack'.*multi_label_v1.*"
+        r"individual_pair_v1.*Leave `behavior` unset\.",
+    ):
+        _ = labels_for_rows(path, _rows(3), source)
+
+
+def test_an_empty_behavior_is_refused() -> None:
+    with pytest.raises(ValidationError, match="behavior"):
+        _ = GroundTruthLabelsSource(behavior="")
+
+
+def test_the_identity_of_a_source_without_a_behavior_is_what_it_was() -> None:
+    expected: dict[str, object] = {
+        "kind": "behavior",
+        "source": "labels",
+        "load": {"kind": "npz", "key": "labels", "transpose": False},
+        "pattern": None,
+    }
+
+    assert GroundTruthLabelsSource().identity_dump() == expected
+    assert GroundTruthLabelsSource(behavior=None).identity_dump() == expected
+
+
+def test_a_behavior_enters_the_identity_by_name() -> None:
+    dumped = GroundTruthLabelsSource(behavior="attack").identity_dump()
+
+    assert dumped["behavior"] == "attack"
+
+
+def test_a_projected_file_has_the_names_none_and_its_behavior(tmp_path: Path) -> None:
+    source = GroundTruthLabelsSource(behavior="chase")
+
+    assert label_class_names(_behavior_file(tmp_path), source) == {
+        0: "none",
+        1: "chase",
+    }
+
+
+def test_another_file_has_its_vocabulary_as_it_records_it(tmp_path: Path) -> None:
+    path = write_sparse_labels(tmp_path / "events.npz", [(0, 0, 1, 1)], names=_NAMES)
+
+    names = label_class_names(path, GroundTruthLabelsSource())
+
+    assert names == dict(enumerate(_NAMES))
+
+
+def test_the_names_of_a_projected_file_need_a_behavior(tmp_path: Path) -> None:
+    with pytest.raises(
+        MultiLabelRefused,
+        match=r"multi_label_v1.*label_class_names.*Set `behavior` on the labels "
+        r"source to one of \['attack', 'chase', 'mount'\]\.",
+    ):
+        _ = label_class_names(_behavior_file(tmp_path), GroundTruthLabelsSource())
+
+
 # --- identity ---
 
 _TEMPLATES: dict[str, object] = {
@@ -200,8 +402,9 @@ def _identity(slug: str, labels: dict[str, object]) -> dict[str, object]:
         {"remap": None, "mask": None},
         {"remap": {}, "mask": []},
         {"remap": {1: 1, "2": 2}},
+        {"behavior": None},
     ],
-    ids=["omitted", "none", "empty", "identity-pairs"],
+    ids=["omitted", "none", "empty", "identity-pairs", "no-behavior"],
 )
 def test_controls_that_change_nothing_leave_the_identity(
     slug: str, labels: dict[str, object]
@@ -211,7 +414,9 @@ def test_controls_that_change_nothing_leave_the_identity(
 
 @pytest.mark.parametrize("slug", sorted(_CONSUMERS))
 @pytest.mark.parametrize(
-    "labels", [{"remap": {2: 0}}, {"mask": [3]}], ids=["remap", "mask"]
+    "labels",
+    [{"remap": {2: 0}}, {"mask": [3]}, {"behavior": "attack"}],
+    ids=["remap", "mask", "behavior"],
 )
 def test_either_control_changes_the_identity(
     slug: str, labels: dict[str, object]
@@ -225,9 +430,9 @@ def test_spellings_of_one_control_give_one_identity(slug: str) -> None:
     assert _identity(slug, {"mask": [3, 1, 3]}) == _identity(slug, {"mask": [1, 3]})
 
 
-def test_params_json_keeps_both_fields() -> None:
+def test_params_json_keeps_every_control_field() -> None:
     source = GroundTruthLabelsSource()
-    assert {"remap", "mask"} <= set(source.model_dump())
+    assert {"remap", "mask", "behavior"} <= set(source.model_dump())
 
 
 # --- a chain whose steps control the labels ---

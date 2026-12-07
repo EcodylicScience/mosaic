@@ -797,6 +797,33 @@ def test_a_multi_label_file_is_refused(tmp_path: Path) -> None:
     assert str(path) in str(raised.value)
 
 
+@pytest.mark.parametrize("kind", ["dense", "multi_label"])
+def test_a_labels_source_with_a_behavior_is_refused(tmp_path: Path, kind: str) -> None:
+    """The fingerprint reads no behavior, so a set one would be hashed and ignored."""
+    path = (
+        _label_file(tmp_path / "s.npz", _segments())
+        if kind == "dense"
+        else write_multi_label_labels(
+            tmp_path / "m.npz",
+            [(0, -1, 1, 0, 10)],
+            [(0, -1, 1, 0, 20)],
+            names=["none", "rest"],
+            group="",
+            sequence="seq",
+        )
+    )
+    feature = _ground_truth_feature(
+        path, labels={"kind": "behavior", "behavior": "rest"}
+    )
+
+    with pytest.raises(
+        ValueError,
+        match=r"label-statistics: labels\.behavior is 'rest'.*multi_label_v1.*"
+        r"Leave `behavior` unset\.",
+    ):
+        _ = feature.apply(_tracks({0: list(range(20))}))
+
+
 def test_segments_on_every_other_frame_last_as_long_as_on_every_frame(
     tmp_path: Path,
 ) -> None:

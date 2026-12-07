@@ -119,6 +119,12 @@ class PredictionsLabelsSource(GroundTruthLabelsSource):
         str, Field(min_length=1), Declared(_PREDICTIONS_KIND_DESCRIPTION)
     ] = "predictions"
 
+    @model_validator(mode="after")
+    def _selects_no_behavior(self) -> Self:
+        """Refuse ``behavior``, which a predictions variant has no use for."""
+        self.refuse_behavior("label-predictions", "predictions")
+        return self
+
 
 @dataclass(frozen=True, slots=True)
 class PredictedEntry:

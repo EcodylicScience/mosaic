@@ -70,7 +70,13 @@ from mosaic.core.pipeline.fit_scope import reported_fit_entries
 from mosaic.core.pipeline.refusal import ToolUnavailable
 from mosaic.core.pipeline.types import GroundTruthLabelsSource, InputStream, Result
 from mosaic_media import MediaProbeError
-from tests.helpers import Event, clip_facts, hide_package, write_sparse_labels
+from tests.helpers import (
+    Event,
+    clip_facts,
+    hide_package,
+    write_multi_label_labels,
+    write_sparse_labels,
+)
 
 if TYPE_CHECKING:
     import torch
@@ -909,6 +915,30 @@ class TestBuildFeralLabels:
         assert result.class_values == (2, 5)
         assert result.labels_json["class_names"] == {"0": "walk", "1": "run"}
         assert result.labels_json["is_multilabel"] is False
+
+    def test_a_projected_file_has_the_classes_none_and_its_behavior(
+        self, tmp_path: Path
+    ) -> None:
+        entry = ("g", "seq")
+        path = write_multi_label_labels(
+            tmp_path / "behaviors.npz",
+            [(0, 1, 2, 0, 2)],
+            [(0, 1, 2, 0, 4)],
+            names=_NAMES,
+            group="g",
+            sequence="seq",
+        )
+        video = _video(tmp_path, entry, range(4))
+
+        result = _build(
+            [video],
+            {entry: path},
+            labels=GroundTruthLabelsSource(behavior="walk", mask=[0]),
+        )
+
+        assert result.class_values == (0, 1)
+        assert result.labels_json["labels"] == {video.filename: [1, 1, 0, 0]}
+        assert result.labels_json["class_names"] == {"0": "none", "1": "walk"}
 
     def test_a_swapping_remap_names_each_class_after_the_frames_it_holds(
         self, tmp_path: Path

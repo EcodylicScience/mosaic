@@ -35,7 +35,12 @@ from mosaic.behavior.feature_library.tune_threshold import (
 )
 from mosaic.core.pipeline.fit_scope import reported_fit_entries
 from mosaic.core.pipeline.types import DependencyLookup, InputStream, Result
-from tests.helpers import Event, write_lineage_run, write_sparse_labels
+from tests.helpers import (
+    Event,
+    write_lineage_run,
+    write_multi_label_labels,
+    write_sparse_labels,
+)
 
 GROUP = "g"
 FRAMES = 240
@@ -613,6 +618,51 @@ def test_a_perspective_counts_the_missed_rows_of_its_direction(tmp_path: Path) -
     assert _report(one)["n_rows"] == 6 * FRAMES
     assert _report(both)["n_unpredicted"] == 6 * 40
     assert _report(both)["n_rows"] == 6 * 2 * FRAMES
+
+
+def test_a_projected_behavior_counts_its_dropped_scored_frames_as_misses(
+    tmp_path: Path,
+) -> None:
+    study = _Study(tmp_path)
+    _pairs(study)
+    for entry, table in study.tables.items():
+        positive = np.flatnonzero(study.truth[entry] == 1)
+        study.files[entry] = write_multi_label_labels(
+            tmp_path / "labels" / f"{entry[1]}.npz",
+            [(0, 1, 0, int(frame), int(frame) + 1) for frame in positive],
+            [(0, 1, 0, 0, FRAMES)],
+            names=["attack"],
+            group=entry[0],
+            sequence=entry[1],
+        )
+        study.tables[entry] = table.loc[~table["frame"].between(10, 29)].reset_index(
+            drop=True
+        )
+    labels = {"kind": "behavior", "behavior": "attack"}
+
+    _, missed = _tuned(
+        study,
+        "miss",
+        metric="pooled_f1",
+        classes=[1],
+        nested=False,
+        perspective=0,
+        labels=labels,
+    )
+    _, skipped = _tuned(
+        study,
+        "skip",
+        metric="pooled_f1",
+        classes=[1],
+        nested=False,
+        perspective=0,
+        labels=labels,
+        unpredicted="skip",
+    )
+
+    assert _report(missed)["n_unpredicted"] == 6 * 20
+    assert _report(missed)["n_rows"] == 6 * FRAMES
+    assert _report(skipped)["n_unpredicted"] == 0
 
 
 def test_the_version_names_the_rule_that_counts_missed_rows() -> None:

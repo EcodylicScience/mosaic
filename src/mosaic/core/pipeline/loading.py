@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable, Literal
+from typing import TYPE_CHECKING, Callable, Final, Literal
 
 import numpy as np
 import numpy.typing as npt
@@ -20,12 +20,22 @@ from ..helpers import (
     UNLABELED,
     LabelEvents,
     RowEvents,
+    detect_label_format,
     events_for_frames,
     filter_time_range,
     label_events,
     label_file_background,
     load_labels_for_feature_frames,
     matching_events,
+)
+from ..label_intervals import label_vocabulary
+from ..multi_label import (
+    MULTI_LABEL_FORMAT,
+    MultiLabelFile,
+    MultiLabelRows,
+    controlled_rows,
+    multi_label_rows,
+    refuse_multi_label,
 )
 from ..schema import ARENA_COLUMN
 from ..scope import Scope
@@ -1645,6 +1655,78 @@ def row_individual_pairs(df: pd.DataFrame) -> np.ndarray | None:
     return pairs
 
 
+def _label_format(path: Path) -> str:
+    """The format of the label file at *path*."""
+    with np.load(path, allow_pickle=True) as npz:
+        return detect_label_format(npz)
+
+
+def _projection(
+    path: Path, labels: LabelsSource, reader: str
+) -> tuple[GroundTruthLabelsSource, str]:
+    """The labels source and its ``behavior``, for a ``multi_label_v1`` file.
+
+    Raises:
+        MultiLabelRefused: *labels* is no ground-truth source or sets no
+            ``behavior``. The message lists the file's behaviors and names *reader*.
+    """
+    if isinstance(labels, GroundTruthLabelsSource) and labels.behavior is not None:
+        return labels, labels.behavior
+    names = [str(name) for name in MultiLabelFile.from_npz(path).label_names]
+    refuse_multi_label(
+        MULTI_LABEL_FORMAT,
+        path,
+        reader,
+        f"Set `behavior` on the labels source to one of {names}.",
+    )
+    msg = "refuse_multi_label raises for a multi_label_v1 file"
+    raise AssertionError(msg)
+
+
+def _behavior_column(
+    path: Path,
+    rows: MultiLabelRows,
+    source: GroundTruthLabelsSource,
+    behavior: str,
+) -> npt.NDArray[np.int64]:
+    """The labels of *behavior* in *rows* after the controls of *source*.
+
+    A label is 1 where the behavior happens, 0 where it was scored as not
+    happening and :data:`~mosaic.core.helpers.UNLABELED` elsewhere.
+
+    Raises:
+        ValueError: The controls leave no behavior of that name.
+    """
+    controlled = controlled_rows(rows, remap=source.remap, mask=source.mask)
+    if behavior not in controlled.label_names:
+        raise ValueError(
+            f"{path}: behavior {behavior!r} is not a behavior of the labels after "
+            f"remap and mask, which hold {list(controlled.label_names)}. Name one "
+            "of them."
+        )
+    column = controlled.label_names.index(behavior)
+    cells = controlled.values[:, column].astype(np.int64)
+    return np.where(cells < 0, UNLABELED, cells)
+
+
+def _projected_labels(
+    path: Path,
+    df: pd.DataFrame,
+    labels: LabelsSource,
+    default_label: int | None,
+) -> np.ndarray:
+    """One behavior of a ``multi_label_v1`` file as 1, 0 or ``UNLABELED`` per row."""
+    source, behavior = _projection(path, labels, "labels_for_rows")
+    if default_label is not None:
+        raise ValueError(
+            f"{path}: default_label is {default_label}, which a {MULTI_LABEL_FORMAT} "
+            "file takes no value for: a row no interval scores is unlabeled. "
+            "Leave `default_label` unset."
+        )
+    rows = multi_label_rows(path, _row_frames(df), row_individual_pairs(df))
+    return _behavior_column(path, rows, source, behavior)
+
+
 def labels_for_rows(
     path: Path,
     df: pd.DataFrame,
@@ -1662,19 +1744,39 @@ def labels_for_rows(
     (``-1``) for a file with none. A :class:`GroundTruthLabelsSource` then
     applies its ``mask`` and ``remap`` (:meth:`GroundTruthLabelsSource.relabel`).
 
+    A ``multi_label_v1`` file is read through the ``behavior`` of a
+    :class:`GroundTruthLabelsSource`: its ``mask`` and ``remap`` act on the file's
+    behaviors (:func:`~mosaic.core.multi_label.controlled_rows`), and the label is
+    1 where the behavior happens, 0 where it was scored as not happening and
+    :data:`~mosaic.core.helpers.UNLABELED` elsewhere. No other format takes a
+    ``behavior``.
+
     Args:
         path: The ``.npz`` label file of the row's entry.
         df: Rows with a ``frame`` column.
         labels: The labels source *path* was resolved for.
         default_label: The label for an unmatched row. ``None`` takes the
-            file's background class.
+            file's background class. A ``multi_label_v1`` file takes none.
 
     Returns:
         An int64 array of ``len(df)`` labels.
 
     Raises:
-        ValueError: *df* has no ``frame`` column.
+        ValueError: *df* has no ``frame`` column; *labels* sets a ``behavior`` and
+            the file is of another format; or a ``multi_label_v1`` file is given
+            a ``default_label`` or a ``behavior`` its controls leave out.
+        MultiLabelRefused: The file is ``multi_label_v1`` and *labels* sets no
+            ``behavior``.
     """
+    label_format = _label_format(path)
+    if label_format == MULTI_LABEL_FORMAT:
+        return _projected_labels(path, df, labels, default_label)
+    if isinstance(labels, GroundTruthLabelsSource) and labels.behavior is not None:
+        raise ValueError(
+            f"{path}: labels.behavior is {labels.behavior!r}, which selects a "
+            f"behavior of a {MULTI_LABEL_FORMAT} file, and this is a "
+            f"{label_format} file. Leave `behavior` unset."
+        )
     aligned = load_labels_for_feature_frames(
         path,
         _row_frames(df),
@@ -1684,6 +1786,29 @@ def labels_for_rows(
     if isinstance(labels, GroundTruthLabelsSource):
         return labels.relabel(aligned)
     return aligned
+
+
+def label_class_names(path: Path, labels: LabelsSource) -> dict[int, str]:
+    """The class names of the labels :func:`labels_for_rows` gives for *path*.
+
+    Args:
+        path: The ``.npz`` label file.
+        labels: The labels source *path* was resolved for.
+
+    Returns:
+        ``{0: "none", 1: <behavior>}`` for a ``multi_label_v1`` file, which
+        *labels* reads through its ``behavior``. For another file, the class ids
+        it records mapped to their names, empty when it records none.
+
+    Raises:
+        MultiLabelRefused: The file is ``multi_label_v1`` and *labels* sets no
+            ``behavior``.
+    """
+    with np.load(path, allow_pickle=True) as npz:
+        if detect_label_format(npz) != MULTI_LABEL_FORMAT:
+            return label_vocabulary(npz)
+    _, behavior = _projection(path, labels, "label_class_names")
+    return {0: "none", 1: behavior}
 
 
 def events_for_rows(path: Path, df: pd.DataFrame) -> RowEvents:
@@ -1705,10 +1830,22 @@ def events_for_rows(path: Path, df: pd.DataFrame) -> RowEvents:
 
     Raises:
         ValueError: *df* has no ``frame`` column.
+        MultiLabelRefused: The file is ``multi_label_v1``, which holds intervals
+            and no events.
     """
+    refuse_multi_label(
+        _label_format(path),
+        path,
+        "label-predictions",
+        "A predictions kind is an event file.",
+    )
     return events_for_frames(
         path, _row_frames(df), individual_filter=row_individual_pairs(df)
     )
+
+
+_SELF_DIRECTION: Final = -1
+"""The ``perspective`` of the rows of one track, which a self head writes."""
 
 
 @dataclass(frozen=True)
@@ -1722,7 +1859,8 @@ class RowLayout:
         direction: For ``pair`` rows, the one perspective whose rows are scored:
             ``0`` is the row whose ``id1`` is the lower id and ``1`` the row whose
             ``id1`` is the higher, the rule every pair feature writes its
-            ``perspective`` column by. ``None`` scores every direction.
+            ``perspective`` column by, and ``-1`` the rows of one track, whose
+            second id is ``-1``. ``None`` scores every direction.
         undirected: Whether a pair is one row per frame whichever direction an
             event names it in, as ``mean_probabilities`` scores it.
     """
@@ -1789,6 +1927,16 @@ def unpredicted_label_rows(
     with the reverse of a stored pair dropped. A row is covered when some
     row of *df* at its frame matches it by the same wildcard rule.
 
+    A ``multi_label_v1`` file is read through the ``behavior`` of *labels*. Its
+    rows are the frames that a scored range of the behavior, or of a behavior the
+    controls send to it, covers: ``(frame, id1, id2)`` in the range's own
+    direction for ``pair`` rows, ``(frame, id, -1)`` for the range of one track
+    and for ``individual`` rows, and ``(frame, -1, -1)`` for the scene and for
+    rows without ids. A row's class is the projected value of its own ids, and a
+    row it leaves unscored is not one. Under the direction ``-1`` only the rows of
+    one track and of the scene count. A row of one track covers only the key of
+    its own individual whose second id is ``-1``, and no pair key.
+
     Args:
         path: The ``.npz`` label file of the entry.
         labels: The labels source *path* was resolved for.
@@ -1802,8 +1950,13 @@ def unpredicted_label_rows(
 
     Raises:
         SegmentsOnlyLabels: The file is ``segments_v1``, which holds no frames.
-        ValueError: *df* has no ``frame`` column.
+        MultiLabelRefused: The file is ``multi_label_v1`` and *labels* sets no
+            ``behavior``.
+        ValueError: *df* has no ``frame`` column, or the controls of *labels*
+            leave no behavior of its name.
     """
+    if _label_format(path) == MULTI_LABEL_FORMAT:
+        return _unpredicted_behavior_rows(path, labels, layout, df)
     events = label_events(path)
     table = pd.DataFrame(
         {
@@ -1839,6 +1992,165 @@ def unpredicted_label_rows(
         labels=left["label"].to_numpy(dtype=np.int64),
         n_conflicting=n_conflicting,
     )
+
+
+def _scored_frames(
+    starts: npt.NDArray[np.int64], ends: npt.NDArray[np.int64]
+) -> tuple[npt.NDArray[np.intp], npt.NDArray[np.int64]]:
+    """Each frame of the ranges ``[start, end)``, and the position of its range."""
+    lengths = ends - starts
+    owner = np.repeat(np.arange(starts.size), lengths)
+    first_of_owner = np.repeat(np.cumsum(lengths) - lengths, lengths)
+    return owner, starts[owner] + np.arange(owner.size) - first_of_owner
+
+
+def _members_of(
+    path: Path, file: MultiLabelFile, source: GroundTruthLabelsSource, behavior: str
+) -> set[int]:
+    """The ids of the behaviors of *file* that the controls send to *behavior*.
+
+    Each behavior's own cells are one positive column of a matrix, so the column
+    that the controls give *behavior* holds a positive cell for each behavior
+    sent to it.
+    """
+    count = len(file.label_ids)
+    own_cells = MultiLabelRows(
+        values=np.where(np.eye(count, dtype=np.bool_), 1, -1).astype(np.int8),
+        label_ids=tuple(int(label) for label in file.label_ids),
+        label_names=tuple(str(name) for name in file.label_names),
+    )
+    sent = _behavior_column(path, own_cells, source, behavior)
+    return {
+        identifier
+        for identifier, cell in zip(own_cells.label_ids, sent, strict=True)
+        if cell == 1
+    }
+
+
+def _behavior_keys(
+    file: MultiLabelFile, members: set[int], layout: RowLayout
+) -> pd.DataFrame:
+    """The rows of *layout* that a scored range of one of *members* covers.
+
+    Returns:
+        One row per distinct key, with ``frame``, ``first`` and ``second``, in
+        order of frame.
+    """
+    held = np.isin(file.scored_label, sorted(members))
+    owner, frames = _scored_frames(
+        file.scored_start_frame[held], file.scored_end_frame[held]
+    )
+    first = file.scored_individual[held][owner]
+    second = file.scored_target[held][owner]
+    if layout.shape == "frame":
+        first = np.full_like(first, -1)
+    if layout.shape != "pair":
+        second = np.full_like(second, -1)
+    keys = pd.DataFrame({"frame": frames, "first": first, "second": second})
+    if layout.shape == "pair":
+        named = (keys["first"] >= 0) & (keys["second"] >= 0)
+        if layout.undirected:
+            ordered_first, ordered_second = _ordered_ids(keys["first"], keys["second"])
+            keys = keys.assign(first=ordered_first, second=ordered_second)
+        elif layout.direction == _SELF_DIRECTION:
+            keys = keys.loc[~named]
+        elif layout.direction is not None:
+            keys = keys.loc[
+                ~named | _in_direction(keys["first"], keys["second"], layout.direction)
+            ]
+    return keys.drop_duplicates().sort_values(["frame", "first", "second"])
+
+
+def _key_labels(
+    path: Path,
+    source: GroundTruthLabelsSource,
+    behavior: str,
+    keys: pd.DataFrame,
+    *,
+    reverse: bool = False,
+) -> npt.NDArray[np.int64]:
+    """The projected label of the row of each key, or of its reverse."""
+    ids = keys[["second", "first"] if reverse else ["first", "second"]]
+    matrix = multi_label_rows(
+        path, keys["frame"].to_numpy(dtype=np.int64), ids.to_numpy(dtype=np.int64)
+    )
+    return _behavior_column(path, matrix, source, behavior)
+
+
+def _undirected_behavior_keys(
+    path: Path, source: GroundTruthLabelsSource, behavior: str, keys: pd.DataFrame
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """The labeled keys of undirected pairs, and the pairs whose directions differ.
+
+    A pair takes the label of its direction that is labeled, and is dropped as
+    conflicting when both directions are labeled and differ. A key with a second
+    id of ``-1`` keeps its own label.
+
+    Returns:
+        The labeled keys and the conflicting pairs, each with ``frame``,
+        ``first``, ``second`` and ``label``.
+    """
+    named = (keys["first"] >= 0) & (keys["second"] >= 0)
+    pairs: pd.DataFrame = keys.loc[named]
+    wildcard: pd.DataFrame = keys.loc[~named]
+    forward = _key_labels(path, source, behavior, pairs)
+    backward = _key_labels(path, source, behavior, pairs, reverse=True)
+    label, disagree = _pair_label(forward, backward)
+    labeled = pairs.assign(label=label)
+    names = ["frame", "first", "second", "label"]
+    agreed: pd.DataFrame = labeled.loc[~disagree, names]
+    conflicting: pd.DataFrame = labeled.loc[disagree, names]
+    own = wildcard.assign(label=_key_labels(path, source, behavior, wildcard))
+    return pd.concat([agreed, own]), conflicting
+
+
+def _unpredicted_behavior_rows(
+    path: Path,
+    labels: LabelsSource,
+    layout: RowLayout,
+    df: pd.DataFrame | None,
+) -> UnpredictedRows:
+    """:func:`unpredicted_label_rows` for a ``multi_label_v1`` file."""
+    source, behavior = _projection(path, labels, "unpredicted_label_rows")
+    file = MultiLabelFile.from_npz(path)
+    keys = _behavior_keys(file, _members_of(path, file, source, behavior), layout)
+    conflicting: pd.DataFrame
+    if layout.shape == "pair" and layout.undirected:
+        keys, conflicting = _undirected_behavior_keys(path, source, behavior, keys)
+    else:
+        conflicting = keys.iloc[0:0]
+        keys = keys.assign(label=_key_labels(path, source, behavior, keys))
+    labeled: pd.DataFrame = keys.loc[keys["label"] != UNLABELED].sort_values(
+        ["frame", "first", "second"]
+    )
+    left = labeled.loc[~_covered_keys(labeled, layout, df)]
+    return UnpredictedRows(
+        frames=left["frame"].to_numpy(dtype=np.int64),
+        labels=left["label"].to_numpy(dtype=np.int64),
+        n_conflicting=int((~_covered_keys(conflicting, layout, df)).sum()),
+    )
+
+
+def _in_direction(first: pd.Series, second: pd.Series, direction: int) -> pd.Series:
+    """Whether each pair of ids is a row of *direction*: ``0`` when the first id is
+    the lower one, ``1`` when it is the higher."""
+    return (first < second) == (direction == 0)
+
+
+def _pair_label(
+    forward: npt.NDArray[np.int64], backward: npt.NDArray[np.int64]
+) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.bool_]]:
+    """The label of an undirected pair from its two directions' labels.
+
+    A direction left :data:`~mosaic.core.helpers.UNLABELED` is ignored, so the
+    labeled one wins, and a pair whose two directions are labeled and differ
+    conflicts.
+
+    Returns:
+        Each pair's label, and whether its directions conflict.
+    """
+    disagree = (forward != UNLABELED) & (backward != UNLABELED) & (forward != backward)
+    return np.where(forward != UNLABELED, forward, backward), disagree
 
 
 def _ordered_ids(first: pd.Series, second: pd.Series) -> tuple[pd.Series, pd.Series]:
@@ -1938,8 +2250,7 @@ def _directed_keys(
         )
     )
     if pair and layout.direction is not None:
-        lower_first = rows["first"] < rows["second"]
-        rows = rows.loc[lower_first == (layout.direction == 0)]
+        rows = rows.loc[_in_direction(rows["first"], rows["second"], layout.direction)]
     names = ["frame", "first", "second", "label"]
     return pd.concat([rows.loc[rows["label"] != UNLABELED, names], free[names]])
 
@@ -2015,8 +2326,7 @@ def _undirected_keys(
     high = pairs["second"].to_numpy(dtype=np.int64)
     forward = _row_labels(path, events, labels, frames, low, high)
     backward = _row_labels(path, events, labels, frames, high, low)
-    disagree = (forward != UNLABELED) & (backward != UNLABELED) & (forward != backward)
-    pairs["label"] = np.where(forward != UNLABELED, forward, backward)
+    pairs["label"], disagree = _pair_label(forward, backward)
     is_row = (forward != UNLABELED) | (backward != UNLABELED)
     both_directions = np.column_stack(
         [np.concatenate([low, high]), np.concatenate([high, low])]
@@ -2057,7 +2367,11 @@ def _covered_keys(
     A key of an individual or of the scene, in a ``pair`` layout, asks whether the
     table holds a row of that individual at that frame, as the first or the second
     id and whatever its perspective, because the rows of the perspective or of the
-    low-first order never hold every individual first.
+    low-first order never hold every individual first. A row of one track (a
+    second id of ``-1``, a self row) covers only a key whose second id is ``-1``
+    and whose first id is its own, matched forward, and covers no key of a pair.
+    Under the direction :data:`_SELF_DIRECTION` only the rows of that perspective
+    cover.
     """
     frames = keys["frame"].to_numpy(dtype=np.int64)
     if df is None or df.empty:
@@ -2073,16 +2387,30 @@ def _covered_keys(
         first, second = _ordered_ids(pd.Series(ids[:, 0]), pd.Series(ids[:, 1]))
         ids = np.column_stack([first, second])
     key_ids = keys[["first", "second"]].to_numpy(dtype=np.int64)
-    _, matches = matching_events(frames, key_ids, row_frames, ids)
+    if layout.shape != "pair":
+        _, matches = matching_events(frames, key_ids, row_frames, ids)
+        return matches > 0
+    own_track = ids[:, 1] < 0
+    _, matches = matching_events(
+        frames, key_ids, row_frames[~own_track], ids[~own_track]
+    )
     covered = matches > 0
-    if layout.shape == "pair":
-        every = row_individual_pairs(df)
-        if every is not None:
-            every_frames = _row_frames(df).astype(np.int64)
-            _, forward = matching_events(frames, key_ids, every_frames, every)
-            _, backward = matching_events(frames, key_ids, every_frames, every[:, ::-1])
-            wildcard = (key_ids < 0).any(axis=1)
-            covered = np.where(wildcard, (forward > 0) | (backward > 0), covered)
+    holder = rows if layout.direction == _SELF_DIRECTION else df
+    every = row_individual_pairs(holder)
+    if every is not None:
+        every_frames = _row_frames(holder).astype(np.int64)
+        single = every[:, 1] < 0
+        pairs = every[~single]
+        pair_frames = every_frames[~single]
+        _, forward = matching_events(frames, key_ids, pair_frames, pairs)
+        _, backward = matching_events(frames, key_ids, pair_frames, pairs[:, ::-1])
+        _, own = matching_events(frames, key_ids, every_frames[single], every[single])
+        wildcard = (key_ids < 0).any(axis=1)
+        covered = np.where(
+            wildcard,
+            (forward > 0) | (backward > 0) | ((own > 0) & (key_ids[:, 1] < 0)),
+            covered,
+        )
     return covered
 
 

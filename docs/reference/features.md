@@ -218,6 +218,7 @@ Read a label kind of predictions onto the rows of one input.
     | `kind` | `string` | `"predictions"` | min length `1` | Which labels/<kind> subdirectory the predictions resolve to. Defaults to predictions; another kind resolves the same way, through labels/<kind>/index.csv. |
     | `remap` | `object` \| `None` | `null` |  | Maps a class id of the label file to the id every reader sees, as {file_id: id}. |
     | `mask` | list of `integer` \| `None` | `null` |  | Class ids whose frames are unlabeled, so no step trains on or scores them. |
+    | `behavior` | `string` \| `None` | `null` |  | The behavior of a multi_label_v1 file to read as 1, 0 or unlabeled. |
 
 ### `local-order-metrics`
 
@@ -883,9 +884,10 @@ Score a run's predictions or clusters against ground-truth labels.
 
     | Parameter | Type | Default | Constraints | Description |
     | --- | --- | --- | --- | --- |
-    | `kind` | `string` | `"behavior"` | min length `1` | Which labels/<kind> subdirectory the ground-truth labels resolve to. Defaults to behavior; another kind resolves the same way, through labels/<kind>/index.csv. |
+    | `kind` | `string` | `"behavior"` | min length `1` | Which labels/<kind> subdirectory the ground-truth labels resolve to, through labels/<kind>/index.csv. Defaults to behavior. |
     | `remap` | `object` \| `None` | `null` |  | Maps a class id of the label file to the id every reader sees, as {file_id: id}. |
     | `mask` | list of `integer` \| `None` | `null` |  | Class ids whose frames are unlabeled, so no step trains on or scores them. |
+    | `behavior` | `string` \| `None` | `null` |  | The behavior of a multi_label_v1 file to read as 1, 0 or unlabeled. |
 
 ??? note "`LabelMapRef`"
 
@@ -933,9 +935,10 @@ Per-sequence feature measuring a value around each event, per individual.
 
     | Parameter | Type | Default | Constraints | Description |
     | --- | --- | --- | --- | --- |
-    | `kind` | `string` | `"behavior"` | min length `1` | Which labels/<kind> subdirectory the ground-truth labels resolve to. Defaults to behavior; another kind resolves the same way, through labels/<kind>/index.csv. |
+    | `kind` | `string` | `"behavior"` | min length `1` | Which labels/<kind> subdirectory the ground-truth labels resolve to, through labels/<kind>/index.csv. Defaults to behavior. |
     | `remap` | `object` \| `None` | `null` |  | Maps a class id of the label file to the id every reader sees, as {file_id: id}. |
     | `mask` | list of `integer` \| `None` | `null` |  | Class ids whose frames are unlabeled, so no step trains on or scores them. |
+    | `behavior` | `string` \| `None` | `null` |  | The behavior of a multi_label_v1 file to read as 1, 0 or unlabeled. |
 
 ### `ffgroups-metrics`
 
@@ -1028,7 +1031,7 @@ Per-individual behavioural statistics of a label sequence: a fingerprint.
 
 | Parameter | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- |
-| `labels` | `ResultColumn` \| `GroundTruthLabelsSource` | `{"kind": "behavior", "remap": null, "mask": null}` |  | Where the label sequence comes from. A GroundTruthLabelsSource reads each entry's converted label file from labels/<kind>/, through its segment sidecar when the file carries one. A ResultColumn reads a categorical column of a feature's output: from that feature's run when it names a feature, from this feature's own input when its feature is left empty. |
+| `labels` | `ResultColumn` \| `GroundTruthLabelsSource` | `{"kind": "behavior", "remap": null, "mask": null, "behavior": null}` |  | Where the label sequence comes from. A GroundTruthLabelsSource reads each entry's converted label file from labels/<kind>/, through its segment sidecar when the file carries one. A ResultColumn reads a categorical column of a feature's output: from that feature's run when it names a feature, from this feature's own input when its feature is left empty. |
 | `states` | list of (`string` \| `integer`) \| `None` | `null` |  | The fixed vocabulary of states, which gives every entry the same columns -- a state an entry never shows reads as zero usage and zero bouts rather than as a missing column. An integer names a label id or a numeric column value, a string a label name or a text column value. Required for a ResultColumn source. Unset for ground truth, it is the label file's label_names in file order, less those in ignore, so it can differ between entries whose files were converted with different vocabularies; a file that declares no label_ids has no vocabulary to default to and is refused. A label or value in neither states nor ignore is refused. A label file's quality_label_ids join ignore, unless states names them. |
 | `fps` | `number` \| `None` | `null` |  | The frame rate that converts bout lengths to seconds and bout counts to rates, the same for every row. Unset, each row lasts the seconds to the next row, read from the input's time column, so a bout across dropped frames lasts what the clock says, and an input without a usable time column is refused. [fps] |
 | `min_bout_frames` | `integer` | `1` | >= `1` | The shortest bout kept. A shorter run or segment is dropped before any statistic is taken: it adds to no usage and no coverage, is no bout, and takes part in no transition. A bout's length is its rows times the entry's frame step, so on a table holding every k-th frame a bout of r rows has length r*k. [frames] |
@@ -1038,9 +1041,10 @@ Per-individual behavioural statistics of a label sequence: a fingerprint.
 
     | Parameter | Type | Default | Constraints | Description |
     | --- | --- | --- | --- | --- |
-    | `kind` | `string` | `"behavior"` | min length `1` | Which labels/<kind> subdirectory the ground-truth labels resolve to. Defaults to behavior; another kind resolves the same way, through labels/<kind>/index.csv. |
+    | `kind` | `string` | `"behavior"` | min length `1` | Which labels/<kind> subdirectory the ground-truth labels resolve to, through labels/<kind>/index.csv. Defaults to behavior. |
     | `remap` | `object` \| `None` | `null` |  | Maps a class id of the label file to the id every reader sees, as {file_id: id}. |
     | `mask` | list of `integer` \| `None` | `null` |  | Class ids whose frames are unlabeled, so no step trains on or scores them. |
+    | `behavior` | `string` \| `None` | `null` |  | The behavior of a multi_label_v1 file to read as 1, 0 or unlabeled. |
 
 ??? note "`ResultColumn`"
 
@@ -1227,9 +1231,10 @@ Extract labeled, split-annotated templates from upstream features.
 
     | Parameter | Type | Default | Constraints | Description |
     | --- | --- | --- | --- | --- |
-    | `kind` | `string` | `"behavior"` | min length `1` | Which labels/<kind> subdirectory the ground-truth labels resolve to. Defaults to behavior; another kind resolves the same way, through labels/<kind>/index.csv. |
+    | `kind` | `string` | `"behavior"` | min length `1` | Which labels/<kind> subdirectory the ground-truth labels resolve to, through labels/<kind>/index.csv. Defaults to behavior. |
     | `remap` | `object` \| `None` | `null` |  | Maps a class id of the label file to the id every reader sees, as {file_id: id}. |
     | `mask` | list of `integer` \| `None` | `null` |  | Class ids whose frames are unlabeled, so no step trains on or scores them. |
+    | `behavior` | `string` \| `None` | `null` |  | The behavior of a multi_label_v1 file to read as 1, 0 or unlabeled. |
 
 ??? note "`PoolConfig`"
 
@@ -1342,9 +1347,10 @@ FERAL vision-transformer behavior classifier as a pipeline feature.
 
     | Parameter | Type | Default | Constraints | Description |
     | --- | --- | --- | --- | --- |
-    | `kind` | `string` | `"behavior"` | min length `1` | Which labels/<kind> subdirectory the ground-truth labels resolve to. Defaults to behavior; another kind resolves the same way, through labels/<kind>/index.csv. |
+    | `kind` | `string` | `"behavior"` | min length `1` | Which labels/<kind> subdirectory the ground-truth labels resolve to, through labels/<kind>/index.csv. Defaults to behavior. |
     | `remap` | `object` \| `None` | `null` |  | Maps a class id of the label file to the id every reader sees, as {file_id: id}. |
     | `mask` | list of `integer` \| `None` | `null` |  | Class ids whose frames are unlabeled, so no step trains on or scores them. |
+    | `behavior` | `string` \| `None` | `null` |  | The behavior of a multi_label_v1 file to read as 1, 0 or unlabeled. |
 
 ??? note "`JoblibLoadSpec`"
 
@@ -1394,9 +1400,10 @@ Map each cluster to the behavior class its labeled rows favor.
 
     | Parameter | Type | Default | Constraints | Description |
     | --- | --- | --- | --- | --- |
-    | `kind` | `string` | `"behavior"` | min length `1` | Which labels/<kind> subdirectory the ground-truth labels resolve to. Defaults to behavior; another kind resolves the same way, through labels/<kind>/index.csv. |
+    | `kind` | `string` | `"behavior"` | min length `1` | Which labels/<kind> subdirectory the ground-truth labels resolve to, through labels/<kind>/index.csv. Defaults to behavior. |
     | `remap` | `object` \| `None` | `null` |  | Maps a class id of the label file to the id every reader sees, as {file_id: id}. |
     | `mask` | list of `integer` \| `None` | `null` |  | Class ids whose frames are unlabeled, so no step trains on or scores them. |
+    | `behavior` | `string` \| `None` | `null` |  | The behavior of a multi_label_v1 file to read as 1, 0 or unlabeled. |
 
 ### `global-identity-dinov2-temporal`
 
@@ -1908,9 +1915,10 @@ Supervised temporal action segmentation via lightning-action.
 
     | Parameter | Type | Default | Constraints | Description |
     | --- | --- | --- | --- | --- |
-    | `kind` | `string` | `"behavior"` | min length `1` | Which labels/<kind> subdirectory the ground-truth labels resolve to. Defaults to behavior; another kind resolves the same way, through labels/<kind>/index.csv. |
+    | `kind` | `string` | `"behavior"` | min length `1` | Which labels/<kind> subdirectory the ground-truth labels resolve to, through labels/<kind>/index.csv. Defaults to behavior. |
     | `remap` | `object` \| `None` | `null` |  | Maps a class id of the label file to the id every reader sees, as {file_id: id}. |
     | `mask` | list of `integer` \| `None` | `null` |  | Class ids whose frames are unlabeled, so no step trains on or scores them. |
+    | `behavior` | `string` \| `None` | `null` |  | The behavior of a multi_label_v1 file to read as 1, 0 or unlabeled. |
 
 ??? note "`JoblibLoadSpec`"
 
@@ -1975,9 +1983,10 @@ Average or blend the class probabilities of several classifier runs.
 
     | Parameter | Type | Default | Constraints | Description |
     | --- | --- | --- | --- | --- |
-    | `kind` | `string` | `"behavior"` | min length `1` | Which labels/<kind> subdirectory the ground-truth labels resolve to. Defaults to behavior; another kind resolves the same way, through labels/<kind>/index.csv. |
+    | `kind` | `string` | `"behavior"` | min length `1` | Which labels/<kind> subdirectory the ground-truth labels resolve to, through labels/<kind>/index.csv. Defaults to behavior. |
     | `remap` | `object` \| `None` | `null` |  | Maps a class id of the label file to the id every reader sees, as {file_id: id}. |
     | `mask` | list of `integer` \| `None` | `null` |  | Class ids whose frames are unlabeled, so no step trains on or scores them. |
+    | `behavior` | `string` \| `None` | `null` |  | The behavior of a multi_label_v1 file to read as 1, 0 or unlabeled. |
 
 ??? note "`ParquetLoadSpec`"
 
@@ -2011,13 +2020,13 @@ Neural sequence classifier: a registered head on runs of consecutive frames.
 
 | Parameter | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- |
-| `templates` | `LabeledTemplatesRef` \| `None` | `null` |  | The extract-labeled-templates run whose train entries the model fits on. Only its template_provenance.parquet is read: the model trains on the frame runs of those entries, not on the sampled templates. An entry the run lists as test, or does not list, never trains. The run names the training set, so the step's scope is not part of its identity: a wider scope applies the fit it has and does not fit again. Mutually exclusive with model. |
+| `templates` | `LabeledTemplatesRef` \| `None` | `null` |  | The extract-labeled-templates run whose train entries the model fits on. Only its template_provenance.parquet is read: the model trains on the frame runs of those entries, not on the sampled templates. An entry the run lists as test, or does not list, never trains. The step's scope is not part of its identity: a wider scope applies the fit it has and does not fit again. Mutually exclusive with model. |
 | `model` | `SequenceClassifierModelArtifact` \| `None` | _constructed_ |  | A pre-fitted SequenceClassifierModelArtifact to load instead of training. Mutually exclusive with templates. |
 | `init_from` | `SequenceClassifierModelArtifact` \| `None` | `null` |  | A sequence-classifier run whose network and standardization the fit starts from, with the same head, options apart from dropout, and columns, labels holding a subset of its classes, and no training on this run's held-out entries in it or its own init_from. |
-| `labels` | `GroundTruthLabelsSource` \| `None` | `null` |  | The per-frame ground-truth labels that the frames of the training entries are aligned to, resolved from labels/<kind>/index.csv. A frame no label covers is left out of training. Required with templates. |
+| `labels` | `GroundTruthLabelsSource` \| `None` | `null` |  | The per-frame ground-truth labels that the frames of the training entries are aligned to. A frame no label covers is left out of training. Required with templates. |
 | `columns` | list of `string` \| `None` | `null` |  | The payload columns the network reads, in this order. Unset, every numeric payload column of the inputs. A narrow set can beat a wide one, so compare sets by cross-validated score. |
 | `head` | `string` | `"gru"` |  | The network. A built-in head is tcn (dilated convolutions), gru (a bidirectional GRU), mlp (each frame by itself), transformer (attention within blocks of frames) or unet (convolutions at halving time resolutions). A recipe names an installed head too: an entry point of the group mosaic.sequence_heads whose name is the head's name. A head registered in Python with register_head exists only in the process that registered it. |
-| `head_config` | `HeadConfig` \| `None` | `null` |  | The options of the chosen head. Unset, the head's defaults. Every head takes stages (1): each stage after the head is a default tcn that refines the logits before it, trains on a loss of its own and adds 63 frames of reach on each side. tcn takes hidden (128), blocks (6), kernel_size (3, odd) and dropout (0.3). gru takes hidden (128), layers (2), bidirectional (true) and dropout (0.3). mlp takes hidden (128), layers (2) and dropout (0.3). transformer takes hidden (128), layers (4), attention_heads (4, a divisor of hidden), window (64), kernel_size (5, odd) and dropout (0.1): each frame attends to its block of window frames and the blocks on either side, and reads kernel_size // 2 + (layers + 1) * window - 1 frames on each side, 321 by default. unet takes hidden (64), depth (4), kernel_size (5, odd) and dropout (0.3): each of depth levels convolves twice and halves the frames, and it reads at most (4 * (kernel_size // 2) + 1) * (2**depth - 1) frames on each side, 135 by default. Options that the chosen head does not have are refused. |
+| `head_config` | `HeadConfig` \| `None` | `null` |  | The options of the chosen head. Unset, the head's defaults. Every head takes stages (1): each stage after the head is a default tcn that refines the logits before it, trains on a loss of its own and adds 63 frames of reach on each side. tcn takes hidden (128), blocks (6), kernel_size (3, odd) and dropout (0.3). gru takes hidden (128), layers (2), bidirectional (true) and dropout (0.3). mlp takes hidden (128), layers (2) and dropout (0.3). transformer takes hidden (128), layers (4), attention_heads (4, a divisor of hidden), window (64), kernel_size (5, odd) and dropout (0.1): each frame attends to its block of window frames and the blocks on either side, and reads kernel_size // 2 + (layers + 1) * window - 1 frames on each side, 321 by default. unet takes hidden (64), depth (4), kernel_size (5, odd) and dropout (0.3): each of depth levels convolves twice and halves the frames, and it reads at most (4 * (kernel_size // 2) + 1) * (2**depth - 1) frames on each side, 135 by default. |
 | `head_revision` | `integer` | `0` | >= `0` | A number that the author of a head registered in Python raises when its code changes, so that a changed head is a new run. A built-in head ignores it, because the version of the step names its code. |
 | `input_dropout` | `number` | `0.1` | >= `0.0`, < `1.0` | Dropout applied to the input frames while training. |
 | `clip` | `number` | `10.0` | > `0.0` | Standardized values are limited to this many standard deviations on both sides, so that an outlier frame does not dominate a batch. |
@@ -2039,7 +2048,7 @@ Neural sequence classifier: a registered head on runs of consecutive frames.
 | `cv_gap_frames` | `integer` | `0` | >= `0` | With cv_unit block, the width of the margin on each side of a held-out block that the model of that fold does not train on, so that a window or a network receptive field reaching across the block's edge does not carry its labels into training. The model of a fold trains on no frame of its held-out blocks or of this margin, and scores only what lies inside its own blocks. Only with cv_unit block. [frames] |
 | `cv_group_by` | `object` \| `None` | `null` |  | Ties training entries together, so that a fold holds out together the entries of one animal, one session or one recording. A mapping from an entry, group:sequence or a bare sequence of the empty group, to one tie key or a list of them. Entries that share a key fall into one fold, and so do entries linked through a chain of shared keys among the training entries. A training entry the mapping does not list is a tie by itself, and an entry outside the training set may be listed and is ignored, with a warning counting such entries. The per-entry animal and session metadata lives in the sequence tags of mosaic-api, and this mapping passes it to the folds. Each tie goes whole to the fold with the fewest entries so far, the largest first, so folds may differ in size by more than one entry, and cv_folds may be at most the number of ties. Only with cv_folds and cv_unit sequence. |
 | `cv_continuous_groups` | list of `string` | `[]` |  | The continuous groups that hold a training entry, whose sequences are divisions of one recording and fall in one fold. The run sets it from the dataset, so leave it unset. Only with cv_folds and cv_unit sequence. |
-| `device` | `"cpu"` \| `"cuda"` | `"cuda"` |  | Where the network trains. cuda needs a CUDA device and fails without one. cpu is for small fits and tests. The device is part of the run id, since a GPU and a CPU need not give one model. The step is offered to a GPU worker whichever it is. |
+| `device` | `"cpu"` \| `"cuda"` | `"cuda"` |  | Where the network trains. cuda needs a CUDA device and fails without one. The device is part of the run id, since a GPU and a CPU need not give one model. The step is offered to a GPU worker whichever it is. |
 | `apply_device` | `"auto"` \| `"cpu"` \| `"cuda"` | `"auto"` |  | Where a fitted network predicts. auto predicts on device when CUDA is available there and on the CPU otherwise. cpu and cuda force a device. It changes the time of an apply and not the model, so it is not part of the run id. Probabilities agree across devices to about 1e-5. |
 | `n_threads` | `integer` | `1` | >= `1` | The CPU threads a fit or an apply uses. It changes the time, not the model beyond rounding, so it is not part of the run id. One thread makes a CPU fit repeat across machines. |
 | `decision_threshold` | `number` \| `object` \| `None` | `null` |  | Unset, the predicted class is the class with the highest probability. A float applies one probability threshold to every class, and a mapping from class to threshold applies a per-class one. A probability under its class's threshold counts as 0, so a mapping that omits a class gives that class threshold 0, which it always clears. Any row where no class clears its threshold is assigned default_class. To predict the positive class of a binary problem from probability t up, give the other class threshold 1.0: {"0": 1.0, "1": t}. {"1": t} alone changes nothing for a t under 0.5, because class 0 still wins wherever its probability is the higher. |
@@ -2049,9 +2058,10 @@ Neural sequence classifier: a registered head on runs of consecutive frames.
 
     | Parameter | Type | Default | Constraints | Description |
     | --- | --- | --- | --- | --- |
-    | `kind` | `string` | `"behavior"` | min length `1` | Which labels/<kind> subdirectory the ground-truth labels resolve to. Defaults to behavior; another kind resolves the same way, through labels/<kind>/index.csv. |
+    | `kind` | `string` | `"behavior"` | min length `1` | Which labels/<kind> subdirectory the ground-truth labels resolve to, through labels/<kind>/index.csv. Defaults to behavior. |
     | `remap` | `object` \| `None` | `null` |  | Maps a class id of the label file to the id every reader sees, as {file_id: id}. |
     | `mask` | list of `integer` \| `None` | `null` |  | Class ids whose frames are unlabeled, so no step trains on or scores them. |
+    | `behavior` | `string` \| `None` | `null` |  | The behavior of a multi_label_v1 file to read as 1, 0 or unlabeled. |
 
 ??? note "`HeadConfig`"
 
@@ -2125,9 +2135,10 @@ Choose the probability thresholds of a cross-validated classifier.
 
     | Parameter | Type | Default | Constraints | Description |
     | --- | --- | --- | --- | --- |
-    | `kind` | `string` | `"behavior"` | min length `1` | Which labels/<kind> subdirectory the ground-truth labels resolve to. Defaults to behavior; another kind resolves the same way, through labels/<kind>/index.csv. |
+    | `kind` | `string` | `"behavior"` | min length `1` | Which labels/<kind> subdirectory the ground-truth labels resolve to, through labels/<kind>/index.csv. Defaults to behavior. |
     | `remap` | `object` \| `None` | `null` |  | Maps a class id of the label file to the id every reader sees, as {file_id: id}. |
     | `mask` | list of `integer` \| `None` | `null` |  | Class ids whose frames are unlabeled, so no step trains on or scores them. |
+    | `behavior` | `string` \| `None` | `null` |  | The behavior of a multi_label_v1 file to read as 1, 0 or unlabeled. |
 
 ### `vame`
 

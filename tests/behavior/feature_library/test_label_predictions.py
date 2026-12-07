@@ -646,6 +646,15 @@ def test_the_default_kind_is_predictions_where_the_run_reads_it() -> None:
     )
 
 
+def test_a_behavior_is_refused_where_predictions_have_none_to_select() -> None:
+    with pytest.raises(
+        ValueError,
+        match=r"label-predictions: predictions\.behavior is 'attack'.*multi_label_v1.*"
+        r"Leave `behavior` unset\.",
+    ):
+        _ = LabelPredictions(params={"predictions": {"behavior": "attack"}})
+
+
 def test_the_step_detail_shows_predictions_as_the_default_kind() -> None:
     rows = {row.path: row for row in step_type_detail("label-predictions").params}
 

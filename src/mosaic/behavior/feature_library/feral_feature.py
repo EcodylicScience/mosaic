@@ -70,10 +70,9 @@ from pydantic import Field, TypeAdapter, ValidationError, model_validator
 
 from mosaic.core.entry import Entry
 from mosaic.core.helpers import UNLABELED
-from mosaic.core.label_intervals import label_vocabulary
 from mosaic.core.pipeline._utils import atomic_write
 from mosaic.core.pipeline.inventory.params import read_run_params
-from mosaic.core.pipeline.loading import labels_for_rows
+from mosaic.core.pipeline.loading import label_class_names, labels_for_rows
 from mosaic.core.pipeline.parquet_reader import ParquetUnreadable, output_n_rows
 from mosaic.core.pipeline.feature_levels import RelatesLevel
 from mosaic.core.pipeline.column_contract import (
@@ -357,15 +356,16 @@ def _train_vocabulary(
     A name belongs to the value its file id takes after ``labels`` remaps it, so
     a swap names each class after the frames it now holds. A masked id has no
     value. Several ids that map to one value join their names with ``+``, in
-    the order of the ids.
+    the order of the ids. A ``multi_label_v1`` file read through ``behavior``
+    names the values 0 and 1 itself, and ``labels`` has no ids left to remap.
     """
     named: dict[int, dict[int, str]] = {}
+    projected = labels.behavior is not None
     for entry in entries:
-        with np.load(label_files[entry], allow_pickle=True) as archive:
-            for source, name in label_vocabulary(archive).items():
-                value = int(labels.relabel([source])[0])
-                if value != UNLABELED:
-                    _ = named.setdefault(value, {}).setdefault(source, name)
+        for source, name in label_class_names(label_files[entry], labels).items():
+            value = source if projected else int(labels.relabel([source])[0])
+            if value != UNLABELED:
+                _ = named.setdefault(value, {}).setdefault(source, name)
     return {
         value: "+".join(dict.fromkeys(names[source] for source in sorted(names)))
         for value, names in named.items()

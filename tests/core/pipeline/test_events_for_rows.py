@@ -206,3 +206,23 @@ def test_a_multi_label_file_is_refused_by_events_for_frames(tmp_path: Path) -> N
         _ = events_for_frames(path, np.arange(5))
 
     assert str(path) in str(raised.value)
+
+
+def test_a_multi_label_file_is_refused_by_events_for_rows(tmp_path: Path) -> None:
+    path = write_multi_label_labels(
+        tmp_path / "a.npz",
+        [(0, -1, 1, 0, 5)],
+        [(0, -1, 1, 0, 10)],
+        names=["rest", "chase"],
+        group="g",
+        sequence="s",
+    )
+
+    with pytest.raises(
+        MultiLabelRefused,
+        match=r"multi_label_v1.*label-predictions.*A predictions kind is an event "
+        r"file\.",
+    ) as raised:
+        _ = events_for_rows(path, _ROWS["pair rows"])
+
+    assert str(path) in str(raised.value)

@@ -276,9 +276,9 @@ CONTROLS: dict[str, JsonValue] = {"remap": {"2": 0}, "mask": [3]}
 CONTROLLED_FILES = {"train": {"a": {f"s{i}": 240 for i in range(1, 5)}}}
 
 
-def _controlled_recipe() -> Recipe:
+def _controlled_recipe(controls: dict[str, JsonValue] = CONTROLS) -> Recipe:
     """Templates, a classifier and its evaluation, each labels reference controlled."""
-    reference: dict[str, JsonValue] = {"step": "convert", **CONTROLS}
+    reference: dict[str, JsonValue] = {"step": "convert", **controls}
     return Recipe.model_validate(
         {
             "schema_version": 1,
@@ -371,3 +371,22 @@ def test_a_labels_reference_carries_remap_and_mask_to_its_step(
             i["run_id"] for i in document["_resolved"] if i["feature"] == "labels"
         ]
         assert pinned == [variant]
+
+
+def test_a_labels_reference_carries_its_behavior_to_its_step(tmp_path: Path) -> None:
+    """The behavior reaches the params of each step that reads the labels."""
+    ds = calms21_dataset(tmp_path / "ds", CONTROLLED_FILES, seed=11, n_classes=3)
+    _ = ds.convert_all_tracks()
+    controls: dict[str, JsonValue] = {**CONTROLS, "behavior": "attack"}
+    recipe = _controlled_recipe(controls)
+
+    planned = plan_pipeline(ds, recipe)
+
+    for step_id in ("labeled", "evaluate"):
+        labels = planned.step(step_id).spec.params["labels"]
+        assert labels == {
+            "kind": "behavior",
+            "remap": {"2": 0},
+            "mask": [3],
+            "behavior": "attack",
+        }

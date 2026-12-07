@@ -934,6 +934,18 @@ CASES: tuple[Case, ...] = (
         labels_variants=("convert-labels-calms21_npy.0.3-dddddddddd",),
     ),
     Case(
+        case_id="evaluate-labels/behavior",
+        feature="evaluate-labels",
+        inputs=[{"feature": "xgboost"}],
+        params={
+            "labels": {"kind": "behavior", "behavior": "attack", "mask": [3]},
+            "perspective": 0,
+            "average_over": [0, 1, 2],
+        },
+        scope=(("test", "s3"),),
+        labels_variants=("convert-labels-calms21_npy.0.3-dddddddddd",),
+    ),
+    Case(
         case_id="evaluate-labels/clusters-label-map",
         feature="evaluate-labels",
         inputs=[{"feature": "global-kmeans"}],
