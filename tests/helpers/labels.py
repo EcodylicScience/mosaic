@@ -3,7 +3,8 @@ writes them, the label converters the conversion tests register, and raw predict
 tables scanned as a labels source.
 
 A label file is ``individual_pair_v1``: one row per ``(frame, id1, id2, label)``
-event, and a segments-only file is ``segments_v1``. The default vocabulary is
+event, a segments-only file is ``segments_v1``, and a file of bouts and scored ranges of
+several behaviors is ``multi_label_v1``. The default vocabulary is
 CalMS21's, whose every class is a behavior, so the default ``background_id`` is
 ``-1``.
 """
@@ -18,6 +19,7 @@ from typing import Annotated, ClassVar, Final, override
 
 import numpy as np
 import pandas as pd
+from numpy.typing import NDArray
 
 from mosaic.core.dataset import Dataset
 from mosaic.core.helpers import make_entry_key
@@ -29,6 +31,7 @@ from mosaic.core.label_converter import (
     TrackClock,
 )
 from mosaic.core.label_intervals import SEGMENTS_FORMAT, LabelSegments
+from mosaic.core.multi_label import MULTI_LABEL_FORMAT, MultiLabelFile
 from mosaic.core.params import Declared
 from mosaic.core.pipeline.labels_index import write_labels_row
 
@@ -233,6 +236,136 @@ def add_segments_only_labels(
         label_kind=label_kind,
         label_format=SEGMENTS_FORMAT,
         n_frames=int(segments.end_frame.max()) if len(segments) else 0,
+        label_ids=",".join(str(index) for index in range(len(names))),
+        label_names=",".join(names),
+    )
+    return path
+
+
+Interval = tuple[int, int, int, int, int]
+"""One bout or scored range: ``(individual, target, label id, start, end)``, the end
+exclusive."""
+
+
+def multi_label_payload(
+    bouts: Sequence[Interval],
+    scored: Sequence[Interval],
+    *,
+    names: Sequence[str],
+    group: str,
+    sequence: str,
+) -> dict[str, NDArray[np.generic]]:
+    """The arrays of a ``multi_label_v1`` file of *bouts* and *scored* ranges.
+
+    Args:
+        bouts: The bouts, in any order.
+        scored: The scored ranges, in any order.
+        names: The vocabulary, ids ``0..len(names) - 1``.
+        group: The entry's group, which the file states.
+        sequence: The entry's sequence, which the file states.
+
+    Returns:
+        The payload a converter returns and a file holds, validated and sorted.
+    """
+
+    def column(rows: Sequence[Interval], position: int) -> NDArray[np.int64]:
+        return np.array([row[position] for row in rows], dtype=np.int64)
+
+    return MultiLabelFile(
+        group=group,
+        sequence=sequence,
+        label_ids=np.arange(len(names), dtype=np.int32),
+        label_names=np.array(list(names), dtype=np.str_),
+        seg_individual=column(bouts, 0),
+        seg_target=column(bouts, 1),
+        seg_label=column(bouts, 2).astype(np.int32),
+        seg_start_frame=column(bouts, 3),
+        seg_end_frame=column(bouts, 4),
+        scored_individual=column(scored, 0),
+        scored_target=column(scored, 1),
+        scored_label=column(scored, 2).astype(np.int32),
+        scored_start_frame=column(scored, 3),
+        scored_end_frame=column(scored, 4),
+    ).to_payload()
+
+
+def write_multi_label_labels(
+    path: Path,
+    bouts: Sequence[Interval],
+    scored: Sequence[Interval],
+    *,
+    names: Sequence[str],
+    group: str,
+    sequence: str,
+) -> Path:
+    """Write a ``multi_label_v1`` file of *bouts* and *scored* ranges at *path*.
+
+    Args:
+        path: The ``.npz`` to write. Its directory is created.
+        bouts: The bouts, in any order.
+        scored: The scored ranges, in any order.
+        names: The vocabulary, ids ``0..len(names) - 1``.
+        group: The entry's group, which the file states.
+        sequence: The entry's sequence, which the file states.
+
+    Returns:
+        *path*.
+    """
+    payload = multi_label_payload(
+        bouts, scored, names=names, group=group, sequence=sequence
+    )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    np.savez(path, allow_pickle=False, **payload)
+    return path
+
+
+def add_multi_label_labels(
+    ds: Dataset,
+    group: str,
+    sequence: str,
+    bouts: Sequence[Interval],
+    scored: Sequence[Interval],
+    *,
+    names: Sequence[str],
+    run_id: str = LABELS_VARIANT,
+    label_kind: str = "behavior",
+) -> Path:
+    """Write the ``multi_label_v1`` labels of one entry and their index row.
+
+    Args:
+        ds: The dataset.
+        group: The entry's group.
+        sequence: The entry's sequence.
+        bouts: The entry's bouts.
+        scored: The entry's scored ranges.
+        names: The vocabulary, ids ``0..len(names) - 1``.
+        run_id: The labels variant the file is filed under.
+        label_kind: The kind the file is filed under.
+
+    Returns:
+        The written file.
+    """
+    path = write_multi_label_labels(
+        ds.get_root("labels")
+        / label_kind
+        / run_id
+        / f"{make_entry_key(group, sequence)}.npz",
+        bouts,
+        scored,
+        names=names,
+        group=group,
+        sequence=sequence,
+    )
+    write_labels_row(
+        ds,
+        run_id=run_id,
+        group=group,
+        sequence=sequence,
+        out_path=path,
+        producer="convert-labels-calms21_npy",
+        label_kind=label_kind,
+        label_format=MULTI_LABEL_FORMAT,
+        n_frames=max((row[4] for row in (*bouts, *scored)), default=0),
         label_ids=",".join(str(index) for index in range(len(names))),
         label_names=",".join(names),
     )

@@ -50,6 +50,7 @@ from .helpers import (
     to_safe_name,
 )
 from .label_intervals import refuse_segments_only
+from .multi_label import refuse_multi_label
 from .media.drift import MeasurementOrigin, MediaDrift, classify_identity
 from .media.facts_columns import (
     MEDIA_INDEX_COLUMNS as MEDIA_INDEX_COLUMNS,  # re-exported for API/tests
@@ -12621,6 +12622,7 @@ class Dataset:
         variant_root = labels_variant_root(kind_root, variant)
         variant_root.mkdir(parents=True, exist_ok=True)
         producer = label_converter_op(src_format)
+        payload_format = converter.payload_format(conv_params)
 
         # Every entry is converted and placed before the first file is written,
         # so a refused entry leaves no part of the variant on disk.
@@ -12781,7 +12783,7 @@ class Dataset:
                 out_path=out_path,
                 producer=producer,
                 label_kind=kind,
-                label_format=converter.label_format,
+                label_format=payload_format,
                 n_frames=entry.n_frames,
                 label_ids=encode_label_ids(entry.label_ids),
                 label_names=encode_label_names(entry.label_names),
@@ -12811,7 +12813,7 @@ class Dataset:
 
         registration: dict[str, JsonValue] = {
             "run_id": variant,
-            "label_format": converter.label_format,
+            "label_format": payload_format,
             "updated_at": _now_iso(),
         }
         # A converter's metadata is JSON by contract, and the manifest writes it.
@@ -13783,11 +13785,9 @@ class Dataset:
             - individual_ids: np.ndarray of shape (n_events, 2)
         """
         path, data = self._label_file(group, sequence, kind, None)
-        refuse_segments_only(
-            str(data.get("label_format", "")),
-            path,
-            "Dataset.get_labels_for_individual",
-        )
+        label_format = str(data.get("label_format", ""))
+        refuse_segments_only(label_format, path, "Dataset.get_labels_for_individual")
+        refuse_multi_label(label_format, path, "Dataset.get_labels_for_individual")
 
         # Check format
         if "individual_ids" not in data:
@@ -13852,9 +13852,9 @@ class Dataset:
             - individual_ids: np.ndarray or None
         """
         path, data = self._label_file(group, sequence, kind, None)
-        refuse_segments_only(
-            str(data.get("label_format", "")), path, "Dataset.get_labels_at_frame"
-        )
+        label_format = str(data.get("label_format", ""))
+        refuse_segments_only(label_format, path, "Dataset.get_labels_at_frame")
+        refuse_multi_label(label_format, path, "Dataset.get_labels_at_frame")
 
         mask = data["frames"] == frame
 

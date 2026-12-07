@@ -32,6 +32,7 @@ from mosaic.core.label_intervals import (
     label_vocabulary,
     segments_from_npz,
 )
+from mosaic.core.multi_label import refuse_multi_label
 from mosaic.core.spaces import TRACK_SPACES, TrackSpace
 from mosaic.core.timebase import frame_step, row_seconds
 from mosaic.core.params import Declared, Params
@@ -123,6 +124,10 @@ it can collide with would read that label's frames as unlabelled.
 """
 
 _EVENT_FORMAT: Final = "individual_pair_v1"
+_MULTI_LABEL_REMEDY: Final = (
+    "Its fingerprint counts time per state over the whole sequence, and a "
+    "`multi_label_v1` file scores each triple over its own frames."
+)
 
 _SUFFIX_INVALID = re.compile(r"[^0-9A-Za-z]+")
 
@@ -922,6 +927,9 @@ class LabelStatistics:
         """
         with np.load(path, allow_pickle=True) as npz:
             archive: Mapping[str, object] = npz
+            refuse_multi_label(
+                detect_label_format(npz), path, self.name, _MULTI_LABEL_REMEDY
+            )
             vocabulary = label_vocabulary(archive)
             quality = tuple(
                 int(label_id)

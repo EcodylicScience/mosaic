@@ -163,23 +163,39 @@ _FRAME_HINT: Final = (
 )
 
 
-def _integer_vector(
-    name: str, values: ArrayLike, *, hint: str = ""
-) -> NDArray[np.int64]:
-    """*values* as int64, refusing a float array rather than truncating it."""
+def integer_vector[Integer: (np.int32, np.int64)](
+    name: str, values: ArrayLike, dtype: type[Integer], *, frames: bool = False
+) -> NDArray[Integer]:
+    """*values* as a 1-D *dtype* array, refusing a float array rather than truncating it.
+
+    Args:
+        name: What the array is, which opens each message.
+        values: The array.
+        dtype: ``np.int64``, or ``np.int32`` to refuse a value that does not fit.
+        frames: Whether the values are frame numbers, which adds how to convert
+            seconds to a message about a float.
+
+    Raises:
+        ValueError: *values* is not one-dimensional, holds a non-integer, or holds
+            a value outside *dtype*.
+    """
     array = _as_vector(name, values)
     if array.size and not np.issubdtype(array.dtype, np.integer):
+        hint = _FRAME_HINT if frames else ""
         raise ValueError(f"{name} must hold integers, got dtype {array.dtype}.{hint}")
-    return array.astype(np.int64, copy=False)
+    if dtype is np.int32 and array.size:
+        if int(array.min()) < _INT32.min or int(array.max()) > _INT32.max:
+            raise ValueError(f"{name} must fit in int32")
+    return array.astype(dtype, copy=False)
 
 
 def _validated_intervals(
     starts: ArrayLike, ends: ArrayLike, labels: ArrayLike
 ) -> tuple[NDArray[np.int64], NDArray[np.int64], NDArray[np.int32]]:
     """The three segment arrays, checked for length, order and range."""
-    start = _integer_vector("start", starts, hint=_FRAME_HINT)
-    end = _integer_vector("end", ends, hint=_FRAME_HINT)
-    label = _integer_vector("label", labels)
+    start = integer_vector("start", starts, np.int64, frames=True)
+    end = integer_vector("end", ends, np.int64, frames=True)
+    label = integer_vector("label", labels, np.int32)
     if not start.size == end.size == label.size:
         raise ValueError(
             "segment arrays differ in length: "
@@ -200,9 +216,7 @@ def _validated_intervals(
                 f"(frame {int(start[first])}); the end frame is exclusive and may "
                 "equal the start, never precede it"
             )
-        if int(label.min()) < _INT32.min or int(label.max()) > _INT32.max:
-            raise ValueError("segment labels must fit in int32")
-    return start, end, label.astype(np.int32)
+    return start, end, label
 
 
 def seconds_to_frames(
@@ -456,7 +470,7 @@ class LabelSegments:
                 )
             object.__setattr__(self, "weight", weight.astype(np.float64))
         if self.individual is not None:
-            individual = _integer_vector(SEG_INDIVIDUAL, self.individual)
+            individual = integer_vector(SEG_INDIVIDUAL, self.individual, np.int64)
             if individual.size != n:
                 raise ValueError(
                     f"{SEG_INDIVIDUAL} has {individual.size} entries for {n} segments"
@@ -531,7 +545,7 @@ def label_vocabulary(npz: Mapping[str, object]) -> dict[int, str]:
     """
     if "label_ids" not in npz:
         return {}
-    ids = _integer_vector("label_ids", np.asarray(npz["label_ids"]).ravel())
+    ids = integer_vector("label_ids", np.asarray(npz["label_ids"]).ravel(), np.int64)
     if np.unique(ids).size != ids.size:
         raise ValueError("label_ids repeats an id")
     if "label_names" not in npz:

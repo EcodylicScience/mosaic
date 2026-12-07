@@ -48,6 +48,7 @@ from mosaic.core.pipeline.writers import write_parquet_atomic
 from tests.helpers import (
     add_feature_run,
     speed_recipe,
+    add_multi_label_labels,
     add_segments_only_labels,
     add_track_sequences,
     add_tracks_table,
@@ -606,6 +607,27 @@ def test_a_segments_only_labels_variant_is_unreadable_as_frames(
     )
 
     with pytest.raises(PreviewUnreadable, match="segments_v1"):
+        _ = preview_artifact(ds, LabelsVariantRef("behavior", LABELS_VARIANT), ENTRY)
+
+
+def test_a_multi_label_labels_variant_is_unreadable_as_frames(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    _ = add_multi_label_labels(
+        ds,
+        *ENTRY,
+        [(0, -1, 1, 0, 5)],
+        [(0, -1, 1, 0, 10)],
+        names=["other", "attack"],
+        run_id=LABELS_VARIANT,
+    )
+
+    with pytest.raises(
+        PreviewUnreadable,
+        match=r"multi_label_v1.*load_labels_auto.*"
+        r"Read it through a labels source with `behavior`\.",
+    ):
         _ = preview_artifact(ds, LabelsVariantRef("behavior", LABELS_VARIANT), ENTRY)
 
 

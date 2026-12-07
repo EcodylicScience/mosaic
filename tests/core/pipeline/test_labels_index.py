@@ -10,7 +10,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from operator import methodcaller
 from pathlib import Path
-from typing import ClassVar, override
+from typing import Annotated, ClassVar, override
 
 import numpy as np
 import pandas as pd
@@ -21,17 +21,21 @@ from mosaic.core.dataset import Dataset, LabelConversionOutcome
 from mosaic.core.entry import EntryKeyCollisionError
 from mosaic.core.helpers import place_label_payload
 from mosaic.core.label_intervals import LabelSegments, SegmentsOnlyLabels
+from mosaic.core.multi_label import MULTI_LABEL_FORMAT, MultiLabelRefused
 from mosaic.core.label_converter import (
     LABEL_CONVERTERS,
     LabelConverter,
     LabelConvertParams,
     LabelEntry,
 )
+from mosaic.core.params import Declared
 from mosaic.core.pipeline.composition import SourceMember, labels_raw_composition
 from mosaic.core.pipeline.labels_index import (
     LABELS_INDEX_COLUMNS,
     LabelsRowDraft,
     LABELS_ROWS_PATH_COLUMNS,
+    encode_label_ids,
+    encode_label_names,
     empty_labels_frame,
     index_labels_variant,
     labels_index_path,
@@ -58,6 +62,7 @@ from tests.helpers import (
     SecondsEntries,
     SharedKeyRefusingEntries,
     add_labels,
+    add_multi_label_labels,
     add_segments_only_labels,
     add_track_sequences,
     add_tracks_table,
@@ -67,6 +72,7 @@ from tests.helpers import (
     dropped_frame_tracks,
     labelled_source,
     make_dataset,
+    multi_label_payload,
     portable_columns,
     run_child,
     track_table,
@@ -613,6 +619,36 @@ def test_the_individual_and_frame_readers_refuse_a_segments_only_file(
 
     with pytest.raises(
         SegmentsOnlyLabels, match=rf"segments_v1.*Dataset\.{reader}"
+    ) as raised:
+        _ = methodcaller(reader, *arguments)(ds)
+
+    assert str(path) in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    ("reader", "arguments"),
+    [
+        ("get_labels_for_individual", ("g", "s1", 0)),
+        ("get_labels_at_frame", ("g", "s1", 0)),
+    ],
+)
+def test_the_individual_and_frame_readers_refuse_a_multi_label_file(
+    tmp_path: Path, reader: str, arguments: tuple[str, str, int]
+) -> None:
+    ds = make_dataset(tmp_path / "ds", save=False, ensure_roots=False)
+    path = add_multi_label_labels(
+        ds,
+        "g",
+        "s1",
+        [(0, -1, 1, 0, 5)],
+        [(0, -1, 1, 0, 10)],
+        names=_SEGMENT_NAMES,
+    )
+
+    with pytest.raises(
+        MultiLabelRefused,
+        match=rf"multi_label_v1.*Dataset\.{reader}.*"
+        r"Read it through a labels source with `behavior`\.",
     ) as raised:
         _ = methodcaller(reader, *arguments)(ds)
 
@@ -1299,6 +1335,65 @@ def test_dense_labels_are_refused_for_a_sequence_of_unknown_start() -> None:
         )
 
 
+def _multi_label_payload() -> dict[str, object]:
+    return dict(
+        multi_label_payload(
+            [(0, 1, 0, 2, 4)],
+            [(0, 1, 0, 0, 10), (0, -1, 1, 3, 8)],
+            names=("attack", "avoid"),
+            group="g",
+            sequence="s",
+        )
+    )
+
+
+def test_multi_label_frames_move_by_the_sequence_s_first_frame() -> None:
+    payload = _multi_label_payload()
+
+    placed = place_label_payload(
+        payload, first_frame=100, sequence_start=100, entry="rec:s2"
+    )
+
+    assert np.asarray(placed["seg_start_frame"]).tolist() == [102]
+    assert np.asarray(placed["seg_end_frame"]).tolist() == [104]
+    assert np.asarray(placed["scored_start_frame"]).tolist() == [100, 103]
+    assert np.asarray(placed["scored_end_frame"]).tolist() == [110, 108]
+    assert np.asarray(payload["seg_start_frame"]).tolist() == [2]
+    for key in ("seg_label", "seg_individual", "seg_target", "scored_individual"):
+        assert np.asarray(placed[key]).tolist() == np.asarray(payload[key]).tolist()
+    assert placed["label_format"] == payload["label_format"]
+
+
+def test_multi_label_labels_at_frame_zero_are_kept_as_converted() -> None:
+    payload = _multi_label_payload()
+
+    placed = place_label_payload(
+        payload, first_frame=0, sequence_start=100, entry="rec:s2"
+    )
+
+    assert placed is payload
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"label_format": "segments_v1"},
+        {"label_format": "predictions"},
+        {"labels": np.array([0, 1, 1, 0])},
+    ],
+    ids=["segments", "unknown-format", "dense"],
+)
+def test_a_format_that_cannot_move_is_refused_at_a_nonzero_first_frame(
+    payload: dict[str, object],
+) -> None:
+    with pytest.raises(
+        ValueError, match=r"'rec:s2'.*individual_pair_v1.*multi_label_v1"
+    ):
+        _ = place_label_payload(
+            payload, first_frame=5, sequence_start=0, entry="rec:s2"
+        )
+
+
 def test_labels_of_a_continuous_group_convert_at_frame_zero(tmp_path: Path) -> None:
     ds = make_dataset(tmp_path / "ds")
     src = tmp_path / "uploads"
@@ -1619,3 +1714,169 @@ def test_a_hook_that_raises_refuses_the_conversion_and_writes_nothing(
 
     assert _written_labels(ds) == {}
     assert read_labels_index(ds, "behavior").empty
+
+
+# --- the format a converter writes, and the multi_label_v1 index row ----------
+
+
+class _MultiLabelParams(LabelConvertParams):
+    scored_end: Annotated[
+        int, Declared("The frame after the last scored frame; 0 scores nothing.")
+    ] = 30
+
+
+class _MultiLabelEntries(LabelConverter[_MultiLabelParams]):
+    """One ``multi_label_v1`` file per entry that a ``.npy`` lists.
+
+    The class declares ``individual_pair_v1`` and writes ``multi_label_v1`` through
+    ``payload_format``, as a converter does whose format depends on its params.
+    """
+
+    src_format: ClassVar[str] = "multi_label_entries_test_npy"
+    label_kind: ClassVar[str] = "behavior"
+    label_format: ClassVar[str] = "individual_pair_v1"
+    Params: ClassVar[type[LabelConvertParams]] = _MultiLabelParams
+
+    @override
+    def payload_format(self, params: _MultiLabelParams) -> str:
+        return MULTI_LABEL_FORMAT
+
+    @override
+    def convert(
+        self,
+        src_path: Path,
+        params: _MultiLabelParams,
+        raw_row: Mapping[str, object],
+    ) -> list[LabelEntry]:
+        scored = (
+            [(0, 1, 0, 0, params.scored_end), (0, 1, 1, 0, 20)]
+            if params.scored_end
+            else []
+        )
+        bouts = [(0, 1, 0, 2, 4)] if params.scored_end else []
+        return [
+            LabelEntry(
+                group=str(group),
+                sequence=str(sequence),
+                payload=multi_label_payload(
+                    bouts,
+                    scored,
+                    names=("attack", "avoid"),
+                    group=str(group),
+                    sequence=str(sequence),
+                ),
+                n_frames=params.scored_end,
+                label_ids=(0, 1),
+                label_names=("attack", "avoid"),
+            )
+            for group, sequence in np.load(src_path).reshape(-1, 2).tolist()
+        ]
+
+
+def _registration(ds: Dataset) -> dict[str, object]:
+    """The ``label_format`` and ``run_id`` that the manifest registers for ``behavior``."""
+    labels = Dataset(manifest_path=ds.manifest_path).load().meta["labels"]
+    assert isinstance(labels, dict)
+    behavior = labels["behavior"]
+    assert isinstance(behavior, dict)
+    return {key: behavior[key] for key in ("label_format", "run_id")}
+
+
+def _multi_label_dataset(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Dataset:
+    """A dataset whose upload lists two entries, indexed for ``_MultiLabelEntries``."""
+    monkeypatch.setitem(
+        LABEL_CONVERTERS,
+        (_MultiLabelEntries.src_format, "behavior"),
+        _MultiLabelEntries,
+    )
+    ds = make_dataset(tmp_path / "ds")
+    uploads = write_listed_entries(
+        tmp_path / "uploads", {"f1": [("g", "s1"), ("g", "s2")]}
+    )
+    ds.index_labels_raw(
+        [uploads], patterns=["*.npy"], src_format=_MultiLabelEntries.src_format
+    )
+    return ds
+
+
+def test_a_converter_writes_the_format_of_its_label_format_by_default() -> None:
+    params = ListedEntriesParams()
+
+    assert ListedEntries().payload_format(params) == ListedEntries.label_format
+    assert ListedEntries().payload_format(params) == "individual_pair_v1"
+
+
+def test_a_conversion_records_the_payload_format_of_its_params(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _multi_label_dataset(tmp_path, monkeypatch)
+
+    outcome = ds.convert_all_labels(
+        kind="behavior", source_format=_MultiLabelEntries.src_format
+    )
+
+    rows = read_labels_index(ds, "behavior")
+    assert rows["label_format"].tolist() == [MULTI_LABEL_FORMAT] * 2
+    assert _registration(ds) == {
+        "label_format": MULTI_LABEL_FORMAT,
+        "run_id": outcome.variant,
+    }
+
+
+def test_a_conversion_of_a_converter_without_payload_format_records_label_format(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _listed_dataset(tmp_path, monkeypatch, ListedEntries, {"f1": [("g", "s1")]})
+
+    _ = ds.convert_all_labels(kind="behavior", source_format=ListedEntries.src_format)
+
+    assert read_labels_index(ds, "behavior")["label_format"].tolist() == [
+        "individual_pair_v1"
+    ]
+    assert _registration(ds)["label_format"] == "individual_pair_v1"
+
+
+_ROW_COLUMNS = [
+    "run_id",
+    "group",
+    "sequence",
+    "abs_path",
+    "label_kind",
+    "label_format",
+    "label_ids",
+    "label_names",
+    "n_frames",
+]
+
+
+@pytest.mark.parametrize(
+    ("scored_end", "n_frames"), [(30, 30), (0, 0)], ids=["scored", "unscored"]
+)
+def test_a_reindexed_multi_label_row_equals_the_row_of_its_conversion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scored_end: int, n_frames: int
+) -> None:
+    ds = _multi_label_dataset(tmp_path, monkeypatch)
+    _ = ds.convert_all_labels(
+        kind="behavior",
+        source_format=_MultiLabelEntries.src_format,
+        params={"scored_end": scored_end},
+    )
+    converted = read_labels_index(ds, "behavior")
+    variant = str(converted["run_id"].iloc[0])
+    labels_index_path(ds, "behavior").unlink()
+
+    written = index_labels_variant(ds, "behavior", variant)
+
+    assert written == 2
+    reindexed = read_labels_index(ds, "behavior")
+    assert reindexed["n_frames"].tolist() == [str(n_frames)] * 2
+    assert reindexed["label_format"].tolist() == [MULTI_LABEL_FORMAT] * 2
+    assert reindexed["label_ids"].tolist() == [encode_label_ids((0, 1))] * 2
+    assert (
+        reindexed["label_names"].tolist()
+        == [encode_label_names(("attack", "avoid"))] * 2
+    )
+    pd.testing.assert_frame_equal(
+        reindexed[_ROW_COLUMNS].reset_index(drop=True),
+        converted[_ROW_COLUMNS].reset_index(drop=True),
+    )

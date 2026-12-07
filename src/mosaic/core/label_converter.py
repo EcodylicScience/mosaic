@@ -256,7 +256,8 @@ class LabelConverter(Generic[P]):
         label_kind: The kind this produces (``"behavior"``, ``"id_tags"``, ...),
             i.e. the ``labels/<kind>/`` subdirectory.
         label_format: The on-disk payload format (e.g. ``individual_pair_v1``),
-            recorded for a reader to dispatch on.
+            recorded for a reader to dispatch on. A converter whose format
+            depends on its params overrides :meth:`payload_format`.
         version: Declared compatibility version, a visible segment of the label
             variant identity. Declared, never detected: bump it by hand when the
             output semantics change, so a bit-identical conversion keeps its
@@ -309,6 +310,22 @@ class LabelConverter(Generic[P]):
         """
         _ = raw_row, params
         return True
+
+    def payload_format(self, params: P) -> str:
+        """The ``label_format`` of the payloads that :meth:`convert` returns.
+
+        The dataset records it on each index row and in the manifest's
+        registration of the kind. A converter whose output format depends on its
+        params overrides it.
+
+        Args:
+            params: Typed conversion parameters.
+
+        Returns:
+            :attr:`label_format`.
+        """
+        _ = params
+        return self.label_format
 
     def input_file(
         self, path: Path, params: P, source_md5: str, root_of: RootLookup

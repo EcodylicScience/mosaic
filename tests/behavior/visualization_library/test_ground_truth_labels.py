@@ -9,9 +9,11 @@ import pytest
 
 from mosaic.behavior.visualization_library.data_loading import load_ground_truth_labels
 from mosaic.core.label_intervals import LabelSegments, SegmentsOnlyLabels
+from mosaic.core.multi_label import MultiLabelRefused
 from tests.helpers import (
     SOURCE_ENTRIES,
     add_labels,
+    add_multi_label_labels,
     add_segments_only_labels,
     copy_of,
     labelled_source,
@@ -76,3 +78,24 @@ def test_a_segments_only_file_is_refused_by_playback(tmp_path: Path) -> None:
         SegmentsOnlyLabels, match=r"segments_v1.*load_ground_truth_labels"
     ):
         _ = load_ground_truth_labels(ds, "behavior", "g", "s1")
+
+
+def test_a_multi_label_file_is_refused_by_playback(tmp_path: Path) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    path = add_multi_label_labels(
+        ds,
+        "g",
+        "s1",
+        [(0, -1, 1, 0, 5)],
+        [(0, -1, 1, 0, 10)],
+        names=["rest", "chase"],
+    )
+
+    with pytest.raises(
+        MultiLabelRefused,
+        match=r"multi_label_v1.*load_ground_truth_labels.*"
+        r"The overlay draws one class per frame\.",
+    ) as raised:
+        _ = load_ground_truth_labels(ds, "behavior", "g", "s1")
+
+    assert str(path) in str(raised.value)

@@ -17,6 +17,11 @@ from mosaic.core.entry import (
     to_safe_name as to_safe_name,
 )
 from mosaic.core.label_intervals import refuse_segments_only
+from mosaic.core.multi_label import (
+    MULTI_LABEL_FORMAT,
+    MULTI_LABEL_FRAME_KEYS,
+    refuse_multi_label,
+)
 
 
 # The spellings a table cell uses for "nothing here". A blank CSV cell reads
@@ -463,11 +468,12 @@ def place_label_payload(
     """Return one sequence's converted labels on its recording's frame axis.
 
     An ``individual_pair_v1`` payload names its events by frame, and its
-    ``frames`` array gains *first_frame*. A dense payload is indexed by position
-    from the sequence's first frame, which is frame *sequence_start* of the
-    recording. It is refused for a sequence that starts past frame 0, and for a
-    sequence of unknown start. Any other format is returned as it is at
-    *first_frame* 0 and refused at another.
+    ``frames`` array gains *first_frame*, and a ``multi_label_v1`` payload's
+    ``seg_*_frame`` and ``scored_*_frame`` arrays gain it. A dense payload is
+    indexed by position from the sequence's first frame, which is frame
+    *sequence_start* of the recording. It is refused for a sequence that starts
+    past frame 0, and for a sequence of unknown start. Any other format is
+    returned as it is at *first_frame* 0 and refused at another.
 
     Args:
         payload: The ``.npz`` contents a label converter returned.
@@ -482,7 +488,7 @@ def place_label_payload(
     Raises:
         ValueError: If a dense payload belongs to a sequence that does not start
             at frame 0 of its recording, or a payload of a format other than
-            ``individual_pair_v1`` would move.
+            ``individual_pair_v1`` and ``multi_label_v1`` would move.
     """
     label_format = detect_label_format(dict(payload))
     if label_format == "dense" and sequence_start != 0:
@@ -499,16 +505,25 @@ def place_label_payload(
         raise ValueError(msg)
     if first_frame == 0:
         return payload
+    if label_format == MULTI_LABEL_FORMAT:
+        return _moved(payload, MULTI_LABEL_FRAME_KEYS, first_frame)
     if label_format != "individual_pair_v1":
         msg = (
             f"labels of {entry!r} are {label_format!r}, and only "
-            "individual_pair_v1 labels can be moved onto a recording's frame "
-            f"axis, here by {first_frame} frames."
+            f"individual_pair_v1 and {MULTI_LABEL_FORMAT} labels can be moved "
+            f"onto a recording's frame axis, here by {first_frame} frames."
         )
         raise ValueError(msg)
+    return _moved(payload, ("frames",), first_frame)
+
+
+def _moved(
+    payload: Mapping[str, object], keys: tuple[str, ...], first_frame: int
+) -> Mapping[str, object]:
+    """*payload* with each frame array of *keys* moved by *first_frame*."""
     placed = dict(payload)
-    frames = np.asarray(payload["frames"], dtype=np.int64)
-    placed["frames"] = frames + first_frame
+    for key in keys:
+        placed[key] = np.asarray(payload[key], dtype=np.int64) + first_frame
     return placed
 
 
@@ -660,6 +675,7 @@ def load_labels_auto(
     path = Path(path)
     with np.load(path, allow_pickle=allow_pickle) as npz:
         fmt = detect_label_format(npz)
+        refuse_multi_label(fmt, path, "load_labels_auto")
 
         if fmt == "individual_pair_v1":
             frames = np.asarray(npz["frames"], dtype=np.int64).ravel()
@@ -811,6 +827,7 @@ def events_for_frames(
 
     Raises:
         SegmentsOnlyLabels: The file is ``segments_v1``, which holds no frames.
+        MultiLabelRefused: The file is ``multi_label_v1``, which a labels source reads.
         ValueError: The file is of no known label format.
     """
     return _row_events(
@@ -856,15 +873,20 @@ def label_events(path: "str | Path") -> LabelEvents:
 
     Raises:
         SegmentsOnlyLabels: The file is ``segments_v1``, which holds no frames.
+        MultiLabelRefused: The file is ``multi_label_v1``, which a labels source reads.
         ValueError: The file is of no known label format.
     """
     return _read_label_events(Path(path), "label_events")
 
 
 def _read_label_events(path: Path, reader: str) -> LabelEvents:
-    """The events of the label file at *path*, refusing ``segments_v1`` for *reader*."""
+    """The events of the label file at *path*.
+
+    Refuses ``segments_v1`` and ``multi_label_v1``, naming *reader*.
+    """
     with np.load(path, allow_pickle=True) as npz:
         fmt = detect_label_format(npz)
+        refuse_multi_label(fmt, path, reader)
         if fmt == "individual_pair_v1":
             return LabelEvents(
                 frames=np.asarray(npz["frames"], dtype=np.int64).ravel(),

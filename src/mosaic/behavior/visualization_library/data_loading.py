@@ -14,6 +14,7 @@ import pandas as pd
 
 from mosaic.core.helpers import detect_label_format
 from mosaic.core.label_intervals import refuse_segments_only
+from mosaic.core.multi_label import refuse_multi_label
 from mosaic.core.pipeline.index import (
     feature_index_path,
     feature_rows,
@@ -230,6 +231,8 @@ def load_ground_truth_labels(
     Raises:
         FileNotFoundError: No labels of *label_kind* exist, or none of the entry.
         SegmentsOnlyLabels: The file is ``segments_v1``, which holds no frames.
+        MultiLabelRefused: The file is ``multi_label_v1``, which holds no single class
+            per frame.
         ValueError: The entry has two variants in one dataset.
     """
     rows = labels_rows(ds, label_kind)
@@ -248,38 +251,45 @@ def load_ground_truth_labels(
         )
 
     path = ds.resolve_path(str(hits.iloc[0]["abs_path"]))
-    payload = np.load(path, allow_pickle=True)
-    refuse_segments_only(detect_label_format(payload), path, "load_ground_truth_labels")
-    label_ids = payload["labels"]
-    if "frames" in payload.files:
-        frames = payload["frames"]
-    else:
-        # Dense label format (e.g. calms21_behavior): one entry per frame,
-        # implicitly indexed 0..N-1.
-        frames = np.arange(len(label_ids), dtype=np.int64)
-    label_id_list = payload.get("label_ids")
-    label_name_list = payload.get("label_names")
-    id_to_name: dict[int, str] = {}
-    if label_id_list is not None and label_name_list is not None:
-        for lid, name in zip(label_id_list, label_name_list):
-            id_to_name[int(lid)] = str(name)
-    label_names = [id_to_name.get(int(val), str(val)) for val in label_ids]
+    with np.load(path, allow_pickle=True) as payload:
+        label_format = detect_label_format(payload)
+        refuse_segments_only(label_format, path, "load_ground_truth_labels")
+        refuse_multi_label(
+            label_format,
+            path,
+            "load_ground_truth_labels",
+            "The overlay draws one class per frame.",
+        )
+        label_ids = payload["labels"]
+        if "frames" in payload.files:
+            frames = payload["frames"]
+        else:
+            # Dense label format (e.g. calms21_behavior): one entry per frame,
+            # implicitly indexed 0..N-1.
+            frames = np.arange(len(label_ids), dtype=np.int64)
+        label_id_list = payload.get("label_ids")
+        label_name_list = payload.get("label_names")
+        id_to_name: dict[int, str] = {}
+        if label_id_list is not None and label_name_list is not None:
+            for lid, name in zip(label_id_list, label_name_list):
+                id_to_name[int(lid)] = str(name)
+        label_names = [id_to_name.get(int(val), str(val)) for val in label_ids]
 
-    result = {
-        "frame": frames.astype(int, copy=False),
-        "label_id": label_ids.astype(int, copy=False),
-        "label_name": label_names,
-    }
+        result = {
+            "frame": frames.astype(int, copy=False),
+            "label_id": label_ids.astype(int, copy=False),
+            "label_name": label_names,
+        }
 
-    # Include individual_ids for pair-aware labels (individual_pair_v1 format)
-    if "individual_ids" in payload.files:
-        individual_ids = np.asarray(payload["individual_ids"])
-        if individual_ids.ndim == 1:
-            individual_ids = individual_ids.reshape(-1, 2)
-        result["id1"] = individual_ids[:, 0].astype(int, copy=False)
-        result["id2"] = individual_ids[:, 1].astype(int, copy=False)
+        # Include individual_ids for pair-aware labels (individual_pair_v1 format)
+        if "individual_ids" in payload.files:
+            individual_ids = np.asarray(payload["individual_ids"])
+            if individual_ids.ndim == 1:
+                individual_ids = individual_ids.reshape(-1, 2)
+            result["id1"] = individual_ids[:, 0].astype(int, copy=False)
+            result["id2"] = individual_ids[:, 1].astype(int, copy=False)
 
-    return pd.DataFrame(result)
+        return pd.DataFrame(result)
 
 
 def demo_load_visual_inputs(

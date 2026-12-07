@@ -17,11 +17,17 @@ import pytest
 from mosaic.core.helpers import (
     UNLABELED,
     LegacyLabelFileWarning,
+    label_events,
     load_labels_auto,
     load_labels_for_feature_frames,
 )
 from mosaic.core.label_intervals import LabelSegments, SegmentsOnlyLabels
-from tests.helpers import write_segments_only_labels, write_sparse_labels
+from mosaic.core.multi_label import MultiLabelRefused
+from tests.helpers import (
+    write_multi_label_labels,
+    write_segments_only_labels,
+    write_sparse_labels,
+)
 
 
 def _sparse(
@@ -202,3 +208,72 @@ def test_a_segments_only_file_is_refused_by_load_labels_auto(tmp_path: Path) -> 
 
     with pytest.raises(SegmentsOnlyLabels, match=r"segments_v1.*load_labels_auto"):
         _ = load_labels_auto(path)
+
+
+_REMEDY = r"Read it through a labels source with `behavior`\."
+
+
+def _multi_label(path: Path) -> Path:
+    return write_multi_label_labels(
+        path,
+        [(0, -1, 1, 0, 5)],
+        [(0, -1, 1, 0, 10)],
+        names=["rest", "chase"],
+        group="g",
+        sequence="s",
+    )
+
+
+def _multi_label_with_a_labels_array(path: Path) -> Path:
+    """A ``multi_label_v1`` file that also holds a dense ``labels`` key."""
+    source = _multi_label(path.with_name("source.npz"))
+    with np.load(source, allow_pickle=False) as npz:
+        payload = dict(npz)
+    payload["labels"] = np.zeros(10, dtype=np.int64)
+    np.savez(path, allow_pickle=False, **payload)
+    return path
+
+
+def test_a_multi_label_file_is_refused_by_the_frame_reader(tmp_path: Path) -> None:
+    path = _multi_label(tmp_path / "a.npz")
+
+    with pytest.raises(
+        MultiLabelRefused,
+        match=rf"multi_label_v1.*load_labels_for_feature_frames.*{_REMEDY}",
+    ) as raised:
+        _ = load_labels_for_feature_frames(path, np.arange(5))
+
+    assert str(path) in str(raised.value)
+
+
+def test_a_multi_label_file_is_refused_by_load_labels_auto(tmp_path: Path) -> None:
+    path = _multi_label(tmp_path / "a.npz")
+
+    with pytest.raises(
+        MultiLabelRefused, match=rf"multi_label_v1.*load_labels_auto.*{_REMEDY}"
+    ) as raised:
+        _ = load_labels_auto(path)
+
+    assert str(path) in str(raised.value)
+
+
+def test_a_multi_label_file_is_refused_by_label_events(tmp_path: Path) -> None:
+    path = _multi_label(tmp_path / "a.npz")
+
+    with pytest.raises(
+        MultiLabelRefused, match=rf"multi_label_v1.*label_events.*{_REMEDY}"
+    ) as raised:
+        _ = label_events(path)
+
+    assert str(path) in str(raised.value)
+
+
+def test_a_labels_key_does_not_make_a_multi_label_file_readable(
+    tmp_path: Path,
+) -> None:
+    path = _multi_label_with_a_labels_array(tmp_path / "a.npz")
+
+    with pytest.raises(MultiLabelRefused, match=r"multi_label_v1.*load_labels_auto"):
+        _ = load_labels_auto(path)
+    with pytest.raises(MultiLabelRefused, match=r"multi_label_v1.*label_events"):
+        _ = label_events(path)

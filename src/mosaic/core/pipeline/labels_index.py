@@ -45,6 +45,7 @@ from pydantic import ConfigDict, TypeAdapter
 from mosaic.core.entry import Entry
 from mosaic.core.helpers import detect_label_format, text_cell, to_safe_name
 from mosaic.core.label_intervals import refuse_segments_only
+from mosaic.core.multi_label import MULTI_LABEL_FORMAT, MultiLabelFile
 from mosaic.core.pipeline.entry_keys import append_refusing_key_collision
 from mosaic.core.pipeline.dataset_indexes import (
     label_kinds,
@@ -767,10 +768,11 @@ def index_labels_variant(ds: Dataset, label_kind: str, run_id: str) -> int:
     A row records ``producer`` as the kind of *run_id*, and from the file its
     ``label_format``, ``n_frames`` as one past its last frame (0 for a file
     without frames, counted on the file's frame axis), and ``label_ids`` and
-    ``label_names`` written as a conversion writes them. The source,
-    its md5 and the consumed source roots and composition stay blank. A rerun
-    writes the same rows apart from ``started_at`` and replaces the earlier
-    ones by key.
+    ``label_names`` written as a conversion writes them. A ``multi_label_v1``
+    file holds no frames, so its ``n_frames`` is its largest
+    ``scored_end_frame``, 0 when it scores nothing. The source, its md5 and the
+    consumed source roots and composition stay blank. A rerun writes the same
+    rows apart from ``started_at`` and replaces the earlier ones by key.
 
     Args:
         ds: The dataset that holds the variant.
@@ -786,12 +788,13 @@ def index_labels_variant(ds: Dataset, label_kind: str, run_id: str) -> int:
             the variant directory has no readable ``params.json``, the
             sidecar's op is not the kind of *run_id* or its kind is not
             *label_kind*, a file lacks ``label_format``, ``frames``,
-            ``label_ids``, ``label_names``, ``group`` or ``sequence``, a file's
-            ``group`` and ``sequence`` are not the entry that its name gives, or
-            the kind's index holds a row of *run_id* that records a source, its
-            md5, consumed source roots or a consumed composition. Such a row
-            comes from a conversion, and replacing it would drop the inputs it
-            records.
+            ``label_ids``, ``label_names``, ``group`` or ``sequence`` (a
+            ``multi_label_v1`` file holds no ``frames``, and breaking a rule of
+            its format refuses it), a file's ``group`` and ``sequence`` are not
+            the entry that its name gives, or the kind's index holds a row of
+            *run_id* that records a source, its md5, consumed source roots or a
+            consumed composition. Such a row comes from a conversion, and
+            replacing it would drop the inputs it records.
         EntryKeyCollisionError: If an entry shares its key with another entry
             of the index or of the media index. No row is written.
     """
@@ -824,32 +827,78 @@ def _label_draft(
 ) -> LabelsRowDraft:
     """The row of the label file at *path*, as its contents and its name give it.
 
+    A ``multi_label_v1`` file records its largest ``scored_end_frame`` as
+    ``n_frames``, 0 for a file that scores nothing. Any other file records one
+    past its last event frame.
+
     Raises:
         SegmentsOnlyLabels: If the file is ``segments_v1``, which holds no frames.
-        ValueError: If the file lacks a key that the row records, or its ``group``
-            and ``sequence`` are not the entry whose key is the file's stem.
+        ValueError: If the file lacks a key that the row records, a
+            ``multi_label_v1`` file breaks a rule of its format, or the file's
+            ``group`` and ``sequence`` are not the entry whose key is the file's
+            stem.
     """
     with np.load(path, allow_pickle=True) as loaded:
-        refuse_segments_only(detect_label_format(loaded), path, "index_labels_variant")
-        for key in ("label_format", "frames", "label_ids", "label_names"):
-            if key not in loaded.files:
-                raise ValueError(f"{path} has no {key!r} array.")
-        entry = _file_entry(loaded, path)
-        frames = np.asarray(loaded["frames"])
-        ids: list[object] = list(np.asarray(loaded["label_ids"]).ravel())
-        names: list[object] = list(np.asarray(loaded["label_names"]).ravel())
-        return LabelsRowDraft(
-            run_id=run_id,
-            group=entry[0],
-            sequence=entry[1],
-            out_path=path,
-            producer=producer,
-            label_kind=label_kind,
-            label_format=str(loaded["label_format"]),
-            n_frames=int(frames.max()) + 1 if frames.size else 0,
-            label_ids=encode_label_ids(ids),
-            label_names=encode_label_names(names),
+        label_format = detect_label_format(loaded)
+        refuse_segments_only(label_format, path, "index_labels_variant")
+        facts = (
+            None
+            if label_format == MULTI_LABEL_FORMAT
+            else _event_file_facts(loaded, path)
         )
+    if facts is None:
+        facts = _multi_label_file_facts(path)
+    return LabelsRowDraft(
+        run_id=run_id,
+        group=facts.entry[0],
+        sequence=facts.entry[1],
+        out_path=path,
+        producer=producer,
+        label_kind=label_kind,
+        label_format=facts.label_format,
+        n_frames=facts.n_frames,
+        label_ids=encode_label_ids(facts.ids),
+        label_names=encode_label_names(facts.names),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _FileFacts:
+    """What a label file states of its row: entry, format, frame count, vocabulary."""
+
+    entry: Entry
+    label_format: str
+    n_frames: int
+    ids: Sequence[object]
+    names: Sequence[object]
+
+
+def _event_file_facts(loaded: np.lib.npyio.NpzFile, path: Path) -> _FileFacts:
+    """The facts of a file of events or dense labels, which hold ``frames``."""
+    for key in ("label_format", "frames", "label_ids", "label_names"):
+        if key not in loaded.files:
+            raise ValueError(f"{path} has no {key!r} array.")
+    frames = np.asarray(loaded["frames"])
+    return _FileFacts(
+        entry=_file_entry(loaded, path),
+        label_format=str(loaded["label_format"]),
+        n_frames=int(frames.max()) + 1 if frames.size else 0,
+        ids=list(np.asarray(loaded["label_ids"]).ravel()),
+        names=list(np.asarray(loaded["label_names"]).ravel()),
+    )
+
+
+def _multi_label_file_facts(path: Path) -> _FileFacts:
+    """The facts of a ``multi_label_v1`` file, which scores ranges and holds no frames."""
+    file = MultiLabelFile.from_npz(path)
+    refuse_unnamed_entry(path, file.group, file.sequence)
+    return _FileFacts(
+        entry=(file.group, file.sequence),
+        label_format=MULTI_LABEL_FORMAT,
+        n_frames=file.n_frames,
+        ids=list(file.label_ids),
+        names=list(file.label_names),
+    )
 
 
 def _file_entry(loaded: np.lib.npyio.NpzFile, path: Path) -> Entry:

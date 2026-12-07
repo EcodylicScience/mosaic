@@ -25,6 +25,7 @@ from mosaic.behavior.feature_library.label_statistics import (
 from mosaic.core.dataset import Dataset
 from mosaic.core.helpers import make_entry_key
 from mosaic.core.label_intervals import LabelSegments
+from mosaic.core.multi_label import MultiLabelRefused
 from mosaic.core.pipeline._utils import atomic_savez
 from mosaic.core.pipeline.index import feature_run_root
 from mosaic.core.pipeline.labels_identity import labels_variant_root
@@ -44,7 +45,11 @@ from mosaic.core.pipeline.feature_levels import EmitsLevel
 from mosaic.core.pipeline.writers import write_parquet_atomic
 from mosaic.core.schema import ensure_track_schema
 
-from tests.helpers import make_dataset, write_segments_only_labels
+from tests.helpers import (
+    make_dataset,
+    write_multi_label_labels,
+    write_segments_only_labels,
+)
 
 FPS = 10.0
 ENTRY = ("", "s")
@@ -768,6 +773,28 @@ def test_a_segments_only_file_gives_the_statistics_of_its_segments(
     assert row["usage__groom"] == pytest.approx(0.2)
     assert row["coverage"] == pytest.approx(0.6)
     assert (row["n_bouts"], row["bouts__rest"], row["bouts__groom"]) == (3, 1, 2)
+
+
+def test_a_multi_label_file_is_refused(tmp_path: Path) -> None:
+    path = write_multi_label_labels(
+        tmp_path / "m.npz",
+        [(0, -1, 1, 0, 10)],
+        [(0, -1, 1, 0, 20)],
+        names=["none", "rest"],
+        group="",
+        sequence="seq",
+    )
+
+    with pytest.raises(
+        MultiLabelRefused,
+        match=r"multi_label_v1.*label-statistics.*fingerprint counts time per state "
+        r"over the whole sequence.*scores each triple over its own frames",
+    ) as raised:
+        _ = _ground_truth_feature(path, ignore=["none"]).apply(
+            _tracks({0: list(range(20))})
+        )
+
+    assert str(path) in str(raised.value)
 
 
 def test_segments_on_every_other_frame_last_as_long_as_on_every_frame(
