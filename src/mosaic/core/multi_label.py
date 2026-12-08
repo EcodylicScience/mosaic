@@ -689,6 +689,7 @@ def controlled_rows(
     *,
     remap: Mapping[int, int] | None,
     mask: Collection[int] | None,
+    path: Path | None = None,
 ) -> MultiLabelRows:
     """*rows* after a label source's ``mask`` and ``remap``, as columns of behaviors.
 
@@ -705,6 +706,7 @@ def controlled_rows(
         rows: The matrix and its behaviors.
         remap: Each id of the file mapped to the id its cells go to, or ``None``.
         mask: The ids whose cells are dropped, or ``None``.
+        path: The label file *rows* come from, which a refusal names, or ``None``.
 
     Returns:
         A new matrix; *rows* is not changed.
@@ -717,9 +719,11 @@ def controlled_rows(
     names = dict(zip(rows.label_ids, rows.label_names, strict=True))
     for target in mapping.values():
         if target not in names:
+            where = "" if path is None else f"{path}: "
             raise ValueError(
-                f"remap target {target} is not one of the label ids "
-                f"{list(rows.label_ids)}"
+                f"{where}remap target {target} is not one of the label ids "
+                f"{list(rows.label_ids)}. Remap onto an id the file holds, or fix "
+                "the file."
             )
     columns: dict[int, NDArray[np.int8]] = {}
     for position, identifier in enumerate(rows.label_ids):

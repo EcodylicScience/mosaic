@@ -255,7 +255,7 @@ def test_a_remap_target_the_file_lacks_is_refused_naming_the_file(
     file = _scoring(tmp_path, "short", ("a", "b"), pair=(0, 1))
 
     with pytest.raises(
-        ValueError, match=r"short\.npz: remap target 5.*Remap onto an id every training"
+        ValueError, match=r"short\.npz: remap target 5.*Remap onto an id the file holds"
     ):
         _ = resolve_behaviors([file], remap={0: 5}, mask=None)
 
@@ -424,7 +424,7 @@ def test_a_remap_target_the_file_lacks_is_refused_in_the_targets(
     study: dict[MultiHeadEntry, Path],
 ) -> None:
     with pytest.raises(
-        ValueError, match=r"a1\.npz: remap target 9.*Remap onto an id every training"
+        ValueError, match=r"a1\.npz: remap target 9.*Remap onto an id the file holds"
     ):
         _ = _targets(study, ALPHA, _rows(ALPHA, 0), remap={0: 9})
 
@@ -760,6 +760,39 @@ def test_the_category_column_and_the_fold_table_name_the_entrys_category(
         row = folds.loc[(folds["group"] == entry[0]) & (folds["sequence"] == entry[1])]
         assert set(written["category"]) == {expected[entry[0]]}
         assert list(row["category"]) == [expected[entry[0]]]
+
+
+def _stranger_with_column(variant: str) -> pd.DataFrame:
+    """An entry outside the train set whose ``lab`` column is *variant*-ly unfit."""
+    table = multi_head_table(ALPHA)
+    table["group"] = STRANGER[0]
+    table["sequence"] = STRANGER[1]
+    if variant == "missing":
+        return table
+    table["lab"] = np.nan if variant == "nan" else np.where(table.index % 2, "A", "B")
+    return table
+
+
+@fits
+@pytest.mark.identity
+@pytest.mark.parametrize("variant", ["missing", "nan", "two_values"])
+def test_an_entry_outside_the_train_set_needs_no_category_column_to_fit(
+    tmp_path: Path, variant: str
+) -> None:
+    tables: dict[MultiHeadEntry, pd.DataFrame] = _tables()
+    for (group, _), table in tables.items():
+        table["lab"] = group.split("-")[0].upper()
+    tables[STRANGER] = _stranger_with_column(variant)
+
+    feature = _fit(
+        _study(tmp_path),
+        _labels(tmp_path),
+        tables,
+        category="column",
+        category_column="lab",
+    )
+
+    assert _saved(feature, tmp_path / "saved")["categories"] == ["ALPHA", "BETA"]
 
 
 @fits

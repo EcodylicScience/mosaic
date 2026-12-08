@@ -772,6 +772,17 @@ def test_a_target_outside_the_file_is_refused() -> None:
         _ = controlled_rows(_rows(_CELLS), remap={1: 9}, mask=None)
 
 
+def test_a_refused_target_names_the_file_it_is_given() -> None:
+    with pytest.raises(
+        ValueError,
+        match=r"labels/a\.npz: remap target 9 is not one of the label ids.*"
+        r"Remap onto an id the file holds, or fix the file",
+    ):
+        _ = controlled_rows(
+            _rows(_CELLS), remap={1: 9}, mask=None, path=Path("labels/a.npz")
+        )
+
+
 def test_controls_do_not_change_the_rows_they_read() -> None:
     rows = _rows(_CELLS)
 

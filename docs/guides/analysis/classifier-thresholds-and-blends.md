@@ -88,12 +88,12 @@ and the score.
 ```json
 {"id": "tune_attack", "type": "feature", "feature": "tune-threshold",
  "inputs": [{"step": "classifier"}],
- "params": {"head": "attack", "head_category": "lab-a", "default_class": 0,
+ "params": {"head": "attack", "head_category": "labA", "default_class": 0,
             "labels": {"step": "labels", "behavior": "attack"},
             "metric": "pooled_f1", "classes": [1], "unpredicted": "miss"}},
 {"id": "apply_attack", "type": "feature", "feature": "probability-ensemble",
  "inputs": [{"step": "classifier"}],
- "params": {"head": "attack", "head_category": "lab-a", "default_class": 0,
+ "params": {"head": "attack", "head_category": "labA", "default_class": 0,
             "decision_threshold": {"step": "tune_attack"}}},
 {"id": "evaluate_attack", "type": "feature", "feature": "evaluate-labels",
  "inputs": [{"step": "apply_attack"}],
@@ -102,13 +102,15 @@ and the score.
 ```
 
 Tune on the training groups, apply and score on the test groups of the category, as in
-[Choose decision thresholds out of fold](#choose-decision-thresholds-out-of-fold). Score
-a pair behavior with `perspective: "pooled"` or an integer, and a self behavior with
-`perspective` unset: its rows all have a perspective of `-1`, and an integer drops every
-self row. A self behavior is tuned with `perspective` unset too. A recipe whose input
-lacks `prob_<head>`, or lacks `category` under `head_category`, is refused before it
-runs, because the steps declare the columns they read. The behavior must be the
-`behavior` of every `labels` that the head's steps read.
+[Choose decision thresholds out of fold](#choose-decision-thresholds-out-of-fold). Under
+the default `category` of `group_prefix`, the groups `labA-train` and `labA-test` both
+have the category `labA`, the text before the first `-`. Score a pair behavior with
+`perspective: "pooled"` or an integer, and a self behavior with `perspective` unset: its
+rows all have a perspective of `-1`, and an integer drops every self row. A self
+behavior is tuned with `perspective` unset too. A recipe whose input lacks
+`prob_<head>`, or lacks `category` under `head_category`, is refused before it runs,
+because the steps declare the columns they read. The behavior must be the `behavior` of
+every `labels` that the head's steps read.
 
 ## Smooth probabilities and merge short bouts
 

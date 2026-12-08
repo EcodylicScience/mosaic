@@ -268,7 +268,11 @@ def test_a_masked_target_holds_the_cells_sent_to_it_alone(tmp_path: Path) -> Non
 def test_a_remap_target_outside_the_label_ids_is_refused(tmp_path: Path) -> None:
     source = GroundTruthLabelsSource(behavior="attack", remap={0: 7})
 
-    with pytest.raises(ValueError, match=r"remap target 7.*\[0, 1, 2\]"):
+    with pytest.raises(
+        ValueError,
+        match=r"behaviors\.npz: remap target 7.*\[0, 1, 2\].*Remap onto an id the "
+        r"file holds, or fix the file",
+    ):
         _ = _projected(_behavior_file(tmp_path), source)
 
 

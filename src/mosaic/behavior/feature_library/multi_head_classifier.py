@@ -240,26 +240,6 @@ class Behavior:
     kind: BehaviorKind | None
 
 
-def _controlled_at(
-    path: Path,
-    rows: MultiLabelRows,
-    remap: Mapping[int, int] | None,
-    mask: Collection[int] | None,
-) -> MultiLabelRows:
-    """:func:`~mosaic.core.multi_label.controlled_rows`, with its refusal naming *path*.
-
-    Raises:
-        ValueError: A remap target is not one of the file's ids.
-    """
-    try:
-        return controlled_rows(rows, remap=remap, mask=mask)
-    except ValueError as error:
-        raise ValueError(
-            f"{path}: {error}. Remap onto an id every training file holds, or fix "
-            "the file."
-        ) from error
-
-
 def _controlled_flags(
     path: Path,
     file: MultiLabelFile,
@@ -281,15 +261,15 @@ def _controlled_flags(
         chosen = scored_on_pair if on_pair else ~scored_on_pair
         for label in np.unique(file.scored_label[chosen]):
             flags[row, column_of[int(label)]] = 1
-    return _controlled_at(
-        path,
+    return controlled_rows(
         MultiLabelRows(
             values=flags,
             label_ids=ids,
             label_names=tuple(str(name) for name in file.label_names),
         ),
-        remap,
-        mask,
+        remap=remap,
+        mask=mask,
+        path=path,
     )
 
 
@@ -541,13 +521,13 @@ def series_targets(
         )
     if "id1" not in rows.columns or "id2" not in rows.columns:
         _refuse_pair_behaviors_on_individuals(label_file, remap, mask)
-    matrix = _controlled_at(
-        label_file,
+    matrix = controlled_rows(
         multi_label_rows(
             label_file, rows[COLUMNS.frame_col].to_numpy(dtype=np.int64), ids
         ),
-        remap,
-        mask,
+        remap=remap,
+        mask=mask,
+        path=label_file,
     )
     column_of = {behavior.identifier: i for i, behavior in enumerate(behaviors)}
     values = np.full((len(rows), len(behaviors)), -1, dtype=np.int8)
@@ -1214,28 +1194,24 @@ class MultiHeadClassifier(FitReporting):
         """The category of each train entry.
 
         A category read from a column needs the entry's rows, so the inputs are
-        streamed once more. Any other source reads the entry's name alone.
+        streamed once more, and only a train entry's column is read: any other entry
+        is refused alone at apply. Any other source reads the entry's name alone.
         """
         assert self._train_entries is not None
         p = self.params
         train = set(self._train_entries)
         if p.category == "column":
-            return {
-                entry: category
-                for entry, category in (
-                    (
-                        entry_identity(df),
-                        entry_category(
-                            df,
-                            source=p.category,
-                            separator=p.category_separator,
-                            column=p.category_column,
-                        ),
+            categories: dict[Entry, str] = {}
+            for _, df in inputs():
+                entry = entry_identity(df)
+                if entry in train:
+                    categories[entry] = entry_category(
+                        df,
+                        source=p.category,
+                        separator=p.category_separator,
+                        column=p.category_column,
                     )
-                    for _, df in inputs()
-                )
-                if entry in train
-            }
+            return categories
         return {
             entry: entry_category(
                 pd.DataFrame(

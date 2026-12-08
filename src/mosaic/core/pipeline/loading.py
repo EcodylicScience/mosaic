@@ -1691,9 +1691,10 @@ def _behavior_column(
     happening and :data:`~mosaic.core.helpers.UNLABELED` elsewhere.
 
     Raises:
-        ValueError: The controls leave no behavior of that name.
+        ValueError: A remap target is not an id of the file, or the controls leave no
+            behavior of that name.
     """
-    controlled = controlled_rows(rows, remap=source.remap, mask=source.mask)
+    controlled = controlled_rows(rows, remap=source.remap, mask=source.mask, path=path)
     if behavior not in controlled.label_names:
         raise ValueError(
             f"{path}: behavior {behavior!r} is not a behavior of the labels after "
