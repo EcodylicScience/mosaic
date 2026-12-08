@@ -99,6 +99,7 @@ from mosaic.core.pipeline.writers import write_parquet_atomic
 from mosaic.core.spaces import TRACK_SPACES, TrackSpace
 
 from .classifier_common import (
+    CATEGORY_COLUMN,
     FOLD_TABLE_FILE,
     PROBABILITY_COLUMN,
     CvContinuousGroups,
@@ -1383,10 +1384,10 @@ class MultiHeadClassifier(FitReporting):
         ensure_columns(df, [COLUMNS.frame_col, *columns])
         refuse_repeated_series_rows(df, self.name)
         entry = "/".join(entry_identity(df))
-        if _OUTPUT_CATEGORY in df.columns and p.category_column != _OUTPUT_CATEGORY:
+        if CATEGORY_COLUMN in df.columns and p.category_column != CATEGORY_COLUMN:
             msg = (
                 f"[{self.name}] entry {entry} already has a column "
-                f"{_OUTPUT_CATEGORY!r}, which this step writes. Rename it, or name "
+                f"{CATEGORY_COLUMN!r}, which this step writes. Rename it, or name "
                 "it as category_column"
             )
             raise ValueError(msg)
@@ -1483,10 +1484,6 @@ class MultiHeadClassifier(FitReporting):
         return network
 
 
-_OUTPUT_CATEGORY: Final = "category"
-"""The column of an entry's category, which the output holds."""
-
-
 @dataclass(frozen=True, slots=True)
 class _Outputs:
     """What the outputs of the network are: a behavior of each category, or a behavior."""
@@ -1581,7 +1578,7 @@ def _prediction_table(
     columns = [f"prob_{name}" for name in bundle["behavior_names"]]
     for column, name in enumerate(columns):
         result[name] = chosen[:, column]
-    result[_OUTPUT_CATEGORY] = category
+    result[CATEGORY_COLUMN] = category
     pair_columns = [
         c for c, k in zip(columns, bundle["behavior_kinds"], strict=True) if k != "self"
     ]

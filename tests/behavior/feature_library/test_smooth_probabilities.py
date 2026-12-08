@@ -7,7 +7,6 @@ over a cross-validated classifier is in ``test_smooth_probabilities_pipeline.py`
 
 from __future__ import annotations
 
-import json
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -25,11 +24,13 @@ from mosaic.behavior.feature_library.smooth_probabilities import (
     SmoothProbabilitiesFeature,
 )
 from mosaic.core.pipeline.types import DependencyLookup, InputStream, Result
+from tests.helpers import write_tuned_run
 
 GROUP = "g"
 SEQUENCE = "s"
 Entry = tuple[str, str]
-INPUT = Result(feature="xgboost", run_id="0.4-aaa")
+INPUT_RUN_ID = "0.4-aaa"
+INPUT = Result(feature="xgboost", run_id=INPUT_RUN_ID)
 
 
 def _feature(**params: object) -> SmoothProbabilitiesFeature:
@@ -515,20 +516,12 @@ _TUNED: dict[str, object] = {
 }
 
 
-def _tuned_run(root: Path, read: Result) -> Path:
-    """A ``tune-threshold`` run that tuned on *read*: its thresholds and ``params.json``."""
-    run = root / "tune"
-    run.mkdir(parents=True)
-    pd.DataFrame(
-        {"class": np.array([0, 1, 2], dtype=np.int64), "threshold": [1.0, 0.3, 0.4]}
-    ).to_parquet(run / THRESHOLDS_FILE)
-    document = {"_inputs": [{"feature": read.feature, "run_id": read.run_id}]}
-    (run / "params.json").write_text(json.dumps(document))
-    return run / THRESHOLDS_FILE
+_TUNED_CUTS: dict[int, float] = {0: 1.0, 1: 0.3, 2: 0.4}
+_INPUT_RUN = [(INPUT.feature, INPUT_RUN_ID)]
 
 
 def test_a_tuned_threshold_applies_with_method_none(tmp_path: Path) -> None:
-    thresholds = _tuned_run(tmp_path, INPUT)
+    thresholds = write_tuned_run(tmp_path, _TUNED_CUTS, _INPUT_RUN)
     feature = _feature(method="none", decision_threshold=_TUNED)
     _ = feature.load_state(tmp_path / "run", {"decision_threshold": thresholds}, {})
     table = _table(_random(50))
@@ -546,11 +539,41 @@ def test_a_tuned_threshold_is_refused_where_the_step_smooths(method: str) -> Non
 
 
 def test_a_threshold_tuned_on_another_run_is_refused(tmp_path: Path) -> None:
-    thresholds = _tuned_run(tmp_path, Result(feature="xgboost", run_id="0.4-bbb"))
+    thresholds = write_tuned_run(tmp_path, _TUNED_CUTS, [("xgboost", "0.4-bbb")])
     feature = _feature(method="none", decision_threshold=_TUNED)
 
     with pytest.raises(ValueError, match="tuned the thresholds on xgboost 0.4-bbb"):
         _ = feature.load_state(tmp_path / "run", {"decision_threshold": thresholds}, {})
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"head": "attack", "head_category": None},
+        {"head": "attack", "head_category": "alpha"},
+    ],
+)
+def test_a_threshold_tuned_on_a_head_is_refused(
+    tmp_path: Path, params: dict[str, object]
+) -> None:
+    thresholds = write_tuned_run(tmp_path, _TUNED_CUTS, _INPUT_RUN, params)
+    feature = _feature(method="none", decision_threshold=_TUNED)
+
+    with pytest.raises(ValueError, match=r"tuned head 'attack'.*reads no head"):
+        _ = feature.load_state(tmp_path / "run", {"decision_threshold": thresholds}, {})
+
+
+def test_a_threshold_tuned_without_a_head_applies(tmp_path: Path) -> None:
+    thresholds = write_tuned_run(
+        tmp_path, _TUNED_CUTS, _INPUT_RUN, {"head": None, "head_category": None}
+    )
+    feature = _feature(method="none", decision_threshold=_TUNED)
+
+    _ = feature.load_state(tmp_path / "run", {"decision_threshold": thresholds}, {})
+
+    table = _table(_random(20))
+    expected = predicted_labels(_probs(table), [0, 1, 2], {0: 1.0, 1: 0.3, 2: 0.4}, 0)
+    assert feature.apply(table)["predicted_label"].tolist() == expected.tolist()
 
 
 def test_a_tuned_threshold_that_did_not_resolve_is_refused(tmp_path: Path) -> None:

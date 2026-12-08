@@ -24,9 +24,16 @@ from mosaic.behavior.feature_library.probability_ensemble import (
     member_probability_column,
     simplex_grid,
 )
-from mosaic.behavior.feature_library.classifier_common import probability_classes
+from mosaic.behavior.feature_library.classifier_common import (
+    THRESHOLDS_FILE,
+    predicted_labels,
+    probability_classes,
+)
 from mosaic.core.evaluation import classification_scores
+from mosaic.core.pipeline.column_contract import param_values
 from mosaic.core.pipeline.fit_scope import reported_fit_entries
+from mosaic.core.pipeline.graph import ColumnSet
+from mosaic.core.pipeline.graph.columns import output_columns
 from mosaic.core.pipeline.loading import load_entry_data
 from mosaic.core.pipeline.types import (
     DependencyLookup,
@@ -34,7 +41,12 @@ from mosaic.core.pipeline.types import (
     ParquetLoadSpec,
     Result,
 )
-from tests.helpers import Event, write_sparse_labels
+from tests.helpers import (
+    Event,
+    write_multi_label_labels,
+    write_sparse_labels,
+    write_tuned_run,
+)
 
 GROUP = "g"
 CLASSES = [0, 1, 2]
@@ -997,3 +1009,1031 @@ def test_a_saved_blend_reports_no_fit_entries_after_a_load_that_asked_for_a_fit(
     assert again.load_state(run, {}, lookups)
 
     assert reported_fit_entries(again) is None
+
+
+# --- One head of a multi-head classifier ----------------------------------------
+
+ALPHA_ENTRY: Entry = ("alpha-train", "a1")
+ALPHA_OTHER: Entry = ("alpha-train", "a2")
+BETA_ENTRY: Entry = ("beta-train", "b1")
+HEAD_FRAMES = 40
+
+
+def _head_table(
+    entry: Entry,
+    attack: Sequence[float] | npt.NDArray[np.float64],
+    groom: Sequence[float] | npt.NDArray[np.float64] | None = None,
+    *,
+    category: str | None = "alpha",
+) -> pd.DataFrame:
+    """A multi-head output: pair rows that score ``attack``, self rows that score ``groom``."""
+    frames = np.arange(len(attack))
+    own = np.full(len(attack), np.nan) if groom is None else np.asarray(groom)
+    pair = pd.DataFrame(
+        {
+            "frame": frames,
+            "group": entry[0],
+            "sequence": entry[1],
+            "id1": 0,
+            "id2": 1,
+            "perspective": 0,
+            "prob_attack": attack,
+            "prob_groom": np.nan,
+        }
+    )
+    single = pair.assign(id2=-1, perspective=-1, prob_attack=np.nan, prob_groom=own)
+    table = pd.concat([pair, single], ignore_index=True)
+    if category is not None:
+        table["category"] = category
+    return table
+
+
+def _head_fold_table(categories: dict[Entry, str] | None) -> pd.DataFrame:
+    """The fold table of a multi-head classifier: its folds, and each entry's category."""
+    table = pd.DataFrame(
+        [
+            {"group": g, "sequence": s, "fold": index % 2, "n_rows": 10}
+            for index, (g, s) in enumerate(sorted(categories or {}))
+        ]
+    )
+    if categories is not None:
+        table["category"] = [categories[(g, s)] for g, s in sorted(categories)]
+    return table
+
+
+def _head_run(
+    root: Path,
+    name: str,
+    tables: dict[Entry, pd.DataFrame],
+    folds: pd.DataFrame | None = None,
+) -> DependencyLookup:
+    """A member run that holds each of *tables* as the output of its entry."""
+    run = root / name
+    run.mkdir(parents=True)
+    lookup: DependencyLookup = {}
+    for (group, sequence), table in tables.items():
+        output = run / f"{group}__{sequence}.parquet"
+        table.to_parquet(output)
+        lookup[(group, sequence)] = output
+    if folds is not None:
+        folds.to_parquet(run / "cv_folds.parquet")
+    return lookup
+
+
+def _head_lookups(
+    root: Path, members: Sequence[pd.DataFrame], entry: Entry = ALPHA_ENTRY
+) -> dict[str, DependencyLookup]:
+    return {
+        f"_input_{position}": _head_run(root, f"member-{position}", {entry: table})
+        for position, table in enumerate(members)
+    }
+
+
+def _head_feature(members: int, **params: object) -> ProbabilityEnsembleFeature:
+    return _feature(members, head="attack", **params)
+
+
+def _head_apply(
+    root: Path,
+    members: Sequence[pd.DataFrame],
+    entry: Entry = ALPHA_ENTRY,
+    **params: object,
+) -> pd.DataFrame:
+    """The output of a step that reads the head ``attack`` of *members*, for one entry."""
+    feature = _head_feature(len(members), **params)
+    assert not feature.load_state(
+        root / "run", {}, _head_lookups(root / "runs", members, entry)
+    )
+    feature.fit(InputStream(lambda: iter(()), n_entries=0))
+    return feature.apply(_merged(members, root / "in"))
+
+
+def _load_head(
+    root: Path, members: Sequence[pd.DataFrame], **params: object
+) -> ProbabilityEnsembleFeature:
+    feature = _head_feature(len(members), **params)
+    _ = feature.load_state(root / "run", {}, _head_lookups(root / "runs", members))
+    return feature
+
+
+def test_a_head_blends_the_probability_of_the_head_on_its_own_rows(
+    tmp_path: Path,
+) -> None:
+    first = _head_table(ALPHA_ENTRY, [0.2, 0.8, 0.6], [0.5, 0.5, 0.5])
+    second = _head_table(ALPHA_ENTRY, [0.4, 0.6, 0.0], [0.1, 0.1, 0.1])
+
+    result = _head_apply(tmp_path, [first, second])
+
+    assert result["frame"].tolist() == [0, 1, 2]
+    assert result["perspective"].tolist() == [0, 0, 0]
+    np.testing.assert_allclose(result["prob_1"].to_numpy(), [0.3, 0.7, 0.3])
+    np.testing.assert_allclose(result["prob_0"].to_numpy(), [0.7, 0.3, 0.7])
+    assert result["predicted_label"].tolist() == [0, 1, 0]
+    assert list(result.columns) == [
+        "frame",
+        "group",
+        "id1",
+        "id2",
+        "perspective",
+        "sequence",
+        "prob_0",
+        "prob_1",
+        "predicted_label",
+        "category",
+    ]
+    assert set(result["category"]) == {"alpha"}
+
+
+def test_the_self_rows_of_the_members_are_joined_and_blended(tmp_path: Path) -> None:
+    first = _head_table(ALPHA_ENTRY, [0.2, 0.8], [0.9, 0.1])
+    second = _head_table(ALPHA_ENTRY, [0.4, 0.6], [0.5, 0.3])
+    feature = _feature(2, head="groom")
+    assert not feature.load_state(
+        tmp_path / "run", {}, _head_lookups(tmp_path / "runs", [first, second])
+    )
+    feature.fit(InputStream(lambda: iter(()), n_entries=0))
+
+    result = feature.apply(_merged([first, second], tmp_path / "in"))
+
+    assert result["id2"].tolist() == [-1, -1]
+    assert result["perspective"].tolist() == [-1, -1]
+    np.testing.assert_allclose(result["prob_1"].to_numpy(), [0.7, 0.2])
+
+
+def test_a_row_that_only_some_members_leave_empty_is_a_row_of_the_head(
+    tmp_path: Path,
+) -> None:
+    first = _head_table(ALPHA_ENTRY, [0.9, 0.8])
+    second = _head_table(ALPHA_ENTRY, [np.nan, 0.6])
+
+    result = _head_apply(tmp_path, [first, second], default_class=0)
+
+    assert result["frame"].tolist() == [0, 1]
+    assert np.isnan(result["prob_1"].iloc[0])
+    assert result["predicted_label"].tolist() == [0, 1]
+    np.testing.assert_allclose(result["prob_1"].iloc[1], 0.7)
+
+
+def test_a_member_without_weight_does_not_make_a_row_a_row_of_the_head(
+    tmp_path: Path,
+) -> None:
+    first = _head_table(ALPHA_ENTRY, [np.nan, 0.8])
+    second = _head_table(ALPHA_ENTRY, [0.9, 0.6])
+
+    result = _head_apply(tmp_path, [first, second], weights=[1.0, 0.0])
+
+    assert result["frame"].tolist() == [1]
+    np.testing.assert_allclose(result["prob_1"].to_numpy(), [0.8])
+
+
+def test_a_head_category_keeps_the_rows_of_that_category(tmp_path: Path) -> None:
+    members = [
+        _head_table(ALPHA_ENTRY, [0.2, 0.8]),
+        _head_table(ALPHA_ENTRY, [0.4, 0.6]),
+    ]
+
+    kept = _head_apply(tmp_path / "kept", members, head_category="alpha")
+    other = _head_apply(tmp_path / "other", members, head_category="beta")
+
+    assert kept["frame"].tolist() == [0, 1]
+    assert other.empty
+    assert {"prob_0", "prob_1", "predicted_label"} <= set(other.columns)
+
+
+def test_the_category_is_written_when_every_member_has_it_and_not_otherwise(
+    tmp_path: Path,
+) -> None:
+    plain = [
+        _head_table(ALPHA_ENTRY, [0.2, 0.8], category=None),
+        _head_table(ALPHA_ENTRY, [0.4, 0.6], category=None),
+    ]
+
+    result = _head_apply(tmp_path, plain)
+
+    assert "category" not in result.columns
+    assert result["frame"].tolist() == [0, 1]
+
+
+@pytest.mark.parametrize("first_has_it", [True, False])
+def test_members_of_which_only_some_have_a_category_are_refused(
+    tmp_path: Path, first_has_it: bool
+) -> None:
+    members = [
+        _head_table(
+            ALPHA_ENTRY, [0.2, 0.8], category="alpha" if first_has_it else None
+        ),
+        _head_table(
+            ALPHA_ENTRY, [0.4, 0.6], category=None if first_has_it else "alpha"
+        ),
+    ]
+    without = "1" if first_has_it else "0"
+
+    with pytest.raises(
+        ValueError,
+        match=rf"^\[probability-ensemble\] .*'category'.*input {without}.*all or none",
+    ):
+        _ = _load_head(tmp_path, members)
+
+
+def test_a_head_category_needs_a_category_in_the_members(tmp_path: Path) -> None:
+    members = [
+        _head_table(ALPHA_ENTRY, [0.2, 0.8], category=None),
+        _head_table(ALPHA_ENTRY, [0.4, 0.6], category=None),
+    ]
+
+    with pytest.raises(ValueError, match=r"head_category 'alpha'.*'category'"):
+        _ = _head_apply(tmp_path, members, head_category="alpha")
+
+
+def test_members_that_name_different_categories_for_a_row_are_refused(
+    tmp_path: Path,
+) -> None:
+    members = [
+        _head_table(ALPHA_ENTRY, [0.2, 0.8], category="alpha"),
+        _head_table(ALPHA_ENTRY, [0.4, 0.6], category="beta"),
+    ]
+
+    with pytest.raises(
+        ValueError,
+        match=r"^\[probability-ensemble\] .*input 1.*'beta'.*input 0.*'alpha'",
+    ):
+        _ = _head_apply(tmp_path, members)
+
+
+def test_a_member_without_the_probability_of_the_head_is_refused_naming_its_columns(
+    tmp_path: Path,
+) -> None:
+    members = [
+        _head_table(ALPHA_ENTRY, [0.2, 0.8]),
+        _head_table(ALPHA_ENTRY, [0.4, 0.6]).drop(columns="prob_attack"),
+    ]
+
+    with pytest.raises(
+        ValueError,
+        match=r"^\[probability-ensemble\] .*input 1.*'prob_attack'.*\['prob_groom'\]",
+    ):
+        _ = _load_head(tmp_path, members)
+
+
+def test_three_members_are_numbered_by_their_place_and_blended(tmp_path: Path) -> None:
+    members = [
+        _head_table(ALPHA_ENTRY, [0.9, 0.0]),
+        _head_table(ALPHA_ENTRY, [0.3, 0.6]),
+        _head_table(ALPHA_ENTRY, [0.0, 0.3]),
+    ]
+
+    result = _head_apply(tmp_path, members)
+
+    np.testing.assert_allclose(result["prob_1"].to_numpy(), [0.4, 0.3])
+
+
+def test_a_member_that_reads_by_another_name_than_the_merge_gives_is_refused(
+    tmp_path: Path,
+) -> None:
+    members = [
+        _head_table(ALPHA_ENTRY, [0.2, 0.8]),
+        _head_table(ALPHA_ENTRY, [0.4, 0.6]),
+    ]
+    feature = _load_head(tmp_path, members)
+    feature.fit(InputStream(lambda: iter(()), n_entries=0))
+    merged = _merged(members, tmp_path / "in").drop(columns="prob_attack__1")
+
+    with pytest.raises(ValueError, match=r"'prob_attack__1'.*input 1"):
+        _ = feature.apply(merged)
+
+
+def test_the_columns_of_a_member_are_read_from_the_outputs_that_have_rows(
+    tmp_path: Path,
+) -> None:
+    rows = _head_table(ALPHA_ENTRY, [0.2, 0.8])
+    members = [rows, _head_table(ALPHA_ENTRY, [0.4, 0.6])]
+    lookups = _head_lookups(tmp_path / "runs", members)
+    stray = tmp_path / "runs" / "member-0" / "alpha-train__a0.parquet"
+    rows.iloc[:0].drop(columns=["category", "prob_attack"]).to_parquet(stray)
+    lookups["_input_0"][("alpha-train", "a0")] = stray
+    feature = _head_feature(2)
+
+    assert not feature.load_state(tmp_path / "run", {}, lookups)
+
+    feature.fit(InputStream(lambda: iter(()), n_entries=0))
+    result = feature.apply(_merged(members, tmp_path / "in"))
+    np.testing.assert_allclose(result["prob_1"].to_numpy(), [0.3, 0.7])
+
+
+def test_a_member_whose_outputs_differ_in_their_columns_is_refused(
+    tmp_path: Path,
+) -> None:
+    members = [
+        _head_table(ALPHA_ENTRY, [0.2, 0.8]),
+        _head_table(ALPHA_ENTRY, [0.4, 0.6]),
+    ]
+    lookups = _head_lookups(tmp_path / "runs", members)
+    second = tmp_path / "runs" / "member-1" / "alpha-train__a2.parquet"
+    members[1].drop(columns="category").to_parquet(second)
+    lookups["_input_1"][ALPHA_OTHER] = second
+
+    with pytest.raises(ValueError, match=r"input 1.*alpha-train/a2.*alpha-train/a1"):
+        _ = _head_feature(2).load_state(tmp_path / "run", {}, lookups)
+
+
+def test_a_member_with_no_output_that_has_rows_is_refused_under_a_head(
+    tmp_path: Path,
+) -> None:
+    members = [
+        _head_table(ALPHA_ENTRY, [0.2, 0.8]),
+        _head_table(ALPHA_ENTRY, [0.4, 0.6]),
+    ]
+    lookups = _head_lookups(tmp_path / "runs", members)
+    only = tmp_path / "runs" / "member-1" / "alpha-train__a1.parquet"
+    members[1].iloc[:0].to_parquet(only)
+
+    with pytest.raises(
+        ValueError,
+        match=r"^\[probability-ensemble\] input 1 has no output with rows.*head 'attack'",
+    ):
+        _ = _head_feature(2).load_state(tmp_path / "run", {}, lookups)
+
+
+def test_a_member_with_no_output_that_has_rows_runs_without_a_head(
+    tmp_path: Path,
+) -> None:
+    lookups = {"_input_0": _run(tmp_path, "a", None), "_input_1": {}}
+
+    assert not _feature(2).load_state(tmp_path / "run", {}, lookups)
+
+
+def _fit_study() -> tuple[dict[Entry, pd.DataFrame], dict[Entry, pd.DataFrame]]:
+    """Two members' ``attack`` probabilities over three entries of two categories.
+
+    The first member is right on the alpha entries and wrong on the beta entry, where
+    the second is right.
+    """
+    categories = {ALPHA_ENTRY: "alpha", ALPHA_OTHER: "alpha", BETA_ENTRY: "beta"}
+    truth = np.zeros(HEAD_FRAMES)
+    truth[10:20] = 1.0
+    rng = np.random.default_rng(5)
+    firsts: dict[Entry, pd.DataFrame] = {}
+    seconds: dict[Entry, pd.DataFrame] = {}
+    for entry, category in categories.items():
+        right = np.clip(
+            0.2 + 0.6 * truth + 0.15 * rng.standard_normal(HEAD_FRAMES), 0.01, 0.99
+        )
+        noise = np.clip(0.5 + 0.4 * rng.standard_normal(HEAD_FRAMES), 0.01, 0.99)
+        first, second = (right, noise) if category == "alpha" else (1.0 - right, right)
+        firsts[entry] = _head_table(entry, first, category=category)
+        seconds[entry] = _head_table(entry, second, category=category)
+    return firsts, seconds
+
+
+def _fit_labels(root: Path) -> DependencyLookup:
+    files: DependencyLookup = {}
+    for entry in (ALPHA_ENTRY, ALPHA_OTHER, BETA_ENTRY):
+        files[entry] = write_multi_label_labels(
+            root / "labels" / f"{entry[1]}.npz",
+            [(0, 1, 0, 10, 20)],
+            [(0, 1, 0, 0, HEAD_FRAMES)],
+            names=("attack", "groom"),
+            group=entry[0],
+            sequence=entry[1],
+        )
+    return files
+
+
+def _head_weights(root: Path, **params: object) -> list[float]:
+    firsts, seconds = _fit_study()
+    categories = {
+        entry: str(table["category"].iloc[0]) for entry, table in firsts.items()
+    }
+    lookups = {
+        "_input_0": _head_run(root, "m0", firsts, _head_fold_table(categories)),
+        "_input_1": _head_run(root, "m1", seconds, _head_fold_table(categories)),
+        "labels": _fit_labels(root),
+    }
+    feature = _head_feature(
+        2,
+        weights="fit",
+        labels={"kind": "behavior", "behavior": "attack"},
+        score_classes=[1],
+        **params,
+    )
+    run = root / "fit-run"
+    assert not feature.load_state(run, {}, lookups)
+    items = [
+        (f"{g}__{s}", _merged([firsts[(g, s)], seconds[(g, s)]], root / "in" / s))
+        for g, s in firsts
+    ]
+    feature.fit(InputStream(lambda: iter(items), n_entries=len(items)))
+    feature.save_state(run)
+    report = json.loads((run / "ensemble_report.json").read_text())
+    return [float(w) for w in report["weights_used"]]
+
+
+def _head_oracle(entries: Sequence[Entry], root: Path) -> list[float]:
+    """The weights a brute-force search scores highest on the head rows of *entries*."""
+    firsts, seconds = _fit_study()
+    truth = np.zeros(HEAD_FRAMES)
+    truth[10:20] = 1.0
+    stacked = np.stack(
+        [
+            np.concatenate(
+                [table[e]["prob_attack"].dropna().to_numpy() for e in entries]
+            )
+            for table in (firsts, seconds)
+        ]
+    )
+    pooled = np.tile(truth, len(entries)).astype(np.int64)
+    best, best_score = [0.0, 1.0], -1.0
+    for units in simplex_grid(2, 20):
+        weights = np.asarray(units) / 20
+        predicted = (np.tensordot(weights, stacked, 1) > 0.5).astype(np.int64)
+        value = classification_scores(
+            pooled, predicted, classes=[0, 1], average_over=[1]
+        )["macro_f1"]
+        if value > best_score + EPSILON:
+            best, best_score = weights.tolist(), value
+    return best
+
+
+def test_the_fit_scores_the_rows_of_the_head_in_the_category(tmp_path: Path) -> None:
+    got = _head_weights(tmp_path / "got", head_category="alpha")
+
+    expected = _head_oracle([ALPHA_ENTRY, ALPHA_OTHER], tmp_path / "expected")
+    everywhere = _head_oracle(
+        [ALPHA_ENTRY, ALPHA_OTHER, BETA_ENTRY], tmp_path / "everywhere"
+    )
+    assert expected != everywhere
+    np.testing.assert_allclose(got, expected)
+
+
+_TUNED_RUN: dict[str, object] = {
+    "feature": "tune-threshold",
+    "run_id": "0.1-0123456789",
+    "pattern": THRESHOLDS_FILE,
+}
+
+
+_TUNED_CUTS: dict[int, float] = {0: 1.0, 1: 0.4}
+_ENSEMBLE_READS = [("classifier", f"0.1-{position:010d}") for position in range(2)]
+
+
+def _tuned_head(head: str | None, head_category: str | None) -> dict[str, object]:
+    """The params a ``tune-threshold`` run of one head records."""
+    return {"head": head, "head_category": head_category}
+
+
+def _thresholded(
+    root: Path, tuned: Path, **params: object
+) -> ProbabilityEnsembleFeature:
+    members = [
+        _head_table(ALPHA_ENTRY, [0.2, 0.8]),
+        _head_table(ALPHA_ENTRY, [0.4, 0.6]),
+    ]
+    feature = _head_feature(2, decision_threshold=_TUNED_RUN, **params)
+    _ = feature.load_state(
+        root / "run",
+        {"decision_threshold": tuned},
+        _head_lookups(root / "runs", members),
+    )
+    return feature
+
+
+def test_the_thresholds_tuned_on_the_same_head_and_category_apply(
+    tmp_path: Path,
+) -> None:
+    tuned = write_tuned_run(
+        tmp_path, _TUNED_CUTS, _ENSEMBLE_READS, _tuned_head("attack", "alpha")
+    )
+    feature = _thresholded(tmp_path, tuned, head_category="alpha")
+    feature.fit(InputStream(lambda: iter(()), n_entries=0))
+    members = [
+        _head_table(ALPHA_ENTRY, [0.3, 0.45, 0.9]),
+        _head_table(ALPHA_ENTRY, [0.3, 0.45, 0.9]),
+    ]
+
+    result = feature.apply(_merged(members, tmp_path / "in"))
+
+    expected = predicted_labels(
+        result[["prob_0", "prob_1"]].to_numpy(), [0, 1], {0: 1.0, 1: 0.4}, 0
+    )
+    assert result["predicted_label"].tolist() == expected.tolist() == [0, 1, 1]
+
+
+@pytest.mark.parametrize(
+    ("tuned", "match"),
+    [
+        (
+            ("attack", "beta"),
+            r"tuned head 'attack' of category 'beta'.*reads head "
+            r"'attack' of category 'alpha'",
+        ),
+        (
+            ("avoid", "alpha"),
+            r"tuned head 'avoid' of category 'alpha'.*reads head "
+            r"'attack' of category 'alpha'",
+        ),
+        (
+            ("attack", None),
+            r"tuned head 'attack' of every category.*reads head "
+            r"'attack' of category 'alpha'",
+        ),
+        ((None, None), r"tuned no head.*reads head 'attack' of category 'alpha'"),
+    ],
+)
+def test_thresholds_tuned_on_another_head_or_category_are_refused(
+    tmp_path: Path, tuned: tuple[str | None, str | None], match: str
+) -> None:
+    path = write_tuned_run(tmp_path, _TUNED_CUTS, _ENSEMBLE_READS, _tuned_head(*tuned))
+
+    with pytest.raises(ValueError, match=match):
+        _ = _thresholded(tmp_path, path, head_category="alpha")
+
+
+def test_thresholds_tuned_on_a_head_are_refused_by_a_step_that_reads_none(
+    tmp_path: Path,
+) -> None:
+    path = write_tuned_run(
+        tmp_path, _TUNED_CUTS, _ENSEMBLE_READS, _tuned_head("attack", None)
+    )
+    feature = _feature(2, decision_threshold=_TUNED_RUN)
+
+    with pytest.raises(ValueError, match=r"tuned head 'attack'.*reads no head"):
+        _ = feature.load_state(tmp_path / "run", {"decision_threshold": path}, {})
+
+
+def test_thresholds_tuned_on_no_head_apply_to_a_step_that_reads_none(
+    tmp_path: Path,
+) -> None:
+    path = write_tuned_run(
+        tmp_path, _TUNED_CUTS, _ENSEMBLE_READS, _tuned_head(None, None)
+    )
+    feature = _feature(2, decision_threshold=_TUNED_RUN)
+
+    assert not feature.load_state(tmp_path / "run", {"decision_threshold": path}, {})
+
+
+# --- The fold tables of members that carry a category ---------------------------
+
+CATEGORIES: dict[Entry, str] = {ALPHA_ENTRY: "alpha", BETA_ENTRY: "beta"}
+
+
+def _folded(
+    root: Path, *tables: pd.DataFrame | None, **params: object
+) -> ProbabilityEnsembleFeature:
+    """A step over members whose fold tables are *tables*, loaded."""
+    feature = _feature(len(tables), **params)
+    lookups = {
+        f"_input_{position}": _head_run(
+            root,
+            f"member-{position}",
+            {ALPHA_ENTRY: _head_table(ALPHA_ENTRY, [0.5])},
+            table,
+        )
+        for position, table in enumerate(tables)
+    }
+    _ = feature.load_state(root / "run", {}, lookups)
+    return feature
+
+
+def test_members_that_agree_on_each_entrys_category_pass_it_on_in_the_fold_table(
+    tmp_path: Path,
+) -> None:
+    table = _head_fold_table(CATEGORIES)
+    feature = _folded(tmp_path, table, table.assign(n_rows=99))
+    feature.fit(InputStream(lambda: iter(()), n_entries=0))
+
+    feature.save_state(tmp_path / "saved")
+
+    written = pd.read_parquet(tmp_path / "saved" / "cv_folds.parquet")
+    assert list(written.columns) == ["group", "sequence", "fold", "category"]
+    assert (
+        dict(zip(zip(written["group"], written["sequence"]), written["category"]))
+        == CATEGORIES
+    )
+
+
+def test_members_that_disagree_on_the_category_of_an_entry_are_refused(
+    tmp_path: Path,
+) -> None:
+    other = _head_fold_table({ALPHA_ENTRY: "alpha", BETA_ENTRY: "gamma"})
+
+    with pytest.raises(
+        ValueError,
+        match=r"^\[probability-ensemble\] input 1 .*beta-train/b1.*'gamma'.*'beta'",
+    ):
+        _ = _folded(tmp_path, _head_fold_table(CATEGORIES), other)
+
+
+@pytest.mark.parametrize("first_has_it", [True, False])
+def test_fold_tables_of_which_only_some_have_a_category_are_refused(
+    tmp_path: Path, first_has_it: bool
+) -> None:
+    with_category = _head_fold_table(CATEGORIES)
+    without = with_category.drop(columns="category")
+    tables = (with_category, without) if first_has_it else (without, with_category)
+
+    with pytest.raises(
+        ValueError, match=r"^\[probability-ensemble\] .*cv_folds.parquet.*'category'"
+    ):
+        _ = _folded(tmp_path, *tables)
+
+
+# --- Blend by behavior ----------------------------------------------------------
+
+
+def _behaviors_feature(members: int, **params: object) -> ProbabilityEnsembleFeature:
+    """A step that blends the behaviors of *members*, with no ``default_class``."""
+    return ProbabilityEnsembleFeature(
+        _inputs(members), params={"blend": "behaviors", **params}
+    )
+
+
+def _behaviors_load(
+    root: Path, members: Sequence[pd.DataFrame], **params: object
+) -> ProbabilityEnsembleFeature:
+    feature = _behaviors_feature(len(members), **params)
+    _ = feature.load_state(root / "run", {}, _head_lookups(root / "runs", members))
+    return feature
+
+
+def _behaviors_apply(
+    root: Path, members: Sequence[pd.DataFrame], **params: object
+) -> pd.DataFrame:
+    """The output of a step that blends every behavior of *members*, for one entry."""
+    feature = _behaviors_load(root, members, **params)
+    feature.fit(InputStream(lambda: iter(()), n_entries=0))
+    return feature.apply(_merged(members, root / "in"))
+
+
+def test_behaviors_are_blended_one_by_one_with_nan_kept_and_no_label(
+    tmp_path: Path,
+) -> None:
+    first = _head_table(ALPHA_ENTRY, [0.2, 0.8, 0.6], [0.5, 0.5, 0.5])
+    second = _head_table(ALPHA_ENTRY, [0.4, np.nan, 0.0], [0.1, 0.1, 0.1])
+
+    result = _behaviors_apply(tmp_path, [first, second])
+
+    assert list(result.columns) == [
+        "frame",
+        "group",
+        "id1",
+        "id2",
+        "perspective",
+        "sequence",
+        "prob_attack",
+        "prob_groom",
+        "category",
+    ]
+    assert result["perspective"].tolist() == [0, 0, 0, -1, -1, -1]
+    np.testing.assert_allclose(
+        result["prob_attack"].to_numpy(), [0.3, np.nan, 0.3, np.nan, np.nan, np.nan]
+    )
+    np.testing.assert_allclose(
+        result["prob_groom"].to_numpy(), [np.nan, np.nan, np.nan, 0.3, 0.3, 0.3]
+    )
+    assert set(result["category"]) == {"alpha"}
+
+
+def test_the_behaviors_are_not_normalized_across_each_other(tmp_path: Path) -> None:
+    first = _head_table(ALPHA_ENTRY, [0.9, 0.9], [0.8, 0.8])
+    second = _head_table(ALPHA_ENTRY, [0.7, 0.7], [0.6, 0.6])
+
+    result = _behaviors_apply(tmp_path, [first, second])
+
+    np.testing.assert_allclose(result["prob_attack"].to_numpy()[:2], [0.8, 0.8])
+    np.testing.assert_allclose(result["prob_groom"].to_numpy()[2:], [0.7, 0.7])
+
+
+def test_listed_weights_blend_the_behaviors_and_a_weightless_member_is_left_out(
+    tmp_path: Path,
+) -> None:
+    first = _head_table(ALPHA_ENTRY, [0.2, 0.8], [0.4, 0.4])
+    second = _head_table(ALPHA_ENTRY, [0.6, 0.0], [0.8, 0.8])
+    holes = _head_table(ALPHA_ENTRY, [np.nan, np.nan], [np.nan, np.nan])
+
+    listed = _behaviors_apply(tmp_path / "listed", [first, second], weights=[3.0, 1.0])
+    left_out = _behaviors_apply(
+        tmp_path / "left-out", [first, second, holes], weights=[3.0, 1.0, 0.0]
+    )
+
+    np.testing.assert_allclose(listed["prob_attack"].to_numpy()[:2], [0.3, 0.6])
+    np.testing.assert_allclose(listed["prob_groom"].to_numpy()[2:], [0.5, 0.5])
+    pd.testing.assert_frame_equal(left_out, listed)
+
+
+def test_the_behaviors_come_in_the_order_of_the_first_member(tmp_path: Path) -> None:
+    members = [
+        _head_table(ALPHA_ENTRY, [0.2, 0.8], [0.4, 0.4]),
+        _head_table(ALPHA_ENTRY, [0.6, 0.0], [0.8, 0.8]),
+    ]
+    flipped = members[0].rename(
+        columns={"prob_attack": "prob_groom", "prob_groom": "prob_attack"}
+    )
+
+    result = _behaviors_apply(tmp_path, [flipped, members[1]])
+
+    assert [c for c in result.columns if c.startswith("prob_")] == [
+        "prob_groom",
+        "prob_attack",
+    ]
+
+
+def test_three_members_are_blended_by_behavior_whatever_the_merge_numbers(
+    tmp_path: Path,
+) -> None:
+    members = [
+        _head_table(ALPHA_ENTRY, [0.1, 0.2], [0.3, 0.3]),
+        _head_table(ALPHA_ENTRY, [0.4, 0.5], [0.6, 0.6]),
+        _head_table(ALPHA_ENTRY, [0.7, 0.8], [0.9, 0.9]),
+    ]
+
+    result = _behaviors_apply(tmp_path, members)
+
+    np.testing.assert_allclose(result["prob_attack"].to_numpy()[:2], [0.4, 0.5])
+    np.testing.assert_allclose(result["prob_groom"].to_numpy()[2:], [0.6, 0.6])
+
+
+@pytest.mark.parametrize("first_has_it", [True, False])
+def test_members_of_which_only_some_have_a_category_are_refused_under_behaviors(
+    tmp_path: Path, first_has_it: bool
+) -> None:
+    members = [
+        _head_table(
+            ALPHA_ENTRY, [0.2, 0.8], category="alpha" if first_has_it else None
+        ),
+        _head_table(
+            ALPHA_ENTRY, [0.4, 0.6], category=None if first_has_it else "alpha"
+        ),
+    ]
+    without = "1" if first_has_it else "0"
+
+    with pytest.raises(
+        ValueError,
+        match=rf"^\[probability-ensemble\] .*'category'.*input {without}.*all or none",
+    ):
+        _ = _behaviors_load(tmp_path, members)
+
+
+def test_members_without_a_category_blend_to_an_output_without_one(
+    tmp_path: Path,
+) -> None:
+    members = [
+        _head_table(ALPHA_ENTRY, [0.2, 0.8], category=None),
+        _head_table(ALPHA_ENTRY, [0.4, 0.6], category=None),
+    ]
+
+    result = _behaviors_apply(tmp_path, members)
+
+    assert "category" not in result.columns
+
+
+def test_members_that_name_different_categories_for_a_row_are_refused_by_behavior(
+    tmp_path: Path,
+) -> None:
+    members = [
+        _head_table(ALPHA_ENTRY, [0.2, 0.8], category="alpha"),
+        _head_table(ALPHA_ENTRY, [0.4, 0.6], category="beta"),
+    ]
+
+    with pytest.raises(
+        ValueError,
+        match=r"^\[probability-ensemble\] .*input 1.*'beta'.*input 0.*'alpha'",
+    ):
+        _ = _behaviors_apply(tmp_path, members)
+
+
+def test_a_behaviors_blend_passes_the_category_on_in_its_fold_table(
+    tmp_path: Path,
+) -> None:
+    table = _head_fold_table(CATEGORIES)
+    feature = _folded(
+        tmp_path, table, table.assign(n_rows=99), blend="behaviors", default_class=None
+    )
+    feature.fit(InputStream(lambda: iter(()), n_entries=0))
+
+    feature.save_state(tmp_path / "saved")
+
+    written = pd.read_parquet(tmp_path / "saved" / "cv_folds.parquet")
+    assert list(written.columns) == ["group", "sequence", "fold", "category"]
+
+
+def test_members_with_other_behaviors_are_refused_naming_the_difference(
+    tmp_path: Path,
+) -> None:
+    members = [
+        _head_table(ALPHA_ENTRY, [0.2, 0.8]),
+        _head_table(ALPHA_ENTRY, [0.4, 0.6]).drop(columns="prob_groom"),
+    ]
+
+    with pytest.raises(
+        ValueError,
+        match=(
+            r"^\[probability-ensemble\] input 1 writes the behaviors \['attack'\].*"
+            r"input 0.*\['attack', 'groom'\].*lacks \['groom'\]"
+        ),
+    ):
+        _ = _behaviors_load(tmp_path, members)
+
+
+def test_a_member_with_an_extra_behavior_is_refused_naming_it(tmp_path: Path) -> None:
+    members = [
+        _head_table(ALPHA_ENTRY, [0.2, 0.8]).drop(columns="prob_groom"),
+        _head_table(ALPHA_ENTRY, [0.4, 0.6]),
+    ]
+
+    with pytest.raises(ValueError, match=r"input 1.*adds \['groom'\]"):
+        _ = _behaviors_load(tmp_path, members)
+
+
+@pytest.mark.parametrize("position", [0, 1])
+def test_an_integer_class_member_is_refused_under_behaviors_naming_its_column(
+    tmp_path: Path, position: int
+) -> None:
+    classes = _head_table(ALPHA_ENTRY, [0.2, 0.8]).rename(
+        columns={"prob_attack": "prob_0", "prob_groom": "prob_1"}
+    )
+    behaviors = _head_table(ALPHA_ENTRY, [0.4, 0.6])
+    members = [classes, behaviors] if position == 0 else [behaviors, classes]
+
+    with pytest.raises(
+        ValueError,
+        match=(
+            rf"^\[probability-ensemble\] input {position} writes the integer-class "
+            r"column 'prob_0'.*blend 'behaviors'.*'classes'"
+        ),
+    ):
+        _ = _behaviors_load(tmp_path, members)
+
+
+def test_a_member_with_no_behavior_column_is_refused_under_behaviors(
+    tmp_path: Path,
+) -> None:
+    members = [
+        _head_table(ALPHA_ENTRY, [0.2, 0.8]),
+        _head_table(ALPHA_ENTRY, [0.4, 0.6]).drop(
+            columns=["prob_attack", "prob_groom"]
+        ),
+    ]
+
+    with pytest.raises(
+        ValueError, match=r"^\[probability-ensemble\] input 1 writes no prob_<behavior>"
+    ):
+        _ = _behaviors_load(tmp_path, members)
+
+
+def test_a_member_with_no_output_that_has_rows_is_refused_under_behaviors(
+    tmp_path: Path,
+) -> None:
+    members = [
+        _head_table(ALPHA_ENTRY, [0.2, 0.8]),
+        _head_table(ALPHA_ENTRY, [0.4, 0.6]),
+    ]
+    lookups = _head_lookups(tmp_path / "runs", members)
+    only = tmp_path / "runs" / "member-1" / "alpha-train__a1.parquet"
+    members[1].iloc[:0].to_parquet(only)
+
+    with pytest.raises(
+        ValueError,
+        match=(
+            r"^\[probability-ensemble\] input 1 has no output with rows.*"
+            r"blend 'behaviors'"
+        ),
+    ):
+        _ = _behaviors_feature(2).load_state(tmp_path / "run", {}, lookups)
+
+
+@pytest.mark.parametrize(
+    ("field", "params"),
+    [
+        ("head", {"head": "attack"}),
+        ("weights", {"weights": "fit", "labels": {"kind": "behavior"}}),
+        ("decision_threshold", {"decision_threshold": 0.5}),
+        ("default_class", {"default_class": 0}),
+    ],
+)
+def test_a_setting_that_reads_one_head_is_refused_under_behaviors(
+    field: str, params: dict[str, object]
+) -> None:
+    with pytest.raises(
+        ValueError,
+        match=(
+            rf"{field} .*cannot go with blend 'behaviors'.*"
+            r"head.*blend 'classes'"
+        ),
+    ):
+        _ = _behaviors_feature(2, **params)
+
+
+def test_members_of_behavior_names_are_refused_under_the_blend_of_classes(
+    tmp_path: Path,
+) -> None:
+    members = [
+        _head_table(ALPHA_ENTRY, [0.2, 0.8]),
+        _head_table(ALPHA_ENTRY, [0.4, 0.6]),
+    ]
+    feature = _fitted(_feature(2), tmp_path)
+
+    with pytest.raises(
+        ValueError,
+        match=(
+            r"^\[probability-ensemble\] the input writes one prob_ column per "
+            r"behavior.*Set head to the behavior to blend.*blend to 'behaviors'"
+        ),
+    ):
+        _ = feature.apply(_merged(members, tmp_path / "in"))
+
+
+@pytest.mark.parametrize("params", [{}, {"default_class": None}])
+def test_the_default_class_is_required_under_the_blend_of_classes(
+    params: dict[str, object],
+) -> None:
+    with pytest.raises(
+        ValueError, match=r"default_class is required with blend 'classes'"
+    ):
+        _ = ProbabilityEnsembleFeature(_inputs(2), params=params)
+
+
+def test_the_blend_of_classes_without_a_head_runs_as_before_and_writes_no_category(
+    tmp_path: Path,
+) -> None:
+    plain = _member(_probs([0.2, 0.3, 0.5], [0.6, 0.2, 0.2]))
+    carrying = _member(_probs([0.4, 0.3, 0.3], [0.2, 0.6, 0.2])).assign(
+        category="alpha"
+    )
+    members = {"_input_0": plain, "_input_1": carrying}
+    lookups = {
+        name: _head_run(tmp_path / "runs", name, {ALPHA_ENTRY: table})
+        for name, table in members.items()
+    }
+    feature = _feature(2)
+    assert not feature.load_state(tmp_path / "run", {}, lookups)
+    feature.fit(InputStream(lambda: iter(()), n_entries=0))
+
+    result = feature.apply(_merged([plain, carrying], tmp_path / "in"))
+
+    assert "category" not in result.columns
+    assert {"prob_0", "prob_1", "prob_2", "predicted_label"} <= set(result.columns)
+    np.testing.assert_allclose(result["prob_0"].to_numpy(), [0.3, 0.4])
+
+
+@pytest.mark.parametrize(
+    ("overrides", "guaranteed"),
+    [
+        ({"default_class": 0}, True),
+        ({"default_class": 0, "blend": "classes"}, True),
+        ({"blend": "behaviors"}, False),
+    ],
+    ids=["unwritten", "classes", "behaviors"],
+)
+def test_the_label_is_guaranteed_unless_the_blend_is_by_behavior(
+    overrides: dict[str, object], guaranteed: bool
+) -> None:
+    params = ProbabilityEnsembleFeature.Params.from_overrides(overrides)
+
+    output = output_columns(
+        ProbabilityEnsembleFeature.provides,
+        ColumnSet(),
+        param_values(params, ["blend"]),
+    )
+
+    assert ("predicted_label" in output.guaranteed) is guaranteed
+    assert output.admits("predicted_label") is guaranteed
+
+
+# --- The identity ---------------------------------------------------------------
+
+
+def test_the_head_selectors_join_the_identity_only_when_set() -> None:
+    plain = _feature(2).params.identity_dump()
+
+    assert "head" not in plain
+    assert "head_category" not in plain
+    assert _head_feature(2).params.identity_dump() != plain
+    assert (
+        _head_feature(2, head_category="alpha").params.identity_dump()
+        != _head_feature(2).params.identity_dump()
+    )
+    assert _head_feature(2).params.identity_dump()["head"] == "attack"
+
+
+def test_a_head_category_needs_a_head() -> None:
+    with pytest.raises(ValueError, match=r"head_category 'alpha'.*head is unset"):
+        _ = _feature(2, head_category="alpha")
+
+
+def test_a_head_is_blended_with_the_default_class_zero() -> None:
+    with pytest.raises(
+        ValueError, match=r"default_class 1 cannot go with head 'attack'"
+    ):
+        _ = _head_feature(2, default_class=1)
+
+
+def test_the_blend_joins_the_identity_only_when_it_is_by_behavior() -> None:
+    plain = _feature(2).params.identity_dump()
+    by_behavior = _behaviors_feature(2).params.identity_dump()
+
+    assert plain["default_class"] == 0
+    assert "blend" not in plain
+    assert _feature(2, blend="classes").params.identity_dump() == plain
+    assert by_behavior["blend"] == "behaviors"
+    assert "default_class" not in by_behavior
+    assert by_behavior != plain

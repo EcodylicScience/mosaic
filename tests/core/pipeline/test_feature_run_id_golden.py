@@ -887,6 +887,39 @@ CASES: tuple[Case, ...] = (
         labels_variants=("convert-labels-calms21_npy.0.3-dddddddddd",),
     ),
     Case(
+        case_id="tune-threshold/head",
+        feature="tune-threshold",
+        inputs=[{"feature": "multi-head-classifier", "run_id": "0.1-aaaaaaaaaa"}],
+        params={
+            "default_class": 0,
+            "metric": "pooled_f1",
+            "classes": [1],
+            "head": "attack",
+            "head_category": "alpha",
+            "nested": False,
+        },
+        labels_variants=("convert-labels-calms21_npy.0.3-dddddddddd",),
+    ),
+    Case(
+        case_id="probability-ensemble/head",
+        feature="probability-ensemble",
+        inputs=[{"feature": "multi-head-classifier", "run_id": "0.1-aaaaaaaaaa"}],
+        params={
+            "default_class": 0,
+            "head": "attack",
+            "head_category": "alpha",
+        },
+    ),
+    Case(
+        case_id="probability-ensemble/blend-behaviors",
+        feature="probability-ensemble",
+        inputs=[
+            {"feature": "multi-head-classifier", "run_id": "0.1-aaaaaaaaaa"},
+            {"feature": "multi-head-classifier", "run_id": "0.1-bbbbbbbbbb"},
+        ],
+        params={"blend": "behaviors"},
+    ),
+    Case(
         case_id="probability-ensemble/tuned-threshold",
         feature="probability-ensemble",
         inputs=[{"feature": "xgboost", "run_id": "0.4-aaaaaaaaaa"}],

@@ -1256,6 +1256,14 @@ NOT_KEYPOINT_FIELDS: dict[tuple[str, str], str] = {
         "mosaic.tracking.ops.train_sleap.TrainSleapParams",
         "head",
     ): "a model head, one of the architecture names",
+    (
+        f"{_FEATURES}.tune_threshold.TuneThresholdFeature.Params",
+        "head",
+    ): "a behavior of a multi-head classifier, the name of a probability column",
+    (
+        f"{_FEATURES}.probability_ensemble.ProbabilityEnsembleFeature.Params",
+        "head",
+    ): "a behavior of a multi-head classifier, the name of a probability column",
     (_SCORE_PREDICTIONS, "keypoint_map"): (
         "the KeypointMapParams model, whose own keypoints field is marked"
     ),

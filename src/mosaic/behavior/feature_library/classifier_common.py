@@ -31,6 +31,7 @@ from typing import (
     Literal,
     NamedTuple,
     NotRequired,
+    NoReturn,
     Protocol,
     TypedDict,
 )
@@ -47,6 +48,7 @@ from mosaic.core.pipeline.fit_scope import fit_references
 from mosaic.core.pipeline.index import fit_state_root, resolve_artifact_file
 from mosaic.core.pipeline.inventory.params import read_run_params
 from mosaic.core.pipeline.label_lineage import lineage_label_controls
+from mosaic.core.pipeline.parquet_reader import read_footer
 from mosaic.core.pipeline.types import (
     COLUMNS,
     DependencyLookup,
@@ -94,6 +96,8 @@ __all__ = [
     "CV_GAP_FRAMES_DESCRIPTION",
     "CV_GROUP_BY_DESCRIPTION",
     "CV_UNIT_DESCRIPTION",
+    "CATEGORY_COLUMN",
+    "HEAD_CLASSES",
     "CvBlock",
     "CvBlocksPerSequence",
     "CvContinuousGroups",
@@ -128,10 +132,14 @@ __all__ = [
     "fold_map",
     "fold_rows",
     "fold_table",
+    "fold_table_categories",
+    "head_probabilities",
+    "head_rows",
     "held_out_frames",
     "input_fold_table_path",
     "input_run_root",
     "input_run_roots",
+    "member_column_sets",
     "label_controls_in_play",
     "note_labeled_range",
     "pooled_class_scores",
@@ -139,7 +147,9 @@ __all__ = [
     "probability_classes",
     "read_fold_table",
     "read_thresholds",
+    "refuse_behavior_columns",
     "refuse_entries_outside_scope",
+    "refuse_head_selection",
     "refuse_unpredicted_classes",
     "scoring_folds",
     "standardize",
@@ -230,6 +240,12 @@ THRESHOLDS_FILE: Final = "thresholds.parquet"
 
 FOLD_TABLE_FILE: Final = "cv_folds.parquet"
 """What a classifier calls the fold table it saves beside its output."""
+
+CATEGORY_COLUMN: Final = "category"
+"""The column that a multi-head classifier writes each entry's category in."""
+
+HEAD_CLASSES: Final[tuple[int, ...]] = (0, 1)
+"""The classes of a head: ``prob_<head>`` is the probability of class 1."""
 
 CV_SEED_DESCRIPTION: Final = (
     "The seed that deals the training sequences into folds. It changes the "
@@ -1315,6 +1331,178 @@ def read_fold_table(path: Path) -> pd.DataFrame:
     )
 
 
+def fold_table_categories(path: Path) -> dict[Entry, str]:
+    """Return the category of each entry of a ``cv_folds.parquet``.
+
+    ``multi-head-classifier`` writes each entry's category beside its fold.
+    :func:`read_fold_table` does not read it, so a table that holds none, such as
+    another classifier's, reads as before.
+
+    Args:
+        path: A ``cv_folds.parquet``.
+
+    Raises:
+        ValueError: The table has no ``category`` column.
+    """
+    table = pd.read_parquet(path)
+    if CATEGORY_COLUMN not in table.columns:
+        msg = (
+            f"{path.name} has no {CATEGORY_COLUMN!r} column, and holds "
+            f"{sorted(str(name) for name in table.columns)}. A head_category reads "
+            "the category of each entry from the fold table of a multi-head "
+            "classifier. Read the run of one, or leave head_category unset"
+        )
+        raise ValueError(msg)
+    return {
+        (str(group), str(sequence)): str(category)
+        for group, sequence, category in zip(
+            table["group"],
+            table["sequence"],
+            table[CATEGORY_COLUMN],
+            strict=True,
+        )
+    }
+
+
+def refuse_head_selection(
+    head: str | None,
+    head_category: str | None,
+    default_class: int | None,
+    *,
+    feature: str,
+) -> None:
+    """Refuse a head selection that cannot be read.
+
+    ``head_category`` selects among the rows of one head, and a head is a binary
+    problem whose negative class 0 takes the rows that no threshold claims.
+
+    Args:
+        head: The step's ``head``.
+        head_category: The step's ``head_category``.
+        default_class: The step's ``default_class``. ``None`` is not checked: a step
+            that requires it refuses a missing one first.
+        feature: The feature, which a refusal names.
+
+    Raises:
+        ValueError: ``head_category`` is set without ``head``, or ``head`` is set
+            with a ``default_class`` other than 0.
+    """
+    if head is None and head_category is not None:
+        msg = (
+            f"[{feature}] head_category {head_category!r} is set and head is unset. "
+            "head_category selects among the rows of one head. Set head to the "
+            "behavior, or remove head_category"
+        )
+        raise ValueError(msg)
+    if head is not None and default_class is not None and default_class != 0:
+        msg = (
+            f"[{feature}] default_class {default_class} cannot go with head "
+            f"{head!r}: a head is a binary problem whose negative class 0 takes "
+            "the rows that no threshold claims. Set default_class to 0"
+        )
+        raise ValueError(msg)
+
+
+def refuse_behavior_columns(
+    columns: Iterable[object], *, feature: str, empty: str, remedy: str
+) -> NoReturn:
+    """Refuse an input whose ``prob_`` columns name behaviors and not classes.
+
+    Args:
+        columns: The input's columns.
+        feature: The feature, which the refusal names.
+        empty: The refusal for an input with no ``prob_`` column at all.
+        remedy: What to do about behavior columns. ``{behavior}`` stands for the
+            first behavior the input writes.
+
+    Raises:
+        ValueError: Always.
+    """
+    named = sorted(str(name) for name in columns if str(name).startswith("prob_"))
+    if not named:
+        raise ValueError(empty)
+    msg = (
+        f"[{feature}] the input writes one prob_ column per behavior, {named}, and "
+        "no prob_<class> column. "
+        + remedy.format(behavior=named[0].removeprefix("prob_"))
+    )
+    raise ValueError(msg)
+
+
+def head_rows(
+    df: pd.DataFrame,
+    head: str,
+    category_column: str,
+    head_category: str | None,
+    *,
+    feature: str,
+) -> pd.DataFrame:
+    """Return the rows of *df* that are rows of the head *head*.
+
+    A row whose ``prob_<head>`` is NaN is not one: a multi-head classifier leaves
+    the probability of a pair behavior NaN on its self rows, of a self behavior
+    NaN on its pair rows, and of every behavior its category does not score NaN.
+    With a *head_category*, a row of another category is not one either. The rows
+    keep their index and columns, and may be none.
+
+    Args:
+        df: One entry's table.
+        head: The behavior, whose ``prob_<head>`` column holds the probability of
+            the positive class.
+        category_column: The column that holds the entry's category.
+        head_category: The category whose rows to keep, or ``None`` to keep every
+            category.
+        feature: The feature, which a refusal names.
+
+    Raises:
+        ValueError: *df* lacks ``prob_<head>``, or lacks *category_column* under a
+            *head_category*, or its *category_column* holds more than one value.
+    """
+    column = f"prob_{head}"
+    if column not in df.columns:
+        have = sorted(str(name) for name in df.columns if str(name).startswith("prob_"))
+        msg = (
+            f"[{feature}] head {head!r} reads the column {column!r}, and the input "
+            f"has the prob_ columns {have}. Set head to a behavior that the input "
+            "writes"
+        )
+        raise ValueError(msg)
+    if category_column in df.columns:
+        found = sorted({str(value) for value in df[category_column].unique()})
+        if len(found) > 1:
+            msg = (
+                f"[{feature}] the column {category_column!r} holds {len(found)} "
+                f"values in one entry, {found[:5]}. An entry has one category. "
+                "Read a classifier whose output holds one category per entry"
+            )
+            raise ValueError(msg)
+    rows = df.loc[df[column].notna()]
+    if head_category is None:
+        return rows
+    if category_column not in df.columns:
+        msg = (
+            f"[{feature}] head_category {head_category!r} reads the column "
+            f"{category_column!r}, and the input has none. Read the run of a "
+            "multi-head classifier, or leave head_category unset"
+        )
+        raise ValueError(msg)
+    return rows.loc[rows[category_column] == head_category]
+
+
+def head_probabilities(df: pd.DataFrame, head: str) -> npt.NDArray[np.float64]:
+    """Return the probabilities of the classes 0 and 1 of the head *head*.
+
+    Args:
+        df: The rows of the head (:func:`head_rows`).
+        head: The behavior, whose ``prob_<head>`` is the probability of class 1.
+
+    Returns:
+        One row per row of *df*: ``1 - prob_<head>`` and ``prob_<head>``.
+    """
+    positive = df[f"prob_{head}"].to_numpy(dtype=np.float64)
+    return np.column_stack([1.0 - positive, positive])
+
+
 class FoldLookup:
     """The fold of each row of an entry that ``cv_folds.parquet`` deals out.
 
@@ -1772,12 +1960,58 @@ def input_fold_table_path(lookup: DependencyLookup) -> Path | None:
     return path if path.exists() else None
 
 
+def member_column_sets(
+    lookups: Sequence[DependencyLookup], *, feature: str
+) -> list[frozenset[str]]:
+    """Return the columns that each input's outputs hold, read from their footers.
+
+    An input's outputs are read in sorted entry order, and only their footers:
+    each records its schema and row count, so no data is read. Nothing promises
+    that an output without rows holds the full column set, so it is skipped. The
+    outputs with rows must agree.
+
+    Args:
+        lookups: The dependency lookup of each input, in input order.
+        feature: The feature, which a refusal names.
+
+    Returns:
+        The column set of each input. An input with no output that has rows, or no
+        output at all, has an empty set.
+
+    Raises:
+        ValueError: An input's outputs with rows hold different columns.
+    """
+    sets: list[frozenset[str]] = []
+    for position, lookup in enumerate(lookups):
+        first: tuple[Entry, frozenset[str]] | None = None
+        for entry in sorted(lookup):
+            footer = read_footer(lookup[entry])
+            if footer.n_rows == 0:
+                continue
+            columns = frozenset(column.name for column in footer.columns)
+            if first is None:
+                first = (entry, columns)
+            elif columns != first[1]:
+                msg = (
+                    f"[{feature}] input {position} writes different columns in "
+                    f"{entry[0]}/{entry[1]}, {sorted(columns)}, than in "
+                    f"{first[0][0]}/{first[0][1]}, {sorted(first[1])}. The outputs "
+                    "of one run hold one set of columns. Run the input again, or "
+                    "read another run"
+                )
+                raise ValueError(msg)
+        sets.append(frozenset() if first is None else first[1])
+    return sets
+
+
 def tuned_threshold(
     feature: str,
     named: float | Mapping[int, float] | ThresholdsArtifact | None,
     artifact_paths: Mapping[str, Path],
     default_class: int,
     inputs: InputsLike,
+    head: str | None,
+    head_category: str | None,
 ) -> float | Mapping[int, float] | None:
     """Return the ``decision_threshold`` to apply, reading a named run's file.
 
@@ -1788,7 +2022,10 @@ def tuned_threshold(
     The tuning report's estimates describe the output of the run it read, so
     thresholds tuned on another input than *inputs* were never scored on what
     they now cut. The tuned run's ``params.json`` records the input it read; a run
-    that records none is not checked, because nothing says what it read.
+    that records none is not checked, because nothing says what it read. The same
+    file records the ``head`` and ``head_category`` it tuned, which must be the
+    step's own, an unset value included: thresholds tuned on one head say nothing
+    about another, or about a classifier that has no heads.
 
     Args:
         feature: The feature that applies the thresholds, which a refusal names.
@@ -1796,13 +2033,15 @@ def tuned_threshold(
         artifact_paths: The step's resolved artifacts.
         default_class: The step's ``default_class``.
         inputs: The step's inputs.
+        head: The step's ``head``, ``None`` for a step that reads no head.
+        head_category: The step's ``head_category``, ``None`` where it is unset.
 
     Raises:
         FileNotFoundError: *named* names a run that holds no
             ``thresholds.parquet``. The step does not fall back to the highest
             probability in its place.
-        ValueError: The tuned run read other runs than *inputs*, or tuned
-            *default_class* as a class.
+        ValueError: The tuned run read other runs than *inputs*, tuned another
+            *head* or *head_category*, or tuned *default_class* as a class.
     """
     if not isinstance(named, ThresholdsArtifact):
         return named
@@ -1815,6 +2054,7 @@ def tuned_threshold(
         )
         raise FileNotFoundError(msg)
     _refuse_other_input(feature, path, named.run_id, inputs)
+    _refuse_other_head(feature, path, named.run_id, head, head_category)
     thresholds = read_thresholds(path)
     # The tuned rule gives its default class threshold 1.0, so a default_class
     # that the step tuned would be applied to a rule it was not scored under.
@@ -1859,6 +2099,52 @@ def _refuse_other_input(
         f"{reads} {names}. The thresholds were scored on the output of what "
         "they were tuned on. Apply them to that run alone, or tune this "
         "step's input"
+    )
+    raise ValueError(msg)
+
+
+def _describe_head(head: str | None, head_category: str | None) -> str:
+    """Name a head and its category for a refusal."""
+    if head is None:
+        return "no head"
+    where = "every category" if head_category is None else f"category {head_category!r}"
+    return f"head {head!r} of {where}"
+
+
+def _refuse_other_head(
+    feature: str,
+    thresholds: Path,
+    run_id: str | None,
+    head: str | None,
+    head_category: str | None,
+) -> None:
+    """Refuse thresholds that were tuned on another head or category than the step's.
+
+    A ``params.json`` that records no ``head`` or ``head_category`` was written by a
+    run that tuned none. A run that wrote no ``params.json`` is not checked.
+
+    Raises:
+        ValueError: The tuned run's ``head`` or ``head_category`` is not the given
+            value.
+    """
+    read = read_run_params(thresholds.parent)
+    if read.params is None:
+        return
+    recorded = read.params.params
+    tuned_head = recorded.get("head")
+    tuned_category = recorded.get("head_category")
+    if tuned_head == head and tuned_category == head_category:
+        return
+    tuned = _describe_head(
+        None if tuned_head is None else str(tuned_head),
+        None if tuned_category is None else str(tuned_category),
+    )
+    msg = (
+        f"[{feature}] decision_threshold names the tune-threshold run {run_id!r}, "
+        f"which tuned {tuned}, and this step reads "
+        f"{_describe_head(head, head_category)}. Thresholds tuned on one head do "
+        "not apply to another. Name the tune-threshold run of this step's head and "
+        "head_category"
     )
     raise ValueError(msg)
 

@@ -71,6 +71,18 @@ best cut the grid cannot see.
 **Output.** Each entry's table is the input's ``prob_<class>`` columns with
 ``predicted_label`` chosen by the saved thresholds. On the fold entries that is the
 plain estimate's prediction, which the thresholds were chosen on.
+
+**One head.** A ``multi-head-classifier`` writes ``prob_<behavior>`` for each
+behavior, which is a binary problem apiece. ``head`` names the behavior to tune: its
+``prob_<head>`` is the probability of class 1, ``default_class`` is 0, and the rows
+that hold none (NaN) are not rows of the head. Those are the pair rows of a self
+behavior, the self rows of a pair behavior and the rows of a category that does not
+score it. With ``head_category`` the step tunes on the entries of that category
+alone, which the input's ``cv_folds.parquet`` names, and skips the others whole. A
+labeled row of the head that has no prediction row is a miss under
+``unpredicted: "miss"``, as for any classifier. The output holds ``prob_0``,
+``prob_1`` and ``predicted_label`` on the rows of the head, and the input's
+``category``.
 """
 
 from __future__ import annotations
@@ -80,7 +92,7 @@ import logging
 import math
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Annotated, ClassVar, Final, Literal, Self, final
+from typing import Annotated, ClassVar, Final, Literal, NoReturn, Self, final, override
 
 import numpy as np
 import numpy.typing as npt
@@ -97,9 +109,13 @@ from mosaic.core.pipeline._utils import atomic_write
 from mosaic.core.pipeline.column_contract import (
     META_COLUMNS_KEPT,
     Column,
+    ParamColumn,
+    ParamIs,
     Prefix,
     Provides,
     Requirement,
+    When,
+    kept,
 )
 from mosaic.core.pipeline.loading import (
     RowLayout,
@@ -118,21 +134,28 @@ from mosaic.core.pipeline.feature_levels import EmitsLevel
 from mosaic.core.pipeline.writers import write_parquet_atomic
 
 from .classifier_common import (
+    CATEGORY_COLUMN,
+    HEAD_CLASSES,
     DERIVED_FIT_SCOPE_REMEDY,
     THRESHOLDS_FILE,
     UNPREDICTED_DESCRIPTION,
     FoldLookup,
     Unpredicted,
     assemble_prediction,
+    fold_table_categories,
+    head_probabilities,
+    head_rows,
     pooled_class_scores,
     predicted_labels,
     input_fold_table_path,
     label_controls_in_play,
     probability_classes,
+    refuse_behavior_columns,
     refuse_unpredicted_classes,
     read_fold_table,
     read_thresholds,
     refuse_entries_outside_scope,
+    refuse_head_selection,
 )
 from .helpers import ensure_columns, entry_identity
 from .registry import register_feature
@@ -244,6 +267,32 @@ _PERSPECTIVE_DESCRIPTION = (
     "Which rows of a pair output to tune on: the rows of this perspective, as "
     "evaluate-labels scores one. Unset, every row."
 )
+
+_HEAD_DESCRIPTION = (
+    "The behavior of a multi-head classifier to tune, as a binary problem: its "
+    "prob_<head> column is the probability of class 1, and default_class is 0. "
+    "Rows with no such probability are not rows of the head. Unset, the input's "
+    "prob_<class> columns are the classes."
+)
+
+_HEAD_CATEGORY_DESCRIPTION = (
+    "With head, the category whose entries to tune on, as the input's "
+    "cv_folds.parquet gives each entry's category. The entries of other "
+    "categories are skipped, and none of their labeled rows counts as unpredicted."
+)
+
+
+_BEHAVIOR_REMEDY: Final = "Set head to the behavior to tune, such as head: {behavior!r}"
+
+
+def _refuse_behavior_columns(columns: Sequence[object]) -> NoReturn:
+    """Refuse an input whose ``prob_`` columns are not class columns."""
+    refuse_behavior_columns(
+        columns,
+        feature="tune-threshold",
+        empty=_NO_PROBABILITIES,
+        remedy=_BEHAVIOR_REMEDY,
+    )
 
 
 def _edge_warnings(
@@ -460,10 +509,14 @@ class TuneThresholdFeature:
     emits: EmitsLevel = "as-input"
     follows_ids: bool = True
     track_spaces: ClassVar[frozenset[TrackSpace]] = frozenset(TRACK_SPACES)
-    requires: ClassVar[tuple[Requirement, ...]] = (Prefix("prob_"),)
+    requires: ClassVar[tuple[Requirement, ...]] = (
+        Prefix("prob_"),
+        ParamColumn("head", prefix="prob_"),
+        When(Column(CATEGORY_COLUMN), (ParamIs("head_category"),)),
+    )
     provides: ClassVar[Provides] = Provides(
         adds=(Prefix("prob_"), Column("predicted_label")),
-        conditional=META_COLUMNS_KEPT,
+        conditional=(*META_COLUMNS_KEPT, *kept(CATEGORY_COLUMN)),
     )
 
     class Inputs(Inputs[Result]):
@@ -497,7 +550,22 @@ class TuneThresholdFeature:
         nested: Annotated[bool, Declared(_NESTED_DESCRIPTION)] = True
         perspective: Annotated[int | None, Declared(_PERSPECTIVE_DESCRIPTION)] = None
         unpredicted: Annotated[Unpredicted, Declared(_UNPREDICTED_DESCRIPTION)] = "miss"
+        head: Annotated[str | None, Declared(_HEAD_DESCRIPTION)] = None
+        head_category: Annotated[str | None, Declared(_HEAD_CATEGORY_DESCRIPTION)] = (
+            None
+        )
         default_class: Annotated[int, Declared(_DEFAULT_CLASS_DESCRIPTION)]
+
+        @override
+        def identity_dump(self) -> dict[str, object]:
+            """The hashed params, less the head selectors while they are unset.
+
+            A run that selects no head has the identity it had before the
+            selectors existed.
+            """
+            return self.drop_at_default(
+                super().identity_dump(), ("head", "head_category")
+            )
 
         @model_validator(mode="after")
         def _consistent(self) -> Self:
@@ -527,6 +595,12 @@ class TuneThresholdFeature:
                         "threshold to tune"
                     )
                     raise ValueError(msg)
+            refuse_head_selection(
+                self.head,
+                self.head_category,
+                self.default_class,
+                feature="tune-threshold",
+            )
             if self.metric == "pooled_f1":
                 if self.average_over is not None:
                     msg = "average_over only applies with metric macro_f1"
@@ -550,6 +624,7 @@ class TuneThresholdFeature:
         self._thresholds: dict[int, float] | None = None
         self._report: dict[str, object] | None = None
         self._fold_table: pd.DataFrame | None = None
+        self._fold_table_path: Path | None = None
         self._label_files: DependencyLookup = {}
         self._controls_in_play: bool = False
 
@@ -569,7 +644,14 @@ class TuneThresholdFeature:
         if cached.exists():
             self._thresholds = read_thresholds(cached)
             return True
-        self._fold_table = self._input_fold_table(dependency_lookups)
+        self._fold_table_path = input_fold_table_path(
+            dependency_lookups.get("_input_0", {})
+        )
+        self._fold_table = (
+            None
+            if self._fold_table_path is None
+            else read_fold_table(self._fold_table_path)
+        )
         if self._fold_table is not None:
             self.fitted_entries = tuple(
                 sorted(FoldLookup.from_table(self._fold_table).entries)
@@ -588,19 +670,36 @@ class TuneThresholdFeature:
             msg = f"[{self.name}] no thresholds -- call fit() or load_state() first"
             raise RuntimeError(msg)
         ensure_columns(df, ["frame"])
-        classes = probability_classes(df.columns)
+        head = self.params.head
+        classes: list[int] = (
+            probability_classes(df.columns) if head is None else list(HEAD_CLASSES)
+        )
         if not classes:
-            raise ValueError(_NO_PROBABILITIES)
+            _refuse_behavior_columns(list(df.columns))
         if classes != sorted(self._thresholds):
             msg = (
                 f"[{self.name}] the thresholds were tuned for classes "
                 f"{sorted(self._thresholds)} and this input writes {classes}"
             )
             raise ValueError(msg)
-        probs = df[[f"prob_{cls}" for cls in classes]].to_numpy(dtype=np.float64)
-        return assemble_prediction(
-            df, probs, classes, self._thresholds, self.params.default_class
+        if head is None:
+            probs = df[[f"prob_{cls}" for cls in classes]].to_numpy(dtype=np.float64)
+            return assemble_prediction(
+                df, probs, classes, self._thresholds, self.params.default_class
+            )
+        rows = head_rows(
+            df, head, CATEGORY_COLUMN, self.params.head_category, feature=self.name
         )
+        result = assemble_prediction(
+            rows,
+            head_probabilities(rows, head),
+            classes,
+            self._thresholds,
+            self.params.default_class,
+        )
+        if CATEGORY_COLUMN in rows.columns:
+            result[CATEGORY_COLUMN] = rows[CATEGORY_COLUMN].to_numpy()
+        return result
 
     def save_state(self, run_root: Path) -> None:
         if self._thresholds is None or self._report is None:
@@ -619,32 +718,58 @@ class TuneThresholdFeature:
         # The thresholds go last: their presence is what makes the run a cache.
         _ = write_parquet_atomic(table, run_root / THRESHOLDS_FILE)
 
-    # --- The input's folds ---
-
-    def _input_fold_table(
-        self, dependency_lookups: dict[str, DependencyLookup]
-    ) -> pd.DataFrame | None:
-        """Return the input's ``cv_folds.parquet``, ``None`` when it writes none."""
-        path = input_fold_table_path(dependency_lookups.get("_input_0", {}))
-        return None if path is None else read_fold_table(path)
-
     # --- Tuning ---
 
+    def _rows_of_head(
+        self, df: pd.DataFrame, entry: Entry, categories: Mapping[Entry, str] | None
+    ) -> pd.DataFrame:
+        """Return the rows of the head of one entry's table.
+
+        Raises:
+            ValueError: The rows' category is not the fold table's for the entry.
+        """
+        head = self.params.head
+        if head is None:
+            return df
+        rows = head_rows(
+            df, head, CATEGORY_COLUMN, self.params.head_category, feature=self.name
+        )
+        if categories is not None:
+            found = str(df[CATEGORY_COLUMN].iloc[0])
+            expected = categories[entry]
+            if found != expected:
+                msg = (
+                    f"[{self.name}] entry {entry[0]}/{entry[1]} has the category "
+                    f"{found!r} in its rows and {expected!r} in the fold table of "
+                    "its input. head_category reads the category from the fold "
+                    "table, so the rows and the fold table come from different "
+                    "runs. Tune a run whose rows and fold table agree"
+                )
+                raise ValueError(msg)
+        return rows
+
     def _collect(
-        self, inputs: InputStream, folds: FoldLookup
+        self,
+        inputs: InputStream,
+        folds: FoldLookup,
+        categories: Mapping[Entry, str] | None,
     ) -> tuple[list[int], _Rows, int]:
         """Read the labeled out-of-fold rows of the fold entries.
 
         A fold table by block gives each row the fold of the block its frame falls
-        in, and a row in no block is left out.
+        in, and a row in no block is left out. Under a ``head`` only the rows of
+        the head are read, and under a ``head_category`` an entry of another
+        category, by the fold table's *categories*, is skipped whole.
 
         Returns:
             The classes of the input, the pooled rows with their true class as a
             label (not yet a position) and the number of entries read.
         """
+        head = self.params.head
         fold_entries = folds.entries
         seen: set[tuple[str, str]] = set()
-        classes: list[int] | None = None
+        skipped = 0
+        classes: list[int] | None = None if head is None else list(HEAD_CLASSES)
         probability_blocks: list[npt.NDArray[np.float64]] = []
         truth_blocks: list[npt.NDArray[np.int64]] = []
         fold_blocks: list[npt.NDArray[np.int64]] = []
@@ -654,20 +779,31 @@ class TuneThresholdFeature:
             if entry not in fold_entries:
                 continue
             seen.add(entry)
+            if (
+                categories is not None
+                and categories[entry] != self.params.head_category
+            ):
+                skipped += 1
+                continue
             label_file = self._label_files.get(entry)
             if label_file is None:
                 continue
             ensure_columns(df, ["frame"])
+            df = self._rows_of_head(df, entry, categories)
             if classes is None:
                 classes = probability_classes(df.columns)
                 if not classes:
-                    raise ValueError(_NO_PROBABILITIES)
+                    _refuse_behavior_columns(list(df.columns))
             perspective = self.params.perspective
             whole = df
             if perspective is not None:
                 ensure_columns(df, ["perspective"])
                 df = df.loc[df["perspective"] == perspective]
-            probs = df[[f"prob_{cls}" for cls in classes]].to_numpy(dtype=np.float64)
+            probs = (
+                head_probabilities(df, head)
+                if head is not None
+                else df[[f"prob_{cls}" for cls in classes]].to_numpy(dtype=np.float64)
+            )
             labels = labels_for_rows(label_file, df, self.params.labels)
             row_folds = folds.folds(entry, df["frame"].to_numpy())
             # A labeled row with a NaN probability stays: the rule assigns it
@@ -721,20 +857,25 @@ class TuneThresholdFeature:
             np.concatenate(fold_blocks),
             np.concatenate(unpredicted_blocks),
         )
-        return classes, rows, len(seen)
+        return classes, rows, len(seen) - skipped
 
     def _tune(self, inputs: InputStream) -> tuple[dict[int, float], dict[str, object]]:
         """Choose the thresholds, and report the plain and the nested estimate."""
         params = self.params
-        if self._fold_table is None:
+        if self._fold_table is None or self._fold_table_path is None:
             msg = (
                 f"[{self.name}] the thresholds are chosen on out-of-fold "
                 "probabilities, and the input writes no cv_folds.parquet. Fit the "
                 "classifier, or every member of the ensemble, with cv_folds"
             )
             raise ValueError(msg)
+        categories = (
+            None
+            if params.head_category is None
+            else fold_table_categories(self._fold_table_path)
+        )
         classes, rows, n_entries = self._collect(
-            inputs, FoldLookup.from_table(self._fold_table)
+            inputs, FoldLookup.from_table(self._fold_table), categories
         )
 
         tuned = (
@@ -809,6 +950,9 @@ class TuneThresholdFeature:
             "warnings": edge,
             "caveat": _CAVEAT,
         }
+        if params.head is not None:
+            report["head"] = params.head
+            report["head_category"] = params.head_category
         for sentence in edge:
             log.warning("[%s] %s", self.name, sentence)
         if params.nested:

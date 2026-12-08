@@ -539,6 +539,43 @@ def write_lineage_run(
     return root
 
 
+def write_tuned_run(
+    root: Path,
+    thresholds: Mapping[int, float],
+    inputs: Sequence[tuple[str, str]],
+    params: Mapping[str, object] | None = None,
+) -> Path:
+    """Write a ``tune-threshold`` run: its ``thresholds.parquet`` and ``params.json``.
+
+    Args:
+        root: The directory that holds the run, as ``root / "tune"``.
+        thresholds: The threshold of each class.
+        inputs: The ``(feature, run_id)`` of each run the step read.
+        params: The ``_params`` the run records. Unset, none.
+
+    Returns:
+        The ``thresholds.parquet``.
+    """
+    from mosaic.behavior.feature_library.classifier_common import THRESHOLDS_FILE
+
+    run = root / "tune"
+    run.mkdir(parents=True)
+    pd.DataFrame(
+        {
+            "class": np.array(list(thresholds), dtype=np.int64),
+            "threshold": list(thresholds.values()),
+        }
+    ).to_parquet(run / THRESHOLDS_FILE)
+    document = {
+        "_params": dict(params or {}),
+        "_inputs": [
+            {"feature": feature, "run_id": run_id} for feature, run_id in inputs
+        ],
+    }
+    _ = (run / "params.json").write_text(json.dumps(document))
+    return run / THRESHOLDS_FILE
+
+
 class ListedEntriesParams(LabelConvertParams):
     """The files a :class:`ListedEntries` conversion selects."""
 

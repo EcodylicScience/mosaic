@@ -151,6 +151,22 @@ def test_the_catalog_lane_of_a_step_that_follows_a_param_is_the_default_lane() -
     assert step_type_lane(describe_step_type("xgboost")) == "feature-compute"
 
 
+def test_the_ensemble_conditions_its_label_on_the_blend_of_classes() -> None:
+    entry = describe_step_type("probability-ensemble")
+    served = CatalogEntry.model_validate_json(entry.model_dump_json())
+
+    for described in (entry, served):
+        provided = described.provides
+        assert provided is not None
+        assert all("predicted_label" not in names.columns for names in provided.adds)
+        labels = [
+            (condition.when_param, condition.when_equals)
+            for condition in provided.conditional
+            if "predicted_label" in condition.names.columns
+        ]
+        assert labels == [("blend", "classes")]
+
+
 @pytest.mark.parametrize("name", ["no-such-step", *sorted(EXCLUDED_KINDS)])
 def test_a_name_outside_the_catalog_is_not_found(name: str) -> None:
     with pytest.raises(StepTypeNotFound) as raised:

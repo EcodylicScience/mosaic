@@ -1025,3 +1025,87 @@ def test_the_label_control_fields_are_the_keys_a_labels_field_adds() -> None:
         StepRef.model_fields
     )
     assert set(LABEL_CONTROL_FIELDS) == source_controls
+
+
+# --- The head of a tune-threshold step ---
+
+_TEMPLATES: Document = {
+    "id": "templates",
+    "type": "feature",
+    "feature": "extract-templates",
+    "inputs": [{"step": "speed"}],
+    "params": {"n_templates": 8},
+}
+_TEMPLATES_REF: Document = {"step": "templates", "pattern": "templates.parquet"}
+
+
+def _tuned_head(classifier: Document, **params: object) -> Document:
+    """A recipe whose ``tune`` step reads *classifier* and selects a head."""
+    return {
+        "schema_version": 1,
+        "name": "head",
+        "steps": [
+            SPEED_STEP,
+            _TEMPLATES,
+            classifier,
+            {
+                "id": "tune",
+                "type": "feature",
+                "feature": "tune-threshold",
+                "inputs": [{"step": "classifier"}],
+                "params": {"default_class": 0, **params},
+            },
+        ],
+    }
+
+
+_MULTI_HEAD: Document = {
+    "id": "classifier",
+    "type": "feature",
+    "feature": "multi-head-classifier",
+    "inputs": [{"step": "speed"}],
+    "params": {"templates": _TEMPLATES_REF, "labels": {"kind": "behavior"}},
+}
+_XGBOOST: Document = {
+    "id": "classifier",
+    "type": "feature",
+    "feature": "xgboost",
+    "inputs": [{"step": "speed"}],
+    "params": {"templates": _TEMPLATES_REF, "default_class": 0},
+}
+_SPEED_AS_CLASSIFIER: Document = {**SPEED_STEP, "id": "classifier"}
+
+
+def test_a_head_whose_probability_the_input_cannot_hold_is_refused() -> None:
+    recipe = _tuned_head(_SPEED_AS_CLASSIFIER, head="attack")
+
+    messages = [problem.message for problem in _problems(recipe)]
+
+    assert any(
+        message.startswith(
+            "needs 'prob_attack', and its merged input from classifier lacks it."
+        )
+        for message in messages
+    )
+
+
+def test_a_head_category_whose_column_the_input_lacks_is_refused() -> None:
+    recipe = _tuned_head(_XGBOOST, head="attack", head_category="alpha")
+
+    problem = _at(recipe, "inputs")
+
+    assert problem.step == "tune"
+    assert problem.message.startswith(
+        "needs 'category', and its merged input from classifier lacks it."
+    )
+    assert "multi-head-classifier" in problem.message
+
+
+def test_a_head_of_a_multi_head_classifier_with_its_category_validates() -> None:
+    recipe = _tuned_head(_MULTI_HEAD, head="attack", head_category="alpha")
+
+    assert _problems(recipe) == ()
+
+
+def test_a_step_with_no_head_asks_for_no_category() -> None:
+    assert _problems(_tuned_head(_XGBOOST)) == ()

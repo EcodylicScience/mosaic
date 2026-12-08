@@ -33,7 +33,9 @@ its input, and smoothing changes them. A ``decision_threshold`` naming a
 ``tune-threshold`` run therefore applies only with ``method: "none"``, and only to
 the run it was tuned on. The chain is a classifier, a smoothing step,
 ``tune-threshold`` over the smoothing step, then a ``method: "none"`` step over the
-smoothing step that applies the tuned thresholds and merges bouts.
+smoothing step that applies the tuned thresholds and merges bouts. Thresholds tuned
+on one head of a multi-head classifier (``head`` of ``tune-threshold``) are refused:
+this step reads no head.
 """
 
 from __future__ import annotations
@@ -321,6 +323,8 @@ class SmoothProbabilitiesFeature:
             artifact_paths,
             self.params.default_class,
             self.inputs,
+            None,
+            None,
         )
         path = input_fold_table_path(dependency_lookups.get("_input_0", {}))
         if path is None:

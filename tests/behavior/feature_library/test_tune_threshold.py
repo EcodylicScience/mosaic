@@ -9,7 +9,7 @@ applies the thresholds is in ``test_tune_threshold_pipeline.py``.
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from typing import Any
@@ -37,6 +37,7 @@ from mosaic.core.pipeline.fit_scope import reported_fit_entries
 from mosaic.core.pipeline.types import DependencyLookup, InputStream, Result
 from tests.helpers import (
     Event,
+    Interval,
     write_lineage_run,
     write_multi_label_labels,
     write_sparse_labels,
@@ -1249,3 +1250,405 @@ def test_a_saved_run_reports_no_fit_entries_after_a_load_that_asked_for_a_fit(
     assert feature.load_state(run, {}, study.lookups())
 
     assert reported_fit_entries(feature) is None
+
+
+# --- One head of a multi-head classifier ----------------------------------------
+
+HEAD_NAMES = ("attack", "chase", "groom")
+ALPHA_ENTRIES: tuple[Entry, ...] = (("alpha-train", "a1"), ("alpha-train", "a2"))
+BETA_ENTRY: Entry = ("beta-train", "b1")
+
+
+def _runs(truth: np.ndarray) -> list[tuple[int, int]]:
+    """The ``(start, end)`` of each run of ones in *truth*."""
+    edges = np.diff(np.concatenate([[0], truth, [0]]))
+    return list(
+        zip(np.flatnonzero(edges == 1).tolist(), np.flatnonzero(edges == -1).tolist())
+    )
+
+
+class _Heads:
+    """Entries of two categories with a multi-head output, its labels and its fold table.
+
+    Each entry holds, for two mice, the rows of both pair directions, which score
+    ``attack`` and leave ``groom`` NaN, and the self rows of each mouse
+    (``id2`` and ``perspective`` of -1), which score ``groom`` and leave ``attack``
+    NaN. ``chase`` is scored on no row. The two ``alpha`` entries are in folds 0 and
+    1, and the ``beta`` entry in fold 0.
+    """
+
+    def __init__(self, root: Path, *, seed: int = 11) -> None:
+        self.root = root
+        self.category: dict[Entry, str] = {
+            **dict.fromkeys(ALPHA_ENTRIES, "alpha"),
+            BETA_ENTRY: "beta",
+        }
+        self.fold = {("alpha-train", "a1"): 0, ("alpha-train", "a2"): 1, BETA_ENTRY: 0}
+        self.tables: dict[Entry, pd.DataFrame] = {}
+        self.files: DependencyLookup = {}
+        self.positive: dict[tuple[Entry, str], np.ndarray] = {}
+        self.truth: dict[tuple[Entry, str], np.ndarray] = {}
+        rng = np.random.default_rng(seed)
+        frames = np.arange(FRAMES)
+        for entry in self.category:
+            blocks: list[pd.DataFrame] = []
+            bouts: list[Interval] = []
+            scored: list[Interval] = []
+            probabilities: dict[str, list[np.ndarray]] = {"attack": [], "groom": []}
+            truths: dict[str, list[np.ndarray]] = {"attack": [], "groom": []}
+            for mouse in (0, 1):
+                probs, truth = _binary(rng)
+                blocks.append(
+                    pd.DataFrame(
+                        {
+                            "frame": frames,
+                            "id1": mouse,
+                            "id2": 1 - mouse,
+                            "perspective": mouse,
+                            "prob_attack": probs[:, 1],
+                            "prob_chase": rng.random(FRAMES),
+                            "prob_groom": np.nan,
+                        }
+                    )
+                )
+                bouts += [(mouse, 1 - mouse, 0, a, b) for a, b in _runs(truth)]
+                scored.append((mouse, 1 - mouse, 0, 0, FRAMES))
+                probabilities["attack"].append(probs[:, 1])
+                truths["attack"].append(truth)
+            for mouse in (0, 1):
+                probs, truth = _binary(rng)
+                blocks.append(
+                    pd.DataFrame(
+                        {
+                            "frame": frames,
+                            "id1": mouse,
+                            "id2": -1,
+                            "perspective": -1,
+                            "prob_attack": np.nan,
+                            "prob_chase": np.nan,
+                            "prob_groom": probs[:, 1],
+                        }
+                    )
+                )
+                bouts += [(mouse, -1, 2, a, b) for a, b in _runs(truth)]
+                scored.append((mouse, -1, 2, 0, FRAMES))
+                probabilities["groom"].append(probs[:, 1])
+                truths["groom"].append(truth)
+            table = pd.concat(blocks, ignore_index=True)
+            table["group"], table["sequence"] = entry
+            table["category"] = self.category[entry]
+            self.tables[entry] = table
+            self.files[entry] = write_multi_label_labels(
+                root / "labels" / f"{entry[1]}.npz",
+                bouts,
+                scored,
+                names=HEAD_NAMES,
+                group=entry[0],
+                sequence=entry[1],
+            )
+            for head in ("attack", "groom"):
+                self.positive[(entry, head)] = np.concatenate(probabilities[head])
+                self.truth[(entry, head)] = np.concatenate(truths[head])
+
+    def pooled(
+        self, head: str, entries: Sequence[Entry]
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """The probabilities of class 1 and the truth of *head* over *entries*."""
+        return (
+            np.concatenate([self.positive[(e, head)] for e in entries]),
+            np.concatenate([self.truth[(e, head)] for e in entries]),
+        )
+
+    def lookups(
+        self, *, categories: Mapping[Entry, str] | None = None, category: bool = True
+    ) -> dict[str, DependencyLookup]:
+        """The lookups of the input, its fold table naming *categories* (the study's by default)."""
+        named = self.category if categories is None else categories
+        run = self.root / "classifier"
+        run.mkdir(parents=True, exist_ok=True)
+        lookup: DependencyLookup = {}
+        for group, sequence in self.tables:
+            output = run / f"{group}__{sequence}.parquet"
+            output.write_bytes(b"")
+            lookup[(group, sequence)] = output
+        table = pd.DataFrame(
+            [
+                {"group": g, "sequence": s, "fold": fold, "n_rows": FRAMES}
+                for (g, s), fold in sorted(self.fold.items())
+            ]
+        )
+        if category:
+            table["category"] = [named[(g, s)] for g, s in sorted(self.fold)]
+        table.to_parquet(run / "cv_folds.parquet")
+        return {"_input_0": lookup, "labels": self.files}
+
+    def stream(self) -> InputStream:
+        items = [(f"{g}__{s}", table) for (g, s), table in self.tables.items()]
+        return InputStream(lambda: iter(items), n_entries=len(items))
+
+
+def _on_behavior(params: Mapping[str, object]) -> dict[str, object]:
+    """*params* with labels that score the behavior of its ``head``, unless it sets them."""
+    head = params.get("head")
+    labels = {} if head is None else {"labels": {"kind": "behavior", "behavior": head}}
+    return {**labels, **params}
+
+
+def _tuned_head(
+    heads: _Heads,
+    name: str = "run",
+    *,
+    lookups: dict[str, DependencyLookup] | None = None,
+    **params: object,
+) -> tuple[TuneThresholdFeature, Path]:
+    """Fit a step over *heads* with the one-class F1 of the positive class."""
+    feature = _feature(
+        metric="pooled_f1", classes=[1], nested=False, **_on_behavior(params)
+    )
+    run = heads.root / name
+    assert not feature.load_state(
+        run, {}, heads.lookups() if lookups is None else lookups
+    )
+    feature.fit(heads.stream())
+    feature.save_state(run)
+    return feature, run
+
+
+def test_a_head_is_tuned_as_a_binary_problem_on_its_own_rows(tmp_path: Path) -> None:
+    heads = _Heads(tmp_path)
+
+    _, run = _tuned_head(heads, head="attack")
+
+    probs, truth = heads.pooled("attack", [*ALPHA_ENTRIES, BETA_ENTRY])
+    expected = _best_cut(probs, truth, DEFAULT_GRID)
+    assert read_thresholds(run / THRESHOLDS_FILE) == {0: 1.0, 1: expected}
+    assert expected < 0.5, "the problem is built so that argmax is the wrong cut"
+    report = _report(run)
+    assert report["head"] == "attack"
+    assert report["n_entries"] == 3
+    assert report["n_rows"] == 3 * 2 * FRAMES
+    assert report["n_unpredicted"] == 0
+
+
+def test_a_self_head_tuned_with_no_perspective_reads_only_the_self_rows(
+    tmp_path: Path,
+) -> None:
+    heads = _Heads(tmp_path)
+
+    _, run = _tuned_head(heads, head="groom")
+
+    probs, truth = heads.pooled("groom", [*ALPHA_ENTRIES, BETA_ENTRY])
+    assert read_thresholds(run / THRESHOLDS_FILE)[1] == _best_cut(
+        probs, truth, DEFAULT_GRID
+    )
+    report = _report(run)
+    assert report["n_rows"] == 3 * 2 * FRAMES, (
+        "a pair row is labeled with its mouse's grooming, so keeping one adds rows"
+    )
+    assert report["n_unpredicted"] == 0
+
+
+def test_rows_with_no_probability_are_dropped_and_their_labeled_rows_are_misses(
+    tmp_path: Path,
+) -> None:
+    heads = _Heads(tmp_path)
+    for table in heads.tables.values():
+        dropped = (table["perspective"] == 0) & table["frame"].between(10, 29)
+        table.loc[dropped, "prob_attack"] = np.nan
+
+    _, missed = _tuned_head(heads, "miss", head="attack")
+    _, skipped = _tuned_head(heads, "skip", head="attack", unpredicted="skip")
+
+    assert _report(missed)["n_unpredicted"] == 3 * 20
+    assert _report(missed)["n_rows"] == 3 * 2 * FRAMES
+    assert _report(skipped)["n_unpredicted"] == 0
+    assert _report(skipped)["n_rows"] == 3 * (2 * FRAMES - 20)
+
+
+def test_a_head_category_tunes_on_the_entries_the_fold_table_gives_it(
+    tmp_path: Path,
+) -> None:
+    heads = _Heads(tmp_path)
+    # The other category's entry would read as a miss for each of its labeled rows,
+    # and its label file cannot be read: neither is reached.
+    heads.tables[BETA_ENTRY] = heads.tables[BETA_ENTRY].iloc[:10].reset_index(drop=True)
+    _ = heads.files[BETA_ENTRY].write_bytes(b"not a label file")
+
+    _, run = _tuned_head(heads, head="attack", head_category="alpha")
+
+    probs, truth = heads.pooled("attack", ALPHA_ENTRIES)
+    assert read_thresholds(run / THRESHOLDS_FILE)[1] == _best_cut(
+        probs, truth, DEFAULT_GRID
+    )
+    report = _report(run)
+    assert report["head_category"] == "alpha"
+    assert report["n_entries"] == 2
+    assert report["n_rows"] == 2 * 2 * FRAMES
+    assert report["n_unpredicted"] == 0
+
+
+def test_the_category_of_an_entry_is_the_fold_table_s_and_not_its_rows(
+    tmp_path: Path,
+) -> None:
+    heads = _Heads(tmp_path)
+    heads.tables[BETA_ENTRY] = heads.tables[BETA_ENTRY].assign(category="alpha")
+    _ = heads.files[BETA_ENTRY].write_bytes(b"not a label file")
+
+    _, run = _tuned_head(heads, head="attack", head_category="alpha")
+
+    assert _report(run)["n_entries"] == 2
+
+
+def test_an_entry_of_the_category_with_no_row_of_the_head_misses_every_labeled_row(
+    tmp_path: Path,
+) -> None:
+    heads = _Heads(tmp_path)
+    first = ALPHA_ENTRIES[0]
+    heads.tables[first] = heads.tables[first].assign(prob_attack=np.nan)
+
+    _, run = _tuned_head(heads, head="attack", head_category="alpha")
+
+    report = _report(run)
+    assert report["n_unpredicted"] == 2 * FRAMES
+    assert report["n_rows"] == 2 * 2 * FRAMES
+
+
+def test_rows_of_another_category_than_the_fold_table_s_are_refused(
+    tmp_path: Path,
+) -> None:
+    heads = _Heads(tmp_path)
+    first = ALPHA_ENTRIES[0]
+    heads.tables[first] = heads.tables[first].assign(category="beta")
+
+    with pytest.raises(ValueError, match=r"alpha-train/a1.*'beta'.*'alpha'"):
+        _tuned_head(heads, head="attack", head_category="alpha")
+
+
+def test_a_fold_table_without_a_category_is_refused_under_a_head_category(
+    tmp_path: Path,
+) -> None:
+    heads = _Heads(tmp_path)
+
+    with pytest.raises(ValueError, match=r"no 'category' column"):
+        _tuned_head(
+            heads,
+            head="attack",
+            head_category="alpha",
+            lookups=heads.lookups(category=False),
+        )
+
+
+def test_a_fold_table_without_a_category_serves_a_head_with_no_category(
+    tmp_path: Path,
+) -> None:
+    heads = _Heads(tmp_path)
+
+    _, run = _tuned_head(heads, head="attack", lookups=heads.lookups(category=False))
+
+    assert _report(run)["n_entries"] == 3
+
+
+def test_a_category_that_changes_within_an_entry_is_refused(tmp_path: Path) -> None:
+    heads = _Heads(tmp_path)
+    first = ALPHA_ENTRIES[0]
+    table = heads.tables[first].copy()
+    table.loc[table["frame"] > 20, "category"] = "beta"
+    heads.tables[first] = table
+
+    with pytest.raises(ValueError, match=r"'category'.*'alpha'.*'beta'"):
+        _tuned_head(heads, head="attack")
+
+
+def test_an_input_without_the_probability_of_the_head_is_refused_naming_its_columns(
+    tmp_path: Path,
+) -> None:
+    heads = _Heads(tmp_path)
+
+    with pytest.raises(ValueError, match=r"head 'jump'.*'prob_attack'.*'prob_groom'"):
+        _tuned_head(heads, head="jump")
+
+
+def test_an_input_of_behaviors_read_without_a_head_is_refused_naming_head(
+    tmp_path: Path,
+) -> None:
+    heads = _Heads(tmp_path)
+
+    with pytest.raises(ValueError, match=r"behavior.*'prob_attack'.*Set head"):
+        _tuned_head(heads)
+
+
+def test_apply_without_a_head_refuses_an_input_of_behaviors(tmp_path: Path) -> None:
+    heads = _Heads(tmp_path)
+    feature, _ = _tuned(_Study(tmp_path / "plain"))
+
+    with pytest.raises(ValueError, match=r"behavior.*'prob_attack'.*Set head"):
+        feature.apply(heads.tables[ALPHA_ENTRIES[0]])
+
+
+def test_apply_writes_the_rows_of_the_head_with_their_classes_and_category(
+    tmp_path: Path,
+) -> None:
+    heads = _Heads(tmp_path)
+    feature, run = _tuned_head(heads, head="attack", head_category="alpha")
+    thresholds = read_thresholds(run / THRESHOLDS_FILE)
+    table = heads.tables[ALPHA_ENTRIES[0]]
+
+    result = feature.apply(table)
+
+    pair = table.loc[table["id2"] >= 0]
+    assert result["frame"].tolist() == pair["frame"].tolist()
+    assert result["id1"].tolist() == pair["id1"].tolist()
+    assert result["perspective"].tolist() == pair["perspective"].tolist()
+    assert set(result["category"]) == {"alpha"}
+    assert "prob_attack" not in result.columns
+    np.testing.assert_allclose(result["prob_1"], pair["prob_attack"])
+    np.testing.assert_allclose(result["prob_0"], 1.0 - pair["prob_attack"])
+    probs = result[["prob_0", "prob_1"]].to_numpy()
+    assert result["predicted_label"].tolist() == (
+        predicted_labels(probs, [0, 1], thresholds, 0).tolist()
+    )
+
+
+def test_apply_writes_an_empty_table_for_an_entry_of_another_category(
+    tmp_path: Path,
+) -> None:
+    heads = _Heads(tmp_path)
+    feature, _ = _tuned_head(heads, head="attack", head_category="alpha")
+
+    result = feature.apply(heads.tables[BETA_ENTRY])
+
+    assert result.empty
+    assert {"prob_0", "prob_1", "predicted_label", "category"} <= set(result.columns)
+
+
+def test_a_head_category_needs_a_head() -> None:
+    with pytest.raises(ValueError, match=r"head_category 'alpha'.*head is unset"):
+        _feature(head_category="alpha")
+
+
+def test_a_head_is_tuned_with_the_default_class_zero() -> None:
+    with pytest.raises(ValueError, match=r"default_class 1.*head 'attack'.*0"):
+        _feature(head="attack", default_class=1)
+
+
+def test_a_head_and_its_category_join_the_identity_only_when_set() -> None:
+    plain = set(_feature().params.identity_dump())
+
+    assert set(_feature(head="attack").params.identity_dump()) == plain | {"head"}
+    assert set(
+        _feature(head="attack", head_category="alpha").params.identity_dump()
+    ) == plain | {"head", "head_category"}
+    assert TuneThresholdFeature.version == "0.2"
+
+
+def test_a_cached_head_run_is_applied_with_its_head_and_category(
+    tmp_path: Path,
+) -> None:
+    heads = _Heads(tmp_path)
+    feature, run = _tuned_head(heads, head="attack", head_category="alpha")
+    again = _feature(**_on_behavior({"head": "attack", "head_category": "alpha"}))
+
+    assert again.load_state(run, {}, heads.lookups())
+
+    table = heads.tables[ALPHA_ENTRIES[1]]
+    pd.testing.assert_frame_equal(again.apply(table), feature.apply(table))

@@ -43,11 +43,16 @@ from mosaic.behavior.feature_library.classifier_common import (
     fold_map,
     fold_rows,
     fold_table,
+    fold_table_categories,
+    head_probabilities,
+    head_rows,
     held_out_frames,
+    member_column_sets,
     predicted_labels,
     probability_classes,
     read_fold_table,
     refuse_entries_outside_scope,
+    refuse_head_selection,
     standardize,
 )
 from mosaic.behavior.feature_library.helpers import (
@@ -1062,3 +1067,209 @@ def test_pooled_class_scores_of_one_shared_class_have_no_kappa() -> None:
     truth = np.zeros(4, dtype=np.intp)
 
     assert np.isnan(pooled_class_scores(truth, truth, [3, 5], None)["kappa"])
+
+
+# --- A head of a multi-head classifier ---
+
+
+def _two_kinds_of_row() -> pd.DataFrame:
+    """Two pair rows that score ``attack`` and two self rows that score ``groom``."""
+    return pd.DataFrame(
+        {
+            "frame": [0, 1, 2, 3],
+            "group": "alpha-train",
+            "sequence": "a1",
+            "id1": [0, 0, 0, 0],
+            "id2": [1, 1, -1, -1],
+            "perspective": [0, 0, -1, -1],
+            "category": "alpha",
+            "prob_attack": [0.9, 0.2, np.nan, np.nan],
+            "prob_groom": [np.nan, np.nan, 0.7, 0.1],
+        }
+    )
+
+
+def test_the_rows_of_a_head_are_the_rows_that_hold_its_probability() -> None:
+    table = _two_kinds_of_row()
+
+    pair = head_rows(table, "attack", "category", None, feature="clf")
+    own = head_rows(table, "groom", "category", None, feature="clf")
+
+    assert pair["frame"].tolist() == [0, 1]
+    assert own["frame"].tolist() == [2, 3]
+    assert own.index.tolist() == [2, 3]
+    assert list(pair.columns) == list(table.columns)
+
+
+def test_a_head_category_keeps_the_rows_of_that_category_only() -> None:
+    table = _two_kinds_of_row()
+
+    other = head_rows(table, "attack", "category", "beta", feature="clf")
+    same = head_rows(table, "attack", "category", "alpha", feature="clf")
+    unfiltered = head_rows(
+        table.drop(columns="category"), "attack", "category", None, feature="clf"
+    )
+
+    assert other.empty
+    assert list(other.columns) == list(table.columns)
+    assert same["frame"].tolist() == [0, 1]
+    assert unfiltered["frame"].tolist() == [0, 1]
+
+
+def test_a_table_without_the_probability_of_the_head_is_refused_naming_its_columns() -> (
+    None
+):
+    table = _two_kinds_of_row().drop(columns="prob_attack")
+
+    with pytest.raises(ValueError, match=r"^\[clf\] .*head 'attack'.*'prob_groom'"):
+        head_rows(table, "attack", "category", None, feature="clf")
+
+
+def test_a_head_category_on_a_table_without_a_category_is_refused() -> None:
+    table = _two_kinds_of_row().drop(columns="category")
+
+    with pytest.raises(
+        ValueError, match=r"^\[clf\] .*head_category 'alpha'.*'category'"
+    ):
+        head_rows(table, "attack", "category", "alpha", feature="clf")
+
+
+def test_a_category_that_changes_within_a_table_is_refused_naming_its_values() -> None:
+    table = _two_kinds_of_row().assign(category=["alpha", "alpha", "beta", "beta"])
+
+    with pytest.raises(ValueError, match=r"^\[clf\] .*'category'.*'alpha'.*'beta'"):
+        head_rows(table, "attack", "category", None, feature="clf")
+
+
+def test_the_probabilities_of_a_head_are_those_of_class_zero_and_class_one() -> None:
+    table = head_rows(_two_kinds_of_row(), "attack", "category", None, feature="clf")
+
+    probabilities = head_probabilities(table, "attack")
+
+    assert probabilities.shape == (2, 2)
+    assert probabilities[:, 1].tolist() == [0.9, 0.2]
+    np.testing.assert_allclose(probabilities.sum(axis=1), 1.0)
+
+
+def test_a_fold_table_gives_the_category_of_each_entry(tmp_path: Path) -> None:
+    path = tmp_path / "cv_folds.parquet"
+    pd.DataFrame(
+        {
+            "group": ["alpha-train", "beta-train"],
+            "sequence": ["a1", "b1"],
+            "fold": [0, 1],
+            "category": ["alpha", "beta"],
+            "n_rows": [40, 40],
+        }
+    ).to_parquet(path)
+
+    assert fold_table_categories(path) == {
+        ("alpha-train", "a1"): "alpha",
+        ("beta-train", "b1"): "beta",
+    }
+
+
+def test_a_fold_table_without_a_category_is_refused_naming_the_column(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "cv_folds.parquet"
+    pd.DataFrame({"group": ["g"], "sequence": ["s"], "fold": [0]}).to_parquet(path)
+
+    with pytest.raises(ValueError, match=r"cv_folds\.parquet.*no 'category' column"):
+        fold_table_categories(path)
+
+
+# --- The columns of a member's outputs ---
+
+
+def _output(root: Path, entry: tuple[str, str], columns: list[str], rows: int) -> Path:
+    """A parquet output of *entry* with *rows* rows of the named columns."""
+    root.mkdir(parents=True, exist_ok=True)
+    path = root / f"{entry[0]}__{entry[1]}.parquet"
+    pd.DataFrame({name: np.zeros(rows) for name in columns}).to_parquet(path)
+    return path
+
+
+def test_the_columns_of_a_member_are_those_of_its_outputs(tmp_path: Path) -> None:
+    first = ["frame", "prob_attack", "category"]
+    second = ["frame", "prob_attack", "prob_groom"]
+    lookups = [
+        {
+            ("g", "a"): _output(tmp_path / "m0", ("g", "a"), first, 3),
+            ("g", "b"): _output(tmp_path / "m0", ("g", "b"), first, 2),
+        },
+        {("g", "a"): _output(tmp_path / "m1", ("g", "a"), second, 3)},
+    ]
+
+    sets = member_column_sets(lookups, feature="ens")
+
+    assert sets == [frozenset(first), frozenset(second)]
+
+
+def test_an_output_without_rows_is_skipped_and_the_others_give_the_columns(
+    tmp_path: Path,
+) -> None:
+    columns = ["frame", "prob_attack"]
+    lookup = {
+        ("g", "a"): _output(tmp_path, ("g", "a"), ["frame"], 0),
+        ("g", "b"): _output(tmp_path, ("g", "b"), columns, 4),
+    }
+
+    assert member_column_sets([lookup], feature="ens") == [frozenset(columns)]
+
+
+def test_a_member_with_no_output_that_has_rows_has_no_columns(tmp_path: Path) -> None:
+    empty = {("g", "a"): _output(tmp_path, ("g", "a"), ["frame"], 0)}
+
+    assert member_column_sets([empty, {}], feature="ens") == [frozenset(), frozenset()]
+
+
+def test_outputs_with_rows_that_differ_are_refused_naming_the_first_entry(
+    tmp_path: Path,
+) -> None:
+    same = ["frame", "prob_attack"]
+    steady = {
+        ("g", "a"): _output(tmp_path / "m0", ("g", "a"), same, 2),
+        ("g", "b"): _output(tmp_path / "m0", ("g", "b"), same, 2),
+    }
+    differing = {
+        ("g", "c"): _output(tmp_path / "m1", ("g", "c"), ["frame", "other"], 2),
+        ("g", "b"): _output(tmp_path / "m1", ("g", "b"), ["frame", "other"], 2),
+        ("g", "a"): _output(tmp_path / "m1", ("g", "a"), same, 2),
+    }
+
+    with pytest.raises(
+        ValueError, match=r"^\[ens\] input 1 .*g/b.*g/a.*one set of columns"
+    ):
+        _ = member_column_sets([steady, differing], feature="ens")
+
+
+# --- The selection of a head ---
+
+
+@pytest.mark.parametrize("feature", ["tune-threshold", "probability-ensemble"])
+def test_a_head_category_without_a_head_is_refused_naming_the_step(
+    feature: str,
+) -> None:
+    with pytest.raises(
+        ValueError,
+        match=rf"^\[{feature}\] head_category 'alpha' is set and head is unset",
+    ):
+        refuse_head_selection(None, "alpha", 0, feature=feature)
+
+
+@pytest.mark.parametrize("feature", ["tune-threshold", "probability-ensemble"])
+def test_a_head_with_a_default_class_other_than_zero_is_refused_naming_the_step(
+    feature: str,
+) -> None:
+    with pytest.raises(
+        ValueError,
+        match=rf"^\[{feature}\] default_class 2 cannot go with head 'attack'",
+    ):
+        refuse_head_selection("attack", None, 2, feature=feature)
+
+
+def test_the_selections_of_a_binary_head_and_of_no_head_pass() -> None:
+    refuse_head_selection("attack", "alpha", 0, feature="clf")
+    refuse_head_selection("attack", None, None, feature="clf")
+    refuse_head_selection(None, None, 3, feature="clf")
