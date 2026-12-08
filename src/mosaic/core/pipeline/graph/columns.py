@@ -39,12 +39,13 @@ from ..column_contract import (
     PAIR_COUNTING_AGGS,
     PairRead,
     PairRule,
+    ParamIs,
     ParamValues,
     Prefix,
     Provides,
     Requirement,
+    condition_holds,
     declared_names,
-    is_set,
     needs_of,
     resolve_names,
 )
@@ -388,13 +389,19 @@ def _presence(need: NamedColumns, merged: ColumnSet) -> _Outcome:
     return "undecided"
 
 
-def _param_outcome(field_name: str, values: ParamValues) -> _Outcome:
-    """Whether the params field *field_name* is set, ``met`` when none is named."""
+def _param_outcome(
+    field_name: str, values: ParamValues, equals: str | int | float | None = None
+) -> _Outcome:
+    """Whether the params field *field_name* is set, or holds *equals* when given.
+
+    ``met`` when no field is named, ``undecided`` when the step's values lack it.
+    """
     if not field_name:
         return "met"
-    if field_name not in values:
+    holds = condition_holds(ParamIs(field_name, equals=equals), values)
+    if holds is None:
         return "undecided"
-    return "met" if is_set(values[field_name]) else "unmet"
+    return "met" if holds else "unmet"
 
 
 def _presence_outcomes(
@@ -443,7 +450,7 @@ def _conditional_outcomes(
     """Whether a conditional entry's columns appear, per column and as a whole."""
     if not conditional.when_param and conditional.when_present is None:
         return ["undecided"] * count, "undecided"
-    param = _param_outcome(conditional.when_param, values)
+    param = _param_outcome(conditional.when_param, values, conditional.when_equals)
     each, whole = _presence_outcomes(conditional.when_present, count, values, merged)
     return [_combined((param, one)) for one in each], _combined((param, whole))
 
@@ -843,7 +850,9 @@ def _provider(
     """How *feature* supplies *need* under its default params, if it does."""
     for ref in provides.adds:
         if _supplies(resolve_names(ref, values), need):
-            return ColumnProvider(feature=feature, when_param="", when_present=())
+            return ColumnProvider(
+                feature=feature, when_param="", when_equals=None, when_present=()
+            )
     for conditional in provides.conditional:
         if not conditional.when_param and conditional.when_present is None:
             continue
@@ -857,7 +866,10 @@ def _provider(
             else _labels(resolve_names(conditional.when_present, values))
         )
         return ColumnProvider(
-            feature=feature, when_param=conditional.when_param, when_present=present
+            feature=feature,
+            when_param=conditional.when_param,
+            when_equals=conditional.when_equals,
+            when_present=present,
         )
     return None
 
@@ -921,7 +933,9 @@ def providers_of(
     found: list[ColumnProvider] = []
     if need_status(need, tracks) == "guaranteed" and readable(TRACKS_DECLARATION):
         found.append(
-            ColumnProvider(feature=TRACKS_INPUT, when_param="", when_present=())
+            ColumnProvider(
+                feature=TRACKS_INPUT, when_param="", when_equals=None, when_present=()
+            )
         )
     for name in catalog.names():
         declared = catalog.get(name)
@@ -945,7 +959,10 @@ def provider_phrase(provider: ColumnProvider) -> str:
         return "the tracks input"
     conditions: list[str] = []
     if provider.when_param:
-        conditions.append(f"{provider.when_param} is set")
+        holds = (
+            "is set" if provider.when_equals is None else f"is {provider.when_equals}"
+        )
+        conditions.append(f"{provider.when_param} {holds}")
     if provider.when_present:
         conditions.append(f"its input has {' and '.join(provider.when_present)}")
     if not conditions:
@@ -990,7 +1007,10 @@ def provided_wire(provides: Provides, values: ParamValues) -> ProvidedColumns:
         return None if ref is None else names_wire(resolve_names(ref, values))
 
     def family_entry(
-        ref: ColumnRef, when_param: str, when_present: ColumnRef | None
+        ref: ColumnRef,
+        when_param: str,
+        when_equals: str | int | float | None,
+        when_present: ColumnRef | None,
     ) -> list[ConditionalColumns]:
         named = resolve_names(ref, values)
         if not named.possible_prefixes:
@@ -1000,6 +1020,7 @@ def provided_wire(provides: Provides, values: ParamValues) -> ProvidedColumns:
             ConditionalColumns(
                 names=names_wire(families),
                 when_param=when_param,
+                when_equals=when_equals,
                 when_present=when_present_wire(when_present),
             )
         ]
@@ -1012,17 +1033,23 @@ def provided_wire(provides: Provides, values: ParamValues) -> ProvidedColumns:
                 ConditionalColumns(
                     names=names_wire(resolve_names(conditional.column, values)),
                     when_param=conditional.when_param,
+                    when_equals=conditional.when_equals,
                     when_present=when_present_wire(conditional.when_present),
                 )
                 for conditional in provides.conditional
             ),
-            *(entry for ref in provides.adds for entry in family_entry(ref, "", None)),
+            *(
+                entry
+                for ref in provides.adds
+                for entry in family_entry(ref, "", None, None)
+            ),
             *(
                 entry
                 for conditional in provides.conditional
                 for entry in family_entry(
                     conditional.column,
                     conditional.when_param,
+                    conditional.when_equals,
                     conditional.when_present,
                 )
             ),

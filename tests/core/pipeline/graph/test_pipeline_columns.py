@@ -81,13 +81,14 @@ from mosaic.core.pipeline.graph.columns import (
     output_columns,
     pair_rule_read,
     provided_wire,
+    provider_phrase,
     providers_of,
     requires_wire,
     tracks_columns,
     tracks_provides,
 )
 from mosaic.core.pipeline.graph.validate import merge_cautions
-from mosaic.core.pipeline.graph.wire import NeedStatus
+from mosaic.core.pipeline.graph.wire import ColumnProvider, NeedStatus
 from mosaic.core.pipeline.loading import load_entry_data
 from mosaic.core.pipeline.types import LoadSpec, ParquetLoadSpec
 from mosaic.core.regions import CircleShape, Roi
@@ -1872,6 +1873,92 @@ def test_the_wire_gives_a_conditional_family_the_condition_of_its_reference() ->
     assert family.when_param == "roi"
     assert family.when_present is not None
     assert family.when_present.columns == ("z",)
+
+
+# --- a column written while a params field holds a value ---------------------------
+
+_BLENDED = Provides(
+    conditional=(Conditional(Column("z"), when_param="blend", when_equals="classes"),)
+)
+"""One column, written while ``blend`` is ``"classes"``."""
+
+
+@pytest.mark.parametrize(
+    ("values", "guaranteed", "possible"),
+    [
+        ({"blend": "classes"}, True, True),
+        ({"blend": ["behaviors", "classes"]}, True, True),
+        ({"blend": "behaviors"}, False, False),
+        ({"blend": ["behaviors"]}, False, False),
+        ({"blend": None}, False, False),
+        ({}, False, True),
+    ],
+    ids=["holds", "list-holds", "other", "list-lacks", "unset", "unread"],
+)
+def test_a_column_on_a_value_is_met_unmet_or_undecided_as_the_field_reads(
+    values: dict[str, JsonValue], guaranteed: bool, possible: bool
+) -> None:
+    output = output_columns(_BLENDED, ColumnSet(), values)
+
+    assert ("z" in output.guaranteed) is guaranteed
+    assert output.admits("z") is possible
+
+
+def test_a_column_on_a_set_field_is_met_by_any_value() -> None:
+    provides = Provides(conditional=(Conditional(Column("z"), when_param="blend"),))
+
+    output = output_columns(provides, ColumnSet(), {"blend": "behaviors"})
+
+    assert "z" in output.guaranteed
+
+
+def test_the_wire_carries_the_value_in_the_entry_and_in_its_family_entry() -> None:
+    provides = Provides(
+        adds=(_SHARES,),
+        conditional=(
+            Conditional(_SHARES, when_param="blend", when_equals="classes"),
+            Conditional(Column("z"), when_param="roi"),
+        ),
+    )
+
+    wire = provided_wire(provides, _SHARE_PARAMS)
+
+    by_value, by_set, from_adds, from_value = wire.conditional
+    assert by_value.names.columns == ("a_mean",)
+    assert (by_value.when_param, by_value.when_equals) == ("blend", "classes")
+    assert (by_set.when_param, by_set.when_equals) == ("roi", None)
+    assert from_adds.names.prefixes == ("a_share_",)
+    assert (from_adds.when_param, from_adds.when_equals) == ("", None)
+    assert from_value.names.prefixes == ("a_share_",)
+    assert (from_value.when_param, from_value.when_equals) == ("blend", "classes")
+
+
+def _blend_provider(provides: Provides) -> list[ColumnProvider]:
+    entries = dict(declaration_catalog().entries)
+    entries["heading"] = replace(
+        entries["heading"], provides=provides, param_defaults={"blend": "classes"}
+    )
+    return list(
+        providers_of(
+            NamedColumns(columns=("z",)),
+            DeclarationCatalog(entries=entries),
+            ColumnSet(),
+        )
+    )
+
+
+def test_a_provider_on_a_value_names_the_value_and_a_provider_on_a_set_field_does_not() -> (
+    None
+):
+    [by_value] = _blend_provider(_BLENDED)
+    [by_set] = _blend_provider(
+        Provides(conditional=(Conditional(Column("z"), when_param="blend"),))
+    )
+
+    assert (by_value.when_param, by_value.when_equals) == ("blend", "classes")
+    assert provider_phrase(by_value) == "heading (when blend is classes)"
+    assert by_set.when_equals is None
+    assert provider_phrase(by_set) == "heading (when blend is set)"
 
 
 def test_the_wire_adds_no_entry_for_a_family_with_listed_members() -> None:

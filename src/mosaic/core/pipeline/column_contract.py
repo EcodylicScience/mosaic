@@ -87,6 +87,7 @@ __all__ = [
     "canonical_provides",
     "canonical_requires",
     "check_input_columns",
+    "condition_holds",
     "contract_fields",
     "declared_names",
     "declared_provides",
@@ -373,7 +374,11 @@ class Conditional:
 
     Attributes:
         column: The column, or columns.
-        when_param: A params field that must be set (see :func:`is_set`).
+        when_param: A params field that must be set (see :func:`is_set`), or
+            with *when_equals*, hold that value.
+        when_equals: The value that *when_param* must hold, as
+            :attr:`ParamIs.equals` reads it: a list-valued field holds a value
+            it contains. ``None`` asks only that the field is set.
         when_present: A column that the merged input must contain. When it and
             *column* both name several columns, they pair by position: the
             i-th column appears when the i-th input column is present.
@@ -381,11 +386,23 @@ class Conditional:
     With both conditions named, the column appears when both are true. With
     neither, the data decides, and the column is possible whatever the recipe
     says.
+
+    Raises:
+        ValueError: *when_equals* is set and *when_param* is not.
     """
 
     column: ColumnRef
     when_param: str = ""
+    when_equals: str | int | float | None = None
     when_present: ColumnRef | None = None
+
+    def __post_init__(self) -> None:
+        if self.when_equals is not None and not self.when_param:
+            msg = (
+                f"Conditional.when_equals={self.when_equals!r} needs when_param; "
+                "name the param field that must hold it"
+            )
+            raise ValueError(msg)
 
 
 @dataclass(frozen=True, slots=True)
@@ -506,8 +523,18 @@ def requirement_json(requirement: Requirement) -> dict[str, JsonValue]:
 
 
 def provides_json(provides: Provides) -> dict[str, JsonValue]:
-    """The JSON object that a definition's sidecar stores for its provides."""
-    return JSON_OBJECT.validate_json(_PROVIDES.dump_json(provides))
+    """The JSON object that a definition's sidecar stores for its provides.
+
+    A conditional entry writes ``when_equals`` only when it is set, so a
+    ``provides`` that never used it is stored as it was before the field existed.
+    """
+    written = JSON_OBJECT.validate_json(_PROVIDES.dump_json(provides))
+    entries = written.get("conditional")
+    if isinstance(entries, list):
+        for entry in entries:
+            if isinstance(entry, dict) and entry.get("when_equals") is None:
+                del entry["when_equals"]
+    return written
 
 
 def canonical_requires(stored: JsonValue) -> JsonValue:
@@ -1041,7 +1068,7 @@ def _each_named(named: NamedColumns) -> list[NamedColumns]:
     return parts
 
 
-def _holds(condition: ParamIs, values: ParamValues) -> bool | None:
+def condition_holds(condition: ParamIs, values: ParamValues) -> bool | None:
     """Whether *condition* holds under *values*, ``None`` when its field is not there."""
     present, value = _lookup(values, condition.field)
     if not present:
@@ -1093,7 +1120,8 @@ def needs_of(
         applied: Column | ParamColumn | Prefix | Template | AnyOf | Keypoints | Payload
         if isinstance(requirement, When):
             outcomes = [
-                _holds(condition, values) for condition in requirement.conditions
+                condition_holds(condition, values)
+                for condition in requirement.conditions
             ]
             if any(outcome is False for outcome in outcomes):
                 continue

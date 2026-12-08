@@ -39,12 +39,14 @@ from mosaic.core.pipeline.column_contract import (
     Requirement,
     Template,
     When,
+    canonical_provides,
     check_input_columns,
     contract_fields,
     declared_provides,
     declared_requires,
     is_set,
     needs_of,
+    provides_json,
     resolve_names,
 )
 from mosaic.core.pipeline.loading import load_entry_data, merge_naming
@@ -944,6 +946,70 @@ def test_contract_fields_lists_every_params_field_the_declarations_read() -> Non
         "renames",
         "focal_col",
     }
+
+
+def test_a_conditional_on_a_value_names_the_field_it_reads() -> None:
+    provides = Provides(
+        conditional=(
+            Conditional(Column("z"), when_param="blend", when_equals="classes"),
+        )
+    )
+
+    assert contract_fields((), provides) == {"blend"}
+
+
+def test_a_value_without_a_field_is_refused() -> None:
+    with pytest.raises(
+        ValueError,
+        match=r"Conditional\.when_equals='classes' needs when_param; "
+        "name the param field that must hold it",
+    ):
+        _ = Conditional(Column("z"), when_equals="classes")
+
+
+def test_a_stored_provides_without_when_equals_is_written_as_before() -> None:
+    stored: JsonValue = {
+        "adds": [],
+        "conditional": [
+            {
+                "column": {"name": "z", "kind": "column"},
+                "when_param": "roi",
+                "when_present": None,
+            }
+        ],
+        "passthrough": False,
+    }
+
+    canonical = canonical_provides(stored)
+
+    assert isinstance(canonical, dict)
+    conditional = canonical["conditional"]
+    assert isinstance(conditional, list)
+    [entry] = conditional
+    assert isinstance(entry, dict)
+    assert "when_equals" not in entry
+    assert entry["when_param"] == "roi"
+
+
+def test_a_conditional_on_a_value_is_stored_with_the_value() -> None:
+    provides = Provides(
+        conditional=(
+            Conditional(Column("z"), when_param="blend", when_equals="classes"),
+            Conditional(Column("w"), when_param="roi"),
+        )
+    )
+
+    written = provides_json(provides)
+
+    conditional = written["conditional"]
+    assert isinstance(conditional, list)
+    by_value, by_set = conditional
+    assert isinstance(by_value, dict)
+    assert isinstance(by_set, dict)
+    assert by_value["when_equals"] == "classes"
+    assert "when_equals" not in by_set
+    assert canonical_provides(written) == written
+    assert TypeAdapter(Provides).validate_python(written) == provides
 
 
 def test_an_absent_declaration_reads_as_undeclared_and_a_wrong_one_raises() -> None:

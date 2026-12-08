@@ -176,6 +176,8 @@ class ConditionalColumns(GraphModel):
     Attributes:
         names: The columns.
         when_param: A params field that must be set, ``""`` for none.
+        when_equals: The value that field must hold instead of being set,
+            ``None`` when it need only be set.
         when_present: A column the merged input must contain, ``None`` for none.
 
     With no condition named, the data decides.
@@ -183,6 +185,7 @@ class ConditionalColumns(GraphModel):
 
     names: ColumnNames
     when_param: str
+    when_equals: str | int | float | None
     when_present: ColumnNames | None
 
 
@@ -540,12 +543,15 @@ class ColumnProvider(GraphModel):
         feature: The feature's slug, or ``tracks`` for the dataset's tracks.
         when_param: A params field it must have set to write the column, ``""``
             when it always writes it.
+        when_equals: The value that field must hold instead of being set,
+            ``None`` when it need only be set.
         when_present: A column its input must contain for it to write the
             column, empty when none.
     """
 
     feature: str
     when_param: str
+    when_equals: str | int | float | None
     when_present: tuple[str, ...]
 
 
