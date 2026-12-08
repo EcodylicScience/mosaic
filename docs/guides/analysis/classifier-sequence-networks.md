@@ -35,9 +35,10 @@ MotionMapper) computes MotionMapper's Morlet log amplitude for either wavelet fe
 and a NaN, or in `individual-wavelet` a missing frame, then blanks about 32 s at 0.2 Hz
 and 1.3 s at 5 Hz on each side.
 
-`lightning-action` and `sequence-classifier` model the temporal structure themselves,
-so they do not need this step. See [Model the sequence directly](#model-the-sequence-directly)
-and [Train a sequence network](#train-a-sequence-network).
+`lightning-action` and `sequence-classifier` model the temporal structure themselves and
+skip this step. See [Model the sequence directly](#model-the-sequence-directly),
+[Train a sequence network](#train-a-sequence-network) and, for behaviors that overlap,
+[Train one network for several behaviors](#train-one-network-for-several-behaviors).
 
 ## Model the sequence directly
 
@@ -292,3 +293,77 @@ mosaic pipeline run -m dataset.yaml --recipe @network.json \
   is not a `HeadSpec`, has another name or shares its name with a second entry point is
   refused, naming the entry point and its package. Raise `head_revision` when the head's code
   changes.
+
+## Train one network for several behaviors
+
+`sequence-classifier` gives each frame one class. `multi-head-classifier` gives each
+behavior a separate output. Behaviors that happen together are all called. It trains on
+[`multi_label_v1` labels](import-labels.md#behaviors-that-overlap). They score a
+behavior only for the animals and frames an annotator looked at, and a frame counts in
+the loss only for the behaviors that score it. It takes the networks and most of the
+settings of `sequence-classifier` (`head`, `head_config`, `device`, the training loop,
+`cv_folds`), needs the `[deep-learning]` extra and is offered to a GPU worker.
+
+```json
+{"id": "labeled", "type": "feature", "feature": "extract-labeled-templates",
+ "inputs": [{"step": "pairs"}],
+ "params": {"labels": {"step": "labels", "behavior": "attack"}, "n_total": 5000,
+            "test_fraction": 0}},
+{"id": "classifier", "type": "feature", "feature": "multi-head-classifier",
+ "inputs": [{"step": "pairs"}],
+ "params": {"templates": {"step": "labeled"}, "labels": {"step": "labels"},
+            "head": "gru", "cv_folds": 5, "heads": "per_category"}}
+```
+
+- **The labels are the whole file, and the templates name the training entries.**
+  `labels` takes the `multi_label_v1` kind without `behavior`, which this step refuses.
+  `mask` and `remap` act on behaviors. The `templates` run only says which entries
+  train: any one behavior projects it, because its split does not depend on the labels.
+  As with `sequence-classifier`, the step's scope is not part of its run id, and the
+  first request must cover every training entry.
+- **The behaviors are those of the training files, and each is a pair or a self
+  behavior.** A behavior scored for pairs of animals is a `pair` behavior, and one
+  scored for one animal (a target of `-1`) is a `self` behavior. A behavior scored both
+  ways, an id named differently in two files, and a name that is an integer or contains
+  `__` are refused. A behavior absent from every training file's scored ranges writes
+  NaN, with a warning.
+- **Each entry has a category, and the network reads it.** `category` is
+  `group_prefix` (the text of the entry's group before the first `category_separator`,
+  `-` by default, or the whole group without one), `column` (the one value of the
+  input's `category_column` in the entry, such as a column `sequence-tag-columns` writes
+  from a sequence tag) or `none` (one category). A learned embedding of
+  `category_embedding` values is joined to every frame, except under `none`, which omits
+  the embedding and refuses a non-default `category_embedding`. An input that has a
+  `category` column already is refused. A category is a lab, a rig or a protocol:
+  anything that changes what a behavior looks like or how it was scored.
+- **`heads` sets the outputs.** Under `per_category` each category has an output for
+  each behavior, and a row reads its category's. Under `shared` a behavior has one
+  output. An output without a training frame is NaN. An entry whose category is not
+  among the training entries is refused, since its category was not fitted.
+- **The loss counts scored cells.** Each output takes a binary cross-entropy over the
+  frames scoring it, with its positives weighted by `class_weight`: `sqrt` (the default)
+  is the square root of negatives over positives, `balanced` is that ratio and `none`
+  leaves them equal. An output with no positive or no negative takes weight 1.
+  Frames in a run of `min_run` consecutive frames that score any output train.
+- **The output has a `category` column and one `prob_<behavior>` per behavior.** On a
+  table of pairs each pair row has the pair behaviors, and one self row for each frame
+  and focal animal (`id2` and `perspective` of `-1`) has each self behavior, the mean
+  over that animal's pair rows. The cells a row does not score are NaN: the self
+  behaviors of a pair row and the pair behaviors of a self row. On a table of
+  individuals each row has the self behaviors.
+- **Select one behavior before you score or tune.** The table mixes pair and self rows,
+  and `evaluate-labels` with `perspective` unset refuses it. A [head
+  selector](classifier-thresholds-and-blends.md#select-one-behavior-of-a-multi-head-classifier)
+  on `tune-threshold` and `probability-ensemble` reads one behavior's rows as a binary
+  problem.
+- **`cv_folds` deals the entries as `sequence-classifier` does.** Classifiers on one
+  templates run share their folds. One network is fitted without each fold and the full
+  model last, and a training entry is scored by the network of its fold. A fold with no
+  positive frame for an output keeps the output and trains it on negatives, and a
+  warning names the fold and the output. A fold with no labeled frame is refused.
+  `cv_folds.parquet` lists each entry's fold and `category`, its labeled frames and, for
+  each behavior, its positive and scored frames. `tune-threshold` and
+  `probability-ensemble` read it like any classifier's.
+- **`head` here is the network.** On this step `head` names the network (`gru`, `tcn`
+  and the others of `sequence-classifier`), and `head_config` its options. On
+  `tune-threshold` and `probability-ensemble`, `head` names a behavior.

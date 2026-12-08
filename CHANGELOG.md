@@ -8,6 +8,65 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: multi-head-classifier and head selectors
+
+No identifier moves. A step with `head`, `head_category` and `blend` unset hashes as it
+did, and every existing run id, feature version and golden keeps its value.
+`tune-threshold` and `probability-ensemble` stay at `0.2`.
+
+- `multi-head-classifier` (`0.1`, `[deep-learning]`, GPU worker) trains one network on
+  `multi_label_v1` labels with an output for each behavior, and counts a frame in the
+  loss for the outputs that score it. It takes the networks, `cv_folds` and the training
+  settings of `sequence-classifier`, and adds `category`, `category_separator`,
+  `category_column`, `category_embedding`, `heads` (`per_category` or `shared`) and
+  `class_weight`. Its `head` is the network.
+- Its output has `prob_<behavior>` for each behavior and a `category` column. On a
+  table of pairs it also has one self row for each frame and focal individual (`id2` and
+  `perspective` of `-1`) with the mean of the individual's self behaviors over its pair
+  rows. A row's other behaviors are NaN. `evaluate-labels` with `perspective` unset
+  refuses such a table, and a head selector picks the rows to read.
+- Its `cv_folds.parquet` lists `group`, `sequence`, `fold`, `category`, `n_rows` and,
+  for each behavior, `positive_<name>` and `scored_<name>`. The same train entries,
+  `cv_seed` and `cv_group_by` give each entry the fold that `sequence-classifier` and
+  `xgboost` give it. The model file is `multi_head_classifier_model.joblib`.
+- `head` and `head_category` are new fields of `tune-threshold` and
+  `probability-ensemble`. `head` reads one behavior's `prob_<head>` column as a binary
+  problem (`default_class` 0), `head_category` limits the step to one category's rows
+  (in `tune-threshold`, by the input's fold table), and a `decision_threshold` naming a
+  `tune-threshold` step is refused when that step tuned another `head` or
+  `head_category`. `smooth-probabilities` refuses thresholds tuned on a head. Both steps
+  declare `requires` for `prob_<head>` and, under `head_category`, `category`, and keep
+  `category` from their input.
+- `probability-ensemble` gains `blend`, `classes` by default. `blend: "behaviors"`
+  blends multi-head runs, or blends of them, behavior by behavior, and omits
+  `predicted_label`. `default_class` is optional in the step's JSON schema and still
+  required under `blend: "classes"`, which refuses a missing one when params are built.
+  Under `head` or `blend: "behaviors"` the step refuses members that differ on having a
+  `category` column. It also refuses fold tables that disagree on it. `predicted_label`
+  moves from the columns the step always adds to the columns it adds under
+  `blend: "classes"`, the default. A recipe without `blend` still has it.
+- `Conditional` of `Provides` gains `when_equals`, the value its `when_param` must equal
+  instead of being set, and a `when_equals` without a `when_param` is refused. The
+  editor's `ConditionalColumns` and `ColumnProvider` gain `when_equals` beside
+  `when_param`, an additive field, and the provider phrase reads "blend is classes".
+  `provides_json` writes it only when set, and a stored `provides` reads as before.
+- `train_network` takes `targets` in place of `classes`, and `loss` (a function of the
+  logits and the targets) and `categories` in place of `weights` and `label_smoothing`.
+  `assemble_network` gains `activation`, `n_categories` and `category_embedding`, and
+  `predict_probabilities` gains `activation` and `category`. `sequence-classifier`
+  trains and predicts with the same bytes as before.
+- Python API: `mosaic.behavior.feature_library.multi_head_classifier`
+  (`MultiHeadClassifier`, `MultiHeadClassifierBundle`, `MultiHeadClassifierModel`,
+  `MultiHeadClassifierModelArtifact`), `sequence_series` (`reference_in`,
+  `templates_train_entries`, `collect_runs`, `predict_series`, `rebuild_network`),
+  `sequence_training.cross_entropy_loss` and `masked_bce_loss`, and in
+  `classifier_common` the `CATEGORY_COLUMN` and `HEAD_CLASSES` constants,
+  `refuse_head_selection`, `refuse_behavior_columns`, `fold_table_categories`,
+  `head_rows`, `head_probabilities` and `member_column_sets`.
+  `mosaic.core.pipeline.column_contract.condition_holds` tests a `ParamIs` condition
+  against a step's values. The `sequence_classifier` parameter descriptions and
+  `MIN_STD` are public names the new feature shares.
+
 ## Unreleased: multi_label_v1 labels and behavior on a labels source
 
 No identifier moves. A labels source or a step reference with `behavior` unset, and a

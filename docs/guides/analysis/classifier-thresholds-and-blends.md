@@ -51,6 +51,65 @@ classifier fitted with `cv_folds`, against the labels, and saves it for a step t
   the same run, which applies the stored cuts to the new entries. Ask the first request
   over a scope that holds the classifier's training entries.
 
+## Select one behavior of a multi-head classifier
+
+[`multi-head-classifier`](classifier-sequence-networks.md#train-one-network-for-several-behaviors)
+writes a `prob_<behavior>` column for each behavior. `head` on `tune-threshold` and
+`probability-ensemble` names one behavior and reads its column as a binary problem:
+`prob_<head>` is the probability of class 1, `1 - prob_<head>` that of class 0, and
+`default_class` is 0 (another value is refused). `head_category` limits the step to one
+category of the classifier, and is refused without `head`. An input without
+`prob_<head>` is refused. So is an input of behavior columns when `head` is unset, with
+a message that names `head`.
+
+- **A row belongs to a head when its `prob_<head>` is not NaN.** The pair rows of a self
+  behavior, the self rows of a pair behavior and the rows of a category that does not
+  score the behavior are not rows of the head, and the step drops them before it reads
+  labels. The output has `prob_0`, `prob_1` and `predicted_label` on the rows of the
+  head, and the input's `category`.
+- **`head_category` keeps the rows of one category.** In `probability-ensemble` the
+  step keeps the rows whose `category` is `head_category`. In `tune-threshold` the
+  input's `cv_folds.parquet` gives each entry's category, and an entry of another
+  category is skipped whole: its rows and label file are not read, and none of its
+  labeled rows counts as unpredicted. `tune-threshold` refuses a fold table without a
+  `category` column, another classifier's for example, and a category that differs
+  between an entry's rows and the fold table.
+- **Under `unpredicted: "miss"` a labeled row of the head without a prediction row is
+  a miss**, as for any classifier. An entry of the selected category without rows
+  counts every labeled row of the head.
+- **Thresholds tuned on one head apply to that head.** A `decision_threshold` naming a
+  `tune-threshold` step is refused when the step tuned another `head` or
+  `head_category` than the step that applies it, and the message names both.
+  `smooth-probabilities` has neither param and refuses thresholds tuned on a head.
+
+The four steps of a head are the classifier, the tuning, the step that applies the cut
+and the score.
+
+```json
+{"id": "tune_attack", "type": "feature", "feature": "tune-threshold",
+ "inputs": [{"step": "classifier"}],
+ "params": {"head": "attack", "head_category": "lab-a", "default_class": 0,
+            "labels": {"step": "labels", "behavior": "attack"},
+            "metric": "pooled_f1", "classes": [1], "unpredicted": "miss"}},
+{"id": "apply_attack", "type": "feature", "feature": "probability-ensemble",
+ "inputs": [{"step": "classifier"}],
+ "params": {"head": "attack", "head_category": "lab-a", "default_class": 0,
+            "decision_threshold": {"step": "tune_attack"}}},
+{"id": "evaluate_attack", "type": "feature", "feature": "evaluate-labels",
+ "inputs": [{"step": "apply_attack"}],
+ "params": {"labels": {"step": "labels", "behavior": "attack"}, "classes": [1],
+            "perspective": "pooled", "unpredicted": "miss"}}
+```
+
+Tune on the training groups, apply and score on the test groups of the category, as in
+[Choose decision thresholds out of fold](#choose-decision-thresholds-out-of-fold). Score
+a pair behavior with `perspective: "pooled"` or an integer, and a self behavior with
+`perspective` unset: its rows all have a perspective of `-1`, and an integer drops every
+self row. A self behavior is tuned with `perspective` unset too. A recipe whose input
+lacks `prob_<head>`, or lacks `category` under `head_category`, is refused before it
+runs, because the steps declare the columns they read. The behavior must be the
+`behavior` of every `labels` that the head's steps read.
+
 ## Smooth probabilities and merge short bouts
 
 A frame-by-frame classifier flickers inside a bout. `smooth-probabilities` takes one
@@ -228,3 +287,41 @@ name the entries that the blend's weights were chosen on.
   over the test groups. It reports their union, with the pooled counts of a single run
   over all of them. An entry that two inputs hold is refused, because it would count
   twice, and the plan refuses it first.
+
+## Blend multi-head classifiers behavior by behavior
+
+`blend` on `probability-ensemble` is `classes` by default: the members' integer-class
+`prob_<class>` columns are blended into one prediction, as above. `blend: "behaviors"`
+blends `multi-head-classifier` runs, or blends of them, behavior by behavior. A seed
+average of one multi-head model is the usual example:
+
+```json
+{"id": "seeds", "type": "feature", "feature": "probability-ensemble",
+ "inputs": [{"step": "classifier_1"}, {"step": "classifier_2"}],
+ "params": {"blend": "behaviors"}}
+```
+
+`tune-threshold`, a head-selected `probability-ensemble` and `evaluate-labels` read
+`seeds` as they read one multi-head run, selecting a behavior with `head` and
+`head_category`.
+
+- **Each `prob_<behavior>` column is the weighted mean of the members' columns.**
+  `weights` is `uniform` or a list, and a member of weight 0 is left out. A NaN in a
+  member gives NaN, and the pair rows of a self behavior stay empty. The behaviors are
+  not normalized against each other, because each is an independent binary problem. The
+  output has the identity columns, one `prob_<behavior>` per behavior in the first
+  member's order and the members' `category`, and omits `predicted_label`.
+- **The members must agree.** Every member has the same behaviors, and a member with
+  integer-class columns is refused under `behaviors`, as one with behavior columns is
+  under `classes`. Either every member has a `category` column or none does, and the
+  members' values must match on every row. When every member's `cv_folds.parquet` has a
+  `category` column and they agree, the blend's has it too, and `head_category`
+  downstream reads it.
+- **`head`, `weights: "fit"`, `decision_threshold` and `default_class` each read one
+  head.** They go with `blend: "classes"` and are refused under `behaviors`. Choose a
+  behavior's cut in a `tune-threshold` step on the blend, and apply it with a
+  head-selected `probability-ensemble` over the blend.
+- **`default_class` is optional in the step's JSON schema and required under `blend:
+  "classes"`.** Because the schema cannot say that a field depends on another's value,
+  it does not mark `default_class` required. A `classes` blend (the default) without one
+  is refused when its params are built, as before.

@@ -914,6 +914,15 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   the members' fold table when they all have the same one, so an average of
   cross-validated runs can be a member of a blend. A list or `uniform` weights fit nothing,
   so those members need no fold table, and mixed members are averaged without one.
+  `multi-head-classifier` (`[deep-learning]`, GPU worker) trains one network for
+  behaviors that overlap on `multi_label_v1` labels, with a `category` per entry (from
+  the group prefix, a column or none) and `heads` per category or shared. It writes a
+  `prob_<behavior>` column per behavior, a `category` column and, on pairs, self rows
+  (`id2` and `perspective` of `-1`). Its `head` is the network. To tune, apply or score
+  one behavior, set `head` (the behavior) and `head_category` on `tune-threshold` and on
+  a one-member `probability-ensemble`, with `default_class` 0, then `evaluate-labels`
+  with `classes: [1]`. `blend: "behaviors"` on `probability-ensemble` averages
+  multi-head runs behavior by behavior, such as seeds.
 - `feral` trains a video classifier from a `templates` run and a `labels` kind, not
   from paths, and reads its videos from its input step
   (https://ecodylicscience.github.io/mosaic/guides/analysis/classifier-feral/).
