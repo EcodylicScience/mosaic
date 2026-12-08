@@ -262,13 +262,12 @@ CvSeed = Annotated[int, Declared(CV_SEED_DESCRIPTION)]
 
 CV_UNIT_DESCRIPTION: Final = (
     "What cross-validation holds out. sequence holds out whole training "
-    "sequences, so a fold's models never see a held-out sequence. block cuts "
-    "each labeled sequence into cv_blocks_per_sequence contiguous blocks of "
-    "frames, deals the blocks into the folds, and holds one block out at a "
-    "time, so that a dataset with one training sequence still has a "
-    "cross-validated score. A block's frames are not independent of the "
-    "frames beside it, so block is optimistic where sequences are the unit "
-    "you generalize over; use cv_gap_frames to drop the frames around a "
+    "sequences. block cuts each labeled sequence into cv_blocks_per_sequence "
+    "contiguous blocks of frames, deals the blocks into the folds, and holds "
+    "one block out at a time, so that a dataset with one training sequence "
+    "still has a cross-validated score. A block's frames are not independent "
+    "of the frames beside it, so block is optimistic where sequences are the "
+    "unit you generalize over; use cv_gap_frames to drop the frames around a "
     "held-out block from training. Only with cv_folds."
 )
 
@@ -279,8 +278,7 @@ CV_BLOCKS_PER_SEQUENCE_DESCRIPTION: Final = (
     "at most one frame. Unset, the number of cv_folds, so that a single "
     "training sequence has one block per fold. The blocks of all the sequences "
     "are dealt into the folds together, so with several sequences a fold holds "
-    "a near-equal count of blocks, not one block of each sequence. Only with "
-    "cv_unit block."
+    "a near-equal count of blocks, not one block of each sequence."
 )
 
 CV_GAP_FRAMES_DESCRIPTION: Final = (
@@ -289,7 +287,7 @@ CV_GAP_FRAMES_DESCRIPTION: Final = (
     "network receptive field reaching across the block's edge does not carry its "
     "labels into training. The model of a fold trains on no frame of its "
     "held-out blocks or of this margin, and scores only what lies inside its "
-    "own blocks. Only with cv_unit block."
+    "own blocks."
 )
 
 CvUnit = Annotated[Literal["sequence", "block"], Declared(CV_UNIT_DESCRIPTION)]
@@ -312,12 +310,10 @@ CV_GROUP_BY_DESCRIPTION: Final = (
     "key or a list of them. Entries that share a key fall into one fold, and so "
     "do entries linked through a chain of shared keys among the training "
     "entries. A training entry the mapping does not list is a tie by itself, "
-    "and an entry outside the training set may be listed and is ignored, with a "
-    "warning counting such entries. The per-entry animal and session metadata "
-    "lives in the sequence tags of mosaic-api, and this mapping passes it to the "
-    "folds. Each tie goes whole to the fold with the fewest entries so far, the "
-    "largest first, so folds may differ in size by more than one entry, and "
-    "cv_folds may be at most the number of ties. Only with cv_folds and cv_unit "
+    "and an entry outside the training set is ignored with a warning. Each tie "
+    "goes whole to the fold with the fewest entries so far, the largest first, "
+    "so folds may differ in size by more than one entry, and cv_folds may be at "
+    "most the number of ties. Only with cv_folds and cv_unit "
     "sequence."
 )
 
