@@ -40,7 +40,9 @@ __all__ = [
     "class_weights",
     "cross_entropy_loss",
     "deterministic_torch",
+    "exceeds_cudnn_rnn_limit",
     "fit_peak_bytes",
+    "holds_recurrent_module",
     "masked_bce_loss",
     "network_state",
     "predict_probabilities",
@@ -57,6 +59,9 @@ CUBLAS_WORKSPACE: Final = ":4096:8"
 
 CHECK_EVERY: Final = 50
 """Steps between two looks at the cancel token."""
+
+_CUDNN_RNN_MAX_STEPS: Final = 65_535
+"""The longest sequence that cuDNN's recurrent kernels take in one pass."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -598,6 +603,24 @@ def network_state(network: nn.Module) -> dict[str, npt.NDArray[np.float32]]:
     }
 
 
+def holds_recurrent_module(network: nn.Module) -> bool:
+    """Return whether *network* holds a recurrent layer, such as a GRU or an LSTM."""
+    from torch.nn import RNNBase
+
+    return any(isinstance(module, RNNBase) for module in network.modules())
+
+
+def exceeds_cudnn_rnn_limit(device: str, n_frames: int, *, recurrent: bool) -> bool:
+    """Return whether a pass is beyond what cuDNN's recurrent kernels take.
+
+    Args:
+        device: Where the pass runs.
+        n_frames: The frames of the stretch.
+        recurrent: Whether the network holds a recurrent layer.
+    """
+    return recurrent and device.startswith("cuda") and n_frames > _CUDNN_RNN_MAX_STEPS
+
+
 def predict_probabilities(
     network: nn.Module,
     frames: npt.NDArray[np.float32],
@@ -607,6 +630,11 @@ def predict_probabilities(
     category: int | None = None,
 ) -> npt.NDArray[np.float64]:
     """Return the probabilities of every frame of one stretch, from one pass.
+
+    A stretch longer than 65,535 frames of a recurrent network runs without cuDNN on
+    CUDA, because cuDNN's recurrent kernels refuse a longer sequence. The setting is
+    restored when the pass ends. A shorter stretch, and a network without a recurrent
+    layer, are unchanged.
 
     Args:
         network: A module in evaluation mode, on *device*.
@@ -619,7 +647,15 @@ def predict_probabilities(
     """
     import torch
 
-    with torch.no_grad():
+    without_cudnn = exceeds_cudnn_rnn_limit(
+        device, len(frames), recurrent=holds_recurrent_module(network)
+    )
+    cudnn = (
+        torch.backends.cudnn.flags(enabled=False)
+        if without_cudnn
+        else contextlib.nullcontext()
+    )
+    with torch.no_grad(), cudnn:
         batch = torch.as_tensor(frames).to(device)[None]
         if category is None:
             logits = network(batch)

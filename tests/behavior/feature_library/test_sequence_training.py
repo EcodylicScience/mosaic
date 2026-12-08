@@ -19,6 +19,8 @@ import numpy as np
 import pytest
 
 from mosaic.behavior.feature_library.sequence_heads import (
+    GruConfig,
+    HeadConfig,
     MlpConfig,
     TcnConfig,
     assemble_network,
@@ -34,7 +36,9 @@ from mosaic.behavior.feature_library.sequence_training import (
     TrainingRun,
     backpropagate,
     cross_entropy_loss,
+    exceeds_cudnn_rnn_limit,
     fit_peak_bytes,
+    holds_recurrent_module,
     masked_bce_loss,
     predict_probabilities,
     run_statistics,
@@ -605,3 +609,170 @@ def test_softmax_is_the_default_activation() -> None:
     probabilities = predict_probabilities(network, frames, device="cpu")
 
     np.testing.assert_allclose(probabilities.sum(axis=1), 1.0)
+
+
+# --- stretches longer than cuDNN's RNN limit ------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("device", "n_frames", "recurrent", "expected"),
+    [
+        ("cuda", 65_535, True, False),
+        ("cuda", 65_536, True, True),
+        ("cuda:1", 65_536, True, True),
+        ("cuda", 594_030, True, True),
+        ("cuda", 100, True, False),
+        ("cpu", 65_536, True, False),
+        ("cpu", 594_030, True, False),
+        ("cuda", 65_536, False, False),
+        ("cuda", 594_030, False, False),
+    ],
+)
+def test_only_a_recurrent_cuda_stretch_over_the_rnn_limit_runs_without_cudnn(
+    device: str, n_frames: int, recurrent: bool, expected: bool
+) -> None:
+    assert exceeds_cudnn_rnn_limit(device, n_frames, recurrent=recurrent) is expected
+
+
+@pytest.mark.parametrize(
+    ("head", "config", "expected"),
+    [
+        ("gru", GruConfig(hidden=8, layers=1, dropout=0.0), True),
+        ("mlp", MlpConfig(hidden=8, layers=1, dropout=0.0), False),
+        ("tcn", TcnConfig(hidden=8, blocks=2, dropout=0.0), False),
+    ],
+)
+def test_a_network_is_recurrent_where_it_holds_an_rnn_module(
+    head: str, config: HeadConfig, expected: bool
+) -> None:
+    _ = pytest.importorskip("torch")
+    network = assemble_network(
+        head,
+        config,
+        input_dropout=0.0,
+        n_features=N_FEATURES,
+        n_classes=N_OUTPUTS,
+    )
+
+    assert holds_recurrent_module(network) is expected
+
+
+def _long_if_recurrent(device: str, n_frames: int, *, recurrent: bool) -> bool:
+    """Stand in for ``exceeds_cudnn_rnn_limit``: any stretch of a recurrent network is long."""
+    _ = (device, n_frames)
+    return recurrent
+
+
+def _cudnn_recorder(*, recurrent: bool) -> tuple[nn.Module, list[bool]]:
+    """Return a network that records ``torch.backends.cudnn.enabled`` on each pass."""
+    import torch
+    import torch.nn as nn
+
+    seen: list[bool] = []
+
+    class Recorder(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.rnn = nn.GRU(N_FEATURES, N_OUTPUTS, batch_first=True)
+
+        def forward(self, x: Tensor) -> Tensor:
+            seen.append(torch.backends.cudnn.enabled)
+            out: Tensor = self.rnn(x)[0]
+            return out
+
+    class Plain(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.linear = nn.Linear(N_FEATURES, N_OUTPUTS)
+
+        def forward(self, x: Tensor) -> Tensor:
+            seen.append(torch.backends.cudnn.enabled)
+            out: Tensor = self.linear(x)
+            return out
+
+    return (Recorder() if recurrent else Plain()), seen
+
+
+def test_cudnn_stays_on_for_a_long_stretch_of_a_network_without_an_rnn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    torch = pytest.importorskip("torch")
+    monkeypatch.setattr(
+        sequence_training, "exceeds_cudnn_rnn_limit", _long_if_recurrent
+    )
+    network, seen = _cudnn_recorder(recurrent=False)
+    frames = np.zeros((9, N_FEATURES), dtype=np.float32)
+    before = torch.backends.cudnn.enabled
+
+    _ = predict_probabilities(network, frames, device="cpu")
+
+    assert seen == [True]
+    assert torch.backends.cudnn.enabled is before
+
+
+def test_cudnn_is_off_during_the_pass_of_a_long_stretch_of_an_rnn_and_restored_after(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    torch = pytest.importorskip("torch")
+    monkeypatch.setattr(
+        sequence_training, "exceeds_cudnn_rnn_limit", _long_if_recurrent
+    )
+    network, seen = _cudnn_recorder(recurrent=True)
+    frames = np.zeros((9, N_FEATURES), dtype=np.float32)
+    before = torch.backends.cudnn.enabled
+
+    _ = predict_probabilities(network, frames, device="cpu")
+
+    assert seen == [False]
+    assert torch.backends.cudnn.enabled is before
+
+
+def test_cudnn_is_restored_when_the_pass_of_a_long_stretch_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    torch = pytest.importorskip("torch")
+    import torch.nn as nn
+
+    monkeypatch.setattr(
+        sequence_training, "exceeds_cudnn_rnn_limit", _long_if_recurrent
+    )
+
+    class Failing(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.rnn = nn.GRU(N_FEATURES, N_OUTPUTS, batch_first=True)
+
+        def forward(self, x: Tensor) -> Tensor:
+            raise RuntimeError("the pass failed")
+
+    before = torch.backends.cudnn.enabled
+
+    with pytest.raises(RuntimeError, match="the pass failed"):
+        _ = predict_probabilities(
+            Failing(), np.zeros((9, N_FEATURES), dtype=np.float32), device="cpu"
+        )
+
+    assert torch.backends.cudnn.enabled is before
+
+
+def test_a_gru_takes_a_stretch_one_frame_over_the_rnn_limit_on_cuda() -> None:
+    torch = pytest.importorskip("torch")
+    if not torch.cuda.is_available():
+        pytest.skip("needs a CUDA device")
+    seed_torch(1, device="cuda")
+    network = assemble_network(
+        "gru",
+        GruConfig(hidden=16, layers=1, dropout=0.0),
+        input_dropout=0.0,
+        n_features=N_FEATURES,
+        n_classes=N_OUTPUTS,
+    ).eval()
+    frames = (
+        np.random.default_rng(0).normal(size=(65_536, N_FEATURES)).astype(np.float32)
+    )
+
+    on_cuda = predict_probabilities(network.to("cuda"), frames, device="cuda")
+    on_cpu = predict_probabilities(network.to("cpu"), frames, device="cpu")
+
+    assert on_cuda.shape == (65_536, N_OUTPUTS)
+    np.testing.assert_allclose(on_cuda, on_cpu, rtol=1e-3, atol=1e-4)

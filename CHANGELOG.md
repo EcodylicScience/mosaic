@@ -61,6 +61,10 @@ did, and every existing run id, feature version and golden keeps its value.
   the device. The memory check before a fit counts the matrix, the targets and the
   statistics of the longest run that the fit adds to the runs it holds. The networks,
   run ids and models of `sequence-classifier` are unchanged.
+- Fixed: applying `sequence-classifier` or `multi-head-classifier` with a `gru` head on
+  a GPU no longer fails on a stretch longer than 65,535 frames. Such a stretch runs
+  without cuDNN, which does not take a longer sequence in its recurrent kernels. A
+  shorter stretch and the other heads are unchanged.
 - Python API: `mosaic.behavior.feature_library.multi_head_classifier`
   (`MultiHeadClassifier`, `MultiHeadClassifierBundle`, `MultiHeadClassifierModel`,
   `MultiHeadClassifierModelArtifact`), `sequence_series` (`reference_in`,
