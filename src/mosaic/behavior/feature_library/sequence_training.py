@@ -37,7 +37,9 @@ __all__ = [
     "TrainingRun",
     "apply_device_for",
     "class_weights",
+    "cross_entropy_loss",
     "deterministic_torch",
+    "masked_bce_loss",
     "network_state",
     "predict_probabilities",
     "seed_torch",
@@ -54,13 +56,14 @@ CHECK_EVERY: Final = 50
 
 
 @dataclass(frozen=True, slots=True)
-class TrainingRun:
+class TrainingRun[T: np.generic]:
     """A stretch of consecutive labeled frames of one series.
 
     Attributes:
         entry: The ``(group, sequence)`` it comes from.
         x: The frames, one row each, as they are in the table.
-        y: The class index of each frame, in the order of the model's classes.
+        y: The target of each frame: its class index in the order of the model's
+            classes, or one target per output.
         first_frame: The ``frame`` of its first row, which the rows then follow
             one by one. Set only where a fit cuts runs by frame, for
             cross-validation by block.
@@ -68,7 +71,7 @@ class TrainingRun:
 
     entry: tuple[str, str]
     x: npt.NDArray[np.float32]
-    y: npt.NDArray[np.intp]
+    y: npt.NDArray[T]
     first_frame: int | None = None
 
 
@@ -273,7 +276,9 @@ def advance(optimizer: _Optimizer) -> None:
 class StagedNetwork(Protocol):
     """A network that returns the logits of each of its stages, the last one predicting."""
 
-    def stage_logits(self, x: Tensor) -> list[Tensor]: ...
+    def stage_logits(
+        self, x: Tensor, category: Tensor | None = None
+    ) -> list[Tensor]: ...
 
 
 def seed_torch(seed: int, *, device: str) -> None:
@@ -285,12 +290,79 @@ def seed_torch(seed: int, *, device: str) -> None:
         torch.cuda.manual_seed_all(seed)
 
 
+def cross_entropy_loss(
+    weights: npt.NDArray[np.float64], label_smoothing: float
+) -> Callable[[Tensor, Tensor], Tensor]:
+    """Return the loss of a network of one class per frame: weighted cross-entropy.
+
+    The loss reads the logits of one stage ``(B, T, C)`` and the class index of each
+    frame ``(B, T)``, and returns the mean over the frames, each weighted by the
+    weight of its class and smoothed by *label_smoothing*.
+
+    Args:
+        weights: The weight of each class in the loss.
+        label_smoothing: The share of each target spread evenly over the classes.
+    """
+    import torch
+    import torch.nn.functional as functional
+
+    on_device: dict[torch.device, Tensor] = {}
+
+    def loss(logits: Tensor, target: Tensor) -> Tensor:
+        if logits.device not in on_device:
+            on_device[logits.device] = torch.as_tensor(weights.astype(np.float32)).to(
+                logits.device
+            )
+        n_classes = logits.shape[-1]
+        return functional.cross_entropy(
+            logits.reshape(-1, n_classes),
+            target.reshape(-1),
+            weight=on_device[logits.device],
+            label_smoothing=label_smoothing,
+        )
+
+    return loss
+
+
+def masked_bce_loss(
+    pos_weight: npt.NDArray[np.float32],
+) -> Callable[[Tensor, Tensor], Tensor]:
+    """Return the loss of a network of one sigmoid per output: binary cross-entropy.
+
+    The loss reads the logits of one stage ``(B, T, O)`` and the targets ``(B, T, O)``
+    of ``1``, ``0`` and ``-1`` for a cell no label scores. It counts the cells of
+    ``0`` or ``1`` and returns their mean, so an unscored cell moves no weight. A
+    batch without such a cell gives ``0``.
+
+    Args:
+        pos_weight: The weight of a positive cell of each output, ``(O,)``.
+    """
+    import torch
+    import torch.nn.functional as functional
+
+    on_device: dict[torch.device, Tensor] = {}
+
+    def loss(logits: Tensor, target: Tensor) -> Tensor:
+        if logits.device not in on_device:
+            on_device[logits.device] = torch.as_tensor(pos_weight).to(logits.device)
+        scored = (target == 0) | (target == 1)
+        cells = functional.binary_cross_entropy_with_logits(
+            logits,
+            target.clamp(min=0).to(logits.dtype),
+            pos_weight=on_device[logits.device],
+            reduction="none",
+        )
+        return (cells * scored).sum() / scored.sum().clamp(min=1)
+
+    return loss
+
+
 def train_network(
     network: nn.Module,
     frames: npt.NDArray[np.float32],
-    classes: npt.NDArray[np.intp],
+    targets: npt.NDArray[np.intp] | npt.NDArray[np.int8],
     sampler: Sampler,
-    weights: npt.NDArray[np.float64],
+    loss: Callable[[Tensor, Tensor], Tensor],
     *,
     steps: int,
     learning_rate: float,
@@ -300,24 +372,27 @@ def train_network(
     seed: int,
     device: str,
     check: Callable[[], None],
-    label_smoothing: float = 0.0,
+    categories: npt.NDArray[np.intp] | None = None,
 ) -> None:
     """Train *network* in place on random crops of *frames*.
 
-    The loop is AdamW under a one-cycle schedule, cross-entropy weighted by
-    *weights* and smoothed by *label_smoothing*, gradients clipped to
-    *grad_clip*, and the weights of the last step kept. Each stage of the network
-    has a loss of its own, and the loop trains on their mean. The generator of
-    the batches is seeded with *seed*. Torch's generator is seeded by the caller
-    before it builds the network, so that the initial weights and the dropout draw
-    from one stream, in that order.
+    The loop is AdamW under a one-cycle schedule, *loss* of each stage's logits and
+    the target crop, gradients clipped to *grad_clip*, and the weights of the last
+    step kept. Each stage of the network has a loss of its own, and the loop trains
+    on their mean. The generator of the batches is seeded with *seed*. Torch's
+    generator is seeded by the caller before it builds the network, so that the
+    initial weights and the dropout draw from one stream, in that order.
 
     Args:
         network: The module, still in its initial state, on the CPU.
         frames: The standardized frames of all runs, laid end to end.
-        classes: The class index of each frame.
+        targets: One class index per frame (``intp``, ``(n_frames,)``), or one
+            target per frame and output (``int8``, ``(n_frames, n_outputs)``, with
+            1, 0 and -1 for a cell no label scores). A crop of targets is cut as
+            the crop of frames is.
         sampler: Where the runs are, and how a batch is cut.
-        weights: The weight of each class in the loss.
+        loss: Maps the logits of one stage and the target crop to a scalar tensor.
+            :func:`cross_entropy_loss` and :func:`masked_bce_loss` build one.
         steps: Optimizer steps.
         learning_rate: The peak of the schedule.
         weight_decay: The optimizer's weight decay.
@@ -326,13 +401,15 @@ def train_network(
         seed: Seeds the batches.
         device: Where to train.
         check: Called every :data:`CHECK_EVERY` steps, and raises to stop.
-        label_smoothing: The share of each target spread evenly over the classes.
+        categories: The category index of each frame, or ``None`` for a network
+            without categories. A crop lies in one run, and a run in one entry, so
+            a crop trains under the category of its first frame. It adds no random
+            draw.
 
     Raises:
         TypeError: *network* has no ``stage_logits``.
     """
     import torch
-    import torch.nn.functional as functional
 
     if not isinstance(network, StagedNetwork):
         msg = (
@@ -348,30 +425,32 @@ def train_network(
     schedule = torch.optim.lr_scheduler.OneCycleLR(
         optimizer, max_lr=learning_rate, total_steps=steps, pct_start=pct_start
     )
-    class_weight = torch.as_tensor(weights.astype(np.float32)).to(device)
     frame_tensor = torch.as_tensor(frames).to(device)
-    class_tensor = torch.as_tensor(classes.astype(np.int64)).to(device)
+    target_tensor = torch.as_tensor(
+        targets if targets.dtype == np.int8 else targets.astype(np.int64)
+    ).to(device)
+    category_tensor = (
+        None
+        if categories is None
+        else torch.as_tensor(categories.astype(np.int64)).to(device)
+    )
     probabilities = sampler.probabilities()
-    n_classes = int(class_weight.shape[0])
     network.train()
     for step in range(steps):
         if step % CHECK_EVERY == 0:
             check()
         starts, length = sampler.draw(rng, probabilities)
         batch = torch.stack([frame_tensor[s : s + length] for s in starts.tolist()])
-        target = torch.stack([class_tensor[s : s + length] for s in starts.tolist()])
-        losses = [
-            functional.cross_entropy(
-                logits.reshape(-1, n_classes),
-                target.reshape(-1),
-                weight=class_weight,
-                label_smoothing=label_smoothing,
-            )
-            for logits in network.stage_logits(batch)
-        ]
-        loss = losses[0] if len(losses) == 1 else torch.stack(losses).mean()
+        target = torch.stack([target_tensor[s : s + length] for s in starts.tolist()])
+        if category_tensor is None:
+            stages = network.stage_logits(batch)
+        else:
+            category = torch.stack([category_tensor[s] for s in starts.tolist()])
+            stages = network.stage_logits(batch, category)
+        losses = [loss(logits, target) for logits in stages]
+        total = losses[0] if len(losses) == 1 else torch.stack(losses).mean()
         optimizer.zero_grad(set_to_none=True)
-        backpropagate(loss)
+        backpropagate(total)
         _ = torch.nn.utils.clip_grad_norm_(network.parameters(), grad_clip)
         advance(optimizer)
         schedule.step()
@@ -390,17 +469,30 @@ def predict_probabilities(
     frames: npt.NDArray[np.float32],
     *,
     device: str,
+    activation: Literal["softmax", "sigmoid"] = "softmax",
+    category: int | None = None,
 ) -> npt.NDArray[np.float64]:
-    """Return the class probabilities of every frame of one stretch, from one pass.
+    """Return the probabilities of every frame of one stretch, from one pass.
 
     Args:
         network: A module in evaluation mode, on *device*.
         frames: One row per frame, standardized, of consecutive frames.
         device: Where *network* is.
+        activation: ``softmax`` for the probability of each class, or ``sigmoid``
+            for that of each output.
+        category: The category of the stretch's entry, or ``None`` for a network
+            without categories.
     """
     import torch
 
     with torch.no_grad():
-        logits = network(torch.as_tensor(frames).to(device)[None])
-        probabilities = torch.softmax(logits[0], dim=-1)
+        batch = torch.as_tensor(frames).to(device)[None]
+        if category is None:
+            logits = network(batch)
+        else:
+            logits = network(batch, torch.tensor([category], device=device))
+        if activation == "sigmoid":
+            probabilities = torch.sigmoid(logits[0])
+        else:
+            probabilities = torch.softmax(logits[0], dim=-1)
     return probabilities.cpu().numpy().astype(np.float64)

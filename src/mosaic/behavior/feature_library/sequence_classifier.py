@@ -86,7 +86,6 @@ from pydantic import (
 
 from mosaic.core.pipeline.feature_levels import RelatesLevel
 from mosaic.core.entry import Entry
-from mosaic.core.helpers import UNLABELED
 from mosaic.core.json_value import JsonValue
 from mosaic.core.params import HASH_EXCLUDE, Declared
 from mosaic.core.spaces import TRACK_SPACES, TrackSpace
@@ -95,7 +94,6 @@ from mosaic.core.pipeline.inventory.params import (
     RunKey,
     RunParams,
     features_roots,
-    named_references,
     read_run_params,
     run_key_of,
     upstream_runs,
@@ -125,12 +123,10 @@ from mosaic.core.pipeline.types import (
 from mosaic.core.pipeline.feature_levels import EmitsLevel
 from mosaic.core.pipeline.storage_names import feature_slug_of
 from mosaic.core.pipeline.writers import write_parquet_atomic
-from mosaic.core.track_quality import consecutive_runs
 from mosaic.optional_dependency import OptionalModule, Prerequisite
 
 from .classifier_common import (
     FOLD_TABLE_FILE,
-    FIT_SCOPE_REMEDY,
     DEFAULT_CLASS_DESCRIPTION,
     CvBlocksPerSequence,
     CvContinuousGroups,
@@ -151,8 +147,6 @@ from .classifier_common import (
     cv_record,
     deal_runs,
     drop_unused_cv_settings,
-    note_labeled_range,
-    refuse_entries_outside_scope,
     scoring_folds,
     standardize,
     stored_folds,
@@ -160,10 +154,6 @@ from .classifier_common import (
 from .helpers import (
     check_memory_headroom,
     ensure_columns,
-    entry_identity,
-    feature_columns,
-    iter_series,
-    iter_series_positions,
     refuse_repeated_series_rows,
     entries_of_templates,
     write_bundle,
@@ -177,11 +167,19 @@ from .sequence_heads import (
     head_source_digest,
     network_reach,
 )
+from .sequence_series import (
+    collect_runs,
+    predict_series,
+    rebuild_network,
+    reference_in,
+    templates_train_entries,
+)
 from .sequence_training import (
     Sampler,
     TrainingRun,
     apply_device_for,
     class_weights,
+    cross_entropy_loss,
     deterministic_torch,
     network_state,
     predict_probabilities,
@@ -231,7 +229,9 @@ def fit_environment(torch_version: str, device: str) -> dict[str, str]:
     }
 
 
-def _training_runs(pieces: list[tuple[TrainingRun, int, int]]) -> list[TrainingRun]:
+def _training_runs(
+    pieces: list[tuple[TrainingRun[np.intp], int, int]],
+) -> list[TrainingRun[np.intp]]:
     """Return the pieces of runs that a fold's model trains on as runs of their own."""
     return [
         run
@@ -261,34 +261,6 @@ def _head_options_of(bundle: SequenceClassifierBundle) -> dict[str, object]:
 
 
 # --- Warm-start lineage ---
-
-
-def _reference_in(params: RunParams, field: str) -> RunKey | None:
-    """Return the run that the params field *field* of a run names, if it names one."""
-    pairs, _ = named_references({field: params.params.get(field)})
-    return next(iter(pairs), None)
-
-
-def _templates_train_entries(
-    roots: DatasetRoots, params: RunParams
-) -> list[tuple[str, str]] | str:
-    """Return the train entries of the templates run that a run of *params* fitted on.
-
-    Returns:
-        The entries, or why they are unknown.
-    """
-    templates = _reference_in(params, "templates")
-    if templates is None:
-        return "its params.json names no templates run"
-    entries = entries_of_templates(
-        feature_run_root(roots, *templates) / "templates.parquet", "train"
-    )
-    if entries is None:
-        return (
-            f"its templates run {templates[0]}/{templates[1]} has no "
-            "template_provenance.parquet"
-        )
-    return entries
 
 
 def _lineage_train_entries(
@@ -322,7 +294,7 @@ def _lineage_train_entries(
         if read.params is None:
             found: list[tuple[str, str]] | str = read.finding
         else:
-            found = _templates_train_entries(roots, read.params)
+            found = templates_train_entries(roots, read.params)
         if isinstance(found, str):
             msg = (
                 f"[{feature}] the init_from chain holds the run {link[0]}/{link[1]}, "
@@ -332,13 +304,13 @@ def _lineage_train_entries(
             raise ValueError(msg)
         seen.update(found)
         assert read.params is not None
-        link = _reference_in(read.params, "init_from")
+        link = reference_in(read.params, "init_from")
     for run, params in upstream_runs(roots, chain, cache):
         if run in chain or params is None:
             continue
         if feature_slug_of(run[0]) != feature:
             continue
-        entries = _templates_train_entries(roots, params)
+        entries = templates_train_entries(roots, params)
         if not isinstance(entries, str):
             seen.update(entries)
     return seen
@@ -971,7 +943,7 @@ class SequenceClassifier(FitReporting):
             "Name fewer columns with `columns`, or narrow the scope.",
         )
 
-        plan: RunFolds[TrainingRun] | None = None
+        plan: RunFolds[TrainingRun[np.intp]] | None = None
         if p.cv_folds is not None:
             plan = deal_runs(
                 self.name,
@@ -1048,33 +1020,31 @@ class SequenceClassifier(FitReporting):
         refuse_repeated_series_rows(df, self.name)
 
         choice = self._scoring_models(df, bundle)
-        probs = np.full((len(df), len(bundle["classes"])), np.nan)
-        order = df[COLUMNS.frame_col].to_numpy()
         features = df[columns].to_numpy(dtype=np.float64)
+
+        def frames_of(index: int) -> npt.NDArray[np.float32]:
+            model = bundle["models"][index]
+            return standardize(
+                features,
+                np.asarray(model["mean"], dtype=np.float64),
+                np.asarray(model["std"], dtype=np.float64),
+                bundle["clip"],
+            ).astype(np.float32)
+
+        def predict(
+            index: int, stretch_frames: npt.NDArray[np.float32]
+        ) -> npt.NDArray[np.float64]:
+            return predict_probabilities(
+                self._network(index, bundle),
+                stretch_frames,
+                device=self._resolved_apply_device(),
+                activation="softmax",
+            )
+
         with torch_threads(self.params.n_threads):
-            for index in np.unique(choice):
-                needed = choice == index
-                model = bundle["models"][int(index)]
-                mean = np.asarray(model["mean"], dtype=np.float64)
-                std = np.asarray(model["std"], dtype=np.float64)
-                frames = standardize(features, mean, std, bundle["clip"]).astype(
-                    np.float32
-                )
-                scored = np.full_like(probs, np.nan)
-                network = self._network(int(index), bundle)
-                for positions in iter_series_positions(df):
-                    if not needed[positions].any():
-                        continue
-                    for start, stop in consecutive_runs(
-                        order[positions], np.ones(len(positions), dtype=bool)
-                    ):
-                        stretch = positions[start:stop]
-                        scored[stretch] = predict_probabilities(
-                            network,
-                            frames[stretch],
-                            device=self._resolved_apply_device(),
-                        )
-                probs[needed] = scored[needed]
+            probs = predict_series(
+                df, choice, len(bundle["classes"]), frames_of, predict
+            )
         return assemble_prediction(
             df,
             probs,
@@ -1129,7 +1099,11 @@ class SequenceClassifier(FitReporting):
 
     def _collect_runs(
         self, inputs: InputStream
-    ) -> tuple[list[str], list[TrainingRun], dict[tuple[str, str], tuple[int, int]]]:
+    ) -> tuple[
+        list[str],
+        list[TrainingRun[np.intp]],
+        dict[tuple[str, str], tuple[int, int]],
+    ]:
         """Stream the training entries and keep each run of consecutive labeled frames.
 
         Returns:
@@ -1144,75 +1118,22 @@ class SequenceClassifier(FitReporting):
         """
         assert self._train_entries is not None
         p = self.params
-        train = set(self._train_entries)
         source = p.labels
         assert source is not None, "templates validate with labels"
-        columns: list[str] | None = None
-        runs: list[TrainingRun] = []
-        ranges: dict[tuple[str, str], tuple[int, int]] = {}
-        by_block = p.cv_folds is not None and p.cv_unit == "block"
-        seen: set[tuple[str, str]] = set()
-        unlabeled_entries = 0
-        too_short = 0
-        for _, df in inputs():
-            entry = entry_identity(df)
-            if entry not in train:
-                continue
-            seen.add(entry)
-            label_file = self._label_files.get(entry)
-            if label_file is None:
-                unlabeled_entries += 1
-                continue
-            ensure_columns(df, [COLUMNS.frame_col])
-            refuse_repeated_series_rows(df, self.name)
-            if columns is None:
-                columns = (
-                    list(p.columns) if p.columns is not None else feature_columns(df)
-                )
-            ensure_columns(df, columns)
-            for _, rows in iter_series(df):
-                labels = labels_for_rows(label_file, rows, source)
-                frames = rows[COLUMNS.frame_col].to_numpy()
-                matrix = rows[columns].to_numpy(dtype=np.float32)
-                if by_block:
-                    note_labeled_range(ranges, entry, frames, labels != UNLABELED)
-                for start, stop in consecutive_runs(frames, labels != UNLABELED):
-                    if stop - start < p.min_run:
-                        too_short += 1
-                        continue
-                    runs.append(
-                        TrainingRun(
-                            entry,
-                            matrix[start:stop].copy(),
-                            labels[start:stop].astype(np.intp),
-                            int(frames[start]) if by_block else None,
-                        )
-                    )
-        refuse_entries_outside_scope(
-            self.name,
-            "train entries of the templates run",
-            self._train_entries,
-            self._label_files,
-            seen,
-            consequence="The model would train on fewer entries than its templates name.",
-            remedy=FIT_SCOPE_REMEDY,
+
+        def targets_of(label_file: Path, rows: pd.DataFrame) -> npt.NDArray[np.intp]:
+            return labels_for_rows(label_file, rows, source).astype(np.intp)
+
+        columns, runs, ranges = collect_runs(
+            inputs,
+            name=self.name,
+            train_entries=self._train_entries,
+            label_files=self._label_files,
+            columns=None if p.columns is None else list(p.columns),
+            min_run=p.min_run,
+            by_block=p.cv_folds is not None and p.cv_unit == "block",
+            targets_of=targets_of,
         )
-        if unlabeled_entries or too_short:
-            log.warning(
-                "[%s] %d train entries have no label file and %d runs are shorter than "
-                "min_run %d. None of them train",
-                self.name,
-                unlabeled_entries,
-                too_short,
-                p.min_run,
-            )
-        if columns is None or not runs:
-            msg = (
-                f"[{self.name}] no run of {p.min_run} or more consecutive labeled "
-                f"frames is left to train on: {unlabeled_entries} train entries have "
-                f"no label file and {too_short} runs are shorter than min_run"
-            )
-            raise RuntimeError(msg)
         found = {int(c) for run in runs for c in np.unique(run.y)}
         if len(found) < 2:
             msg = (
@@ -1224,7 +1145,7 @@ class SequenceClassifier(FitReporting):
 
     def _fit_model(
         self,
-        runs: list[TrainingRun],
+        runs: list[TrainingRun[np.intp]],
         columns: list[str],
         classes: list[int],
         fold: int | None,
@@ -1263,6 +1184,7 @@ class SequenceClassifier(FitReporting):
             input_dropout=p.input_dropout,
             n_features=len(columns),
             n_classes=len(classes),
+            activation="softmax",
         )
         if start is not None:
             import torch
@@ -1276,7 +1198,9 @@ class SequenceClassifier(FitReporting):
             frames,
             targets,
             sampler,
-            class_weights(counts, p.class_weight),
+            cross_entropy_loss(
+                class_weights(counts, p.class_weight), p.label_smoothing
+            ),
             steps=p.steps,
             learning_rate=p.learning_rate,
             weight_decay=p.weight_decay,
@@ -1285,7 +1209,6 @@ class SequenceClassifier(FitReporting):
             seed=seed,
             device=p.device,
             check=self._check_cancel,
-            label_smoothing=p.label_smoothing,
         )
         return {
             "fold": fold,
@@ -1326,18 +1249,15 @@ class SequenceClassifier(FitReporting):
         cached = self._networks.get(index)
         if cached is not None:
             return cached
-        import torch
-
-        config = get_head(bundle["head"]).config.model_validate(bundle["head_config"])
-        network = assemble_network(
+        network = rebuild_network(
             bundle["head"],
-            config,
+            get_head(bundle["head"]).config.model_validate(bundle["head_config"]),
             input_dropout=bundle["input_dropout"],
             n_features=len(bundle["columns"]),
-            n_classes=len(bundle["classes"]),
+            n_outputs=len(bundle["classes"]),
+            weights=bundle["models"][index]["weights"],
+            device=self._resolved_apply_device(),
+            activation="softmax",
         )
-        weights = bundle["models"][index]["weights"]
-        _ = network.load_state_dict({k: torch.as_tensor(v) for k, v in weights.items()})
-        network.to(self._resolved_apply_device()).eval()
         self._networks[index] = network
         return network

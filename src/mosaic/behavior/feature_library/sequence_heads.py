@@ -30,7 +30,7 @@ import hashlib
 import inspect
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Annotated, ClassVar, Final, Protocol, Self
+from typing import TYPE_CHECKING, Annotated, ClassVar, Final, Literal, Protocol, Self
 
 from pydantic import ConfigDict, Field, field_validator, model_validator
 
@@ -780,6 +780,9 @@ def assemble_network(
     input_dropout: float,
     n_features: int,
     n_classes: int,
+    activation: Literal["softmax", "sigmoid"] = "softmax",
+    n_categories: int = 0,
+    category_embedding: int = 0,
 ) -> nn.Module:
     """Return the module of a model: input dropout, the head, then its refinement stages.
 
@@ -788,17 +791,55 @@ def assemble_network(
     initial weights in the order its own layers are constructed. With one stage
     the refinements are empty and the parameters are the head's alone.
 
+    With ``n_categories > 0`` the module also holds an embedding of
+    ``category_embedding`` columns for each of ``n_categories`` categories. It is
+    built after the head and the refinements, so the head's initial weights are those
+    of a head built alone, and the head reads ``n_features + category_embedding``
+    columns: each frame joined to the embedding of its item's category. With
+    ``n_categories == 0`` the module, its parameters and its ``state_dict`` keys are
+    those of a network without categories.
+
     The module's ``stage_logits`` returns the logits of every stage in order, and
-    its ``forward`` the last of them.
+    its ``forward`` the last of them. Both take a ``(B,)`` tensor of category
+    indices as a second argument, which a network with categories needs and a
+    network without them refuses. A refinement stage reads the logits before it
+    through *activation*: a softmax over the classes, or a sigmoid of each output.
+
+    Args:
+        head: The name of the head.
+        config: The options of the head.
+        input_dropout: The dropout on the frames.
+        n_features: The columns of a frame.
+        n_classes: The outputs of the network.
+        activation: What a refinement stage reads the logits before it through.
+        n_categories: The categories of the items, 0 for a network without any.
+        category_embedding: The columns of a category's embedding. Positive with
+            categories, and ignored without them.
+
+    Raises:
+        ValueError: There are categories and no embedding columns.
     """
     import torch
     import torch.nn as nn
     from torch import Tensor
 
-    inner = get_head(head).make(config, n_features, n_classes)
+    if n_categories > 0 and category_embedding < 1:
+        msg = (
+            f"category_embedding is {category_embedding} and n_categories is "
+            f"{n_categories}: give each category at least one embedding column"
+        )
+        raise ValueError(msg)
+    width = n_features + category_embedding if n_categories > 0 else n_features
+    inner = get_head(head).make(config, width, n_classes)
     refinements = [
         _build_tcn(TcnConfig(), n_classes, n_classes) for _ in range(config.stages - 1)
     ]
+    embedding = nn.Embedding(n_categories, category_embedding) if n_categories else None
+
+    def read(logits: Tensor) -> Tensor:
+        if activation == "sigmoid":
+            return torch.sigmoid(logits)
+        return torch.softmax(logits, dim=-1)
 
     class Network(nn.Module):
         def __init__(self) -> None:
@@ -806,14 +847,35 @@ def assemble_network(
             self.input_dropout = nn.Dropout(input_dropout)
             self.head = inner
             self.refinements = nn.ModuleList(refinements)
+            if embedding is not None:
+                self.category_embedding = embedding
 
-        def stage_logits(self, x: Tensor) -> list[Tensor]:
-            logits: list[Tensor] = [self.head(self.input_dropout(x))]
+        def stage_logits(
+            self, x: Tensor, category: Tensor | None = None
+        ) -> list[Tensor]:
+            x = self.input_dropout(x)
+            if embedding is None:
+                if category is not None:
+                    msg = (
+                        "n_categories is 0, so the network has no embedding: "
+                        "pass no category"
+                    )
+                    raise ValueError(msg)
+            else:
+                if category is None:
+                    msg = (
+                        f"n_categories is {n_categories}, so each item has a "
+                        "category: pass a category tensor of shape (B,)"
+                    )
+                    raise ValueError(msg)
+                joined = self.category_embedding(category)[:, None, :]
+                x = torch.cat([x, joined.expand(-1, x.shape[1], -1)], dim=-1)
+            logits: list[Tensor] = [self.head(x)]
             for stage in self.refinements:
-                logits.append(stage(torch.softmax(logits[-1], dim=-1)))
+                logits.append(stage(read(logits[-1])))
             return logits
 
-        def forward(self, x: Tensor) -> Tensor:
-            return self.stage_logits(x)[-1]
+        def forward(self, x: Tensor, category: Tensor | None = None) -> Tensor:
+            return self.stage_logits(x, category)[-1]
 
     return Network()

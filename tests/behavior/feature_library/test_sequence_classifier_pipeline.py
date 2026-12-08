@@ -14,6 +14,7 @@ import json
 from collections.abc import Mapping
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -325,7 +326,10 @@ def test_one_training_sequence_has_a_cross_validated_score_by_block(
     original = SequenceClassifier._fit_model  # pyright: ignore[reportPrivateUsage]
 
     def spy(
-        self: SequenceClassifier, runs: list[TrainingRun], *args: object, **kw: object
+        self: SequenceClassifier,
+        runs: list[TrainingRun[np.intp]],
+        *args: object,
+        **kw: object,
     ) -> object:
         trained.append(
             {

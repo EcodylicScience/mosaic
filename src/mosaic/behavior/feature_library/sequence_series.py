@@ -1,0 +1,284 @@
+"""What the sequence classifiers share: their train entries, runs and stretches.
+
+``sequence-classifier`` and ``multi-head-classifier`` fit networks on runs of
+consecutive labeled frames and apply them to the stretches of consecutive frames of
+each series. They differ in their targets and in how a stretch becomes
+probabilities, so each passes those in as a function. The rest is here once: the
+train entries a templates run names, the cut of the labeled frames into runs, the
+loop over the stretches of an entry and the rebuilding of a fitted network.
+
+This module imports no torch. :func:`rebuild_network` imports it when called.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable, Collection, Mapping
+from pathlib import Path
+from typing import TYPE_CHECKING, Literal
+
+import numpy as np
+import pandas as pd
+
+from mosaic.core.helpers import UNLABELED
+from mosaic.core.pipeline.index import DatasetRoots, feature_run_root
+from mosaic.core.pipeline.inventory.params import (
+    RunKey,
+    RunParams,
+    named_references,
+)
+from mosaic.core.pipeline.types import COLUMNS, DependencyLookup, InputStream
+from mosaic.core.track_quality import consecutive_runs
+
+from .classifier_common import (
+    FIT_SCOPE_REMEDY,
+    note_labeled_range,
+    refuse_entries_outside_scope,
+)
+from .helpers import (
+    ensure_columns,
+    entries_of_templates,
+    entry_identity,
+    feature_columns,
+    iter_series,
+    iter_series_positions,
+    refuse_repeated_series_rows,
+)
+from .sequence_heads import HeadConfig, assemble_network
+from .sequence_training import TrainingRun
+
+if TYPE_CHECKING:
+    import numpy.typing as npt
+    from torch import nn
+
+__all__ = [
+    "collect_runs",
+    "predict_series",
+    "rebuild_network",
+    "reference_in",
+    "templates_train_entries",
+]
+
+log = logging.getLogger(__name__)
+
+
+def reference_in(params: RunParams, field: str) -> RunKey | None:
+    """Return the run that the params field *field* of a run names, if it names one."""
+    pairs, _ = named_references({field: params.params.get(field)})
+    return next(iter(pairs), None)
+
+
+def templates_train_entries(
+    roots: DatasetRoots, params: RunParams
+) -> list[tuple[str, str]] | str:
+    """Return the train entries of the templates run that a run of *params* fitted on.
+
+    Returns:
+        The entries, or why they are unknown.
+    """
+    templates = reference_in(params, "templates")
+    if templates is None:
+        return "its params.json names no templates run"
+    entries = entries_of_templates(
+        feature_run_root(roots, *templates) / "templates.parquet", "train"
+    )
+    if entries is None:
+        return (
+            f"its templates run {templates[0]}/{templates[1]} has no "
+            "template_provenance.parquet"
+        )
+    return entries
+
+
+def collect_runs[T: np.generic](
+    inputs: InputStream,
+    *,
+    name: str,
+    train_entries: Collection[tuple[str, str]],
+    label_files: DependencyLookup,
+    columns: list[str] | None,
+    min_run: int,
+    by_block: bool,
+    targets_of: Callable[[Path, pd.DataFrame], npt.NDArray[T]],
+) -> tuple[list[str], list[TrainingRun[T]], dict[tuple[str, str], tuple[int, int]]]:
+    """Stream the train entries and keep each run of consecutive labeled frames.
+
+    Args:
+        inputs: The entries of the step's scope.
+        name: The feature, which a message names.
+        train_entries: The entries to train on.
+        label_files: The label file of each entry that has one.
+        columns: The columns the network reads, or ``None`` for every numeric
+            payload column of the first train entry.
+        min_run: The fewest frames a run holds.
+        by_block: Whether the fit cross-validates by block, which keeps each
+            run's first frame and the labeled range of each entry.
+        targets_of: The targets of the rows of one series, given its label file:
+            one class index per frame (:data:`~mosaic.core.helpers.UNLABELED`
+            where nothing scores it), or one target per frame and output (-1
+            where nothing scores it). A frame is labeled when its class index is
+            not ``UNLABELED``, or when any of its outputs is not -1.
+
+    Returns:
+        The columns the network reads, the runs, each with the targets of its
+        frames, and for cross-validation by block the labeled frames of each
+        entry as ``(first, stop)``, from the first labeled frame of any of its
+        series to one past the last. Without it the last is empty.
+
+    Raises:
+        ValueError: A train entry that has labels is missing from the stream.
+        RuntimeError: No run is left.
+    """
+    train = set(train_entries)
+    runs: list[TrainingRun[T]] = []
+    ranges: dict[tuple[str, str], tuple[int, int]] = {}
+    seen: set[tuple[str, str]] = set()
+    unlabeled_entries = 0
+    too_short = 0
+    for _, df in inputs():
+        entry = entry_identity(df)
+        if entry not in train:
+            continue
+        seen.add(entry)
+        label_file = label_files.get(entry)
+        if label_file is None:
+            unlabeled_entries += 1
+            continue
+        ensure_columns(df, [COLUMNS.frame_col])
+        refuse_repeated_series_rows(df, name)
+        if columns is None:
+            columns = feature_columns(df)
+        ensure_columns(df, columns)
+        for _, rows in iter_series(df):
+            targets = targets_of(label_file, rows)
+            frames = rows[COLUMNS.frame_col].to_numpy()
+            matrix = rows[columns].to_numpy(dtype=np.float32)
+            labeled = (targets != UNLABELED).reshape(len(frames), -1).any(axis=1)
+            if by_block:
+                note_labeled_range(ranges, entry, frames, labeled)
+            for start, stop in consecutive_runs(frames, labeled):
+                if stop - start < min_run:
+                    too_short += 1
+                    continue
+                runs.append(
+                    TrainingRun(
+                        entry,
+                        matrix[start:stop].copy(),
+                        targets[start:stop].copy(),
+                        int(frames[start]) if by_block else None,
+                    )
+                )
+    refuse_entries_outside_scope(
+        name,
+        "train entries of the templates run",
+        train_entries,
+        label_files,
+        seen,
+        consequence="The model would train on fewer entries than its templates name.",
+        remedy=FIT_SCOPE_REMEDY,
+    )
+    if unlabeled_entries or too_short:
+        log.warning(
+            "[%s] %d train entries have no label file and %d runs are shorter than "
+            "min_run %d. None of them train",
+            name,
+            unlabeled_entries,
+            too_short,
+            min_run,
+        )
+    if columns is None or not runs:
+        msg = (
+            f"[{name}] no run of {min_run} or more consecutive labeled "
+            f"frames is left to train on: {unlabeled_entries} train entries have "
+            f"no label file and {too_short} runs are shorter than min_run"
+        )
+        raise RuntimeError(msg)
+    return columns, runs, ranges
+
+
+def predict_series(
+    df: pd.DataFrame,
+    choice: npt.NDArray[np.intp],
+    n_outputs: int,
+    frames_of: Callable[[int], npt.NDArray[np.float32]],
+    predict: Callable[[int, npt.NDArray[np.float32]], npt.NDArray[np.float64]],
+) -> npt.NDArray[np.float64]:
+    """Predict each consecutive stretch of each series of *df* with the model that *choice* names.
+
+    Args:
+        df: The rows of one entry, with a ``frame`` column.
+        choice: The index of the model that scores each row. A negative index
+            names none, and leaves the row NaN.
+        n_outputs: The width of the probabilities.
+        frames_of: The frames of every row of *df*, standardized with the
+            statistics of one model. Called once for each model *choice* names.
+        predict: The probabilities of one stretch of consecutive frames, given
+            the model's index and the stretch's rows of ``frames_of``.
+
+    Returns:
+        One row of probabilities for each row of *df*, in its order. A row in
+        no series is NaN.
+    """
+    probabilities = np.full((len(df), n_outputs), np.nan)
+    order = df[COLUMNS.frame_col].to_numpy()
+    for index in np.unique(choice):
+        if index < 0:
+            continue
+        needed = choice == index
+        frames = frames_of(int(index))
+        scored = np.full_like(probabilities, np.nan)
+        for positions in iter_series_positions(df):
+            if not needed[positions].any():
+                continue
+            for start, stop in consecutive_runs(
+                order[positions], np.ones(len(positions), dtype=bool)
+            ):
+                stretch = positions[start:stop]
+                scored[stretch] = predict(int(index), frames[stretch])
+        probabilities[needed] = scored[needed]
+    return probabilities
+
+
+def rebuild_network(
+    head: str,
+    config: HeadConfig,
+    *,
+    input_dropout: float,
+    n_features: int,
+    n_outputs: int,
+    weights: Mapping[str, npt.NDArray[np.float32]],
+    device: str,
+    activation: Literal["softmax", "sigmoid"] = "softmax",
+    n_categories: int = 0,
+    category_embedding: int = 0,
+) -> nn.Module:
+    """Return a fitted network on *device*, in evaluation mode.
+
+    Args:
+        head: The name of the head.
+        config: The options of the head.
+        input_dropout: The dropout on the frames.
+        n_features: The columns of a frame.
+        n_outputs: The outputs of the network.
+        weights: The parameters and buffers by name, as
+            :func:`~mosaic.behavior.feature_library.sequence_training.network_state` returns them.
+        device: Where the network predicts.
+        activation: What a refinement stage reads the logits before it through.
+        n_categories: The categories of the items, 0 for a network without any.
+        category_embedding: The columns of a category's embedding.
+    """
+    import torch
+
+    network = assemble_network(
+        head,
+        config,
+        input_dropout=input_dropout,
+        n_features=n_features,
+        n_classes=n_outputs,
+        activation=activation,
+        n_categories=n_categories,
+        category_embedding=category_embedding,
+    )
+    _ = network.load_state_dict({k: torch.as_tensor(v) for k, v in weights.items()})
+    network.to(device).eval()
+    return network

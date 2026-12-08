@@ -10,7 +10,7 @@ from __future__ import annotations
 import sys
 import textwrap
 from importlib.metadata import EntryPoint
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 import numpy.typing as npt
@@ -28,6 +28,7 @@ from mosaic.behavior.feature_library.sequence_heads import (
     TcnConfig,
     TransformerConfig,
     UnetConfig,
+    assemble_network,
     get_head,
     head_names,
     head_source_digest,
@@ -36,7 +37,9 @@ from mosaic.behavior.feature_library.sequence_heads import (
 )
 from mosaic.behavior.feature_library.sequence_training import (
     Sampler,
+    StagedNetwork,
     class_weights,
+    seed_torch,
     sub_seed,
 )
 from mosaic.core.pipeline.types import InputStream
@@ -51,7 +54,7 @@ from tests.helpers import (
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from torch import nn
+    from torch import Tensor, nn
 
 
 class ToyConfig(HeadConfig):
@@ -860,3 +863,193 @@ def test_a_seed_for_each_model_is_stable_and_never_shared() -> None:
     assert sub_seed(7, "fold", 2) == sub_seed(7, "fold", 2)
     assert sub_seed(7, "fold", 2) != sub_seed(7, "full", 2)
     assert 0 <= sub_seed(7, "fold", 2) < 2**32
+
+
+# --- Networks with a category embedding and a sigmoid activation ------------------
+
+N_FEATURES = 5
+N_OUTPUTS = 3
+EMBEDDING = 4
+
+
+def _network(
+    head: str = "mlp",
+    config: HeadConfig | None = None,
+    *,
+    activation: Literal["softmax", "sigmoid"] = "softmax",
+    n_categories: int = 0,
+    category_embedding: int = 0,
+) -> nn.Module:
+    _ = pytest.importorskip("torch")
+    seed_torch(3, device="cpu")
+    network: nn.Module = assemble_network(
+        head,
+        config or get_head(head).config(),
+        input_dropout=0.0,
+        n_features=N_FEATURES,
+        n_classes=N_OUTPUTS,
+        activation=activation,
+        n_categories=n_categories,
+        category_embedding=category_embedding,
+    )
+    return network.eval()
+
+
+def test_each_items_embedding_joins_every_frame_of_it() -> None:
+    torch = pytest.importorskip("torch")
+    network = _network(n_categories=3, category_embedding=EMBEDDING)
+    frame = torch.randn(1, 6, N_FEATURES)
+    frames = frame.expand(2, -1, -1).contiguous()
+
+    with torch.no_grad():
+        out = network(frames, torch.tensor([0, 1]))
+
+    assert out.shape == (2, 6, N_OUTPUTS)
+    # An mlp reads each frame alone: equal frames differ at every frame by category.
+    assert (out[0] - out[1]).abs().amax(dim=-1).min() > 0
+    with torch.no_grad():
+        same = network(frames, torch.tensor([2, 2]))
+    torch.testing.assert_close(same[0], same[1])
+
+
+def test_a_network_without_categories_gives_equal_items_equal_logits() -> None:
+    torch = pytest.importorskip("torch")
+    network = _network()
+    frames = torch.randn(1, 6, N_FEATURES).expand(2, -1, -1).contiguous()
+
+    with torch.no_grad():
+        out = network(frames)
+
+    torch.testing.assert_close(out[0], out[1])
+
+
+def _staged(network: nn.Module) -> StagedNetwork:
+    assert isinstance(network, StagedNetwork)
+    return network
+
+
+def test_the_head_of_a_network_with_categories_reads_the_embedding_columns() -> None:
+    torch = pytest.importorskip("torch")
+    network = _network(n_categories=2, category_embedding=EMBEDDING)
+
+    layer = next(
+        m
+        for m in network.get_submodule("head").modules()
+        if isinstance(m, torch.nn.Linear)
+    )
+
+    assert layer.in_features == N_FEATURES + EMBEDDING
+
+
+def test_the_refinements_of_a_sigmoid_network_read_sigmoids() -> None:
+    torch = pytest.importorskip("torch")
+    config = TcnConfig(hidden=8, blocks=2, stages=2)
+    sigmoid = _network("tcn", config, activation="sigmoid")
+    softmax = _network("tcn", config)
+    frames = torch.randn(2, 20, N_FEATURES)
+
+    with torch.no_grad():
+        first, second = _staged(sigmoid).stage_logits(frames)
+        expected: Tensor = sigmoid.get_submodule("refinements.0")(torch.sigmoid(first))
+        _, softmax_second = _staged(softmax).stage_logits(frames)
+
+    torch.testing.assert_close(second, expected)
+    assert not torch.allclose(second, softmax_second)
+
+
+def test_the_refinements_of_a_softmax_network_read_softmaxes() -> None:
+    torch = pytest.importorskip("torch")
+    network = _network("tcn", TcnConfig(hidden=8, blocks=2, stages=2))
+    frames = torch.randn(2, 20, N_FEATURES)
+
+    with torch.no_grad():
+        first, second = _staged(network).stage_logits(frames)
+        expected: Tensor = network.get_submodule("refinements.0")(
+            torch.softmax(first, dim=-1)
+        )
+
+    torch.testing.assert_close(second, expected)
+
+
+@pytest.mark.parametrize("name", ["tcn", "gru", "mlp", "transformer", "unet"])
+@pytest.mark.parametrize("stages", [1, 2])
+def test_without_categories_the_state_dict_keys_are_those_of_the_head_and_stages(
+    name: str, stages: int
+) -> None:
+    _ = pytest.importorskip("torch")
+    config = get_head(name).config(stages=stages)
+    network = _network(name, config)
+    own = _network(name, get_head(name).config())
+    refinement = _network("tcn")
+    expected = [f"head.{key}" for key in own.get_submodule("head").state_dict()]
+    if stages == 2:
+        expected += [
+            f"refinements.0.{key}"
+            for key in refinement.get_submodule("head").state_dict()
+        ]
+
+    assert list(network.state_dict()) == expected
+
+
+def test_a_seeded_build_with_categories_gives_the_head_of_a_direct_build() -> None:
+    torch = pytest.importorskip("torch")
+    with_categories = _network(n_categories=3, category_embedding=EMBEDDING)
+    seed_torch(3, device="cpu")
+    direct = get_head("mlp").make(
+        get_head("mlp").config(), N_FEATURES + EMBEDDING, N_OUTPUTS
+    )
+    built = with_categories.get_submodule("head").state_dict()
+
+    for name, value in direct.state_dict().items():
+        torch.testing.assert_close(built[name], value)
+
+
+@pytest.mark.parametrize("name", ["tcn", "gru", "mlp", "transformer", "unet"])
+def test_an_embedding_width_without_categories_leaves_the_network_as_it_is(
+    name: str,
+) -> None:
+    torch = pytest.importorskip("torch")
+    config = get_head(name).config()
+    plain = _network(name, config)
+    widened = _network(name, config, n_categories=0, category_embedding=8)
+    frames = torch.randn(2, 40, N_FEATURES)
+
+    assert list(widened.state_dict()) == list(plain.state_dict())
+    with torch.no_grad():
+        out: Tensor = widened(frames)
+        expected: Tensor = plain(frames)
+    torch.testing.assert_close(out, expected)
+
+
+def test_the_embedding_is_the_last_parameter_of_a_network_with_categories() -> None:
+    network = _network(
+        "tcn",
+        TcnConfig(hidden=8, blocks=2, stages=2),
+        n_categories=2,
+        category_embedding=EMBEDDING,
+    )
+
+    assert list(network.state_dict())[-1] == "category_embedding.weight"
+
+
+def test_a_network_that_takes_categories_refuses_a_call_without_one() -> None:
+    torch = pytest.importorskip("torch")
+    network = _network(n_categories=2, category_embedding=EMBEDDING)
+
+    with pytest.raises(ValueError, match="n_categories is 2.*pass a category"):
+        _ = network(torch.zeros(1, 4, N_FEATURES))
+
+
+def test_a_network_without_categories_refuses_a_category() -> None:
+    torch = pytest.importorskip("torch")
+    network = _network()
+
+    with pytest.raises(ValueError, match="n_categories is 0.*pass no category"):
+        _ = network(torch.zeros(1, 4, N_FEATURES), torch.tensor([0]))
+
+
+def test_categories_need_an_embedding_of_at_least_one_column() -> None:
+    _ = pytest.importorskip("torch")
+
+    with pytest.raises(ValueError, match="category_embedding is 0.*n_categories is 2"):
+        _ = _network(n_categories=2, category_embedding=0)

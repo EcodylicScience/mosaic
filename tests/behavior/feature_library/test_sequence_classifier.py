@@ -52,6 +52,7 @@ from mosaic.behavior.feature_library.sequence_training import (
     apply_device_for,
     backpropagate,
     class_weights,
+    cross_entropy_loss,
     deterministic_torch,
     predict_probabilities,
     seed_torch,
@@ -231,9 +232,9 @@ def _record_training_runs(monkeypatch: pytest.MonkeyPatch) -> list[list[int]]:
     def spy(
         network: nn.Module,
         frames: npt.NDArray[np.float32],
-        classes: npt.NDArray[np.intp],
+        targets: npt.NDArray[np.intp],
         sampler: Sampler,
-        weights: npt.NDArray[np.float64],
+        loss: Callable[[torch.Tensor, torch.Tensor], torch.Tensor],
         *,
         steps: int,
         learning_rate: float,
@@ -243,15 +244,15 @@ def _record_training_runs(monkeypatch: pytest.MonkeyPatch) -> list[list[int]]:
         seed: int,
         device: str,
         check: Callable[[], None],
-        label_smoothing: float = 0.0,
+        categories: npt.NDArray[np.intp] | None = None,
     ) -> None:
         recorded.append(sorted(sampler.lengths.tolist()))
         original(
             network,
             frames,
-            classes,
+            targets,
             sampler,
-            weights,
+            loss,
             steps=steps,
             learning_rate=learning_rate,
             weight_decay=weight_decay,
@@ -260,7 +261,7 @@ def _record_training_runs(monkeypatch: pytest.MonkeyPatch) -> list[list[int]]:
             seed=seed,
             device=device,
             check=check,
-            label_smoothing=label_smoothing,
+            categories=categories,
         )
 
     monkeypatch.setattr(module, "train_network", spy)
@@ -423,7 +424,7 @@ def test_a_fit_gives_the_network_the_agents_script_gives(head: str) -> None:
             frames,
             labels,
             Sampler.of(lengths, crop, batch),
-            weights,
+            cross_entropy_loss(weights, 0.0),
             steps=steps,
             learning_rate=0.02,
             weight_decay=1e-3,
@@ -553,10 +554,15 @@ def _record_prediction(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, int]]
     predict = module.predict_probabilities
 
     def recording(
-        network: nn.Module, frames: npt.NDArray[np.float32], *, device: str
+        network: nn.Module,
+        frames: npt.NDArray[np.float32],
+        *,
+        device: str,
+        activation: Literal["softmax", "sigmoid"],
     ) -> npt.NDArray[np.float64]:
+        assert activation == "softmax"
         seen.append((device, torch.get_num_threads()))
-        return predict(network, frames, device=device)
+        return predict(network, frames, device=device, activation=activation)
 
     monkeypatch.setattr(module, "predict_probabilities", recording)
     return seen
@@ -862,7 +868,7 @@ def _staged_fit(
             frames,
             labels,
             Sampler.of(lengths, 20, 4),
-            np.ones(3),
+            cross_entropy_loss(np.ones(3), 0.0),
             steps=12,
             learning_rate=0.02,
             weight_decay=1e-3,
@@ -1251,7 +1257,7 @@ def _record_fit_runs(
 
     def spy(
         self: SequenceClassifier,
-        runs: list[module.TrainingRun],
+        runs: list[module.TrainingRun[np.intp]],
         columns: list[str],
         classes: list[int],
         fold: int | None,
@@ -2051,19 +2057,52 @@ def _record_class_weights(
 ) -> list[tuple[npt.NDArray[np.float64], npt.NDArray[np.intp]]]:
     """Record the class weights and the class index of each target of every fit."""
     recorded: list[tuple[npt.NDArray[np.float64], npt.NDArray[np.intp]]] = []
+    weights_built: list[npt.NDArray[np.float64]] = []
+    build = module.cross_entropy_loss
     original = module.train_network
+
+    def spy_loss(
+        weights: npt.NDArray[np.float64], label_smoothing: float
+    ) -> Callable[[torch.Tensor, torch.Tensor], torch.Tensor]:
+        weights_built.append(weights)
+        return build(weights, label_smoothing)
 
     def spy(
         network: nn.Module,
         frames: npt.NDArray[np.float32],
-        classes: npt.NDArray[np.intp],
+        targets: npt.NDArray[np.intp],
         sampler: Sampler,
-        weights: npt.NDArray[np.float64],
-        **kwargs: Any,
+        loss: Callable[[torch.Tensor, torch.Tensor], torch.Tensor],
+        *,
+        steps: int,
+        learning_rate: float,
+        weight_decay: float,
+        pct_start: float,
+        grad_clip: float,
+        seed: int,
+        device: str,
+        check: Callable[[], None],
+        categories: npt.NDArray[np.intp] | None = None,
     ) -> None:
-        recorded.append((weights, classes.copy()))
-        original(network, frames, classes, sampler, weights, **kwargs)
+        recorded.append((weights_built.pop(), targets.copy()))
+        original(
+            network,
+            frames,
+            targets,
+            sampler,
+            loss,
+            steps=steps,
+            learning_rate=learning_rate,
+            weight_decay=weight_decay,
+            pct_start=pct_start,
+            grad_clip=grad_clip,
+            seed=seed,
+            device=device,
+            check=check,
+            categories=categories,
+        )
 
+    monkeypatch.setattr(module, "cross_entropy_loss", spy_loss)
     monkeypatch.setattr(module, "train_network", spy)
     return recorded
 
