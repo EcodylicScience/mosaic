@@ -7,6 +7,7 @@ gets a test naming what it protects.
 
 from __future__ import annotations
 
+import re
 import shlex
 import tomllib
 from dataclasses import dataclass
@@ -64,7 +65,18 @@ class _Step(BaseModel):
         return shlex.split(self.run, comments=True)
 
 
+class _Matrix(BaseModel):
+    shard: list[int] = []
+
+
+class _Strategy(BaseModel):
+    fail_fast: bool = Field(default=True, alias="fail-fast")
+    matrix: _Matrix = _Matrix()
+
+
 class _Job(BaseModel):
+    name: str = ""
+    strategy: _Strategy = _Strategy()
     steps: list[_Step] = []
 
 
@@ -206,6 +218,26 @@ def test_the_test_job_runs_what_no_job_marker_claims() -> None:
     expected = {f"not {marker}" for marker in {"slow", *_job_markers()}}
 
     assert _terms(_marker_expressions("ci.yml")["test"]) == expected
+
+
+_SHARD_ARGUMENT = re.compile(r"--shard=\$\{\{\s*matrix\.shard\s*\}\}/(\d+)")
+
+
+def test_the_test_job_runs_each_shard_once_of_the_count_it_passes() -> None:
+    """The matrix lists shards 1..N once each, and the command splits into those N.
+
+    A matrix entry that the command's denominator does not cover would leave part
+    of the suite running nowhere, and one beyond it would pass pytest an invalid
+    shard.
+    """
+    job = _pytest_jobs("ci.yml")["test"]
+    denominators = _SHARD_ARGUMENT.findall(job.step.run)
+
+    assert len(denominators) == 1, f"the test job's pytest command: {job.step.run!r}"
+    count = int(denominators[0])
+    assert job.job.strategy.matrix.shard == list(range(1, count + 1))
+    assert job.job.strategy.fail_fast is False
+    assert f"/{count})" in job.job.name, job.job.name
 
 
 def test_the_slow_workflow_runs_the_slow_tests_no_job_marker_claims() -> None:

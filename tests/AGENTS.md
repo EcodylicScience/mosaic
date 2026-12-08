@@ -15,6 +15,11 @@ The placement, import and conftest rules are "Where a test goes" in
   100 tests, so that the collections that `run_feature` makes between entries walk
   only what the current test made. Without it a pipeline test runs about three times
   slower late in a worker.
+- `--shard=K/N` (`tests/helpers/shards.py`, registered in `tests/conftest.py`) keeps
+  the tests whose node id hashes to shard K of N, and deselects the rest. The hash
+  depends on the id alone, so the shards are disjoint under any `-m` or `-k` and
+  across xdist workers. CI's `test` job runs `--shard=K/3` for K in 1 to 3. Under
+  xdist the deselected count is not in the summary. Add `-n0` to see it.
 - Warnings are errors, every `xfail` is strict, and an empty parametrize fails
   collection (`[tool.pytest.ini_options]` in `pyproject.toml`).
 
@@ -35,7 +40,11 @@ CONTRIBUTING.md gives the conditions of `test_suite_layout.py` and
 `test_repository_references.py`.
 
 - `test_pytest_config.py`: drift in `addopts`, the markers, or the CI workflows'
-  selection by marker.
+  selection by marker, or a `test` job whose matrix lists other shards than 1 to
+  the N of its `--shard=K/N`.
+- `test_shards.py`: a node id mapped to another shard than the pinned one, shards
+  that overlap, leave a test out or differ in size by more than a fifth, or an
+  invalid `--shard` that does not stop the run with a usage error.
 - `test_optional_dependency_messages.py`: an install hint or `require` call naming
   an undeclared extra, or a self-referential extra that does not resolve.
 - `test_examples_imports.py`: importing `mosaic.examples.catalog` or
