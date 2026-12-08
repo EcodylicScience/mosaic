@@ -791,6 +791,35 @@ CASES: tuple[Case, ...] = (
         scope=(("train", "s1"), ("train", "s2")),
         labels_variants=("convert-labels-calms21_npy.0.3-dddddddddd",),
     ),
+    Case(
+        case_id="multi-head-classifier/templates",
+        feature="multi-head-classifier",
+        inputs=[{"feature": "global-scaler"}],
+        params={
+            "templates": _TEMPLATES_REF,
+            "labels": {"kind": "behavior"},
+        },
+        scope=(("train", "s1"), ("train", "s2")),
+        labels_variants=("convert-labels-calms21_npy.0.3-dddddddddd",),
+    ),
+    Case(
+        case_id="multi-head-classifier/cv-folds",
+        feature="multi-head-classifier",
+        inputs=[{"feature": "global-scaler"}],
+        params={
+            "templates": _TEMPLATES_REF,
+            "labels": {"kind": "behavior", "mask": [3]},
+            "category": "column",
+            "category_column": "lab",
+            "heads": "shared",
+            "head": "tcn",
+            "head_config": {"blocks": 5},
+            "cv_folds": 3,
+            "device": "cpu",
+        },
+        scope=(("train", "s1"), ("train", "s2")),
+        labels_variants=("convert-labels-calms21_npy.0.3-dddddddddd",),
+    ),
     # --- averaging and blending classifier runs ---
     #
     # Two runs of one classifier are the ensemble's inputs. Only weights "fit"

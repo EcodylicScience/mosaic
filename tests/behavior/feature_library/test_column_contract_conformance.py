@@ -143,6 +143,12 @@ PARAMS: dict[str, dict[str, JsonValue]] = {
     "pair-posedistance-pca": {"pose": {"pose_n": 3}},
     "pair-world": {"front": 0, "rear": 1},
     "pose-egocentric": {"origin": [2], "heading": [0, 1], "context": True},
+    "multi-head-classifier": {
+        "templates": {"step": "extract-labeled-templates"},
+        "labels": {"kind": "behavior"},
+        "device": "cpu",
+        "steps": 20,
+    },
     "probability-ensemble": {"default_class": 0},
     "roi-occupancy": {
         "rois": [
@@ -255,6 +261,10 @@ UNRUN: dict[str, str] = {
     ),
     "movement-filter-interpolate": "no CI job installs the movement extra",
     "movement-smooth": "no CI job installs the movement extra",
+    "multi-head-classifier": (
+        "it fits a network with torch, which only the identity job installs, and "
+        "test_multi_head_classifier.py runs its fits there"
+    ),
     "sequence-classifier": (
         "it fits a network with torch, which only the identity job installs, and "
         "test_sequence_classifier.py runs its fits there"

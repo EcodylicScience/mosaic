@@ -3,7 +3,7 @@
 
 # Features
 
-72 features are registered. Each one runs as
+73 features are registered. Each one runs as
 `mosaic run --feature <name>` and constructs directly in a notebook, and the
 parameter tables below are the same JSON-Schema that
 `mosaic features describe <name> --json` prints.
@@ -1952,6 +1952,105 @@ Supervised temporal action segmentation via lightning-action.
     | `entries_written` | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
     | `load` | `JoblibLoadSpec` | _constructed_ |  | How to load the matched files. |
     | `pattern` | `string` | `"lightning_action_model.joblib"` |  | Glob pattern. Auto-derived from load.kind when empty. |
+
+??? note "`ParquetLoadSpec`"
+
+    | Parameter | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- |
+    | `kind` | `"parquet"` | `"parquet"` |  | Fixed tag identifying this load specification's format. Selects the matching spec when a LoadSpec value is parsed. |
+    | `transpose` | `boolean` | `false` |  | Transpose the loaded table after column filtering. |
+    | `columns` | list of `string` \| `None` | `null` |  | Column names read from the file. Unset reads every column, and numeric_only then filters the result. |
+    | `drop_columns` | list of `string` \| `None` | `null` |  | Column names dropped after loading. A name absent from the file is ignored. |
+    | `numeric_only` | `boolean` | `true` |  | Keep only numeric-dtype columns. Ignored when columns is set. |
+    | `frame_column` | `string` \| `None` | `null` |  | Column that becomes the table's index, read even when columns does not list it. It leaves the table's values before drop_columns, numeric_only and transpose apply. A file without it is refused. Unset keeps the table's own index. |
+
+### `multi-head-classifier`
+
+Version `0.1` &middot; `mosaic.behavior.feature_library.multi_head_classifier.MultiHeadClassifier` &middot; Track spaces `image_px`, `plane_cm`, `world_m`
+
+Neural multi-label classifier: one sigmoid output per behavior, and category.
+
+| Parameter | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- |
+| `templates` | `LabeledTemplatesRef` \| `None` | `null` |  | The extract-labeled-templates run whose train entries the model fits on. Only its template_provenance.parquet is read: the model trains on the frame runs of those entries. Over a multi_label_v1 kind its split does not depend on the labels, so any one behavior projects it. The step's scope is not part of its identity: a wider scope applies the fit it has. Mutually exclusive with model. |
+| `model` | `MultiHeadClassifierModelArtifact` \| `None` | _constructed_ |  | A pre-fitted MultiHeadClassifierModelArtifact to load instead of training. Mutually exclusive with templates. |
+| `labels` | `GroundTruthLabelsSource` \| `None` | `null` |  | The multi_label_v1 labels the training entries' frames are aligned to. A frame that no behavior scores is left out of training. mask and remap act on behaviors, and behavior is refused. Required with templates. |
+| `columns` | list of `string` \| `None` | `null` |  | The payload columns the network reads, in this order. Unset, every numeric payload column of the inputs. A narrow set can beat a wide one, so compare sets by cross-validated score. |
+| `category` | `"group_prefix"` \| `"column"` \| `"none"` | `"group_prefix"` |  | Where an entry's category comes from: group_prefix (the text of its group before category_separator), column (the one value of category_column), or none (one category for every entry). |
+| `category_separator` | `string` | `"-"` |  | Under group_prefix, the text that ends the category in a group's name. A group without it is its own category. |
+| `category_column` | `string` \| `None` | `null` |  | Under column, the text column of the input with one value per entry, such as one sequence-tag-columns writes from a sequence tag. Required there and refused elsewhere. |
+| `category_embedding` | `integer` | `8` | >= `1` | The width of the learned category embedding, joined to every frame's standardized columns. Refused at a non-default value under category none. |
+| `heads` | `"per_category"` \| `"shared"` | `"per_category"` |  | per_category: one output per category and behavior, and a row reads its category's. shared: one output per behavior. |
+| `head` | `string` | `"gru"` |  | The network. A built-in head is tcn (dilated convolutions), gru (a bidirectional GRU), mlp (each frame by itself), transformer (attention within blocks of frames) or unet (convolutions at halving time resolutions). A recipe names an installed head too: an entry point of the group mosaic.sequence_heads whose name is the head's name. A head registered in Python with register_head exists only in the process that registered it. |
+| `head_config` | `HeadConfig` \| `None` | `null` |  | The options of the chosen head. Unset, the head's defaults. Every head takes stages (1): each stage after the head is a default tcn that refines the logits before it, trains on a loss of its own and adds 63 frames of reach on each side. tcn takes hidden (128), blocks (6), kernel_size (3, odd) and dropout (0.3). gru takes hidden (128), layers (2), bidirectional (true) and dropout (0.3). mlp takes hidden (128), layers (2) and dropout (0.3). transformer takes hidden (128), layers (4), attention_heads (4, a divisor of hidden), window (64), kernel_size (5, odd) and dropout (0.1): each frame attends to its block of window frames and the blocks on either side, and reads kernel_size // 2 + (layers + 1) * window - 1 frames on each side, 321 by default. unet takes hidden (64), depth (4), kernel_size (5, odd) and dropout (0.3): each of depth levels convolves twice and halves the frames, and it reads at most (4 * (kernel_size // 2) + 1) * (2**depth - 1) frames on each side, 135 by default. |
+| `head_revision` | `integer` | `0` | >= `0` | A number that the author of a head registered in Python raises when its code changes, so that a changed head is a new run. A built-in head ignores it, because the version of the step names its code. |
+| `input_dropout` | `number` | `0.1` | >= `0.0`, < `1.0` | Dropout applied to the input frames while training. |
+| `clip` | `number` | `10.0` | > `0.0` | Standardized values are limited to this many standard deviations on both sides, so that an outlier frame does not dominate a batch. |
+| `class_weight` | `"balanced"` \| `"sqrt"` \| `"none"` | `"sqrt"` |  | The weight of each output's positives in the loss, from its training frames: balanced is its negatives over its positives, sqrt the square root of that, none 1. An output with no positive or no negative takes 1. |
+| `crop_length` | `integer` | `1024` | >= `2` | The longest crop of a run in a training batch. A batch is cut to its shortest crop. [frames] |
+| `batch_size` | `integer` | `16` | >= `1` | The crops in a training batch. |
+| `steps` | `integer` | `2500` | >= `1` | How long each model trains, counted in batches. [steps] |
+| `learning_rate` | `number` | `0.001` | > `0.0` | The peak learning rate of the one-cycle schedule. |
+| `weight_decay` | `number` | `0.001` | >= `0.0` | The weight decay of the AdamW optimizer. |
+| `pct_start` | `number` | `0.1` | > `0.0`, < `1.0` | The share of the steps that the learning rate climbs for. |
+| `grad_clip` | `number` | `1.0` | > `0.0` | The norm that gradients are clipped to. |
+| `min_run` | `integer` | `64` | >= `2` | The shortest run of consecutive labeled rows that trains. A shorter run is left out. [frames] |
+| `random_state` | `integer` | `42` |  | The random seed of the batches, the initial weights and the dropout. The model fitted on every training run uses it as it is, and each fold's model a seed derived from it. |
+| `cv_folds` | `integer` \| `None` | `null` |  | Unset, one model is fitted and scores every entry. Set to K (at least 2), the training entries are dealt into K folds as sequence-classifier deals them and K more models are fitted, each without one fold. A training entry is scored by the model that did not see it, and every other entry by the model fitted on all training runs. The fold of each entry is in cv_folds.parquet. Needs templates and is refused beside model. |
+| `cv_seed` | `integer` | `0` |  | The seed that deals the training sequences into folds. It changes the folds and nothing else, so runs that differ in random_state are compared on the same folds. Other than 0 only with cv_folds. |
+| `cv_group_by` | `object` \| `None` | `null` |  | Ties training entries together, so that a fold holds out together the entries of one animal, one session or one recording. A mapping from an entry, group:sequence or a bare sequence of the empty group, to one tie key or a list of them. Entries that share a key fall into one fold, and so do entries linked through a chain of shared keys among the training entries. A training entry the mapping does not list is a tie by itself, and an entry outside the training set is ignored with a warning. Each tie goes whole to the fold with the fewest entries so far, the largest first, so folds may differ in size by more than one entry, and cv_folds may be at most the number of ties. Only with cv_folds and cv_unit sequence. |
+| `cv_continuous_groups` | list of `string` | `[]` |  | The continuous groups that hold a training entry, whose sequences are divisions of one recording and fall in one fold. The run sets it from the dataset, so leave it unset. Only with cv_folds and cv_unit sequence. |
+| `device` | `"cpu"` \| `"cuda"` | `"cuda"` |  | Where the network trains. cuda needs a CUDA device and fails without one. The device is part of the run id, since a GPU and a CPU need not give one model. The step is offered to a GPU worker whichever it is. |
+| `apply_device` | `"auto"` \| `"cpu"` \| `"cuda"` | `"auto"` |  | Where a fitted network predicts. auto predicts on device when CUDA is available there and on the CPU otherwise. cpu and cuda force a device. It changes the time of an apply and not the model, so it is not part of the run id. Probabilities agree across devices to about 1e-5. |
+| `n_threads` | `integer` | `1` | >= `1` | The CPU threads a fit or an apply uses. It changes the time, not the model beyond rounding, so it is not part of the run id. One thread makes a CPU fit repeat across machines. |
+
+??? note "`GroundTruthLabelsSource`"
+
+    | Parameter | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- |
+    | `kind` | `string` | `"behavior"` | min length `1` | Which labels/<kind> subdirectory the ground-truth labels resolve to, through labels/<kind>/index.csv. Defaults to behavior. |
+    | `remap` | `object` \| `None` | `null` |  | Maps a class id of the label file to the id every reader sees, as {file_id: id}. |
+    | `mask` | list of `integer` \| `None` | `null` |  | Class ids whose frames are unlabeled, so no step trains on or scores them. |
+    | `behavior` | `string` \| `None` | `null` |  | The behavior of a multi_label_v1 file to read as 1, 0 or unlabeled. |
+
+??? note "`HeadConfig`"
+
+    | Parameter | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- |
+    | `stages` | `integer` | `1` | >= `1` | Stages of the network. Each stage after the head is a tcn at its defaults that reads the softmax of the logits before it, adding 63 frames of reach on each side. Every stage trains on a loss of its own, and the last one predicts. |
+
+??? note "`JoblibLoadSpec`"
+
+    | Parameter | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- |
+    | `kind` | `"joblib"` | `"joblib"` |  | Fixed tag identifying this load specification's format. Selects the matching spec when a LoadSpec value is parsed. |
+    | `key` | `string` \| `None` | `null` |  | Dict key extracted from the loaded object. Unset returns the object as loaded. |
+
+??? note "`LabeledTemplatesRef`"
+
+    | Parameter | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- |
+    | `feature` | `string` | `""` |  | Feature name whose output to consume. |
+    | `run_id` | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
+    | `execution_id` | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
+    | `cache_hit` | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
+    | `failed_entries` | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
+    | `entries_written` | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
+    | `load` | `ParquetLoadSpec` | _constructed_ |  | How to load the matched files. |
+    | `pattern` | `string` | `"templates.parquet"` |  | Glob pattern. Auto-derived from load.kind when empty. |
+
+??? note "`MultiHeadClassifierModelArtifact`"
+
+    | Parameter | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- |
+    | `feature` | `string` | `"multi-head-classifier"` |  | Feature name whose output to consume. |
+    | `run_id` | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
+    | `execution_id` | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
+    | `cache_hit` | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
+    | `failed_entries` | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
+    | `entries_written` | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
+    | `load` | `JoblibLoadSpec` | _constructed_ |  | How to load the matched files. |
+    | `pattern` | `string` | `"multi_head_classifier_model.joblib"` |  | Glob pattern. Auto-derived from load.kind when empty. |
 
 ??? note "`ParquetLoadSpec`"
 

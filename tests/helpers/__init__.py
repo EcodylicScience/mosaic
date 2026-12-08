@@ -147,6 +147,9 @@ What lives where:
   programs and environments of each.
 - ``mock_dataset`` -- the duck-typed stand-in, for the pipeline tests that want
   no real roots.
+- ``multi_head`` -- four entries of two categories with two mice each, their pair
+  rows and individual rows, and their ``multi_label_v1`` labels, for the tests of the
+  multi-head classifier.
 - ``pair_inputs`` -- the stub features that write the pair rows and the individual
   rows of one entry, the ``as-input`` consumer that writes what they merge to, the
   consumer that filters its pair rows and the one that also accepts overlap and
@@ -487,6 +490,16 @@ from tests.helpers.mat_files import (
     write_v73_mat,
 )
 from tests.helpers.mock_dataset import MockDataset
+from tests.helpers.multi_head import (
+    MULTI_HEAD_ENTRIES,
+    MULTI_HEAD_FEATURES,
+    MULTI_HEAD_FRAMES,
+    MULTI_HEAD_NAMES,
+    MultiHeadEntry,
+    add_multi_head_labels,
+    multi_head_intervals,
+    multi_head_table,
+)
 from tests.helpers.processes import (
     CHILD_TIMEOUT_SECONDS,
     CLOCK_TICK_SECONDS,
@@ -693,6 +706,7 @@ from tests.helpers.labels import (
     LISTED_FRAMES,
     PREDICTIONS_VARIANT,
     Event,
+    Interval,
     ListedEntries,
     ListedEntriesParams,
     SecondsEntries,
@@ -1074,6 +1088,7 @@ __all__ = [
     "STEADY",
     "TIME_SENTENCE",
     "LISTED_FRAMES",
+    "Interval",
     "PREDICTIONS_VARIANT",
     "LightningActionRecorder",
     "ListedEntries",
@@ -1151,6 +1166,14 @@ __all__ = [
     "MakeStore",
     "MediaClip",
     "MockDataset",
+    "MULTI_HEAD_ENTRIES",
+    "MULTI_HEAD_FEATURES",
+    "MULTI_HEAD_FRAMES",
+    "MULTI_HEAD_NAMES",
+    "MultiHeadEntry",
+    "add_multi_head_labels",
+    "multi_head_intervals",
+    "multi_head_table",
     "EMPTY_SEQUENCE",
     "NO_INDIVIDUAL_ROWS",
     "EchoFeature",

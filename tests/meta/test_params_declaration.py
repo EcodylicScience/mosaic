@@ -1245,6 +1245,10 @@ NOT_KEYPOINT_FIELDS: dict[tuple[str, str], str] = {
         "head",
     ): "a model head, one of the architecture names",
     (
+        f"{_FEATURES}.multi_head_classifier.MultiHeadClassifier.Params",
+        "head",
+    ): "a model head, one of the architecture names",
+    (
         f"{_FEATURES}.sequence_classifier.SequenceClassifier.Params",
         "head",
     ): "a model head, one of the architecture names",

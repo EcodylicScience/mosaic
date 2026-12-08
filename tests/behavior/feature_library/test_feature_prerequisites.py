@@ -51,6 +51,7 @@ EXPECTED: dict[str, tuple[Prerequisite, ...]] = {
     "lightning-action": (LIGHTNING_ACTION,),
     "movement-filter-interpolate": (MOVEMENT,),
     "movement-smooth": (MOVEMENT,),
+    "multi-head-classifier": (SEQUENCE_TORCH,),
     "sequence-classifier": (SEQUENCE_TORCH,),
     "vame": (RunnerInterpreter(VAME_ENV),),
 }

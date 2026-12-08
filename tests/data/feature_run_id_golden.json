@@ -63,6 +63,8 @@
   "local-order-metrics/radius-position": "0.1-128153b692",
   "movement-filter-interpolate/default": "0.2-be8378c03e",
   "movement-smooth/default": "0.1-d512bf19f6",
+  "multi-head-classifier/cv-folds": "0.1-1714013f09",
+  "multi-head-classifier/templates": "0.1-769a06ba86",
   "nearest-neighbor/default": "0.3-3b632409e1",
   "neighbor-delta-response/default": "0.2-1dd2c0422e",
   "nn-delta-bins/default": "0.2-b8dbefda1e",

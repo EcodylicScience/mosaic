@@ -922,6 +922,26 @@ def test_the_references_are_sorted_by_field_and_skip_an_unpinned_model() -> None
     )
 
 
+def test_the_references_of_a_multi_head_classifier_are_its_templates_and_its_model() -> (
+    None
+):
+    fitting = _params_of(
+        "multi-head-classifier",
+        {
+            "labels": {},
+            "templates": {"feature": "extract-labeled-templates", "run_id": "0.1-t"},
+        },
+    )
+    applying = _params_of("multi-head-classifier", {"model": {"run_id": "0.1-m"}})
+
+    assert [(ref.field, ref.pattern) for ref in fit_references(fitting)] == [
+        ("templates", "templates.parquet")
+    ]
+    assert [
+        (ref.field, ref.feature, ref.pattern) for ref in fit_references(applying)
+    ] == [("model", "multi-head-classifier", "multi_head_classifier_model.joblib")]
+
+
 def test_a_label_map_is_a_fit_reference() -> None:
     params = _params_of(
         "evaluate-labels", {"label_map": {"feature": "fit-label-map", "run_id": "l"}}
@@ -1209,21 +1229,29 @@ _TEMPLATES_REF: dict[str, object] = {
             {"templates": _TEMPLATES_REF, "labels": {}, "default_class": 0},
             True,
         ),
+        (
+            "multi-head-classifier",
+            {"templates": _TEMPLATES_REF, "labels": {}},
+            True,
+        ),
         ("evaluate-labels", {}, True),
         ("kpms", kpms_params(), True),
         ("speed-angvel", {}, False),
         ("global-kmeans", {"model": _APPLIED_RUN}, False),
         ("sequence-classifier", {"model": _APPLIED_RUN, "default_class": 0}, False),
+        ("multi-head-classifier", {"model": _APPLIED_RUN}, False),
         ("kpms", kpms_params(model=_APPLIED_RUN), False),
     ],
     ids=[
         "extract-templates",
         "sequence-classifier-fitting",
+        "multi-head-classifier-fitting",
         "evaluate-labels",
         "kpms-fitting",
         "speed-angvel",
         "global-kmeans-given-a-model",
         "sequence-classifier-given-a-model",
+        "multi-head-classifier-given-a-model",
         "kpms-given-a-model",
     ],
 )

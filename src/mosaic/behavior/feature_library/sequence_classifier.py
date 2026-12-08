@@ -200,7 +200,7 @@ log = logging.getLogger(__name__)
 TORCH: Final = OptionalModule("torch", "deep-learning", "the sequence classifier")
 """The torch package, imported when the first model is fitted or applied."""
 
-_MIN_STD: Final = 1e-6
+MIN_STD: Final = 1e-6
 """A column with less spread than this standardizes by 1, as a constant column does."""
 
 
@@ -387,13 +387,13 @@ _LABELS_DESCRIPTION = (
     "with templates."
 )
 
-_COLUMNS_DESCRIPTION = (
+COLUMNS_DESCRIPTION = (
     "The payload columns the network reads, in this order. Unset, every numeric "
     "payload column of the inputs. A narrow set can beat a wide one, so compare "
     "sets by cross-validated score."
 )
 
-_HEAD_DESCRIPTION = (
+HEAD_DESCRIPTION = (
     "The network. A built-in head is tcn (dilated convolutions), gru (a "
     "bidirectional GRU), mlp (each frame by itself), transformer (attention "
     "within blocks of frames) or unet (convolutions at halving time "
@@ -403,7 +403,7 @@ _HEAD_DESCRIPTION = (
     "registered it."
 )
 
-_HEAD_CONFIG_DESCRIPTION = (
+HEAD_CONFIG_DESCRIPTION = (
     "The options of the chosen head. Unset, the head's defaults. Every head "
     "takes stages (1): each stage after the head is a default tcn that refines "
     "the logits before it, trains on a loss of its own and adds 63 frames of "
@@ -420,15 +420,15 @@ _HEAD_CONFIG_DESCRIPTION = (
     "frames on each side, 135 by default."
 )
 
-_HEAD_REVISION_DESCRIPTION = (
+HEAD_REVISION_DESCRIPTION = (
     "A number that the author of a head registered in Python raises when its "
     "code changes, so that a changed head is a new run. A built-in head ignores "
     "it, because the version of the step names its code."
 )
 
-_INPUT_DROPOUT_DESCRIPTION = "Dropout applied to the input frames while training."
+INPUT_DROPOUT_DESCRIPTION = "Dropout applied to the input frames while training."
 
-_CLIP_DESCRIPTION = (
+CLIP_DESCRIPTION = (
     "Standardized values are limited to this many standard deviations on both "
     "sides, so that an outlier frame does not dominate a batch."
 )
@@ -445,29 +445,29 @@ _LABEL_SMOOTHING_DESCRIPTION = (
     "as they are."
 )
 
-_CROP_LENGTH_DESCRIPTION = (
+CROP_LENGTH_DESCRIPTION = (
     "The longest crop of a run in a training batch. A batch is cut to its "
     "shortest crop."
 )
 
-_BATCH_SIZE_DESCRIPTION = "The crops in a training batch."
+BATCH_SIZE_DESCRIPTION = "The crops in a training batch."
 
-_STEPS_DESCRIPTION = "How long each model trains, counted in batches."
+STEPS_DESCRIPTION = "How long each model trains, counted in batches."
 
-_LEARNING_RATE_DESCRIPTION = "The peak learning rate of the one-cycle schedule."
+LEARNING_RATE_DESCRIPTION = "The peak learning rate of the one-cycle schedule."
 
-_WEIGHT_DECAY_DESCRIPTION = "The weight decay of the AdamW optimizer."
+WEIGHT_DECAY_DESCRIPTION = "The weight decay of the AdamW optimizer."
 
-_PCT_START_DESCRIPTION = "The share of the steps that the learning rate climbs for."
+PCT_START_DESCRIPTION = "The share of the steps that the learning rate climbs for."
 
-_GRAD_CLIP_DESCRIPTION = "The norm that gradients are clipped to."
+GRAD_CLIP_DESCRIPTION = "The norm that gradients are clipped to."
 
-_MIN_RUN_DESCRIPTION = (
+MIN_RUN_DESCRIPTION = (
     "The shortest run of consecutive labeled rows that trains. A shorter run is "
     "left out."
 )
 
-_RANDOM_STATE_DESCRIPTION = (
+RANDOM_STATE_DESCRIPTION = (
     "The random seed of the batches, the initial weights and the dropout. The "
     "model fitted on every training run uses it as it is, and each fold's model "
     "a seed derived from it."
@@ -483,20 +483,20 @@ _CV_FOLDS_DESCRIPTION = (
     "and not whole entries. Needs templates and is refused beside model."
 )
 
-_DEVICE_DESCRIPTION = (
+DEVICE_DESCRIPTION = (
     "Where the network trains. cuda needs a CUDA device and fails without one. "
     "The device is part of the run id, since a GPU and a CPU need not give one "
     "model. The step is offered to a GPU worker whichever it is."
 )
 
-_APPLY_DEVICE_DESCRIPTION = (
+APPLY_DEVICE_DESCRIPTION = (
     "Where a fitted network predicts. auto predicts on device when CUDA is "
     "available there and on the CPU otherwise. cpu and cuda force a device. "
     "It changes the time of an apply and not the model, so it is not part of the "
     "run id. Probabilities agree across devices to about 1e-5."
 )
 
-_N_THREADS_DESCRIPTION = (
+N_THREADS_DESCRIPTION = (
     "The CPU threads a fit or an apply uses. It changes the time, not the model "
     "beyond rounding, so it is not part of the run id. One thread makes a CPU fit "
     "repeat across machines."
@@ -589,20 +589,20 @@ class SequenceClassifier(FitReporting):
             GroundTruthLabelsSource | None, Declared(_LABELS_DESCRIPTION)
         ] = None
         columns: Annotated[
-            list[str] | None, Field(min_length=1), Declared(_COLUMNS_DESCRIPTION)
+            list[str] | None, Field(min_length=1), Declared(COLUMNS_DESCRIPTION)
         ] = None
         # --- Network ---
-        head: Annotated[str, Declared(_HEAD_DESCRIPTION)] = "gru"
+        head: Annotated[str, Declared(HEAD_DESCRIPTION)] = "gru"
         head_config: Annotated[
-            SerializeAsAny[HeadConfig] | None, Declared(_HEAD_CONFIG_DESCRIPTION)
+            SerializeAsAny[HeadConfig] | None, Declared(HEAD_CONFIG_DESCRIPTION)
         ] = None
         head_revision: Annotated[
-            int, Field(ge=0), Declared(_HEAD_REVISION_DESCRIPTION)
+            int, Field(ge=0), Declared(HEAD_REVISION_DESCRIPTION)
         ] = 0
         input_dropout: Annotated[
-            float, Field(ge=0.0, lt=1.0), Declared(_INPUT_DROPOUT_DESCRIPTION)
+            float, Field(ge=0.0, lt=1.0), Declared(INPUT_DROPOUT_DESCRIPTION)
         ] = 0.1
-        clip: Annotated[float, Field(gt=0.0), Declared(_CLIP_DESCRIPTION)] = 10.0
+        clip: Annotated[float, Field(gt=0.0), Declared(CLIP_DESCRIPTION)] = 10.0
         # --- Training ---
         class_weight: Annotated[
             Literal["sqrt", "balanced", "none"], Declared(_CLASS_WEIGHT_DESCRIPTION)
@@ -611,28 +611,28 @@ class SequenceClassifier(FitReporting):
             float, Field(ge=0.0, lt=1.0), Declared(_LABEL_SMOOTHING_DESCRIPTION)
         ] = 0.0
         crop_length: Annotated[
-            int, Field(ge=2), Declared(_CROP_LENGTH_DESCRIPTION, unit="frames")
+            int, Field(ge=2), Declared(CROP_LENGTH_DESCRIPTION, unit="frames")
         ] = 1024
-        batch_size: Annotated[int, Field(ge=1), Declared(_BATCH_SIZE_DESCRIPTION)] = 16
+        batch_size: Annotated[int, Field(ge=1), Declared(BATCH_SIZE_DESCRIPTION)] = 16
         steps: Annotated[
-            int, Field(ge=1), Declared(_STEPS_DESCRIPTION, unit="steps")
+            int, Field(ge=1), Declared(STEPS_DESCRIPTION, unit="steps")
         ] = 2500
         learning_rate: Annotated[
-            float, Field(gt=0.0), Declared(_LEARNING_RATE_DESCRIPTION)
+            float, Field(gt=0.0), Declared(LEARNING_RATE_DESCRIPTION)
         ] = 1e-3
         weight_decay: Annotated[
-            float, Field(ge=0.0), Declared(_WEIGHT_DECAY_DESCRIPTION)
+            float, Field(ge=0.0), Declared(WEIGHT_DECAY_DESCRIPTION)
         ] = 1e-3
         pct_start: Annotated[
-            float, Field(gt=0.0, lt=1.0), Declared(_PCT_START_DESCRIPTION)
+            float, Field(gt=0.0, lt=1.0), Declared(PCT_START_DESCRIPTION)
         ] = 0.1
-        grad_clip: Annotated[float, Field(gt=0.0), Declared(_GRAD_CLIP_DESCRIPTION)] = (
+        grad_clip: Annotated[float, Field(gt=0.0), Declared(GRAD_CLIP_DESCRIPTION)] = (
             1.0
         )
         min_run: Annotated[
-            int, Field(ge=2), Declared(_MIN_RUN_DESCRIPTION, unit="frames")
+            int, Field(ge=2), Declared(MIN_RUN_DESCRIPTION, unit="frames")
         ] = 64
-        random_state: Annotated[int, Declared(_RANDOM_STATE_DESCRIPTION)] = 42
+        random_state: Annotated[int, Declared(RANDOM_STATE_DESCRIPTION)] = 42
         cv_folds: Annotated[
             int | None, Field(ge=2), Declared(_CV_FOLDS_DESCRIPTION)
         ] = None
@@ -643,17 +643,15 @@ class SequenceClassifier(FitReporting):
         cv_group_by: CvGroupBy = None
         cv_continuous_groups: CvContinuousGroups = ()
         # Not HASH_EXCLUDE: a GPU and a CPU need not give one model.
-        device: Annotated[Literal["cpu", "cuda"], Declared(_DEVICE_DESCRIPTION)] = (
-            "cuda"
-        )
+        device: Annotated[Literal["cpu", "cuda"], Declared(DEVICE_DESCRIPTION)] = "cuda"
         # HASH_EXCLUDE: where and how fast a fitted network predicts changes no model.
         apply_device: Annotated[
             Literal["auto", "cpu", "cuda"],
             HASH_EXCLUDE,
-            Declared(_APPLY_DEVICE_DESCRIPTION),
+            Declared(APPLY_DEVICE_DESCRIPTION),
         ] = "auto"
         n_threads: Annotated[
-            int, Field(ge=1), HASH_EXCLUDE, Declared(_N_THREADS_DESCRIPTION)
+            int, Field(ge=1), HASH_EXCLUDE, Declared(N_THREADS_DESCRIPTION)
         ] = 1
         # --- Inference ---
         decision_threshold: DecisionThreshold = None
@@ -1163,7 +1161,7 @@ class SequenceClassifier(FitReporting):
             moments = RunningMoments(len(columns))
             for run in runs:
                 moments.add(run.x.astype(np.float64))
-            mean, std = moments.standardizer(min_std=_MIN_STD)
+            mean, std = moments.standardizer(min_std=MIN_STD)
         else:
             mean = np.asarray(start["mean"], dtype=np.float64)
             std = np.asarray(start["std"], dtype=np.float64)

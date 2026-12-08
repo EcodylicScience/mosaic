@@ -73,6 +73,7 @@ from . import (
     individual_wavelet,
     kpms,
     local_order_metrics,
+    multi_head_classifier,
     nearestneighbor,
     neighbor_delta_response,
     nn_delta_bins,
@@ -141,6 +142,7 @@ from .kpms import KpmsFeature
 from .label_predictions import LabelPredictions
 from .label_statistics import LabelStatistics
 from .local_order_metrics import LocalOrderMetrics
+from .multi_head_classifier import MultiHeadClassifier
 from .nearestneighbor import NearestNeighbor
 from .neighbor_delta_response import NeighborDeltaResponse
 from .nn_delta_bins import NearestNeighborDeltaBins
@@ -259,6 +261,7 @@ __all__ = [
     "PairPositionFeatures",
     "PairPoseDistancePCA",
     "PairSeriesCorrelation",
+    "MultiHeadClassifier",
     "ProbabilityEnsembleFeature",
     "RoiOccupancy",
     "PairWavelet",
@@ -318,6 +321,7 @@ __all__ = [
     "individual_wavelet",
     "kpms",
     "local_order_metrics",
+    "multi_head_classifier",
     "nearestneighbor",
     "neighbor_delta_response",
     "nn_delta_bins",
