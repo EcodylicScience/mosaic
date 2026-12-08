@@ -33,10 +33,24 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # The selection is about 28000 tests, too many for one four-vCPU runner inside
+  # an hour, so it is split into three shards that run in parallel. `--shard=K/3`
+  # keeps the tests whose node id hashes to shard K (`tests/helpers/shards.py`),
+  # so the shards are disjoint, together run the whole selection, and do not
+  # depend on `-m`, `-k` or the xdist workers. A change of the shard count is a
+  # change of the matrix and of the `--shard` denominator together;
+  # `tests/meta/test_pytest_config.py` checks that they agree. The slowest shard
+  # took 18.5 minutes on run 47955058681, so 30 minutes leaves room for growth.
   test:
+    name: test (shard ${{ matrix.shard }}/3)
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 30
+    strategy:
+      # A failing shard must not cancel the others: each reports its own failures.
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       # mosaic-media resolves from PyPI, so nothing here needs the sibling to
       # install. It is checked out and installed editable anyway, over the
@@ -112,7 +126,10 @@ jobs:
         # it, so every test runs in exactly one job and a failure is reported
         # once. The slow tests that no job marker claims run in `slow.yml`.
         # `tests/meta/test_pytest_config.py` holds the workflows to that partition.
-        run: uv run --no-sync pytest -q -m "not slow and not tracker and not identity and not feral and not lightning_action and not hidra" --durations=25
+        #
+        # `--shard` then keeps this shard's part of that selection. To run it
+        # locally, pass the same `-m` expression and `--shard=K/3`.
+        run: uv run --no-sync pytest -q -m "not slow and not tracker and not identity and not feral and not lightning_action and not hidra" --shard=${{ matrix.shard }}/3 --durations=25
 
   # The identity tests need torch and timm, via the `deep-learning` extra, which
   # nothing else

@@ -134,6 +134,8 @@ What lives where:
   installed track converters of one test with the plugin module that an entry point
   names, and a child process that sees an installed distribution declaring some.
 - ``entry_writes`` -- the write of an entry task, wrapped to fault it or hold it.
+- ``shards`` -- the ``--shard=K/N`` option, the shard a node id belongs to, and the
+  selection of one shard's tests.
 - ``scope`` -- a resolved scope over named entries, for the ops and drivers
   that take their coverage as an argument.
 - ``environment`` -- what the surrounding machine provides: the ffmpeg
@@ -653,6 +655,13 @@ from tests.helpers.pair_inputs import (
     run_in_mode,
 )
 from tests.helpers.scope import resolved_scope, scope_over
+from tests.helpers.shards import (
+    Shard,
+    add_shard_option,
+    keep_shard,
+    parse_shard,
+    shard_of,
+)
 from tests.helpers.spies import (
     count_property_reads,
     observed,
@@ -1107,6 +1116,7 @@ __all__ = [
     "SeparatedEnvironment",
     "SeparatedTool",
     "SecondsEntries",
+    "Shard",
     "SharedKeyRefusingEntries",
     "SignalledGroup",
     "SleapInput",
@@ -1388,6 +1398,10 @@ __all__ = [
     "runs_in_an_external_environment",
     "sandbox_home",
     "scope_over",
+    "add_shard_option",
+    "keep_shard",
+    "parse_shard",
+    "shard_of",
     "scored_classifier_recipe",
     "scored_study",
     "self_referenced_extras",

@@ -37,7 +37,7 @@ from mosaic.core.pipeline._utils import ResolvedScope
 from mosaic.core.pipeline.types import InputStream, ParquetLoadSpec, Result
 from mosaic.core.scope import Scope
 from mosaic.core.timebase import collect_irregular_notices
-from mosaic.runlog import read_runs, run_log_dir
+from mosaic.runlog import read_run_records, read_runs, run_log_dir
 from tests.helpers import (
     add_tracks_variant,
     make_dataset,
@@ -1079,6 +1079,14 @@ def test_a_step_in_its_fit_phase_shows_its_restart_iteration_and_log_likelihood(
         assert metrics["n_iter"] == n_iter
         assert np.isfinite(metrics["log_likelihood"])
     assert {metrics["restart"] for metrics in seen} == {0.0, 1.0}
+    # EM may converge before n_iter, so the status is compared with the last
+    # iteration the fit reported rather than with n_iter - 1.
+    reported = [
+        record["metrics"]
+        for record in read_run_records(run_log_dir(ds.base_dir), "E1")
+        if record.get("ev") == "epoch"
+    ]
     last = request_status_wire(ds.base_dir, request).steps[0]
+    assert last.epoch_metrics == reported[-1]
     assert last.epoch_metrics["restart"] == n_restarts - 1
-    assert last.epoch_metrics["iteration"] == n_iter - 1
+    assert last.epoch_metrics["iteration"] < n_iter

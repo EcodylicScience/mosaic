@@ -143,7 +143,12 @@ pytest -m slow                  # the slow tests only
 pytest -m "slow or not slow"    # everything
 pytest tests/core/media         # one area
 pytest -n0                      # one process, for a debugger or -s
+pytest --shard=2/3              # the second of three disjoint parts of the selection
 ```
+
+`--shard=K/N` (1 <= K <= N) keeps the tests whose node id hashes to part K, so the N
+parts together run each selected test once, whatever `-m`, `-k` and the number of
+workers select. Add `-n0` to see the number deselected in the summary.
 
 Six markers are declared. `slow` takes seconds to minutes. `media` needs both
 `ffmpeg` and `ffprobe` on `PATH`. `tracker`, `identity`, `feral` and
@@ -201,7 +206,16 @@ rename therefore rewrites its references in the same change.
 `main` and on pull requests. The six test jobs install the `test` dependency group.
 
 - `test`: `-m "not slow and not tracker and not identity and not feral and not
-  lightning_action and not hidra"`.
+  lightning_action and not hidra"`, split into three shards that run in parallel as
+  `test (shard K/3)`. Each passes `--shard=K/3`. To reproduce one locally, run the
+  same `-m` expression with that option:
+
+  ```bash
+  pytest -m "not slow and not tracker and not identity and not feral and not lightning_action and not hidra" --shard=2/3
+  ```
+
+  The shard count is in the matrix and in the `--shard` denominator, which
+  `tests/meta/test_pytest_config.py` checks agree.
 - `identity`, `feral`: every test of that marker, in a `deep-learning` or `feral`
   environment.
 - `lightning-action`: every `lightning_action` test, which fits the real package on CPU.

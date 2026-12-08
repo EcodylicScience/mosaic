@@ -74,9 +74,11 @@ from tests.helpers import (
     LmtAnalysisInstaller,
     MediaClip,
     add_media_sequence,
+    add_shard_option,
     add_track_sequences,
     import_runner_program,
     isolate_card_leases,
+    keep_shard,
     lmt_analysis_installer,
     make_dataset,
     missing_ffmpeg_tools,
@@ -195,6 +197,11 @@ def _refuse_two_opencv_builds() -> None:
         )
 
 
+def pytest_addoption(parser: pytest.Parser) -> None:
+    """Register ``--shard=K/N``, which runs one disjoint part of the selection."""
+    add_shard_option(parser)
+
+
 def pytest_configure() -> None:
     """Under CI, a missing optional dependency is an error rather than a skip.
 
@@ -235,8 +242,14 @@ def pytest_configure() -> None:
         )
 
 
-def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
-    """Skip ``media``-marked tests when the ffmpeg toolchain is absent.
+def pytest_collection_modifyitems(
+    config: pytest.Config, items: list[pytest.Item]
+) -> None:
+    """Keep one shard's tests, and skip ``media`` tests when ffmpeg is absent.
+
+    ``--shard=K/N`` keeps the tests whose node id hashes to shard K and reports
+    the others deselected. The hash depends on the id alone, so the shards stay
+    disjoint under any ``-m`` or ``-k`` and across xdist workers.
 
     The fixture below covers a test that reaches the toolchain *through* a
     fixture. This covers the rest: a module that shells out directly marks itself
@@ -244,9 +257,10 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
     one answer, rather than one missing binary producing a skip in some files and
     a bare ``FileNotFoundError`` in others.
 
-    Under CI ``pytest_configure`` has already refused to start, so this is a
+    Under CI ``pytest_configure`` has already refused to start, so the skip is a
     local-only path.
     """
+    keep_shard(config, items)
     missing = missing_ffmpeg_tools()
     if not missing:
         return
