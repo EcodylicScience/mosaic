@@ -19,19 +19,20 @@ import contextlib
 import hashlib
 import json
 import os
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final, Literal, Protocol, runtime_checkable
 
 import numpy as np
 
-from .classifier_common import balanced_class_weights
+from .classifier_common import RunningMoments, balanced_class_weights, standardize
 
 if TYPE_CHECKING:
     import numpy.typing as npt
     from torch import Tensor, nn
 
 __all__ = [
+    "OutputBlocks",
     "Sampler",
     "StagedNetwork",
     "TrainingRun",
@@ -39,10 +40,13 @@ __all__ = [
     "class_weights",
     "cross_entropy_loss",
     "deterministic_torch",
+    "fit_peak_bytes",
     "masked_bce_loss",
     "network_state",
     "predict_probabilities",
+    "run_statistics",
     "seed_torch",
+    "stack_runs",
     "sub_seed",
     "torch_threads",
     "train_network",
@@ -357,6 +361,123 @@ def masked_bce_loss(
     return loss
 
 
+def run_statistics[T: np.generic](
+    runs: Sequence[TrainingRun[T]], n_columns: int, *, min_std: float
+) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
+    """Return the mean and the standard deviation of each column over the frames of *runs*.
+
+    The runs are added one at a time, so only one of them is ever held as float64.
+
+    Args:
+        runs: The training runs.
+        n_columns: The columns of each run's frames.
+        min_std: The spread under which a column counts as constant.
+    """
+    moments = RunningMoments(n_columns)
+    for run in runs:
+        moments.add(run.x.astype(np.float64))
+    return moments.standardizer(min_std=min_std)
+
+
+def stack_runs[T: np.generic](
+    runs: Sequence[TrainingRun[T]],
+    mean: npt.NDArray[np.float64],
+    std: npt.NDArray[np.float64],
+    clip: float | None,
+) -> tuple[npt.NDArray[np.float32], npt.NDArray[T]]:
+    """Return the standardized frames and the targets of *runs*, laid end to end.
+
+    Each array is allocated once and filled run by run, and a run is standardized
+    in float64 alone, so that no copy of the whole training set is ever held.
+
+    Args:
+        runs: The training runs.
+        mean: The mean of each column.
+        std: The standard deviation of each column.
+        clip: The bound that standardized values are limited to, or ``None``.
+    """
+    n_frames = sum(len(run.y) for run in runs)
+    first = runs[0]
+    frames = np.empty((n_frames, first.x.shape[1]), dtype=np.float32)
+    targets = np.empty((n_frames, *first.y.shape[1:]), dtype=first.y.dtype)
+    at = 0
+    for run in runs:
+        stop = at + len(run.y)
+        frames[at:stop] = standardize(run.x.astype(np.float64), mean, std, clip)
+        targets[at:stop] = run.y
+        at = stop
+    return frames, targets
+
+
+def fit_peak_bytes[T: np.generic](
+    runs: Sequence[TrainingRun[T]], n_columns: int, *, per_frame: int = 0
+) -> int:
+    """Return the bytes a fit allocates on top of the *runs* it already holds.
+
+    It counts the standardized float32 matrix of :func:`stack_runs`, its copy of the
+    targets, *per_frame* bytes for each frame of whatever else the fit keeps, and
+    the most that the statistics take at once: four float64 copies and a boolean
+    mask of the longest run.
+
+    Args:
+        runs: The training runs, held.
+        n_columns: The columns of each run's frames.
+        per_frame: The bytes the fit keeps for each frame besides the matrix and
+            the targets.
+    """
+    n_frames = sum(len(run.y) for run in runs)
+    longest = max(len(run.y) for run in runs)
+    return (
+        n_frames * n_columns * np.dtype(np.float32).itemsize
+        + sum(run.y.nbytes for run in runs)
+        + n_frames * per_frame
+        + longest * n_columns * (4 * np.dtype(np.float64).itemsize + 1)
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class OutputBlocks:
+    """The network's outputs as blocks side by side, of which a frame's targets fill one.
+
+    Attributes:
+        count: The blocks. A network of ``count * width`` outputs is trained on
+            targets of ``width`` columns.
+        of_frame: The block of each frame, which a crop takes from its first frame.
+    """
+
+    count: int
+    of_frame: npt.NDArray[np.intp]
+
+
+def _to_device(batch: Tensor, device: str) -> Tensor:
+    """Return *batch* on *device*."""
+    return batch.to(device, non_blocking=True)
+
+
+def _first_frames(
+    per_frame: npt.NDArray[np.intp], starts: npt.NDArray[np.intp], device: str
+) -> Tensor:
+    """Return the value of *per_frame* at the first frame of each crop, as int64 on *device*."""
+    import torch
+
+    return _to_device(
+        torch.as_tensor(np.asarray(per_frame[starts], dtype=np.int64)), device
+    )
+
+
+def _place_in_blocks(target: Tensor, block: Tensor, count: int) -> Tensor:
+    """Return *target*, ``(B, T, width)``, in block ``block[b]`` of crop ``b`` of *count* blocks.
+
+    Every cell of another block is -1, the value of a cell no label scores.
+    """
+    import torch
+
+    n_crops, n_frames, width = target.shape
+    placed = target.new_full((n_crops, n_frames, count, width), -1)
+    placed[torch.arange(n_crops, device=target.device), :, block] = target
+    return placed.reshape(n_crops, n_frames, count * width)
+
+
 def train_network(
     network: nn.Module,
     frames: npt.NDArray[np.float32],
@@ -373,6 +494,7 @@ def train_network(
     device: str,
     check: Callable[[], None],
     categories: npt.NDArray[np.intp] | None = None,
+    blocks: OutputBlocks | None = None,
 ) -> None:
     """Train *network* in place on random crops of *frames*.
 
@@ -383,13 +505,16 @@ def train_network(
     generator is seeded by the caller before it builds the network, so that the
     initial weights and the dropout draw from one stream, in that order.
 
+    The frames, targets and categories stay where they are, on the host. Each step
+    cuts its crops there and moves that batch alone to *device*.
+
     Args:
         network: The module, still in its initial state, on the CPU.
         frames: The standardized frames of all runs, laid end to end.
         targets: One class index per frame (``intp``, ``(n_frames,)``), or one
             target per frame and output (``int8``, ``(n_frames, n_outputs)``, with
             1, 0 and -1 for a cell no label scores). A crop of targets is cut as
-            the crop of frames is.
+            the crop of frames is. With *blocks* they hold one block's columns.
         sampler: Where the runs are, and how a batch is cut.
         loss: Maps the logits of one stage and the target crop to a scalar tensor.
             :func:`cross_entropy_loss` and :func:`masked_bce_loss` build one.
@@ -405,6 +530,9 @@ def train_network(
             without categories. A crop lies in one run, and a run in one entry, so
             a crop trains under the category of its first frame. It adds no random
             draw.
+        blocks: Where each frame's targets sit among the network's outputs, or
+            ``None`` when *targets* hold every output. A crop's targets are placed
+            in the block of its first frame and every other output is -1.
 
     Raises:
         TypeError: *network* has no ``stage_logits``.
@@ -425,14 +553,9 @@ def train_network(
     schedule = torch.optim.lr_scheduler.OneCycleLR(
         optimizer, max_lr=learning_rate, total_steps=steps, pct_start=pct_start
     )
-    frame_tensor = torch.as_tensor(frames).to(device)
+    frame_tensor = torch.as_tensor(frames)
     target_tensor = torch.as_tensor(
-        targets if targets.dtype == np.int8 else targets.astype(np.int64)
-    ).to(device)
-    category_tensor = (
-        None
-        if categories is None
-        else torch.as_tensor(categories.astype(np.int64)).to(device)
+        targets if targets.dtype == np.int8 else np.asarray(targets, dtype=np.int64)
     )
     probabilities = sampler.probabilities()
     network.train()
@@ -440,13 +563,24 @@ def train_network(
         if step % CHECK_EVERY == 0:
             check()
         starts, length = sampler.draw(rng, probabilities)
-        batch = torch.stack([frame_tensor[s : s + length] for s in starts.tolist()])
-        target = torch.stack([target_tensor[s : s + length] for s in starts.tolist()])
-        if category_tensor is None:
+        batch = _to_device(
+            torch.stack([frame_tensor[s : s + length] for s in starts.tolist()]),
+            device,
+        )
+        target = _to_device(
+            torch.stack([target_tensor[s : s + length] for s in starts.tolist()]),
+            device,
+        )
+        if blocks is not None:
+            target = _place_in_blocks(
+                target, _first_frames(blocks.of_frame, starts, device), blocks.count
+            )
+        if categories is None:
             stages = network.stage_logits(batch)
         else:
-            category = torch.stack([category_tensor[s] for s in starts.tolist()])
-            stages = network.stage_logits(batch, category)
+            stages = network.stage_logits(
+                batch, _first_frames(categories, starts, device)
+            )
         losses = [loss(logits, target) for logits in stages]
         total = losses[0] if len(losses) == 1 else torch.stack(losses).mean()
         optimizer.zero_grad(set_to_none=True)

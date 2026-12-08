@@ -67,6 +67,8 @@ from tests.helpers import (
     Event,
     StudyEntry,
     TemplatesStudy,
+    assert_preflight_counts_the_estimate,
+    builds_before_training,
     install_entry_points,
     write_templates_study,
 )
@@ -2290,3 +2292,56 @@ def test_a_load_that_finds_a_fitted_state_reports_no_fit_entries(
     )
 
     assert reported_fit_entries(reloaded) is None
+
+
+# --- What a fit holds --------------------------------------------------------------
+
+
+def _repeated(
+    root: Path, repeats: int, *, padding: int = 36
+) -> tuple[TemplatesStudy, dict[Entry, pd.DataFrame]]:
+    """Two train entries of *repeats* runs of ``FRAMES`` frames, 70 frames apart.
+
+    The gaps cut each entry's rows into runs, and *padding* noise columns widen the
+    matrix.
+    """
+    frames = [f + 70 * repeat for repeat in range(repeats) for f in range(FRAMES)]
+    study, tables = _study(
+        root, {A: 0, B: 1}, train=[A, B], frames={A: frames, B: frames}
+    )
+    rng = np.random.default_rng(5)
+    for table in tables.values():
+        for column in range(padding):
+            table[f"pad{column}"] = rng.standard_normal(len(table))
+    return study, tables
+
+
+def test_the_matrix_build_peaks_below_twice_the_matrix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    study, tables = _repeated(tmp_path, 60)
+    builds = builds_before_training(monkeypatch, module)
+
+    _ = _fit(study, tables)
+
+    assert len(builds) == 1
+    assert builds[0].matrix_bytes > 500_000
+    assert builds[0].peak < 2 * builds[0].matrix_bytes
+    # The estimate counts the arrays that grow with the data, not the bookkeeping.
+    assert builds[0].peak <= 1.05 * builds[0].estimate
+
+
+def test_the_preflight_refuses_at_the_peak_the_fit_reaches(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    study, tables = _study(
+        tmp_path,
+        {A: 0, B: 1},
+        train=[A, B],
+        frames={A: range(10 * FRAMES), B: range(FRAMES)},
+    )
+
+    def fit(attempt: int) -> SequenceClassifier:
+        return _fit(study, tables, run=f"run{attempt}", steps=20)
+
+    assert_preflight_counts_the_estimate(monkeypatch, module, fit)

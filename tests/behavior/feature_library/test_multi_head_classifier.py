@@ -25,9 +25,9 @@ from mosaic.behavior.feature_library.classifier_common import (
     deal_folds,
     read_fold_table,
 )
+from mosaic.behavior.feature_library import multi_head_classifier as module
 from mosaic.behavior.feature_library.multi_head_classifier import (
     Behavior,
-    HeadLayout,
     MultiHeadClassifier,
     MultiHeadClassifierBundle,
     MultiHeadClassifierModelArtifact,
@@ -39,6 +39,7 @@ from mosaic.behavior.feature_library.multi_head_classifier import (
 )
 from mosaic.behavior.feature_library.sequence_classifier import SequenceClassifier
 from mosaic.behavior.feature_library.sequence_heads import TcnConfig, network_reach
+from mosaic.behavior.feature_library.sequence_training import OutputBlocks
 from mosaic.core.helpers import make_entry_key
 from mosaic.core.pipeline.fit_scope import reported_fit_entries
 from mosaic.core.pipeline.run import run_feature
@@ -53,6 +54,8 @@ from tests.helpers import (
     TemplatesStudy,
     add_feature_run,
     add_multi_head_labels,
+    assert_preflight_counts_the_estimate,
+    builds_before_training,
     entry_error_lines,
     make_dataset,
     multi_head_intervals,
@@ -343,8 +346,6 @@ def _targets(
     entry: MultiHeadEntry,
     rows: pd.DataFrame,
     *,
-    heads: HeadLayout = "shared",
-    category_index: int = 0,
     behaviors: Sequence[Behavior] = BEHAVIORS,
     remap: dict[int, int] | None = None,
     mask: list[int] | None = None,
@@ -355,9 +356,6 @@ def _targets(
         behaviors=behaviors,
         remap=remap,
         mask=mask,
-        heads=heads,
-        category_index=category_index,
-        n_categories=2,
     )
 
 
@@ -377,19 +375,15 @@ def test_a_pair_row_takes_its_own_pair_and_its_mouses_self_behavior(
     np.testing.assert_array_equal(mouse_one[:, 2], _frames(30, 36))
 
 
-def test_the_outputs_of_the_other_categories_are_unscored(
+def test_the_targets_of_a_series_hold_the_behaviors_and_no_category_block(
     study: dict[MultiHeadEntry, Path],
 ) -> None:
-    shared = _targets(study, BETA, _rows(BETA, 0))
-    alpha = _targets(study, ALPHA, _rows(ALPHA, 0), heads="per_category")
-    beta = _targets(study, BETA, _rows(BETA, 0), heads="per_category", category_index=1)
+    alpha = _targets(study, ALPHA, _rows(ALPHA, 0))
+    beta = _targets(study, BETA, _rows(BETA, 0))
 
-    assert shared.shape == (MULTI_HEAD_FRAMES, 3)
-    assert alpha.shape == beta.shape == (MULTI_HEAD_FRAMES, 6)
-    np.testing.assert_array_equal(alpha[:, 3:], -1)
-    np.testing.assert_array_equal(beta[:, :3], -1)
-    np.testing.assert_array_equal(beta[:, 3:], shared)
-    assert (alpha[:, :3] >= 0).any()
+    assert alpha.shape == beta.shape == (MULTI_HEAD_FRAMES, len(BEHAVIORS))
+    assert (alpha >= 0).any()
+    assert (beta >= 0).any()
 
 
 def test_remap_and_mask_give_the_columns_of_the_controlled_behaviors(
@@ -453,9 +447,6 @@ def test_individual_rows_carry_the_self_behaviors(tmp_path: Path) -> None:
         behaviors=behaviors,
         remap=None,
         mask=None,
-        heads="shared",
-        category_index=0,
-        n_categories=1,
     )
 
     assert behaviors == (Behavior(0, "groom", "self"),)
@@ -490,42 +481,35 @@ def test_rows_without_ids_are_refused(study: dict[MultiHeadEntry, Path]) -> None
 # --- The weight of each output ----------------------------------------------------
 
 
-def _outputs() -> list[npt.NDArray[np.int8]]:
-    """Four outputs over 20 frames: 2 of 20 positive, none positive, 4 of 10, no negative."""
-    first = np.full((12, 4), -1, dtype=np.int8)
-    second = np.full((8, 4), -1, dtype=np.int8)
-    first[:, 0] = [1, 1] + [0] * 10
-    second[:, 0] = [0] * 8
-    first[:, 1] = 0
-    second[:, 1] = 0
-    first[:, 2] = [1, 1, 1, 1, 0, 0, 0, 0, 0, 0, -1, -1]
-    first[:, 3] = [1, 1, 1] + [-1] * 9
-    return [first, second]
+POSITIVES = np.array([2, 0, 4, 3], dtype=np.int64)
+SCORED = np.array([20, 20, 10, 3], dtype=np.int64)
+"""Four outputs: 2 of 20 cells positive, none positive, 4 of 10, and no negative."""
 
 
 def test_the_balanced_weight_is_negatives_over_positives() -> None:
-    weights = output_class_weights(_outputs(), 4, "balanced")
+    weights = output_class_weights(POSITIVES, SCORED, "balanced")
 
     np.testing.assert_allclose(weights, [9.0, 1.0, 1.5, 1.0])
 
 
 def test_the_sqrt_weight_is_the_square_root_of_the_balanced_weight() -> None:
-    weights = output_class_weights(_outputs(), 4, "sqrt")
+    weights = output_class_weights(POSITIVES, SCORED, "sqrt")
 
     np.testing.assert_allclose(weights, [3.0, 1.0, np.sqrt(1.5), 1.0])
 
 
 def test_no_weighting_gives_every_output_the_weight_one() -> None:
-    np.testing.assert_array_equal(output_class_weights(_outputs(), 4, "none"), 1.0)
+    np.testing.assert_array_equal(output_class_weights(POSITIVES, SCORED, "none"), 1.0)
 
 
 @pytest.mark.parametrize("how", ["balanced", "sqrt"])
 def test_an_output_with_no_negative_or_no_positive_takes_the_weight_one(
     how: Literal["balanced", "sqrt"],
 ) -> None:
-    cells = np.array([[1, 0, 1], [1, 0, 0], [1, 0, 0], [-1, -1, 0]], dtype=np.int8)
+    positives = np.array([3, 0, 1], dtype=np.int64)
+    scored = np.array([3, 3, 4], dtype=np.int64)
 
-    weights = output_class_weights([cells], 3, how)
+    weights = output_class_weights(positives, scored, how)
 
     expected = 3.0 if how == "balanced" else np.sqrt(3.0)
     np.testing.assert_allclose(weights, [1.0, 1.0, expected])
@@ -1419,3 +1403,141 @@ def test_a_model_that_did_not_resolve_is_not_fitted_in_its_place(
 def test_an_apply_before_a_fit_is_refused() -> None:
     with pytest.raises(RuntimeError, match=r"Model not fitted"):
         _ = _feature().apply(_tables()[ALPHA])
+
+
+# --- What a fit holds --------------------------------------------------------------
+
+PADDING = 37
+"""Feature columns added beside the three that mark a behavior, for a matrix wide enough to measure."""
+
+
+def _tiled(
+    root: Path,
+    repeats: Mapping[MultiHeadEntry, int],
+    *,
+    spacing: int,
+    padding: int = PADDING,
+) -> tuple[dict[MultiHeadEntry, Path], dict[MultiHeadEntry, pd.DataFrame]]:
+    """The labels and tables of every entry, each repeated as often as *repeats* says.
+
+    A repeat starts *spacing* frames after the last. A spacing above
+    ``MULTI_HEAD_FRAMES`` leaves a gap that cuts the rows into runs of that many
+    frames, and one of exactly that joins them into one run. *padding* noise
+    columns widen the matrix.
+    """
+    files: dict[MultiHeadEntry, Path] = {}
+    tables: dict[MultiHeadEntry, pd.DataFrame] = {}
+    for entry in MULTI_HEAD_ENTRIES:
+        bouts, scored = multi_head_intervals(entry)
+        shifts = [spacing * repeat for repeat in range(repeats[entry])]
+        files[entry] = write_multi_label_labels(
+            root / "labels" / f"{entry[0]}__{entry[1]}.npz",
+            [
+                (i, t, b, s + shift, e + shift)
+                for shift in shifts
+                for i, t, b, s, e in bouts
+            ],
+            [
+                (i, t, b, s + shift, e + shift)
+                for shift in shifts
+                for i, t, b, s, e in scored
+            ],
+            names=MULTI_HEAD_NAMES,
+            group=entry[0],
+            sequence=entry[1],
+        )
+        table = multi_head_table(entry)
+        pieces = [table.assign(frame=table["frame"] + shift) for shift in shifts]
+        tiled = pd.concat(pieces, ignore_index=True)
+        rng = np.random.default_rng(zlib.crc32("/".join(entry).encode()))
+        for column in range(padding):
+            tiled[f"pad{column}"] = rng.standard_normal(len(tiled))
+        tables[entry] = tiled
+    return files, tables
+
+
+def test_the_matrix_build_peaks_below_twice_the_matrix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("torch")
+    files, tables = _tiled(tmp_path, dict.fromkeys(MULTI_HEAD_ENTRIES, 50), spacing=50)
+    builds = builds_before_training(
+        monkeypatch, module, per_frame=np.dtype(np.intp).itemsize
+    )
+
+    _ = _fit(_study(tmp_path), files, tables)
+
+    assert len(builds) == 1
+    assert builds[0].matrix_bytes > 2_000_000
+    assert builds[0].peak < 2 * builds[0].matrix_bytes
+    # The estimate counts the arrays that grow with the data, not the bookkeeping.
+    assert builds[0].peak <= 1.05 * builds[0].estimate
+
+
+def test_a_head_of_each_category_trains_on_the_targets_of_its_own_behaviors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("torch")
+    builds = builds_before_training(monkeypatch, module)
+
+    _ = _fit(
+        _study(tmp_path),
+        _labels(tmp_path),
+        heads="per_category",
+        cv_folds=2,
+        cv_seed=_mixed_seed(),
+    )
+
+    assert len(builds) == 3
+    assert {build.targets_shape[1:] for build in builds} == {(len(BEHAVIORS),)}
+
+
+def test_a_frame_trains_under_the_category_and_block_of_its_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("torch")
+    seen: list[tuple[npt.NDArray[np.intp] | None, OutputBlocks | None]] = []
+
+    def recording(
+        *args: object,
+        categories: npt.NDArray[np.intp] | None = None,
+        blocks: OutputBlocks | None = None,
+        **kwargs: object,
+    ) -> None:
+        seen.append((categories, blocks))
+
+    monkeypatch.setattr(module, "train_network", recording)
+
+    study = _study(tmp_path)
+    files = _labels(tmp_path)
+    _ = _fit(study, files, heads="per_category")
+    _ = _fit(study, files, run="shared", heads="shared")
+
+    categories, blocks = seen[0]
+    assert categories is not None
+    assert blocks is not None
+    assert blocks.count == 2
+    # The entries are streamed in order, so the alpha frames come first.
+    half = len(categories) // 2
+    np.testing.assert_array_equal(categories[:half], 0)
+    np.testing.assert_array_equal(categories[half:], 1)
+    assert blocks.of_frame is categories
+    shared_categories, shared_blocks = seen[1]
+    assert shared_categories is not None
+    assert shared_blocks is None
+
+
+def test_the_preflight_refuses_at_the_peak_the_fit_reaches(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("torch")
+    repeats = {**dict.fromkeys(MULTI_HEAD_ENTRIES, 1), ALPHA: 20}
+    files, tables = _tiled(tmp_path, repeats, spacing=MULTI_HEAD_FRAMES, padding=0)
+    study = _study(tmp_path)
+
+    def fit(attempt: int) -> MultiHeadClassifier:
+        return _fit(study, files, tables, run=f"run{attempt}", steps=20)
+
+    assert_preflight_counts_the_estimate(
+        monkeypatch, module, fit, per_frame=np.dtype(np.intp).itemsize
+    )

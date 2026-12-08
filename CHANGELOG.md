@@ -55,14 +55,22 @@ did, and every existing run id, feature version and golden keeps its value.
   `assemble_network` gains `activation`, `n_categories` and `category_embedding`, and
   `predict_probabilities` gains `activation` and `category`. `sequence-classifier`
   trains and predicts with the same bytes as before.
+- A fit of `sequence-classifier` allocates its standardized matrix and its targets
+  once, run by run, and holds a float64 copy of one run at a time. `train_network`
+  keeps the frames, targets and categories on the host and moves one batch at a time to
+  the device. The memory check before a fit counts the matrix, the targets and the
+  statistics of the longest run that the fit adds to the runs it holds. The networks,
+  run ids and models of `sequence-classifier` are unchanged.
 - Python API: `mosaic.behavior.feature_library.multi_head_classifier`
   (`MultiHeadClassifier`, `MultiHeadClassifierBundle`, `MultiHeadClassifierModel`,
   `MultiHeadClassifierModelArtifact`), `sequence_series` (`reference_in`,
   `templates_train_entries`, `collect_runs`, `predict_series`, `rebuild_network`),
-  `sequence_training.cross_entropy_loss` and `masked_bce_loss`, and in
-  `classifier_common` the `CATEGORY_COLUMN` and `HEAD_CLASSES` constants,
-  `refuse_head_selection`, `refuse_behavior_columns`, `fold_table_categories`,
-  `head_rows`, `head_probabilities` and `member_column_sets`.
+  `sequence_training.cross_entropy_loss`, `masked_bce_loss`, `run_statistics`,
+  `stack_runs`, `fit_peak_bytes` and `OutputBlocks` (which `train_network` takes as
+  `blocks`), and in `classifier_common` the `CATEGORY_COLUMN` and `HEAD_CLASSES`
+  constants, `refuse_head_selection`, `refuse_behavior_columns`,
+  `fold_table_categories`, `head_rows`, `head_probabilities` and
+  `member_column_sets`.
   `mosaic.core.pipeline.column_contract.condition_holds` tests a `ParamIs` condition
   against a step's values. The `sequence_classifier` parameter descriptions and
   `MIN_STD` are public names the new feature shares.

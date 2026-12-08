@@ -147,6 +147,9 @@ What lives where:
   programs and environments of each.
 - ``mock_dataset`` -- the duck-typed stand-in, for the pipeline tests that want
   no real roots.
+- ``fit_memory`` -- what a sequence classifier's fit has built when it starts to
+  train, with the estimate for it, and a check that its preflight refuses where the
+  estimate does not fit.
 - ``multi_head`` -- four entries of two categories with two mice each, their pair
   rows and individual rows, and their ``multi_label_v1`` labels, for the tests of the
   multi-head classifier.
@@ -406,6 +409,11 @@ from tests.helpers.lmt import (
     rebuilt_lmt_dataset,
     spoil_rebuilt_copy,
     write_lmt_sqlite,
+)
+from tests.helpers.fit_memory import (
+    Build,
+    assert_preflight_counts_the_estimate,
+    builds_before_training,
 )
 from tests.helpers.fresh_interpreter import modules_loaded_by, run_fresh
 from tests.helpers.golden import (
@@ -1167,6 +1175,9 @@ __all__ = [
     "MakeStore",
     "MediaClip",
     "MockDataset",
+    "Build",
+    "assert_preflight_counts_the_estimate",
+    "builds_before_training",
     "MULTI_HEAD_ENTRIES",
     "MULTI_HEAD_FEATURES",
     "MULTI_HEAD_FRAMES",

@@ -107,7 +107,6 @@ from .classifier_common import (
     CvRecord,
     CvSeed,
     FitReporting,
-    RunningMoments,
     check_cross_validation,
     continuous_groups_of_training,
     cv_record,
@@ -164,14 +163,18 @@ from .sequence_series import (
     rebuild_network,
 )
 from .sequence_training import (
+    OutputBlocks,
     Sampler,
     TrainingRun,
     apply_device_for,
     deterministic_torch,
+    fit_peak_bytes,
     masked_bce_loss,
     network_state,
     predict_probabilities,
+    run_statistics,
     seed_torch,
+    stack_runs,
     sub_seed,
     torch_threads,
     train_network,
@@ -476,18 +479,15 @@ def series_targets(
     behaviors: Sequence[Behavior],
     remap: Mapping[int, int] | None,
     mask: Collection[int] | None,
-    heads: HeadLayout,
-    category_index: int,
-    n_categories: int,
 ) -> npt.NDArray[np.int8]:
-    """The targets of the rows of one series, one int8 per row and output.
+    """The targets of the rows of one series, one int8 per row and behavior.
 
     The rows' values come from ``multi_label_rows`` with the rows' ids and
     :func:`~mosaic.core.multi_label.controlled_rows` with the labels source's
     controls. A self behavior reaches every pair row focal on its mouse through
-    the wildcard rule. Under ``per_category`` the values fill the block of the
-    entry's category (outputs ``category_index * len(behaviors)`` on) and every
-    other output is ``-1``. Under ``shared`` the outputs are the behaviors.
+    the wildcard rule. Under ``per_category`` the network's outputs hold a block of
+    these behaviors for each category, and a row's targets belong to the block of
+    its entry's category alone (:meth:`_Outputs.block_of`).
 
     Args:
         label_file: The entry's ``multi_label_v1`` file.
@@ -497,15 +497,11 @@ def series_targets(
             returns them with the same controls.
         remap: The labels source's ``remap``, or ``None``.
         mask: The labels source's ``mask``, or ``None``.
-        heads: The classifier's ``heads``.
-        category_index: The index of the entry's category among the train
-            categories.
-        n_categories: The number of train categories.
 
     Returns:
-        An array of shape ``(len(rows), outputs)``: ``1`` where the behavior
-        happens, ``0`` where it was scored as not happening, ``-1`` elsewhere. A
-        frame is labeled when any output is not ``-1``.
+        An array of shape ``(len(rows), len(behaviors))``: ``1`` where the
+        behavior happens, ``0`` where it was scored as not happening, ``-1``
+        elsewhere. A frame is labeled when any behavior is not ``-1``.
 
     Raises:
         ValueError: The rows carry no integer ids; they are individual rows and
@@ -542,17 +538,12 @@ def series_targets(
                 "the behaviors from the files and controls the targets use."
             )
         values[:, at] = matrix.values[:, column]
-    if heads == "shared":
-        return values
-    width = len(behaviors)
-    targets = np.full((len(rows), width * n_categories), -1, dtype=np.int8)
-    targets[:, category_index * width : (category_index + 1) * width] = values
-    return targets
+    return values
 
 
 def output_class_weights(
-    targets: Iterable[npt.NDArray[np.int8]],
-    n_outputs: int,
+    positives: npt.NDArray[np.int64],
+    scored: npt.NDArray[np.int64],
     how: ClassWeighting,
 ) -> npt.NDArray[np.float64]:
     """The weight of each output's positives in the loss, from its training cells.
@@ -562,18 +553,14 @@ def output_class_weights(
     with no positive or no negative takes 1.
 
     Args:
-        targets: The targets of each training run, one column per output.
-        n_outputs: The number of outputs.
+        positives: The training cells of each output whose target is 1.
+        scored: The training cells of each output whose target is 0 or 1.
         how: The weighting.
     """
-    positives = np.zeros(n_outputs, dtype=np.int64)
-    negatives = np.zeros(n_outputs, dtype=np.int64)
-    for run in targets:
-        positives += (run == 1).sum(axis=0)
-        negatives += (run == 0).sum(axis=0)
     if how == "none":
-        return np.ones(n_outputs)
-    ratio = np.ones(n_outputs)
+        return np.ones(len(positives))
+    negatives = scored - positives
+    ratio = np.ones(len(positives))
     np.divide(negatives, positives, out=ratio, where=(positives > 0) & (negatives > 0))
     return np.sqrt(ratio) if how == "sqrt" else ratio
 
@@ -1090,9 +1077,6 @@ class MultiHeadClassifier(FitReporting):
                 behaviors=behaviors,
                 remap=labels.remap,
                 mask=labels.mask,
-                heads=p.heads,
-                category_index=categories.index(category_of[entry_identity(rows)]),
-                n_categories=len(categories),
             )
 
         columns, runs, _ = collect_runs(
@@ -1107,9 +1091,13 @@ class MultiHeadClassifier(FitReporting):
         )
         n_frames = sum(len(run.y) for run in runs)
         check_memory_headroom(
-            n_frames * len(columns) * 4 * 3,
+            fit_peak_bytes(
+                runs,
+                len(columns),
+                per_frame=np.dtype(np.intp).itemsize if self._embedding_width() else 0,
+            ),
             self.name,
-            f"holding {n_frames:,} training frames of {len(columns)} columns",
+            f"standardizing {n_frames:,} training frames of {len(columns)} columns",
             "Name fewer columns with `columns`, or narrow the scope.",
         )
 
@@ -1253,38 +1241,27 @@ class MultiHeadClassifier(FitReporting):
     ) -> MultiHeadClassifierModel:
         """Fit one network on *runs*, standardizing by their statistics."""
         p = self.params
-        moments = RunningMoments(len(columns))
-        for run in runs:
-            moments.add(run.x.astype(np.float64))
-        mean, std = moments.standardizer(min_std=MIN_STD)
-        frames = np.concatenate(
-            [standardize(r.x.astype(np.float64), mean, std, p.clip) for r in runs]
-        ).astype(np.float32)
-        targets = np.concatenate([r.y for r in runs])
-        sampler = Sampler.of(
-            np.array([len(r.y) for r in runs], dtype=np.intp),
-            p.crop_length,
-            p.batch_size,
-        )
-        positives, scored = _count_outputs(runs, layout.n_outputs)
+        mean, std = run_statistics(runs, len(columns), min_std=MIN_STD)
+        frames, targets = stack_runs(runs, mean, std, p.clip)
+        lengths = np.array([len(r.y) for r in runs], dtype=np.intp)
+        sampler = Sampler.of(lengths, p.crop_length, p.batch_size)
+        positives, scored = _count_outputs(runs, layout, category_of)
         self._warn_of_outputs_without_positives(fold, layout, positives, scored)
-        weights = output_class_weights(
-            (r.y for r in runs), layout.n_outputs, p.class_weight
-        )
+        weights = output_class_weights(positives, scored, p.class_weight)
         width = self._embedding_width()
+        # Several categories come from a category source other than ``none``, whose
+        # embedding is at least one column wide, so the frames' categories are kept
+        # whenever the targets are placed in blocks.
         frame_categories = (
-            None
-            if width == 0
-            else np.concatenate(
-                [
-                    np.full(
-                        len(r.y),
-                        layout.categories.index(category_of[r.entry]),
-                        dtype=np.intp,
-                    )
-                    for r in runs
-                ]
+            np.repeat(
+                np.array(
+                    [layout.categories.index(category_of[r.entry]) for r in runs],
+                    dtype=np.intp,
+                ),
+                lengths,
             )
+            if width
+            else None
         )
         seed_torch(seed, device=p.device)
         network = assemble_network(
@@ -1312,6 +1289,11 @@ class MultiHeadClassifier(FitReporting):
             device=p.device,
             check=self._check_cancel,
             categories=frame_categories,
+            blocks=(
+                OutputBlocks(layout.n_blocks, frame_categories)
+                if frame_categories is not None and layout.n_blocks > 1
+                else None
+            ),
         )
         return {
             "fold": fold,
@@ -1469,10 +1451,18 @@ class _Outputs:
     heads: HeadLayout
 
     @property
+    def n_blocks(self) -> int:
+        """The blocks of behaviors the outputs hold: one for each category, or one."""
+        return len(self.categories) if self.heads == "per_category" else 1
+
+    @property
     def n_outputs(self) -> int:
         """The width of the network's output."""
-        blocks = len(self.categories) if self.heads == "per_category" else 1
-        return len(self.behaviors) * blocks
+        return len(self.behaviors) * self.n_blocks
+
+    def block_of(self, category: str) -> int:
+        """The block of outputs that the frames of *category* are targets of."""
+        return self.categories.index(category) if self.heads == "per_category" else 0
 
     def output_name(self, output: int) -> str:
         """The head an output is: ``<category>/<behavior>``, or the behavior alone."""
@@ -1483,14 +1473,18 @@ class _Outputs:
 
 
 def _count_outputs(
-    runs: Iterable[TrainingRun[np.int8]], n_outputs: int
+    runs: Iterable[TrainingRun[np.int8]],
+    layout: _Outputs,
+    category_of: Mapping[Entry, str],
 ) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.int64]]:
     """The positive and the scored cells of each output over *runs*."""
-    positives = np.zeros(n_outputs, dtype=np.int64)
-    scored = np.zeros(n_outputs, dtype=np.int64)
+    width = len(layout.behaviors)
+    positives = np.zeros(layout.n_outputs, dtype=np.int64)
+    scored = np.zeros(layout.n_outputs, dtype=np.int64)
     for run in runs:
-        positives += (run.y == 1).sum(axis=0)
-        scored += (run.y >= 0).sum(axis=0)
+        first = layout.block_of(category_of[run.entry]) * width
+        positives[first : first + width] += (run.y == 1).sum(axis=0)
+        scored[first : first + width] += (run.y >= 0).sum(axis=0)
     return positives, scored
 
 
@@ -1513,12 +1507,11 @@ def _fold_table(
     positive: dict[Entry, npt.NDArray[np.int64]] = {}
     scored: dict[Entry, npt.NDArray[np.int64]] = {}
     for run in runs:
-        cells = run.y.reshape(len(run.y), -1, width)
         labeled[run.entry] = labeled.get(run.entry, 0) + len(run.y)
         positive.setdefault(run.entry, np.zeros(width, dtype=np.int64))
-        positive[run.entry] += (cells == 1).sum(axis=(0, 1))
+        positive[run.entry] += (run.y == 1).sum(axis=0)
         scored.setdefault(run.entry, np.zeros(width, dtype=np.int64))
-        scored[run.entry] += (cells >= 0).sum(axis=(0, 1))
+        scored[run.entry] += (run.y >= 0).sum(axis=0)
     none = np.zeros(width, dtype=np.int64)
     rows: list[dict[str, object]] = []
     for entry in sorted(fold_of):

@@ -139,7 +139,6 @@ from .classifier_common import (
     FitReporting,
     FoldLookup,
     RunFolds,
-    RunningMoments,
     assemble_prediction,
     block_rows,
     check_cross_validation,
@@ -181,9 +180,12 @@ from .sequence_training import (
     class_weights,
     cross_entropy_loss,
     deterministic_torch,
+    fit_peak_bytes,
     network_state,
     predict_probabilities,
+    run_statistics,
     seed_torch,
+    stack_runs,
     sub_seed,
     torch_threads,
     train_network,
@@ -935,9 +937,9 @@ class SequenceClassifier(FitReporting):
         ]
         n_frames = sum(len(run.y) for run in runs)
         check_memory_headroom(
-            n_frames * len(columns) * 4 * 3,
+            fit_peak_bytes(runs, len(columns)),
             self.name,
-            f"holding {n_frames:,} training frames of {len(columns)} columns",
+            f"standardizing {n_frames:,} training frames of {len(columns)} columns",
             "Name fewer columns with `columns`, or narrow the scope.",
         )
 
@@ -1158,17 +1160,11 @@ class SequenceClassifier(FitReporting):
         """
         p = self.params
         if start is None:
-            moments = RunningMoments(len(columns))
-            for run in runs:
-                moments.add(run.x.astype(np.float64))
-            mean, std = moments.standardizer(min_std=MIN_STD)
+            mean, std = run_statistics(runs, len(columns), min_std=MIN_STD)
         else:
             mean = np.asarray(start["mean"], dtype=np.float64)
             std = np.asarray(start["std"], dtype=np.float64)
-        frames = np.concatenate(
-            [standardize(r.x.astype(np.float64), mean, std, p.clip) for r in runs]
-        ).astype(np.float32)
-        targets = np.concatenate([r.y for r in runs])
+        frames, targets = stack_runs(runs, mean, std, p.clip)
         counts = np.bincount(targets, minlength=len(classes)).astype(np.intp)
         sampler = Sampler.of(
             np.array([len(r.y) for r in runs], dtype=np.intp),

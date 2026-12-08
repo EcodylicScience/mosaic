@@ -7,9 +7,13 @@ that builds on them.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
+
+import math
+import tracemalloc
 
 import numpy as np
 import pytest
@@ -19,13 +23,23 @@ from mosaic.behavior.feature_library.sequence_heads import (
     TcnConfig,
     assemble_network,
 )
+from mosaic.behavior.feature_library import sequence_training
+from mosaic.behavior.feature_library.classifier_common import (
+    RunningMoments,
+    standardize,
+)
 from mosaic.behavior.feature_library.sequence_training import (
+    OutputBlocks,
     Sampler,
+    TrainingRun,
     backpropagate,
     cross_entropy_loss,
+    fit_peak_bytes,
     masked_bce_loss,
     predict_probabilities,
+    run_statistics,
     seed_torch,
+    stack_runs,
     train_network,
 )
 
@@ -63,6 +77,101 @@ def _train(
         check=lambda: None,
         categories=categories,
     )
+
+
+# --- The runs a network trains on -------------------------------------------------
+
+
+def _runs(
+    lengths: Sequence[int], *, width: int | None = None, n_columns: int = 5
+) -> list[TrainingRun[np.int8]]:
+    """Runs of float32 frames with NaN holes, and int8 targets of *width* columns."""
+    rng = np.random.default_rng(4)
+    runs: list[TrainingRun[np.int8]] = []
+    for index, length in enumerate(lengths):
+        x = rng.normal(2.0, 3.0, (length, n_columns)).astype(np.float32)
+        x[rng.random(x.shape) < 0.05] = np.nan
+        shape = (length,) if width is None else (length, width)
+        y = rng.integers(-1, 2, shape).astype(np.int8)
+        runs.append(TrainingRun(("g", f"s{index}"), x, y))
+    return runs
+
+
+@pytest.mark.parametrize("clip", [None, 1.5])
+@pytest.mark.parametrize("width", [None, 3])
+def test_stacked_runs_equal_the_runs_standardized_and_concatenated(
+    clip: float | None, width: int | None
+) -> None:
+    runs = _runs([30, 7, 52, 11], width=width)
+    moments = RunningMoments(5)
+    for run in runs:
+        moments.add(run.x.astype(np.float64))
+    mean, std = moments.standardizer(min_std=1e-3)
+
+    assert all(
+        np.array_equal(a, b)
+        for a, b in zip(run_statistics(runs, 5, min_std=1e-3), (mean, std), strict=True)
+    )
+    frames, targets = stack_runs(runs, mean, std, clip)
+
+    expected = np.concatenate(
+        [standardize(r.x.astype(np.float64), mean, std, clip) for r in runs]
+    ).astype(np.float32)
+    assert frames.dtype == np.float32
+    assert frames.tobytes() == expected.tobytes()
+    assert targets.dtype == np.int8
+    np.testing.assert_array_equal(targets, np.concatenate([r.y for r in runs]))
+
+
+def test_stacking_runs_standardizes_one_run_at_a_time_in_float64(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runs = _runs([40] * 50, width=3, n_columns=20)
+    mean, std = run_statistics(runs, 20, min_std=1e-3)
+    seen: list[int] = []
+    original = sequence_training.standardize
+
+    def recording(
+        matrix: npt.NDArray[np.float64],
+        mean: npt.NDArray[np.float64],
+        std: npt.NDArray[np.float64],
+        clip: float | None = None,
+    ) -> npt.NDArray[np.float64]:
+        seen.append(matrix.nbytes)
+        return original(matrix, mean, std, clip)
+
+    monkeypatch.setattr(sequence_training, "standardize", recording)
+    tracemalloc.start()
+    try:
+        frames, _ = stack_runs(runs, mean, std, 5.0)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+    assert max(seen) == 40 * 20 * 8
+    assert peak < 1.5 * frames.nbytes
+
+
+def test_the_statistics_take_four_copies_of_the_longest_run_and_a_mask() -> None:
+    runs = _runs([400] * 5, n_columns=20)
+    longest = 400 * 20 * 8
+
+    tracemalloc.start()
+    try:
+        _ = run_statistics(runs, 20, min_std=1e-3)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+    assert 3.5 * longest < peak < 4.25 * longest
+
+
+def test_the_peak_of_a_fit_counts_the_matrix_the_targets_and_the_statistics() -> None:
+    runs = _runs([30, 70], width=3, n_columns=5)
+
+    # 100 frames of 5 float32 columns, 300 targets, 8 bytes more per frame, and
+    # four float64 copies and a mask of the 70 longest frames of 5 columns.
+    assert fit_peak_bytes(runs, 5, per_frame=8) == 2000 + 300 + 800 + 70 * 5 * 33
 
 
 # --- masked_bce_loss ------------------------------------------------------------
@@ -323,6 +432,122 @@ def test_a_multi_head_loop_trains_a_network_with_a_category_embedding() -> None:
     )
 
     assert not torch.equal(network.state_dict()["category_embedding.weight"], before)
+
+
+@pytest.mark.parametrize("embedding", [0, 3])
+def test_targets_of_one_block_train_the_weights_that_the_whole_targets_do(
+    embedding: int,
+) -> None:
+    torch = pytest.importorskip("torch")
+    n_frames, width, count = 60, 3, 2
+    rng = np.random.default_rng(3)
+    frames = rng.normal(size=(n_frames, N_FEATURES)).astype(np.float32)
+    own = rng.integers(-1, 2, (n_frames, width)).astype(np.int8)
+    blocks = np.where(np.arange(n_frames) < 25, 0, 1).astype(np.intp)
+    whole = np.full((n_frames, count * width), -1, dtype=np.int8)
+    for block in range(count):
+        at = blocks == block
+        whole[at, block * width : (block + 1) * width] = own[at]
+    sampler = Sampler.of(np.array([25, 35], dtype=np.intp), 10, 4)
+
+    def trained(
+        targets: npt.NDArray[np.int8], placed: OutputBlocks | None
+    ) -> nn.Module:
+        seed_torch(5, device="cpu")
+        network = assemble_network(
+            "tcn",
+            TcnConfig(hidden=8, blocks=2, stages=2),
+            input_dropout=0.1,
+            n_features=N_FEATURES,
+            n_classes=count * width,
+            activation="sigmoid",
+            n_categories=count if embedding else 0,
+            category_embedding=embedding,
+        )
+        train_network(
+            network,
+            frames,
+            targets,
+            sampler,
+            masked_bce_loss(np.ones(count * width, dtype=np.float32)),
+            steps=12,
+            learning_rate=0.02,
+            weight_decay=1e-3,
+            pct_start=0.1,
+            grad_clip=1.0,
+            seed=2,
+            device="cpu",
+            check=lambda: None,
+            categories=blocks if embedding else None,
+            blocks=placed,
+        )
+        return network
+
+    expanded = trained(whole, None)
+    placed = trained(own, OutputBlocks(count, blocks))
+
+    for name, value in expanded.state_dict().items():
+        assert torch.equal(placed.state_dict()[name], value), name
+
+
+def _recording_transfers(
+    moved: list[tuple[int, ...]], kept: set[int]
+) -> AbstractContextManager[object]:
+    """Return a context in which each ``Tensor.to`` of a tensor outside *kept* is recorded.
+
+    A tensor is *kept* when its data pointer is in the set. A call is recorded as the
+    shape of its tensor, and then runs as usual.
+    """
+    import torch
+    from torch.overrides import TorchFunctionMode
+
+    class Transfers(TorchFunctionMode):
+        def __torch_function__(
+            self,
+            func: Callable[..., object],
+            types: Sequence[type],
+            args: Sequence[object] = (),
+            kwargs: Mapping[str, object] | None = None,
+        ) -> object:
+            tensor = args[0] if args else None
+            if (
+                func is torch.Tensor.to
+                and isinstance(tensor, torch.Tensor)
+                and tensor.data_ptr() not in kept
+            ):
+                moved.append(tuple(tensor.shape))
+            return func(*args, **(kwargs or {}))
+
+    return Transfers()
+
+
+def test_the_loop_moves_one_batch_at_a_time_to_the_device() -> None:
+    _ = pytest.importorskip("torch")
+    n_frames, steps, batch_size, crop_length = 4000, 6, 4, 10
+    rng = np.random.default_rng(0)
+    frames = rng.normal(size=(n_frames, N_FEATURES)).astype(np.float32)
+    targets = rng.integers(-1, 2, (n_frames, N_OUTPUTS)).astype(np.int8)
+    categories = (np.arange(n_frames) // 2000).astype(np.intp)
+    network, _ = _spy_network()
+    kept = {parameter.data_ptr() for parameter in network.parameters()}
+    moved: list[tuple[int, ...]] = []
+
+    with _recording_transfers(moved, kept):
+        _train(
+            network,
+            frames,
+            targets,
+            Sampler.of(np.array([2000, 2000], dtype=np.intp), crop_length, batch_size),
+            masked_bce_loss(np.ones(N_OUTPUTS, dtype=np.float32)),
+            steps=steps,
+            categories=categories,
+        )
+
+    assert (batch_size, crop_length, N_FEATURES) in moved
+    assert (batch_size, crop_length, N_OUTPUTS) in moved
+    assert max(math.prod(shape) for shape in moved) <= (
+        batch_size * crop_length * N_FEATURES
+    )
 
 
 # --- predict_probabilities ------------------------------------------------------
