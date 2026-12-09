@@ -8,6 +8,25 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: refits keep no stale run table, complex columns, blind tracks inputs and `reached_by` through feature inputs
+
+No identifier moves.
+
+- Fixed: a refit that does not write or rewrite every table its feature declares in
+  `run_tables` now fails with `RunTablesMissing` and removes the earlier fit's declared
+  tables, so `load_run_table`, `mosaic preview --table` and `pipeline verify` no longer
+  serve a stale table.
+- Fixed: a feature output with a complex-dtype column now fails its entry with an error
+  that names the feature, the entry, the column and its dtype and says to write the real
+  and imaginary parts as two columns, in place of a bare pyarrow conversion error.
+- Fixed: a run reading tracks beside a feature input whose upstream recorded no tracks
+  composition now warns that the upstream half of its tracks cell cannot be checked,
+  naming each blind input.
+- `reached_by` follows the feature inputs each run pins under `_inputs`, for every root.
+  A run built on the output of a reached run is listed once, after the direct rows, with
+  the verdict of its most changed upstream. The delete set now removes such a run when
+  its upstream moved, and the promotion check counts it and says so.
+
 ## Unreleased: multi-head-classifier and head selectors
 
 No identifier moves. A step with `head`, `head_category` and `blend` unset hashes as it
