@@ -242,6 +242,9 @@ A dataset is a directory with `dataset.yaml` and named roots
   (`mosaic sources add --file ...`) claims only the paths it lists, and indexes each
   that exists, whatever its suffix. A source whose path is missing keeps its rows
   through a scan.
+- A media scan probes files in worker processes that import the calling script again.
+  In a script, put `ds.scan_media()` under `if __name__ == "__main__":`. Without the
+  guard the scan stops with `BrokenProcessPool`. The CLI and notebooks need no guard.
 - Read a scan's `findings` (`mosaic scan --json`, or `manage_dataset` `scan`): a source
   whose path is missing or a dangling link, a listed file that a rule skips, a group
   pattern that matches no file and a `group_pattern_missed` finding each name their

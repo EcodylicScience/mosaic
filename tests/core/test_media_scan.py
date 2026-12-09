@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import shutil
 from collections.abc import Callable
+from multiprocessing.context import BaseContext
 from pathlib import Path
 
 import pytest
@@ -157,10 +158,10 @@ class ProbeSpy:
             return real_probe(path)
 
         def pool(
-            max_workers: int, *args: object, **kwargs: object
+            max_workers: int, mp_context: BaseContext | None = None
         ) -> CallerGuardedPool:
             self.pool_sizes.append(max_workers)
-            return real_pool(max_workers, *args, **kwargs)  # pyright: ignore[reportArgumentType]
+            return real_pool(max_workers, mp_context)
 
         monkeypatch.setattr(dataset_module, "host_cpus", lambda: cpus)
         if count_probes:

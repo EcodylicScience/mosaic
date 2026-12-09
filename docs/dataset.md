@@ -409,6 +409,11 @@ processors, and reuses the measurement of an indexed file whose resolved path, s
 modification time are unchanged. A scan with `--reassign` and `mosaic reprobe-media`
 measure every file again.
 
+The workers start as fresh processes that import the calling script again. A Python
+script that calls `scan_media()` or `index_media()` puts the call under `if __name__ ==
+"__main__":`, or the workers fail while starting and the scan stops with a
+`BrokenProcessPool` error. The CLI and notebooks need no guard.
+
 A scan of a large source takes a while. It writes a `scanning <kind>: sources <ids>`
 line to stderr as each kind starts, and its progress and errors go to stderr too, so a
 scan run in the background redirects both streams:
