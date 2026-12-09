@@ -72,6 +72,11 @@ for. The four differ, because the tools do:
 Python API rather than a console verb, so an override edits the model's Hydra
 configuration and its keys are config paths rather than flags.
 
+A passthrough of `trex`, `sleap` or `litpose` refuses a key that names the video, the
+output or the model mosaic resolves, or any other file or directory the tool reads, and
+the error lists each refused key. Set the typed field of the same purpose instead. A
+tuning key that mosaic also sets from a typed field stays overridable.
+
 Whatever a passthrough carries is part of the `run_id` like any other parameter.
 
 ## Track by appearance
