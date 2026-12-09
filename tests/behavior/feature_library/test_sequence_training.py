@@ -755,6 +755,100 @@ def test_cudnn_is_restored_when_the_pass_of_a_long_stretch_raises(
     assert torch.backends.cudnn.enabled is before
 
 
+def _gru_training_passes(
+    monkeypatch: pytest.MonkeyPatch, *, crop_length: int, limit: int
+) -> tuple[list[bool], bool, bool]:
+    """Train a GRU for three steps, and return what cuDNN was at each of its forwards.
+
+    ``exceeds_cudnn_rnn_limit`` is replaced by a limit of *limit* frames. Also returns
+    ``torch.backends.cudnn.enabled`` before and after the training.
+    """
+    torch = pytest.importorskip("torch")
+
+    def beyond_limit(device: str, n_frames: int, *, recurrent: bool) -> bool:
+        return recurrent and n_frames > limit and device == "cpu"
+
+    monkeypatch.setattr(sequence_training, "exceeds_cudnn_rnn_limit", beyond_limit)
+    seed_torch(1, device="cpu")
+    network = assemble_network(
+        "gru",
+        GruConfig(hidden=8, layers=1, dropout=0.0),
+        input_dropout=0.0,
+        n_features=N_FEATURES,
+        n_classes=N_OUTPUTS,
+    )
+    seen: list[bool] = []
+    for module in network.modules():
+        if isinstance(module, torch.nn.RNNBase):
+            _ = module.register_forward_pre_hook(
+                lambda _module, _inputs: seen.append(torch.backends.cudnn.enabled)
+            )
+    frames = np.random.default_rng(0).normal(size=(40, N_FEATURES)).astype(np.float32)
+    targets = np.random.default_rng(1).integers(0, N_OUTPUTS, 40).astype(np.intp)
+    before = torch.backends.cudnn.enabled
+
+    _train(
+        network,
+        frames,
+        targets,
+        Sampler.of(np.array([40], dtype=np.intp), crop_length, 2),
+        cross_entropy_loss(np.ones(N_OUTPUTS), 0.0),
+        steps=3,
+    )
+
+    return seen, before, torch.backends.cudnn.enabled
+
+
+def test_cudnn_is_off_in_the_steps_of_a_recurrent_network_with_crops_over_the_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen, before, after = _gru_training_passes(monkeypatch, crop_length=20, limit=10)
+
+    assert seen == [False, False, False]
+    assert after is before
+
+
+def test_cudnn_stays_on_in_the_steps_of_a_recurrent_network_with_crops_within_the_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen, before, after = _gru_training_passes(monkeypatch, crop_length=20, limit=20)
+
+    assert seen == [before, before, before]
+    assert after is before
+
+
+def test_cudnn_is_restored_when_a_training_step_over_the_limit_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    torch = pytest.importorskip("torch")
+    monkeypatch.setattr(
+        sequence_training, "exceeds_cudnn_rnn_limit", _long_if_recurrent
+    )
+    network = assemble_network(
+        "gru",
+        GruConfig(hidden=8, layers=1, dropout=0.0),
+        input_dropout=0.0,
+        n_features=N_FEATURES,
+        n_classes=N_OUTPUTS,
+    )
+
+    def failing(_logits: Tensor, _target: Tensor) -> Tensor:
+        raise RuntimeError("the step failed")
+
+    before = torch.backends.cudnn.enabled
+
+    with pytest.raises(RuntimeError, match="the step failed"):
+        _train(
+            network,
+            np.zeros((40, N_FEATURES), dtype=np.float32),
+            np.zeros(40, dtype=np.intp),
+            Sampler.of(np.array([40], dtype=np.intp), 20, 2),
+            failing,
+        )
+
+    assert torch.backends.cudnn.enabled is before
+
+
 def test_a_gru_takes_a_stretch_one_frame_over_the_rnn_limit_on_cuda() -> None:
     torch = pytest.importorskip("torch")
     if not torch.cuda.is_available():

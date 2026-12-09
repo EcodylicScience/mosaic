@@ -28,6 +28,8 @@ import numpy as np
 from .classifier_common import RunningMoments, balanced_class_weights, standardize
 
 if TYPE_CHECKING:
+    from contextlib import AbstractContextManager
+
     import numpy.typing as npt
     from torch import Tensor, nn
 
@@ -513,6 +515,11 @@ def train_network(
     The frames, targets and categories stay where they are, on the host. Each step
     cuts its crops there and moves that batch alone to *device*.
 
+    A step whose crops are longer than 65,535 frames, on a recurrent network on CUDA,
+    runs its forward and backward pass without cuDNN, because cuDNN's recurrent
+    kernels refuse a longer sequence. The setting is restored when the pass ends. A
+    shorter crop, and a network without a recurrent layer, are unchanged.
+
     Args:
         network: The module, still in its initial state, on the CPU.
         frames: The standardized frames of all runs, laid end to end.
@@ -563,6 +570,7 @@ def train_network(
         targets if targets.dtype == np.int8 else np.asarray(targets, dtype=np.int64)
     )
     probabilities = sampler.probabilities()
+    recurrent = holds_recurrent_module(network)
     network.train()
     for step in range(steps):
         if step % CHECK_EVERY == 0:
@@ -580,16 +588,17 @@ def train_network(
             target = _place_in_blocks(
                 target, _first_frames(blocks.of_frame, starts, device), blocks.count
             )
-        if categories is None:
-            stages = network.stage_logits(batch)
-        else:
-            stages = network.stage_logits(
-                batch, _first_frames(categories, starts, device)
-            )
-        losses = [loss(logits, target) for logits in stages]
-        total = losses[0] if len(losses) == 1 else torch.stack(losses).mean()
-        optimizer.zero_grad(set_to_none=True)
-        backpropagate(total)
+        with _cudnn_within_rnn_limit(device, length, recurrent=recurrent):
+            if categories is None:
+                stages = network.stage_logits(batch)
+            else:
+                stages = network.stage_logits(
+                    batch, _first_frames(categories, starts, device)
+                )
+            losses = [loss(logits, target) for logits in stages]
+            total = losses[0] if len(losses) == 1 else torch.stack(losses).mean()
+            optimizer.zero_grad(set_to_none=True)
+            backpropagate(total)
         _ = torch.nn.utils.clip_grad_norm_(network.parameters(), grad_clip)
         advance(optimizer)
         schedule.step()
@@ -621,6 +630,21 @@ def exceeds_cudnn_rnn_limit(device: str, n_frames: int, *, recurrent: bool) -> b
     return recurrent and device.startswith("cuda") and n_frames > _CUDNN_RNN_MAX_STEPS
 
 
+def _cudnn_within_rnn_limit(
+    device: str, n_frames: int, *, recurrent: bool
+) -> AbstractContextManager[object]:
+    """Return a context that turns cuDNN off where a pass is beyond its RNN limit.
+
+    The setting is restored when the context ends. Any other pass gets a context that
+    changes nothing.
+    """
+    import torch
+
+    if exceeds_cudnn_rnn_limit(device, n_frames, recurrent=recurrent):
+        return torch.backends.cudnn.flags(enabled=False)
+    return contextlib.nullcontext()
+
+
 def predict_probabilities(
     network: nn.Module,
     frames: npt.NDArray[np.float32],
@@ -647,13 +671,8 @@ def predict_probabilities(
     """
     import torch
 
-    without_cudnn = exceeds_cudnn_rnn_limit(
+    cudnn = _cudnn_within_rnn_limit(
         device, len(frames), recurrent=holds_recurrent_module(network)
-    )
-    cudnn = (
-        torch.backends.cudnn.flags(enabled=False)
-        if without_cudnn
-        else contextlib.nullcontext()
     )
     with torch.no_grad(), cudnn:
         batch = torch.as_tensor(frames).to(device)[None]
