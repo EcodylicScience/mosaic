@@ -565,8 +565,11 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   file, with NaN where the track is absent, which per-frame counts and presence
   fractions need. Every conversion records the file's frame count in the tracks index's
   `frames_read`, and `measure-tracks --apply` fills it for an older conversion.
-- A `sleap_slp` conversion reads a SLEAP labels file (`.slp`) of one video and needs
-  `pip install "mosaic-behavior[sleap-io]"`, which `all` leaves out. Each track is one
+- A `sleap_slp` conversion reads a SLEAP labels file (`.slp`) or package (`.pkg.slp`)
+  of one video and needs `pip install "mosaic-behavior[sleap-io]"`, which `all` leaves
+  out. A package converts as the `.slp` it packages and `x.pkg.slp` is entry `x`, so
+  the tracks scan refuses `x.slp` beside it unless `--exclude-patterns '*.pkg.slp'`
+  keeps one; a file of several videos is refused. Each track is one
   `id`, named in `track_name`. The rate is `fps`, else the provenance value under
   `rate_key` (DooM: `frames_per_second`), else the entry's measured media rate, else
   `fallback_fps`. A file read with none of them fails.

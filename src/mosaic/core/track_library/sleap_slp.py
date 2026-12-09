@@ -1,15 +1,23 @@
 """SLEAP labels-file track converter.
 
-Converts a SLEAP labels file (``.slp``) to the standardized ``mosaic_v1`` parquet
-schema, in pixels. The file is read through the ``sleap-io`` package, which the
-``sleap-io`` extra installs and which is imported only when a file is read.
+Converts a SLEAP labels file (``.slp``) or package (``.pkg.slp``) to the
+standardized ``mosaic_v1`` parquet schema, in pixels. The file is read through the
+``sleap-io`` package, which the ``sleap-io`` extra installs and which is imported
+only when a file is read.
 :func:`load_slp` and :func:`track_ids` are the one way that a mosaic module opens
 a labels file and names its tracks. A reader of the file's events then matches the
 tracks of this converter.
 
-One file holds one video and one skeleton. Each track of the file is one ``id``,
-its index in the file's track list, and the track's name is written in a
-``track_name`` column. A frame is the labeled frame's ``frame_idx``.
+A package is a labels file that embeds frames of its video. It is read as the labels
+file it packages: its embedded frames are not opened, its media comes from the
+dataset's media sources, and its entry is named by the file's stem less ``.pkg``
+(:func:`slp_sequence_from_stem`), so ``clip.pkg.slp`` and ``clip.slp`` name the entry
+``clip``.
+
+One file holds one video and one skeleton, and a file of several videos is refused.
+Each track of the file is one ``id``, its index in the file's track list, and the
+track's name is written in a ``track_name`` column. A frame is the labeled frame's
+``frame_idx``.
 
 A file records the poses of a track as user instances (labeled by hand) and as
 predicted instances. :attr:`SleapSlpParams.instances` chooses between them where a
@@ -82,7 +90,11 @@ def sleap_io_prerequisite() -> OptionalModule:
     """
     from mosaic.optional_dependency import OptionalModule
 
-    return OptionalModule("sleap_io", "sleap-io", "reading SLEAP labels files (.slp)")
+    return OptionalModule(
+        "sleap_io",
+        "sleap-io",
+        "reading SLEAP labels files (.slp) and packages (.pkg.slp)",
+    )
 
 
 _KEYPOINTS_DESCRIPTION = (
@@ -514,7 +526,7 @@ def slp_sequence_from_stem(stem: str) -> str:
 
 @register_track_converter
 class SleapSlpConverter(TrackConverter[SleapSlpParams]):
-    """SLEAP labels ``.slp`` -> a ``mosaic_v1`` table."""
+    """SLEAP labels ``.slp`` or package ``.pkg.slp`` -> a ``mosaic_v1`` table."""
 
     src_format = "sleap_slp"
     version = "0.1"

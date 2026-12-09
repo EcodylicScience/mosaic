@@ -11,6 +11,7 @@ from mosaic.core.track_converter import EntryHints
 from mosaic.core.track_library.sleap_slp import (
     SleapSlpConverter,
     SleapSlpParams,
+    sleap_io_prerequisite,
 )
 from mosaic.optional_dependency import MissingOptionalDependency
 from tests.helpers import run_fresh
@@ -39,3 +40,10 @@ def test_importing_the_converter_does_not_import_sleap_io() -> None:
     )
 
     assert run_fresh(code) == "False"
+
+
+def test_the_prerequisite_names_a_package_beside_a_labels_file() -> None:
+    purpose = sleap_io_prerequisite().purpose
+
+    assert "labels files (.slp)" in purpose
+    assert "packages (.pkg.slp)" in purpose

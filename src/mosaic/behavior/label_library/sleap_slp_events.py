@@ -1,13 +1,15 @@
 """The ``sleap_slp_events`` label converter: the bouts of a SLEAP labels file.
 
-A SLEAP labels file (``.slp``) of one video holds its behavior bouts as events:
-an event type, a subject track, an optional target track, and a first and last
-frame, both inclusive. The converter reads them through
-:func:`~mosaic.core.track_library.sleap_slp.load_slp`, the one way mosaic opens
-such a file, and names each track by the id that the ``sleap_slp`` track converter
-writes (:func:`~mosaic.core.track_library.sleap_slp.track_ids`). Its frames are the
-file's frame indices, which are the frames of the tracks table converted from the
-same file, so it needs no clock.
+A SLEAP labels file (``.slp``) or package (``.pkg.slp``) of one video holds its
+behavior bouts as events: an event type, a subject track, an optional target track,
+and a first and last frame, both inclusive. A package is read as the labels file it
+packages, and its entry is named by its stem less ``.pkg``. The converter reads the
+bouts through :func:`~mosaic.core.track_library.sleap_slp.load_slp`, the one way
+mosaic opens such a file, and names each track by the id that the ``sleap_slp``
+track converter writes
+(:func:`~mosaic.core.track_library.sleap_slp.track_ids`). Its frames are the file's
+frame indices, which are the frames of the tracks table converted from the same
+file, so it needs no clock.
 
 A class is one event type, or a union of several. Classes take the ids ``1`` to
 ``K`` in the order that ``classes`` lists them, and ``0`` is ``none``. A row is a
@@ -860,7 +862,7 @@ def _multi_label_file(
 
 
 class SleapSlpEventsConverter(LabelConverter[SleapSlpEventsParams]):
-    """The bouts of a SLEAP labels file, as per-frame events or as scored intervals.
+    """The bouts of a SLEAP labels file or package, as events or scored intervals.
 
     ``layout`` chooses between them: ``"classes"`` writes one class per frame of each
     labeled pair or single-track row, and ``"multi_label"`` writes a ``multi_label_v1``

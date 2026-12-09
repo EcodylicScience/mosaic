@@ -92,7 +92,7 @@ fixes which schema the output carries.
 | `trex_npz_scaled` | The same export from before TRex recorded that factor, with the factor supplied | `trex_v2` |
 | `trex_npz_cm` | The same export where the factor is not recoverable, kept in centimeters | `mosaic_cm_v1` |
 | `sleap_analysis_h5` | SLEAP HDF5 from `sleap-convert --format analysis` | `mosaic_v1` |
-| `sleap_slp` | A [SLEAP labels file](#sleap-labels-files) (`.slp`), read through `sleap-io` | `mosaic_v1` |
+| `sleap_slp` | A [SLEAP labels file](#sleap-labels-files) (`.slp`) or package (`.pkg.slp`), read through `sleap-io` | `mosaic_v1` |
 | `deeplabcut` | DeepLabCut `.csv` / `.h5`, single- and multi-animal — and Lightning Pose, which writes the same shape | `mosaic_v1` |
 | `ultralytics_tracks` | Ultralytics tracker predictions parquet | `mosaic_v1` |
 | `calms21_npy` | CalMS21 `.npy` arrays, when [you trust the files](#files-mosaic-will-not-unpickle) | `mosaic_v1` |
@@ -175,9 +175,20 @@ with one, naming the group, and indexes nothing.
 
 ## SLEAP labels files
 
-`sleap_slp` reads a SLEAP labels file (`.slp`) of one video and one skeleton. It needs
-the `sleap-io` extra (`pip install "mosaic-behavior[sleap-io]"`), which `all` leaves
-out. Index the files with `--patterns '*.slp'`.
+`sleap_slp` reads a SLEAP labels file (`.slp`) or package (`.pkg.slp`) of one video
+and one skeleton. It needs the `sleap-io` extra
+(`pip install "mosaic-behavior[sleap-io]"`), which `all` leaves out. Index the files
+with `--patterns '*.slp'`, which matches a package too.
+
+- **Packages.** A package converts as the `.slp` it packages. Its embedded frames are
+  not read, and its media comes from the dataset's media sources, as for a plain
+  file. `x.pkg.slp` is the entry `x`, so it lines up with the media `x.mp4` and with
+  `x.slp`. A source that holds `x.slp` beside `x.pkg.slp` names `x` twice, and the scan
+  refuses it before it writes the index. `--exclude-patterns '*.pkg.slp'` keeps the
+  plain files.
+- **One video.** A file of several videos, such as a training package or a SLEAP
+  project, is refused with the name of each video. Save each video's labels to a file
+  of its own.
 
 - **Ids.** Each track of the file is one `id`, its index in the file's track list, and
   its name is written in a `track_name` column. An instance without a track refuses the
