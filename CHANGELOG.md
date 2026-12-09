@@ -8,6 +8,27 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: track spaces for result-only definitions and pixel readers, pair boxes in the overlay
+
+Two identifiers move. `resample-tracks` variants are named `resample-tracks.0.4-<digest>`
+and overlay run ids move to `0.2`. Every other run id and golden keeps its value.
+
+- A definition (or feature) whose `Inputs` take no tracks and that declares no
+  `track_spaces` is now listed under every track space, so
+  `mosaic features list --track-space world_m` and
+  `describe_step_types(track_space="world_m")` include it.
+- `resample-tracks` is version `0.4`. Its variants are named
+  `resample-tracks.0.4-<digest>`, and a variant resampled under `0.3` is not reused.
+  With `prefilter` set, a table with a Z column (a `mosaic_world_v1` table) measures
+  displacement in 3D, so a vertical jump is rejected. A table without Z is unchanged.
+  `assign-arenas` and `tracks_to_yolo_pose` refuse a `mosaic_cm_v1`, `trex_v1` or
+  `mosaic_world_v1` table per entry, naming the schema and the space.
+  `require_pixel_positions` moved to `mosaic.core.pipeline.track_space`.
+- Changed: `overlay` 0.2 draws union boxes from a pair-level result: a result at pair
+  level placed before `"tracks"` in its inputs is widened with the tracks, `n_ids` and
+  `n_frames` count the tracks it draws, and an overlay with no tracks input draws the
+  tracks variant its results read. Overlay run ids move to 0.2.
+
 ## Unreleased: refits keep no stale run table, complex columns, blind tracks inputs and `reached_by` through feature inputs
 
 No identifier moves.
