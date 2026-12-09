@@ -105,6 +105,7 @@ def selection_tag_table(ds: Dataset, revision: int | None = None) -> ResolvedTag
 
 
 def tagged_scope(
+    ds: Dataset,
     resolved: ResolvedTagTable,
     where: Mapping[str, Sequence[TypedAttributeValue]],
     *,
@@ -116,15 +117,18 @@ def tagged_scope(
     read by its tag's type. A ``label`` takes no values and matches where assigned.
 
     Args:
+        ds: The dataset the entries belong to.
         resolved: The tag table to select from.
         where: The wanted values by sequence tag name.
         groups: Keep only the selected entries of these groups.
 
     Raises:
         TagSelectionInvalid: *where* names no tag or an unknown one, a value is
-            refused by its tag's type, or no entry is selected.
+            refused by its tag's type, no entry is selected, or a selected entry
+            is one that no index of *ds* holds. The message names those entries
+            and says to import the tags again.
     """
-    entries = _selected(resolved, where, groups)
+    entries = _selected(ds, resolved, where, groups)
     return Scope(entries=entries)
 
 
@@ -147,7 +151,7 @@ def tagged_recordings(
             a sequence that the selection leaves out. The message names the
             recording and the values its sequences hold of each selected tag.
     """
-    selected = set(_selected(resolved, where, None))
+    selected = set(_selected(ds, resolved, where, None))
     keys = sorted({ds.recording_of(group, sequence) for group, sequence in selected})
     divided = [key for key in keys if ds.recording_kind(key.group) == "divided"]
     if not divided:
@@ -166,6 +170,7 @@ def tagged_recordings(
 
 
 def _selected(
+    ds: Dataset,
     resolved: ResolvedTagTable,
     where: Mapping[str, Sequence[TypedAttributeValue]],
     groups: Sequence[str] | None,
@@ -173,7 +178,8 @@ def _selected(
     """The selected entries, sorted, of *groups* when they are given.
 
     Raises:
-        TagSelectionInvalid: The selection is refused, or it selects no entry.
+        TagSelectionInvalid: The selection is refused, it selects no entry, or it
+            selects an entry that no index of *ds* holds.
     """
     try:
         typed = _typed(resolved.table, where)
@@ -191,6 +197,15 @@ def _selected(
         )
         if groups is not None:
             msg += f", among the groups {list(groups)}"
+        raise TagSelectionInvalid(msg, revision=resolved.revision, tags=where)
+    held = ds.recording_entries()
+    dropped = [entry for entry in entries if entry not in held]
+    if dropped:
+        msg = (
+            "the selection reaches entries that the dataset no longer holds: "
+            f"{dropped}. Revision {resolved.revision} of the tag table still tags "
+            "them. Import the tags again with `mosaic sequence-tags import`"
+        )
         raise TagSelectionInvalid(msg, revision=resolved.revision, tags=where)
     return entries
 

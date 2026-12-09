@@ -623,7 +623,7 @@ def resolve_scope_choice(
     from mosaic.core.annotations.tag_selection import tagged_scope
 
     assert tags is not None
-    return tagged_scope(tags, choice.where, groups=choice.groups or None)
+    return tagged_scope(ds, tags, choice.where, groups=choice.groups or None)
 
 
 def resolve_step_choices(

@@ -601,7 +601,7 @@ def test_set_arenas_refuses_sequence_tags_that_select_nothing_usable(
     assert _arena_keys(roots) == set()
 
 
-def test_set_arenas_refuses_a_key_the_dataset_does_not_hold_before_any_write(
+def test_set_arenas_refuses_an_entry_the_tags_name_and_the_dataset_lacks_before_any_write(
     backend: LocalBackend, roots: tuple[Path, Path]
 ) -> None:
     uuid = _created(backend).dataset
@@ -623,7 +623,9 @@ def test_set_arenas_refuses_a_key_the_dataset_does_not_hold_before_any_write(
         arena_layout=GRID.model_dump(mode="json"),
     )
 
-    assert refused.reason == "invalid_arenas"
+    assert refused.kind == "invalid"
+    assert "('g', 'ghost')" in refused.message
+    assert "mosaic sequence-tags import" in refused.message
     assert _arena_keys(roots) == set()
 
 

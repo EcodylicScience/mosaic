@@ -1792,7 +1792,7 @@ def _summary(dataset: Dataset, args: PreviewOutputInput) -> RunSummaryWire:
         )
 
         tags = selection_tag_table(dataset, tag_revision)
-        scope = tagged_scope(tags, args.sequence_tags, groups=args.groups)
+        scope = tagged_scope(dataset, tags, args.sequence_tags, groups=args.groups)
         tag_revision = None
         tag_table = tags
     return summarize_ref(
@@ -2055,7 +2055,7 @@ def _scope(
             from mosaic.core.annotations.tag_selection import tagged_scope
 
             assert tags is not None
-            return tagged_scope(tags, entries.sequence_tags)
+            return tagged_scope(dataset, tags, entries.sequence_tags)
         return Scope(
             entries=None if entries.entries is None else list(entries.entries),
             groups=entries.groups,
