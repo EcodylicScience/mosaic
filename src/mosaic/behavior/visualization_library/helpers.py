@@ -470,7 +470,7 @@ def keypoint_center(
         msg = (
             f"{who} center_mode={index} reads a keypoint and this table carries no "
             f"{pose.x_prefix}* column. A centroid-only tracker reports no "
-            "keypoints, so name a centre it does report: center_mode='xy' reads "
+            "keypoints, so name a center it does report: center_mode='xy' reads "
             "X/Y directly, and center_mode='default' falls back to it."
         )
         raise ValueError(msg)

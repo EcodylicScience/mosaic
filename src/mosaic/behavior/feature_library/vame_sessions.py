@@ -340,7 +340,7 @@ def build_sessions(
     """
     keypoints = vame_keypoints(settings)
     pose = settings.pose
-    _check_table(df, pose, keypoints)
+    _check_table(df, pose)
     sessions: list[SessionTrack] = []
     excluded: list[Exclusion] = []
     gap_rows = 0
@@ -480,7 +480,7 @@ def write_session_tracks(
     return written
 
 
-def _check_table(df: pd.DataFrame, pose: PoseConfig, keypoints: VameKeypoints) -> None:
+def _check_table(df: pd.DataFrame, pose: PoseConfig) -> None:
     """Refuse a table that VAME's sessions cannot be built from."""
     if not any(str(column).startswith(pose.x_prefix) for column in df.columns):
         msg = (

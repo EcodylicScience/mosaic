@@ -64,6 +64,7 @@ from mosaic.core.pose_columns import (
     KeypointArrays,
     complete_keypoint_suffixes,
     keypoint_arrays,
+    keypoint_labels,
     resolve_keypoint_suffixes,
 )
 from mosaic.core.pipeline.types import (
@@ -335,20 +336,8 @@ def kpms_bodyparts(
     suffixes = _pose_suffixes(columns, pose)
     names = pose.keypoint_names
 
-    def name_of(suffix: str) -> str:
-        if not suffix.isdigit():
-            return suffix
-        if names is None:
-            return f"kp{suffix}"
-        if int(suffix) >= len(names):
-            msg = (
-                f"kpms: keypoint {suffix} is a column of the table, and "
-                f"keypoint_names names the keypoints 0 to {len(names) - 1}"
-            )
-            raise ValueError(msg)
-        return names[int(suffix)]
-
-    bodyparts = {suffix: name_of(suffix) for suffix in suffixes}
+    labels = keypoint_labels(suffixes, names, who="kpms")
+    bodyparts = dict(zip(suffixes, labels, strict=True))
     if pose.pose_indices is None:
         return list(bodyparts.values()), None
     chosen = resolve_keypoint_suffixes(

@@ -4,8 +4,7 @@
 arrays stack and how output columns list. It does not decide which keypoint an
 index means: ``3`` is ``poseX3``/``poseY3`` on every table, whether it is
 numbered from 0, numbered from 1, missing a keypoint or carrying a ``poseX``
-without its
-``poseY``.
+without its ``poseY``.
 
 Sorted lexicographically, the order would still break from ten keypoints on --
 ``poseX10`` orders between ``poseX1`` and ``poseX2``, so a 21-point midline is
@@ -28,6 +27,7 @@ from mosaic.core.pose_columns import (
     frame_keypoint_centroid,
     keypoint_arrays,
     keypoint_centroid,
+    keypoint_labels,
     keypoint_suffixes,
     pose_column_pairs,
     pose_column_triplets,
@@ -533,3 +533,21 @@ def test_a_third_axis_must_be_there_too() -> None:
         _ = resolve_keypoint_suffixes(
             [1], columns, who="t", prefixes=("poseX", "poseY", "poseZ")
         )
+
+
+def test_a_label_is_the_name_at_the_keypoint_number() -> None:
+    labels = keypoint_labels(["1", "3"], ["nose", "ear", "tail", "tip"], who="t")
+    assert labels == ("ear", "tip")
+
+
+def test_a_label_without_names_is_kp_and_the_number() -> None:
+    assert keypoint_labels(["0", "2"], None, who="t") == ("kp0", "kp2")
+
+
+def test_a_named_suffix_is_its_own_label() -> None:
+    assert keypoint_labels(["head", "1"], ["a", "b"], who="t") == ("head", "b")
+
+
+def test_a_number_past_the_names_is_refused() -> None:
+    with pytest.raises(ValueError, match=r"t: keypoint 3 .*0 to 1"):
+        keypoint_labels(["3"], ["a", "b"], who="t")

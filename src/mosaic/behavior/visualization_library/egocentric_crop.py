@@ -450,7 +450,7 @@ class EgocentricCrop:
                 angles[valid] = raw[valid]
         elif p.rotate_to_heading or p.center_offset_px != 0.0:
             # A centroid-only tracker reports no body axis. Leave the angles at
-            # zero, which is "unrotated" -- the crop is still centred
+            # zero, which is "unrotated" -- the crop is still centered
             # correctly, it just is not turned to face +x. Set `angle_col` to
             # use a measured heading where the table carries one. A table with
             # keypoints names the two of `heading_points` or is refused.

@@ -239,8 +239,9 @@ pose in frame, so the model learns markings rather than orientation. The heading
 from `angle_col` when you name one, and otherwise from the two keypoints of
 `heading_points`, each the number in a keypoint's column name. A table with keypoints
 that lacks either of them refuses, naming the missing columns. A table with no keypoints
-and no `angle_col` is centered on the animal but not rotated, and nothing warns you. See [Render an annotated video](../media/render-a-video.md#animal-centered-crops)
-for the crop parameters.
+and no `angle_col` is centered on the animal but not rotated, and nothing warns you. See
+[Render an annotated video](../media/render-a-video.md#animal-centered-crops) for the
+crop parameters.
 
 ### 2. Pick a model
 

@@ -117,6 +117,42 @@ def keypoint_name_count(suffixes: Iterable[str]) -> int:
     return max((int(suffix) + 1 for suffix in suffixes if suffix.isdigit()), default=0)
 
 
+def keypoint_labels(
+    suffixes: Iterable[str], names: Sequence[str] | None, *, who: str
+) -> tuple[str, ...]:
+    """Label each keypoint by the name listed at its number.
+
+    A numbered suffix takes ``names[number]``, or ``kp<number>`` where no names
+    are given. A named suffix is its own label.
+
+    Args:
+        suffixes: The suffix of each keypoint.
+        names: The ``keypoint_names`` list, by keypoint number, or ``None``.
+        who: The feature's name, to start a refusal with.
+
+    Returns:
+        One label per suffix, in the order given.
+
+    Raises:
+        ValueError: When a keypoint's number lies past the end of *names*.
+    """
+    labels: list[str] = []
+    for suffix in suffixes:
+        if not suffix.isdigit():
+            labels.append(suffix)
+        elif names is None:
+            labels.append(f"kp{suffix}")
+        elif int(suffix) >= len(names):
+            msg = (
+                f"{who}: keypoint {suffix} is a column of the table, and "
+                f"keypoint_names names the keypoints 0 to {len(names) - 1}"
+            )
+            raise ValueError(msg)
+        else:
+            labels.append(names[int(suffix)])
+    return tuple(labels)
+
+
 def resolve_keypoint_suffixes(
     refs: Sequence[int | str],
     columns: Iterable[str],
@@ -237,12 +273,9 @@ def pose_column_pairs(columns: Iterable[str]) -> list[tuple[str, str]]:
         keypoint order -- numerically for numeric suffixes. A ``poseX`` without
         its ``poseY`` is skipped rather than half-reported.
     """
-    column_names = list(columns)
-    present = set(column_names)
     return [
         (f"poseX{suffix}", f"poseY{suffix}")
-        for suffix in keypoint_suffixes(column_names, "poseX")
-        if f"poseY{suffix}" in present
+        for suffix in complete_keypoint_suffixes(columns)
     ]
 
 
@@ -259,12 +292,9 @@ def pose_column_triplets(columns: Iterable[str]) -> list[tuple[str, str, str]]:
         keypoint order -- numerically for numeric suffixes. A keypoint missing
         any of its three axes is skipped rather than half-reported.
     """
-    column_names = list(columns)
-    present = set(column_names)
     return [
         (f"poseX{suffix}", f"poseY{suffix}", f"poseZ{suffix}")
-        for suffix in keypoint_suffixes(column_names, "poseX")
-        if f"poseY{suffix}" in present and f"poseZ{suffix}" in present
+        for suffix in complete_keypoint_suffixes(columns, ("poseX", "poseY", "poseZ"))
     ]
 
 

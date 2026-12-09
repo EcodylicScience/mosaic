@@ -300,6 +300,8 @@ class PairWorld:
     category = "per-frame"
     name = _NAME
     # 0.3 writes the measurements as float64 where 0.2 rounded them to float32.
+    # 0.4 reads a keypoint index as the number in its column name, and lists
+    # keypoint_names by that number.
     version = "0.4"
     parallelizable = True
     scope_dependent = False

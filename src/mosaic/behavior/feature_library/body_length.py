@@ -73,8 +73,9 @@ _KEYPOINTS_DESCRIPTION = (
     "The chain of keypoints the length runs along, from the front of the "
     "body to the back, each by index or by name. An index is the number in the "
     "keypoint's column name, so 3 is poseX3 and poseY3, and a table without "
-    "that keypoint refuses. Unset, every keypoint in the table's order. A frame where any keypoint of the chain is missing "
-    "has no length. Read when source is keypoints."
+    "that keypoint refuses. Unset, every keypoint in the table's order. A "
+    "frame where any keypoint of the chain is missing has no length. Read "
+    "when source is keypoints."
 )
 
 _KEYPOINT_NAMES_DESCRIPTION = (
