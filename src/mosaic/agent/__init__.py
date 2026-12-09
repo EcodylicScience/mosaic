@@ -99,12 +99,16 @@ class Installation:
             without one.
         manifest: The manifest of the dataset enclosing the working directory,
             or ``None`` outside a dataset.
+        nested_manifests: The manifests of the datasets in the working
+            directory's subdirectories, sorted, when no dataset encloses it.
+            Empty otherwise.
     """
 
     executable: Path | None
     interpreter: Path
     docs: Path | None
     manifest: Path | None
+    nested_manifests: tuple[Path, ...] = ()
 
     @property
     def mosaic_command(self) -> tuple[str, ...]:
@@ -135,6 +139,9 @@ class Installation:
 def find_installation(working_directory: Path) -> Installation:
     """Locate the running mosaic, its documentation and the enclosing dataset.
 
+    When no dataset encloses *working_directory*, the datasets one level below it
+    are listed too.
+
     The executable is the script the process was started as when that is
     ``mosaic``, else the ``mosaic`` script in the running interpreter's scripts
     directory. A ``mosaic`` found on ``$PATH`` may belong to another
@@ -146,11 +153,14 @@ def find_installation(working_directory: Path) -> Installation:
     Returns:
         The resolved paths.
     """
+    directory = working_directory.resolve()
+    enclosing = _enclosing_manifest(directory)
     return Installation(
         executable=_mosaic_executable(),
         interpreter=Path(sys.executable).absolute(),
         docs=_docs_directory(),
-        manifest=_enclosing_manifest(working_directory.resolve()),
+        manifest=enclosing,
+        nested_manifests=_nested_manifests(directory) if enclosing is None else (),
     )
 
 
@@ -182,6 +192,23 @@ def _enclosing_manifest(directory: Path) -> Path | None:
         except FileNotFoundError:
             continue
     return None
+
+
+def _nested_manifests(directory: Path) -> tuple[Path, ...]:
+    """The manifests of the datasets that are direct subdirectories of *directory*."""
+    from mosaic.core.manifest import resolve_manifest_path
+
+    found: list[Path] = []
+    try:
+        children = sorted(child for child in directory.iterdir() if child.is_dir())
+    except OSError:
+        return ()
+    for child in children:
+        try:
+            found.append(resolve_manifest_path(child))
+        except FileNotFoundError:
+            continue
+    return tuple(found)
 
 
 def skill_stub(installation: Installation) -> str:

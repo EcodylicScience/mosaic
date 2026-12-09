@@ -24,6 +24,13 @@ installed mosaic and matches its version. The block after it names this installa
   the report then needs that tree's commit. Work around it in the user's code
   meanwhile.
 
+## Reading this guide in parts
+
+The guide is long, and a tool that shows you a command's output may cut its middle.
+Read it in parts and do not print it whole again: `mosaic agent guide | sed -n
+'1,300p'`, then `'301,600p'` and so on, and `mosaic agent guide | grep -n '^## '` lists
+each section with its line number. Through MCP, read the `mosaic://guide` resource once.
+
 ## Mosaic in brief
 
 Mosaic runs trackers (TRex, SLEAP, Lightning Pose, Ultralytics) or imports tracks other
@@ -164,7 +171,10 @@ Commands and environments are on https://ecodylicscience.github.io/mosaic/instal
 ## Dataset files
 
 A dataset is a directory with `dataset.yaml` and named roots
-(https://ecodylicscience.github.io/mosaic/dataset/).
+(https://ecodylicscience.github.io/mosaic/dataset/). `mosaic agent guide` names the
+dataset that encloses the working directory. When none does, it lists the datasets one
+level below, so a project holding `study/dataset.yaml` shows it there. Look no deeper
+than that without asking the user.
 
 - The user's files go in `media_raw/`, `tracks_raw/` or `labels_raw/`, or stay where
   they are as a declared source. Mosaic writes everything else.
@@ -199,7 +209,7 @@ A dataset is a directory with `dataset.yaml` and named roots
   To reclaim the runs of a recipe without submitting a new one, run `mosaic pipeline
   retire --retire <digest> --keeper <recipe>`, which is a dry run, show the user its
   plan, then repeat it with `--apply`. Each `--keeper` is a pipeline that stays, and its
-  runs are kept.
+  runs are kept. A retirement still keeps the runs listed under the call below.
 - Give a recipe a `name` and keep it across the recipe's versions. A cleanup can then
   remove the runs of its earlier versions, and it keeps every run that a request of
   another recipe recorded, unless you retire that recipe. An unnamed recipe is a version
@@ -1569,7 +1579,12 @@ project directory, or `mosaic agent install --desktop` for Claude Desktop
   `retire: [digest]`, show the user `cleanup.retired_runs` and every entry of a step's
   `superseded` whose `retired` is set, and pass the same `retire` and the new
   fingerprint to `submit_pipeline`. A retirement lasts for that call, so repeat it each
-  time.
+  time. Retiring a recipe does not reclaim every run it wrote. The cleanup policy is the
+  operator's and applies to a retired run as to any other: by default it keeps the
+  newest superseded run of each storage, any run under 24 hours old, and every run of a
+  feature that costs much to fit again. A run that stays has `removable` false and a
+  `reason` in the plan. Report those runs and their reasons to the user, and do not
+  remove them by other means.
 - A run's report, such as `evaluate-labels`' scores or the explained variance of a
   `pair-posedistance-pca` fit, is the resource
   `mosaic://dataset/{id}/artifacts/feature/{name}/{run_id}/report`. `preview_output` in
@@ -1645,6 +1660,10 @@ project directory, or `mosaic agent install --desktop` for Claude Desktop
   `allow_process_mode` true. Each process worker holds about one entry's tables of its
   own, so check that the memory available under the limit holds that per worker, and
   lower `workers` before a step runs out of memory.
+- `xgboost` is not `parallelizable`, so `workers` does not limit it. Its `n_jobs`
+  defaults to every core and does not read the operator's `max_workers`. On a shared
+  host set `n_jobs` in each `xgboost` step, to the operator's `max_workers` or fewer,
+  because `n_jobs` is not part of the run id.
 - Watch memory while a step runs: `get_request_status` reports each step's
   `peak_rss_bytes` and `min_available_bytes`. `peak_rss_bytes` is resident memory, which
   counts a page several workers map once for each. When a step ends with

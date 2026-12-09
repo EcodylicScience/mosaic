@@ -79,6 +79,21 @@ class TestGuide:
         assert result.exit_code == 0, result.output
         assert f"(manifest {dataset.resolve() / 'dataset.yaml'})" in result.output
 
+    def test_it_names_a_dataset_one_level_down(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        dataset = tmp_path / "study"
+        assert runner.invoke(app, ["init", str(dataset)]).exit_code == 0
+        (tmp_path / "notes").mkdir()
+        monkeypatch.chdir(tmp_path)
+
+        result = runner.invoke(app, ["agent", "guide"])
+
+        assert result.exit_code == 0, result.output
+        installation = result.output[len(guide_text().rstrip()) :]
+        assert "not inside one" in installation
+        assert f"One level down: {dataset.resolve() / 'dataset.yaml'}" in installation
+
 
 def blocks_in(path: Path) -> int:
     return path.read_text(encoding="utf-8").count(BLOCK_BEGIN)
