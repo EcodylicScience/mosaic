@@ -19,7 +19,10 @@ from mosaic.core.pipeline.graph import (
     fitting_steps,
     run_pipeline,
 )
-from mosaic.core.pipeline.graph.resolve import builtin_declaration_catalog
+from mosaic.core.pipeline.graph.resolve import (
+    builtin_declaration_catalog,
+    declared_fit,
+)
 from mosaic.core.scope import Scope
 from tests.helpers import CONVERT_TRACKS_STEP, calms21_dataset
 
@@ -70,6 +73,22 @@ def test_a_step_given_a_model_applies_it_and_fits_nothing() -> None:
     recipe = _recipe(SPEED, applied, KMEANS)
 
     assert fitting_steps(recipe, builtin_declaration_catalog()) == {"kmeans": False}
+
+
+def test_a_step_that_sets_any_declared_fitted_model_field_fits_nothing() -> None:
+    """``feral`` names its fitted model by ``model_dir`` as well as ``model``, so
+    both fields mark an apply-only step, as they do for the lane."""
+    declared = builtin_declaration_catalog()["feral"]
+
+    assert declared_fit("feral", {}, declared)[0]
+    assert not declared_fit("feral", {"model_dir": "weights"}, declared)[0]
+    assert not declared_fit("feral", {"model": "a-run-id"}, declared)[0]
+
+
+def test_a_fitter_that_declares_no_fitted_model_field_names_model() -> None:
+    declared = builtin_declaration_catalog()["extract-templates"]
+
+    assert declared.fitted_model_fields == ("model",)
 
 
 def test_a_step_that_is_not_a_feature_is_not_listed() -> None:

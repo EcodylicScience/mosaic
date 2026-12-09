@@ -61,6 +61,7 @@ __all__ = [
     "Reach",
     "TRACKS_DECLARATION",
     "Verdict",
+    "applies_fitted_model",
     "can_connect",
     "can_join",
     "columns_for_level",
@@ -247,11 +248,12 @@ class Declaration:
     fitted_model_fields: tuple[str, ...] = ()
     """The params fields that name a fitted model for the step to apply.
 
-    Read off the feature's optional ``fitted_model_fields`` class attribute. A GPU
-    feature that fits a model declares it, and a run that sets one of these fields
-    applies the model and fits nothing, so :func:`~.lanes.lane_for` offers it to
+    Read off the feature's optional ``fitted_model_fields`` class attribute, which
+    is ``("model",)`` for a feature that declares ``fits`` and names nothing else.
+    A run that sets one of these fields applies the model and fits nothing
+    (:func:`applies_fitted_model`), so :func:`~.lanes.lane_for` offers it to
     inference in place of training. A step reference to the fit step sets the field.
-    Empty for an op and for a feature that declares nothing.
+    Empty for an op and for a feature that does not fit.
     """
     scope_takes: ScopeTakes | Literal[""] = ""
     """How much scope an op accepts, or ``""`` for a step that is not an op.
@@ -352,6 +354,19 @@ class Declaration:
     the sentence as a problem of a step that runs the feature, and an attach
     candidate is refused with it.
     """
+
+
+def applies_fitted_model(
+    declared: Declaration, params: Mapping[str, object] | None
+) -> bool:
+    """Whether *params* set a field that names the fitted model *declared* applies.
+
+    The one answer to whether a fitter step fits nothing: the lane, the fit
+    advice and the apply locks all read it.
+    """
+    if params is None:
+        return False
+    return any(params.get(field) is not None for field in declared.fitted_model_fields)
 
 
 @dataclass(frozen=True, slots=True)

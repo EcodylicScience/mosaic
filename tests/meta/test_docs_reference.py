@@ -13,7 +13,6 @@ from types import ModuleType
 
 import pytest
 
-from mosaic.core.pipeline.graph.resolve import builtin_editor_catalog
 from tests.helpers import REPO_ROOT
 
 GENERATOR = REPO_ROOT / "scripts" / "gen_docs_reference.py"
@@ -37,11 +36,8 @@ def _section(page: str, slug: str) -> str:
 
 
 def _restricted_features() -> dict[str, str]:
-    return {
-        entry.name: entry.license_note
-        for entry in builtin_editor_catalog().entries
-        if entry.type == "feature" and entry.license_note
-    }
+    notes: dict[str, str] = _load_generator().feature_license_notes()
+    return notes
 
 
 def test_kpms_is_among_the_restricted_features() -> None:

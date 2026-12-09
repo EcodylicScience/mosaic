@@ -92,8 +92,9 @@ own environments.
   `global` is offered to the GPU training lane (`lane_for` in
   `core/pipeline/graph/lanes.py`). A GPU feature that fits a model declares `global`
   and `fitted_model_fields`, the params fields that name a fitted model to apply
-  (`("model",)`, and `feral` also `model_dir`). A step that sets one applies a model
-  and is offered to the inference lane.
+  (`("model",)` for a feature that fits and declares none, and `feral` also
+  `model_dir`). A step that sets one applies a model and fits nothing, so it is offered
+  to the inference lane and `declared_fit` reports no fit.
   A feature whose GPU use depends on a param declares
   `gpu_when = GpuWhen(field=..., values=...)` instead of `resource_class`
   (`xgboost` and `global-kmeans` on `device="cuda"`), and the lane follows the

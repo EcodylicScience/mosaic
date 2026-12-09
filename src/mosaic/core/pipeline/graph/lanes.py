@@ -28,7 +28,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Final
 
-from .compatibility import Declaration
+from .compatibility import Declaration, applies_fitted_model
 
 __all__ = [
     "DEFAULT_LANE",
@@ -87,15 +87,6 @@ def _wants_gpu(declared: Declaration, params: Mapping[str, object] | None) -> bo
     return any(value == gpu_value for gpu_value in gpu_when.values)
 
 
-def _applies_a_fitted_model(
-    declared: Declaration, params: Mapping[str, object] | None
-) -> bool:
-    """Whether *params* set a field that names the fitted model to apply."""
-    if params is None:
-        return False
-    return any(params.get(field) is not None for field in declared.fitted_model_fields)
-
-
 def lane_for(declared: Declaration, params: Mapping[str, object] | None = None) -> str:
     """Which lane *declared*'s work is offered to.
 
@@ -129,7 +120,7 @@ def lane_for(declared: Declaration, params: Mapping[str, object] | None = None) 
             declared.category == "train"
             if declared.produces.kind == "op"
             else declared.category == "global"
-            and not _applies_a_fitted_model(declared, params)
+            and not applies_fitted_model(declared, params)
         )
         return GPU_TRAIN_LANE if fits else GPU_INFER_LANE
     if declared.category == "transcode" or resource_class == "heavy":

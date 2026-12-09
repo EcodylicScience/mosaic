@@ -88,6 +88,7 @@ from .compatibility import (
     DeclarationCatalog,
     GpuWhen,
     ProducerDecl,
+    applies_fitted_model,
     resolve_emits,
 )
 from .lanes import lane_for
@@ -210,12 +211,14 @@ def declared_fit(
     Read off the class and the step's *params* without building the feature,
     for a step whose feature cannot be built yet or need not be: a fitter given
     a ``model`` applies it and fits nothing, and its identity covers no
-    entries. A built feature answers both on its instance.
+    entries. A built feature answers both on its instance. A fitter applies a model
+    when its params set a field of ``fitted_model_fields``
+    (:func:`~.compatibility.applies_fitted_model`).
 
     Returns:
         ``(fits, scope_dependent)``.
     """
-    applies = params.get("model") is not None
+    applies = applies_fitted_model(declared, params)
     cls = feature_class_for_slug(slug)
     fits = declared.fits and not applies
     scope_dependent = bool(getattr(cls, "scope_dependent", False)) and not (
@@ -678,8 +681,12 @@ def _keeps_track_frame(provides: Provides | None) -> bool | None:
 
 
 def _fitted_model_fields(cls: type) -> tuple[str, ...]:
-    """The params fields that *cls* declares as naming a fitted model."""
-    return tuple(str(field) for field in getattr(cls, "fitted_model_fields", ()))
+    """The params fields that *cls* declares as naming a fitted model.
+
+    A feature that fits and declares none names ``model``.
+    """
+    default = ("model",) if getattr(cls, "fits", False) is True else ()
+    return tuple(str(f) for f in getattr(cls, "fitted_model_fields", default))
 
 
 def _feature_declaration(cls: type) -> Declaration:
