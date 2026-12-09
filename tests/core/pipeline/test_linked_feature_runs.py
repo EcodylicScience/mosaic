@@ -110,6 +110,7 @@ from tests.helpers import (
     add_tracks_table,
     add_tracks_variant,
     add_feature_run,
+    record_consumption,
     applying_instance,
     assert_tree_unchanged,
     converted_source,
@@ -528,16 +529,6 @@ def _write_tables(
         TABLE.to_parquet(root / f"{sequence}.parquet")
 
 
-def _record_consumption(dataset: Dataset, storage: str, roots: str) -> None:
-    """Give each row of *storage*'s index the consumption cells of a feature."""
-    path = feature_index_path(dataset, storage)
-    rows = pd.read_csv(path, dtype=str, keep_default_na=False)
-    rows["consumed_roots"] = roots
-    rows["consumed_composition"] = "recorded"
-    rows["consumed_tracks_composition"] = "tracks"
-    rows.to_csv(path, index=False)
-
-
 def test_the_neighbor_lookup_reads_the_sources_table(
     source: Dataset, copy: Dataset
 ) -> None:
@@ -645,7 +636,7 @@ def test_an_unrun_input_names_the_storages_of_the_sources(copy: Dataset) -> None
 def test_the_recorded_cells_of_a_linked_run_are_read(
     source: Dataset, copy: Dataset
 ) -> None:
-    _record_consumption(source, STORAGE, "media_raw")
+    record_consumption(source, STORAGE, "media_raw", "tracks")
     entries = set(SOURCE_ENTRIES)
 
     assert set(recorded_tracks_reads(copy, STORAGE, RUN)) == entries
@@ -700,7 +691,7 @@ def test_a_merged_row_of_a_linked_run_keeps_its_summary_join_cell(
 def test_a_change_reaches_the_sources_feature_rows(
     source: Dataset, copy: Dataset
 ) -> None:
-    _record_consumption(source, STORAGE, "media_raw")
+    record_consumption(source, STORAGE, "media_raw", "tracks")
 
     reached = reached_by(copy, [("g", "s1")], "media_raw")
 

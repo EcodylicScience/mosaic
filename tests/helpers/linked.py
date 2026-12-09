@@ -224,13 +224,21 @@ def add_feature_run(
 
 
 def record_consumption(
-    dataset: Dataset, storage: str, roots: str = "tracks_raw"
+    dataset: Dataset,
+    storage: str,
+    roots: str = "tracks_raw",
+    tracks_composition: str | None = None,
 ) -> None:
-    """Record that the rows of feature *storage* read *roots*, under a composition."""
+    """Record that the rows of feature *storage* read *roots*, under a composition.
+
+    *tracks_composition* also records the composition of the tracks the rows read.
+    """
     index = feature_index(feature_index_path(dataset, storage))
     rows = index.read(validate_paths=False)
     rows["consumed_roots"] = roots
     rows["consumed_composition"] = "recorded"
+    if tracks_composition is not None:
+        rows["consumed_tracks_composition"] = tracks_composition
     rows.to_csv(index.path, index=False)
 
 

@@ -38,7 +38,7 @@ separate decision, behind an explicit force.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Literal
 
 import pandas as pd
@@ -251,18 +251,12 @@ def _feature_rows(
                 _current_compositions(ds, entry, declared, tags), declared
             )
             rows.append(
-                _row(
-                    kind="features",
-                    name=storage,
-                    run_id=run_id,
-                    group=entry[0],
-                    sequence=entry[1],
-                    abs_path=str(record.get("abs_path", "")),
-                    consumed_roots=declared,
+                _feature_row(
+                    storage,
+                    record,
                     recorded=str(record.get("consumed_composition", "")),
                     current=current,
                     via="direct",
-                    link_id=str(record.get("link_id", "")),
                 )
             )
     return rows
@@ -308,11 +302,47 @@ def _consumed_variants(
     return set(read.params.consumed_variants(where))
 
 
+type _RowKey = tuple[str, str, str]
+"""A feature row: its storage, its run id and its entry's :func:`_key`."""
+
+
+def _row_key(row: dict[str, object]) -> _RowKey:
+    return (
+        str(row["name"]),
+        str(row["run_id"]),
+        _key((str(row["group"]), str(row["sequence"]))),
+    )
+
+
+def _feature_row(
+    storage: str,
+    record: Mapping[str, str],
+    *,
+    recorded: str,
+    current: str,
+    via: str,
+) -> dict[str, object]:
+    """The provenance row of the feature entry that index *record* describes."""
+    return _row(
+        kind="features",
+        name=storage,
+        run_id=str(record.get("run_id", "")),
+        group=str(record.get("group", "")),
+        sequence=str(record.get("sequence", "")),
+        abs_path=str(record.get("abs_path", "")),
+        consumed_roots=decode_consumed_roots(str(record.get("consumed_roots", ""))),
+        recorded=recorded,
+        current=current,
+        via=via,
+        link_id=str(record.get("link_id", "")),
+    )
+
+
 def _transitive_rows(
     ds: Dataset,
     wanted: set[tuple[str, str]],
     moved_variants: set[str],
-    already: set[tuple[str, str, str, str]],
+    already: set[_RowKey],
     *,
     where: str = "inputs[tracks]",
     edge: str = "tracks",
@@ -342,28 +372,14 @@ def _transitive_rows(
                 variants_by_run[run_id] = _consumed_variants(ds, storage, run_id, where)
             if not (variants_by_run[run_id] & moved_variants):
                 continue
-            if ("features", storage, run_id, _key(entry)) in already:
+            if (storage, run_id, _key(entry)) in already:
                 continue
+            # The upstream table moved, not this row's own record -- which is empty
+            # for a feature declaring no root. Carrying the feature's own values
+            # here would report `unknown` for a row whose upstream is known to have
+            # moved.
             rows.append(
-                _row(
-                    kind="features",
-                    name=storage,
-                    run_id=run_id,
-                    group=entry[0],
-                    sequence=entry[1],
-                    abs_path=str(record.get("abs_path", "")),
-                    consumed_roots=decode_consumed_roots(
-                        str(record.get("consumed_roots", ""))
-                    ),
-                    # The upstream table moved, not this row's own record -- which
-                    # is empty for a feature declaring no root. Carrying the
-                    # feature's own values here would report `unknown` for a row
-                    # whose upstream is known to have moved.
-                    recorded=edge,
-                    current="moved",
-                    via=edge,
-                    link_id=str(record.get("link_id", "")),
-                )
+                _feature_row(storage, record, recorded=edge, current="moved", via=edge)
             )
     return rows
 
@@ -390,17 +406,6 @@ def _feature_inputs(
 
 _SEVERITY: dict[str, int] = {"current": 0, "unknown": 1, "drifted": 2}
 """How far a verdict says a change reached, for choosing among a run's upstreams."""
-
-type _RowKey = tuple[str, str, str]
-"""A feature row: its storage, its run id and its entry's :func:`_key`."""
-
-
-def _row_key(row: dict[str, object]) -> _RowKey:
-    return (
-        str(row["name"]),
-        str(row["run_id"]),
-        _key((str(row["group"]), str(row["sequence"]))),
-    )
 
 
 def _input_rows(
@@ -432,21 +437,7 @@ def _input_rows(
             upstream = inputs_by_run[(storage, run_id)]
             if not upstream:
                 continue
-            row = _row(
-                kind="features",
-                name=storage,
-                run_id=run_id,
-                group=entry[0],
-                sequence=entry[1],
-                abs_path=str(record.get("abs_path", "")),
-                consumed_roots=decode_consumed_roots(
-                    str(record.get("consumed_roots", ""))
-                ),
-                recorded="",
-                current="",
-                via="inputs",
-                link_id=str(record.get("link_id", "")),
-            )
+            row = _feature_row(storage, record, recorded="", current="", via="inputs")
             pending.append(
                 (row, frozenset((name, run, _key(entry)) for name, run in upstream))
             )
@@ -513,10 +504,11 @@ def reached_by(
     *changed* is the ``(group, sequence)`` entries whose source moved, and *root*
     the root it moved under: a source root (``media_raw``, ``tracks_raw`` or
     ``labels_raw``), ``arenas`` for an entry's layout digest, or ``tags`` for the
-    digest of an entry's named tag values. Scoping by root is what keeps invalidation honest across roots: uploading a
-    video for visualisation changes only the media composition, so kinematic
-    features built from ``tracks_raw`` that never touched a pixel are not reached
-    at all, and re-scoring labels reaches only what consumed ``labels_raw``.
+    digest of an entry's named tag values. Scoping by root is what keeps
+    invalidation honest across roots: uploading a video for visualisation changes
+    only the media composition, so kinematic features built from ``tracks_raw`` that
+    never touched a pixel are not reached at all, and re-scoring labels reaches only
+    what consumed ``labels_raw``.
 
     Four arms reach a row, and a row is listed once, the earliest arm first:
     the tracks, label and feature rows that declared *root* (``direct``); the
@@ -557,27 +549,11 @@ def reached_by(
     # A feature entry reached by more than one arm is listed once. The direct arm
     # wins, then the tracks-transitive arm, then the labels-transitive one, each
     # seeing what the earlier arms already claimed.
-    already = {
-        (
-            "features",
-            str(row["name"]),
-            str(row["run_id"]),
-            _key((str(row["group"]), str(row["sequence"]))),
-        )
-        for row in features
-    }
+    already = {_row_key(row) for row in features}
     transitive_tracks = _transitive_rows(
         ds, wanted, moved_tracks, already, where="inputs[tracks]", edge="tracks"
     )
-    already |= {
-        (
-            "features",
-            str(r["name"]),
-            str(r["run_id"]),
-            _key((str(r["group"]), str(r["sequence"]))),
-        )
-        for r in transitive_tracks
-    }
+    already |= {_row_key(row) for row in transitive_tracks}
     transitive_labels = _transitive_rows(
         ds, wanted, moved_labels, already, where="inputs[labels]", edge="labels"
     )
