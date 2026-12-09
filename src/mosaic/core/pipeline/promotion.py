@@ -251,14 +251,26 @@ def promote_correction(
     # this promotion does not change, and the next run computes that entry into
     # this dataset.
     reached = reached_by(ds, [(group, sequence)], "tracks_raw")
-    own = int((reached["link_id"] == "").sum())
+    own_rows = reached[reached["link_id"] == ""]
+    own = len(own_rows)
+    downstream = int((own_rows["via"] == "inputs").sum())
     blocked: tuple[str, ...] = () if collision is None else (collision,)
     if own and not force:
-        blocked += (
-            f"{own} derived artifact(s) were built from this sequence's "
-            "tracks_raw and would become stale. Re-run them, or pass force=True "
-            "to promote anyway and use delete_set to remove what became wrong.",
+        remedy = (
+            "Re-run them, or pass force=True to promote anyway and use "
+            "delete_set to remove what became wrong."
         )
+        if downstream:
+            blocked += (
+                f"{own} derived artifact(s) would become stale: {own - downstream} "
+                f"built from this sequence's tracks_raw and {downstream} downstream "
+                f"of them, built on the output of a run that was. {remedy}",
+            )
+        else:
+            blocked += (
+                f"{own} derived artifact(s) were built from this sequence's "
+                f"tracks_raw and would become stale. {remedy}",
+            )
 
     report = PromotionReport(
         applied=False,

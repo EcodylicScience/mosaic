@@ -8,10 +8,14 @@ changes the walk later.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
 
+from mosaic.core.annotations.tag_table import TagTable
+from mosaic.core.arenas import Arena, ArenaLayout, Rect
 from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline.delete_set import (
     delete_set,
@@ -29,18 +33,27 @@ from mosaic.core.pipeline.sequence_index import (
     write_sequence_compositions,
 )
 from mosaic.core.pipeline.tracks_index import read_tracks_index
+from mosaic.core.pipeline.run import run_feature
+from mosaic.core.pipeline.types import Feature, Inputs
 from mosaic.core.pipeline.types.results import Result
 from mosaic.core.scope import Scope
 
 from tests.helpers import (
     CONVERTED_ENTRIES,
+    ArenaDeclarer,
+    FeatureInputReader,
+    MediaDeclarer,
+    TagReader,
     add_feature_run,
     CropLike,
     assert_tree_unchanged,
     convert_tracks_from_raw,
     converted_source,
     copy_of,
+    record_consumption,
+    tag_table,
     tree_snapshot,
+    write_tags,
 )
 
 
@@ -374,26 +387,17 @@ def test_a_partial_delete_of_a_run_fitted_in_the_source_is_declined(
     assert run_output.exists()
 
 
-def _record_consumption(ds: Dataset, storage: str) -> None:
-    """Record that the rows of feature *storage* read ``tracks_raw``."""
-    index = feature_index(feature_index_path(ds, storage))
-    rows = index.read(validate_paths=False)
-    rows["consumed_roots"] = "tracks_raw"
-    rows["consumed_composition"] = "recorded"
-    rows.to_csv(index.path, index=False)
-
-
 @pytest.mark.parametrize("apply", [False, True], ids=["dry-run", "applied"])
 def test_a_linked_feature_row_is_declined_with_its_link_and_the_source_is_left(
     tmp_path: Path, apply: bool
 ) -> None:
     source = converted_source(tmp_path / "source")
     _ = add_feature_run(source, "demo", "0.1-0123456789", entries=CONVERTED_ENTRIES)
-    _record_consumption(source, "demo")
+    record_consumption(source, "demo")
     copy = copy_of(source, tmp_path / "copy")
     convert_tracks_from_raw(copy, "conv.0.1-aaaaaaaaaa", "own")
     _ = add_feature_run(copy, "demo", "0.1-0123456789", entries=[("", "own")])
-    _record_consumption(copy, "demo")
+    record_consumption(copy, "demo")
     _drift_tracks_raw(copy)
     link_id = f"source-{source.uuid}"
     own_output = feature_run_root(copy, "demo", "0.1-0123456789") / "own.parquet"
@@ -412,3 +416,127 @@ def test_a_linked_feature_row_is_declined_with_its_link_and_the_source_is_left(
     assert all(link_id in item.reason for item in declined)
     assert own_output.exists() is not apply
     assert_tree_unchanged(source.base_dir, before)
+
+
+def _layout(width: int) -> ArenaLayout:
+    return ArenaLayout(
+        width=width,
+        height=100,
+        arenas=(Arena(name="all", region=Rect(x0=0, y0=0, x1=width, y1=100)),),
+    )
+
+
+def _tags(treatment: str) -> TagTable:
+    return tag_table(
+        {("", "seq_a"): {"treatment": treatment}}, {"treatment": "categorical"}
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _Root:
+    """A root a run can declare, with the feature that declares it and an edit of it."""
+
+    name: str
+    declarer: Callable[[], Feature]
+    settle: Callable[[Dataset], None]
+    edit: Callable[[Dataset], None]
+
+
+def _set_layout(width: int) -> Callable[[Dataset], None]:
+    def settle(ds: Dataset) -> None:
+        _ = ds.set_arena_layout(_layout(width), group="", sequence="seq_a")
+
+    return settle
+
+
+def _write_tags(treatment: str) -> Callable[[Dataset], None]:
+    def settle(ds: Dataset) -> None:
+        _ = write_tags(ds, _tags(treatment))
+
+    return settle
+
+
+def _nothing(ds: Dataset) -> None:
+    pass
+
+
+ROOTS = [
+    pytest.param(_Root("media_raw", MediaDeclarer, _nothing, _reorder), id="media_raw"),
+    pytest.param(
+        _Root("arenas", ArenaDeclarer, _set_layout(200), _set_layout(300)), id="arenas"
+    ),
+    pytest.param(
+        _Root("tags", TagReader, _write_tags("a"), _write_tags("edited")), id="tags"
+    ),
+]
+
+
+@pytest.mark.usefixtures("requires_ffmpeg")
+class TestRunsDownstreamOfAReachedRun:
+    """A run built on the output of a reached run is deleted with it.
+
+    The upstream run declares the root, so the walk reaches it directly. The run
+    above it declares nothing, and nothing but the feature input its
+    ``params.json`` pins reaches it from the change.
+    """
+
+    def _chain(self, ds: Dataset, root: _Root) -> tuple[Result, Result]:
+        root.settle(ds)
+        upstream = run_feature(ds, root.declarer())
+        downstream = run_feature(
+            ds,
+            FeatureInputReader(
+                Inputs((Result(feature=upstream.feature, run_id=upstream.run_id),))
+            ),
+        )
+        return upstream, downstream
+
+    @pytest.mark.parametrize("root", ROOTS)
+    def test_the_downstream_run_becomes_a_candidate(
+        self, scenario_dataset_with_media: Dataset, root: _Root
+    ) -> None:
+        ds = scenario_dataset_with_media
+        upstream, downstream = self._chain(ds, root)
+
+        root.edit(ds)
+        report = delete_set(ds, root.name, scope=Scope(entries=[("", "seq_a")]))
+
+        assert [(c.name, c.run_id, c.via) for c in report.candidates] == [
+            (upstream.feature, upstream.run_id, "direct"),
+            (downstream.feature, downstream.run_id, "inputs"),
+        ]
+
+    @pytest.mark.parametrize("root", ROOTS)
+    def test_applying_removes_the_downstream_output_and_its_row(
+        self, scenario_dataset_with_media: Dataset, root: _Root
+    ) -> None:
+        ds = scenario_dataset_with_media
+        _, downstream = self._chain(ds, root)
+        output = feature_run_root(ds, downstream.feature, str(downstream.run_id))
+        assert (output / "seq_a.parquet").exists()
+
+        root.edit(ds)
+        _ = delete_set(ds, root.name, scope=Scope(entries=[("", "seq_a")]), apply=True)
+
+        assert not (output / "seq_a.parquet").exists()
+        rows = feature_index(feature_index_path(ds, downstream.feature)).read(
+            validate_paths=False
+        )
+        assert ("", "seq_a") not in set(
+            zip(rows["group"], rows["sequence"], strict=True)
+        )
+        assert (output / "seq_b.parquet").exists()
+
+    @pytest.mark.parametrize("root", ROOTS)
+    def test_a_run_whose_upstream_is_current_is_not_a_candidate(
+        self, scenario_dataset_with_media: Dataset, root: _Root
+    ) -> None:
+        ds = scenario_dataset_with_media
+        _ = self._chain(ds, root)
+
+        report = delete_set(
+            ds, root.name, scope=Scope(entries=[("", "seq_a")]), apply=True
+        )
+
+        assert report.candidates == ()
+        assert report.declined == ()

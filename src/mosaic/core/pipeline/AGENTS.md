@@ -420,13 +420,18 @@ are in `graph/AGENTS.md`.
   nothing and writes nothing. `current_entry_cells(tag_cells=)` takes the digests the
   fit-input record holds, which `_fit_input_record` builds from the run's resolved table
   over each entry the record holds, in place of the read. `reached_by(root="tags")`
-  returns the direct rows of the runs that declare it
-  (`tests/core/pipeline/test_tracks_source_staleness.py`, `test_provenance.py`). The run
-  id hashes the definitions of the named tags alone (`sequence_tags_definitions`). The
-  cell is the only comparison of a value: an edit of a named tag's value recomputes that
-  entry under the id the run had, and an entry that reads it downstream follows through
-  its upstream row's cell (`tests/core/pipeline/test_tracks_source_staleness.py`,
-  `test_tag_reads.py`).
+  returns the direct rows of the runs that declare it and the rows of the runs built
+  on their output, as `reached_by` does for every root: it follows the feature inputs
+  that each run's `params.json` pins under `_inputs`, breadth first with a visited
+  set, and lists a run once, the direct arm first. An `inputs` row takes the verdict
+  of the most changed upstream it reads, so a run over a current upstream is a member
+  that `delete_set` does not delete, and the promotion check counts it
+  (`tests/core/pipeline/test_tracks_source_staleness.py`, `test_provenance.py`,
+  `test_delete_set.py`, `test_promotion.py`). The run id hashes the definitions of the
+  named tags alone (`sequence_tags_definitions`). The cell is the only comparison of a
+  value: an edit of a named tag's value recomputes that entry under the id the run had,
+  and an entry that reads it downstream follows through its upstream row's cell
+  (`tests/core/pipeline/test_tracks_source_staleness.py`, `test_tag_reads.py`).
 - `mosaic reconcile` does not move a run that records a tag term and whose marker
   `tag_term_over_values` finds below `TAG_DEFINITIONS_SCHEME` (`"7"`): its recorded
   digest covers the tag values, and replaying it gives an address no run mints. It is

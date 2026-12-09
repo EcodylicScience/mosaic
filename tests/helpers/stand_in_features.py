@@ -134,13 +134,43 @@ class TagReader(PlainFeature):
     emits: EmitsLevel = "as-input"
     consumed_roots: tuple[str, ...] = ("tags",)
 
-    def __init__(self, fields: tuple[str, ...] = ("treatment",)) -> None:
-        super().__init__(params=_TagFields(fields=list(fields)))
+    def __init__(
+        self, fields: tuple[str, ...] = ("treatment",), inputs: Inputs | None = None
+    ) -> None:
+        super().__init__(inputs=inputs, params=_TagFields(fields=list(fields)))
         self.fields = fields
 
     def tag_read(self) -> TagRead:
         """The tags named by ``fields``, with no column written."""
         return TagRead(sequence_tags=self.fields, writes=frozenset())
+
+
+class AsInputFeature(PlainFeature):
+    """A per-entry feature that declares no root and whose output another feature reads."""
+
+    name = "prov-as-input"
+    accepts_overlap = False
+    emits: EmitsLevel = "as-input"
+
+
+class FeatureInputReader(AsInputFeature):
+    """A per-entry feature built over the output of the feature runs it is given."""
+
+    name = "prov-input-reader"
+
+
+class MediaDeclarer(AsInputFeature):
+    """An :class:`AsInputFeature` that declares ``media_raw``."""
+
+    name = "prov-media-declarer"
+    consumed_roots: tuple[str, ...] = ("media_raw",)
+
+
+class ArenaDeclarer(AsInputFeature):
+    """An :class:`AsInputFeature` that declares ``arenas``."""
+
+    name = "prov-arena-declarer"
+    consumed_roots: tuple[str, ...] = ("arenas",)
 
 
 def _lose_the_named(df: pd.DataFrame, lost: Collection[str]) -> None:

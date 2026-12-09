@@ -15,6 +15,7 @@ import pytest
 
 from mosaic.core.dataset import Dataset
 from mosaic.core.entry import EntryKeyCollisionError
+from mosaic.core.pipeline.index import feature_run_root
 from mosaic.core.pipeline.ops import run_op
 from mosaic.core.pipeline.promotion import (
     correction_revision,
@@ -33,11 +34,15 @@ from mosaic.core.pipeline.tracks_raw_index import read_tracks_raw_index
 from tests.helpers import (
     CONVERTED_ENTRIES,
     MediaClip,
+    add_feature_run,
     converted_source,
     copy_of,
+    feature_edge,
     latest_snapshot,
     make_dataset,
+    record_consumption,
     write_media_index,
+    write_run_params,
     write_sleap_analysis_h5,
     write_tracktor_recording,
     write_trex_npz,
@@ -929,3 +934,83 @@ def test_a_promotion_is_not_blocked_by_derivatives_a_link_holds(
     assert not report.blocked
     assert report.applied
     assert report.revision == 1
+
+
+UPSTREAM = ("promote-up", "0.1-1111111111")
+DOWNSTREAM = ("promote-down", "0.1-2222222222")
+
+
+def _feature_over_vid1(ds: Dataset, run: tuple[str, str]) -> None:
+    """A finished run of the feature *run* over ``vid1`` with a recorded output."""
+    _ = add_feature_run(ds, run[0], run[1], entries=[("", "vid1")])
+
+
+def _built_from_vid1(ds: Dataset) -> None:
+    """A run that read ``tracks_raw`` of ``vid1``."""
+    _feature_over_vid1(ds, UPSTREAM)
+    record_consumption(ds, UPSTREAM[0])
+
+
+def _reads_the_output_of_the_run_built_from_vid1(ds: Dataset) -> None:
+    """A run that declares no root and reads the output of :data:`UPSTREAM`."""
+    _feature_over_vid1(ds, DOWNSTREAM)
+    write_run_params(
+        feature_run_root(ds, *DOWNSTREAM),
+        {
+            "_inputs": [{"feature": UPSTREAM[0], "run_id": UPSTREAM[1]}],
+            "_resolved": [feature_edge(0, *UPSTREAM)],
+        },
+    )
+
+
+def test_a_run_downstream_of_a_derivative_is_counted_and_named(tmp_path: Path) -> None:
+    ds = make_dataset(tmp_path / "ds", name="promote")
+    _built_from_vid1(ds)
+    _reads_the_output_of_the_run_built_from_vid1(ds)
+
+    report = promote_correction(
+        ds, "", "vid1", _corrected(tmp_path), src_format="trex_npz", apply=False
+    )
+
+    assert sorted(report.reached["via"]) == ["direct", "inputs"]
+    (message,) = report.blocked
+    assert message.startswith("2 derived artifact(s) would become stale: ")
+    assert "1 built from this sequence's tracks_raw" in message
+    assert "1 downstream of them" in message
+
+
+def test_a_derivative_with_nothing_downstream_is_counted_without_the_split(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(tmp_path / "ds", name="promote")
+    _built_from_vid1(ds)
+
+    report = promote_correction(
+        ds, "", "vid1", _corrected(tmp_path), src_format="trex_npz", apply=False
+    )
+
+    (message,) = report.blocked
+    assert message.startswith("1 derived artifact(s) were built from this sequence's")
+    assert "downstream" not in message
+
+
+def test_forcing_past_a_downstream_run_deletes_nothing(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(tmp_path / "ds", name="promote")
+    _built_from_vid1(ds)
+    _reads_the_output_of_the_run_built_from_vid1(ds)
+    downstream_output = feature_run_root(ds, *DOWNSTREAM) / "vid1.parquet"
+
+    report = promote_correction(
+        ds,
+        "",
+        "vid1",
+        _corrected(tmp_path),
+        src_format="trex_npz",
+        apply=True,
+        force=True,
+    )
+
+    assert report.applied
+    assert downstream_output.exists(), "promotion deleted a downstream output"

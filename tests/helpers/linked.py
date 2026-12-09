@@ -42,6 +42,7 @@ __all__ = [
     "link_forms",
     "portable_columns",
     "raw_source",
+    "record_consumption",
     "take_link_offline",
     "tracks_edge",
     "write_run_params",
@@ -220,6 +221,17 @@ def add_feature_run(
     index.append(rows)
     index.mark_finished(run_id)
     return run_root
+
+
+def record_consumption(
+    dataset: Dataset, storage: str, roots: str = "tracks_raw"
+) -> None:
+    """Record that the rows of feature *storage* read *roots*, under a composition."""
+    index = feature_index(feature_index_path(dataset, storage))
+    rows = index.read(validate_paths=False)
+    rows["consumed_roots"] = roots
+    rows["consumed_composition"] = "recorded"
+    rows.to_csv(index.path, index=False)
 
 
 def write_run_params(run_root: Path, document: dict[str, object]) -> None:

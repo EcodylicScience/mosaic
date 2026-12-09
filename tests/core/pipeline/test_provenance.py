@@ -19,17 +19,22 @@ import pytest
 from mosaic.core.annotations.tag_table import TagTable
 from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline import provenance
+from mosaic.core.pipeline.index import feature_run_root
 from mosaic.core.pipeline.inventory.params import RunParamsRead
 from mosaic.core.pipeline.provenance import PROVENANCE_COLUMNS, reached_by
+from mosaic.core.pipeline.run import run_feature
+from mosaic.core.pipeline.types import Inputs, Result, TrackInput
 from mosaic.core.typed_attribute import TypedAttributeType
 
 from tests.helpers import (
     CropLike,
+    FeatureInputReader,
     PlainFeature,
     TagReader,
     converted_source,
     copy_of,
     tag_table,
+    write_run_params,
     write_tags,
 )
 
@@ -415,3 +420,173 @@ class TestTheTagsRoot:
         assert sorted(read) == sorted(
             ("prov-tag-reader__from__tracks", result.run_id or "") for result in runs
         )
+
+
+def _read(upstream: Result[str]) -> Inputs[Result[str] | TrackInput]:
+    """The inputs of a run over the output of *upstream*."""
+    return Inputs((Result(feature=upstream.feature, run_id=upstream.run_id),))
+
+
+class TestTheFeatureInputArm:
+    """A run built on the output of a reached run is reached with it.
+
+    The tags root drives these: its upstream run declares it, and the runs above
+    it declare nothing and are found only along the feature inputs their
+    ``params.json`` pins.
+    """
+
+    TYPES: ClassVar[dict[str, TypedAttributeType]] = {"treatment": "categorical"}
+
+    def _tags(self, treatment_a: str = "a") -> TagTable:
+        return tag_table(
+            {
+                ("", "seq_a"): {"treatment": treatment_a},
+                ("", "seq_b"): {"treatment": "b"},
+            },
+            self.TYPES,
+        )
+
+    def _chain(self, ds: Dataset) -> tuple[Result, Result, Result]:
+        """A tag reader, a run over its output and a run over that run's output."""
+        _ = write_tags(ds, self._tags())
+        upstream = run_feature(ds, TagReader())
+        middle = run_feature(ds, FeatureInputReader(_read(upstream)))
+        last = run_feature(ds, FeatureInputReader(_read(middle)))
+        return upstream, middle, last
+
+    def _rows(self, reached: pd.DataFrame) -> list[tuple[str, str, str, str]]:
+        return [
+            (str(r["name"]), str(r["sequence"]), str(r["via"]), str(r["verdict"]))
+            for _, r in reached.iterrows()
+        ]
+
+    def test_the_runs_downstream_of_an_edited_entry_are_returned(
+        self, scenario_dataset: Dataset
+    ) -> None:
+        ds = scenario_dataset
+        upstream, middle, last = self._chain(ds)
+
+        _ = write_tags(ds, self._tags(treatment_a="edited"))
+        reached = reached_by(ds, [("", "seq_a")], "tags")
+
+        assert self._rows(reached) == [
+            (upstream.feature, "seq_a", "direct", "drifted"),
+            (middle.feature, "seq_a", "inputs", "drifted"),
+            (last.feature, "seq_a", "inputs", "drifted"),
+        ]
+        assert list(reached["run_id"]) == [
+            upstream.run_id,
+            middle.run_id,
+            last.run_id,
+        ]
+
+    def test_before_an_edit_the_downstream_runs_are_members_and_read_current(
+        self, scenario_dataset: Dataset
+    ) -> None:
+        ds = scenario_dataset
+        upstream, middle, last = self._chain(ds)
+
+        reached = reached_by(ds, [("", "seq_a")], "tags")
+
+        assert self._rows(reached) == [
+            (upstream.feature, "seq_a", "direct", "current"),
+            (middle.feature, "seq_a", "inputs", "current"),
+            (last.feature, "seq_a", "inputs", "current"),
+        ]
+
+    def test_an_entry_whose_upstream_is_current_reads_current(
+        self, scenario_dataset: Dataset
+    ) -> None:
+        ds = scenario_dataset
+        upstream, middle, _last = self._chain(ds)
+
+        _ = write_tags(ds, self._tags(treatment_a="edited"))
+        reached = reached_by(ds, [("", "seq_a"), ("", "seq_b")], "tags")
+
+        verdicts = {
+            (name, sequence): verdict
+            for name, sequence, _via, verdict in self._rows(reached)
+        }
+        assert verdicts[(upstream.feature, "seq_a")] == "drifted"
+        assert verdicts[(middle.feature, "seq_a")] == "drifted"
+        assert verdicts[(upstream.feature, "seq_b")] == "current"
+        assert verdicts[(middle.feature, "seq_b")] == "current"
+
+    def test_an_entry_outside_the_change_is_not_reached(
+        self, scenario_dataset: Dataset
+    ) -> None:
+        ds = scenario_dataset
+        _ = self._chain(ds)
+
+        reached = reached_by(ds, [("", "seq_b")], "tags")
+
+        assert set(reached["sequence"]) == {"seq_b"}
+
+    def test_a_run_that_reads_two_reached_runs_is_listed_once(
+        self, scenario_dataset: Dataset
+    ) -> None:
+        ds = scenario_dataset
+        upstream, middle, _last = self._chain(ds)
+        both: Inputs[Result[str] | TrackInput] = Inputs(
+            (
+                Result(feature=upstream.feature, run_id=upstream.run_id),
+                Result(feature=middle.feature, run_id=middle.run_id),
+            )
+        )
+        joined = run_feature(ds, FeatureInputReader(both))
+
+        reached = reached_by(ds, [("", "seq_a")], "tags")
+
+        keys = list(
+            zip(reached["name"], reached["run_id"], reached["sequence"], strict=True)
+        )
+        assert len(keys) == len(set(keys))
+        assert (joined.feature, joined.run_id, "seq_a") in keys
+
+    def test_a_run_that_declares_the_root_is_listed_once_as_direct(
+        self, scenario_dataset: Dataset
+    ) -> None:
+        ds = scenario_dataset
+        upstream, _middle, _last = self._chain(ds)
+        reading = run_feature(ds, TagReader(inputs=_read(upstream)))
+
+        reached = reached_by(ds, [("", "seq_a")], "tags")
+
+        rows = reached[reached["run_id"] == reading.run_id]
+        assert list(rows["via"]) == ["direct"]
+
+    def test_a_cycle_among_the_pins_ends_the_walk(
+        self, scenario_dataset: Dataset
+    ) -> None:
+        ds = scenario_dataset
+        upstream, middle, _last = self._chain(ds)
+        root = feature_run_root(ds, upstream.feature, str(upstream.run_id))
+        write_run_params(
+            root,
+            {
+                "_inputs": [{"feature": middle.feature, "run_id": middle.run_id}],
+                "_resolved": [
+                    {
+                        "where": "inputs[0]",
+                        "feature": middle.feature,
+                        "run_id": middle.run_id,
+                    }
+                ],
+            },
+        )
+
+        reached = reached_by(ds, [("", "seq_a")], "tags")
+
+        assert len(reached) == 3
+
+    def test_a_downstream_run_without_a_pin_is_not_reached(
+        self, scenario_dataset: Dataset
+    ) -> None:
+        ds = scenario_dataset
+        upstream, middle, _last = self._chain(ds)
+        root = feature_run_root(ds, middle.feature, str(middle.run_id))
+        write_run_params(root, {"_inputs": [{"feature": upstream.feature}]})
+
+        reached = reached_by(ds, [("", "seq_a")], "tags")
+
+        assert list(reached["name"].unique()) == [upstream.feature]

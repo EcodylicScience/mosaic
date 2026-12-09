@@ -13,12 +13,15 @@ the argument ``sequence_index`` makes for storing compositions and the same
 argument against storing this. Freezing it would add a staleness class -- index
 newer than projection -- with no reader able to tolerate it.
 
-**Three arms, and the fourth is deliberately absent.** Tracks and features are
+**Four arms, and frames are deliberately absent.** Tracks and features are
 reached directly, by the composition each recorded. Feature runs are reached
-*transitively*, through a tracks variant that moved under them -- which matters
-because forty-two features declare no source root and reach media only through
-tracks, so a walk without this arm stops at the tracks table and reports
-nothing about everything built on it.
+*transitively*, through a tracks variant or a label variant that moved under
+them -- which matters because forty-two features declare no source root and
+reach media only through tracks, so a walk without this arm stops at the tracks
+table and reports nothing about everything built on it. A feature run is also
+reached through the feature runs it reads: each run's ``params.json`` pins them
+under ``_inputs``, and a run built on the output of a reached run is reached
+with it, at any depth of a chain, whichever root the change is under.
 
 Extracted frames are **not** walked. They record a ``media_composition`` and a
 reorder does move it, but a frame set is never destroyed, so it cannot appear
@@ -90,9 +93,12 @@ PROVENANCE_COLUMNS: list[str] = [
 an artifact of this dataset: a dataset deletes only what it holds, so a reader
 deciding what to delete declines each row that names a link.
 ``via`` says how the row was reached -- ``direct`` for a recorded composition
-that moved, ``tracks`` for a feature run whose tracks variant moved under it --
-because the two are answerable by different evidence and a reader deciding what
-to delete needs to know which.
+that moved, ``tracks`` or ``labels`` for a feature run whose tracks or label
+variant moved under it, ``inputs`` for a feature run built on the output of a
+reached run -- because these are answerable by different evidence and a reader
+deciding what to delete needs to know which. An ``inputs`` row carries the
+``recorded`` and ``current`` values of the reached run that decides its
+verdict, the most changed of the runs it reads.
 """
 
 
@@ -362,6 +368,137 @@ def _transitive_rows(
     return rows
 
 
+def _feature_inputs(
+    ds: Dataset, storage: str, run_id: str
+) -> frozenset[tuple[str, str]]:
+    """The feature runs *run_id* read as inputs, as ``(storage, run_id)`` pairs.
+
+    Read from the inputs ``params.json`` pins. An input that names no run id is
+    not a member of a blast radius, as an unnamed variant is not (see
+    :func:`_consumed_variants`), and a run whose file is missing or unreadable
+    contributes nothing.
+    """
+    read = read_linked_run_params(ds, storage, run_id)
+    if read.params is None:
+        return frozenset()
+    return frozenset(
+        source
+        for source in read.params.input_sources()
+        if source != "tracks" and source[1]
+    )
+
+
+_SEVERITY: dict[str, int] = {"current": 0, "unknown": 1, "drifted": 2}
+"""How far a verdict says a change reached, for choosing among a run's upstreams."""
+
+type _RowKey = tuple[str, str, str]
+"""A feature row: its storage, its run id and its entry's :func:`_key`."""
+
+
+def _row_key(row: dict[str, object]) -> _RowKey:
+    return (
+        str(row["name"]),
+        str(row["run_id"]),
+        _key((str(row["group"]), str(row["sequence"]))),
+    )
+
+
+def _input_rows(
+    ds: Dataset,
+    wanted: set[tuple[str, str]],
+    reached: list[dict[str, object]],
+) -> list[dict[str, object]]:
+    """Feature entries built on the output of a feature run in *reached*.
+
+    Breadth first with a visited set, so a run is listed once, at the depth it is
+    first reached, and a cycle among the pins ends the walk. An entry is reached
+    through the upstream run's row for the same entry, and takes the verdict of
+    the most changed upstream it reads: a run over a current upstream reads
+    ``current``, a member of the answer that is no candidate for deletion.
+    """
+    seen = {_row_key(row): row for row in reached}
+    if not seen:
+        return []
+    inputs_by_run: dict[tuple[str, str], frozenset[tuple[str, str]]] = {}
+    pending: list[tuple[dict[str, object], frozenset[_RowKey]]] = []
+    for storage in readable_feature_storages(ds):
+        for record in index_records(feature_rows(ds, storage)):
+            entry = (str(record.get("group", "")), str(record.get("sequence", "")))
+            run_id = str(record.get("run_id", ""))
+            if entry not in wanted or (storage, run_id, _key(entry)) in seen:
+                continue
+            if (storage, run_id) not in inputs_by_run:
+                inputs_by_run[(storage, run_id)] = _feature_inputs(ds, storage, run_id)
+            upstream = inputs_by_run[(storage, run_id)]
+            if not upstream:
+                continue
+            row = _row(
+                kind="features",
+                name=storage,
+                run_id=run_id,
+                group=entry[0],
+                sequence=entry[1],
+                abs_path=str(record.get("abs_path", "")),
+                consumed_roots=decode_consumed_roots(
+                    str(record.get("consumed_roots", ""))
+                ),
+                recorded="",
+                current="",
+                via="inputs",
+                link_id=str(record.get("link_id", "")),
+            )
+            pending.append(
+                (row, frozenset((name, run, _key(entry)) for name, run in upstream))
+            )
+
+    listed: list[tuple[dict[str, object], frozenset[_RowKey]]] = []
+    frontier = set(seen)
+    while pending:
+        found = [item for item in pending if item[1] & frontier]
+        if not found:
+            break
+        pending = [item for item in pending if not item[1] & frontier]
+        for row, _upstream in found:
+            seen[_row_key(row)] = row
+        frontier = {_row_key(row) for row, _upstream in found}
+        listed.extend(found)
+
+    _take_the_most_changed_upstream(seen, listed, {_row_key(row) for row in reached})
+    return [row for row, _upstream in listed]
+
+
+def _take_the_most_changed_upstream(
+    seen: dict[_RowKey, dict[str, object]],
+    listed: list[tuple[dict[str, object], frozenset[_RowKey]]],
+    seeds: set[_RowKey],
+) -> None:
+    """Give each listed row the verdict, and the values, of its most changed upstream.
+
+    Repeats until no row changes, because an upstream listed after the run that
+    reads it can still be the more changed one. A row's severity only rises from
+    the unset one, so the loop ends, and it ends on a cycle.
+    """
+    severity = {key: _SEVERITY[str(seen[key]["verdict"])] for key in seeds}
+    for row, _upstream in listed:
+        severity[_row_key(row)] = -1
+    changed = True
+    while changed:
+        changed = False
+        for row, upstream in listed:
+            key = _row_key(row)
+            for parent_key in sorted(upstream):
+                if severity.get(parent_key, -1) <= severity[key]:
+                    continue
+                parent = seen[parent_key]
+                severity[key] = severity[parent_key]
+                row.update(
+                    recorded=parent["recorded"],
+                    current=parent["current"],
+                    verdict=parent["verdict"],
+                )
+                changed = True
+
+
 def _key(entry: tuple[str, str]) -> str:
     return f"{entry[0]}\x00{entry[1]}"
 
@@ -376,12 +513,22 @@ def reached_by(
     *changed* is the ``(group, sequence)`` entries whose source moved, and *root*
     the root it moved under: a source root (``media_raw``, ``tracks_raw`` or
     ``labels_raw``), ``arenas`` for an entry's layout digest, or ``tags`` for the
-    digest of an entry's named tag values. A change under ``tags`` reaches the
-    rows of the runs that declare it, and none of their downstream runs.
-    Scoping by root is what keeps invalidation honest across roots: uploading a
+    digest of an entry's named tag values. Scoping by root is what keeps invalidation honest across roots: uploading a
     video for visualisation changes only the media composition, so kinematic
     features built from ``tracks_raw`` that never touched a pixel are not reached
     at all, and re-scoring labels reaches only what consumed ``labels_raw``.
+
+    Four arms reach a row, and a row is listed once, the earliest arm first:
+    the tracks, label and feature rows that declared *root* (``direct``); the
+    feature runs whose tracks or label variant moved under them (``tracks``,
+    ``labels``); and the feature runs built on the output of a run an earlier arm
+    listed (``inputs``). The last follows the feature inputs that each run's
+    ``params.json`` pins under ``_inputs``, breadth first and through any depth
+    of a chain, for every root. An entry reads the upstream run's row for the same
+    entry, and takes the verdict of the most changed upstream it reads, so a run
+    over a current upstream is a member of the answer that reads ``current``.
+    A change under ``tags`` returns the runs that declare it and, as ``inputs``
+    rows, the runs downstream of them.
 
     Usable **before** the change as well as after. Run against a dataset the
     change has not yet touched, every row reads ``current`` and the answer is the
@@ -435,7 +582,18 @@ def reached_by(
         ds, wanted, moved_labels, already, where="inputs[labels]", edge="labels"
     )
 
-    rows = [*tracks, *labels, *features, *transitive_tracks, *transitive_labels]
+    downstream = _input_rows(
+        ds, wanted, [*features, *transitive_tracks, *transitive_labels]
+    )
+
+    rows = [
+        *tracks,
+        *labels,
+        *features,
+        *transitive_tracks,
+        *transitive_labels,
+        *downstream,
+    ]
     if not rows:
         return pd.DataFrame(columns=pd.Index(PROVENANCE_COLUMNS))
     return pd.DataFrame(rows, columns=pd.Index(PROVENANCE_COLUMNS))
