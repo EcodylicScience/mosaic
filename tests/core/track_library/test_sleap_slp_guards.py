@@ -19,7 +19,8 @@ from mosaic.core.track_library.sleap_slp import (
     SleapSlpParams,
     load_slp,
 )
-from tests.helpers import SlpInstance, slp_labels, write_slp
+from tests.helpers import SlpInstance, slp_labels, write_pkg_slp, write_slp
+from tests.helpers.slp_labels import ImageFormat
 
 pytest.importorskip("sleap_io")
 
@@ -186,3 +187,17 @@ def test_an_oversized_source_video_member_of_an_embedded_video_is_refused(
 
     with pytest.raises(UnsafeRawFileError, match=LIMIT_VARIABLE):
         _ = load_slp(path)
+
+
+@pytest.mark.parametrize("image_format", ["png", "hdf5"])
+def test_a_package_that_sleap_io_wrote_passes_the_guards(
+    tmp_path: Path, image_format: ImageFormat
+) -> None:
+    labels = slp_labels(
+        {3: [_instance("a")], 7: [_instance("b", predicted=True)]},
+        nodes=NODES,
+        tracks=TRACKS,
+    )
+    path = write_pkg_slp(tmp_path / "clip.pkg.slp", labels, image_format)
+
+    assert len(load_slp(path).labeled_frames) == 2

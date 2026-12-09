@@ -9,6 +9,7 @@ import math
 from collections.abc import Mapping
 from pathlib import Path
 
+import h5py
 import numpy as np
 import pandas as pd
 import pytest
@@ -26,7 +27,14 @@ from mosaic.core.track_library.sleap_slp import (
     load_slp,
     track_ids,
 )
-from tests.helpers import SlpInstance, make_dataset, slp_labels, write_slp
+from tests.helpers import (
+    SlpInstance,
+    make_dataset,
+    slp_labels,
+    write_pkg_slp,
+    write_slp,
+)
+from tests.helpers.slp_labels import ImageFormat
 
 pytest.importorskip("sleap_io")
 
@@ -463,3 +471,65 @@ def test_a_slp_file_converts_through_a_dataset(tmp_path: Path) -> None:
     parquets = sorted(ds.get_root("tracks").rglob("*.parquet"))
     assert [p.stem for p in parquets] == ["clip"]
     assert set(pd.read_parquet(parquets[0])["track_name"]) == {"mouse1", "mouse2"}
+
+
+# --- a package that sleap-io wrote ----------------------------------------
+
+PACKAGE_FRAMES = {
+    3: [
+        _user("mouse1", (1.0, 2.0), (3.0, 4.0), (5.0, 6.0)),
+        _predicted(
+            "mouse2", (7.0, 8.0), (9.0, 10.0), (11.0, 12.0), scores=(0.9, 0.8, 0.7)
+        ),
+    ],
+    7: [_user("mouse1", (10.0, 11.0), (12.0, 13.0), (14.0, 15.0))],
+}
+"""The frames of a package: a user and a predicted instance, and the last frame at 7."""
+
+
+def _package(tmp_path: Path, image_format: ImageFormat) -> Path:
+    labels = slp_labels(PACKAGE_FRAMES, nodes=NODES, tracks=TRACKS)
+    return write_pkg_slp(tmp_path / "clip.pkg.slp", labels, image_format)
+
+
+@pytest.mark.parametrize("image_format", ["png", "hdf5"])
+def test_a_package_stores_its_frames_in_the_requested_format(
+    tmp_path: Path, image_format: ImageFormat
+) -> None:
+    path = _package(tmp_path, image_format)
+
+    with h5py.File(path, "r") as handle:
+        stored = handle["video0/video"].attrs["format"]
+        assert (
+            stored.decode() if isinstance(stored, bytes) else stored
+        ) == image_format
+        assert "video0/frame_numbers" in handle
+        assert (
+            "json" in handle["video0/source_video"].attrs
+            or "video0/source_video/json" in handle
+        )
+
+
+@pytest.mark.parametrize("image_format", ["png", "hdf5"])
+def test_a_package_converts_as_the_slp_it_packages(
+    tmp_path: Path, image_format: ImageFormat
+) -> None:
+    plain = write_slp(
+        tmp_path / "clip.slp",
+        slp_labels(PACKAGE_FRAMES, nodes=NODES, tracks=TRACKS),
+    )
+    package = _package(tmp_path, image_format)
+    hints = EntryHints(sequence="clip")
+
+    expected = _convert(plain, hints=hints)
+    table = _convert(package, hints=hints)
+
+    pd.testing.assert_frame_equal(table, expected)
+    assert sorted(table["frame"].unique()) == [3, 7]
+
+
+@pytest.mark.parametrize("image_format", ["png", "hdf5"])
+def test_frames_read_of_a_package_is_the_highest_frame_index_plus_one(
+    tmp_path: Path, image_format: ImageFormat
+) -> None:
+    assert SleapSlpConverter().frames_read(_package(tmp_path, image_format)) == 8
