@@ -441,3 +441,24 @@ def test_warnings_that_pynwb_raises_while_it_builds_do_not_escape(
 
     assert raised == []
     assert container.name == "pose"
+
+
+def test_a_warning_other_than_a_user_warning_is_not_dropped_while_pynwb_builds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pynwb import NWBFile, NWBHDF5IO
+
+    original = NWBHDF5IO.read
+
+    def noisy(self: NWBHDF5IO) -> NWBFile:
+        warnings.warn("schema is deprecated", DeprecationWarning, stacklevel=2)
+        return original(self)
+
+    path = _write_pose(tmp_path, _pose_series("nose"))
+    monkeypatch.setattr(NWBHDF5IO, "read", noisy)
+
+    with warnings.catch_warnings(record=True) as raised:
+        warnings.simplefilter("always")
+        _ = read_nwb(path, "pose")
+
+    assert [str(each.message) for each in raised] == ["schema is deprecated"]

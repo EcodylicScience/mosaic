@@ -130,8 +130,12 @@ def test_two_containers_are_ids_in_path_order_with_their_names(tmp_path: Path) -
         NwbPoseSpec("zebra", _three(), nodes=NODES, module="behavior"),
         NwbPoseSpec(
             "antelope",
-            [_series("nose", 1000.0)],
-            nodes=("nose",),
+            [
+                _series("nose", 1000.0),
+                _series("head", 1100.0),
+                _series("tail", 1200.0),
+            ],
+            nodes=NODES,
             module="behavior",
         ),
     ]
@@ -142,7 +146,72 @@ def test_two_containers_are_ids_in_path_order_with_their_names(tmp_path: Path) -
     names = table.groupby("id")["track_name"].first().to_dict()
     assert names == {0: "antelope", 1: "zebra"}
     antelope = table[table["id"] == 0]
+    zebra = table[table["id"] == 1]
     np.testing.assert_array_equal(antelope["poseX0"], _xy(1000.0)[:, 0])
+    np.testing.assert_array_equal(zebra["poseX0"], _xy(0.0)[:, 0])
+
+
+def _two_skeletons(
+    tmp_path: Path, first: tuple[str, ...], second: tuple[str, ...]
+) -> Path:
+    """Two containers of the same series, under skeletons that list the nodes."""
+    specs = [
+        NwbPoseSpec(
+            name,
+            [_series("nose", 0.0), _series("tail", 200.0)],
+            nodes=nodes,
+            module="behavior",
+        )
+        for name, nodes in (("a", first), ("b", second))
+    ]
+    return write_nwb_pose(tmp_path / "two.nwb", specs)
+
+
+def test_containers_whose_skeletons_order_the_nodes_differently_are_refused(
+    tmp_path: Path,
+) -> None:
+    path = _two_skeletons(tmp_path, ("nose", "tail"), ("tail", "nose"))
+
+    with pytest.raises(ValueError, match="keypoints") as raised:
+        _convert(path)
+
+    assert "'a'" in str(raised.value)
+    assert "'b'" in str(raised.value)
+
+
+def test_containers_whose_skeletons_hold_other_nodes_are_refused(
+    tmp_path: Path,
+) -> None:
+    path = _two_skeletons(tmp_path, ("nose", "tail"), ("nose", "tail", "head"))
+
+    with pytest.raises(ValueError, match="keypoints"):
+        _convert(path)
+
+
+def test_containers_without_skeletons_whose_series_differ_are_refused(
+    tmp_path: Path,
+) -> None:
+    specs = [
+        NwbPoseSpec("a", [_series("nose", 0.0)], nodes=None, module="behavior"),
+        NwbPoseSpec("b", [_series("tail", 0.0)], nodes=None, module="behavior"),
+    ]
+    path = write_nwb_pose(tmp_path / "two.nwb", specs)
+
+    with pytest.raises(ValueError, match="keypoints"):
+        _convert(path)
+
+
+def test_the_keypoints_param_makes_the_names_of_two_skeletons_agree(
+    tmp_path: Path,
+) -> None:
+    path = _two_skeletons(tmp_path, ("nose", "tail"), ("tail", "nose"))
+
+    table = _convert(path, {"keypoints": ["nose", "tail"]})
+
+    for track in (0, 1):
+        rows = table[table["id"] == track]
+        np.testing.assert_array_equal(rows["poseX0"], _xy(0.0)[:, 0])
+        np.testing.assert_array_equal(rows["poseX1"], _xy(200.0)[:, 0])
 
 
 def test_a_series_is_matched_to_its_node_by_prefix_and_case(tmp_path: Path) -> None:

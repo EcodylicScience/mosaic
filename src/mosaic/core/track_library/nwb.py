@@ -258,13 +258,11 @@ def _opened(path: Path, kind: NwbKind) -> Generator[list[_Found]]:
     # Deferred, after the prerequisites name the extra that a missing package needs.
     from pynwb import NWBHDF5IO
 
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        io = _built(path, lambda: NWBHDF5IO(path, "r", load_namespaces=True))
-        with io:
-            found = _containers(_built(path, io.read), kind)
-            _require_within_limit(path, found)
-            yield found
+    io = _built_quietly(path, lambda: NWBHDF5IO(path, "r", load_namespaces=True))
+    with io:
+        found = _containers(_built_quietly(path, io.read), kind)
+        _require_within_limit(path, found)
+        yield found
 
 
 @dataclass(frozen=True, slots=True)
@@ -293,6 +291,16 @@ def _built[T](path: Path, build: Callable[[], T]) -> T:
     except Exception as exc:
         msg = f"{path} cannot be read as an NWB file: {exc}"
         raise ValueError(msg) from exc
+
+
+def _built_quietly[T](path: Path, build: Callable[[], T]) -> T:
+    """Return what :func:`_built` returns, without the ``UserWarning`` s of ``pynwb``.
+
+    ``pynwb`` warns about the schemas that the file caches. Other warnings pass.
+    """
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", category=UserWarning)
+        return _built(path, build)
 
 
 def _containers(nwbfile: NWBFile, kind: NwbKind) -> list[_Found]:
@@ -557,11 +565,16 @@ class NwbPoseConverter(TrackConverter[NwbPoseParams]):
         for container in containers:
             _require_pixels(path, container)
         times = shared_time_axis(path, containers)
+        written = [_written_keypoints(path, each, params) for each in containers]
+        _require_one_keypoint_order(
+            path,
+            [(each.name, names) for each, (names, _) in zip(containers, written)],
+        )
         group = norm_hint(hints.group) or ""
         sequence = norm_hint(hints.sequence) or path.stem
         frames: list[pd.DataFrame] = []
-        for track, container in enumerate(containers):
-            xy, scores = _pose_arrays(path, container, params, len(times))
+        for track, (container, (_, held)) in enumerate(zip(containers, written)):
+            xy, scores = _pose_arrays(held, len(times))
             table = track_table(
                 xy,
                 scores,
@@ -593,15 +606,10 @@ class NwbPoseConverter(TrackConverter[NwbPoseParams]):
         return nwb_frame_count(path, "pose")
 
 
-def _pose_arrays(
-    path: Path, container: NwbContainer, params: NwbKeypointParams, rows: int
-) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64] | None]:
-    """The positions and scores of *container*, on the written keypoints.
-
-    Returns:
-        ``(xy, scores)``: ``(rows, n_keypoints, 2)`` and ``(rows, n_keypoints)``,
-        NaN where the file has no value. ``scores`` is ``None`` when no series
-        stores a confidence.
+def _written_keypoints(
+    path: Path, container: NwbContainer, params: NwbKeypointParams
+) -> tuple[list[str], list[NwbSeries | None]]:
+    """The keypoint names written for *container*, and the series of each.
 
     Raises:
         ValueError: The skeleton and the series do not match
@@ -609,11 +617,51 @@ def _pose_arrays(
     """
     node_names, held = _node_order(path, container)
     names, nodes = select_keypoints(node_names, params.keypoints, params.aliases)
-    xy = np.full((rows, len(names), 2), np.nan)
-    scores = np.full((rows, len(names)), np.nan)
+    return names, [None if node is None else held[node] for node in nodes]
+
+
+def _require_one_keypoint_order(
+    path: Path, named: Sequence[tuple[str, list[str]]]
+) -> None:
+    """Refuse containers whose written keypoint names differ.
+
+    ``poseX<k>`` of a table is one keypoint only if every container writes the
+    same names in the same order.
+
+    Args:
+        path: The file, as a refusal names it.
+        named: Each container's name with the keypoint names written for it.
+
+    Raises:
+        ValueError: Two containers write different names or orders.
+    """
+    reference_container, reference = named[0]
+    apart = [name for name, names in named[1:] if names != reference]
+    if apart:
+        listed = ", ".join(repr(name) for name in [reference_container, *apart])
+        msg = (
+            f"{path}: the containers {listed} write different keypoints, so one "
+            "poseX column would be different keypoints for different ids. "
+            f"{reference_container!r} writes {reference}. Set the keypoints param "
+            "to the names to write, which every container then writes in that order"
+        )
+        raise ValueError(msg)
+
+
+def _pose_arrays(
+    held: Sequence[NwbSeries | None], rows: int
+) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64] | None]:
+    """The positions and scores of one container, one series per written keypoint.
+
+    Returns:
+        ``(xy, scores)``: ``(rows, n_keypoints, 2)`` and ``(rows, n_keypoints)``,
+        NaN where the file has no value. ``scores`` is ``None`` when no series
+        stores a confidence.
+    """
+    xy = np.full((rows, len(held), 2), np.nan)
+    scores = np.full((rows, len(held)), np.nan)
     stored = False
-    for out, node in enumerate(nodes):
-        series = None if node is None else held[node]
+    for out, series in enumerate(held):
         if series is None:
             continue
         xy[:, out] = series.values
@@ -792,7 +840,9 @@ def _centimeters_per_unit(
 
 @register_track_converter
 class NwbPositionConverter(TrackConverter[NwbPositionParams]):
-    """NWB ``SpatialSeries`` under ``Position`` -> a ``mosaic_cm_v1`` table."""
+    """NWB ``SpatialSeries`` under ``Position`` or ``BehavioralTimeSeries`` -> a
+    ``mosaic_cm_v1`` table.
+    """
 
     src_format = "nwb_position"
     version = "0.1"

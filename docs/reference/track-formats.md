@@ -23,7 +23,7 @@ by `mosaic convert-tracks`.
 | `idtrackerai_csv` | `0.1` | `mosaic_v1` | no | no | An idtracker.ai ``trajectories.csv`` -> a ``mosaic_v1`` table. |
 | `lmt_sqlite` | `0.1` | `lmt_v1` | no | no | A Live Mouse Tracker database -> an ``lmt_v1`` table, in pixels. |
 | `nwb_pose` | `0.1` | `mosaic_v1` | no | no | NWB ndx-pose ``PoseEstimation`` -> a ``mosaic_v1`` table. |
-| `nwb_position` | `0.1` | `mosaic_cm_v1` | no | no | NWB ``SpatialSeries`` under ``Position`` -> a ``mosaic_cm_v1`` table. |
+| `nwb_position` | `0.1` | `mosaic_cm_v1` | no | no | NWB ``SpatialSeries`` under ``Position`` or ``BehavioralTimeSeries`` -> a ``mosaic_cm_v1`` table. |
 | `sdannce_mat` | `0.1` | `mosaic_world_v1` | no | no | An s-DANNCE ``.mat`` file -> a ``mosaic_world_v1`` table. |
 | `sleap_analysis_h5` | `0.3` | `mosaic_v1` | no | no | SLEAP analysis ``.h5`` -> a ``mosaic_v1`` table. |
 | `sleap_slp` | `0.1` | `mosaic_v1` | no | no | SLEAP labels ``.slp`` or package ``.pkg.slp`` -> a ``mosaic_v1`` table. |
