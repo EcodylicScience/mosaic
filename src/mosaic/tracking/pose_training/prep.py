@@ -35,6 +35,7 @@ if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
 
 from mosaic.core.helpers import text_cell
+from mosaic.core.pipeline.index_lock import LOCK_SUFFIX
 from mosaic.core.pipeline.track_space import require_pixel_positions
 from mosaic.core.pipeline.tracks_index import tracks_rows
 from mosaic.tracking.frame_extraction import get_frame_manifests
@@ -389,7 +390,12 @@ def prepare_yolo_dataset(
         raise FileNotFoundError(f"Dataset path not found: {dataset_path}")
 
     working_root = mkdtemp(prefix="yolo_prep_")
-    shutil.copytree(dataset_abs, working_root, dirs_exist_ok=True)
+    shutil.copytree(
+        dataset_abs,
+        working_root,
+        dirs_exist_ok=True,
+        ignore=shutil.ignore_patterns(f"*{LOCK_SUFFIX}"),
+    )
     working = working_root
     print(f"Working directory: {working}")
 

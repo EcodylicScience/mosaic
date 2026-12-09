@@ -11,13 +11,38 @@ a run missing from an index.
 That is rule P7: every index write is serialized by a lock scoped to the file
 being written.
 
-**The guarantee, and its limit.** A POSIX advisory lock is per-inode on one
-filesystem -- here, the sidecar's inode. It serializes any number of processes
-and threads writing through one mount. It reaches across machines only where
-the filesystem sends locks to a server: NFS with locking on, and CIFS, whose
-Linux client sends ``flock`` to the server as an SMB lock. Two hosts writing the
-same synced folder each lock their own local copy, both write, and the sync
-service produces conflicted copies with no error.
+**The guarantee, and its limit.** The lock is a POSIX record lock
+(``fcntl.lockf``) over the whole sidecar, from byte 0 to the end of the file and
+beyond. It serializes any number of processes and threads writing through one
+mount, and it reaches across machines wherever the filesystem sends record
+locks to a server: NFS with locking on, CIFS, and a parallel filesystem such as
+GPFS. On Linux NFS the client sends the whole-file range an older release's
+``flock`` took, so writers of both releases still exclude each other there. Two
+hosts writing the same synced folder each lock their own local copy, both
+write, and the sync service produces conflicted copies with no error.
+
+**A record lock belongs to the process, and four answers follow.**
+
+- Two threads of one process do not exclude each other through the lock. A
+  per-sidecar ``RLock`` serializes them, and a nested acquisition reuses the
+  held lock.
+- Closing any descriptor of the sidecar drops the process's lock. The
+  in-process key is therefore the sidecar's ``(st_dev, st_ino)``, read by
+  ``os.stat`` and never by opening the file, so a symlinked route, a hard link
+  or a bind mount to one sidecar shares one ``RLock``. Two mounts of one export
+  that report different ``st_dev`` are not unified and stay outside the
+  guarantee.
+- No other code opens a sidecar. Code that walks, reads or copies a directory
+  holding indexes skips names ending in :data:`LOCK_SUFFIX`.
+- A forked child holds nothing. An ``os.register_at_fork`` hook clears the
+  in-process state, so the child takes each lock afresh and contends with its
+  parent.
+
+**A lock call may never return.** On a ``hard`` NFS mount a lock call that the
+server does not answer blocks without end, despite the non-blocking flag, and
+``index_lock`` then blocks its writer as any read or write of that mount would.
+Abandoning the call in a worker thread would not cancel it, and a request the
+server grants later would leave a lock no one releases until the process exits.
 
 **A CIFS mount must also not cache.** Excluding the other machines is not enough
 on CIFS. A client that caches attributes (``actimeo``) reads the index another
@@ -42,7 +67,7 @@ actually lives on" goes away once the locked inode is never the renamed one.
 
 The second is correctness, and it held on every platform. The first
 ``atomic_write`` inside a locked block silently dropped that block's grip: a
-second process opened the new inode, flocked it uncontended, and interleaved
+second process opened the new inode, locked it uncontended, and interleaved
 with the first -- both holding "the lock", one erasing the other. It was
 contained by a convention -- at most one ``atomic_write`` per locked block, and
 it is the last thing the block does -- which is a rule a reader has to know and
@@ -62,11 +87,11 @@ who can see the same index can see the same lock, by construction.
 **The lock file is created once and never unlinked**, not on release and not by
 a later tidying pass. Removing it reopens the hazard the sidecar was adopted to
 close: a holder's inode is unlinked while it still holds the lock, a third
-process creates a fresh one at the same name, flocks it uncontended, and the two
+process creates a fresh one at the same name, locks it uncontended, and the two
 interleave. A zero-byte file per index is the price of the guarantee, not litter.
 
 **Cross-platform, and now one strategy rather than two.** POSIX takes an
-advisory ``fcntl.flock`` on the sidecar; Windows takes a mandatory
+advisory record lock on the sidecar; Windows takes a mandatory
 ``msvcrt.locking`` on the same file. Windows' locks being mandatory no longer
 matters, because the locked file is not one anybody reads -- readers open
 ``index.csv``, which is never locked and never held open. So the Windows branch
@@ -89,21 +114,27 @@ import threading
 import time
 import warnings
 from collections.abc import Generator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Final
 
-# Platform lock backend. ``_lock_exclusive_nb`` / ``_release`` take and drop an
-# exclusive lock on byte 0 of the fd ``_open_lock_fd`` returns. Both raise
-# ``OSError`` when the lock is already held -- what the poll loop in ``_acquire``
-# expects -- and both are released by the OS on process death, so there is never
-# a stale lock to clean up. POSIX's flock is advisory and Windows'
-# ``msvcrt.locking`` is mandatory; that difference used to force two strategies
-# and no longer does, because neither is ever taken on a file something reads.
+# Platform lock backend. ``try_lock_exclusive`` / ``_release`` take and drop an
+# exclusive lock on the fd ``_open_lock_fd`` returns: the whole file on POSIX, byte
+# 0 on Windows. Both raise ``OSError`` when the lock is already held -- what the
+# poll loop in ``_acquire`` expects -- and both are released by the OS on process
+# death, so there is never a stale lock to clean up. POSIX's record lock is
+# advisory and Windows' ``msvcrt.locking`` is mandatory; that difference used to
+# force two strategies and no longer does, because neither is ever taken on a file
+# something reads.
 if sys.platform == "win32":
     import msvcrt
 
-    def _lock_exclusive_nb(fd: int) -> None:
+    def try_lock_exclusive(fd: int) -> None:
+        """Take an exclusive lock on *fd* without waiting.
+
+        Raises:
+            OSError: The lock is held, or the filesystem refuses locks.
+        """
         os.lseek(fd, 0, os.SEEK_SET)
         msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
 
@@ -113,11 +144,16 @@ if sys.platform == "win32":
 else:
     import fcntl
 
-    def _lock_exclusive_nb(fd: int) -> None:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    def try_lock_exclusive(fd: int) -> None:
+        """Take an exclusive lock on *fd* without waiting.
+
+        Raises:
+            OSError: The lock is held, or the filesystem refuses locks.
+        """
+        fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB, 0, 0)
 
     def _release(fd: int) -> None:
-        fcntl.flock(fd, fcntl.LOCK_UN)
+        fcntl.lockf(fd, fcntl.LOCK_UN, 0, 0)
 
 
 LOCK_SUFFIX: Final = ".lock"
@@ -136,7 +172,7 @@ def lock_path_for(resolved: Path) -> Path:
 
 
 def _open_lock_fd(resolved: Path) -> int:
-    """Open (creating if absent) the sidecar for the index at *resolved*.
+    """Open the sidecar for the index at *resolved*, creating the index if absent.
 
     Two side effects, both load-bearing.
 
@@ -155,7 +191,7 @@ def _open_lock_fd(resolved: Path) -> int:
     release, not by a later cleanup. Unlinking a held lock file is the same
     lost-grip race the sidecar exists to close: the holder's inode goes away
     while it still holds it, the next process creates a fresh one at the same
-    name and flocks it uncontended, and two writers proceed at once.
+    name and locks it uncontended, and two writers proceed at once.
 
     An index that exists keeps its modification time, so a cache keyed on the
     index's ``stat`` does not read a lock as a rewrite. ``O_CREAT`` without
@@ -173,12 +209,17 @@ DEFAULT_TIMEOUT_S = 60.0
 _POLL_S = 0.01
 
 
-# What the OS says when a lock is merely *held by someone else*. Everything in
-# ``_UNSUPPORTED`` says the filesystem will not do locking at all. The split
-# matters because the two look identical from a poll loop: an ``nolock`` NFS
-# export or a FUSE mount refuses every attempt, so a loop that treats refusal as
-# contention spins the whole timeout on every index write and then reports a
-# phantom other writer.
+# What the OS says to a non-blocking record lock over the whole sidecar. The lock
+# belongs to the process, so a process is never refused its own lock, and only
+# another process or another host holds it against this one: ``EAGAIN`` and
+# ``EACCES`` mean *held by someone else*. Everything in ``_UNSUPPORTED`` says the
+# filesystem will not do locking at all, such as ``ENOLCK`` from an NFS mount
+# without a lock daemon. The split matters because the two look identical from a
+# poll loop: a loop that treats refusal as contention spins the whole timeout on
+# every index write and then reports a phantom other writer. A mount that
+# answers neither way is the third case: a lock call on a ``hard`` NFS mount may
+# never return, and ``index_lock`` then blocks. The module docstring gives the
+# four consequences of a per-process lock.
 _CONTENDED: Final[frozenset[int]] = frozenset(
     {errno.EAGAIN, errno.EWOULDBLOCK, errno.EACCES}
 )
@@ -222,27 +263,55 @@ class IndexLockTimeout(RuntimeError):
     """
 
 
-# Thread-level serialization, keyed by resolved path. The OS file lock is held
-# per open file handle, so two threads in one process would each open their own
-# fd and neither would block on the other -- the file lock alone is not
-# thread-safe. RLock also makes nesting safe: a caller that has acquired the
-# lock may call `IndexCSV.ensure`, which acquires it again.
-_thread_locks: dict[Path, threading.RLock] = {}
+# Thread-level serialization, keyed by the sidecar's ``(st_dev, st_ino)``. A record
+# lock belongs to the process, so two threads of one process are both granted it
+# and the file lock alone does not exclude them. The ``RLock`` does, and it makes
+# nesting safe: a caller that has acquired the lock may call ``IndexCSV.ensure``,
+# which acquires it again.
+type _InodeKey = tuple[int, int]
+
+_thread_locks: dict[_InodeKey, threading.RLock] = {}
 _registry_guard = threading.Lock()
 
-# Depth per (path, thread), so a nested acquisition reuses the held file lock
-# instead of trying to take it twice on a second descriptor -- which would
-# deadlock against itself with no error.
-_depth: dict[tuple[Path, int], int] = {}
+# Depth per (sidecar inode, thread), so a nested acquisition reuses the held file
+# lock instead of locking it a second time.
+_depth: dict[tuple[_InodeKey, int], int] = {}
 
 
-def _thread_lock_for(path: Path) -> threading.RLock:
+def _forget_after_fork() -> None:
+    """Start a forked child with no lock held and a guard no parent thread owns."""
+    global _registry_guard
+    _registry_guard = threading.Lock()
+    _thread_locks.clear()
+    _depth.clear()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_forget_after_fork)
+
+
+def _thread_lock_for(resolved: Path) -> tuple[_InodeKey, threading.RLock]:
+    """The key and the ``RLock`` of the sidecar of the index at *resolved*.
+
+    The key is read from ``os.stat`` and never by opening the sidecar, because
+    closing any descriptor of it drops the process's record lock. A sidecar that
+    is absent is created here, under the guard: no thread can hold a lock on an
+    inode that did not exist, so closing the descriptor drops nothing.
+    """
+    sidecar = lock_path_for(resolved)
     with _registry_guard:
-        lock = _thread_locks.get(path)
+        try:
+            status = os.stat(sidecar)
+        except FileNotFoundError:
+            with suppress(FileExistsError):
+                os.close(os.open(sidecar, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o666))
+            status = os.stat(sidecar)
+        key = (status.st_dev, status.st_ino)
+        lock = _thread_locks.get(key)
         if lock is None:
             lock = threading.RLock()
-            _thread_locks[path] = lock
-        return lock
+            _thread_locks[key] = lock
+        return key, lock
 
 
 @contextmanager
@@ -276,19 +345,21 @@ def index_lock(path: Path, timeout: float = DEFAULT_TIMEOUT_S) -> Generator[None
         IndexLockTimeout: if the lock is not acquired within *timeout*.
     """
     resolved = path.resolve() if path.exists() else _resolved_parent(path)
-    key = (resolved, threading.get_ident())
+    path.parent.mkdir(parents=True, exist_ok=True)
+    inode, thread_lock = _thread_lock_for(resolved)
+    key = (inode, threading.get_ident())
 
-    with _thread_lock_for(resolved):
+    with thread_lock:
         if _depth.get(key, 0) > 0:
             # Already held by this thread further up the stack.
             _depth[key] += 1
             try:
                 yield
             finally:
-                _depth[key] -= 1
+                if key in _depth:
+                    _depth[key] -= 1
             return
 
-        path.parent.mkdir(parents=True, exist_ok=True)
         _warn_if_caching_mount(resolved.parent)
         fd = _open_lock_fd(resolved)
         try:
@@ -445,7 +516,7 @@ def _acquire(fd: int, path: Path, timeout: float) -> None:
     deadline = time.monotonic() + timeout
     while True:
         try:
-            _lock_exclusive_nb(fd)
+            try_lock_exclusive(fd)
             return
         except OSError as exc:
             if lock_refusal_is_unsupported(exc):
@@ -490,7 +561,7 @@ def probe_lock_support(directory: Path) -> None:
     fd = os.open(probe, os.O_RDWR | os.O_CREAT, 0o666)
     try:
         try:
-            _lock_exclusive_nb(fd)
+            try_lock_exclusive(fd)
         except OSError as exc:
             if lock_refusal_is_unsupported(exc):
                 raise IndexLockUnsupported(

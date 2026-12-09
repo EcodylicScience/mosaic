@@ -36,7 +36,7 @@ def test_an_unlockable_mount_fails_fast_and_says_so(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Not after the timeout, and not blaming another writer."""
-    monkeypatch.setattr(lock_module, "_lock_exclusive_nb", _refusing(errno.ENOLCK))
+    monkeypatch.setattr(lock_module, "try_lock_exclusive", _refusing(errno.ENOLCK))
 
     with pytest.raises(IndexLockUnsupported, match="does not support locking"):
         with index_lock(tmp_path / "index.csv", timeout=30.0):
@@ -49,7 +49,7 @@ def test_an_unlockable_mount_fails_fast_and_says_so(
 def test_every_unsupported_errno_is_recognised(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int
 ) -> None:
-    monkeypatch.setattr(lock_module, "_lock_exclusive_nb", _refusing(code))
+    monkeypatch.setattr(lock_module, "try_lock_exclusive", _refusing(code))
 
     with pytest.raises(IndexLockUnsupported):
         with index_lock(tmp_path / "index.csv", timeout=0.05):
@@ -64,7 +64,7 @@ def test_contention_is_still_contention(
     Misreading this as "unsupported" would turn every busy moment into a refusal
     to write at all.
     """
-    monkeypatch.setattr(lock_module, "_lock_exclusive_nb", _refusing(errno.EAGAIN))
+    monkeypatch.setattr(lock_module, "try_lock_exclusive", _refusing(errno.EAGAIN))
 
     with pytest.raises(IndexLockTimeout):
         with index_lock(tmp_path / "index.csv", timeout=0.05):
@@ -77,7 +77,7 @@ def test_an_unfamiliar_errno_keeps_waiting_rather_than_guessing(
     """The conservative direction. Guessing "unsupported" from an error nobody
     classified, and then proceeding, is how this check would cause the very
     corruption it was added to detect."""
-    monkeypatch.setattr(lock_module, "_lock_exclusive_nb", _refusing(errno.EIO))
+    monkeypatch.setattr(lock_module, "try_lock_exclusive", _refusing(errno.EIO))
 
     with pytest.raises(IndexLockTimeout):
         with index_lock(tmp_path / "index.csv", timeout=0.05):
@@ -92,7 +92,7 @@ def test_the_probe_refuses_an_unlockable_mount(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """For a caller that wants to know at load rather than minutes into a run."""
-    monkeypatch.setattr(lock_module, "_lock_exclusive_nb", _refusing(errno.ENOLCK))
+    monkeypatch.setattr(lock_module, "try_lock_exclusive", _refusing(errno.ENOLCK))
 
     with pytest.raises(IndexLockUnsupported):
         probe_lock_support(tmp_path)

@@ -9,26 +9,29 @@ it survives the atomic writes it serializes.
 from __future__ import annotations
 
 import csv
+import errno
 import os
 import subprocess
 import sys
 import tempfile
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
 
+from mosaic.core.pipeline import index_lock as lock_module
 from mosaic.core.pipeline._utils import atomic_write
 from mosaic.core.pipeline.index_csv import IndexCSV, IndexRowBase
 from mosaic.core.pipeline.index_lock import (
     IndexLockTimeout,
+    IndexLockUnsupported,
     index_lock,
     index_lock_unless_dry_run,
     lock_path_for,
 )
-from tests.helpers import index_locked_out, read_line, wait_for
+from tests.helpers import index_locked_out, read_line, run_child, run_fresh, wait_for
 
 
 # --- P7: index writes are serialized ------------------------------------------
@@ -465,3 +468,257 @@ def test_concurrent_index_replaces_never_tear_the_file(tmp_path: Path) -> None:
     assert len(writers) == 1, f"the file mixes two writers' sets: {writers}"
     assert {row["key"] for row in rows} == writers
     assert len(rows) == 200, "a partial set survived"
+
+
+# --- Record locks: one process owns a lock, whatever descriptor asks ----------
+#
+# A POSIX record lock belongs to the process, and closing any descriptor of the
+# locked file drops it. The tests below pin the four answers the module gives.
+
+posix_only = pytest.mark.skipif(
+    sys.platform == "win32", reason="record locks, symlinks and fork are POSIX"
+)
+
+
+@pytest.fixture
+def release_holder() -> Iterator[threading.Event]:
+    """An event a lock holder waits on, set at teardown so no thread outlives the test."""
+    event = threading.Event()
+    yield event
+    event.set()
+
+
+def _refusing_with(code: int) -> Callable[[int], None]:
+    def refuse(fd: int) -> None:
+        raise OSError(code, "refused")
+
+    return refuse
+
+
+@posix_only
+@pytest.mark.parametrize("route", ["symlinked-directory", "hard-linked-sidecar"])
+def test_two_paths_to_one_sidecar_serialize_within_one_process(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    release_holder: threading.Event,
+    route: str,
+) -> None:
+    """A waiter that fails to lock must not close a descriptor of the holder's sidecar.
+
+    Thread A holds the lock by one path and thread B asks by another path to the
+    same sidecar, with the lock call refusing. B has to wait for A, or it would
+    open the sidecar, fail and close its descriptor, which drops the process's
+    record lock and lets a separate process in while A still believes it holds
+    the lock. The symlinked directory pins only that both routes resolve to one
+    path. The hard-linked sidecar pins the inode key: the two paths differ after
+    resolution and name one inode.
+    """
+    real = tmp_path / "real"
+    real.mkdir()
+    if route == "symlinked-directory":
+        (tmp_path / "link").symlink_to(real, target_is_directory=True)
+        held_path, asked_path = tmp_path / "link" / "index.csv", real / "index.csv"
+    else:
+        (tmp_path / "other").mkdir()
+        held_path, asked_path = real / "index.csv", tmp_path / "other" / "index.csv"
+
+    held = threading.Event()
+
+    def hold() -> None:
+        with index_lock(held_path, timeout=10):
+            held.set()
+            release_holder.wait(30)
+
+    holder = threading.Thread(target=hold)
+    holder.start()
+    assert held.wait(10), "the holder did not take the lock"
+    if route == "hard-linked-sidecar":
+        os.link(lock_path_for(held_path), lock_path_for(asked_path))
+    monkeypatch.setattr(lock_module, "try_lock_exclusive", _refusing_with(errno.ENOLCK))
+
+    outcome: list[BaseException] = []
+
+    def ask() -> None:
+        try:
+            with index_lock(asked_path, timeout=10):
+                pass
+        except IndexLockUnsupported as error:
+            outcome.append(error)
+
+    waiter = threading.Thread(target=ask)
+    waiter.start()
+    waiter.join(0.5)
+    assert waiter.is_alive(), "the second path did not wait for the first"
+    assert index_locked_out(held_path, timeout=0.3), "the waiter dropped the lock"
+
+    release_holder.set()
+    holder.join(10)
+    waiter.join(10)
+    assert len(outcome) == 1
+    assert not index_locked_out(held_path), "the lock outlived its block"
+
+
+_FORKED_CHILD_ASKS = """
+import os
+import sys
+from pathlib import Path
+from mosaic.core.pipeline.index_lock import IndexLockTimeout, index_lock
+
+path = Path(sys.argv[1])
+with index_lock(path):
+    pid = os.fork()
+    if pid == 0:
+        try:
+            with index_lock(path, timeout=0.5):
+                os._exit(3)
+        except IndexLockTimeout:
+            os._exit(0)
+        except BaseException:
+            os._exit(4)
+    _, status = os.waitpid(pid, 0)
+print(os.waitstatus_to_exitcode(status))
+"""
+
+
+@posix_only
+def test_a_child_forked_inside_a_locked_block_takes_the_lock_afresh(
+    tmp_path: Path,
+) -> None:
+    """A forked child holds no record lock, so it contends with its parent."""
+    assert run_fresh(_FORKED_CHILD_ASKS, args=[str(tmp_path / "index.csv")]) == "0"
+
+
+_FORKED_CHILD_UNWINDS = """
+import os
+import sys
+from pathlib import Path
+from mosaic.core.pipeline.index_lock import index_lock
+
+path = Path(sys.argv[1])
+pid = -1
+try:
+    with index_lock(path):
+        with index_lock(path):
+            pid = os.fork()
+            if pid != 0:
+                _, status = os.waitpid(pid, 0)
+except BaseException:
+    if pid == 0:
+        os._exit(1)
+    raise
+if pid == 0:
+    os._exit(0)
+print(os.waitstatus_to_exitcode(status))
+"""
+
+
+@posix_only
+def test_a_child_forked_inside_nested_blocks_leaves_them_cleanly(
+    tmp_path: Path,
+) -> None:
+    """The child's copy of the call stack unwinds without an error."""
+    assert run_fresh(_FORKED_CHILD_UNWINDS, args=[str(tmp_path / "index.csv")]) == "0"
+
+
+_BYTE_ONE_PROBE = """
+import errno
+import fcntl
+import os
+import sys
+
+fd = os.open(sys.argv[1], os.O_RDWR)
+try:
+    fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB, 1, 1)
+except OSError as error:
+    sys.exit(0 if error.errno in (errno.EACCES, errno.EAGAIN) else 4)
+sys.exit(3)
+"""
+
+
+@posix_only
+def test_the_lock_covers_the_whole_file(tmp_path: Path) -> None:
+    """Another process asking for byte 1 of a held sidecar is refused.
+
+    The range matches the one the Linux NFS client gives an emulated ``flock``,
+    so a writer of an older release and this one still exclude each other there.
+    """
+    index_path = tmp_path / "index.csv"
+    sidecar = lock_path_for(index_path)
+    argv = [sys.executable, "-c", _BYTE_ONE_PROBE, str(sidecar)]
+
+    with index_lock(index_path, timeout=10):
+        assert run_child(argv).returncode == 0
+
+    assert run_child(argv).returncode == 3, "the probe cannot tell a free file"
+
+
+_GUARD_AFTER_FORK = """
+import os
+import sys
+import threading
+import time
+from pathlib import Path
+from mosaic.core.pipeline.index_lock import index_lock
+
+root = Path(sys.argv[1])
+stop = threading.Event()
+real_stat = os.stat
+
+
+def slow_stat(path, *args, **kwargs):
+    # The stat of a sidecar runs under the registry guard, so a slow one keeps a
+    # parent thread inside the guard at most forks.
+    if threading.current_thread().name == "churn" and str(path).endswith(".lock"):
+        time.sleep(0.005)
+    return real_stat(path, *args, **kwargs)
+
+
+os.stat = slow_stat
+
+
+def churn() -> None:
+    count = 0
+    while not stop.is_set():
+        with index_lock(root / "churn" / f"index{count}.csv"):
+            pass
+        count += 1
+
+
+worker = threading.Thread(target=churn, name="churn")
+worker.start()
+pids = []
+for number in range(50):
+    pid = os.fork()
+    if pid == 0:
+        try:
+            with index_lock(root / "children" / f"index{number}.csv", timeout=5):
+                pass
+        except BaseException:
+            os._exit(1)
+        os._exit(0)
+    pids.append(pid)
+deadline = time.monotonic() + 10
+exited_cleanly = 0
+for pid in pids:
+    while True:
+        finished, status = os.waitpid(pid, os.WNOHANG)
+        if finished:
+            exited_cleanly += os.waitstatus_to_exitcode(status) == 0
+            break
+        if time.monotonic() > deadline:
+            os.kill(pid, 9)
+            os.waitpid(pid, 0)
+            break
+        time.sleep(0.01)
+stop.set()
+worker.join()
+print(exited_cleanly)
+"""
+
+
+@posix_only
+def test_a_child_can_take_a_lock_whatever_another_thread_was_doing_at_the_fork(
+    tmp_path: Path,
+) -> None:
+    """The registry guard is the child's own, never one a parent thread held at the fork."""
+    assert run_fresh(_GUARD_AFTER_FORK, args=[str(tmp_path)], timeout=60) == "50"

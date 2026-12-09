@@ -35,12 +35,14 @@ from mosaic.core.pipeline.graph.score import (
     md5_of_file,
 )
 from mosaic.core.pipeline.index import feature_index_path
+from mosaic.core.pipeline.index_lock import index_lock
 from mosaic.core.scope import Scope
 from mosaic.core.selections import save_selection
 from tests.helpers import (
     assert_tree_unchanged,
     calms21_dataset,
     classifier_recipe,
+    index_locked_out,
     tag_table,
     tree_snapshot,
     write_calms21_npy,
@@ -462,6 +464,29 @@ def test_a_dry_run_stops_at_the_comparison_and_the_next_run_continues_from_it(
     assert final.exit_code == 0, final.stderr
     assert json.loads(final.stdout)["models"][0]["name"] == "final"
     assert (out / SCORES_JSON).exists()
+
+
+def test_copying_the_study_leaves_the_index_locks_it_holds_in_place(
+    study: Dataset, heldout: Path, tmp_path: Path
+) -> None:
+    """The copy reads no index sidecar, because closing a descriptor of one drops its lock."""
+    index_path = feature_index_path(study, "clf_a")
+
+    with index_lock(index_path):
+        result = _score(
+            study,
+            tmp_path,
+            "--heldout",
+            str(heldout),
+            "--multi-sequences-per-file",
+            "--group-from",
+            "filename",
+            "--out",
+            str(tmp_path / "scored"),
+            "--dry-run",
+        )
+        assert result.exit_code == 0, result.stderr
+        assert index_locked_out(index_path), "the copy dropped the study's index lock"
 
 
 def test_a_reused_copy_still_compares_with_the_plan_made_before_the_data_joined(

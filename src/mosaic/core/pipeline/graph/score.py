@@ -64,6 +64,7 @@ from mosaic.core.strict_model import StrictModel
 from mosaic.user_paths import user_path
 
 from ..error_kind import ClassifiedError, ErrorKind
+from ..index_lock import LOCK_SUFFIX
 from .digest import recipe_digest
 from .model import FeatureStepSpec, OpStepSpec, Recipe, StepRef
 from .plan import Plan, plan_pipeline
@@ -435,7 +436,9 @@ def _copy_study(study: Dataset, out: Path, *, reuse: bool) -> Dataset:
     """Copy the study's directory to *out* and open the copy.
 
     The driver leases are left behind, because a lease names a process of the
-    study. Everything else is copied, so the copy plans as the study does.
+    study, and so are the lock sidecars, because a process that holds a lock
+    loses it by opening the file. Everything else is copied, so the copy plans as
+    the study does.
     """
     from mosaic.core.dataset import open_dataset
 
@@ -465,7 +468,10 @@ def _copy_study(study: Dataset, out: Path, *, reuse: bool) -> Dataset:
     else:
 
         def skip(directory: str, names: list[str]) -> list[str]:
-            return ["drivers"] if Path(directory).name == ".mosaic" else []
+            skipped = [name for name in names if name.endswith(LOCK_SUFFIX)]
+            if Path(directory).name == ".mosaic":
+                skipped.append("drivers")
+            return skipped
 
         _ = shutil.copytree(
             source, target, symlinks=True, ignore=skip, dirs_exist_ok=True
