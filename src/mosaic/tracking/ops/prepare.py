@@ -69,7 +69,9 @@ from mosaic.core.pipeline.index_csv import (
 from mosaic.core.pipeline.job import JobContext
 from mosaic.core.pipeline.label_series_index import ResolvedRevision
 from mosaic.core.pipeline.models import (
+    PREPARED_ARTIFACT_COLUMNS,
     SPLIT_RECORD_FILENAME,
+    finished_run_artifact,
     model_index_path,
     model_run_root,
 )
@@ -993,7 +995,7 @@ class PrepareTrainingDataOp(Op[PrepareTrainingDataParams]):
         data_yaml = out / "data.yaml"
 
         index = prepared_dataset_index(model_index_path(ds, self.kind))
-        if not overwrite and _already_prepared(ds, index, run_id, params.target):
+        if not overwrite and _already_prepared(ds, run_id, params.target):
             _fill_track_by(index, run_id, params)
             ctx.cache_hit()
             return run_id
@@ -1372,34 +1374,20 @@ def _fill_track_by(
 
 def _already_prepared(
     ds: Dataset,
-    index: IndexCSV[PreparedDatasetIndexRow],
     run_id: str,
     target: PrepareTarget,
 ) -> bool:
     """Did this exact preparation finish, and is what it wrote still there?
 
-    The row and the artifact both, for the reason a trained model needs both:
-    the row is the only thing that means the writer returned, and a row can
-    outlive the directory it names. For ``sleap`` the artifact is the training
-    labels and the validation file beside them.
+    The row and the artifact both, through
+    :func:`~mosaic.core.pipeline.models.finished_run_artifact`. For ``sleap``
+    the artifact is the training labels, and the validation file beside them
+    must be there too.
     """
-    if not index.path.exists():
-        return False
-    # A run with no row raises rather than reading as empty, and an unreadable
-    # index is not evidence of anything. Either way the answer is to prepare
-    # again: a false negative costs a rebuild, a false positive hands a
-    # trainer a tree nobody finished.
-    try:
-        rows = index.read(run_id=run_id)
-    except (OSError, ValueError, KeyError):
-        return False
-    if rows.empty:
-        return False
-    stored = str(rows.iloc[-1].get("artifact_path", "") or "")
-    if not stored:
-        return False
-    artifact = ds.resolve_path(stored)
-    if not artifact.exists():
+    artifact = finished_run_artifact(
+        ds, PREPARE_KIND, run_id, PREPARED_ARTIFACT_COLUMNS
+    )
+    if artifact is None:
         return False
     if target == "sleap":
         from mosaic.tracking.sleap.labels import validation_labels_beside

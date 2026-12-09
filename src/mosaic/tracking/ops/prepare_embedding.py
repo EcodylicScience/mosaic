@@ -46,7 +46,13 @@ from mosaic.core.pipeline.index_csv import (
 )
 from mosaic.core.pipeline.job import JobContext
 from mosaic.core.pipeline.markers import clear_inflight
-from mosaic.core.pipeline.models import model_index_path, model_run_root
+from mosaic.core.pipeline.models import (
+    PREPARED_ARTIFACT_COLUMNS,
+    finished_artifact,
+    model_index_path,
+    model_index_row,
+    model_run_root,
+)
 from mosaic.core.pipeline.op_identity import op_run_id, parse_op_run_id
 from mosaic.core.pipeline.ops import Op, OpIdentity, register_op
 from mosaic.core.pipeline.subprocess_util import command_summary, run_supervised
@@ -890,35 +896,27 @@ def _changed_predictions(
     return changed
 
 
-def _reusable_predictions(
-    ds: Dataset, index: IndexCSV[EmbeddingDataIndexRow], run_id: str
-) -> str | None:
+def _reusable_predictions(ds: Dataset, kind: str, run_id: str) -> str | None:
     """The ``consumed_predictions`` of run *run_id* when it can be reused, else None.
 
-    A run is reusable when its row is finished and its labels directory still
-    holds a training shard and a validation shard. The row is the only evidence
-    that the writer returned, and a row can outlive the files it names. An index
-    that cannot be read is no evidence, and the preparation runs again.
+    A run is reusable when its row and its ``labels`` directory pass
+    :func:`~mosaic.core.pipeline.models.finished_artifact` and the directory
+    still holds a training shard and a validation shard. An index that cannot
+    be read is no evidence, and the preparation runs again.
     """
-    if not index.path.exists():
-        return None
     try:
-        rows = index.read(run_id=run_id)
+        row = model_index_row(ds, kind, run_id)
     except (OSError, ValueError, KeyError):
         return None
-    if rows.empty:
+    if row is None:
         return None
-    row = rows.iloc[-1]
-    stored = str(row.get("artifact_path", "") or "")
-    if not str(row.get("finished_at", "") or "") or not stored:
-        return None
-    labels = ds.resolve_path(stored)
-    if not labels.is_dir():
+    labels = finished_artifact(ds, row, PREPARED_ARTIFACT_COLUMNS)
+    if labels is None or not labels.is_dir():
         return None
     found = sleap_label_files(labels)
     if not found.train or not found.validation:
         return None
-    return str(row.get("consumed_predictions", "") or "")
+    return row.get("consumed_predictions", "")
 
 
 def _reuse_message(run_id: str, sleap_run_id: str, changed: Sequence[Entry]) -> str:
@@ -1011,9 +1009,7 @@ class PrepareEmbeddingDataOp(Op[PrepareEmbeddingDataParams]):
         ctx.set_run_id(run_id)
         _refuse_shared_recordings(ds, params)
         if not overwrite:
-            consumed = _reusable_predictions(
-                ds, embedding_data_index(model_index_path(ds, self.kind)), run_id
-            )
+            consumed = _reusable_predictions(ds, self.kind, run_id)
             if consumed is not None:
                 _reuse(ds, params, run_id, consumed, ctx)
                 return run_id

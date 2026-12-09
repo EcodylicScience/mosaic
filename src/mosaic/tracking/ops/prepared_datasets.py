@@ -19,10 +19,11 @@ import pandas as pd
 from mosaic.core.pipeline.inventory._read import IndexReader
 from mosaic.core.pipeline.inventory.model import ArtifactRecord, InventoryScope
 from mosaic.core.pipeline.models import (
+    PREPARED_ARTIFACT_COLUMNS,
     PREPARED_DATA_KINDS,
     model_index_path,
     model_run_root,
-    prepared_artifact_cell,
+    finished_artifact,
 )
 
 if TYPE_CHECKING:
@@ -43,14 +44,9 @@ def _read(path: Path) -> pd.DataFrame:
 def prepared_dataset_is_complete(ds: Dataset, row: dict[str, str]) -> bool:
     """Did this preparation finish, and is what it wrote still there?
 
-    Both halves, for the reason a trained model needs both: the row is the only
-    thing on disk that means the writer returned, and a row can outlive the
-    directory it names.
+    The rule is :func:`~mosaic.core.pipeline.models.finished_artifact`.
     """
-    if row.get("status", "") != "finished":
-        return False
-    stored = prepared_artifact_cell(row)
-    return bool(stored) and ds.resolve_path(stored).exists()
+    return finished_artifact(ds, row, PREPARED_ARTIFACT_COLUMNS) is not None
 
 
 def prepared_dataset_records(

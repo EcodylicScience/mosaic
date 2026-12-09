@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline.ops import OPS, describe_op, run_op
 from mosaic.core.pipeline.run_log import read_runs, run_log_dir
 
@@ -99,25 +100,29 @@ def test_convert_points_lifecycle(tmp_path):
     assert run_id2 == run_id
 
 
-def test_convert_points_overwrite_rebuilds_the_dataset(tmp_path: Path) -> None:
-    """The overwrite argument is read by a reuse gate that is not a training one.
-
-    convert-points decides reuse from an existing data.yaml rather than from a
-    completion row, and it clears the run root before rewriting. A marker
-    dropped into that root measures whether the clear happened, which a
-    timestamp on a deterministic converter would not.
-    """
-    ds = stub_media_dataset(tmp_path, ["vid1", "vid2"])
-    xml, images_dir = _write_cvat_points_fixture(ds.base_dir)
-    from mosaic.core.pipeline.models import model_run_root
-
-    params = {
+def _converted_params(ds: Dataset, xml: Path, images_dir: Path) -> dict[str, object]:
+    return {
         "cvat_xml": ds.relative_to_root(xml),
         "images_dir": ds.relative_to_root(images_dir),
         "class_names": ["UnmarkedBee"],
         "radii": {"UnmarkedBee": 100.0},
         "symlink_images": False,
     }
+
+
+def test_convert_points_overwrite_rebuilds_the_dataset(tmp_path: Path) -> None:
+    """A finished conversion is reused, and overwrite clears and rebuilds it.
+
+    Reuse follows the index row: a finished row whose ``data.yaml`` is still on
+    disk. It clears the run root before rewriting. A marker dropped into that
+    root measures whether the clear happened, which a timestamp on a
+    deterministic converter would not.
+    """
+    ds = stub_media_dataset(tmp_path, ["vid1", "vid2"])
+    xml, images_dir = _write_cvat_points_fixture(ds.base_dir)
+    from mosaic.core.pipeline.models import model_run_root
+
+    params = _converted_params(ds, xml, images_dir)
     run_id = run_op(ds, "convert-points", dict(params))
     marker = model_run_root(ds, "convert-points", run_id) / "marker.txt"
     marker.write_text("kept across a reuse")
@@ -128,6 +133,39 @@ def test_convert_points_overwrite_rebuilds_the_dataset(tmp_path: Path) -> None:
     assert run_op(ds, "convert-points", dict(params), overwrite=True) == run_id
     assert not marker.exists(), "overwrite must clear the run root and rebuild"
     assert (model_run_root(ds, "convert-points", run_id) / "data.yaml").exists()
+
+
+def test_a_conversion_without_an_index_row_is_rebuilt(tmp_path: Path) -> None:
+    """A run root holding ``data.yaml`` and no row is not a finished conversion.
+
+    The interrupted case: the run wrote ``data.yaml`` and died before its row
+    landed. Reusing it would return a run id that ``resolve_training_data``
+    cannot resolve, so the conversion runs again, appends its row, and reports
+    no cache hit.
+    """
+    from mosaic.core.pipeline.models import model_index_path, model_run_root
+    from mosaic.runlog import read_run, run_log_dir
+    from mosaic.tracking.ops._common import resolve_training_data
+
+    ds = stub_media_dataset(tmp_path, ["vid1", "vid2"])
+    xml, images_dir = _write_cvat_points_fixture(ds.base_dir)
+    params = _converted_params(ds, xml, images_dir)
+
+    run_id = run_op(ds, "convert-points", dict(params))
+    run_root = model_run_root(ds, "convert-points", run_id)
+    marker = run_root / "marker.txt"
+    marker.write_text("an interrupted run's leftover")
+    model_index_path(ds, "convert-points").unlink()
+    assert (run_root / "data.yaml").exists()
+
+    again = run_op(ds, "convert-points", dict(params), execution_id="EXECCONVERTAGAIN")
+
+    assert again == run_id
+    assert not marker.exists(), "a conversion with no row must be rebuilt"
+    assert resolve_training_data(ds, run_id) == run_root / "data.yaml"
+    record = read_run(run_log_dir(ds.base_dir), "EXECCONVERTAGAIN")
+    assert record is not None
+    assert record["cache_hit"] is False
 
 
 def test_convert_points_no_matching_images_raises(tmp_path):

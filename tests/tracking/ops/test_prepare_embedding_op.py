@@ -372,6 +372,19 @@ def test_a_preparation_whose_labels_are_gone_is_prepared_again(world: World) -> 
     assert "cache_hit" not in _run_log_events(world.ds, "exec-again")
 
 
+def test_a_row_that_is_not_finished_is_prepared_again(world: World) -> None:
+    _ = _prepare(world)
+    path = model_index_path(world.ds, KIND)
+    frame = pd.read_csv(path, dtype="string", keep_default_na=False)
+    frame["status"] = "running"
+    frame.to_csv(path, index=False)
+
+    _ = _rerun(world, execution_id="exec-again")
+
+    assert len(world.writer.calls) == 2
+    assert "cache_hit" not in _run_log_events(world.ds, "exec-again")
+
+
 def test_overwrite_prepares_again(world: World) -> None:
     _ = _prepare(world)
 
