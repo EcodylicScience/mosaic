@@ -543,6 +543,18 @@ def test_input_scale_in_the_extra_settings_is_refused_naming_the_field() -> None
     assert "typed" in message
 
 
+def test_one_refusal_names_a_typed_setting_and_a_path_key_together() -> None:
+    with pytest.raises(ValidationError) as caught:
+        _ = SleapParams(
+            model_paths=["m"],
+            sleap_extra_settings={"runtime": "x", "data_path": "y"},
+        )
+
+    message = str(caught.value)
+    assert "may not set data_path" in message
+    assert "may not set runtime" in message
+
+
 def test_other_extra_settings_are_still_accepted() -> None:
     params = SleapParams(model_paths=["m"], sleap_extra_settings={"queue_maxsize": 8})
 

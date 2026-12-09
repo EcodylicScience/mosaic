@@ -153,9 +153,6 @@ _DEVICE_DESCRIPTION = (
 ) + DEVICE_INDEX_NOTE
 
 
-_TYPED_SETTINGS: Final = frozenset({"input_scale", "runtime", "precision"})
-"""The ``sleap-nn predict`` options that a typed field of :class:`SleapParams` sets."""
-
 _INPUT = "mosaic names the video sleap-nn reads"
 _OUTPUT = "mosaic names the .slp file it then looks for"
 _MODELS = "mosaic resolves the models from model_paths"
@@ -167,8 +164,12 @@ _EXECUTION = (
     "mosaic sends it from the field of the same name, which the run identity leaves out"
 )
 _WRITTEN = "sleap-nn writes the path it names, outside the run directory"
+_TYPED = (
+    "set the typed field of the same name instead, or the run identity names one "
+    "run two ways"
+)
 
-_SLEAP_PATH_KEYS: Final[Mapping[str, str]] = {
+_SLEAP_REFUSED_KEYS: Final[Mapping[str, str]] = {
     "data_path": _INPUT,
     "output_path": _OUTPUT,
     "model_paths": _MODELS,
@@ -182,9 +183,13 @@ _SLEAP_PATH_KEYS: Final[Mapping[str, str]] = {
     "sam-checkpoint": _CHECKPOINT,
     "overlay_path": _WRITTEN,
     "overlay-path": _WRITTEN,
+    "input_scale": _TYPED,
+    "runtime": _TYPED,
+    "precision": _TYPED,
 }
-"""The ``sleap-nn predict`` options that name a file or directory, or that mosaic
-sends from an execution field, each with why it is refused.
+"""The ``sleap-nn predict`` options that name a file or directory, that mosaic
+sends from an execution field, or that a typed field of :class:`SleapParams` sets,
+each with why it is refused.
 
 Both spellings are listed for an option that sleap-nn declares with a hyphen too.
 """
@@ -275,38 +280,19 @@ class SleapParams(TrackerOpParams, MediaInputParams):
 
     @field_validator("sleap_extra_settings", check_fields=False)
     @classmethod
-    def _typed_settings_are_not_extra(
-        cls, value: dict[str, JsonValue] | None
-    ) -> dict[str, JsonValue] | None:
-        """Refuse a setting that has a typed field, naming the field.
-
-        Everything in ``sleap_extra_settings`` reaches the run identity, so the
-        same scale spelled there would name one run two ways.
-        """
-        shadowed = sorted(_TYPED_SETTINGS.intersection(value or {}))
-        if shadowed:
-            names = ", ".join(shadowed)
-            msg = (
-                f"sleap_extra_settings may not set {names}: set the typed field "
-                "of the same name instead."
-            )
-            raise ValueError(msg)
-        return value
-
-    @field_validator("sleap_extra_settings", check_fields=False)
-    @classmethod
     def _paths_are_not_extra(
         cls, value: dict[str, JsonValue] | None
     ) -> dict[str, JsonValue] | None:
-        """Refuse an option that names a file or directory, or an execution field.
+        """Refuse an option that mosaic sets or reads from another field.
 
         A path key replaces or adds to what mosaic names for the run, and neither
         the model nor the video it then reads reaches the run identity as mosaic
-        resolves them.
+        resolves them. A setting that has a typed field would name one run two
+        ways in the run identity. One error names every refused key.
         """
         refuse_colliding_overrides(
             "sleap_extra_settings",
-            colliding_overrides(sorted(value or {}), _SLEAP_PATH_KEYS),
+            colliding_overrides(sorted(value or {}), _SLEAP_REFUSED_KEYS),
         )
         return value
 
