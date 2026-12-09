@@ -228,33 +228,39 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   after the cleaning request is not retired. A written run is one whose attempt names
   it, is not a full cache hit and ran in a process (`pid`), because a stalled or cached
   step records the run it found.
-- A **standalone retirement** (`retire.py`) retires recipes without a submission.
-  `plan_retirement` only reads and refuses no digest; a keeper that does not plan
-  raises. A digest that is malformed, names no readable recipe (`recipe_unreadable`) or
-  is a keeper's own `recipe_digest` (`keeper_recipe`) goes to
-  `RetirementPlan.not_retired`. Its candidates are the runs the retired requests wrote,
-  so a keeper's storages add none and the runs a keeper's plan expects are never
-  candidates, where a submission's cleanup judges every other run of its plan's storages
-  too. Keepers are planned with `refuse=False`, so an unresolved keeper step keeps its
-  storage (`keeper_unresolved`). `judge_runs` is the judge `plan_cleanup` also calls,
-  and `remove_approved_runs` the removal loop `run_cleanup` also calls, so nothing of
-  the rules is copied. `RetirementPlan.planned_at` is the cutoff: a request of a retired
-  recipe made after it is not retired. A keeper carries an optional `tag_revision`, the
-  revision of the tag table its plan reads, which the CLI keeps from `--tag`, and an
-  optional `tracks_run_id`, the tracks variant its steps read, which the CLI takes from
-  `--tracks-run-id`. `plan_retirement` and `run_retirement` pass both to `plan_pipeline`.
-  Each is left out of a dump and the fingerprint when unset (`test_pipeline_retire_plan.py`).
-  Without a variant a keeper over an entry of two variants is `keeper_unresolved`.
-  `retirement_fingerprint` leaves out `planned_at`, sizes and the kept runs. `RetirementSpec` (`model.py`) is the approved form and the
-  params of the `retire-recipes` op (`core/pipeline/retire_recipes.py`), which a worker
-  receives, so a keeper's recipe travels as a document. `run_retirement` writes the op
-  attempt's run-log and refuses a `ctx.run_log` of `None`. It enters
-  `definition_scope(ds, load=False)` and holds `submission_lock`, the nearest thing to a
-  dataset lock, over the replan and the judging alone, with a `RemovalWatch` guarding
-  the removals. A run that left the candidates since the plan is kept as `absent` when
-  its rows are gone, and as `no_longer_candidate` when the feature index still lists it,
-  unless an attempt or a run that reads it keeps it with that reason. `retire-recipes`
-  is in `EXCLUDED_KINDS`, so no recipe runs it (`test_pipeline_retire_plan.py`,
+- A **standalone retirement** (`retire.py`) retires recipes without a
+  submission. `plan_retirement` only reads and refuses no digest; a keeper that
+  does not plan raises. A digest that is malformed, names no readable recipe
+  (`recipe_unreadable`) or is a keeper's own `recipe_digest` (`keeper_recipe`)
+  goes to `RetirementPlan.not_retired`. Its candidates are the runs the retired
+  requests wrote, so a keeper's storages add none and the runs a keeper's plan
+  expects are never candidates, where a submission's cleanup judges every other
+  run of its plan's storages too. Keepers are planned with `refuse=False`, so
+  an unresolved keeper step keeps its storage (`keeper_unresolved`).
+  `judge_runs` is the judge `plan_cleanup` also calls, and
+  `remove_approved_runs` the removal loop `run_cleanup` also calls, so nothing
+  of the rules is copied. `RetirementPlan.planned_at` is the cutoff: a request
+  of a retired recipe made after it is not retired. A keeper carries an
+  optional `tag_revision`, the revision of the tag table its plan reads, which
+  the CLI keeps from `--tag`, and an optional `tracks_run_id`, the tracks
+  variant its steps read, which the CLI takes from `--tracks-run-id`.
+  `plan_retirement` and `run_retirement` pass both to `plan_pipeline`. Each is
+  left out of a dump when unset (`test_pipeline_retire_plan.py`). The tag
+  revision enters `retirement_fingerprint` beside its keeper's plan
+  fingerprint, and the variant enters through that plan fingerprint. Without a
+  variant a keeper over an entry of two variants is `keeper_unresolved`.
+  `retirement_fingerprint` leaves out `planned_at`, sizes and the kept runs.
+  `RetirementSpec` (`model.py`) is the approved form and the params of the
+  `retire-recipes` op (`core/pipeline/retire_recipes.py`), which a worker
+  receives, so a keeper's recipe travels as a document. `run_retirement` writes
+  the op attempt's run-log and refuses a `ctx.run_log` of `None`. It enters
+  `definition_scope(ds, load=False)` and holds `submission_lock`, the nearest
+  thing to a dataset lock, over the replan and the judging alone, with a
+  `RemovalWatch` guarding the removals. A run that left the candidates since
+  the plan is kept as `absent` when its rows are gone, and as
+  `no_longer_candidate` when the feature index still lists it, unless an
+  attempt or a run that reads it keeps it with that reason. `retire-recipes` is
+  in `EXCLUDED_KINDS`, so no recipe runs it (`test_pipeline_retire_plan.py`,
   `test_pipeline_retire_run.py`, `test_pipeline_retire_op.py`).
 - `plan_fingerprint` covers the cleanup's policy and removable runs only when a plan
   was asked for a cleanup, so every other fingerprint is unchanged

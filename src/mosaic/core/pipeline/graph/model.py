@@ -514,6 +514,22 @@ class CleanupSpec(GraphModel):
     retired: list[str] = Field(default_factory=list)
 
 
+def refuse_blank_tracks_variant(tracks_run_id: str | None) -> None:
+    """Refuse a tracks variant that is set and names nothing.
+
+    Args:
+        tracks_run_id: The tracks variant a request or keeper names, or ``None``.
+
+    Raises:
+        ValueError: If *tracks_run_id* is blank.
+    """
+    if tracks_run_id is not None and not tracks_run_id.strip():
+        raise ValueError(
+            "tracks_run_id names no variant; leave it unset to read each "
+            "entry's one variant"
+        )
+
+
 class RetirementKeeper(GraphModel):
     """A pipeline that stays when recipes are retired: its recipe, scope and sources.
 
@@ -521,6 +537,10 @@ class RetirementKeeper(GraphModel):
     names are judged against what it expects there. The recipe travels as a
     document, because the pipeline's current version may be one no request has
     saved yet.
+
+    ``tag_revision`` and ``tracks_run_id`` are left out of a dump when ``None``,
+    so a retirement without them reads in an older mosaic and keeps the run id
+    it had.
 
     Attributes:
         recipe: The recipe of the pipeline's current version.
@@ -532,9 +552,6 @@ class RetirementKeeper(GraphModel):
             ``tracks`` reference reads, as a submission records it. ``None``
             reads each entry's one variant, and an entry of two variants leaves
             the step unresolved.
-            ``tag_revision`` and ``tracks_run_id`` are left out of a dump when
-            ``None``, so a retirement without them reads in an older mosaic and
-            keeps the run id it had.
     """
 
     recipe: Recipe
@@ -550,11 +567,7 @@ class RetirementKeeper(GraphModel):
 
     @model_validator(mode="after")
     def _tracks_variant_is_named(self) -> Self:
-        if self.tracks_run_id is not None and not self.tracks_run_id.strip():
-            raise ValueError(
-                "tracks_run_id names no variant; leave it unset to read each "
-                "entry's one variant"
-            )
+        refuse_blank_tracks_variant(self.tracks_run_id)
         return self
 
     @model_serializer(mode="wrap")
@@ -799,11 +812,7 @@ class Request(GraphModel):
 
     @model_validator(mode="after")
     def _tracks_variant_is_named(self) -> Self:
-        if self.tracks_run_id is not None and not self.tracks_run_id.strip():
-            raise ValueError(
-                "tracks_run_id names no variant; leave it unset to read each "
-                "entry's one variant"
-            )
+        refuse_blank_tracks_variant(self.tracks_run_id)
         return self
 
     @model_validator(mode="after")

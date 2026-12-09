@@ -433,12 +433,12 @@ def retirement_fingerprint(
     The digest covers the dataset's ``uuid``, the policy, the retired digests, the
     digests not retired with their reasons, each keeper plan's
     :func:`~.serialize.plan_fingerprint` and the removable runs, each set sorted.
-    A keeper's tag revision and tracks variant each enter it, beside its plan's
-    fingerprint, only when there is one, so a retirement whose keepers name
-    neither fingerprints as it did before keepers carried them. The instant of
-    the plan, the sizes and the kept runs are left out, so a plan made again
-    differs only when the runs it may remove, a keeper's plan, a keeper's tag
-    revision or a keeper's tracks variant differ.
+    A keeper's tag revision enters it, beside its plan's fingerprint, only when
+    there is one, because the plan fingerprint has no tag-revision term. A
+    keeper's tracks variant enters through its plan's fingerprint. The instant
+    of the plan, the sizes and the kept runs are left out, so a plan made again
+    differs only when the runs it may remove, a keeper's plan or a keeper's tag
+    revision differ.
 
     Args:
         dataset_uuid: The ``uuid`` of the dataset's manifest.
@@ -468,24 +468,11 @@ def retirement_fingerprint(
         "not_retired": refused,
         "keepers": planned,
     }
-    tagged: list[tuple[str, JsonValue]] = [
-        (plan_fingerprint(plan), keeper.tag_revision.model_dump(mode="json"))
+    tagged: list[JsonValue] = [
+        [plan_fingerprint(plan), keeper.tag_revision.model_dump(mode="json")]
         for keeper, plan in zip(keepers, plans, strict=True)
         if keeper.tag_revision is not None
     ]
-    tracked: list[tuple[str, JsonValue]] = [
-        (plan_fingerprint(plan), keeper.tracks_run_id)
-        for keeper, plan in zip(keepers, plans, strict=True)
-        if keeper.tracks_run_id is not None
-    ]
     if tagged:
-        document["keeper_tags"] = _keeper_parts(tagged)
-    if tracked:
-        document["keeper_tracks"] = _keeper_parts(tracked)
+        document["keeper_tags"] = sorted(tagged, key=json.dumps)
     return document_digest(document)
-
-
-def _keeper_parts(parts: Iterable[tuple[str, JsonValue]]) -> list[JsonValue]:
-    """Each keeper's plan fingerprint with one source it names, in a stable order."""
-    pairs: list[JsonValue] = [[fingerprint, source] for fingerprint, source in parts]
-    return sorted(pairs, key=json.dumps)
