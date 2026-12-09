@@ -228,13 +228,20 @@ def track_table(
     track_id: int,
     group: str,
     sequence: str,
-    fps: float,
+    fps: float | None,
     keep_empty_frames: bool,
+    *,
+    times: npt.NDArray[np.float64] | None = None,
 ) -> pd.DataFrame | None:
     """Build a per-frame ``mosaic_v1`` frame for one track.
 
-    The one writer of the rows of a SLEAP file, shared by the converters that read
+    The one writer of the rows of a pose file, shared by the converters that read
     one. The frame of a row is its index on the frame axis of *xy*.
+
+    The time of a row is ``frame / fps`` when the file has a rate, or ``times[frame]``
+    when the file records the time of each frame. Give exactly one of *fps* and
+    *times*. *times* has one entry per frame of *xy*, kept as given where it repeats
+    or steps back.
 
     *xy* is ``(n_frames, n_nodes, 2)`` for this track; *scores* is
     ``(n_frames, n_nodes)`` or None. Frames where every node is NaN (the track is
@@ -245,8 +252,21 @@ def track_table(
     present on no frame included. On a frame where every node is NaN the
     keypoints, ``X``, ``Y`` and every score are NaN, whatever score the file
     holds there.
+
+    Raises:
+        ValueError: Both or neither of *fps* and *times* are given, or *times* does
+            not have one entry per frame of *xy*.
     """
+    if (fps is None) == (times is None):
+        message = "track_table takes exactly one of fps and times"
+        raise ValueError(message)
     n_frames, n_nodes = xy.shape[0], xy.shape[1]
+    if times is not None and times.shape != (n_frames,):
+        message = (
+            f"times has shape {times.shape}, "
+            f"but the frame axis of xy has {n_frames} frames"
+        )
+        raise ValueError(message)
     present = ~np.all(np.isnan(xy.reshape(n_frames, -1)), axis=1)
     if keep_empty_frames:
         rows = np.ones(n_frames, dtype=bool)
@@ -260,11 +280,11 @@ def track_table(
     y = xy[rows, :, 1]
     cx, cy = keypoint_centroid(x, y)
 
-    frame_f = frame_idx.astype(float)
+    frame_time = times[frame_idx] if times is not None else frame_idx / fps
 
     data: dict[str, np.ndarray] = {
         "frame": frame_idx,
-        "time": frame_f / fps,
+        "time": frame_time,
         "id": np.full(len(frame_idx), track_id, dtype=int),
         "X": cx,
         "Y": cy,
