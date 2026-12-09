@@ -360,9 +360,9 @@ importing `mosaic.tracking` registers neither.
 ## Track converters and schemas
 
 - `TrackConverter.output_schema` is the one place a converter names its schema
-  (`TrackingRoot.output_schema` for a tracker). Registration does not check its
-  `trex_v1` default. Declare a schema on every new converter, and bump `version` to
-  change it.
+  (`TrackingRoot.output_schema` for a tracker). Neither has a default: registering a
+  converter that declares no schema, or one outside `TRACK_SCHEMAS`, raises, and a
+  `TrackingRoot` requires the field. Bump `version` to change a declared schema.
 - A converter writes its schema's space, with `X`/`Y` at the body center: pixels for a
   tracker or a source recorded in them, meters in the world frame for a 3D one, which
   also writes `Z` and records the transform it applied in its params

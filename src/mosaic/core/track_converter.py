@@ -57,6 +57,7 @@ from mosaic.core.params import (
     Params,
 )
 from mosaic.core.root_lookup import RootLookup
+from mosaic.core.schema import TRACK_SCHEMAS
 from mosaic.entry_points import (
     EntryPointRefused,
     InstalledOrigin,
@@ -322,11 +323,11 @@ class TrackConverter(Generic[P]):
             variant. Declaring a *different* schema is a change of output
             semantics and takes a ``version`` bump like any other.
 
-            The default is ``trex_v1``, the legacy schema whose spatial columns
-            are centimeters and whose ``X`` is a head position, and
-            :func:`register_track_converter` does not check it. A converter that
-            omits the declaration is validated and recorded under that schema.
-            Every new converter declares one, ``mosaic_v1`` for a pixel table.
+            There is no default: :func:`register_track_converter` refuses a
+            class that declares none, or one that names a schema outside
+            ``TRACK_SCHEMAS``. ``mosaic_v1`` is the schema of a pixel table, and
+            ``trex_v1`` the legacy one whose spatial columns are centimeters
+            and whose ``X`` is a head position.
         carries_tracklets: Whether the converted ``id`` follows one animal over
             time: ``True`` for a format whose ids name animals, ``False`` for one
             whose ids restart or number detections, and ``None`` when the
@@ -342,7 +343,7 @@ class TrackConverter(Generic[P]):
     enumerable: ClassVar[bool] = False
     merges_per_sequence: ClassVar[bool] = False
     correction_format: ClassVar[str | None] = None
-    output_schema: ClassVar[str] = "trex_v1"
+    output_schema: ClassVar[str]
     carries_tracklets: ClassVar[bool | None] = None
     Params: ClassVar[type[TrackConvertParams]] = TrackConvertParams
 
@@ -485,12 +486,25 @@ def register_track_converter[C: type[TrackConverter[Any]]](cls: C) -> C:
     of which builds a new class object of the same name.
 
     Raises:
-        ValueError: when *cls* declares no ``src_format``, or when another class
-            holds it, naming both.
+        ValueError: when *cls* declares no ``src_format``, when it declares no
+            ``output_schema`` or one that is not a registered track schema, or
+            when another class holds the format, naming both.
     """
     src_format = getattr(cls, "src_format", "")
     if not src_format:
         raise ValueError(f"{cls.__name__} must declare a non-empty src_format")
+    output_schema = getattr(cls, "output_schema", "")
+    if output_schema not in TRACK_SCHEMAS:
+        declared = (
+            f"names the unregistered schema {output_schema!r}"
+            if output_schema
+            else "declares none"
+        )
+        known = ", ".join(sorted(TRACK_SCHEMAS))
+        raise ValueError(
+            f"{cls.__name__} {declared} as its output_schema. Declare one of "
+            f"the registered track schemas: {known}."
+        )
     registered = TRACK_CONVERTERS.get(src_format)
     if registered is not None and _qualified_name(registered) != _qualified_name(cls):
         raise ValueError(

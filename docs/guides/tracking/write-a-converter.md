@@ -58,10 +58,10 @@ behind all three.
 
 ## Declare `output_schema`
 
-Set it on the class. It defaults to the legacy `trex_v1`, and forgetting it fails
-quietly: a `mosaic_v1`-shaped table is recorded as `trex_v1`, and the error surfaces
-much later, at the first feature run mixing those entries with real `mosaic_v1`
-ones. Say `mosaic_v1`.
+Set it on the class, as `mosaic_v1` for a table in video pixels. It has no default:
+`register_track_converter` raises a `ValueError` naming the class when the class
+declares none, or declares a name that is not a registered track schema. If you
+define your own schema, register it before the converter.
 
 ## Declare `carries_tracklets`
 

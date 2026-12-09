@@ -30,6 +30,7 @@ import pytest
 
 import mosaic.core.track_library  # noqa: F401  -- registers the converters
 from mosaic.core.params import Declared
+from mosaic.core.schema import TRACK_SCHEMAS
 from mosaic.core.track_converter import (
     TRACK_CONVERTERS,
     EntryHints,
@@ -107,6 +108,7 @@ def test_registering_a_converter_first_keeps_the_built_ins() -> None:
     class _CallerConverter(TrackConverter[TrackConvertParams]):
         src_format = "caller_registered_first"
         version = "0.1"
+        output_schema = "mosaic_v1"
 
     try:
         assert get_track_converter("trex_npz").src_format == "trex_npz"
@@ -125,9 +127,11 @@ def test_a_second_class_under_a_registered_format_is_refused() -> None:
 
     class FirstConverter(TrackConverter[TrackConvertParams]):
         version = "0.1"
+        output_schema = "mosaic_v1"
 
     class SecondConverter(TrackConverter[TrackConvertParams]):
         version = "0.1"
+        output_schema = "mosaic_v1"
 
     FirstConverter.src_format = SecondConverter.src_format = src_format
     first, second = FirstConverter, SecondConverter
@@ -150,6 +154,7 @@ def test_registering_a_class_again_replaces_it() -> None:
 
     class TwiceConverter(TrackConverter[TrackConvertParams]):
         version = "0.1"
+        output_schema = "mosaic_v1"
 
     TwiceConverter.src_format = src_format
     cls = TwiceConverter
@@ -170,6 +175,7 @@ def test_a_class_built_anew_replaces_the_registered_one() -> None:
         class CellConverter(TrackConverter[TrackConvertParams]):
             src_format = "cell_run_again"
             version = "0.1"
+            output_schema = "mosaic_v1"
 
         return register_track_converter(CellConverter)
 
@@ -189,6 +195,7 @@ def test_the_built_in_set_holds_the_library_and_not_a_registered_test_class() ->
 
     class NotBuiltIn(TrackConverter[TrackConvertParams]):
         version = "0.1"
+        output_schema = "mosaic_v1"
 
     NotBuiltIn.src_format = src_format
     _ = register_track_converter(NotBuiltIn)
@@ -354,6 +361,62 @@ def test_registering_a_converter_without_a_format_raises() -> None:
 
     with pytest.raises(ValueError, match="src_format"):
         _ = register_track_converter(Nameless)
+
+
+def test_registering_a_converter_without_an_output_schema_raises() -> None:
+    """A converter that names no schema is not taken as ``trex_v1``."""
+
+    class Silent(TrackConverter[TrackConvertParams]):
+        src_format = "silent_about_its_schema"
+        version = "0.1"
+
+    try:
+        with pytest.raises(ValueError, match="output_schema") as raised:
+            _ = register_track_converter(Silent)
+
+        assert "Silent" in str(raised.value)
+        assert "silent_about_its_schema" not in TRACK_CONVERTERS
+    finally:
+        _ = TRACK_CONVERTERS.pop("silent_about_its_schema", None)
+
+
+@pytest.mark.parametrize("declared", ["", "no_such_schema"], ids=["empty", "unknown"])
+def test_registering_a_converter_with_an_unusable_output_schema_raises(
+    declared: str,
+) -> None:
+    class Unusable(TrackConverter[TrackConvertParams]):
+        src_format = "unusable_schema"
+        version = "0.1"
+        output_schema = declared
+
+    try:
+        with pytest.raises(ValueError, match="output_schema") as raised:
+            _ = register_track_converter(Unusable)
+
+        assert "Unusable" in str(raised.value)
+        assert declared in str(raised.value)
+        assert "unusable_schema" not in TRACK_CONVERTERS
+    finally:
+        _ = TRACK_CONVERTERS.pop("unusable_schema", None)
+
+
+def test_a_converter_inherits_the_output_schema_of_its_parent() -> None:
+    class Child(TrexNpzConverter):
+        src_format = "inherits_its_schema"
+
+    try:
+        _ = register_track_converter(Child)
+
+        assert TRACK_CONVERTERS["inherits_its_schema"] is Child
+    finally:
+        _ = TRACK_CONVERTERS.pop("inherits_its_schema", None)
+
+
+@pytest.mark.parametrize("src_format", BUILT_IN_FORMATS)
+def test_every_built_in_converter_names_a_registered_schema(src_format: str) -> None:
+    schema = TRACK_CONVERTERS[src_format].output_schema
+
+    assert schema in TRACK_SCHEMAS
 
 
 def test_an_unregistered_format_merges_nothing_and_names_no_correction_format() -> None:

@@ -55,6 +55,7 @@ class _MissingKeypointsConverter(TrackConverter[_BadParams]):
 
     src_format = "test_missing_keypoints"
     version = "0.1"
+    output_schema = "trex_v1"
     Params = _BadParams
 
     def convert(

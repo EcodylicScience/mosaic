@@ -8,6 +8,7 @@ relocation neither crashes nor silently rewrites what is already on disk.
 from __future__ import annotations
 
 import fnmatch
+from dataclasses import MISSING, fields
 from pathlib import Path
 
 import pandas as pd
@@ -24,10 +25,12 @@ from mosaic.core.pipeline.definitions.store import DEFINITIONS_ROOT
 from mosaic.core.pipeline.tracking_roots import (
     TRACKING_ROOT,
     TRACKING_ROOTS,
+    TrackingRoot,
     is_under_tracking_root,
     tracking_root_default,
 )
 from mosaic.core.pipeline.tracks_raw_index import iter_track_files
+from mosaic.core.schema import TRACK_SCHEMAS
 
 from tests.helpers import SOURCE_ROOT, run_child, write_mpeg4_mp4
 
@@ -52,6 +55,18 @@ def test_the_default_roots_and_the_registry_cannot_drift() -> None:
     """
     assert set(TRACKING_ROOTS) <= set(default_roots)
     assert default_roots[TRACKING_ROOT] == TRACKING_ROOT
+
+
+@pytest.mark.parametrize("key", sorted(TRACKING_ROOTS))
+def test_every_root_names_a_registered_schema(key: str) -> None:
+    assert TRACKING_ROOTS[key].output_schema in TRACK_SCHEMAS
+
+
+def test_a_root_must_name_its_schema() -> None:
+    declared = {field.name: field for field in fields(TrackingRoot)}["output_schema"]
+
+    assert declared.default is MISSING
+    assert declared.default_factory is MISSING
 
 
 def test_an_unregistered_tracker_gets_no_root_rather_than_a_composed_one() -> None:

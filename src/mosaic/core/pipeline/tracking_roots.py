@@ -413,7 +413,9 @@ class TrackingRoot:
     for the same reason. The bridge used to spell one module-level constant for
     every tracker, so ``meta.tracks.standard_format`` had no effect on any
     tracked table and a tracker whose columns genuinely differed had nowhere to
-    say so. One row per producer, and the bridge reads it.
+    say so. One row per producer, and the bridge reads it. It has no default,
+    because a default would record a producer that forgot it under the legacy
+    ``trex_v1``, whose spatial columns are centimeters.
 
     ``model_sets`` is whether this producer runs several models as one set,
     named by a digest over all of them that equals no member's. SLEAP's
@@ -439,8 +441,8 @@ class TrackingRoot:
     retention: RetentionClass
     outputs: tuple[str, ...]
     phase_outputs: tuple[TrackingPhase, ...]
+    output_schema: str
     path_columns: tuple[str, ...] = ()
-    output_schema: str = "trex_v1"
     decoder: ToolDecoder = CONSERVATIVE_DECODER
     model_sets: bool = False
     tail_loss: TailLoss | None = None
@@ -705,12 +707,14 @@ TRACKING_ROOTS: Final[dict[str, TrackingRoot]] = {
         ),
         # A rebuilt copy of a Live Mouse Tracker database, read by the LMT
         # converters. The root keeps `CONSERVATIVE_DECODER` because nothing
-        # decodes media from it.
+        # decodes media from it, and its schema is the one of the tracks that
+        # those converters read from the copy.
         TrackingRoot(
             key="rebuild-lmt-events",
             retention="rebuild",
             reads="none",
             outputs=("*.sqlite", "rebuild.json"),
+            output_schema="lmt_v1",
             phase_outputs=(
                 TrackingPhase(
                     "rebuild",

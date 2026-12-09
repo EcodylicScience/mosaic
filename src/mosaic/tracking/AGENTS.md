@@ -63,8 +63,9 @@ extraction, and mosaic's side of the external Ultralytics and POLO environments.
   transcode and has no derivative) fails alone as a lost entry
   (`tests/tracking/common/test_unrouted_entries.py`). Frame extraction is not a tracker
   and keeps the refusal before it samples.
-- Set `output_schema` on the row. Its default is `trex_v1`, the legacy centimeter
-  schema, and `test_tracker_conformance.py` does not check it.
+- Set `output_schema` on the row. The field has no default, and
+  `tests/core/pipeline/test_tracking_roots.py` checks that each row names a registered
+  schema.
 - Every tracker and inference op publishes through `publish_tracks_table`
   (`common/bridge.py`) with the entry's `EntryAxis`, its `frames_read` and whether its ids
   follow an animal (`carries_tracklets`). A bridge
