@@ -120,32 +120,27 @@ def load_tracks_and_labels(
     """
     Load a single sequence's tracks plus per-frame labels from feature/model runs.
 
-    Parameters
-    ----------
-    ds : Dataset
-        Loaded Dataset instance.
-    group, sequence : str
-        The scope to load.
-    feature_runs : dict[str, str | None]
-        Mapping of feature/model storage names -> run_id.
-        If run_id is None, the latest finished run is used.
-    tracks_run_id : str, optional
-        Which tracks variant to read. Required when the entry carries more than
-        one -- a dataset tracked by both Ultralytics and T-Rex holds two, and
-        there is no defensible default between two recipes, so leaving this
-        ``None`` raises rather than guessing. ``""`` names the unlabelled tables
-        explicitly. Same spelling as ``run_feature``/``build_manifest``.
+    Args:
+        ds: Loaded Dataset instance.
+        group, sequence: The scope to load.
+        feature_runs: Mapping of feature/model storage names -> run_id.
+            If run_id is None, the latest finished run is used.
+        tracks_run_id: Which tracks variant to read. Required when the entry carries
+            more than one -- a dataset tracked by both Ultralytics and T-Rex holds two,
+            and there is no defensible default between two recipes, so leaving this
+            ``None`` raises rather than guessing. ``""`` names the unlabelled tables
+            explicitly. Same spelling as ``run_feature``/``build_manifest``.
 
-    Returns
-    -------
-    tracks_df : pd.DataFrame
-        Standard tracks for the requested (group, sequence).
-    labels : dict
-        {
-          "per_id": {feature_name: {id_value: Series}},
-          "per_pair": {feature_name: {(id1, id2): Series}},   # ordered pair
-          "raw": {feature_name: DataFrame}  # full frame per feature for bespoke use
-        }
+    Returns:
+        A tuple ``(tracks_df, labels)``. ``tracks_df`` is a DataFrame of the
+        standard tracks for the requested (group, sequence). ``labels`` is a dict::
+
+            {
+              "per_id": {feature_name: {id_value: Series}},
+              "per_pair": {feature_name: {(id1, id2): Series}},   # ordered pair
+              "raw": {feature_name: DataFrame}  # full frame per feature for bespoke use
+            }
+
         Series are indexed by frame and hold the chosen label column.
     """
     tracks_df = None

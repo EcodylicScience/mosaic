@@ -5977,26 +5977,20 @@ class Dataset:
         by arbitrary hierarchy levels, supporting datasets with different organizational
         structures (2, 3, 4+ levels).
 
-        Note
-        ----
-        Hierarchy parsing reads structure out of the ``__``-delimited group/sequence
-        names. This is *legacy convenience* for datasets that encode factors in
-        names. The canonical, redefinable way to group/categorize sequences is
-        tags (owned by mosaic-api); a tag-resolved subset is run via
-        ``run_feature(scope=Scope(entries=[(group, sequence), ...]))``.
+        Note:
+            Hierarchy parsing reads structure out of the ``__``-delimited group/sequence
+            names. This is *legacy convenience* for datasets that encode factors in
+            names. The canonical, redefinable way to group/categorize sequences is
+            tags (owned by mosaic-api); a tag-resolved subset is run via
+            ``run_feature(scope=Scope(entries=[(group, sequence), ...]))``.
 
-        Parameters
-        ----------
-        level_names : list[str], optional
-            Names for hierarchy levels. If provided, parses the full path
-            (group + sequence) into columns with these names.
-            E.g., ["individual", "speed", "loop"] for a 3-level hierarchy.
-        separator : str, default "__"
-            The separator used in compound names.
+        Args:
+            level_names: Names for hierarchy levels. If provided, parses the full path
+                (group + sequence) into columns with these names.
+                E.g., ["individual", "speed", "loop"] for a 3-level hierarchy.
+            separator: The separator used in compound names.
 
-        Returns
-        -------
-        pd.DataFrame
+        Returns:
             DataFrame with columns:
             - group, sequence: Original values from index
             - group_safe, sequence_safe: URL-encoded versions
@@ -6005,20 +5999,19 @@ class Dataset:
             - link_id: The link a row is read through, ``""`` for an own row
             - If level_names provided: one column per level name
 
-        Examples
-        --------
-        >>> # Basic usage - get all sequences
-        >>> meta = ds.get_sequence_metadata()
-        >>> meta[['group', 'sequence']].head()
+        Examples:
+            >>> # Basic usage - get all sequences
+            >>> meta = ds.get_sequence_metadata()
+            >>> meta[['group', 'sequence']].head()
 
-        >>> # Parse into hierarchy levels
-        >>> meta = ds.get_sequence_metadata(level_names=["individual", "speed", "loop"])
-        >>> meta.groupby("speed")["sequence"].count()
+            >>> # Parse into hierarchy levels
+            >>> meta = ds.get_sequence_metadata(level_names=["individual", "speed", "loop"])
+            >>> meta.groupby("speed")["sequence"].count()
 
-        >>> # 4-level hierarchy for continuous recordings
-        >>> meta = ds.get_sequence_metadata(
-        ...     level_names=["experiment", "arena", "day", "hour"]
-        ... )
+            >>> # 4-level hierarchy for continuous recordings
+            >>> meta = ds.get_sequence_metadata(
+            ...     level_names=["experiment", "arena", "day", "hour"]
+            ... )
         """
         from .helpers import parse_hierarchy
 
@@ -6072,47 +6065,36 @@ class Dataset:
         Provides flexible filtering for hierarchical datasets where group and/or
         sequence names encode multiple factors.
 
-        Note
-        ----
-        This is *legacy convenience* based on substring/prefix matching of the
-        ``__``-delimited names. The canonical, redefinable grouping of sequences
-        is tags (owned by mosaic-api). The returned ``(group, sequence)`` pairs
-        can be passed straight to ``run_feature(scope=Scope(entries=...))`` to
-        run a feature over exactly that subset.
+        Note:
+            This is *legacy convenience* based on substring/prefix matching of the
+            ``__``-delimited names. The canonical, redefinable grouping of sequences
+            is tags (owned by mosaic-api). The returned ``(group, sequence)`` pairs
+            can be passed straight to ``run_feature(scope=Scope(entries=...))`` to
+            run a feature over exactly that subset.
 
-        Parameters
-        ----------
-        group_contains : str, optional
-            Filter groups containing this substring
-        group_startswith : str, optional
-            Filter groups starting with this prefix
-        group_endswith : str, optional
-            Filter groups ending with this suffix
-        sequence_contains : str, optional
-            Filter sequences containing this substring
-        sequence_startswith : str, optional
-            Filter sequences starting with this prefix
-        sequence_endswith : str, optional
-            Filter sequences ending with this suffix
+        Args:
+            group_contains: Filter groups containing this substring
+            group_startswith: Filter groups starting with this prefix
+            group_endswith: Filter groups ending with this suffix
+            sequence_contains: Filter sequences containing this substring
+            sequence_startswith: Filter sequences starting with this prefix
+            sequence_endswith: Filter sequences ending with this suffix
 
-        Returns
-        -------
-        list[tuple[str, str]]
+        Returns:
             List of (group, sequence) pairs matching all criteria
 
-        Examples
-        --------
-        >>> # Get all sequences for individual_01
-        >>> pairs = ds.query_sequences(group_startswith="individual_01")
+        Examples:
+            >>> # Get all sequences for individual_01
+            >>> pairs = ds.query_sequences(group_startswith="individual_01")
 
-        >>> # Get all speed_3 recordings across all individuals
-        >>> pairs = ds.query_sequences(sequence_startswith="speed_3")
+            >>> # Get all speed_3 recordings across all individuals
+            >>> pairs = ds.query_sequences(sequence_startswith="speed_3")
 
-        >>> # Get all loop_1 recordings at speed_3
-        >>> pairs = ds.query_sequences(
-        ...     sequence_contains="speed_3",
-        ...     sequence_endswith="loop_1"
-        ... )
+            >>> # Get all loop_1 recordings at speed_3
+            >>> pairs = ds.query_sequences(
+            ...     sequence_contains="speed_3",
+            ...     sequence_endswith="loop_1"
+            ... )
         """
         df = tracks_rows(self)
 
@@ -6398,23 +6380,18 @@ class Dataset:
           duplicate a few of its fields (plus the verdict) for untyped pandas
           readers and routing.
 
-        Parameters
-        ----------
-        search_dirs : Iterable[str | Path]
-            Directories to scan for media files.
-        extensions : tuple of str
-            File extensions to include.
-        index_filename : str
-            Output CSV filename within media root.
-        recursive : bool
-            Whether to search subdirectories.
-        sequence_match_mode : str
-            How to match video filenames to known sequences from tracks/index.csv.
-            - "exact" (default): video stem must exactly match a sequence name.
-            - "prefix": video stem is matched to the longest sequence name that
-              is a prefix of the stem. This handles split recordings where files
-              are named like ``session01_001.mp4``, ``session01_002.mp4`` mapping
-              to sequence ``session01``.
+        Args:
+            search_dirs: Directories to scan for media files.
+            extensions: File extensions to include.
+            index_filename: Output CSV filename within media root.
+            recursive: Whether to search subdirectories.
+            sequence_match_mode: How to match video filenames to known sequences from
+                tracks/index.csv.
+                - "exact" (default): video stem must exactly match a sequence name.
+                - "prefix": video stem is matched to the longest sequence name that
+                  is a prefix of the stem. This handles split recordings where files
+                  are named like ``session01_001.mp4``, ``session01_002.mp4`` mapping
+                  to sequence ``session01``.
         """
         if media_layout not in ("stem", "per_sequence"):
             raise ValueError(
@@ -10354,96 +10331,84 @@ class Dataset:
         read, with each one's size, modification time and checksum. A change to
         one marks the conversion stale. It is empty for a converter that lists none.
 
-        Parameters
-        ----------
-        search_dirs : Iterable[str | Path]
-            Directories to search for files
-        patterns : Iterable[str] | str
-            Glob patterns to match files
-        src_format : str
-            Source format identifier (e.g., "trex_npz", "calms21_npy"). Must
-            name a registered converter: it is resolved here, both so that a
-            typo fails with the known formats listed rather than writing an
-            index nothing can convert, and because the converter is what says
-            how a filename stem names its sequence.
-        index_filename : str
-            Name of output index file
-        recursive : bool
-            Whether to search recursively
-        multi_sequences_per_file : bool
-            If True (e.g., CalMS files), set 'group' from group_from and leave 'sequence' blank
-        group_from : str | None
-            For multi_sequences_per_file: 'filename' or 'parent'
-        group_pattern : str | None
-            Regex pattern to extract group from sequence name. Must have a capturing group.
-            Examples:
-                r'^(hex|OCI|OLE)_' -> extracts 'hex', 'OCI', or 'OLE' as group
-                r'^([A-Za-z]+)_'   -> extracts letters before first underscore as group
-            Applied AFTER sequence is determined (e.g., after stripping a TREx ID suffix like _id0).
-            It searches the file stem, never the folders; a pattern that matches
-            no file is reported.
-        group_path_pattern : str | None
-            Regex searched in each file's path relative to *group_path_root*,
-            with ``/`` separators. Its capture groups that match something,
-            joined by ``__`` in order, are the group. It reaches folders, which
-            ``group_pattern`` does not, and applies in both
-            ``multi_sequences_per_file`` modes. A pattern that matches no file
-            is reported. Mutually exclusive with ``group_pattern``,
-            ``group_from`` and ``group_from_path``.
-        group_path_root : Path | None
-            The directory the path pattern's paths are relative to. Required with
-            ``group_path_pattern``; a scan of a source passes the source's path.
-        sequence_path_pattern : str | None
-            Regex searched in each file's path relative to *group_path_root*,
-            with ``/`` separators, that names the file's sequence in place of the
-            converter's rule for its stem. Its capture groups, joined by ``__`` in
-            order, are the sequence. A file the pattern misses is reported and not
-            indexed, and a match with a capture group that did not take part or is
-            empty is refused. ``group_pattern`` then searches the sequence the path
-            names. Refused beside ``multi_sequences_per_file``, without
-            *group_path_root*, and beside a format whose converter merges several
-            files into one sequence, because the stem rule of such a format names
-            the sequence of several files.
-        findings : FindingLog | None
-            Where to report what the scan drops or cannot place. Without one the
-            findings are printed on stderr and not kept.
-        group_from_path : Callable[[Path], str] | None
-            Derive the group from the raw file's path, for a grouping that is a
-            *rule* rather than a substring -- "day 1 is baseline, anything else
-            is treatment", a lookup table, a parent directory two levels up.
-            ``group_pattern`` can only lift text that is already there, and a
-            dataset whose grouping needs a conditional was previously forced to
-            patch ``index.csv`` after the fact, which conversion then could not
-            see and the next re-index silently undid.
+        Args:
+            search_dirs: Directories to search for files
+            patterns: Glob patterns to match files
+            src_format: Source format identifier (e.g., "trex_npz", "calms21_npy"). Must
+                name a registered converter: it is resolved here, both so that a
+                typo fails with the known formats listed rather than writing an
+                index nothing can convert, and because the converter is what says
+                how a filename stem names its sequence.
+            index_filename: Name of output index file
+            recursive: Whether to search recursively
+            multi_sequences_per_file: If True (e.g., CalMS files), set 'group' from
+                group_from and leave 'sequence' blank
+            group_from: For multi_sequences_per_file: 'filename' or 'parent'
+            group_pattern: Regex pattern to extract group from sequence name. Must have
+                a capturing group.
+                Examples:
+                    r'^(hex|OCI|OLE)_' -> extracts 'hex', 'OCI', or 'OLE' as group
+                    r'^([A-Za-z]+)_'   -> extracts letters before first underscore
+                    as group
+                Applied AFTER sequence is determined (e.g., after stripping a TREx ID
+                suffix like _id0).
+                It searches the file stem, never the folders; a pattern that matches
+                no file is reported.
+            group_path_pattern: Regex searched in each file's path relative to
+                *group_path_root*, with ``/`` separators. Its capture groups that match
+                something, joined by ``__`` in order, are the group. It reaches folders,
+                which ``group_pattern`` does not, and applies in both
+                ``multi_sequences_per_file`` modes. A pattern that matches no file is
+                reported. Mutually exclusive with ``group_pattern``, ``group_from`` and
+                ``group_from_path``.
+            group_path_root: The directory the path pattern's paths are relative to.
+                Required with ``group_path_pattern``; a scan of a source passes the
+                source's path.
+            sequence_path_pattern: Regex searched in each file's path relative to
+                *group_path_root*, with ``/`` separators, that names the file's sequence
+                in place of the converter's rule for its stem. Its capture groups,
+                joined by ``__`` in order, are the sequence. A file the pattern misses
+                is reported and not indexed, and a match with a capture group that did
+                not take part or is empty is refused. ``group_pattern`` then searches
+                the sequence the path names. Refused beside
+                ``multi_sequences_per_file``, without *group_path_root*, and beside a
+                format whose converter merges several files into one sequence, because
+                the stem rule of such a format names the sequence of several files.
+            findings: Where to report what the scan drops or cannot place. Without one
+                the findings are printed on stderr and not kept.
+            group_from_path: Derive the group from the raw file's path, for a grouping
+                that is a *rule* rather than a substring -- "day 1 is baseline, anything
+                else is treatment", a lookup table, a parent directory two levels up.
+                ``group_pattern`` can only lift text that is already there, and a
+                dataset whose grouping needs a conditional was previously forced to
+                patch ``index.csv`` after the fact, which conversion then could not see
+                and the next re-index silently undid.
 
-            Called once per discovered file with its :class:`~pathlib.Path`, and
-            its return value is used verbatim (an entry name, so it may not
-            contain ``/``, ``\\`` or NUL -- ``build_tracks_raw_row`` enforces
-            that). Applies in both ``multi_sequences_per_file`` modes and
-            supersedes ``group_from`` there. Must be **deterministic**: it feeds
-            the entry key, so an unstable answer moves every downstream
-            identifier. An exception it raises propagates -- a file the rule
-            cannot classify is an error worth seeing, not a silent ``""``.
+                Called once per discovered file with its :class:`~pathlib.Path`, and
+                its return value is used verbatim (an entry name, so it may not
+                contain ``/``, ``\\`` or NUL -- ``build_tracks_raw_row`` enforces
+                that). Applies in both ``multi_sequences_per_file`` modes and
+                supersedes ``group_from`` there. Must be **deterministic**: it feeds
+                the entry key, so an unstable answer moves every downstream
+                identifier. An exception it raises propagates -- a file the rule
+                cannot classify is an error worth seeing, not a silent ``""``.
 
-            Mutually exclusive with ``group_pattern``: two ways to spell one
-            answer, silently picking one, is how the two drift apart.
-        exclude_patterns : Iterable[str] | None
-            Glob patterns to exclude
-        compute_md5 : bool
-            Checksum each source file. **Default True**, because the
-            ``tracks_raw`` composition hash is over these checksums,
-            so an off-by-default column leaves every sequence's composition
-            unestablishable -- which is what it was for every dataset, since
-            nothing in the toolkit ever passed True. A digest is carried forward
-            from the existing row when the stored path, size and mtime all still
-            match, so a re-index re-hashes only what changed. Pass False for a
-            corpus too large or too slow to hash and accept an unestablished
-            composition: an honest empty, not a wrong value.
-        checksum_workers : int
-            Threads that read files for their checksums, sources and companions
-            together. A throughput setting: it is in no manifest field and no
-            identifier, and the rows and digests equal those of one worker.
-            Raises ``ValueError`` below 1.
+                Mutually exclusive with ``group_pattern``: two ways to spell one
+                answer, silently picking one, is how the two drift apart.
+            exclude_patterns: Glob patterns to exclude
+            compute_md5: Checksum each source file. **Default True**, because the
+                ``tracks_raw`` composition hash is over these checksums,
+                so an off-by-default column leaves every sequence's composition
+                unestablishable -- which is what it was for every dataset, since
+                nothing in the toolkit ever passed True. A digest is carried forward
+                from the existing row when the stored path, size and mtime all still
+                match, so a re-index re-hashes only what changed. Pass False for a
+                corpus too large or too slow to hash and accept an unestablished
+                composition: an honest empty, not a wrong value.
+            checksum_workers: Threads that read files for their checksums, sources and
+                companions together. A throughput setting: it is in no manifest field
+                and no identifier, and the rows and digests equal those of one worker.
+                Raises ``ValueError`` below 1.
         """
         return self._index_raw(
             kind="tracks",
@@ -11865,64 +11830,56 @@ class Dataset:
         method edited, and a mixed-format index merges what merges without the
         rest turning it off.
 
-        Parameters
-        ----------
-        params : dict | None
-            Extra parameters to pass to converters. ``params_by_format`` maps a
-            format to the overrides of that format alone, and reaches every
-            format, whether or not it merges per sequence.
-        overwrite : bool
-            If True, overwrite existing output files.
-        merge_per_sequence : bool | None
-            If None (the default), ask each format's converter: merge the groups
-            whose format declares ``merges_per_sequence`` and convert the rest one
-            file at a time. If True, merge every group whatever its converter
-            declares -- the merge reads nothing about the format, so this is how a
-            dataset whose files happen to come several per sequence says so
-            without the converter claiming it everywhere. If False, merge nothing.
-            A group with a blank sequence is never merged: it names no entry to
-            merge into, and its file holds several sequences instead.
-        group_from : {'infile','filename','both'} | None
-            Controls which *group* ends up in the standardized output & index:
-            - 'filename' (default): use the raw file-level group from tracks_raw/index.csv
-                        (e.g., 'calms21_task1_test') where the scan recorded one, and the
-                        group from inside the source file otherwise. The scan records one
-                        only when the source declares a grouping rule.
-            - 'infile' : use the group from inside the source file (e.g., 'annotator-id_0').
-            - 'both'  : set output group to the raw file-level group, and still record in-file group in the data
-                        (converters should already keep in-file columns; we always keep raw file-level hint in
-                        the 'collection' column).
-            If None, defaults to 'filename', as label conversion does, so one
-            file feeding both roots names each entry alike.
-        source_format : str | None
-            Convert only the raw rows of this ``src_format``. None converts
-            every row. A format with no row raises ``ValueError``.
-        scope : Scope | None
-            Convert only the entries it selects, read against the raw sources
-            and not the media index: its ``groups`` and ``sequences`` name the
-            entries the raw files hold. A row that names its sequence converts
-            when the scope selects it, and a file that names none converts the
-            sequences of it that the scope selects. None converts every entry,
-            and a scope that selects no entry of the raw sources raises
-            ``ValueError``.
-        progress : callable | None
-            Called as ``progress(done, total)`` with the raw rows handled so far.
-        cancel_check : callable | None
-            Called before each raw row or merged sequence. It stops the
-            conversion by raising.
-        on_failure : callable | None
-            Called as ``on_failure(key, exc)`` from inside the ``except`` block that
-            caught the failure, where a caller can record the traceback. *key* is
-            the path of each raw file that failed and the entry key of each
-            sequence that failed in a file that holds several.
-        parallel : ParallelSettings | None
-            How many raw files, or merged sequences, are converted at once. None
-            converts them in turn. A worker writes the tables, and this process
-            writes the index rows, reports each failure and the progress, and runs
-            *cancel_check*, all in the order of the raw index, so the tables, the
-            index and the outcome do not depend on the worker count.
-        on_resources : callable | None
-            Where the workers and the memory they used are recorded.
+        Args:
+            params: Extra parameters to pass to converters. ``params_by_format`` maps a
+                format to the overrides of that format alone, and reaches every
+                format, whether or not it merges per sequence.
+            overwrite: If True, overwrite existing output files.
+            merge_per_sequence: If None (the default), ask each format's converter:
+                merge the groups whose format declares ``merges_per_sequence`` and
+                convert the rest one file at a time. If True, merge every group whatever
+                its converter declares -- the merge reads nothing about the format, so
+                this is how a dataset whose files happen to come several per sequence
+                says so without the converter claiming it everywhere. If False, merge
+                nothing. A group with a blank sequence is never merged: it names no
+                entry to merge into, and its file holds several sequences instead.
+            group_from: Controls which *group* ends up in the standardized output &
+                index:
+                - 'filename' (default): use the raw file-level group from
+                  tracks_raw/index.csv (e.g., 'calms21_task1_test') where the scan
+                  recorded one, and the group from inside the source file otherwise. The
+                  scan records one only when the source declares a grouping rule.
+                - 'infile' : use the group from inside the source file (e.g.,
+                  'annotator-id_0').
+                - 'both' : set output group to the raw file-level group, and still
+                  record in-file group in the data (converters should already keep
+                  in-file columns; we always keep raw file-level hint in the
+                  'collection' column).
+                If None, defaults to 'filename', as label conversion does, so one
+                file feeding both roots names each entry alike.
+            source_format: Convert only the raw rows of this ``src_format``. None
+                converts every row. A format with no row raises ``ValueError``.
+            scope: Convert only the entries it selects, read against the raw sources
+                and not the media index: its ``groups`` and ``sequences`` name the
+                entries the raw files hold. A row that names its sequence converts
+                when the scope selects it, and a file that names none converts the
+                sequences of it that the scope selects. None converts every entry,
+                and a scope that selects no entry of the raw sources raises
+                ``ValueError``.
+            progress: Called as ``progress(done, total)`` with the raw rows handled so
+                far.
+            cancel_check: Called before each raw row or merged sequence. It stops the
+                conversion by raising.
+            on_failure: Called as ``on_failure(key, exc)`` from inside the ``except``
+                block that caught the failure, where a caller can record the traceback.
+                *key* is the path of each raw file that failed and the entry key of each
+                sequence that failed in a file that holds several.
+            parallel: How many raw files, or merged sequences, are converted at once.
+                None converts them in turn. A worker writes the tables, and this process
+                writes the index rows, reports each failure and the progress, and runs
+                *cancel_check*, all in the order of the raw index, so the tables, the
+                index and the outcome do not depend on the worker count.
+            on_resources: Where the workers and the memory they used are recorded.
         """
         raw_idx = self.get_root("tracks_raw") / "index.csv"
         if not raw_idx.exists():
@@ -12499,79 +12456,65 @@ class Dataset:
         This method now uses a plugin architecture via the label_library.
         Converters are automatically registered for different source formats.
 
-        Parameters
-        ----------
-        kind : str, default="behavior"
-            Type of labels to convert (e.g., "behavior", "id_tags")
-        overwrite : bool, default=False
-            Whether to overwrite existing label files. Without it, a file is
-            kept when the index holds its row and the row names the source file
-            the entry is converted from now, with the checksum the raw index
-            records for it. A file whose source changed, or that has no row, is
-            converted again. A source with no checksum on either side cannot be
-            compared: its file is kept, and the call prints how many were.
-        params : dict, optional
-            Configuration parameters passed to converter
-        source_format : str, optional
-            Source format identifier (e.g., "calms21_npy", "boris_csv")
-            Must match a registered converter's src_format
-        progress : callable, optional
-            Called as ``progress(done, total)`` with the raw files handled so far.
-        cancel_check : callable, optional
-            Called before each raw file. It stops the conversion by raising.
-        tracks_run_id : str, optional
-            The tracks variant that a converter of second-based events places its
-            labels on, reading each entry's clock from it. The labels variant
-            names it, so labels on the resampled tracks are another variant than
-            labels on the converted ones. Unset uses the variant the entries the
-            labels name resolve to, ``None`` in the identity when the dataset has
-            no tracks, and refuses entries that resolve to different variants.
-            An entry with no tracks in the variant is not converted: it is a
-            failed entry of the outcome. A direct conversion writes it once its
-            tracks exist. A pipeline resubmit runs the step only when some raw
-            file has no entry with a kept label file, and a run that happens
-            then converts every lost entry.
-        on_failure : callable, optional
-            Called as ``on_failure(entry_key, error)`` for each entry that is not
-            converted for want of tracks, from inside the handler of the error.
-        **kwargs : additional keyword arguments
-            Passed to converter (e.g., group_from, fps, etc.)
+        Args:
+            kind: Type of labels to convert (e.g., "behavior", "id_tags")
+            overwrite: Whether to overwrite existing label files. Without it, a file is
+                kept when the index holds its row and the row names the source file
+                the entry is converted from now, with the checksum the raw index
+                records for it. A file whose source changed, or that has no row, is
+                converted again. A source with no checksum on either side cannot be
+                compared: its file is kept, and the call prints how many were.
+            params: Configuration parameters passed to converter
+            source_format: Source format identifier (e.g., "calms21_npy", "boris_csv")
+                Must match a registered converter's src_format
+            progress: Called as ``progress(done, total)`` with the raw files handled so
+                far.
+            cancel_check: Called before each raw file. It stops the conversion by
+                raising.
+            tracks_run_id: The tracks variant that a converter of second-based events
+                places its labels on, reading each entry's clock from it. The labels
+                variant names it, so labels on the resampled tracks are another variant
+                than labels on the converted ones. Unset uses the variant the entries
+                the labels name resolve to, ``None`` in the identity when the dataset
+                has no tracks, and refuses entries that resolve to different variants.
+                An entry with no tracks in the variant is not converted: it is a failed
+                entry of the outcome. A direct conversion writes it once its tracks
+                exist. A pipeline resubmit runs the step only when some raw file has no
+                entry with a kept label file, and a run that happens then converts every
+                lost entry.
+            on_failure: Called as ``on_failure(entry_key, error)`` for each entry that
+                is not converted for want of tracks, from inside the handler of the
+                error.
+            **kwargs: Passed to converter (e.g., group_from, fps, etc.)
 
-        Returns
-        -------
-        LabelConversionOutcome
+        Returns:
             The variant written into, and how many label files were written,
             converted again after their source changed, and kept.
 
-        Raises
-        ------
-        ValueError
-            If no converter is registered for (source_format, kind), the
-            converter params do not build, no labels_raw row of the format is
-            selected, two raw files convert to one entry, or, for a converter
-            that refuses shared entry keys, two converted entries share an entry
-            key.
-        TracksPlacementRefused
-            If a converter of second-based events has no one tracks variant to
-            place its labels on.
-        FileNotFoundError
-            If labels_raw/index.csv is missing
+        Raises:
+            ValueError: If no converter is registered for (source_format, kind), the
+                converter params do not build, no labels_raw row of the format is
+                selected, two raw files convert to one entry, or, for a converter
+                that refuses shared entry keys, two converted entries share an entry
+                key.
+            TracksPlacementRefused: If a converter of second-based events has no one
+                tracks variant to place its labels on.
+            FileNotFoundError: If labels_raw/index.csv is missing
 
-        Examples
-        --------
-        Convert CalMS21 labels:
-        >>> dataset.convert_all_labels(
-        ...     kind="behavior",
-        ...     source_format="calms21_npy",
-        ...     group_from="filename"
-        ... )
+        Examples:
+            Convert CalMS21 labels:
+            >>> dataset.convert_all_labels(
+            ...     kind="behavior",
+            ...     source_format="calms21_npy",
+            ...     group_from="filename"
+            ... )
 
-        Convert Boris labels (once implemented):
-        >>> dataset.convert_all_labels(
-        ...     kind="behavior",
-        ...     source_format="boris_csv",
-        ...     fps=30.0
-        ... )
+            Convert Boris labels (once implemented):
+            >>> dataset.convert_all_labels(
+            ...     kind="behavior",
+            ...     source_format="boris_csv",
+            ...     fps=30.0
+            ... )
         """
         params = params or {}
         kind = str(kind or "").lower()
@@ -13117,77 +13060,67 @@ class Dataset:
         structures that don't fit the standard converter pattern. The Dataset
         handles all index.csv bookkeeping while you provide the conversion logic.
 
-        Parameters
-        ----------
-        converter_fn : callable
-            A function that performs the actual label conversion. Must have signature:
+        Args:
+            converter_fn: A function that performs the actual label conversion. Must
+                have signature:
 
-                converter_fn(dataset, labels_root, existing_pairs, overwrite, **kwargs)
-                    -> list[dict]
+                    converter_fn(dataset, labels_root, existing_pairs, overwrite,
+                    **kwargs) -> list[dict]
 
-            Where:
-            - dataset: This Dataset instance (for accessing paths, metadata, etc.)
-            - labels_root: Path to output directory (e.g., dataset/labels/behavior/)
-            - existing_pairs: set of (group, sequence) tuples already converted
-            - overwrite: bool, whether to overwrite existing files
-            - **kwargs: Any additional arguments passed to convert_labels_custom
+                Where:
+                - dataset: This Dataset instance (for accessing paths, metadata, etc.)
+                - labels_root: Path to output directory (e.g., dataset/labels/behavior/)
+                - existing_pairs: set of (group, sequence) tuples already converted
+                - overwrite: bool, whether to overwrite existing files
+                - **kwargs: Any additional arguments passed to convert_labels_custom
 
-            Returns:
-            - list[dict]: Index rows for each converted sequence. Each dict should have:
-                - 'kind': str, label kind (e.g., "behavior")
-                - 'label_format': str, format name (e.g., "individual_pair_v1")
-                - 'group': str, group name
-                - 'sequence': str, sequence name
-                - 'group_safe': str, filesystem-safe group name
-                - 'sequence_safe': str, filesystem-safe sequence name
-                - 'abs_path': str, absolute path to output NPZ file
-                - 'n_frames': int, number of unique frames with labels
-                - 'n_events': int, total number of label events
-                - 'label_ids': str, the label IDs as a JSON list or comma-separated
-                  (e.g., "[0, 1, 2]" or "0,1,2")
-                - 'label_names': str, the label names as a JSON list or
-                  comma-separated (e.g., '["none", "troph", "other"]'). Write a name
-                  that holds a comma as a JSON list.
-                - (optional) additional metadata columns
+                Returns:
+                - list[dict]: Index rows for each converted sequence. Each dict should
+                  have:
+                    - 'kind': str, label kind (e.g., "behavior")
+                    - 'label_format': str, format name (e.g., "individual_pair_v1")
+                    - 'group': str, group name
+                    - 'sequence': str, sequence name
+                    - 'group_safe': str, filesystem-safe group name
+                    - 'sequence_safe': str, filesystem-safe sequence name
+                    - 'abs_path': str, absolute path to output NPZ file
+                    - 'n_frames': int, number of unique frames with labels
+                    - 'n_events': int, total number of label events
+                    - 'label_ids': str, the label IDs as a JSON list or comma-separated
+                      (e.g., "[0, 1, 2]" or "0,1,2")
+                    - 'label_names': str, the label names as a JSON list or
+                      comma-separated (e.g., '["none", "troph", "other"]'). Write a name
+                      that holds a comma as a JSON list.
+                    - (optional) additional metadata columns
+            kind: Type of labels being converted (e.g., "behavior", "id_tags")
+            label_format: Format name for metadata. Should match what's saved in NPZ
+                files.
+            overwrite: Whether to overwrite existing label files
+            **kwargs: Additional arguments passed to converter_fn
 
-        kind : str, default="behavior"
-            Type of labels being converted (e.g., "behavior", "id_tags")
-
-        label_format : str, default="individual_pair_v1"
-            Format name for metadata. Should match what's saved in NPZ files.
-
-        overwrite : bool, default=False
-            Whether to overwrite existing label files
-
-        **kwargs
-            Additional arguments passed to converter_fn
-
-        Returns
-        -------
-        int
+        Returns:
             Number of sequences converted
 
-        Examples
-        --------
-        >>> def my_converter(dataset, labels_root, existing_pairs, overwrite, **kwargs):
-        ...     '''Custom converter for my unique dataset.'''
-        ...     boris_path = kwargs['boris_path']
-        ...     metadata_path = kwargs['metadata_path']
-        ...     fps = kwargs.get('fps', 50.0)
-        ...
-        ...     # ... your conversion logic here ...
-        ...     # Save NPZ files to labels_root
-        ...     # Return list of index row dicts
-        ...
-        ...     return index_rows
-        >>>
-        >>> n_converted = dataset.convert_labels_custom(
-        ...     converter_fn=my_converter,
-        ...     kind="behavior",
-        ...     boris_path=Path("/path/to/boris.tsv"),
-        ...     metadata_path=Path("/path/to/metadata.json"),
-        ...     fps=50.0,
-        ... )
+        Examples:
+            >>> def my_converter(dataset, labels_root, existing_pairs, overwrite, **kwargs):
+            ...     '''Custom converter for my unique dataset.'''
+            ...     boris_path = kwargs['boris_path']
+            ...     metadata_path = kwargs['metadata_path']
+            ...     fps = kwargs.get('fps', 50.0)
+            ...
+            ...     # ... your conversion logic here ...
+            ...     # Save NPZ files to labels_root
+            ...     # Return list of index row dicts
+            ...
+            ...     return index_rows
+            >>>
+            >>> n_converted = dataset.convert_labels_custom(
+            ...     converter_fn=my_converter,
+            ...     kind="behavior",
+            ...     boris_path=Path("/path/to/boris.tsv"),
+            ...     metadata_path=Path("/path/to/metadata.json"),
+            ...     fps=50.0,
+            ... )
 
         NPZ File Format (individual_pair_v1)
         ------------------------------------
@@ -13210,10 +13143,9 @@ class Dataset:
         - 'fps': float, frames per second
         - (optional) additional metadata
 
-        See Also
-        --------
-        convert_all_labels : For standard converters registered in label_library
-        load_labels : Load converted labels
+        See Also:
+            convert_all_labels: For standard converters registered in label_library
+            load_labels: Load converted labels
         """
         kind = str(kind or "behavior").lower()
 
@@ -13385,54 +13317,42 @@ class Dataset:
             Per-ID multiple fields. CSV columns: group, sequence, id, field1, field2...
             Creates one field per column specified in `field_columns`.
 
-        Parameters
-        ----------
-        csv_path : str or Path
-            Path to input CSV file
-        csv_type : str
-            One of "focal", "category", "multi"
-        all_ids : list, optional
-            List of all valid IDs. Required for csv_type="focal" to populate non-focal IDs.
-            For other types, auto-detected from CSV if not provided.
-        overwrite : bool
-            Whether to overwrite existing id_tags files
-        focal_id_column : str
-            Column name for focal ID (csv_type="focal")
-        id_column : str
-            Column name for individual ID (csv_type="category" or "multi")
-        category_column : str
-            Column name for category value (csv_type="category")
-        field_columns : list[str], optional
-            List of column names to use as fields (csv_type="multi")
+        Args:
+            csv_path: Path to input CSV file
+            csv_type: One of "focal", "category", "multi"
+            all_ids: List of all valid IDs. Required for csv_type="focal" to populate
+                non-focal IDs. For other types, auto-detected from CSV if not provided.
+            overwrite: Whether to overwrite existing id_tags files
+            focal_id_column: Column name for focal ID (csv_type="focal")
+            id_column: Column name for individual ID (csv_type="category" or "multi")
+            category_column: Column name for category value (csv_type="category")
+            field_columns: List of column names to use as fields (csv_type="multi")
 
-        Returns
-        -------
-        list[Path]
+        Returns:
             Paths to created npz files
 
-        Examples
-        --------
-        # Focal labels (one focal individual per sequence)
-        >>> dataset.convert_id_tags_from_csv(
-        ...     csv_path="focal_ids.csv",
-        ...     csv_type="focal",
-        ...     all_ids=list(range(8)),
-        ...     overwrite=True,
-        ... )
+        Examples:
+            # Focal labels (one focal individual per sequence)
+            >>> dataset.convert_id_tags_from_csv(
+            ...     csv_path="focal_ids.csv",
+            ...     csv_type="focal",
+            ...     all_ids=list(range(8)),
+            ...     overwrite=True,
+            ... )
 
-        # Category labels (e.g., strain per individual)
-        >>> dataset.convert_id_tags_from_csv(
-        ...     csv_path="strain_labels.csv",
-        ...     csv_type="category",
-        ...     category_column="strain",
-        ... )
+            # Category labels (e.g., strain per individual)
+            >>> dataset.convert_id_tags_from_csv(
+            ...     csv_path="strain_labels.csv",
+            ...     csv_type="category",
+            ...     category_column="strain",
+            ... )
 
-        # Multiple fields per individual
-        >>> dataset.convert_id_tags_from_csv(
-        ...     csv_path="individual_metadata.csv",
-        ...     csv_type="multi",
-        ...     field_columns=["strain", "treatment", "sex"],
-        ... )
+            # Multiple fields per individual
+            >>> dataset.convert_id_tags_from_csv(
+            ...     csv_path="individual_metadata.csv",
+            ...     csv_type="multi",
+            ...     field_columns=["strain", "treatment", "sex"],
+            ... )
         """
         csv_path = user_path(csv_path)
         if not csv_path.exists():
@@ -13766,33 +13686,22 @@ class Dataset:
         """
         Get all label events for a specific individual.
 
-        Parameters
-        ----------
-        group : str
-            Group name
-        sequence : str
-            Sequence name
-        individual_id : int
-            Individual ID to filter by
-        kind : str
-            Label kind (default "behavior")
-        frame_range : tuple[int, int], optional
-            (start_frame, end_frame) to filter events
+        Args:
+            group: Group name
+            sequence: Sequence name
+            individual_id: Individual ID to filter by
+            kind: Label kind (default "behavior")
+            frame_range: (start_frame, end_frame) to filter events
 
-        Returns
-        -------
-        dict
+        Returns:
             Dictionary with keys:
             - frames: np.ndarray of frame indices
             - labels: np.ndarray of behavior IDs
             - individual_ids: np.ndarray of shape (n_events, 2)
 
-        Raises
-        ------
-        SegmentsOnlyLabels
-            The file is ``segments_v1``.
-        MultiLabelRefused
-            The file is ``multi_label_v1``.
+        Raises:
+            SegmentsOnlyLabels: The file is ``segments_v1``.
+            MultiLabelRefused: The file is ``multi_label_v1``.
         """
         path, data = self._label_file(group, sequence, kind, None)
         label_format = str(data.get("label_format", ""))
@@ -13840,33 +13749,22 @@ class Dataset:
         """
         Get all labels at a specific frame.
 
-        Parameters
-        ----------
-        group : str
-            Group name
-        sequence : str
-            Sequence name
-        frame : int
-            Frame index
-        kind : str
-            Label kind (default "behavior")
-        individual_id : int, optional
-            Filter by individual ID if provided
+        Args:
+            group: Group name
+            sequence: Sequence name
+            frame: Frame index
+            kind: Label kind (default "behavior")
+            individual_id: Filter by individual ID if provided
 
-        Returns
-        -------
-        dict
+        Returns:
             Dictionary with keys:
             - frames: np.ndarray of frame indices (should all equal frame)
             - labels: np.ndarray of behavior IDs
             - individual_ids: np.ndarray or None
 
-        Raises
-        ------
-        SegmentsOnlyLabels
-            The file is ``segments_v1``.
-        MultiLabelRefused
-            The file is ``multi_label_v1``.
+        Raises:
+            SegmentsOnlyLabels: The file is ``segments_v1``.
+            MultiLabelRefused: The file is ``multi_label_v1``.
         """
         path, data = self._label_file(group, sequence, kind, None)
         label_format = str(data.get("label_format", ""))

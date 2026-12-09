@@ -96,9 +96,9 @@ def _extract_patch(
 ) -> np.ndarray:
     """Extract a grayscale patch centered at (cx, cy), with border padding.
 
-    Returns
-    -------
-    ndarray, shape (patch_size, patch_size), dtype float32 in [0, 1]
+    Returns:
+        The patch, a float32 array of shape (patch_size, patch_size) with values in
+        [0, 1].
     """
     h, w = image.shape[:2]
     half = patch_size // 2
@@ -162,42 +162,28 @@ def convert_coco_localizer(
                 patches.npy
                 labels.npy
 
-    Parameters
-    ----------
-    coco_json_path : path
-        Path to COCO JSON file (e.g. CVAT COCO Keypoints 1.0 export).
-    images_dir : path
-        Directory containing the source images.
-    output_dir : path
-        Root directory for the output patch dataset.
-    category_names : list of str, optional
-        Which COCO categories to include.  ``None`` = all categories.
-    thresholds : dict, optional
-        Per-class detection thresholds (by name).  Stored in the manifest
-        for later use in inference.
-    point_source : str
-        ``"keypoint"`` — extract from COCO keypoints (1-node skeleton).
-        ``"bbox_center"`` — compute center of annotation bounding box.
-    patch_size : int
-        Size of extracted patches (square, in pixels).
-    neg_ratio : float
-        Number of negative patches per positive patch.
-    min_negative_dist : float
-        Minimum pixel distance from any annotation for negative samples.
-    split : (train, valid, test) floats
-        Fraction of *images* per split.  Must sum to ~1.0.
-    seed : int
-        Random seed for reproducible splits and sampling.
-    split_by : ``"image"`` or ``"group"``
-        When ``"group"``, all images sharing the same group key (e.g.
-        frames from the same video) are kept together in one split.
-    group_key : callable, optional
-        Function ``filename -> group_name``.  Only used when
-        ``split_by="group"``.  Defaults to splitting on ``__frame``.
+    Args:
+        coco_json_path: Path to COCO JSON file (e.g. CVAT COCO Keypoints 1.0 export).
+        images_dir: Directory containing the source images.
+        output_dir: Root directory for the output patch dataset.
+        category_names: Which COCO categories to include.  ``None`` = all categories.
+        thresholds: Per-class detection thresholds (by name).  Stored in the manifest
+            for later use in inference.
+        point_source: ``"keypoint"`` — extract from COCO keypoints (1-node skeleton).
+            ``"bbox_center"`` — compute center of annotation bounding box.
+        patch_size: Size of extracted patches (square, in pixels).
+        neg_ratio: Number of negative patches per positive patch.
+        min_negative_dist: Minimum pixel distance from any annotation for negative
+            samples.
+        split: Fraction of *images* per split.  Must sum to ~1.0.
+        seed: Random seed for reproducible splits and sampling.
+        split_by: ``"image"`` or ``"group"``. When ``"group"``, all images sharing the
+            same group key (e.g. frames from the same video) are kept together in one
+            split.
+        group_key: Function ``filename -> group_name``.  Only used when
+            ``split_by="group"``.  Defaults to splitting on ``__frame``.
 
-    Returns
-    -------
-    LocalizerSchema
+    Returns:
         Schema with class names and optional thresholds.
     """
     coco_json_path = Path(coco_json_path)

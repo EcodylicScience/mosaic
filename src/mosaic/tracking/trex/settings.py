@@ -12,22 +12,16 @@ def generate_settings_file(
 ) -> Path:
     """Write a T-Rex .settings file from a dictionary.
 
-    Parameters
-    ----------
-    settings : dict
-        Parameter name -> value pairs.  Values are serialized as follows:
+    Args:
+        settings: Parameter name -> value pairs.  Values are serialized as follows:
 
-        - ``bool``  -> ``true`` / ``false``
-        - ``list``/``tuple`` -> ``[v0, v1, ...]``
-        - ``str``   -> ``"value"`` (quoted)
-        - numbers   -> bare literal
+            - ``bool``  -> ``true`` / ``false``
+            - ``list``/``tuple`` -> ``[v0, v1, ...]``
+            - ``str``   -> ``"value"`` (quoted)
+            - numbers   -> bare literal
+        output_path: Destination file.  Parent directories are created automatically.
 
-    output_path : path
-        Destination file.  Parent directories are created automatically.
-
-    Returns
-    -------
-    Path
+    Returns:
         The written file path.
     """
     output_path = Path(output_path)

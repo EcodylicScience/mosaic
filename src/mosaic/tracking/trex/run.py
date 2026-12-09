@@ -264,73 +264,58 @@ def run_trex_convert(
     Runs T-Rex in headless mode (``-nowindow -auto_quit``) to convert a
     video file, applying the specified detection model and parameters.
 
-    Parameters
-    ----------
-    video_path : path or sequence of paths
-        Input video file (e.g. ``.mp4``, ``.avi``), or **several** of them. T-Rex
-        takes its ``source`` as a ``PathArray`` and sums the frame counts of
-        every file it names into one length, so a sequence of clips converts into
-        a *single* ``.pv`` with one continuous frame index: identities never
-        break at a clip boundary, and ``analysis_range`` addresses the joined
-        timeline rather than any one file.
+    Args:
+        video_path: Input video file (e.g. ``.mp4``, ``.avi``), or **several** of them.
+            T-Rex takes its ``source`` as a ``PathArray`` and sums the frame counts of
+            every file it names into one length, so a sequence of clips converts into a
+            *single* ``.pv`` with one continuous frame index: identities never break at
+            a clip boundary, and ``analysis_range`` addresses the joined timeline rather
+            than any one file.
 
-        Two properties of that join are the caller's to manage, because T-Rex
-        will not. It refuses clips of differing resolution, but it takes the
-        frame rate from the **first file alone** without checking the others --
-        so a session whose clips were recorded at different rates converts into a
-        ``.pv`` that labels all of them with the first clip's rate. Every
-        per-second quantity T-Rex then reports, and its own ``time`` array, is
-        wrong for the rest. See
-        :func:`mosaic.core.media.timeline.concatenated_timeline` for the
-        reconstruction, and
-        :func:`mosaic.core.pipeline.placement.retime_joined_frame` for what
-        mosaic does with it.
-    output_dir : path
-        Directory for output files (``.pv``, ``.settings``, background).
-    params : TrexParams
-        The run's parameters. Every field the ``convert`` phase declares is read
-        from here, along with the phase's inactivity and runtime bounds; the
-        fields the ``track`` phase declares are ignored.
-        :class:`~mosaic.tracking.trex.params.TrexParams` describes each one.
-    detect_model_path : path, optional
-        The detection weights file to hand T-Rex. A **resolved path**, not the
-        reference ``params.detect_model`` holds: identity records what a model
-        *is* and the executor needs where it is, and the two are different
-        values. Unset sends no model.
-    output_name : str, optional
-        Stem for the ``.pv`` T-Rex writes, passed as its ``filename`` setting.
-        Left unset, T-Rex names the output itself -- after the single source's
-        stem, or, for several sources sharing a parent, **after that parent
-        directory**. So a joined conversion without this lands somewhere the
-        caller did not choose and may not find. Not a T-Rex *setting* in mosaic's
-        sense: it is a path, and paths never enter a run identifier.
-    env : ToolEnv
-        Where T-Rex is launched from -- conda environment, binary, ``DISPLAY``.
-        Defaults to :data:`TREX_ENV`, which reads the machine's
-        ``MOSAIC_TREX_*`` variables. Placement never enters a run identifier.
-    cancel_check : callable, optional
-        Polled while T-Rex runs; if it fires, T-Rex's whole process group is
-        killed and ``ProcessCancelled`` propagates.
-    on_output : callable, optional
-        Called with each line T-Rex prints to standard output, for a caller
-        parsing progress out of them.
-    on_activity : callable, optional
-        Called with each line on either stream, for a caller refreshing an
-        in-flight claim: what proves the tool alive is that it spoke at all.
+            Two properties of that join are the caller's to manage, because T-Rex
+            will not. It refuses clips of differing resolution, but it takes the
+            frame rate from the **first file alone** without checking the others --
+            so a session whose clips were recorded at different rates converts into a
+            ``.pv`` that labels all of them with the first clip's rate. Every
+            per-second quantity T-Rex then reports, and its own ``time`` array, is
+            wrong for the rest. See
+            :func:`mosaic.core.media.timeline.concatenated_timeline` for the
+            reconstruction, and
+            :func:`mosaic.core.pipeline.placement.retime_joined_frame` for what
+            mosaic does with it.
+        output_dir: Directory for output files (``.pv``, ``.settings``, background).
+        params: The run's parameters. Every field the ``convert`` phase declares is read
+            from here, along with the phase's inactivity and runtime bounds; the
+            fields the ``track`` phase declares are ignored.
+            :class:`~mosaic.tracking.trex.params.TrexParams` describes each one.
+        detect_model_path: The detection weights file to hand T-Rex. A **resolved
+            path**, not the reference ``params.detect_model`` holds: identity records
+            what a model *is* and the executor needs where it is, and the two are
+            different values. Unset sends no model.
+        output_name: Stem for the ``.pv`` T-Rex writes, passed as its ``filename``
+            setting. Left unset, T-Rex names the output itself -- after the single
+            source's stem, or, for several sources sharing a parent, **after that parent
+            directory**. So a joined conversion without this lands somewhere the caller
+            did not choose and may not find. Not a T-Rex *setting* in mosaic's sense: it
+            is a path, and paths never enter a run identifier.
+        env: Where T-Rex is launched from -- conda environment, binary, ``DISPLAY``.
+            Defaults to :data:`TREX_ENV`, which reads the machine's
+            ``MOSAIC_TREX_*`` variables. Placement never enters a run identifier.
+        cancel_check: Polled while T-Rex runs; if it fires, T-Rex's whole process group
+            is killed and ``ProcessCancelled`` propagates.
+        on_output: Called with each line T-Rex prints to standard output, for a caller
+            parsing progress out of them.
+        on_activity: Called with each line on either stream, for a caller refreshing an
+            in-flight claim: what proves the tool alive is that it spoke at all.
 
-    Returns
-    -------
-    TRexConvertResult
+    Returns:
         Paths to the generated ``.pv``, ``.settings``, and background files.
 
-    Raises
-    ------
-    TRexNotFoundError
-        If the ``trex`` binary is not on ``$PATH``.
-    TRexError
-        If T-Rex exits with a non-zero return code.
-    FileNotFoundError
-        If the expected ``.pv`` output file is not found after conversion.
+    Raises:
+        TRexNotFoundError: If the ``trex`` binary is not on ``$PATH``.
+        TRexError: If T-Rex exits with a non-zero return code.
+        FileNotFoundError: If the expected ``.pv`` output file is not found after
+            conversion.
     """
     sources = _as_sources(video_path)
     output_dir = Path(output_dir)
@@ -486,50 +471,39 @@ def run_trex_track(
     Runs T-Rex in headless mode to perform tracking and (optionally)
     visual-identification training.
 
-    Parameters
-    ----------
-    pv_path : path
-        Converted T-Rex ``.pv`` file.
-    output_dir : path
-        Directory for output NPZ and results files.
-    params : TrexParams
-        The run's parameters. Every field the ``track`` phase declares is read
-        from here, along with the phase's inactivity and runtime bounds; the
-        fields the ``convert`` phase declares are ignored.
-        :class:`~mosaic.tracking.trex.params.TrexParams` describes each one.
-    vi_model_path : path, optional
-        The identity weights file to hand T-Rex. A **resolved path**, not the
-        reference ``params.visual_identification_model_path`` holds, for the
-        reason :func:`run_trex_convert` gives for its detection model. Unset
-        sends no model.
-    settings_path : path, optional
-        The conversion's ``.settings`` file, passed to T-Rex as ``-s``.
+    Args:
+        pv_path: Converted T-Rex ``.pv`` file.
+        output_dir: Directory for output NPZ and results files.
+        params: The run's parameters. Every field the ``track`` phase declares is read
+            from here, along with the phase's inactivity and runtime bounds; the
+            fields the ``convert`` phase declares are ignored.
+            :class:`~mosaic.tracking.trex.params.TrexParams` describes each one.
+        vi_model_path: The identity weights file to hand T-Rex. A **resolved path**, not
+            the reference ``params.visual_identification_model_path`` holds, for the
+            reason :func:`run_trex_convert` gives for its detection model. Unset sends
+            no model.
+        settings_path: The conversion's ``.settings`` file, passed to T-Rex as ``-s``.
 
-        **Naming it is what carries the detection parameters into tracking.**
-        Re-opening a ``.pv`` from the command line always takes T-Rex's
-        restricted read-back path, which recovers only ``meta_encoding``,
-        ``meta_source_path``, ``meta_video_size``, ``meta_real_width``,
-        ``frame_rate``, ``cm_per_pixel`` and ``detect_type`` from the file
-        itself; everything else comes from compiled defaults, from the defaults
-        that ``detect_type`` implies, and from this file. T-Rex looks for one
-        implicitly at ``<output_dir>/<pv stem>.settings`` and **not** beside the
-        ``.pv``, so once a conversion is shared the implicit lookup finds
-        nothing and says nothing. Passed as an absolute path it is honoured
-        verbatim, and a named-but-missing file is an error rather than silence.
-    env, cancel_check, on_output, on_activity
-        As :func:`run_trex_convert` takes them.
+            **Naming it is what carries the detection parameters into tracking.**
+            Re-opening a ``.pv`` from the command line always takes T-Rex's
+            restricted read-back path, which recovers only ``meta_encoding``,
+            ``meta_source_path``, ``meta_video_size``, ``meta_real_width``,
+            ``frame_rate``, ``cm_per_pixel`` and ``detect_type`` from the file
+            itself; everything else comes from compiled defaults, from the defaults
+            that ``detect_type`` implies, and from this file. T-Rex looks for one
+            implicitly at ``<output_dir>/<pv stem>.settings`` and **not** beside the
+            ``.pv``, so once a conversion is shared the implicit lookup finds
+            nothing and says nothing. Passed as an absolute path it is honoured
+            verbatim, and a named-but-missing file is an error rather than silence.
+        env, cancel_check, on_output, on_activity: As :func:`run_trex_convert` takes
+            them.
 
-    Returns
-    -------
-    TRexTrackResult
+    Returns:
         Paths to per-individual NPZ files and the results file.
 
-    Raises
-    ------
-    TRexNotFoundError
-        If the ``trex`` binary is not on ``$PATH``.
-    TRexError
-        If T-Rex exits with a non-zero return code.
+    Raises:
+        TRexNotFoundError: If the ``trex`` binary is not on ``$PATH``.
+        TRexError: If T-Rex exits with a non-zero return code.
     """
     pv_path = Path(pv_path)
     output_dir = Path(output_dir)
@@ -652,26 +626,17 @@ def run_trex_batch(
     plain loop for a notebook; :func:`mosaic.tracking.trex.run_trex` is the
     tracked, resumable, dataset-addressed form.
 
-    Parameters
-    ----------
-    video_paths : sequence of paths
-        Input video files to process.
-    output_dir : path
-        Root output directory.
-    params : TrexParams
-        The parameters both phases read, applied to every video.
-    detect_model_path : path, optional
-        Resolved detection weights, as :func:`run_trex_convert` takes them.
-    vi_model_path : path, optional
-        Resolved identity weights, as :func:`run_trex_track` takes them.
-    parallel_workers : int
-        Number of parallel workers (default 1 = sequential).
-    env : ToolEnv
-        Where T-Rex is launched from, as :func:`run_trex_convert` takes it.
+    Args:
+        video_paths: Input video files to process.
+        output_dir: Root output directory.
+        params: The parameters both phases read, applied to every video.
+        detect_model_path: Resolved detection weights, as :func:`run_trex_convert` takes
+            them.
+        vi_model_path: Resolved identity weights, as :func:`run_trex_track` takes them.
+        parallel_workers: Number of parallel workers (default 1 = sequential).
+        env: Where T-Rex is launched from, as :func:`run_trex_convert` takes it.
 
-    Returns
-    -------
-    list of TRexTrackResult
+    Returns:
         One result per video, in the same order as *video_paths*.
     """
     output_dir = Path(output_dir)

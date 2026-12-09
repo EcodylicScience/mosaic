@@ -141,54 +141,39 @@ def render_stream(
     """
     Return an iterable that yields (frame_index, frame_bgr_with_overlay).
 
-    Parameters
-    ----------
-    video_paths : list[Path], Path, or str
-        Path(s) to the video file(s). For multi-video sequences, pass an
-        ordered list of Paths. A single Path/str is also accepted.
-    facts : sequence of MediaFacts, optional
-        Stored media facts parallel to *video_paths*; gated against the fixed
-        ``"analysis"`` target rather than injected verbatim. When ``None`` each
-        path is probed and gated instead.
-    overlay_data : dict
-        Output from prepare_overlay()
-    start : int
-        Starting frame, on the tracks frame axis. A frame before the
-        sequence's first starts the stream at the sequence's first frame.
-    end : int, optional
-        Ending frame (inclusive), on the tracks frame axis. If None, streams
-        to the end of the video.
-    downscale : float
-        Downscale factor (1.0 = no scaling, 0.5 = half size)
-    show_individual_bboxes : bool
-        If False, skip drawing per-id bounding boxes while keeping pose points/labels.
-    pair_box_feature : str, optional
-        Pair-label feature to inspect when drawing union boxes.
-    pair_box_behaviors : iterable, optional
-        Behavior values that should trigger pair-level boxes.
-    hide_individual_bboxes_for_pair : bool
-        If True, do not draw per-id boxes for ids participating in selected pair boxes.
-    draw_options : dict, optional
-        Optional frame-drawing options. Allowed keys: "show_labels",
-        "point_radius", "bbox_thickness", "font_scale".
-    first_frame : int
-        The sequence's first frame on its recording's frame axis
-        (``ResolvedMedia.first_frame``). The media contains the sequence's frames
-        from there, and the stream yields each frame on the tracks axis.
-    windows : sequence of StoreWindow or None, optional
-        The chunks of each store that the sequence reads, parallel to
-        *video_paths* (``ResolvedMedia.windows``). ``None`` reads every file
-        whole.
+    Args:
+        video_paths: Path(s) to the video file(s). For multi-video sequences, pass an
+            ordered list of Paths. A single Path/str is also accepted.
+        facts: Stored media facts parallel to *video_paths*; gated against the fixed
+            ``"analysis"`` target rather than injected verbatim. When ``None`` each
+            path is probed and gated instead.
+        overlay_data: Output from prepare_overlay()
+        start: Starting frame, on the tracks frame axis. A frame before the
+            sequence's first starts the stream at the sequence's first frame.
+        end: Ending frame (inclusive), on the tracks frame axis. If None, streams
+            to the end of the video.
+        downscale: Downscale factor (1.0 = no scaling, 0.5 = half size)
+        show_individual_bboxes: If False, skip drawing per-id bounding boxes while
+            keeping pose points/labels.
+        pair_box_feature: Pair-label feature to inspect when drawing union boxes.
+        pair_box_behaviors: Behavior values that should trigger pair-level boxes.
+        hide_individual_bboxes_for_pair: If True, do not draw per-id boxes for ids
+            participating in selected pair boxes.
+        draw_options: Optional frame-drawing options. Allowed keys: "show_labels",
+            "point_radius", "bbox_thickness", "font_scale".
+        first_frame: The sequence's first frame on its recording's frame axis
+            (``ResolvedMedia.first_frame``). The media contains the sequence's frames
+            from there, and the stream yields each frame on the tracks axis.
+        windows: The chunks of each store that the sequence reads, parallel to
+            *video_paths* (``ResolvedMedia.windows``). ``None`` reads every file
+            whole.
 
-    Returns
-    -------
-    _FrameStream
+    Returns:
         Iterator yielding (frame_index, frame_bgr) tuples
 
-    Raises
-    ------
-    FrameOutsideSequenceError
-        If the sequence's media contains none of the frames *start* to *end*.
+    Raises:
+        FrameOutsideSequenceError: If the sequence's media contains none of the frames
+            *start* to *end*.
     """
     from mosaic.core.media.video_io import MultiVideoReader
 

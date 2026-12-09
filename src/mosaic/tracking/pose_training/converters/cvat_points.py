@@ -54,13 +54,13 @@ def _parse_cvat_xml(
 ) -> tuple[list[dict], list[str]]:
     """Parse CVAT XML and return per-image annotation records.
 
-    Returns
-    -------
-    images : list[dict]
-        Each dict has keys: ``name``, ``width``, ``height``, ``annotations``.
-        Each annotation is ``(x, y, class_name)``.
-    class_names_seen : list[str]
-        Ordered unique class names encountered (insertion order).
+    Returns:
+        A tuple ``(images, class_names_seen)``:
+
+        - ``images``: A list of dicts with keys ``name``, ``width``, ``height`` and
+          ``annotations``. Each annotation is ``(x, y, class_name)``.
+        - ``class_names_seen``: Ordered unique class names encountered (insertion
+          order).
     """
     tree = ET.parse(xml_path)
     root = tree.getroot()
@@ -126,43 +126,29 @@ def convert_cvat_points(
 ) -> KeypointSchema:
     """Convert CVAT XML point annotations to YOLO pose labels.
 
-    Parameters
-    ----------
-    cvat_xml_path : path
-        Path to the CVAT for Images 1.1 XML export file.
-    images_dir : path
-        Directory containing the source images.  Filenames must match
-        the ``name`` attribute in the XML ``<image>`` elements.
-    output_dir : path
-        Root directory for the YOLO dataset output.
-    class_attribute : str or None
-        Name of the ``<attribute>`` element on each ``<points>`` that
-        holds the class name (e.g. ``"class"``).  Set to ``None`` if
-        there is no class attribute (all annotations get class 0).
-    class_names : sequence of str, optional
-        Explicit ordered list of class names.  Determines the mapping
-        from class name to YOLO class ID (index in list).  If ``None``,
-        class names are auto-detected from the XML in insertion order.
-    keypoint_name : str
-        Name for the single keypoint (used in the returned schema).
-    bbox_size : int
-        Side length in pixels for the bounding box centred on each point.
-    split : (train, valid, test) floats
-        Fraction of *annotated* images per split.
-    symlink_images : bool
-        If True, create symlinks to source images; if False, copy them.
-    seed : int
-        Random seed for train/valid/test assignment.
-    split_by : ``"image"`` or ``"group"``
-        When ``"group"``, all images sharing the same group key (e.g.
-        frames from the same video) are kept together in one split.
-    group_key : callable, optional
-        Function ``filename -> group_name``.  Only used when
-        ``split_by="group"``.  Defaults to splitting on ``__frame``.
+    Args:
+        cvat_xml_path: Path to the CVAT for Images 1.1 XML export file.
+        images_dir: Directory containing the source images.  Filenames must match
+            the ``name`` attribute in the XML ``<image>`` elements.
+        output_dir: Root directory for the YOLO dataset output.
+        class_attribute: Name of the ``<attribute>`` element on each ``<points>`` that
+            holds the class name (e.g. ``"class"``).  Set to ``None`` if
+            there is no class attribute (all annotations get class 0).
+        class_names: Explicit ordered list of class names.  Determines the mapping
+            from class name to YOLO class ID (index in list).  If ``None``,
+            class names are auto-detected from the XML in insertion order.
+        keypoint_name: Name for the single keypoint (used in the returned schema).
+        bbox_size: Side length in pixels for the bounding box centred on each point.
+        split: Fraction of *annotated* images per split.
+        symlink_images: If True, create symlinks to source images; if False, copy them.
+        seed: Random seed for train/valid/test assignment.
+        split_by: ``"image"`` or ``"group"``. When ``"group"``, all images sharing the
+            same group key (e.g. frames from the same video) are kept together in one
+            split.
+        group_key: Function ``filename -> group_name``.  Only used when
+            ``split_by="group"``.  Defaults to splitting on ``__frame``.
 
-    Returns
-    -------
-    KeypointSchema
+    Returns:
         Keypoint schema with a single keypoint and no skeleton.
     """
     cvat_xml_path = Path(cvat_xml_path)
@@ -295,10 +281,9 @@ def _write_images(
 ) -> tuple[int, int, dict[str, int]]:
     """Write label files and link/copy images for each usable image.
 
-    Parameters
-    ----------
-    line_fn : callable(img_rec, x, y, class_name, name_to_id) -> str | None
-        Produces a label line for one annotation, or None to skip it.
+    Args:
+        line_fn: Callable ``(img_rec, x, y, class_name, name_to_id) -> str | None`` that
+            produces a label line for one annotation, or None to skip it.
     """
     for subset in ("train", "valid", "test"):
         (output_dir / subset / "images").mkdir(parents=True, exist_ok=True)
@@ -368,39 +353,26 @@ def convert_cvat_points_polo(
 
     Label format per line: ``<class_id> <radius> <x_rel> <y_rel>``
 
-    Parameters
-    ----------
-    cvat_xml_path : path
-        Path to the CVAT for Images 1.1 XML export file.
-    images_dir : path
-        Directory containing the source images.
-    output_dir : path
-        Root directory for the POLO dataset output.
-    radii : dict
-        Mapping from **class name** to detection radius in pixels.
-        Every class must have a radius entry.
-    class_attribute : str or None
-        Name of the ``<attribute>`` on each ``<points>`` that holds the
-        class name.  ``None`` = single-class (all get class 0).
-    class_names : sequence of str, optional
-        Explicit ordered class names (index = class ID).  If ``None``,
-        auto-detected from the XML.
-    split : (train, valid, test) floats
-        Fraction of annotated images per split.
-    symlink_images : bool
-        If True, create symlinks to source images; if False, copy them.
-    seed : int
-        Random seed for split assignment.
-    split_by : ``"image"`` or ``"group"``
-        When ``"group"``, all images sharing the same group key (e.g.
-        frames from the same video) are kept together in one split.
-    group_key : callable, optional
-        Function ``filename -> group_name``.  Only used when
-        ``split_by="group"``.  Defaults to splitting on ``__frame``.
+    Args:
+        cvat_xml_path: Path to the CVAT for Images 1.1 XML export file.
+        images_dir: Directory containing the source images.
+        output_dir: Root directory for the POLO dataset output.
+        radii: Mapping from **class name** to detection radius in pixels.
+            Every class must have a radius entry.
+        class_attribute: Name of the ``<attribute>`` on each ``<points>`` that holds the
+            class name.  ``None`` = single-class (all get class 0).
+        class_names: Explicit ordered class names (index = class ID).  If ``None``,
+            auto-detected from the XML.
+        split: Fraction of annotated images per split.
+        symlink_images: If True, create symlinks to source images; if False, copy them.
+        seed: Random seed for split assignment.
+        split_by: ``"image"`` or ``"group"``. When ``"group"``, all images sharing the
+            same group key (e.g. frames from the same video) are kept together in one
+            split.
+        group_key: Function ``filename -> group_name``.  Only used when
+            ``split_by="group"``.  Defaults to splitting on ``__frame``.
 
-    Returns
-    -------
-    PointDetectionSchema
+    Returns:
         Schema with class names and per-class radii.
     """
     cvat_xml_path = Path(cvat_xml_path)

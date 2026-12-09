@@ -178,23 +178,17 @@ def keypoints_to_bbox_isotropic(
     zero when the keypoints are colinear — which is exactly the degenerate
     case for midline-only keypoint schemas with an axis-aligned subject.
 
-    Parameters
-    ----------
-    kps_xy : ndarray, shape (N, 2)
-        Keypoint pixel coordinates. NaN/inf entries are treated as invalid.
-    img_w, img_h : int
-        Image dimensions used for clipping and normalization.
-    pad_frac_of_body : float
-        Pad in pixels as a fraction of the animal's body length.
-    min_pad_px : float
-        Floor for the absolute pad, for degenerate / overlapping keypoints.
-    head_idx, tail_idx : int or None
-        If given and both are valid, body length is ``‖head − tail‖``; else
-        the diagonal of the tight keypoint bbox is used.
+    Args:
+        kps_xy: Keypoint pixel coordinates, shape (N, 2). NaN/inf entries are treated as
+            invalid.
+        img_w, img_h: Image dimensions used for clipping and normalization.
+        pad_frac_of_body: Pad in pixels as a fraction of the animal's body length.
+        min_pad_px: Floor for the absolute pad, for degenerate / overlapping keypoints.
+        head_idx, tail_idx: If given and both are valid, body length is
+            ``‖head − tail‖``; else the diagonal of the tight keypoint bbox is used.
 
-    Returns
-    -------
-    (cx, cy, w, h) : tuple of float in [0, 1].
+    Returns:
+        The box as ``(cx, cy, w, h)``, floats in [0, 1].
     """
     valid = np.isfinite(kps_xy).all(axis=1)
     if not valid.any():
@@ -315,24 +309,18 @@ def keypoints_to_bbox(
       with configurable length/side pads, then take its AABB. Requires
       ``head_idx`` and ``tail_idx``. See :func:`keypoints_to_bbox_oriented`.
 
-    Parameters
-    ----------
-    kps_xy : ndarray, shape (N, 2)
-        Keypoint (x, y) pixel coordinates. NaN/inf entries are ignored.
-    img_w, img_h : int
-        Image dimensions for normalization.
-    margin : float
-        Fractional margin used only when ``method='tight'``.
-    method : {'tight', 'isotropic', 'oriented'}
-        Bbox-derivation strategy.
-    head_idx, tail_idx : int or None
-        Keypoint indices of the head and tail. Required for ``'oriented'``;
-        optional (but recommended) for ``'isotropic'`` to compute body length.
-    pad_frac_of_body, min_pad_px : float
-        Parameters for ``'isotropic'`` (also used as fallback for
-        ``'oriented'`` when head/tail are missing).
-    length_pad_frac, side_pad_frac : float
-        Parameters for ``'oriented'``.
+    Args:
+        kps_xy: Keypoint (x, y) pixel coordinates, shape (N, 2). NaN/inf entries are
+            ignored.
+        img_w, img_h: Image dimensions for normalization.
+        margin: Fractional margin used only when ``method='tight'``.
+        method: Bbox-derivation strategy.
+        head_idx, tail_idx: Keypoint indices of the head and tail. Required for
+            ``'oriented'``; optional (but recommended) for ``'isotropic'`` to compute
+            body length.
+        pad_frac_of_body, min_pad_px: Parameters for ``'isotropic'`` (also used as
+            fallback for ``'oriented'`` when head/tail are missing).
+        length_pad_frac, side_pad_frac: Parameters for ``'oriented'``.
     """
     if method == "tight":
         valid = np.isfinite(kps_xy).all(axis=1)

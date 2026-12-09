@@ -250,20 +250,13 @@ def create_video_writer(
 ) -> cv2.VideoWriter:
     """Create a VideoWriter with standard settings.
 
-    Parameters
-    ----------
-    path : Path or str
-        Output file path
-    fps : float
-        Frames per second
-    frame_size : tuple of (width, height)
-        Frame dimensions
-    fourcc : str
-        Four-character codec code (default "mp4v")
+    Args:
+        path: Output file path
+        fps: Frames per second
+        frame_size: Frame dimensions
+        fourcc: Four-character codec code (default "mp4v")
 
-    Returns
-    -------
-    cv2.VideoWriter
+    Returns:
         Opened video writer. Caller is responsible for calling .release()
     """
     path = Path(path)
@@ -367,20 +360,13 @@ def safe_crop_with_padding(
 ) -> np.ndarray:
     """Extract a crop centered at (cx, cy), padding if out of bounds.
 
-    Parameters
-    ----------
-    image : np.ndarray
-        Source image (H, W, C) or (H, W)
-    center : tuple of (cx, cy)
-        Center point in pixel coordinates
-    crop_size : tuple of (width, height)
-        Size of output crop
-    pad_value : int
-        Padding color (0=black, 255=white)
+    Args:
+        image: Source image (H, W, C) or (H, W)
+        center: Center point in pixel coordinates
+        crop_size: Size of output crop
+        pad_value: Padding color (0=black, 255=white)
 
-    Returns
-    -------
-    np.ndarray
+    Returns:
         Cropped image of size (height, width, C) or (height, width)
     """
     cx, cy = int(center[0]), int(center[1])
@@ -423,16 +409,11 @@ def compute_heading_angle(
 ) -> float:
     """Compute heading angle from anatomical landmarks (neck -> tail direction).
 
-    Parameters
-    ----------
-    neck_xy : tuple of (x, y)
-        Neck/head position
-    tail_xy : tuple of (x, y)
-        Tail position
+    Args:
+        neck_xy: Neck/head position
+        tail_xy: Tail position
 
-    Returns
-    -------
-    float
+    Returns:
         Heading angle in radians. 0 = facing right (+x), pi/2 = facing down (+y)
         The heading points FROM tail TO neck (i.e., where the animal is facing).
     """
@@ -444,14 +425,10 @@ def compute_heading_angle(
 def infer_angle_degrees(angle_series: pd.Series) -> bool:
     """Infer whether angle values are in degrees or radians.
 
-    Parameters
-    ----------
-    angle_series : pd.Series
-        Series of angle values
+    Args:
+        angle_series: Series of angle values
 
-    Returns
-    -------
-    bool
+    Returns:
         True if angles appear to be in degrees, False if radians
     """
     # Filter to finite values

@@ -199,24 +199,16 @@ def show_pipeline_tree(
     tree parent; any additional parents are noted inline with
     "← name1, name2". Callback steps are shown in [brackets].
 
-    Parameters
-    ----------
-    pipe : Pipeline
-    highlight : str | list[str], optional
-        Step name(s) to mark with ★.
-    stop_at : str, optional
-        Show only this focal step and its transitive ancestors. Sibling
-        branches and downstream steps are hidden.
-    include_stop : bool
-        If False, also drop the focal step itself (show ancestors only).
-    show_extras : bool
-        Show additional parents inline as "← p1, p2".
-    show_feature_class : bool
-        Append "(FeatureClass)" after the step name.
-    root_label : str
-        Label for the implicit root above all top-level steps.
-    return_string : bool
-        Return the rendered text instead of printing it.
+    Args:
+        pipe: The pipeline to print.
+        highlight: Step name(s) to mark with ★.
+        stop_at: Show only this focal step and its transitive ancestors. Sibling
+            branches and downstream steps are hidden.
+        include_stop: If False, also drop the focal step itself (show ancestors only).
+        show_extras: Show additional parents inline as "← p1, p2".
+        show_feature_class: Append "(FeatureClass)" after the step name.
+        root_label: Label for the implicit root above all top-level steps.
+        return_string: Return the rendered text instead of printing it.
     """
     highlights = set(
         [highlight]
@@ -313,39 +305,31 @@ def show_pipeline_diagram(
     tree depth. The result saves cleanly to vector PDF for embedding in
     Keynote / PowerPoint.
 
-    Parameters
-    ----------
-    pipe : Pipeline
-    highlight : str | list[str], optional
-        Step name(s) to emphasize (bold + soft yellow background).
-    stop_at : str, optional
-        Show only this focal step and its transitive ancestors. Sibling
-        branches and downstream steps are hidden.
-    include_stop : bool
-        If False, also drop the focal step itself (show ancestors only).
-    category_map : dict, optional
-        ``{step_name: category}`` overrides class-based detection.
-    category_colors : dict, optional
-        ``{category: '#hex'}`` extends or overrides the default palette.
-    title : str, optional
-        Figure title (left-aligned).
-    save_path : str | Path, optional
-        Save the figure to this path. ``.pdf`` for vector graphics
-        suitable for slides; ``.png`` also works.
-    figsize : tuple, optional
-        ``(width, height)`` in inches. Auto-sized if omitted.
-    row_height, indent_unit, width : float
-        Layout knobs. Bump ``width`` if step names + class + inputs overflow.
-    show_feature_class : bool
-        Append ``(FeatureClass)`` in muted small italic after each name.
-    show_inputs : {"off", "extras", "all"}
-        Append ``← p1, p2`` in muted small text after each name.
-        - ``"off"``    : no inputs shown (default)
-        - ``"extras"`` : parents beyond the first (primary parent is
-          implicit from indentation; matches :func:`show_pipeline_tree`)
-        - ``"all"``    : every parent
-    return_fig : bool
-        Return ``(fig, ax)`` instead of calling ``plt.show()``.
+    Args:
+        pipe: The pipeline to draw.
+        highlight: Step name(s) to emphasize (bold + soft yellow background).
+        stop_at: Show only this focal step and its transitive ancestors. Sibling
+            branches and downstream steps are hidden.
+        include_stop: If False, also drop the focal step itself (show ancestors only).
+        category_map: ``{step_name: category}`` overrides class-based detection.
+        category_colors: ``{category: '#hex'}`` extends or overrides the default
+            palette.
+        title: Figure title (left-aligned).
+        save_path: Save the figure to this path. ``.pdf`` for vector graphics
+            suitable for slides; ``.png`` also works.
+        figsize: ``(width, height)`` in inches. Auto-sized if omitted.
+        row_height, indent_unit, width: Layout knobs. Bump ``width`` if step names +
+            class + inputs overflow.
+        show_feature_class: Append ``(FeatureClass)`` in muted small italic after each
+            name.
+        show_inputs: One of ``"off"``, ``"extras"`` and ``"all"``. Append
+            ``← p1, p2`` in muted small text after each name.
+
+            - ``"off"``    : no inputs shown (default)
+            - ``"extras"`` : parents beyond the first (primary parent is
+              implicit from indentation; matches :func:`show_pipeline_tree`)
+            - ``"all"``    : every parent
+        return_fig: Return ``(fig, ax)`` instead of calling ``plt.show()``.
     """
     import matplotlib.pyplot as plt
 

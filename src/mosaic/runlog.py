@@ -943,12 +943,9 @@ class JsonlRunLog:
     interval of silence. Writes from it and from the job go through one lock, and
     nothing is written after a terminal event or after :meth:`close`.
 
-    Parameters
-    ----------
-    path : Path
-        The ``<execution_id>.jsonl`` file to append to (created if absent).
-    execution_id : str
-        The attempt this log belongs to (also the file stem).
+    Args:
+        path: The ``<execution_id>.jsonl`` file to append to (created if absent).
+        execution_id: The attempt this log belongs to (also the file stem).
     """
 
     def __init__(self, path: Path, execution_id: str) -> None:

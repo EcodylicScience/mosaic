@@ -79,50 +79,36 @@ def compute_cluster_label_agreement(
     Rows labeled ``-1`` (unlabeled) are dropped and counted, so a frame nobody
     annotated is never scored as a class.
 
-    Parameters
-    ----------
-    ds : Dataset
-        Bound dataset instance.
-    cluster_feature : str
-        Feature storage name under features/ (e.g.
-        "global-ward__from__global-tsne__from__social+ego@v1").
-    cluster_run_id : str, optional
-        Specific run_id to use. If None, the most recent finished run is selected.
-    label_kind : str
-        Folder under labels/ (defaults to "behavior").
-    cluster_column : str
-        Column name inside the feature parquet holding cluster IDs (default "cluster").
-    sequences : Sequence[str], optional
-        Optional subset of sequences to analyze. Accepts raw names or already-safe
-        names, and keeps those sequences in every group. ``scope`` narrows by group
-        and entry as well.
-    max_frames : int, optional
-        If provided, subsample the scored rows to this many, after the perspective
-        filter and the unlabeled drop.
-    rng_seed : int, optional
-        Seed passed to numpy.random.default_rng for subsampling.
-    include_per_sequence : bool
-        If True, returns per-sequence metrics (with confusion matrices stripped).
-    frame_source_feature : str, optional
-        Deprecated and ignored. The run's own ``frame`` column aligns its rows; a
-        run without one is refused by ``load_values``.
-    perspective : int or "each", optional
-        For a pair run, which ``perspective`` to score: ``0`` scores the rows
-        focal on the lower id of each pair (the resident in CalMS21), and
-        ``"each"`` scores every perspective separately into
-        ``metrics_by_perspective``. ``None`` pools both, which counts each pair
-        twice.
-    scope : Scope, optional
-        The entries to read. ``None`` reads every entry of the run.
-    labels_run_id : str, optional
-        The labels variant, when the kind has more than one.
-    tracks_run_id : str, optional
-        The tracks variant, when an entry has more than one. Unset, the one the
-        clustering run read is used.
+    Args:
+        ds: Bound dataset instance.
+        cluster_feature: Feature storage name under features/ (e.g.
+            "global-ward__from__global-tsne__from__social+ego@v1").
+        cluster_run_id: Specific run_id to use. If None, the most recent finished run is
+            selected.
+        label_kind: Folder under labels/ (defaults to "behavior").
+        cluster_column: Column name inside the feature parquet holding cluster IDs
+            (default "cluster").
+        sequences: Optional subset of sequences to analyze. Accepts raw names or
+            already-safe names, and keeps those sequences in every group. ``scope``
+            narrows by group and entry as well.
+        max_frames: If provided, subsample the scored rows to this many, after the
+            perspective filter and the unlabeled drop.
+        rng_seed: Seed passed to numpy.random.default_rng for subsampling.
+        include_per_sequence: If True, returns per-sequence metrics (with confusion
+            matrices stripped).
+        frame_source_feature: Deprecated and ignored. The run's own ``frame`` column
+            aligns its rows; a run without one is refused by ``load_values``.
+        perspective: For a pair run, which ``perspective`` to score: ``0`` scores the
+            rows focal on the lower id of each pair (the resident in CalMS21), and
+            ``"each"`` scores every perspective separately into
+            ``metrics_by_perspective``. ``None`` pools both, which counts each pair
+            twice.
+        scope: The entries to read. ``None`` reads every entry of the run.
+        labels_run_id: The labels variant, when the kind has more than one.
+        tracks_run_id: The tracks variant, when an entry has more than one. Unset, the
+            one the clustering run read is used.
 
-    Returns
-    -------
-    dict
+    Returns:
         ``metrics`` (see :func:`~mosaic.core.evaluation.cluster_label_scores`),
         ``n_sequences``, ``n_frames_total`` (scored rows before subsampling),
         ``n_frames_used``, ``sampled``, ``n_unlabeled_dropped``,

@@ -3,13 +3,12 @@
 Wraps ``dataset.run_feature()`` with a declarative graph of named steps.
 Caching is automatic: same params + inputs → same run_id → skip.
 
-Example
--------
->>> pipe = Pipeline(default_run_kwargs={"filter_start_time": 10.0})
->>> pipe.add(FeatureStep("smooth", TrajectorySmooth, {"window": 5}))
->>> pipe.add(FeatureStep("speed", SpeedAngvel, {}, ["smooth"]))
->>> pipe.status(dataset)   # show cached / stale / pending
->>> pipe.run(dataset)      # execute, skipping cached steps
+Example:
+    >>> pipe = Pipeline(default_run_kwargs={"filter_start_time": 10.0})
+    >>> pipe.add(FeatureStep("smooth", TrajectorySmooth, {"window": 5}))
+    >>> pipe.add(FeatureStep("speed", SpeedAngvel, {}, ["smooth"]))
+    >>> pipe.status(dataset)   # show cached / stale / pending
+    >>> pipe.run(dataset)      # execute, skipping cached steps
 """
 
 from __future__ import annotations
@@ -61,22 +60,16 @@ if TYPE_CHECKING:
 class FeatureStep:
     """One node in the pipeline graph.
 
-    Parameters
-    ----------
-    name : str
-        Unique identifier for this step (used in ``input_names`` of
-        downstream steps).
-    feature_cls : type
-        Feature class to instantiate.  Must follow the Feature protocol.
-    params : dict | None
-        Parameter overrides passed to the feature constructor.
-    input_names : list[str]
-        Names of upstream FeatureSteps whose ``Result`` objects are wired
-        into this feature's ``Inputs``.  Empty means the feature reads
-        directly from tracks.
-    run_kwargs : dict
-        Extra keyword arguments forwarded to ``dataset.run_feature()``
-        (e.g. ``parallel_workers``, ``filter_start_time``).
+    Args:
+        name: Unique identifier for this step (used in ``input_names`` of
+            downstream steps).
+        feature_cls: Feature class to instantiate.  Must follow the Feature protocol.
+        params: Parameter overrides passed to the feature constructor.
+        input_names: Names of upstream FeatureSteps whose ``Result`` objects are wired
+            into this feature's ``Inputs``.  Empty means the feature reads
+            directly from tracks.
+        run_kwargs: Extra keyword arguments forwarded to ``dataset.run_feature()``
+            (e.g. ``parallel_workers``, ``filter_start_time``).
     """
 
     name: str
@@ -90,14 +83,10 @@ class FeatureStep:
 class CallbackStep:
     """A custom function that runs between feature layers.
 
-    Parameters
-    ----------
-    name : str
-        Unique identifier for this step.
-    fn : Callable
-        Called as ``fn(dataset, results_so_far)``.
-    depends_on : list[str]
-        Upstream step names (used for staleness tracking).
+    Args:
+        name: Unique identifier for this step.
+        fn: Called as ``fn(dataset, results_so_far)``.
+        depends_on: Upstream step names (used for staleness tracking).
     """
 
     name: str
@@ -669,20 +658,15 @@ class Pipeline:
         being asked. A step whose ``run_kwargs`` hold ``refit=True`` is run and
         fitted again on every call.
 
-        Parameters
-        ----------
-        force_from : str, optional
-            Step name from which to force overwrite (and all downstream).
-        refit : iterable of str, optional
-            Names of feature steps to run and fit again under their run ids
-            rather than serve from the cache. A step that fits nothing runs
-            as it would unasked.
+        Args:
+            force_from: Step name from which to force overwrite (and all downstream).
+            refit: Names of feature steps to run and fit again under their run ids
+                rather than serve from the cache. A step that fits nothing runs
+                as it would unasked.
 
-        Raises
-        ------
-        ValueError
-            *force_from* is not a step, or a name in *refit* is not a feature
-            step.
+        Raises:
+            ValueError: *force_from* is not a step, or a name in *refit* is not a
+                feature step.
         """
         resolved = self._resolve_step_cache(dataset)
         cached_map: dict[str, dict] = {
@@ -825,22 +809,16 @@ class Pipeline:
         params/inputs) against all run_ids found on disk.  Runs that don't
         match are deleted.
 
-        Parameters
-        ----------
-        dry_run : bool
-            If True (default), only report what would be deleted.
-            If False, actually delete directories and clean index files.
+        Args:
+            dry_run: If True (default), only report what would be deleted.
+                If False, actually delete directories and clean index files.
 
-        Returns
-        -------
-        pd.DataFrame
+        Returns:
             Summary with columns ``[step, feature, run_id, status, n_files, size_mb, modified]``.
 
-        Raises
-        ------
-        DatasetLockHeld
-            A deleting run while ``reconcile --apply`` holds the dataset lock.
-            A dry run takes no lock.
+        Raises:
+            DatasetLockHeld: A deleting run while ``reconcile --apply`` holds the
+                dataset lock. A dry run takes no lock.
         """
         if dry_run:
             return self._clean(dataset, dry_run=True)

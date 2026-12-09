@@ -120,23 +120,22 @@ class EgocentricCrop:
     Field documentation is on
     :class:`~mosaic.behavior.visualization_library.egocentric_crop.EgocentricCrop.Params`.
 
-    Examples
-    --------
-    Process a single individual:
-    >>> from mosaic.core.scope import Scope
-    >>> crop = EgocentricCrop(params={"target_id": 0, "crop_size": (256, 256)})
-    >>> dataset.run_feature(crop, scope=Scope(sequences=["hex_3"]))
+    Examples:
+        Process a single individual:
+        >>> from mosaic.core.scope import Scope
+        >>> crop = EgocentricCrop(params={"target_id": 0, "crop_size": (256, 256)})
+        >>> dataset.run_feature(crop, scope=Scope(sequences=["hex_3"]))
 
-    Bee-style crop with body masking and CLAHE:
-    >>> crop = EgocentricCrop(params={
-    ...     "crop_size": (192, 192),
-    ...     "center_offset_px": 35.0,
-    ...     "body_mask": True,
-    ...     "use_clahe": True,
-    ...     "grayscale": True,
-    ...     "angle_col": "ANGLE",
-    ... })
-    >>> dataset.run_feature(crop, scope=Scope(sequences=["hex_3"]))
+        Bee-style crop with body masking and CLAHE:
+        >>> crop = EgocentricCrop(params={
+        ...     "crop_size": (192, 192),
+        ...     "center_offset_px": 35.0,
+        ...     "body_mask": True,
+        ...     "use_clahe": True,
+        ...     "grayscale": True,
+        ...     "angle_col": "ANGLE",
+        ... })
+        >>> dataset.run_feature(crop, scope=Scope(sequences=["hex_3"]))
     """
 
     category = "media"
@@ -351,14 +350,10 @@ class EgocentricCrop:
         """
         Process a single sequence's tracks to generate egocentric crop video/frames.
 
-        Parameters
-        ----------
-        df : pd.DataFrame
-            Tracks DataFrame for a single sequence
+        Args:
+            df: Tracks DataFrame for a single sequence
 
-        Returns
-        -------
-        pd.DataFrame
+        Returns:
             Metadata DataFrame with crop info per frame/id
         """
         if df is None or df.empty:
@@ -784,20 +779,17 @@ class EgocentricCrop:
         """
         Process video(s) to generate egocentric crops for a single individual.
 
-        Parameters
-        ----------
-        resolved : ResolvedMedia
-            The sequence's media, whose stored facts are injected into the
-            reader so it does not re-probe. Its ``first_frame`` is subtracted
-            from each tracks frame to find the media frame.
+        Args:
+            resolved: The sequence's media, whose stored facts are injected into the
+                reader so it does not re-probe. Its ``first_frame`` is subtracted
+                from each tracks frame to find the media frame.
 
         Returns metadata DataFrame with crop info per frame, on the tracks
         frame axis.
 
-        Raises
-        ------
-        FrameOutsideSequenceError
-            If a tracks frame is outside the sequence's media.
+        Raises:
+            FrameOutsideSequenceError: If a tracks frame is outside the sequence's
+                media.
         """
         from mosaic.core.media.video_io import MultiVideoReader
 

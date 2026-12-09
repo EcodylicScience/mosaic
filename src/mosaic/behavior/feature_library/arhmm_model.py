@@ -69,23 +69,15 @@ class ARHMM:
     *sticky* prior that encourages self-transitions (controlled by
     ``sticky_weight``).
 
-    Parameters
-    ----------
-    n_states : int
-        Maximum number of hidden states.
-    n_lags : int
-        AR order (number of lagged frames used as regressors).
-    sticky_weight : float
-        Extra pseudo-count added to the diagonal of the transition matrix
-        during M-step updates.  Larger values → states persist longer.
-    n_iter : int
-        Maximum EM iterations per restart.
-    tol : float
-        Convergence threshold on relative change in log-likelihood.
-    n_restarts : int
-        Number of random restarts; the best (highest LL) is kept.
-    random_state : int | None
-        Seed for reproducibility.
+    Args:
+        n_states: Maximum number of hidden states.
+        n_lags: AR order (number of lagged frames used as regressors).
+        sticky_weight: Extra pseudo-count added to the diagonal of the transition matrix
+            during M-step updates.  Larger values → states persist longer.
+        n_iter: Maximum EM iterations per restart.
+        tol: Convergence threshold on relative change in log-likelihood.
+        n_restarts: Number of random restarts; the best (highest LL) is kept.
+        random_state: Seed for reproducibility.
     """
 
     n_states: int = 50
@@ -118,16 +110,12 @@ class ARHMM:
     ) -> ARHMM:
         """Fit the AR-HMM via EM on *sequences*.
 
-        Parameters
-        ----------
-        sequences : list of ndarray, each shape (T_i, D)
-            Feature matrices for each sequence.
-        on_iteration : callable, optional
-            Called with a :class:`FitIteration` after each E-step.
+        Args:
+            sequences: Feature matrices for each sequence, each of shape (T_i, D).
+            on_iteration: Called with a :class:`FitIteration` after each E-step.
 
-        Returns
-        -------
-        self
+        Returns:
+            The fitted model, ``self``.
         """
         if not sequences:
             msg = "No sequences provided for fitting."
@@ -216,16 +204,13 @@ class ARHMM:
     def predict(self, X: np.ndarray) -> np.ndarray:
         """Viterbi decoding → per-frame state labels.
 
-        Parameters
-        ----------
-        X : ndarray, shape (T, D)
+        Args:
+            X: Feature matrix to decode, shape (T, D).
 
-        Returns
-        -------
-        labels : ndarray of int32, shape (T,)
-            State assignments.  The first ``n_lags`` frames are assigned
-            the same state as frame ``n_lags`` (the earliest decodable
-            frame).
+        Returns:
+            State assignments, an int32 array of shape (T,).  The first ``n_lags``
+            frames are assigned the same state as frame ``n_lags`` (the earliest
+            decodable frame).
         """
         self._check_fitted()
         assert self.A_ is not None  # for type-checker

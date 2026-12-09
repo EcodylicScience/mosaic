@@ -61,14 +61,10 @@ class _FaissKNNIndex:
     - ``query(query, k)`` finds nearest neighbors of new points (used by ``prepare_partial``)
     - ``.k`` attribute is read by ``PerplexityBasedNN``
 
-    Parameters
-    ----------
-    data : np.ndarray, shape (n, d)
-        Training data points.
-    k : int
-        Number of nearest neighbors.
-    use_gpu : bool
-        If True, use a FAISS GPU index (requires faiss-gpu).
+    Args:
+        data: Training data points, shape (n, d).
+        k: Number of nearest neighbors.
+        use_gpu: If True, use a FAISS GPU index (requires faiss-gpu).
     """
 
     VALID_METRICS = ["euclidean"]

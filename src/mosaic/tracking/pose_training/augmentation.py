@@ -88,29 +88,26 @@ def resolve_augmentation(
 ) -> dict[str, Any] | None:
     """Resolve an augmentation specification to an ultralytics-compatible dict.
 
-    Parameters
-    ----------
-    augmentation : str, dict, or None
-        - ``str``: preset name (``"none"``, ``"light"``, ``"medium"``, ``"heavy"``).
-        - ``dict``: if it contains a ``"preset"`` key, start from that preset
-          and override with the remaining keys; otherwise pass through as-is.
-        - ``None``: return ``None`` (use ultralytics defaults).
+    Args:
+        augmentation: A preset name, a dict or ``None``:
 
-    Returns
-    -------
-    dict or None
+            - ``str``: preset name (``"none"``, ``"light"``, ``"medium"``, ``"heavy"``).
+            - ``dict``: if it contains a ``"preset"`` key, start from that preset
+              and override with the remaining keys; otherwise pass through as-is.
+            - ``None``: return ``None`` (use ultralytics defaults).
+
+    Returns:
         Augmentation kwargs to unpack into ``YOLO.train()``, or ``None``.
 
-    Examples
-    --------
-    >>> resolve_augmentation("light")
-    {'degrees': 5.0, 'translate': 0.1, ...}
+    Examples:
+        >>> resolve_augmentation("light")
+        {'degrees': 5.0, 'translate': 0.1, ...}
 
-    >>> resolve_augmentation({"preset": "light", "flipud": 0.5})
-    {'degrees': 5.0, ..., 'flipud': 0.5}
+        >>> resolve_augmentation({"preset": "light", "flipud": 0.5})
+        {'degrees': 5.0, ..., 'flipud': 0.5}
 
-    >>> resolve_augmentation({"degrees": 10, "scale": 0.3})
-    {'degrees': 10, 'scale': 0.3}
+        >>> resolve_augmentation({"degrees": 10, "scale": 0.3})
+        {'degrees': 10, 'scale': 0.3}
     """
     if augmentation is None:
         return None
@@ -209,18 +206,16 @@ def resolve_localizer_augment(
 ) -> LocalizerAugmentConfig | None:
     """Resolve a localizer augment parameter to a config object.
 
-    Parameters
-    ----------
-    augment : bool, str, or LocalizerAugmentConfig
-        - ``True``: maps to ``"light"`` preset (backwards compatible —
-          closest to the original flip+rotate behaviour).
-        - ``False``: no augmentation.
-        - ``str``: preset name (``"none"``, ``"light"``, ``"medium"``, ``"heavy"``).
-        - ``LocalizerAugmentConfig``: used directly.
+    Args:
+        augment: A bool, a preset name or a ``LocalizerAugmentConfig``:
 
-    Returns
-    -------
-    LocalizerAugmentConfig or None
+            - ``True``: maps to ``"light"`` preset (backwards compatible —
+              closest to the original flip+rotate behaviour).
+            - ``False``: no augmentation.
+            - ``str``: preset name (``"none"``, ``"light"``, ``"medium"``, ``"heavy"``).
+            - ``LocalizerAugmentConfig``: used directly.
+
+    Returns:
         ``None`` when augmentation is disabled.
     """
     if isinstance(augment, LocalizerAugmentConfig):
@@ -255,18 +250,12 @@ def augment_localizer_batch(
 
     All transforms preserve center-pixel semantics (no spatial shift).
 
-    Parameters
-    ----------
-    patches : Tensor
-        Shape ``(B, 1, H, W)``, float32 in [0, 1].
-    config : LocalizerAugmentConfig
-        Which transforms to apply and their strength.
-    rng : RandomState
-        Numpy random state for reproducibility.
+    Args:
+        patches: Shape ``(B, 1, H, W)``, float32 in [0, 1].
+        config: Which transforms to apply and their strength.
+        rng: Numpy random state for reproducibility.
 
-    Returns
-    -------
-    Tensor
+    Returns:
         Augmented patches, same shape, clamped to [0, 1].
     """
     import torch

@@ -96,16 +96,12 @@ def load_from_spec(
 ) -> object:
     """Load artifact from a file path using a typed load specification.
 
-    Parameters
-    ----------
-    path
-        Resolved path to the artifact file.
-    spec
-        Typed load specification (NpzLoadSpec, ParquetLoadSpec, or JoblibLoadSpec).
+    Args:
+        path: Resolved path to the artifact file.
+        spec: Typed load specification (NpzLoadSpec, ParquetLoadSpec, or
+            JoblibLoadSpec).
 
-    Returns
-    -------
-    object
+    Returns:
         Loaded data: np.ndarray (npz), pd.DataFrame (parquet), or arbitrary object (joblib).
     """
     match spec:

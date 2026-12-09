@@ -510,31 +510,23 @@ def job_context(
     :class:`~mosaic.core.pipeline.dataset_lock.DatasetLockHeld` before it records
     anything, and a pass refuses to start beside an attempt.
 
-    Parameters
-    ----------
-    ds:
-        Dataset whose ``.mosaic/runs/`` directory records the attempt's run-log.
-    kind, target:
-        Job classification (``"feature"`` / ``"trex"`` / a tracking-op kind /
-        future payload kinds) and its subject. ``kind`` is a field in the log,
-        never part of the path -- a new payload kind needs no change here.
-    execution_id:
-        Reuse an externally minted ULID (how a Layer-2 subprocess inherits its
-        identity); otherwise a fresh one is generated.
-    track:
-        When ``False`` (or the dataset base dir is unresolvable) nothing is
-        recorded -- the "bare run leaves no trace" behaviour.
-    progress_callback, cancel_token:
-        Optional injected backends; sensible defaults are provided. When a
-        progress callback is injected, per-entry/per-epoch events go to it, and
-        per-entry events and their costs land in the log too
-        (:meth:`JobContext.entry_ended`).
-    step_id:
-        The pipeline step this attempt runs, or ``""`` outside a pipeline. A
-        refusal recorded for the attempt names it.
-    parallel:
-        How many entries the job may compute at once, read from
-        :attr:`JobContext.parallel`. ``None`` is one at a time.
+    Args:
+        ds: Dataset whose ``.mosaic/runs/`` directory records the attempt's run-log.
+        kind, target: Job classification (``"feature"`` / ``"trex"`` / a tracking-op
+            kind / future payload kinds) and its subject. ``kind`` is a field in the
+            log, never part of the path -- a new payload kind needs no change here.
+        execution_id: Reuse an externally minted ULID (how a Layer-2 subprocess inherits
+            its identity); otherwise a fresh one is generated.
+        track: When ``False`` (or the dataset base dir is unresolvable) nothing is
+            recorded -- the "bare run leaves no trace" behaviour.
+        progress_callback, cancel_token: Optional injected backends; sensible defaults
+            are provided. When a progress callback is injected, per-entry/per-epoch
+            events go to it, and per-entry events and their costs land in the log too
+            (:meth:`JobContext.entry_ended`).
+        step_id: The pipeline step this attempt runs, or ``""`` outside a pipeline. A
+            refusal recorded for the attempt names it.
+        parallel: How many entries the job may compute at once, read from
+            :attr:`JobContext.parallel`. ``None`` is one at a time.
 
     The ``started`` event records the host's boot, the pid namespace and
     :data:`~mosaic.runlog.LIVENESS_INTERVAL_SECONDS`, and a thread appends

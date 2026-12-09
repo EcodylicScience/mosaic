@@ -104,75 +104,55 @@ def play_video(
     """
     Stream a video with overlays; optionally save to disk.
 
-    Parameters
-    ----------
-    ds : Dataset
-        Loaded Dataset instance.
-    group : str
-        Group name.
-    sequence : str
-        Sequence name.
-    feature_runs : dict[str, str | None]
-        Mapping of feature/model storage names -> run_id.
-    label_kind : str, optional
-        Kind of labels to load (default "behavior").
-    color_by : str, optional
-        Feature name to color by, or "gt" for ground-truth.
-    label_maps : dict[str, dict], optional
-        Optional mapping per feature to replace numeric labels with names, e.g.
-        {"behavior-xgb-pred__from__...": {0: "attack", 1: "investigation", ...}}.
-    hide_unlabeled : bool
-        If True, skip drawing ids that lack labels (after any filtering/mapping).
-    overlay_data : dict, optional
-        Precomputed overlay from prepare_overlay(). If provided, skips rebuilding overlay
-        (useful when you want to pre-filter labels before playback).
-    start : int
-        Starting frame, on the tracks frame axis. The sequence of a continuous
-        group starts at its recording's ``first_frame``, and a start before it
-        draws from there.
-    end : int, optional
-        Ending frame (inclusive), on the tracks frame axis.
-    downscale : float
-        Downscale factor (1.0 = no scaling).
-    draw_options : dict, optional
-        Optional frame-drawing options. Allowed keys: "show_labels",
-        "point_radius", "bbox_thickness", "font_scale".
-        You can also store defaults in overlay_data["draw_options"].
-    show_individual_bboxes : bool
-        If False, skip drawing per-id bounding boxes while keeping pose points/labels.
-    pair_box_feature : str, optional
-        Pair-label feature to inspect when drawing union boxes.
-    pair_box_behaviors : iterable, optional
-        Behavior values that should trigger pair-level boxes.
-    hide_individual_bboxes_for_pair : bool
-        If True, do not draw per-id boxes for ids participating in selected pair boxes.
-    output_path : Path or str, optional
-        If provided, saves video to this path.
-    show_window : bool
-        If True, displays video in a window. Needs an OpenCV built with a GUI
-        backend (conda-forge ``py-opencv``, not the headless wheel); without one
-        the call raises ``WindowSupportError`` before it reads anything. A call
-        with ``show_window=False`` and no ``output_path`` has nothing to do and
-        raises ``ValueError`` before it reads anything.
-    window_name : str, optional
-        Name for the display window.
-    visualization_spec : dict, optional
-        Optional spec with extra render layers and playback overrides.
-    tracks_run_id : str, optional
-        Which tracks variant to draw. Required when the entry carries more than
-        one, which is exactly the case worth looking at: a dataset tracked by two
-        tools. Unset, the variant that the runs of *feature_runs* read is drawn
-        where they read exactly one. ``""`` names the unlabelled tables. Ignored
-        when *overlay_data* is supplied, since that overlay was already built
-        from a chosen variant.
-    camera : str, optional
-        Which camera of a synchronized multi-camera recording to draw. Required
-        when the sequence spans more than one; a single-camera sequence needs
-        nothing.
+    Args:
+        ds: Loaded Dataset instance.
+        group: Group name.
+        sequence: Sequence name.
+        feature_runs: Mapping of feature/model storage names -> run_id.
+        label_kind: Kind of labels to load (default "behavior").
+        color_by: Feature name to color by, or "gt" for ground-truth.
+        label_maps: Optional mapping per feature to replace numeric labels with names,
+            e.g. {"behavior-xgb-pred__from__...": {0: "attack", 1: "investigation",
+            ...}}.
+        hide_unlabeled: If True, skip drawing ids that lack labels (after any
+            filtering/mapping).
+        overlay_data: Precomputed overlay from prepare_overlay(). If provided, skips
+            rebuilding overlay (useful when you want to pre-filter labels before
+            playback).
+        start: Starting frame, on the tracks frame axis. The sequence of a continuous
+            group starts at its recording's ``first_frame``, and a start before it
+            draws from there.
+        end: Ending frame (inclusive), on the tracks frame axis.
+        downscale: Downscale factor (1.0 = no scaling).
+        draw_options: Optional frame-drawing options. Allowed keys: "show_labels",
+            "point_radius", "bbox_thickness", "font_scale".
+            You can also store defaults in overlay_data["draw_options"].
+        show_individual_bboxes: If False, skip drawing per-id bounding boxes while
+            keeping pose points/labels.
+        pair_box_feature: Pair-label feature to inspect when drawing union boxes.
+        pair_box_behaviors: Behavior values that should trigger pair-level boxes.
+        hide_individual_bboxes_for_pair: If True, do not draw per-id boxes for ids
+            participating in selected pair boxes.
+        output_path: If provided, saves video to this path.
+        show_window: If True, displays video in a window. Needs an OpenCV built with a
+            GUI backend (conda-forge ``py-opencv``, not the headless wheel); without one
+            the call raises ``WindowSupportError`` before it reads anything. A call with
+            ``show_window=False`` and no ``output_path`` has nothing to do and raises
+            ``ValueError`` before it reads anything.
+        window_name: Name for the display window.
+        visualization_spec: Optional spec with extra render layers and playback
+            overrides.
+        tracks_run_id: Which tracks variant to draw. Required when the entry carries
+            more than one, which is exactly the case worth looking at: a dataset tracked
+            by two tools. Unset, the variant that the runs of *feature_runs* read is
+            drawn where they read exactly one. ``""`` names the unlabelled tables.
+            Ignored when *overlay_data* is supplied, since that overlay was already
+            built from a chosen variant.
+        camera: Which camera of a synchronized multi-camera recording to draw. Required
+            when the sequence spans more than one; a single-camera sequence needs
+            nothing.
 
-    Returns
-    -------
-    Path or None
+    Returns:
         Path to the saved video file if output_path was provided.
 
     Keyboard Controls

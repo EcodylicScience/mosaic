@@ -29,12 +29,9 @@ import torch.nn as nn
 class LocalizerEncoder(nn.Module):
     """Fully convolutional heatmap encoder (~248 K params, default config).
 
-    Parameters
-    ----------
-    num_classes : int
-        Number of output heatmap channels (sigmoid-activated).
-    initial_channels : int
-        Base channel width (channels double at each strided layer).
+    Args:
+        num_classes: Number of output heatmap channels (sigmoid-activated).
+        initial_channels: Base channel width (channels double at each strided layer).
     """
 
     STRIDE = 8
@@ -93,15 +90,11 @@ class LocalizerEncoder(nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """Forward pass.
 
-        Parameters
-        ----------
-        x : Tensor, shape (B, 1, H, W)
-            Grayscale input in [0, 1].
+        Args:
+            x: Grayscale input in [0, 1], shape (B, 1, H, W).
 
-        Returns
-        -------
-        Tensor, shape (B, num_classes, H', W')
-            Sigmoid-activated heatmap.
+        Returns:
+            Sigmoid-activated heatmap, shape (B, num_classes, H', W').
         """
         # Downsampling
         x = self.drop0(self.relu(self.conv0(x)))
@@ -137,13 +130,11 @@ class LocalizerTrainWrapper(nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """
-        Parameters
-        ----------
-        x : Tensor, shape (B, 1, 128, 128)
+        Args:
+            x: Patches, shape (B, 1, 128, 128).
 
-        Returns
-        -------
-        Tensor, shape (B, num_classes)
+        Returns:
+            Per-class predictions, shape (B, num_classes).
         """
         heatmap = self.encoder(x)  # (B, C, 5, 5)
         return heatmap[:, :, 2, 2]  # (B, C)
@@ -157,15 +148,11 @@ def build_localizer(
 ) -> LocalizerEncoder | LocalizerTrainWrapper:
     """Factory for building a localizer model.
 
-    Parameters
-    ----------
-    num_classes : int
-        Number of output heatmap channels.
-    initial_channels : int
-        Base channel width.
-    mode : str
-        ``"inference"`` — return :class:`LocalizerEncoder`.
-        ``"train"`` — return :class:`LocalizerTrainWrapper`.
+    Args:
+        num_classes: Number of output heatmap channels.
+        initial_channels: Base channel width.
+        mode: ``"inference"`` — return :class:`LocalizerEncoder`.
+            ``"train"`` — return :class:`LocalizerTrainWrapper`.
     """
     encoder = LocalizerEncoder(num_classes, initial_channels)
     if mode == "train":
