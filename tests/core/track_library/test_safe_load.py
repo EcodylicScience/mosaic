@@ -28,13 +28,16 @@ from mosaic.core.track_library.safe_load import (
     PickledFormatNotTrustedError,
     UnsafeRawFileError,
     check_mat_v5,
+    check_hdf5_storage,
     check_npz,
     checked_hdf5_datasets,
+    declared_bytes,
     load_mat_variables,
     mat_file_variables,
     pickled_files_trusted,
     raw_array_limit_bytes,
     require_pickled_trust,
+    resolve_hdf5_soft_link,
 )
 from mosaic.core.schema import TrackSchemaError
 from tests.helpers import (
@@ -1136,3 +1139,238 @@ def test_float32_datasets_count_at_the_size_they_are_read_as(
         assert values.nbytes < read_bytes - 1
         with pytest.raises(UnsafeRawFileError, match=LIMIT_VARIABLE):
             _ = checked_hdf5_datasets(path, handle, ("first",), read_as=_FLOAT64)
+
+
+def test_a_soft_link_to_a_group_resolves_to_its_parent_and_name(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "group.h5"
+    with h5py.File(path, "w") as handle:
+        _ = handle.create_group("a/b")
+        handle["link"] = h5py.SoftLink("/a/b")
+
+    with h5py.File(path, "r") as handle:
+        parent, name = resolve_hdf5_soft_link(path, handle, "link")
+
+        assert parent.name == "/a"
+        assert name == "b"
+        assert isinstance(parent[name], h5py.Group)
+
+
+def test_a_soft_link_to_a_dataset_resolves_to_its_parent_and_name(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "dataset.h5"
+    with h5py.File(path, "w") as handle:
+        _ = handle.create_dataset("a/values", data=np.arange(4.0))
+        handle["link"] = h5py.SoftLink("/a/values")
+
+    with h5py.File(path, "r") as handle:
+        parent, name = resolve_hdf5_soft_link(path, handle, "link")
+
+        assert parent.name == "/a"
+        assert name == "values"
+        assert isinstance(parent[name], h5py.Dataset)
+
+
+def test_a_relative_soft_link_resolves_from_the_group_that_holds_it(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "relative.h5"
+    with h5py.File(path, "w") as handle:
+        _ = handle.create_dataset("a/values", data=np.arange(4.0))
+        _ = handle.create_group("a/inner")
+        handle["a/inner/link"] = h5py.SoftLink("../values")
+        handle["a/sibling"] = h5py.SoftLink("values")
+
+    with h5py.File(path, "r") as handle:
+        parent, name = resolve_hdf5_soft_link(path, handle, "a/sibling")
+        assert (parent.name, name) == ("/a", "values")
+
+        with pytest.raises(UnsafeRawFileError, match="no member"):
+            _ = resolve_hdf5_soft_link(path, handle, "a/inner/link")
+
+
+def test_a_soft_link_is_resolved_from_a_group_below_the_root(tmp_path: Path) -> None:
+    path = tmp_path / "below.h5"
+    with h5py.File(path, "w") as handle:
+        _ = handle.create_dataset("a/values", data=np.arange(4.0))
+        handle["a/link"] = h5py.SoftLink("values")
+
+    with h5py.File(path, "r") as handle:
+        group = handle["a"]
+        assert isinstance(group, h5py.Group)
+        parent, name = resolve_hdf5_soft_link(path, group, "link")
+
+        assert (parent.name, name) == ("/a", "values")
+
+
+def test_a_dangling_soft_link_is_refused(tmp_path: Path) -> None:
+    path = tmp_path / "dangling.h5"
+    with h5py.File(path, "w") as handle:
+        _ = handle.create_group("a")
+        handle["link"] = h5py.SoftLink("/a/missing")
+        handle["far"] = h5py.SoftLink("/nowhere/missing")
+
+    with h5py.File(path, "r") as handle:
+        for name in ("link", "far"):
+            with pytest.raises(UnsafeRawFileError, match="no member") as caught:
+                _ = resolve_hdf5_soft_link(path, handle, name)
+            assert caught.value.member == name
+
+
+def test_a_soft_link_to_a_soft_link_is_refused(tmp_path: Path) -> None:
+    path = tmp_path / "chain.h5"
+    with h5py.File(path, "w") as handle:
+        _ = handle.create_dataset("values", data=np.arange(4.0))
+        handle["inner"] = h5py.SoftLink("/values")
+        handle["outer"] = h5py.SoftLink("/inner")
+
+    with h5py.File(path, "r") as handle:
+        with pytest.raises(UnsafeRawFileError, match="soft link") as caught:
+            _ = resolve_hdf5_soft_link(path, handle, "outer")
+
+    assert caught.value.member == "outer"
+
+
+def test_a_soft_link_through_a_soft_link_is_refused(tmp_path: Path) -> None:
+    path = tmp_path / "through.h5"
+    with h5py.File(path, "w") as handle:
+        _ = handle.create_dataset("a/values", data=np.arange(4.0))
+        handle["alias"] = h5py.SoftLink("/a")
+        handle["link"] = h5py.SoftLink("/alias/values")
+
+    with h5py.File(path, "r") as handle:
+        with pytest.raises(UnsafeRawFileError, match="soft link"):
+            _ = resolve_hdf5_soft_link(path, handle, "link")
+
+
+def test_a_soft_link_through_an_external_link_is_refused_without_opening_it(
+    tmp_path: Path,
+) -> None:
+    other = _write_datasets(tmp_path / "other.h5", {"values": np.arange(4.0)})
+    path = tmp_path / "external.h5"
+    with h5py.File(path, "w") as handle:
+        handle["outside"] = h5py.ExternalLink(str(other), "/")
+        handle["link"] = h5py.SoftLink("/outside/values")
+
+    with h5py.File(path, "r") as handle:
+        with pytest.raises(UnsafeRawFileError, match="external link") as caught:
+            _ = resolve_hdf5_soft_link(path, handle, "link")
+
+    assert caught.value.member == "link"
+
+
+def test_a_soft_link_through_a_dataset_is_refused(tmp_path: Path) -> None:
+    path = tmp_path / "dataset_path.h5"
+    with h5py.File(path, "w") as handle:
+        _ = handle.create_dataset("values", data=np.arange(4.0))
+        handle["link"] = h5py.SoftLink("/values/inner")
+
+    with h5py.File(path, "r") as handle:
+        with pytest.raises(UnsafeRawFileError, match="is no group"):
+            _ = resolve_hdf5_soft_link(path, handle, "link")
+
+
+def test_a_soft_link_to_the_root_is_refused(tmp_path: Path) -> None:
+    path = tmp_path / "root.h5"
+    with h5py.File(path, "w") as handle:
+        handle["link"] = h5py.SoftLink("/")
+
+    with h5py.File(path, "r") as handle:
+        with pytest.raises(UnsafeRawFileError, match="root"):
+            _ = resolve_hdf5_soft_link(path, handle, "link")
+
+
+def test_a_member_that_is_not_a_soft_link_is_not_resolved(tmp_path: Path) -> None:
+    path = _write_datasets(tmp_path / "hard.h5", {"values": np.arange(4.0)})
+
+    with h5py.File(path, "r") as handle:
+        with pytest.raises(ValueError, match="not a soft link"):
+            _ = resolve_hdf5_soft_link(path, handle, "values")
+
+
+def test_declared_bytes_of_a_dataset_is_its_shape_times_its_item_size(
+    tmp_path: Path,
+) -> None:
+    path = _write_datasets(tmp_path / "plain.h5", {"values": np.zeros((5, 2))})
+
+    with h5py.File(path, "r") as handle:
+        dataset = handle["values"]
+        assert isinstance(dataset, h5py.Dataset)
+        assert declared_bytes(dataset, None) == 5 * 2 * 8
+
+
+def test_declared_bytes_of_a_chunked_dataset_counts_a_whole_chunk(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "chunked.h5"
+    with h5py.File(path, "w") as handle:
+        _ = handle.create_dataset(
+            "values", data=np.zeros(3), chunks=(1000,), maxshape=(None,)
+        )
+
+    with h5py.File(path, "r") as handle:
+        dataset = handle["values"]
+        assert isinstance(dataset, h5py.Dataset)
+        assert dataset.shape == (3,)
+        assert declared_bytes(dataset, None) == 1000 * 8
+
+
+def test_declared_bytes_counts_the_dtype_the_values_are_read_as(
+    tmp_path: Path,
+) -> None:
+    path = _write_datasets(
+        tmp_path / "narrow.h5", {"values": np.zeros(10, dtype=np.float32)}
+    )
+
+    with h5py.File(path, "r") as handle:
+        dataset = handle["values"]
+        assert isinstance(dataset, h5py.Dataset)
+        assert declared_bytes(dataset, None) == 10 * 4
+        assert declared_bytes(dataset, _FLOAT64) == 10 * 8
+        assert declared_bytes(dataset, np.dtype(np.int8)) == 10 * 4
+
+
+def test_storage_in_the_file_passes(tmp_path: Path) -> None:
+    path = _write_datasets(tmp_path / "plain.h5", {"values": np.arange(4.0)})
+
+    with h5py.File(path, "r") as handle:
+        dataset = handle["values"]
+        assert isinstance(dataset, h5py.Dataset)
+        check_hdf5_storage(path, dataset)
+
+
+def test_storage_in_another_file_is_refused(tmp_path: Path) -> None:
+    raw = tmp_path / "raw.bin"
+    raw.write_bytes(b"\0" * 32)
+    path = tmp_path / "external_storage.h5"
+    with h5py.File(path, "w") as handle:
+        _ = handle.create_dataset(
+            "values", shape=(4,), dtype="<f8", external=[(str(raw), 0, 32)]
+        )
+
+    with h5py.File(path, "r") as handle:
+        dataset = handle["values"]
+        assert isinstance(dataset, h5py.Dataset)
+        with pytest.raises(UnsafeRawFileError, match="external files") as caught:
+            check_hdf5_storage(path, dataset)
+
+    assert caught.value.member == "values"
+
+
+def test_a_virtual_dataset_is_refused_by_the_storage_check(tmp_path: Path) -> None:
+    path = tmp_path / "virtual.h5"
+    with h5py.File(path, "w") as handle:
+        _ = handle.create_dataset("source", data=np.arange(4.0))
+        layout = h5py.VirtualLayout(shape=(4,), dtype="<f8")
+        layout[:] = h5py.VirtualSource(".", "source", shape=(4,))
+        _ = handle.create_virtual_dataset("values", layout)
+
+    with h5py.File(path, "r") as handle:
+        dataset = handle["values"]
+        assert isinstance(dataset, h5py.Dataset)
+        with pytest.raises(UnsafeRawFileError, match="virtual dataset") as caught:
+            check_hdf5_storage(path, dataset)
+
+    assert caught.value.member == "values"

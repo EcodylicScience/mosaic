@@ -98,6 +98,7 @@ class VirtualLayout:
 class Group:
     id: GroupID
     name: str | None
+    file: File
     attrs: AttributeManager
     def __getitem__(self, name: str) -> _Node: ...
     def __setitem__(self, name: str, value: object) -> None: ...

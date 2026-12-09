@@ -839,12 +839,7 @@ def check_hdf5_member(
     target = group[name]
     if not isinstance(target, h5py.Dataset):
         return 0
-    if target.is_virtual:
-        reason = "is a virtual dataset, which maps data from other datasets"
-        raise UnsafeRawFileError(path, reason, member=member)
-    if target.external:
-        reason = "keeps its data in external files"
-        raise UnsafeRawFileError(path, reason, member=member)
+    check_hdf5_storage(path, target)
     try:
         dtype = target.dtype
     except TypeError as exc:
@@ -853,11 +848,108 @@ def check_hdf5_member(
     if dtype.hasobject and not (variable_strings and _is_variable_string(dtype)):
         reason = "holds variable-length, reference or object values"
         raise UnsafeRawFileError(path, reason, member=member)
-    if target.shape is None:
+    return declared_bytes(target, read_as)
+
+
+def check_hdf5_storage(path: Path, dataset: h5py.Dataset) -> None:
+    """Refuse *dataset* unless it keeps its own data in the file.
+
+    Args:
+        path: The file that *dataset* belongs to, as the refusal names it.
+        dataset: The dataset to check.
+
+    Raises:
+        UnsafeRawFileError: If the dataset is virtual, which maps data from
+            other datasets, or keeps its data in external files.
+    """
+    member = _member_name(dataset)
+    if dataset.is_virtual:
+        reason = "is a virtual dataset, which maps data from other datasets"
+        raise UnsafeRawFileError(path, reason, member=member)
+    if dataset.external:
+        reason = "keeps its data in external files"
+        raise UnsafeRawFileError(path, reason, member=member)
+
+
+def declared_bytes(dataset: h5py.Dataset, read_as: np.dtype[np.generic] | None) -> int:
+    """The bytes *dataset* declares, from its metadata alone.
+
+    HDF5 inflates a whole chunk to read any element of it, so the count uses
+    the larger of the shape and the chunk shape.
+
+    Args:
+        dataset: A dataset whose datatype has a numpy equivalent.
+        read_as: The dtype the caller converts the values to as it reads
+            them, when that differs from the stored one.
+
+    Returns:
+        The larger of the shape and the chunk shape, in items, times the
+        larger of the stored item size and that of *read_as*, and 0 for a
+        dataset without a shape.
+    """
+    if dataset.shape is None:
         return 0
     read_itemsize = 0 if read_as is None else read_as.itemsize
-    items = max(math.prod(target.shape), math.prod(target.chunks or ()))
-    return items * max(dtype.itemsize, read_itemsize, 1)
+    items = max(math.prod(dataset.shape), math.prod(dataset.chunks or ()))
+    return items * max(dataset.dtype.itemsize, read_itemsize, 1)
+
+
+def resolve_hdf5_soft_link(
+    path: Path, group: h5py.Group, name: str
+) -> tuple[h5py.Group, str]:
+    """Find the parent group and name of the member that soft link *name* names.
+
+    The target path is walked from the file's root through hard links alone,
+    so the target lies in the file. The link itself is never followed, and no
+    data is read.
+
+    Args:
+        path: The file that *group* belongs to, as the refusal names it.
+        group: The group holding the link.
+        name: The link's path relative to *group*. A relative target is
+            resolved from the group that holds the link.
+
+    Returns:
+        The group that holds the target and the target's name in it.
+
+    Raises:
+        UnsafeRawFileError: If the target's path crosses an external link or
+            another soft link, passes through a dataset, names no member, or
+            is the root group.
+        ValueError: If *name* is not a soft link.
+    """
+    import h5py
+
+    link = group.get(name, getlink=True)
+    if not isinstance(link, h5py.SoftLink):
+        message = f"{_member_name(group, name)} is not a soft link"
+        raise ValueError(message)
+    member = _member_name(group, name)
+    holder = posixpath.dirname(posixpath.join(group.name or "/", name))
+    target = (
+        link.path if link.path.startswith("/") else posixpath.join(holder, link.path)
+    )
+    parts = [part for part in target.split("/") if part not in ("", ".")]
+    if not parts:
+        reason = f"is a soft link to the root group {link.path!r}"
+        raise UnsafeRawFileError(path, reason, member=member)
+    parent: h5py.Group = group.file
+    for index, part in enumerate(parts):
+        step = parent.get(part, getlink=True)
+        if step is None:
+            reason = f"is a soft link to {link.path!r}, which has no member {part!r}"
+            raise UnsafeRawFileError(path, reason, member=member)
+        if not isinstance(step, h5py.HardLink):
+            kind = "an external" if isinstance(step, h5py.ExternalLink) else "a soft"
+            reason = f"is a soft link to {link.path!r}, which crosses {kind} link"
+            raise UnsafeRawFileError(path, reason, member=member)
+        if index < len(parts) - 1:
+            node = parent[part]
+            if not isinstance(node, h5py.Group):
+                reason = f"is a soft link to {link.path!r}, where {part!r} is no group"
+                raise UnsafeRawFileError(path, reason, member=member)
+            parent = node
+    return parent, parts[-1]
 
 
 def checked_hdf5_datasets(
