@@ -241,9 +241,10 @@ outside the file.
   `cm`, `mm`) and refuses pixels and any other unit. `unit` (`"file"`, `"m"`, `"cm"` or
   `"mm"`, default `"file"`) replaces the stated unit of every series. Values are the
   series' stored data times its `conversion` plus its `offset`. mosaic cannot check a
-  stated unit against the values: the 000951 flies record `meters` for values in
-  millimeters, so read as stated they are 1000 times too large, and `unit: "mm"`
-  corrects them.
+  stated unit against the values: the flies of
+  [DANDI dandiset 000951](https://dandiarchive.org/dandiset/000951) record `meters` for
+  values in millimeters, so read as stated they are 1000 times too large, and
+  `unit: "mm"` corrects them.
 - **Several series in a container.** A container of one `SpatialSeries` is one
   individual, whose one keypoint is the series. A container of more than one is refused
   without `series_pattern`, because the file does not say whether they are keypoints of
@@ -253,8 +254,9 @@ outside the file.
   individual in two containers.
 
 A `keypoint` group alone makes the container one individual named for the container. The
-001845 files hold their positions in one `processed_position` container of six series,
-`nose`, `head`, `neck`, `body`, `tail_base` and `tail_end`:
+files of [DANDI dandiset 001845](https://dandiarchive.org/dandiset/001845) hold their
+positions in one `processed_position` container of six series, `nose`, `head`, `neck`,
+`body`, `tail_base` and `tail_end`:
 
 ```bash
 mosaic sources add -m dataset.yaml --kind tracks \
@@ -263,9 +265,9 @@ mosaic convert-tracks -m dataset.yaml \
     --params '{"series_pattern": "(?P<keypoint>.+)"}'
 ```
 
-An `individual` group splits one container into animals. The 000951 flies record both
-animals in one container, in series named `female body position`, `female head position`,
-`male body position` and `male head position`:
+An `individual` group splits one container into animals. The flies of dandiset 000951
+record both animals in one container, in series named `female body position`,
+`female head position`, `male body position` and `male head position`:
 
 ```bash
 mosaic convert-tracks -m dataset.yaml --params '{
@@ -276,8 +278,8 @@ mosaic convert-tracks -m dataset.yaml --params '{
 That writes the female as id 0 and the male as id 1 (the individuals are numbered in
 sorted name order), each with the keypoints `body` and `head`, in centimeters.
 
-A file whose containers sit on different time axes, such as a 001845 session recorded
-in two segments, is refused, and the message names the containers.
+A file whose containers sit on different time axes, such as a session of dandiset 001845
+recorded in two segments, is refused, and the message names the containers.
 
 ## The frame rate of an imported table
 
