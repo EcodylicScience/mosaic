@@ -1,7 +1,7 @@
 """A converter loads a supplied file without unpickling it.
 
-A raw track or label file comes from an upload, so a converter that loads one
-through ``np.load(..., allow_pickle=True)``, ``pd.read_hdf``,
+A raw track, label or annotation file comes from an upload, so a converter or
+reader that loads one through ``np.load(..., allow_pickle=True)``, ``pd.read_hdf``,
 ``pd.read_pickle``, ``pd.HDFStore`` or ``pickle`` runs whatever code the file
 carries. Every such load sits in ``core/track_library/safe_load.py``, behind the
 checks that decide a file is safe to read or the trust flag that says it is not
@@ -32,6 +32,7 @@ from tests.helpers import SOURCE_ROOT
 SCANNED: Final = (
     SOURCE_ROOT / "core" / "track_library",
     SOURCE_ROOT / "behavior" / "label_library",
+    SOURCE_ROOT / "core" / "annotations" / "readers",
 )
 """The directories whose modules read supplied files."""
 

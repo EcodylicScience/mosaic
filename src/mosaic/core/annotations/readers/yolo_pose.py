@@ -37,6 +37,7 @@ from mosaic.core.annotations.model import (
     Split,
     Visibility,
 )
+from mosaic.core.annotations.readers.image_size import image_size
 from mosaic.core.annotations.yolo_layout import YOLO_IMAGE_SUFFIXES
 
 __all__ = ["read_yolo_pose"]
@@ -94,7 +95,7 @@ def read_yolo_pose(
             image_path = _find_image(images_dir, label_path.stem)
             if image_path is None:
                 continue
-            width, height = _image_size(image_path)
+            width, height = image_size(image_path)
             frames.append(
                 AnnotationFrame(
                     image_path=image_path,
@@ -123,19 +124,6 @@ def _find_image(images_dir: Path, stem: str) -> Path | None:
         if candidate.exists():
             return candidate
     return None
-
-
-def _image_size(path: Path) -> tuple[int, int]:
-    """The image's pixel size, which YOLO's normalized coordinates need.
-
-    Imported here rather than at module scope: ``core`` should not require an
-    imaging library to be installed for the rest of this package to import, and
-    only this reader needs one.
-    """
-    from PIL import Image
-
-    with Image.open(path) as image:
-        return image.width, image.height
 
 
 def _read_row(
