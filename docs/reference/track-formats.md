@@ -4,7 +4,7 @@
 # Track formats, schemas and label formats
 
 23 track converters read a tracker's output into one of
-6 registered schemas, and 7 label
+6 registered schemas, and 8 label
 converters read manual annotations and external predictions. A converter
 declares the schema it emits, in one place, and that declaration is what
 validation and the tracks index both read.
@@ -504,6 +504,7 @@ Applied by `mosaic convert-labels --kind <label_kind>`.
 | --- | --- | --- |
 | `boris_aggregated_csv` | `behavior` | Convert BORIS Aggregated Events CSV/TSV to behavior dataset format. |
 | `boris_pandas_pickle` | `behavior` | Convert BORIS Pandas DataFrame pickle to behavior dataset format. |
+| `calms21_json` | `behavior` | The same conversion, declared for the ``.json`` spelling of a CalMS21 file. |
 | `calms21_npy` | `behavior` | Convert CalMS21 npy/json behavior annotations to the behavior format. |
 | `lmt_sqlite` | `id_tags` | A Live Mouse Tracker database -> its animals as individual tags. |
 | `lmt_sqlite` | `lmt_events` | A Live Mouse Tracker database -> its events as segments on its tracks. |

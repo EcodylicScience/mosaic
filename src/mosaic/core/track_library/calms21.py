@@ -30,7 +30,12 @@ from mosaic.core.track_converter import (
     TrackConvertParams,
     register_track_converter,
 )
-from mosaic.core.track_library.helpers import load_calms21, norm_hint
+from mosaic.core.track_library.helpers import (
+    Calms21Nested,
+    load_calms21,
+    norm_hint,
+)
+from mosaic.core.track_library.safe_load import require_pickled_trust
 
 
 def _calms21_seq_to_trex_df(
@@ -115,8 +120,19 @@ def calms21_to_trex_df(
     Load a CalMS21 .npy/.json and return a concatenated T-Rex-like DataFrame.
     Optionally filter to a specific (group, sequence).
     """
-    nested = load_calms21(path)
+    return _nested_to_trex_df(load_calms21(path), path, prefer_group, prefer_sequence)
 
+
+def _nested_to_trex_df(
+    nested: Calms21Nested,
+    path: Path | str,
+    prefer_group: Optional[str],
+    prefer_sequence: Optional[str],
+) -> pd.DataFrame:
+    """The table of the sequences of *nested*, the contents of the file at *path*.
+
+    *prefer_group* and *prefer_sequence* select as in :func:`calms21_to_trex_df`.
+    """
     groups_present = set(nested.keys())
     seq_filter = None
     direct_group_match_only = True
@@ -210,13 +226,35 @@ class Calms21Converter(TrackConverter[Calms21Params]):
     carries_tracklets = True
     Params = Calms21Params
 
+    def __init__(self) -> None:
+        super().__init__()
+        self._contents: tuple[tuple[str, int, int], Calms21Nested] | None = None
+
+    def _read(self, path: Path) -> Calms21Nested:
+        """The contents of *path*, parsed once while the file is unchanged.
+
+        A conversion asks for one file to list its sequences and once per sequence.
+        The contents live on this converter, which a conversion builds per file, so
+        they are freed with it. A ``.npy`` is checked for trust on every call.
+        """
+        if path.suffix.lower() == ".npy":
+            require_pickled_trust(path, "CalMS21 .npy", "the original CalMS21 .json")
+        status = path.stat()
+        identity = (str(path.resolve()), status.st_mtime_ns, status.st_size)
+        if self._contents is not None and self._contents[0] == identity:
+            return self._contents[1]
+        self._contents = None
+        nested = load_calms21(path)
+        self._contents = (identity, nested)
+        return nested
+
     def convert(
         self, path: Path, params: Calms21Params, hints: EntryHints
     ) -> pd.DataFrame:
         prefer_group = norm_hint(hints.group)
         prefer_sequence = norm_hint(hints.sequence)
 
-        nested = load_calms21(path)
+        nested = self._read(path)
         if params.debug:
             pairs = [(g, s) for g, grp in nested.items() for s in grp.keys()]
             print(
@@ -230,21 +268,13 @@ class Calms21Converter(TrackConverter[Calms21Params]):
 
         # if explicit selection given, return only that
         if prefer_group or prefer_sequence:
-            return calms21_to_trex_df(
-                path,
-                prefer_group=prefer_group,
-                prefer_sequence=prefer_sequence,
-            )
+            return _nested_to_trex_df(nested, path, prefer_group, prefer_sequence)
 
         # else single-pair inference
         pairs = [(g, s) for g, grp in nested.items() for s in grp.keys()]
         if len(pairs) == 1:
             g, s = pairs[0]
-            return calms21_to_trex_df(
-                path,
-                prefer_group=g,
-                prefer_sequence=s,
-            )
+            return _nested_to_trex_df(nested, path, g, s)
         raise ValueError(
             f"Ambiguous CalMS21 file {path}; contains multiple sequences {pairs}. "
             f"Pass hints with group/sequence to disambiguate."
@@ -253,7 +283,7 @@ class Calms21Converter(TrackConverter[Calms21Params]):
     def enumerate_sequences(self, path: Path) -> list[tuple[str, str]]:
         # Flattened here as well as at emission, so a hint round-tripped through
         # this list matches the name ``convert`` actually writes.
-        nested = load_calms21(path)
+        nested = self._read(path)
         return [
             (str(g), calms21_entry_name(str(s)))
             for g, grp in nested.items()

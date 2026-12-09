@@ -160,7 +160,9 @@ class CalMS21BehaviorConverter(LabelConverter[CalMS21BehaviorParams]):
     The original ``.json`` always loads.
     """
 
-    src_format = "calms21_npy"  # Also handles calms21_json via load_calms21
+    # Reads a ``.json`` file too, for datasets that declared one under this name
+    # before ``calms21_json`` existed. A new source names the format of its file.
+    src_format = "calms21_npy"
     label_kind = "behavior"
     label_format = "individual_pair_v1"
     # 0.2: entry names are compound (``task1__test__m``) rather than slash paths,
@@ -273,3 +275,14 @@ class CalMS21BehaviorConverter(LabelConverter[CalMS21BehaviorParams]):
             "label_ids": list(vocabulary.keys()),
             "label_names": list(vocabulary.values()),
         }
+
+
+class CalMS21JsonBehaviorConverter(CalMS21BehaviorConverter):
+    """The same conversion, declared for the ``.json`` spelling of a CalMS21 file.
+
+    ``Calms21Converter`` and ``Calms21JsonConverter`` split the tracks of the two
+    spellings the same way: a labels variant names the format it read, so the
+    source of a ``.json`` file declares ``calms21_json`` in both registries.
+    """
+
+    src_format = "calms21_json"

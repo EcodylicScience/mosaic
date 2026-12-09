@@ -75,7 +75,8 @@ custom template) places each event on the entry's tracks, and so needs them firs
 | --- | --- |
 | `boris_aggregated_csv` | BORIS Aggregated Events export, CSV or TSV |
 | `boris_pandas_pickle` | BORIS pandas DataFrame pickle, only with `MOSAIC_TRUST_PICKLED_FILES=1` |
-| `calms21_npy` | CalMS21 `.npy` / `.json` behavior annotations; the `.npy` needs `MOSAIC_TRUST_PICKLED_FILES=1`, the `.json` does not |
+| `calms21_npy` | CalMS21 `.npy` behavior annotations, which need `MOSAIC_TRUST_PICKLED_FILES=1`. It also reads a `.json` that a dataset declared under this name before `calms21_json` existed |
+| `calms21_json` | CalMS21 `.json` behavior annotations, which load without the flag. Declare a `.json` source with this format, as the tracks source over the same files |
 | `lmt_sqlite` | [Live Mouse Tracker](../tracking/import.md#live-mouse-tracker-databases) events (kind `lmt_events`) and animals (kind `id_tags`) |
 | `sleap_slp_events` | The behavior bouts of a [SLEAP labels file](#sleap-labels-files) (`.slp`), read through `sleap-io` |
 
@@ -85,9 +86,10 @@ whole conversion and the message names it. The safe forms are the BORIS aggregat
 CSV/TSV export and the original CalMS21 `.json`, which load without the flag. See
 [files mosaic will not unpickle](../tracking/import.md#files-mosaic-will-not-unpickle).
 
-`boris_aggregated_csv`, `boris_pandas_pickle`, `calms21_npy` and `sleap_slp_events`
-produce the `behavior` label kind. `predictions_table` reads a model's or a second
-annotator's per-frame predictions into the `predictions` kind instead: see
+`boris_aggregated_csv`, `boris_pandas_pickle`, `calms21_npy`, `calms21_json` and
+`sleap_slp_events` produce the `behavior` label kind. `predictions_table` reads a
+model's or a second annotator's per-frame predictions into the `predictions` kind
+instead: see
 [score predictions made outside mosaic](classifier-score-and-evaluate.md#score-predictions-made-outside-mosaic).
 If your annotation tool is not here, the label converter registry works the same way the
 track converter registry does.

@@ -1071,6 +1071,38 @@ def converted_sleap_dataset(root: Path, frames: int = 4) -> tuple[Dataset, Path]
     return dataset, raw_file
 
 
+def _calms21_payload(
+    pairs: Mapping[str, Mapping[str, int]],
+    seed: int | None,
+    n_classes: int,
+    vocabularies: Mapping[str, Mapping[str, object]] | None,
+) -> dict[str, dict[str, dict[str, object]]]:
+    """The nested group -> sequence -> fields dict of a CalMS21 file."""
+    rng = None if seed is None else np.random.default_rng(seed)
+
+    def sequence(name: str, n: int) -> dict[str, object]:
+        if rng is None:
+            body: dict[str, object] = {
+                "keypoints": np.zeros((n, 2, 2, 7), dtype=float),
+                "annotations": np.zeros(n, dtype=int),
+            }
+        else:
+            steps = rng.normal(0.0, 1.0, size=(n, 2, 2, 7))
+            start = rng.uniform(100.0, 400.0, size=(1, 2, 2, 1))
+            body = {
+                "keypoints": start + np.cumsum(steps, axis=0),
+                "annotations": rng.integers(0, n_classes, size=n),
+            }
+        if vocabularies is not None and name in vocabularies:
+            body["metadata"] = {"annotator-id": 0, "vocab": dict(vocabularies[name])}
+        return body
+
+    return {
+        group: {seq: sequence(seq, n) for seq, n in sequences.items()}
+        for group, sequences in pairs.items()
+    }
+
+
 def write_calms21_npy(
     path: Path,
     pairs: Mapping[str, Mapping[str, int]],
@@ -1095,30 +1127,31 @@ def write_calms21_npy(
             records for it. A sequence not listed records no metadata.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
-    rng = None if seed is None else np.random.default_rng(seed)
-
-    def sequence(name: str, n: int) -> dict[str, object]:
-        if rng is None:
-            body: dict[str, object] = {
-                "keypoints": np.zeros((n, 2, 2, 7), dtype=float),
-                "annotations": np.zeros(n, dtype=int),
-            }
-        else:
-            steps = rng.normal(0.0, 1.0, size=(n, 2, 2, 7))
-            start = rng.uniform(100.0, 400.0, size=(1, 2, 2, 1))
-            body = {
-                "keypoints": start + np.cumsum(steps, axis=0),
-                "annotations": rng.integers(0, n_classes, size=n),
-            }
-        if vocabularies is not None and name in vocabularies:
-            body["metadata"] = {"annotator-id": 0, "vocab": dict(vocabularies[name])}
-        return body
-
-    payload = {
-        group: {seq: sequence(seq, n) for seq, n in sequences.items()}
-        for group, sequences in pairs.items()
-    }
+    payload = _calms21_payload(pairs, seed, n_classes, vocabularies)
     np.save(path, np.array(payload, dtype=object), allow_pickle=True)
+
+
+def write_calms21_json(
+    path: Path,
+    pairs: Mapping[str, Mapping[str, int]],
+    *,
+    seed: int | None = None,
+    n_classes: int = 1,
+    vocabularies: Mapping[str, Mapping[str, object]] | None = None,
+) -> None:
+    """Write the ``.json`` spelling of :func:`write_calms21_npy`'s file.
+
+    The arguments are the same, and so are the sequences they describe.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = _calms21_payload(pairs, seed, n_classes, vocabularies)
+
+    def listed(value: object) -> object:
+        if isinstance(value, np.ndarray):
+            return value.tolist()
+        raise TypeError(f"not JSON serializable: {type(value).__name__}")
+
+    path.write_text(json.dumps(payload, default=listed))
 
 
 def _is_mapping(value: object) -> TypeIs[Mapping[str, object]]:

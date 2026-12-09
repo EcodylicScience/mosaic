@@ -65,9 +65,13 @@ from . import lmt_sqlite
 from . import predictions_table
 from . import sleap_slp_events
 
-# Register the CalMS21 converter
+# Register the CalMS21 converters, one per file format
 calms21_behavior.CalMS21BehaviorConverter = register_label_converter(
     calms21_behavior.CalMS21BehaviorConverter
+)
+
+calms21_behavior.CalMS21JsonBehaviorConverter = register_label_converter(
+    calms21_behavior.CalMS21JsonBehaviorConverter
 )
 
 # Register BORIS converters
