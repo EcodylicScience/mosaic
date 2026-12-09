@@ -34,6 +34,10 @@ from mosaic.core.pipeline.graph.score import (
     SCORES_TXT,
     md5_of_file,
 )
+from mosaic.core.pipeline.dataset_lock import (
+    dataset_lock_holders_path,
+    shared_dataset_lock,
+)
 from mosaic.core.pipeline.index import feature_index_path
 from mosaic.core.pipeline.index_lock import index_lock
 from mosaic.core.scope import Scope
@@ -487,6 +491,32 @@ def test_copying_the_study_leaves_the_index_locks_it_holds_in_place(
         )
         assert result.exit_code == 0, result.stderr
         assert index_locked_out(index_path), "the copy dropped the study's index lock"
+
+
+def test_copying_the_study_leaves_the_dataset_lock_holders_behind(
+    study: Dataset, heldout: Path, tmp_path: Path
+) -> None:
+    """The copy reads no holder record, because closing one drops its record lock."""
+    out = tmp_path / "scored"
+
+    with shared_dataset_lock(study.base_dir, purpose="a run beside the copy"):
+        assert list(dataset_lock_holders_path(study.base_dir).glob("*.json"))
+        result = _score(
+            study,
+            tmp_path,
+            "--heldout",
+            str(heldout),
+            "--multi-sequences-per-file",
+            "--group-from",
+            "filename",
+            "--out",
+            str(out),
+            "--dry-run",
+        )
+        assert result.exit_code == 0, result.stderr
+
+    copied = dataset_lock_holders_path(out).glob("*.json")
+    assert [r for r in copied if "a run beside the copy" in r.read_text()] == []
 
 
 def test_a_reused_copy_still_compares_with_the_plan_made_before_the_data_joined(

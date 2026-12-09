@@ -1,20 +1,25 @@
 """The dataset lock: a pass that rewrites addresses excludes every writer.
 
-A run holds it shared and reconcile holds it exclusive. Each test takes the lock
-through its own descriptors, which flock treats as separate holders, so one
-process stands for two.
+A run holds it shared and reconcile holds it exclusive. The lock is a POSIX
+record lock, which belongs to the process and is always granted to its owner. A
+test of two holders in different processes therefore starts a child, and the
+refusals within one process come from the process's own state, which the tests
+of threads pin.
 """
 
 from __future__ import annotations
 
 import errno
+import os
 import socket
 import subprocess
 import sys
 import textwrap
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Generator
+from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
+from typing import Literal
 
 import pandas as pd
 import pytest
@@ -29,6 +34,19 @@ from mosaic.core.pipeline.dataset_lock import (
 )
 from mosaic.core.pipeline.index_lock import IndexLockUnsupported
 from mosaic.core.pipeline.pipeline import Pipeline
+from tests.helpers import read_line, run_child, run_fresh
+
+posix_only = pytest.mark.skipif(
+    sys.platform == "win32", reason="record locks and fork are POSIX"
+)
+
+type Mode = Literal["shared", "exclusive"]
+
+
+def _lock(base_dir: Path, mode: Mode, purpose: str) -> AbstractContextManager[None]:
+    if mode == "shared":
+        return shared_dataset_lock(base_dir, purpose=purpose)
+    return exclusive_dataset_lock(base_dir, purpose=purpose)
 
 
 def _shared_from_another_thread(base_dir: Path, purpose: str) -> DatasetLockHeld | None:
@@ -145,38 +163,101 @@ def test_a_holder_that_died_is_not_named_and_its_record_is_removed(
     assert not ghost.exists()
 
 
-def test_a_process_holding_the_lock_is_named_by_its_pid(tmp_path: Path) -> None:
-    script = textwrap.dedent(
-        """
-        import sys
-        from pathlib import Path
-        from mosaic.core.pipeline.dataset_lock import shared_dataset_lock
-
-        with shared_dataset_lock(Path(sys.argv[1]), purpose="a run elsewhere"):
-            print("held", flush=True)
-            sys.stdin.readline()
-        """
+_HOLD_IN_A_CHILD = textwrap.dedent(
+    """
+    import sys
+    from pathlib import Path
+    from mosaic.core.pipeline.dataset_lock import (
+        exclusive_dataset_lock,
+        shared_dataset_lock,
     )
+
+    hold = {"shared": shared_dataset_lock, "exclusive": exclusive_dataset_lock}
+    with hold[sys.argv[2]](Path(sys.argv[1]), purpose="a run elsewhere"):
+        print("held", flush=True)
+        sys.stdin.readline()
+    """
+)
+
+
+@contextmanager
+def _child_running(script: str, *arguments: str) -> Generator[subprocess.Popen[str]]:
+    """Run *script* in a child with a pipe on each end, ending it when the block does."""
     child = subprocess.Popen(
-        [sys.executable, "-c", script, str(tmp_path)],
+        [sys.executable, "-c", script, *arguments],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         text=True,
     )
     try:
-        assert child.stdout is not None
-        assert child.stdout.readline().strip() == "held"
-        with pytest.raises(DatasetLockHeld) as refused:
-            with exclusive_dataset_lock(tmp_path, purpose="reconcile"):
-                pass
-        assert [holder.pid for holder in refused.value.holders] == [child.pid]
-        assert "a run elsewhere" in str(refused.value)
+        yield child
     finally:
         if child.stdin is not None:
             child.stdin.close()
         _ = child.wait(timeout=30)
         if child.stdout is not None:
             child.stdout.close()
+
+
+@contextmanager
+def _held_by_a_child(base_dir: Path, mode: Mode) -> Generator[subprocess.Popen[str]]:
+    with _child_running(_HOLD_IN_A_CHILD, str(base_dir), mode) as child:
+        assert read_line(child).strip() == "held"
+        yield child
+
+
+_ASK_IN_A_CHILD = textwrap.dedent(
+    """
+    import sys
+    from pathlib import Path
+    from mosaic.core.pipeline.dataset_lock import (
+        DatasetLockHeld,
+        exclusive_dataset_lock,
+        shared_dataset_lock,
+    )
+
+    ask = {"shared": shared_dataset_lock, "exclusive": exclusive_dataset_lock}
+    try:
+        with ask[sys.argv[2]](Path(sys.argv[1]), purpose="asked elsewhere"):
+            pass
+    except DatasetLockHeld:
+        sys.exit(0)
+    sys.exit(3)
+    """
+)
+
+
+def _refused_in_another_process(base_dir: Path, mode: Mode) -> bool:
+    """Whether a separate process asking for *mode* is refused at once."""
+    asked = run_child([sys.executable, "-c", _ASK_IN_A_CHILD, str(base_dir), mode])
+    assert asked.returncode in (0, 3), asked.stderr
+    return asked.returncode == 0
+
+
+@posix_only
+@pytest.mark.parametrize(
+    ("child_holds", "we_ask"),
+    [("shared", "exclusive"), ("exclusive", "shared"), ("exclusive", "exclusive")],
+)
+def test_a_process_holding_the_lock_is_named_by_its_pid(
+    tmp_path: Path, child_holds: Mode, we_ask: Mode
+) -> None:
+    with _held_by_a_child(tmp_path, child_holds) as child:
+        with pytest.raises(DatasetLockHeld) as refused:
+            with _lock(tmp_path, we_ask, "reconcile"):
+                pass
+        assert [holder.pid for holder in refused.value.holders] == [child.pid]
+        assert [holder.mode for holder in refused.value.holders] == [child_holds]
+        assert "a run elsewhere" in str(refused.value)
+
+
+@posix_only
+def test_a_process_holding_it_shared_lets_another_process_hold_it_shared(
+    tmp_path: Path,
+) -> None:
+    with _held_by_a_child(tmp_path, "shared"):
+        with shared_dataset_lock(tmp_path, purpose="feature run"):
+            pass
 
 
 def test_a_mount_that_will_not_lock_is_not_degraded_to_an_unlocked_pass(
@@ -186,7 +267,7 @@ def test_a_mount_that_will_not_lock_is_not_degraded_to_an_unlocked_pass(
         del fd, shared
         raise OSError(errno.ENOLCK, "no locks")
 
-    monkeypatch.setattr(lock_module, "_flock_nb", refuse)
+    monkeypatch.setattr(lock_module, "try_record_lock", refuse)
 
     with pytest.raises(IndexLockUnsupported, match="does not support locking"):
         with exclusive_dataset_lock(tmp_path, purpose="reconcile"):
@@ -318,7 +399,7 @@ def test_a_refusal_during_the_holders_start_neither_removes_nor_names_its_record
     assert [holder.purpose for holder in after.value.holders] == ["a run"]
 
 
-def test_a_holder_record_that_cannot_be_flocked_is_an_error(
+def test_a_holder_record_that_cannot_be_locked_is_an_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     calls: list[int] = []
@@ -328,7 +409,7 @@ def test_a_holder_record_that_cannot_be_flocked_is_an_error(
         calls.append(fd)
         return len(calls) != 2
 
-    monkeypatch.setattr(lock_module, "_flock", refuse_the_record)
+    monkeypatch.setattr(lock_module, "_take_record_lock", refuse_the_record)
 
     with pytest.raises(OSError, match="holder record"):
         with shared_dataset_lock(tmp_path, purpose="a run"):
@@ -336,3 +417,200 @@ def test_a_holder_record_that_cannot_be_flocked_is_an_error(
 
     holders = tmp_path / ".mosaic" / "dataset.lock.holders"
     assert list(holders.iterdir()) == []
+
+
+@contextmanager
+def _held_by_a_thread(base_dir: Path, mode: Mode, purpose: str) -> Generator[None]:
+    """Hold the lock on a thread of this process until the block ends."""
+    held = threading.Event()
+    release = threading.Event()
+
+    def hold() -> None:
+        with _lock(base_dir, mode, purpose):
+            held.set()
+            _ = release.wait(30)
+
+    holder = threading.Thread(target=hold)
+    holder.start()
+    try:
+        assert held.wait(10), "the holder did not take the lock"
+        yield
+    finally:
+        release.set()
+        holder.join(10)
+
+
+def _holder_records(base_dir: Path) -> list[Path]:
+    return sorted((base_dir / ".mosaic" / "dataset.lock.holders").glob("*.json"))
+
+
+@posix_only
+def test_a_nested_shared_hold_keeps_excluding_another_process_after_the_inner_exit(
+    tmp_path: Path,
+) -> None:
+    with shared_dataset_lock(tmp_path, purpose="a job"):
+        with shared_dataset_lock(tmp_path, purpose="a write inside the job"):
+            assert _refused_in_another_process(tmp_path, "exclusive")
+        assert _refused_in_another_process(tmp_path, "exclusive")
+
+    assert not _refused_in_another_process(tmp_path, "exclusive")
+
+
+@posix_only
+def test_an_exclusive_request_beside_shared_holds_names_each_record_of_the_process(
+    tmp_path: Path,
+) -> None:
+    with _held_by_a_thread(tmp_path, "shared", "run a"):
+        with _held_by_a_thread(tmp_path, "shared", "run b"):
+            with pytest.raises(DatasetLockHeld) as refused:
+                with exclusive_dataset_lock(tmp_path, purpose="reconcile"):
+                    pass
+
+    assert sorted(holder.purpose for holder in refused.value.holders) == [
+        "run a",
+        "run b",
+    ]
+    assert {holder.pid for holder in refused.value.holders} == {os.getpid()}
+    assert {holder.mode for holder in refused.value.holders} == {"shared"}
+
+
+@posix_only
+def test_a_refused_request_leaves_the_records_of_this_process_in_place(
+    tmp_path: Path,
+) -> None:
+    with _held_by_a_thread(tmp_path, "shared", "run a"):
+        records = _holder_records(tmp_path)
+        assert len(records) == 1
+        with pytest.raises(DatasetLockHeld) as refused:
+            with exclusive_dataset_lock(tmp_path, purpose="reconcile"):
+                pass
+
+        assert [holder.purpose for holder in refused.value.holders] == ["run a"]
+        assert _holder_records(tmp_path) == records
+        assert _refused_in_another_process(tmp_path, "exclusive")
+
+
+@posix_only
+def test_a_refused_shared_request_leaves_the_exclusive_hold_in_place(
+    tmp_path: Path,
+) -> None:
+    with exclusive_dataset_lock(tmp_path, purpose="reconcile"):
+        refused = _shared_from_another_thread(tmp_path, "feature run")
+
+        assert refused is not None
+        assert [holder.pid for holder in refused.holders] == [os.getpid()]
+        assert _refused_in_another_process(tmp_path, "shared")
+
+
+_PROBE_BYTE_ONE = textwrap.dedent(
+    """
+    import errno
+    import fcntl
+    import os
+    import sys
+
+    kind = fcntl.LOCK_SH if sys.argv[2] == "shared" else fcntl.LOCK_EX
+    fd = os.open(sys.argv[1], os.O_RDWR)
+    try:
+        fcntl.lockf(fd, kind | fcntl.LOCK_NB, 1, 1)
+    except OSError as error:
+        sys.exit(0 if error.errno in (errno.EACCES, errno.EAGAIN) else 4)
+    sys.exit(3)
+    """
+)
+
+
+def _byte_one_refused(path: Path, kind: Mode) -> bool:
+    probe = run_child([sys.executable, "-c", _PROBE_BYTE_ONE, str(path), kind])
+    assert probe.returncode in (0, 3), probe.stderr
+    return probe.returncode == 0
+
+
+@posix_only
+@pytest.mark.parametrize(
+    ("held", "probe"), [("shared", "exclusive"), ("exclusive", "shared")]
+)
+def test_the_lock_and_each_holder_record_cover_the_whole_file(
+    tmp_path: Path, held: Mode, probe: Mode
+) -> None:
+    """A probe of byte 1 is refused on the lock file and on the holder's record.
+
+    The range matches the one the Linux NFS client gives an emulated ``flock``,
+    so a writer of an older release and this one still exclude each other there.
+    The record is held for writing, so even a shared probe is refused.
+    """
+    with _lock(tmp_path, held, "a run"):
+        (record,) = _holder_records(tmp_path)
+        assert _byte_one_refused(dataset_lock_path(tmp_path), probe)
+        assert _byte_one_refused(record, "shared")
+
+    assert not _byte_one_refused(dataset_lock_path(tmp_path), probe)
+
+
+_FORK_INSIDE_A_HOLD = textwrap.dedent(
+    """
+    import os
+    import sys
+    from pathlib import Path
+    from mosaic.core.pipeline.dataset_lock import shared_dataset_lock
+
+    base = Path(sys.argv[1])
+    held_read, held_write = os.pipe()
+    release_read, release_write = os.pipe()
+    with shared_dataset_lock(base, purpose="the parent"):
+        pid = os.fork()
+        if pid == 0:
+            with shared_dataset_lock(base, purpose="the forked child"):
+                os.write(held_write, b"x")
+                os.read(release_read, 1)
+            os._exit(0)
+        os.read(held_read, 1)
+    print("parent released", flush=True)
+    sys.stdin.readline()
+    os.write(release_write, b"x")
+    os.waitpid(pid, 0)
+    """
+)
+
+
+@posix_only
+def test_a_child_forked_inside_a_hold_takes_the_lock_afresh(tmp_path: Path) -> None:
+    """The forked child holds nothing it inherited, so its own hold excludes."""
+    with _child_running(_FORK_INSIDE_A_HOLD, str(tmp_path)) as parent:
+        assert read_line(parent).strip() == "parent released"
+
+        assert _refused_in_another_process(tmp_path, "exclusive")
+        with pytest.raises(DatasetLockHeld) as refused:
+            with exclusive_dataset_lock(tmp_path, purpose="reconcile"):
+                pass
+        assert [holder.purpose for holder in refused.value.holders] == [
+            "the forked child"
+        ]
+
+
+_FORKED_CHILD_UNWINDS = textwrap.dedent(
+    """
+    import os
+    import sys
+    from pathlib import Path
+    from mosaic.core.pipeline.dataset_lock import shared_dataset_lock
+
+    base = Path(sys.argv[1])
+    with shared_dataset_lock(base, purpose="the parent"):
+        with shared_dataset_lock(base, purpose="the parent again"):
+            pid = os.fork()
+            if pid == 0:
+                sys.exit(0)
+            os.waitpid(pid, 0)
+            records = base / ".mosaic" / "dataset.lock.holders"
+            print(len(list(records.glob("*.json"))))
+    """
+)
+
+
+@posix_only
+def test_a_child_forked_inside_a_hold_leaves_its_parents_records_when_it_unwinds(
+    tmp_path: Path,
+) -> None:
+    """The child's copy of the parent's frames releases and removes nothing."""
+    assert run_fresh(_FORKED_CHILD_UNWINDS, args=[str(tmp_path)]) == "2"

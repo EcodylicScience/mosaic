@@ -6,29 +6,49 @@ row between the backup and the remap, is lost or misplaced. The index locks
 (:mod:`~mosaic.core.pipeline.index_lock`) serialize one index write each and cannot
 stop that: the move is a directory rename and the pass spans many indexes.
 
-One flock on ``<base_dir>/.mosaic/dataset.lock`` covers the whole dataset. A job
-holds it **shared** for its attempt (:func:`~mosaic.core.pipeline.job.job_context`)
+One record lock on ``<base_dir>/.mosaic/dataset.lock`` covers the whole dataset. A
+job holds it **shared** for its attempt (:func:`~mosaic.core.pipeline.job.job_context`)
 and so does a write of a dataset index, any number of them at once. Reconcile holds
 it **exclusive** for the whole pass. Both refuse at once and never wait, naming the
 holders, so a run started beside a pass fails with the reason and a pass started
 beside runs leaves the dataset as it was.
 
 **The guarantee, and its limit.** It is the one of ``index_lock``: an advisory
-flock, which excludes a process on another machine only where the filesystem sends
-locks to a server. A filesystem that grants them locally goes unnoticed. A
-filesystem that refuses to lock raises
+POSIX record lock over the whole file, which excludes a process on another machine
+only where the filesystem sends locks to a server. A filesystem that grants them
+locally goes unnoticed. A filesystem that refuses to lock raises
 :class:`~mosaic.core.pipeline.index_lock.IndexLockUnsupported` and never degrades to
 an unlocked pass.
 
-**Naming the holder.** A flock records no owner, so each holder keeps a small JSON
-record in ``dataset.lock.holders/`` and holds a flock of its own on it. The record
-is written and flocked under a staging name and renamed into place, so a refusal
-never sees a record that is unlocked or empty. A refusal lists the records whose
-flock is held. A record whose flock is free belongs to a holder that died, and the
-refusal removes it.
+**A record lock belongs to the process.** The lock is always granted to the
+process that holds it, and closing any descriptor of the file drops it. The process
+therefore keeps one state per lock file, keyed by its ``(st_dev, st_ino)``: the open
+descriptor, the count of shared holds, the thread that holds exclusive and the
+holder records of the process. The state decides what the lock cannot:
 
-**Windows.** The shared and exclusive modes need ``flock``, which Windows does not
-provide. On Windows neither side takes the lock: jobs and writes of a ``Dataset``
+- The first shared hold opens the file and locks it, later ones count, and the last
+  one releases and closes.
+- A shared request from another thread while the process holds exclusive is
+  refused, naming the process's exclusive record. The thread that holds exclusive
+  writes through the shared lock without taking it.
+- An exclusive request while the process holds the lock in either mode is
+  refused, naming the process's records.
+- A record of the process is read as live without being opened, because opening
+  and closing it would drop its lock.
+
+A forked child holds nothing: an ``os.register_at_fork`` hook clears the state, so
+the child takes the lock afresh and contends with its parent.
+
+**Naming the holder.** A record lock states no owner, so each holder keeps a small
+JSON record in ``dataset.lock.holders/`` and holds a record lock of its own on it.
+The record is written and locked under a staging name and renamed into place, so a
+refusal never sees a record that is unlocked or empty. A refusal lists the records
+whose lock is held. A record whose lock is free belongs to a holder that died, and
+the refusal removes it. A record of another node reads as held wherever the
+filesystem sends record locks to a server.
+
+**Windows.** The shared and exclusive modes need record locks, which Windows does not
+provide here. On Windows neither side takes the lock: jobs and writes of a ``Dataset``
 take no dataset lock, and ``Dataset.reconcile(apply=True)`` runs as it did before
 the lock existed, with no refusal and no exclusion of other writers. The recorded
 moves and ``stop_on_error`` still apply there. A Windows user who runs a pass
@@ -44,9 +64,9 @@ import socket
 import sys
 import threading
 import uuid
-from collections.abc import Generator
+from collections.abc import Generator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar, Final, Literal
@@ -54,20 +74,36 @@ from typing import TYPE_CHECKING, ClassVar, Final, Literal
 from mosaic.core.pipeline.error_kind import ClassifiedError
 from mosaic.core.pipeline.index_lock import (
     IndexLockUnsupported,
+    InodeKey,
     lock_refusal_is_unsupported,
+    sidecar_inode_key,
 )
 
 if sys.platform == "win32":
 
-    def _flock_nb(fd: int, *, shared: bool) -> None:
-        raise OSError(errno.ENOSYS, "flock is not available on Windows")
+    def try_record_lock(fd: int, *, shared: bool) -> None:
+        """Take a record lock over the whole of *fd* without waiting.
+
+        Raises:
+            OSError: Always, because Windows takes no dataset lock.
+        """
+        raise OSError(errno.ENOSYS, "record locks are not available on Windows")
 
 else:
     import fcntl
 
-    def _flock_nb(fd: int, *, shared: bool) -> None:
+    def try_record_lock(fd: int, *, shared: bool) -> None:
+        """Take a record lock over the whole of *fd* without waiting.
+
+        The lock is ``F_RDLCK`` when *shared* and ``F_WRLCK`` otherwise, from byte
+        0 to the end of the file and beyond.
+
+        Raises:
+            OSError: Another process or host holds a conflicting lock, or the
+                filesystem refuses locks.
+        """
         mode = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
-        fcntl.flock(fd, mode | fcntl.LOCK_NB)
+        fcntl.lockf(fd, mode | fcntl.LOCK_NB, 0, 0)
 
 
 if TYPE_CHECKING:
@@ -76,9 +112,11 @@ if TYPE_CHECKING:
 __all__ = [
     "DatasetLockHeld",
     "LockHolder",
+    "dataset_lock_holders_path",
     "dataset_lock_path",
     "exclusive_dataset_lock",
     "shared_dataset_lock",
+    "try_record_lock",
 ]
 
 type LockMode = Literal["shared", "exclusive"]
@@ -92,7 +130,8 @@ def dataset_lock_path(base_dir: Path) -> Path:
     return base_dir / ".mosaic" / _LOCK_NAME
 
 
-def _holders_directory(base_dir: Path) -> Path:
+def dataset_lock_holders_path(base_dir: Path) -> Path:
+    """The holder records directory of the dataset whose manifest sits in *base_dir*."""
     return base_dir / ".mosaic" / (_LOCK_NAME + _HOLDERS_SUFFIX)
 
 
@@ -155,22 +194,42 @@ class DatasetLockHeld(ClassifiedError):
         }
 
 
-# The thread that holds a dataset exclusive, per resolved base directory. Its own
-# writes pass through the shared lock without taking it: another descriptor of the
-# same process would conflict with its own exclusive hold.
+@dataclass(slots=True)
+class _ProcessState:
+    """What this process holds of one dataset lock file.
+
+    ``exclusive_thread`` is the thread that holds the lock exclusive, or ``None``
+    while it is held shared. ``records`` maps the path of each holder record of the
+    process to what the record states, so that a refusal names it without opening
+    the file.
+    """
+
+    descriptor: int
+    shared_holds: int
+    exclusive_thread: int | None
+    records: dict[Path, LockHolder] = field(default_factory=dict[Path, LockHolder])
+
+
+# The state of each dataset lock file this process holds, keyed by its inode.
 _registry_guard = threading.Lock()
-_exclusive_depth: dict[tuple[Path, int], int] = {}
+_states: dict[InodeKey, _ProcessState] = {}
 
 
-def _holds_exclusive(base: Path) -> bool:
-    with _registry_guard:
-        return _exclusive_depth.get((base, threading.get_ident()), 0) > 0
+def _forget_after_fork() -> None:
+    """Start a forked child with no lock held and a guard no parent thread owns."""
+    global _registry_guard
+    _registry_guard = threading.Lock()
+    _states.clear()
 
 
-def _flock(fd: int, *, shared: bool, base_dir: Path) -> bool:
-    """Take the flock; ``False`` when another holder has it."""
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_forget_after_fork)
+
+
+def _take_record_lock(fd: int, *, shared: bool, base_dir: Path) -> bool:
+    """Take the record lock; ``False`` when another holder has it."""
     try:
-        _flock_nb(fd, shared=shared)
+        try_record_lock(fd, shared=shared)
     except OSError as error:
         if lock_refusal_is_unsupported(error):
             raise IndexLockUnsupported(
@@ -183,18 +242,29 @@ def _flock(fd: int, *, shared: bool, base_dir: Path) -> bool:
     return True
 
 
-def _live_holders(base_dir: Path) -> tuple[LockHolder, ...]:
-    """The holders whose record is flocked, removing the records of dead ones."""
-    directory = _holders_directory(base_dir)
+def _live_holders(
+    base_dir: Path, own_records: Mapping[Path, LockHolder]
+) -> tuple[LockHolder, ...]:
+    """The holders whose record is locked, removing the records of dead ones.
+
+    A record of this process is live and is read from *own_records* without being
+    opened: the process is always granted its own lock, and closing the file would
+    drop it.
+    """
+    directory = dataset_lock_holders_path(base_dir)
     holders: list[LockHolder] = []
     for record in sorted(directory.glob("*.json")):
+        own = own_records.get(record)
+        if own is not None:
+            holders.append(own)
+            continue
         try:
             fd = os.open(record, os.O_RDWR)
         except OSError:
             continue
         try:
             try:
-                _flock_nb(fd, shared=False)
+                try_record_lock(fd, shared=False)
             except OSError:
                 holder = _read_holder(record)
                 if holder is not None:
@@ -220,48 +290,115 @@ def _read_holder(record: Path) -> LockHolder | None:
         return None
 
 
+def _enter(base_dir: Path, mode: LockMode, purpose: str) -> InodeKey | None:
+    """Take this process's hold on the lock file for *mode*.
+
+    Returns the key of the lock file, or ``None`` when the calling thread holds the
+    lock exclusive and a shared request needs nothing more.
+
+    Raises:
+        DatasetLockHeld: Another process, or another thread of this one, holds the
+            lock in a mode that excludes *mode*.
+        IndexLockUnsupported: The filesystem refuses to lock.
+    """
+    shared = mode == "shared"
+    thread = threading.get_ident()
+    path = dataset_lock_path(base_dir)
+    with _registry_guard:
+        key = sidecar_inode_key(path)
+        state = _states.get(key)
+        if state is None:
+            descriptor = os.open(path, os.O_RDWR | os.O_CREAT, 0o666)
+            try:
+                if not _take_record_lock(descriptor, shared=shared, base_dir=base_dir):
+                    raise DatasetLockHeld(
+                        base_dir, mode, purpose, _live_holders(base_dir, {})
+                    )
+            except BaseException:
+                os.close(descriptor)
+                raise
+            _states[key] = _ProcessState(
+                descriptor,
+                shared_holds=1 if shared else 0,
+                exclusive_thread=None if shared else thread,
+            )
+            return key
+        if shared and state.exclusive_thread == thread:
+            return None
+        if shared and state.exclusive_thread is None:
+            state.shared_holds += 1
+            return key
+        raise DatasetLockHeld(
+            base_dir, mode, purpose, _live_holders(base_dir, state.records)
+        )
+
+
+def _leave(key: InodeKey) -> None:
+    """Drop one hold of the process, and the lock itself with the last one."""
+    with _registry_guard:
+        state = _states.get(key)
+        if state is None:
+            return
+        if state.exclusive_thread is None and state.shared_holds > 1:
+            state.shared_holds -= 1
+            return
+        del _states[key]
+        os.close(state.descriptor)
+
+
 @contextmanager
-def _held(base_dir: Path, mode: LockMode, purpose: str) -> Generator[None]:
-    base = base_dir.resolve()
-    state = base / ".mosaic"
-    state.mkdir(parents=True, exist_ok=True)
-    lock_fd = os.open(dataset_lock_path(base), os.O_RDWR | os.O_CREAT, 0o666)
-    record: Path | None = None
-    staging: Path | None = None
+def _holder_record(
+    base_dir: Path, key: InodeKey, mode: LockMode, purpose: str
+) -> Generator[None]:
+    """Keep the record that names this hold for as long as the block runs."""
+    directory = dataset_lock_holders_path(base_dir)
+    directory.mkdir(parents=True, exist_ok=True)
+    record = directory / f"{uuid.uuid4().hex}.json"
+    staging = record.with_suffix(".json.staging")
+    holder = LockHolder(
+        mode=mode,
+        purpose=purpose,
+        host=socket.gethostname(),
+        pid=os.getpid(),
+        since=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    )
     record_fd: int | None = None
     try:
-        if not _flock(lock_fd, shared=mode == "shared", base_dir=base):
-            raise DatasetLockHeld(base, mode, purpose, _live_holders(base))
-        directory = _holders_directory(base)
-        directory.mkdir(parents=True, exist_ok=True)
-        record = directory / f"{uuid.uuid4().hex}.json"
-        staging = record.with_suffix(".json.staging")
         record_fd = os.open(staging, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o666)
-        if not _flock(record_fd, shared=False, base_dir=base):
+        if not _take_record_lock(record_fd, shared=False, base_dir=base_dir):
             raise OSError(
                 errno.EBUSY, f"the holder record {staging} is locked by another process"
             )
-        os.write(
-            record_fd,
-            json.dumps(
-                {
-                    "mode": mode,
-                    "purpose": purpose,
-                    "host": socket.gethostname(),
-                    "pid": os.getpid(),
-                    "since": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                }
-            ).encode(),
-        )
+        _ = os.write(record_fd, json.dumps(asdict(holder)).encode())
+        with _registry_guard:
+            _states[key].records[record] = holder
         os.replace(staging, record)
         yield
     finally:
-        for leftover in (record, staging):
-            if leftover is not None:
-                leftover.unlink(missing_ok=True)
+        with _registry_guard:
+            state = _states.get(key)
+            if state is not None:
+                _ = state.records.pop(record, None)
+        if state is not None:
+            record.unlink(missing_ok=True)
+            staging.unlink(missing_ok=True)
         if record_fd is not None:
             os.close(record_fd)
-        os.close(lock_fd)
+
+
+@contextmanager
+def _held(base_dir: Path, mode: LockMode, purpose: str) -> Generator[None]:
+    base = base_dir.resolve()
+    (base / ".mosaic").mkdir(parents=True, exist_ok=True)
+    key = _enter(base, mode, purpose)
+    if key is None:
+        yield
+        return
+    try:
+        with _holder_record(base, key, mode, purpose):
+            yield
+    finally:
+        _leave(key)
 
 
 @contextmanager
@@ -273,10 +410,11 @@ def shared_dataset_lock(base_dir: Path, *, purpose: str) -> Generator[None]:
         purpose: What the block does, named to whoever it excludes.
 
     Raises:
-        DatasetLockHeld: A pass holds the lock exclusive. Nothing was written.
+        DatasetLockHeld: A pass of another process or another thread holds the
+            lock exclusive. Nothing was written.
         IndexLockUnsupported: The filesystem refuses to lock.
     """
-    if sys.platform == "win32" or _holds_exclusive(base_dir.resolve()):
+    if sys.platform == "win32":
         yield
         return
     with _held(base_dir, "shared", purpose):
@@ -294,21 +432,12 @@ def exclusive_dataset_lock(base_dir: Path, *, purpose: str) -> Generator[None]:
         purpose: What the block does, named to whoever it excludes.
 
     Raises:
-        DatasetLockHeld: Another process holds the lock in either mode.
+        DatasetLockHeld: Another process holds the lock in either mode, or this
+            process holds it in either mode on any thread, the caller's included.
         IndexLockUnsupported: The filesystem refuses to lock.
     """
     if sys.platform == "win32":
         yield
         return
-    base = base_dir.resolve()
-    with _held(base, "exclusive", purpose):
-        key = (base, threading.get_ident())
-        with _registry_guard:
-            _exclusive_depth[key] = _exclusive_depth.get(key, 0) + 1
-        try:
-            yield
-        finally:
-            with _registry_guard:
-                _exclusive_depth[key] -= 1
-                if _exclusive_depth[key] == 0:
-                    del _exclusive_depth[key]
+    with _held(base_dir, "exclusive", purpose):
+        yield

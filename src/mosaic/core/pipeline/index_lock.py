@@ -263,19 +263,19 @@ class IndexLockTimeout(RuntimeError):
     """
 
 
+type InodeKey = tuple[int, int]
+
 # Thread-level serialization, keyed by the sidecar's ``(st_dev, st_ino)``. A record
 # lock belongs to the process, so two threads of one process are both granted it
 # and the file lock alone does not exclude them. The ``RLock`` does, and it makes
 # nesting safe: a caller that has acquired the lock may call ``IndexCSV.ensure``,
 # which acquires it again.
-type _InodeKey = tuple[int, int]
-
-_thread_locks: dict[_InodeKey, threading.RLock] = {}
+_thread_locks: dict[InodeKey, threading.RLock] = {}
 _registry_guard = threading.Lock()
 
 # Depth per (sidecar inode, thread), so a nested acquisition reuses the held file
 # lock instead of locking it a second time.
-_depth: dict[tuple[_InodeKey, int], int] = {}
+_depth: dict[tuple[InodeKey, int], int] = {}
 
 
 def _forget_after_fork() -> None:
@@ -290,23 +290,28 @@ if hasattr(os, "register_at_fork"):
     os.register_at_fork(after_in_child=_forget_after_fork)
 
 
-def _thread_lock_for(resolved: Path) -> tuple[_InodeKey, threading.RLock]:
-    """The key and the ``RLock`` of the sidecar of the index at *resolved*.
+def sidecar_inode_key(sidecar: Path) -> InodeKey:
+    """The ``(st_dev, st_ino)`` of the lock file *sidecar*, created when absent.
 
     The key is read from ``os.stat`` and never by opening the sidecar, because
     closing any descriptor of it drops the process's record lock. A sidecar that
-    is absent is created here, under the guard: no thread can hold a lock on an
-    inode that did not exist, so closing the descriptor drops nothing.
+    is absent is created here: no thread can hold a lock on an inode that did not
+    exist, so closing the descriptor drops nothing. Callers read the key under
+    the guard of their own registry.
     """
-    sidecar = lock_path_for(resolved)
+    try:
+        status = os.stat(sidecar)
+    except FileNotFoundError:
+        with suppress(FileExistsError):
+            os.close(os.open(sidecar, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o666))
+        status = os.stat(sidecar)
+    return status.st_dev, status.st_ino
+
+
+def _thread_lock_for(resolved: Path) -> tuple[InodeKey, threading.RLock]:
+    """The key and the ``RLock`` of the sidecar of the index at *resolved*."""
     with _registry_guard:
-        try:
-            status = os.stat(sidecar)
-        except FileNotFoundError:
-            with suppress(FileExistsError):
-                os.close(os.open(sidecar, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o666))
-            status = os.stat(sidecar)
-        key = (status.st_dev, status.st_ino)
+        key = sidecar_inode_key(lock_path_for(resolved))
         lock = _thread_locks.get(key)
         if lock is None:
             lock = threading.RLock()
