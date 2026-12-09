@@ -99,3 +99,21 @@ class UltralyticsOp(Op[UltralyticsParams]):
         from mosaic.tracking.ultralytics_track.dataset_runs import run_ultralytics
 
         return run_ultralytics(ds, params, scope, overwrite=overwrite, ctx=ctx)
+
+    def republish(
+        self,
+        ds: Dataset,
+        params: UltralyticsParams,
+        scope: ResolvedScope,
+        ctx: JobContext,
+    ) -> str:
+        """Rebuild each entry's tracks table from the predictions Ultralytics wrote.
+
+        Nothing is tracked, and the environment is not probed. *params* must be
+        the settings of the run being republished, since they name the run root
+        its predictions are read from.
+        See :func:`~mosaic.tracking.ultralytics_track.dataset_runs.run_ultralytics`.
+        """
+        from mosaic.tracking.ultralytics_track.dataset_runs import run_ultralytics
+
+        return run_ultralytics(ds, params, scope, republish=True, ctx=ctx)

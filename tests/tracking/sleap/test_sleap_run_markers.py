@@ -872,3 +872,48 @@ def test_a_pose_entry_without_a_frame_count_waits_an_hour(
 
     assert sleap.track_settings[0]["idle_timeout"] == 3600
     assert claimed == [3600] * 2
+
+
+# --- a republish rebuilds the table and never predicts -----------------------
+
+
+def test_a_republish_exports_a_missing_analysis_file_and_never_predicts(
+    ds: Dataset, model: Path, sleap: FakeSleap, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The export is the cheap, deterministic half; inference is the model run."""
+    params = SleapParams(model_paths=[str(model)])
+    run_id = dr.run_sleap(ds, params)
+    h5_path = sleap_run_root(ds, run_id) / "vid1" / "vid1.analysis.h5"
+    h5_path.unlink()
+    predicted, exported = len(sleap.tracked), len(sleap.converted)
+
+    def refuse(*_args: object, **_kwargs: object) -> object:
+        raise AssertionError("a republish predicted")
+
+    monkeypatch.setattr(dr, "run_sleap_predict", refuse)
+
+    assert dr.run_sleap(ds, params, republish=True) == run_id
+
+    assert h5_path.exists()
+    assert len(sleap.tracked) == predicted
+    assert len(sleap.converted) == exported + 1
+    assert len(pd.read_csv(sleap_index_path(ds))) == 1, "no tracker row is written"
+
+
+def test_a_republish_keeps_the_observed_sleap_nn_version(
+    ds: Dataset, model: Path, sleap: FakeSleap
+) -> None:
+    """A rewrite of the variant record replaces what was observed."""
+    params = SleapParams(model_paths=[str(model)])
+    run_id = dr.run_sleap(ds, params)
+    path = tracks_variant_root(ds.get_root("tracks"), run_id) / "params.json"
+    recorded = read_variant_sidecar(path)
+    assert recorded is not None
+    assert recorded.observed["sleap_nn_version"] == "0.3.5"
+    sleap.version = "0.4.0"
+
+    _ = dr.run_sleap(ds, params, republish=True)
+
+    after = read_variant_sidecar(path)
+    assert after is not None
+    assert after.observed == recorded.observed

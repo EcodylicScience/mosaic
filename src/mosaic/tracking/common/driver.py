@@ -89,6 +89,7 @@ def run_tracker(
     index: IndexCSV[RowT],
     run_entry: Callable[[EntryJob], RowT | None],
     overwrite: bool = False,
+    republish: bool = False,
     execution_id: str | None = None,
     owner: str = "",
     track: bool = True,
@@ -101,7 +102,8 @@ def run_tracker(
     Args:
         ds: The dataset.
         kind: The tracker's op kind, used for the Job Contract and messages.
-        target: What this run is doing, recorded on the attempt.
+        target: What this run is doing, recorded on the attempt. A republish
+            records ``<kind>-republish`` instead.
         minted: What :func:`~mosaic.tracking.common.mint.mint_tracker_run`
             returned. Minted by the caller, because an unresolvable model must
             abort before any of it is written.
@@ -118,6 +120,9 @@ def run_tracker(
             and propagates, ending the run and leaving the rows for the entries
             that did finish.
         overwrite: Clear each entry's working directory before running it.
+        republish: Whether *run_entry* rebuilds each entry's table from the
+            tool's finished output and returns no row. The closing line then
+            counts the tables published, which the rows cannot.
         ctx: An already-open Job Contract to run inside. The ``mosaic run
             --kind <tool>`` path hands its context here so a tracker rides the
             standard runner without double-wrapping the contract; the standalone
@@ -139,7 +144,7 @@ def run_tracker(
         else job_context(
             ds,
             kind=kind,
-            target=target,
+            target=f"{kind}-republish" if republish else target,
             execution_id=execution_id,
             owner=owner,
             track=track,
@@ -290,9 +295,13 @@ def run_tracker(
     unplaceable = (
         f", {unplaced} whose media could not be routed or placed" if unplaced else ""
     )
+    # A republish writes no row, so the rows count nothing there: it reports the
+    # tables published, the number `entries_written` records.
+    done = len(attempted) - len(lost) if republish else len(rows)
+    verb = "republished" if republish else "completed"
     print(
-        f"[{kind}] completed run_id={minted.run_id} "
-        f"({len(rows)}/{len(items) + len(failures)} sequences{held}{unresolved}"
+        f"[{kind}] {verb} run_id={minted.run_id} "
+        f"({done}/{len(items) + len(failures)} sequences{held}{unresolved}"
         f"{unplaceable}) -> {minted.run_root}"
     )
     return minted.run_id

@@ -18,17 +18,25 @@ being portable, an identifier that moves with a green suite.
 from __future__ import annotations
 
 import dataclasses
+import json
+import shutil
 import sys
+from collections.abc import Callable, Mapping
 from dataclasses import Field
 from pathlib import Path
 from types import ModuleType
 
+import pandas as pd
 import pytest
 
+from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline.dataset_indexes import reconcilable_index
-from mosaic.core.pipeline.markers import PhaseName
+from mosaic.core.pipeline.markers import PhaseName, read_phase_marker
 from mosaic.core.pipeline.media_input import MediaInputParams
-from mosaic.core.pipeline.ops import OPS
+from mosaic.core.pipeline.ops import OPS, run_op
+from mosaic.core.params import Params
+from mosaic.core.pipeline.run import AllEntriesFailed
+from mosaic.core.pipeline.run_log import read_run, run_log_dir
 from mosaic.core.pipeline.tracking_roots import (
     CONSERVATIVE_DECODER,
     TRACKING_ROOTS,
@@ -49,7 +57,17 @@ from mosaic.tracking.trex.conversion_cache import ConversionIndexRow
 from mosaic.tracking.trex.dataset_runs import TRexIndexRow
 from mosaic.tracking.ultralytics_track.dataset_runs import UltralyticsIndexRow
 
-from tests.helpers import read_string_golden
+from tests.helpers import (
+    REPO_ROOT,
+    install_fake_litpose,
+    install_fake_sleap,
+    install_fake_trex,
+    install_fake_ultralytics,
+    read_string_golden,
+    stub_media_dataset,
+    write_litpose_model,
+    write_sleap_model,
+)
 
 register_ops()
 
@@ -396,3 +414,257 @@ def test_it_declares_what_its_tool_decodes_with(kind: str) -> None:
         f"SOFTWARE_DECODABLE_CODECS, and what an operator can do about a refusal."
     )
     assert root.decoder.stack, f"{kind}'s decoder must name what does the decoding"
+
+
+# --- Republishing without running the tool ------------------------------------
+#
+# A converter or bridge fix has to reach tables already published, and running the
+# model again to get it costs hours of tracking per entry. Every tracker rebuilds
+# an entry's table from what it left in the entry's working directory, and none
+# falls through to running its tool: a miss of the phase gate clears the very
+# output that the republish reads.
+
+
+@dataclasses.dataclass(frozen=True)
+class FinishedRun:
+    """One tracker's finished run over one entry, and what a republish needs of it."""
+
+    ds: Dataset
+    kind: str
+    params: Params
+    republish_with: Callable[[Mapping[str, object], bool], str]
+    """Republish under the params with these fields replaced, and *overwrite* as given."""
+    run_id: str
+    entry_dir: Path
+    forbid_the_tool: Callable[[], None]
+    """Make a call of any phase of the tool fail the test."""
+
+
+def _forbidder(
+    monkeypatch: pytest.MonkeyPatch, module: ModuleType, *names: str
+) -> Callable[[], None]:
+    def refuse(*_args: object, **_kwargs: object) -> object:
+        raise AssertionError("a republish ran the tool")
+
+    def forbid() -> None:
+        for name in names:
+            monkeypatch.setattr(module, name, refuse)
+
+    return forbid
+
+
+def _finished_trex(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FinishedRun:
+    import mosaic.tracking.trex.dataset_runs as runs
+    from mosaic.tracking.trex.params import TrexParams
+
+    ds = stub_media_dataset(tmp_path, ["vid1"])
+    _ = install_fake_trex(monkeypatch)
+    params = TrexParams()
+    run_id = runs.run_trex(ds, params)
+    return FinishedRun(
+        ds,
+        "trex",
+        params,
+        lambda update, overwrite: runs.run_trex(
+            ds, params.model_copy(update=update), republish=True, overwrite=overwrite
+        ),
+        run_id,
+        runs.trex_run_root(ds, run_id) / "vid1",
+        _forbidder(monkeypatch, runs, "run_trex_convert", "run_trex_track"),
+    )
+
+
+def _finished_sleap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FinishedRun:
+    import mosaic.tracking.sleap.dataset_runs as runs
+    from mosaic.tracking.sleap.params import SleapParams
+
+    ds = stub_media_dataset(tmp_path, ["vid1"])
+    _ = install_fake_sleap(monkeypatch)
+    model = write_sleap_model(tmp_path / "sleap_model", head="single_instance")
+    params = SleapParams(model_paths=[str(model)])
+    run_id = runs.run_sleap(ds, params)
+    return FinishedRun(
+        ds,
+        "sleap",
+        params,
+        lambda update, overwrite: runs.run_sleap(
+            ds, params.model_copy(update=update), republish=True, overwrite=overwrite
+        ),
+        run_id,
+        runs.sleap_run_root(ds, run_id) / "vid1",
+        _forbidder(monkeypatch, runs, "run_sleap_predict", "run_sleap_analysis_export"),
+    )
+
+
+def _finished_litpose(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FinishedRun:
+    import mosaic.tracking.litpose.dataset_runs as runs
+    from mosaic.tracking.litpose.params import LitposeParams
+
+    ds = stub_media_dataset(tmp_path, ["vid1"])
+    _ = install_fake_litpose(monkeypatch)
+    model = write_litpose_model(tmp_path / "litpose_model")
+    params = LitposeParams(model_path=str(model))
+    run_id = runs.run_litpose(ds, params)
+    return FinishedRun(
+        ds,
+        "litpose",
+        params,
+        lambda update, overwrite: runs.run_litpose(
+            ds, params.model_copy(update=update), republish=True, overwrite=overwrite
+        ),
+        run_id,
+        runs.litpose_run_root(ds, run_id) / "vid1",
+        _forbidder(monkeypatch, runs, "run_litpose_predict"),
+    )
+
+
+def _finished_ultralytics(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> FinishedRun:
+    import mosaic.tracking.ultralytics_track.dataset_runs as runs
+    from mosaic.tracking.ultralytics_track.params import UltralyticsParams
+
+    ds = stub_media_dataset(tmp_path, ["vid1"])
+    _ = install_fake_ultralytics(monkeypatch)
+    model = tmp_path / "yolo" / "best.pt"
+    model.parent.mkdir(parents=True)
+    _ = model.write_bytes(b"weights")
+    params = UltralyticsParams.model_validate({"model_path": str(model)})
+    run_id = runs.run_ultralytics(ds, params)
+    return FinishedRun(
+        ds,
+        "ultralytics",
+        params,
+        lambda update, overwrite: runs.run_ultralytics(
+            ds, params.model_copy(update=update), republish=True, overwrite=overwrite
+        ),
+        run_id,
+        runs.ultralytics_run_root(ds, run_id) / "vid1",
+        _forbidder(monkeypatch, runs, "run_ultralytics_tool", "probe_ultralytics"),
+    )
+
+
+_FINISHED: dict[str, Callable[[Path, pytest.MonkeyPatch], FinishedRun]] = {
+    "trex": _finished_trex,
+    "sleap": _finished_sleap,
+    "litpose": _finished_litpose,
+    "ultralytics": _finished_ultralytics,
+}
+
+
+@pytest.fixture
+def finished(kind: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FinishedRun:
+    """The finished run of the tracker that the test's ``kind`` parameter names."""
+    return _FINISHED[kind](tmp_path, monkeypatch)
+
+
+def test_every_tracker_has_a_finished_run_here() -> None:
+    assert sorted(_FINISHED) == TRACKERS
+
+
+def _the_table(run: FinishedRun) -> Path:
+    (table,) = run.ds.get_root("tracks").rglob("*.parquet")
+    return table
+
+
+def _entry_errors(run: FinishedRun, execution_id: str) -> list[str]:
+    log_path = run_log_dir(run.ds.base_dir) / f"{execution_id}.jsonl"
+    events = [json.loads(line) for line in log_path.read_text().splitlines() if line]
+    return [str(e.get("error", "")) for e in events if e.get("ev") == "entry_error"]
+
+
+@pytest.mark.parametrize("kind", TRACKERS)
+def test_its_op_overrides_republish(kind: str) -> None:
+    """Without it ``mosaic track <kind> --republish`` refuses by name."""
+    assert "republish" in vars(OPS[kind])
+
+
+@pytest.mark.parametrize("kind", TRACKERS)
+def test_a_republish_replaces_the_table_without_running_the_tool(
+    kind: str, finished: FinishedRun, capsys: pytest.CaptureFixture[str]
+) -> None:
+    table = _the_table(finished)
+    published = pd.read_parquet(table)
+    published.assign(X=published["X"] + 1000.0).to_parquet(table)
+    finished.forbid_the_tool()
+    _ = capsys.readouterr()
+
+    republished = run_op(
+        finished.ds,
+        kind,
+        finished.params,
+        republish=True,
+        execution_id="exec-republish",
+    )
+
+    assert republished == finished.run_id
+    pd.testing.assert_frame_equal(pd.read_parquet(table), published)
+    snapshot = read_run(run_log_dir(finished.ds.base_dir), "exec-republish")
+    assert snapshot is not None
+    assert snapshot["target"] == f"{kind}-republish"
+    assert snapshot["entries_written"] == 1
+    assert snapshot["entries_failed"] == 0
+    # Counts the tables rebuilt, and names the run a republish.
+    assert f"[{kind}] republished run_id={finished.run_id} (1/1 sequences" in (
+        capsys.readouterr().out
+    )
+
+
+@pytest.mark.parametrize("kind", TRACKERS)
+def test_a_republish_over_a_swept_entry_refuses_and_leaves_nothing(
+    kind: str, finished: FinishedRun
+) -> None:
+    shutil.rmtree(finished.entry_dir)
+    finished.forbid_the_tool()
+
+    with pytest.raises(AllEntriesFailed):
+        _ = run_op(
+            finished.ds,
+            kind,
+            finished.params,
+            republish=True,
+            execution_id="exec-swept",
+        )
+
+    assert not finished.entry_dir.exists(), "an empty claim directory was left"
+    (error,) = _entry_errors(finished, "exec-swept")
+    assert "NothingToRepublishError" in error
+
+
+@pytest.mark.parametrize("kind", TRACKERS)
+def test_a_republish_whose_recorded_output_is_gone_refuses(
+    kind: str, finished: FinishedRun
+) -> None:
+    """The marker proves the tool finished, and nothing is left of what it made."""
+    marker = read_phase_marker(finished.entry_dir, "track")
+    assert marker is not None
+    finished.ds.resolve_path(marker.recorded_output).unlink()
+    finished.forbid_the_tool()
+
+    with pytest.raises(AllEntriesFailed):
+        _ = run_op(
+            finished.ds,
+            kind,
+            finished.params,
+            republish=True,
+            execution_id="exec-no-output",
+        )
+
+    assert (finished.entry_dir / ".mosaic-track.json").exists()
+    (error,) = _entry_errors(finished, "exec-no-output")
+    assert "NothingToRepublishError" in error
+
+
+@pytest.mark.parametrize("kind", TRACKERS)
+@pytest.mark.parametrize(
+    ("update", "overwrite"),
+    [({}, True), ({"convert_to_tracks": False}, False)],
+    ids=["with-overwrite", "without-tracks"],
+)
+def test_a_republish_refuses_what_contradicts_it(
+    kind: str, finished: FinishedRun, update: dict[str, object], overwrite: bool
+) -> None:
+    del kind
+
+    with pytest.raises(ValueError, match="republish"):
+        _ = finished.republish_with(update, overwrite)

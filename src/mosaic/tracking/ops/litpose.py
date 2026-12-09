@@ -95,3 +95,18 @@ class LitposeOp(Op[LitposeParams]):
         # runner resolves them from MOSAIC_LITPOSE_CONDA_ENV / _BIN -- the run_id
         # stays independent of *where* it ran.
         return run_litpose(ds, params, scope, overwrite=overwrite, ctx=ctx)
+
+    def republish(
+        self,
+        ds: Dataset,
+        params: LitposeParams,
+        scope: ResolvedScope,
+        ctx: JobContext,
+    ) -> str:
+        """Rebuild each entry's tracks table from Lightning Pose's existing CSV.
+
+        No prediction runs. *params* must be the settings of the run being
+        republished, since they name the run root its CSVs are read from.
+        See :func:`~mosaic.tracking.litpose.dataset_runs.run_litpose`.
+        """
+        return run_litpose(ds, params, scope, republish=True, ctx=ctx)

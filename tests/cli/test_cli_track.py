@@ -241,12 +241,18 @@ def test_republish_and_overwrite_are_refused_together(manifest: Path) -> None:
     assert "cannot be combined" in result.stderr
 
 
-def test_a_tracker_without_a_republish_path_refuses_by_name(manifest: Path) -> None:
-    """Refused before the attempt opens, so no failed run is recorded for it."""
-    result = runner.invoke(app, ["track", "sleap", "-m", str(manifest), "--republish"])
+def test_an_op_without_a_republish_path_refuses_by_name(manifest: Path) -> None:
+    """Refused before the attempt opens, so no failed run is recorded for it.
+
+    Every tracker has a republish path, so this takes an inference op through
+    ``mosaic run --kind``.
+    """
+    result = runner.invoke(
+        app, ["run", "-m", str(manifest), "--kind", "infer-pose", "--republish"]
+    )
 
     assert result.exit_code == 1
-    assert "'sleap' has no republish path" in result.stderr
+    assert "'infer-pose' has no republish path" in result.stderr
     assert not (manifest.parent / ".mosaic" / "runs").exists() or not any(
         (manifest.parent / ".mosaic" / "runs").iterdir()
     )

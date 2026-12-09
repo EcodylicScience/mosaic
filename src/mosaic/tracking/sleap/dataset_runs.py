@@ -78,6 +78,7 @@ from mosaic.tracking.common.bridge import (
     BridgeCounts,
     publish_or_record,
     publish_tracks_table,
+    record_entry_failure,
     reusable_tracks_table,
     tracks_table_path,
 )
@@ -85,9 +86,12 @@ from mosaic.tracking.common.cuda_devices import CUDA_VISIBLE_DEVICES
 from mosaic.tracking.common.driver import EntryJob, run_tracker
 from mosaic.tracking.common.entry import (
     AdoptEvidence,
+    NothingToRepublishError,
     adopt_completed_directory,
     clear_outputs,
     record_phase,
+    refuse_contradicted_republish,
+    republishable_output,
     reusable_output,
 )
 from mosaic.tracking.common.index import (
@@ -927,6 +931,7 @@ def run_sleap(
     scope: "ResolvedScope | None" = None,
     *,
     overwrite: bool = False,
+    republish: bool = False,
     sleap_conda_env: str | None = None,
     sleap_bin: Path | str | None = None,
     # Job Contract
@@ -949,6 +954,16 @@ def run_sleap(
     ``progress_callback`` / ``cancel_token``) open the run's context, and *ctx*
     runs inside one that is already open instead.
 
+    *republish* runs no inference at all. It rebuilds each entry's tracks table
+    from the analysis export that an earlier run under the same *params* left in
+    its working directory, which is how a converter fix reaches data already
+    tracked. An entry whose export is gone but whose ``.slp`` is not has the
+    export made again, as a run makes it. An entry with no finished inference to
+    publish from is recorded as failed, never predicted. The SLEAP environment
+    is still probed, for the export, and the variant keeps what it observed when
+    it was tracked. The tracks variant is unchanged, so the table is replaced in
+    place, and no row is written.
+
     ``sleap_conda_env`` and ``sleap_bin`` are the top two rungs of the location
     ladder, for a caller holding more than one SLEAP environment; below them the
     console scripts are found through ``MOSAIC_SLEAP_CONDA_ENV`` /
@@ -960,7 +975,18 @@ def run_sleap(
     finished entries needs a resolvable SLEAP environment that can export.
 
     Returns the content-addressed ``run_id``.
+
+    Raises:
+        ValueError: If *republish* is combined with *overwrite*, which deletes
+            the output a republish reads, or with ``convert_to_tracks=False``,
+            which asks for no table.
     """
+    refuse_contradicted_republish(
+        "SLEAP",
+        republish=republish,
+        overwrite=overwrite,
+        convert_to_tracks=params.convert_to_tracks,
+    )
     # Resolve the model *before* the settings that name it, because what the
     # settings carry is the weights' identity, not the paths that pointed at
     # them. An unresolvable reference aborts here, before any run root or tracks
@@ -980,11 +1006,16 @@ def run_sleap(
     # Under tensorrt the card is chosen by CUDA_VISIBLE_DEVICES, which the probe,
     # the engine build and the run all see. An index beyond the inherited list is
     # refused here, before the probe.
+    #
+    # A republish predicts nothing, so it neither places a card nor needs the
+    # runtime's libraries: only the analysis export runs, and it runs as it does
+    # for a checkpoint.
+    runtime: SleapRuntime = "checkpoint" if republish else params.runtime
     env_overlay: Mapping[str, str] = (
         sleap_tensorrt_placement(
             params.device, os.environ.get(CUDA_VISIBLE_DEVICES)
         ).env_overlay
-        if params.runtime == "tensorrt"
+        if runtime == "tensorrt"
         else {}
     )
     # A run of the wrong shape is refused before the mint, as an unresolvable
@@ -994,7 +1025,7 @@ def run_sleap(
     embedding_run = _embedding_run_shape(refs, resolved_models.model_types, params)
     dim = embedding_dim(resolved_models) if embedding_run else 0
     probe = _probe_sleap_environment(
-        runtime=params.runtime,
+        runtime=runtime,
         precision=params.precision,
         env_overlay=env_overlay,
         sleap_conda_env=sleap_conda_env,
@@ -1020,7 +1051,7 @@ def run_sleap(
     )
     exported: dict[str, str] = {}
     terms: EngineTerms | None = None
-    if params.runtime != "checkpoint":
+    if runtime != "checkpoint":
         # The graph's baked settings and traced size, refused before the mint.
         sidecar = read_export_sidecar(resolved_models.path)
         require_export_settings(
@@ -1059,6 +1090,7 @@ def run_sleap(
             **exported,
             **embedding_observed,
         },
+        republish=republish,
     )
     if not (work_items.items or work_items.failures):
         print("[run_sleap] No media entries match the given scope.", file=sys.stderr)
@@ -1134,13 +1166,32 @@ def run_sleap(
             record=(AdoptEvidence("track", "*.predictions.slp"),),
         )
 
-        reusable = reusable_output(
-            job.ds,
-            work_dir,
-            "track",
-            params_hash=minted.params_hash,
-            item=item,
-        )
+        # A republish asks for the same marker and output and refuses without
+        # them, so the miss below -- which clears the output and predicts -- is
+        # never reached by one.
+        try:
+            reusable = (
+                republishable_output(
+                    job.ds,
+                    work_dir,
+                    "track",
+                    params_hash=minted.params_hash,
+                    item=item,
+                    run_id=minted.run_id,
+                    tool="SLEAP",
+                )
+                if republish
+                else reusable_output(
+                    job.ds,
+                    work_dir,
+                    "track",
+                    params_hash=minted.params_hash,
+                    item=item,
+                )
+            )
+        except NothingToRepublishError as refusal:
+            record_entry_failure(job.ctx, item.key, refusal, kind=SLEAP_KIND)
+            return None
         engine: SleapEngine | None = None
         if reusable is None:
             # The claim comes first, because a build can run for longer than
@@ -1256,6 +1307,50 @@ def run_sleap(
                 on_activity=phase_activity(seq_ctx, work_dir, readback_claim, idle),
             )
 
+        def bridge() -> BridgeCounts:
+            """Publish the entry's tables, empty for an entry without a detection."""
+            # A republish exists to replace the tables that stand.
+            overwrite_table = job.overwrite or recomputed or republish
+            checkpoints = list(resolved_models.significant_files)
+            if no_detections and embedding is not None:
+                return _bridge_no_detections(
+                    job.ds,
+                    item.group,
+                    item.sequence,
+                    slp_out,
+                    tracks_variant=minted.tracks_variant,
+                    producer_run_id=minted.run_id,
+                    consumed_media=item.consumed_media,
+                    model_checkpoints=checkpoints,
+                    overwrite=overwrite_table,
+                    axis=axis,
+                    recorded_first_frame=job.recorded_first_frame,
+                    carries_tracklets=params.tracking,
+                    dim=embedding.dim,
+                )
+            return bridge_analysis_h5_to_tracks(
+                job.ds,
+                item.group,
+                item.sequence,
+                h5_path,
+                tracks_variant=minted.tracks_variant,
+                producer_run_id=minted.run_id,
+                consumed_media=item.consumed_media,
+                model_checkpoints=checkpoints,
+                measured_fps=item.measured_fps,
+                fallback_fps=job.ds.meta_float("fps_default"),
+                overwrite=overwrite_table,
+                axis=axis,
+                recorded_first_frame=job.recorded_first_frame,
+                carries_tracklets=params.tracking,
+                readback=readback_path if embedding is not None else None,
+            )
+
+        if republish:
+            # The inference that the row records stands, and so does its row.
+            _ = publish_or_record(job.ctx, item.key, bridge, kind=SLEAP_KIND)
+            return None
+
         cells = _entry_cells(
             recorded_cells.get((item.group, item.sequence), {}),
             recomputed=recomputed,
@@ -1301,44 +1396,6 @@ def run_sleap(
         if not params.convert_to_tracks:
             return row
 
-        def bridge() -> BridgeCounts:
-            """Publish the entry's tables, empty for an entry without a detection."""
-            overwrite_table = job.overwrite or recomputed
-            checkpoints = list(resolved_models.significant_files)
-            if no_detections and embedding is not None:
-                return _bridge_no_detections(
-                    job.ds,
-                    item.group,
-                    item.sequence,
-                    slp_out,
-                    tracks_variant=minted.tracks_variant,
-                    producer_run_id=minted.run_id,
-                    consumed_media=item.consumed_media,
-                    model_checkpoints=checkpoints,
-                    overwrite=overwrite_table,
-                    axis=axis,
-                    recorded_first_frame=job.recorded_first_frame,
-                    carries_tracklets=params.tracking,
-                    dim=embedding.dim,
-                )
-            return bridge_analysis_h5_to_tracks(
-                job.ds,
-                item.group,
-                item.sequence,
-                h5_path,
-                tracks_variant=minted.tracks_variant,
-                producer_run_id=minted.run_id,
-                consumed_media=item.consumed_media,
-                model_checkpoints=checkpoints,
-                measured_fps=item.measured_fps,
-                fallback_fps=job.ds.meta_float("fps_default"),
-                overwrite=overwrite_table,
-                axis=axis,
-                recorded_first_frame=job.recorded_first_frame,
-                carries_tracklets=params.tracking,
-                readback=readback_path if embedding is not None else None,
-            )
-
         bridged = publish_or_record(job.ctx, item.key, bridge, kind=SLEAP_KIND)
         if bridged is None:
             return row
@@ -1360,6 +1417,7 @@ def run_sleap(
         index=sleap_index(sleap_index_path(ds)),
         run_entry=track_one,
         overwrite=overwrite,
+        republish=republish,
         execution_id=execution_id,
         owner=owner,
         track=track,

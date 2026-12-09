@@ -64,6 +64,7 @@ __all__ = [
     "frame_counts",
     "publish_or_record",
     "publish_tracks_table",
+    "record_entry_failure",
     "tracks_table_path",
 ]
 
@@ -367,12 +368,9 @@ def publish_or_record(
     file, and still a count that cannot show where the frames went.
 
     Raising instead was considered and rejected. It would be permanent: the
-    condition is deterministic, so every re-run and every TRex republish would
-    fail the same entry, and the other trackers cannot re-publish a table without
-    re-tracking at all -- their bridge serves an existing parquet before it
-    converts anything, and ``overwrite`` clears the whole working tree. A defect
-    that spoils registration would then cost the analyses that never depended on
-    registration.
+    condition is deterministic, so every re-run and every republish would fail
+    the same entry. A defect that spoils registration would then cost the
+    analyses that never depended on registration.
 
     **Dropped columns are reported the same way.** A table mapped from a media
     variant into source space publishes without the columns that the mapping
@@ -392,16 +390,7 @@ def publish_or_record(
     try:
         counts = publish()
     except Exception as exc:  # noqa: BLE001 - recorded on the attempt, not hidden
-        # Inside the except block on purpose: entry_failed captures
-        # traceback.format_exc(), which only has a traceback while one is being
-        # handled. Called before the print for the same reason -- the record is
-        # the point, and the print is the convenience.
-        ctx.entry_failed(key, exc)
-        print(
-            f"[{kind}] publishing {key} failed: {type(exc).__name__}: {exc}; "
-            f"the tracker output is kept, so a re-run will retry the conversion",
-            file=sys.stderr,
-        )
+        record_entry_failure(ctx, key, exc, kind=kind)
         return None
     if counts is not None:
         _report_frame_axis(ctx, key, counts, kind=kind)
@@ -416,6 +405,31 @@ def publish_or_record(
             file=sys.stderr,
         )
     return counts
+
+
+def record_entry_failure(
+    ctx: JobContext, key: str, exc: Exception, *, kind: str
+) -> None:
+    """Record *exc* on the attempt as the loss of entry *key*, and say so on stderr.
+
+    Call it from the ``except`` block that handles *exc*:
+    :meth:`~mosaic.core.pipeline.job.JobContext.entry_failed` captures
+    ``traceback.format_exc()``, which only has a traceback while one is being
+    handled. The record comes before the line for the same reason. The record is
+    the point, and the line is the convenience.
+
+    Args:
+        ctx: The attempt's Job Contract, which owns the run-log.
+        key: The entry's ``<group>__<sequence>`` key.
+        exc: What lost the entry.
+        kind: The tracker, for the line.
+    """
+    ctx.entry_failed(key, exc)
+    print(
+        f"[{kind}] publishing {key} failed: {type(exc).__name__}: {exc}; "
+        f"the tracker output is kept, so a re-run will retry the conversion",
+        file=sys.stderr,
+    )
 
 
 def _report_frame_axis(
