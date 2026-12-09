@@ -136,7 +136,7 @@ _FILE_VALUED = (
     "nor records in the run identity"
 )
 
-_CONVERT_KEYS: Final[Mapping[str, str]] = {
+_COMMON_KEYS: Final[Mapping[str, str]] = {
     "i": _INPUT,
     "source": _INPUT,
     "task": _PHASE,
@@ -144,35 +144,42 @@ _CONVERT_KEYS: Final[Mapping[str, str]] = {
     "auto_quit": _HEADLESS,
     "d": _OUTPUT_DIRECTORY,
     "output_dir": _OUTPUT_DIRECTORY,
-    "filename": "mosaic names the .pv file it then looks for",
-    "o": "mosaic names the .pv file it then looks for",
-    "m": "set detect_model instead",
-    "detect_model": "set the typed field detect_model instead",
     "region_model": _FILE_VALUED,
     "bm": _FILE_VALUED,
+}
+"""The settings that both phases refuse, each with why."""
+
+_PV_FILE = "mosaic names the .pv file it then looks for"
+_DETECT_MODEL = "set the typed field detect_model instead"
+
+_CONVERT_KEYS: Final[Mapping[str, str]] = {
+    **_COMMON_KEYS,
+    "filename": _PV_FILE,
+    "o": _PV_FILE,
+    "m": _DETECT_MODEL,
+    "detect_model": _DETECT_MODEL,
 }
 """The conversion settings that mosaic sets or that TREx reads as a file.
 
-Each key is given in both spellings TREx accepts, each with what to do instead.
+Each is a setting that mosaic sends or resolves itself, with why it is refused
+or what to set instead. TREx accepts the short spelling and the long one, and
+both are listed where it has two.
 """
 
+_SETTINGS_FILE = "mosaic names the settings file of the conversion"
+
 _TRACK_KEYS: Final[Mapping[str, str]] = {
-    "i": _INPUT,
-    "source": _INPUT,
-    "task": _PHASE,
-    "nowindow": _HEADLESS,
-    "auto_quit": _HEADLESS,
-    "d": _OUTPUT_DIRECTORY,
-    "output_dir": _OUTPUT_DIRECTORY,
-    "s": "mosaic names the settings file of the conversion",
-    "settings_file": "mosaic names the settings file of the conversion",
+    **_COMMON_KEYS,
+    "s": _SETTINGS_FILE,
+    "settings_file": _SETTINGS_FILE,
     "visual_identification_model_path": (
         "set the typed field visual_identification_model_path instead"
     ),
-    "region_model": _FILE_VALUED,
-    "bm": _FILE_VALUED,
 }
-"""The tracking settings that mosaic sets or that TREx reads as a file."""
+"""The tracking settings that mosaic sets or that TREx reads as a file.
+
+Listed as :data:`_CONVERT_KEYS` is.
+"""
 
 
 class TrexParams(PhasedTrackerOpParams, MediaInputParams):
