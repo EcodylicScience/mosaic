@@ -157,14 +157,16 @@ is measured in the seconds it covers. For a summary per window, set `bin_s` on
 bin_s)`, anchored at time 0 of the recording, and the output has one row per entry or
 individual and bin, with `bin_start` and `bin_end` in seconds. A bin that no row starts
 in is not written, and `duration` and `share` credit a row that crosses a bin edge to
-each bin by the seconds it overlaps. When the filters leave a group of a
-`sequence-aggregate` or `individual-aggregate` no row, its blank row is written in each
-bin that a row of the group starts in before the filters, so a step that joins the
-output by its bins finds a row in each of them. An entry whose `filter_expr` keeps no
-row of a group still writes that group's row, 0 for `sum`, `count` and `duration`, and
-NaN for every other aggregation, in all three aggregates, so every entry of a run has
-the same columns; `frame-aggregate` writes it for each frame that had rows before the
-filter.
+each bin by the seconds it overlaps. An entry whose `filter_expr` keeps no row still
+writes a row for each group of its keys, 0 for `sum`, `count` and `duration`, and NaN
+for every other aggregation, in all three aggregates, so every entry of a run has the
+same columns. The groups are the entry in `sequence-aggregate`, each individual in
+`individual-aggregate`, and each frame that had rows before the filter in
+`frame-aggregate`. A group that the filter empties while other groups of the entry keep
+rows has no row. With `bin_s`, a `sequence-aggregate` or `individual-aggregate` entry
+that the filters empty writes the blank row of each group in each bin that a row of the
+group starts in before the filters, so a step that joins the output by its bins finds a
+row in each of them.
 
 `first_pass`, which needs `threshold`, writes `<column>_first_pass`: the smallest value
 of `order_col` among the rows that pass the comparison, and NaN for a group where no row
