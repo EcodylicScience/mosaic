@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Literal
 import numpy as np
 import pandas as pd
 
+from mosaic.byte_sizes import format_size
 from mosaic.core.entry import Entry
 from mosaic.core.individuals import iter_individuals
 from mosaic.core.pipeline._utils import atomic_write
@@ -1057,8 +1058,8 @@ def check_memory_headroom(
     if available <= 0 or estimated_bytes <= available * 0.8:
         return
     msg = (
-        f"[{feature}] {what} would take about {estimated_bytes / 1024**3:.1f} GB "
-        f"at its peak, and only {available / 1024**3:.1f} GB of memory is "
+        f"[{feature}] {what} would take about {format_size(estimated_bytes)} "
+        f"at its peak, and only {format_size(available)} of memory is "
         f"available. {advice}"
     )
     raise MemoryError(msg)

@@ -38,6 +38,7 @@ from typing import TYPE_CHECKING, Final
 
 from pydantic import BaseModel, ValidationError
 
+from mosaic.byte_sizes import format_size
 from mosaic.core.media.division_wire import DivisionReportWire
 from mosaic.core.pipeline.error_envelope import ErrorEnvelope, error_envelope
 from mosaic.core.pipeline.error_kind import ClassifiedError, ErrorKind
@@ -2506,10 +2507,10 @@ def _submission_findings(
         storages = ", ".join(
             repr(name) for name in sorted({run.storage for run in removable})
         )
-        gigabytes = sum(run.bytes for run in removable) / 1e9
+        size = format_size(sum(run.bytes for run in removable))
         deleted = (
             f"the submission deletes {len(removable)} superseded run(s), "
-            f"{gigabytes:.1f} GB, in {storages}"
+            f"{size}, in {storages}"
         )
         written = [run for run in removable if run.retired_by]
         if written:

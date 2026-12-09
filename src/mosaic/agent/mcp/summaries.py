@@ -18,6 +18,7 @@ from typing import Final
 
 from pydantic import BaseModel
 
+from mosaic.byte_sizes import format_size
 from mosaic.core.dataset_summary import DatasetSummary
 from mosaic.core.pipeline.cancel import RequestCancel
 from mosaic.core.pipeline.error_envelope import ErrorEnvelope
@@ -291,7 +292,7 @@ def _plan(plan: PlanPage) -> str:
     )
     cleanup = (
         f" {plan.cleanup.removable_runs} superseded run(s) "
-        f"({plan.cleanup.removable_bytes / 1e9:.1f} GB) are removable and "
+        f"({format_size(plan.cleanup.removable_bytes)}) are removable and "
         f"{plan.cleanup.kept_runs} kept; each step lists a sample of its storage's "
         f"under superseded."
         if plan.cleanup is not None
@@ -342,7 +343,7 @@ def _submitted(submitted: SubmittedPipeline) -> str:
     )
     cleanup = (
         f" Once every step finished it removes {submitted.cleanup_runs} superseded "
-        f"run(s), {submitted.cleanup_bytes / 1e9:.1f} GB."
+        f"run(s), {format_size(submitted.cleanup_bytes)}."
         if submitted.cleanup_runs
         else ""
     )

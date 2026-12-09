@@ -44,6 +44,7 @@ import numpy as np
 import numpy.typing as npt
 import pandas as pd
 
+from mosaic.byte_sizes import format_size
 from mosaic.core.entry import Entry
 from mosaic.core.scope import Scope
 
@@ -927,8 +928,8 @@ def _check_memory(
         return
     msg = (
         f"Reading {feature} run {run_id} would take about "
-        f"{estimated / 1024**3:.1f} GB for {n_rows:,} rows x {n_columns} columns "
-        f"as {dtype}, and only {available / 1024**3:.1f} GB of memory is "
+        f"{format_size(estimated)} for {n_rows:,} rows x {n_columns} columns "
+        f"as {dtype}, and only {format_size(available)} of memory is "
         f"available. Narrow the read with scope=, perspective= or columns=, or "
         f"pass a smaller dtype=."
     )

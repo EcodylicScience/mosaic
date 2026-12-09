@@ -26,6 +26,8 @@ from __future__ import annotations
 from collections.abc import Collection, Iterable, Sequence
 from typing import TYPE_CHECKING, ClassVar, Final
 
+from mosaic.byte_sizes import format_size
+
 from .error_kind import ClassifiedError, ErrorKind
 from .run_errors import RunError, list_names
 
@@ -400,8 +402,8 @@ def load_run_table(
     if available > 0 and held > available * (1.0 - MEMORY_HEADROOM):
         msg = (
             f"Reading {name} of {result.feature} run {run_id} would hold about "
-            f"{held / 1024**3:.1f} GB while pandas converts it, and only "
-            f"{available / 1024**3:.1f} GB of memory is available. Narrow the read "
+            f"{format_size(held)} while pandas converts it, and only "
+            f"{format_size(available)} of memory is available. Narrow the read "
             "with columns=."
         )
         raise RunTooLarge(msg, feature=result.feature, run_id=run_id)

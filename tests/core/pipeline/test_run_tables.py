@@ -7,7 +7,7 @@ conformance test of the registered features, so one function holds it.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import ClassVar
 
@@ -17,7 +17,7 @@ import pytest
 from mosaic.agent.mcp.local import LocalBackend
 from mosaic.agent.mcp.resources import RESOURCES
 from mosaic.core.dataset import Dataset
-from mosaic.core.pipeline import memory_limit
+from mosaic.core.pipeline import memory_limit, parquet_reader
 from mosaic.core.params import Params
 from mosaic.core.pipeline.error_kind import ClassifiedError
 from mosaic.core.pipeline.feature_levels import EmitsLevel
@@ -709,6 +709,25 @@ def test_a_table_too_large_for_the_memory_left_is_refused(
         _ = load_run_table(built_in, _built_in_result(), CONFUSION)
 
     assert raised.value.run_id == BUILT_IN_RUN
+
+
+def test_the_refusal_prints_its_sizes_in_decimal_units(
+    built_in: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        memory_limit, "usable_memory_bytes", lambda: (10**10, 2 * 10**9)
+    )
+
+    def decoded(path: Path, columns: Sequence[str]) -> int:
+        return 3 * 10**9
+
+    monkeypatch.setattr(parquet_reader, "decoded_bytes", decoded)
+
+    with pytest.raises(RunTooLarge) as raised:
+        _ = load_run_table(built_in, _built_in_result(), CONFUSION)
+
+    assert "about 6.0 GB while pandas" in str(raised.value)
+    assert "only 2.0 GB of memory" in str(raised.value)
 
 
 def test_a_host_that_reports_no_memory_reads_the_table(

@@ -20,7 +20,7 @@ from mosaic.core.pipeline.parallelism import (
     process_capable,
 )
 
-GIB = 1024**3
+GB = 10**9
 
 
 def test_a_setting_beyond_the_ceiling_is_invalid() -> None:
@@ -288,7 +288,7 @@ class TestParallelLimits:
 
 def test_the_memory_use_names_the_workers_the_peak_and_the_limit() -> None:
     text = memory_use_text(
-        workers=4, mode="process", peak_rss_bytes=38 * GIB, limit_bytes=64 * GIB
+        workers=4, mode="process", peak_rss_bytes=38 * GB, limit_bytes=64 * GB
     )
 
     assert text == "workers=4, mode=process, peak memory 38.0 GB of 64.0 GB"
@@ -302,7 +302,7 @@ def test_the_memory_use_omits_a_peak_that_was_not_measured() -> None:
 
 def test_the_memory_use_of_a_small_limit_is_stated_against_that_limit() -> None:
     text = memory_use_text(
-        workers=2, mode="thread", peak_rss_bytes=6 * GIB, limit_bytes=8 * GIB
+        workers=2, mode="thread", peak_rss_bytes=6 * GB, limit_bytes=8 * GB
     )
 
     assert text == "workers=2, mode=thread, peak memory 6.0 GB of 8.0 GB"
@@ -313,7 +313,7 @@ def test_the_floor_names_the_container_when_a_cgroup_limit_applies() -> None:
         "workers=2, mode=thread",
         free_fraction=0.04,
         floor=0.1,
-        limit_bytes=8 * GIB,
+        limit_bytes=8 * GB,
         source="cgroup_v2",
     )
 
@@ -326,7 +326,7 @@ def test_the_floor_names_the_host_when_no_limit_applies() -> None:
         "workers=2, mode=thread",
         free_fraction=0.04,
         floor=0.1,
-        limit_bytes=64 * GIB,
+        limit_bytes=64 * GB,
         source="host",
     )
 
@@ -335,7 +335,7 @@ def test_the_floor_names_the_host_when_no_limit_applies() -> None:
 
 def test_an_entry_over_the_limit_names_itself_its_prediction_and_the_limit() -> None:
     error = EntryOverMemoryLimit(
-        "g__s", predicted_bytes=12 * GIB, limit_bytes=8 * GIB, source="cgroup_v2"
+        "g__s", predicted_bytes=12 * GB, limit_bytes=8 * GB, source="cgroup_v2"
     )
 
     text = str(error)
@@ -350,8 +350,8 @@ def test_an_entry_over_the_limit_names_itself_its_prediction_and_the_limit() -> 
 def test_an_entry_over_the_limit_in_process_mode_also_offers_thread_mode() -> None:
     error = EntryOverMemoryLimit(
         "g__s",
-        predicted_bytes=12 * GIB,
-        limit_bytes=8 * GIB,
+        predicted_bytes=12 * GB,
+        limit_bytes=8 * GB,
         source="cgroup_v2",
         parallel_mode="process",
     )
