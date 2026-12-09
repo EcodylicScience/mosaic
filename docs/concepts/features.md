@@ -42,9 +42,9 @@ level from input 0, and the merge keeps input 0's row order.
 ### Individual results on pair rows
 
 A feature whose `emits` is `as-input` or `pair` (`xgboost`, `sequence-classifier`,
-`temporal-stack`, `pair-wavelet`, the global models and the other pair features) reads
-an individual-level input after a pair-level input 0 by joining it onto the pair rows
-twice. Each pair row gets the focal's values and the other individual's values as
+`temporal-stack`, `pair-wavelet`, the global models, `overlay` and the other pair
+features) reads an individual-level input after a pair-level input 0 by joining it onto
+the pair rows twice. Each pair row gets the focal's values and the other individual's values as
 `<column>__id1` and `<column>__id2`, joined on the row's frame (or time) and the
 individual. `speed` from `speed-angvel` becomes `speed__id1` and `speed__id2` beside
 `pair-egocentric`'s columns. Nothing is written to disk for the join, and the output is
@@ -66,8 +66,8 @@ values of that bin.
   among the inputs, as `<column>__2__id1`.
 - An entry whose pair input or individual input holds no rows while the other does fails
   as an entry error, and the run reports it among its failed entries.
-- A feature declared `individual` or `unidentified` (`overlay`, `scale-to-cm`,
-  `frame-aggregate`) keeps the refusal.
+- A feature declared `individual` or `unidentified` (`scale-to-cm`, `frame-aggregate`)
+  keeps the refusal.
 - The join holds the individual table's measurements twice for every partner of every
   individual. A model that keeps every entry in memory, as `sequence-classifier` does,
   pays that for each entry it trains on. Name the measurements to keep with the
