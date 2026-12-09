@@ -1845,6 +1845,10 @@ Version `0.3` &middot; `mosaic.behavior.feature_library.kpms.KpmsFeature` &middo
 
 Fits keypoint-MoSeq to keypoint tracks and applies it, in a runner process.
 
+!!! warning "License restriction"
+
+    keypoint-MoSeq is licensed for non-commercial research and academic use only. Commercial use is prohibited, including fee-for-service analysis and research services to for-profit third parties.
+
 | Parameter | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- |
 | `model` | `KpmsModelArtifact` \| `None` | `null` |  | The model of a kpms run to apply, such as a fit step scoped to the training groups. Unset, the feature fits a new model on the entries in scope. Set, nothing is fitted, the entries in scope leave the run id, and a model that cannot be found is refused. |

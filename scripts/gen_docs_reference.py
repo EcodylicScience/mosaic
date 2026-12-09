@@ -201,9 +201,21 @@ def params_table(
     return lines
 
 
+def license_admonition(note: str) -> list[str]:
+    """The restriction a license places on a step type, as an admonition."""
+    return ['!!! warning "License restriction"', "", f"    {note}", ""]
+
+
 def render_features() -> str:
     from mosaic.behavior.feature_library import FEATURES
+    from mosaic.core.pipeline.graph.resolve import builtin_editor_catalog
     from mosaic.core.pipeline.track_space import feature_track_spaces
+
+    license_notes = {
+        entry.name: entry.license_note
+        for entry in builtin_editor_catalog().entries
+        if entry.type == "feature" and entry.license_note
+    }
 
     grouped: dict[str | None, list[type]] = {}
     for cls in FEATURES.values():
@@ -251,6 +263,8 @@ def render_features() -> str:
             text = summary_line(cls)
             if text:
                 lines += [text, ""]
+            if slug in license_notes:
+                lines += license_admonition(license_notes[slug])
             lines += params_table(cls.Params.model_json_schema())
     return "\n".join(lines).rstrip() + "\n"
 
