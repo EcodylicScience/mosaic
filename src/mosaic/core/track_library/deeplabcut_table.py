@@ -9,11 +9,13 @@ files, three path-part columns in newer ones.
 
 This is the one parser of that layout. The DeepLabCut track converter, the
 keypoint label reader and the Lightning Pose pose-training converter read their
-tables through `read_deeplabcut_table`.
+tables through `read_deeplabcut_table`, and split one into its individuals
+through `dlc_individuals`.
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 import numpy as np
@@ -21,7 +23,12 @@ import pandas as pd
 
 from mosaic.core.track_library.safe_load import read_pandas_hdf_frame
 
-__all__ = ["read_deeplabcut_table"]
+__all__ = [
+    "DlcIndividual",
+    "dlc_individuals",
+    "first_level_names",
+    "read_deeplabcut_table",
+]
 
 _HEADER_LABELS = frozenset({"scorer", "individuals", "bodyparts", "coords"})
 # The header rows are the first rows of a file, so four is the most there can be.
@@ -75,6 +82,95 @@ def read_deeplabcut_table(path: Path) -> pd.DataFrame:
             f"Unexpected DeepLabCut column nesting ({levels} levels): {path}"
         )
     return frame
+
+
+@dataclass(frozen=True)
+class DlcIndividual:
+    """Per-individual pose arrays extracted from a DeepLabCut table.
+
+    Attributes:
+        name: Individual identifier from the file (``"animal"`` for
+            single-animal exports).
+        bodyparts: Ordered bodypart names.
+        x: ``(T, n_bodyparts)`` x-coordinates (pixels).
+        y: ``(T, n_bodyparts)`` y-coordinates (pixels).
+        likelihood: ``(T, n_bodyparts)`` detection confidence, or ``None`` when
+            the source file has no ``likelihood`` column.
+    """
+
+    name: str
+    bodyparts: list[str]
+    x: np.ndarray
+    y: np.ndarray
+    likelihood: np.ndarray | None
+
+
+def first_level_names(table: pd.DataFrame) -> list[str]:
+    """The distinct names of the outermost column level, in file order.
+
+    That level holds the bodyparts of a two-level table and the individuals of a
+    three-level one.
+    """
+    return [str(name) for name in dict.fromkeys(table.columns.get_level_values(0))]
+
+
+def dlc_individuals(table: pd.DataFrame) -> list[DlcIndividual]:
+    """Split a table from `read_deeplabcut_table` into per-individual arrays.
+
+    A two-level table is one individual named ``"animal"``. A three-level table
+    has one per name of its ``individuals`` level, in file order, including the
+    ``single`` block of unique bodyparts when the file has one. A cell that is
+    not a number is NaN.
+
+    Args:
+        table: A table that `read_deeplabcut_table` returned.
+
+    Returns:
+        One `DlcIndividual` per individual.
+
+    Raises:
+        ValueError: A bodypart has no ``x`` or no ``y`` column.
+    """
+    multi_animal = table.columns.nlevels == 3
+    names = first_level_names(table) if multi_animal else ["animal"]
+    return [
+        _individual(name, pd.DataFrame(table[name]) if multi_animal else table)
+        for name in names
+    ]
+
+
+def _individual(name: str, columns: pd.DataFrame) -> DlcIndividual:
+    """One individual's arrays from its ``(bodypart, coord)`` columns."""
+    bodyparts = first_level_names(columns)
+    xs: list[np.ndarray] = []
+    ys: list[np.ndarray] = []
+    likelihoods: list[np.ndarray] = []
+    any_likelihood = False
+    for bodypart in bodyparts:
+        cells = pd.DataFrame(columns[bodypart])
+        coords = {str(coord).lower() for coord in cells.columns}
+        absent = [coord for coord in ("x", "y") if coord not in coords]
+        if absent:
+            raise ValueError(f"bodypart {bodypart!r} of {name!r} lacks {absent}")
+        xs.append(_numbers(cells, "x"))
+        ys.append(_numbers(cells, "y"))
+        if "likelihood" in coords:
+            any_likelihood = True
+            likelihoods.append(_numbers(cells, "likelihood"))
+        else:
+            likelihoods.append(np.full(len(columns), np.nan))
+    return DlcIndividual(
+        name=name,
+        bodyparts=bodyparts,
+        x=np.column_stack(xs) if xs else np.empty((len(columns), 0)),
+        y=np.column_stack(ys) if ys else np.empty((len(columns), 0)),
+        likelihood=np.column_stack(likelihoods) if any_likelihood else None,
+    )
+
+
+def _numbers(cells: pd.DataFrame, coord: str) -> np.ndarray:
+    """One coordinate column as floats, NaN where a cell is not a number."""
+    return np.asarray(pd.to_numeric(cells[coord], errors="coerce"), dtype=float)
 
 
 def _read_csv(path: Path) -> pd.DataFrame:

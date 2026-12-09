@@ -11,7 +11,11 @@ import pandas as pd
 from pandas.testing import assert_frame_equal
 import pytest
 
-from mosaic.core.track_library.deeplabcut_table import read_deeplabcut_table
+from mosaic.core.track_library.deeplabcut_table import (
+    dlc_individuals,
+    first_level_names,
+    read_deeplabcut_table,
+)
 
 from tests.helpers import write_dlc_csv, write_dlc_labels
 
@@ -242,3 +246,58 @@ def test_a_csv_whose_rows_differ_in_length_is_refused_naming_the_file(
 
     with pytest.raises(ValueError, match="ragged.csv.*rows of different length"):
         read_deeplabcut_table(path)
+
+
+def test_a_single_animal_table_is_one_individual_named_animal(tmp_path: Path) -> None:
+    path = tmp_path / "CollectedData_me.csv"
+    _labels(path)
+
+    individuals = dlc_individuals(read_deeplabcut_table(path))
+
+    assert [individual.name for individual in individuals] == ["animal"]
+    assert individuals[0].bodyparts == _BODYPARTS
+    assert individuals[0].likelihood is None
+    np.testing.assert_allclose(individuals[0].x, _PAIRS[:, :, 0])
+    np.testing.assert_allclose(individuals[0].y, _PAIRS[:, :, 1])
+
+
+def test_a_multi_animal_table_is_one_individual_per_name_with_the_single_block(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "CollectedData_me.csv"
+    animals = np.arange(3 * 2 * 2 * 2, dtype=float).reshape(3, 2, 2, 2)
+    write_dlc_labels(
+        path,
+        _IMAGES,
+        _BODYPARTS,
+        animals,
+        individuals=("fish0", "fish1"),
+        unique_bodyparts=["feeder"],
+        unique_values=np.full((3, 1, 2), 7.0),
+    )
+
+    table = read_deeplabcut_table(path)
+    individuals = dlc_individuals(table)
+
+    assert first_level_names(table) == ["fish0", "fish1", "single"]
+    assert [individual.name for individual in individuals] == first_level_names(table)
+    assert individuals[2].bodyparts == ["feeder"]
+    np.testing.assert_allclose(individuals[1].y[:, 1], animals[:, 1, 1, 1])
+
+
+def test_a_prediction_table_individual_carries_its_likelihood(tmp_path: Path) -> None:
+    path = tmp_path / "pose.csv"
+    values = write_dlc_csv(path, _BODYPARTS, n_frames=4)
+
+    individual = dlc_individuals(read_deeplabcut_table(path))[0]
+
+    assert individual.likelihood is not None
+    np.testing.assert_allclose(individual.likelihood, values[:, :, 2], atol=1e-6)
+
+
+def test_a_bodypart_without_a_y_column_is_refused_by_name() -> None:
+    columns = pd.MultiIndex.from_tuples([("snout", "x"), ("tail", "x"), ("tail", "y")])
+    table = pd.DataFrame(np.zeros((2, 3)), columns=columns)
+
+    with pytest.raises(ValueError, match="snout"):
+        _ = dlc_individuals(table)

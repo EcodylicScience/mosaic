@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path, PurePosixPath
+from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
@@ -40,6 +41,9 @@ from mosaic.core.annotations.model import (
     KeypointSchema,
 )
 from mosaic.core.annotations.readers.image_size import image_size
+
+if TYPE_CHECKING:
+    from mosaic.core.track_library.deeplabcut_table import DlcIndividual
 
 __all__ = ["read_deeplabcut_labels"]
 
@@ -88,25 +92,32 @@ def read_deeplabcut_labels(
             ``y``.
         FileNotFoundError: A row's image is not under *image_root*.
     """
-    from mosaic.core.track_library.deeplabcut_table import read_deeplabcut_table
+    from mosaic.core.track_library.deeplabcut_table import (
+        dlc_individuals,
+        read_deeplabcut_table,
+    )
 
     path = Path(path)
     table = read_deeplabcut_table(path)
     _refuse_predictions(table, path)
-    individuals = _individual_tables(table, path, drop_unique_bodyparts)
-    names = _first_level(individuals[0][1])
-    for individual, individual_table in individuals[1:]:
-        if _first_level(individual_table) != names:
+    multi_animal = table.columns.nlevels == 3
+    individuals = _labeled_individuals(
+        dlc_individuals(table), path, multi_animal, drop_unique_bodyparts
+    )
+    names = tuple(individuals[0].bodyparts)
+    for individual in individuals[1:]:
+        if tuple(individual.bodyparts) != names:
             raise ValueError(
-                f"{path} gives individual {individual!r} other bodyparts than "
-                f"{individuals[0][0]!r}; every individual needs the same {list(names)}"
+                f"{path} gives individual {individual.name!r} other bodyparts than "
+                f"{individuals[0].name!r}; every individual needs the same "
+                f"{list(names)}"
             )
 
     root = Path(image_root) if image_root is not None else _project_root(path)
     schema = KeypointSchema(names=names, skeleton=_skeleton_edges(skeleton, names))
+    track_ids = [individual.name if multi_animal else "" for individual in individuals]
     coordinates = [
-        (individual, _coordinates(individual_table, names, path))
-        for individual, individual_table in individuals
+        np.stack([individual.x, individual.y], axis=2) for individual in individuals
     ]
 
     frames: list[AnnotationFrame] = []
@@ -119,7 +130,7 @@ def read_deeplabcut_labels(
             )
         width, height = image_size(image)
         objects: list[AnnotationObject] = []
-        for individual, array in coordinates:
+        for track_id, array in zip(track_ids, coordinates, strict=True):
             row = array[row_number]
             placed = ~np.isnan(row).any(axis=1)
             if not placed.any():
@@ -133,7 +144,7 @@ def read_deeplabcut_labels(
                         for (x, y), is_placed in zip(row, placed, strict=True)
                     ),
                     category=category,
-                    track_id=individual,
+                    track_id=track_id,
                 )
             )
         frames.append(
@@ -167,46 +178,30 @@ def _refuse_predictions(table: pd.DataFrame, path: Path) -> None:
         )
 
 
-def _first_level(table: pd.DataFrame) -> tuple[str, ...]:
-    """The distinct names of the outermost column level, in file order.
+def _labeled_individuals(
+    individuals: list[DlcIndividual],
+    path: Path,
+    multi_animal: bool,
+    drop_unique_bodyparts: bool,
+) -> list[DlcIndividual]:
+    """The individuals of a label file, without the unique bodyparts.
 
-    That level holds the bodyparts of a two-level table and the individuals of a
-    three-level one.
+    A multi-animal file keeps its unique bodyparts under the ``single`` block,
+    which this refuses unless told to drop it.
     """
-    return tuple(dict.fromkeys(str(name) for name in table.columns.get_level_values(0)))
-
-
-def _columns_of(table: pd.DataFrame, individual: str) -> pd.DataFrame:
-    """One individual's ``(bodypart, coord)`` columns of a multi-animal table."""
-    chosen = table.loc[:, table.columns.get_level_values(0) == individual]
-    return chosen.droplevel(0, axis=1)
-
-
-def _individual_tables(
-    table: pd.DataFrame, path: Path, drop_unique_bodyparts: bool
-) -> list[tuple[str, pd.DataFrame]]:
-    """Each individual's ``(bodypart, coord)`` columns, in file order.
-
-    A single-animal table is one individual named ``""``. A multi-animal table
-    has one per name in its ``individuals`` level, without the unique bodyparts
-    that the file keeps under ``single``.
-    """
-    if table.columns.nlevels == 2:
-        return [("", table)]
-    individuals = list(_first_level(table))
-    if _UNIQUE_INDIVIDUAL in individuals:
-        unique = list(_first_level(_columns_of(table, _UNIQUE_INDIVIDUAL)))
-        if not drop_unique_bodyparts:
+    if multi_animal:
+        unique = [i for i in individuals if i.name == _UNIQUE_INDIVIDUAL]
+        if unique and not drop_unique_bodyparts:
             raise ValueError(
-                f"{path} has unique bodyparts {unique}, which belong to no "
-                "individual and have no place in a schema shared by every "
+                f"{path} has unique bodyparts {unique[0].bodyparts}, which belong "
+                "to no individual and have no place in a schema shared by every "
                 "object; pass drop_unique_bodyparts=True to read the "
                 "individuals without them"
             )
-        individuals.remove(_UNIQUE_INDIVIDUAL)
+        individuals = [i for i in individuals if i.name != _UNIQUE_INDIVIDUAL]
     if not individuals:
         raise ValueError(f"{path} has no individual with bodyparts")
-    return [(name, _columns_of(table, name)) for name in individuals]
+    return individuals
 
 
 def _project_root(path: Path) -> Path:
@@ -230,38 +225,6 @@ def _skeleton_edges(
                 )
         edges.append((names.index(edge[0]), names.index(edge[1])))
     return tuple(edges)
-
-
-def _coordinates(table: pd.DataFrame, names: tuple[str, ...], path: Path) -> np.ndarray:
-    """The ``(row, keypoint, 2)`` array of ``x`` and ``y``, NaN where empty."""
-    columns = set(
-        zip(
-            table.columns.get_level_values(0),
-            table.columns.get_level_values(1),
-            strict=True,
-        )
-    )
-    missing = [
-        f"{name} {coord}"
-        for name in names
-        for coord in ("x", "y")
-        if (name, coord) not in columns
-    ]
-    if missing:
-        raise ValueError(f"{path} lacks the columns {missing}")
-    return np.stack(
-        [
-            np.stack(
-                [
-                    table[(name, "x")].to_numpy(dtype=np.float64),
-                    table[(name, "y")].to_numpy(dtype=np.float64),
-                ],
-                axis=1,
-            )
-            for name in names
-        ],
-        axis=1,
-    )
 
 
 def _row_paths(index: pd.Index) -> list[str]:

@@ -205,10 +205,13 @@ def convert_lightning_pose(
 
     # Deferred: importing the parser runs the track converter package, which
     # registers every converter and loads pyarrow.
-    from mosaic.core.track_library.deeplabcut_table import read_deeplabcut_table
+    from mosaic.core.track_library.deeplabcut_table import (
+        first_level_names,
+        read_deeplabcut_table,
+    )
 
     df = read_deeplabcut_table(csv_path)
-    all_bodyparts = list(dict.fromkeys(df.columns.get_level_values(0)))
+    all_bodyparts = first_level_names(df)
     if keypoint_indices is not None:
         selected_bodyparts = [all_bodyparts[i] for i in keypoint_indices]
     else:
