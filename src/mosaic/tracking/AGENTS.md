@@ -127,6 +127,9 @@ extraction, and mosaic's side of the external Ultralytics and POLO environments.
   models, with no finished row in a reachable dataset, raises `LinkUnreachableError`
   rather than training. `training_is_complete` reads one dataset's index, and
   `trained_model_records` keeps it for an own record's `complete` cell.
+  Every reuse gate and inventory `complete` cell, `convert-points` and
+  `prepare-training-data` included, asks `finished_artifact` and `finished_run_artifact`
+  (`core/pipeline/models.py`): a `finished` row whose artifact cell resolves on disk.
 - `copy_run_root` (`ops/copy_run_root.py`) copies a finished run root into another
   dataset and records `.mosaic-origin.json` in the copy. Code that reconciles or
   classifies model run roots treats a run root that carries the marker as only `ok` or

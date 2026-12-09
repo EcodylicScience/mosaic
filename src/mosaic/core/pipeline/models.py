@@ -17,7 +17,7 @@ Note:
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
@@ -82,13 +82,78 @@ preparation are read from it.
 """
 
 
-def prepared_artifact_cell(row: Mapping[str, str]) -> str:
-    """The stored path of what a trainer is handed, from one prepared-data row."""
-    for column in PREPARED_ARTIFACT_COLUMNS:
+TRAINED_ARTIFACT_COLUMNS: Final = ("artifact_path", "best_model_path")
+"""Where a trained-model row names its weights, newest first.
+
+``artifact_path`` is what the Ultralytics-free trainers record, and
+``best_model_path`` is the Ultralytics weights file.
+"""
+
+
+def first_stored_cell(row: Mapping[str, str], columns: Sequence[str]) -> str:
+    """The first non-empty cell of *row* among *columns*, or ``""``."""
+    for column in columns:
         stored = row.get(column, "").strip()
         if stored:
             return stored
     return ""
+
+
+def prepared_artifact_cell(row: Mapping[str, str]) -> str:
+    """The stored path of what a trainer is handed, from one prepared-data row."""
+    return first_stored_cell(row, PREPARED_ARTIFACT_COLUMNS)
+
+
+def finished_artifact(
+    ds: Dataset, row: Mapping[str, str], columns: Sequence[str]
+) -> Path | None:
+    """The artifact a finished row names, when it is still on disk.
+
+    The one rule for whether a run under ``models/<kind>/`` finished and what it
+    wrote is still there. Both halves are required. The row is the only thing on
+    disk that means the writer returned, because a writer that produces its
+    artifact progressively leaves a plausible one behind when it is killed. The
+    artifact check catches the row outliving what it points at, a swept run root
+    or a hand-deleted directory, in which case the honest answer is to run again.
+    A false negative costs a recompute, and a false positive hands a caller the
+    wrong data or model.
+
+    Args:
+        ds: The dataset that holds the run, which the stored path is relative to.
+        row: The run's index row, as strings.
+        columns: The artifact cells to read, the first non-empty one winning:
+            :data:`TRAINED_ARTIFACT_COLUMNS` for a model and
+            :data:`PREPARED_ARTIFACT_COLUMNS` for prepared data.
+
+    Returns:
+        The resolved artifact path, or ``None`` when the row's status is not
+        ``finished``, it names no artifact, or the artifact is gone.
+    """
+    if row.get("status", "").strip() != "finished":
+        return None
+    stored = first_stored_cell(row, columns)
+    if not stored:
+        return None
+    artifact = Path(ds.resolve_path(stored))
+    return artifact if artifact.exists() else None
+
+
+def finished_run_artifact(
+    ds: Dataset, kind: str, run_id: str, columns: Sequence[str]
+) -> Path | None:
+    """:func:`finished_artifact` for the last row of *run_id* in ``models/<kind>/``.
+
+    ``None`` as well when the dataset has no index of that kind, the index names
+    no such run, or it cannot be read: an unreadable index is not evidence of
+    anything, so the answer is to run again.
+    """
+    try:
+        row = model_index_row(ds, kind, run_id)
+    except (OSError, ValueError, KeyError):
+        return None
+    if row is None:
+        return None
+    return finished_artifact(ds, row, columns)
 
 
 def model_run_root(ds: Dataset, model_name: str, run_id: str) -> Path:

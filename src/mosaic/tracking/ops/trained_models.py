@@ -14,7 +14,6 @@ from typing import TYPE_CHECKING
 
 import pandas as pd
 
-from mosaic.core.helpers import text_cell
 from mosaic.core.pipeline.dataset_indexes import root_subdirectories
 from mosaic.core.pipeline.index_csv import IndexCSV, RunIndexRowBase, index_records
 from mosaic.core.pipeline.inventory._runs import run_keyed_record
@@ -24,6 +23,9 @@ from mosaic.core.pipeline.inventory.model import (
     TrainedModelRef,
 )
 from mosaic.core.pipeline.models import (
+    TRAINED_ARTIFACT_COLUMNS,
+    finished_artifact,
+    finished_run_artifact,
     holds_trained_models,
     model_index_path,
     model_run_root,
@@ -144,25 +146,10 @@ def training_is_complete(ds: Dataset, kind: str, run_id: str) -> bool:
     hand-deleted directory -- in which case the honest answer is to train again.
 
     Absent index, absent row, unreadable index: not complete. A false negative
-    costs a recompute, a false positive ships the wrong model.
+    costs a recompute, a false positive ships the wrong model. The rule is
+    :func:`~mosaic.core.pipeline.models.finished_artifact`.
     """
-    index_path = model_index_path(ds, kind)
-    if not index_path.exists():
-        return False
-    try:
-        rows = trained_model_index(index_path).read(run_id=run_id)
-    except (OSError, ValueError, KeyError):
-        return False
-    if rows.empty:
-        return False
-    if text_cell(rows.iloc[-1].get("status", "")) != "finished":
-        return False
-    recorded = text_cell(rows.iloc[-1].get("artifact_path", "")) or text_cell(
-        rows.iloc[-1].get("best_model_path", "")
-    )
-    if not recorded:
-        return False
-    return ds.resolve_path(recorded).exists()
+    return finished_run_artifact(ds, kind, run_id, TRAINED_ARTIFACT_COLUMNS) is not None
 
 
 def linked_training_complete(ds: Dataset, kind: str, run_id: str) -> bool:
@@ -247,7 +234,8 @@ def trained_model_records(
                     run_id=run_id,
                     row=row,
                     recorded_finished=row.get("status", "") == "finished",
-                    complete=training_is_complete(ds, kind, run_id),
+                    complete=finished_artifact(ds, row, TRAINED_ARTIFACT_COLUMNS)
+                    is not None,
                     index_path=index_path,
                     run_root=model_run_root(ds, kind, run_id),
                     upstreams=tuple(

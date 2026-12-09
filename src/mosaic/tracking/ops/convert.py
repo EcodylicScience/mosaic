@@ -23,7 +23,12 @@ from pydantic import Field
 from mosaic.core.pipeline.entry_claim import claim_run_root, empty_claimed_run_root
 from mosaic.core.pipeline.index_csv import IndexCSV, RunIndexRowBase
 from mosaic.core.pipeline.job import JobContext
-from mosaic.core.pipeline.models import model_index_path, model_run_root
+from mosaic.core.pipeline.models import (
+    PREPARED_ARTIFACT_COLUMNS,
+    finished_run_artifact,
+    model_index_path,
+    model_run_root,
+)
 from mosaic.core.pipeline.op_identity import op_run_id
 from mosaic.core.pipeline.ops import IdentityDeferred, Op, OpIdentity, register_op
 from mosaic.core.params import (
@@ -257,8 +262,14 @@ class ConvertPointsOp(Op[ConvertPointsParams]):
         data_yaml = out / "data.yaml"
 
         # Content-addressed cache hit: an identical (params, xml, images) run already
-        # produced this data.yaml. Re-running is a no-op unless overwrite is set.
-        if data_yaml.exists() and not overwrite:
+        # finished, which its index row says and its data.yaml confirms. A data.yaml
+        # without the row is a run that died before recording itself, and
+        # resolve_training_data finds a conversion by its row. Re-running is a no-op
+        # unless overwrite is set.
+        if not overwrite and (
+            finished_run_artifact(ds, self.kind, run_id, PREPARED_ARTIFACT_COLUMNS)
+            is not None
+        ):
             ctx.cache_hit()
             return run_id
 
