@@ -19,7 +19,7 @@ to know about.
 from __future__ import annotations
 
 import shutil
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from pathlib import Path
 
 import numpy as np
@@ -36,11 +36,27 @@ from .base import format_yolo_pose_line, normalize_coords, write_yolo_label
 __all__ = [
     "SPLITS",
     "usable_frames",
+    "with_progress",
     "write_split_tree",
     "yolo_pose_line",
 ]
 
 SPLITS: tuple[str, str, str] = ("train", "valid", "test")
+
+
+def with_progress[T](
+    items: Sequence[T], report: Callable[[int, int], None]
+) -> Iterator[T]:
+    """Yield *items*, calling ``report(done, total)`` around each one.
+
+    The count of items handled so far goes out before each item and once more,
+    equal to the total, after the last.
+    """
+    total = len(items)
+    for done, item in enumerate(items):
+        report(done, total)
+        yield item
+    report(total, total)
 
 
 def usable_frames(

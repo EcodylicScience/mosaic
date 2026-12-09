@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import glob
 import os
-from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, cast
 
@@ -31,16 +30,6 @@ from mosaic.core.pipeline.op_identity import parse_op_run_id
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
-    from mosaic.core.pipeline.job import JobContext
-
-
-def counted[T](items: Sequence[T], ctx: JobContext) -> Iterator[T]:
-    """Yield *items* and report each one handled to *ctx*."""
-    total = len(items)
-    for done, item in enumerate(items):
-        ctx.report_progress(done, total)
-        yield item
-    ctx.report_progress(total, total)
 
 
 def ensure_models_root(ds: Dataset) -> None:

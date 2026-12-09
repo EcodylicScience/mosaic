@@ -89,7 +89,7 @@ from mosaic.tracking.keypoint_sets import (
     set_label,
 )
 
-from ._common import counted, ensure_models_root
+from ._common import ensure_models_root
 
 if TYPE_CHECKING:
     import pandas as pd
@@ -976,6 +976,7 @@ class PrepareTrainingDataOp(Op[PrepareTrainingDataParams]):
             normalize_coords,
         )
         from mosaic.tracking.pose_training.converters.emit import (
+            with_progress,
             write_split_tree,
             yolo_pose_line,
         )
@@ -1075,7 +1076,7 @@ class PrepareTrainingDataOp(Op[PrepareTrainingDataParams]):
             return rows
 
         ordered = sorted(gathered, key=lambda pair: name_of(pair[0], pair[1]))
-        reported = counted(ordered, ctx)
+        reported = with_progress(ordered, ctx.report_progress)
         if params.target not in _TREE_TARGETS:
             artifact, n_by_split = _write_for_tool(
                 params, out, reported, name_of, plan.split_of, schema, categories

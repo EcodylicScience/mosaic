@@ -24,7 +24,7 @@ import shutil
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from pathlib import Path
-from typing import Mapping, Sequence
+from typing import Mapping, Sequence, TypedDict
 
 
 import dataclasses
@@ -38,7 +38,7 @@ from mosaic.core.annotations.split import (
     split_filenames,
 )
 
-from .emit import usable_frames, write_split_tree, yolo_pose_line
+from .emit import usable_frames, with_progress, write_split_tree, yolo_pose_line
 
 from .base import (
     PointDetectionSchema,
@@ -46,6 +46,15 @@ from .base import (
     normalize_coords,
     write_yolo_label,
 )
+
+
+class _ImageRecord(TypedDict):
+    """One annotated image of a CVAT export."""
+
+    name: str
+    width: int
+    height: int
+    annotations: list[tuple[float, float, str]]
 
 
 def _parse_cvat_xml(
@@ -272,21 +281,21 @@ def _find_usable_images(
 
 
 def _write_images(
-    usable: list[tuple[dict, Path]],
+    usable: list[tuple[_ImageRecord, Path]],
     output_dir: Path,
     split_assignment: dict[str, str],
     line_fn,
     symlink_images: bool,
     tag: str,
-    on_image: Callable[[int], None] | None = None,
+    on_progress: Callable[[int, int], None] | None = None,
 ) -> tuple[int, int, dict[str, int]]:
     """Write label files and link/copy images for each usable image.
 
     Args:
         line_fn: Callable ``(img_rec, x, y, class_name, name_to_id) -> str | None`` that
             produces a label line for one annotation, or None to skip it.
-        on_image: Called with the count of images handled, before each image and once
-            more after the last.
+        on_progress: Called with the count of images handled and their total, before
+            each image and once more after the last.
     """
     for subset in ("train", "valid", "test"):
         (output_dir / subset / "images").mkdir(parents=True, exist_ok=True)
@@ -296,11 +305,8 @@ def _write_images(
     skipped = 0
     class_counts: dict[str, int] = {}
 
-    handled = 0
-    for img_rec, img_path in usable:
-        if on_image is not None:
-            on_image(handled)
-        handled += 1
+    images = usable if on_progress is None else with_progress(usable, on_progress)
+    for img_rec, img_path in images:
         filename = img_rec["name"]
         lines: list[str] = []
         for x, y, class_name in img_rec["annotations"]:
@@ -328,9 +334,6 @@ def _write_images(
             shutil.copy2(img_path, dest_image)
 
         written += 1
-
-    if on_image is not None:
-        on_image(handled)
 
     # Remove empty test split
     test_imgs = output_dir / "test" / "images"
@@ -446,7 +449,7 @@ def convert_cvat_points_polo(
         _make_line,
         symlink_images,
         tag="cvat_points_polo",
-        on_image=None if on_progress is None else lambda done: on_progress(done, n),
+        on_progress=on_progress,
     )
 
     print(f"[cvat_points_polo] Wrote {written} labels to {output_dir}")
