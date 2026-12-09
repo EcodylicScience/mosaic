@@ -157,15 +157,15 @@ own environments.
   `multi-head-classifier`, `lightning-action`, `probability-ensemble`, `tune-threshold`,
   `calibrate-probabilities` and `feral` instead declare `scope_dependent = False` and
   `fit_set_pinned_by`, the `Params` field or `"inputs"` that names the training entries
-  outside the request scope (`templates`; the input's `cv_folds.parquet`). Their fit skips every other entry
-  before it touches state. A wider scope is the same run that applies the stored fit to
-  the new entries. The first run must be asked for over a scope that contains the
-  training entries, and `refuse_entries_outside_scope` says so. Each of the seven reports
-  the entries its fit trains on in the instance attribute `fitted_entries`
-  (`tuple[Entry, ...] | None`), which its `load_state` sets when it returns `False`, and
-  the engine records them as the fit's training set (`reported_fit_entries`,
-  `fit_scope.py`). `feral` reports its train and test entries together, and a fit that
-  reports `None` leaves its record without entries
+  outside the request scope (`templates`; the input's `cv_folds.parquet`). Their fit
+  skips every other entry before it touches state. A wider scope is the same run that
+  applies the stored fit to the new entries. The first run must be asked for over a
+  scope that contains the training entries, and `refuse_entries_outside_scope` says so.
+  Each of the seven reports the entries its fit trains on in the instance attribute
+  `fitted_entries` (`tuple[Entry, ...] | None`), which its `load_state` sets when it
+  returns `False`, and the engine records them as the fit's training set
+  (`reported_fit_entries`, `fit_scope.py`). `feral` reports its train and test entries
+  together, and a fit that reports `None` leaves its record without entries
   (`test_a_fit_pinned_to_its_training_set_reports_the_entries_it_streams`).
 - **A `load_state` that returns `False` leaves its `run_root` alone.** It neither keeps
   the directory for `fit` nor writes there. A fit run again is offered an empty

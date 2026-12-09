@@ -79,7 +79,7 @@ def _replaced(
 ) -> dict[str, Any]:
     """*recipe* with *steps* in place of the steps of the same id, new ones before the last."""
     changed = {step["id"]: step for step in steps}
-    old: list[dict[str, Any]] = recipe["steps"]
+    old: list[dict[str, Any]] = copy.deepcopy(recipe["steps"])
     kept = [changed.pop(step["id"], step) for step in old]
     return {**recipe, "name": name, "steps": [*kept[:-1], *changed.values(), kept[-1]]}
 

@@ -197,7 +197,9 @@ def test_the_reflect_edge_enters_identity_and_survives_a_dump_round_trip() -> No
 
 def test_an_unknown_edge_is_refused() -> None:
     with pytest.raises(ValidationError, match="edge"):
-        _ = WaveletParams(method="motionmapper", omega0=5.0, edge="wrap")  # pyright: ignore[reportArgumentType]
+        _ = WaveletParams.model_validate(
+            {"method": "motionmapper", "omega0": 5.0, "edge": "wrap"}
+        )
 
 
 def test_a_reflect_edge_under_pywt_is_refused_naming_the_method() -> None:
