@@ -302,8 +302,10 @@ class Declaration:
     track_spaces: tuple[TrackSpace, ...] = ()
     """The track spaces a feature computes in, sorted.
 
-    Read off the feature's ``track_spaces`` class attribute, the two 2D spaces
-    when it declares none (:func:`~mosaic.core.pipeline.track_space.feature_track_spaces`).
+    Read off the feature's ``track_spaces`` class attribute. When it declares
+    none: every space for a feature whose Inputs take no tracks, the two 2D
+    spaces otherwise
+    (:func:`~mosaic.core.pipeline.track_space.feature_track_spaces`).
     A plan refuses a step whose tracks are in another space. Empty for an op and
     for ``tracks``, which compute nothing in a space. It is not hashed.
     """

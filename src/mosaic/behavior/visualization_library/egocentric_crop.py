@@ -431,9 +431,9 @@ class EgocentricCrop:
 
         if mode == "default":
             # Average the pose points present on this row. Every spatial column
-            # in a mosaic_v1 table is video pixels, so the body centre in X/Y is
+            # in a mosaic_v1 table is video pixels, so the body center in X/Y is
             # a usable fallback for a tracker that reports no keypoints -- see
-            # require_pixel_positions, which refuses a table in centimetres.
+            # require_pixel_positions, which refuses a table in centimeters.
             xs, ys = [], []
             for i in range(p.pose.pose_n):
                 px = row.get(f"{p.pose.x_prefix}{i}")

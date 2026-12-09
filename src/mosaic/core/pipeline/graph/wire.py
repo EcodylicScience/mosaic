@@ -312,8 +312,9 @@ class CatalogIndexEntry(GraphModel):
             lack, ``()`` when it declares none.
         lane: The queue its work is offered to, ``None`` for ``tracks``, which
             no job runs.
-        track_spaces: The track spaces a feature computes in, sorted, the two 2D
-            spaces when it declares none. ``()`` for an op and for ``tracks``,
+        track_spaces: The track spaces a feature computes in, sorted. When it
+            declares none: every space for a feature whose Inputs take no tracks,
+            the two 2D spaces otherwise. ``()`` for an op and for ``tracks``,
             which compute in no space. It is metadata and enters no run id.
         emits: The entity level of its rows as declared, ``as-input`` for one
             that keeps its input's level.

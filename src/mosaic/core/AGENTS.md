@@ -437,11 +437,15 @@ importing `mosaic.tracking` registers neither.
   stays registered so archived datasets keep resolving. Do not use it for new data.
 - **A schema family declares its `space`**, `image_px`, `plane_cm` or `world_m`, and an
   extension inherits it and may not change it. `space` is optional, so a third-party
-  root schema registers without one. The overlay and the crops refuse a `plane_cm` or a
-  `world_m` table, and draw a table of unknown space (no `space`, or a schema this
-  process never registered) as pixels with a warning (`require_pixel_positions`,
-  `tests/behavior/visualization_library/test_crop_centroid_fallback.py`). They judge the
-  table they were handed, from `ResolvedScope.tracks_schemas` or the variant the caller
+  root schema registers without one. `require_pixel_positions`
+  (`core/pipeline/track_space.py`) is the rule for a step that reads pixel positions. The
+  overlay, the crops, `assign-arenas` and `tracks_to_yolo_pose` refuse a `plane_cm` or a
+  `world_m` table. A table of unknown space (no `space`, or a schema this process never
+  registered) is read as pixels with a warning
+  (`tests/behavior/visualization_library/test_crop_centroid_fallback.py`,
+  `tests/tracking/ops/test_assign_arenas.py::TestTrackSpace`,
+  `tests/tracking/pose_training/test_tracks_to_yolo_pose_space.py`). A step judges the
+  table it was handed, from `ResolvedScope.tracks_schemas` or the variant the caller
   pinned. A blank schema is `LEGACY_SCHEMA`, so it is refused.
 - A converter receives its entry through `EntryHints`, which is not a `Params` and is
   not hashed (`test_no_converter_can_hash_an_entry_name`). Its `fps` is the measured
