@@ -40,6 +40,8 @@ from tests.helpers import (
 
 VARIANT = "convert-trex.0.2-1111111111"
 
+OTHER_VARIANT = "convert-other.0.1-2222222222"
+
 LOOSE = ["--keep-newest", "0", "--min-age-hours", "0"]
 
 UNKNOWN = "f" * 16
@@ -246,6 +248,31 @@ def test_a_keeper_is_planned_at_the_tag_revision_the_scope_was_chosen_at(
     assert tagged.tag_revision is not None
     assert tagged.tag_revision.revision == 2
     assert untagged.tag_revision is None
+
+
+def test_a_keeper_is_planned_over_the_tracks_variant_named(
+    dataset: Dataset, tmp_path: Path
+) -> None:
+    old = OldRuns(dataset)
+    add_tracks_variant(dataset, OTHER_VARIANT, "seq_a", std_format="mosaic_v1")
+    keeper = tmp_path / "keeper.recipe.json"
+    _ = keeper.write_text(
+        named_recipe(speed_recipe_stepping(2), "keeper").model_dump_json()
+    )
+    keeping = ["--retire", old.digest, "--keeper", f"@{keeper}", *LOOSE, "--json"]
+
+    unresolved = RetirementPlanWire.model_validate(
+        invoke_json(_retire(dataset, *keeping))
+    )
+    named = RetirementPlanWire.model_validate(
+        invoke_json(_retire(dataset, *keeping, "--tracks-run-id", VARIANT))
+    )
+
+    assert {run.run_id: run.reason for run in unresolved.runs}[old.speed] == (
+        "keeper_unresolved"
+    )
+    assert {run.run_id: run.removable for run in named.runs}[old.speed]
+    assert unresolved.fingerprint != named.fingerprint
 
 
 def test_a_keeper_is_planned_over_the_entries_named(

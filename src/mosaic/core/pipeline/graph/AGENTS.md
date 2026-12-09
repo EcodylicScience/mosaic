@@ -236,9 +236,11 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   and `remove_approved_runs` the removal loop `run_cleanup` also calls, so nothing of
   the rules is copied. `RetirementPlan.planned_at` is the cutoff: a request of a retired
   recipe made after it is not retired. A keeper carries an optional `tag_revision`, the
-  revision of the tag table its plan reads, which the CLI keeps from `--tag` and which
-  both `plan_retirement` and `run_retirement` pass to `plan_pipeline`. It is left out of a
-  dump and the fingerprint when unset (`test_pipeline_retire_plan.py`).
+  revision of the tag table its plan reads, which the CLI keeps from `--tag`, and an
+  optional `tracks_run_id`, the tracks variant its steps read, which the CLI takes from
+  `--tracks-run-id`. `plan_retirement` and `run_retirement` pass both to `plan_pipeline`.
+  Each is left out of a dump and the fingerprint when unset (`test_pipeline_retire_plan.py`).
+  Without a variant a keeper over an entry of two variants is `keeper_unresolved`.
   `retirement_fingerprint` leaves out `planned_at`, sizes and the kept runs. `RetirementSpec` (`model.py`) is the approved form and the
   params of the `retire-recipes` op (`core/pipeline/retire_recipes.py`), which a worker
   receives, so a keeper's recipe travels as a document. `run_retirement` writes the op

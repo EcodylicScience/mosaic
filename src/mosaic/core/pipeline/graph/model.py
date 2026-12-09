@@ -515,7 +515,7 @@ class CleanupSpec(GraphModel):
 
 
 class RetirementKeeper(GraphModel):
-    """A pipeline that stays when recipes are retired: its recipe, scope and tag revision.
+    """A pipeline that stays when recipes are retired: its recipe, scope and sources.
 
     The runs its plan expects are never removed, and the runs of the storages it
     names are judged against what it expects there. The recipe travels as a
@@ -528,13 +528,19 @@ class RetirementKeeper(GraphModel):
         tag_revision: The revision of the tag table that its steps reading it
             are planned against, as a submission records it. It names the key
             ``dataset``. ``None`` plans against the latest indexed revision.
-            Left out of a dump when ``None``, so a retirement without one reads
-            in an older mosaic and keeps the run id it had.
+        tracks_run_id: The tracks variant that each feature step without a
+            ``tracks`` reference reads, as a submission records it. ``None``
+            reads each entry's one variant, and an entry of two variants leaves
+            the step unresolved.
+            ``tag_revision`` and ``tracks_run_id`` are left out of a dump when
+            ``None``, so a retirement without them reads in an older mosaic and
+            keeps the run id it had.
     """
 
     recipe: Recipe
     scope: Scope = Field(default_factory=Scope)
     tag_revision: LabelRevisionRef | None = None
+    tracks_run_id: str | None = None
 
     @model_validator(mode="after")
     def _tag_revision_names_the_dataset_table(self) -> Self:
@@ -542,13 +548,24 @@ class RetirementKeeper(GraphModel):
             refuse_other_tag_key(self.tag_revision)
         return self
 
+    @model_validator(mode="after")
+    def _tracks_variant_is_named(self) -> Self:
+        if self.tracks_run_id is not None and not self.tracks_run_id.strip():
+            raise ValueError(
+                "tracks_run_id names no variant; leave it unset to read each "
+                "entry's one variant"
+            )
+        return self
+
     @model_serializer(mode="wrap")
-    def _omit_an_unset_tag_revision(
+    def _omit_unset_sources(
         self, handler: SerializerFunctionWrapHandler
     ) -> dict[str, object]:
         dumped: dict[str, object] = handler(self)
         if self.tag_revision is None:
             _ = dumped.pop("tag_revision", None)
+        if self.tracks_run_id is None:
+            _ = dumped.pop("tracks_run_id", None)
         return dumped
 
 

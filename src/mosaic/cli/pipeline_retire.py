@@ -38,6 +38,7 @@ from mosaic.cli.pipeline import (
     MIN_AGE_HOURS,
     JsonOption,
     ManifestOption,
+    TracksRunIdOption,
     fail_unrunnable,
     keep_newest_option,
     min_age_option,
@@ -63,6 +64,7 @@ def _plan(
     entry: list[str] | None,
     group: list[str] | None,
     tag: list[str] | None,
+    tracks_run_id: str | None,
     keep_newest: int,
     min_age_hours: float,
     *,
@@ -85,6 +87,7 @@ def _plan(
             recipe=recipe_argument(each, as_json=as_json),
             scope=scope,
             tag_revision=chosen.tag_revision,
+            tracks_run_id=tracks_run_id,
         )
         for each in keeper or ()
     ]
@@ -172,6 +175,7 @@ def retire_command(
     entry: EntriesOption = None,
     group: GroupOption = None,
     tag: TagOption = None,
+    tracks_run_id: TracksRunIdOption = None,
     keep_newest: Annotated[
         int,
         keep_newest_option(
@@ -200,7 +204,10 @@ def retire_command(
     ``--entry``, ``--group`` or ``--tag`` names, all entries when none is given.
     A run a keeper expects, reads or that another request recorded, binds or
     pins is kept, as is a run younger than ``--min-age-hours`` and the
-    ``--keep-newest`` newest of each storage.
+    ``--keep-newest`` newest of each storage. ``--tracks-run-id`` names the
+    tracks variant that each keeper's steps reading the tracks read, which an
+    entry of two variants requires: without it the keeper cannot choose, and
+    keeps every run of the storages it names there.
 
     The dry run prints the plan's fingerprint, each run judged with its reason,
     and each digest not retired; ``--json`` prints the plan's wire. It writes
@@ -221,6 +228,7 @@ def retire_command(
         entry,
         group,
         tag,
+        tracks_run_id,
         keep_newest,
         min_age_hours,
         as_json=as_json,

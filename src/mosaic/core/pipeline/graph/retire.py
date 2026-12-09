@@ -153,8 +153,8 @@ def plan_retirement(
         retire: The digests of the saved recipes to retire, in any canonical
             form the dataset holds.
         keepers: The pipelines that stay, each with the recipe of its current
-            version, the scope to plan it over and the tag revision to plan it
-            against.
+            version, the scope to plan it over, and the tag revision and tracks
+            variant to plan it against.
         policy: The age and recency rules.
         manager: The manager the plan acts for. It lifts the ``managed_dataset``
             hold when it equals the manifest's ``managed_by``; ``""`` lifts
@@ -394,6 +394,7 @@ def _judge_retirement(
             keeper.recipe,
             scope=keeper.scope,
             tag_revision=keeper.tag_revision,
+            tracks_run_id=keeper.tracks_run_id,
             inventory=inventory,
             catalog=catalog,
             refuse=False,
@@ -432,11 +433,12 @@ def retirement_fingerprint(
     The digest covers the dataset's ``uuid``, the policy, the retired digests, the
     digests not retired with their reasons, each keeper plan's
     :func:`~.serialize.plan_fingerprint` and the removable runs, each set sorted.
-    A keeper's tag revision enters it, beside its plan's fingerprint, only when
-    there is one, so a retirement whose keepers name none fingerprints as it did
-    before keepers carried one. The instant of the plan, the sizes and the kept
-    runs are left out, so a plan made again differs only when the runs it may
-    remove, a keeper's plan or a keeper's tag revision differ.
+    A keeper's tag revision and tracks variant each enter it, beside its plan's
+    fingerprint, only when there is one, so a retirement whose keepers name
+    neither fingerprints as it did before keepers carried them. The instant of
+    the plan, the sizes and the kept runs are left out, so a plan made again
+    differs only when the runs it may remove, a keeper's plan, a keeper's tag
+    revision or a keeper's tracks variant differ.
 
     Args:
         dataset_uuid: The ``uuid`` of the dataset's manifest.
@@ -466,16 +468,24 @@ def retirement_fingerprint(
         "not_retired": refused,
         "keepers": planned,
     }
-    revised: list[JsonValue] = [
-        *sorted(
-            (
-                [plan_fingerprint(plan), keeper.tag_revision.model_dump(mode="json")]
-                for keeper, plan in zip(keepers, plans, strict=True)
-                if keeper.tag_revision is not None
-            ),
-            key=json.dumps,
-        )
+    tagged: list[tuple[str, JsonValue]] = [
+        (plan_fingerprint(plan), keeper.tag_revision.model_dump(mode="json"))
+        for keeper, plan in zip(keepers, plans, strict=True)
+        if keeper.tag_revision is not None
     ]
-    if revised:
-        document["keeper_tags"] = revised
+    tracked: list[tuple[str, JsonValue]] = [
+        (plan_fingerprint(plan), keeper.tracks_run_id)
+        for keeper, plan in zip(keepers, plans, strict=True)
+        if keeper.tracks_run_id is not None
+    ]
+    if tagged:
+        document["keeper_tags"] = _keeper_parts(tagged)
+    if tracked:
+        document["keeper_tracks"] = _keeper_parts(tracked)
     return document_digest(document)
+
+
+def _keeper_parts(parts: Iterable[tuple[str, JsonValue]]) -> list[JsonValue]:
+    """Each keeper's plan fingerprint with one source it names, in a stable order."""
+    pairs: list[JsonValue] = [[fingerprint, source] for fingerprint, source in parts]
+    return sorted(pairs, key=json.dumps)

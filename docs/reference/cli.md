@@ -1678,7 +1678,10 @@ The keepers are the pipelines that stay, each planned over the scope that
 ``--entry``, ``--group`` or ``--tag`` names, all entries when none is given.
 A run a keeper expects, reads or that another request recorded, binds or
 pins is kept, as is a run younger than ``--min-age-hours`` and the
-``--keep-newest`` newest of each storage.
+``--keep-newest`` newest of each storage. ``--tracks-run-id`` names the
+tracks variant that each keeper's steps reading the tracks read, which an
+entry of two variants requires: without it the keeper cannot choose, and
+keeps every run of the storages it names there.
 
 The dry run prints the plan's fingerprint, each run judged with its reason,
 and each digest not retired; ``--json`` prints the plan's wire. It writes
@@ -1705,6 +1708,7 @@ $ mosaic pipeline retire [OPTIONS]
 * `--entry <str>`: Narrow to a group:sequence entry (repeatable), or to a saved selection as @name, alone. Default: the whole dataset.
 * `--group <str>`: Narrow to every entry of a group (repeatable). Not with --entry.
 * `--tag <str>`: Narrow to the entries holding a sequence tag, as NAME=VALUE (repeatable). A value is read by its tag's type. The values of one name are alternatives and different names must all match. NAME alone names a label tag and matches the entries it is assigned to. With --group, keeps the selected entries of those groups. Not with --entry.
+* `--tracks-run-id <str>`: The tracks variant that each feature step reading the tracks without a 'tracks' reference reads, e.g. 'convert-trex.0.2-abc123def0'. Needed when an entry holds two variants. Recorded on the request a submission makes: give it to the plan and again to the submission.
 * `--keep-newest <int range>`: Keep this many of the runs the retirement judges per storage, newest first.  [default: 1; x>=0]
 * `--min-age-hours <float range>`: Keep every run the retirement judges that is younger than this many hours.  [default: 24.0; x>=0]
 * `--apply / --dry-run`: Remove the removable runs. Default is a dry-run report.  [default: dry-run]

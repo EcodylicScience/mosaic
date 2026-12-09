@@ -79,12 +79,21 @@ from tests.helpers import (
 
 VARIANT = "convert-trex.0.2-1111111111"
 
+OTHER_VARIANT = "convert-other.0.1-2222222222"
+
 
 @pytest.fixture
 def dataset(tmp_path: Path, lapsed_request_holds: None) -> Dataset:
     ds = make_dataset(tmp_path / "ds")
     add_tracks_variant(ds, VARIANT, "seq_a", "seq_b", std_format="mosaic_v1")
     return ds
+
+
+@pytest.fixture
+def two_variants(dataset: Dataset) -> Dataset:
+    """Entry ``seq_a`` holds two variants of one schema family."""
+    add_tracks_variant(dataset, OTHER_VARIANT, "seq_a", std_format="mosaic_v1")
+    return dataset
 
 
 def _keeper(recipe: Recipe) -> RetirementKeeper:
@@ -613,3 +622,33 @@ def test_a_retirement_of_a_definitions_runs_loads_no_definition(
     assert _removed(outcome) == [run_id_of(ran, "canary")]
     assert not imported_definitions()
     assert not canary.exists()
+
+
+def test_the_removal_plans_a_keeper_over_the_variant_it_names(
+    two_variants: Dataset,
+) -> None:
+    """A keeper that cannot choose a variant keeps the runs of its storages."""
+    old = run_pipeline(
+        two_variants,
+        named_recipe(speed_recipe_stepping(3), "old"),
+        tracks_run_id=VARIANT,
+    )
+    recipe = named_recipe(speed_recipe_stepping(1), "keeper")
+    [step] = old.outcomes
+    assert step.run_id is not None
+
+    def approved(keeper: RetirementKeeper) -> RetirementSpec:
+        return plan_retirement(
+            two_variants, [old.recipe_digest], [keeper], LOOSE, ""
+        ).spec
+
+    unresolved = approved(_keeper(recipe))
+    named = approved(RetirementKeeper(recipe=recipe, tracks_run_id=VARIANT))
+
+    kept_outcome, _ = _retire(two_variants, unresolved)
+    outcome, _ = _retire(two_variants, named)
+
+    assert unresolved.approved == []
+    assert kept_outcome.removed == ()
+    assert _removed(outcome) == [step.run_id]
+    assert not _speed_exists(two_variants, step.run_id)

@@ -69,6 +69,8 @@ from tests.helpers import (
 
 VARIANT = "convert-trex.0.2-1111111111"
 
+OTHER_VARIANT = "convert-other.0.1-2222222222"
+
 TEMPLATES = "extract-templates__from__speed-angvel__from__tracks"
 
 LATER = datetime.datetime.now(datetime.UTC) + datetime.timedelta(days=30)
@@ -80,6 +82,13 @@ def dataset(tmp_path: Path) -> Dataset:
     ds = make_dataset(tmp_path / "ds")
     add_tracks_variant(ds, VARIANT, "seq_a", "seq_b", std_format="mosaic_v1")
     return ds
+
+
+@pytest.fixture
+def two_variants(dataset: Dataset) -> Dataset:
+    """Entry ``seq_a`` holds two variants of one schema family."""
+    add_tracks_variant(dataset, OTHER_VARIANT, "seq_a", std_format="mosaic_v1")
+    return dataset
 
 
 def _keeper(recipe: Recipe, scope: Scope | None = None) -> RetirementKeeper:
@@ -613,6 +622,66 @@ def test_the_spec_keeps_a_keepers_tag_revision(dataset: Dataset) -> None:
 
     assert spec.keepers == [keeper]
     assert RetirementSpec.model_validate(spec.model_dump(mode="json")) == spec
+
+
+# --- a keeper's tracks variant --------------------------------------------------------
+
+
+def test_a_keeper_planned_over_the_variant_it_names_expects_that_variants_runs(
+    two_variants: Dataset,
+) -> None:
+    """Without the variant the keeper cannot choose, so it keeps every run of the storage."""
+    old = run_pipeline(
+        two_variants,
+        named_recipe(speed_recipe_stepping(3), "old"),
+        tracks_run_id=VARIANT,
+    )
+    [step] = old.outcomes
+    recipe = named_recipe(speed_recipe_stepping(1), "keeper")
+
+    unresolved = _plan(two_variants, [old.recipe_digest], [_keeper(recipe)])
+    named = _plan(
+        two_variants,
+        [old.recipe_digest],
+        [RetirementKeeper(recipe=recipe, tracks_run_id=VARIANT)],
+    )
+
+    assert reasons_by_run(unresolved.cleanup)[step.run_id] == "keeper_unresolved"
+    assert runs_by_id(named.cleanup)[step.run_id].removable
+    assert named.plans[0].tracks_run_id == VARIANT
+    assert unresolved.fingerprint != named.fingerprint
+
+
+def test_the_fingerprint_moves_with_a_keepers_tracks_variant(
+    two_variants: Dataset,
+) -> None:
+    old = run_pipeline(
+        two_variants,
+        named_recipe(speed_recipe_stepping(3), "old"),
+        tracks_run_id=VARIANT,
+    )
+    recipe = named_recipe(speed_recipe_stepping(1), "keeper")
+
+    first, second = (
+        _plan(
+            two_variants,
+            [old.recipe_digest],
+            [RetirementKeeper(recipe=recipe, tracks_run_id=variant)],
+        )
+        for variant in (VARIANT, OTHER_VARIANT)
+    )
+
+    assert first.fingerprint != second.fingerprint
+
+
+def test_a_keeper_without_a_tracks_variant_dumps_without_the_key() -> None:
+    unset = _keeper(speed_heading_recipe())
+    named = RetirementKeeper(recipe=speed_heading_recipe(), tracks_run_id=VARIANT)
+
+    assert "tracks_run_id" not in unset.model_dump(mode="json")
+    assert "tracks_run_id" not in unset.model_dump()
+    assert named.model_dump(mode="json")["tracks_run_id"] == VARIANT
+    assert RetirementKeeper.model_validate(named.model_dump(mode="json")) == named
 
 
 # --- the approved form and the wire ---------------------------------------------------
