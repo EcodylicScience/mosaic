@@ -1232,6 +1232,18 @@ def test_a_finished_attempt_records_its_last_throttled_count(tmp_path: Path) -> 
     assert _heartbeats(ds.base_dir, ctx.execution_id) == [(1, 3), (3, 3)]
 
 
+def test_report_progress_follows_a_changed_total(tmp_path: Path) -> None:
+    ds = make_dataset(tmp_path)
+    with job_context(ds, kind="convert-tracks", target="t") as ctx:
+        ctx.report_progress(1, 3)
+        assert (ctx.done, ctx.total) == (1, 3)
+        ctx.report_progress(2, 5)
+        assert (ctx.done, ctx.total) == (2, 5)
+        ctx.report_progress(5, 5)
+
+    assert _progress(ds.base_dir, ctx.execution_id) == ("finished", 5, 5)
+
+
 def test_a_failed_attempt_records_the_count_it_reached(tmp_path: Path) -> None:
     ds = make_dataset(tmp_path)
     execution_id = new_execution_id()

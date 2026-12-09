@@ -209,8 +209,10 @@ than that without asking the user.
   To reclaim the runs of a recipe without submitting a new one, run `mosaic pipeline
   retire --retire <digest> --keeper <recipe>`, which is a dry run, show the user its
   plan, then repeat it with `--apply`. Each `--keeper` is a pipeline that stays, and its
-  runs are kept. A retirement still keeps the newest superseded run of each storage,
-  any run under 24 hours old and every run of a feature that costs much to fit again.
+  runs are kept. By default a retirement still keeps the newest superseded run of each
+  storage and any run under 24 hours old. If the user wants those runs reclaimed too,
+  offer `--keep-newest 0 --min-age-hours 0` and let the user approve it. A retirement
+  also keeps every run of a feature that costs much to fit again.
 - Give a recipe a `name` and keep it across the recipe's versions. A cleanup can then
   remove the runs of its earlier versions, and it keeps every run that a request of
   another recipe recorded, unless you retire that recipe. An unnamed recipe is a version
