@@ -92,6 +92,7 @@ __all__ = [
     "declared_names",
     "declared_provides",
     "declared_requires",
+    "family_references_outside_provides",
     "is_set",
     "kept",
     "needs_of",
@@ -125,6 +126,10 @@ class ParamColumn:
     required. :class:`AnyOf` is the one requirement that any single column
     meets, and a :class:`ParamColumn` inside it contributes all its names as
     alternatives.
+
+    A :class:`ParamColumn` with *families* or *open_families* belongs in
+    ``provides`` only. A requirement or a ``when_present`` on one is read as
+    absent, and ``family_references_outside_provides`` finds it.
 
     Attributes:
         field: The params field.
@@ -669,6 +674,38 @@ def _references(
         if conditional.when_present is not None:
             yield conditional.when_present
     yield from provides.symmetric
+
+
+def _family_references(ref: ColumnRef) -> Iterator[ParamColumn]:
+    """The :class:`ParamColumn` in *ref*, or in its any-of members, that names a family."""
+    if isinstance(ref, AnyOf):
+        for member in ref.of:
+            yield from _family_references(member)
+    elif isinstance(ref, ParamColumn) and (ref.families or ref.open_families):
+        yield ref
+
+
+def family_references_outside_provides(
+    requires: Sequence[Requirement] | None, provides: Provides | None
+) -> tuple[ParamColumn, ...]:
+    """The family columns that a requirement or a ``when_present`` names.
+
+    A family whose members the data decides resolves to possible prefixes. Only
+    the readers of an output declaration decide those. A requirement or a
+    ``when_present`` on one is read as absent, so a declaration places a
+    :class:`ParamColumn` with *families* or *open_families* in ``provides``
+    and nowhere else.
+    """
+    found = [
+        family
+        for requirement in requires or ()
+        for ref in _members(requirement)
+        for family in _family_references(ref)
+    ]
+    for conditional in provides.conditional if provides is not None else ():
+        if conditional.when_present is not None:
+            found.extend(_family_references(conditional.when_present))
+    return tuple(found)
 
 
 def contract_fields(

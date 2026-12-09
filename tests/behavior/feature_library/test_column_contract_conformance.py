@@ -47,11 +47,21 @@ from mosaic.core.dataset import Dataset
 from mosaic.core.helpers import make_entry_key
 from mosaic.core.json_value import JsonValue
 from mosaic.core.pipeline.column_contract import (
+    AnyOf,
+    Column,
+    ColumnRef,
+    Conditional,
     MissingInputColumns,
+    ParamColumn,
+    ParamIs,
+    Provides,
+    Requirement,
+    When,
     check_input_columns,
     contract_fields,
     declared_provides,
     declared_requires,
+    family_references_outside_provides,
     needs_of,
     param_values,
 )
@@ -347,6 +357,63 @@ def test_every_params_field_a_declaration_reads_is_a_params_field(cls: type) -> 
 
     unknown = sorted(read - set(params.model_fields))
     assert not unknown, f"{_slug(cls)}'s Params lacks {unknown}, which it declares"
+
+
+FAMILY = ParamColumn("columns", suffixes="aggs", families=("hist",), members="bins")
+OPEN_FAMILY = ParamColumn("columns", suffixes="aggs", open_families=("hist",))
+
+
+def test_a_family_in_provides_is_where_families_belong() -> None:
+    provides = Provides(
+        adds=(FAMILY,),
+        conditional=(Conditional(OPEN_FAMILY, when_param="flag"),),
+        symmetric=(FAMILY,),
+    )
+    assert family_references_outside_provides([Column("X")], provides) == ()
+
+
+@pytest.mark.parametrize(
+    "requirement",
+    [
+        FAMILY,
+        OPEN_FAMILY,
+        AnyOf((Column("X"), FAMILY)),
+        When(FAMILY, (ParamIs("flag"),)),
+    ],
+    ids=["required", "open", "any-of", "under-when"],
+)
+def test_a_family_in_requires_is_refused(requirement: Requirement) -> None:
+    refused = family_references_outside_provides([requirement], Provides())
+    assert len(refused) == 1
+
+
+@pytest.mark.parametrize("ref", [FAMILY, AnyOf((Column("X"), OPEN_FAMILY))])
+def test_a_family_in_a_when_present_is_refused(ref: ColumnRef) -> None:
+    provides = Provides(conditional=(Conditional(Column("Y"), when_present=ref),))
+    assert len(family_references_outside_provides(None, provides)) == 1
+
+
+def test_a_plain_param_column_is_not_a_family() -> None:
+    plain = ParamColumn("columns", suffixes="aggs")
+    provides = Provides(conditional=(Conditional(Column("Y"), when_present=plain),))
+    assert family_references_outside_provides([plain], provides) == ()
+
+
+@pytest.mark.parametrize("cls", FEATURE_CLASSES, ids=_slug)
+def test_no_feature_declares_a_family_outside_provides(cls: type) -> None:
+    """A family that a requirement or a when_present names is read as absent.
+
+    The plan drops such a requirement, leaves its missing-column message empty
+    and resolves a ``when_present`` on it as unmet. A family belongs in
+    ``provides``, where every output reader decides it.
+    """
+    refused = family_references_outside_provides(
+        declared_requires(cls), declared_provides(cls)
+    )
+    assert not refused, (
+        f"{_slug(cls)} names {[ref.field for ref in refused]} as a family in "
+        "requires or in a when_present. Declare a family in provides only."
+    )
 
 
 # --- the fixture --------------------------------------------------------------------
