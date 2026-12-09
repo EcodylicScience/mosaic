@@ -743,7 +743,9 @@ def _feature_declaration(cls: type) -> Declaration:
         costly_fit=getattr(cls, "costly_fit", False) is True,
         fits=getattr(cls, "fits", False) is True,
         follows_ids=getattr(cls, "follows_ids", True) is True,
-        track_spaces=tuple(sorted(feature_track_spaces(cls))),
+        track_spaces=tuple(
+            sorted(feature_track_spaces(cls, reads_tracks=accepts_tracks))
+        ),
         temporal_reach=class_reach(cls),
         temporal_reach_by_option=tuple(class_reach_by_option(cls).items()),
         pair_rule_column=_pair_rule_column(cls),

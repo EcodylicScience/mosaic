@@ -206,7 +206,8 @@ Start from the per-sequence template above, with these differences:
   stays refused over world-frame tracks until its author widens the set. The global
   template reads results only and declares every space. For a feature that reads only
   results the declaration sets only where the catalog lists it, since the step that
-  reads the tracks is the one checked.
+  reads the tracks is the one checked, and a feature that declares nothing is listed
+  under every space.
 - **Give `temporal_reach` as an int or `None`.** A function of the params and a
   `temporal_reach_by_option` are refused, because planning reads the reach without
   the class.

@@ -11,7 +11,9 @@ A feature that declares nothing computes in the two 2D spaces. That is the safe
 direction for a default: every feature written before 3D tables existed is
 planar, and the default refuses a world table to all of them without editing one.
 A feature that handles 3D, or that reads no spatial column, declares
-``track_spaces`` as a class attribute.
+``track_spaces`` as a class attribute. A feature whose ``Inputs`` take no tracks
+is not space-checked, since the step that reads the tracks is, so a catalog lists
+it under every space when it declares nothing.
 
 A track-shaped ``Result`` records no schema, so a feature reading one is shown
 the spaces of the tracks behind it (:func:`upstream_track_spaces`), at plan and at
@@ -62,17 +64,22 @@ def _is_set(value: object) -> TypeIs[AbstractSet[object]]:
     return isinstance(value, AbstractSet)
 
 
-def feature_track_spaces(feature: object) -> frozenset[TrackSpace]:
-    """The track spaces *feature* declares, or :data:`DEFAULT_TRACK_SPACES`.
+def feature_track_spaces(
+    feature: object, *, reads_tracks: bool = True
+) -> frozenset[TrackSpace]:
+    """The track spaces *feature* declares, or the default for what it reads.
 
     Read off the instance, so a class attribute and an instance override both
     count. A declaration catalog reads it off the class.
 
     Args:
         feature: The feature instance, or its class.
+        reads_tracks: Whether the feature's ``Inputs`` take tracks. A feature that
+            takes none and declares nothing computes in every space.
 
     Returns:
-        The declared spaces, or the default when it declares none.
+        The declared spaces. When it declares none, every space for a feature that
+        reads no tracks and :data:`DEFAULT_TRACK_SPACES` otherwise.
 
     Raises:
         TypeError: If the declaration is a string, is not a set, or names a value
@@ -80,7 +87,7 @@ def feature_track_spaces(feature: object) -> frozenset[TrackSpace]:
     """
     declared: object = getattr(feature, "track_spaces", None)
     if declared is None:
-        return DEFAULT_TRACK_SPACES
+        return DEFAULT_TRACK_SPACES if reads_tracks else frozenset(TRACK_SPACES)
     name = (feature if isinstance(feature, type) else type(feature)).__name__
     if isinstance(declared, str) or not _is_set(declared):
         raise TypeError(

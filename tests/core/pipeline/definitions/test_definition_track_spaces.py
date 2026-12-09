@@ -14,7 +14,14 @@ import pytest
 
 from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline.definitions.define import define_feature
-from mosaic.core.pipeline.graph import Recipe, StepRefused, plan_pipeline, read_recipe
+from mosaic.core.pipeline.definitions.scope import definition_scope
+from mosaic.core.pipeline.graph import (
+    Recipe,
+    StepRefused,
+    declaration_catalog,
+    plan_pipeline,
+    read_recipe,
+)
 from mosaic.core.pipeline.track_space import (
     TrackSpaceRefused,
     refuse_unsupported_track_space,
@@ -27,8 +34,23 @@ from tests.helpers import (
     world_track_table,
 )
 
-WORLD_VARIANT: Final = "convert-world.0.1-aaaaaaaaaa"
 SPACES_LINE: Final = "    consumed_roots = ()\n"
+RESULTS_NAME: Final = "result-distance"
+RESULTS_SOURCE: Final = (
+    MINIMAL_SOURCE.replace(MINIMAL_NAME, RESULTS_NAME)
+    .replace("TrackInputs", "Inputs, Result")
+    .replace("class Inputs(Inputs, Result):", "class Inputs(Inputs[Result]):")
+    .replace('self.Inputs(("tracks",))', "self.Inputs(())")
+    .replace(
+        "    class Inputs(Inputs[Result]):\n        pass",
+        '    class Inputs(Inputs[Result]):\n        _require = "any"',
+    )
+)
+RESULTS_WORLD_SOURCE: Final = RESULTS_SOURCE.replace(
+    SPACES_LINE, SPACES_LINE + '    track_spaces = frozenset({"image_px"})\n'
+)
+
+WORLD_VARIANT: Final = "convert-world.0.1-aaaaaaaaaa"
 WORLD_SOURCE: Final = MINIMAL_SOURCE.replace(
     SPACES_LINE, SPACES_LINE + '    track_spaces = frozenset({"world_m"})\n'
 )
@@ -102,3 +124,36 @@ def test_the_refusal_of_a_built_in_feature_does_not_mention_a_definition() -> No
         )
 
     assert "definition" not in str(raised.value)
+
+
+def _listed_spaces(root: Path, source: str, name: str) -> tuple[str, ...]:
+    dataset = make_dataset(root)
+    _ = define_feature(dataset, name, source)
+    with definition_scope(dataset, load=False):
+        declared = declaration_catalog().get(f"def:{name}")
+    assert declared is not None
+    return declared.track_spaces
+
+
+def test_a_definition_reading_only_results_is_listed_under_every_space(
+    tmp_path: Path,
+) -> None:
+    spaces = _listed_spaces(tmp_path, RESULTS_SOURCE, RESULTS_NAME)
+
+    assert spaces == ("image_px", "plane_cm", "world_m")
+
+
+def test_a_definition_reading_only_results_keeps_the_spaces_it_declares(
+    tmp_path: Path,
+) -> None:
+    spaces = _listed_spaces(tmp_path, RESULTS_WORLD_SOURCE, RESULTS_NAME)
+
+    assert spaces == ("image_px",)
+
+
+def test_a_definition_reading_tracks_is_listed_under_the_planar_spaces(
+    tmp_path: Path,
+) -> None:
+    spaces = _listed_spaces(tmp_path, MINIMAL_SOURCE, MINIMAL_NAME)
+
+    assert spaces == ("image_px", "plane_cm")
