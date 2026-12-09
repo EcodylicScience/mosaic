@@ -56,7 +56,9 @@ project named `mosaic` exists on PyPI, so never run `pip install mosaic`.
 features, clustering, classifiers, overlays. `[all]` adds the deep-learning surface:
 the heatmap localizer and the identity models, which means PyTorch. YOLO pose and POLO
 point work is not in it. Tracking, inference and training alike run in an environment
-you build, so no install of mosaic carries an AGPL-licensed dependency.
+you build, so no install of mosaic carries an AGPL-licensed dependency. Two readers sit
+outside `[all]`, each in an extra of its own: `sleap-io` for SLEAP labels files and `nwb`
+for Neurodata Without Borders files.
 
 `ffmpeg` and `ffprobe` must be on `PATH`. `av` and `py-opencv` are installed from
 conda-forge, before pip runs, so that the environment holds a single ffmpeg build. A

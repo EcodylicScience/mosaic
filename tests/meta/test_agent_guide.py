@@ -93,6 +93,21 @@ def test_the_readme_train_pose_row_names_deeplabcut() -> None:
     assert "DeepLabCut" in row
 
 
+def test_the_nwb_bullet_names_the_extra_and_links_its_section() -> None:
+    text = GUIDE.read_text(encoding="utf-8")
+    start = text.index("- An `nwb_pose` or `nwb_position` conversion")
+    bullet = text[start : text.index("\n- ", start + 1)]
+    flat = " ".join(bullet.split())
+    assert 'pip install "mosaic-behavior[nwb]"' in flat, flat
+    assert "`series_pattern`" in flat and "`unit`" in flat, flat
+    link = SITE_URL + "guides/tracking/import/#nwb-files"
+    assert link in flat, f"the bullet does not link {link}"
+    page = (REPO_ROOT / "docs" / "guides" / "tracking" / "import.md").read_text(
+        encoding="utf-8"
+    )
+    assert "\n## NWB files\n" in page, "import.md has no NWB files section"
+
+
 def build_inputs() -> list[str]:
     """The tracked and unignored files a wheel is built from, relative to the root."""
     if shutil.which("git") is None:

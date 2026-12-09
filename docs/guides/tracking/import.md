@@ -207,6 +207,78 @@ with `--patterns '*.slp'`, which matches a package too.
   does for `sleap_analysis_h5`. The file's frame count is its highest labeled frame
   plus one.
 
+## NWB files
+
+`nwb_pose` and `nwb_position` read a [Neurodata Without Borders](https://www.nwb.org/)
+file (`.nwb`) through `pynwb` and `ndx-pose`. They need the `nwb` extra
+(`pip install "mosaic-behavior[nwb]"`), which `all` leaves out. Index the files with
+`--patterns '*.nwb'`. Before `pynwb` opens a file, mosaic checks its members and
+refuses an external link, a dataset stored in another file, and a link that leads
+outside the file.
+
+- **`nwb_pose`** reads the ndx-pose `PoseEstimation` containers of any processing
+  module and writes pixels (`mosaic_v1`). Each container is one `id`, counted from 0 in
+  the sorted order of the container paths, and its name is written in a `track_name`
+  column. A file with no `PoseEstimation` is refused.
+- **`nwb_position`** reads the `SpatialSeries` of the `Position` and
+  `BehavioralTimeSeries` containers and writes centimeters (`mosaic_cm_v1`). A container
+  that holds no `SpatialSeries` is skipped, and a file with none at all is refused.
+- **Keypoints.** `nwb_pose` writes the keypoints in the order of the container's
+  skeleton. A series belongs to the node whose name it carries, in any case, with a
+  leading `PoseEstimationSeries` ignored, so `PoseEstimationSeriesTail_base` is the node
+  `tail_base`. A series that matches no node, or two that match one, is refused. A
+  container without a skeleton writes the series in sorted name order. `keypoints` and
+  `aliases` select and rename as they do for
+  [SLEAP labels files](#sleap-labels-files). `X` and `Y` are the mean of the written
+  keypoints.
+- **Time.** The file records its own time, so there is no frame rate to set. `frame`
+  counts the rows of a series from 0, and `time` is the timestamp of each row as the
+  file stores it, with a repeated or backward timestamp kept. Every series that is read
+  must share one time axis, and a file whose series differ is refused, naming the
+  containers.
+- **Units.** `nwb_pose` takes a series stated in `pixels`, `pixel` or `px` and refuses
+  another unit. `nwb_position` takes `meters`, `centimeters` or `millimeters` (or `m`,
+  `cm`, `mm`) and refuses pixels and any other unit. `unit` (`"file"`, `"m"`, `"cm"` or
+  `"mm"`, default `"file"`) replaces the stated unit of every series. Values are the
+  series' stored data times its `conversion` plus its `offset`. mosaic cannot check a
+  stated unit against the values: the 000951 flies record `meters` for values in
+  millimeters, so read as stated they are 1000 times too large, and `unit: "mm"`
+  corrects them.
+- **Several series in a container.** A container of one `SpatialSeries` is one
+  individual, whose one keypoint is the series. A container of more than one is refused
+  without `series_pattern`, because the file does not say whether they are keypoints of
+  one animal or series of several. `series_pattern` is a regular expression that the
+  whole series name must match, with a group named `keypoint` and, optionally, one named
+  `individual`. A series the pattern does not match is refused, and so is the same
+  individual in two containers.
+
+A `keypoint` group alone makes the container one individual named for the container. The
+001845 files hold their positions in one `processed_position` container of six series,
+`nose`, `head`, `neck`, `body`, `tail_base` and `tail_end`:
+
+```bash
+mosaic sources add -m dataset.yaml --kind tracks \
+    --path /data/001845 --patterns '*.nwb' --src-format nwb_position
+mosaic convert-tracks -m dataset.yaml \
+    --params '{"series_pattern": "(?P<keypoint>.+)"}'
+```
+
+An `individual` group splits one container into animals. The 000951 flies record both
+animals in one container, in series named `female body position`, `female head position`,
+`male body position` and `male head position`:
+
+```bash
+mosaic convert-tracks -m dataset.yaml --params '{
+  "series_pattern": "(?P<individual>female|male) (?P<keypoint>body|head) position",
+  "unit": "mm"}'
+```
+
+That writes the female as id 0 and the male as id 1 (the individuals are numbered in
+sorted name order), each with the keypoints `body` and `head`, in centimeters.
+
+A file whose containers sit on different time axes, such as a 001845 session recorded
+in two segments, is refused, and the message names the containers.
+
 ## The frame rate of an imported table
 
 A SLEAP, DeepLabCut, Ultralytics, zebrafish 3D workflow (CSV or HDF5) or s-DANNCE file
