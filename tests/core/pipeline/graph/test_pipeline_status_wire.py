@@ -9,20 +9,24 @@ import socket
 from collections.abc import Mapping
 from pathlib import Path
 
+from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline.graph import (
     FAILED_ENTRY_SAMPLE,
     POLL_AFTER_MAX_SECONDS,
     POLL_AFTER_MIN_SECONDS,
+    Recipe,
     Request,
     RequestRollup,
     RequestStatus,
     RunStatusWire,
     StepAttempt,
+    execute_step,
     poll_after_seconds,
     recorded_error,
     request_status_wire,
     request_summary,
     run_status_wire,
+    submit_request,
 )
 from mosaic.core.pipeline.refusal import Refusal
 from mosaic.runlog import (
@@ -31,7 +35,12 @@ from mosaic.runlog import (
     RunLogSnapshot,
     run_log_path,
 )
-from tests.helpers import exited_pid, write_driver_lease
+from tests.helpers import (
+    add_tracks_variant,
+    exited_pid,
+    make_dataset,
+    write_driver_lease,
+)
 
 OTHER_HOST = "another-host.invalid"
 
@@ -549,3 +558,49 @@ def test_an_attempt_reports_whether_it_was_a_probe(tmp_path: Path) -> None:
     assert probe is not None
     assert plain is not None
     assert (probe.probe, plain.probe) == (True, False)
+
+
+def test_a_step_served_from_the_cache_reads_its_covered_entries_of_as_many(
+    tmp_path: Path,
+) -> None:
+    dataset: Dataset = make_dataset(tmp_path / "cached")
+    add_tracks_variant(
+        dataset,
+        "convert-trex.0.2-1111111111",
+        "seq_a",
+        "seq_b",
+        std_format="mosaic_v1",
+    )
+    recipe = Recipe.model_validate(
+        {
+            "schema_version": 1,
+            "name": "speed",
+            "steps": [
+                {
+                    "id": "speed",
+                    "type": "feature",
+                    "feature": "speed-angvel",
+                    "inputs": ["tracks"],
+                    "params": {},
+                }
+            ],
+        }
+    )
+    first = submit_request(dataset, recipe).request
+    assert execute_step(dataset, first, "speed").state == "ran"
+    second = submit_request(dataset, recipe).request
+    cached = execute_step(dataset, second, "speed")
+    assert cached.state == "cached"
+    assert cached.covered > 0
+
+    run = run_status_wire(dataset.base_dir, second.execution_of("speed"))
+    report = request_status_wire(dataset.base_dir, second)
+
+    assert run is not None
+    assert (run.progress_done, run.progress_total, run.progress_fraction) == (
+        cached.covered,
+        cached.covered,
+        1.0,
+    )
+    (step,) = report.steps
+    assert (step.progress_done, step.progress_total) == (cached.covered, cached.covered)

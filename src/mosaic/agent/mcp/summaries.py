@@ -24,6 +24,7 @@ from mosaic.core.pipeline.cancel import RequestCancel
 from mosaic.core.pipeline.error_envelope import ErrorEnvelope
 from mosaic.core.pipeline.graph import (
     RequestStatusWire,
+    StepStatusWire,
     ValidationReport,
     describe_duplicate,
 )
@@ -359,10 +360,23 @@ def _submitted(submitted: SubmittedPipeline) -> str:
     )
 
 
+def _step_notes(step: StepStatusWire) -> str:
+    """The parenthesis after a step: its phase while it runs, and a lost liveness.
+
+    A step that runs reports its phase, so a fit that has completed no entry
+    reads as a fit and not as stalled at zero.
+    """
+    notes = [
+        *([f"{step.phase} phase"] if step.phase and step.outcome == "running" else []),
+        *([step.liveness] if step.liveness in ("dead", "unknown") else []),
+    ]
+    return f" ({', '.join(notes)})" if notes else ""
+
+
 def _request_status(status: RequestStatusWire) -> str:
     steps = [
         f"{step.step} {step.outcome}"
-        + (f" ({step.liveness})" if step.liveness in ("dead", "unknown") else "")
+        + _step_notes(step)
         + (", waiting for a GPU" if step.waiting_for_gpu else "")
         for step in status.steps
     ]
