@@ -153,14 +153,25 @@ def find_installation(working_directory: Path) -> Installation:
     Returns:
         The resolved paths.
     """
+    from mosaic.core.dataset_discovery import discover_datasets
+
     directory = working_directory.resolve()
     enclosing = _enclosing_manifest(directory)
+    nested = (
+        ()
+        if enclosing is not None
+        else tuple(
+            Path(found.manifest)
+            for found in discover_datasets(directory, max_depth=1)
+            if found.error is None
+        )
+    )
     return Installation(
         executable=_mosaic_executable(),
         interpreter=Path(sys.executable).absolute(),
         docs=_docs_directory(),
         manifest=enclosing,
-        nested_manifests=_nested_manifests(directory) if enclosing is None else (),
+        nested_manifests=nested,
     )
 
 
@@ -192,23 +203,6 @@ def _enclosing_manifest(directory: Path) -> Path | None:
         except FileNotFoundError:
             continue
     return None
-
-
-def _nested_manifests(directory: Path) -> tuple[Path, ...]:
-    """The manifests of the datasets that are direct subdirectories of *directory*."""
-    from mosaic.core.manifest import resolve_manifest_path
-
-    found: list[Path] = []
-    try:
-        children = sorted(child for child in directory.iterdir() if child.is_dir())
-    except OSError:
-        return ()
-    for child in children:
-        try:
-            found.append(resolve_manifest_path(child))
-        except FileNotFoundError:
-            continue
-    return tuple(found)
 
 
 def skill_stub(installation: Installation) -> str:

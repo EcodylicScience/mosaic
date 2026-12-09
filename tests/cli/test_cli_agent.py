@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -93,6 +94,41 @@ class TestGuide:
         installation = result.output[len(guide_text().rstrip()) :]
         assert "not inside one" in installation
         assert f"One level down: {dataset.resolve() / 'dataset.yaml'}" in installation
+
+    def test_it_passes_over_a_directory_it_cannot_read(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        if os.geteuid() == 0:
+            pytest.skip("root reads every directory")
+        dataset = tmp_path / "study"
+        assert runner.invoke(app, ["init", str(dataset)]).exit_code == 0
+        closed = tmp_path / "lost+found"
+        closed.mkdir()
+        closed.chmod(0o000)
+        monkeypatch.chdir(tmp_path)
+        try:
+            result = runner.invoke(app, ["agent", "guide"])
+        finally:
+            closed.chmod(0o700)
+
+        assert result.exit_code == 0, result.output
+        installation = result.output[len(guide_text().rstrip()) :]
+        assert f"One level down: {dataset.resolve() / 'dataset.yaml'}" in installation
+
+    def test_it_leaves_out_a_manifest_another_tool_wrote(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        foreign = tmp_path / "other"
+        foreign.mkdir()
+        (foreign / "dataset.yaml").write_text(
+            "name: x\nformat: csv\n", encoding="utf-8"
+        )
+        monkeypatch.chdir(tmp_path)
+
+        result = runner.invoke(app, ["agent", "guide"])
+
+        assert result.exit_code == 0, result.output
+        assert "One level down" not in result.output
 
 
 def blocks_in(path: Path) -> int:

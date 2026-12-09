@@ -209,7 +209,8 @@ than that without asking the user.
   To reclaim the runs of a recipe without submitting a new one, run `mosaic pipeline
   retire --retire <digest> --keeper <recipe>`, which is a dry run, show the user its
   plan, then repeat it with `--apply`. Each `--keeper` is a pipeline that stays, and its
-  runs are kept. A retirement still keeps the runs listed under the call below.
+  runs are kept. A retirement still keeps the newest superseded run of each storage,
+  any run under 24 hours old and every run of a feature that costs much to fit again.
 - Give a recipe a `name` and keep it across the recipe's versions. A cleanup can then
   remove the runs of its earlier versions, and it keeps every run that a request of
   another recipe recorded, unless you retire that recipe. An unnamed recipe is a version
@@ -1503,10 +1504,13 @@ project directory, or `mosaic agent install --desktop` for Claude Desktop
 - Find step types with `describe_step_types`, which lists them by category with a
   summary each, or with a query. Search by the measure's common name first, since step
   types carry keywords. Then call it with `names=[...]` for the params of the ones you
-  choose, and `detail: "summary"` for the columns they read and write. On a host with
-  no GPU pass `lane="feature-compute"` to leave out the step types that need one. When
-  no step type computes the measure (the result's `hint` says so), write a feature definition:
-  `manage_dataset` with `define_feature` where the server allows it, otherwise propose
+  choose, and `detail: "summary"` for the columns they read and write. `lane` shortens
+  the listing to the step types of one queue, such as `feature-compute`. It is no test
+  of what the host can run: the `transcode` lane (`preprocess`, `transcode`,
+  `export-store`, `export-joined`) and `tracks` also run without a GPU, so search
+  without `lane` before deciding that no step type fits. When no step type computes the
+  measure (the result's `hint` says so), write a feature definition: `manage_dataset`
+  with `define_feature` where the server allows it, otherwise propose
   `mosaic features define` to the user.
 - A dataset that is not ready says so in `describe_dataset`'s `next_steps`. Where the
   server allows it, `manage_dataset` creates a dataset (`create`, a `path` inside the
@@ -1664,8 +1668,8 @@ project directory, or `mosaic agent install --desktop` for Claude Desktop
 - `workers` limits how many entries `xgboost` applies at once and not the threads of its
   fit. Its `n_jobs` defaults to every core and does not read the operator's
   `max_workers`. On a shared host set `n_jobs` in each `xgboost` step so that `n_jobs`
-  times `workers` stays within the operator's `max_workers`, because `n_jobs` is not
-  part of the run id.
+  times `workers` stays within the operator's `max_workers`. Setting it keeps the step's
+  run id, since `n_jobs` is not hashed.
 - Watch memory while a step runs: `get_request_status` reports each step's
   `peak_rss_bytes` and `min_available_bytes`. `peak_rss_bytes` is resident memory, which
   counts a page several workers map once for each. When a step ends with
