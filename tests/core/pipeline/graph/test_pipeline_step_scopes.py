@@ -36,7 +36,7 @@ from mosaic.core.pipeline.graph import (
     run_pipeline,
     submit_request,
 )
-from mosaic.core.pipeline.graph.plan import MAX_SCOPE_SUGGESTION_CHARS
+from mosaic.core.pipeline.graph.plan import MAX_SCOPE_SUGGESTION_CHARS, PlannedStep
 from mosaic.core.pipeline.graph.step_preflight import refuse_shortfall
 from mosaic.core.pipeline.index import feature_index_path
 from mosaic.core.pipeline.inventory import FeatureRunRef, inventory
@@ -747,6 +747,47 @@ def test_a_params_parent_narrower_than_the_step_is_not_a_shortfall(
     with pytest.raises(CoverageShortfall, match=r"missing \('test', 's3'\)"):
         refuse_shortfall(plan, templates)
     refuse_shortfall(plan, replace(templates, status_parents=("speed",)))
+
+
+def _two_parents_each_lacking_entries(
+    split: Dataset, first: Scope, second: Scope
+) -> tuple[Plan, PlannedStep]:
+    """Plan templates over everything, reading two speed steps run over *first* and *second*."""
+    other = {**SPEED, "id": "other"}
+    scopes = {"speed": first, "other": second}
+    _ = run_pipeline(split, _recipe(SPEED, other), step_scopes=scopes)
+    plan = plan_pipeline(
+        split, _recipe(SPEED, other, TEMPLATES), step_scopes=scopes, refuse=False
+    )
+    return plan, replace(plan.step("templates"), parents=("speed", "other"))
+
+
+def test_the_shortfall_counts_the_entries_two_parents_lack_between_them(
+    split: Dataset,
+) -> None:
+    """One parent lacks s3 and the other s1, so the step covers s2 alone."""
+    plan, templates = _two_parents_each_lacking_entries(
+        split, Scope(sequences=["s1", "s2"]), Scope(sequences=["s2", "s3"])
+    )
+
+    with pytest.raises(CoverageShortfall) as raised:
+        refuse_shortfall(plan, templates)
+
+    assert (raised.value.covered, raised.value.target) == (1, 3)
+    assert raised.value.detail["covered"] == 1
+    assert "missing ('test', 's3'), ('train', 's1')" in str(raised.value)
+
+
+def test_an_entry_two_parents_both_lack_is_named_once(split: Dataset) -> None:
+    plan, templates = _two_parents_each_lacking_entries(
+        split, Scope(sequences=["s1", "s2"]), Scope(sequences=["s1", "s2"])
+    )
+
+    with pytest.raises(CoverageShortfall) as raised:
+        refuse_shortfall(plan, templates)
+
+    assert (raised.value.covered, raised.value.target) == (2, 3)
+    assert str(raised.value).count("('test', 's3')") == 1
 
 
 def test_an_after_parent_is_asked_only_to_be_complete(split: Dataset) -> None:

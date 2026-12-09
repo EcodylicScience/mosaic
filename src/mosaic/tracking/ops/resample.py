@@ -68,7 +68,7 @@ from mosaic.tracking.ops.chained_tracks import (
     chained_source_rows,
     one_source_variant,
     refuse_incomplete_variant,
-    stale_tables,
+    stale_rows,
     table_composition,
     written_tables,
 )
@@ -216,17 +216,7 @@ class ResampleTracksOp(Op[ResampleTracksParams]):
         rows = chained_source_rows(
             ds, params.source_tracks_run_id, scope.op_entries, producer=self.kind
         )
-        built: dict[Entry, WrittenTable] = {}
-        for _, row in rows.iterrows():
-            entry = (
-                text_cell(row.get("group", "")),
-                text_cell(row.get("sequence", "")),
-            )
-            try:
-                built[entry] = _built_from(ds, row)
-            except OSError:
-                continue
-        return stale_tables(ds, variant, built)
+        return stale_rows(ds, variant, rows, lambda row: _built_from(ds, row))
 
     def run(
         self,

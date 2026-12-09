@@ -9,7 +9,7 @@ variant by the same rules, defined here once.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import TYPE_CHECKING, Final
@@ -190,6 +190,34 @@ def stale_tables(
         for entry, table in built.items()
         if recorded.get(make_entry_key(*entry), table) != table
     )
+
+
+def stale_rows(
+    ds: Dataset,
+    variant: str,
+    rows: pd.DataFrame,
+    built_from: Callable[[pd.Series], WrittenTable | None],
+) -> frozenset[Entry]:
+    """Return the entries of *rows* whose written table in *variant* is stale.
+
+    *built_from* gives what the table of one source row would record if it were
+    written now, ``None`` for a row that is left to a run, as one whose layout is
+    not usable. A row whose source table cannot be read (``OSError``) is left to
+    a run too.
+    """
+    built: dict[Entry, WrittenTable] = {}
+    for _, row in rows.iterrows():
+        entry = (
+            text_cell(row.get("group", "")),
+            text_cell(row.get("sequence", "")),
+        )
+        try:
+            table = built_from(row)
+        except OSError:
+            continue
+        if table is not None:
+            built[entry] = table
+    return stale_tables(ds, variant, built)
 
 
 def refuse_incomplete_variant(

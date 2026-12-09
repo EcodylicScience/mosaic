@@ -1047,6 +1047,10 @@ def plan_pipeline(
             (``schema_family_mismatch``), or a step reads the tracks with no
             variant named while an entry holds two (``variant_ambiguous``).
             Raised before any step resolves, and only when *refuse* is set.
+            Or a step whose ``tracks`` reference resolves to a variant of
+            tables of two families (``schema_family_mismatch``), the first
+            such step in topological order, raised after the walk and only
+            when *refuse* is set.
             Or a feature step reads the labels of a kind with no variant named
             while an entry holds two (``variant_ambiguous``), the first such step
             in topological order, raised after the walk and only when *refuse* is

@@ -61,7 +61,7 @@ from mosaic.tracking.ops.chained_tracks import (
     folded_composition,
     one_source_variant,
     refuse_incomplete_variant,
-    stale_tables,
+    stale_rows,
     table_composition,
     written_tables,
 )
@@ -264,20 +264,21 @@ class AssignArenasOp(Op[AssignArenasParams]):
             layouts, _ = _layout_digests(ds, rows)
         except ArenaIndexError:
             return frozenset()
-        built: dict[Entry, WrittenTable] = {}
-        for _, row in rows.iterrows():
-            entry = (
-                text_cell(row.get("group", "")),
-                text_cell(row.get("sequence", "")),
+
+        def built_from(row: pd.Series) -> WrittenTable | None:
+            layout = layouts[
+                make_entry_key(
+                    text_cell(row.get("group", "")),
+                    text_cell(row.get("sequence", "")),
+                )
+            ]
+            return (
+                _built_from(ds, row, layout)
+                if isinstance(layout, _EntryLayout)
+                else None
             )
-            layout = layouts[make_entry_key(*entry)]
-            if not isinstance(layout, _EntryLayout):
-                continue
-            try:
-                built[entry] = _built_from(ds, row, layout)
-            except OSError:
-                continue
-        return stale_tables(ds, variant, built)
+
+        return stale_rows(ds, variant, rows, built_from)
 
     def run(
         self,

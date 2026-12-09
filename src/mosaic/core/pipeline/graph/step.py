@@ -920,7 +920,7 @@ def _plan(
         recipe,
         {step.step_id: step for step in plan.steps},
         targets={step_id: step_target(plan.step(step_id), plan)},
-        exempt=frozenset(request.bind) | frozenset(request.pins),
+        exempt=request.stand_ins,
     )
     own = tuple(problem for problem in plan.problems if problem.step == step_id)
     if own:

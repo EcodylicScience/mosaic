@@ -248,12 +248,16 @@ def refuse_mixed_schemas(
         raise _variant_ambiguous(step_id or readers[0], readers, ambiguous) from None
 
 
+def _readers_phrase(readers: Sequence[str]) -> str:
+    """The subject and verb of a sentence about *readers*: ``step 'a' reads``."""
+    steps = ", ".join(repr(reader) for reader in readers)
+    return f"step {steps} reads" if len(readers) == 1 else f"steps {steps} read"
+
+
 def _mixed_families_advice(readers: Sequence[str]) -> str:
     """What to do about *readers* that read tracks of two families without a variant."""
-    steps = ", ".join(repr(reader) for reader in readers)
-    named = f"step {steps} reads" if len(readers) == 1 else f"steps {steps} read"
     return (
-        f"{named} the tracks without naming a variant, so every entry's variant "
+        f"{_readers_phrase(readers)} the tracks without naming a variant, so every entry's variant "
         "is read. Name one for the request with tracks_run_id (--tracks-run-id), "
         'or pin the step to the step that produces it with "tracks": {"step": <id>}.'
     )
@@ -462,12 +466,10 @@ def _variant_refusal(
     """
     group, sequence = entry
     listing = ", ".join(repr(variant) for variant in variants)
-    steps = ", ".join(repr(reader) for reader in readers)
-    named = f"step {steps} reads" if len(readers) == 1 else f"steps {steps} read"
     return StepRefused(
         "variant_ambiguous",
         step_id,
-        f"{named} the {noun} without naming a variant, and the "
+        f"{_readers_phrase(readers)} the {noun} without naming a variant, and the "
         f"dataset holds {len(variants)} of (group={group!r}, "
         f"sequence={sequence!r}): {listing}. Name one for the request with "
         f"{field} ({flag}), or pin the step to the step that "
@@ -535,6 +537,10 @@ def refuse_shortfall(plan: Plan, planned: PlannedStep) -> None:
     label map, or by ``after`` alone (:attr:`~.plan.PlannedStep.status_parents`)
     -- answers for the whole of what it was planned over, and must only be
     complete: a test-scoped step reads a model fitted on the training entries.
+
+    The entries lacking are the union over the parents, inside the target, each
+    named once. The step covers the rest of its target, so the count in the
+    refusal always agrees with the list beside it.
     """
     if planned.kind != "feature":
         return
@@ -544,35 +550,28 @@ def refuse_shortfall(plan: Plan, planned: PlannedStep) -> None:
     by_status = frozenset(planned.status_parents)
     stacked = planned.stacked_parents
     lacking: dict[str, frozenset[Entry]] = {}
-    held: dict[str, int] = {}
     if stacked:
         found = _lacking_stack(plan, stacked, target)
         if found is not None:
             lacking[" and ".join(stacked)] = found
-            held[" and ".join(stacked)] = len(
-                target
-                & frozenset(
-                    entry
-                    for parent in stacked
-                    for entry in plan.step(parent).coverage.covered
-                )
-            )
     for parent in planned.parents:
         if parent in stacked:
             continue
         found = _lacking(plan, parent, target, entry_by_entry=parent not in by_status)
         if found is not None:
             lacking[parent] = found
-            held[parent] = len(target & plan.step(parent).coverage.covered)
     if not lacking:
         return
-    covered = min(held.values(), default=0)
-    missing = sorted(str(entry) for entries in lacking.values() for entry in entries)
+    missing = frozenset(entry for entries in lacking.values() for entry in entries)
+    missing &= target
+    if not missing:
+        return
     raise CoverageShortfall(
         planned.step_id,
-        covered,
+        len(target - missing),
         len(target),
-        "missing " + ", ".join(missing[:MISSING_SAMPLE]),
+        "missing "
+        + ", ".join(sorted(str(entry) for entry in missing)[:MISSING_SAMPLE]),
     )
 
 
