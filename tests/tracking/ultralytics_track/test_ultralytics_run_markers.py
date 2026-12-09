@@ -25,6 +25,7 @@ from mosaic_media import MediaFacts, probe_media
 import mosaic.tracking.ultralytics_track.dataset_runs as dr
 from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline.markers import read_phase_marker
+from mosaic.core.pipeline.run import AllEntriesFailed
 from mosaic.core.pipeline.tracking_roots import TRACKING_ROOTS
 from mosaic.core.pipeline.tracks_index import read_tracks_index
 from mosaic.tracking.common.tool_input import StoreExportMissingError
@@ -182,6 +183,132 @@ def test_a_reuse_whose_response_is_gone_keeps_the_frames_read(
 
     assert len(ultralytics.tracked) == 1
     assert int(_index(ds).iloc[0]["n_frames"]) == 100
+
+
+def _track_ids_of_the_entry(ds: Dataset, run_id: str) -> int:
+    """The ``n_ids`` of *run_id*'s latest row for its one entry."""
+    rows = _index(ds)
+    return int(rows[rows["run_id"] == run_id].iloc[-1]["n_ids"])
+
+
+def test_a_reuse_without_a_bridge_keeps_the_identities_the_runner_found(
+    ds: Dataset, model: Path, ultralytics: FakeUltralytics
+) -> None:
+    ultralytics.n_ids = 3
+    params = _params(model, convert_to_tracks=False)
+    run_id = dr.run_ultralytics(ds, params)
+    assert _track_ids_of_the_entry(ds, run_id) == 3
+
+    assert dr.run_ultralytics(ds, params) == run_id
+
+    assert len(ultralytics.tracked) == 1
+    assert len(_index(ds)) == 1
+    assert _track_ids_of_the_entry(ds, run_id) == 3
+
+
+def test_an_unbridged_reuse_keeps_the_identities_a_bridged_run_recorded(
+    ds: Dataset, model: Path, ultralytics: FakeUltralytics
+) -> None:
+    """The flag is not part of the run id, so both runs write the same row."""
+    ultralytics.n_ids = 3
+    run_id = dr.run_ultralytics(ds, _params(model))
+
+    assert dr.run_ultralytics(ds, _params(model, convert_to_tracks=False)) == run_id
+
+    assert len(ultralytics.tracked) == 1
+    assert _track_ids_of_the_entry(ds, run_id) == 3
+
+
+def test_a_reuse_after_a_failed_bridge_keeps_the_identities_the_runner_found(
+    ds: Dataset,
+    model: Path,
+    ultralytics: FakeUltralytics,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ultralytics.n_ids = 3
+    run_id = dr.run_ultralytics(ds, _params(model))
+
+    def failing_bridge(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("the conversion failed")
+
+    monkeypatch.setattr(dr, "bridge_predictions_to_tracks", failing_bridge)
+    with pytest.raises(AllEntriesFailed):
+        _ = dr.run_ultralytics(ds, _params(model))
+
+    assert len(ultralytics.tracked) == 1
+    assert _track_ids_of_the_entry(ds, run_id) == 3
+
+
+def test_a_reuse_reads_no_table_when_the_runner_response_is_there(
+    ds: Dataset,
+    model: Path,
+    ultralytics: FakeUltralytics,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The identities and the keypoints come from the response and the probe."""
+    params = _params(model, convert_to_tracks=False)
+    run_id = dr.run_ultralytics(ds, params)
+
+    def no_read(*_args: object, **_kwargs: object) -> pd.DataFrame:
+        raise AssertionError("the reuse read the predictions table")
+
+    monkeypatch.setattr(pd, "read_parquet", no_read)
+    assert dr.run_ultralytics(ds, params) == run_id
+
+    index = _index(ds)
+    assert int(index.iloc[0]["n_ids"]) == 2
+    assert int(index.iloc[0]["n_keypoints"]) == ULTRALYTICS_KEYPOINTS
+
+
+def test_a_reuse_without_the_response_counts_the_distinct_track_ids(
+    ds: Dataset, model: Path, ultralytics: FakeUltralytics
+) -> None:
+    ultralytics.n_ids = 3
+    params = _params(model, convert_to_tracks=False)
+    run_id = dr.run_ultralytics(ds, params)
+    (ultralytics_run_root(ds, run_id) / "vid1" / TRACK_RESPONSE_NAME).unlink()
+    # The row records another count than the table holds, so the count is the table's.
+    rows = _index(ds)
+    rows["n_ids"] = 9
+    rows.to_csv(ultralytics_index_path(ds), index=False)
+
+    _ = dr.run_ultralytics(ds, params)
+
+    assert len(ultralytics.tracked) == 1
+    assert _track_ids_of_the_entry(ds, run_id) == 3
+
+
+def test_a_reuse_of_a_table_without_rows_records_no_identities(
+    ds: Dataset, model: Path, ultralytics: FakeUltralytics
+) -> None:
+    ultralytics.n_ids = 3
+    params = _params(model, convert_to_tracks=False)
+    run_id = dr.run_ultralytics(ds, params)
+    work_dir = ultralytics_run_root(ds, run_id) / "vid1"
+    (work_dir / TRACK_RESPONSE_NAME).unlink()
+    predictions = work_dir / "vid1.predictions.parquet"
+    pd.read_parquet(predictions).iloc[:0].to_parquet(predictions, index=False)
+
+    _ = dr.run_ultralytics(ds, params)
+
+    assert len(ultralytics.tracked) == 1  # the empty table stays reusable
+    assert _track_ids_of_the_entry(ds, run_id) == 0
+
+
+def test_a_reuse_that_can_read_neither_response_nor_table_keeps_the_recorded_count(
+    ds: Dataset, model: Path, ultralytics: FakeUltralytics
+) -> None:
+    ultralytics.n_ids = 3
+    params = _params(model, convert_to_tracks=False)
+    run_id = dr.run_ultralytics(ds, params)
+    work_dir = ultralytics_run_root(ds, run_id) / "vid1"
+    (work_dir / TRACK_RESPONSE_NAME).unlink()
+    _ = (work_dir / "vid1.predictions.parquet").write_bytes(b"not a parquet file")
+
+    _ = dr.run_ultralytics(ds, params)
+
+    assert len(ultralytics.tracked) == 1
+    assert _track_ids_of_the_entry(ds, run_id) == 3
 
 
 def test_a_reuse_keeps_the_frames_read_of_its_own_run_and_entry(

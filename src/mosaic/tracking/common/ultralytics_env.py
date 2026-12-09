@@ -33,7 +33,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, Literal, TypeAlias
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from mosaic.core.pipeline.entry_claim import INFLIGHT_REFRESH_SECONDS
 from mosaic.core.pipeline.subprocess_util import command_summary, run_supervised
@@ -489,19 +489,33 @@ def training_activity(
     return on_line
 
 
-def reported_frames_read(
-    response: Path, model: type[TrackResponse] | type[InferResponse]
-) -> int | None:
-    """Return how many frames the runner reported reading in *response*, or ``None``.
+def _read_response[ResponseT: BaseModel](
+    response: Path, model: type[ResponseT]
+) -> ResponseT | None:
+    """Return the runner's *response* parsed as a *model*, or ``None``.
 
     The runner writes its response beside the predictions it publishes, and the
     response stays until its phase runs again. ``None`` when the file is gone or
     does not parse as a *model*.
     """
     try:
-        return model.model_validate_json(response.read_text()).n_frames
+        return model.model_validate_json(response.read_text())
     except (OSError, ValidationError):
         return None
+
+
+def reported_frames_read(
+    response: Path, model: type[TrackResponse] | type[InferResponse]
+) -> int | None:
+    """Return how many frames the runner reported reading in *response*, or ``None``."""
+    parsed = _read_response(response, model)
+    return None if parsed is None else parsed.n_frames
+
+
+def reported_track_ids(response: Path) -> int | None:
+    """Return how many track identities the runner reported in *response*, or ``None``."""
+    parsed = _read_response(response, TrackResponse)
+    return None if parsed is None else parsed.n_ids
 
 
 def request_sources(
@@ -540,6 +554,7 @@ __all__ = [
     "reported_epoch",
     "reported_frames_read",
     "reported_progress",
+    "reported_track_ids",
     "request_sources",
     "run_runner",
     "runner_invocation",
