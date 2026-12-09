@@ -55,7 +55,7 @@ if TYPE_CHECKING:
 __all__ = [
     "FIT_MEMORY_ADVICE",
     "collect_runs",
-    "labeled_frames_preflight",
+    "labeled_rows_preflight",
     "predict_series",
     "rebuild_network",
     "reference_in",
@@ -96,37 +96,39 @@ def templates_train_entries(
     return entries
 
 
-def labeled_frames_preflight(
+def labeled_rows_preflight(
     name: str,
-    labeled_frames: Mapping[tuple[str, str], tuple[int, int]] | None,
+    labeled_rows: Mapping[tuple[str, str], int] | None,
     *,
     target_row_bytes: int,
     per_frame: int = 0,
 ) -> Callable[[int], None] | None:
     """Return the check that refuses a fit before it keeps its runs, or ``None``.
 
-    The check counts the frames of the train entries' labeled ranges, one series
-    for each entry, with the runs they become and the arrays a fit builds from them
+    The check counts the labeled rows of the train entries, over every series of
+    each, with the runs they become and the arrays a fit builds from them
     (:func:`~mosaic.behavior.feature_library.sequence_training.planned_fit_bytes`).
-    It reads the ranges as a run of ``extract-labeled-templates`` records them in
-    its provenance, and a gap inside a range counts as labeled.
+    It reads the rows as a run of ``extract-labeled-templates`` counts them in its
+    provenance, from the labels of that run. A run that a classifier's own labels
+    cover more or less of, or that ``min_run`` drops, makes the count an estimate,
+    and the check after the runs are held is the exact one.
 
     Args:
         name: The feature, which the refusal names.
-        labeled_frames: The ``(first, stop)`` labeled frames of each train entry
-            that has one, or ``None`` where the templates run recorded none.
+        labeled_rows: The labeled rows of each train entry that has any, or ``None``
+            where the templates run did not count them.
         target_row_bytes: The bytes of one frame's targets.
         per_frame: The bytes the fit keeps for each frame besides the matrix and
             the targets.
 
     Returns:
         A function of the number of columns that raises ``MemoryError`` when the
-        estimate exceeds the memory left, or ``None`` when there are no ranges to
-        count and the check after the runs are held is the only one.
+        estimate exceeds the memory left, or ``None`` when there are no counts and
+        the check after the runs are held is the only one.
     """
-    if labeled_frames is None:
+    if labeled_rows is None:
         return None
-    n_frames = sum(stop - first for first, stop in labeled_frames.values())
+    n_frames = sum(labeled_rows.values())
 
     def check(n_columns: int) -> None:
         check_memory_headroom(
@@ -137,7 +139,7 @@ def labeled_frames_preflight(
                 per_frame=per_frame,
             ),
             name,
-            f"holding and standardizing the {n_frames:,} labeled frames of the "
+            f"holding and standardizing the {n_frames:,} labeled rows of the "
             f"train entries, {n_columns} columns each,",
             FIT_MEMORY_ADVICE,
         )
@@ -174,9 +176,10 @@ def collect_runs[T: np.generic](
             where nothing scores it), or one target per frame and output (-1
             where nothing scores it). A frame is labeled when its class index is
             not ``UNLABELED``, or when any of its outputs is not -1.
-        preflight: Called once with the number of columns, when the first train
-            entry that has labels has named them and before any run is kept. It
-            raises to refuse a fit that the memory cannot hold.
+        preflight: Called once with the number of columns, before the stream is
+            read when *columns* names them, else when the first train entry that
+            has labels has named them. It raises to refuse a fit that the memory
+            cannot hold.
 
     Returns:
         The columns the network reads, the runs, each with the targets of its
@@ -195,6 +198,9 @@ def collect_runs[T: np.generic](
     seen: set[tuple[str, str]] = set()
     unlabeled_entries = 0
     too_short = 0
+    if columns is not None and preflight is not None:
+        preflight(len(columns))
+        preflight = None
     for _, df in inputs():
         entry = entry_identity(df)
         if entry not in train:

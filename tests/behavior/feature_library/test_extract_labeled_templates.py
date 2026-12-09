@@ -1152,6 +1152,48 @@ class TestFrameColumn:
             [10, 36]
         ]
 
+    def test_the_labeled_rows_count_every_series_and_skip_the_gaps(
+        self, tmp_path: Path
+    ) -> None:
+        """A sparse entry counts the rows its labels cover, not the span of its frames."""
+        lookup = {
+            ("g", "a"): write_sparse_labels(
+                tmp_path / "labels" / "a.npz",
+                [(f, 0, -1, 1) for f in range(10, 15)]
+                + [(f, 1, -1, 1) for f in range(30, 36)],
+            )
+        }
+        labeled = pd.concat(
+            [_coded_df("a", "g", 40, 0.0).assign(id=i) for i in (0, 1)],
+            ignore_index=True,
+        )
+        feat = _make_feature_with_labels(
+            lookup,
+            params={
+                "labels": {"kind": "behavior"},
+                "n_per_class": 100,
+                "test_fraction": 0.0,
+            },
+        )
+        feat.fit(
+            _make_factory(
+                [("g__a", labeled), ("g__b", _coded_df("b", "g", 40, 1000.0))]
+            )
+        )
+        feat.save_state(tmp_path / "run")
+
+        provenance = pd.read_parquet(tmp_path / "run" / "template_provenance.parquet")
+        counted = {
+            str(row["sequence"]): (
+                row["labeled_start"],
+                row["labeled_stop"],
+                row["labeled_rows"],
+            )
+            for row in provenance.to_dict("records")
+        }
+        assert counted["a"] == (10, 36, 11)
+        assert counted["b"][2] == 0
+
 
 class TestColumns:
     """``columns`` names the payload columns that the templates sample."""

@@ -122,7 +122,7 @@ from .helpers import (
     entry_identity,
     meta_columns,
     refuse_repeated_series_rows,
-    train_labeled_frames_of_templates,
+    train_labeled_rows_of_templates,
     write_bundle,
 )
 from .registry import register_feature
@@ -161,7 +161,7 @@ from .sequence_heads import (
 from .sequence_series import (
     FIT_MEMORY_ADVICE,
     collect_runs,
-    labeled_frames_preflight,
+    labeled_rows_preflight,
     predict_series,
     rebuild_network,
 )
@@ -972,7 +972,7 @@ class MultiHeadClassifier(FitReporting):
         self._fold_of: dict[Entry, int] = {}
         self._cv_table: pd.DataFrame | None = None
         self._train_entries: list[Entry] | None = None
-        self._labeled_frames: dict[Entry, tuple[int, int]] | None = None
+        self._labeled_rows: dict[Entry, int] | None = None
         self._label_files: DependencyLookup = {}
         self._networks: dict[int, nn.Module] = {}
 
@@ -1014,7 +1014,7 @@ class MultiHeadClassifier(FitReporting):
                 )
                 raise ValueError(msg)
             self._train_entries = entries
-            self._labeled_frames = train_labeled_frames_of_templates(
+            self._labeled_rows = train_labeled_rows_of_templates(
                 artifact_paths["templates"]
             )
             self.fitted_entries = tuple(sorted(entries))
@@ -1096,9 +1096,9 @@ class MultiHeadClassifier(FitReporting):
             min_run=p.min_run,
             by_block=False,
             targets_of=targets_of,
-            preflight=labeled_frames_preflight(
+            preflight=labeled_rows_preflight(
                 self.name,
-                self._labeled_frames,
+                self._labeled_rows,
                 target_row_bytes=len(behaviors),
                 per_frame=per_frame,
             ),

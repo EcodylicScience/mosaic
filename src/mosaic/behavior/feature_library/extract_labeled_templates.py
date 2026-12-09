@@ -256,7 +256,9 @@ class ExtractLabeledTemplates:
     ``labeled_start`` and ``labeled_stop`` of an entry run from the first frame
     of any series that a label covers to one past the last, empty for an entry
     with no label. A classifier that cross-validates by block cuts those frames
-    into blocks. Each entry's table is empty. A
+    into blocks. Its ``labeled_rows`` counts the labeled rows of the entry over all
+    its series, 0 for an entry with no label, and a sequence classifier estimates
+    the memory of its fit from them. Each entry's table is empty. A
     step that consumes the templates reads this step's inputs and names the
     templates through a params field.
 
@@ -296,7 +298,9 @@ class ExtractLabeledTemplates:
     # no feature. A classifier that cross-validates by block (``cv_unit="block"``)
     # cuts the labeled frames of each train entry into blocks and tells a template
     # row's block by its frame. The sample itself is as 0.6 drew it.
-    version = "0.7"
+    # 0.8: the provenance records ``labeled_rows``, the rows of each entry that a
+    # label covers, summed over its series. The sample is as 0.7 drew it.
+    version = "0.8"
     parallelizable = False
     scope_dependent = True
     relates: RelatesLevel = "none"
@@ -386,6 +390,8 @@ class ExtractLabeledTemplates:
         self._sequence_splits: dict[tuple[str, str], str] = {}
         # The first labeled frame of each entry and one past its last.
         self._labeled_frames: dict[tuple[str, str], tuple[int, int]] = {}
+        # The labeled rows of each entry, counted over every series.
+        self._labeled_rows: dict[tuple[str, str], int] = {}
         self._labels_lookup: dict[tuple[str, str], Path] = {}
         self._rng = np.random.default_rng(self.params.random_state)
 
@@ -406,6 +412,7 @@ class ExtractLabeledTemplates:
         self._provenance = None
         self._sequence_splits = {}
         self._labeled_frames = {}
+        self._labeled_rows = {}
         self._labels_lookup = dependency_lookups.get("labels", {})
 
         path = run_root / TEMPLATES_ARTIFACT_NAME
@@ -596,7 +603,7 @@ class ExtractLabeledTemplates:
     def _note_labeled_frames(
         self, entry: tuple[str, str], df: pd.DataFrame, labels: np.ndarray
     ) -> None:
-        """Widen the labeled frames of *entry* by those of the labeled rows of *df*.
+        """Widen the labeled frames of *entry* by those of the labeled rows of *df*, and count them.
 
         Args:
             entry: The ``(group, sequence)`` *df* belongs to.
@@ -606,6 +613,7 @@ class ExtractLabeledTemplates:
         labeled = df[C.frame_col].to_numpy()[labels != UNLABELED]
         if len(labeled) == 0:
             return
+        self._labeled_rows[entry] = self._labeled_rows.get(entry, 0) + len(labeled)
         first, stop = self._labeled_frames.get(entry, (int(labeled.min()), 0))
         self._labeled_frames[entry] = (
             min(first, int(labeled.min())),
@@ -939,10 +947,11 @@ class ExtractLabeledTemplates:
                     "proportion": float(count) / total if total > 0 else 0.0,
                     "labeled_start": None if labeled is None else labeled[0],
                     "labeled_stop": None if labeled is None else labeled[1],
+                    "labeled_rows": self._labeled_rows.get((group, sequence), 0),
                 }
             )
         return pd.DataFrame(rows).astype(
-            {"labeled_start": "Int64", "labeled_stop": "Int64"}
+            {"labeled_start": "Int64", "labeled_stop": "Int64", "labeled_rows": "Int64"}
         )
 
     def apply(self, df: pd.DataFrame) -> pd.DataFrame:

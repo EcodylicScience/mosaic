@@ -155,7 +155,7 @@ from .helpers import (
     ensure_columns,
     refuse_repeated_series_rows,
     entries_of_templates,
-    train_labeled_frames_of_templates,
+    train_labeled_rows_of_templates,
     write_bundle,
 )
 from .registry import register_feature
@@ -170,7 +170,7 @@ from .sequence_heads import (
 from .sequence_series import (
     FIT_MEMORY_ADVICE,
     collect_runs,
-    labeled_frames_preflight,
+    labeled_rows_preflight,
     predict_series,
     rebuild_network,
     reference_in,
@@ -812,7 +812,7 @@ class SequenceClassifier(FitReporting):
         self._blocks: FoldLookup | None = None
         self._cv_table: pd.DataFrame | None = None
         self._train_entries: list[tuple[str, str]] | None = None
-        self._labeled_frames: dict[tuple[str, str], tuple[int, int]] | None = None
+        self._labeled_rows: dict[tuple[str, str], int] | None = None
         self._label_files: DependencyLookup = {}
         self._networks: dict[int, nn.Module] = {}
 
@@ -854,7 +854,7 @@ class SequenceClassifier(FitReporting):
                 )
                 raise ValueError(msg)
             self._train_entries = entries
-            self._labeled_frames = train_labeled_frames_of_templates(
+            self._labeled_rows = train_labeled_rows_of_templates(
                 artifact_paths["templates"]
             )
             self.fitted_entries = tuple(sorted(entries))
@@ -1165,9 +1165,9 @@ class SequenceClassifier(FitReporting):
             min_run=p.min_run,
             by_block=p.cv_folds is not None and p.cv_unit == "block",
             targets_of=targets_of,
-            preflight=labeled_frames_preflight(
+            preflight=labeled_rows_preflight(
                 self.name,
-                self._labeled_frames,
+                self._labeled_rows,
                 target_row_bytes=np.dtype(np.intp).itemsize,
             ),
         )

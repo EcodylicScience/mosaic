@@ -80,6 +80,7 @@ __all__ = [
     "smooth_1d",
     "sort_nan_last",
     "train_labeled_frames_of_templates",
+    "train_labeled_rows_of_templates",
     "unwrap_diff",
     "with_frame_times",
     "with_source_time",
@@ -647,6 +648,37 @@ def train_labeled_frames_of_templates(
             train["labeled_start"],
             train["labeled_stop"],
             strict=True,
+        )
+    }
+
+
+def train_labeled_rows_of_templates(
+    templates_path: Path,
+) -> dict[tuple[str, str], int] | None:
+    """Return the labeled rows of each train entry of the run that wrote *templates_path*.
+
+    Args:
+        templates_path: The ``templates.parquet`` of an ``extract-labeled-templates`` run.
+
+    Returns:
+        The rows of each train entry that its labels cover, counted over every series
+        of the entry. An entry with no label has none. ``None`` when the run left no
+        provenance beside the templates, or a provenance from before
+        ``extract-labeled-templates`` 0.8, which does not count them.
+    """
+    path = templates_path.parent / "template_provenance.parquet"
+    if not path.exists():
+        return None
+    provenance = pd.read_parquet(path)
+    if "labeled_rows" not in provenance.columns:
+        return None
+    train = provenance[
+        (provenance["split"] == "train") & (provenance["labeled_rows"] > 0)
+    ]
+    return {
+        (str(g), str(s)): int(rows)
+        for g, s, rows in zip(
+            train["group"], train["sequence"], train["labeled_rows"], strict=True
         )
     }
 

@@ -599,13 +599,15 @@ def _labels(
 def _study(
     root: Path,
     order: Sequence[MultiHeadEntry] = MULTI_HEAD_ENTRIES,
-    labeled: Mapping[MultiHeadEntry, tuple[int, int]] | None = None,
+    labeled_rows: Mapping[MultiHeadEntry, int] | None = None,
 ) -> TemplatesStudy:
     """The provenance of a templates run whose train entries are *order*.
 
-    It records the labeled frames of the entries in *labeled*.
+    It records the labeled rows of the entries in *labeled_rows*.
     """
-    return write_templates_study(root / "study", {}, train=list(order), labeled=labeled)
+    return write_templates_study(
+        root / "study", {}, train=list(order), labeled_rows=labeled_rows
+    )
 
 
 def _tables(*, pair: bool = True) -> dict[MultiHeadEntry, pd.DataFrame]:
@@ -1540,11 +1542,8 @@ def test_the_preflight_refuses_before_the_fit_keeps_a_run(
     files, tables = _tiled(
         tmp_path, dict.fromkeys(MULTI_HEAD_ENTRIES, 20), spacing=50, padding=0
     )
-    spans = {
-        entry: (int(table["frame"].min()), int(table["frame"].max()) + 1)
-        for entry, table in tables.items()
-    }
-    study = _study(tmp_path, labeled=spans)
+    rows = {entry: len(table) for entry, table in tables.items()}
+    study = _study(tmp_path, labeled_rows=rows)
 
     def fit(attempt: int) -> MultiHeadClassifier:
         return _fit(study, files, tables, run=f"run{attempt}", steps=20)
@@ -1552,7 +1551,7 @@ def test_the_preflight_refuses_before_the_fit_keeps_a_run(
     assert_preflight_precedes_the_runs(
         monkeypatch,
         fit,
-        n_frames=sum(stop - first for first, stop in spans.values()),
+        n_frames=sum(rows.values()),
         target_row_bytes=len(MULTI_HEAD_NAMES),
         per_frame=np.dtype(np.intp).itemsize,
     )

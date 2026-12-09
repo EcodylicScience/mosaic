@@ -164,7 +164,7 @@ def _study(
     frames: Mapping[Entry, Sequence[int]] | None = None,
     counted: bool = False,
 ) -> tuple[TemplatesStudy, dict[Entry, pd.DataFrame]]:
-    """The study of *offsets*, whose provenance counts each train entry's labeled frames when *counted*."""
+    """The study of *offsets*, whose provenance counts each train entry's labeled rows when *counted*."""
     frames = frames or {}
     tables = {
         entry: _table(entry, frames.get(entry, range(FRAMES)), offset=offset)
@@ -174,13 +174,13 @@ def _study(
         entry: _events(frames.get(entry, range(FRAMES)), offset)
         for entry, offset in offsets.items()
     }
-    labeled = {
-        entry: (min(entry_frames), max(entry_frames) + 1)
-        for entry in train
-        if (entry_frames := frames.get(entry, range(FRAMES)))
-    }
+    labeled_rows = {entry: len(frames.get(entry, range(FRAMES))) for entry in train}
     study = write_templates_study(
-        root, events, train=train, test=test, labeled=labeled if counted else None
+        root,
+        events,
+        train=train,
+        test=test,
+        labeled_rows=labeled_rows if counted else None,
     )
     return study, tables
 
@@ -2400,6 +2400,30 @@ def test_the_preflight_refuses_before_the_fit_keeps_a_run(
         monkeypatch,
         fit,
         n_frames=len(entries) * FRAMES,
+        target_row_bytes=np.dtype(np.intp).itemsize,
+    )
+
+
+def test_the_preflight_counts_the_labeled_rows_of_a_sparse_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entries = [("train", f"e{i}") for i in range(16)]
+    sparse = [*range(0, 40), *range(2000, 2040)]
+    study, tables = _study(
+        tmp_path,
+        {entry: i % 2 for i, entry in enumerate(entries)},
+        train=entries,
+        frames=dict.fromkeys(entries, sparse),
+        counted=True,
+    )
+
+    def fit(attempt: int) -> SequenceClassifier:
+        return _fit(study, tables, run=f"run{attempt}", steps=20)
+
+    assert_preflight_precedes_the_runs(
+        monkeypatch,
+        fit,
+        n_frames=len(entries) * len(sparse),
         target_row_bytes=np.dtype(np.intp).itemsize,
     )
 

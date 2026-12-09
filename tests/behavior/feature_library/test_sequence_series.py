@@ -8,7 +8,7 @@ network is the one test that does.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 
 import numpy as np
@@ -16,8 +16,10 @@ import numpy.typing as npt
 import pandas as pd
 import pytest
 
+from mosaic.behavior.feature_library.helpers import train_labeled_rows_of_templates
 from mosaic.behavior.feature_library.sequence_series import (
     collect_runs,
+    labeled_rows_preflight,
     predict_series,
     reference_in,
     rebuild_network,
@@ -99,10 +101,12 @@ def _collect[T: np.generic](
     min_run: int = 3,
     by_block: bool = False,
     columns: list[str] | None = None,
+    preflight: Callable[[int], None] | None = None,
+    inputs: InputStream | None = None,
 ):
     train = list(tables) if train is None else list(train)
     return collect_runs(
-        _stream(tables),
+        _stream(tables) if inputs is None else inputs,
         name="series-test",
         train_entries=train,
         label_files=_label_files(train if labeled is None else labeled, tmp_path),
@@ -110,6 +114,7 @@ def _collect[T: np.generic](
         min_run=min_run,
         by_block=by_block,
         targets_of=targets_of,
+        preflight=preflight,
     )
 
 
@@ -223,6 +228,44 @@ def test_the_named_columns_are_read_in_their_order(tmp_path: Path) -> None:
 
     assert columns == ["f1", "f0"]
     np.testing.assert_array_equal(runs[0].x[:, 1], np.arange(6))
+
+
+def test_the_preflight_of_named_columns_runs_before_the_stream_is_read(
+    tmp_path: Path,
+) -> None:
+    events: list[str] = []
+    tables = {A: _table(A, range(6))}
+
+    def read() -> Iterator[tuple[str, pd.DataFrame]]:
+        events.append("read")
+        yield from (("train/a", tables[A]),)
+
+    _collect(
+        tables,
+        _classes_where(np.ones(6, dtype=np.bool_)),
+        tmp_path,
+        columns=["f0", "f1"],
+        preflight=lambda n_columns: events.append(f"preflight {n_columns}"),
+        inputs=InputStream(read, n_entries=1),
+    )
+
+    assert events == ["preflight 2", "read"]
+
+
+def test_the_preflight_of_unnamed_columns_runs_once_the_first_entry_names_them(
+    tmp_path: Path,
+) -> None:
+    calls: list[int] = []
+    tables = {A: _table(A, range(6)), B: _table(B, range(6))}
+
+    _collect(
+        tables,
+        _classes_where(np.ones(6, dtype=np.bool_)),
+        tmp_path,
+        preflight=calls.append,
+    )
+
+    assert calls == [2]
 
 
 def test_a_train_entry_missing_from_the_stream_is_refused(tmp_path: Path) -> None:
@@ -389,6 +432,71 @@ def test_the_train_entries_of_a_templates_run_are_those_its_provenance_lists(
     )
 
     assert found == [A, B]
+
+
+def test_the_labeled_rows_of_a_templates_run_are_those_of_its_train_entries(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / TEMPLATES_STORAGE / "t-1"
+    root.mkdir(parents=True)
+    provenance = pd.DataFrame(
+        {
+            "group": ["train", "train", "test", "train"],
+            "sequence": ["a", "b", "c", "d"],
+            "split": ["train", "train", "test", "train"],
+            "count": 1,
+            "proportion": 1.0,
+            "labeled_rows": pd.array([30, 0, 99, 5], dtype="Int64"),
+        }
+    )
+    provenance.to_parquet(root / "template_provenance.parquet")
+
+    found = train_labeled_rows_of_templates(root / "templates.parquet")
+
+    assert found == {A: 30, ("train", "d"): 5}
+
+
+def test_a_provenance_that_does_not_count_the_labeled_rows_gives_none(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / TEMPLATES_STORAGE / "t-1"
+    root.mkdir(parents=True)
+    pd.DataFrame(
+        {
+            "group": ["train"],
+            "sequence": ["a"],
+            "split": ["train"],
+            "count": 1,
+            "proportion": 1.0,
+            "labeled_start": pd.array([0], dtype="Int64"),
+            "labeled_stop": pd.array([100], dtype="Int64"),
+        }
+    ).to_parquet(root / "template_provenance.parquet")
+
+    assert train_labeled_rows_of_templates(root / "templates.parquet") is None
+    assert labeled_rows_preflight("series-test", None, target_row_bytes=8) is None
+
+
+def test_the_preflight_counts_the_labeled_rows_of_every_series(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from mosaic.behavior.feature_library.sequence_training import planned_fit_bytes
+
+    rows = {A: 4_000, B: 1_000}
+    planned = planned_fit_bytes(5_000, 3, target_row_bytes=8)
+    offered = [int(planned / 0.8 * 0.99)]
+    monkeypatch.setattr(
+        "mosaic.behavior.feature_library.helpers.usable_memory_bytes",
+        lambda: (2**40, offered[0]),
+    )
+    check = labeled_rows_preflight("series-test", rows, target_row_bytes=8)
+    assert check is not None
+
+    with pytest.raises(MemoryError, match=r"5,000 labeled rows"):
+        check(3)
+
+    offered[0] = int(planned / 0.8 * 1.01)
+    check(3)
 
 
 # --- rebuild_network ---------------------------------------------------------------

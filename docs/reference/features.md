@@ -1212,7 +1212,7 @@ AR-HMM behavioral syllable discovery as a pipeline feature.
 
 ### `extract-labeled-templates`
 
-Version `0.7` &middot; `mosaic.behavior.feature_library.extract_labeled_templates.ExtractLabeledTemplates` &middot; Track spaces `image_px`, `plane_cm`, `world_m`
+Version `0.8` &middot; `mosaic.behavior.feature_library.extract_labeled_templates.ExtractLabeledTemplates` &middot; Track spaces `image_px`, `plane_cm`, `world_m`
 
 Extract labeled, split-annotated templates from upstream features.
 
