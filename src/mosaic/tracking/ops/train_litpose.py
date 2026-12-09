@@ -33,6 +33,7 @@ from mosaic.core.params import (
 )
 from mosaic.tracking.common.override_keys import (
     colliding_overrides,
+    hydra_config_path,
     refuse_colliding_overrides,
 )
 from mosaic.tracking.common.params import DEVICE_INDEX_NOTE
@@ -217,7 +218,9 @@ class TrainLitposeParams(Params):
         """
         if not has_fields(self, "litpose_overrides"):
             return self
-        collisions = colliding_overrides(self.litpose_overrides or {}, _TYPED_PATHS)
+        collisions = colliding_overrides(
+            self.litpose_overrides or {}, _TYPED_PATHS, path_of=hydra_config_path
+        )
         refuse_colliding_overrides("litpose_overrides", collisions)
         return self
 

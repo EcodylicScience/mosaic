@@ -50,8 +50,11 @@ from mosaic.core.pipeline.subprocess_util import command_summary, run_supervised
 from mosaic.core.pipeline.types import JsonValue
 from mosaic.core.pipeline.toolenv import subprocess_env, tool_invocation
 from mosaic.tracking.common.override_keys import (
+    HydraForm,
     OverrideCollision,
     colliding_overrides,
+    hydra_config_path,
+    split_hydra_key,
 )
 from mosaic.tracking.sleap.labels import SleapLabelFiles
 from mosaic.tracking.sleap.run import SLEAP_ENV, SleapError
@@ -741,24 +744,6 @@ def sleap_train_config(
     }
 
 
-type _HydraForm = Literal["", "+", "++", "~"]
-
-
-def _hydra_key(key: str) -> tuple[_HydraForm, str]:
-    """Split an override key into its Hydra form and the dotted path it names.
-
-    Hydra spells appending ``+key=value``, forcing an append ``++key=value`` and
-    deleting ``~key``. A bare key has the empty form.
-    """
-    if key.startswith("++"):
-        return "++", key[2:]
-    if key.startswith("+"):
-        return "+", key[1:]
-    if key.startswith("~"):
-        return "~", key[1:]
-    return "", key
-
-
 def _declared_keys(node: Mapping[str, object], prefix: str = "") -> frozenset[str]:
     """Every dotted key *node* carries, at every depth.
 
@@ -775,7 +760,7 @@ def _declared_keys(node: Mapping[str, object], prefix: str = "") -> frozenset[st
     return frozenset(keys)
 
 
-def _rendered_key(declared: frozenset[str], key: str) -> tuple[_HydraForm, str]:
+def _rendered_key(declared: frozenset[str], key: str) -> tuple[HydraForm, str]:
     """The Hydra form in which *key* reaches sleap-nn, and the dotted path it names.
 
     ``sleap_train_config`` writes a deliberately minimal document, so most of
@@ -787,7 +772,7 @@ def _rendered_key(declared: frozenset[str], key: str) -> tuple[_HydraForm, str]:
     A caller who wrote a Hydra form has answered the question, and the form is
     kept.
     """
-    form, path = _hydra_key(key)
+    form, path = split_hydra_key(key)
     if not form and key not in declared:
         return "+", path
     return form, path
@@ -1229,7 +1214,7 @@ def _overridden_keys(
     passes a ``+``, ``++`` or ``~`` spelling through as written, so a bare
     comparison would miss ``+trainer_config.train_data_loader.num_workers``.
     """
-    return sorted(key for key in overrides if _hydra_key(key)[1] in keys)
+    return sorted(key for key in overrides if hydra_config_path(key) in keys)
 
 
 def loader_worker_keys_in(overrides: Mapping[str, JsonValue]) -> list[str]:
@@ -1390,12 +1375,10 @@ def sleap_override_collisions(
     for name in sorted(set_settings):
         for path in _setting_paths(name, head, backbone):
             written[path] = f"set {name} instead"
-    collisions = colliding_overrides(
-        overrides, written, path_of=lambda key: _hydra_key(key)[1]
-    )
+    collisions = colliding_overrides(overrides, written, path_of=hydra_config_path)
     held = {collision.key for collision in collisions}
     for key in overrides:
-        path = _hydra_key(key)[1]
+        path = hydra_config_path(key)
         reason = _wrong_section_reason(path, head, backbone)
         if key not in held and reason is not None:
             collisions.append(OverrideCollision(key, path, path, reason))

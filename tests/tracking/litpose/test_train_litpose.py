@@ -557,6 +557,12 @@ def test_an_override_naming_a_path_a_field_sets_is_refused(
     assert named in str(caught.value)
 
 
+@pytest.mark.parametrize("key", ["++training.max_epochs", "+model.backbone", "~model"])
+def test_a_hydra_marked_override_of_a_typed_path_is_refused(key: str) -> None:
+    with pytest.raises(ValidationError, match="litpose_overrides may not set"):
+        _ = TrainLitposeParams(project="p", litpose_overrides={key: 500})
+
+
 def test_a_section_holding_the_typed_paths_is_refused_as_a_mapping() -> None:
     with pytest.raises(ValidationError, match="may not set training"):
         _ = TrainLitposeParams(

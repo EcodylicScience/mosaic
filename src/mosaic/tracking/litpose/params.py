@@ -27,6 +27,7 @@ from mosaic.core.params import (
 )
 from mosaic.tracking.common.override_keys import (
     colliding_overrides,
+    hydra_config_path,
     refuse_colliding_overrides,
 )
 from mosaic.tracking.common.params import TrackerOpParams
@@ -64,16 +65,6 @@ _PATH_KEYS: Final[Mapping[str, str]] = {
     "eval.test_videos_directory": _FILE_VALUED,
 }
 """The Hydra config paths that Lightning Pose reads as a file or directory."""
-
-_HYDRA_PREFIXES: Final = ("++", "+", "~")
-
-
-def _config_path(key: str) -> str:
-    """The config path a Hydra override key names, without its add or delete mark."""
-    for prefix in _HYDRA_PREFIXES:
-        if key.startswith(prefix):
-            return key.removeprefix(prefix)
-    return key
 
 
 class LitposeParams(TrackerOpParams, MediaInputParams):
@@ -116,7 +107,9 @@ class LitposeParams(TrackerOpParams, MediaInputParams):
         """
         refuse_colliding_overrides(
             "litpose_overrides",
-            colliding_overrides(sorted(value or {}), _PATH_KEYS, path_of=_config_path),
+            colliding_overrides(
+                sorted(value or {}), _PATH_KEYS, path_of=hydra_config_path
+            ),
         )
         return value
 

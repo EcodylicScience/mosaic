@@ -11,7 +11,7 @@ that names one, or names a section that holds one.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 
 
 class OverrideCollision(NamedTuple):
@@ -28,6 +28,32 @@ class OverrideCollision(NamedTuple):
 
     reason: str
     """What to do instead, or why the op fixes the path."""
+
+
+type HydraForm = Literal["", "+", "++", "~"]
+
+
+def split_hydra_key(key: str) -> tuple[HydraForm, str]:
+    """Split an override key into its Hydra form and the dotted path it names.
+
+    Hydra spells appending ``+key=value``, forcing an append ``++key=value`` and
+    deleting ``~key``. A bare key has the empty form.
+    """
+    if key.startswith("++"):
+        return "++", key[2:]
+    if key.startswith("+"):
+        return "+", key[1:]
+    if key.startswith("~"):
+        return "~", key[1:]
+    return "", key
+
+
+def hydra_config_path(key: str) -> str:
+    """The dotted config path a Hydra override key names, without its mark.
+
+    Pass it as ``path_of`` to :func:`colliding_overrides` for a Hydra backend.
+    """
+    return split_hydra_key(key)[1]
 
 
 def _unchanged(key: str) -> str:
