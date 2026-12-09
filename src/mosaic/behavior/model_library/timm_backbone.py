@@ -1,11 +1,13 @@
 """Shared timm-backbone plumbing for the identity networks.
 
 Every identity network in this package that stands on a pretrained image
-backbone needs the same four things before it can do anything of its own:
+backbone needs the same five things before it can do anything of its own:
 resolve a user-typed model name into something ``timm.create_model`` accepts,
-discover the preprocessing recipe that backbone was trained under, turn a batch
-of crops into a normalized tensor, and pick a device. This module owns all four
-so that a network module holds only what makes it that network.
+build the backbone without its classifier (pretrained, or offline from timm's
+built-in name when a checkpoint supplies the weights), discover the
+preprocessing recipe that backbone was trained under, turn a batch of crops into
+a normalized tensor, and pick a device. This module owns all five so that a
+network module holds only what makes it that network.
 
 **A backbone's recipe travels with it.** Input size and normalization statistics
 are read from the loaded model's own ``pretrained_cfg`` rather than assumed, so
@@ -72,7 +74,9 @@ resolution existed, so the no-information path is the previous behavior rather
 than a third one.
 """
 
-_TIMM_SOURCE_PREFIXES: Final = ("hf-hub:", "hf_hub:", "local-dir:")
+_HUB_PREFIXES: Final = ("hf-hub:", "hf_hub:")
+_LOCAL_DIR_PREFIX: Final = "local-dir:"
+_TIMM_SOURCE_PREFIXES: Final = (*_HUB_PREFIXES, _LOCAL_DIR_PREFIX)
 
 
 TORCH: Final = OptionalModule("torch", "deep-learning", "the identity networks")
@@ -141,9 +145,11 @@ def builtin_timm_name(model_name: str) -> str | None:
         The tag to hand ``timm.create_model``, or None if timm does not register
         its architecture.
     """
-    if model_name.startswith("local-dir:"):
+    if model_name.startswith(_LOCAL_DIR_PREFIX):
         return None
-    tag = model_name.removeprefix("hf-hub:").removeprefix("hf_hub:")
+    tag = model_name
+    for prefix in _HUB_PREFIXES:
+        tag = tag.removeprefix(prefix)
     tag = tag.removeprefix("timm/")
     if "/" in tag or not import_timm().is_model(tag):
         return None
@@ -179,7 +185,7 @@ def create_timm_backbone(model_name: str, *, load_weights: bool) -> Any:
             resolve_timm_model_id(model_name), pretrained=True, num_classes=0
         )
     except OSError as error:
-        if model_name.startswith("local-dir:"):
+        if model_name.startswith(_LOCAL_DIR_PREFIX):
             raise
         from huggingface_hub import constants
 

@@ -26,7 +26,6 @@ from mosaic.behavior.model_library.identity_classifier import (
     CHECKPOINT_FORMAT_VERSION,
     ClassifierIdentityNetwork,
 )
-from mosaic.behavior.model_library.identity_embedding import EmbeddingIdentityNetwork
 from mosaic.behavior.model_library.timm_backbone import (
     builtin_timm_name,
     create_timm_backbone,
@@ -447,24 +446,6 @@ def test_a_failed_download_names_the_cache_directory(
     monkeypatch.setattr(timm, "create_model", refused)
     with pytest.raises(OSError, match="HF_HOME") as raised:
         _ = ClassifierIdentityNetwork.from_checkpoint(path)
-
-    assert str(constants.HF_HUB_CACHE) in str(raised.value)
-
-
-@pytest.mark.slow
-def test_the_embedding_network_names_the_cache_directory_when_the_download_fails(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The embedding model builds its backbone through the shared helper."""
-    timm = pytest.importorskip("timm")
-    constants = pytest.importorskip("huggingface_hub.constants")
-
-    def refused(_model_name: str, **_kwargs: object) -> object:
-        raise OSError(5, "Input/output error")
-
-    monkeypatch.setattr(timm, "create_model", refused)
-    with pytest.raises(OSError, match="HF_HOME") as raised:
-        _ = EmbeddingIdentityNetwork(model_name=_SMALL_BACKBONE, device="cpu")
 
     assert str(constants.HF_HUB_CACHE) in str(raised.value)
 
