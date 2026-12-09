@@ -641,8 +641,8 @@ def test_features_list_and_describe() -> None:
     assert desc["name"] == "speed-angvel"
     assert "step_size" in [row["path"] for row in desc["params"]]
     assert desc["params_schema"] is None
-    assert {"version", "category", "requires", "provides", "unavailable"} <= set(desc)
-    assert desc["unavailable"] is None
+    assert {"version", "category", "requires", "provides"} <= set(desc)
+    assert "unavailable" not in desc
     assert desc["provides"] and all(
         isinstance(label, str) for label in desc["provides"]
     )

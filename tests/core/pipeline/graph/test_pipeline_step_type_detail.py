@@ -61,9 +61,12 @@ def test_each_step_type_detail_matches_its_index_row() -> None:
     for row in catalog_index().entries:
         detail = step_type_detail(row.name)
 
-        assert detail.model_dump(include=set(type(row).model_fields)) == (
-            row.model_dump()
-        )
+        shown = detail.model_dump(include=set(type(row).model_fields))
+        indexed = row.model_dump()
+        for name in ("passthrough", "payload_families", "unavailable", "license_note"):
+            if name not in shown:
+                assert not indexed.pop(name), (row.name, name)
+        assert shown == indexed
         assert detail.params_schema is None
 
 

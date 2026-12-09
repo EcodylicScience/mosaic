@@ -771,6 +771,13 @@ class DescribeStepTypesInput(ToolInput):
         default=False,
         description="Leave out step types this installation cannot run.",
     )
+    lane: str | None = Field(
+        default=None,
+        description=(
+            "Return step types offered to this queue only, as a step type's lane "
+            "names it, such as feature-compute or gpu-infer."
+        ),
+    )
     track_space: TrackSpace | None = Field(
         default=None,
         description=(
@@ -811,6 +818,7 @@ class DescribeStepTypesInput(ToolInput):
                     ("type", self.type is not None),
                     ("category", self.category is not None),
                     ("available_only", self.available_only),
+                    ("lane", self.lane is not None),
                     ("track_space", self.track_space is not None),
                     ("cursor", self.cursor is not None),
                 )

@@ -683,6 +683,7 @@ class LocalBackend:
             if (args.type is None or match.entry.type == args.type)
             and (args.category is None or match.entry.category == args.category)
             and not (args.available_only and match.entry.unavailable)
+            and (args.lane is None or match.entry.lane == args.lane)
             and (
                 args.track_space is None
                 or computes_in_track_space(match.entry, args.track_space)
