@@ -166,7 +166,8 @@ def create_timm_backbone(model_name: str, *, load_weights: bool) -> Any:
 
     Raises:
         OSError: If fetching from the Hugging Face cache or Hub fails. The
-            message names the cache directory.
+            message names the cache directory. A ``local-dir:`` source raises
+            its own error unchanged.
     """
     timm = import_timm()
     if not load_weights:
@@ -178,6 +179,8 @@ def create_timm_backbone(model_name: str, *, load_weights: bool) -> Any:
             resolve_timm_model_id(model_name), pretrained=True, num_classes=0
         )
     except OSError as error:
+        if model_name.startswith("local-dir:"):
+            raise
         from huggingface_hub import constants
 
         msg = (

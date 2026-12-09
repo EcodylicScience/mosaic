@@ -26,8 +26,10 @@ from mosaic.behavior.model_library.identity_classifier import (
     CHECKPOINT_FORMAT_VERSION,
     ClassifierIdentityNetwork,
 )
+from mosaic.behavior.model_library.identity_embedding import EmbeddingIdentityNetwork
 from mosaic.behavior.model_library.timm_backbone import (
     builtin_timm_name,
+    create_timm_backbone,
     data_config_from_metadata,
 )
 
@@ -447,3 +449,38 @@ def test_a_failed_download_names_the_cache_directory(
         _ = ClassifierIdentityNetwork.from_checkpoint(path)
 
     assert str(constants.HF_HUB_CACHE) in str(raised.value)
+
+
+@pytest.mark.slow
+def test_the_embedding_network_names_the_cache_directory_when_the_download_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The embedding model builds its backbone through the shared helper."""
+    timm = pytest.importorskip("timm")
+    constants = pytest.importorskip("huggingface_hub.constants")
+
+    def refused(_model_name: str, **_kwargs: object) -> object:
+        raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr(timm, "create_model", refused)
+    with pytest.raises(OSError, match="HF_HOME") as raised:
+        _ = EmbeddingIdentityNetwork(model_name=_SMALL_BACKBONE, device="cpu")
+
+    assert str(constants.HF_HUB_CACHE) in str(raised.value)
+
+
+@pytest.mark.slow
+def test_a_missing_local_directory_does_not_point_at_the_hub_cache(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A ``local-dir:`` source never touches the Hugging Face cache."""
+    timm = pytest.importorskip("timm")
+
+    def missing(_model_name: str, **_kwargs: object) -> object:
+        raise OSError(2, "No such file or directory")
+
+    monkeypatch.setattr(timm, "create_model", missing)
+    with pytest.raises(OSError, match="No such file") as raised:
+        _ = create_timm_backbone("local-dir:/no/such/dir", load_weights=True)
+
+    assert "HF_HOME" not in str(raised.value)
