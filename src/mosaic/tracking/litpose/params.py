@@ -13,9 +13,10 @@ in ``tracking/ops/litpose.py``, the integration would import its own adapter.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Annotated, Final
 
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from mosaic.core.pipeline.media_input import MediaInputParams
 from mosaic.core.pipeline.ops import ModelReference
@@ -23,6 +24,10 @@ from mosaic.core.pipeline.types import JsonValue
 from mosaic.core.params import (
     HASH_EXCLUDE,
     Declared,
+)
+from mosaic.tracking.common.override_keys import (
+    colliding_overrides,
+    refuse_colliding_overrides,
 )
 from mosaic.tracking.common.params import TrackerOpParams
 from mosaic.tracking.litpose.version import LITPOSE_KIND, TRAIN_LITPOSE_KIND
@@ -37,6 +42,38 @@ _MODEL_PATH_DESCRIPTION = (
 _LITPOSE_OVERRIDES_DESCRIPTION = "Hydra config overrides applied at inference time."
 
 _PRECISION_DESCRIPTION = "The forward-pass precision: fp32, fp16, or bf16."
+
+_MODEL_FILE = (
+    "Lightning Pose joins it under the model directory, and an absolute value "
+    "loads a checkpoint from outside it"
+)
+_FILE_VALUED = (
+    "Lightning Pose reads the file or directory it names, which mosaic neither "
+    "resolves nor records in the run identity"
+)
+
+_PATH_KEYS: Final[Mapping[str, str]] = {
+    "model.model_name": _MODEL_FILE,
+    "model.checkpoint": _FILE_VALUED,
+    "model.backbone_checkpoint": _FILE_VALUED,
+    "data.data_dir": _FILE_VALUED,
+    "data.video_dir": _FILE_VALUED,
+    "data.csv_file": _FILE_VALUED,
+    "data.camera_params_file": _FILE_VALUED,
+    "data.bbox_file": _FILE_VALUED,
+    "eval.test_videos_directory": _FILE_VALUED,
+}
+"""The Hydra config paths that Lightning Pose reads as a file or directory."""
+
+_HYDRA_PREFIXES: Final = ("++", "+", "~")
+
+
+def _config_path(key: str) -> str:
+    """The config path a Hydra override key names, without its add or delete mark."""
+    for prefix in _HYDRA_PREFIXES:
+        if key.startswith(prefix):
+            return key.removeprefix(prefix)
+    return key
 
 
 class LitposeParams(TrackerOpParams, MediaInputParams):
@@ -66,6 +103,22 @@ class LitposeParams(TrackerOpParams, MediaInputParams):
         Field(examples=["fp32", "fp16", "bf16"]),
         Declared(_PRECISION_DESCRIPTION),
     ] = "fp32"
+
+    @field_validator("litpose_overrides", check_fields=False)
+    @classmethod
+    def _paths_are_not_overridden(
+        cls, value: dict[str, JsonValue] | None
+    ) -> dict[str, JsonValue] | None:
+        """Refuse an override of a config path that Lightning Pose reads as a file.
+
+        A ``+``, ``++`` or ``~`` before a key is Hydra's mark to add, force or
+        delete it, and names the same path.
+        """
+        refuse_colliding_overrides(
+            "litpose_overrides",
+            colliding_overrides(sorted(value or {}), _PATH_KEYS, path_of=_config_path),
+        )
+        return value
 
 
 LITPOSE_MODEL: Final = ModelReference(field="model_path", kinds=(TRAIN_LITPOSE_KIND,))

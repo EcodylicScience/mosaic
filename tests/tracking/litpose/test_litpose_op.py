@@ -140,3 +140,88 @@ def test_a_litpose_run_records_tracklets(
 
     cells = [str(value) for value in read_tracks_index(ds)["carries_tracklets"]]
     assert cells == ["true"]
+
+
+_PATH_KEYS = (
+    "model.model_name",
+    "model.checkpoint",
+    "model.backbone_checkpoint",
+    "data.data_dir",
+    "data.video_dir",
+    "data.csv_file",
+    "data.camera_params_file",
+    "data.bbox_file",
+    "eval.test_videos_directory",
+)
+
+
+@pytest.mark.parametrize("key", _PATH_KEYS)
+def test_overrides_refuse_a_key_lightning_pose_reads_as_a_path(key: str) -> None:
+    from pydantic import ValidationError
+
+    from mosaic.tracking.litpose.params import LitposeParams
+
+    with pytest.raises(ValidationError) as caught:
+        _ = LitposeParams(model_path="m", litpose_overrides={key: "/elsewhere"})
+
+    assert f"litpose_overrides may not set {key}:" in str(caught.value)
+
+
+@pytest.mark.parametrize("prefix", ["+", "++", "~"])
+def test_a_hydra_prefix_does_not_get_a_path_key_past_the_check(prefix: str) -> None:
+    from pydantic import ValidationError
+
+    from mosaic.tracking.litpose.params import LitposeParams
+
+    key = f"{prefix}model.model_name"
+    with pytest.raises(ValidationError, match="may not set") as caught:
+        _ = LitposeParams(model_path="m", litpose_overrides={key: "/elsewhere"})
+
+    assert key in str(caught.value)
+
+
+def test_an_overrides_section_that_holds_a_path_is_refused() -> None:
+    from pydantic import ValidationError
+
+    from mosaic.tracking.litpose.params import LitposeParams
+
+    with pytest.raises(ValidationError, match="a section that holds"):
+        _ = LitposeParams(model_path="m", litpose_overrides={"data": "x"})
+
+
+def test_an_allowed_override_reaches_the_argv(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mosaic.tracking.litpose import run as litpose_run
+    from mosaic.tracking.litpose.params import LitposeParams
+
+    params = LitposeParams(
+        model_path="m", litpose_overrides={"data.image_resize_dims.height": 256}
+    )
+    out_csv = tmp_path / "out.csv"
+    argvs: list[list[str]] = []
+
+    def fake_run(
+        invocation: list[str], args: list[str], **_kwargs: object
+    ) -> tuple[str, str]:
+        argvs.append(args)
+        _ = out_csv.write_text("x")
+        return "", ""
+
+    monkeypatch.setattr(litpose_run, "_run_litpose", fake_run)
+
+    def fake_invocation(
+        *, litpose_conda_env: str | None = None, litpose_bin: Path | str | None = None
+    ) -> list[str]:
+        return ["python"]
+
+    monkeypatch.setattr(litpose_run, "_litpose_invocation", fake_invocation)
+
+    _ = litpose_run.run_litpose_predict(
+        tmp_path / "v.mp4",
+        out_csv,
+        model_dir=tmp_path,
+        overrides=params.litpose_overrides,
+    )
+
+    assert argvs[0][-1] == "data.image_resize_dims.height=256"

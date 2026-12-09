@@ -14,6 +14,7 @@ The model is declared beside the integration rather than beside the op, because
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Annotated, Final, Self
 
 from pydantic import Field, field_validator, model_validator
@@ -25,6 +26,10 @@ from mosaic.core.params import (
     HASH_EXCLUDE,
     Declared,
     has_fields,
+)
+from mosaic.tracking.common.override_keys import (
+    colliding_overrides,
+    refuse_colliding_overrides,
 )
 from mosaic.tracking.common.params import DEVICE_INDEX_NOTE, TrackerOpParams
 from mosaic.tracking.sleap.run import (
@@ -151,6 +156,39 @@ _DEVICE_DESCRIPTION = (
 _TYPED_SETTINGS: Final = frozenset({"input_scale", "runtime", "precision"})
 """The ``sleap-nn predict`` options that a typed field of :class:`SleapParams` sets."""
 
+_INPUT = "mosaic names the video sleap-nn reads"
+_OUTPUT = "mosaic names the .slp file it then looks for"
+_MODELS = "mosaic resolves the models from model_paths"
+_CHECKPOINT = (
+    "sleap-nn reads the checkpoint it names, which mosaic neither resolves "
+    "nor records in the run identity"
+)
+_EXECUTION = (
+    "mosaic sends it from the field of the same name, which the run identity leaves out"
+)
+_WRITTEN = "sleap-nn writes the path it names, outside the run directory"
+
+_SLEAP_PATH_KEYS: Final[Mapping[str, str]] = {
+    "data_path": _INPUT,
+    "output_path": _OUTPUT,
+    "model_paths": _MODELS,
+    "backbone_ckpt_path": _CHECKPOINT,
+    "head_ckpt_path": _CHECKPOINT,
+    "device": _EXECUTION,
+    "batch_size": _EXECUTION,
+    "stream_to_file": _WRITTEN,
+    "stream-to-file": _WRITTEN,
+    "sam_checkpoint": _CHECKPOINT,
+    "sam-checkpoint": _CHECKPOINT,
+    "overlay_path": _WRITTEN,
+    "overlay-path": _WRITTEN,
+}
+"""The ``sleap-nn predict`` options that name a file or directory, or that mosaic
+sends from an execution field, each with why it is refused.
+
+Both spellings are listed for an option that sleap-nn declares with a hyphen too.
+"""
+
 
 class SleapParams(TrackerOpParams, MediaInputParams):
     """Parameters for the ``sleap`` tracking op and for ``run_sleap``."""
@@ -253,6 +291,23 @@ class SleapParams(TrackerOpParams, MediaInputParams):
                 "of the same name instead."
             )
             raise ValueError(msg)
+        return value
+
+    @field_validator("sleap_extra_settings", check_fields=False)
+    @classmethod
+    def _paths_are_not_extra(
+        cls, value: dict[str, JsonValue] | None
+    ) -> dict[str, JsonValue] | None:
+        """Refuse an option that names a file or directory, or an execution field.
+
+        A path key replaces or adds to what mosaic names for the run, and neither
+        the model nor the video it then reads reaches the run identity as mosaic
+        resolves them.
+        """
+        refuse_colliding_overrides(
+            "sleap_extra_settings",
+            colliding_overrides(sorted(value or {}), _SLEAP_PATH_KEYS),
+        )
         return value
 
     @model_validator(mode="after")
