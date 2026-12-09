@@ -40,8 +40,8 @@ from mosaic.core.track_converter import (
     conversion_rate,
     register_track_converter,
 )
+from mosaic.core.track_library.deeplabcut_table import read_deeplabcut_table
 from mosaic.core.track_library.helpers import norm_hint
-from mosaic.core.track_library.safe_load import read_pandas_hdf_frame
 
 
 @dataclass(frozen=True)
@@ -65,48 +65,6 @@ class DlcIndividual:
     likelihood: Optional[np.ndarray]
 
 
-def _read_dlc_table(path: Path) -> pd.DataFrame:
-    """Read a DLC ``.csv`` / ``.h5`` file into a MultiIndex-column DataFrame.
-
-    The returned frame is indexed by the 0-based frame number and has a column
-    MultiIndex whose last level is the coordinate (``x``/``y``/``likelihood``).
-    The ``scorer`` level (always the first one in a DLC export) is dropped.
-    """
-    suffix = path.suffix.lower()
-    if suffix in (".h5", ".hdf5", ".hdf"):
-        df = read_pandas_hdf_frame(path)
-    elif suffix == ".csv":
-        # Detect how many header rows the export has by inspecting the label
-        # column (scorer / individuals / bodyparts / coords).
-        probe = pd.read_csv(path, header=None, nrows=4, dtype=str)
-        labels = [str(v).strip().lower() for v in probe.iloc[:, 0].tolist()]
-        header_rows = [
-            i
-            for i, v in enumerate(labels)
-            if v in {"scorer", "individuals", "bodyparts", "coords"}
-        ]
-        if not header_rows:
-            raise ValueError(
-                f"Not a DeepLabCut CSV (no scorer/bodyparts/coords header): {path}"
-            )
-        df = pd.read_csv(path, header=header_rows, index_col=0)
-    else:
-        raise ValueError(f"Unsupported DeepLabCut path (expect .csv or .h5): {path}")
-
-    if not isinstance(df.columns, pd.MultiIndex):
-        raise ValueError(f"DeepLabCut file lacks MultiIndex columns: {path}")
-
-    # Drop the leading scorer level (present in every DLC export).
-    n_levels = df.columns.nlevels
-    if n_levels in (3, 4):
-        df = df.droplevel(0, axis=1)
-    elif n_levels != 2:
-        raise ValueError(
-            f"Unexpected DeepLabCut column nesting ({n_levels} levels): {path}"
-        )
-    return df
-
-
 def load_dlc(path: Path | str) -> list[DlcIndividual]:
     """Load a DeepLabCut file into per-individual pose arrays.
 
@@ -117,7 +75,7 @@ def load_dlc(path: Path | str) -> list[DlcIndividual]:
         One :class:`DlcIndividual` per tracked individual, in file order.
     """
     path = Path(path)
-    df = _read_dlc_table(path)
+    df = read_deeplabcut_table(path)
 
     # After dropping scorer, columns are either (individual, bodypart, coord)
     # for maDLC or (bodypart, coord) for single-animal.
@@ -211,7 +169,9 @@ class DlcConverter(TrackConverter[DlcParams]):
     # 0.3: an unset rate is the entry's measured media rate, else the dataset's
     # fps_default, and no rate is a refusal. It was 30 fps, so a table converted
     # under 0.2 may be timed at a rate that its media does not have.
-    version = "0.3"
+    # 0.4: a table whose first frame holds no detection keeps that frame as
+    # frame 0. It was dropped, and every later frame was numbered one too low.
+    version = "0.4"
     output_schema = "mosaic_v1"
     # An individual keeps its column block through the file.
     carries_tracklets = True
