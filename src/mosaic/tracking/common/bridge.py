@@ -52,6 +52,7 @@ from mosaic.core.pipeline.tracks_index import (
 )
 from mosaic.core.pipeline.tracking_roots import tracking_root
 from mosaic.core.schema import ensure_track_schema
+from mosaic.tracking.common.entry import NothingToRepublishError
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
@@ -425,9 +426,12 @@ def record_entry_failure(
         kind: The tracker, for the line.
     """
     ctx.entry_failed(key, exc)
+    if isinstance(exc, NothingToRepublishError):
+        advice = "a re-run without --republish tracks the entry again"
+    else:
+        advice = "the tracker output is kept, so a re-run will retry the conversion"
     print(
-        f"[{kind}] publishing {key} failed: {type(exc).__name__}: {exc}; "
-        f"the tracker output is kept, so a re-run will retry the conversion",
+        f"[{kind}] publishing {key} failed: {type(exc).__name__}: {exc}; {advice}",
         file=sys.stderr,
     )
 

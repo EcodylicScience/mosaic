@@ -612,10 +612,11 @@ def test_a_republish_replaces_the_table_without_running_the_tool(
 
 @pytest.mark.parametrize("kind", TRACKERS)
 def test_a_republish_over_a_swept_entry_refuses_and_leaves_nothing(
-    kind: str, finished: FinishedRun
+    kind: str, finished: FinishedRun, capsys: pytest.CaptureFixture[str]
 ) -> None:
     shutil.rmtree(finished.entry_dir)
     finished.forbid_the_tool()
+    _ = capsys.readouterr()
 
     with pytest.raises(AllEntriesFailed):
         _ = run_op(
@@ -629,6 +630,11 @@ def test_a_republish_over_a_swept_entry_refuses_and_leaves_nothing(
     assert not finished.entry_dir.exists(), "an empty claim directory was left"
     (error,) = _entry_errors(finished, "exec-swept")
     assert "NothingToRepublishError" in error
+    # The line must not promise the retry that a refusal cannot get.
+    err = capsys.readouterr().err
+    assert "NothingToRepublishError" in err
+    assert "will retry the conversion" not in err
+    assert "a re-run without --republish tracks the entry again" in err
 
 
 @pytest.mark.parametrize("kind", TRACKERS)

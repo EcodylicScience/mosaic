@@ -68,8 +68,9 @@ extraction, and mosaic's side of the external Ultralytics and POLO environments.
   schema.
 - Every tracker's op overrides `republish`, so `mosaic track <kind> --republish`
   rebuilds a table from the output the tool kept. The per-entry function asks
-  `republishable_output` (`common/entry.py`) for the track marker and the output it
-  records, and a refusal is a lost entry that runs no tool
+  `entry_output` (`common/entry.py`) for the track marker and the output it records
+  (`republishable_output` where the function only republishes), and a refusal is a
+  lost entry that runs no tool
   (`tests/tracking/common/test_tracker_conformance.py`).
 - Every tracker and inference op publishes through `publish_tracks_table`
   (`common/bridge.py`) with the entry's `EntryAxis`, its `frames_read` and whether its ids

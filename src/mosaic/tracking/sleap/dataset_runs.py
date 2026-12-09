@@ -89,10 +89,9 @@ from mosaic.tracking.common.entry import (
     NothingToRepublishError,
     adopt_completed_directory,
     clear_outputs,
+    entry_output,
     record_phase,
     refuse_contradicted_republish,
-    republishable_output,
-    reusable_output,
 )
 from mosaic.tracking.common.index import (
     TrackerRunRowBase,
@@ -1170,24 +1169,15 @@ def run_sleap(
         # them, so the miss below -- which clears the output and predicts -- is
         # never reached by one.
         try:
-            reusable = (
-                republishable_output(
-                    job.ds,
-                    work_dir,
-                    "track",
-                    params_hash=minted.params_hash,
-                    item=item,
-                    run_id=minted.run_id,
-                    tool="SLEAP",
-                )
-                if republish
-                else reusable_output(
-                    job.ds,
-                    work_dir,
-                    "track",
-                    params_hash=minted.params_hash,
-                    item=item,
-                )
+            reusable = entry_output(
+                job.ds,
+                work_dir,
+                "track",
+                params_hash=minted.params_hash,
+                item=item,
+                run_id=minted.run_id,
+                tool="SLEAP",
+                republish=republish,
             )
         except NothingToRepublishError as refusal:
             record_entry_failure(job.ctx, item.key, refusal, kind=SLEAP_KIND)

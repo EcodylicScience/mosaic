@@ -625,8 +625,9 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
 - After an update changes how a tracker's output is converted, `mosaic track
   <tracker> --republish` with the same `--set` values rebuilds each table from the
   output a finished run kept, without running the tracker. It replaces the table
-  under the same variant. An entry whose working directory was swept is refused, and
-  only `--overwrite` tracks it again.
+  under the same variant. An entry whose working directory was swept is refused.
+  The same command without `--republish` tracks it again and reuses the entries that
+  finished. Do not use `--overwrite` for that: it clears and tracks every entry.
 
 ## Running features
 

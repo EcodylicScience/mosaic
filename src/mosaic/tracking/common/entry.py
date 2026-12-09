@@ -54,6 +54,7 @@ __all__ = [
     "NothingToRepublishError",
     "adopt_completed_directory",
     "clear_outputs",
+    "entry_output",
     "record_phase",
     "refuse_contradicted_republish",
     "republishable_output",
@@ -199,6 +200,52 @@ def republishable_output(
             "there is nothing to republish from. Only re-tracking can recover it."
         )
     raise NothingToRepublishError(msg)
+
+
+def entry_output(
+    ds: Dataset,
+    work_dir: Path,
+    phase: PhaseName,
+    *,
+    params_hash: str,
+    item: TrackerWorkItem,
+    run_id: str,
+    tool: str,
+    republish: bool,
+) -> tuple[PhaseMarker, Path] | None:
+    """The output a run of *item* reuses, or the refusal when a republish has none.
+
+    A run takes :func:`reusable_output`, where ``None`` means the tool runs. A
+    republish takes :func:`republishable_output`, which raises instead, so the
+    tool never runs in its place.
+
+    Args:
+        ds: The dataset.
+        work_dir: The entry's working directory under the run's root.
+        phase: The phase whose output the tracker's bridge converts.
+        params_hash: The digest the phase's marker records.
+        item: The entry.
+        run_id: The run, named in a republish's refusal.
+        tool: The tool's name, as a republish's refusal spells it.
+        republish: Whether the run rebuilds tables from kept output.
+
+    Returns:
+        The marker and the output it records, or ``None`` when a run has none.
+
+    Raises:
+        NothingToRepublishError: A republish found nothing to publish from.
+    """
+    if republish:
+        return republishable_output(
+            ds,
+            work_dir,
+            phase,
+            params_hash=params_hash,
+            item=item,
+            run_id=run_id,
+            tool=tool,
+        )
+    return reusable_output(ds, work_dir, phase, params_hash=params_hash, item=item)
 
 
 def refuse_contradicted_republish(

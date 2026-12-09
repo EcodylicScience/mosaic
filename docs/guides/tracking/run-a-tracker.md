@@ -315,13 +315,14 @@ mosaic track sleap -m dataset.yaml --republish --set peak_threshold=0.3
 The settings name the run, so pass exactly the `--set` values it ran with, and
 keep the model files where the run read them, since their digest is part of the
 name. Any other value names a run that does not exist, and every entry is
-refused. An entry
-is also refused when `mosaic sweep-tracking` has reclaimed its working directory
-or its recorded output is gone. The entry is recorded as failed and the tracker is
-not run in its place: only `--overwrite` tracks it again. A republish replaces
-each table in place and writes no tracker row, and the run's closing line counts
-the tables it published. It cannot be combined with `--overwrite` or
-`--no-convert-to-tracks`.
+refused. An entry is also refused when `mosaic sweep-tracking` has reclaimed
+its working directory or its recorded output is gone. The entry is recorded as
+failed and the tracker is not run in its place. To track it again, run the
+command again without `--republish`: it tracks the swept entry and reuses the
+entries that finished. `--overwrite` clears every entry's output and tracks all
+of them again. A republish replaces each table in place and writes no tracker
+row, and the run's closing line counts the tables it published. It cannot be
+combined with `--overwrite` or `--no-convert-to-tracks`.
 
 What each tracker reads:
 
