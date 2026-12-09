@@ -102,7 +102,6 @@ from pydantic import Field, model_validator
 from mosaic.core.pipeline.feature_levels import RelatesLevel
 from mosaic.core.entry import Entry
 from mosaic.core.evaluation import NO_CLASS
-from mosaic.core.helpers import UNLABELED
 from mosaic.core.params import Declared, Params
 from mosaic.core.spaces import TRACK_SPACES, TrackSpace
 from mosaic.core.pipeline._utils import atomic_write
@@ -119,7 +118,6 @@ from mosaic.core.pipeline.column_contract import (
 )
 from mosaic.core.pipeline.loading import (
     RowLayout,
-    labels_for_rows,
     unpredicted_label_rows,
 )
 from mosaic.core.pipeline.types import (
@@ -136,28 +134,26 @@ from mosaic.core.pipeline.writers import write_parquet_atomic
 from .classifier_common import (
     CATEGORY_COLUMN,
     HEAD_CLASSES,
-    DERIVED_FIT_SCOPE_REMEDY,
     THRESHOLDS_FILE,
     UNPREDICTED_DESCRIPTION,
-    FoldLookup,
+    EntrySelection,
+    FoldFitInputs,
     Unpredicted,
     assemble_prediction,
+    collect_out_of_fold_rows,
     fold_table_categories,
     head_probabilities,
     head_rows,
     pooled_class_scores,
     predicted_labels,
-    input_fold_table_path,
-    label_controls_in_play,
     probability_classes,
+    read_fold_fit_inputs,
     refuse_behavior_columns,
     refuse_unpredicted_classes,
-    read_fold_table,
     read_thresholds,
-    refuse_entries_outside_scope,
     refuse_head_selection,
 )
-from .helpers import ensure_columns, entry_identity
+from .helpers import ensure_columns
 from .registry import register_feature
 
 log = logging.getLogger(__name__)
@@ -623,10 +619,7 @@ class TuneThresholdFeature:
         self.params = self.Params.from_overrides(params)
         self._thresholds: dict[int, float] | None = None
         self._report: dict[str, object] | None = None
-        self._fold_table: pd.DataFrame | None = None
-        self._fold_table_path: Path | None = None
-        self._label_files: DependencyLookup = {}
-        self._controls_in_play: bool = False
+        self._fit_inputs: FoldFitInputs = FoldFitInputs(None, None, None, {}, False)
 
     # --- Feature protocol ---
 
@@ -638,28 +631,13 @@ class TuneThresholdFeature:
     ) -> bool:
         self._thresholds = None
         self._report = None
-        self._label_files = {}
         self.fitted_entries: tuple[Entry, ...] | None = None
         cached = run_root / THRESHOLDS_FILE
         if cached.exists():
             self._thresholds = read_thresholds(cached)
             return True
-        self._fold_table_path = input_fold_table_path(
-            dependency_lookups.get("_input_0", {})
-        )
-        self._fold_table = (
-            None
-            if self._fold_table_path is None
-            else read_fold_table(self._fold_table_path)
-        )
-        if self._fold_table is not None:
-            self.fitted_entries = tuple(
-                sorted(FoldLookup.from_table(self._fold_table).entries)
-            )
-        self._label_files = dependency_lookups.get("labels", {})
-        self._controls_in_play = label_controls_in_play(
-            self.params.labels, dependency_lookups
-        )
+        self._fit_inputs = read_fold_fit_inputs(self.params.labels, dependency_lookups)
+        self.fitted_entries = self._fit_inputs.fitted_entries
         return False
 
     def fit(self, inputs: InputStream) -> None:
@@ -748,121 +726,48 @@ class TuneThresholdFeature:
                 raise ValueError(msg)
         return rows
 
-    def _collect(
+    def _select(
         self,
-        inputs: InputStream,
-        folds: FoldLookup,
+        entry: Entry,
+        df: pd.DataFrame,
+        classes: list[int],
         categories: Mapping[Entry, str] | None,
-    ) -> tuple[list[int], _Rows, int]:
-        """Read the labeled out-of-fold rows of the fold entries.
+    ) -> EntrySelection:
+        """Return the rows of one entry that the tuning reads.
 
         A fold table by block gives each row the fold of the block its frame falls
-        in, and a row in no block is left out. Under a ``head`` only the rows of
-        the head are read, and under a ``head_category`` an entry of another
-        category, by the fold table's *categories*, is skipped whole.
-
-        Returns:
-            The classes of the input, the pooled rows with their true class as a
-            label (not yet a position) and the number of entries read.
+        in. Under a ``head`` only the rows of the head are read, and under
+        ``perspective`` only the rows of that direction. Under
+        ``unpredicted="miss"`` the labeled rows of the label file that the input
+        holds no row for come with them.
         """
         head = self.params.head
-        fold_entries = folds.entries
-        seen: set[tuple[str, str]] = set()
-        skipped = 0
-        classes: list[int] | None = None if head is None else list(HEAD_CLASSES)
-        probability_blocks: list[npt.NDArray[np.float64]] = []
-        truth_blocks: list[npt.NDArray[np.int64]] = []
-        fold_blocks: list[npt.NDArray[np.int64]] = []
-        unpredicted_blocks: list[npt.NDArray[np.bool_]] = []
-        for _, df in inputs():
-            entry = entry_identity(df)
-            if entry not in fold_entries:
-                continue
-            seen.add(entry)
-            if (
-                categories is not None
-                and categories[entry] != self.params.head_category
-            ):
-                skipped += 1
-                continue
-            label_file = self._label_files.get(entry)
-            if label_file is None:
-                continue
-            ensure_columns(df, ["frame"])
-            df = self._rows_of_head(df, entry, categories)
-            if classes is None:
-                classes = probability_classes(df.columns)
-                if not classes:
-                    _refuse_behavior_columns(list(df.columns))
-            perspective = self.params.perspective
-            whole = df
-            if perspective is not None:
-                ensure_columns(df, ["perspective"])
-                df = df.loc[df["perspective"] == perspective]
-            probs = (
-                head_probabilities(df, head)
-                if head is not None
-                else df[[f"prob_{cls}" for cls in classes]].to_numpy(dtype=np.float64)
-            )
-            labels = labels_for_rows(label_file, df, self.params.labels)
-            row_folds = folds.folds(entry, df["frame"].to_numpy())
-            # A labeled row with a NaN probability stays: the rule assigns it
-            # default_class, and evaluate-labels counts it as that prediction.
-            keep = (labels != UNLABELED) & (row_folds >= 0)
-            probability_blocks.append(probs[keep])
-            truth_blocks.append(labels[keep])
-            fold_blocks.append(row_folds[keep].astype(np.int64))
-            unpredicted_blocks.append(np.zeros(int(keep.sum()), dtype=np.bool_))
-            if self.params.unpredicted == "miss":
-                absent = unpredicted_label_rows(
-                    label_file,
-                    self.params.labels,
-                    RowLayout.of(whole, direction=perspective),
-                    whole,
-                )
-                absent_folds = folds.folds(entry, absent.frames)
-                inside = absent_folds >= 0
-                probability_blocks.append(
-                    np.full((int(inside.sum()), len(classes)), np.nan)
-                )
-                truth_blocks.append(absent.labels[inside])
-                fold_blocks.append(absent_folds[inside].astype(np.int64))
-                unpredicted_blocks.append(np.ones(int(inside.sum()), dtype=np.bool_))
-
-        refuse_entries_outside_scope(
-            self.name,
-            "entries of the input's folds",
-            fold_entries,
-            self._label_files,
-            seen,
-            consequence=(
-                "The thresholds would be chosen on fewer entries than the input "
-                "was fitted on."
-            ),
-            remedy=DERIVED_FIT_SCOPE_REMEDY,
+        df = self._rows_of_head(df, entry, categories)
+        perspective = self.params.perspective
+        whole = df
+        if perspective is not None:
+            ensure_columns(df, ["perspective"])
+            df = df.loc[df["perspective"] == perspective]
+        probs = (
+            head_probabilities(df, head)
+            if head is not None
+            else df[[f"prob_{cls}" for cls in classes]].to_numpy(dtype=np.float64)
         )
-        if classes is None or not probability_blocks:
-            msg = (
-                f"[{self.name}] no labeled frame of the input's fold entries "
-                "reached the fit"
-            )
-            raise ValueError(msg)
-        truth = np.concatenate(truth_blocks)
-        if truth.size == 0:
-            msg = f"[{self.name}] the labels cover no frame of the input's fold entries"
-            raise ValueError(msg)
-        rows = _Rows(
-            np.concatenate(probability_blocks),
-            truth.astype(np.intp),
-            np.concatenate(fold_blocks),
-            np.concatenate(unpredicted_blocks),
+        if self.params.unpredicted != "miss":
+            return EntrySelection(df, probs)
+        absent = unpredicted_label_rows(
+            self._fit_inputs.label_files[entry],
+            self.params.labels,
+            RowLayout.of(whole, direction=perspective),
+            whole,
         )
-        return classes, rows, len(seen) - skipped
+        return EntrySelection(df, probs, absent.labels.astype(np.int64), absent.frames)
 
     def _tune(self, inputs: InputStream) -> tuple[dict[int, float], dict[str, object]]:
         """Choose the thresholds, and report the plain and the nested estimate."""
         params = self.params
-        if self._fold_table is None or self._fold_table_path is None:
+        fit_inputs = self._fit_inputs
+        if fit_inputs.folds is None or fit_inputs.table_path is None:
             msg = (
                 f"[{self.name}] the thresholds are chosen on out-of-fold "
                 "probabilities, and the input writes no cv_folds.parquet. Fit the "
@@ -872,11 +777,33 @@ class TuneThresholdFeature:
         categories = (
             None
             if params.head_category is None
-            else fold_table_categories(self._fold_table_path)
+            else fold_table_categories(fit_inputs.table_path)
         )
-        classes, rows, n_entries = self._collect(
-            inputs, FoldLookup.from_table(self._fold_table), categories
+        head = params.head
+        folds = fit_inputs.folds
+        rows = collect_out_of_fold_rows(
+            self.name,
+            inputs,
+            folds,
+            fit_inputs,
+            params.labels,
+            refuse_columns=_refuse_behavior_columns,
+            consequence=(
+                "The thresholds would be chosen on fewer entries than the input "
+                "was fitted on."
+            ),
+            classes=None if head is None else list(HEAD_CLASSES),
+            skip=(
+                None
+                if categories is None
+                else lambda entry: categories[entry] != params.head_category
+            ),
+            select=lambda entry, df, classes: self._select(
+                entry, df, classes, categories
+            ),
         )
+        classes = rows.classes
+        n_entries = rows.n_entries
 
         tuned = (
             list(params.classes)
@@ -906,7 +833,7 @@ class TuneThresholdFeature:
         tuned.sort()
 
         present = {int(v) for v in np.unique(rows.truth)}
-        if self._controls_in_play:
+        if fit_inputs.controls_in_play:
             refuse_unpredicted_classes(self.name, present, classes)
         labels = sorted(set(classes) | present | {params.default_class})
         if rows.unpredicted.any():

@@ -137,13 +137,13 @@ and steps neither train on nor score them. Both go on `labels`:
   both fields is refused, and so is a negative id.
 - **Give each step that reads labels the same controls.** These are
   `extract-labeled-templates`, `sequence-classifier`, `lightning-action`,
-  `tune-threshold`, `probability-ensemble` with `weights` set to `"fit"`,
-  `evaluate-labels`, `fit-label-map` and `label-statistics`. `xgboost` reads labels
+  `tune-threshold`, `calibrate-probabilities`, `probability-ensemble` with `weights`
+  set to `"fit"`, `evaluate-labels`, `fit-label-map` and `label-statistics`. `xgboost` reads labels
   through its templates and takes none. A classifier trains on the classes its templates
   and labels leave, and a step that scores it must score the same ones.
 - **A truth class the classifier cannot predict is refused.** Where controls are set, on
   the step or on any step upstream of its input, `tune-threshold`,
-  `probability-ensemble` with `weights` set to `"fit"` and `evaluate-labels` in
+  `calibrate-probabilities`, `probability-ensemble` with `weights` set to `"fit"` and `evaluate-labels` in
   `classifier` mode refuse labeled frames of a class for which the input has no
   `prob_<class>` column. The message names the classes and says to give the step the
   controls of the classifier's labels. A chain without controls is not checked, and a

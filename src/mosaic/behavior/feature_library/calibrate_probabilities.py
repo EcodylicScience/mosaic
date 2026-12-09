@@ -49,7 +49,6 @@ from __future__ import annotations
 
 import json
 import logging
-from dataclasses import dataclass
 from pathlib import Path
 from typing import (
     Annotated,
@@ -68,7 +67,6 @@ from pydantic import Field, model_validator
 from scipy.special import expit
 
 from mosaic.core.entry import Entry
-from mosaic.core.helpers import UNLABELED
 from mosaic.core.params import Declared, Params
 from mosaic.core.pipeline._utils import atomic_write
 from mosaic.core.pipeline.column_contract import (
@@ -79,7 +77,6 @@ from mosaic.core.pipeline.column_contract import (
     Requirement,
 )
 from mosaic.core.pipeline.feature_levels import EmitsLevel, RelatesLevel
-from mosaic.core.pipeline.loading import labels_for_rows
 from mosaic.core.pipeline.types import (
     DependencyLookup,
     GroundTruthLabelsSource,
@@ -93,19 +90,17 @@ from mosaic.core.spaces import TRACK_SPACES, TrackSpace
 from mosaic.core.strict_model import StrictModel
 
 from .classifier_common import (
-    DERIVED_FIT_SCOPE_REMEDY,
     FOLD_TABLE_FILE,
-    FoldLookup,
+    FoldFitInputs,
+    OutOfFoldRows,
     assemble_prediction,
-    input_fold_table_path,
-    label_controls_in_play,
+    collect_out_of_fold_rows,
     probability_classes,
-    read_fold_table,
+    read_fold_fit_inputs,
     refuse_behavior_columns,
-    refuse_entries_outside_scope,
     refuse_unpredicted_classes,
 )
-from .helpers import ensure_columns, entry_identity
+from .helpers import ensure_columns
 from .registry import register_feature
 
 log = logging.getLogger(__name__)
@@ -276,21 +271,6 @@ def _fit_isotonic(
     )
 
 
-@dataclass(frozen=True)
-class _Rows:
-    """The labeled out-of-fold rows of every fold entry, pooled in entry order.
-
-    Attributes:
-        probabilities: One row per labeled row, one column per class.
-        truth: The labeled class of each row.
-        fold: The fold of the entry, or block, each row came from.
-    """
-
-    probabilities: npt.NDArray[np.float64]
-    truth: npt.NDArray[np.int64]
-    fold: npt.NDArray[np.intp]
-
-
 def _refuse_behavior_columns(columns: list[object]) -> NoReturn:
     """Refuse an input whose ``prob_`` columns are not class columns."""
     refuse_behavior_columns(
@@ -377,10 +357,7 @@ class CalibrateProbabilitiesFeature:
         self.params = self.Params.from_overrides(params)
         self._state: _State | None = None
         self._report: dict[str, object] | None = None
-        self._fold_table: pd.DataFrame | None = None
-        self._folds: FoldLookup | None = None
-        self._label_files: DependencyLookup = {}
-        self._controls_in_play: bool = False
+        self._fit_inputs: FoldFitInputs = FoldFitInputs(None, None, None, {}, False)
 
     # --- Feature protocol ---
 
@@ -392,25 +369,13 @@ class CalibrateProbabilitiesFeature:
     ) -> bool:
         self._state = None
         self._report = None
-        self._label_files = {}
         self.fitted_entries: tuple[Entry, ...] | None = None
-        path = input_fold_table_path(dependency_lookups.get("_input_0", {}))
-        self._fold_table = None if path is None else read_fold_table(path)
-        self._folds = (
-            None
-            if self._fold_table is None
-            else FoldLookup.from_table(self._fold_table)
-        )
+        self._fit_inputs = read_fold_fit_inputs(self.params.labels, dependency_lookups)
         cached = run_root / _STATE_FILE
         if cached.exists():
             self._state = _State.model_validate_json(cached.read_text())
             return True
-        if self._folds is not None:
-            self.fitted_entries = tuple(sorted(self._folds.entries))
-        self._label_files = dependency_lookups.get("labels", {})
-        self._controls_in_play = label_controls_in_play(
-            self.params.labels, dependency_lookups
-        )
+        self.fitted_entries = self._fit_inputs.fitted_entries
         return False
 
     def fit(self, inputs: InputStream) -> None:
@@ -433,8 +398,8 @@ class CalibrateProbabilitiesFeature:
         probs = df[[f"prob_{cls}" for cls in classes]].to_numpy(dtype=np.float64)
         folds = (
             np.full(len(df), _ALL_FOLDS, dtype=np.intp)
-            if self._folds is None or df.empty
-            else self._folds.scoring_folds(df, self.name)
+            if self._fit_inputs.folds is None or df.empty
+            else self._fit_inputs.folds.scoring_folds(df, self.name)
         )
         calibrated = self._calibrated(self._state, probs, folds)
         return assemble_prediction(
@@ -445,8 +410,8 @@ class CalibrateProbabilitiesFeature:
         if self._state is None or self._report is None:
             return
         run_root.mkdir(parents=True, exist_ok=True)
-        if self._fold_table is not None:
-            _ = write_parquet_atomic(self._fold_table, run_root / FOLD_TABLE_FILE)
+        if self._fit_inputs.table is not None:
+            _ = write_parquet_atomic(self._fit_inputs.table, run_root / FOLD_TABLE_FILE)
         report = json.dumps(self._report, indent=2)
         atomic_write(
             run_root / CALIBRATION_REPORT_FILE,
@@ -487,7 +452,7 @@ class CalibrateProbabilitiesFeature:
         return _fit_isotonic(probs, hit)
 
     def _fit_maps(
-        self, rows: _Rows, classes: list[int], leaving_out: int | None
+        self, rows: OutOfFoldRows, classes: list[int], leaving_out: int | None
     ) -> list[_ClassMap]:
         """Fit a map per class on the rows outside fold *leaving_out*, or on every row.
 
@@ -520,97 +485,32 @@ class CalibrateProbabilitiesFeature:
             found.append(self._fit_class(rows.probabilities[used, column], hit))
         return found
 
-    def _collect(
-        self, inputs: InputStream, folds: FoldLookup
-    ) -> tuple[list[int], _Rows, int]:
-        """Read the labeled out-of-fold rows of the fold entries, pooled in entry order.
-
-        A row with a NaN probability, or none of whose frame falls in a fold, is
-        left out.
-
-        Returns:
-            The classes of the input, the pooled rows and the number of entries read.
-        """
-        fold_entries = folds.entries
-        seen: set[Entry] = set()
-        classes: list[int] | None = None
-        blocks: dict[
-            Entry,
-            tuple[npt.NDArray[np.float64], npt.NDArray[np.int64], npt.NDArray[np.intp]],
-        ] = {}
-        for _, df in inputs():
-            entry = entry_identity(df)
-            if entry not in fold_entries:
-                continue
-            seen.add(entry)
-            label_file = self._label_files.get(entry)
-            if label_file is None:
-                continue
-            ensure_columns(df, ["frame"])
-            found = probability_classes(df.columns)
-            if not found:
-                _refuse_behavior_columns(list(df.columns))
-            if classes is not None and found != classes:
-                msg = (
-                    f"[{self.name}] entry {entry[0]}/{entry[1]} writes the classes "
-                    f"{found} and an earlier entry writes {classes}"
-                )
-                raise ValueError(msg)
-            classes = found
-            probs = df[[f"prob_{cls}" for cls in classes]].to_numpy(dtype=np.float64)
-            labels = labels_for_rows(label_file, df, self.params.labels)
-            row_folds = folds.folds(entry, df["frame"].to_numpy())
-            keep = (
-                (labels != UNLABELED)
-                & (row_folds >= 0)
-                & np.isfinite(probs).all(axis=1)
-            )
-            blocks[entry] = (
-                probs[keep],
-                labels[keep].astype(np.int64),
-                row_folds[keep],
-            )
-        refuse_entries_outside_scope(
-            self.name,
-            "entries of the input's folds",
-            fold_entries,
-            self._label_files,
-            seen,
-            consequence=(
-                "The maps would be fitted on fewer entries than the input was "
-                "fitted on."
-            ),
-            remedy=DERIVED_FIT_SCOPE_REMEDY,
-        )
-        if classes is None or not blocks:
-            msg = (
-                f"[{self.name}] no labeled frame of the input's fold entries "
-                "reached the fit"
-            )
-            raise ValueError(msg)
-        order = sorted(blocks)
-        rows = _Rows(
-            np.concatenate([blocks[entry][0] for entry in order]),
-            np.concatenate([blocks[entry][1] for entry in order]),
-            np.concatenate([blocks[entry][2] for entry in order]),
-        )
-        if rows.truth.size == 0:
-            msg = f"[{self.name}] the labels cover no frame of the input's fold entries"
-            raise ValueError(msg)
-        return classes, rows, len(seen)
-
     def _calibrate_rows(self, inputs: InputStream) -> tuple[_State, dict[str, object]]:
         """Fit the maps of every fold left out, and report the Brier score they leave."""
-        if self._folds is None:
+        folds = self._fit_inputs.folds
+        if folds is None:
             msg = (
                 f"[{self.name}] the maps are fitted on out-of-fold probabilities, "
                 "and the input writes no cv_folds.parquet. Fit the classifier, or "
                 "every member of the ensemble, with cv_folds"
             )
             raise ValueError(msg)
-        classes, rows, n_entries = self._collect(inputs, self._folds)
+        rows = collect_out_of_fold_rows(
+            self.name,
+            inputs,
+            folds,
+            self._fit_inputs,
+            self.params.labels,
+            refuse_columns=_refuse_behavior_columns,
+            consequence=(
+                "The maps would be fitted on fewer entries than the input was "
+                "fitted on."
+            ),
+            finite_only=True,
+        )
+        classes = rows.classes
         present = {int(v) for v in np.unique(rows.truth)}
-        if self._controls_in_play:
+        if self._fit_inputs.controls_in_play:
             refuse_unpredicted_classes(self.name, present, classes)
         fold_ids = sorted(int(v) for v in np.unique(rows.fold))
         if len(fold_ids) < 2:
@@ -625,15 +525,14 @@ class CalibrateProbabilitiesFeature:
             maps[str(fold)] = self._fit_maps(rows, classes, fold)
         state = _State(classes=classes, maps=maps)
         calibrated = self._calibrated(state, rows.probabilities, rows.fold)
-        return state, self._report_of(rows, calibrated, classes, fold_ids, n_entries)
+        return state, self._report_of(rows, calibrated, classes, fold_ids)
 
     def _report_of(
         self,
-        rows: _Rows,
+        rows: OutOfFoldRows,
         calibrated: npt.NDArray[np.float64],
         classes: list[int],
         fold_ids: list[int],
-        n_entries: int,
     ) -> dict[str, object]:
         """Return the Brier score of the rows as the model wrote them and as calibrated."""
         hit = (rows.truth[:, None] == np.asarray(classes)[None, :]).astype(np.float64)
@@ -644,7 +543,7 @@ class CalibrateProbabilitiesFeature:
             "normalize": self.params.normalize,
             "classes": classes,
             "folds": fold_ids,
-            "n_entries": n_entries,
+            "n_entries": rows.n_entries,
             "n_rows": int(rows.truth.size),
             "brier": {"raw": float(raw.sum()), "calibrated": float(after.sum())},
             "per_class": {

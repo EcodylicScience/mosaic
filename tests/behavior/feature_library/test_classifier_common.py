@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Literal
+from typing import Literal, NoReturn
 
 import joblib
 import numpy as np
@@ -28,6 +28,7 @@ from mosaic.behavior.feature_library.classifier_common import (
     CvBlock,
     CvGroupBy,
     FitReporting,
+    FoldFitInputs,
     FoldLookup,
     RunningMoments,
     assemble_prediction,
@@ -37,6 +38,7 @@ from mosaic.behavior.feature_library.classifier_common import (
     block_rows,
     check_cross_validation,
     check_folds,
+    collect_out_of_fold_rows,
     deal_blocks,
     deal_folds,
     drop_unused_cv_settings,
@@ -63,7 +65,8 @@ from mosaic.behavior.feature_library.helpers import (
 from mosaic.core.evaluation import classification_scores
 from mosaic.core.pipeline.job import Cancelled, CancelToken
 from mosaic.core.pipeline.progress import NullProgressCallback
-from mosaic.core.pipeline.types import GroundTruthLabelsSource
+from mosaic.core.pipeline.types import GroundTruthLabelsSource, InputStream
+from tests.helpers import write_sparse_labels
 
 # --- Prediction ---
 
@@ -1273,3 +1276,72 @@ def test_the_selections_of_a_binary_head_and_of_no_head_pass() -> None:
     refuse_head_selection("attack", "alpha", 0, feature="clf")
     refuse_head_selection("attack", None, None, feature="clf")
     refuse_head_selection(None, None, 3, feature="clf")
+
+
+# --- Out-of-fold rows ---
+
+
+def _out_of_fold_table(
+    entry: tuple[str, str], probs: list[list[float]]
+) -> pd.DataFrame:
+    table = pd.DataFrame(
+        {
+            "frame": np.arange(len(probs)),
+            "id": 0,
+            "group": entry[0],
+            "sequence": entry[1],
+        }
+    )
+    values = _probs(*probs)
+    for column in range(values.shape[1]):
+        table[f"prob_{column}"] = values[:, column]
+    return table
+
+
+def _refuse_columns(columns: list[object]) -> NoReturn:
+    msg = f"no class columns in {columns}"
+    raise ValueError(msg)
+
+
+def test_the_out_of_fold_rows_pool_in_entry_order_whatever_order_entries_stream_in(
+    tmp_path: Path,
+) -> None:
+    first, second, outside = ("g", "a"), ("g", "b"), ("g", "z")
+    tables = {
+        first: _out_of_fold_table(first, [[0.9, 0.1], [0.2, 0.8]]),
+        second: _out_of_fold_table(second, [[0.6, 0.4], [np.nan, np.nan]]),
+        outside: _out_of_fold_table(outside, [[0.5, 0.5]]),
+    }
+    label_files = {
+        entry: write_sparse_labels(
+            tmp_path / f"{entry[1]}.npz",
+            [(frame, 0, -1, frame % 2) for frame in range(len(table))],
+        )
+        for entry, table in tables.items()
+    }
+    folds = FoldLookup.by_entry({first: 0, second: 1})
+    fit_inputs = FoldFitInputs(None, None, folds, label_files, controls_in_play=False)
+
+    def collect(
+        order: list[tuple[str, str]], *, finite_only: bool
+    ) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.int64], int]:
+        items = [(f"{g}__{s}", tables[(g, s)]) for g, s in order]
+        rows = collect_out_of_fold_rows(
+            "calibrate-probabilities",
+            InputStream(lambda: iter(items), n_entries=len(items)),
+            folds,
+            fit_inputs,
+            GroundTruthLabelsSource(),
+            refuse_columns=_refuse_columns,
+            consequence="Fewer entries.",
+            finite_only=finite_only,
+        )
+        return rows.probabilities, rows.fold, rows.n_entries
+
+    forward = collect([first, second, outside], finite_only=False)
+    backward = collect([outside, second, first], finite_only=False)
+    np.testing.assert_array_equal(forward[0], backward[0])
+    assert forward[1].tolist() == [0, 0, 1, 1]
+    assert forward[2] == 2
+    assert np.isnan(forward[0]).any()
+    assert np.isfinite(collect([second, first], finite_only=True)[0]).all()

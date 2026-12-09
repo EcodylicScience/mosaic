@@ -42,18 +42,21 @@ from pydantic import AfterValidator, Field
 
 from mosaic.core.entry import Entry, entry_token, parse_entry_tokens
 from mosaic.core.evaluation import CountScores, pool_entry_counts
+from mosaic.core.helpers import UNLABELED
 from mosaic.core.narrowing import is_str_mapping
 from mosaic.core.params import Declared
 from mosaic.core.pipeline.fit_scope import fit_references
 from mosaic.core.pipeline.index import fit_state_root, resolve_artifact_file
 from mosaic.core.pipeline.inventory.params import read_run_params
 from mosaic.core.pipeline.label_lineage import lineage_label_controls
+from mosaic.core.pipeline.loading import labels_for_rows
 from mosaic.core.pipeline.parquet_reader import read_footer
 from mosaic.core.pipeline.types import (
     COLUMNS,
     DependencyLookup,
     GroundTruthLabelsSource,
     InputsLike,
+    InputStream,
     ParquetArtifact,
     ParquetLoadSpec,
 )
@@ -64,7 +67,9 @@ from .helpers import (
     cv_block_assignment,
     cv_block_bounds,
     cv_fold_assignment,
+    ensure_columns,
     entries_of_templates,
+    entry_identity,
     meta_columns,
     out_of_fold_choice,
     scored_entry,
@@ -108,9 +113,12 @@ __all__ = [
     "CvSettings",
     "CvUnit",
     "DecisionThreshold",
+    "EntrySelection",
     "FitReporting",
+    "FoldFitInputs",
     "FoldLookup",
     "LabeledRun",
+    "OutOfFoldRows",
     "RunFolds",
     "RunningMoments",
     "ThresholdsArtifact",
@@ -122,6 +130,7 @@ __all__ = [
     "block_list",
     "block_rows",
     "check_cross_validation",
+    "collect_out_of_fold_rows",
     "check_folds",
     "continuous_groups_of_training",
     "cv_record",
@@ -145,6 +154,7 @@ __all__ = [
     "pooled_class_scores",
     "predicted_labels",
     "probability_classes",
+    "read_fold_fit_inputs",
     "read_fold_table",
     "read_thresholds",
     "refuse_behavior_columns",
@@ -1913,6 +1923,240 @@ def refuse_entries_outside_scope(
         f"scope: {shown}. {consequence} {remedy}"
     )
     raise ValueError(msg)
+
+
+@dataclass(frozen=True)
+class FoldFitInputs:
+    """What a step that fits on a classifier's out-of-fold rows reads before it fits.
+
+    Attributes:
+        table_path: The input's ``cv_folds.parquet``, or ``None`` when it writes none.
+        table: The fold table read from *table_path*.
+        folds: The fold of each row, from *table*.
+        label_files: The label file of each entry.
+        controls_in_play: Whether the labels or any step upstream sets ``remap`` or
+            ``mask``.
+    """
+
+    table_path: Path | None
+    table: pd.DataFrame | None
+    folds: FoldLookup | None
+    label_files: DependencyLookup
+    controls_in_play: bool
+
+    @property
+    def fitted_entries(self) -> tuple[Entry, ...] | None:
+        """The entries of the fold table, sorted, or ``None`` without a table."""
+        return None if self.folds is None else tuple(sorted(self.folds.entries))
+
+
+def read_fold_fit_inputs(
+    labels: GroundTruthLabelsSource,
+    dependency_lookups: Mapping[str, DependencyLookup],
+) -> FoldFitInputs:
+    """Read the fold table, the label files and the label controls of a step's input.
+
+    Args:
+        labels: The step's ``labels`` param.
+        dependency_lookups: The lookups ``load_state`` receives: ``_input_0`` for
+            the classifier run and ``labels`` for the label files.
+    """
+    path = input_fold_table_path(dependency_lookups.get("_input_0", {}))
+    table = None if path is None else read_fold_table(path)
+    return FoldFitInputs(
+        table_path=path,
+        table=table,
+        folds=None if table is None else FoldLookup.from_table(table),
+        label_files=dependency_lookups.get("labels", {}),
+        controls_in_play=label_controls_in_play(labels, dependency_lookups),
+    )
+
+
+@dataclass(frozen=True)
+class EntrySelection:
+    """The rows of one entry that a fit reads, and the labeled rows it has no row for.
+
+    Attributes:
+        rows: The rows whose labels are read: they hold ``frame``, and whatever
+            :func:`~mosaic.core.pipeline.loading.labels_for_rows` matches on.
+        probabilities: One row per row of *rows*, one column per class.
+        missed_truth: The labeled class of each labeled row of the entry that the
+            input holds no row for, or ``None`` for a step that does not count them.
+        missed_frames: The frame of each row of *missed_truth*.
+    """
+
+    rows: pd.DataFrame
+    probabilities: npt.NDArray[np.float64]
+    missed_truth: npt.NDArray[np.int64] | None = None
+    missed_frames: npt.NDArray[np.int64] | None = None
+
+
+@dataclass(frozen=True)
+class OutOfFoldRows:
+    """The labeled out-of-fold rows of every fold entry, pooled in entry order.
+
+    Attributes:
+        classes: The classes of the input.
+        probabilities: One row per labeled row, one column per class. NaN for a row
+            the input lacks.
+        truth: The labeled class of each row.
+        fold: The fold of the entry, or block, each row came from.
+        unpredicted: Whether the input holds no row for it.
+        n_entries: The number of entries read.
+    """
+
+    classes: list[int]
+    probabilities: npt.NDArray[np.float64]
+    truth: npt.NDArray[np.int64]
+    fold: npt.NDArray[np.int64]
+    unpredicted: npt.NDArray[np.bool_]
+    n_entries: int
+
+
+class _OutOfFoldBlock(NamedTuple):
+    """The labeled out-of-fold rows of one entry, or its labeled rows with no row."""
+
+    probabilities: npt.NDArray[np.float64]
+    truth: npt.NDArray[np.int64]
+    fold: npt.NDArray[np.int64]
+    unpredicted: bool
+
+
+def collect_out_of_fold_rows(
+    feature: str,
+    inputs: InputStream,
+    folds: FoldLookup,
+    fit_inputs: FoldFitInputs,
+    labels: GroundTruthLabelsSource,
+    *,
+    refuse_columns: Callable[[list[object]], NoReturn],
+    consequence: str,
+    classes: list[int] | None = None,
+    skip: Callable[[Entry], bool] | None = None,
+    select: Callable[[Entry, pd.DataFrame, list[int]], EntrySelection] | None = None,
+    finite_only: bool = False,
+) -> OutOfFoldRows:
+    """Read the labeled out-of-fold rows of the fold entries, pooled in entry order.
+
+    An entry outside *folds* is skipped, and an entry with no label file is not
+    read. A row is kept when it is labeled and its frame falls in a fold.
+
+    Args:
+        feature: The feature, which a refusal names.
+        inputs: The stream of the classifier's output.
+        folds: The fold of each row of the fold entries.
+        fit_inputs: The label files, which say which entries have labels.
+        labels: The step's ``labels`` param.
+        refuse_columns: Refuses an input whose ``prob_`` columns are not class
+            columns.
+        consequence: What a fit on fewer entries than the input's would do, for
+            the refusal of an entry that has labels and is not in the stream.
+        classes: The classes the input writes, when the step knows them. Otherwise
+            they are read from each entry's ``prob_<class>`` columns, which must
+            agree.
+        skip: Whether to leave an entry out whole. It still counts as seen.
+        select: The rows of one entry and their probabilities. Defaults to the
+            entry's own rows and its ``prob_<class>`` columns.
+        finite_only: Leave out a row with a NaN probability. Otherwise it stays.
+
+    Returns:
+        The pooled rows, with each entry's rows in sorted entry order.
+
+    Raises:
+        ValueError: An entry that has labels is not in the stream, an entry's classes
+            differ, or no labeled row reached the fit.
+    """
+    found_classes = classes
+    fold_entries = folds.entries
+    seen: set[Entry] = set()
+    skipped = 0
+    per_entry: dict[Entry, list[_OutOfFoldBlock]] = {}
+    for _, df in inputs():
+        entry = entry_identity(df)
+        if entry not in fold_entries:
+            continue
+        seen.add(entry)
+        if skip is not None and skip(entry):
+            skipped += 1
+            continue
+        label_file = fit_inputs.label_files.get(entry)
+        if label_file is None:
+            continue
+        ensure_columns(df, ["frame"])
+        if classes is None:
+            written = probability_classes(df.columns)
+            if not written:
+                refuse_columns(list(df.columns))
+            if found_classes is not None and written != found_classes:
+                msg = (
+                    f"[{feature}] entry {entry[0]}/{entry[1]} writes the classes "
+                    f"{written} and an earlier entry writes {found_classes}"
+                )
+                raise ValueError(msg)
+            found_classes = written
+        else:
+            found_classes = classes
+        if select is None:
+            chosen = EntrySelection(
+                df,
+                df[[f"prob_{cls}" for cls in found_classes]].to_numpy(dtype=np.float64),
+            )
+        else:
+            chosen = select(entry, df, found_classes)
+        truth = labels_for_rows(label_file, chosen.rows, labels)
+        row_folds = folds.folds(entry, chosen.rows["frame"].to_numpy())
+        keep = (truth != UNLABELED) & (row_folds >= 0)
+        if finite_only:
+            keep &= np.isfinite(chosen.probabilities).all(axis=1)
+        blocks = [
+            _OutOfFoldBlock(
+                chosen.probabilities[keep],
+                truth[keep].astype(np.int64),
+                row_folds[keep].astype(np.int64),
+                unpredicted=False,
+            )
+        ]
+        if chosen.missed_truth is not None and chosen.missed_frames is not None:
+            missed_folds = folds.folds(entry, chosen.missed_frames)
+            inside = missed_folds >= 0
+            blocks.append(
+                _OutOfFoldBlock(
+                    np.full((int(inside.sum()), len(found_classes)), np.nan),
+                    chosen.missed_truth[inside],
+                    missed_folds[inside].astype(np.int64),
+                    unpredicted=True,
+                )
+            )
+        per_entry[entry] = blocks
+    refuse_entries_outside_scope(
+        feature,
+        "entries of the input's folds",
+        fold_entries,
+        fit_inputs.label_files,
+        seen,
+        consequence=consequence,
+        remedy=DERIVED_FIT_SCOPE_REMEDY,
+    )
+    if found_classes is None or not per_entry:
+        msg = (
+            f"[{feature}] no labeled frame of the input's fold entries reached the fit"
+        )
+        raise ValueError(msg)
+    blocks = [block for entry in sorted(per_entry) for block in per_entry[entry]]
+    truth = np.concatenate([block.truth for block in blocks])
+    if truth.size == 0:
+        msg = f"[{feature}] the labels cover no frame of the input's fold entries"
+        raise ValueError(msg)
+    return OutOfFoldRows(
+        classes=found_classes,
+        probabilities=np.concatenate([block.probabilities for block in blocks]),
+        truth=truth,
+        fold=np.concatenate([block.fold for block in blocks]),
+        unpredicted=np.concatenate(
+            [np.full(block.truth.size, block.unpredicted) for block in blocks]
+        ),
+        n_entries=len(seen) - skipped,
+    )
 
 
 _INPUT_LOOKUP: Final = re.compile(r"^_input_([0-9]+)$")
