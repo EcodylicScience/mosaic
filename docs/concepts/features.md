@@ -44,9 +44,9 @@ level from input 0, and the merge keeps input 0's row order.
 A feature whose `emits` is `as-input` or `pair` (`xgboost`, `sequence-classifier`,
 `temporal-stack`, `pair-wavelet`, the global models, `overlay` and the other pair
 features) reads an individual-level input after a pair-level input 0 by joining it onto
-the pair rows twice. Each pair row gets the focal's values and the other individual's values as
-`<column>__id1` and `<column>__id2`, joined on the row's frame (or time) and the
-individual. `speed` from `speed-angvel` becomes `speed__id1` and `speed__id2` beside
+the pair rows twice. Each pair row gets the focal's values and the other individual's
+values as `<column>__id1` and `<column>__id2`, joined on the row's frame (or time) and
+the individual. `speed` from `speed-angvel` becomes `speed__id1` and `speed__id2` beside
 `pair-egocentric`'s columns. Nothing is written to disk for the join, and the output is
 keyed by the pair rows.
 

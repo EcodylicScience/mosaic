@@ -32,12 +32,20 @@ if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
 
 
-def _pick_label_column(df: pd.DataFrame) -> Optional[str]:
+def pick_label_column(df: pd.DataFrame) -> Optional[str]:
     """
     Heuristic to pick a label-like column from a feature/model output frame.
     Prioritizes common names, falls back to the first non-index column.
     """
-    preferred = ["label_id", "label", "prediction", "cluster", "behavior", "state"]
+    preferred = [
+        "label_id",
+        "label",
+        "prediction",
+        "predicted_label",
+        "cluster",
+        "behavior",
+        "state",
+    ]
     for col in preferred:
         if col in df.columns:
             return col
@@ -190,7 +198,7 @@ def load_tracks_and_labels(
         df_feat = pd.read_parquet(path)
         raw[feature_name] = df_feat
 
-        label_col = _pick_label_column(df_feat)
+        label_col = pick_label_column(df_feat)
         if not label_col or "frame" not in df_feat.columns:
             continue  # nothing label-like to index
 

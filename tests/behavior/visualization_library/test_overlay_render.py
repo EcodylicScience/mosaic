@@ -27,6 +27,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from mosaic.behavior.visualization_library.data_loading import pick_label_column
 from mosaic.behavior.visualization_library.helpers import (
     ID_PALETTE,
     LABEL_PALETTE,
@@ -44,15 +45,18 @@ from mosaic.behavior.visualization_library.playback import play_video
 from mosaic.core.dataset import Dataset
 from mosaic.core.media.video_io import open_frame_reader
 from mosaic.core.pipeline.index import (
-    FeatureIndexRow,
-    feature_index,
-    feature_index_path,
     feature_rows,
     feature_run_root,
 )
 from mosaic.core.pipeline.tracks_index import write_tracks_row
 from mosaic.core.pipeline.types import Result
-from tests.helpers import MakeStore, store_dataset, tracks_edge, write_run_params
+from tests.helpers import (
+    MakeStore,
+    add_feature_run,
+    store_dataset,
+    tracks_edge,
+    write_run_params,
+)
 
 _FRAMES = 4
 _SIZE = (64, 48)  # (width, height)
@@ -459,52 +463,59 @@ def _two_id_tracks() -> pd.DataFrame:
 def _add_pair_labels(ds: Dataset, variant: str) -> Result[str]:
     """Record a finished pair-level run that read the tracks *variant*.
 
-    One row per ordered pair and frame, the shape of a pair classifier's
-    predictions, with the label of ``_PAIR_LABELS`` on each frame.
+    One row per ordered pair and frame, shaped like a pair classifier's
+    predictions: the identity columns, a ``prob_`` column per class and
+    ``predicted_label``, which holds the label of ``_PAIR_LABELS`` on each frame.
     """
-    run_root = feature_run_root(ds, _PAIR_STORAGE, _PAIR_RUN)
-    run_root.mkdir(parents=True)
+    run_root = add_feature_run(ds, _PAIR_STORAGE, _PAIR_RUN, entries=[("", "seq")])
     write_run_params(
         run_root, {"_inputs": ["tracks"], "_resolved": [tracks_edge(variant)]}
     )
     frame = np.arange(_FRAMES, dtype=np.int64)
+    attacking = np.array([label == "attack" for label in _PAIR_LABELS], dtype=float)
     rows = pd.concat(
         [
             pd.DataFrame(
                 {
                     "frame": frame,
-                    "time": frame / 30.0,
                     "group": ["" for _ in frame],
-                    "sequence": ["seq" for _ in frame],
                     "id1": np.full(_FRAMES, focal, dtype=np.int64),
                     "id2": np.full(_FRAMES, other, dtype=np.int64),
                     "perspective": np.full(_FRAMES, perspective, dtype=np.int64),
-                    "label": list(_PAIR_LABELS),
+                    "sequence": ["seq" for _ in frame],
+                    "time": frame / 30.0,
+                    "prob_attack": attacking,
+                    "prob_rest": 1.0 - attacking,
+                    "predicted_label": list(_PAIR_LABELS),
                 }
             )
             for perspective, (focal, other) in enumerate(((0, 1), (1, 0)))
         ],
         ignore_index=True,
     )
-    out_path = run_root / "seq.parquet"
-    rows.to_parquet(out_path)
-    index = feature_index(feature_index_path(ds, _PAIR_STORAGE))
-    index.append(
-        [
-            FeatureIndexRow(
-                run_id=_PAIR_RUN,
-                feature=_PAIR_STORAGE,
-                version="0.1",
-                group="",
-                sequence="seq",
-                abs_path=out_path,
-                params_hash="hash",
-                n_rows=len(rows),
-            )
-        ]
-    )
-    index.mark_finished(_PAIR_RUN)
+    rows.to_parquet(run_root / "seq.parquet")
     return Result(feature=_PAIR_STORAGE, run_id=_PAIR_RUN)
+
+
+def test_the_drawn_column_of_a_classifier_result_is_its_predicted_label() -> None:
+    """The columns a pair classifier writes: sorted identity, ``prob_``, label."""
+    frame = pd.DataFrame(
+        {
+            "frame": [0],
+            "group": [""],
+            "id1": [0],
+            "id2": [1],
+            "perspective": [0],
+            "sequence": ["seq"],
+            "time": [0.0],
+            "prob_attack": [0.9],
+            "prob_rest": [0.1],
+            "predicted_label": ["attack"],
+        }
+    )
+
+    assert pick_label_column(frame) == "predicted_label"
+    assert pick_label_column(frame.drop(columns="time")) == "predicted_label"
 
 
 def _render_pair_boxes(
@@ -658,7 +669,7 @@ def test_a_string_keyed_map_renames_a_numeric_label() -> None:
 
     ``Overlay.Params.label_maps`` is ``dict[str, dict[str, str]]`` because a
     params model round-trips through JSON, where an object key is a string. The
-    label it renames comes from whichever column ``_pick_label_column`` picks,
+    label it renames comes from whichever column ``pick_label_column`` picks,
     and ``label_id``, ``prediction``, ``cluster`` and ``state`` all hold
     integers. Comparing the two directly matched nothing, so a declared map
     renamed nothing and raised nothing.
