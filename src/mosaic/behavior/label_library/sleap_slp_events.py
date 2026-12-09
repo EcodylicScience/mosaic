@@ -87,6 +87,7 @@ from mosaic.core.track_library.sleap_slp import (
     load_slp,
     repeated,
     require_dense_within_limit,
+    slp_sequence_from_stem,
     track_ids,
 )
 
@@ -873,6 +874,22 @@ class SleapSlpEventsConverter(LabelConverter[SleapSlpEventsParams]):
     Params = SleapSlpEventsParams
     frames_on_tracks_axis = True
 
+    @classmethod
+    @override
+    def sequence_from_stem(cls, stem: str) -> str:
+        """The sequence of a file with this *stem*: the stem less a trailing ``.pkg``.
+
+        A package (``clip.pkg.slp``) and its labels file (``clip.slp``) name one
+        sequence, as the tracks of ``sleap_slp`` do.
+
+        Args:
+            stem: A file name without its final suffix.
+
+        Returns:
+            The stem less a trailing ``.pkg``.
+        """
+        return slp_sequence_from_stem(stem)
+
     @override
     def payload_format(self, params: SleapSlpEventsParams) -> str:
         """The format of the payloads that :meth:`convert` returns.
@@ -935,7 +952,9 @@ class SleapSlpEventsConverter(LabelConverter[SleapSlpEventsParams]):
             else _provenance_bouts(src_path, params.events_key, labels, ids)
         )
         group = entry_group(params.group_from, raw_row, "")
-        sequence = str(raw_row.get("sequence", "") or "") or src_path.stem
+        sequence = str(raw_row.get("sequence", "") or "") or self.sequence_from_stem(
+            src_path.stem
+        )
         if params.layout == "multi_label":
             return [
                 self._multi_label_entry(

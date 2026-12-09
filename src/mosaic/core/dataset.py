@@ -125,7 +125,7 @@ from .label_converter import (
     TrackClock,
     TracksPlacementRefused,
     get_label_converter,
-    validate_label_format,
+    label_sequence_from_stem,
 )
 from .media.prune import (
     PruneReport,
@@ -386,7 +386,6 @@ from .pipeline.tracks_raw_index import (
     source_file_filter,
     source_label,
     source_members_from_rows,
-    stem_as_sequence,
     walked_files,
     write_tracks_raw_index_rows,
 )
@@ -10574,8 +10573,7 @@ class Dataset:
             sequence_from_stem = converter.sequence_from_stem
             companion_files = converter.companion_files
         else:
-            src_format = validate_label_format(src_format)
-            sequence_from_stem = stem_as_sequence
+            sequence_from_stem = label_sequence_from_stem(src_format)
             companion_files = no_companions
         rows: list[TracksRawIndexRow] = []
         # Materialized once: `search_dirs` is an Iterable read both here and by

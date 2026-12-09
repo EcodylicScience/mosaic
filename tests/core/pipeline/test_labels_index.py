@@ -932,6 +932,51 @@ def test_a_track_only_format_is_not_a_label_format(tmp_path: Path) -> None:
         _ = ds.index_labels_raw([src], patterns=["*.csv"], src_format="deeplabcut")
 
 
+def test_a_slp_package_is_indexed_as_the_sequence_of_its_labels_file(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(tmp_path / "ds", save=False, ensure_roots=False)
+    src = tmp_path / "raw"
+    src.mkdir()
+    (src / "clip.pkg.slp").write_bytes(b"package")
+
+    out = ds.index_labels_raw([src], patterns=["*.slp"], src_format="sleap_slp_events")
+
+    assert list(pd.read_csv(out, keep_default_na=False)["sequence"]) == ["clip"]
+
+
+def test_a_labels_file_beside_its_package_is_indexed_under_one_sequence(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(tmp_path / "ds", save=False, ensure_roots=False)
+    src = tmp_path / "raw"
+    src.mkdir()
+    (src / "clip.slp").write_bytes(b"labels")
+    (src / "clip.pkg.slp").write_bytes(b"package")
+
+    out = ds.index_labels_raw([src], patterns=["*.slp"], src_format="sleap_slp_events")
+
+    assert list(pd.read_csv(out, keep_default_na=False)["sequence"]) == ["clip", "clip"]
+
+
+def test_excluding_the_package_indexes_its_labels_file_alone(tmp_path: Path) -> None:
+    ds = make_dataset(tmp_path / "ds", save=False, ensure_roots=False)
+    src = tmp_path / "raw"
+    src.mkdir()
+    (src / "clip.slp").write_bytes(b"labels")
+    (src / "clip.pkg.slp").write_bytes(b"package")
+
+    out = ds.index_labels_raw(
+        [src],
+        patterns=["*.slp"],
+        exclude_patterns=["*.pkg.slp"],
+        src_format="sleap_slp_events",
+    )
+
+    frame = pd.read_csv(out, keep_default_na=False)
+    assert [Path(path).name for path in frame["abs_path"]] == ["clip.slp"]
+
+
 def test_a_registered_label_format_still_indexes(tmp_path: Path) -> None:
     ds = make_dataset(tmp_path / "ds", save=False, ensure_roots=False)
     src = tmp_path / "uploads"

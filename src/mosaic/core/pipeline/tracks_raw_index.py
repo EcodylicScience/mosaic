@@ -686,15 +686,6 @@ def _path_below(root: Path, path: Path) -> str:
         return path.name
 
 
-def stem_as_sequence(stem: str) -> str:
-    """One file is one sequence, and the stem names it.
-
-    The naming rule for a source that has no rule of its own: every label source,
-    and every track format whose converter does not declare otherwise.
-    """
-    return stem
-
-
 SequenceRule = Callable[[Path], str | None]
 """A function of a file's path that names its sequence, or ``None`` when it names none."""
 

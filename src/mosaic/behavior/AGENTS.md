@@ -188,7 +188,10 @@ own environments.
 
 `register_label_converter` is called in `label_library/__init__.py`, which imports each
 converter module and rebinds the class to the registrar's result. Importing a converter
-module registers nothing. A new converter adds a call to that file.
+module registers nothing. A new converter adds a call to that file. A format whose file
+names carry a suffix that is not part of the sequence overrides the classmethod
+`sequence_from_stem`, which a labels scan looks up by format
+(`label_sequence_from_stem`).
 
 ## Imports
 

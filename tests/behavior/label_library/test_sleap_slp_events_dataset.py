@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
@@ -24,6 +25,10 @@ from mosaic.behavior.feature_library.extract_labeled_templates import (
     ExtractLabeledTemplates,
 )
 from mosaic.behavior.feature_library.pair_egocentric import PairEgocentricFeatures
+from mosaic.behavior.label_library.sleap_slp_events import (
+    SleapSlpEventsConverter,
+    SleapSlpEventsParams,
+)
 from mosaic.core.dataset import Dataset
 from mosaic.core.evaluation import EvaluationReport
 from mosaic.core.helpers import UNLABELED, make_entry_key
@@ -31,7 +36,17 @@ from mosaic.core.multi_label import MULTI_LABEL_FORMAT
 from mosaic.core.pipeline.labels_index import read_labels_index
 from mosaic.core.pipeline.loading import labels_for_rows
 from mosaic.core.pipeline.types import GroundTruthLabelsSource, InputStream, Result
-from tests.helpers import SlpEvent, SlpInstance, make_dataset, slp_labels, write_slp
+from tests.helpers import (
+    SlpEvent,
+    SlpInstance,
+    make_dataset,
+    slp_labels,
+    write_pkg_slp,
+    write_slp,
+)
+
+if TYPE_CHECKING:
+    from sleap_io.model.labels import Labels
 
 pytest.importorskip("sleap_io")
 
@@ -41,7 +56,7 @@ SEQUENCE = "clip"
 SCORED = ["mouse1,mouse2,approach"]
 
 
-def _file(raw: Path) -> Path:
+def _labels() -> Labels:
     """Two mice of three keypoints on ten frames, and the two bouts."""
     frames = {
         frame: [
@@ -53,7 +68,7 @@ def _file(raw: Path) -> Path:
         ]
         for frame in range(N_FRAMES)
     }
-    labels = slp_labels(
+    return slp_labels(
         frames,
         nodes=("nose", "neck", "tail"),
         tracks=("mouse1", "mouse2"),
@@ -63,7 +78,10 @@ def _file(raw: Path) -> Path:
         ],
         provenance={"behaviors_labeled": repr(SCORED)},
     )
-    return write_slp(raw / f"{SEQUENCE}.slp", labels)
+
+
+def _file(raw: Path) -> Path:
+    return write_slp(raw / f"{SEQUENCE}.slp", _labels())
 
 
 @pytest.fixture
@@ -226,3 +244,100 @@ def test_the_multi_label_layout_records_its_format_and_labels_the_scored_rows(
     assert (
         projected[(pair_rows["id1"] == 1).to_numpy()].tolist() == [UNLABELED] * N_FRAMES
     )
+
+
+# --- a package names the entry of its labels file ---------------------------
+
+EVENT_PARAMS: dict[str, object] = {
+    "classes": ["approach"],
+    "directed": "pair",
+    "scored_key": "behaviors_labeled",
+}
+
+
+def _package_dataset(tmp_path: Path, *, with_labels_file: bool) -> tuple[Dataset, Path]:
+    ds = make_dataset((tmp_path / "ds").resolve())
+    raw = ds.base_dir / "raw"
+    raw.mkdir()
+    _ = write_pkg_slp(raw / f"{SEQUENCE}.pkg.slp", _labels(), "png")
+    if with_labels_file:
+        _ = _file(raw)
+    return ds, raw
+
+
+def test_a_package_converts_to_the_labels_of_the_entry_its_tracks_name(
+    tmp_path: Path,
+) -> None:
+    ds, raw = _package_dataset(tmp_path, with_labels_file=False)
+    _ = ds.index_tracks_raw(
+        [raw],
+        patterns=["*.slp"],
+        src_format="sleap_slp",
+        group_from_path=lambda _path: GROUP,
+    )
+    _ = ds.index_labels_raw(
+        [raw],
+        patterns=["*.slp"],
+        src_format="sleap_slp_events",
+        group_from_path=lambda _path: GROUP,
+    )
+    _ = ds.convert_all_tracks(params={"fps": 10.0})
+
+    outcome = ds.convert_all_labels(
+        kind="behavior", source_format="sleap_slp_events", params=EVENT_PARAMS
+    )
+
+    assert outcome.written == 1
+    (row,) = read_labels_index(ds, "behavior").to_dict("records")
+    assert (row["group"], row["sequence"]) == (GROUP, SEQUENCE)
+    (tracks,) = sorted(ds.get_root("tracks").rglob("*.parquet"))
+    assert tracks.stem == make_entry_key(GROUP, SEQUENCE)
+    assert Path(str(row["abs_path"])).stem == make_entry_key(GROUP, SEQUENCE)
+
+
+def test_a_converted_package_with_no_sequence_in_its_row_is_named_without_pkg(
+    tmp_path: Path,
+) -> None:
+    path = write_pkg_slp(tmp_path / f"{SEQUENCE}.pkg.slp", _labels(), "png")
+    params = SleapSlpEventsParams.model_validate(EVENT_PARAMS)
+
+    (entry,) = SleapSlpEventsConverter().convert(path, params, {})
+
+    assert entry.sequence == SEQUENCE
+
+
+def test_a_labels_file_beside_its_package_is_refused_naming_both_files(
+    tmp_path: Path,
+) -> None:
+    ds, raw = _package_dataset(tmp_path, with_labels_file=True)
+    _ = ds.index_labels_raw(
+        [raw],
+        patterns=["*.slp"],
+        src_format="sleap_slp_events",
+        group_from_path=lambda _path: GROUP,
+    )
+
+    with pytest.raises(ValueError, match="two converted entries") as caught:
+        _ = ds.convert_all_labels(
+            kind="behavior", source_format="sleap_slp_events", params=EVENT_PARAMS
+        )
+
+    assert f"{SEQUENCE}.slp" in str(caught.value)
+    assert f"{SEQUENCE}.pkg.slp" in str(caught.value)
+
+
+def test_excluding_the_package_converts_its_labels_file(tmp_path: Path) -> None:
+    ds, raw = _package_dataset(tmp_path, with_labels_file=True)
+    _ = ds.index_labels_raw(
+        [raw],
+        patterns=["*.slp"],
+        exclude_patterns=["*.pkg.slp"],
+        src_format="sleap_slp_events",
+        group_from_path=lambda _path: GROUP,
+    )
+
+    outcome = ds.convert_all_labels(
+        kind="behavior", source_format="sleap_slp_events", params=EVENT_PARAMS
+    )
+
+    assert outcome.written == 1

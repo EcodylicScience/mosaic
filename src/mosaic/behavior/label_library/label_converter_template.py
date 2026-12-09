@@ -107,6 +107,8 @@ class MyLabelConverter(LabelConverter[MyLabelParams]):
     label_format = "my_format_v1"
     version = "0.1"
     Params = MyLabelParams
+    # Override the classmethod sequence_from_stem to drop a file-name suffix
+    # that is not part of the sequence.
 
     def convert(
         self,
