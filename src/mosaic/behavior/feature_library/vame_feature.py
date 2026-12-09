@@ -309,15 +309,15 @@ _DEVICE_DESCRIPTION = (
 
 _CENTERED_REFERENCE_DESCRIPTION = (
     "The keypoint that egocentric alignment moves to the origin of each frame, "
-    "as a keypoint index or a keypoint name. It must be one of the selected "
-    "keypoints."
+    "as a keypoint index (a column number) or a keypoint name. It must be "
+    "one of the selected keypoints."
 )
 
 _ORIENTATION_REFERENCE_DESCRIPTION = (
     "The keypoint whose direction from the centered reference keypoint "
-    "egocentric alignment rotates onto a fixed axis, as a keypoint index or a "
-    "keypoint name. It must be one of the selected keypoints, and a keypoint "
-    "other than the centered one."
+    "egocentric alignment rotates onto a fixed axis, as a keypoint index (a "
+    "column number) or a keypoint name. It must be one of the selected "
+    "keypoints, and a keypoint other than the centered one."
 )
 
 _RUN_LOWCONF_CLEANING_DESCRIPTION = (

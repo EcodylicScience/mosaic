@@ -52,8 +52,12 @@ from mosaic.core.pipeline.types import (
 from mosaic.core.pipeline.feature_levels import EmitsLevel
 from mosaic.core.params import Declared, Params, has_fields
 from mosaic.core.spaces import TrackSpace
-from mosaic.core.keypoint_refs import check_keypoint_refs, resolve_keypoint_refs
-from mosaic.core.pose_columns import pose_column_pairs
+from mosaic.core.keypoint_refs import check_keypoint_refs
+from mosaic.core.pose_columns import (
+    keypoint_name_count,
+    pose_column_pairs,
+    resolve_keypoint_pairs,
+)
 
 from .helpers import ensure_columns, finite_keypoints, one_row_per_frame_and_id
 from .registry import register_feature
@@ -67,14 +71,16 @@ _SOURCE_DESCRIPTION = (
 
 _KEYPOINTS_DESCRIPTION = (
     "The chain of keypoints the length runs along, from the front of the "
-    "body to the back, each by index or by name. Unset, every keypoint in "
-    "the table's order. A frame where any keypoint of the chain is missing "
+    "body to the back, each by index or by name. An index is the number in the "
+    "keypoint's column name, so 3 is poseX3 and poseY3, and a table without "
+    "that keypoint refuses. Unset, every keypoint in the table's order. A frame where any keypoint of the chain is missing "
     "has no length. Read when source is keypoints."
 )
 
 _KEYPOINT_NAMES_DESCRIPTION = (
-    "Names for the table's keypoints, in index order, so that keypoints can "
-    "name them. Must list one name per keypoint the table carries."
+    "Names for the table's keypoints, listed by the number in the keypoint's "
+    "column name, so that keypoints can name them. Its length is one past the "
+    "highest keypoint number the table carries."
 )
 
 _COLUMN_DESCRIPTION = (
@@ -145,7 +151,7 @@ class BodyLength:
 
     category = "per-frame"
     name = _NAME
-    version = "0.1"
+    version = "0.2"
     parallelizable = True
     scope_dependent = False
     relates: RelatesLevel = "none"
@@ -375,21 +381,24 @@ class BodyLength:
                 "centroid has no length to measure; pass source='column' when "
                 "the tracker reports one."
             )
-        n_keypoints = len(pose_pairs)
-        if p.keypoint_names is not None and len(p.keypoint_names) != n_keypoints:
+        wanted = keypoint_name_count(x[len("poseX") :] for x, _ in pose_pairs)
+        if p.keypoint_names is not None and len(p.keypoint_names) != wanted:
             raise ValueError(
                 f"{self.name}: keypoint_names has {len(p.keypoint_names)} names "
-                f"and the table carries {n_keypoints} keypoints; a name is matched "
-                "to a keypoint by position, so the two must agree."
+                f"and the table's keypoints are numbered up to {wanted - 1}; the "
+                "name at position k names the keypoint numbered k, so the list "
+                f"needs {wanted} names."
             )
-        chain = (
-            list(range(n_keypoints))
+        chain_pairs = (
+            pose_pairs
             if p.keypoints is None
-            else resolve_keypoint_refs(
-                p.keypoints, p.keypoint_names, n_keypoints, who=self.name
+            else resolve_keypoint_pairs(
+                p.keypoints,
+                rows.columns,
+                who=self.name,
+                names=p.keypoint_names,
             )
         )
-        chain_pairs = [pose_pairs[k] for k in chain]
         if p.dimensions == 3:
             return self._segments_3d(rows, chain_pairs)
         self._refuse_a_height_axis(rows)

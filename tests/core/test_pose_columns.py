@@ -1,16 +1,17 @@
-"""Keypoint order is keypoint identity, so the sort has to be numeric.
+"""A keypoint index is the number in the column name, and the sort is numeric.
 
-``pose_column_pairs`` returns a list, and every consumer indexes into it
-positionally: ``heading`` reads ``xy[:, front_idx, :]`` and ``xy[:, rear_idx, :]``
-to build a two-point angle, and the overlay draws skeleton lines between
-positions. "The Nth keypoint" is therefore a claim about this list's order.
+``pose_column_pairs`` returns a list ordered by suffix, which decides how
+arrays stack and how output columns list. It does not decide which keypoint an
+index means: ``3`` is ``poseX3``/``poseY3`` on every table, whether it is
+numbered from 0, numbered from 1, missing a keypoint or carrying a ``poseX``
+without its
+``poseY``.
 
-Sorted lexicographically, that claim silently breaks from ten keypoints on --
+Sorted lexicographically, the order would still break from ten keypoints on --
 ``poseX10`` orders between ``poseX1`` and ``poseX2``, so a 21-point midline is
-measured and drawn scrambled with nothing in the output saying so, and
-``front_idx=0`` stops meaning the landmark the config names. Nothing raises,
-which is why it needs pinning here rather than being left to a downstream
-assertion that would only ever fire on a small rig.
+stacked and drawn scrambled with nothing in the output saying so. Nothing
+raises, which is why it needs pinning here rather than being left to a
+downstream assertion that would only ever fire on a small rig.
 """
 
 from __future__ import annotations
@@ -32,6 +33,8 @@ from mosaic.core.pose_columns import (
     pose_column_triplets,
     pose_confidence_columns,
     reindex_contiguous,
+    resolve_keypoint_pairs,
+    resolve_keypoint_suffixes,
 )
 
 
@@ -442,3 +445,91 @@ def test_confidence_columns_align_with_the_pairs() -> None:
 
     assert pose_confidence_columns(columns) == ["poseP2", "poseP10"]
     assert len(pose_confidence_columns(columns)) == len(pose_column_pairs(columns))
+
+
+def _table(*suffixes: str) -> list[str]:
+    return [f"pose{axis}{suffix}" for suffix in suffixes for axis in ("X", "Y")]
+
+
+_GAPPED = _table("0", "2", "3", "4")
+_ONE_BASED = _table("1", "2", "3", "4", "5", "6", "7")
+
+
+@pytest.mark.parametrize(
+    "columns", [_GAPPED, _ONE_BASED, _table("0", "1", "2", "3", "4")]
+)
+def test_an_index_is_the_number_in_the_column_name(columns: list[str]) -> None:
+    """``3`` is poseX3/poseY3 whatever the numbering around it."""
+    assert resolve_keypoint_pairs([3], columns, who="t") == [("poseX3", "poseY3")]
+    assert resolve_keypoint_suffixes([4, 3], columns, who="t") == ["4", "3"]
+
+
+def test_an_index_is_not_a_position_among_the_keypoints() -> None:
+    """Position 1 of 0, 2, 3, 4 is poseX2, and index 1 is nobody."""
+    with pytest.raises(ValueError, match=r"keypoint 1 is the column poseX1/poseY1"):
+        _ = resolve_keypoint_pairs([1], _GAPPED, who="t")
+
+
+def test_a_refusal_names_the_missing_columns_and_the_keypoints_carried() -> None:
+    with pytest.raises(ValueError) as caught:
+        _ = resolve_keypoint_pairs([0], _ONE_BASED, who="heading front_idx")
+
+    message = str(caught.value)
+    assert message.startswith("heading front_idx: keypoint 0")
+    assert "lacks poseX0, poseY0" in message
+    assert "keypoints numbered [1, 2, 3, 4, 5, 6, 7]" in message
+
+
+def test_a_refusal_names_only_the_axis_that_is_missing() -> None:
+    columns = [*_table("0", "1"), "poseX2"]
+
+    with pytest.raises(ValueError, match=r"lacks poseY2\. "):
+        _ = resolve_keypoint_pairs([2], columns, who="t")
+
+
+def test_a_table_with_only_named_suffixes_is_reached_by_no_index() -> None:
+    columns = _table("nose", "tail")
+
+    with pytest.raises(ValueError, match=r"named \['nose', 'tail'\]"):
+        _ = resolve_keypoint_pairs([0], columns, who="t")
+
+
+def test_a_table_with_no_keypoint_columns_says_so() -> None:
+    with pytest.raises(ValueError, match="carries no keypoint columns"):
+        _ = resolve_keypoint_pairs([0], ["frame", "X", "Y"], who="t")
+
+
+def test_a_name_resolves_through_its_number_in_the_name_list() -> None:
+    """``names[k]`` names keypoint k, so a name reaches its number's column."""
+    names = ["nose", "neck", "hip", "tail"]
+
+    assert resolve_keypoint_pairs(["tail"], _GAPPED, who="t", names=names) == [
+        ("poseX3", "poseY3")
+    ]
+    with pytest.raises(ValueError, match=r"keypoint 'neck' \(number 1\)"):
+        _ = resolve_keypoint_pairs(["neck"], _GAPPED, who="t", names=names)
+
+
+def test_a_name_without_a_name_list_is_refused() -> None:
+    with pytest.raises(ValueError, match="not given keypoint names"):
+        _ = resolve_keypoint_pairs(["nose"], _GAPPED, who="t")
+
+
+def test_the_prefixes_decide_the_columns() -> None:
+    columns = [f"k{axis}{i}" for i in (2, 5) for axis in "xy"]
+
+    assert resolve_keypoint_pairs(
+        [5], columns, who="t", x_prefix="kx", y_prefix="ky"
+    ) == [("kx5", "ky5")]
+
+
+def test_a_third_axis_must_be_there_too() -> None:
+    columns = [*_table("0", "1"), "poseZ0"]
+
+    assert resolve_keypoint_suffixes(
+        [0], columns, who="t", prefixes=("poseX", "poseY", "poseZ")
+    ) == ["0"]
+    with pytest.raises(ValueError, match=r"lacks poseZ1"):
+        _ = resolve_keypoint_suffixes(
+            [1], columns, who="t", prefixes=("poseX", "poseY", "poseZ")
+        )

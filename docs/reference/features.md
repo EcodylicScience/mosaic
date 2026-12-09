@@ -60,15 +60,15 @@ Per-frame attention target with group-membership labeling.
 
 ### `body-length`
 
-Version `0.1` &middot; `mosaic.behavior.feature_library.body_length.BodyLength` &middot; Track spaces `image_px`, `plane_cm`, `world_m`
+Version `0.2` &middot; `mosaic.behavior.feature_library.body_length.BodyLength` &middot; Track spaces `image_px`, `plane_cm`, `world_m`
 
 Body length of each individual, per frame and as a pooled statistic.
 
 | Parameter | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- |
 | `source` | `"keypoints"` \| `"column"` | `"keypoints"` |  | Where the length comes from. keypoints sums the distances between consecutive keypoints of the chain that keypoints names, a polyline that follows a bent body. column reads a per-row length a tracker already measured, from the column that column names. |
-| `keypoints` | list of (`integer` \| `string`) \| `None` | `null` |  | The chain of keypoints the length runs along, from the front of the body to the back, each by index or by name. Unset, every keypoint in the table's order. A frame where any keypoint of the chain is missing has no length. Read when source is keypoints. |
-| `keypoint_names` | list of `string` \| `None` | `null` |  | Names for the table's keypoints, in index order, so that keypoints can name them. Must list one name per keypoint the table carries. |
+| `keypoints` | list of (`integer` \| `string`) \| `None` | `null` |  | The chain of keypoints the length runs along, from the front of the body to the back, each by index or by name. An index is the number in the keypoint's column name, so 3 is poseX3 and poseY3, and a table without that keypoint refuses. Unset, every keypoint in the table's order. A frame where any keypoint of the chain is missing has no length. Read when source is keypoints. |
+| `keypoint_names` | list of `string` \| `None` | `null` |  | Names for the table's keypoints, listed by the number in the keypoint's column name, so that keypoints can name them. Its length is one past the highest keypoint number the table carries. |
 | `column` | `string` | `"body_length"` | min length `1` | The column holding a length already measured per row, read when source is column. |
 | `statistic` | `"median"` \| `"mean"` \| `"percentile"` | `"median"` |  | The statistic of the lengths that body_length reports. median is np.median, mean is np.mean, and percentile is np.percentile with linear interpolation at the value of percentile. |
 | `percentile` | `number` \| `None` | `null` |  | The percentile, from 0 to 100, that statistic computes. Required with statistic percentile and refused with any other. |
@@ -115,15 +115,15 @@ Per-sequence fission-fusion grouping metrics.
 
 ### `heading`
 
-Version `0.1` &middot; `mosaic.behavior.feature_library.heading.HeadingFeature` &middot; Track spaces `image_px`, `plane_cm`
+Version `0.2` &middot; `mosaic.behavior.feature_library.heading.HeadingFeature` &middot; Track spaces `image_px`, `plane_cm`
 
 Per-frame body heading derived from pose keypoints.
 
 | Parameter | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- |
 | `method` | `"two_point"` \| `"pca"` | `"two_point"` |  | Which method derives the heading. two_point points from rear_idx toward front_idx, a determined direction. pca takes the first principal component of every keypoint, an axis whose sign is arbitrary. |
-| `front_idx` | `integer` | `0` |  | The keypoint index of the forward landmark, such as the head, snout or rostrum. Used when method is two_point. |
-| `rear_idx` | `integer` | `1` |  | The keypoint index of the rearward landmark, such as the tail base or abdomen. Used when method is two_point. |
+| `front_idx` | `integer` | `0` |  | The keypoint index of the forward landmark, such as the head, snout or rostrum. The index is the number in the keypoint's column name, so 3 is poseX3 and poseY3, and a table without that pair refuses. Used when method is two_point. |
+| `rear_idx` | `integer` | `1` |  | The keypoint index of the rearward landmark, such as the tail base or abdomen. The index is the number in the keypoint's column name, so 1 is poseX1 and poseY1, and a table without that pair refuses. Used when method is two_point. |
 | `output_col` | `string` | `"ANGLE"` |  | The column the heading is written to. Defaults to the library's own orientation column, the name a downstream feature reading ANGLE already expects. |
 
 ### `hidra`
@@ -159,11 +159,11 @@ HiDRA's pretrained mouse social-behavior heads, per frame and ordered pair.
     | Parameter | Type | Default | Constraints | Description |
     | --- | --- | --- | --- | --- |
     | `pose_n` | `integer` | `7` |  | Total number of pose keypoints per individual, before any subset selection by pose_indices. |
-    | `pose_indices` | list of `integer` \| `None` | `null` |  | Zero-based keypoint indices to use, as positions into the full keypoint set. Unset uses every keypoint counted by pose_n. |
+    | `pose_indices` | list of `integer` \| `None` | `null` |  | The keypoints to use, each the number in its column name. Unset uses the numbers 0 to pose_n - 1. |
     | `x_prefix` | `string` | `"poseX"` |  | Column name prefix for a keypoint's X coordinate, followed by its index. |
     | `y_prefix` | `string` | `"poseY"` |  | Column name prefix for a keypoint's Y coordinate, followed by its index. |
     | `confidence_prefix` | `string` | `"poseP"` |  | Column name prefix for a keypoint's confidence score, followed by its index. |
-    | `keypoint_names` | list of `string` \| `None` | `null` |  | Human-readable name for each keypoint, ordered to match the keypoint columns. Its length must equal pose_n when set. Unset, a feature that needs names generates them (kp0, kp1, ...). |
+    | `keypoint_names` | list of `string` \| `None` | `null` |  | Human-readable name of each keypoint, listed by column number. Its length must equal pose_n when set. Unset, a feature that needs names generates them (kp0, kp1, ...). |
 
 ### `individual-wavelet`
 
@@ -186,14 +186,14 @@ CWT spectrograms of numeric columns of each individual. The columns are those ``
 
 ### `keypoint-kinematics`
 
-Version `0.2` &middot; `mosaic.behavior.feature_library.keypoint_kinematics.KeypointKinematics` &middot; Track spaces `image_px`, `plane_cm`, `world_m`
+Version `0.3` &middot; `mosaic.behavior.feature_library.keypoint_kinematics.KeypointKinematics` &middot; Track spaces `image_px`, `plane_cm`, `world_m`
 
 Per-keypoint smoothed speed and acceleration, and inter-keypoint distances.
 
 | Parameter | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- |
-| `keypoint_names` | list of `string` \| `None` | `null` |  | A name for each keypoint, in the table's keypoint order. Used in the output column names, and accepted wherever a parameter refers to a keypoint. Its length must equal the table's keypoint count. Unset, keypoint k is labeled kp{k} and is referred to by its index. |
-| `keypoints` | list of (`integer` \| `string`) \| `None` | `null` |  | The keypoints to report speed and acceleration for, by index or by name. With heading set, they also get the four own-frame columns. An index is a keypoint's position in the table's keypoint order, which is its column number when the keypoints are numbered from 0 without a gap. Unset, every keypoint the table carries. An empty list reports none, for a run that wants only distances. |
+| `keypoint_names` | list of `string` \| `None` | `null` |  | A name for each keypoint, listed by the number in the keypoint's column name: the name at position 3 is the keypoint of poseX3 and poseY3. Used in the output column names, and accepted wherever a parameter refers to a keypoint. Its length is one past the highest keypoint number the table carries, so a table numbered from 1 leaves position 0 a placeholder. Unset, keypoint k is labeled kp{k} and is referred to by its index. |
+| `keypoints` | list of (`integer` \| `string`) \| `None` | `null` |  | The keypoints to report speed and acceleration for, by index or by name. With heading set, they also get the four own-frame columns. An index is the number in the keypoint's column name, so 3 is poseX3 and poseY3, and a table without that keypoint refuses. Unset, every keypoint the table carries. An empty list reports none, for a run that wants only distances. |
 | `fps` | `number` \| `None` | `null` |  | The recording's frame rate, which sets the time step of every derivative. Unset, it is measured from the time column as the frame span over the time span, a table whose time column cannot give one is refused, and a table whose steps are uneven is warned about, because the fit reads its rows as evenly spaced. [fps] |
 | `window` | `integer` | `7` | >= `3` | The Savitzky-Golay window length: odd, and larger than polyorder. It is also the longest gap in a keypoint's track that is linearly interpolated before filtering. A longer gap ends the stretch the filter runs over. [frames] |
 | `polyorder` | `integer` | `2` | >= `2` | The order of the polynomial fitted in each window. At least 2, because acceleration is the fit's second derivative and a lower order would report it as zero everywhere. |
@@ -376,8 +376,8 @@ Egocentric and kinematic features of every pair, from pose keypoints.
 | `interpolation` | `InterpolationConfig` | _constructed_ |  | Interpolation settings for missing pose data. |
 | `sampling` | `SamplingConfig` | _constructed_ |  | Smoothing settings. |
 | `pose` | `PoseConfig` | _constructed_ |  | Pose keypoint configuration: indices and column prefixes. |
-| `neck_idx` | `integer` | `3` |  | Index of the neck keypoint in the pose array. Paired with tail_base_idx to compute heading. The direction runs from the tail-base to the neck, the direction the animal faces. It must name a selected keypoint, one listed in pose.pose_indices when that is set and one from 0 to pose.pose_n - 1 otherwise. |
-| `tail_base_idx` | `integer` | `6` |  | Index of the tail-base keypoint in the pose array. Paired with neck_idx to compute heading. The direction runs from the tail-base to the neck, the direction the animal faces. It must name a selected keypoint, one listed in pose.pose_indices when that is set and one from 0 to pose.pose_n - 1 otherwise. |
+| `neck_idx` | `integer` | `3` |  | The keypoint index of the neck, the number in its column name. Paired with tail_base_idx to compute heading. The direction runs from the tail-base to the neck, the direction the animal faces. It must name a selected keypoint, one listed in pose.pose_indices when that is set and one from 0 to pose.pose_n - 1 otherwise. |
+| `tail_base_idx` | `integer` | `6` |  | The keypoint index of the tail base, the number in its column name. Paired with neck_idx to compute heading. The direction runs from the tail-base to the neck, the direction the animal faces. It must name a selected keypoint, one listed in pose.pose_indices when that is set and one from 0 to pose.pose_n - 1 otherwise. |
 | `center_mode` | `"mean"` \| `integer` | `"mean"` |  | How the animal's center point is computed from its pose keypoints. mean averages every selected keypoint. An integer centers the animal on one keypoint, read as neck_idx is: it must name a selected keypoint, one listed in pose.pose_indices when that is set and one from 0 to pose.pose_n - 1 otherwise. |
 
 ??? note "`InterpolationConfig`"
@@ -393,11 +393,11 @@ Egocentric and kinematic features of every pair, from pose keypoints.
     | Parameter | Type | Default | Constraints | Description |
     | --- | --- | --- | --- | --- |
     | `pose_n` | `integer` | `7` |  | Total number of pose keypoints per individual, before any subset selection by pose_indices. |
-    | `pose_indices` | list of `integer` \| `None` | `null` |  | Zero-based keypoint indices to use, as positions into the full keypoint set. Unset uses every keypoint counted by pose_n. |
+    | `pose_indices` | list of `integer` \| `None` | `null` |  | The keypoints to use, each the number in its column name. Unset uses the numbers 0 to pose_n - 1. |
     | `x_prefix` | `string` | `"poseX"` |  | Column name prefix for a keypoint's X coordinate, followed by its index. |
     | `y_prefix` | `string` | `"poseY"` |  | Column name prefix for a keypoint's Y coordinate, followed by its index. |
     | `confidence_prefix` | `string` | `"poseP"` |  | Column name prefix for a keypoint's confidence score, followed by its index. |
-    | `keypoint_names` | list of `string` \| `None` | `null` |  | Human-readable name for each keypoint, ordered to match the keypoint columns. Its length must equal pose_n when set. Unset, a feature that needs names generates them (kp0, kp1, ...). |
+    | `keypoint_names` | list of `string` \| `None` | `null` |  | Human-readable name of each keypoint, listed by column number. Its length must equal pose_n when set. Unset, a feature that needs names generates them (kp0, kp1, ...). |
 
 ??? note "`SamplingConfig`"
 
@@ -416,8 +416,8 @@ Per-frame directional facing metric for all ordered pairs of individuals.
 | `angle_thresh_deg` | `number` | `45.0` |  | The maximum angle_diff_deg for is_facing to be true. [deg] |
 | `dist_thresh` | `number` | `3.0` |  | The maximum distance for is_facing to be true, in the unit distance is reported in: centimeters when cm_per_pixel is set, pixels otherwise. |
 | `cm_per_pixel` | `number` \| `None` | `null` |  | The scale factor applied to the head-to-head distance. Unset, distance and dist_thresh are read directly from the tracks with no scaling applied. [cm/px] |
-| `pose_head_index` | `integer` | `3` |  | The pose keypoint index for the head. The default of 3 assumes the TRex bee layout described in the class docstring. |
-| `pose_abdomen_index` | `integer` | `5` |  | The pose keypoint index for the abdomen tip. The default of 5 assumes the TRex bee layout described in the class docstring. |
+| `pose_head_index` | `integer` | `3` |  | The pose keypoint index for the head, the number in the keypoint's column name: 3 is poseX3 and poseY3, and a table without that pair refuses. The default of 3 assumes the TRex bee layout described in the class docstring. |
+| `pose_abdomen_index` | `integer` | `5` |  | The pose keypoint index for the abdomen tip, the number in the keypoint's column name: 5 is poseX5 and poseY5, and a table without that pair refuses. The default of 5 assumes the TRex bee layout described in the class docstring. |
 | `body_axis_from` | `string` | `"head_to_abdomen"` |  | The direction convention for the body axis. Known values are head_to_abdomen and abdomen_to_head. head_to_abdomen reproduces the original BeesInADish computation, under which is_facing triggers when the abdomen points toward the target. abdomen_to_head flips the sign so is_facing triggers when the head points toward the target. |
 | `x_prefix` | `string` | `"poseX"` |  | The column name prefix for pose X coordinates. |
 | `y_prefix` | `string` | `"poseY"` |  | The column name prefix for pose Y coordinates. |
@@ -439,19 +439,19 @@ Detect pairwise interaction segments from trajectory data.
 | `morphological_structure_size` | `integer` | `25` |  | Length of the structuring element used to close and open the per-frame interaction mask before segment extraction. 0 disables morphological filtering. [frames] |
 | `px_scale` | `number` | `1.0` |  | Scale factor applied to shift_dist and max_dist, for videos recorded at a different pixel resolution. |
 | `use_pixel_coords` | `boolean` | `true` |  | Use pixel-coordinate columns for the distance calculation. With pose_head_index set, reads that pose keypoint (poseX<i>/poseY<i>). Otherwise reads x_pixels/y_pixels where the table has them and X/Y where it does not, without a message, so a table that lacks the pixel columns is measured on X/Y. False always reads X/Y. Ignored while position_columns is set, and refused as False beside it. |
-| `pose_head_index` | `integer` \| `None` | `null` |  | Pose keypoint index used as the position for the distance calculation, together with use_pixel_coords: reads poseX<i> and poseY<i>. Unset, x_pixels/y_pixels or X/Y is read instead. Refused beside position_columns. |
+| `pose_head_index` | `integer` \| `None` | `null` |  | Pose keypoint index used as the position for the distance calculation, together with use_pixel_coords. The index is the number in the keypoint's column name: i reads poseX<i> and poseY<i>, and a table without that pair refuses. Unset, x_pixels/y_pixels or X/Y is read instead. Refused beside position_columns. |
 | `position_columns` | tuple of (`string`, `string`) \| `None` | `null` |  | The two columns, x then y, that give each individual's position for the distance calculation, as ['X#head', 'Y#head'] for the head point that a TRex track keeps beside its body centroid in X/Y. Both columns are read as named: a table that lacks either is refused, with no fallback to X/Y. Unset, the columns follow use_pixel_coords and pose_head_index. Refused beside pose_head_index or use_pixel_coords set False. |
 
 ### `pair-keypoints`
 
-Version `0.3` &middot; `mosaic.behavior.feature_library.pair_keypoints.PairKeypoints` &middot; Track spaces `image_px`, `plane_cm`
+Version `0.4` &middot; `mosaic.behavior.feature_library.pair_keypoints.PairKeypoints` &middot; Track spaces `image_px`, `plane_cm`
 
 Each partner keypoint's position and velocity in the focal's body frame.
 
 | Parameter | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- |
-| `keypoint_names` | list of `string` \| `None` | `null` |  | A name for each keypoint, in the table's keypoint order. Used in the output column names, and accepted wherever a parameter refers to a keypoint. Its length must equal the table's keypoint count. Unset, keypoint k is labeled kp{k} and is referred to by its index. |
-| `keypoints` | list of (`integer` \| `string`) \| `None` | `null` |  | The partner keypoints to place in the focal's body frame, by index or by name. An index is a keypoint's position in the table's keypoint order, which is its column number when the keypoints are numbered from 0 without a gap. Unset, every keypoint the table carries. An empty list places none, for a run that wants only inter_distances. |
+| `keypoint_names` | list of `string` \| `None` | `null` |  | A name for each keypoint, listed by the number in the keypoint's column name: the name at position 3 is the keypoint of poseX3 and poseY3. Used in the output column names, and accepted wherever a parameter refers to a keypoint. Its length is one past the highest keypoint number the table carries, so a table numbered from 1 leaves position 0 a placeholder. Unset, keypoint k is labeled kp{k} and is referred to by its index. |
+| `keypoints` | list of (`integer` \| `string`) \| `None` | `null` |  | The partner keypoints to place in the focal's body frame, by index or by name. An index is the number in the keypoint's column name, so 3 is poseX3 and poseY3, and a table without that keypoint refuses. Unset, every keypoint the table carries. An empty list places none, for a run that wants only inter_distances. |
 | `heading` | tuple of (`integer` \| `string`, `integer` \| `string`) | _required_ | min items `2`, max items `2` | The focal's keypoint pair (neck, tail base), by index or by name, that sets each row's body frame: the heading points from tail base to neck, and the body center is their midpoint. Every partner_ column is measured along the heading (x) and along its left-hand normal (y); positive y is 90 degrees counterclockwise from the heading in a y-up frame. A row where either keypoint of the focal's pair is missing, or the two coincide, has no body frame, and its partner_ columns are NaN. |
 | `inter_distances` | list of (tuple of (`integer` \| `string`, `integer` \| `string`)) | _constructed_ |  | Keypoint pairs (a, b), by index or by name, whose separation is reported on every row as inter_dist__{a}__{b}: from the focal's keypoint a to the partner's keypoint b, on the unsmoothed positions. The order matters, so (a, b) and (b, a) are two distances, and (a, a) is the distance between the two animals' keypoint a. |
 | `fps` | `number` \| `None` | `null` |  | The recording's frame rate, which sets the time step of every derivative. Unset, it is measured from the time column as the frame span over the time span, a table whose time column cannot give one is refused, and a table whose steps are uneven is warned about, because the fit reads its rows as evenly spaced. [fps] |
@@ -510,11 +510,11 @@ Principal components of the pose distances between every pair, per frame.
     | Parameter | Type | Default | Constraints | Description |
     | --- | --- | --- | --- | --- |
     | `pose_n` | `integer` | `7` |  | Total number of pose keypoints per individual, before any subset selection by pose_indices. |
-    | `pose_indices` | list of `integer` \| `None` | `null` |  | Zero-based keypoint indices to use, as positions into the full keypoint set. Unset uses every keypoint counted by pose_n. |
+    | `pose_indices` | list of `integer` \| `None` | `null` |  | The keypoints to use, each the number in its column name. Unset uses the numbers 0 to pose_n - 1. |
     | `x_prefix` | `string` | `"poseX"` |  | Column name prefix for a keypoint's X coordinate, followed by its index. |
     | `y_prefix` | `string` | `"poseY"` |  | Column name prefix for a keypoint's Y coordinate, followed by its index. |
     | `confidence_prefix` | `string` | `"poseP"` |  | Column name prefix for a keypoint's confidence score, followed by its index. |
-    | `keypoint_names` | list of `string` \| `None` | `null` |  | Human-readable name for each keypoint, ordered to match the keypoint columns. Its length must equal pose_n when set. Unset, a feature that needs names generates them (kp0, kp1, ...). |
+    | `keypoint_names` | list of `string` \| `None` | `null` |  | Human-readable name of each keypoint, listed by column number. Its length must equal pose_n when set. Unset, a feature that needs names generates them (kp0, kp1, ...). |
 
 ### `pair-position`
 
@@ -562,7 +562,7 @@ CWT spectrograms of numeric columns of pair rows. The columns are those ``cols``
 
 ### `pair-world`
 
-Version `0.3` &middot; `mosaic.behavior.feature_library.pair_world.PairWorld` &middot; Track spaces `world_m`
+Version `0.4` &middot; `mosaic.behavior.feature_library.pair_world.PairWorld` &middot; Track spaces `world_m`
 
 Per-frame geometry of every pair of individuals, in the world frame.
 
@@ -571,11 +571,11 @@ Per-frame geometry of every pair of individuals, in the world frame.
 | `front` | `integer` \| `string` | _required_ |  | The keypoint at the front of the heading, by index or by name, such as the head. The focal's heading is front minus rear. |
 | `rear` | `integer` \| `string` | _required_ |  | The keypoint at the rear of the heading, by index or by name, such as the pectoral point. It must differ from front. |
 | `position` | `integer` \| `string` \| `None` | `null` |  | The keypoint each individual's position is read from, by index or by name. Unset, the body center X/Y/Z. |
-| `keypoint_names` | list of `string` \| `None` | `null` |  | A name for each keypoint, in the table's keypoint order, so that front, rear and position may name keypoints rather than number them. Its length must equal the table's keypoint count. |
+| `keypoint_names` | list of `string` \| `None` | `null` |  | A name for each keypoint, listed by the number in the keypoint's column name, so that front, rear and position may name keypoints rather than number them. Its length is one past the highest keypoint number the table carries. |
 
 ### `pose-egocentric`
 
-Version `0.1` &middot; `mosaic.behavior.feature_library.pose_egocentric.PoseEgocentric` &middot; Track spaces `image_px`, `plane_cm`, `world_m`
+Version `0.2` &middot; `mosaic.behavior.feature_library.pose_egocentric.PoseEgocentric` &middot; Track spaces `image_px`, `plane_cm`, `world_m`
 
 Per-frame keypoints in each individual's own body frame.
 
@@ -584,8 +584,8 @@ Per-frame keypoints in each individual's own body frame.
 | `origin` | list of (`integer` \| `string`) | _required_ | min items `1` | The keypoints whose mean is the body frame's origin, by index or by name, such as both hips. Every one must be present on a row for the origin to be defined there: a mean of whichever happen to be detected moves the origin from row to row, and that movement would read as a change of posture. |
 | `lateral` | tuple of (`integer` \| `string`, `integer` \| `string`) \| `None` | `null` |  | The (left, right) keypoint pair, by index or by name. The horizontal part of left minus right is the subject's left, the body frame's +Y, and forward is +Y cross up. Left and right are the subject's own, not the camera's. Over a 2D table, left is the side that is up on screen when the body faces screen right, so in a mirrored view (a camera below the arena, or a flipped image) forward points backward. Set exactly one of lateral and heading. |
 | `heading` | tuple of (`integer` \| `string`, `integer` \| `string`) \| `None` | `null` |  | The (front, rear) keypoint pair, by index or by name, such as head and tail base on a midline skeleton. The horizontal part of front minus rear is forward, the body frame's +X, and the subject's left is up cross +X. Over a 2D table, left is the side that is up on screen when the body faces screen right, so in a mirrored view (a camera below the arena, or a flipped image) ego_y is the subject's right. Set exactly one of lateral and heading. |
-| `keypoint_names` | list of `string` \| `None` | `null` |  | A name for each keypoint, in the table's keypoint order, so that origin, lateral, heading, keypoints and scale_by may name keypoints rather than number them. Its length must equal the table's keypoint count. Output columns are numbered by position whether or not names are given. |
-| `keypoints` | list of (`integer` \| `string`) \| `None` | `null` |  | Which keypoints to express in the body frame and emit, by index or by name. An index is a keypoint's position in the table's keypoint order, and keypoint k is emitted as ego_x{k}, ego_y{k} and, over a 3D table, ego_z{k}. Unset, every keypoint the table carries. |
+| `keypoint_names` | list of `string` \| `None` | `null` |  | A name for each keypoint, listed by the number in the keypoint's column name, so that origin, lateral, heading, keypoints and scale_by may name keypoints rather than number them. Its length is one past the highest keypoint number the table carries. Output columns are numbered by the keypoint's column number whether or not names are given. |
+| `keypoints` | list of (`integer` \| `string`) \| `None` | `null` |  | Which keypoints to express in the body frame and emit, by index or by name. An index is the number in the keypoint's column name, and keypoint k is emitted as ego_x{k}, ego_y{k} and, over a 3D table, ego_z{k}. Unset, every keypoint the table carries. |
 | `scale_by` | tuple of (list of (`integer` \| `string`), list of (`integer` \| `string`)) \| `None` | `null` |  | Two keypoint groups, such as the hips and the shoulders. Set, the egocentric coordinates are divided by the median distance between the two groups' centroids, taken per individual and per sequence, so that posture compares across body sizes. Unset, they stay in the table's length unit. |
 | `max_gap` | `integer` | `0` | >= `0` | The longest run of undefined values filled by linear interpolation, per individual and per output column, after the body frame is computed. A longer run stays undefined throughout, and a run at either end of an individual's track is never filled. 0 fills nothing. arhmm replaces an undefined value with zero, which it then fits as a pose, so a run meant for it usually wants this set. [frames] |
 | `context` | `boolean` | `false` |  | Also emit body_yaw and origin_x/y, and origin_z over a 3D table: where the body frame sits and which way it faces. body_yaw turns from stored +x toward stored +y: counterclockwise seen from above over a 3D table, clockwise on screen over a 2D one. They are context, not posture, and a model fitted on every numeric column (arhmm, the template features) would fit them as posture; body_yaw jumps by 2 pi where it wraps. Off by default for that reason. |
@@ -795,11 +795,11 @@ Subsample tracks rows for downstream per-row features.
     | Parameter | Type | Default | Constraints | Description |
     | --- | --- | --- | --- | --- |
     | `pose_n` | `integer` | `7` |  | Total number of pose keypoints per individual, before any subset selection by pose_indices. |
-    | `pose_indices` | list of `integer` \| `None` | `null` |  | Zero-based keypoint indices to use, as positions into the full keypoint set. Unset uses every keypoint counted by pose_n. |
+    | `pose_indices` | list of `integer` \| `None` | `null` |  | The keypoints to use, each the number in its column name. Unset uses the numbers 0 to pose_n - 1. |
     | `x_prefix` | `string` | `"poseX"` |  | Column name prefix for a keypoint's X coordinate, followed by its index. |
     | `y_prefix` | `string` | `"poseY"` |  | Column name prefix for a keypoint's Y coordinate, followed by its index. |
     | `confidence_prefix` | `string` | `"poseP"` |  | Column name prefix for a keypoint's confidence score, followed by its index. |
-    | `keypoint_names` | list of `string` \| `None` | `null` |  | Human-readable name for each keypoint, ordered to match the keypoint columns. Its length must equal pose_n when set. Unset, a feature that needs names generates them (kp0, kp1, ...). |
+    | `keypoint_names` | list of `string` \| `None` | `null` |  | Human-readable name of each keypoint, listed by column number. Its length must equal pose_n when set. Unset, a feature that needs names generates them (kp0, kp1, ...). |
 
 ### `trajectory-smooth`
 
@@ -1841,7 +1841,7 @@ Ward hierarchical clustering on templates with per-sequence 1-NN assignment. It 
 
 ### `kpms`
 
-Version `0.2` &middot; `mosaic.behavior.feature_library.kpms.KpmsFeature` &middot; Track spaces `image_px`, `plane_cm`
+Version `0.3` &middot; `mosaic.behavior.feature_library.kpms.KpmsFeature` &middot; Track spaces `image_px`, `plane_cm`
 
 Fits keypoint-MoSeq to keypoint tracks and applies it, in a runner process.
 
@@ -1892,11 +1892,11 @@ Fits keypoint-MoSeq to keypoint tracks and applies it, in a runner process.
     | Parameter | Type | Default | Constraints | Description |
     | --- | --- | --- | --- | --- |
     | `pose_n` | `integer` | `7` |  | Total number of pose keypoints per individual, before any subset selection by pose_indices. |
-    | `pose_indices` | list of `integer` \| `None` | `null` |  | Zero-based keypoint indices to use, as positions into the full keypoint set. Unset uses every keypoint counted by pose_n. |
+    | `pose_indices` | list of `integer` \| `None` | `null` |  | The keypoints to use, each the number in its column name. Unset uses the numbers 0 to pose_n - 1. |
     | `x_prefix` | `string` | `"poseX"` |  | Column name prefix for a keypoint's X coordinate, followed by its index. |
     | `y_prefix` | `string` | `"poseY"` |  | Column name prefix for a keypoint's Y coordinate, followed by its index. |
     | `confidence_prefix` | `string` | `"poseP"` |  | Column name prefix for a keypoint's confidence score, followed by its index. |
-    | `keypoint_names` | list of `string` \| `None` | `null` |  | Human-readable name for each keypoint, ordered to match the keypoint columns. Its length must equal pose_n when set. Unset, a feature that needs names generates them (kp0, kp1, ...). |
+    | `keypoint_names` | list of `string` \| `None` | `null` |  | Human-readable name of each keypoint, listed by column number. Its length must equal pose_n when set. Unset, a feature that needs names generates them (kp0, kp1, ...). |
 
 ### `lightning-action`
 
@@ -2282,8 +2282,8 @@ Fits VAME to keypoint tracks, and embeds each frame in its latent space.
 | `vame_python` | `string` \| `None` | `null` |  | Path to a Python interpreter with VAME installed. Unset, resolution reads MOSAIC_VAME_CONDA_ENV, then MOSAIC_VAME_PYTHON, then the in-repository environment under feature_library/external/vame-env/.venv. |
 | `device` | `"auto"` \| `"cpu"` \| `"cuda"` \| `"mps"` | `"auto"` |  | Where VAME trains and embeds: auto selects CUDA, then MPS, then the CPU. The run identifier leaves the device out, so one recipe runs under one name on any machine. Training on different devices gives different models, and only CPU training is bit-reproducible. The model bundle and the run log record the device that ran. |
 | `pose` | `PoseConfig` | _constructed_ |  | Pose keypoint configuration: indices and column prefixes. |
-| `centered_reference_keypoint` | `integer` \| `string` | _required_ |  | The keypoint that egocentric alignment moves to the origin of each frame, as a keypoint index or a keypoint name. It must be one of the selected keypoints. |
-| `orientation_reference_keypoint` | `integer` \| `string` | _required_ |  | The keypoint whose direction from the centered reference keypoint egocentric alignment rotates onto a fixed axis, as a keypoint index or a keypoint name. It must be one of the selected keypoints, and a keypoint other than the centered one. |
+| `centered_reference_keypoint` | `integer` \| `string` | _required_ |  | The keypoint that egocentric alignment moves to the origin of each frame, as a keypoint index (a column number) or a keypoint name. It must be one of the selected keypoints. |
+| `orientation_reference_keypoint` | `integer` \| `string` | _required_ |  | The keypoint whose direction from the centered reference keypoint egocentric alignment rotates onto a fixed axis, as a keypoint index (a column number) or a keypoint name. It must be one of the selected keypoints, and a keypoint other than the centered one. |
 | `run_lowconf_cleaning` | `boolean` | `true` |  | Replace each point whose confidence is below pose_confidence by linear interpolation along its series. Off, every frame with a missing point ends its session, and max_gap_frames must be 0. |
 | `pose_confidence` | `number` | `0.99` |  | The confidence below which low-confidence cleaning replaces a point. Confidence is read from the confidence columns when every selected keypoint has one, and is otherwise 1 for every finite point. |
 | `run_outlier_cleaning` | `boolean` | `true` |  | Replace each point whose absolute z-score exceeds iqr_factor times the interquartile range of its series' z-scores, by linear interpolation. |
@@ -2338,11 +2338,11 @@ Fits VAME to keypoint tracks, and embeds each frame in its latent space.
     | Parameter | Type | Default | Constraints | Description |
     | --- | --- | --- | --- | --- |
     | `pose_n` | `integer` | `7` |  | Total number of pose keypoints per individual, before any subset selection by pose_indices. |
-    | `pose_indices` | list of `integer` \| `None` | `null` |  | Zero-based keypoint indices to use, as positions into the full keypoint set. Unset uses every keypoint counted by pose_n. |
+    | `pose_indices` | list of `integer` \| `None` | `null` |  | The keypoints to use, each the number in its column name. Unset uses the numbers 0 to pose_n - 1. |
     | `x_prefix` | `string` | `"poseX"` |  | Column name prefix for a keypoint's X coordinate, followed by its index. |
     | `y_prefix` | `string` | `"poseY"` |  | Column name prefix for a keypoint's Y coordinate, followed by its index. |
     | `confidence_prefix` | `string` | `"poseP"` |  | Column name prefix for a keypoint's confidence score, followed by its index. |
-    | `keypoint_names` | list of `string` \| `None` | `null` |  | Human-readable name for each keypoint, ordered to match the keypoint columns. Its length must equal pose_n when set. Unset, a feature that needs names generates them (kp0, kp1, ...). |
+    | `keypoint_names` | list of `string` \| `None` | `null` |  | Human-readable name of each keypoint, listed by column number. Its length must equal pose_n when set. Unset, a feature that needs names generates them (kp0, kp1, ...). |
 
 ??? note "`VameModelArtifact`"
 
@@ -2444,11 +2444,11 @@ Generate egocentric (animal-centered) video crops.
 | Parameter | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- |
 | `target_id` | `integer` \| `None` | `null` |  | ID of the individual to center the crop on. Unset, the feature processes every individual found in the tracks and writes a separate output for each. |
-| `center_mode` | `string` \| `integer` | `"default"` |  | How to compute the crop center. Known values are default, xy and pose0. default averages the pose points present on each row, and uses the body center where the table has no pose columns. xy uses the body center alone, even where pose points exist. pose0 uses the first pose point, and an integer names a specific pose point index. Reading the body center needs pixel coordinates, and so do the pose points. A run refuses an entry recorded in centimeters (the trex_v1 and mosaic_cm_v1 schemas) under every mode. An unrecorded schema is read as trex_v1. A schema that declares no coordinate space is cropped as pixels, with a warning. |
+| `center_mode` | `string` \| `integer` | `"default"` |  | How to compute the crop center. Known values are default, xy and pose0. default averages the pose points present on each row, and uses the body center where the table has no pose columns. xy uses the body center alone, even where pose points exist. pose0 uses the pose point numbered 0, and an integer uses the pose point with that number in its column name, so 3 reads poseX3 and poseY3. A table without that pair refuses. Reading the body center needs pixel coordinates, and so do the pose points. A run refuses an entry recorded in centimeters (the trex_v1 and mosaic_cm_v1 schemas) under every mode. An unrecorded schema is read as trex_v1. A schema that declares no coordinate space is cropped as pixels, with a warning. |
 | `pose` | `PoseConfig` | _constructed_ |  | Pose keypoint configuration: indices and column prefixes. |
 | `crop_size` | tuple of (`integer`, `integer`) | `[256, 256]` | min items `2`, max items `2` | Width and height of the output crop. [px] |
 | `rotate_to_heading` | `boolean` | `true` |  | Rotate the crop so the animal's heading aligns with the +x axis. |
-| `heading_points` | tuple of (`integer`, `integer`) | `[3, 6]` | min items `2`, max items `2` | Pose point indices used for heading, as (neck index, tail index). The heading direction runs from the tail to the neck, the direction the animal faces. |
+| `heading_points` | tuple of (`integer`, `integer`) | `[3, 6]` | min items `2`, max items `2` | Pose point indices used for heading, as (neck index, tail index), each the number in the pose point's column name: 3 is poseX3 and poseY3. The heading direction runs from the tail to the neck, the direction the animal faces. A table that has pose points but not both of these refuses, and a table with no pose points is cropped unrotated. Read only where rotate_to_heading is set or center_offset_px is not 0, and where angle_col supplies no heading. |
 | `margin_factor` | `number` | `1.5` |  | Extra margin for the pre-rotation crop, as a multiple of the final crop size. |
 | `center_offset_px` | `number` | `0.0` |  | Offset from the computed center along the heading direction, positive toward the head. Useful for centering on a specific body part instead of the detected center. [px] |
 | `body_mask` | `boolean` | `false` |  | Apply an elliptical mask isolating the focal individual. |
@@ -2472,11 +2472,11 @@ Generate egocentric (animal-centered) video crops.
     | Parameter | Type | Default | Constraints | Description |
     | --- | --- | --- | --- | --- |
     | `pose_n` | `integer` | `7` |  | Total number of pose keypoints per individual, before any subset selection by pose_indices. |
-    | `pose_indices` | list of `integer` \| `None` | `null` |  | Zero-based keypoint indices to use, as positions into the full keypoint set. Unset uses every keypoint counted by pose_n. |
+    | `pose_indices` | list of `integer` \| `None` | `null` |  | The keypoints to use, each the number in its column name. Unset uses the numbers 0 to pose_n - 1. |
     | `x_prefix` | `string` | `"poseX"` |  | Column name prefix for a keypoint's X coordinate, followed by its index. |
     | `y_prefix` | `string` | `"poseY"` |  | Column name prefix for a keypoint's Y coordinate, followed by its index. |
     | `confidence_prefix` | `string` | `"poseP"` |  | Column name prefix for a keypoint's confidence score, followed by its index. |
-    | `keypoint_names` | list of `string` \| `None` | `null` |  | Human-readable name for each keypoint, ordered to match the keypoint columns. Its length must equal pose_n when set. Unset, a feature that needs names generates them (kp0, kp1, ...). |
+    | `keypoint_names` | list of `string` \| `None` | `null` |  | Human-readable name of each keypoint, listed by column number. Its length must equal pose_n when set. Unset, a feature that needs names generates them (kp0, kp1, ...). |
 
 ### `interaction-crop-pipeline`
 
@@ -2488,10 +2488,10 @@ Generate egocentric crop videos for detected interaction segments.
 | --- | --- | --- | --- | --- |
 | `crop_size` | tuple of (`integer`, `integer`) | `[192, 192]` | min items `2`, max items `2` | Width and height of the output crop. [px] |
 | `pose` | `PoseConfig` | _constructed_ |  | Pose keypoint configuration: indices and column prefixes. |
-| `center_mode` | `string` \| `integer` | `"default"` |  | How to compute the crop center. Known values are default, xy and pose0. default averages the pose points present on each row, and uses the body center where the table has no pose columns. xy uses the body center alone, even where pose points exist. pose0 uses the first pose point, and an integer names a specific pose point index. Reading the body center needs pixel coordinates, and so do the pose points. A run refuses an entry recorded in centimeters (the trex_v1 and mosaic_cm_v1 schemas) under every mode. An unrecorded schema is read as trex_v1. A schema that declares no coordinate space is cropped as pixels, with a warning. |
+| `center_mode` | `string` \| `integer` | `"default"` |  | How to compute the crop center. Known values are default, xy and pose0. default averages the pose points present on each row, and uses the body center where the table has no pose columns. xy uses the body center alone, even where pose points exist. pose0 uses the pose point numbered 0, and an integer uses the pose point with that number in its column name, so 3 reads poseX3 and poseY3. A table without that pair refuses. Reading the body center needs pixel coordinates, and so do the pose points. A run refuses an entry recorded in centimeters (the trex_v1 and mosaic_cm_v1 schemas) under every mode. An unrecorded schema is read as trex_v1. A schema that declares no coordinate space is cropped as pixels, with a warning. |
 | `center_offset_px` | `number` | `0.0` |  | Offset from the computed center along the heading direction, positive toward the head. Useful for centering on a specific body part instead of the detected center. [px] |
 | `rotate_to_heading` | `boolean` | `true` |  | Rotate the crop so the animal's heading aligns with the +x axis. |
-| `heading_points` | tuple of (`integer`, `integer`) | `[3, 6]` | min items `2`, max items `2` | Pose point indices used for heading, as (neck index, tail index). The heading direction runs from the tail to the neck, the direction the animal faces. |
+| `heading_points` | tuple of (`integer`, `integer`) | `[3, 6]` | min items `2`, max items `2` | Pose point indices used for heading, as (neck index, tail index), each the number in the pose point's column name: 3 is poseX3 and poseY3. The heading direction runs from the tail to the neck, the direction the animal faces. A table that has pose points but not both of these refuses, and a table with no pose points is cropped unrotated. Read only where rotate_to_heading is set or center_offset_px is not 0, and where angle_col supplies no heading. |
 | `margin_factor` | `number` | `1.5` |  | Extra margin for the pre-rotation crop, as a multiple of the final crop size. |
 | `angle_col` | `string` \| `None` | `null` |  | Name of a track column recording a pre-computed heading angle, in degrees or radians (auto-detected). Unset, heading is derived from heading_points. |
 | `interpolation` | `integer` | `1` |  | OpenCV interpolation flag used when rotating the crop. Known values are cv2.INTER_NEAREST, cv2.INTER_LINEAR, cv2.INTER_CUBIC, cv2.INTER_AREA and cv2.INTER_LANCZOS4. |
@@ -2512,11 +2512,11 @@ Generate egocentric crop videos for detected interaction segments.
     | Parameter | Type | Default | Constraints | Description |
     | --- | --- | --- | --- | --- |
     | `pose_n` | `integer` | `7` |  | Total number of pose keypoints per individual, before any subset selection by pose_indices. |
-    | `pose_indices` | list of `integer` \| `None` | `null` |  | Zero-based keypoint indices to use, as positions into the full keypoint set. Unset uses every keypoint counted by pose_n. |
+    | `pose_indices` | list of `integer` \| `None` | `null` |  | The keypoints to use, each the number in its column name. Unset uses the numbers 0 to pose_n - 1. |
     | `x_prefix` | `string` | `"poseX"` |  | Column name prefix for a keypoint's X coordinate, followed by its index. |
     | `y_prefix` | `string` | `"poseY"` |  | Column name prefix for a keypoint's Y coordinate, followed by its index. |
     | `confidence_prefix` | `string` | `"poseP"` |  | Column name prefix for a keypoint's confidence score, followed by its index. |
-    | `keypoint_names` | list of `string` \| `None` | `null` |  | Human-readable name for each keypoint, ordered to match the keypoint columns. Its length must equal pose_n when set. Unset, a feature that needs names generates them (kp0, kp1, ...). |
+    | `keypoint_names` | list of `string` \| `None` | `null` |  | Human-readable name of each keypoint, listed by column number. Its length must equal pose_n when set. Unset, a feature that needs names generates them (kp0, kp1, ...). |
 
 ### `overlay`
 

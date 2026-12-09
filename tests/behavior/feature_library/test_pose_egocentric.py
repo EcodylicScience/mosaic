@@ -625,27 +625,28 @@ def test_by_default_every_keypoint_is_emitted() -> None:
     )
 
 
-def test_a_keypoint_index_is_its_position_across_a_gap() -> None:
-    """On ``poseX0, poseX2, poseX5``, index 1 reads ``poseX2`` and is ``ego_x1``."""
+def test_a_keypoint_index_is_its_column_number_across_a_gap() -> None:
+    """On ``poseX0, poseX2, poseX5``, index 2 reads ``poseX2`` and is ``ego_x2``."""
     table = _still(0.0, (0.0, 0.0, 0.0)).drop(
         columns=[f"pose{a}{k}" for a in "XYZ" for k in (1, 3, 4)]
     )
-    out = PoseEgocentric(params={"origin": [0], "heading": [1, 2]}).apply(table)
+    out = PoseEgocentric(params={"origin": [0], "heading": [2, 5]}).apply(table)
     ego = sorted(c for c in out.columns if c.startswith("ego_"))
-    assert ego == [f"ego_{a}{k}" for a in "xyz" for k in range(3)]
+    assert ego == [f"ego_{a}{k}" for a in "xyz" for k in (0, 2, 5)]
     # The nose, relative to the left hip.
-    np.testing.assert_allclose(_ego(out, 1)[0], SKELETON[2] - SKELETON[0], atol=1e-6)
+    np.testing.assert_allclose(_ego(out, 2)[0], SKELETON[2] - SKELETON[0], atol=1e-6)
+    with pytest.raises(ValueError, match=r"heading: keypoint 1 .*lacks poseX1"):
+        _ = PoseEgocentric(params={"origin": [0], "heading": [1, 2]}).apply(table)
 
 
-def test_a_table_of_named_keypoints_resolves_by_position() -> None:
+def test_a_table_of_named_keypoints_is_reached_by_no_index() -> None:
     named = _still(0.0, (0.0, 0.0, 0.0)).rename(
         columns={f"pose{a}{k}": f"pose{a}{NAMES[k]}" for a in "XYZ" for k in range(6)}
     )
-    out = PoseEgocentric(params=BASE_PARAMS).apply(named)
-    for k in range(len(SKELETON)):
-        np.testing.assert_allclose(
-            _ego(out, k), np.tile(SKELETON[k], (4, 1)), atol=1e-6
-        )
+    with pytest.raises(
+        ValueError, match=r"keypoint 0 .*named \['hip_l'.*no index reaches"
+    ):
+        _ = PoseEgocentric(params=BASE_PARAMS).apply(named)
 
 
 def test_names_and_indices_resolve_to_the_same_output() -> None:
@@ -868,7 +869,7 @@ def test_a_table_without_an_id_column_is_refused_by_name() -> None:
 @pytest.mark.parametrize(
     ("params", "message"),
     [
-        ({"origin": [0], "lateral": [0, 9]}, "outside the table's 6 keypoints"),
+        ({"origin": [0], "lateral": [0, 9]}, "lacks poseX9, poseY9, poseZ9"),
         (
             {"origin": [0], "lateral": [0, 1], "keypoint_names": NAMES[:5]},
             "has 5 names",
@@ -882,10 +883,10 @@ def test_a_bad_keypoint_reference_is_refused_against_the_table(
         _ = PoseEgocentric(params=params).apply(_still(0.0, (0.0, 0.0, 0.0)))
 
 
-def test_an_index_past_the_keypoints_a_table_carries_is_refused() -> None:
+def test_a_keypoint_the_table_lacks_is_refused_by_its_number() -> None:
     table = _still(0.0, (0.0, 0.0, 0.0)).drop(columns=["poseX2", "poseY2", "poseZ2"])
-    with pytest.raises(ValueError, match=r"outside the table's 5 keypoints"):
-        _ = PoseEgocentric(params={**BASE_PARAMS, "keypoints": [5]}).apply(table)
+    with pytest.raises(ValueError, match=r"keypoints: keypoint 2 .*lacks poseX2"):
+        _ = PoseEgocentric(params={**BASE_PARAMS, "keypoints": [2]}).apply(table)
 
 
 @pytest.mark.parametrize(

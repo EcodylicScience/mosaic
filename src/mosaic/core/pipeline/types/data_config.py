@@ -1,12 +1,13 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from typing import TYPE_CHECKING, Annotated, Final, Literal, Self
 
 from pydantic import model_validator
 
 from mosaic.core.keypoint_refs import resolve_keypoint_refs
 from mosaic.core.params import Declared, DeclaredModel
+from mosaic.core.pose_columns import resolve_keypoint_suffixes
 from mosaic.core.schema import ARENA_COLUMN
 from mosaic.core.strict_model import StrictModel
 
@@ -88,8 +89,8 @@ _POSE_N_DESCRIPTION = (
 )
 
 _POSE_INDICES_DESCRIPTION = (
-    "Zero-based keypoint indices to use, as positions into the full "
-    "keypoint set. Unset uses every keypoint counted by pose_n."
+    "The keypoints to use, each the number in its column name. Unset uses "
+    "the numbers 0 to pose_n - 1."
 )
 
 _X_PREFIX_DESCRIPTION = (
@@ -105,9 +106,9 @@ _CONFIDENCE_PREFIX_DESCRIPTION = (
 )
 
 _KEYPOINT_NAMES_DESCRIPTION = (
-    "Human-readable name for each keypoint, ordered to match the keypoint "
-    "columns. Its length must equal pose_n when set. Unset, a feature that "
-    "needs names generates them (kp0, kp1, ...)."
+    "Human-readable name of each keypoint, listed by column number. Its "
+    "length must equal pose_n when set. Unset, a feature that needs names "
+    "generates them (kp0, kp1, ...)."
 )
 
 
@@ -158,6 +159,34 @@ class PoseConfig(DeclaredModel):
             [f"{self.y_prefix}{index}" for index in indices],
         )
 
+    def table_keypoint_columns(
+        self, columns: Iterable[str], *, who: str
+    ) -> tuple[list[str], list[str]]:
+        """:meth:`keypoint_columns`, checked against a table's columns.
+
+        Args:
+            columns: The table's column names.
+            who: The caller and its parameter, for the message.
+
+        Returns:
+            The x and the y column of each selected keypoint, in index order.
+
+        Raises:
+            ValueError: When the table lacks a column of a selected keypoint.
+                The message names what is missing and the keypoints the table
+                carries.
+        """
+        suffixes = resolve_keypoint_suffixes(
+            self.selected_indices(),
+            columns,
+            who=who,
+            prefixes=(self.x_prefix, self.y_prefix),
+        )
+        return (
+            [f"{self.x_prefix}{suffix}" for suffix in suffixes],
+            [f"{self.y_prefix}{suffix}" for suffix in suffixes],
+        )
+
     def names(self, n: int) -> list[str]:
         """Name the keypoints: ``keypoint_names`` when set, else ``kp0`` to ``kp{n-1}``.
 
@@ -171,10 +200,11 @@ class PoseConfig(DeclaredModel):
     def resolve_keypoints(self, refs: Sequence[int | str], *, who: str) -> list[int]:
         """Resolve keypoint references to positions among the selected keypoints.
 
-        An integer is a keypoint index, as ``pose_indices`` lists them, and a
-        string is one of ``keypoint_names``. An index is checked against the
-        selection alone, because ``pose_indices`` may select keypoints at or past
-        ``pose_n``.
+        An integer is a keypoint index, the number in the column name as
+        ``pose_indices`` lists them, and a string is one of ``keypoint_names``,
+        which lists the keypoints by that same number. An index is checked
+        against the selection alone, because ``pose_indices`` may select
+        keypoints at or past ``pose_n``.
 
         Args:
             refs: The keypoint references, in the order wanted.

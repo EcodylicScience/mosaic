@@ -97,7 +97,7 @@ def test_a_table_without_keypoints_is_refused() -> None:
 def test_a_selected_keypoint_without_its_columns_is_refused() -> None:
     df = _rows(range(10))
 
-    with pytest.raises(ValueError, match=r"vame: .*poseX4"):
+    with pytest.raises(ValueError, match=r"vame pose_indices: keypoint 4 .*poseX4"):
         _ = build_sessions(df, _settings(pose=PoseConfig(pose_n=5)), "embed")
 
 

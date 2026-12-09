@@ -23,7 +23,8 @@ from mosaic.core.pipeline.parquet_reader import (
     read_distinct,
     read_footer,
 )
-from mosaic.core.pipeline.types import COLUMNS
+from mosaic.core.pipeline.types import COLUMNS, PoseConfig
+from mosaic.core.pose_columns import keypoint_suffixes, resolve_keypoint_pairs
 from mosaic.user_paths import user_path
 
 
@@ -404,22 +405,86 @@ def safe_crop_with_padding(
     return crop
 
 
-def compute_heading_angle(
-    neck_xy: Tuple[float, float], tail_xy: Tuple[float, float]
-) -> float:
-    """Compute heading angle from anatomical landmarks (neck -> tail direction).
+def keypoint_heading_angles(
+    df: pd.DataFrame,
+    pose: PoseConfig,
+    heading_points: tuple[int, int],
+    *,
+    who: str,
+) -> np.ndarray:
+    """The heading of each row, from the tail keypoint toward the neck.
 
     Args:
-        neck_xy: Neck/head position
-        tail_xy: Tail position
+        df: The tracks rows of one individual.
+        pose: The column prefixes of the keypoints.
+        heading_points: The ``(neck, tail)`` keypoint indices, each the number
+            in its column name.
+        who: The feature, for the message.
 
     Returns:
-        Heading angle in radians. 0 = facing right (+x), pi/2 = facing down (+y)
-        The heading points FROM tail TO neck (i.e., where the animal is facing).
+        The angle of each row in radians, 0 facing +x, and 0 where a
+        coordinate is not finite. A table with no keypoint columns at all has
+        no body axis, so every angle is 0 and the crop is unrotated.
+
+    Raises:
+        ValueError: When the table carries keypoint columns and no complete
+            pair for the neck or the tail.
     """
-    dx = neck_xy[0] - tail_xy[0]
-    dy = neck_xy[1] - tail_xy[1]
-    return float(np.arctan2(dy, dx))
+    angles = np.zeros(len(df), dtype=np.float64)
+    if not keypoint_suffixes(df.columns, pose.x_prefix):
+        return angles
+    (neck_x, neck_y), (tail_x, tail_y) = resolve_keypoint_pairs(
+        list(heading_points),
+        df.columns,
+        who=f"{who} heading_points",
+        x_prefix=pose.x_prefix,
+        y_prefix=pose.y_prefix,
+    )
+    nx = df[neck_x].to_numpy(dtype=np.float64)
+    ny = df[neck_y].to_numpy(dtype=np.float64)
+    tx = df[tail_x].to_numpy(dtype=np.float64)
+    ty = df[tail_y].to_numpy(dtype=np.float64)
+    valid = np.isfinite(nx) & np.isfinite(ny) & np.isfinite(tx) & np.isfinite(ty)
+    angles[valid] = np.arctan2(ny[valid] - ty[valid], nx[valid] - tx[valid])
+    return angles
+
+
+def keypoint_center(
+    df: pd.DataFrame, pose: PoseConfig, index: int, *, who: str
+) -> tuple[np.ndarray, np.ndarray]:
+    """The position of one keypoint on each row, as new arrays.
+
+    Args:
+        df: The tracks rows of one individual.
+        pose: The column prefixes of the keypoints.
+        index: The keypoint, the number in its column name.
+        who: The feature, for the message.
+
+    Returns:
+        The x and the y of the keypoint on each row.
+
+    Raises:
+        ValueError: When the table has no complete pair for the keypoint.
+    """
+    if not keypoint_suffixes(df.columns, pose.x_prefix):
+        msg = (
+            f"{who} center_mode={index} reads a keypoint and this table carries no "
+            f"{pose.x_prefix}* column. A centroid-only tracker reports no "
+            "keypoints, so name a centre it does report: center_mode='xy' reads "
+            "X/Y directly, and center_mode='default' falls back to it."
+        )
+        raise ValueError(msg)
+    [(x_column, y_column)] = resolve_keypoint_pairs(
+        [index],
+        df.columns,
+        who=f"{who} center_mode",
+        x_prefix=pose.x_prefix,
+        y_prefix=pose.y_prefix,
+    )
+    return (
+        df[x_column].to_numpy(dtype=np.float64).copy(),
+        df[y_column].to_numpy(dtype=np.float64).copy(),
+    )
 
 
 def infer_angle_degrees(angle_series: pd.Series) -> bool:

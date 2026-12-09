@@ -424,5 +424,5 @@ def test_a_keypoint_past_the_tables_keypoints_is_refused_at_apply() -> None:
         _individual([_walk(30, s) for s in (1, 2)], 0),
         _individual([_walk(30, s) for s in (3, 4)], 1),
     )
-    with pytest.raises(ValueError, match="outside the table's 2 keypoints"):
+    with pytest.raises(ValueError, match="lacks poseX2, poseY2"):
         _ = _apply(table, fps=FPS, heading=(0, 2))

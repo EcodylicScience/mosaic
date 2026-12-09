@@ -131,7 +131,9 @@ def test_a_name_without_names_refuses_at_construction() -> None:
 
 
 def test_an_index_past_the_table_refuses() -> None:
-    with pytest.raises(ValueError, match="nose|range|index|0..2"):
+    with pytest.raises(
+        ValueError, match="body-length: keypoint 7 .*lacks poseX7, poseY7"
+    ):
         BodyLength(params={"keypoints": [0, 7]}).apply(_fish({0: 4.0}))
 
 

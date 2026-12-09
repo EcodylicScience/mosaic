@@ -86,3 +86,15 @@ def test_a_name_without_declared_names_is_refused() -> None:
     """``kp0`` names a keypoint for a library, and is not a reference a recipe makes."""
     with pytest.raises(ValueError, match="not given keypoint names"):
         _ = PoseConfig(pose_n=3).resolve_keypoints(["kp0"], who="t")
+
+
+def test_the_columns_of_the_selected_keypoints_are_checked_against_a_table() -> None:
+    pose = PoseConfig(pose_n=7, pose_indices=[4, 0])
+    columns = [f"pose{axis}{k}" for k in (0, 2, 4) for axis in "XY"]
+
+    assert pose.table_keypoint_columns(columns, who="t") == (
+        ["poseX4", "poseX0"],
+        ["poseY4", "poseY0"],
+    )
+    with pytest.raises(ValueError, match=r"t: keypoint 3 .*lacks poseX3, poseY3"):
+        _ = PoseConfig(pose_indices=[0, 3]).table_keypoint_columns(columns, who="t")

@@ -51,16 +51,16 @@ from .types import (
 )
 
 _NECK_IDX_DESCRIPTION = (
-    "Index of the neck keypoint in the pose array. Paired with "
-    "tail_base_idx to compute heading. The direction runs from the "
+    "The keypoint index of the neck, the number in its column name. Paired "
+    "with tail_base_idx to compute heading. The direction runs from the "
     "tail-base to the neck, the direction the animal faces. It must "
     "name a selected keypoint, one listed in pose.pose_indices when that "
     "is set and one from 0 to pose.pose_n - 1 otherwise."
 )
 
 _TAIL_BASE_IDX_DESCRIPTION = (
-    "Index of the tail-base keypoint in the pose array. Paired with "
-    "neck_idx to compute heading. The direction runs from the "
+    "The keypoint index of the tail base, the number in its column name. "
+    "Paired with neck_idx to compute heading. The direction runs from the "
     "tail-base to the neck, the direction the animal faces. It must "
     "name a selected keypoint, one listed in pose.pose_indices when that "
     "is set and one from 0 to pose.pose_n - 1 otherwise."
@@ -207,8 +207,6 @@ class PairEgocentricFeatures:
 
     def apply(self, df: pd.DataFrame) -> pd.DataFrame:
         p = self.params
-        x_cols, y_cols = p.pose.keypoint_columns()
-        pose_cols = x_cols + y_cols
         [neck] = p.pose.resolve_keypoints(
             [p.neck_idx], who="[pair-egocentric] neck_idx"
         )
@@ -220,6 +218,10 @@ class PairEgocentricFeatures:
             [center] = p.pose.resolve_keypoints(
                 [p.center_mode], who="[pair-egocentric] center_mode"
             )
+        x_cols, y_cols = p.pose.table_keypoint_columns(
+            df.columns, who="[pair-egocentric] pose.pose_indices"
+        )
+        pose_cols = x_cols + y_cols
         order_col = resolve_order_col(df)
 
         required = [C.id_col, C.seq_col] + pose_cols

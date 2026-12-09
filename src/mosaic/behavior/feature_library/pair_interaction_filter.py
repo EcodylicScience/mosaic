@@ -50,6 +50,7 @@ from mosaic.core.pipeline.types import (
     resolve_order_col,
 )
 from mosaic.core.params import Declared, Params
+from mosaic.core.pose_columns import resolve_keypoint_pairs
 
 from .helpers import ensure_columns, with_frame_times
 from .registry import register_feature
@@ -198,9 +199,10 @@ _USE_PIXEL_COORDS_DESCRIPTION = (
 
 _POSE_HEAD_INDEX_DESCRIPTION = (
     "Pose keypoint index used as the position for the distance "
-    "calculation, together with use_pixel_coords: reads poseX<i> and "
-    "poseY<i>. Unset, x_pixels/y_pixels or X/Y is read instead. Refused "
-    "beside position_columns."
+    "calculation, together with use_pixel_coords. The index is the number in "
+    "the keypoint's column name: i reads poseX<i> and poseY<i>, and a table "
+    "without that pair refuses. Unset, x_pixels/y_pixels or X/Y is read "
+    "instead. Refused beside position_columns."
 )
 
 _POSITION_COLUMNS_DESCRIPTION = (
@@ -430,9 +432,13 @@ class PairInteractionFilter:
         if p.position_columns is not None:
             x_col, y_col = p.position_columns
         elif p.use_pixel_coords and p.pose_head_index is not None:
-            x_col = f"{POSE_X.prefix}{p.pose_head_index}"
-            y_col = f"{POSE_Y.prefix}{p.pose_head_index}"
-            ensure_columns(df, [x_col, y_col])
+            [(x_col, y_col)] = resolve_keypoint_pairs(
+                [p.pose_head_index],
+                df.columns,
+                who=f"{self.name} pose_head_index",
+                x_prefix=POSE_X.prefix,
+                y_prefix=POSE_Y.prefix,
+            )
         elif p.use_pixel_coords:
             # Pixel columns where the table has them, X/Y where it does not.
             x_col = "x_pixels" if "x_pixels" in df.columns else C.x_col

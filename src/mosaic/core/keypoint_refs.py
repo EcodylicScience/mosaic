@@ -29,7 +29,12 @@ def resolve_keypoint_refs(
     A parameter naming keypoints accepts either form. A recipe can say
     ``"left_wrist"`` where a name list is given and ``9`` where none is. Both
     forms are checked against the table's keypoint count, and an out-of-range
-    index raises as an unknown name does.
+    index raises as an unknown name does. That suits a keypoint set read in index
+    order, such as an annotation's. A tracks table names its keypoints by the
+    number in their column names, which a count does not check, and resolves a
+    reference through
+    :func:`~mosaic.core.pose_columns.resolve_keypoint_suffixes`, which calls this
+    for a name.
 
     Args:
         refs: Keypoint indices or names, in the order wanted.
@@ -90,7 +95,7 @@ def check_keypoint_refs(
     if negative:
         raise ValueError(
             f"{who}: keypoint indices {negative} are negative; a keypoint "
-            "is referred to by its position from 0, or by name."
+            "is referred to by its number from 0, or by name."
         )
     if names is not None:
         _ = resolve_keypoint_refs(refs, names, len(names), who=who)

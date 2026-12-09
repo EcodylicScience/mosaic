@@ -43,7 +43,6 @@ from mosaic.core.keypoint_refs import (
     check_keypoint_refs,
     check_keypoints_distinct,
     keypoint_index,
-    resolve_keypoint_refs,
 )
 
 from .derivatives import (
@@ -74,8 +73,8 @@ _NAME = "keypoint-kinematics"
 _KEYPOINTS_DESCRIPTION = (
     "The keypoints to report speed and acceleration for, by index or by name. "
     "With heading set, they also get the four own-frame columns. "
-    "An index is a keypoint's position in the table's keypoint order, which is "
-    "its column number when the keypoints are numbered from 0 without a gap. "
+    "An index is the number in the keypoint's column name, so 3 is poseX3 and "
+    "poseY3, and a table without that keypoint refuses. "
     "Unset, every keypoint the table carries. An empty list reports none, for a "
     "run that wants only distances."
 )
@@ -167,8 +166,8 @@ class KeypointKinematics:
 
     For each requested pair, ``dist__{a}__{b}``, the Euclidean distance
     between two keypoints on that row. ``{kp}`` is the keypoint's name when
-    ``keypoint_names`` is given, else ``kp{k}`` with ``k`` its position in the
-    table's keypoint order. Every measure is ``float32``.
+    ``keypoint_names`` is given, else ``kp{k}`` with ``k`` the number in
+    its column name. Every measure is ``float32``.
 
     **2D or 3D, decided by the table.** A table carrying ``Z`` or ``poseZ*``
     columns is measured on its keypoint triplets, and one carrying neither on its
@@ -195,7 +194,7 @@ class KeypointKinematics:
 
     category = "per-frame"
     name = _NAME
-    version = "0.2"
+    version = "0.3"
     parallelizable = True
     scope_dependent = False
     relates: RelatesLevel = "none"
@@ -391,9 +390,7 @@ class KeypointKinematics:
         n_keypoints = len(keypoints.columns)
 
         def resolve(refs: list[int | str], what: str) -> list[int]:
-            return resolve_keypoint_refs(
-                refs, p.keypoint_names, n_keypoints, who=f"{self.name} {what}"
-            )
+            return keypoints.positions(refs, f"{self.name} {what}")
 
         # Repeats and self-pairs were refused at construction; what is left to
         # check against the table is that every index is one it carries.

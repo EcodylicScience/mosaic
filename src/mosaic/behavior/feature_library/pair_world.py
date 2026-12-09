@@ -39,7 +39,6 @@ from mosaic.core.individuals import id_arenas, individual_pairs, refuse_repeated
 from mosaic.core.keypoint_refs import (
     check_heading_pair,
     check_keypoint_refs,
-    resolve_keypoint_refs,
 )
 from mosaic.core.params import Declared, Params
 from mosaic.core.pipeline.column_contract import (
@@ -128,9 +127,10 @@ _POSITION_DESCRIPTION = (
 )
 
 _KEYPOINT_NAMES_DESCRIPTION = (
-    "A name for each keypoint, in the table's keypoint order, so that front, rear "
-    "and position may name keypoints rather than number them. Its length must "
-    "equal the table's keypoint count."
+    "A name for each keypoint, listed by the number in the keypoint's column "
+    "name, so that front, rear and position may name keypoints rather than "
+    "number them. Its length is one past the highest keypoint number the table "
+    "carries."
 )
 
 
@@ -300,7 +300,7 @@ class PairWorld:
     category = "per-frame"
     name = _NAME
     # 0.3 writes the measurements as float64 where 0.2 rounded them to float32.
-    version = "0.3"
+    version = "0.4"
     parallelizable = True
     scope_dependent = False
     relates: RelatesLevel = "arena-aware"
@@ -429,12 +429,9 @@ class PairWorld:
                 "frame about world up, which a planar table does not have; it runs "
                 "on a world-frame table (mosaic_world_v1)."
             )
-        n_keypoints = len(keypoints.columns)
 
         def column(param: str, ref: KeypointRef) -> tuple[str, ...]:
-            [index] = resolve_keypoint_refs(
-                [ref], p.keypoint_names, n_keypoints, who=f"{self.name} {param}"
-            )
+            [index] = keypoints.positions([ref], f"{self.name} {param}")
             return keypoints.columns[index]
 
         return _Plan(

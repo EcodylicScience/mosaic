@@ -598,8 +598,8 @@ def test_names_and_indices_resolve_to_the_same_output() -> None:
 @pytest.mark.parametrize(
     ("params", "message"),
     [
-        ({"front": 5, "rear": 1}, r"pair-world front.*outside the table's 3 keypoints"),
-        ({**PARAMS, "position": 3}, r"pair-world position.*outside the table's 3"),
+        ({"front": 5, "rear": 1}, r"pair-world front: keypoint 5 .*lacks poseX5"),
+        ({**PARAMS, "position": 3}, r"pair-world position: keypoint 3 .*lacks poseX3"),
         ({**PARAMS, "keypoint_names": ["a", "b"]}, r"pair-world.*has 2 names"),
     ],
 )

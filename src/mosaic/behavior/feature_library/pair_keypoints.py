@@ -29,7 +29,6 @@ from mosaic.core.keypoint_refs import (
     check_keypoint_refs,
     check_keypoints_distinct,
     keypoint_index,
-    resolve_keypoint_refs,
 )
 from mosaic.core.params import Declared, Params
 from mosaic.core.pipeline.column_contract import (
@@ -84,8 +83,8 @@ _PARTNER_PREFIXES = ("partner_x", "partner_y", "partner_vx", "partner_vy")
 
 _KEYPOINTS_DESCRIPTION = (
     "The partner keypoints to place in the focal's body frame, by index or by "
-    "name. An index is a keypoint's position in the table's keypoint order, which "
-    "is its column number when the keypoints are numbered from 0 without a gap. "
+    "name. An index is the number in the keypoint's column name, so 3 is poseX3 "
+    "and poseY3, and a table without that keypoint refuses. "
     "Unset, every keypoint the table carries. An empty list places none, for a run "
     "that wants only inter_distances."
 )
@@ -168,7 +167,7 @@ class PairKeypoints:
     For each requested ``(a, b)``, ``inter_dist__{a}__{b}``, the distance from
     the focal's keypoint ``a`` to the partner's keypoint ``b``. ``{kp}`` is the
     keypoint's name when ``keypoint_names`` is given, else ``kp{k}`` with ``k``
-    its position in the table's keypoint order. Every measure is ``float32``.
+    the number in its column name. Every measure is ``float32``.
 
     **Body frame.** The focal's heading points from its tail base to its neck on
     the row's unsmoothed positions, and its body center is their midpoint.
@@ -191,7 +190,7 @@ class PairKeypoints:
 
     category = "per-frame"
     name = _NAME
-    version = "0.3"
+    version = "0.4"
     parallelizable = True
     scope_dependent = False
     relates: RelatesLevel = "arena-aware"
@@ -408,9 +407,7 @@ class PairKeypoints:
         n_keypoints = len(keypoints.columns)
 
         def resolve(refs: list[int | str], what: str) -> list[int]:
-            return resolve_keypoint_refs(
-                refs, p.keypoint_names, n_keypoints, who=f"{self.name} {what}"
-            )
+            return keypoints.positions(refs, f"{self.name} {what}")
 
         selected = (
             list(range(n_keypoints))
