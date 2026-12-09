@@ -262,7 +262,7 @@ def run_tracker(
         # or one that the tool was not handed, the tool did not run and did not
         # write output to adopt. The message then says that instead.
         if attempted and lost == attempted:
-            unreadable = unreadable_variant_refusal(
+            refusal = unreadable_variant_refusal(
                 ds,
                 kind,
                 work_items.media,
@@ -275,10 +275,22 @@ def run_tracker(
                 },
             )
             never_handed = {failure.key for failure in work_items.failures}
-            if not unreadable and lost <= never_handed:
-                unreadable = never_handed_refusal(kind, minted.run_id, lost)
+            if not refusal and lost <= never_handed:
+                refusal = never_handed_refusal(kind, minted.run_id, lost)
+            if republish and not refusal:
+                refusal = (
+                    f"[{kind}] republish of run_id={minted.run_id} lost every "
+                    f"one of {len(attempted)} attempted entries: "
+                    f"{', '.join(sorted(lost))}. No entry held finished output "
+                    f"under this run id, so nothing was republished and no tool "
+                    f"output is kept to adopt. Either the --set values or the "
+                    f"media differ from the tracked run, or the working "
+                    f"directories were swept, and a run without --republish "
+                    f"tracks them again. The per-entry errors are in this "
+                    f"attempt's run-log."
+                )
             raise AllEntriesFailed(
-                unreadable
+                refusal
                 or f"[{kind}] every one of {len(attempted)} attempted entries failed "
                 f"to publish, so run_id={minted.run_id} produced no tracks: "
                 f"{', '.join(sorted(lost))}. The tool output is kept under "

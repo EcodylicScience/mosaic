@@ -618,7 +618,7 @@ def test_a_republish_over_a_swept_entry_refuses_and_leaves_nothing(
     finished.forbid_the_tool()
     _ = capsys.readouterr()
 
-    with pytest.raises(AllEntriesFailed):
+    with pytest.raises(AllEntriesFailed) as refused:
         _ = run_op(
             finished.ds,
             kind,
@@ -626,6 +626,13 @@ def test_a_republish_over_a_swept_entry_refuses_and_leaves_nothing(
             republish=True,
             execution_id="exec-swept",
         )
+
+    # The run-level message must not promise the adoption that a republish
+    # cannot get, because a republish keeps no tool output.
+    message = str(refused.value)
+    assert "No entry held finished output" in message
+    assert "without --republish" in message
+    assert "will adopt it" not in message
 
     assert not finished.entry_dir.exists(), "an empty claim directory was left"
     (error,) = _entry_errors(finished, "exec-swept")
