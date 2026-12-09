@@ -9,6 +9,7 @@ fails when the stored answer is not the one the recipe produces.
 from __future__ import annotations
 
 import json
+import shutil
 from collections.abc import Callable
 from pathlib import Path
 
@@ -50,11 +51,37 @@ VARIANT = "convert-trex.0.2-1111111111"
 ENTRIES = {"train": {"a": {"s1": 90, "s2": 90, "s3": 90}}}
 
 
-@pytest.fixture
-def study(tmp_path: Path) -> Dataset:
-    """A dataset the recipe has run over, as a reader opens it."""
-    ds, _ = scored_study(tmp_path / "study")
+@pytest.fixture(scope="module")
+def built_study(tmp_path_factory: pytest.TempPathFactory) -> Dataset:
+    """The dataset the recipe has run over, built once and never handed to a test."""
+    ds, _ = scored_study(tmp_path_factory.mktemp("built-study") / "study")
     return ds
+
+
+@pytest.fixture
+def study(built_study: Dataset, tmp_path: Path) -> Dataset:
+    """A copy of the built dataset in the test's own directory, as a reader opens it.
+
+    Each test changes its copy, so no test sees what another stored or deleted.
+    """
+    destination = tmp_path / "study"
+    _ = shutil.copytree(built_study.base_dir, destination)
+    return open_dataset(
+        destination / built_study.manifest_path.name, ensure_roots=False
+    )
+
+
+def test_a_test_gets_its_own_copy_of_the_built_dataset(
+    built_study: Dataset, study: Dataset, tmp_path: Path
+) -> None:
+    stored = _root(study, "score") / "metrics.json"
+    original = stored.read_bytes()
+
+    stored.write_text("{}")
+
+    assert study.base_dir == tmp_path / "study"
+    assert (_root(built_study, "score") / "metrics.json").read_bytes() == original
+    assert verify_plan(built_study, _plan(built_study)).ok
 
 
 def _plan(ds: Dataset) -> Plan:
