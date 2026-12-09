@@ -16,7 +16,9 @@ import numpy.typing as npt
 import pandas as pd
 import pytest
 
-from mosaic.behavior.feature_library.helpers import train_labeled_rows_of_templates
+from mosaic.behavior.feature_library.helpers import (
+    train_entries_and_labeled_rows_of_templates,
+)
 from mosaic.behavior.feature_library.sequence_series import (
     collect_runs,
     labeled_rows_preflight,
@@ -451,12 +453,15 @@ def test_the_labeled_rows_of_a_templates_run_are_those_of_its_train_entries(
     )
     provenance.to_parquet(root / "template_provenance.parquet")
 
-    found = train_labeled_rows_of_templates(root / "templates.parquet")
+    found = train_entries_and_labeled_rows_of_templates(root / "templates.parquet")
 
-    assert found == {A: 30, ("train", "d"): 5}
+    assert found == (
+        [A, B, ("train", "d")],
+        {A: 30, ("train", "d"): 5},
+    )
 
 
-def test_a_provenance_that_does_not_count_the_labeled_rows_gives_none(
+def test_a_provenance_that_does_not_count_the_labeled_rows_gives_their_entries_alone(
     tmp_path: Path,
 ) -> None:
     root = tmp_path / TEMPLATES_STORAGE / "t-1"
@@ -473,7 +478,10 @@ def test_a_provenance_that_does_not_count_the_labeled_rows_gives_none(
         }
     ).to_parquet(root / "template_provenance.parquet")
 
-    assert train_labeled_rows_of_templates(root / "templates.parquet") is None
+    assert train_entries_and_labeled_rows_of_templates(root / "templates.parquet") == (
+        [A],
+        None,
+    )
     assert labeled_rows_preflight("series-test", None, target_row_bytes=8) is None
 
 

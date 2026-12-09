@@ -156,18 +156,19 @@ def assert_preflight_precedes_the_runs(
     target_row_bytes: int,
     per_frame: int = 0,
 ) -> None:
-    """Assert that a fit refuses on its templates' labeled frames before it keeps a run.
+    """Assert that a fit refuses on its templates' labeled rows before it keeps a run.
 
-    *fit* runs on a templates run whose provenance records the labeled frames of
-    each train entry. The memory offered is chosen around ``planned_fit_bytes`` of
-    *n_frames*. Below it the fit must raise before it builds one ``TrainingRun``,
-    and above it, and above what the runs it keeps need, the fit runs.
+    *fit* runs on a templates run whose provenance records the labeled rows
+    (``labeled_rows``) of each train entry. The memory offered is chosen around
+    ``planned_fit_bytes`` of *n_frames*. Below it the fit must raise before it builds
+    one ``TrainingRun``, and above it, and above what the runs it keeps need, the fit
+    runs.
 
     Args:
         monkeypatch: The test's.
         fit: Fits a fresh classifier. Takes a number that makes its run directory
             unique.
-        n_frames: The frames the provenance counts: its labeled frames summed over
+        n_frames: The frames the provenance counts: its ``labeled_rows`` summed over
             the train entries.
         target_row_bytes: The bytes of one frame's targets.
         per_frame: Bytes per frame the fit keeps besides the matrix and the targets.

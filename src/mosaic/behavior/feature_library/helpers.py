@@ -79,8 +79,8 @@ __all__ = [
     "series_columns",
     "smooth_1d",
     "sort_nan_last",
+    "train_entries_and_labeled_rows_of_templates",
     "train_labeled_frames_of_templates",
-    "train_labeled_rows_of_templates",
     "unwrap_diff",
     "with_frame_times",
     "with_source_time",
@@ -588,6 +588,37 @@ def refuse_unlabeled_templates(templates: pd.DataFrame, feature: str) -> None:
         raise ValueError(msg)
 
 
+def _provenance_rows(
+    templates_path: Path,
+    split: Literal["train", "test"],
+    required: tuple[str, ...] = (),
+) -> pd.DataFrame | None:
+    """Return the rows of one split of the provenance beside *templates_path*.
+
+    Args:
+        templates_path: The ``templates.parquet`` of an ``extract-labeled-templates`` run.
+        split: The split whose rows to return.
+        required: Columns the provenance must have.
+
+    Returns:
+        The rows the run assigned to *split*, or ``None`` when the run left no
+        ``template_provenance.parquet`` beside the templates or the file lacks one of
+        *required*.
+    """
+    path = templates_path.parent / "template_provenance.parquet"
+    if not path.exists():
+        return None
+    provenance = pd.read_parquet(path)
+    if not set(required) <= set(provenance.columns):
+        return None
+    return provenance[provenance["split"] == split]
+
+
+def _entries_of(rows: pd.DataFrame) -> list[tuple[str, str]]:
+    """Return the ``(group, sequence)`` of each provenance row."""
+    return [(str(g), str(s)) for g, s in zip(rows["group"], rows["sequence"])]
+
+
 def entries_of_templates(
     templates_path: Path, split: Literal["train", "test"]
 ) -> list[tuple[str, str]] | None:
@@ -605,12 +636,8 @@ def entries_of_templates(
         ``None`` when the run left no ``template_provenance.parquet`` beside the
         templates.
     """
-    path = templates_path.parent / "template_provenance.parquet"
-    if not path.exists():
-        return None
-    provenance = pd.read_parquet(path)
-    rows = provenance[provenance["split"] == split]
-    return [(str(g), str(s)) for g, s in zip(rows["group"], rows["sequence"])]
+    rows = _provenance_rows(templates_path, split)
+    return None if rows is None else _entries_of(rows)
 
 
 def train_labeled_frames_of_templates(
@@ -631,54 +658,53 @@ def train_labeled_frames_of_templates(
         beside the templates, or a provenance from before ``extract-labeled-templates``
         0.7, which does not record them.
     """
-    path = templates_path.parent / "template_provenance.parquet"
-    if not path.exists():
+    rows = _provenance_rows(
+        templates_path, "train", required=("labeled_start", "labeled_stop")
+    )
+    if rows is None:
         return None
-    provenance = pd.read_parquet(path)
-    if not {"labeled_start", "labeled_stop"} <= set(provenance.columns):
-        return None
-    train = provenance[
-        (provenance["split"] == "train") & provenance["labeled_start"].notna()
-    ]
+    rows = rows[rows["labeled_start"].notna()]
     return {
         (str(g), str(s)): (int(first), int(stop))
         for g, s, first, stop in zip(
-            train["group"],
-            train["sequence"],
-            train["labeled_start"],
-            train["labeled_stop"],
+            rows["group"],
+            rows["sequence"],
+            rows["labeled_start"],
+            rows["labeled_stop"],
             strict=True,
         )
     }
 
 
-def train_labeled_rows_of_templates(
+def train_entries_and_labeled_rows_of_templates(
     templates_path: Path,
-) -> dict[tuple[str, str], int] | None:
-    """Return the labeled rows of each train entry of the run that wrote *templates_path*.
+) -> tuple[list[tuple[str, str]], dict[tuple[str, str], int] | None] | None:
+    """Return the train entries of the run that wrote *templates_path*, and their labeled rows.
+
+    One read of the provenance gives both, for a fit that deals the entries and checks
+    its memory on the rows they label.
 
     Args:
         templates_path: The ``templates.parquet`` of an ``extract-labeled-templates`` run.
 
     Returns:
-        The rows of each train entry that its labels cover, counted over every series
-        of the entry. An entry with no label has none. ``None`` when the run left no
-        provenance beside the templates, or a provenance from before
+        ``None`` when the run left no provenance beside the templates. Otherwise the
+        ``(group, sequence)`` of each train entry, and the rows of each that its labels
+        cover, counted over every series of the entry (an entry with no label has
+        none). The second is ``None`` for a provenance from before
         ``extract-labeled-templates`` 0.8, which does not count them.
     """
-    path = templates_path.parent / "template_provenance.parquet"
-    if not path.exists():
+    rows = _provenance_rows(templates_path, "train")
+    if rows is None:
         return None
-    provenance = pd.read_parquet(path)
-    if "labeled_rows" not in provenance.columns:
-        return None
-    train = provenance[
-        (provenance["split"] == "train") & (provenance["labeled_rows"] > 0)
-    ]
-    return {
-        (str(g), str(s)): int(rows)
-        for g, s, rows in zip(
-            train["group"], train["sequence"], train["labeled_rows"], strict=True
+    entries = _entries_of(rows)
+    if "labeled_rows" not in rows.columns:
+        return entries, None
+    labeled = rows[rows["labeled_rows"] > 0]
+    return entries, {
+        (str(g), str(s)): int(count)
+        for g, s, count in zip(
+            labeled["group"], labeled["sequence"], labeled["labeled_rows"], strict=True
         )
     }
 

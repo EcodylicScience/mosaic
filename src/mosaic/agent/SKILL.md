@@ -1361,7 +1361,10 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
   shorter than the `temporal_reach` the steps above declare, and cautions on a step that
   declares none while the gap is 0 or short of what is known. `xgboost` needs templates
   from `extract-labeled-templates` 0.7, which moves the run id of every classifier built
-  on them.
+  on them. Version 0.8 adds the `labeled_rows` column to the provenance, which
+  `sequence-classifier` and `multi-head-classifier` check against the memory before they
+  collect runs, and moves the run id of every templates run and of each classifier built
+  on one again.
 - Choose a decision threshold on the out-of-fold probabilities, never on the test groups:
   `tune-threshold` over a classifier fitted with `cv_folds`, then a one-member
   `probability-ensemble` over the same classifier with `decision_threshold: {"step":

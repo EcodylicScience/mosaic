@@ -155,7 +155,7 @@ from .helpers import (
     ensure_columns,
     refuse_repeated_series_rows,
     entries_of_templates,
-    train_labeled_rows_of_templates,
+    train_entries_and_labeled_rows_of_templates,
     write_bundle,
 )
 from .registry import register_feature
@@ -845,18 +845,18 @@ class SequenceClassifier(FitReporting):
             return True
 
         if self.params.templates is not None and "templates" in artifact_paths:
-            entries = entries_of_templates(artifact_paths["templates"], "train")
-            if entries is None:
+            provenance = train_entries_and_labeled_rows_of_templates(
+                artifact_paths["templates"]
+            )
+            if provenance is None:
                 msg = (
                     f"[{self.name}] the templates run left no "
                     "template_provenance.parquet beside its templates, so the "
                     "entries it held out are unknown. Rerun extract-labeled-templates"
                 )
                 raise ValueError(msg)
+            entries, self._labeled_rows = provenance
             self._train_entries = entries
-            self._labeled_rows = train_labeled_rows_of_templates(
-                artifact_paths["templates"]
-            )
             self.fitted_entries = tuple(sorted(entries))
             self._label_files = dependency_lookups.get("labels", {})
             if self.params.init_from is not None:

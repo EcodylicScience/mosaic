@@ -150,7 +150,7 @@ What lives where:
 - ``fit_memory`` -- what a sequence classifier's fit has built when it starts to
   train, with the estimate for it, and checks that its preflight refuses where the
   estimate does not fit, before the fit keeps a run when the provenance counts the
-  labeled frames.
+  labeled rows (``labeled_rows``).
 - ``multi_head`` -- four entries of two categories with two mice each, their pair
   rows and individual rows, and their ``multi_label_v1`` labels, for the tests of the
   multi-head classifier.
