@@ -346,8 +346,15 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   `run_feature` without `overwrite`, which recomputes them under the same run id. A step
   below it shows drift once it recomputes, when it is planned again at its
   start. `has_complete_run` asks only whether a complete run exists, which `verify_plan`
-  and `score_heldout` read. An op, bound or pinned step is served
-  (`test_pipeline_run.py`).
+  and `score_heldout` read. A bound or pinned step is served (`test_pipeline_run.py`).
+- An op that sets `compares_written_tables` (`resample-tracks`, `assign-arenas`,
+  `assign-identities`) names, in `Op.stale_entries`, the tables of its variant whose
+  source tables changed under a row that recorded the same composition. `_op_currency`
+  asks it of a complete step and reads the step `complete-but-drifted` with those entries
+  as drift work (`PlannedStep.currency_checked`), so a recipe runs the op, and the op's
+  own reuse check writes those tables again. The op's reuse check and this hook share
+  `chained_tracks.stale_tables`. Any other op step is served whatever drift it reads
+  (`test_assign_identities_op.py`, `test_assign_arenas.py`, `test_resample_tracks.py`).
 - An entry that fails its feature's own `check_output` keeps a complete step from the
   cache. `graph/output_check.py` holds the rule: `step_failing_entries` names the
   covered entries that fail (an op, bound or pinned step, and a feature with no

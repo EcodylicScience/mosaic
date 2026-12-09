@@ -88,6 +88,7 @@ from mosaic.tracking.ops.chained_tracks import (
     folded_composition,
     incomplete_variant_message,
     refuse_incomplete_variant,
+    stale_tables,
     written_tables,
 )
 
@@ -550,6 +551,72 @@ def _relabel_entry(
     return relabeled
 
 
+@dataclass(frozen=True, slots=True)
+class _Reading:
+    """What a run reads of its source variant.
+
+    Attributes:
+        scoped: The source entries inside the run's scope.
+        sources: Every source entry the run reads, the references' included.
+        referenced: The entries the references name, sorted.
+        references_digest: What the prototypes are built from.
+    """
+
+    scoped: list[_SourceEntry]
+    sources: dict[Entry, _SourceEntry]
+    referenced: list[Entry]
+    references_digest: str
+
+
+def _read_sources(
+    ds: Dataset, params: AssignIdentitiesParams, scope: ResolvedScope
+) -> _Reading:
+    """Read the source rows a run relabels, and what its references are built from.
+
+    Raises:
+        AssignIdentitiesNotFound: The source has no row in the scope, or a
+            reference names an entry or a table that is absent.
+        AssignIdentitiesConflict: An entry records no appearance table, or the
+            tables differ in dimension.
+    """
+    source = params.source_tracks_run_id
+    variant_rows = select_variant_rows(tracks_rows(ds), source)
+    rows = rows_in_scope(variant_rows, scope.op_entries)
+    if rows.empty:
+        msg = (
+            f"{ASSIGN_IDENTITIES_KIND}: the tracks variant {source} has no row in "
+            "this scope. 'mosaic inventory' lists the tracks variants of each "
+            "entry."
+        )
+        raise AssignIdentitiesNotFound(msg)
+    by_entry = {
+        (text_cell(row.get("group")), text_cell(row.get("sequence"))): row
+        for _, row in variant_rows.iterrows()
+    }
+    scoped = [_source_entry(ds, row, source) for _, row in rows.iterrows()]
+    referenced = sorted({ref.entry.entry for ref in params.references})
+    absent = [entry for entry in referenced if entry not in by_entry]
+    if absent:
+        msg = (
+            f"{ASSIGN_IDENTITIES_KIND}: the references name {absent}, which have no "
+            f"row of {source}"
+        )
+        raise AssignIdentitiesNotFound(msg)
+    sources = {each.entry: each for each in scoped}
+    for entry in referenced:
+        if entry not in sources:
+            sources[entry] = _source_entry(ds, by_entry[entry], source)
+    _one_dimension([sources[entry] for entry in sorted(sources)], source)
+    # Before the tables are read, so a table replaced in between is recomputed by
+    # the next run.
+    return _Reading(
+        scoped=scoped,
+        sources=sources,
+        referenced=referenced,
+        references_digest=_references_digest([sources[entry] for entry in referenced]),
+    )
+
+
 def assign_identities_identity(params: AssignIdentitiesParams) -> OpIdentity:
     """Name a run and its tracks variant by *params* and the source they name."""
     upstream = params.source_tracks_run_id
@@ -579,6 +646,7 @@ class AssignIdentitiesOp(Op[AssignIdentitiesParams]):
     writes_tracks = True
     scope_takes = "any"
     scope_dependent = False
+    compares_written_tables = True
     Params = AssignIdentitiesParams
 
     def plan_identity(
@@ -592,6 +660,30 @@ class AssignIdentitiesOp(Op[AssignIdentitiesParams]):
         """Name the run and its variant without reading the dataset."""
         _ = (ds, scope, require_data)
         return assign_identities_identity(params)
+
+    def stale_entries(
+        self,
+        ds: Dataset,
+        params: AssignIdentitiesParams,
+        scope: ResolvedScope,
+        variant: str,
+    ) -> frozenset[Entry]:
+        """Name the written tables whose source tables or references moved.
+
+        A source that cannot be read leaves the variant served as it is: the
+        tables were written from it, and a run could not write them again.
+        """
+        try:
+            reading = _read_sources(ds, params, scope)
+        except (AssignIdentitiesNotFound, AssignIdentitiesConflict, OSError):
+            return frozenset()
+        built: dict[Entry, WrittenTable] = {}
+        for each in reading.scoped:
+            try:
+                built[each.entry] = _built_from(each, reading.references_digest)
+            except OSError:
+                continue
+        return stale_tables(ds, variant, built)
 
     def run(
         self,
@@ -621,44 +713,14 @@ class AssignIdentitiesOp(Op[AssignIdentitiesParams]):
         identity = self.plan_identity(ds, params, scope)
         ctx.set_run_id(identity.run_id)
         source = params.source_tracks_run_id
-        variant_rows = select_variant_rows(tracks_rows(ds), source)
-        rows = rows_in_scope(variant_rows, scope.op_entries)
         ctx.tracks_variant([source])
         written = 0
         reused = 0
         failed: list[str] = []
         try:
-            if rows.empty:
-                msg = (
-                    f"{self.kind}: the tracks variant {source} has no row in this "
-                    "scope. 'mosaic inventory' lists the tracks variants of each "
-                    "entry."
-                )
-                raise AssignIdentitiesNotFound(msg)
-            by_entry = {
-                (text_cell(row.get("group")), text_cell(row.get("sequence"))): row
-                for _, row in variant_rows.iterrows()
-            }
-            scoped = [_source_entry(ds, row, source) for _, row in rows.iterrows()]
-            referenced = sorted({ref.entry.entry for ref in params.references})
-            absent = [entry for entry in referenced if entry not in by_entry]
-            if absent:
-                msg = (
-                    f"{self.kind}: the references name {absent}, which have no row "
-                    f"of {source}"
-                )
-                raise AssignIdentitiesNotFound(msg)
-            sources = {each.entry: each for each in scoped}
-            for entry in referenced:
-                if entry not in sources:
-                    sources[entry] = _source_entry(ds, by_entry[entry], source)
-            _one_dimension([sources[entry] for entry in sorted(sources)], source)
-            # Before the tables are read, so a table replaced in between is
-            # recomputed by the next run.
-            references_digest = _references_digest(
-                [sources[entry] for entry in referenced]
-            )
-            found = _reference_prototypes(params.references, sources)
+            reading = _read_sources(ds, params, scope)
+            scoped = reading.scoped
+            found = _reference_prototypes(params.references, reading.sources)
 
             ctx.set_total(len(scoped))
             tracks_root = ds.get_root("tracks")
@@ -674,7 +736,7 @@ class AssignIdentitiesOp(Op[AssignIdentitiesParams]):
                 key = make_entry_key(group, sequence)
                 out_path = variant_root / f"{key}.parquet"
                 try:
-                    built_from = _built_from(each, references_digest)
+                    built_from = _built_from(each, reading.references_digest)
                     if (
                         out_path.exists()
                         and not overwrite
@@ -700,15 +762,17 @@ class AssignIdentitiesOp(Op[AssignIdentitiesParams]):
         finally:
             ctx.entries_written(written)
 
-        if reused == len(rows):
+        if reused == len(scoped):
             ctx.cache_hit()
-        if failed and len(failed) == len(rows):
+        if failed and len(failed) == len(scoped):
             raise AllEntriesFailed(
                 incomplete_variant_message(
-                    self.kind, identity.tracks_variant, failed, len(rows)
+                    self.kind, identity.tracks_variant, failed, len(scoped)
                 )
             )
-        refuse_incomplete_variant(self.kind, identity.tracks_variant, failed, len(rows))
+        refuse_incomplete_variant(
+            self.kind, identity.tracks_variant, failed, len(scoped)
+        )
         return identity.run_id
 
     def _write_entry(

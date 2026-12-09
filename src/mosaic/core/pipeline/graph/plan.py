@@ -351,21 +351,26 @@ def _drift_work(
     status: StepStatus,
     drift: tuple[Entry, ...],
     target: frozenset[Entry],
+    *,
+    currency_checked: bool = False,
 ) -> tuple[Entry, ...]:
     """The drifted entries a step recomputes: a feature step's, inside its target.
 
     Args:
-        kind: The step's kind. An op step reading drift is still served.
+        kind: The step's kind. An op step reading drift is still served, unless
+            its op compares what it wrote with its sources.
         status: The step's status. Only ``complete-but-drifted`` has drift work,
             so a bound step and a pinned step, whose views read ``bound`` and
             ``complete``, have none.
         drift: The entries of the step's run whose sources moved.
         target: The entries the step is planned over.
+        currency_checked: Whether the step is an op that names its stale tables
+            (:attr:`~mosaic.core.pipeline.ops.Op.compares_written_tables`).
 
     Returns:
         The entries, sorted.
     """
-    if kind != "feature" or status != "complete-but-drifted":
+    if status != "complete-but-drifted" or (kind != "feature" and not currency_checked):
         return ()
     return tuple(sorted(set(drift) & target))
 
@@ -404,6 +409,9 @@ class PlannedStep:
             what a single-artifact kind -- a trained model, a media derivative --
             says instead, because those are not addressed by entry.
         drift: Entries whose recorded sources have moved underneath the run.
+        currency_checked: Whether the step's op names the tables it wrote that
+            its sources have moved under. Its drift is then work, and a recipe
+            runs the step to write those tables again.
         refit: What changed under the step's fit since it was fitted, ``None``
             while the inputs of its fit are unchanged and no request asks for a
             refit. A step reading ``complete-but-drifted`` for it fits again over
@@ -455,6 +463,7 @@ class PlannedStep:
         default_factory=lambda: Coverage[Entry](frozenset(), frozenset())
     )
     drift: tuple[Entry, ...] = ()
+    currency_checked: bool = False
     refit: RefitWire | None = None
     status: StepStatus = "absent"
     finished: bool = False
@@ -471,9 +480,16 @@ class PlannedStep:
 
         A feature step reading ``complete-but-drifted`` recomputes its drifted
         entries inside its target. Drift outside the target is no work, and an
-        op step, a bound step and a pinned step have none.
+        op step that does not name its stale tables, a bound step and a pinned
+        step have none.
         """
-        return _drift_work(self.kind, self.status, self.drift, self.coverage.target)
+        return _drift_work(
+            self.kind,
+            self.status,
+            self.drift,
+            self.coverage.target,
+            currency_checked=self.currency_checked,
+        )
 
     @property
     def refit_asked(self) -> bool:
@@ -1554,6 +1570,8 @@ def _plan_step(
             remainders[step.id] = remainder
     if isinstance(step, OpStepSpec) and step.kind == ConvertLabelsOp.kind:
         view = _label_conversion_view(ds, step, base, inv, view)
+    if isinstance(step, OpStepSpec):
+        base, view = _op_currency(ds, step, base, view)
     pinned = _pinned_view(pinned_inv, base.artifact, target)
     if pinned is not None:
         view = pinned
@@ -2949,6 +2967,40 @@ def _resolve_op_step(
     )
 
 
+def _op_currency(
+    ds: Dataset, step: OpStepSpec, base: PlannedStep, view: ArtifactView
+) -> tuple[PlannedStep, ArtifactView]:
+    """Ask a complete chained op whether the tables it wrote are still current.
+
+    A variant that covers the step's target reads complete, whatever its source
+    tables hold now. An op that compares what it wrote with its sources
+    (:attr:`~mosaic.core.pipeline.ops.Op.compares_written_tables`) names the
+    entries it would write again, and the step reads ``complete-but-drifted``
+    with those entries as its drift work. The step is marked so that its drift is
+    work, as a feature's is.
+    """
+    op_cls = op_class_for_kind(step.kind)
+    if op_cls is None or not op_cls.compares_written_tables:
+        return base, view
+    base = replace(base, currency_checked=True)
+    if view.status not in COMPLETE_STATUSES or not base.tracks_variant:
+        return base, view
+    scope = resolve_op_scope(ds, op_cls, base.spec.entries)
+    stale = (
+        op_cls().stale_entries(
+            ds, build_step_op_params(base.spec), scope, base.tracks_variant
+        )
+        & view.coverage.target
+    )
+    if not stale:
+        return base, view
+    return base, replace(
+        view,
+        status="complete-but-drifted",
+        drift=tuple(sorted(set(view.drift) | stale)),
+    )
+
+
 def _places_labels_on_tracks(params: ConvertLabelsParams) -> bool:
     """Whether the converter of *params* places its labels on the entry's tracks."""
     from mosaic.core.label_converter import ClockedLabelConverter, get_label_converter
@@ -3712,7 +3764,15 @@ def _reason_for(
     if base.reason is not None:
         return base.reason
     coverage = view.coverage
-    has_drift_work = bool(_drift_work(kind, view.status, view.drift, coverage.target))
+    has_drift_work = bool(
+        _drift_work(
+            kind,
+            view.status,
+            view.drift,
+            coverage.target,
+            currency_checked=base.currency_checked,
+        )
+    )
     if view.status in COMPLETE_STATUSES and not has_drift_work:
         return None
     blocking = tuple(

@@ -437,7 +437,8 @@ COMPLETE_STATUSES: Final[frozenset[StepStatus]] = frozenset(
 never executed.
 
 ``complete-but-drifted`` is here deliberately: a drifted run is complete and
-loadable, and superseded is not invalid. An op step in it is served. A feature
+loadable, and superseded is not invalid. An op step in it is served, unless its op
+names the tables whose sources changed (``Op.compares_written_tables``). A feature
 step in it still recomputes the drifted entries inside its target
 (``PlannedStep.drift_work``). Whether a step runs is
 ``PlannedStep.is_complete``.

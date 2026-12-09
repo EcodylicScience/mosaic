@@ -9,7 +9,7 @@ variant by the same rules, defined here once.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 
@@ -17,6 +17,7 @@ import pandas as pd
 
 from mosaic.core.entry import Entry, make_entry_key
 from mosaic.core.helpers import text_cell
+from mosaic.core.pipeline.file_digest import file_digest
 from mosaic.core.pipeline.tracks_index import (
     read_first_frame,
     rows_in_scope,
@@ -25,6 +26,8 @@ from mosaic.core.pipeline.tracks_index import (
 )
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from mosaic.core.dataset import Dataset
 
 __all__ = [
@@ -35,8 +38,12 @@ __all__ = [
     "incomplete_variant_message",
     "one_source_variant",
     "refuse_incomplete_variant",
+    "stale_tables",
+    "table_composition",
     "written_tables",
 ]
+
+TABLE_TERM: Final = "table"
 
 SOURCE_TRACKS_RUN_ID_DESCRIPTION: Final = (
     "Which tracks variant to read, e.g. 'trex.0.1-abc123def0'. Unset resolves "
@@ -128,6 +135,32 @@ def written_tables(ds: Dataset, variant: str) -> dict[str, WrittenTable]:
         )
         for _, row in index[index["run_id"] == variant].iterrows()
     }
+
+
+def table_composition(source_composition: str, source: Path) -> str:
+    """Return the composition of a table built from the table at *source*.
+
+    The cell folds in a digest of the source table's bytes. A source table
+    rewritten under the row it already has leaves that row's own composition as
+    it was, so a chained table is current only while this term agrees.
+    """
+    return folded_composition(source_composition, TABLE_TERM, file_digest(source))
+
+
+def stale_tables(
+    ds: Dataset, variant: str, built: Mapping[Entry, WrittenTable]
+) -> frozenset[Entry]:
+    """Return the entries of *built* whose written table differs from what it records.
+
+    *built* is what each table would record if it were written now. An entry with
+    no row in *variant* is not stale: it is a table still to be written.
+    """
+    recorded = written_tables(ds, variant)
+    return frozenset(
+        entry
+        for entry, table in built.items()
+        if recorded.get(make_entry_key(*entry), table) != table
+    )
 
 
 def refuse_incomplete_variant(

@@ -47,6 +47,7 @@ from mosaic.core.pipeline.subprocess_util import ProcessCancelled
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
+    from mosaic.core.entry import Entry
     from mosaic.core.pipeline._utils import ResolvedScope
     from mosaic.core.pipeline.progress import ProgressCallback
     from mosaic.core.scope import Scope
@@ -369,6 +370,15 @@ class Op(Generic[P]):
     False`` and leaves this ``False``, and is asked for its whole scope.
     """
 
+    compares_written_tables: ClassVar[bool] = False
+    """Whether :meth:`stale_entries` answers for the tables this op wrote.
+
+    A recipe step whose variant covers its scope is served as it is. One that
+    sets this is planned as drifted while :meth:`stale_entries` names an entry in
+    its scope, and a recipe then runs it, which writes those tables again. It
+    costs a digest of each source table at plan time.
+    """
+
     model_reference: ClassVar[ModelReference | None] = None
     """The trained model this op tracks or predicts with. See :class:`ModelReference`.
 
@@ -454,6 +464,34 @@ class Op(Generic[P]):
             f"whether it has already run. Implement it, and have run() call it "
             f"rather than minting a second identifier of its own."
         )
+
+    def stale_entries(
+        self,
+        ds: "Dataset",
+        params: P,
+        scope: "ResolvedScope",
+        variant: str,
+    ) -> "frozenset[Entry]":
+        """The entries of *variant* whose written table no longer matches its sources.
+
+        Read only when :attr:`compares_written_tables` is set. A table that is
+        written again under the row it already has leaves that row's own
+        composition as it was, so an op that derives a variant from another one
+        answers here from the digests it recorded, and a re-run compares the same
+        record. A source that cannot be read names no entry, since a run could not
+        write the table again.
+
+        Args:
+            ds: The dataset. Read only.
+            params: The validated params the step runs under.
+            scope: What the step covers.
+            variant: The tracks variant the step writes.
+
+        Returns:
+            The stale entries. An entry with no row in *variant* is not among
+            them: it is a table still to be written.
+        """
+        return frozenset()
 
     def run(
         self,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
@@ -16,6 +17,12 @@ from mosaic.core.pipeline.arena_index import ArenaIndexError, arena_index_path
 from mosaic.core.pipeline.arena_assignment import (
     ArenaCapacityError,
     assign_arenas,
+)
+from mosaic.core.pipeline.graph import (
+    Recipe,
+    execute_step,
+    plan_pipeline,
+    submit_request,
 )
 from mosaic.core.pipeline.ops import run_op
 from mosaic.core.pipeline.run_log import read_runs, run_log_dir
@@ -453,6 +460,72 @@ class TestAssignmentDigestIdentity:
             before["consumed_composition"]
         )
         assert {path: path.stat().st_mtime_ns for path in written} == written
+
+
+def _arenas_recipe() -> Recipe:
+    return Recipe.model_validate(
+        {
+            "schema_version": 1,
+            "steps": [
+                {"id": "arenas", "type": "op", "kind": "assign-arenas", "params": {}}
+            ],
+        }
+    )
+
+
+def _rewrite_source_positions(ds: Dataset) -> None:
+    """Move the rows of s2's source table, and leave its row as it is."""
+    index = read_tracks_index(ds)
+    row = index[(index["run_id"] == SOURCE) & (index["sequence"] == "s2")].iloc[0]
+    path = ds.resolve_path(str(row["abs_path"]))
+    table = pd.read_parquet(path)
+    table["X"] = table["X"] + 1.0
+    _ = write_parquet_atomic(table, path)
+
+
+def _move_source_first_frame(ds: Dataset) -> None:
+    """Record s2's source table again from another first frame."""
+    _seed(ds, princeton_table("s2", frames=range(4, 8), id_of=_ids(20)), 10)
+
+
+class TestRecipeDrift:
+    @pytest.mark.parametrize(
+        "change",
+        [_rewrite_source_positions, _move_source_first_frame],
+        ids=["table", "first-frame"],
+    )
+    def test_a_recipe_recomputes_a_variant_whose_source_changed_under_its_composition(
+        self, dataset: Dataset, change: Callable[[Dataset], None]
+    ) -> None:
+        recipe = _arenas_recipe()
+        first = submit_request(dataset, recipe).request
+        assert execute_step(dataset, first, "arenas").state == "ran"
+        assert plan_pipeline(dataset, recipe).step("arenas").is_complete
+        before = _assigned_rows(dataset).set_index("sequence")
+        untouched = dataset.resolve_path(str(before.loc["s1", "abs_path"]))
+        untouched_before = untouched.stat().st_mtime_ns
+
+        change(dataset)
+
+        drifted = plan_pipeline(dataset, recipe).step("arenas")
+        assert drifted.status == "complete-but-drifted"
+        assert drifted.drift_work == (("rec", "s2"),)
+        again = submit_request(dataset, recipe).request
+        assert execute_step(dataset, again, "arenas").state == "ran"
+        assert untouched.stat().st_mtime_ns == untouched_before
+        assert plan_pipeline(dataset, recipe).step("arenas").is_complete
+
+    def test_a_recipe_serves_a_variant_whose_source_is_unchanged(
+        self, dataset: Dataset
+    ) -> None:
+        recipe = _arenas_recipe()
+        first = submit_request(dataset, recipe).request
+        _ = execute_step(dataset, first, "arenas")
+
+        again = submit_request(dataset, recipe).request
+
+        assert plan_pipeline(dataset, recipe).step("arenas").drift_work == ()
+        assert execute_step(dataset, again, "arenas").state == "cached"
 
 
 def _undivided_dataset(tmp_path: Path) -> Dataset:

@@ -892,6 +892,53 @@ def test_a_source_table_changed_under_one_composition_is_relabeled_again(
     assert _snapshot(ds, "exec-again")["cache_hit"] is False
 
 
+@pytest.mark.parametrize(
+    "rewrite", [_rewrite_positions, _rewrite_vectors], ids=["tracks", "appearance"]
+)
+def test_a_recipe_recomputes_a_relabeled_variant_whose_source_tables_changed(
+    tmp_path: Path, rewrite: Callable[[Dataset], None]
+) -> None:
+    """The row's composition has not moved, and the plan still reports the drift."""
+    ds = make_dataset(tmp_path / "ds")
+    _seed_standard(ds)
+    params = _params()
+    recipe = _recipe(_assign_step(SOURCE))
+    first = submit_request(ds, recipe).request
+    assert execute_step(ds, first, "assign").state == "ran"
+    assert plan_pipeline(ds, recipe).step("assign").is_complete
+    relabeled = ds.resolve_path(str(_output_rows(ds, params).loc["s2", "abs_path"]))
+    reference = ds.resolve_path(str(_output_rows(ds, params).loc["s1", "abs_path"]))
+    relabeled_before = relabeled.stat().st_mtime_ns
+    reference_before = reference.stat().st_mtime_ns
+
+    rewrite(ds)
+
+    drifted = plan_pipeline(ds, recipe).step("assign")
+    assert drifted.status == "complete-but-drifted"
+    assert drifted.drift_work == (("", "s2"),)
+    assert not drifted.is_complete
+    again = submit_request(ds, recipe).request
+    assert execute_step(ds, again, "assign").state == "ran"
+    assert relabeled.stat().st_mtime_ns != relabeled_before
+    assert reference.stat().st_mtime_ns == reference_before
+    assert plan_pipeline(ds, recipe).step("assign").is_complete
+
+
+def test_a_recipe_serves_a_relabeled_variant_whose_sources_are_unchanged(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    _seed_standard(ds)
+    recipe = _recipe(_assign_step(SOURCE))
+    first = submit_request(ds, recipe).request
+    _ = execute_step(ds, first, "assign")
+
+    again = submit_request(ds, recipe).request
+
+    assert plan_pipeline(ds, recipe).step("assign").drift_work == ()
+    assert execute_step(ds, again, "assign").state == "cached"
+
+
 def test_a_rerun_over_unchanged_sources_reuses_every_table_as_a_cache_hit(
     tmp_path: Path,
 ) -> None:
