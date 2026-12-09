@@ -54,8 +54,8 @@ def read_deeplabcut_table(path: Path) -> pd.DataFrame:
 
     Raises:
         ValueError: If the suffix is neither ``.csv`` nor ``.h5``, the CSV has no
-            ``scorer``, ``bodyparts`` or ``coords`` header, or the columns are
-            not nested two, three or four levels deep.
+            ``scorer``, ``bodyparts`` or ``coords`` header, its rows differ in
+            length, or the columns are not nested two, three or four levels deep.
     """
     suffix = path.suffix.lower()
     if suffix in (".h5", ".hdf5", ".hdf"):
@@ -79,9 +79,12 @@ def read_deeplabcut_table(path: Path) -> pd.DataFrame:
 
 def _read_csv(path: Path) -> pd.DataFrame:
     """Read a DeepLabCut CSV into a frame with its header rows as the columns."""
-    probe = pd.read_csv(
-        path, header=None, nrows=_MAX_HEADER_ROWS, dtype=str, keep_default_na=False
-    )
+    try:
+        probe = pd.read_csv(
+            path, header=None, nrows=_MAX_HEADER_ROWS, dtype=str, keep_default_na=False
+        )
+    except pd.errors.ParserError as error:
+        raise _ragged(path, error) from error
     header: list[list[str]] = []
     for _, row in probe.iterrows():
         cells = [str(cell) for cell in row]
@@ -104,6 +107,8 @@ def _read_csv(path: Path) -> pd.DataFrame:
         )
     except pd.errors.EmptyDataError:
         body = pd.DataFrame(columns=pd.RangeIndex(n_columns))
+    except pd.errors.ParserError as error:
+        raise _ragged(path, error) from error
     body.columns = pd.RangeIndex(n_columns)
 
     index_cells = body.iloc[:, :index_columns].fillna("")
@@ -116,6 +121,14 @@ def _read_csv(path: Path) -> pd.DataFrame:
     data.columns = _column_index(header, index_columns)
     data.index = _row_index(index_cells)
     return data
+
+
+def _ragged(path: Path, error: pd.errors.ParserError) -> ValueError:
+    """The refusal of a CSV whose rows differ in length, naming the file."""
+    return ValueError(
+        f"{path} has rows of different length, so its columns cannot be matched "
+        f"to its header: {str(error).strip()}"
+    )
 
 
 def _index_columns(header_row: list[str]) -> int:

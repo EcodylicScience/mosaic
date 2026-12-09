@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from PIL import Image
 
 from mosaic.core.annotations import (
     AnnotationFrame,
@@ -21,6 +22,7 @@ from mosaic.core.annotations import (
     Keypoint,
     KeypointSchema,
 )
+from mosaic.core.annotations.readers import read_deeplabcut_labels
 from mosaic.tracking.litpose.labels import write_litpose_dataset
 
 SCHEMA = KeypointSchema(names=("nose", "thorax", "tail"))
@@ -144,3 +146,64 @@ def test_the_project_turns_off_post_training_video_prediction(tmp_path: Path) ->
     assert config["eval"]["predict_vids_after_training"] is False
     # The directory is still made, because Lightning Pose asserts it exists.
     assert (out / "videos").is_dir()
+
+
+def test_a_written_project_reads_back_as_the_set_it_was_written_from(
+    tmp_path: Path,
+) -> None:
+    """The first frame has no objects, so the writer's first data row is all empty."""
+    images = tmp_path / "images"
+    images.mkdir()
+    for name in ("a.png", "b.png", "c.png", "d.png"):
+        Image.new("RGB", (160, 120)).save(images / name)
+    frames = (
+        _frame("a.png"),
+        _frame(
+            "b.png",
+            _one(
+                Keypoint(10.1234567, 20.25, 2),
+                Keypoint(30.5, 40.75, 2),
+                Keypoint(50.0, 60.0, 2),
+            ),
+        ),
+        _frame(
+            "c.png",
+            _one(Keypoint(1.5, 2.5, 2), Keypoint.absent(), Keypoint(7.0, 8.0, 2)),
+        ),
+        _frame(
+            "d.png",
+            _one(Keypoint(11.0, 12.0, 2), Keypoint(13.0, 14.0, 2), Keypoint.absent()),
+            video="clipB",
+        ),
+    )
+    written = _set(tmp_path, *frames)
+    out = write_litpose_dataset(written, tmp_path / "project")
+
+    read = read_deeplabcut_labels(out / "CollectedData.csv")
+
+    assert read.schema.names == written.schema.names
+    assert [frame.image_path.name for frame in read.frames] == [
+        "a.png",
+        "b.png",
+        "c.png",
+        "d.png",
+    ]
+    assert [frame.video for frame in read.frames] == [
+        "clipA",
+        "clipA",
+        "clipA",
+        "clipB",
+    ]
+    assert read.frames[0].objects == (), "the first row, all empty, is an empty frame"
+    for original, back in zip(frames[1:], read.frames[1:], strict=True):
+        (expected,) = original.objects
+        (found,) = back.objects
+        assert [point.is_placed for point in found.keypoints] == [
+            point.is_placed for point in expected.keypoints
+        ]
+        for point, wanted in zip(found.keypoints, expected.keypoints, strict=True):
+            if wanted.is_placed:
+                assert (point.x, point.y) == (
+                    pytest.approx(wanted.x, abs=1e-6),
+                    pytest.approx(wanted.y, abs=1e-6),
+                )

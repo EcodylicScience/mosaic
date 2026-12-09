@@ -228,3 +228,17 @@ def test_an_h5_with_five_column_levels_is_refused(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match=r"nesting \(5 levels\)"):
         read_deeplabcut_table(path)
+
+
+def test_a_csv_whose_rows_differ_in_length_is_refused_naming_the_file(
+    tmp_path: Path,
+) -> None:
+    """A hand-edited header with a shorter scorer row, as in SLEAP's test data."""
+    path = tmp_path / "ragged.csv"
+    path.write_text(
+        "scorer,S,S\nindividuals,a,a,single,single\nbodyparts,A,A,B,B\n"
+        "coords,x,y,x,y\nlabeled-data/v/img0.png,0,1,2,3\n"
+    )
+
+    with pytest.raises(ValueError, match="ragged.csv.*rows of different length"):
+        read_deeplabcut_table(path)
