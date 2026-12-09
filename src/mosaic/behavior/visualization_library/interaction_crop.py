@@ -158,8 +158,9 @@ class InteractionCropPipeline:
     consumed_roots: tuple[str, ...] = ("media_raw",)
     emits: EmitsLevel = "pair"
     follows_ids: bool = True
-    # ``angle_col`` and the ``heading_points`` keypoints are read where present,
-    # and the heading is 0 without them.
+    # The heading comes from ``angle_col`` where it supplies one, and otherwise from
+    # the ``heading_points`` keypoints: a table with keypoints must carry both, and
+    # only a table with no keypoints is cropped at heading 0.
     requires: ClassVar[tuple[Requirement, ...]] = (
         Column("id1"),
         Column("id2"),
@@ -613,12 +614,7 @@ class InteractionCropPipeline:
             cx = df_target[C.x_col].to_numpy(dtype=np.float64).copy()
             cy = df_target[C.y_col].to_numpy(dtype=np.float64).copy()
         elif mode == "pose0" or isinstance(mode, int):
-            cx, cy = keypoint_center(
-                df_target,
-                p.pose,
-                0 if mode == "pose0" else int(mode),
-                who=self.name,
-            )
+            cx, cy = keypoint_center(df_target, p.pose, mode, who=self.name)
         else:
             raise ValueError(
                 f"Unknown center_mode: {mode}. Use 'default', 'xy', 'pose0', or an int pose index."

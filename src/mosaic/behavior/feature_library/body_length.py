@@ -54,7 +54,7 @@ from mosaic.core.params import Declared, Params, has_fields
 from mosaic.core.spaces import TrackSpace
 from mosaic.core.keypoint_refs import check_keypoint_refs
 from mosaic.core.pose_columns import (
-    keypoint_name_count,
+    check_keypoint_names_length,
     pose_column_pairs,
     resolve_keypoint_pairs,
 )
@@ -382,14 +382,9 @@ class BodyLength:
                 "centroid has no length to measure; pass source='column' when "
                 "the tracker reports one."
             )
-        wanted = keypoint_name_count(x[len("poseX") :] for x, _ in pose_pairs)
-        if p.keypoint_names is not None and len(p.keypoint_names) != wanted:
-            raise ValueError(
-                f"{self.name}: keypoint_names has {len(p.keypoint_names)} names "
-                f"and the table's keypoints are numbered up to {wanted - 1}; the "
-                "name at position k names the keypoint numbered k, so the list "
-                f"needs {wanted} names."
-            )
+        check_keypoint_names_length(
+            (x[len("poseX") :] for x, _ in pose_pairs), p.keypoint_names, who=self.name
+        )
         chain_pairs = (
             pose_pairs
             if p.keypoints is None

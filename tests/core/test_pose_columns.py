@@ -23,6 +23,7 @@ import pytest
 
 from mosaic.core.pose_columns import (
     KeypointArrays,
+    check_keypoint_names_length,
     configured_pose_pairs,
     frame_keypoint_centroid,
     keypoint_arrays,
@@ -551,3 +552,11 @@ def test_a_named_suffix_is_its_own_label() -> None:
 def test_a_number_past_the_names_is_refused() -> None:
     with pytest.raises(ValueError, match=r"t: keypoint 3 .*0 to 1"):
         keypoint_labels(["3"], ["a", "b"], who="t")
+
+
+def test_a_names_list_must_run_one_past_the_highest_keypoint_number() -> None:
+    check_keypoint_names_length(["1", "2", "nose"], ["pad", "a", "b"], who="t")
+    check_keypoint_names_length(["0", "1"], None, who="t")
+
+    with pytest.raises(ValueError, match=r"t: keypoint_names has 2 names.*needs 3"):
+        check_keypoint_names_length(["1", "2"], ["a", "b"], who="t")

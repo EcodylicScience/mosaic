@@ -281,6 +281,66 @@ def test_a_keypoint_left_out_of_the_map_is_not_sent(
     assert sorted(fake.staged[0]["bodypart"].unique()) == ["nose", "tail_base"]
 
 
+def _numbered_entry(keypoints: range) -> pd.DataFrame:
+    table = track_table("g", "s1", n_rows=12, n_ids=2, start_frame=100)
+    for keypoint in keypoints:
+        table[f"poseX{keypoint}"] = table["X"] + keypoint
+        table[f"poseY{keypoint}"] = table["Y"] + keypoint
+        table[f"poseP{keypoint}"] = 1.0
+    return table
+
+
+def test_a_selected_keypoint_is_named_by_its_column_number(
+    fake: _FakePredict, placement: dict[str, object]
+) -> None:
+    params = _params(
+        placement,
+        pose={"pose_n": 3, "pose_indices": [2, 4]},
+        keypoint_map={"kp2": "nose"},
+    )
+
+    _ = HidraFeature(params=params).apply(_numbered_entry(range(5)))
+
+    staged = fake.staged[0]
+    assert sorted(staged["bodypart"].unique()) == ["nose"]
+    first = staged[(staged["video_frame"] == 0) & (staged["mouse_id"] == "mouse1")]
+    table = _numbered_entry(range(5))
+    expected = float(table["poseX2"].to_numpy(dtype=np.float64)[0])
+    assert first["x"].to_numpy()[0] == pytest.approx(expected)
+
+
+def test_keypoint_names_are_read_by_column_number_among_selected_keypoints(
+    fake: _FakePredict, placement: dict[str, object]
+) -> None:
+    names = ["a", "b", "c", "d", "e"]
+    params = _params(
+        placement,
+        pose={"pose_n": 5, "pose_indices": [2, 4], "keypoint_names": names},
+        keypoint_map={"e": "tail_base"},
+    )
+
+    _ = HidraFeature(params=params).apply(_numbered_entry(range(5)))
+
+    staged = fake.staged[0]
+    table = _numbered_entry(range(5))
+    expected = float(table["poseX4"].to_numpy(dtype=np.float64)[0])
+    first = staged[(staged["video_frame"] == 0) & (staged["mouse_id"] == "mouse1")]
+    assert first["x"].to_numpy()[0] == pytest.approx(expected)
+
+
+def test_a_name_of_an_unselected_keypoint_is_refused(
+    fake: _FakePredict, placement: dict[str, object]
+) -> None:
+    params = _params(
+        placement,
+        pose={"pose_n": 3, "pose_indices": [2, 4]},
+        keypoint_map={"kp0": "nose"},
+    )
+
+    with pytest.raises(HidraInputError, match="kp0"):
+        _ = HidraFeature(params=params).apply(_numbered_entry(range(5)))
+
+
 # --- the scale --------------------------------------------------------------
 
 

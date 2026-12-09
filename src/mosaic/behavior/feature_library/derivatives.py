@@ -42,7 +42,7 @@ from scipy.signal import savgol_coeffs
 from mosaic.core.pipeline.types import COLUMNS as C
 from mosaic.core.pose_columns import (
     keypoint_labels,
-    keypoint_name_count,
+    check_keypoint_names_length,
     pose_column_pairs,
     pose_column_triplets,
     resolve_keypoint_suffixes,
@@ -258,14 +258,7 @@ def keypoint_columns(
         )
     axes = _AXIS_PREFIXES[: len(columns[0])]
     suffixes = tuple(column[0][len(axes[0]) :] for column in columns)
-    wanted = keypoint_name_count(suffixes)
-    if keypoint_names is not None and len(keypoint_names) != wanted:
-        raise ValueError(
-            f"{who}: keypoint_names has {len(keypoint_names)} names and the "
-            f"table's keypoints are numbered up to {wanted - 1}; the name at "
-            "position k names the keypoint numbered k, so the list needs "
-            f"{wanted} names."
-        )
+    check_keypoint_names_length(suffixes, keypoint_names, who=who)
     labels = keypoint_labels(suffixes, keypoint_names, who=who)
     return KeypointColumns(
         columns=tuple(columns),

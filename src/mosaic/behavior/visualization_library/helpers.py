@@ -450,14 +450,15 @@ def keypoint_heading_angles(
 
 
 def keypoint_center(
-    df: pd.DataFrame, pose: PoseConfig, index: int, *, who: str
+    df: pd.DataFrame, pose: PoseConfig, center_mode: int | str, *, who: str
 ) -> tuple[np.ndarray, np.ndarray]:
     """The position of one keypoint on each row, as new arrays.
 
     Args:
         df: The tracks rows of one individual.
         pose: The column prefixes of the keypoints.
-        index: The keypoint, the number in its column name.
+        center_mode: The ``center_mode`` the user set: ``"pose0"`` for keypoint
+            0, or the keypoint, the number in its column name.
         who: The feature, for the message.
 
     Returns:
@@ -466,9 +467,10 @@ def keypoint_center(
     Raises:
         ValueError: When the table has no complete pair for the keypoint.
     """
+    index = 0 if center_mode == "pose0" else int(center_mode)
     if not keypoint_suffixes(df.columns, pose.x_prefix):
         msg = (
-            f"{who} center_mode={index} reads a keypoint and this table carries no "
+            f"{who} center_mode={center_mode!r} reads a keypoint and this table carries no "
             f"{pose.x_prefix}* column. A centroid-only tracker reports no "
             "keypoints, so name a center it does report: center_mode='xy' reads "
             "X/Y directly, and center_mode='default' falls back to it."

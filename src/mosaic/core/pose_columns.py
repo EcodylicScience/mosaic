@@ -41,12 +41,13 @@ from mosaic.core.keypoint_refs import resolve_keypoint_refs
 
 __all__ = [
     "KeypointArrays",
+    "check_keypoint_names_length",
     "complete_keypoint_suffixes",
     "configured_pose_pairs",
     "frame_keypoint_centroid",
-    "keypoint_name_count",
     "keypoint_arrays",
     "keypoint_centroid",
+    "keypoint_labels",
     "keypoint_suffixes",
     "pose_column_pairs",
     "pose_column_triplets",
@@ -101,8 +102,10 @@ def complete_keypoint_suffixes(
     ]
 
 
-def keypoint_name_count(suffixes: Iterable[str]) -> int:
-    """How many names ``keypoint_names`` lists for a table with these suffixes.
+def check_keypoint_names_length(
+    suffixes: Iterable[str], names: Sequence[str] | None, *, who: str
+) -> None:
+    """Refuse a ``keypoint_names`` list of the wrong length for a table.
 
     The list is by keypoint number, so it runs one past the highest number the
     table carries. A table numbered from 1 leaves position 0 a placeholder, and
@@ -110,11 +113,25 @@ def keypoint_name_count(suffixes: Iterable[str]) -> int:
 
     Args:
         suffixes: The suffix of each keypoint the table carries.
+        names: The ``keypoint_names`` list, or ``None``, which is never refused.
+        who: The feature's name, to start the refusal with.
 
-    Returns:
-        One past the highest numbered suffix, or 0 when none is a number.
+    Raises:
+        ValueError: When *names* is not one past the highest numbered suffix
+            long.
     """
-    return max((int(suffix) + 1 for suffix in suffixes if suffix.isdigit()), default=0)
+    if names is None:
+        return
+    wanted = max(
+        (int(suffix) + 1 for suffix in suffixes if suffix.isdigit()), default=0
+    )
+    if len(names) != wanted:
+        msg = (
+            f"{who}: keypoint_names has {len(names)} names and the table's "
+            f"keypoints are numbered up to {wanted - 1}; the name at position k "
+            f"names the keypoint numbered k, so the list needs {wanted} names."
+        )
+        raise ValueError(msg)
 
 
 def keypoint_labels(

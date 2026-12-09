@@ -128,14 +128,14 @@ Per-frame body heading derived from pose keypoints.
 
 ### `hidra`
 
-Version `0.4` &middot; `mosaic.behavior.feature_library.hidra_feature.HidraFeature` &middot; Track spaces `image_px`, `plane_cm`
+Version `0.5` &middot; `mosaic.behavior.feature_library.hidra_feature.HidraFeature` &middot; Track spaces `image_px`, `plane_cm`
 
 HiDRA's pretrained mouse social-behavior heads, per frame and ordered pair.
 
 | Parameter | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- |
 | `pose` | `PoseConfig` | _constructed_ |  | Pose keypoint configuration: indices and column prefixes. |
-| `keypoint_map` | `object` | _constructed_ |  | Which HiDRA bodypart each keypoint is, keyed by keypoint name (pose.keypoint_names, or kp0, kp1, ... when those are unset). HiDRA reads tail_base, ear_right, ear_left, nose, neck, body_center and tail_tip, and treats a bodypart no keypoint maps to as unobserved. A keypoint left out is not sent. Two keypoints may not map to one bodypart. |
+| `keypoint_map` | `object` | _constructed_ |  | Which HiDRA bodypart each keypoint is, keyed by keypoint name (pose.keypoint_names lists them by column number, so the name at 2 is the keypoint poseX2, and kp2 names it when those are unset). HiDRA reads tail_base, ear_right, ear_left, nose, neck, body_center and tail_tip, and treats a bodypart no keypoint maps to as unobserved. A keypoint left out is not sent. Two keypoints may not map to one bodypart. |
 | `heads` | list of `HidraHead` | _constructed_ |  | The HiDRA heads to report, each a lab and an action from the published heads. Each lab costs one pass of the five-config ensemble, whatever number of its actions are chosen. |
 | `pix_per_cm` | `number` \| `None` | `null` |  | Pixels per centimeter of the tracks, applied to every entry. HiDRA computes in centimeters, and a wrong scale lowers every head's accuracy. Unset, each entry's scale is the reciprocal of its media's cm_per_pixel, and an entry with none fails. Unset is refused for tracks already in centimeters or read from another feature: state the scale, 1 for centimeters. [px/cm] |
 | `min_confidence` | `number` | `0.0` |  | A keypoint whose confidence column is below this value is sent as unobserved. 0 sends every finite keypoint. |
