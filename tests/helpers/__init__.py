@@ -118,6 +118,9 @@ What lives where:
 - ``slp_labels`` writes a SLEAP labels file with ``sleap_io``, from the instances
   of each labeled frame and the events of the file, and a package (``.pkg.slp``) that
   embeds the frames of each video in a stored image format.
+- ``nwb`` writes NWB files with ``pynwb`` and ``ndx-pose`` from the containers and
+  series a test lists, changes a written file into one the readers refuse, and finds
+  a file of the DANDI sets or skips the test.
 - ``media`` -- media files, media-index rows, transcode derivatives.
 - ``variants`` contains media variant files, their index rows and recorded
   recipes, and a count of the index reads that a variant's consumers make.
@@ -928,6 +931,18 @@ from tests.helpers.litpose import (
     install_fake_litpose_frames,
     write_litpose_model,
 )
+from tests.helpers.nwb import (
+    DANDI_DATA_VARIABLE,
+    NwbPoseSpec,
+    NwbPositionSpec,
+    NwbSeriesSpec,
+    add_external_link,
+    add_external_storage,
+    add_soft_link,
+    dandi_file,
+    write_nwb_pose,
+    write_nwb_position,
+)
 from tests.helpers.slp_labels import (
     ImageFormat,
     SlpEvent,
@@ -1600,6 +1615,16 @@ __all__ = [
     "write_sdannce_mat",
     "write_sleap_analysis_h5",
     "ImageFormat",
+    "DANDI_DATA_VARIABLE",
+    "NwbPoseSpec",
+    "NwbPositionSpec",
+    "NwbSeriesSpec",
+    "add_external_link",
+    "add_external_storage",
+    "add_soft_link",
+    "dandi_file",
+    "write_nwb_pose",
+    "write_nwb_position",
     "SlpEvent",
     "SlpInstance",
     "slp_labels",
