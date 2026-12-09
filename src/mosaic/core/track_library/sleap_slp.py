@@ -48,6 +48,12 @@ from mosaic.core.track_converter import (
     register_track_converter,
 )
 from mosaic.core.track_library.helpers import norm_hint
+from mosaic.core.track_library.keypoint_selection import (
+    ALIASES_DESCRIPTION,
+    Keypoints,
+    repeated,
+    select_keypoints,
+)
 from mosaic.core.track_library.safe_load import (
     check_hdf5_link,
     check_hdf5_member,
@@ -69,7 +75,6 @@ __all__ = [
     "frame_count",
     "keypoint_names",
     "load_slp",
-    "repeated",
     "require_dense_within_limit",
     "sleap_io_prerequisite",
     "slp_sequence_from_stem",
@@ -98,18 +103,6 @@ def sleap_io_prerequisite() -> OptionalModule:
     )
 
 
-_KEYPOINTS_DESCRIPTION = (
-    "The keypoints to write, by name and in this order, as the columns poseX0, "
-    "poseY0, poseX1 and so on. A name that the skeleton lacks is written as NaN. "
-    "Unset writes every node of the skeleton in its order. Only a set list is "
-    "recorded with the variant."
-)
-
-_ALIASES_DESCRIPTION = (
-    "Renames a skeleton node, from its name in the file to its name here, before "
-    "keypoints selects by name."
-)
-
 _INSTANCES_DESCRIPTION = (
     "Which instance a track takes on a frame where it has a user instance and a "
     "predicted one: 'user' takes the user instance, 'predicted' the predicted one, "
@@ -129,20 +122,11 @@ _RATE_KEY_DESCRIPTION = (
 )
 
 
-def repeated(names: Sequence[str]) -> list[str]:
-    """Return the names that occur more than once in *names*, sorted."""
-    return sorted({name for name in names if names.count(name) > 1})
-
-
 class SleapSlpParams(TimedTrackConvertParams):
     """Parameters for the SLEAP labels-file converter."""
 
-    keypoints: Annotated[
-        list[str] | None,
-        Field(min_length=1),
-        Declared(_KEYPOINTS_DESCRIPTION, keypoint="name"),
-    ] = None
-    aliases: Annotated[dict[str, str], Declared(_ALIASES_DESCRIPTION)] = Field(
+    keypoints: Keypoints = None
+    aliases: Annotated[dict[str, str], Declared(ALIASES_DESCRIPTION)] = Field(
         default_factory=dict
     )
     instances: Annotated[
@@ -304,17 +288,9 @@ def _written_nodes(
     Raises:
         ValueError: *params* gives two nodes of the skeleton one name.
     """
-    renamed = [params.aliases.get(name, name) for name in _skeleton(labels).node_names]
-    twice = repeated(renamed)
-    if twice:
-        msg = f"the aliases give more than one node the name {twice}"
-        raise ValueError(msg)
-    if params.keypoints is None:
-        return renamed, list(range(len(renamed)))
-    nodes = [
-        renamed.index(name) if name in renamed else None for name in params.keypoints
-    ]
-    return list(params.keypoints), nodes
+    return select_keypoints(
+        _skeleton(labels).node_names, params.keypoints, params.aliases
+    )
 
 
 def keypoint_names(labels: Labels, params: SleapSlpParams) -> list[str]:

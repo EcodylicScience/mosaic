@@ -84,10 +84,10 @@ from mosaic.core.label_converter import (
 )
 from mosaic.core.multi_label import MULTI_LABEL_FORMAT, MultiLabelFile
 from mosaic.core.params import Declared, NestedParams
+from mosaic.core.track_library.keypoint_selection import repeated
 from mosaic.core.track_library.sleap_slp import (
     frame_count,
     load_slp,
-    repeated,
     require_dense_within_limit,
     slp_sequence_from_stem,
     track_ids,
