@@ -538,9 +538,11 @@ def refuse_shortfall(plan: Plan, planned: PlannedStep) -> None:
     -- answers for the whole of what it was planned over, and must only be
     complete: a test-scoped step reads a model fitted on the training entries.
 
-    The entries lacking are the union over the parents, inside the target, each
-    named once. The step covers the rest of its target, so the count in the
-    refusal always agrees with the list beside it.
+    The entries lacking are the union over the parents, each named once. A parent
+    read entry by entry lacks only entries of the target. A parent read otherwise
+    and incomplete refuses the step whichever entries it lost, and names them
+    even where they lie outside the target. The step covers the entries of its
+    target that are not listed, so the count in the refusal agrees with the list.
     """
     if planned.kind != "feature":
         return
@@ -563,9 +565,6 @@ def refuse_shortfall(plan: Plan, planned: PlannedStep) -> None:
     if not lacking:
         return
     missing = frozenset(entry for entries in lacking.values() for entry in entries)
-    missing &= target
-    if not missing:
-        return
     raise CoverageShortfall(
         planned.step_id,
         len(target - missing),
