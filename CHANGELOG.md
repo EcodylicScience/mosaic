@@ -8,6 +8,19 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: one reuse rule for trained models and prepared data, and decimal byte sizes
+
+Every run id and golden keeps its value.
+
+- convert-points reuses a conversion only when its index row is finished and its
+  `data.yaml` is on disk, so a run that died before recording its row is rebuilt instead
+  of returning a run id nothing resolves. The reuse check for trained models, prepared
+  data and both inventories now shares one rule in `core/pipeline/models.py`.
+- Memory, cleanup and worker-memory messages print sizes in decimal units through
+  `format_size`, so one GB label no longer means two sizes. The CalMS21 template notebook
+  spells behavior in American English, and the shiners notebook gives its download as
+  about 1.1 GB.
+
 ## Unreleased: declared converter schemas, one CalMS21 parse, worker options on convert-tracks and blank aggregate rows
 
 `individual-aggregate` and `frame-aggregate` move to `0.4`, so their run ids move. Every
