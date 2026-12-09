@@ -23,10 +23,10 @@ keywords = [
     "computational ethology",
 ]
 # No `License ::` trove classifier, for the reason given at `license` above.
-# No `Typing :: Typed` either: the wheel ships no `py.typed` marker. Python 3.13
-# is the one version the suite runs against. Native Windows supports the core
-# analysis only (docs/installation.md), so it is left out of the operating
-# systems listed.
+# `Typing :: Typed` is listed because the wheel ships the `py.typed` marker.
+# Python 3.13 is the one version the suite runs against. Native Windows supports
+# the core analysis only (docs/installation.md), so it is left out of the
+# operating systems listed.
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Science/Research",
@@ -35,6 +35,7 @@ classifiers = [
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.13",
     "Topic :: Scientific/Engineering :: Bio-Informatics",
+    "Typing :: Typed",
 ]
 dependencies = [
     "numpy>=1.22",
@@ -369,6 +370,7 @@ where = ["src"]
 # present in a checkout and absent from a wheel, which is exactly the deployment
 # -- an API or app install -- that needs it most.
 [tool.setuptools.package-data]
+"mosaic" = ["py.typed"]
 "mosaic.tracking.litpose.templates" = ["*.yaml"]
 "mosaic.agent" = ["SKILL.md"]
 
