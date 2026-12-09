@@ -147,6 +147,8 @@ def convert_cvat_points(
             split.
         group_key: Function ``filename -> group_name``.  Only used when
             ``split_by="group"``.  Defaults to splitting on ``__frame``.
+        on_progress: Called with the count of usable images handled and their total,
+            before each image and once more after the last.
 
     Returns:
         Keypoint schema with a single keypoint and no skeleton.
@@ -278,12 +280,15 @@ def _write_images(
     line_fn,
     symlink_images: bool,
     tag: str,
+    on_image: Callable[[int], None] | None = None,
 ) -> tuple[int, int, dict[str, int]]:
     """Write label files and link/copy images for each usable image.
 
     Args:
         line_fn: Callable ``(img_rec, x, y, class_name, name_to_id) -> str | None`` that
             produces a label line for one annotation, or None to skip it.
+        on_image: Called with the count of images handled, before each image and once
+            more after the last.
     """
     for subset in ("train", "valid", "test"):
         (output_dir / subset / "images").mkdir(parents=True, exist_ok=True)
@@ -293,7 +298,11 @@ def _write_images(
     skipped = 0
     class_counts: dict[str, int] = {}
 
+    handled = 0
     for img_rec, img_path in usable:
+        if on_image is not None:
+            on_image(handled)
+        handled += 1
         filename = img_rec["name"]
         lines: list[str] = []
         for x, y, class_name in img_rec["annotations"]:
@@ -322,6 +331,9 @@ def _write_images(
 
         written += 1
 
+    if on_image is not None:
+        on_image(handled)
+
     # Remove empty test split
     test_imgs = output_dir / "test" / "images"
     if test_imgs.exists() and not any(test_imgs.iterdir()):
@@ -348,6 +360,7 @@ def convert_cvat_points_polo(
     seed: int = 42,
     split_by: str = "image",
     group_key: Callable[[str], str] | None = None,
+    on_progress: Callable[[int, int], None] | None = None,
 ) -> PointDetectionSchema:
     """Convert CVAT XML point annotations to POLO point-detection labels.
 
@@ -433,6 +446,7 @@ def convert_cvat_points_polo(
         _make_line,
         symlink_images,
         tag="cvat_points_polo",
+        on_image=None if on_progress is None else lambda done: on_progress(done, n),
     )
 
     print(f"[cvat_points_polo] Wrote {written} labels to {output_dir}")

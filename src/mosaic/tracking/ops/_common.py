@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import glob
 import os
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, cast
 
@@ -30,6 +31,35 @@ from mosaic.core.pipeline.op_identity import parse_op_run_id
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
+    from mosaic.core.pipeline.job import JobContext
+
+
+def progress_reporter(ctx: JobContext) -> Callable[[int, int], None]:
+    """Return a function that reports ``(done, total)`` counts of an op's own loop.
+
+    The first call declares the total, and each call refreshes liveness with the
+    count, so a status reads the op as a fraction and not as 0 of 0.
+    """
+    declared = False
+
+    def report(done: int, total: int) -> None:
+        nonlocal declared
+        if not declared:
+            ctx.set_total(total)
+            declared = True
+        ctx.heartbeat(done)
+
+    return report
+
+
+def counted[T](items: Sequence[T], ctx: JobContext) -> Iterator[T]:
+    """Yield *items* and report each one handled to *ctx* (:func:`progress_reporter`)."""
+    report = progress_reporter(ctx)
+    total = len(items)
+    for done, item in enumerate(items):
+        report(done, total)
+        yield item
+    report(total, total)
 
 
 def ensure_models_root(ds: Dataset) -> None:

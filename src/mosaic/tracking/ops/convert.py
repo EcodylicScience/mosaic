@@ -39,6 +39,7 @@ from mosaic.core.params import (
 from mosaic.tracking.ops._common import (
     ensure_models_root,
     fingerprint_dataset,
+    progress_reporter,
 )
 
 if TYPE_CHECKING:
@@ -298,6 +299,7 @@ class ConvertPointsOp(Op[ConvertPointsParams]):
             symlink_images=params.symlink_images,
             seed=params.seed,
             split_by=params.split_by,
+            on_progress=progress_reporter(ctx),
         )
 
         n_train = _count_labels(out / "train")

@@ -28,7 +28,7 @@ from __future__ import annotations
 import csv
 import shutil
 from collections import Counter
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Final, Literal, Self
@@ -89,7 +89,7 @@ from mosaic.tracking.keypoint_sets import (
     set_label,
 )
 
-from ._common import ensure_models_root
+from ._common import counted, ensure_models_root
 
 if TYPE_CHECKING:
     import pandas as pd
@@ -1075,9 +1075,10 @@ class PrepareTrainingDataOp(Op[PrepareTrainingDataParams]):
             return rows
 
         ordered = sorted(gathered, key=lambda pair: name_of(pair[0], pair[1]))
+        reported = counted(ordered, ctx)
         if params.target not in _TREE_TARGETS:
             artifact, n_by_split = _write_for_tool(
-                params, out, ordered, name_of, plan.split_of, schema, categories
+                params, out, reported, name_of, plan.split_of, schema, categories
             )
             _write_split_record(out, plan.rows)
             return _register(
@@ -1087,7 +1088,7 @@ class PrepareTrainingDataOp(Op[PrepareTrainingDataParams]):
                 n_held_out=plan.n_held_out, predicts=schema,
             )  # fmt: skip
         written, skipped = write_split_tree(
-            ordered,
+            reported,
             out,
             plan.split_of,
             pose_lines if params.target == "yolo-pose" else point_lines,
@@ -1255,7 +1256,7 @@ def _register(
 def _write_for_tool(
     params: PrepareTrainingDataParams,
     out: Path,
-    ordered: list[tuple[AnnotationFrame, Path]],
+    ordered: Iterable[tuple[AnnotationFrame, Path]],
     name_of: Callable[[AnnotationFrame, Path], str],
     split_of: Mapping[str, str],
     schema: KeypointSchema,
