@@ -76,7 +76,7 @@ from ..convert_ops import (
     ConvertTracksOp,
     ConvertTracksParams,
 )
-from ..manifest import tracks_table_columns
+from ..manifest import MixedTrackSchemas, tracks_table_columns
 from ..tracks_index import AmbiguousTracksVariant, rows_without_tracklets
 from ..inventory.cache import InventoryCache
 from ..inventory.wire import RefitWire, asked_refit, refit_wire
@@ -800,14 +800,15 @@ class _Findings:
         A variant without tables yet, such as one that an op of this graph
         writes, records nothing, and the step's tracks stay as the schemas
         describe them. So do tables with no single answer, which a step that
-        needs one reports through its identity.
+        needs one reports through its identity, and a variant of two schema
+        families, which :func:`~.step_preflight.refuse_mixed_reads` refuses.
         """
         if variant not in self.read:
             try:
                 tables = tracks_table_columns(
                     ds, variant, Scope(entries=sorted(target))
                 )
-            except AmbiguousTracksVariant:
+            except (AmbiguousTracksVariant, MixedTrackSchemas):
                 self.read[variant] = None
             else:
                 self.read[variant] = measured_columns(tables.values())
@@ -956,7 +957,9 @@ def plan_pipeline(
             Unset, the problems are recorded on the returned plan. A step that
             runs plans this way and refuses only the problems at its step.
             Set, the tracks tables are checked before any step resolves
-            (:func:`~.step_preflight.refuse_mixed_schemas`).
+            (:func:`~.step_preflight.refuse_mixed_schemas`), and the variant of
+            each step naming one with a ``tracks`` reference once they have
+            (:func:`~.step_preflight.refuse_mixed_reads`).
         step_scopes: Narrow single steps, keyed by step id. ``None`` falls
             back to the request's. A step's target is the graph's narrowed by
             its scope, and a step reading another's entries through ``inputs``
@@ -1278,20 +1281,24 @@ def plan_pipeline(
         from .step_preflight import (
             StepRefused,
             labels_variant_refusal,
+            refuse_mixed_reads,
             track_space_refusals,
         )
 
         if refuse and findings.ambiguous_labels:
             step_id, ambiguous = next(iter(findings.ambiguous_labels.items()))
             raise labels_variant_refusal(step_id, ambiguous) from ambiguous
+        targets = {
+            step_id: _step_target(step_id, target, narrowed) for step_id in planned
+        }
+        if refuse:
+            refuse_mixed_reads(ds, recipe, planned, targets=targets, exempt=exempt)
         refused_spaces = track_space_refusals(
             ds,
             recipe,
             planned,
             catalog=catalog,
-            targets={
-                step_id: _step_target(step_id, target, narrowed) for step_id in planned
-            },
+            targets=targets,
             exempt=exempt,
         )
         for step_id, refusal in refused_spaces.items():

@@ -83,6 +83,7 @@ from .step_preflight import (
     StepRefused,
     labels_variant_refusal,
     preflight,
+    refuse_mixed_reads,
     refuse_mixed_schemas,
 )
 from .parents import pinned_parents
@@ -885,12 +886,14 @@ def _plan(
 
     A step that would read tracks in a space it does not compute in refuses
     with ``schema_family_mismatch``, the reason a submission gives, also when
-    those tracks were written after the submission.
+    those tracks were written after the submission. So does a step whose
+    ``tracks`` reference resolves to a variant of tables of two schema families.
 
     Raises:
         StepRefused: This step reads labels that it cannot choose between
-            (``variant_ambiguous``), or would read tracks in a space it does not
-            compute in (``schema_family_mismatch``).
+            (``variant_ambiguous``), would read tracks in a space it does not
+            compute in, or reads a variant of incompatible schemas
+            (``schema_family_mismatch``).
         RecipeRefusedAtStep: The dataset refuses this step otherwise.
     """
     plan = plan_pipeline(
@@ -912,6 +915,13 @@ def _plan(
         raise StepRefused(
             "schema_family_mismatch", step_id, str(refusal), refusal.detail
         ) from refusal
+    refuse_mixed_reads(
+        ds,
+        recipe,
+        {step.step_id: step for step in plan.steps},
+        targets={step_id: step_target(plan.step(step_id), plan)},
+        exempt=frozenset(request.bind) | frozenset(request.pins),
+    )
     own = tuple(problem for problem in plan.problems if problem.step == step_id)
     if own:
         raise RecipeRefusedAtStep(step_id, replace(plan, problems=own))

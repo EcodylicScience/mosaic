@@ -721,16 +721,179 @@ def test_two_variants_of_one_family_do_not_refuse_a_sweep(
     assert len(ran) == 1
 
 
-def test_two_families_on_one_entry_refuse_by_name(tracked: Dataset) -> None:
-    """A choice between variants does not hide a mixture: each family is named."""
+def test_two_families_on_one_entry_do_not_refuse_a_recipe_that_reads_no_tracks(
+    tracked: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A step that writes tracks without reading them adds no family to a refusal."""
+    add_tracks_variant(tracked, OTHER_VARIANT, "seq_a", std_format="trex_v1")
+    submitted = submit_request(tracked, _sweep(10))
+    ran: list[str] = []
+
+    def _capture(*args: object, **kwargs: object) -> str:
+        ran.append("trex_10")
+        return "trex_10.0.1-0000000000"
+
+    monkeypatch.setattr(step_module, "run_op", _capture)
+    _ = execute_step(tracked, submitted.request, "trex_10")
+
+    assert plan_pipeline(tracked, _sweep(10), refuse=True).step("trex_10")
+    assert ran == ["trex_10"]
+
+
+def test_an_unpinned_reader_over_two_families_names_both_ways_out(
+    tracked: Dataset,
+) -> None:
+    """Each family is named, with the two answers: a request variant, a reference."""
     add_tracks_variant(tracked, OTHER_VARIANT, "seq_a", std_format="trex_v1")
 
     with pytest.raises(StepRefused) as raised:
-        _ = submit_request(tracked, _sweep(10))
+        _ = submit_request(tracked, Recipe.model_validate(_chain()))
 
     assert raised.value.reason == "schema_family_mismatch"
+    assert raised.value.step_id == ""
+    message = str(raised.value)
+    assert "mosaic_v1" in message
+    assert "trex_v1" in message
+    assert "'speed'" in message
+    assert "tracks_run_id" in message
+    assert "--tracks-run-id" in message
+    assert '"tracks": {"step":' in message
+
+
+def test_a_request_variant_answers_two_families_on_one_entry(
+    tracked: Dataset,
+) -> None:
+    """The family check then reads that variant alone."""
+    add_tracks_variant(tracked, OTHER_VARIANT, "seq_a", std_format="trex_v1")
+
+    submitted = submit_request(
+        tracked, Recipe.model_validate(_chain()), tracks_run_id=VARIANT
+    )
+
+    assert submitted.request.tracks_run_id == VARIANT
+
+
+def _add_minted_variant(
+    dataset: Dataset, recipe: Recipe, *, std_format: str, step_id: str = "track"
+) -> None:
+    """Write the variant op *step_id* of *recipe* names, for both sequences."""
+    planned = plan_pipeline(dataset, recipe).step(step_id)
+    add_tracks_variant(
+        dataset,
+        planned.tracks_variant or "",
+        "seq_a",
+        "seq_b",
+        std_format=std_format,
+        producer_run_id=planned.run_id or "",
+    )
+
+
+def test_readers_that_name_their_variants_plan_and_run_over_two_families(
+    tracked: Dataset,
+) -> None:
+    """Each entry holds a ``mosaic_v1`` and a ``trex_v1`` table, and the pin chooses."""
+    recipe = Recipe.model_validate(_tracked_then_read())
+    _add_minted_variant(tracked, recipe, std_format="trex_v1")
+
+    submitted = submit_request(tracked, recipe)
+    plan = plan_pipeline(tracked, recipe, request=submitted.request, refuse=True)
+
+    assert plan.step("speed").spec.tracks_run_id
+    assert execute_step(tracked, submitted.request, "speed").covered == 2
+    assert execute_step(tracked, submitted.request, "templates").covered >= 1
+
+
+def test_a_reader_without_a_reference_is_refused_beside_one_that_names_its_variant(
+    tracked: Dataset,
+) -> None:
+    """Only the reader with no variant asks the whole dataset."""
+    document = _tracked_then_read()
+    steps = cast("list[Document]", document["steps"])
+    steps.append(
+        {
+            "id": "unpinned",
+            "type": "feature",
+            "feature": "speed-angvel",
+            "inputs": ["tracks"],
+            "params": {"step_size": 2},
+        }
+    )
+    recipe = Recipe.model_validate(document)
+    _add_minted_variant(tracked, recipe, std_format="trex_v1")
+
+    with pytest.raises(StepRefused) as raised:
+        _ = submit_request(tracked, recipe)
+
+    assert raised.value.reason == "schema_family_mismatch"
+    assert "'unpinned'" in str(raised.value)
+    assert "'speed'" not in str(raised.value)
+
+
+def test_a_sibling_op_runs_beside_an_unpinned_reader_of_two_families(
+    tracked: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The reader refuses itself at its start, and no other step answers for it."""
+    document = _chain()
+    steps = cast("list[Document]", document["steps"])
+    steps.append(
+        {
+            "id": "trex",
+            "type": "op",
+            "kind": "trex",
+            "params": {"track_max_individuals": 2},
+        }
+    )
+    request = submit_request(tracked, Recipe.model_validate(document)).request
+    add_tracks_variant(tracked, OTHER_VARIANT, "seq_a", std_format="trex_v1")
+    ran: list[str] = []
+
+    def _capture(*args: object, **kwargs: object) -> str:
+        ran.append("trex")
+        return "trex.0.1-0000000000"
+
+    monkeypatch.setattr(step_module, "run_op", _capture)
+    _ = execute_step(tracked, request, "trex")
+
+    assert ran == ["trex"]
+    with pytest.raises(StepRefused) as raised:
+        _ = execute_step(tracked, request, "speed")
+    assert raised.value.reason == "schema_family_mismatch"
+
+
+def test_a_reader_whose_variant_spans_two_families_is_refused_at_submit(
+    tracked: Dataset,
+) -> None:
+    """One step reading two families is the refusal that stays."""
+    recipe = Recipe.model_validate(_tracked_then_read())
+    planned = plan_pipeline(tracked, recipe).step("track")
+    variant = planned.tracks_variant or ""
+    add_tracks_variant(tracked, variant, "seq_a", std_format="trex_v1")
+    add_tracks_variant(tracked, variant, "seq_b", std_format="mosaic_v1")
+
+    with pytest.raises(StepRefused) as raised:
+        _ = submit_request(tracked, recipe)
+
+    assert raised.value.reason == "schema_family_mismatch"
+    assert raised.value.step_id == "speed"
     assert "mosaic_v1" in str(raised.value)
     assert "trex_v1" in str(raised.value)
+
+
+def test_a_reader_whose_variant_became_mixed_refuses_itself_at_its_start(
+    tracked: Dataset,
+) -> None:
+    """As when the tables of the variant are written after the submission."""
+    recipe = Recipe.model_validate(_tracked_then_read())
+    request = submit_request(tracked, recipe).request
+    variant = plan_pipeline(tracked, recipe).step("track").tracks_variant or ""
+    add_tracks_variant(tracked, variant, "seq_a", std_format="trex_v1")
+    add_tracks_variant(tracked, variant, "seq_b", std_format="mosaic_v1")
+
+    with pytest.raises(StepRefused) as raised:
+        _ = execute_step(tracked, request, "speed")
+
+    assert raised.value.reason == "schema_family_mismatch"
+    assert raised.value.step_id == "speed"
 
 
 def test_an_unlabelled_row_is_superseded_before_families_are_compared(

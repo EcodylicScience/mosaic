@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING
 
 from mosaic.core.scope import Scope
 
-from ..manifest import refuse_mixed_track_schemas
+from ..manifest import MixedTrackSchemas, refuse_mixed_track_schemas
 from ..refusal import Refusal, RefusalReason
 from ..gpu_lease import leased_card, names_another_card
 from ..track_space import (
@@ -77,6 +77,7 @@ __all__ = [
     "StepRefused",
     "labels_variant_refusal",
     "preflight",
+    "refuse_mixed_reads",
     "refuse_mixed_schemas",
     "track_space_refusals",
 ]
@@ -192,13 +193,18 @@ def refuse_mixed_schemas(
     scope-free feature gets one identifier for every scope. Over such a
     reader both checks read every entry. A mixture of families raises
     ``schema_family_mismatch`` here instead of an exception out of the middle
-    of a hash, and an entry of two variants raises ``variant_ambiguous``,
-    because no identity of the reader is defined. Without such a reader, or
-    given a variant, the family check reads *tracks_run_id* over *scope* alone.
+    of a hash, naming the request's ``tracks_run_id`` and a ``tracks``
+    reference as the two ways out, and an entry of two variants raises
+    ``variant_ambiguous``, because no identity of the reader is defined.
 
-    **Two variants of one entry are not a mixture.** A step that reads no
-    tracks, such as a tracker, or one that names its variant, has no question
-    to answer, so a tracker sweep of one family passes.
+    **Otherwise the variant a step reads is the only question.** Given
+    *tracks_run_id*, the family check reads that variant over *scope* alone.
+    Given none, a recipe whose tracks readers all carry a ``tracks`` reference
+    has nothing to ask here: each of those steps reads the variant its reference
+    resolves to, which :func:`refuse_mixed_reads` checks once the plan has
+    resolved it. A step that reads no tracks, such as a tracker or a converter,
+    adds no family, so a sweep over entries of two families passes. With no
+    *recipe* the whole dataset is checked, with no variant.
 
     Args:
         ds: The dataset whose tracks rows, with those of its links, to read.
@@ -223,10 +229,15 @@ def refuse_mixed_schemas(
     try:
         if readers:
             refuse_mixed_track_schemas(ds)
-        else:
+        elif recipe is None or tracks_run_id is not None:
             refuse_mixed_track_schemas(ds, tracks_run_id=tracks_run_id, scope=scope)
-    except ValueError as exc:
-        raise StepRefused("schema_family_mismatch", step_id, str(exc)) from exc
+    except MixedTrackSchemas as exc:
+        raise StepRefused(
+            "schema_family_mismatch",
+            step_id,
+            f"{exc}\n{_mixed_families_advice(readers)}" if readers else str(exc),
+            {"steps": list(readers)} if readers else None,
+        ) from exc
     if not readers:
         return
     from ..tracks_index import select_variant_rows, tracks_rows
@@ -235,6 +246,75 @@ def refuse_mixed_schemas(
         _ = select_variant_rows(tracks_rows(ds), None)
     except AmbiguousTracksVariant as ambiguous:
         raise _variant_ambiguous(step_id or readers[0], readers, ambiguous) from None
+
+
+def _mixed_families_advice(readers: Sequence[str]) -> str:
+    """What to do about *readers* that read tracks of two families without a variant."""
+    steps = ", ".join(repr(reader) for reader in readers)
+    named = f"step {steps} reads" if len(readers) == 1 else f"steps {steps} read"
+    return (
+        f"{named} the tracks without naming a variant, so every entry's variant "
+        "is read. Name one for the request with tracks_run_id (--tracks-run-id), "
+        'or pin the step to the step that produces it with "tracks": {"step": <id>}.'
+    )
+
+
+def refuse_mixed_reads(
+    ds: Dataset,
+    recipe: Recipe,
+    planned: Mapping[str, PlannedStep],
+    *,
+    targets: Mapping[str, frozenset[Entry]],
+    exempt: Collection[str],
+) -> None:
+    """Refuse a step whose own variant holds tables of incompatible schemas.
+
+    The check :func:`refuse_mixed_schemas` leaves for the steps that name their
+    variant with a ``tracks`` reference. The plan has resolved the variant each
+    reads, so each is asked about that variant over its own target and nothing
+    else: a dataset holding another family beside it, in other entries or in the
+    same ones, is no business of the step. A reference to a producer whose
+    identity is unresolved names no variant and no rows, so it asks nothing, and
+    the step's own plan at its start asks again.
+
+    Args:
+        ds: The dataset whose tracks rows, with those of its links, to read.
+        recipe: The recipe planned.
+        planned: Each step's plan, keyed by step id.
+        targets: The target entries of each step to check, keyed by step id. A
+            step with no key is not checked.
+        exempt: The steps a request binds or pins to a run. Neither is executed,
+            so neither reads tracks.
+
+    Raises:
+        StepRefused: ``schema_family_mismatch``, naming the step.
+    """
+    asked: set[tuple[str, frozenset[Entry]]] = set()
+    for step in topological_order(recipe):
+        if (
+            not isinstance(step, FeatureStepSpec)
+            or TRACKS_INPUT not in step.inputs
+            or step.tracks is None
+            or step.id in exempt
+            or step.id not in targets
+        ):
+            continue
+        variant = planned[step.id].spec.tracks_run_id
+        target = targets[step.id]
+        if not variant or not target or (variant, target) in asked:
+            continue
+        asked.add((variant, target))
+        try:
+            refuse_mixed_track_schemas(
+                ds, tracks_run_id=variant, scope=Scope(entries=sorted(target))
+            )
+        except MixedTrackSchemas as exc:
+            raise StepRefused(
+                "schema_family_mismatch",
+                step.id,
+                f"step {step.id!r} reads tracks variant {variant!r}. {exc}",
+                {"variant": variant},
+            ) from exc
 
 
 def track_space_refusals(
@@ -259,7 +339,9 @@ def track_space_refusals(
     checks it: a variant an op of the same recipe mints has no rows, and a parent
     without a run id or whose run holds no output has no footer. A schema this
     process does not register says nothing. An entry holding two variants under
-    an unpinned reader records nothing, because the step's identity reports it.
+    an unpinned reader records nothing, because the step's identity reports it,
+    and neither does a variant of two schema families, which
+    :func:`refuse_mixed_reads` refuses.
 
     Args:
         ds: The dataset to read the tracks index and the stored runs of.
@@ -282,7 +364,11 @@ def track_space_refusals(
         if not declared.track_spaces:
             continue
         target = targets[step.id]
-        spaces = _tracks_spaces(ds, step, planned[step.id], target, read)
+        try:
+            spaces = _tracks_spaces(ds, step, planned[step.id], target, read)
+        except MixedTrackSchemas:
+            # Refused by name, with its step, in refuse_mixed_reads.
+            continue
         if declared.consumes.requires_track_shape:
             spaces |= _stored_input_spaces(ds, step, planned, target, read)
         try:

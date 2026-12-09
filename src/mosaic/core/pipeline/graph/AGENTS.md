@@ -283,12 +283,19 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   run records none. `save_request` leaves the key out when it is `None`
   (`test_pipeline_tag_revision.py`).
 - `refuse_mixed_schemas` (`step_preflight.py`) runs in `plan_pipeline` before the walk
-  when `refuse` is set, and in `execute_step` for the starting step alone (`only`). With
-  no variant, a feature step reading `tracks` with no `tracks` reference, no bind and
-  no pin hashes every entry's variant, so over such a step both checks read the whole
-  dataset whatever the scope: mixed families raise `schema_family_mismatch`, and an
-  entry of two variants `variant_ambiguous`. Otherwise the family check reads the
-  variant over the scope, and two variants of one family pass a sweep. Under
+  when `refuse` is set, and in `execute_step` for the starting step alone (`only`). A
+  step answers for the variant it reads and no other. With no variant, a feature step
+  reading `tracks` with no `tracks` reference, no bind and no pin hashes every entry's
+  variant, so over such a step both checks read the whole dataset whatever the scope:
+  mixed families raise `schema_family_mismatch`, naming `tracks_run_id`
+  (`--tracks-run-id`) and a `tracks` reference as the ways out, and an entry of two
+  variants `variant_ambiguous`. Given a request variant, the family check reads it over
+  the scope. With neither, and for a step that reads no tracks, such as a tracker or a
+  converter, it asks nothing, so a recipe whose readers all carry a `tracks` reference
+  plans over entries of two families. `refuse_mixed_reads` asks those readers once the
+  plan has resolved their variants, in `plan_pipeline` (when `refuse` is set) and in
+  `_plan` for the starting step: it reads each resolved variant over the step's target,
+  and refuses a variant of two families, the one reading that stays refused. Under
   `refuse=False` the ambiguity stays a `Problem` at `tracks` or
   `params.source_tracks_run_id`, so a step recording its run keeps it
   (`_ambiguous_tracks_problem`, `test_pipeline_step.py`).
