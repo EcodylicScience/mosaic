@@ -38,7 +38,6 @@ from mosaic.cli.pipeline import (
     MIN_AGE_HOURS,
     JsonOption,
     ManifestOption,
-    TracksRunIdOption,
     fail_unrunnable,
     keep_newest_option,
     min_age_option,
@@ -55,6 +54,20 @@ if TYPE_CHECKING:
         RetirementPlan,
         RetirementPlanWire,
     )
+
+
+KeeperTracksRunIdOption = Annotated[
+    str | None,
+    typer.Option(
+        "--tracks-run-id",
+        help=(
+            "The tracks variant each keeper's steps read without a 'tracks' "
+            "reference, e.g. 'convert-trex.0.2-abc123def0'. Needed when an entry "
+            "holds two variants, otherwise the keeper keeps every run of its "
+            "storages there. Give it again with --apply."
+        ),
+    ),
+]
 
 
 def _plan(
@@ -175,7 +188,7 @@ def retire_command(
     entry: EntriesOption = None,
     group: GroupOption = None,
     tag: TagOption = None,
-    tracks_run_id: TracksRunIdOption = None,
+    tracks_run_id: KeeperTracksRunIdOption = None,
     keep_newest: Annotated[
         int,
         keep_newest_option(

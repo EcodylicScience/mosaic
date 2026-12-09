@@ -199,7 +199,10 @@ A dataset is a directory with `dataset.yaml` and named roots
   To reclaim the runs of a recipe without submitting a new one, run `mosaic pipeline
   retire --retire <digest> --keeper <recipe>`, which is a dry run, show the user its
   plan, then repeat it with `--apply`. Each `--keeper` is a pipeline that stays, and its
-  runs are kept.
+  runs are kept. When an entry holds two tracks variants, pass `--tracks-run-id` (the
+  variant the keeper's pipeline was submitted with) on both runs, otherwise the keeper
+  keeps every run of its storages there (`keeper_unresolved`) and nothing is retired.
+  `--tag` pins each keeper to the tag revision it resolved.
 - Give a recipe a `name` and keep it across the recipe's versions. A cleanup can then
   remove the runs of its earlier versions, and it keeps every run that a request of
   another recipe recorded, unless you retire that recipe. An unnamed recipe is a version

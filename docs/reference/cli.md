@@ -1708,7 +1708,7 @@ $ mosaic pipeline retire [OPTIONS]
 * `--entry <str>`: Narrow to a group:sequence entry (repeatable), or to a saved selection as @name, alone. Default: the whole dataset.
 * `--group <str>`: Narrow to every entry of a group (repeatable). Not with --entry.
 * `--tag <str>`: Narrow to the entries holding a sequence tag, as NAME=VALUE (repeatable). A value is read by its tag's type. The values of one name are alternatives and different names must all match. NAME alone names a label tag and matches the entries it is assigned to. With --group, keeps the selected entries of those groups. Not with --entry.
-* `--tracks-run-id <str>`: The tracks variant that each feature step reading the tracks without a 'tracks' reference reads, e.g. 'convert-trex.0.2-abc123def0'. Needed when an entry holds two variants. Recorded on the request a submission makes: give it to the plan and again to the submission.
+* `--tracks-run-id <str>`: The tracks variant each keeper's steps read without a 'tracks' reference, e.g. 'convert-trex.0.2-abc123def0'. Needed when an entry holds two variants, otherwise the keeper keeps every run of its storages there. Give it again with --apply.
 * `--keep-newest <int range>`: Keep this many of the runs the retirement judges per storage, newest first.  [default: 1; x>=0]
 * `--min-age-hours <float range>`: Keep every run the retirement judges that is younger than this many hours.  [default: 24.0; x>=0]
 * `--apply / --dry-run`: Remove the removable runs. Default is a dry-run report.  [default: dry-run]
