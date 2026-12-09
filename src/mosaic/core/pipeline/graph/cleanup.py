@@ -825,6 +825,19 @@ def _remove_approved(
     )
 
 
+def _record_lost_removal(
+    failed: list[str], log: JsonlRunLog, target: CleanupTarget, error: Exception
+) -> None:
+    """Record *target*'s removal as a lost entry: in *failed* and as an ``entry_error``."""
+    import json
+
+    entry = f"{target.storage}/{target.run_id}"
+    failed.append(entry)
+    log.entry_failed(
+        entry, json.dumps({"type": type(error).__name__, "message": str(error)})
+    )
+
+
 def remove_approved_runs(
     ds: Dataset,
     approved: Sequence[CleanupTarget],
@@ -880,8 +893,6 @@ def remove_approved_runs(
         RuntimeError: A run a replacement expects, whose directory existed
             before, is gone after.
     """
-    import json
-
     from ..feature_run_removal import finish_feature_run_removal, remove_feature_run
     from ..index import feature_run_root
     from ..inventory.params import read_run_params
@@ -937,11 +948,14 @@ def remove_approved_runs(
                 if hold is not None:
                     reason, detail = hold
                 else:
-                    removed.append(
-                        finish_feature_run_removal(
-                            ds, target.storage, target.run_id, log=log
+                    try:
+                        removed.append(
+                            finish_feature_run_removal(
+                                ds, target.storage, target.run_id, log=log
+                            )
                         )
-                    )
+                    except (OSError, RuntimeError) as error:
+                        _record_lost_removal(failed, log, target, error)
             else:
                 reason, detail = "absent", "it is no longer in the feature index"
         else:
@@ -966,13 +980,7 @@ def remove_approved_runs(
                         )
                     )
                 except (OSError, RuntimeError) as error:
-                    failed.append(f"{target.storage}/{target.run_id}")
-                    log.entry_failed(
-                        f"{target.storage}/{target.run_id}",
-                        json.dumps(
-                            {"type": type(error).__name__, "message": str(error)}
-                        ),
-                    )
+                    _record_lost_removal(failed, log, target, error)
         if reason:
             kept.append((target.storage, target.run_id, reason))
             log.run_kept(

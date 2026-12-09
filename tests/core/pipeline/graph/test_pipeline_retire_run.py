@@ -532,6 +532,40 @@ def test_a_rerun_after_an_earlier_removal_reports_a_raise_as_a_lost_entry(
     assert _records(dataset, execution_id)[first]["state"] == "removed"
 
 
+def test_finishing_an_interrupted_removal_that_raises_is_a_lost_entry(
+    dataset: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old = OldRuns(dataset)
+    first, second = (target.run_id for target in old.spec.approved)
+    rmtree = feature_run_removal.shutil.rmtree
+
+    def killed(path: Path) -> None:
+        raise _Killed(str(path))
+
+    execution_id = new_execution_id()
+    with monkeypatch.context() as patched:
+        patched.setattr(feature_run_removal.shutil, "rmtree", killed)
+        with pytest.raises(_Killed):
+            _ = _retire(dataset, old.spec, execution_id=execution_id)
+    calls: list[Path] = []
+
+    def refuse_first(path: Path) -> None:
+        calls.append(path)
+        if len(calls) == 1:
+            raise OSError(f"busy: {path}")
+        rmtree(path)
+
+    monkeypatch.setattr(feature_run_removal.shutil, "rmtree", refuse_first)
+
+    outcome, _ = _retire(dataset, old.spec, execution_id=execution_id)
+
+    assert (outcome.status, _removed(outcome)) == ("finished", [second])
+    assert [entry.rpartition("/")[2] for entry in outcome.failed] == [first]
+    snapshot = _snapshot(dataset, execution_id)
+    assert (snapshot["status"], snapshot["entries_failed"]) == ("finished", 1)
+    assert _records(dataset, execution_id)[second]["state"] == "removed"
+
+
 def test_a_cancel_stops_between_runs(
     dataset: Dataset, monkeypatch: pytest.MonkeyPatch
 ) -> None:
