@@ -14,6 +14,11 @@ the CVAT reader's rule.
 labeled and nothing was in it, which :class:`AnnotationFrame` defines as annotated
 and empty.
 
+**A multi-animal file gives one object per individual with a placed keypoint**,
+its ``track_id`` the individual's name. The file's unique bodyparts, which belong
+to no individual (the ``single`` block), have no place in one schema shared by
+every object, so the reader refuses them unless told to drop them.
+
 **Frame names follow DeepLabCut's extraction.** A frame's video is the directory
 between ``labeled-data`` and the image, and its index is the number in
 ``img<digits>.<ext>``. A name of another form has index ``-1``.
@@ -40,6 +45,7 @@ __all__ = ["read_deeplabcut_labels"]
 
 _LABELED_DATA = "labeled-data"
 _FRAME_NAME = re.compile(r"img(\d+)\.[^.]+")
+_UNIQUE_INDIVIDUAL = "single"
 
 
 def read_deeplabcut_labels(
@@ -48,6 +54,7 @@ def read_deeplabcut_labels(
     image_root: str | Path | None = None,
     category: str = "animal",
     skeleton: tuple[tuple[str, str], ...] = (),
+    drop_unique_bodyparts: bool = False,
 ) -> AnnotationSet:
     """Read a DeepLabCut or Lightning Pose label file as one annotation set.
 
@@ -64,14 +71,21 @@ def read_deeplabcut_labels(
         skeleton: Edges as pairs of keypoint names. The file does not carry the
             skeleton (DeepLabCut keeps it in ``config.yaml``), so the caller
             passes it.
+        drop_unique_bodyparts: Drop the bodyparts of a multi-animal file that
+            belong to no individual. Without it the file is refused when it
+            has any, because dropping them silently would lose labeled work.
 
     Returns:
         Every row of the file as a frame, in file order, with its size read from
-        its image.
+        its image. A multi-animal file gives one object per individual with a
+        placed keypoint, its ``track_id`` the individual's name.
 
     Raises:
-        ValueError: The file is a prediction table, a skeleton names a keypoint
-            the file does not have, or a bodypart lacks an ``x`` or a ``y``.
+        ValueError: The file is a prediction table, a multi-animal file has
+            unique bodyparts and *drop_unique_bodyparts* is false, its
+            individuals do not share their bodyparts, a skeleton names a
+            keypoint the file does not have, or a bodypart lacks an ``x`` or a
+            ``y``.
         FileNotFoundError: A row's image is not under *image_root*.
     """
     from mosaic.core.track_library.deeplabcut_table import read_deeplabcut_table
@@ -79,18 +93,24 @@ def read_deeplabcut_labels(
     path = Path(path)
     table = read_deeplabcut_table(path)
     _refuse_predictions(table, path)
-    if table.columns.nlevels != 2:
-        raise ValueError(f"multi-animal label files are not supported: {path}")
+    individuals = _individual_tables(table, path, drop_unique_bodyparts)
+    names = _first_level(individuals[0][1])
+    for individual, individual_table in individuals[1:]:
+        if _first_level(individual_table) != names:
+            raise ValueError(
+                f"{path} gives individual {individual!r} other bodyparts than "
+                f"{individuals[0][0]!r}; every individual needs the same {list(names)}"
+            )
 
     root = Path(image_root) if image_root is not None else _project_root(path)
-    names = tuple(
-        dict.fromkeys(str(name) for name in table.columns.get_level_values(0))
-    )
     schema = KeypointSchema(names=names, skeleton=_skeleton_edges(skeleton, names))
-    coordinates = _coordinates(table, names, path)
+    coordinates = [
+        (individual, _coordinates(individual_table, names, path))
+        for individual, individual_table in individuals
+    ]
 
     frames: list[AnnotationFrame] = []
-    for row_path, row in zip(_row_paths(table.index), coordinates, strict=True):
+    for row_number, row_path in enumerate(_row_paths(table.index)):
         image = root / row_path
         if not image.is_file():
             raise FileNotFoundError(
@@ -98,9 +118,13 @@ def read_deeplabcut_labels(
                 f"root {root}; pass image_root to say where the images are"
             )
         width, height = image_size(image)
-        placed = ~np.isnan(row).any(axis=1)
-        objects = (
-            (
+        objects: list[AnnotationObject] = []
+        for individual, array in coordinates:
+            row = array[row_number]
+            placed = ~np.isnan(row).any(axis=1)
+            if not placed.any():
+                continue
+            objects.append(
                 AnnotationObject(
                     keypoints=tuple(
                         Keypoint(x=float(x), y=float(y), visibility=2)
@@ -109,17 +133,15 @@ def read_deeplabcut_labels(
                         for (x, y), is_placed in zip(row, placed, strict=True)
                     ),
                     category=category,
-                ),
+                    track_id=individual,
+                )
             )
-            if placed.any()
-            else ()
-        )
         frames.append(
             AnnotationFrame(
                 image_path=Path(row_path),
                 width=width,
                 height=height,
-                objects=objects,
+                objects=tuple(objects),
                 video=_video(row_path),
                 frame_index=_frame_index(row_path),
             )
@@ -143,6 +165,48 @@ def _refuse_predictions(table: pd.DataFrame, path: Path) -> None:
             f"{path} is a prediction table (frame numbers or likelihoods), not "
             "a label file; read predictions with the deeplabcut track converter"
         )
+
+
+def _first_level(table: pd.DataFrame) -> tuple[str, ...]:
+    """The distinct names of the outermost column level, in file order.
+
+    That level holds the bodyparts of a two-level table and the individuals of a
+    three-level one.
+    """
+    return tuple(dict.fromkeys(str(name) for name in table.columns.get_level_values(0)))
+
+
+def _columns_of(table: pd.DataFrame, individual: str) -> pd.DataFrame:
+    """One individual's ``(bodypart, coord)`` columns of a multi-animal table."""
+    chosen = table.loc[:, table.columns.get_level_values(0) == individual]
+    return chosen.droplevel(0, axis=1)
+
+
+def _individual_tables(
+    table: pd.DataFrame, path: Path, drop_unique_bodyparts: bool
+) -> list[tuple[str, pd.DataFrame]]:
+    """Each individual's ``(bodypart, coord)`` columns, in file order.
+
+    A single-animal table is one individual named ``""``. A multi-animal table
+    has one per name in its ``individuals`` level, without the unique bodyparts
+    that the file keeps under ``single``.
+    """
+    if table.columns.nlevels == 2:
+        return [("", table)]
+    individuals = list(_first_level(table))
+    if _UNIQUE_INDIVIDUAL in individuals:
+        unique = list(_first_level(_columns_of(table, _UNIQUE_INDIVIDUAL)))
+        if not drop_unique_bodyparts:
+            raise ValueError(
+                f"{path} has unique bodyparts {unique}, which belong to no "
+                "individual and have no place in a schema shared by every "
+                "object; pass drop_unique_bodyparts=True to read the "
+                "individuals without them"
+            )
+        individuals.remove(_UNIQUE_INDIVIDUAL)
+    if not individuals:
+        raise ValueError(f"{path} has no individual with bodyparts")
+    return [(name, _columns_of(table, name)) for name in individuals]
 
 
 def _project_root(path: Path) -> Path:

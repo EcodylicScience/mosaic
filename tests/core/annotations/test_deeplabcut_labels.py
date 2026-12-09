@@ -241,16 +241,112 @@ def test_a_table_indexed_by_frame_number_is_refused(tmp_path: Path) -> None:
         _ = read_deeplabcut_labels(path)
 
 
-def test_a_multi_animal_file_is_refused(tmp_path: Path) -> None:
+# Row 0: m1 places everything and m2 nothing. Row 1: both place everything.
+# Row 2: m1 places nothing and m2 leaves its neck unplaced.
+_TWO_ANIMALS: npt.NDArray[np.float64] = np.stack(
+    [
+        np.stack([_PAIRS[1], _PAIRS[0]]),
+        np.stack([_PAIRS[1] + 10.0, _PAIRS[1] + 20.0]),
+        np.stack([_PAIRS[0], _PAIRS[2]]),
+    ]
+)
+_UNIQUE_PAIRS: npt.NDArray[np.float64] = np.array(
+    [[[1.0, 1.0]], [[2.0, 2.0]], [[_NAN, _NAN]]]
+)
+
+
+def _multi_animal_project(
+    tmp_path: Path,
+    *,
+    suffix: Literal[".csv", ".h5"] = ".csv",
+    unique: bool = False,
+) -> Path:
+    """A project whose label file has two individuals, and a ``single`` block."""
     _images(tmp_path, "labeled-data/video")
-    path = tmp_path / "CollectedData_me.csv"
+    path = tmp_path / "labeled-data" / "video" / f"CollectedData_me{suffix}"
     write_dlc_labels(
         path,
         [f"labeled-data/video/{name}" for name in _NAMES],
         _BODYPARTS,
-        np.stack([_PAIRS, _PAIRS], axis=1),
+        _TWO_ANIMALS,
         individuals=["m1", "m2"],
+        unique_bodyparts=["feeder"] if unique else [],
+        unique_values=_UNIQUE_PAIRS if unique else None,
+    )
+    return path
+
+
+@pytest.mark.parametrize("suffix", [".csv", ".h5"])
+def test_each_individual_with_a_placed_keypoint_is_one_object(
+    tmp_path: Path, suffix: Literal[".csv", ".h5"]
+) -> None:
+    annotations = read_deeplabcut_labels(_multi_animal_project(tmp_path, suffix=suffix))
+
+    assert annotations.schema.names == tuple(_BODYPARTS)
+    assert [
+        [(obj.track_id, obj.keypoints[0].x) for obj in frame.objects]
+        for frame in annotations.frames
+    ] == [[("m1", 1.5)], [("m1", 11.5), ("m2", 21.5)], [("m2", 7.0)]]
+
+
+def test_an_individual_with_nothing_placed_in_a_row_is_no_object(
+    tmp_path: Path,
+) -> None:
+    annotations = read_deeplabcut_labels(_multi_animal_project(tmp_path))
+
+    assert [len(frame.objects) for frame in annotations.frames] == [1, 2, 1]
+    (second,) = annotations.frames[2].objects
+    assert not second.keypoints[1].is_placed
+
+
+def test_unique_bodyparts_are_refused_by_name(tmp_path: Path) -> None:
+    path = _multi_animal_project(tmp_path, unique=True)
+
+    with pytest.raises(ValueError, match="feeder") as refusal:
+        _ = read_deeplabcut_labels(path)
+
+    assert "drop_unique_bodyparts" in str(refusal.value)
+
+
+@pytest.mark.parametrize("suffix", [".csv", ".h5"])
+def test_dropping_unique_bodyparts_reads_the_animals_only(
+    tmp_path: Path, suffix: Literal[".csv", ".h5"]
+) -> None:
+    path = _multi_animal_project(tmp_path, suffix=suffix, unique=True)
+
+    annotations = read_deeplabcut_labels(path, drop_unique_bodyparts=True)
+
+    assert annotations.schema.names == tuple(_BODYPARTS)
+    assert [len(frame.objects) for frame in annotations.frames] == [1, 2, 1]
+    assert all(
+        len(obj.keypoints) == len(_BODYPARTS)
+        for frame in annotations.frames
+        for obj in frame.objects
     )
 
-    with pytest.raises(ValueError, match="multi-animal"):
+
+def test_the_flag_changes_nothing_without_unique_bodyparts(tmp_path: Path) -> None:
+    path = _multi_animal_project(tmp_path)
+
+    kept = read_deeplabcut_labels(path, drop_unique_bodyparts=True)
+
+    assert _summary(kept) == _summary(read_deeplabcut_labels(path))
+
+
+def test_individuals_with_different_bodyparts_are_refused(tmp_path: Path) -> None:
+    _images(tmp_path, "labeled-data/video")
+    path = tmp_path / "CollectedData_me.csv"
+    path.write_text(
+        "\n".join(
+            [
+                "scorer,me,me,me,me,me,me",
+                "individuals,m1,m1,m1,m1,m2,m2",
+                "bodyparts,snout,snout,neck,neck,snout,snout",
+                "coords,x,y,x,y,x,y",
+                "labeled-data/video/img000.png,1,2,3,4,5,6",
+            ]
+        )
+    )
+
+    with pytest.raises(ValueError, match="m2"):
         _ = read_deeplabcut_labels(path)
