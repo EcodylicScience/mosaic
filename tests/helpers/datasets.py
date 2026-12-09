@@ -10,10 +10,12 @@ dataset over these roots", which is the shape they all needed.
 
 from __future__ import annotations
 
+import shutil
 from collections.abc import Sequence
 from pathlib import Path
 
 from mosaic.core.dataset import Dataset, new_dataset_manifest
+from mosaic.core.pipeline.tracks_index import read_tracks_index
 
 
 def make_dataset(
@@ -72,3 +74,24 @@ def make_dataset(
     if save:
         dataset.save()
     return dataset
+
+
+def copy_dataset(ds: Dataset, destination: Path) -> Dataset:
+    """A byte-for-byte copy of *ds* at *destination*, so two runs start from one state."""
+    _ = shutil.copytree(ds.base_dir, destination)
+    return Dataset(manifest_path=destination / ds.manifest_path.name).load()
+
+
+def tree_bytes(root: Path) -> dict[str, bytes]:
+    """The bytes of every file under *root* but the index, which holds timestamps."""
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes()
+        for path in sorted(root.rglob("*"))
+        if path.is_file() and path.suffix != ".lock" and path.name != "index.csv"
+    }
+
+
+def tracks_index_rows(ds: Dataset) -> list[tuple[str, ...]]:
+    """The tracks index in file order, without the columns that record when."""
+    index = read_tracks_index(ds).drop(columns=["started_at", "finished_at"])
+    return [tuple(str(cell) for cell in row) for row in index.to_numpy().tolist()]

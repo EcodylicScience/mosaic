@@ -9,13 +9,18 @@ import pytest
 from typer.testing import CliRunner
 
 from mosaic.cli import app
-from mosaic.core.dataset import Dataset
+import mosaic.core.pipeline.parallelism as parallelism
+from mosaic.core.dataset import ConversionOutcome, Dataset
+from mosaic.core.pipeline.parallelism import ParallelSettings
 from tests.helpers import (
+    copy_dataset,
     calms21_dataset,
     fail_calms21_sequence,
     failed_entries,
     invoke_json,
     make_dataset,
+    tracks_index_rows,
+    tree_bytes,
     write_calms21_npy,
     write_trex_npz,
 )
@@ -185,3 +190,115 @@ def test_convert_tracks_names_each_failed_file_in_raw_index_order(
     order = [Path(row["abs_path"]).name for row in ds.read_tracks_raw_index()]
     assert sorted(named) == ["a_fish0.npz", "b_fish0.npz"]
     assert named == sorted(named, key=order.index)
+
+
+class _Stopped(Exception):
+    """Ends the conversion at its call, after the arguments are seen."""
+
+
+def _stop_at_conversion(monkeypatch: pytest.MonkeyPatch) -> dict[str, object]:
+    """Replace the conversion with one that records its keyword arguments and stops."""
+    seen: dict[str, object] = {}
+
+    def convert_all_tracks(
+        self: Dataset, *_args: object, **kwargs: object
+    ) -> ConversionOutcome:
+        seen.update(kwargs)
+        raise _Stopped
+
+    monkeypatch.setattr(Dataset, "convert_all_tracks", convert_all_tracks)
+    return seen
+
+
+def test_convert_tracks_hands_its_worker_flags_to_the_conversion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = calms21_dataset(tmp_path / "ds", {"train": {"a": {"s1": 4}}})
+    seen = _stop_at_conversion(monkeypatch)
+    monkeypatch.setattr(parallelism, "host_cpus", lambda: 8)
+
+    _ = CliRunner().invoke(
+        app,
+        [
+            "convert-tracks",
+            "-m",
+            str(ds.manifest_path),
+            "--workers",
+            "4",
+            "--parallel-mode",
+            "process",
+            "--min-free-memory-fraction",
+            "0.2",
+            "--admission-margin",
+            "1.5",
+        ],
+    )
+
+    assert seen["parallel"] == ParallelSettings(
+        workers=4,
+        mode="process",
+        min_free_memory_fraction=0.2,
+        admission_margin=1.5,
+    )
+
+
+def test_convert_tracks_without_worker_flags_converts_in_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = calms21_dataset(tmp_path / "ds", {"train": {"a": {"s1": 4}}})
+    seen = _stop_at_conversion(monkeypatch)
+
+    _ = CliRunner().invoke(app, ["convert-tracks", "-m", str(ds.manifest_path)])
+
+    assert seen["parallel"] == ParallelSettings()
+
+
+def test_convert_tracks_with_one_worker_refuses_a_parallel_knob(
+    tmp_path: Path,
+) -> None:
+    ds = calms21_dataset(tmp_path / "ds", {"train": {"a": {"s1": 4}}})
+
+    result = CliRunner().invoke(
+        app,
+        [
+            "convert-tracks",
+            "-m",
+            str(ds.manifest_path),
+            "--workers",
+            "1",
+            "--parallel-mode",
+            "process",
+        ],
+    )
+
+    assert result.exit_code == 1
+    assert "more than one worker" in result.stderr
+
+
+def test_convert_tracks_with_workers_writes_what_one_worker_writes(
+    tmp_path: Path,
+) -> None:
+    files = {f"g{index}": {"a": {"s1": 4, "s2": 3}} for index in range(6)}
+    base = calms21_dataset(tmp_path / "base", files)
+    alone = copy_dataset(base, tmp_path / "alone")
+    together = copy_dataset(base, tmp_path / "together")
+    command = ["convert-tracks", "--source-format", "calms21_npy", "--json"]
+
+    first = invoke_json([*command, "-m", str(alone.manifest_path)])
+    second = invoke_json(
+        [
+            *command,
+            "-m",
+            str(together.manifest_path),
+            "--workers",
+            "4",
+            "--parallel-mode",
+            "thread",
+        ]
+    )
+
+    assert second == first
+    assert tracks_index_rows(together) == tracks_index_rows(alone)
+    assert tree_bytes(together.get_root("tracks")) == tree_bytes(
+        alone.get_root("tracks")
+    )

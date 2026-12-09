@@ -14,6 +14,7 @@ from typer.testing import CliRunner
 
 import mosaic.cli._io as cli_io
 import mosaic.core.pipeline.graph as graph_module
+import mosaic.core.pipeline.ops as ops_module
 import mosaic.core.pipeline.run as run_module
 from mosaic.cli import app
 from mosaic.core.dataset import Dataset
@@ -23,7 +24,15 @@ from mosaic.core.pipeline.parallelism import (
     parallel_flags,
 )
 from mosaic.core.pipeline.types import Result
-from tests.helpers import CHAIN_RECIPE, make_dataset
+from tests.helpers import (
+    CHAIN_RECIPE,
+    calms21_dataset,
+    copy_dataset,
+    invoke_json,
+    make_dataset,
+    tracks_index_rows,
+    tree_bytes,
+)
 
 runner = CliRunner()
 
@@ -284,7 +293,9 @@ def test_a_margin_over_four_is_refused_by_the_option(dataset: Dataset) -> None:
     assert result.exit_code == 2
 
 
-def test_an_op_run_takes_no_workers(dataset: Dataset) -> None:
+def test_a_serial_op_run_takes_no_workers_and_the_refusal_names_the_op(
+    dataset: Dataset,
+) -> None:
     result = runner.invoke(
         app,
         [
@@ -299,11 +310,14 @@ def test_an_op_run_takes_no_workers(dataset: Dataset) -> None:
     )
 
     assert result.exit_code == 1
-    assert "--feature or --graph-request" in result.stderr
+    assert "transcode" in result.stderr
+    assert "computes its entries in turn" in result.stderr
 
 
 @pytest.mark.parametrize("flags", KNOB_FLAGS, ids=KNOB_IDS)
-def test_an_op_run_takes_no_knob_either(dataset: Dataset, flags: list[str]) -> None:
+def test_a_serial_op_run_takes_no_knob_either(
+    dataset: Dataset, flags: list[str]
+) -> None:
     result = runner.invoke(
         app,
         [
@@ -317,6 +331,7 @@ def test_an_op_run_takes_no_knob_either(dataset: Dataset, flags: list[str]) -> N
     )
 
     assert result.exit_code == 1
+    assert "transcode" in result.stderr
     for flag in (
         "--workers",
         "--parallel-mode",
@@ -324,7 +339,108 @@ def test_an_op_run_takes_no_knob_either(dataset: Dataset, flags: list[str]) -> N
         "--admission-margin",
     ):
         assert flag in result.stderr
-    assert "--feature or --graph-request" in result.stderr
+
+
+@pytest.mark.parametrize("kind", ["convert-tracks", "resample-tracks"])
+def test_a_parallelizable_op_run_hands_the_worker_flags_to_the_op(
+    dataset: Dataset, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    seen: dict[str, object] = {}
+
+    def run_op(*_args: object, **kwargs: object) -> str:
+        seen.update(kwargs)
+        raise _Stopped
+
+    monkeypatch.setattr(ops_module, "run_op", run_op)
+
+    result = runner.invoke(
+        app,
+        [
+            "run",
+            "--manifest",
+            str(dataset.manifest_path),
+            "--kind",
+            kind,
+            "--workers",
+            "4",
+            "--parallel-mode",
+            "process",
+            "--min-free-memory-fraction",
+            "0.2",
+            "--admission-margin",
+            "1.5",
+        ],
+    )
+
+    assert isinstance(result.exception, _Stopped), result.output
+    assert seen["parallel"] == ParallelSettings(
+        workers=4,
+        mode="process",
+        min_free_memory_fraction=0.2,
+        admission_margin=1.5,
+    )
+
+
+def test_an_op_run_without_worker_flags_runs_in_turn(
+    dataset: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: dict[str, object] = {}
+
+    def run_op(*_args: object, **kwargs: object) -> str:
+        seen.update(kwargs)
+        raise _Stopped
+
+    monkeypatch.setattr(ops_module, "run_op", run_op)
+
+    result = runner.invoke(
+        app,
+        [
+            "run",
+            "--manifest",
+            str(dataset.manifest_path),
+            "--kind",
+            "convert-tracks",
+        ],
+    )
+
+    assert isinstance(result.exception, _Stopped), result.output
+    assert seen["parallel"] is None
+
+
+def test_an_op_run_with_workers_writes_what_a_run_with_one_worker_writes(
+    tmp_path: Path,
+) -> None:
+    files = {f"g{index}": {"a": {"s1": 4, "s2": 3}} for index in range(6)}
+    base = calms21_dataset(tmp_path / "base", files)
+    alone = copy_dataset(base, tmp_path / "alone")
+    together = copy_dataset(base, tmp_path / "together")
+    command = [
+        "--kind",
+        "convert-tracks",
+        "--params",
+        '{"source_format": "calms21_npy"}',
+    ]
+
+    first = invoke_json(["run", "-m", str(alone.manifest_path), *command, "--json"])
+    second = invoke_json(
+        [
+            "run",
+            "-m",
+            str(together.manifest_path),
+            *command,
+            "--workers",
+            "4",
+            "--parallel-mode",
+            "thread",
+            "--json",
+        ]
+    )
+
+    assert second["run_id"] == first["run_id"]
+    assert tracks_index_rows(together) == tracks_index_rows(alone)
+    assert tree_bytes(together.get_root("tracks")) == tree_bytes(
+        alone.get_root("tracks")
+    )
 
 
 def test_pipeline_run_hands_the_worker_flags_to_the_run(

@@ -9,12 +9,18 @@ import typer
 
 from mosaic.cli._context import load_dataset
 from mosaic.cli._io import (
+    AdmissionMarginOption,
+    MinFreeMemoryOption,
+    ParallelModeOption,
+    WorkersOption,
     emit_json,
     fail,
     failure_json,
     load_json_arg,
+    parallel_settings,
     stdout_to_stderr,
 )
+from mosaic.core.pipeline.parallelism import effective_parallel
 
 
 def convert_tracks_command(
@@ -72,11 +78,21 @@ def convert_tracks_command(
             ),
         ),
     ] = False,
+    workers: WorkersOption = None,
+    parallel_mode: ParallelModeOption = None,
+    min_free_memory_fraction: MinFreeMemoryOption = 0.0,
+    admission_margin: AdmissionMarginOption = 0.0,
     as_json: Annotated[
         bool, typer.Option("--json", help="Emit the result as JSON.")
     ] = False,
 ) -> None:
     """Convert all raw tracks into schema-valid parquet under tracks/."""
+    parallel = effective_parallel(
+        parallel_settings(
+            workers, parallel_mode, min_free_memory_fraction, admission_margin
+        ),
+        parallelizable=True,
+    )
     ds = load_dataset(manifest)
     params_value = load_json_arg(params)
     params_dict: dict[str, object] | None = None
@@ -98,6 +114,7 @@ def convert_tracks_command(
                 merge_per_sequence=merge_per_sequence,
                 group_from=group_from,
                 source_format=source_format,
+                parallel=parallel,
             )
     except Exception as exc:  # noqa: BLE001 - surface conversion errors cleanly
         fail(f"convert-tracks failed: {exc}")

@@ -719,6 +719,10 @@ $ mosaic convert-tracks [OPTIONS]
 * `--group-from <str>`: 'filename' | 'infile' | 'both'. Default: filename, the group the source's --group-from gives each file, else the group inside the file, as convert-labels names the same file's labels.
 * `--source-format <str>`: Convert only the raw rows of this format (e.g. 'calms21_npy').
 * `--strict-schema / --no-strict-schema`: Refuse a table that fails schema validation instead of warning and skipping its sequence. Off by default, which is the converter default.  [default: no-strict-schema]
+* `--workers <int range>`: Compute this many entries of a parallelizable step at once: a feature, convert-tracks or resample-tracks. Without it a run computes them in turn, unless --parallel-mode, --min-free-memory-fraction or --admission-margin is given, which takes one worker per physical core. More workers use more memory.  [1<=x<=32]
+* `--parallel-mode <thread|process>`: With more than one worker, 'thread' (the default) shares one copy of the feature. 'process' uses every core but spawns an interpreter per worker, each holding an entry's table, so it uses far more memory.
+* `--min-free-memory-fraction <float range>`: With more than one worker, the share of the memory limit that applies, a container's or else the host's, that must stay available. The run waits for its in-flight entries while the share is lower, and fails when it is still lower with none in flight. 0 turns the check off.  [default: 0.0; 0.0<=x<=0.99]
+* `--admission-margin <float range>`: With more than one worker, start an entry beside the ones in flight only when its predicted memory times this factor fits the memory limit, learned from the run's own entries. The first entry runs alone and entries start largest first. 0 (the default) turns the gate off; otherwise from 1 to 4, such as 1.5.  [default: 0.0; 0.0<=x<=4.0]
 * `--json`: Emit the result as JSON.
 * `--help`: Show this message and exit.
 

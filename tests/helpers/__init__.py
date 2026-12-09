@@ -247,7 +247,12 @@ from tests.helpers.conversion_memory import (
 )
 from tests.helpers.column_contract import assert_writes_declared_columns, mirrored_rows
 from tests.helpers.cli import failed_entries, invoke_json, invoke_ok
-from tests.helpers.datasets import make_dataset
+from tests.helpers.datasets import (
+    copy_dataset,
+    make_dataset,
+    tracks_index_rows,
+    tree_bytes,
+)
 from tests.helpers.feature_definitions import (
     APPLYING_NAME,
     APPLYING_SECOND_SOURCE,
@@ -970,6 +975,9 @@ from tests.helpers.variants import (
 )
 
 __all__ = [
+    "copy_dataset",
+    "tracks_index_rows",
+    "tree_bytes",
     "HEADING_STORAGE",
     "LOOSE",
     "RESULT_READING_FEATURES",

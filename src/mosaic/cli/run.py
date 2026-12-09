@@ -231,11 +231,7 @@ def run_command(
     if kind is not None and refit:
         fail("--refit fits a feature step again, so it is not used with --kind.")
     if kind is not None and parallel_named:
-        fail(
-            "--workers, --parallel-mode, --min-free-memory-fraction and "
-            "--admission-margin are used with --feature or --graph-request, "
-            "not --kind."
-        )
+        _refuse_parallel_flags_of_serial_op(kind)
     parallel = parallel_settings(
         workers, parallel_mode, min_free_memory_fraction, admission_margin
     )
@@ -423,6 +419,7 @@ def run_command(
                     execution_id=exec_id,
                     owner=owner,
                     cancel_token=token,
+                    parallel=parallel,
                 )
             payload = {
                 "execution_id": exec_id,
@@ -475,6 +472,29 @@ def run_command(
         emit_json(payload)
     else:
         render_kv(payload)
+
+
+def _refuse_parallel_flags_of_serial_op(kind: str) -> None:
+    """Fail when *kind* names a registered op that computes its entries in turn.
+
+    A kind that names no op passes, and the run reports it as unknown.
+
+    Args:
+        kind: The ``--kind`` value.
+    """
+    from mosaic.core.pipeline.graph.resolve import op_class_for_kind
+    from mosaic.core.pipeline.ops import OPS
+
+    op_cls = op_class_for_kind(kind)
+    if op_cls is None or op_cls.parallelizable:
+        return
+    parallelizable = sorted(name for name, cls in OPS.items() if cls.parallelizable)
+    fail(
+        "--workers, --parallel-mode, --min-free-memory-fraction and "
+        "--admission-margin are used with --feature, --graph-request or a --kind "
+        f"that computes entries at once ({', '.join(parallelizable)}). "
+        f"{kind} computes its entries in turn."
+    )
 
 
 def _step_subset(

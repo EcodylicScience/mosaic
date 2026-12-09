@@ -9,7 +9,6 @@ failing entry is reported as it is with one worker, and a cancel stops the pool.
 from __future__ import annotations
 
 import inspect
-import shutil
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -43,10 +42,13 @@ from mosaic.core.scope import Scope
 import mosaic.tracking.ops.resample as resample_module
 from mosaic.tracking import register_ops
 from tests.helpers import (
+    copy_dataset,
     calms21_dataset,
     entry_error_lines,
     latest_snapshot,
     make_dataset,
+    tracks_index_rows,
+    tree_bytes,
     write_trex_npz,
 )
 
@@ -196,35 +198,14 @@ def _tracking_ops() -> None:
     register_ops()
 
 
-def _copy(ds: Dataset, destination: Path) -> Dataset:
-    """A byte-for-byte copy of *ds*, so two runs start from one state."""
-    _ = shutil.copytree(ds.base_dir, destination)
-    return Dataset(manifest_path=destination / ds.manifest_path.name).load()
-
-
-def _tree_bytes(root: Path) -> dict[str, bytes]:
-    """The bytes of every file under *root* but the index, which holds timestamps."""
-    return {
-        path.relative_to(root).as_posix(): path.read_bytes()
-        for path in sorted(root.rglob("*"))
-        if path.is_file() and path.suffix != ".lock" and path.name != "index.csv"
-    }
-
-
-def _index_rows(ds: Dataset) -> list[tuple[str, ...]]:
-    """The tracks index in file order, without the columns that record when."""
-    index = read_tracks_index(ds).drop(columns=["started_at", "finished_at"])
-    return [tuple(str(cell) for cell in row) for row in index.to_numpy().tolist()]
-
-
 @pytest.mark.parametrize("settings", CONFIGS)
 @pytest.mark.parametrize("scenario", SCENARIOS)
 def test_workers_change_neither_the_outputs_nor_the_run_id(
     tmp_path: Path, scenario: Scenario, settings: ParallelSettings
 ) -> None:
     base = scenario.build(tmp_path / "base")
-    alone = _copy(base, tmp_path / "alone")
-    together = _copy(base, tmp_path / "together")
+    alone = copy_dataset(base, tmp_path / "alone")
+    together = copy_dataset(base, tmp_path / "together")
 
     first = run_op(alone, scenario.kind, scenario.params, track=False)
     second = run_op(
@@ -232,10 +213,10 @@ def test_workers_change_neither_the_outputs_nor_the_run_id(
     )
 
     assert second == first
-    assert _tree_bytes(together.get_root("tracks")) == _tree_bytes(
+    assert tree_bytes(together.get_root("tracks")) == tree_bytes(
         alone.get_root("tracks")
     )
-    assert _index_rows(together) == _index_rows(alone)
+    assert tracks_index_rows(together) == tracks_index_rows(alone)
 
 
 @pytest.mark.parametrize("settings", CONFIGS)
@@ -308,8 +289,8 @@ def test_index_rows_follow_the_raw_index_whichever_file_finishes_first(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     base = _calms(tmp_path / "base")
-    alone = _copy(base, tmp_path / "alone")
-    together = _copy(base, tmp_path / "together")
+    alone = copy_dataset(base, tmp_path / "alone")
+    together = copy_dataset(base, tmp_path / "together")
     convert = Dataset.convert_track_file
 
     def slower_when_earlier(
@@ -336,9 +317,9 @@ def test_index_rows_follow_the_raw_index_whichever_file_finishes_first(
         parallel=ParallelSettings(workers=4, mode="thread"),
     )
 
-    assert _index_rows(together) == _index_rows(alone)
-    assert [row[4] for row in _index_rows(together)] == sorted(
-        row[4] for row in _index_rows(together)
+    assert tracks_index_rows(together) == tracks_index_rows(alone)
+    assert [row[4] for row in tracks_index_rows(together)] == sorted(
+        row[4] for row in tracks_index_rows(together)
     )
 
 
@@ -516,8 +497,8 @@ def test_files_naming_one_entry_are_settled_by_the_order_of_the_raw_index(
     tmp_path: Path, settings: ParallelSettings, overwrite: bool
 ) -> None:
     base = _colliding(tmp_path / "base")
-    alone = _copy(base, tmp_path / "alone")
-    together = _copy(base, tmp_path / "together")
+    alone = copy_dataset(base, tmp_path / "alone")
+    together = copy_dataset(base, tmp_path / "together")
 
     _ = run_op(alone, "convert-tracks", COLLIDING, overwrite=overwrite, track=False)
     _ = run_op(
@@ -529,8 +510,8 @@ def test_files_naming_one_entry_are_settled_by_the_order_of_the_raw_index(
         parallel=settings,
     )
 
-    assert _index_rows(together) == _index_rows(alone)
-    assert _tree_bytes(together.get_root("tracks")) == _tree_bytes(
+    assert tracks_index_rows(together) == tracks_index_rows(alone)
+    assert tree_bytes(together.get_root("tracks")) == tree_bytes(
         alone.get_root("tracks")
     )
     # Without overwrite the first file keeps its entries, as it does when files are
@@ -568,16 +549,16 @@ def test_a_table_that_no_row_describes_is_made_again_and_indexed(
 ) -> None:
     ds = scenario.build(tmp_path / "ds")
     _ = run_op(ds, scenario.kind, scenario.params, track=False)
-    complete = sorted(_index_rows(ds))
-    tables = _tree_bytes(ds.get_root("tracks"))
+    complete = sorted(tracks_index_rows(ds))
+    tables = tree_bytes(ds.get_root("tracks"))
     producer = "resample-tracks" if scenario.kind == "resample-tracks" else "convert-"
     group, sequence = _forget_one_row(ds, producer)
     assert len(read_tracks_index(ds)) == len(complete) - 1
 
     _ = run_op(ds, scenario.kind, scenario.params, track=False, parallel=settings)
 
-    assert sorted(_index_rows(ds)) == complete
-    assert _tree_bytes(ds.get_root("tracks")) == tables
+    assert sorted(tracks_index_rows(ds)) == complete
+    assert tree_bytes(ds.get_root("tracks")) == tables
     assert (group, sequence) in set(
         zip(read_tracks_index(ds)["group"], read_tracks_index(ds)["sequence"])
     )
@@ -596,8 +577,8 @@ def test_a_staged_file_left_by_a_killed_run_is_removed_and_never_indexed(
 ) -> None:
     ds = scenario.build(tmp_path / "ds")
     _ = run_op(ds, scenario.kind, scenario.params, track=False)
-    complete = sorted(_index_rows(ds))
-    tables = _tree_bytes(ds.get_root("tracks"))
+    complete = sorted(tracks_index_rows(ds))
+    tables = tree_bytes(ds.get_root("tracks"))
     produced = _produced_rows(ds) if scenario.kind == "resample-tracks" else None
     variant_dir = ds.resolve_path(
         str(
@@ -612,8 +593,8 @@ def test_a_staged_file_left_by_a_killed_run_is_removed_and_never_indexed(
     _ = run_op(ds, scenario.kind, scenario.params, track=False, parallel=settings)
 
     assert not left.exists()
-    assert sorted(_index_rows(ds)) == complete
-    assert _tree_bytes(ds.get_root("tracks")) == tables
+    assert sorted(tracks_index_rows(ds)) == complete
+    assert tree_bytes(ds.get_root("tracks")) == tables
     assert not [cell for cell in read_tracks_index(ds)["abs_path"] if "stage" in cell]
 
 

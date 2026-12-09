@@ -226,6 +226,10 @@ mosaic pipeline run -m dataset.yaml --recipe @recipe.json --workers 4
 mosaic pipeline run -m dataset.yaml --request <request id> --workers 4
 ```
 
+The two ops outside a recipe take the same options: `mosaic convert-tracks -m
+dataset.yaml --workers 4`, and `mosaic run --kind convert-tracks --workers 4` or
+`--kind resample-tracks`. Any other `--kind` refuses them.
+
 The count changes neither a run's identity nor its outputs, so a run with four workers
 is a cache hit for one with one, and a recipe never carries it. `--parallel-mode thread`
 is the default. Choose `process` for a feature whose per-entry work is a Python loop,

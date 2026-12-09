@@ -45,7 +45,8 @@ mosaic inventory -m study/dataset.yaml
 
 For tracks made elsewhere, skip `mosaic track`. Declare them as a `--kind tracks` source
 with `--patterns` and `--src-format`, scan, then run `mosaic convert-tracks -m
-study/dataset.yaml`. The same work from Python:
+study/dataset.yaml`, with `--workers N` to convert N raw files at once. The same work
+from Python:
 
 ```python
 from mosaic.behavior.feature_library import SpeedAngvel
