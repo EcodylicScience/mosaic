@@ -7,29 +7,29 @@ import pytest
 from mosaic.behavior.feature_library import helpers
 from mosaic.behavior.feature_library.helpers import check_memory_headroom
 
-GIB = 1024**3
+GB = 10**9
 
 
 def _host(monkeypatch: pytest.MonkeyPatch, available: int) -> None:
-    monkeypatch.setattr(helpers, "usable_memory_bytes", lambda: (16 * GIB, available))
+    monkeypatch.setattr(helpers, "usable_memory_bytes", lambda: (16 * GB, available))
 
 
 def test_an_estimate_inside_the_available_memory_passes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _host(monkeypatch, 10 * GIB)
+    _host(monkeypatch, 10 * GB)
 
-    check_memory_headroom(7 * GIB, "xgboost", "fitting 5 models", "Lower n_estimators.")
+    check_memory_headroom(7 * GB, "xgboost", "fitting 5 models", "Lower n_estimators.")
 
 
 def test_an_estimate_that_would_leave_no_headroom_is_refused(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _host(monkeypatch, 10 * GIB)
+    _host(monkeypatch, 10 * GB)
 
     with pytest.raises(MemoryError) as raised:
         check_memory_headroom(
-            9 * GIB, "xgboost", "fitting 5 models", "Lower n_per_class."
+            9 * GB, "xgboost", "fitting 5 models", "Lower n_per_class."
         )
 
     message = str(raised.value)
@@ -44,4 +44,4 @@ def test_a_host_that_reports_no_memory_is_not_refused(
 ) -> None:
     monkeypatch.setattr(helpers, "usable_memory_bytes", lambda: (0, 0))
 
-    check_memory_headroom(1000 * GIB, "xgboost", "fitting", "Lower n_per_class.")
+    check_memory_headroom(1000 * GB, "xgboost", "fitting", "Lower n_per_class.")

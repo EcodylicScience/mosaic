@@ -28,6 +28,7 @@ from mosaic.agent.mcp.spec import (
     read_confirmation_tag,
 )
 from mosaic.agent.mcp.summaries import summarize
+from mosaic.byte_sizes import format_size
 from mosaic.core.dataset import Dataset
 from mosaic.core.dataset_summary import DatasetSummary
 from mosaic.core.json_value import JsonValue
@@ -893,6 +894,11 @@ def test_submit_with_removable_runs_meets_the_cleanup_condition(
     assert isinstance(submitted, SubmittedPipeline)
     assert submitted.cleanup_runs == 1
     assert submitted.cleanup_bytes > 0
+    assert plan.cleanup is not None
+    removable = format_size(plan.cleanup.removable_bytes)
+    assert f"({removable}) are removable" in summarize(plan)
+    assert f"deletes 1 superseded run(s), {removable}," in refused.message
+    assert f"run(s), {format_size(submitted.cleanup_bytes)}." in summarize(submitted)
     request = graph.load_request(dataset.base_dir, submitted.request_id)
     assert request.cleanup is not None
     assert [target.run_id for target in request.cleanup.approved] == [old]

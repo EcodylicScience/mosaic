@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, ClassVar, Final, Literal
 import psutil
 from pydantic import ConfigDict, Field, field_validator
 
+from mosaic.byte_sizes import format_size
 from mosaic.core.pipeline.error_kind import ClassifiedError, ErrorKind
 from mosaic.core.strict_model import StrictModel
 
@@ -308,9 +309,6 @@ def effective_parallel(
     )
 
 
-_GIGABYTE: Final = 1024**3
-
-
 def memory_use_text(
     *,
     workers: int,
@@ -332,9 +330,9 @@ def memory_use_text(
     """
     clause = f"workers={workers}, mode={mode}"
     if peak_rss_bytes > 0 and limit_bytes > 0:
-        used = peak_rss_bytes / _GIGABYTE
-        limit = limit_bytes / _GIGABYTE
-        clause += f", peak memory {used:.1f} GB of {limit:.1f} GB"
+        used = format_size(peak_rss_bytes)
+        limit = format_size(limit_bytes)
+        clause += f", peak memory {used} of {limit}"
     return clause
 
 
@@ -366,7 +364,7 @@ class MemoryFloorReached(RuntimeError):
         limit_bytes: int,
         source: LimitSource,
     ) -> None:
-        size = f"{limit_bytes / _GIGABYTE:.1f} GB"
+        size = format_size(limit_bytes)
         if source == "host":
             held = f"the host has {free_fraction:.0%} of its {size} memory available"
         else:
@@ -400,7 +398,7 @@ class EntryOverMemoryLimit(RuntimeError):
         source: LimitSource,
         parallel_mode: ParallelMode = "thread",
     ) -> None:
-        size = f"{limit_bytes / _GIGABYTE:.1f} GB"
+        size = format_size(limit_bytes)
         if source == "host":
             held = f"the host's {size} memory"
         else:
@@ -412,7 +410,7 @@ class EntryOverMemoryLimit(RuntimeError):
         )
         msg = (
             f"entry {entry} is predicted to need "
-            f"{predicted_bytes / _GIGABYTE:.1f} GB alone, more than {held} leaves "
+            f"{format_size(predicted_bytes)} alone, more than {held} leaves "
             f"above the memory floor. Run again with {remedy}. {_KEPT}"
         )
         super().__init__(msg)

@@ -30,6 +30,7 @@ import pandas as pd
 import pyarrow as pa
 import pytest
 
+from mosaic.byte_sizes import format_size
 from mosaic.core.dataset import Dataset, open_dataset
 from mosaic.core.helpers import make_entry_key
 from mosaic.core import pipeline as pipeline_package
@@ -1246,6 +1247,25 @@ def test_each_key_counts_eight_bytes_a_row_as_an_identity_column_does(
 
     per_key = 2 * 8 * n_rows + run_matrix_module.DECODE_FACTOR * 8 * longest
     assert grown == 2 * per_key
+
+
+def test_the_memory_refusal_prints_its_sizes_through_format_size(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds, result = strain_and_batch_run(tmp_path)
+    read = plan_run_read(ds, result, columns="value")
+    estimate = estimated_bytes(read, monkeypatch)
+    available = estimate - 1
+    monkeypatch.setattr(
+        run_matrix_module, "usable_memory_bytes", lambda: (available, available)
+    )
+
+    with pytest.raises(RunTooLarge) as raised:
+        _ = read_run(read)
+
+    message = str(raised.value)
+    assert f"would take about {format_size(estimate)} for" in message
+    assert f"only {format_size(available)} of memory" in message
 
 
 # --- a read writes nothing --------------------------------------------------
