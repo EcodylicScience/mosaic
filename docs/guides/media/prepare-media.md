@@ -210,6 +210,22 @@ frames from one:
 
 An entry the run does not cover is ignored, and `list` refuses `exclude`.
 
+From Python, `entry_frames_from_mapping` builds `frames` or `exclude` from a mapping of
+`(group, sequence)` to frame indices. With `skip_empty=True` it drops an entry that has
+no frames, which leaves the run the same as one that never named the entry:
+
+```python
+from mosaic.tracking.frame_extraction import (
+    ExtractFramesParams,
+    entry_frames_from_mapping,
+)
+
+annotated = {("", "trial01"): [1745, 3487], ("", "trial02"): []}
+params = ExtractFramesParams(
+    n_frames=20, exclude=entry_frames_from_mapping(annotated, skip_empty=True)
+)
+```
+
 ### Extract frames that `select-frames` chose
 
 `select-frames` proposes frames from a tracks variant: where an id jumps, keypoint

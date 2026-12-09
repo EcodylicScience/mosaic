@@ -1421,6 +1421,11 @@ def extract_frames(
     at most that many frames from an excluded frame. Every entry of ``exclude``
     enters the run identifier, so narrow it to the entries in scope.
 
+    A mapping of ``(group, sequence)`` to frame indices becomes ``frames`` or
+    ``exclude`` through :func:`entry_frames_from_mapping`. Its ``skip_empty``
+    option drops an entry with no frames, as the raw items do. Without it an
+    entry with no frames is refused.
+
     *scope* is the selector every other entry point takes, and *overwrite* says
     whether an existing frame set is recomputed. Both reach the op through
     ``run_op`` and neither enters the params. What a run covers and whether it

@@ -590,7 +590,7 @@ def test_every_camera_receives_the_exclusion_of_its_entry(
             method="uniform",
             parallel_workers=parallel_workers,
             exclude=entry_frames_from_mapping(
-                {("", "rig"): [5, 2, 5], ("", "ghost"): [1]}, skip_empty=True
+                {("", "rig"): [5, 2, 5], ("", "ghost"): [1]}
             ),
             exclude_spacing=3,
         ),
@@ -631,9 +631,7 @@ def test_an_excluded_frame_past_the_end_is_refused_before_any_camera_starts(
                 n_frames=2,
                 method="uniform",
                 parallel_workers=1,
-                exclude=entry_frames_from_mapping(
-                    {("", "solo"): [0, 100, 140]}, skip_empty=True
-                ),
+                exclude=entry_frames_from_mapping({("", "solo"): [0, 100, 140]}),
             ),
         )
 

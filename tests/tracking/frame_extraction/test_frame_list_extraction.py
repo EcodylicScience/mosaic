@@ -560,8 +560,7 @@ def test_every_camera_records_the_exclude_entries_the_run_ignores(
         ExtractFramesParams(
             n_frames=2,
             exclude=entry_frames_from_mapping(
-                {("", "seq_a"): [3], ("", "seq_b"): [1], ("", "ghost"): [0]},
-                skip_empty=True,
+                {("", "seq_a"): [3], ("", "seq_b"): [1], ("", "ghost"): [0]}
             ),
         ),
     )
@@ -597,9 +596,7 @@ def test_a_camera_left_too_few_candidates_writes_the_rest(
         ds,
         ExtractFramesParams(
             n_frames=10,
-            exclude=entry_frames_from_mapping(
-                {("", "seq_a"): [3, 4, 5, 6]}, skip_empty=True
-            ),
+            exclude=entry_frames_from_mapping({("", "seq_a"): [3, 4, 5, 6]}),
         ),
         scope=Scope(entries=[("", "seq_a")]),
     )
