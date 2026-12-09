@@ -74,8 +74,11 @@ configuration and its keys are config paths rather than flags.
 
 A passthrough of `trex`, `sleap` or `litpose` refuses a key that names the video, the
 output or the model mosaic resolves, or any other file or directory the tool reads, and
-the error lists each refused key. Set the typed field of the same purpose instead. A
-tuning key that mosaic also sets from a typed field stays overridable.
+the error lists each refused key. Set the typed field of the same purpose instead.
+`sleap_extra_settings` also refuses `device` and `batch_size`, which mosaic sends from
+the execution fields, and `input_scale`, `runtime` and `precision`, which have typed
+fields. In `trex` and `litpose`, a tuning key that mosaic also sets from a typed field
+stays overridable.
 
 Whatever a passthrough carries is part of the `run_id` like any other parameter.
 
