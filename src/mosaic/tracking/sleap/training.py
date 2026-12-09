@@ -1608,6 +1608,10 @@ def train_sleap(
         raise FileNotFoundError(msg)
     _require_stock_backbone_weights(config, overrides or {})
     run_root = Path(run_root)
+    invocation = tool_invocation(
+        SLEAP_ENV.placed(conda_env=sleap_conda_env, bin_path=sleap_bin),
+        executable=SLEAP_NN_EXECUTABLE,
+    )
     run_root.mkdir(parents=True, exist_ok=True)
     if before_launch is not None:
         before_launch()
@@ -1630,10 +1634,6 @@ def train_sleap(
             for key, value in (overrides or {}).items()
         ),
     ]
-    invocation = tool_invocation(
-        SLEAP_ENV.placed(conda_env=sleap_conda_env, bin_path=sleap_bin),
-        executable=SLEAP_NN_EXECUTABLE,
-    )
     cmd = [*invocation, *args]
     logger.info("Running: %s", command_summary(cmd))
 

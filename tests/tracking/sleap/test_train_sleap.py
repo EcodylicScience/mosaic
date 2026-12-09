@@ -2517,6 +2517,26 @@ def test_a_refused_retrain_keeps_the_model_it_would_have_replaced(
     assert _registered_model_directory(ds, run_id) == model
 
 
+def test_an_unplaceable_install_is_refused_before_the_launch_callback_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A caller that clears an earlier model in the callback loses nothing."""
+    launch = _StockLaunch(tmp_path, monkeypatch)
+    called: list[str] = []
+
+    with pytest.raises(SleapNotFoundError):
+        _ = train_sleap(
+            launch.labels,
+            launch.run_root,
+            config=_stock_config("unet", pretrained=False),
+            sleap_bin="no-such-sleap-console-script",
+            before_launch=lambda: called.append("cleared"),
+        )
+
+    assert called == []
+    assert launch.argv == []
+
+
 def test_a_pretrained_convnext_with_its_checkpoint_launches_as_without_the_folder(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
