@@ -38,6 +38,25 @@ from mosaic.core.pipeline.types import Inputs
 ds.run_feature(Overlay(Inputs((xgb_result,)), params={"color_by": "predicted_label"}))
 ```
 
+To draw a union box around each pair that a pair-level result labels with a behavior,
+name the result in `pair_box_feature`, list the behaviors in `pair_box_behaviors`, and
+put the pair-level result before `"tracks"` in the inputs, so the tracks are widened
+onto its rows:
+
+```python
+ds.run_feature(
+    Overlay(
+        Inputs((pair_result, "tracks")),
+        params={
+            "pair_box_feature": pair_result.feature,
+            "pair_box_behaviors": ["attack"],
+        },
+    )
+)
+```
+
+An overlay whose inputs hold no tracks draws the tracks variant that its results read.
+
 [The features reference](../../reference/features.md#overlay) lists every parameter.
 
 ## Animal-centered crops

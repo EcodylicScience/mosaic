@@ -206,7 +206,7 @@ def test_a_widening_consumer_refuses_an_individual_input_first() -> None:
 @pytest.mark.parametrize(
     ("slug", "widens"),
     [
-        ("overlay", False),
+        ("overlay", True),
         ("scale-to-cm", False),
         ("frame-aggregate", False),
         ("interaction-crop-pipeline", False),

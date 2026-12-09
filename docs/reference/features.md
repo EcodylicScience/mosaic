@@ -2494,7 +2494,7 @@ Generate egocentric crop videos for detected interaction segments.
 
 ### `overlay`
 
-Version `0.1` &middot; `mosaic.behavior.visualization_library.overlay_feature.Overlay` &middot; Track spaces `image_px`, `plane_cm`
+Version `0.2` &middot; `mosaic.behavior.visualization_library.overlay_feature.Overlay` &middot; Track spaces `image_px`, `plane_cm`
 
 Render one annotated video per sequence, from tracks and drawn labels.
 

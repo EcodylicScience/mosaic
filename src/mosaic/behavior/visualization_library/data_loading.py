@@ -1,6 +1,7 @@
 """Data loading functions for visualization.
 
 This module contains functions for loading tracks and labels:
+- tracks_run_id_of_runs: The tracks variant that drawn feature runs read
 - load_tracks_and_labels: Load tracks + feature/model labels for a sequence
 - load_ground_truth_labels: Load GT labels from labels/<kind>/
 """
@@ -23,6 +24,7 @@ from mosaic.core.pipeline.index import (
 )
 from mosaic.core.pipeline.iteration import yield_sequences
 from mosaic.core.pipeline.labels_index import labels_rows, select_label_variant_rows
+from mosaic.core.pipeline.manifest import tracks_variants_read
 from mosaic.core.pipeline.tracks_index import tracks_rows
 from mosaic.core.scope import Scope
 
@@ -68,6 +70,36 @@ def _normalize_identity_columns(df: pd.DataFrame) -> pd.DataFrame:
     if "id2" in out.columns:
         out["id2"] = pd.to_numeric(out["id2"], errors="coerce")
     return out
+
+
+def tracks_run_id_of_runs(
+    ds: Dataset,
+    feature_runs: Dict[str, Optional[str]],
+    tracks_run_id: Optional[str] = None,
+) -> Optional[str]:
+    """The tracks variant to draw: the one named, else the one the runs read.
+
+    A dataset that holds two tracks variants of an entry has no default between
+    them. Feature runs that are drawn over the tracks were computed from one,
+    and drawing another would put their labels on the wrong individuals, so the
+    variant they read is the one to draw.
+
+    Args:
+        ds: The dataset holding the runs.
+        feature_runs: Mapping of feature storage names -> run_id. An unpinned
+            run_id is the latest finished run.
+        tracks_run_id: The variant the caller named, which is kept.
+
+    Returns:
+        *tracks_run_id* when given. Otherwise the one variant that the runs
+        read, and ``None`` when they read none, several, or an unknown one.
+    """
+    if tracks_run_id is not None or not feature_runs:
+        return tracks_run_id
+    read = tracks_variants_read(ds, (), feature_runs.items())
+    if read is None or len(read) != 1:
+        return None
+    return next(iter(read))
 
 
 def load_tracks_and_labels(

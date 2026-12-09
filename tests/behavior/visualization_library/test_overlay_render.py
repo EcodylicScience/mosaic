@@ -43,8 +43,16 @@ from mosaic.behavior.visualization_library.overlay_feature import Overlay
 from mosaic.behavior.visualization_library.playback import play_video
 from mosaic.core.dataset import Dataset
 from mosaic.core.media.video_io import open_frame_reader
+from mosaic.core.pipeline.index import (
+    FeatureIndexRow,
+    feature_index,
+    feature_index_path,
+    feature_rows,
+    feature_run_root,
+)
 from mosaic.core.pipeline.tracks_index import write_tracks_row
-from tests.helpers import MakeStore, store_dataset
+from mosaic.core.pipeline.types import Result
+from tests.helpers import MakeStore, store_dataset, tracks_edge, write_run_params
 
 _FRAMES = 4
 _SIZE = (64, 48)  # (width, height)
@@ -142,12 +150,17 @@ def test_colors_come_from_a_digest_and_not_a_salted_hash() -> None:
 # --- scope refusals, which raise before a frame is read -------------------
 
 
-def _add_variant(ds: Dataset, variant: str, *, pose: bool) -> None:
-    """Write one tracks variant for the ``seq`` entry and register it."""
+def _add_variant(
+    ds: Dataset, variant: str, *, pose: bool, table: pd.DataFrame | None = None
+) -> None:
+    """Write one tracks variant for the ``seq`` entry and register it.
+
+    *table* replaces the default single-individual table.
+    """
     out_dir = ds.get_root("tracks") / variant
     out_dir.mkdir(parents=True, exist_ok=True)
     out_path = out_dir / "seq.parquet"
-    table = _tracks_frame(pose=pose)
+    table = _tracks_frame(pose=pose) if table is None else table
     table.to_parquet(out_path)
     write_tracks_row(
         ds,
@@ -408,6 +421,216 @@ def test_a_changed_drawing_is_a_different_artifact(
     )
 
     assert boxless.run_id != plain.run_id
+
+
+# --- pair boxes drawn from a pair-level result ------------------------------
+
+_PAIR_STORAGE = "pair-labels"
+_PAIR_RUN = "0.1-aaaaaaaaaa"
+_PAIR_LABELS = ("attack", "attack", "rest", "rest")
+"""The label of the pair on each of the four frames."""
+
+
+def _two_id_tracks() -> pd.DataFrame:
+    """Two individuals with a keypoint box each, a clear gap apart."""
+    frame = np.arange(_FRAMES, dtype=np.int64)
+    blocks: list[pd.DataFrame] = []
+    for ident, (x, y) in enumerate(((12.0, 12.0), (48.0, 34.0))):
+        blocks.append(
+            pd.DataFrame(
+                {
+                    "frame": frame,
+                    "time": frame / 30.0,
+                    "id": np.full(_FRAMES, ident, dtype=np.int64),
+                    "group": ["" for _ in frame],
+                    "sequence": ["seq" for _ in frame],
+                    "X": np.full(_FRAMES, x),
+                    "Y": np.full(_FRAMES, y),
+                    "poseX0": np.full(_FRAMES, x - 3.0),
+                    "poseY0": np.full(_FRAMES, y - 3.0),
+                    "poseX1": np.full(_FRAMES, x + 3.0),
+                    "poseY1": np.full(_FRAMES, y + 3.0),
+                }
+            )
+        )
+    return pd.concat(blocks, ignore_index=True)
+
+
+def _add_pair_labels(ds: Dataset, variant: str) -> Result[str]:
+    """Record a finished pair-level run that read the tracks *variant*.
+
+    One row per ordered pair and frame, the shape of a pair classifier's
+    predictions, with the label of ``_PAIR_LABELS`` on each frame.
+    """
+    run_root = feature_run_root(ds, _PAIR_STORAGE, _PAIR_RUN)
+    run_root.mkdir(parents=True)
+    write_run_params(
+        run_root, {"_inputs": ["tracks"], "_resolved": [tracks_edge(variant)]}
+    )
+    frame = np.arange(_FRAMES, dtype=np.int64)
+    rows = pd.concat(
+        [
+            pd.DataFrame(
+                {
+                    "frame": frame,
+                    "time": frame / 30.0,
+                    "group": ["" for _ in frame],
+                    "sequence": ["seq" for _ in frame],
+                    "id1": np.full(_FRAMES, focal, dtype=np.int64),
+                    "id2": np.full(_FRAMES, other, dtype=np.int64),
+                    "perspective": np.full(_FRAMES, perspective, dtype=np.int64),
+                    "label": list(_PAIR_LABELS),
+                }
+            )
+            for perspective, (focal, other) in enumerate(((0, 1), (1, 0)))
+        ],
+        ignore_index=True,
+    )
+    out_path = run_root / "seq.parquet"
+    rows.to_parquet(out_path)
+    index = feature_index(feature_index_path(ds, _PAIR_STORAGE))
+    index.append(
+        [
+            FeatureIndexRow(
+                run_id=_PAIR_RUN,
+                feature=_PAIR_STORAGE,
+                version="0.1",
+                group="",
+                sequence="seq",
+                abs_path=out_path,
+                params_hash="hash",
+                n_rows=len(rows),
+            )
+        ]
+    )
+    index.mark_finished(_PAIR_RUN)
+    return Result(feature=_PAIR_STORAGE, run_id=_PAIR_RUN)
+
+
+def _render_pair_boxes(
+    ds: Dataset,
+    inputs: Overlay.Inputs,
+    behaviors: list[str],
+    *,
+    tracks_run_id: str | None,
+) -> tuple[list[np.ndarray], pd.DataFrame]:
+    """Run the overlay and read back its frames and its one-row table."""
+    from mosaic.core.pipeline.run import run_feature
+
+    result = run_feature(
+        ds,
+        Overlay(
+            inputs,
+            params={
+                "label_kind": None,
+                "show_individual_bboxes": False,
+                "pair_box_feature": _PAIR_STORAGE,
+                "pair_box_behaviors": behaviors,
+            },
+        ),
+        tracks_run_id=tracks_run_id,
+        track=False,
+    )
+    assert result.run_id is not None
+    run_root = feature_run_root(ds, result.feature, result.run_id)
+    with open_frame_reader(run_root / "seq.mp4", target="raw") as reader:
+        frames = [frame for _, frame in reader]
+    table = feature_rows(ds, result.feature, run_id=result.run_id)
+    return frames, pd.read_parquet(ds.resolve_path(table.iloc[0]["abs_path"]))
+
+
+def _union_box_frames(rendered: list[np.ndarray], bare: list[np.ndarray]) -> list[int]:
+    """The frames on which *rendered* differs from the render without a pair box.
+
+    The encoder is lossy and predicts a frame from the one before, so a mark on
+    one frame leaves faint differences on the next. Only a difference that no
+    rounding explains counts, and a box edge has many such pixels.
+    """
+    marked = 10
+    return [
+        index
+        for index, (a, b) in enumerate(zip(rendered, bare, strict=True))
+        if int(
+            np.count_nonzero(
+                np.abs(a.astype(np.int16) - b.astype(np.int16)).max(axis=-1) > 64
+            )
+        )
+        >= marked
+    ]
+
+
+def test_an_overlay_reading_the_tracks_draws_pair_boxes_from_a_pair_result(
+    tmp_path: Path,
+    make_media_dataset: Callable[[Path], Dataset],
+    make_imgstore: Callable[..., tuple[Path, list[np.ndarray]]],
+) -> None:
+    """A classifier's pair predictions draw a union box beside the tracks.
+
+    The pair-level input comes first, so each individual input is widened onto
+    its rows. The union box appears on the frames the pair is labeled with a
+    behavior of ``pair_box_behaviors`` and on no other, and the one-row table
+    counts the tracks' two individuals.
+    """
+    pytest.importorskip("imgstore")
+    ds = _feature_dataset(tmp_path, make_media_dataset, make_imgstore)
+    variant = "ultralytics.8.4-aaaaaaaaaa"
+    _add_variant(ds, variant, pose=True, table=_two_id_tracks())
+    pairs = _add_pair_labels(ds, variant)
+    inputs = Overlay.Inputs((pairs, "tracks"))
+
+    drawn, table = _render_pair_boxes(ds, inputs, ["attack"], tracks_run_id=variant)
+    bare, _ = _render_pair_boxes(ds, inputs, ["nothing"], tracks_run_id=variant)
+
+    assert _union_box_frames(drawn, bare) == [0, 1]
+    assert int(table.iloc[0]["n_ids"]) == 2
+    assert int(table.iloc[0]["n_frames"]) == _FRAMES
+
+
+def test_an_overlay_of_a_pair_result_alone_counts_the_tracks_individuals(
+    tmp_path: Path,
+    make_media_dataset: Callable[[Path], Dataset],
+    make_imgstore: Callable[..., tuple[Path, list[np.ndarray]]],
+) -> None:
+    """The pair table has no ``id`` column, so the count comes from the tracks."""
+    pytest.importorskip("imgstore")
+    ds = _feature_dataset(tmp_path, make_media_dataset, make_imgstore)
+    variant = "ultralytics.8.4-aaaaaaaaaa"
+    _add_variant(ds, variant, pose=True, table=_two_id_tracks())
+    pairs = _add_pair_labels(ds, variant)
+
+    _, table = _render_pair_boxes(
+        ds, Overlay.Inputs((pairs,)), ["attack"], tracks_run_id=variant
+    )
+
+    assert int(table.iloc[0]["n_ids"]) == 2
+
+
+def test_an_overlay_draws_the_tracks_variant_its_result_read(
+    tmp_path: Path,
+    make_media_dataset: Callable[[Path], Dataset],
+    make_imgstore: Callable[..., tuple[Path, list[np.ndarray]]],
+) -> None:
+    """Two variants in the dataset, and no tracks input to name either.
+
+    The pair result read the first. The overlay draws that one, where it used to
+    refuse the entry for holding two.
+    """
+    pytest.importorskip("imgstore")
+    ds = _feature_dataset(tmp_path, make_media_dataset, make_imgstore)
+    read = "ultralytics.8.4-aaaaaaaaaa"
+    _add_variant(ds, read, pose=True, table=_two_id_tracks())
+    _add_variant(ds, "trex.0.1-bbbbbbbbbb", pose=False)
+    pairs = _add_pair_labels(ds, read)
+
+    drawn, table = _render_pair_boxes(
+        ds, Overlay.Inputs((pairs,)), ["attack"], tracks_run_id=None
+    )
+    bare, _ = _render_pair_boxes(
+        ds, Overlay.Inputs((pairs,)), ["nothing"], tracks_run_id=None
+    )
+
+    assert int(table.iloc[0]["n_ids"]) == 2
+    assert _union_box_frames(drawn, bare) == [0, 1]
 
 
 # =============================================================================

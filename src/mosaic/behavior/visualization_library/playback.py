@@ -14,7 +14,11 @@ from mosaic.core.media.window_support import require_playback_target
 from mosaic.core.pipeline.track_space import require_pixel_positions
 from mosaic.user_paths import user_path
 
-from .data_loading import load_tracks_and_labels, load_ground_truth_labels
+from .data_loading import (
+    load_ground_truth_labels,
+    load_tracks_and_labels,
+    tracks_run_id_of_runs,
+)
 from .helpers import label_renamer
 from .overlay import prepare_overlay, remap_overlay_labels
 from .video_stream import render_stream
@@ -36,7 +40,12 @@ def build_overlay(
     visualization_spec: Optional[dict[str, Any]] = None,
     tracks_run_id: Optional[str] = None,
 ) -> Tuple[dict[str, Any], Any, Dict[str, Any]]:
-    """Build a base overlay (and optional spec layers), returning overlay/tracks/labels."""
+    """Build a base overlay (and optional spec layers), returning overlay/tracks/labels.
+
+    Without *tracks_run_id*, the tracks variant is the one that the runs of
+    *feature_runs* read, where they read exactly one.
+    """
+    tracks_run_id = tracks_run_id_of_runs(ds, feature_runs, tracks_run_id)
     tracks_df, labels = load_tracks_and_labels(
         ds, group, sequence, feature_runs, tracks_run_id=tracks_run_id
     )
@@ -152,8 +161,10 @@ def play_video(
     tracks_run_id : str, optional
         Which tracks variant to draw. Required when the entry carries more than
         one, which is exactly the case worth looking at: a dataset tracked by two
-        tools. ``""`` names the unlabelled tables. Ignored when *overlay_data* is
-        supplied, since that overlay was already built from a chosen variant.
+        tools. Unset, the variant that the runs of *feature_runs* read is drawn
+        where they read exactly one. ``""`` names the unlabelled tables. Ignored
+        when *overlay_data* is supplied, since that overlay was already built
+        from a chosen variant.
     camera : str, optional
         Which camera of a synchronized multi-camera recording to draw. Required
         when the sequence spans more than one; a single-camera sequence needs

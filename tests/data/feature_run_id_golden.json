@@ -70,7 +70,7 @@
   "nn-delta-bins/default": "0.2-b8dbefda1e",
   "nn-delta-response/default": "0.4-b4ac32690d",
   "orientation-rel/default": "0.3-fad9155a97",
-  "overlay/default": "0.1-f65505be41",
+  "overlay/default": "0.2-f65505be41",
   "pair-egocentric/default": "0.3-19773dda7b",
   "pair-facing/default": "0.3-fc3a017269",
   "pair-interaction-filter/default": "0.3-0dd4b4ee95",

@@ -39,7 +39,7 @@ from mosaic.core.params import Declared, Params
 from ..feature_library.helpers import entry_identity
 from ..feature_library.registry import register_feature
 from .helpers import named_files_exist
-from .playback import play_video
+from .playback import build_overlay, play_video
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
@@ -132,23 +132,36 @@ class Overlay:
             >>> Overlay(
             ...     Overlay.Inputs(("tracks", Result(feature="behavior-xgb__from__tracks"))),
             ... )
+
+        Draw a union box around each pair that a pair-level result labels with
+        a behavior. The pair-level input comes first, so the tracks are
+        widened onto its rows::
+
+            >>> Overlay(
+            ...     Overlay.Inputs((Result(feature="pair-labels__from__tracks"), "tracks")),
+            ...     params={
+            ...         "pair_box_feature": "pair-labels__from__tracks",
+            ...         "pair_box_behaviors": ["attack"],
+            ...     },
+            ... )
     """
 
     category = "media"
     costly_fit = True  # a superseded-run cleanup keeps its runs
     name = "overlay"
-    version = "0.1"
+    version = "0.2"
     parallelizable = False  # Video I/O is sequential.
     scope_dependent = False
     relates: RelatesLevel = "none"
     accepts_overlap = False  # It opens the entry's own video.
     consumed_roots: tuple[str, ...] = ("media_raw",)
-    emits: EmitsLevel = "individual"
+    emits: EmitsLevel = "as-input"
     follows_ids: bool = False
     # The drawing reads the tracks and each input feature's labels from the
-    # dataset. The merged input names the entry, and contributes its counts where
-    # present. A dataset without groups names its entries with an empty group,
-    # which is read for an input without one.
+    # dataset. The merged input names the entry and nothing else, so an input
+    # that holds pair rows is admitted with the individual inputs widened onto
+    # it, which is what ``as-input`` declares. A dataset without groups names its
+    # entries with an empty group, which is read for an input without one.
     requires: ClassVar[tuple[Requirement, ...]] = (Column(COLUMNS.seq_col),)
     provides: ClassVar[Provides] = Provides(
         adds=(
@@ -273,15 +286,24 @@ class Overlay:
         params = self.params
         out_path = self._run_root / f"{make_entry_key(group, sequence)}.mp4"
 
-        written = play_video(
+        feature_runs = self._feature_runs()
+        overlay, tracks, _ = build_overlay(
             self._ds,
             group,
             sequence,
-            feature_runs=self._feature_runs(),
+            feature_runs,
             label_kind=params.label_kind,
             color_by=params.color_by,
             label_maps=dict(params.label_maps) or None,
             hide_unlabeled=params.hide_unlabeled,
+            tracks_run_id=self._tracks_run_id,
+        )
+        written = play_video(
+            self._ds,
+            group,
+            sequence,
+            feature_runs=feature_runs,
+            overlay_data=overlay,
             start=params.start,
             end=params.end,
             downscale=params.downscale,
@@ -295,7 +317,6 @@ class Overlay:
             # queue as readily as under a notebook, and a window opened on a
             # worker is a job that never returns.
             show_window=False,
-            tracks_run_id=self._tracks_run_id,
             camera=params.camera,
         )
         if written is None:
@@ -309,12 +330,8 @@ class Overlay:
                     COLUMNS.group_col: group,
                     COLUMNS.seq_col: sequence,
                     "video": written.name,
-                    "n_ids": int(df[COLUMNS.id_col].nunique())
-                    if COLUMNS.id_col in df.columns
-                    else 0,
-                    "n_frames": int(df[COLUMNS.frame_col].nunique())
-                    if COLUMNS.frame_col in df.columns
-                    else 0,
+                    "n_ids": int(tracks[COLUMNS.id_col].nunique()),
+                    "n_frames": int(tracks[COLUMNS.frame_col].nunique()),
                 }
             ]
         )
