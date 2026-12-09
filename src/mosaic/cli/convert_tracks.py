@@ -87,11 +87,13 @@ def convert_tracks_command(
     ] = False,
 ) -> None:
     """Convert all raw tracks into schema-valid parquet under tracks/."""
+    from mosaic.core.pipeline.convert_ops import ConvertTracksOp
+
     parallel = effective_parallel(
         parallel_settings(
             workers, parallel_mode, min_free_memory_fraction, admission_margin
         ),
-        parallelizable=True,
+        parallelizable=ConvertTracksOp.parallelizable,
     )
     ds = load_dataset(manifest)
     params_value = load_json_arg(params)
