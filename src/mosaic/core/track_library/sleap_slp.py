@@ -64,6 +64,7 @@ __all__ = [
     "repeated",
     "require_dense_within_limit",
     "sleap_io_prerequisite",
+    "slp_sequence_from_stem",
     "track_ids",
 ]
 
@@ -493,6 +494,24 @@ def _pose_arrays(
     return positions, scores
 
 
+def slp_sequence_from_stem(stem: str) -> str:
+    """Return the sequence a SLEAP file with this *stem* belongs to.
+
+    A package (``clip.pkg.slp``) holds the labels of ``clip.slp`` with its
+    frames embedded, so both name the sequence ``clip``. Only one trailing
+    ``.pkg`` goes, and a stem that is ``.pkg`` alone stays whole, because an
+    empty name is no sequence.
+
+    Args:
+        stem: A file name without its final suffix, as ``Path.stem`` gives it.
+
+    Returns:
+        The stem less a trailing ``.pkg``.
+    """
+    base = stem.removesuffix(".pkg")
+    return base or stem
+
+
 @register_track_converter
 class SleapSlpConverter(TrackConverter[SleapSlpParams]):
     """SLEAP labels ``.slp`` -> a ``mosaic_v1`` table."""
@@ -504,13 +523,17 @@ class SleapSlpConverter(TrackConverter[SleapSlpParams]):
     carries_tracklets = None
     Params = SleapSlpParams
 
+    @override
+    def sequence_from_stem(self, stem: str) -> str:
+        return slp_sequence_from_stem(stem)
+
     def convert(
         self, path: Path, params: SleapSlpParams, hints: EntryHints
     ) -> pd.DataFrame:
         labels = load_slp(path)
         positions, scores = _pose_arrays(path, labels, params)
         group = norm_hint(hints.group) or ""
-        sequence = norm_hint(hints.sequence) or path.stem
+        sequence = norm_hint(hints.sequence) or self.sequence_from_stem(path.stem)
         explicit = (
             params.fps
             if params.fps is not None

@@ -15,6 +15,10 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from mosaic.core.pipeline.tracks_raw_index import (
+    RawEntryNamedTwice,
+    read_tracks_raw_index,
+)
 from mosaic.core.track_converter import (
     EntryHints,
     FrameRateUnknownError,
@@ -27,6 +31,7 @@ from mosaic.core.track_library.sleap_slp import (
     _video_name,  # pyright: ignore[reportPrivateUsage]
     keypoint_names,
     load_slp,
+    slp_sequence_from_stem,
     track_ids,
 )
 from tests.helpers import (
@@ -39,6 +44,7 @@ from tests.helpers import (
 from tests.helpers.slp_labels import ImageFormat
 
 if TYPE_CHECKING:
+    from mosaic.core.dataset import Dataset
     from sleap_io.model.labels import Labels
     from sleap_io.model.video import Video
 
@@ -611,3 +617,79 @@ def test_frames_read_of_a_package_is_the_highest_frame_index_plus_one(
     tmp_path: Path, image_format: ImageFormat
 ) -> None:
     assert SleapSlpConverter().frames_read(_package(tmp_path, image_format)) == 8
+
+
+# --- the entry a package names ---------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("stem", "sequence"),
+    [
+        ("clip.pkg", "clip"),
+        ("clip", "clip"),
+        ("clip.v2", "clip.v2"),
+        ("clip.pkg.pkg", "clip.pkg"),
+        (".pkg", ".pkg"),
+    ],
+)
+def test_a_package_stem_names_its_sequence_without_pkg(
+    stem: str, sequence: str
+) -> None:
+    assert slp_sequence_from_stem(stem) == sequence
+    assert SleapSlpConverter().sequence_from_stem(stem) == sequence
+
+
+def _raw_dataset(tmp_path: Path) -> tuple[Dataset, Path]:
+    ds = make_dataset((tmp_path / "ds").resolve(), roots=("tracks_raw", "tracks"))
+    raw = ds.base_dir / "raw"
+    raw.mkdir()
+    return ds, raw
+
+
+def test_a_package_scans_as_the_entry_without_pkg_and_converts(
+    tmp_path: Path,
+) -> None:
+    ds, raw = _raw_dataset(tmp_path)
+    _ = write_pkg_slp(
+        raw / "clip.pkg.slp",
+        slp_labels(PACKAGE_FRAMES, nodes=NODES, tracks=TRACKS),
+        "png",
+    )
+
+    index = ds.index_tracks_raw([raw], patterns=["*.slp"], src_format="sleap_slp")
+    ds.convert_all_tracks(params={"fps": 10.0})
+
+    rows = read_tracks_raw_index(index)
+    assert [(row["group"], row["sequence"]) for row in rows] == [("", "clip")]
+    parquets = sorted(ds.get_root("tracks").rglob("*.parquet"))
+    assert [p.stem for p in parquets] == ["clip"]
+
+
+def test_a_labels_file_beside_its_package_is_refused_before_the_index_is_written(
+    tmp_path: Path,
+) -> None:
+    ds, raw = _raw_dataset(tmp_path)
+    labels = slp_labels(PACKAGE_FRAMES, nodes=NODES, tracks=TRACKS)
+    _ = write_slp(raw / "clip.slp", labels)
+    _ = write_pkg_slp(raw / "clip.pkg.slp", labels, "png")
+
+    with pytest.raises(RawEntryNamedTwice):
+        _ = ds.index_tracks_raw([raw], patterns=["*.slp"], src_format="sleap_slp")
+
+    index = ds.index_tracks_raw(
+        [raw],
+        patterns=["*.slp"],
+        src_format="sleap_slp",
+        exclude_patterns=["*.pkg.slp"],
+    )
+    assert [row["sequence"] for row in read_tracks_raw_index(index)] == ["clip"]
+
+
+def test_a_package_converted_with_no_hints_is_named_without_pkg(
+    tmp_path: Path,
+) -> None:
+    package = _package(tmp_path, "png")
+
+    table = _convert(package)
+
+    assert set(table["sequence"]) == {"clip"}
