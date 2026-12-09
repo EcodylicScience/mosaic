@@ -35,6 +35,7 @@ from mosaic.core.pose_columns import (
 )
 from mosaic.core.pipeline.types import COLUMNS as C
 from mosaic.core.pipeline.feature_levels import EmitsLevel
+from mosaic.core.pipeline.track_space import require_pixel_positions
 from mosaic.core.pipeline.types import (
     DependencyLookup,
     Inputs,
@@ -73,7 +74,6 @@ from mosaic.behavior.visualization_library.helpers import (
     create_video_writer,
     infer_angle_degrees,
     named_files_exist,
-    require_pixel_positions,
     safe_crop_with_padding,
 )
 

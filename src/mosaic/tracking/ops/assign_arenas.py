@@ -41,6 +41,7 @@ from mosaic.core.pipeline.arena_index import (
 from mosaic.core.pipeline.job import JobContext
 from mosaic.core.pipeline.op_identity import op_run_id
 from mosaic.core.pipeline.ops import IdentityDeferred, Op, OpIdentity, register_op
+from mosaic.core.pipeline.track_space import require_pixel_positions
 from mosaic.core.pipeline.tracks_identity import (
     chained_variant_payload,
     tracks_run_id,
@@ -261,6 +262,10 @@ class AssignArenasOp(Op[AssignArenasParams]):
             key = make_entry_key(group, sequence)
             out_path = variant_root / f"{key}.parquet"
             try:
+                std_format = text_cell(row.get("std_format", "")) or "trex_v1"
+                require_pixel_positions(
+                    ds, group, sequence, self.kind, schema=std_format
+                )
                 layout = layouts[key]
                 if isinstance(layout, ValueError):
                     raise layout
@@ -289,7 +294,6 @@ class AssignArenasOp(Op[AssignArenasParams]):
                 table, report = assign_arenas(
                     read_parquet_table(source), layout.declared.layout
                 )
-                std_format = text_cell(row.get("std_format", "")) or "trex_v1"
                 _ = ensure_track_schema(
                     table, std_format, strict=False, source=f"{group}/{sequence}"
                 )

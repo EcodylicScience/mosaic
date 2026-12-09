@@ -190,8 +190,9 @@ def _seed(
     first_frame: int | None,
     *,
     carries_tracklets: bool | None = None,
+    std_format: str = "mosaic_v1",
 ) -> None:
-    """Write *table*, one entry, into the source variant."""
+    """Write *table*, one entry, into the source variant, recorded as *std_format*."""
     group = str(table["group"].iloc[0])
     sequence = str(table["sequence"].iloc[0])
     out = (
@@ -206,7 +207,7 @@ def _seed(
         sequence=sequence,
         out_path=out,
         producer="convert-trex_npz",
-        std_format="mosaic_v1",
+        std_format=std_format,
         n_rows=len(table),
         consumed_source_roots=("tracks_raw",),
         first_frame=first_frame,
@@ -383,6 +384,39 @@ class TestAssignArenasOp:
         (failure,) = _run_events(dataset, "entry_error")
         assert failure["key"] == "rec__s1"
         assert "find 2 arena layouts" in str(failure["error"])
+
+
+class TestTrackSpace:
+    @pytest.mark.parametrize(
+        ("schema", "space"),
+        [
+            ("mosaic_cm_v1", "plane_cm"),
+            ("trex_v1", "plane_cm"),
+            ("mosaic_world_v1", "world_m"),
+        ],
+    )
+    def test_a_table_outside_pixels_fails_its_entry_naming_schema_and_space(
+        self, tmp_path: Path, schema: str, space: str
+    ) -> None:
+        ds = make_dataset(tmp_path / "ds")
+        _seed(ds, princeton_table("s1", frames=range(0, 4), id_of=_ids(0)), None)
+        _seed(
+            ds,
+            princeton_table("s2", frames=range(4, 8), id_of=_ids(20)),
+            4,
+            std_format=schema,
+        )
+        ds.set_continuous_groups(["rec"])
+        _ = ds.set_arena_layout(princeton_layout(), group="rec")
+
+        with pytest.raises(RuntimeError, match="1 of 2 entries unwritten"):
+            _ = run_op(ds, "assign-arenas", {})
+
+        (failure,) = _run_events(ds, "entry_error")
+        assert failure["key"] == "rec__s2"
+        assert schema in str(failure["error"])
+        assert space in str(failure["error"])
+        assert list(_assigned_rows(ds)["sequence"]) == ["s1"]
 
 
 def _with_rois(layout: ArenaLayout) -> ArenaLayout:

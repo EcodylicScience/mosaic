@@ -36,7 +36,7 @@ import pandas as pd
 import pytest
 
 from mosaic.behavior.visualization_library.egocentric_crop import EgocentricCrop
-from mosaic.behavior.visualization_library.helpers import require_pixel_positions
+from mosaic.core.pipeline.track_space import require_pixel_positions
 from mosaic.behavior.visualization_library.interaction_crop import (
     InteractionCropPipeline,
 )

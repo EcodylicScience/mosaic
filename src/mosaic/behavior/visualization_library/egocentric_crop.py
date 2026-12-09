@@ -42,6 +42,7 @@ from mosaic.core.pipeline.types import (
     TrackInput,
 )
 from mosaic.core.pipeline.feature_levels import EmitsLevel
+from mosaic.core.pipeline.track_space import require_pixel_positions
 from mosaic.core.params import Declared, Params
 from mosaic.core.pipeline.types.feature import DependencyLookup
 
@@ -73,7 +74,6 @@ from .helpers import (
     create_video_writer,
     infer_angle_degrees,
     named_files_exist,
-    require_pixel_positions,
     safe_crop_with_padding,
 )
 

@@ -98,7 +98,9 @@ _TARGET_FPS_DESCRIPTION = (
 _PREFILTER_DESCRIPTION = (
     "Displacement from the predecessor above which a native sample is rejected "
     "before interpolating. A rejected mis-detection is dropped instead of "
-    "blended into its neighbors. Unset interpolates the samples as they are."
+    "blended into its neighbors. Displacement is measured in 3D on a table with "
+    "a Z column, and in the length the table's schema fixes (pixels, "
+    "centimeters or meters). Unset interpolates the samples as they are."
 )
 
 

@@ -9,7 +9,6 @@ This module contains helper functions used across visualization modules:
 
 from __future__ import annotations
 import hashlib
-import warnings
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -24,120 +23,8 @@ from mosaic.core.pipeline.parquet_reader import (
     read_distinct,
     read_footer,
 )
-from mosaic.core.pipeline.tracks_index import select_variant_rows, tracks_rows
 from mosaic.core.pipeline.types import COLUMNS
-from mosaic.core.schema import schema_space
 from mosaic.user_paths import user_path
-
-
-# =============================================================================
-# Units
-# =============================================================================
-
-
-def require_pixel_positions(
-    ds: Any,
-    group: str,
-    sequence: str,
-    who: str,
-    *,
-    schema: str | None = None,
-    tracks_run_id: str | None = None,
-) -> None:
-    """Refuse to place a table's centimeter or meter coordinates on video.
-
-    Called before anything is drawn or cropped, whether the caller places the
-    body centre or the keypoints: in every schema family both are in the same
-    space, so a keypoint is no safer than ``X``. ``mosaic_v1`` and everything
-    extending it store video pixels, so placing them is exact there.
-
-    Two spaces are refused:
-
-    - ``plane_cm`` (``trex_v1``, ``mosaic_cm_v1``) is centimeters, and a crop
-      or marker placed at those coordinates lands somewhere else in the frame
-      entirely -- silently, which is the failure this guard exists to remove.
-    - ``world_m`` (``mosaic_world_v1``) is meters in a world frame, which
-      reaches a video only through a projection with the recording's
-      calibration.
-
-    A schema that declares no space, or one that is not registered in this
-    process, is drawn as pixels with a warning: the process that renders a
-    dataset (the CLI, a queue worker) is often not the one that registered the
-    plugin schema its tables carry, and refusing would stop a legitimate render
-    over a fact the process cannot see.
-
-    Which table is judged matters once an entry holds several variants. A caller
-    that knows the schema of the table it was handed passes it as *schema* (a
-    feature reads it off ``ResolvedScope.tracks_schemas``). Otherwise the entry's
-    index row is chosen the way the loader chose it, by ``select_variant_rows``
-    under *tracks_run_id*, rather than by taking whichever row comes first.
-
-    A blank schema, or an entry with no row, is read as the legacy one, matching
-    the scope check in ``pipeline.manifest``: the column was added after
-    ``trex_v1`` was the only schema there was, so a table from that era is a TREx
-    table and is refused.
-
-    Args:
-        ds: The dataset holding the tracks index.
-        group: Entry group.
-        sequence: Entry sequence.
-        who: Name of the caller, for the message.
-        schema: The schema of the table the caller holds, when it knows it.
-        tracks_run_id: The tracks variant the caller read, when it does not.
-
-    Raises:
-        ValueError: If the table's space is centimeters or world meters, or if
-            the entry holds two variants and neither *schema* nor
-            *tracks_run_id* says which one was read.
-    """
-    recorded = (
-        schema
-        if schema is not None
-        else _recorded_schema(ds, group, sequence, tracks_run_id)
-    )
-    space = schema_space(recorded)
-    if space == "image_px":
-        return
-    head = (
-        f"{who} is placing coordinates for {group}/{sequence} on video, and this "
-        f"table records schema {recorded or '(none)'!r}"
-    )
-    if space == "plane_cm":
-        raise ValueError(
-            f"{head}, whose spatial columns are centimetres rather than video "
-            "pixels. A trex_v1 table is converted to pixels by `mosaic "
-            "upgrade-tracks`; a mosaic_cm_v1 table records no pixel factor and "
-            "cannot be drawn."
-        )
-    if space == "world_m":
-        raise ValueError(
-            f"{head}, whose spatial columns are meters in a world frame. They reach "
-            "a video only through a projection with the recording's calibration, "
-            f"which {who} does not perform."
-        )
-    warnings.warn(
-        f"{head}, which declares no coordinate space in this process, so its "
-        "coordinates are drawn as video pixels. If they are not, give the schema "
-        "space='plane_cm' or extend 'mosaic_v1'.",
-        UserWarning,
-        stacklevel=2,
-    )
-
-
-def _recorded_schema(
-    ds: Any, group: str, sequence: str, tracks_run_id: str | None
-) -> str:
-    """The schema an entry's tracks row records, chosen as the loader chooses."""
-    index = tracks_rows(ds)
-    if index.empty:
-        return ""
-    hit = index[
-        (index[COLUMNS.group_col] == group) & (index[COLUMNS.seq_col] == sequence)
-    ]
-    chosen = select_variant_rows(hit, tracks_run_id)
-    if chosen.empty:
-        return ""
-    return str(chosen["std_format"].iloc[0])
 
 
 CROP_CENTER_REQUIRES: Final[tuple[Requirement, ...]] = (

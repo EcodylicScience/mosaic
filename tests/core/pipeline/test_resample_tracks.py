@@ -541,6 +541,32 @@ def test_the_prefilter_threshold_is_per_second_not_per_frame() -> None:
         )
 
 
+def test_the_prefilter_measures_a_world_table_in_three_dimensions() -> None:
+    """A vertical jump of a world-frame table is a step like any other.
+
+    The gate reads ``X`` and ``Y`` alone on a table without ``Z``, so a jump along
+    the third axis passed it and was blended into its neighbors.
+    """
+    frame = _table(30.0, n=400, ids=(0,))
+    frame["Z"] = 1.0
+    frame.loc[frame.index[200], "Z"] = 5000.0
+
+    gated = resample_entry_table(frame, 25.0, prefilter=40.0)
+
+    assert np.nanmax(gated["Z"].to_numpy()) < 1000.0
+    assert int(gated["Z"].isna().sum()) > 0
+
+
+def test_the_prefilter_of_a_planar_table_ignores_no_axis_it_lacks() -> None:
+    """Without ``Z`` the displacement is still measured in the plane."""
+    frame = _table(30.0, n=400, ids=(0,))
+    frame.loc[frame.index[200], "Y"] = 5000.0
+
+    gated = resample_entry_table(frame, 25.0, prefilter=40.0)
+
+    assert np.nanmax(gated["Y"].to_numpy()) < 1000.0
+
+
 # --- the op -----------------------------------------------------------------
 
 

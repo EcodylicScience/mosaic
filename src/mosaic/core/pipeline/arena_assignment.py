@@ -3,7 +3,9 @@
 The ``assign-arenas`` op (``tracking/ops/assign_arenas.py``) applies
 :func:`assign_arenas` to each entry of a tracks variant. A row is placed by its
 ``X`` and ``Y``, the body center in source pixels, against the half-open
-rectangles of an :class:`~mosaic.core.arenas.ArenaLayout`.
+rectangles of an :class:`~mosaic.core.arenas.ArenaLayout`. The layout is in
+pixels, so the caller refuses a table in another coordinate space before it
+calls (:func:`~mosaic.core.pipeline.track_space.require_pixel_positions`).
 """
 
 from __future__ import annotations
@@ -146,7 +148,9 @@ def assign_arenas(
     unchanged, and rows keep their order. Writes nothing.
 
     Args:
-        df: One entry's tracks table in source pixels.
+        df: One entry's tracks table in source pixels. A table in centimeters or
+            world meters lands in the wrong arena or in none, and this function
+            cannot tell: it sees no schema.
         layout: The entry's arena layout.
 
     Returns:

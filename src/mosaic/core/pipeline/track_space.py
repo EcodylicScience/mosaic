@@ -23,6 +23,7 @@ class, so it needs no feature registry.
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Set as AbstractSet
 from typing import TYPE_CHECKING, Final, TypeIs
 
@@ -31,8 +32,13 @@ from mosaic.core.pipeline.inventory.params import read_linked_run_params
 from mosaic.core.pipeline.manifest import tracks_table_schemas
 from mosaic.core.pipeline.refusal import Refusal
 from mosaic.core.pipeline.track_universe import run_is_track_shaped
-from mosaic.core.pipeline.tracks_index import AmbiguousTracksVariant
-from mosaic.core.schema import schema_spaces
+from mosaic.core.pipeline.tracks_index import (
+    AmbiguousTracksVariant,
+    select_variant_rows,
+    tracks_rows,
+)
+from mosaic.core.pipeline.types import COLUMNS
+from mosaic.core.schema import schema_space, schema_spaces
 from mosaic.core.spaces import TRACK_SPACES, TrackSpace
 from mosaic.core.scope import Scope
 
@@ -49,6 +55,7 @@ __all__ = [
     "TrackSpaceRefused",
     "feature_track_spaces",
     "refuse_unsupported_track_space",
+    "require_pixel_positions",
     "upstream_track_spaces",
     "variant_track_spaces",
 ]
@@ -167,6 +174,113 @@ def refuse_unsupported_track_space(
     """
     if spaces_read - accepts:
         raise TrackSpaceRefused(feature_name, accepts, spaces_read)
+
+
+def require_pixel_positions(
+    ds: Dataset,
+    group: str,
+    sequence: str,
+    who: str,
+    *,
+    schema: str | None = None,
+    tracks_run_id: str | None = None,
+) -> None:
+    """Refuse to read a table's centimeter or meter coordinates as image pixels.
+
+    Called before a step places positions on an image: drawn or cropped on video,
+    compared with a pixel arena layout, or written as a pixel label. It holds
+    whether the caller reads the body centre or the keypoints: in every schema
+    family both are in the same space, so a keypoint is no safer than ``X``.
+    ``mosaic_v1`` and everything extending it store video pixels, so reading them
+    is exact there.
+
+    Two spaces are refused:
+
+    - ``plane_cm`` (``trex_v1``, ``mosaic_cm_v1``) is centimeters, and a position
+      read as pixels lands somewhere else in the frame entirely, silently, which
+      is the failure this guard exists to remove.
+    - ``world_m`` (``mosaic_world_v1``) is meters in a world frame, which reaches
+      an image only through a projection with the recording's calibration.
+
+    A schema that declares no space, or one that is not registered in this
+    process, is read as pixels with a warning: the process that renders or
+    converts a dataset (the CLI, a queue worker) is often not the one that
+    registered the plugin schema its tables carry, and refusing would stop a
+    legitimate render over a fact the process cannot see.
+
+    Which table is judged matters once an entry holds several variants. A caller
+    that knows the schema of the table it was handed passes it as *schema* (a
+    feature reads it off ``ResolvedScope.tracks_schemas``, an op off its index
+    row). Otherwise the entry's index row is chosen the way the loader chose it,
+    by ``select_variant_rows`` under *tracks_run_id*, rather than by taking
+    whichever row comes first.
+
+    A blank schema, or an entry with no row, is read as the legacy one, matching
+    the scope check in ``pipeline.manifest``: the column was added after
+    ``trex_v1`` was the only schema there was, so a table from that era is a TREx
+    table and is refused.
+
+    Args:
+        ds: The dataset holding the tracks index.
+        group: Entry group.
+        sequence: Entry sequence.
+        who: Name of the caller, for the message.
+        schema: The schema of the table the caller holds, when it knows it.
+        tracks_run_id: The tracks variant the caller read, when it does not.
+
+    Raises:
+        ValueError: If the table's space is centimeters or world meters, or if
+            the entry holds two variants and neither *schema* nor
+            *tracks_run_id* says which one was read.
+    """
+    recorded = (
+        schema
+        if schema is not None
+        else _recorded_schema(ds, group, sequence, tracks_run_id)
+    )
+    space = schema_space(recorded)
+    if space == "image_px":
+        return
+    head = (
+        f"{who} reads the positions of {group}/{sequence} as image pixels, and this "
+        f"table records schema {recorded or '(none)'!r}"
+    )
+    if space == "plane_cm":
+        raise ValueError(
+            f"{head} in space 'plane_cm', whose spatial columns are centimetres "
+            "rather than image pixels. A trex_v1 table is converted to pixels by "
+            "`mosaic upgrade-tracks`; a mosaic_cm_v1 table records no pixel factor "
+            "and cannot be read as pixels."
+        )
+    if space == "world_m":
+        raise ValueError(
+            f"{head} in space 'world_m', whose spatial columns are meters in a "
+            "world frame. They reach an image only through a projection with the "
+            f"recording's calibration, which {who} does not perform."
+        )
+    warnings.warn(
+        f"{head}, which declares no coordinate space in this process, so its "
+        "coordinates are read as image pixels. If they are not, give the schema "
+        "space='plane_cm' or extend 'mosaic_v1'.",
+        UserWarning,
+        stacklevel=2,
+    )
+
+
+def _recorded_schema(
+    ds: Dataset, group: str, sequence: str, tracks_run_id: str | None
+) -> str:
+    """The schema an entry's tracks row records, chosen as the loader chooses."""
+    index = tracks_rows(ds)
+    if index.empty:
+        return ""
+    hit = index[
+        (index[COLUMNS.group_col] == group) & (index[COLUMNS.seq_col] == sequence)
+    ]
+    chosen = select_variant_rows(hit, tracks_run_id)
+    if chosen.empty:
+        return ""
+    return str(chosen["std_format"].iloc[0])
 
 
 def _variant_track_schemas(

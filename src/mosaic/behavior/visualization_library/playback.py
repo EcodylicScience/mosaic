@@ -11,10 +11,11 @@ from typing import TYPE_CHECKING, Dict, Optional, Iterable, Any, Tuple
 import cv2
 
 from mosaic.core.media.window_support import require_playback_target
+from mosaic.core.pipeline.track_space import require_pixel_positions
 from mosaic.user_paths import user_path
 
 from .data_loading import load_tracks_and_labels, load_ground_truth_labels
-from .helpers import label_renamer, require_pixel_positions
+from .helpers import label_renamer
 from .overlay import prepare_overlay, remap_overlay_labels
 from .video_stream import render_stream
 from .visual_spec import apply_visualization_spec, playback_kwargs_from_spec

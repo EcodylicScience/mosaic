@@ -34,6 +34,8 @@ import yaml
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
 
+from mosaic.core.helpers import text_cell
+from mosaic.core.pipeline.track_space import require_pixel_positions
 from mosaic.core.pipeline.tracks_index import tracks_rows
 from mosaic.tracking.frame_extraction import get_frame_manifests
 from mosaic.core.annotations.split import default_group_key, split_filenames
@@ -902,6 +904,11 @@ def tracks_to_yolo_pose(
     Path
         Path to the merged output directory containing the final
         train/valid/test dataset.
+
+    Raises
+    ------
+    ValueError
+        If a matched table's schema is not in image pixels.
     """
     output_dir = Path(output_dir)
 
@@ -944,6 +951,13 @@ def tracks_to_yolo_pose(
         video_stem = Path(manifest["video_path"]).stem
         if video_stem in stem_to_idx:
             row = tracks_idx.iloc[stem_to_idx[video_stem]]
+            require_pixel_positions(
+                ds,
+                text_cell(row["group"]),
+                text_cell(row["sequence"]),
+                "tracks_to_yolo_pose",
+                schema=text_cell(row["std_format"]) or "trex_v1",
+            )
             track_path = ds.resolve_path(row["abs_path"])
             pairs.append((manifest, track_path, video_stem))
         else:

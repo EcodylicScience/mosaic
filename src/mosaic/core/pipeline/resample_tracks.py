@@ -101,6 +101,9 @@ _IDENTITY_COLUMNS: frozenset[str] = frozenset(
 """Columns that name the entry rather than measure it, carried unchanged."""
 
 
+_DEPTH_COLUMN = "Z"
+"""The third position axis of a ``mosaic_world_v1`` table."""
+
 _SNAP = 1e-3
 """The fraction of a step within which a target time is the native sample it meets."""
 
@@ -292,16 +295,23 @@ def _prefiltered(
     earlier frame than the one before it (*lost*): an individual that reappears
     elsewhere after a hole has no step to divide the displacement by, exactly as
     after a row of NaN.
+
+    A table with a ``Z`` column (``mosaic_world_v1``) is measured in 3D, so a
+    vertical jump is a step like any other. A sample missing an axis has no
+    measurable step and is not rejected. The threshold is in the table's own
+    units, pixels, centimeters or meters by schema, per second.
     """
     x, y = values.get(COLUMNS.x_col), values.get(COLUMNS.y_col)
     if x is None or y is None or x.size < 2:
         return np.zeros(native_times.size, dtype=bool)
+    z = values.get(_DEPTH_COLUMN)
+    displacement = np.hypot(np.diff(x), np.diff(y))
+    if z is not None:
+        displacement = np.hypot(displacement, np.diff(z))
     step = np.diff(native_times)
     speed = np.full(native_times.size, np.nan, dtype=float)
     with np.errstate(invalid="ignore", divide="ignore"):
-        speed[1:] = np.hypot(np.diff(x), np.diff(y)) / np.where(
-            (step > 0.0) & ~lost, step, np.nan
-        )
+        speed[1:] = displacement / np.where((step > 0.0) & ~lost, step, np.nan)
     return np.isfinite(speed) & (speed > prefilter)
 
 
