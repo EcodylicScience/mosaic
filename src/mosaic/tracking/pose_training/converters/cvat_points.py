@@ -147,8 +147,6 @@ def convert_cvat_points(
             split.
         group_key: Function ``filename -> group_name``.  Only used when
             ``split_by="group"``.  Defaults to splitting on ``__frame``.
-        on_progress: Called with the count of usable images handled and their total,
-            before each image and once more after the last.
 
     Returns:
         Keypoint schema with a single keypoint and no skeleton.
@@ -384,6 +382,8 @@ def convert_cvat_points_polo(
             split.
         group_key: Function ``filename -> group_name``.  Only used when
             ``split_by="group"``.  Defaults to splitting on ``__frame``.
+        on_progress: Called with the count of usable images handled and their total,
+            before each image and once more after the last.
 
     Returns:
         Schema with class names and per-class radii.

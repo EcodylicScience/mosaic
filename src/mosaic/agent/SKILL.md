@@ -1503,8 +1503,9 @@ project directory, or `mosaic agent install --desktop` for Claude Desktop
 - Find step types with `describe_step_types`, which lists them by category with a
   summary each, or with a query. Search by the measure's common name first, since step
   types carry keywords. Then call it with `names=[...]` for the params of the ones you
-  choose, and `detail: "summary"` for the columns they read and write. When no step
-  type computes the measure (the result's `hint` says so), write a feature definition:
+  choose, and `detail: "summary"` for the columns they read and write. On a host with
+  no GPU pass `lane="feature-compute"` to leave out the step types that need one. When
+  no step type computes the measure (the result's `hint` says so), write a feature definition:
   `manage_dataset` with `define_feature` where the server allows it, otherwise propose
   `mosaic features define` to the user.
 - A dataset that is not ready says so in `describe_dataset`'s `next_steps`. Where the
@@ -1660,10 +1661,11 @@ project directory, or `mosaic agent install --desktop` for Claude Desktop
   `allow_process_mode` true. Each process worker holds about one entry's tables of its
   own, so check that the memory available under the limit holds that per worker, and
   lower `workers` before a step runs out of memory.
-- `xgboost` is not `parallelizable`, so `workers` does not limit it. Its `n_jobs`
-  defaults to every core and does not read the operator's `max_workers`. On a shared
-  host set `n_jobs` in each `xgboost` step, to the operator's `max_workers` or fewer,
-  because `n_jobs` is not part of the run id.
+- `workers` limits how many entries `xgboost` applies at once and not the threads of its
+  fit. Its `n_jobs` defaults to every core and does not read the operator's
+  `max_workers`. On a shared host set `n_jobs` in each `xgboost` step so that `n_jobs`
+  times `workers` stays within the operator's `max_workers`, because `n_jobs` is not
+  part of the run id.
 - Watch memory while a step runs: `get_request_status` reports each step's
   `peak_rss_bytes` and `min_available_bytes`. `peak_rss_bytes` is resident memory, which
   counts a page several workers map once for each. When a step ends with
