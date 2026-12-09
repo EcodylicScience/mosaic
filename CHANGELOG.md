@@ -8,6 +8,47 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: sequence-fit memory from labeled rows, recurrent heads past cuDNN's limit, empty frame exclusions and the `extract_frames` parameter model
+
+`extract-labeled-templates` moves to `0.8`, so its run id moves, and so does the run id
+of every classifier built on a templates run. Every other run id and golden keeps its
+value. `mosaic.tracking.extract_frames` takes a parameter model in place of keyword
+arguments.
+
+- Fitting a sequence-classifier no longer remaps its training labels to class indices one
+  frame at a time. One vectorized lookup per run does it, and the classes are found once.
+  Run ids and outputs are unchanged.
+- extract-labeled-templates names the cause when it draws no template: its refusal now
+  carries the feature prefix and the counts of entries streamed, entries with a label
+  file, and labeled rows by class.
+- Training a recurrent head (`gru`) of `sequence-classifier` or `multi-head-classifier` on
+  CUDA with crops over 65,535 frames now runs those steps without cuDNN instead of failing
+  with `CUDNN_STATUS_NOT_SUPPORTED`.
+- `extract-labeled-templates` moves 0.7 to 0.8: `template_provenance.parquet` gains
+  `labeled_rows`, the rows each entry's labels cover summed over its series. **Its run id
+  moves, and so does the run id of every `sequence-classifier`, `multi-head-classifier`,
+  `xgboost` and `lightning-action` run built on an older templates run.**
+  `sequence-classifier` and `multi-head-classifier` now estimate a fit's memory from
+  `labeled_rows` and refuse it before they keep a run, with named `columns` before the
+  stream is read. Templates from an older run keep the check after the runs are held.
+- `extract_frames` and the `extract-frames` and `select-frames` ops drop an `exclude` item
+  that names no frames, so an entry mapped to an empty list names the same run as one left
+  out, and an `exclude` of only empty items reads as unset.
+- `HASH_EXCLUDE` marks throughput settings only. A field whose term the op adds to the
+  run's name itself (the `revision`, `frames`, `exclude` and `exclude_spacing` of
+  extract-frames, the `media` of the tracker ops and the `base_config` of train-litpose) is
+  now `IDENTITY_TERM` and publishes `x-mosaic-identity-term` in its params schema in place
+  of `x-mosaic-hash-exclude`. Run identifiers are unchanged.
+- Breaking: `mosaic.tracking.extract_frames` now takes
+  `extract_frames(ds, params, scope=None, *, overwrite=False, execution_id=None, owner="", track=True, progress_callback=None, cancel_token=None)`,
+  where `params` is an `ExtractFramesParams` (now exported from
+  `mosaic.tracking.frame_extraction`). The loose keyword arguments (`n_frames`, `method`,
+  `exclude`, `revision`, the k-means and parallelism settings) are removed, and a `list`
+  extraction passes `ExtractFramesParams(method="list", frames=(EntryFrames(...), ...))` in
+  place of the entry-to-indices mapping. Replace
+  `extract_frames(ds, n_frames=20, method="kmeans")` with
+  `extract_frames(ds, ExtractFramesParams(n_frames=20, method="kmeans"))`.
+
 ## Unreleased: track spaces for result-only definitions and pixel readers, pair boxes in the overlay
 
 Two identifiers move. `resample-tracks` variants are named `resample-tracks.0.4-<digest>`
