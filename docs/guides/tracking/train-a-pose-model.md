@@ -24,9 +24,12 @@ matched exactly. Sample from part of the dataset with `--entries`, `--groups` or
 
 ## 2. Annotate
 
-In CVAT, or bring annotations you already have. Three input formats are read: CVAT
-XML, COCO, and Lightning Pose. Converters live in
-`mosaic/tracking/pose_training/converters/`.
+In CVAT, or bring annotations you already have. The readers in
+`mosaic/core/annotations/readers/` take hand labels: CVAT XML, COCO, and DeepLabCut and
+Lightning Pose `CollectedData` files through `read_deeplabcut_labels`. Each returns an
+annotation set that [Save annotations as revisions](#save-annotations-as-revisions)
+puts in a dataset. `convert_lightning_pose` in
+`mosaic/tracking/pose_training/converters/` takes Lightning Pose predictions, not labels.
 
 ## 3. Train
 
@@ -177,6 +180,44 @@ saved.written    # False if nothing had changed since revision 2
 the group and sequence it came from, every pose with its aliases and left-right keypoint
 pairs, and every object. Save the whole set, not just what one model should see;
 choosing that is the next step's job.
+
+To bring in hand labels from DeepLabCut or Lightning Pose, read the
+`CollectedData_<scorer>.csv` or `.h5` file, widen the set to a `PoseAnnotationSet` and
+save it:
+
+```python
+from mosaic.core.annotations.pose_annotations import widen
+from mosaic.core.annotations.projection import write_keypoint_set_revision
+from mosaic.core.annotations.readers import read_deeplabcut_labels
+
+labels = read_deeplabcut_labels(
+    "project/labeled-data/video1/CollectedData_me.csv",
+    skeleton=(("nose", "neck"), ("neck", "tail")),
+)
+write_keypoint_set_revision(
+    ds,
+    set_key="openfield",
+    annotations=widen(labels),
+    origin={"file": "CollectedData_me.csv"},
+)
+```
+
+The file holds neither the images nor the skeleton, so the reader reads each image's
+size from the image and takes the skeleton, as pairs of keypoint names, from you.
+
+- `image_root` is where the rows' image paths start. It defaults to the project root, two
+  levels above a file inside `labeled-data/<video>/`, and otherwise to the file's own
+  directory, which is where Lightning Pose keeps `CollectedData.csv`. A missing image is
+  refused, naming the root that was tried.
+- A multi-animal file gives one object per individual with a placed keypoint, with the
+  individual's name as its `track_id`.
+- A multi-animal file's unique bodyparts, which belong to no individual, are refused with
+  their names. `drop_unique_bodyparts=True` drops them.
+- A filled `x, y` pair is a placed keypoint and an empty cell is an absent one. A label
+  file cannot express occlusion, so none is claimed.
+- A `.h5` file in pandas' `table` format loads only with `MOSAIC_TRUST_PICKLED_FILES=1`.
+- A prediction table, which carries `likelihood`, is refused. The `deeplabcut` track
+  converter reads those.
 
 Each revision holds that state as `annotations.mosaic.json`, and beside it a COCO
 Keypoints export, `annotations.coco.json`, that CVAT and other COCO tools open. The

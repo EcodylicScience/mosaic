@@ -17,9 +17,11 @@ from typing import Final
 import pytest
 
 from mosaic.agent import SITE_URL
+from mosaic.core.annotations import readers
 from tests.helpers import REPO_ROOT, SOURCE_ROOT, run_child
 
 GUIDE: Final = SOURCE_ROOT / "agent" / "SKILL.md"
+POSE_GUIDE: Final = REPO_ROOT / "docs" / "guides" / "tracking" / "train-a-pose-model.md"
 SITE_LINK: Final = re.compile(re.escape(SITE_URL) + r"[^\s)>\]`\"']*")
 
 BUILD_INPUTS: Final = ("src", "pyproject.toml", "README.md", "LICENSE", "NOTICE")
@@ -51,6 +53,44 @@ def test_the_tracktor_bullet_states_the_frame_shift_and_links_its_section() -> N
     assert "numbering" in flat and "`first_frame`" in flat, bullet
     link = SITE_URL + "guides/tracking/import/#tracktor-tables-carry-their-own-time"
     assert link in flat, f"the bullet does not link {link}"
+
+
+def test_the_label_import_bullet_names_the_reader_and_links_its_section() -> None:
+    text = GUIDE.read_text(encoding="utf-8")
+    start = text.index("- A DeepLabCut or Lightning Pose label file (")
+    bullet = text[start : text.index("\n- ", start + 1)]
+    flat = " ".join(bullet.split())
+    assert "`read_deeplabcut_labels`" in flat, bullet
+    link = (
+        SITE_URL + "guides/tracking/train-a-pose-model/#save-annotations-as-revisions"
+    )
+    assert link in flat, f"the bullet does not link {link}"
+    assert hasattr(readers, "read_deeplabcut_labels")
+
+
+def test_the_pose_guide_shows_the_label_reader_in_its_revision_section() -> None:
+    text = POSE_GUIDE.read_text(encoding="utf-8")
+    section = text[text.index("### Save annotations as revisions") :]
+    section = section[: section.index("\n### ", 1)]
+    for needed in (
+        "read_deeplabcut_labels",
+        "widen",
+        "image_root",
+        "drop_unique_bodyparts",
+        "MOSAIC_TRUST_PICKLED_FILES=1",
+    ):
+        assert needed in section, f"the revisions section omits {needed}"
+    annotate = text[text.index("## 2. Annotate") : text.index("## 3. Train")]
+    assert "read_deeplabcut_labels" in annotate
+    assert "convert_lightning_pose" in annotate
+
+
+def test_the_readme_train_pose_row_names_deeplabcut() -> None:
+    readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    (row,) = [
+        line for line in readme.splitlines() if line.startswith("| **Train pose**")
+    ]
+    assert "DeepLabCut" in row
 
 
 def build_inputs() -> list[str]:

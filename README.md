@@ -34,7 +34,7 @@ tells you exactly what a dataset already holds.
 | **Feature** | **74 registered features** — kinematic, social, collective-motion, spectral, reduction, temporal context |
 | **Model** | t-SNE, k-means, Ward, AR-HMM, keypoint-MoSeq, VAME; XGBoost / Lightning-Action / FERAL classifiers; three visual identity models |
 | **Annotate** | Overlay video with identities, poses and predicted behavior; egocentric crops for identity work |
-| **Train pose** | No tracks yet? Sample frames for annotation and train YOLO pose, POLO point detection, or a heatmap localizer from CVAT / COCO / Lightning Pose |
+| **Train pose** | No tracks yet? Sample frames for annotation and train YOLO pose, POLO point detection, or a heatmap localizer from CVAT / COCO / DeepLabCut / Lightning Pose |
 | **Operate** | **40 CLI commands** and **31 ops** behind one job contract, with a run log, cancellation, and a dataset inventory |
 
 ## Install
