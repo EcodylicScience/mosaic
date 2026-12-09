@@ -47,9 +47,8 @@ from mosaic.core.track_converter import (
     conversion_rate,
     register_track_converter,
 )
-from mosaic.core.track_library.helpers import norm_hint
 from mosaic.core.track_library.keypoint_selection import (
-    ALIASES_DESCRIPTION,
+    Aliases,
     Keypoints,
     select_keypoints,
 )
@@ -58,7 +57,7 @@ from mosaic.core.track_library.safe_load import (
     check_hdf5_member,
     require_within_limit,
 )
-from mosaic.core.track_library.sleap import empty_sleap_tracks, track_table
+from mosaic.core.track_library.sleap import named_track_tables
 
 if TYPE_CHECKING:
     from sleap_io.model.instance import Instance, PredictedInstance
@@ -125,9 +124,7 @@ class SleapSlpParams(TimedTrackConvertParams):
     """Parameters for the SLEAP labels-file converter."""
 
     keypoints: Keypoints = None
-    aliases: Annotated[dict[str, str], Declared(ALIASES_DESCRIPTION)] = Field(
-        default_factory=dict
-    )
+    aliases: Aliases = Field(default_factory=dict)
     instances: Annotated[
         Literal["user", "predicted", "refuse"], Declared(_INSTANCES_DESCRIPTION)
     ] = "user"
@@ -510,29 +507,22 @@ class SleapSlpConverter(TrackConverter[SleapSlpParams]):
     ) -> pd.DataFrame:
         labels = load_slp(path)
         positions, scores = _pose_arrays(path, labels, params)
-        group = norm_hint(hints.group) or ""
-        sequence = norm_hint(hints.sequence) or self.sequence_from_stem(path.stem)
         explicit = (
             params.fps
             if params.fps is not None
             else _provenance_rate(labels, params.rate_key)
         )
         fps = conversion_rate(explicit, params.fallback_fps, hints, str(path))
-        frames: list[pd.DataFrame] = []
-        for track, track_name in enumerate(track.name for track in labels.tracks):
-            table = track_table(
-                positions[:, track],
-                scores[:, track],
-                track,
-                group,
-                sequence,
-                fps,
-                params.keep_empty_frames,
-            )
-            if table is not None:
-                table["track_name"] = track_name
-                frames.append(table)
-        return pd.concat(frames, ignore_index=True) if frames else empty_sleap_tracks()
+        return named_track_tables(
+            (
+                (track.name, positions[:, index], scores[:, index])
+                for index, track in enumerate(labels.tracks)
+            ),
+            hints,
+            path,
+            fps=fps,
+            keep_empty_frames=params.keep_empty_frames,
+        )
 
     @override
     def frames_read(self, path: Path) -> int | None:

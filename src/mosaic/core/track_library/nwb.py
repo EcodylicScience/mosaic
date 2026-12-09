@@ -46,9 +46,8 @@ from mosaic.core.track_converter import (
     TrackConverter,
     register_track_converter,
 )
-from mosaic.core.track_library.helpers import norm_hint
 from mosaic.core.track_library.keypoint_selection import (
-    ALIASES_DESCRIPTION,
+    Aliases,
     Keypoints,
     select_keypoints,
 )
@@ -59,7 +58,7 @@ from mosaic.core.track_library.safe_load import (
     require_within_limit,
     resolve_hdf5_soft_link,
 )
-from mosaic.core.track_library.sleap import empty_sleap_tracks, track_table
+from mosaic.core.track_library.sleap import named_track_tables
 
 if TYPE_CHECKING:
     import h5py
@@ -470,9 +469,7 @@ class NwbKeypointParams(TrackConvertParams):
     """
 
     keypoints: Keypoints = None
-    aliases: Annotated[dict[str, str], Declared(ALIASES_DESCRIPTION)] = Field(
-        default_factory=dict
-    )
+    aliases: Aliases = Field(default_factory=dict)
     keep_empty_frames: KeepEmptyFrames = False
 
     @override
@@ -570,25 +567,17 @@ class NwbPoseConverter(TrackConverter[NwbPoseParams]):
             path,
             [(each.name, names) for each, (names, _) in zip(containers, written)],
         )
-        group = norm_hint(hints.group) or ""
-        sequence = norm_hint(hints.sequence) or path.stem
-        frames: list[pd.DataFrame] = []
-        for track, (container, (_, held)) in enumerate(zip(containers, written)):
-            xy, scores = _pose_arrays(held, len(times))
-            table = track_table(
-                xy,
-                scores,
-                track,
-                group,
-                sequence,
-                None,
-                params.keep_empty_frames,
-                times=times,
-            )
-            if table is not None:
-                table["track_name"] = container.name
-                frames.append(table)
-        return pd.concat(frames, ignore_index=True) if frames else empty_sleap_tracks()
+        return named_track_tables(
+            (
+                (container.name, xy, scores)
+                for container, (_, held) in zip(containers, written)
+                for xy, scores in [_pose_arrays(held, len(times))]
+            ),
+            hints,
+            path,
+            times=times,
+            keep_empty_frames=params.keep_empty_frames,
+        )
 
     @override
     def frames_read(self, path: Path) -> int | None:
@@ -873,33 +862,27 @@ class NwbPositionConverter(TrackConverter[NwbPositionParams]):
         names, columns = select_keypoints(
             keypoint_names, params.keypoints, params.aliases
         )
-        group = norm_hint(hints.group) or ""
-        sequence = norm_hint(hints.sequence) or path.stem
-        frames: list[pd.DataFrame] = []
-        for track, individual in enumerate(sorted(placed)):
-            xy = np.full((len(times), len(names), 2), np.nan)
-            for out, column in enumerate(columns):
-                values = (
-                    None
-                    if column is None
-                    else in_centimeters[individual].get(keypoint_names[column])
-                )
-                if values is not None:
-                    xy[:, out] = values
-            table = track_table(
-                xy,
-                None,
-                track,
-                group,
-                sequence,
-                None,
-                params.keep_empty_frames,
-                times=times,
-            )
-            if table is not None:
-                table["track_name"] = individual
-                frames.append(table)
-        return pd.concat(frames, ignore_index=True) if frames else empty_sleap_tracks()
+
+        def tracks() -> Generator[tuple[str, np.ndarray, None]]:
+            for individual in sorted(placed):
+                xy = np.full((len(times), len(names), 2), np.nan)
+                for out, column in enumerate(columns):
+                    values = (
+                        None
+                        if column is None
+                        else in_centimeters[individual].get(keypoint_names[column])
+                    )
+                    if values is not None:
+                        xy[:, out] = values
+                yield individual, xy, None
+
+        return named_track_tables(
+            tracks(),
+            hints,
+            path,
+            times=times,
+            keep_empty_frames=params.keep_empty_frames,
+        )
 
     @override
     def frames_read(self, path: Path) -> int | None:

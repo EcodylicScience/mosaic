@@ -43,7 +43,7 @@ record per instance with a track, and its appearance vector where it has one.
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Final, override
@@ -335,6 +335,54 @@ class SleapConvertParams(TimedTrackConvertParams):
 def empty_sleap_tracks() -> pd.DataFrame:
     """Return the tracks table of an entry that has no tracked instance."""
     return pd.DataFrame(columns=["frame", "time", "id", "group", "sequence"])
+
+
+def named_track_tables(
+    tracks: Iterable[tuple[str, np.ndarray, np.ndarray | None]],
+    hints: EntryHints,
+    path: Path,
+    *,
+    keep_empty_frames: bool,
+    fps: float | None = None,
+    times: npt.NDArray[np.float64] | None = None,
+) -> pd.DataFrame:
+    """Build the ``mosaic_v1`` table of the named tracks of one pose file.
+
+    The track ids are the positions in *tracks*. The group and the sequence come
+    from *hints*, with the stem of *path* as the sequence when it gives none. Each
+    row carries its track's name in ``track_name``. A track present on no frame
+    has no rows, and no track at all gives the empty tracks table.
+
+    Args:
+        tracks: Each track's name, its ``(n_frames, n_nodes, 2)`` keypoints and its
+            ``(n_frames, n_nodes)`` scores or None.
+        hints: The entry's hints.
+        path: The file, whose stem is the fallback sequence.
+        keep_empty_frames: Write a row for every frame, as `track_table` does.
+        fps: The frame rate, when the file has one.
+        times: The time of each frame, when the file records it.
+
+    Raises:
+        ValueError: Both or neither of *fps* and *times* are given.
+    """
+    group = norm_hint(hints.group) or ""
+    sequence = norm_hint(hints.sequence) or path.stem
+    frames: list[pd.DataFrame] = []
+    for track_id, (name, xy, scores) in enumerate(tracks):
+        table = track_table(
+            xy,
+            scores,
+            track_id,
+            group,
+            sequence,
+            fps,
+            keep_empty_frames,
+            times=times,
+        )
+        if table is not None:
+            table["track_name"] = name
+            frames.append(table)
+    return pd.concat(frames, ignore_index=True) if frames else empty_sleap_tracks()
 
 
 @register_track_converter

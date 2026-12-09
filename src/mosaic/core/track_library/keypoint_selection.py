@@ -16,7 +16,7 @@ from pydantic import AfterValidator, Field
 from mosaic.core.params import Declared
 
 __all__ = [
-    "ALIASES_DESCRIPTION",
+    "Aliases",
     "KEYPOINTS_DESCRIPTION",
     "Keypoints",
     "repeated",
@@ -58,6 +58,9 @@ Keypoints = Annotated[
     Declared(KEYPOINTS_DESCRIPTION, keypoint="name"),
 ]
 """The ``keypoints`` param: a non-empty list of distinct names, or ``None`` for all."""
+
+Aliases = Annotated[dict[str, str], Declared(ALIASES_DESCRIPTION)]
+"""The ``aliases`` param: renames from a name in the file to its name here."""
 
 
 def select_keypoints(

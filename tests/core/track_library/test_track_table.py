@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
 import pytest
 
-from mosaic.core.track_library.sleap import track_table
+from mosaic.core.track_converter import EntryHints
+from mosaic.core.track_library.sleap import named_track_tables, track_table
 
 
 def _xy(frames: int = 5, nodes: int = 2) -> np.ndarray:
@@ -65,3 +68,36 @@ def test_neither_a_rate_nor_times_is_refused() -> None:
 def test_times_of_another_length_than_the_frame_axis_are_refused() -> None:
     with pytest.raises(ValueError, match="5 frames"):
         track_table(_xy(), None, 0, "g", "s", None, False, times=np.arange(4.0))
+
+
+def test_named_tracks_are_numbered_in_order_and_carry_their_names() -> None:
+    absent = np.full((5, 2, 2), np.nan)
+    tracks = [("b", _xy(), None), ("silent", absent, None), ("a", _xy(), None)]
+
+    table = named_track_tables(
+        tracks,
+        EntryHints(group=" g "),
+        Path("/data/clip.nwb"),
+        fps=10.0,
+        keep_empty_frames=False,
+    )
+
+    assert table["id"].unique().tolist() == [0, 2]
+    assert table.groupby("id")["track_name"].first().to_dict() == {0: "b", 2: "a"}
+    assert set(table["sequence"]) == {"clip"}
+    assert set(table["group"]) == {"g"}
+
+
+def test_no_present_track_gives_the_empty_tracks_table() -> None:
+    absent = np.full((5, 2, 2), np.nan)
+
+    table = named_track_tables(
+        [("silent", absent, None)],
+        EntryHints(),
+        Path("clip.nwb"),
+        times=np.arange(5.0),
+        keep_empty_frames=False,
+    )
+
+    assert table.empty
+    assert list(table.columns) == ["frame", "time", "id", "group", "sequence"]
