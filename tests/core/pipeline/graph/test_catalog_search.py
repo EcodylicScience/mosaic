@@ -15,6 +15,7 @@ from mosaic.core.pipeline.graph import (
     catalog_index,
     catalog_listing,
     search_catalog,
+    unmatched_words,
 )
 
 
@@ -60,11 +61,80 @@ def test_each_tier_ranks_above_the_next() -> None:
     assert _names(ranked[::-1], "speed angvel") == [entry.name for entry in ranked]
 
 
-def test_a_word_that_occurs_nowhere_leaves_the_entry_out() -> None:
-    entries = [_entry("speed-angvel", summary="Speed and angular velocity.")]
+def test_a_word_that_occurs_nowhere_leaves_the_entry_out_of_a_full_match() -> None:
+    entries = [
+        _entry("speed-angvel", summary="Speed and angular velocity."),
+        _entry("heading-speed"),
+        _entry("heading"),
+    ]
 
-    assert _names(entries, "speed heading") == []
+    assert _names(entries, "speed angvel") == ["speed-angvel"]
     assert _names(entries, "angular") == ["speed-angvel"]
+
+
+def test_a_query_no_entry_matches_whole_returns_the_entries_matching_some_words() -> (
+    None
+):
+    entries = [
+        _entry("speed-angvel", summary="Speed and angular velocity."),
+        _entry("heading"),
+        _entry("body-scale"),
+    ]
+
+    assert _names(entries, "speed heading") == ["heading", "speed-angvel"]
+    assert _names(entries, "scale zzzxqv") == ["body-scale"]
+    assert _names(entries, "zzzxqv") == []
+
+
+def test_a_partial_match_ranks_by_how_many_words_it_matches() -> None:
+    entries = [
+        _entry("alpha-one"),
+        _entry("alpha-beta-two"),
+        _entry("beta", summary="Mentions gamma."),
+        _entry("delta-gamma"),
+    ]
+
+    assert _names(entries, "alpha beta gamma epsilon") == [
+        "alpha-beta-two",
+        "beta",
+        "alpha-one",
+        "delta-gamma",
+    ]
+
+
+def test_a_partial_match_is_ranked_by_the_tiers_over_the_words_it_matches() -> None:
+    entries = [
+        _entry("smoother", summary="Smooths speed."),
+        _entry("speed-filter"),
+        _entry("airspeed"),
+    ]
+
+    assert _names(entries, "speed zzzxqv") == ["speed-filter", "airspeed", "smoother"]
+
+
+def test_a_partial_match_key_sorts_after_a_full_match_key_of_the_same_shape() -> None:
+    entries = [_entry("speed-angvel"), _entry("speed"), _entry("angvel")]
+
+    whole = search_catalog(entries, "speed angvel")
+    partial = search_catalog(entries, "speed angvel heading")
+
+    assert [match.entry.name for match in whole] == ["speed-angvel"]
+    assert [match.entry.name for match in partial] == [
+        "speed-angvel",
+        "speed",
+        "angvel",
+    ]
+    assert {len(match.key) for match in whole} == {len(match.key) for match in partial}
+    assert whole[0].key < partial[0].key
+
+
+def test_unmatched_words_are_the_words_no_entry_contains() -> None:
+    entries = [_entry("speed-angvel", summary="Angular velocity."), _entry("heading")]
+
+    assert unmatched_words(entries, "speed follow heading chase") == ("follow", "chase")
+    assert unmatched_words(entries, "Speed_Angvel") == ()
+    assert unmatched_words(entries, "") == ()
+    assert unmatched_words(entries, "zzzxqv zzzxqv") == ("zzzxqv",)
 
 
 def test_more_words_equal_to_name_words_rank_first_within_a_tier() -> None:
@@ -209,6 +279,29 @@ def test_the_registered_catalog_finds_the_social_force_features(query: str) -> N
     found = set(_names(list(catalog_index().entries), query))
 
     assert {"nn-delta-response", "nn-delta-bins", "neighbor-delta-response"} <= found
+
+
+def test_the_registered_catalog_finds_the_steps_a_query_of_several_things_names() -> (
+    None
+):
+    entries = list(catalog_index().entries)
+    query = "cluster kmeans state model hmm embedding"
+
+    assert {"arhmm", "global-kmeans"} <= set(_names(entries, query))
+    assert unmatched_words(entries, query) == ()
+
+
+def test_the_registered_catalog_lists_the_pair_steps_for_a_query_two_words_miss() -> (
+    None
+):
+    entries = list(catalog_index().entries)
+    query = "follow chase pair"
+
+    names = _names(entries, query)
+
+    assert unmatched_words(entries, query) == ("follow", "chase")
+    assert all(name.startswith("pair-") for name in names[:3])
+    assert {"pair-facing", "pair-position"} <= set(names)
 
 
 def test_a_listing_groups_names_by_category_and_keeps_summaries_that_fit() -> None:

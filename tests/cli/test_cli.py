@@ -681,6 +681,18 @@ def test_features_list_ranks_the_features_a_query_matches() -> None:
     assert plain.stdout.splitlines()[1].split()[0] == "speed-angvel"
 
 
+def test_features_list_lists_partial_matches_and_names_the_words_nothing_has() -> None:
+    found = runner.invoke(
+        app, ["features", "list", "--query", "speed follow chase", "--json"]
+    )
+    whole = runner.invoke(app, ["features", "list", "--query", "speed", "--json"])
+
+    assert found.exit_code == 0
+    assert json.loads(found.stdout)[0]["name"] == "speed-angvel"
+    assert "follow, chase" in found.stderr
+    assert whole.stderr == ""
+
+
 def test_features_list_filters_by_track_space_and_shows_the_spaces() -> None:
     every = json.loads(runner.invoke(app, ["features", "list", "--json"]).stdout)
     world = json.loads(

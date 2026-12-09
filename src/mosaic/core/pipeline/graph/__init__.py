@@ -45,6 +45,7 @@ if TYPE_CHECKING:
         catalog_listing as catalog_listing,
         computes_in_track_space as computes_in_track_space,
         search_catalog as search_catalog,
+        unmatched_words as unmatched_words,
     )
     from .claims import (
         FileFailureStore as FileFailureStore,
@@ -480,6 +481,7 @@ _MODULE_OF: Final[dict[str, str]] = {
     "catalog_listing": ".catalog_search",
     "computes_in_track_space": ".catalog_search",
     "search_catalog": ".catalog_search",
+    "unmatched_words": ".catalog_search",
     "FileFailureStore": ".claims",
     "claims_root": ".claims",
     "UNKNOWN_COLUMNS": ".columns",
@@ -1197,6 +1199,7 @@ __all__ = [
     "submit_request",
     "take_driver_lease",
     "topological_order",
+    "unmatched_words",
     "validation_report",
     "wait_for_requests",
 ]
