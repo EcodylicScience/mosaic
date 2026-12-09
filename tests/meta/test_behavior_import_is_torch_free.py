@@ -30,7 +30,7 @@ from tests.helpers import run_child
 # imports.
 pytestmark = pytest.mark.identity
 
-BLOCK_TORCH_AND_IMPORT = """
+_BLOCK_TORCH_AND_IMPORT = """
 import importlib.abc
 import sys
 
@@ -66,7 +66,7 @@ print("OK")
 
 def test_behavior_imports_without_torch() -> None:
     """Importing the behavior package with torch blocked must still succeed."""
-    proc = run_child([sys.executable, "-c", BLOCK_TORCH_AND_IMPORT])
+    proc = run_child([sys.executable, "-c", _BLOCK_TORCH_AND_IMPORT])
     assert proc.returncode == 0, (
         f"importing mosaic.behavior requires torch.\n"
         f"stdout: {proc.stdout}\nstderr: {proc.stderr}"

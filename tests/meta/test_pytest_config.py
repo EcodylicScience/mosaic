@@ -7,6 +7,7 @@ gets a test naming what it protects.
 
 from __future__ import annotations
 
+import ast
 import re
 import shlex
 import tomllib
@@ -16,8 +17,7 @@ import pytest
 import yaml
 from pydantic import BaseModel, Field
 
-from tests.helpers import REPO_ROOT, SEPARATED_TOOLS, CiJob
-from tests.meta import test_behavior_import_is_torch_free as torch_free_import_test
+from tests.helpers import REPO_ROOT, SEPARATED_TOOLS, CiJob, source_tree
 
 PYPROJECT = REPO_ROOT / "pyproject.toml"
 WORKFLOWS = REPO_ROOT / ".github" / "workflows"
@@ -332,8 +332,19 @@ def test_the_identity_job_collects_the_torch_free_import_test() -> None:
     program string is an ordinary variable, so the module carries the marker at
     module level and the child program never imports pytest.
     """
-    assert torch_free_import_test.pytestmark.name == "identity"
-    assert "pytest" not in torch_free_import_test.BLOCK_TORCH_AND_IMPORT
+    module = source_tree(REPO_ROOT / "tests/meta/test_behavior_import_is_torch_free.py")
+    assignments = {
+        target.id: node.value
+        for node in module.body
+        if isinstance(node, ast.Assign)
+        for target in node.targets
+        if isinstance(target, ast.Name)
+    }
+    assert ast.unparse(assignments["pytestmark"]) == "pytest.mark.identity"
+    program = assignments["_BLOCK_TORCH_AND_IMPORT"]
+    assert isinstance(program, ast.Constant)
+    assert isinstance(program.value, str)
+    assert "pytest" not in program.value
 
 
 def test_the_identity_weight_cache_key_hashes_files_of_this_repository() -> None:
