@@ -44,7 +44,7 @@ from typing import Final, Literal
 
 from mosaic.core.entry import Entry
 
-from ._utils import hash_params
+from ._utils import InputTracksPart, hash_params
 
 __all__ = [
     "LABELS_RAW_COMPOSITION_SCHEME",
@@ -53,6 +53,7 @@ __all__ = [
     "MediaMember",
     "SequenceComposition",
     "SourceMember",
+    "blank_tracks_parts",
     "CacheDisposition",
     "cached_entry_disposition",
     "composition_drift",
@@ -374,3 +375,25 @@ def join_input_cells(per_input: Sequence[Mapping[Entry, str]]) -> dict[Entry, st
         parts = [cells.get(entry, "") for cells in per_input]
         joined[entry] = "+".join(parts) if any(parts) else ""
     return joined
+
+
+def blank_tracks_parts(
+    parts: Sequence[InputTracksPart], entry: Entry
+) -> list[tuple[str, str] | None]:
+    """The sources of the inputs whose tracks part for *entry* is blank.
+
+    Judged per input, because the joined cell is not blank while any part is
+    known: ``X+`` reads as recorded although its second half cannot be checked.
+    An input that did not resolve *entry* has no part of it, so a stacked run's
+    other input is not listed. A feature input is named by its
+    ``(storage, run_id)`` and the ``"tracks"`` input by ``None``.
+
+    Args:
+        parts: Each input's tracks part, in declared input order.
+        entry: The entry to judge.
+    """
+    return [
+        part.source
+        for part in parts
+        if entry in part.entries and not part.cells.get(entry, "")
+    ]

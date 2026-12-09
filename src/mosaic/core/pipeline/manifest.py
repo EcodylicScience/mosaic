@@ -24,7 +24,7 @@ from ...core.entry import Entry
 from .arena_index import entry_compositions
 from .composition import input_part, join_input_cells
 from .storage_names import feature_slug_of
-from ._utils import ResolvedScope
+from ._utils import InputTracksPart, ResolvedScope
 from .index import (
     feature_run_rows,
     has_feature_index,
@@ -351,6 +351,7 @@ def build_manifest(
     # ``None`` marks the tracks input, whose compositions are read once the
     # variants are known and only when a feature input needs them joined.
     per_input_tracks: list[Mapping[tuple[str, str], str] | None] = []
+    per_input_sources: list[tuple[str, str] | None] = []
     # A tracks input's declared-root part is blank.
     per_input_roots: list[Mapping[Entry, str]] = []
     for i, item in enumerate(inputs.root):
@@ -360,6 +361,7 @@ def build_manifest(
             tracks_schemas = input_result.tracks_schemas
             per_input_spaces.append(None)
             per_input_tracks.append(None)
+            per_input_sources.append(None)
             per_input_roots.append({})
         else:
             input_result = _resolve_feature(
@@ -380,6 +382,7 @@ def build_manifest(
             upstream_runs.append((item.feature, item.run_id))
             feature_inputs.append((item.feature, input_result.run_id))
             per_input_tracks.append(input_result.tracks_compositions)
+            per_input_sources.append((item.feature, input_result.run_id))
             per_input_roots.append(input_result.root_compositions)
         per_input_entries.append(input_result.entries)
         per_input_paths.append(input_result.path_map)
@@ -409,6 +412,20 @@ def build_manifest(
         if entry in shared_entries
     }
     compositions = entry_compositions(ds, shared_entries, consumed_roots)
+    tracks_parts = (
+        tuple(
+            InputTracksPart(
+                source=source,
+                entries=entries,
+                cells=tracks_compositions(ds, variants) if cells is None else cells,
+            )
+            for source, entries, cells in zip(
+                per_input_sources, per_input_entries, per_input_tracks, strict=True
+            )
+        )
+        if upstream_runs
+        else ()
+    )
     resolved = ResolvedScope(
         entries=shared_entries,
         # What was asked for, beside what it resolved to. An empty resolution
@@ -424,15 +441,11 @@ def build_manifest(
             for spaces in per_input_spaces
         ),
         input_tracks_compositions=(
-            join_input_cells(
-                [
-                    tracks_compositions(ds, variants) if parts is None else parts
-                    for parts in per_input_tracks
-                ]
-            )
+            join_input_cells([part.cells for part in tracks_parts])
             if upstream_runs
             else None
         ),
+        input_tracks_parts=tracks_parts,
         input_root_compositions=(
             join_input_cells(per_input_roots) if upstream_runs else None
         ),

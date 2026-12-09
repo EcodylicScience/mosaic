@@ -73,6 +73,7 @@ from mosaic.core.pipeline.sequence_index import read_sequence_index
 from mosaic.core.pipeline.tracks_index import (
     read_tracks_index,
     tracks_compositions,
+    tracks_index_path,
     write_tracks_row,
 )
 from mosaic.core.pipeline.writers import write_parquet_atomic
@@ -790,6 +791,95 @@ class TestDeclaredRootsThroughFeatureInputs:
         assert SAID_ANYTHING not in capsys.readouterr().err
 
 
+def _upstream_over_a_blind_variant(ds: Dataset) -> Result:
+    """Run an upstream while its variant records no composition, then record one.
+
+    The upstream's row keeps the blank cell it was written with, and the tracks
+    row's cell is known afterwards, so a run reading both has one blind part and
+    one known part.
+    """
+    add_tracks_variant(ds, VARIANT, "seq_a")
+    assert tracks_compositions(ds, (VARIANT,)) == {}
+    upstream = run_feature(ds, _Upstream(), tracks_run_id=VARIANT)
+    _convert(ds, "seq_a")
+    assert tracks_compositions(ds, (VARIANT,)).get(("", "seq_a"), "")
+    return upstream
+
+
+class TestAHalfBlankTracksCell:
+    """One input's blank part is reported although the other part is known."""
+
+    @pytest.mark.parametrize("tracks_first", [True, False])
+    def test_a_feature_input_recording_no_composition_is_named_beside_a_known_tracks_part(
+        self,
+        scenario_dataset: Dataset,
+        capsys: pytest.CaptureFixture[str],
+        tracks_first: bool,
+    ) -> None:
+        ds = scenario_dataset
+        upstream = _upstream_over_a_blind_variant(ds)
+        assert upstream.run_id is not None
+        inputs = (
+            ("tracks", _input_of(upstream))
+            if tracks_first
+            else (_input_of(upstream), "tracks")
+        )
+        reader = _reader_of(*inputs)
+        written = run_feature(ds, reader, tracks_run_id=VARIANT)
+        cell = _recorded_cell(ds, written, "seq_a")
+        assert cell.startswith("+") != tracks_first
+        assert cell.endswith("+") == tracks_first
+        _ = capsys.readouterr()
+
+        _ = run_feature(ds, reader, tracks_run_id=VARIANT)
+        err = capsys.readouterr().err
+
+        assert BLIND_TRACKS in err
+        assert upstream.feature in err
+        assert upstream.run_id in err
+        assert "cannot serve cached output" not in err
+        assert VARIANT not in err
+
+    def test_a_blank_tracks_part_is_named_beside_a_known_feature_input_part(
+        self, scenario_dataset: Dataset, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        ds = scenario_dataset
+        _convert(ds, "seq_a", "seq_b")
+        upstream = run_feature(ds, _Upstream(), tracks_run_id=VARIANT)
+        # The tracks rows lose their composition before the reader first runs.
+        tracks_path = tracks_index_path(ds)
+        rows = pd.read_csv(tracks_path, dtype=str, keep_default_na=False)
+        rows["consumed_composition"] = ""
+        rows.to_csv(tracks_path, index=False)
+        assert tracks_compositions(ds, (VARIANT,)) == {}
+        reader = _reader_of("tracks", _input_of(upstream))
+        written = run_feature(ds, reader, tracks_run_id=VARIANT)
+        assert _recorded_cell(ds, written, "seq_a").startswith("+")
+        _ = capsys.readouterr()
+
+        _ = run_feature(ds, reader, tracks_run_id=VARIANT)
+        err = capsys.readouterr().err
+
+        assert BLIND_TRACKS in err
+        assert "`mosaic scan --kind tracks`" in err
+        assert upstream.feature not in err
+
+    def test_a_run_whose_every_part_is_known_says_nothing(
+        self, scenario_dataset: Dataset, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        ds = scenario_dataset
+        _convert(ds, "seq_a", "seq_b")
+        upstream = run_feature(ds, _Upstream(), tracks_run_id=VARIANT)
+        reader = _reader_of("tracks", _input_of(upstream))
+        _ = run_feature(ds, reader, tracks_run_id=VARIANT)
+        _ = capsys.readouterr()
+
+        result = run_feature(ds, reader, tracks_run_id=VARIANT)
+
+        assert result.cache_hit
+        assert SAID_ANYTHING not in capsys.readouterr().err
+
+
 class _Stacker(_Upstream):
     """A feature reading its inputs as runs over disjoint entries."""
 
@@ -858,6 +948,36 @@ def _record_fit_inputs(
             ),
         ),
     )
+
+
+class TestAHalfBlankStackedCell:
+    """A stacked input is blind only for the entries it holds."""
+
+    def test_a_stacked_input_over_known_tracks_is_not_named_for_the_others_entry(
+        self, scenario_dataset: Dataset, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        ds = scenario_dataset
+        add_tracks_variant(ds, VARIANT, "seq_a")
+        _convert(ds, "seq_b")
+        blind = run_feature(
+            ds, _Upstream(), scope=Scope(entries=[("", "seq_a")]), tracks_run_id=VARIANT
+        )
+        known = run_feature(
+            ds, _Third(), scope=Scope(entries=[("", "seq_b")]), tracks_run_id=VARIANT
+        )
+        assert blind.run_id is not None
+        assert known.run_id is not None
+        stacker = _Stacker(Inputs((_input_of(blind), _input_of(known))))
+        _ = run_feature(ds, stacker)
+        _ = capsys.readouterr()
+
+        _ = run_feature(ds, stacker)
+        err = capsys.readouterr().err
+
+        assert BLIND_TRACKS in err
+        assert blind.feature in err
+        assert known.feature not in err
+        assert "served 1 cached" in err
 
 
 class TestDriftedEntries:

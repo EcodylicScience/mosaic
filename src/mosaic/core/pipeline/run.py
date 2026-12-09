@@ -52,7 +52,7 @@ from .admission import (
 )
 from .arena_guard import entry_arena_count, indexed_arena_rows
 from .storage_names import derive_storage_name, feature_slug_of
-from .composition import cached_entry_disposition
+from .composition import blank_tracks_parts, cached_entry_disposition
 from .column_contract import check_input_columns, declared_provides
 from .definitions.fit_run import refuse_unpinned_model, refuse_unusable_fit_run
 from .definitions.loader import applied_definition, definition_ref_of
@@ -1472,6 +1472,9 @@ def _blind_upstream_tracks_warning(
     feature_name: str, upstreams: Sequence[tuple[str, str]], count: int
 ) -> str:
     """What to say when the upstream rows of a feature input record no tracks cell.
+
+    *upstreams* are the feature inputs whose part of the entry's tracks cell is
+    blank, however many of its other parts are known.
 
     The repair is upstream: the tracks tables an upstream run read have to record
     a composition first (that run's own warning names how), and the upstream run
@@ -3991,7 +3994,11 @@ def _run_feature_impl(
             # genuinely unrecorded tracks channel under a declared root that *was* recorded
             # was served in silence.
             roots_blind: set[tuple[str, str]] = set()
+            # The tracks channel is judged per input: the entries whose part of the
+            # direct `tracks` input is blank, and per feature input the entries
+            # whose part of it is.
             tracks_blind: set[tuple[str, str]] = set()
+            upstream_blind: dict[tuple[str, str], set[tuple[str, str]]] = {}
             # Entries served while a fit they read records no digest.
             model_blind: set[tuple[str, str]] = set()
             blank_fits = [
@@ -4102,9 +4109,16 @@ def _run_feature_impl(
                     return None
                 if blind_capable and disposition == "undetectable":
                     roots_blind.add(entry)
-                if tracks_disposition == "undetectable" and (
-                    resolved.tracks_variants or upstreams_over_variants
-                ):
+                if resolved.input_tracks_parts:
+                    for source in blank_tracks_parts(
+                        resolved.input_tracks_parts, entry
+                    ):
+                        if source is None:
+                            if resolved.tracks_variants:
+                                tracks_blind.add(entry)
+                        elif source in upstreams_over_variants:
+                            upstream_blind.setdefault(source, set()).add(entry)
+                elif tracks_disposition == "undetectable" and resolved.tracks_variants:
                     tracks_blind.add(entry)
                 if blank_fits:
                     model_blind.add(entry)
@@ -4188,10 +4202,16 @@ def _run_feature_impl(
                     ),
                     file=sys.stderr,
                 )
-            if tracks_blind and upstreams_over_variants:
+            if upstream_blind:
                 print(
                     _blind_upstream_tracks_warning(
-                        feature.name, upstreams_over_variants, len(tracks_blind)
+                        feature.name,
+                        [
+                            source
+                            for source in upstreams_over_variants
+                            if source in upstream_blind
+                        ],
+                        len(set().union(*upstream_blind.values())),
                     ),
                     file=sys.stderr,
                 )

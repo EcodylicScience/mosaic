@@ -4,7 +4,7 @@ import dataclasses
 import json
 import os
 import tempfile
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Set
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -51,6 +51,22 @@ class LabelRevisionTerm:
     digest: str
     revision: int
     payload_digest: str
+
+
+@dataclass(frozen=True, slots=True)
+class InputTracksPart:
+    """One input's part of a run's joined tracks composition cell.
+
+    ``source`` is the ``(storage, run_id)`` of a feature input and ``None`` for
+    the ``"tracks"`` input. ``entries`` are the entries that input resolved, so a
+    stacked run does not read a blank cell of an entry the input never held as
+    that input's blindness. ``cells`` is the input's composition per entry, and
+    an entry it names no cell for reads blank. Never hashed.
+    """
+
+    source: tuple[str, str] | None
+    entries: Set[Entry]
+    cells: Mapping[Entry, str]
 
 
 @dataclass
@@ -163,6 +179,11 @@ class ResolvedScope:
     then ``state|`` (its ``consumed_model_state``) when each is not blank:
     ``join=<keys>;state|own/inherited``. A ``tracks`` input's part is blank.
     ``None`` when no input is a feature. Never hashed."""
+    input_tracks_parts: tuple[InputTracksPart, ...] = ()
+    """Each input's part of ``input_tracks_compositions``, in input order, so a
+    blank part is told from a known one: the joined cell spells both ``X+`` and
+    ``+Y`` and holds ``+`` inside a feature input's own part. Empty when no input
+    is a feature. Never hashed."""
     feature_inputs: tuple[tuple[str, str], ...] = ()
     """The ``(storage, run_id)`` of each feature input, in input order. Never
     hashed."""

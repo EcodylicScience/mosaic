@@ -264,7 +264,11 @@ are in `graph/AGENTS.md`.
   row's `consumed_tracks_composition`. An entry therefore recomputes after its
   upstream entry recomputes under the same run id. A run whose only input is `tracks`
   leaves it `None` and records the tracks rows' cell, and a row written without the
-  upstream part recomputes once.
+  upstream part recomputes once. The blind tracks warning judges each part of that
+  cell (`ResolvedScope.input_tracks_parts`, `blank_tracks_parts`): an entry is blind
+  when any input that reads a named tracks variant, directly or through its
+  upstream chain, has a blank part for it, although the joined cell reads `X+`.
+  A stacked run counts an input's part only for the entries that input holds.
 - A run with a feature input also compares `consumed_input_composition`
   (`ResolvedScope.input_root_compositions`): its upstreams' declared-root
   compositions and fit states, each upstream row's `consumed_composition` and
