@@ -180,8 +180,9 @@ CWT spectrograms of numeric columns of each individual. The columns are those ``
 | `log_floor` | `number` | `-3.0` |  | Minimum value the log-power spectrogram is clamped to, or the log amplitude under method motionmapper. |
 | `pc_prefix` | `string` | `"PC"` |  | Column-name prefix used to auto-detect principal-component input columns, for example PC0 and PC1. |
 | `cols` | list of `string` \| `None` | `null` |  | Explicit input column names for the CWT. Unset, columns are auto-detected via pc_prefix, falling back to every numeric feature column when none match. |
-| `method` | `"pywt"` \| `"motionmapper"` | `"pywt"` |  | The transform. pywt is the PyWavelets wavelet named by wavelet, with its float32 log power. motionmapper is the Morlet wavelet of Berman et al. 2014 with omega0, its normalized amplitude by zero-padded FFT convolution, and the float64 log amplitude. |
+| `method` | `"pywt"` \| `"motionmapper"` | `"pywt"` |  | The transform. pywt is the PyWavelets wavelet named by wavelet, with its float32 log power. motionmapper is the Morlet wavelet of Berman et al. 2014 with omega0, its normalized amplitude by FFT convolution padded as edge says, and the float64 log amplitude. |
 | `omega0` | `number` \| `None` | `null` |  | Central angular frequency of the Morlet wavelet. Required with method motionmapper and only then. Berman et al. 2014 use 5. |
+| `edge` | `"zero"` \| `"reflect"` | `"zero"` |  | How motionmapper pads each series at its two ends before the convolution. zero pads with zeros, the linear convolution of a finite series (Berman et al. 2014, eq. C1). reflect mirrors the series about its end samples (numpy.pad mode reflect). The rule changes only rows within about eight scales of an end. Applies under method motionmapper only. |
 
 ### `keypoint-kinematics`
 
@@ -555,8 +556,9 @@ CWT spectrograms of numeric columns of pair rows. The columns are those ``cols``
 | `log_floor` | `number` | `-3.0` |  | Minimum value the log-power spectrogram is clamped to, or the log amplitude under method motionmapper. |
 | `pc_prefix` | `string` | `"PC"` |  | Column-name prefix used to auto-detect principal-component input columns, for example PC0 and PC1. |
 | `cols` | list of `string` \| `None` | `null` |  | Explicit input column names for the CWT. Unset, columns are auto-detected via pc_prefix, falling back to every numeric feature column when none match. |
-| `method` | `"pywt"` \| `"motionmapper"` | `"pywt"` |  | The transform. pywt is the PyWavelets wavelet named by wavelet, with its float32 log power. motionmapper is the Morlet wavelet of Berman et al. 2014 with omega0, its normalized amplitude by zero-padded FFT convolution, and the float64 log amplitude. |
+| `method` | `"pywt"` \| `"motionmapper"` | `"pywt"` |  | The transform. pywt is the PyWavelets wavelet named by wavelet, with its float32 log power. motionmapper is the Morlet wavelet of Berman et al. 2014 with omega0, its normalized amplitude by FFT convolution padded as edge says, and the float64 log amplitude. |
 | `omega0` | `number` \| `None` | `null` |  | Central angular frequency of the Morlet wavelet. Required with method motionmapper and only then. Berman et al. 2014 use 5. |
+| `edge` | `"zero"` \| `"reflect"` | `"zero"` |  | How motionmapper pads each series at its two ends before the convolution. zero pads with zeros, the linear convolution of a finite series (Berman et al. 2014, eq. C1). reflect mirrors the series about its end samples (numpy.pad mode reflect). The rule changes only rows within about eight scales of an end. Applies under method motionmapper only. |
 
 ### `pair-world`
 

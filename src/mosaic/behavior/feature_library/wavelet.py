@@ -17,8 +17,9 @@ A second transform, :func:`morlet_log_amplitude`, follows Berman et al. 2014
 Interface 11:20140672). A Morlet wavelet of scale ``s`` seconds, with
 ``s = (omega0 + sqrt(2 + omega0**2)) / (4 * pi * f)`` at frequency ``f``, has the
 Fourier factor ``H(w) = pi**-0.25 * sqrt(s) * exp(-(s * w + omega0) ** 2 / 2)`` at
-angular frequency ``w``. Each column is padded with zeros and convolved by FFT,
-and the log amplitude is
+angular frequency ``w``. Each column is padded and convolved by FFT, by default
+with zeros, the linear convolution of a finite series (Berman et al. 2014,
+eq. C1), and the log amplitude is
 ``log(|q| * pi**-0.25 * exp((omega0 - sqrt(omega0**2 + 2)) ** 2 / 4) / sqrt(2 * s))``,
 which gives a unit sinusoid at any band frequency one value. It runs in float64
 throughout, and its output is float64.
@@ -52,6 +53,7 @@ from .helpers import feature_columns
 __all__ = [
     "MorletBand",
     "WaveletBand",
+    "WaveletEdge",
     "WaveletMethod",
     "WaveletParams",
     "log_power",
@@ -76,8 +78,16 @@ _N_FREQ_DESCRIPTION = (
 _METHOD_DESCRIPTION = (
     "The transform. pywt is the PyWavelets wavelet named by wavelet, with its "
     "float32 log power. motionmapper is the Morlet wavelet of Berman et al. "
-    "2014 with omega0, its normalized amplitude by zero-padded FFT convolution, "
-    "and the float64 log amplitude."
+    "2014 with omega0, its normalized amplitude by FFT convolution padded as "
+    "edge says, and the float64 log amplitude."
+)
+
+_EDGE_DESCRIPTION = (
+    "How motionmapper pads each series at its two ends before the convolution. "
+    "zero pads with zeros, the linear convolution of a finite series (Berman et "
+    "al. 2014, eq. C1). reflect mirrors the series about its end samples "
+    "(numpy.pad mode reflect). The rule changes only rows within about eight "
+    "scales of an end. Applies under method motionmapper only."
 )
 
 _OMEGA0_DESCRIPTION = (
@@ -109,6 +119,7 @@ _COLS_DESCRIPTION = (
 )
 
 type WaveletMethod = Literal["pywt", "motionmapper"]
+type WaveletEdge = Literal["zero", "reflect"]
 type Float32Array = npt.NDArray[np.float32]
 type Float64Array = npt.NDArray[np.float64]
 
@@ -127,6 +138,7 @@ class WaveletParams(Params):
     omega0: Annotated[
         Annotated[float, Field(gt=0)] | None, Declared(_OMEGA0_DESCRIPTION)
     ] = None
+    edge: Annotated[WaveletEdge, Declared(_EDGE_DESCRIPTION)] = "zero"
 
     @model_validator(mode="after")
     def _method_fits_its_params(self) -> Self:
@@ -140,6 +152,13 @@ class WaveletParams(Params):
             if self.method == "pywt" and self.omega0 is not None:
                 msg = "omega0 applies only with method: motionmapper"
                 raise ValueError(msg)
+        if (
+            has_fields(self, "method", "edge")
+            and self.method == "pywt"
+            and self.edge != "zero"
+        ):
+            msg = "edge applies only with method: motionmapper"
+            raise ValueError(msg)
         if (
             has_fields(self, "method", "wavelet")
             and self.method == "motionmapper"
@@ -157,14 +176,17 @@ class WaveletParams(Params):
         """The hashed params, less what leaves the result as it was.
 
         ``method`` is left out while it is ``pywt``, ``omega0`` while it is unset,
-        and ``wavelet`` under ``motionmapper``, which does not read it. A run that
-        sets none of them keeps the identity of a params set without them.
+        ``edge`` while it is ``zero``, and ``wavelet`` under ``motionmapper``,
+        which does not read it. A run that sets none of them keeps the identity
+        of a params set without them.
         """
         dumped = super().identity_dump()
         if getattr(self, "method", "pywt") == "pywt":
             _ = dumped.pop("method", None)
         if getattr(self, "omega0", None) is None:
             _ = dumped.pop("omega0", None)
+        if getattr(self, "edge", "zero") == "zero":
+            _ = dumped.pop("edge", None)
         if getattr(self, "method", "pywt") == "motionmapper":
             _ = dumped.pop("wavelet", None)
         return dumped
@@ -253,7 +275,8 @@ def wavelet_attrs(
     Returns:
         The band, wavelet, frame rate and input columns, keyed by name. Under
         ``motionmapper`` the wavelet is ``"morlet"``, the scales are in seconds,
-        and ``method`` and ``omega0`` follow the input columns.
+        and ``method`` and ``omega0`` follow the input columns, then ``edge``
+        unless it is ``zero``.
     """
     head: dict[str, object]
     tail: dict[str, object] = {}
@@ -265,6 +288,8 @@ def wavelet_attrs(
             "wavelet": "morlet",
         }
         tail = {"method": params.method, "omega0": band.omega0}
+        if params.edge != "zero":
+            tail["edge"] = params.edge
     else:
         pywt_band = _pywt_band_of(params, fps)
         head = {
@@ -305,7 +330,7 @@ def wavelet_spectra(
     """
     if params.method == "motionmapper":
         return morlet_log_amplitude(
-            signal, _morlet_band_of(params), fps, params.log_floor
+            signal, _morlet_band_of(params), fps, params.log_floor, params.edge
         )
     return log_power(
         signal, _pywt_band_of(params, fps), params.wavelet, fps, params.log_floor
@@ -361,13 +386,22 @@ def log_power(
 
 
 def morlet_log_amplitude(
-    signal: Float64Array, band: MorletBand, fps: float, log_floor: float
+    signal: Float64Array,
+    band: MorletBand,
+    fps: float,
+    log_floor: float,
+    edge: WaveletEdge = "zero",
 ) -> Float64Array:
     """Return the clamped log amplitude of each column of *signal* at each frequency.
 
     Per column, a NaN sample reads as 0, an odd length gets one zero appended to
-    reach an even length ``M``, and ``M // 2`` zeros go before and after, so the
-    padded length is ``2 * M``. The padded series is multiplied in the Fourier
+    reach an even length ``M``, and ``M // 2`` samples go before and after, so the
+    padded length is ``2 * M``. Under ``edge="zero"`` those samples are zeros,
+    the linear convolution of a finite series (Berman et al. 2014, eq. C1).
+    Under ``edge="reflect"`` they mirror the series about its end samples
+    (``numpy.pad`` mode ``reflect``), and the rest of the padded length stays
+    zero. Either rule changes only rows within ``ceil(8 * s * fps)`` samples of
+    an end. The padded series is multiplied in the Fourier
     domain by ``H(w) = pi**-0.25 * sqrt(s) * exp(-(s * w + omega0) ** 2 / 2)``
     with ``w = 2 * pi * fftfreq`` in rad/s, one scale at a time, and the middle
     samples are kept. The amplitude is
@@ -382,6 +416,7 @@ def morlet_log_amplitude(
         band: The band from :func:`morlet_band`.
         fps: The frame rate in frames per second.
         log_floor: The value the log amplitude is clamped to from below.
+        edge: The padding rule at the two ends of each series.
 
     Returns:
         Float64 array of shape ``(n_time, n_columns * n_freq)``. The columns run
@@ -409,7 +444,10 @@ def morlet_log_amplitude(
     for column in range(n_columns):
         missing = np.isnan(signal[:, column])
         padded = np.zeros(2 * even, dtype=np.float64)
-        padded[start : start + n_time] = np.where(missing, 0.0, signal[:, column])
+        series = np.where(missing, 0.0, signal[:, column])
+        padded[start : start + n_time] = series
+        if edge == "reflect":
+            padded[: start + n_time + start] = np.pad(series, start, mode="reflect")
         spectrum = np.fft.fft(padded)
         nan_count = np.concatenate(([0], np.cumsum(missing)))
         rows = np.arange(n_time, dtype=np.intp)

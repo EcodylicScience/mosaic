@@ -947,7 +947,8 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   Raising `f_min` shortens it. `method: motionmapper` with `omega0` (5 in MotionMapper)
   computes MotionMapper's Morlet log amplitude for either wavelet feature, and a NaN, or
   in `individual-wavelet` a missing frame, then blanks about 32 s at 0.2 Hz and 1.3 s at
-  5 Hz on each side
+  5 Hz on each side. `edge: reflect` mirrors each series at its ends instead of
+  padding with zeros and changes only rows within that reach of an end
   (https://ecodylicscience.github.io/mosaic/guides/analysis/classifier-sequence-networks/).
 - A label of `-1` means unlabeled: no annotation covers the row. Templates leave it
   out and scoring drops and counts it. Never read it as a class. A pair row takes the

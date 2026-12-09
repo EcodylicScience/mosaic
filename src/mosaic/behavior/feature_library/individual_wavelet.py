@@ -88,11 +88,15 @@ class IndividualWavelet:
     Morlet wavelet of Berman et al. (2014) with central angular frequency
     ``omega0``, which that method requires and the other refuses: each column
     gives the natural log of its normalized amplitude, computed by convolving the
-    zero-padded series with the wavelet in the Fourier domain, clamped from below
-    at ``log_floor``, in float64. Under it a NaN, or a frame the table lacks,
+    padded series with the wavelet in the Fourier domain, clamped from below
+    at ``log_floor``, in float64. ``edge`` sets the padding: ``zero``, the
+    default, is the linear convolution of a finite series, and ``reflect``
+    mirrors the series about its end samples. The rule changes only rows within 8
+    scales of an end. Under it a NaN, or a frame the table lacks,
     blanks the rows within 8 scales of it in the columns it touches, and no
     others, so each blank run is ``2 * ceil(8 * s * fps) + 1`` rows long. A
-    ``wavelet`` other than its default is refused under ``motionmapper``.
+    ``wavelet`` other than its default is refused under ``motionmapper``, and so
+    is an ``edge`` other than ``zero`` under ``pywt``.
 
     **Gaps.** With a ``frame`` column, each individual's rows are placed on the
     contiguous frames from its first to its last, the frames it lacks reading as

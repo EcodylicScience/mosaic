@@ -33,7 +33,9 @@ wavelet's support on each side: about 40 s at 0.2 Hz and 1.6 s at 5 Hz with the 
 wavelet. Raising `f_min` shortens it. `method: motionmapper` with `omega0` (5 in
 MotionMapper) computes MotionMapper's Morlet log amplitude for either wavelet feature,
 and a NaN, or in `individual-wavelet` a missing frame, then blanks about 32 s at 0.2 Hz
-and 1.3 s at 5 Hz on each side.
+and 1.3 s at 5 Hz on each side. Under `motionmapper` the series ends are padded with
+zeros; `edge: reflect` mirrors each series there instead and changes only rows within
+that reach of an end.
 
 `lightning-action` and `sequence-classifier` model the temporal structure themselves and
 skip this step. See [Model the sequence directly](#model-the-sequence-directly),
