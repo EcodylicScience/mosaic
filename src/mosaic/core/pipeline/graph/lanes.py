@@ -87,6 +87,15 @@ def _wants_gpu(declared: Declaration, params: Mapping[str, object] | None) -> bo
     return any(value == gpu_value for gpu_value in gpu_when.values)
 
 
+def _applies_a_fitted_model(
+    declared: Declaration, params: Mapping[str, object] | None
+) -> bool:
+    """Whether *params* set a field that names the fitted model to apply."""
+    if params is None:
+        return False
+    return any(params.get(field) is not None for field in declared.fitted_model_fields)
+
+
 def lane_for(declared: Declaration, params: Mapping[str, object] | None = None) -> str:
     """Which lane *declared*'s work is offered to.
 
@@ -99,9 +108,18 @@ def lane_for(declared: Declaration, params: Mapping[str, object] | None = None) 
     ``train``, or a GPU feature of category ``global`` (which fits a model), is
     training. The split exists so the queue can weigh a training job against an
     inference job -- and keep a card for inference when it is configured to --
-    rather than treating the GPUs as one undifferentiated queue. Media work bound
-    by ffmpeg -- the ``transcode`` category, or a declared ``heavy`` class -- has a
-    lane of its own. Everything else is ``feature-compute``.
+    rather than treating the GPUs as one undifferentiated queue.
+
+    A GPU ``global`` feature declares ``fitted_model_fields``, the params fields
+    that name a fitted model. A run that sets one, by a model or by a step
+    reference to the step that fits it, applies the model and fits nothing, so it
+    is inference. A scope-free feature such as ``feral`` can also apply a model
+    cached in its run root, which neither its declaration nor its params show, so
+    that run stays on the training lane.
+
+    Media work bound by ffmpeg -- the ``transcode`` category, or a declared
+    ``heavy`` class -- has a lane of its own. Everything else is
+    ``feature-compute``.
     """
     resource_class = (
         "gpu" if _wants_gpu(declared, params) else resource_class_of(declared)
@@ -111,6 +129,7 @@ def lane_for(declared: Declaration, params: Mapping[str, object] | None = None) 
             declared.category == "train"
             if declared.produces.kind == "op"
             else declared.category == "global"
+            and not _applies_a_fitted_model(declared, params)
         )
         return GPU_TRAIN_LANE if fits else GPU_INFER_LANE
     if declared.category == "transcode" or resource_class == "heavy":

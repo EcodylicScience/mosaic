@@ -201,6 +201,7 @@ class GlobalIdentityModel:
     fits = True
     # The backbone runs on the best device under `device="auto"`, CUDA first.
     resource_class = "gpu"
+    fitted_model_fields = ("model",)
     name: str = "global-identity-model"
     # 0.3: the network changed outright -- a trained head over a pretrained
     # image backbone, where 0.2 was a CNN trained from scratch. Network numerics

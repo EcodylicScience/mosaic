@@ -244,6 +244,15 @@ class Declaration:
     ``device="cuda"``, declares it here in place of ``resource_class``, and the
     lane follows the step's params (:func:`~.lanes.lane_for`).
     """
+    fitted_model_fields: tuple[str, ...] = ()
+    """The params fields that name a fitted model for the step to apply.
+
+    Read off the feature's optional ``fitted_model_fields`` class attribute. A GPU
+    feature that fits a model declares it, and a run that sets one of these fields
+    applies the model and fits nothing, so :func:`~.lanes.lane_for` offers it to
+    inference in place of training. A step reference to the fit step sets the field.
+    Empty for an op and for a feature that declares nothing.
+    """
     scope_takes: ScopeTakes | Literal[""] = ""
     """How much scope an op accepts, or ``""`` for a step that is not an op.
 

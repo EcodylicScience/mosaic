@@ -505,6 +505,7 @@ class KpmsFeature:
     fits = True
     # keypoint-MoSeq fits in JAX, and is built for a GPU; on CPU a fit takes days.
     resource_class = "gpu"
+    fitted_model_fields = ("model",)
     name = "kpms"
     tool: ClassVar[str] = KPMS_TOOL_NAME
     version = "0.3"
