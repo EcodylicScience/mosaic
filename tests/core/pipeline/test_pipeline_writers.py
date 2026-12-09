@@ -2,13 +2,20 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import pytest
 
 from mosaic.core.pipeline._utils import FeatureMeta
 from mosaic.core.pipeline.loading import CoreSelector
 from mosaic.core.pipeline.run import build_feature_meta, build_output_path
-from mosaic.core.pipeline.writers import trim_feature_output, write_output
+from mosaic.core.pipeline.error_kind import ClassifiedError
+from mosaic.core.pipeline.writers import (
+    ComplexOutputColumn,
+    refuse_complex_columns,
+    trim_feature_output,
+    write_output,
+)
 
 
 @pytest.fixture
@@ -169,3 +176,49 @@ class TestBuildOutputPath:
     def test_without_group(self, tmp_path):
         path = build_output_path("", "s1", tmp_path)
         assert "__" not in path.name or path.name.startswith("__") is False
+
+
+class TestRefuseComplexColumns:
+    """A complex column is refused by name before the parquet write fails on it."""
+
+    def test_the_refusal_names_the_feature_entry_column_and_dtype(self) -> None:
+        df = pd.DataFrame(
+            {"frame": [0, 1], "mode_1": np.array([1 + 0j, 2 + 0j], dtype=np.complex128)}
+        )
+
+        with pytest.raises(ComplexOutputColumn) as raised:
+            refuse_complex_columns(df, feature="pca-fit", entry="g1__s1")
+
+        error = raised.value
+        assert isinstance(error, ClassifiedError)
+        assert error.error_kind == "invalid"
+        assert (error.feature, error.entry, error.columns) == (
+            "pca-fit",
+            "g1__s1",
+            {"mode_1": "complex128"},
+        )
+        message = str(error)
+        for named in ("pca-fit", "g1__s1", "mode_1", "complex128"):
+            assert named in message
+        assert "real and imaginary" in message
+
+    def test_every_complex_column_is_named_and_the_others_are_not(self) -> None:
+        df = pd.DataFrame(
+            {
+                "a": np.array([1j], dtype=np.complex64),
+                "b": [1.0],
+                "c": np.array([1j], dtype=np.complex128),
+            }
+        )
+
+        with pytest.raises(ComplexOutputColumn) as raised:
+            refuse_complex_columns(df, feature="f", entry="g__s")
+
+        assert raised.value.columns == {"a": "complex64", "c": "complex128"}
+        assert "'b'" not in str(raised.value)
+
+    def test_a_real_table_and_no_table_pass(self) -> None:
+        refuse_complex_columns(
+            pd.DataFrame({"a": [1.0], "b": ["x"]}), feature="f", entry="g__s"
+        )
+        refuse_complex_columns(None, feature="f", entry="g__s")

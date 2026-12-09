@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
 
 import pandas as pd
 import pyarrow.parquet as pq
 
 from ._utils import FeatureMeta, atomic_write
+from .error_kind import ClassifiedError, ErrorKind
 
 if TYPE_CHECKING:
     from .loading import CoreSelector
@@ -29,6 +30,50 @@ def is_entry_output_error(error: Exception) -> bool:
     if isinstance(error, OSError):
         return False
     return isinstance(error, ValueError | TypeError | NotImplementedError)
+
+
+class ComplexOutputColumn(ClassifiedError, ValueError):
+    """An entry's output holds a column of a complex dtype, which parquet cannot store.
+
+    Raised before the write, so the entry fails with the column named. It is the
+    entry's own error (:func:`is_entry_output_error`).
+
+    Attributes:
+        feature: The name of the feature that produced the output.
+        entry: The key of the entry whose output it is.
+        columns: The dtype name of each complex column, by column name.
+    """
+
+    error_kind: ClassVar[ErrorKind] = "invalid"
+
+    def __init__(self, feature: str, entry: str, columns: dict[str, str]) -> None:
+        self.feature: str = feature
+        self.entry: str = entry
+        self.columns: dict[str, str] = columns
+        named = ", ".join(f"{name!r} ({dtype})" for name, dtype in columns.items())
+        super().__init__(
+            f"{feature} wrote complex column(s) {named} for entry {entry}, and a "
+            "parquet table cannot hold a complex dtype. Write the real and "
+            "imaginary parts as two columns, or take the real part after checking "
+            "that the imaginary part is zero"
+        )
+
+
+def refuse_complex_columns(df: FeatureOutput, *, feature: str, entry: str) -> None:
+    """Refuse the output *df* of *feature* for *entry* when a column is complex.
+
+    ``None`` passes: it is an entry that produced nothing.
+
+    Raises:
+        ComplexOutputColumn: A column has a complex dtype.
+    """
+    if df is None:
+        return
+    complex_columns = {
+        str(name): str(dtype) for name, dtype in df.dtypes.items() if dtype.kind == "c"
+    }
+    if complex_columns:
+        raise ComplexOutputColumn(feature, entry, complex_columns)
 
 
 # --- Trimming ---

@@ -15,6 +15,8 @@ import json
 from pathlib import Path
 from typing import ClassVar, Literal, NamedTuple
 
+import numpy as np
+import pandas as pd
 import pytest
 
 from mosaic.core.arenas import ArenaLayout
@@ -61,6 +63,17 @@ class LosesEvery(LosesSeqB):
     """A :class:`LosesSeqB` that raises on every sequence."""
 
     fail_on = _SEQUENCES
+
+
+class ComplexOnSeqB(ParallelFeature):
+    """A process-capable feature whose output on ``seq_b`` has a complex column."""
+
+    name = "prov-parallel-complex"
+
+    def apply(self, df: pd.DataFrame) -> pd.DataFrame:
+        if not df.empty and str(df["sequence"].iloc[0]) == "seq_b":
+            df = df.assign(mode_1=np.ones(len(df), dtype=np.complex128))
+        return df
 
 
 type EntryError = Literal["column-check", "arena-refusal", "apply"]
@@ -196,3 +209,22 @@ def test_an_error_in_every_entry_fails_the_run(
     assert snapshot["status"] == "failed"
     assert snapshot["entries_failed"] == len(_SEQUENCES)
     assert snapshot["entries_written"] == 0
+
+
+@pytest.mark.parametrize("mode", _MODES, ids=lambda mode: mode.name)
+def test_a_complex_output_column_fails_its_entry_and_names_the_column(
+    tmp_path: Path, mode: RunMode
+) -> None:
+    ds = _dataset(tmp_path / "ds", "apply", frozenset())
+    execution_id = "TESTCOMPLEXCOLUMN"
+
+    result = run_feature(
+        ds, ComplexOnSeqB(), **mode.run_kwargs(), execution_id=execution_id
+    )
+
+    assert [parse_entry_key(key)[1] for key in result.failed_entries] == ["seq_b"]
+    (record,) = logged_events(ds.base_dir, execution_id, "entry_error")
+    recorded = json.loads(str(record["error"]))
+    assert recorded["type"] == "ComplexOutputColumn"
+    for named in ("prov-parallel-complex", "seq_b", "mode_1", "complex128"):
+        assert named in recorded["message"]

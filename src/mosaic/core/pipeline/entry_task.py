@@ -65,6 +65,7 @@ from .parquet_reader import (
 from .writers import (
     FeatureOutput,
     is_entry_output_error,
+    refuse_complex_columns,
     trim_feature_output,
     write_output,
 )
@@ -427,6 +428,7 @@ def run_entry(
         output_bytes = (
             0 if output is None else int(output.memory_usage(index=True).sum())
         )
+        refuse_complex_columns(output, feature=feature.name, entry=task.key)
         _ = write_output(task.meta, output, create_parent=False)
     except Exception as error:
         if is_entry_output_error(error):
