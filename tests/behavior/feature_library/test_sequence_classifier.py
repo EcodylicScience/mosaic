@@ -1026,6 +1026,46 @@ def test_only_the_train_entries_the_templates_run_names_train(
     assert seen == [[FRAMES, FRAMES]]
 
 
+def test_class_indices_are_the_positions_of_the_labels_among_the_classes() -> None:
+    labels = np.array([7, 2, 2, 11, 7, 11], dtype=np.intp)
+
+    indices = module.class_indices(labels, [2, 7, 11])
+
+    assert indices.tolist() == [1, 0, 0, 2, 1, 2]
+    assert indices.dtype == np.intp
+
+
+def test_class_indices_follow_the_order_of_classes_that_are_not_sorted() -> None:
+    labels = np.array([7, 2, 11], dtype=np.intp)
+
+    assert module.class_indices(labels, [11, 2, 7]).tolist() == [2, 1, 0]
+
+
+def test_class_indices_refuse_a_label_outside_the_classes() -> None:
+    with pytest.raises(ValueError, match="label 5"):
+        _ = module.class_indices(np.array([2, 5], dtype=np.intp), [2, 7])
+
+
+def test_a_fit_lists_the_classes_of_each_run_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    study, tables = _two_entries(tmp_path)
+    original = np.unique
+    scanned: list[int] = []
+
+    def spy(array: npt.NDArray[np.intp]) -> npt.NDArray[np.intp]:
+        scanned.append(len(array))
+        return original(array)
+
+    monkeypatch.setattr(np, "unique", spy)
+
+    fitted = _fit(study, tables)
+
+    # A and B are one run of 60 frames each.
+    assert scanned == [FRAMES, FRAMES]
+    assert _saved(fitted, tmp_path / "saved")["classes"] == [0, 1, 2]
+
+
 def test_a_run_ends_at_a_frame_gap_and_a_short_run_does_not_train(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

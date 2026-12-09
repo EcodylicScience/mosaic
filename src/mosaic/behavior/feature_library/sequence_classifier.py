@@ -59,7 +59,7 @@ reason, and ``torch``'s version is recorded with the model and not hashed.
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import (
     TYPE_CHECKING,
@@ -229,6 +229,34 @@ def fit_environment(torch_version: str, device: str) -> dict[str, str]:
         "device": device,
         "gpu": gpu,
     }
+
+
+def class_indices(
+    labels: npt.NDArray[np.intp], classes: Sequence[int]
+) -> npt.NDArray[np.intp]:
+    """Give each label its position in ``classes``.
+
+    Args:
+        labels: The class labels of the frames of one run.
+        classes: The classes in index order.
+
+    Returns:
+        The index of each label in ``classes``.
+
+    Raises:
+        ValueError: A label is not among the classes.
+    """
+    known = np.asarray(classes, dtype=np.intp)
+    order = np.argsort(known, kind="stable")
+    where = np.searchsorted(known, labels, sorter=order)
+    indices = order[np.minimum(where, len(known) - 1)].astype(np.intp)
+    missing = known[indices] != labels
+    if missing.any():
+        msg = (
+            f"label {int(labels[missing][0])} is not among the classes {list(classes)}"
+        )
+        raise ValueError(msg)
+    return indices
 
 
 def _training_runs(
@@ -913,8 +941,7 @@ class SequenceClassifier(FitReporting):
         torch = TORCH.load()
         p = self.params
 
-        columns, runs, ranges = self._collect_runs(inputs)
-        found = sorted({int(c) for run in runs for c in np.unique(run.y)})
+        columns, runs, ranges, found = self._collect_runs(inputs)
         source = self._source
         if source is not None:
             self._check_source(source, columns, found)
@@ -925,13 +952,9 @@ class SequenceClassifier(FitReporting):
             else next(m for m in source["models"] if m["fold"] is None)
         )
         # The runs hold the labels themselves until here, and class indices after.
-        index_of = {label: index for index, label in enumerate(classes)}
         runs = [
             TrainingRun(
-                run.entry,
-                run.x,
-                np.array([index_of[int(v)] for v in run.y], dtype=np.intp),
-                run.first_frame,
+                run.entry, run.x, class_indices(run.y, classes), run.first_frame
             )
             for run in runs
         ]
@@ -1103,14 +1126,16 @@ class SequenceClassifier(FitReporting):
         list[str],
         list[TrainingRun[np.intp]],
         dict[tuple[str, str], tuple[int, int]],
+        list[int],
     ]:
         """Stream the training entries and keep each run of consecutive labeled frames.
 
         Returns:
             The columns the network reads, the runs, each with the class labels of
-            its frames, and for cross-validation by block the labeled frames of
+            its frames, for cross-validation by block the labeled frames of
             each entry as ``(first, stop)``, from the first labeled frame of any of
-            its series to one past the last. Without it the last is empty.
+            its series to one past the last (empty without it), and the sorted
+            classes the runs hold.
 
         Raises:
             ValueError: A train entry that has labels is missing from the stream.
@@ -1134,14 +1159,14 @@ class SequenceClassifier(FitReporting):
             by_block=p.cv_folds is not None and p.cv_unit == "block",
             targets_of=targets_of,
         )
-        found = {int(c) for run in runs for c in np.unique(run.y)}
+        found = sorted({int(c) for run in runs for c in np.unique(run.y)})
         if len(found) < 2:
             msg = (
                 f"[{self.name}] the training runs hold {len(found)} class "
-                f"({sorted(found)}), and a classifier needs two or more"
+                f"({found}), and a classifier needs two or more"
             )
             raise RuntimeError(msg)
-        return columns, runs, ranges
+        return columns, runs, ranges, found
 
     def _fit_model(
         self,
