@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import TYPE_CHECKING, Final
 
 import pandas as pd
@@ -40,10 +41,14 @@ __all__ = [
     "refuse_incomplete_variant",
     "stale_tables",
     "table_composition",
+    "table_digest",
     "written_tables",
 ]
 
 TABLE_TERM: Final = "table"
+
+DIGEST_MEMO_SIZE: Final = 1 << 16
+"""Tables whose digest a process keeps, enough for a dataset of tens of thousands."""
 
 SOURCE_TRACKS_RUN_ID_DESCRIPTION: Final = (
     "Which tracks variant to read, e.g. 'trex.0.1-abc123def0'. Unset resolves "
@@ -137,14 +142,38 @@ def written_tables(ds: Dataset, variant: str) -> dict[str, WrittenTable]:
     }
 
 
+@lru_cache(maxsize=DIGEST_MEMO_SIZE)
+def digest_at_stat(path: Path, inode: int, size: int, mtime_ns: int) -> str:
+    """Return the digest of *path*, kept for the file the stat triple names.
+
+    *inode*, *size* and *mtime_ns* only key the memo. ``write_parquet_atomic``
+    replaces a table by rename, so a table written again has another inode.
+    """
+    del inode, size, mtime_ns
+    return file_digest(path)
+
+
+def table_digest(path: Path) -> str:
+    """Return the digest of the table at *path*, reading it once while it is unchanged.
+
+    A plan asks every chained step about every source table, on each status
+    check, dry run and API preview. A process reads a table's bytes the first
+    time it is asked and answers from a stat afterwards, as ``fit_scope`` does for
+    a run root. A new process reads each table again.
+    """
+    stat = path.stat()
+    return digest_at_stat(path, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+
+
 def table_composition(source_composition: str, source: Path) -> str:
     """Return the composition of a table built from the table at *source*.
 
-    The cell folds in a digest of the source table's bytes. A source table
-    rewritten under the row it already has leaves that row's own composition as
-    it was, so a chained table is current only while this term agrees.
+    The cell folds in a digest of the source table's bytes (:func:`table_digest`).
+    A source table rewritten under the row it already has leaves that row's own
+    composition as it was, so a chained table is current only while this term
+    agrees.
     """
-    return folded_composition(source_composition, TABLE_TERM, file_digest(source))
+    return folded_composition(source_composition, TABLE_TERM, table_digest(source))
 
 
 def stale_tables(

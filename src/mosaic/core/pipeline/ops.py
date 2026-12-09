@@ -375,8 +375,11 @@ class Op(Generic[P]):
 
     A recipe step whose variant covers its scope is served as it is. One that
     sets this is planned as drifted while :meth:`stale_entries` names an entry in
-    its scope, and a recipe then runs it, which writes those tables again. It
-    costs a digest of each source table at plan time.
+    its scope, and a recipe then runs it, which writes those tables again. Each
+    plan reads every source table in full the first time its process asks, which
+    on a large or network-mounted dataset takes minutes; the process then keeps
+    the digest while the file's inode, size and modification time hold. A new
+    process, such as each ``mosaic`` command, reads the tables again.
     """
 
     model_reference: ClassVar[ModelReference | None] = None

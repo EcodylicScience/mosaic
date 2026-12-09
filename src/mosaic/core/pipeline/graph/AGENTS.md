@@ -353,8 +353,12 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   asks it of a complete step and reads the step `complete-but-drifted` with those entries
   as drift work (`PlannedStep.currency_checked`), so a recipe runs the op, and the op's
   own reuse check writes those tables again. The op's reuse check and this hook share
-  `chained_tracks.stale_tables`. Any other op step is served whatever drift it reads
-  (`test_assign_identities_op.py`, `test_assign_arenas.py`, `test_resample_tracks.py`).
+  `chained_tracks.stale_tables`. The comparison digests every source table in full, once
+  per process: `chained_tracks.table_digest` keeps a digest while the file's inode, size
+  and `mtime_ns` hold, so a long-lived caller such as an API preview pays the read once
+  and each `mosaic` command pays it again. Any other op step is served whatever drift it
+  reads (`test_assign_identities_op.py`, `test_assign_arenas.py`,
+  `test_resample_tracks.py`).
 - An entry that fails its feature's own `check_output` keeps a complete step from the
   cache. `graph/output_check.py` holds the rule: `step_failing_entries` names the
   covered entries that fail (an op, bound or pinned step, and a feature with no
