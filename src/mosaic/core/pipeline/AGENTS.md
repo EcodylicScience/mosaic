@@ -750,8 +750,12 @@ are in `graph/AGENTS.md`.
   after `save_state`, before `fit_scope.json` is written, and after a `load_state` that
   returned `True` from a root holding `fit_scope.json`. A table absent there raises
   `RunTablesMissing` before any entry is applied, and a fit removes the files its save
-  wrote, so a later run fits again and meets the same refusal. A root without
-  `fit_scope.json` is not checked, because an apply run given a `model` writes no tables
+  wrote, so a later run fits again and meets the same refusal. A fit again (a drift
+  refit or `refit`) runs into the root of the earlier fit, so each declared table must
+  also be among the files the fit wrote or rewrote (`saved_state_paths` over a listing
+  taken before `fit`), and a refusal removes the earlier tables, which `load_run_table`
+  would otherwise serve. A root without `fit_scope.json` is not checked, because an
+  apply run given a `model` writes no tables
   (`tests/core/pipeline/test_run_tables.py`).
 
 ## Verification

@@ -23,7 +23,7 @@ the functions that need them.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from typing import TYPE_CHECKING, ClassVar, Final
 
 from .error_kind import ClassifiedError, ErrorKind
@@ -45,6 +45,7 @@ __all__ = [
     "declared_run_tables",
     "declared_tables_of_run",
     "load_run_table",
+    "remove_run_tables",
     "run_table_name_problems",
     "run_table_path",
 ]
@@ -102,7 +103,13 @@ def declared_run_tables(feature_or_class: object) -> tuple[str, ...]:
     return tuple(names)
 
 
-def check_run_tables(feature: Feature, root: Path, run_id: str) -> None:
+def check_run_tables(
+    feature: Feature,
+    root: Path,
+    run_id: str,
+    *,
+    written: Collection[str] | None = None,
+) -> None:
     """Refuse a run root that lacks a table its feature declares.
 
     The engine calls it where a run's state is a fit of this run: after the fit
@@ -113,23 +120,43 @@ def check_run_tables(feature: Feature, root: Path, run_id: str) -> None:
         feature: The feature whose ``run_tables`` are checked.
         root: The run root that holds the fit.
         run_id: The run, named in the refusal.
+        written: The relative paths the fit wrote or rewrote, for a fit that ran
+            into a root which already held an earlier fit. A declared table
+            that is not among them counts as absent, whatever file the root
+            holds. ``None`` accepts any file that is there.
 
     Raises:
-        RunTablesMissing: A declared table is not a file under *root*. It names
-            the feature's storage, the run and every table that is absent.
+        RunTablesMissing: A declared table is not a file under *root*, or is not
+            among *written*. It names the feature's storage, the run and every
+            such table.
     """
     declared = declared_run_tables(feature)
-    missing = [name for name in declared if not (root / name).is_file()]
+    missing = [
+        name
+        for name in declared
+        if not (root / name).is_file() or (written is not None and name not in written)
+    ]
     if not missing:
         return
     from .storage_names import derive_storage_name
 
     storage = derive_storage_name(feature.name, feature.inputs.storage_suffix())
+    verb = "lacks" if written is None else "did not write"
     msg = (
-        f"run {run_id} of {storage} lacks {list_names(missing)}, which the feature "
+        f"run {run_id} of {storage} {verb} {list_names(missing)}, which the feature "
         "declares in its run root, so no entry is applied"
     )
     raise RunTablesMissing(msg, feature=storage, run_id=run_id, tables=missing)
+
+
+def remove_run_tables(feature: Feature, root: Path) -> None:
+    """Remove the tables *feature* declares from *root*, those absent excepted.
+
+    A fit refused for a missing table calls it, so that a table an earlier fit
+    left in the root is not read as this one's.
+    """
+    for name in declared_run_tables(feature):
+        (root / name).unlink(missing_ok=True)
 
 
 def run_table_name_problems(names: Iterable[object], *, report_file: str) -> list[str]:

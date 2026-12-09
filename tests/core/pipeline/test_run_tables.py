@@ -410,6 +410,56 @@ def test_the_load_path_raises_after_the_table_is_removed_from_a_fitted_root(
     assert feature.applied == 0
 
 
+def test_a_refit_that_skips_a_declared_table_raises_and_leaves_the_old_one_unserved(
+    scenario_dataset: Dataset,
+) -> None:
+    run_id = _fitted(scenario_dataset)
+    root = feature_run_root(scenario_dataset, FIT_DIR, run_id)
+    assert (root / TABLE).is_file()
+    feature = _TableFit(write_table=False)
+
+    with pytest.raises(RunTablesMissing) as raised:
+        _ = run_feature(scenario_dataset, feature, scope=SCOPE, refit=True)
+
+    assert raised.value.run_id == run_id
+    assert raised.value.tables == (TABLE,)
+    assert "did not write" in str(raised.value)
+    assert feature.fits == 1
+    assert feature.applied == 0
+    assert not (root / TABLE).exists()
+    assert not (root / "state.txt").exists()
+
+
+def test_a_refit_that_rewrites_its_table_serves_it(scenario_dataset: Dataset) -> None:
+    run_id = _fitted(scenario_dataset)
+    root = feature_run_root(scenario_dataset, FIT_DIR, run_id)
+    before = (root / TABLE).stat().st_mtime_ns
+    feature = _TableFit()
+
+    result = run_feature(scenario_dataset, feature, scope=SCOPE, refit=True)
+
+    assert result.run_id == run_id
+    assert feature.fits == 1
+    assert (root / TABLE).stat().st_mtime_ns != before
+
+
+def test_a_check_names_a_table_the_fit_did_not_write_though_a_file_is_there(
+    tmp_path: Path,
+) -> None:
+    feature = _ThreeTables()
+    for name in feature.run_tables:
+        _ = write_parquet_atomic(pd.DataFrame({"x": [1]}), tmp_path / name)
+
+    with pytest.raises(RunTablesMissing) as raised:
+        check_run_tables(feature, tmp_path, "abc123", written=["b.parquet"])
+
+    assert raised.value.tables == ("a.parquet", "c.parquet")
+    assert "did not write" in str(raised.value)
+    check_run_tables(
+        feature, tmp_path, "abc123", written=["a.parquet", "b.parquet", "c.parquet"]
+    )
+
+
 def test_a_model_loaded_from_the_fit_applies_over_a_root_without_a_fit_record(
     scenario_dataset: Dataset,
 ) -> None:

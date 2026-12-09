@@ -158,12 +158,13 @@ from .fit_scope import (
     remove_saved_state,
     reported_fit_entries,
     saved_state_digest,
+    saved_state_paths,
     write_fit_scope,
 )
 from .labels_content import authored_labels_digest
 from .labels_index import labels_rows, select_label_variant_rows
 from .resolve import resolution_payload, resolve_references
-from .run_tables import RunTablesMissing, check_run_tables
+from .run_tables import RunTablesMissing, check_run_tables, remove_run_tables
 from .sequence_index import SourceRoot, encode_entry_composition
 from .track_space import feature_track_spaces, refuse_unsupported_track_space
 from .tag_reads import (
@@ -3678,6 +3679,7 @@ def _run_feature_impl(
                     )
                     _observe(watch.sample())
                     cost.fitting = True
+                    before_fit = list_run_root(run_root)
                     fit_started = time.monotonic()
                     try:
                         feature.fit(
@@ -3702,10 +3704,21 @@ def _run_feature_impl(
                     # A fit without a table it declares leaves nothing a later
                     # run could load: its saved files go, so the next run fits
                     # again and meets the same refusal until the table is written.
+                    # A fit again runs into a root that holds the earlier fit's
+                    # tables, so it must have written or rewritten each declared
+                    # one, and a refusal removes the earlier ones too.
                     try:
-                        check_run_tables(feature, run_root, run_id)
+                        check_run_tables(
+                            feature,
+                            run_root,
+                            run_id,
+                            written=saved_state_paths(before_fit, after_save)
+                            if fit_again
+                            else None,
+                        )
                     except RunTablesMissing:
                         remove_saved_state(run_root, before_save, after_save)
+                        remove_run_tables(feature, run_root)
                         raise
                     loaded = (run_root, state_digest)
                     # Written here rather than beside params.json because only this
