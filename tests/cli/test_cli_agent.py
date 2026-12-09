@@ -31,6 +31,11 @@ from tests.helpers import TWO_CARDS, install_fake_nvidia_smi, make_dataset, run_
 runner = CliRunner()
 
 
+def served_manifest(base: Path) -> str:
+    """The manifest of a dataset made in ``base / "named"``, as ``--dataset`` names it."""
+    return str(make_dataset(base / "named", name="named").manifest_path.resolve())
+
+
 def frontmatter(text: str) -> dict[str, object]:
     """The YAML mapping between a file's opening ``---`` lines."""
     assert text.startswith("---\n"), text[:80]
@@ -226,7 +231,7 @@ class TestInstallMcp:
             "mcpServers": {"other": other, "mosaic": {"command": "old"}}
         }
         _ = (tmp_path / MCP_CONFIG).write_text(json.dumps(existing), encoding="utf-8")
-        named = tmp_path / "named"
+        named = make_dataset(tmp_path / "named", name="named").manifest_path.parent
         result = runner.invoke(
             app,
             ["agent", "install", str(tmp_path), "--mcp", "--dataset", str(named)],
@@ -237,6 +242,44 @@ class TestInstallMcp:
         args = servers["mosaic"]["args"]
         assert isinstance(args, list)
         assert args[-4:] == ["agent", "serve", "--dataset", str(named.resolve())]
+
+    @pytest.mark.parametrize("kind", ["missing", "directory without a manifest"])
+    def test_a_dataset_that_does_not_exist_is_refused_and_nothing_is_written(
+        self, tmp_path: Path, kind: str
+    ) -> None:
+        absent = tmp_path / "absent"
+        if kind != "missing":
+            absent.mkdir()
+        result = runner.invoke(
+            app,
+            ["agent", "install", str(tmp_path), "--mcp", "--dataset", str(absent)],
+        )
+        assert result.exit_code == 1
+        assert str(absent.resolve()) in result.stderr
+        assert not (tmp_path / MCP_CONFIG).exists()
+        assert not (tmp_path / SKILL_DIRECTORY).exists()
+        assert not (tmp_path / "CLAUDE.md").exists()
+
+    def test_a_dataset_that_is_missing_among_real_ones_is_refused(
+        self, tmp_path: Path
+    ) -> None:
+        absent = tmp_path / "absent"
+        result = runner.invoke(
+            app,
+            [
+                "agent",
+                "install",
+                str(tmp_path),
+                "--mcp",
+                "--dataset",
+                served_manifest(tmp_path),
+                "--dataset",
+                str(absent),
+            ],
+        )
+        assert result.exit_code == 1
+        assert str(absent.resolve()) in result.stderr
+        assert not (tmp_path / MCP_CONFIG).exists()
 
     def test_a_directory_without_a_dataset_is_refused(self, tmp_path: Path) -> None:
         result = runner.invoke(app, ["agent", "install", str(tmp_path), "--mcp"])
@@ -262,7 +305,14 @@ class TestInstallMcp:
         _ = (tmp_path / MCP_CONFIG).write_text(config, encoding="utf-8")
         result = runner.invoke(
             app,
-            ["agent", "install", str(tmp_path), "--mcp", "--dataset", str(tmp_path)],
+            [
+                "agent",
+                "install",
+                str(tmp_path),
+                "--mcp",
+                "--dataset",
+                served_manifest(tmp_path),
+            ],
         )
         assert result.exit_code != 0
         assert "install failed" in result.output
@@ -391,7 +441,7 @@ class TestInstallDesktop:
             "--desktop-config",
             str(configuration),
             "--dataset",
-            str(tmp_path / "named"),
+            served_manifest(tmp_path),
         ]
 
         first = runner.invoke(app, argv)
@@ -416,7 +466,7 @@ class TestInstallDesktop:
                 "--desktop-config",
                 str(configuration),
                 "--dataset",
-                str(tmp_path),
+                served_manifest(tmp_path),
                 "--trust-pickled-files",
             ],
         )
@@ -443,7 +493,7 @@ class TestInstallDesktop:
                 "--desktop-config",
                 str(configuration),
                 "--dataset",
-                str(tmp_path),
+                served_manifest(tmp_path),
             ],
         )
         assert result.exit_code == 0, result.output
@@ -467,7 +517,7 @@ class TestInstallDesktop:
                 "--desktop-config",
                 str(configuration),
                 "--dataset",
-                str(tmp_path),
+                served_manifest(tmp_path),
             ],
         )
         assert result.exit_code == 1
@@ -487,12 +537,34 @@ class TestInstallDesktop:
                 "--desktop-config",
                 str(missing),
                 "--dataset",
-                str(tmp_path),
+                served_manifest(tmp_path),
             ],
         )
         assert result.exit_code == 1
         assert str(missing.parent) in result.stderr
         assert not missing.parent.exists()
+
+    def test_a_dataset_that_does_not_exist_is_refused_and_nothing_is_written(
+        self, tmp_path: Path
+    ) -> None:
+        absent = tmp_path / "absent"
+        configuration = self.configuration(tmp_path)
+        result = runner.invoke(
+            app,
+            [
+                "agent",
+                "install",
+                str(tmp_path),
+                "--desktop",
+                "--desktop-config",
+                str(configuration),
+                "--dataset",
+                str(absent),
+            ],
+        )
+        assert result.exit_code == 1
+        assert str(absent.resolve()) in result.stderr
+        assert not configuration.exists()
 
     def test_a_missing_directory_is_refused_even_with_a_dataset(
         self, tmp_path: Path
