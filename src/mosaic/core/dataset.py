@@ -4582,6 +4582,7 @@ class Dataset:
                 committed=committed,
                 include_partial=include_partial,
                 reassign=reassign,
+                log=log,
             )
             rows.extend(scanned.rows)
             plans.extend(scanned.divided.plans)
@@ -6125,6 +6126,7 @@ class Dataset:
         recursive: bool,
         facts_by_name: Mapping[str, MediaFacts] | None = None,
         cached_facts_by_key: Mapping[MediaRowKey, MediaFacts] | None = None,
+        log: FindingLog | None = None,
     ) -> list[ProbedEntry]:
         """Probe every media file + imgstore under *search_dirs* (identity-free).
 
@@ -6147,6 +6149,11 @@ class Dataset:
         match what that row recorded. Everything else is probed;
         :meth:`index_media` passes neither map, so it probes every file. The
         precedence is injection, then cache, then probe.
+
+        A *search_dirs* item that is a file is a listed file of a file source:
+        the extension filter does not apply to it, and a rule that skips it (a
+        resource fork, a tracker's generated file, a file inside an imgstore, a
+        media variant) is reported to *log* as ``listed_file_skipped``.
         """
         facts_map = facts_by_name or {}
         cache = cached_facts_by_key or {}
@@ -6191,20 +6198,25 @@ class Dataset:
         probe_candidates: list[tuple[Path, os.stat_result]] = []
         tracking_skipped = 0
         variants_skipped = 0
+        skipped_listed: list[Path] = []
         for d in search:
             if not d.exists():
                 print(f"[WARN] search dir missing: {d}", file=sys.stderr)
                 continue
             # A file-mode source hands over its individual files rather than a
             # directory to walk. Globbing a file yields nothing, so it would
-            # silently probe zero entries -- accept it as its own candidate and
-            # let the same filters below decide.
-            it = [d] if d.is_file() else (d.rglob("*") if recursive else d.glob("*"))
+            # silently probe zero entries -- accept it as its own candidate. A
+            # listed file is claimed whatever its suffix, so only the filters
+            # that name a kind of file that is never source media apply to it.
+            listed = d.is_file()
+            it = [d] if listed else (d.rglob("*") if recursive else d.glob("*"))
             for p in it:
                 if not p.is_file():
                     continue
                 # Skip macOS resource forks (._* files)
                 if p.name.startswith("._"):
+                    if listed:
+                        skipped_listed.append(p)
                     continue
                 # Never descend into `_tracking`. A tracker writes
                 # debug frames and re-encoded clips into its working directory,
@@ -6212,23 +6224,33 @@ class Dataset:
                 # `.mp4` would be indexed as *source* media, giving a derived
                 # file a `video_uuid` and a place in a sequence's composition.
                 if is_under_tracking_root(p.parts):
-                    tracking_skipped += 1
+                    if listed:
+                        skipped_listed.append(p)
+                    else:
+                        tracking_skipped += 1
                     continue
                 # Definitions hold source and sidecars, never source media.
                 if is_under_definitions_root(p.parts):
+                    if listed:
+                        skipped_listed.append(p)
                     continue
                 # Skip files that live inside an imgstore directory (its chunks).
                 if imgstore_dirs and any(
                     sd in p.resolve().parents for sd in imgstore_dirs
                 ):
+                    if listed:
+                        skipped_listed.append(p)
                     continue
-                if p.suffix.lower() not in exts:
+                if not listed and p.suffix.lower() not in exts:
                     continue
                 # Skip this dataset's media variants. The extension filter above
                 # has already excluded the index and claim files beside them, and
                 # the count names only video files.
                 if is_media_variant(p):
-                    variants_skipped += 1
+                    if listed:
+                        skipped_listed.append(p)
+                    else:
+                        variants_skipped += 1
                     continue
                 try:
                     st = p.stat()
@@ -6236,6 +6258,16 @@ class Dataset:
                     print(f"[WARN] skip {p}: {e}", file=sys.stderr)
                     continue
                 probe_candidates.append((p, st))
+
+        if log is not None:
+            for listed_path in skipped_listed:
+                log.report(
+                    "listed_file_skipped",
+                    f"{listed_path} is listed but skipped (a resource fork, a "
+                    "tracker's generated file, a media variant or a file inside "
+                    "an imgstore), so it is not indexed",
+                    path=listed_path,
+                )
 
         if tracking_skipped:
             print(
@@ -6424,7 +6456,7 @@ class Dataset:
         # a generator argument produced an empty claim, and the write silently
         # became an append instead of the replace it reports.
         search = [user_path(d) for d in search_dirs]
-        rows = self._scan_media_dirs(search, recipe).rows
+        rows = self._scan_media_dirs(search, recipe, log=FindingLog("media", "")).rows
         if claim is None:
             claim = ScanClaim.over_directories(search)
         return self._write_scanned_media(
@@ -6443,6 +6475,7 @@ class Dataset:
         committed: Sequence[Mapping[str, object]] = (),
         include_partial: bool = False,
         reassign: bool = False,
+        log: FindingLog,
     ) -> _ScannedMedia:
         """Probe *search_dirs* into media index rows, using *source*'s recipe.
 
@@ -6470,7 +6503,7 @@ class Dataset:
         # the cameras of one recording share a sequence (see _imgstore_rows).
         rows: list[dict[str, object]] = []
         imgstore_entries: list[ProbedEntry] = []
-        for entry in self._probe_dir_rows(search_dirs, exts, recursive):
+        for entry in self._probe_dir_rows(search_dirs, exts, recursive, log=log):
             if entry.media_type == "imgstore":
                 imgstore_entries.append(entry)
                 continue
