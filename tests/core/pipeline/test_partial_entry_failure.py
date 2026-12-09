@@ -202,6 +202,11 @@ _NO_ROWS_MESSAGE: Final = (
     "entry or by its summary keys. Their rows cannot be written without its columns"
 )
 """What the entry whose per-entry input holds no rows reports."""
+_NO_INDIVIDUAL_ROWS_MESSAGE: Final = (
+    "input 1 holds no rows for this entry while another input does, so the entry "
+    "would be written without its columns"
+)
+"""What the entry whose per-frame individual input holds no rows reports."""
 
 
 class _Stub:
@@ -269,6 +274,21 @@ class _Totals(_OverTracks):
     def apply(self, df: pd.DataFrame) -> pd.DataFrame:
         rows = 0 if (df["sequence"] == _EMPTY).all() else 1
         return pd.DataFrame({"total": [float(len(df))] * rows})
+
+
+class _SpeedsBesideEmpty(_Speeds):
+    """One row per frame and individual, none for ``_EMPTY``."""
+
+    name = "test-speeds-beside-empty"
+
+    def apply(self, df: pd.DataFrame) -> pd.DataFrame:
+        if (df["sequence"] == _EMPTY).all():
+            return (
+                pd.DataFrame({"frame": df["frame"], "id": df["id"]})
+                .iloc[0:0]
+                .assign(speed=1.0)
+            )
+        return super().apply(df)
 
 
 class _Echo(_Stub):
@@ -354,6 +374,55 @@ def test_every_entry_without_per_entry_rows_is_a_failed_run(tmp_path: Path) -> N
 
     with pytest.raises(AllEntriesFailed):
         _ = run_feature(ds, _echo(speeds, totals))
+
+    assert latest_snapshot(ds)["status"] == "failed"
+
+
+def _speeds_beside_empty(
+    tmp_path: Path, *sequences: str
+) -> tuple[Dataset, Result, Result]:
+    """Per-frame individual rows of *sequences*, and a second table empty for ``_EMPTY``."""
+    ds = make_dataset(tmp_path / "ds")
+    add_track_sequences(ds, *(("g", s) for s in sequences), n_rows=6, n_ids=2)
+    speeds = run_feature(ds, _Speeds())
+    sparse = run_feature(ds, _SpeedsBesideEmpty())
+    return (
+        ds,
+        Result(feature=speeds.feature, run_id=speeds.run_id),
+        Result(feature=sparse.feature, run_id=sparse.run_id),
+    )
+
+
+@pytest.mark.parametrize("mode", _MODES, ids=lambda mode: mode.name)
+def test_an_empty_individual_input_fails_the_entry_and_the_run_is_partial(
+    tmp_path: Path, mode: RunMode
+) -> None:
+    ds, speeds, sparse = _speeds_beside_empty(tmp_path, "s1", _EMPTY, "s2")
+
+    result = run_feature(ds, _echo(speeds, sparse), **mode.run_kwargs())
+
+    assert_ran_in_mode(ds, mode)
+    assert result.failed_entries == (make_entry_key("g", _EMPTY),)
+    (event,) = latest_events(ds, "entry_error")
+    assert event["key"] == make_entry_key("g", _EMPTY)
+    error = json.loads(str(event["error"]))
+    assert error["type"] == "InputRowsMissing"
+    assert error["message"] == _NO_INDIVIDUAL_ROWS_MESSAGE
+    assert latest_snapshot(ds)["status"] == "finished"
+    assert set(result_outputs(ds, result)) == {
+        make_entry_key("g", "s1"),
+        make_entry_key("g", "s2"),
+    }
+
+
+@pytest.mark.parametrize("mode", _MODES, ids=lambda mode: mode.name)
+def test_every_entry_with_an_empty_individual_input_is_a_failed_run(
+    tmp_path: Path, mode: RunMode
+) -> None:
+    ds, speeds, sparse = _speeds_beside_empty(tmp_path, _EMPTY)
+
+    with pytest.raises(AllEntriesFailed):
+        _ = run_feature(ds, _echo(speeds, sparse), **mode.run_kwargs())
 
     assert latest_snapshot(ds)["status"] == "failed"
 

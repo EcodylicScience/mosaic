@@ -513,7 +513,13 @@ are in `graph/AGENTS.md`.
   (`tests/core/pipeline/test_partial_entry_failure.py`). `IndividualRowsMissing` is an
   entry of a widening step whose pair rows loaded while an individual-level input
   loaded none: the pair rows would lack its `<column>__id1` and `<column>__id2`
-  columns (`tests/core/pipeline/test_widening_join.py`). A fit's input stream skips each
+  columns (`tests/core/pipeline/test_widening_join.py`). `InputRowsMissing` is the rule
+  for every other empty input of an entry whose other inputs loaded rows, such as a later
+  pair-level input or an individual-level input of a merge that does not widen: the merge
+  places no empty input's columns, so the entry fails and no entry is written with fewer
+  columns than the run's others. An empty input whose footer cannot be read is the one
+  left out (`tests/core/pipeline/test_multi_input_alignment.py`,
+  `tests/core/pipeline/test_partial_entry_failure.py`). A fit's input stream skips each
   of these entries through `iter_manifest`'s `on_rows_missing`, which `skip_rows_missing`
   fills. An input empty at every entry loses every entry, which raises
   `AllEntriesFailed`. `load_values` does not widen.
