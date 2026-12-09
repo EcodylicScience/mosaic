@@ -13,15 +13,16 @@ The message compounded it by naming ``build_manifest``, which has no
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import pytest
 
+from mosaic.core.helpers import make_entry_key
 from mosaic.core.pipeline import run as run_module
-from mosaic.core.pipeline.loading import row_individual_pairs
+from mosaic.core.pipeline.loading import EntryRowsMissing, row_individual_pairs
 from mosaic.core.pipeline.manifest import FilterFactory, Manifest, UnrunFeatureInput
 from mosaic.core.pipeline.labels_index import _ambiguous_label_variant_message
 from mosaic.core.pipeline.run import load_values
@@ -29,6 +30,10 @@ from mosaic.core.pipeline.types import (
     GroundTruthLabelsSource,
     ResultColumn,
     TracksColumn,
+)
+from tests.core.pipeline.test_partial_entry_failure import (
+    EMPTY_SEQUENCE,
+    speeds_beside_empty,
 )
 from tests.helpers import MockDataset, add_track_sequences, make_dataset
 
@@ -89,6 +94,25 @@ def test_an_empty_result_column_feature_is_refused(tmp_path: Path) -> None:
 
     with pytest.raises(UnrunFeatureInput, match="empty"):
         _ = load_values(ds, [TracksColumn(column="X"), ResultColumn(column="speed")])
+
+
+def test_an_entry_whose_result_table_is_empty_is_skipped_with_a_note(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Its rows would lack the column, so the read leaves the entry out and says so."""
+    ds, _, sparse = speeds_beside_empty(tmp_path, "s1", EMPTY_SEQUENCE, "s2")
+
+    values = load_values(
+        ds,
+        [
+            TracksColumn(column="X"),
+            ResultColumn(feature=sparse.feature, run_id=sparse.run_id, column="speed"),
+        ],
+    )
+
+    assert set(values["sequence"]) == {"s1", "s2"}
+    assert len(values) == 2 * 6 * 2
+    assert make_entry_key("g", EMPTY_SEQUENCE) in capsys.readouterr().err
 
 
 def _labels_file(path: Path) -> Path:
@@ -170,9 +194,14 @@ def test_labels_without_a_frame_column_raise(
     real_iter = run_module.iter_manifest
 
     def _frameless(
-        manifest: Manifest, *, filter_factory: FilterFactory | None = None
+        manifest: Manifest,
+        *,
+        filter_factory: FilterFactory | None = None,
+        on_rows_missing: Callable[[str, EntryRowsMissing], None] | None = None,
     ) -> Iterator[tuple[str, pd.DataFrame]]:
-        for key, frame in real_iter(manifest, filter_factory=filter_factory):
+        for key, frame in real_iter(
+            manifest, filter_factory=filter_factory, on_rows_missing=on_rows_missing
+        ):
             yield key, frame.drop(columns=["frame"])
 
     monkeypatch.setattr(run_module, "iter_manifest", _frameless)

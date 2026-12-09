@@ -658,7 +658,8 @@ def summary_join_cell(
 
     Args:
         column_sets: The columns of each input, by declared position. ``None``
-            for an input that is left out of the merge because it loads no rows.
+            for an input that loads no rows, which the entry's load refuses and
+            the cell leaves out.
         cross_join: Whether the consumer declares a frame-only merge.
         expands_individuals: Whether the consumer widens individual inputs onto
             pair rows.
@@ -698,9 +699,9 @@ def entry_summary_join(
 
     Each input's column names and row count come from one
     :func:`~.parquet_reader.read_footer`, which a footer memo answers without a
-    second parse. An input is left out as :func:`load_entry_data` leaves it out:
-    a spec that is not a parquet, a footer that records no rows, and a file whose
-    footer cannot be read.
+    second parse. The cell leaves out an input that holds no rows, a spec that is
+    not a parquet and a file whose footer cannot be read. The entry's load fails
+    on the first, so its cell is never written, and leaves out the other two.
 
     Args:
         file_specs: The entry's input files, in declared order.

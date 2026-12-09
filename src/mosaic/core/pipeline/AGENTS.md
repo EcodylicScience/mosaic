@@ -313,7 +313,8 @@ are in `graph/AGENTS.md`.
   `consumed_summary_join` the keys that the shared-key join of the merge joined for the
   entry: `summary_join_cell` (`loading.py`) folds `merge_step` over the footers' column
   names, which `entry_summary_join` reads under the run's footer memo, leaving out an
-  input that records no rows. The cell is sorted keys joined with `,`, and blank for
+  input that records no rows (the entry's load fails on it, so its cell is never
+  written). The cell is sorted keys joined with `,`, and blank for
   none. `_servable` compares it through `cached_entry_disposition` after the other
   channels, so a row that recorded another cell recomputes once, and a cell blank on
   both sides is served, without a warning. Any other step records `""` and reads no
@@ -522,7 +523,9 @@ are in `graph/AGENTS.md`.
   `tests/core/pipeline/test_partial_entry_failure.py`). A fit's input stream skips each
   of these entries through `iter_manifest`'s `on_rows_missing`, which `skip_rows_missing`
   fills. An input empty at every entry loses every entry, which raises
-  `AllEntriesFailed`. `load_values` does not widen.
+  `AllEntriesFailed`. `load_values` does not widen, and skips such an entry with a note
+  on standard error, as it skips a missing output, so no entry of its result lacks a
+  column that the others carry (`tests/core/pipeline/test_load_values.py`).
 - Inputs otherwise cover the entries they all hold. A feature that declares
   `stacks_inputs = True` (`stacks_inputs` in `loading.py`, `evaluate-labels`) reads its
   inputs as runs over disjoint entries: `build_manifest(stack=True)` unions them, takes

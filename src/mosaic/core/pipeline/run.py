@@ -4731,11 +4731,11 @@ def _run_feature_impl(
                 the paths as the load spells them.
                 """
                 # Cooperative cancel checkpoints, before the wait for a worker and
-                # again after it, so that a cancel that arrives during it dispatches
+                # after the wait and the memory hold, which ``_admit_and_enter``
+                # checks, so that a cancel that arrives during either dispatches
                 # nothing more. Completed entries are already durable.
                 ctx.check_cancel()
                 active.wait_for_worker()
-                ctx.check_cancel()
                 group, sequence, _ = _admit_and_enter(entry_key)
                 entry = compute_manifest[entry_key]
                 overlap = _overlap_of(entry)
@@ -5097,6 +5097,11 @@ def _find_merged_column(column: str, input_index: int, df: pd.DataFrame) -> str 
     return suffixed if suffixed in df.columns else None
 
 
+def _note_skipped_entry(entry_key: str, exc: EntryRowsMissing) -> None:
+    """Say on standard error that ``load_values`` leaves the entry *entry_key* out."""
+    print(f"[load_values] skipping {entry_key!r}: {exc}", file=sys.stderr)
+
+
 def load_values(
     ds: Dataset,
     sources: Iterable[ValueSource],
@@ -5133,6 +5138,11 @@ def load_values(
     (:data:`~mosaic.core.helpers.UNLABELED`) marks a row no label event covers,
     and every row of an entry with no label file. ``pair_filter`` selects the
     rows first, and the labels then align to each row that survives it.
+
+    An entry in which one input holds no rows while another loaded rows
+    (:class:`~mosaic.core.pipeline.loading.EntryRowsMissing`) is left out of
+    the result with a note on standard error, as an entry with a missing output
+    is, so no entry's rows lack a column that the others carry.
 
     Raises:
         ValueError: An entry has a label file but its rows have no ``frame``
@@ -5210,7 +5220,9 @@ def load_values(
     all_parts: list[pd.DataFrame] = []
 
     entry_map = resolved_scope.entry_map
-    for entry_key, entry_df in iter_manifest(manifest, filter_factory=filter_factory):
+    for entry_key, entry_df in iter_manifest(
+        manifest, filter_factory=filter_factory, on_rows_missing=_note_skipped_entry
+    ):
         group, sequence = resolve_sequence_identity(entry_key, entry_map)
 
         entry_data: dict[str, object] = {}

@@ -101,10 +101,11 @@ the narrowest key it can:
 - A `subgroup_col` names a subgroup, and a subgroup does not join. A table with one
   row per subgroup joins by the entry where the other side has one row, and is refused
   where both have more. Validation cautions about it, and the run decides by rows.
-- An entry in which such a table holds no rows fails as an entry error where it shares
-  no `frame` or `time` with the inputs that loaded rows, since they would be written
-  without its columns. An empty table that shares them is left out. A run whose table
-  is empty at every entry fails with all entries lost.
+- An entry in which any input holds no rows while another input loaded rows fails as an
+  entry error, since the rows would be written without its columns, whether or not the
+  empty table shares a `frame` or `time` with the others. The run reports the entry
+  among its failed entries, and a run where this hits every entry fails with all entries
+  lost.
 
 ### What identifies a pair row
 

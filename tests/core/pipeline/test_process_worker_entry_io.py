@@ -13,7 +13,7 @@ from tests.helpers import ParallelFeature, make_dataset
 class BindingFeature(ParallelFeature):
     """A feature that declares ``bind_dataset`` and keeps the dataset it is handed."""
 
-    name = "prov-binding"
+    name = "test-binding-feature"
     bound: Dataset | None = None
 
     def bind_dataset(self, ds: Dataset) -> None:
@@ -23,6 +23,7 @@ class BindingFeature(ParallelFeature):
 def test_a_process_worker_that_binds_its_dataset_creates_no_root(
     tmp_path: Path,
 ) -> None:
+    BindingFeature.bound = None
     ds = make_dataset(tmp_path / "ds")
     removed = ds.get_root("features")
     shutil.rmtree(removed)

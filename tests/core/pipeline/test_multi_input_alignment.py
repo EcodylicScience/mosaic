@@ -1473,7 +1473,9 @@ def test_the_entry_cell_is_read_from_the_footers_of_the_files(tmp_path: Path) ->
     assert cell == "arena"
 
 
-def test_an_input_whose_footer_records_no_rows_is_left_out(tmp_path: Path) -> None:
+def test_the_cell_leaves_out_an_input_whose_footer_records_no_rows(
+    tmp_path: Path,
+) -> None:
     empty = _arena_table("count").iloc[0:0]
     specs = _specs(tmp_path, [_arena_table("speed"), empty])
 
