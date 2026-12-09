@@ -859,10 +859,9 @@ def _built_feature(build: FeatureBuild) -> Feature:
     narrow_to_apply(feature)
     try:
         if build.manifest_path is not None and hasattr(feature, "bind_dataset"):
-            from mosaic.core.dataset import Dataset
+            from mosaic.core.dataset import open_dataset
 
-            ds_local = Dataset(manifest_path=Path(build.manifest_path)).load()
-            feature.bind_dataset(ds_local)
+            feature.bind_dataset(open_dataset(build.manifest_path, ensure_roots=False))
         _hand_tracklets(feature, build.tracklets if build.tracklets is not None else {})
         feature.load_state(
             Path(build.run_root),
