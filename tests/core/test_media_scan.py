@@ -163,7 +163,7 @@ class ProbeSpy:
             self.pool_sizes.append(max_workers)
             return real_pool(max_workers, mp_context)
 
-        monkeypatch.setattr(dataset_module, "host_cpus", lambda: cpus)
+        monkeypatch.setattr(dataset_module, "default_max_workers", lambda: cpus)
         if count_probes:
             monkeypatch.setattr(dataset_module, "probe_video_metadata", probe)
         monkeypatch.setattr(dataset_module, "caller_guarded_process_pool", pool)

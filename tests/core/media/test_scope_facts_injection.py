@@ -213,7 +213,7 @@ def test_index_media_probes_every_new_file(
     write_cfr_mp4(media_raw / "one.mp4")
     write_cfr_mp4(media_raw / "two.mp4")
 
-    monkeypatch.setattr(dataset_module, "host_cpus", lambda: 1)
+    monkeypatch.setattr(dataset_module, "default_max_workers", lambda: 1)
     calls = _record_probe_calls(monkeypatch)
     _ = dataset.index_media([media_raw])
 

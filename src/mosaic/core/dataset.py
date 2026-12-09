@@ -222,7 +222,7 @@ from .pipeline.entry_pool import (
     dataset_ref,
     worker_dataset,
 )
-from .pipeline.parallelism import ParallelSettings, host_cpus
+from .pipeline.parallelism import ParallelSettings, default_max_workers
 from .pipeline.process_pool import caller_guarded_process_pool
 from .pipeline.staged_tables import (
     StagedTrackTable,
@@ -655,13 +655,13 @@ def _probe_outcomes(
     processors. A probe holds one packet list and returns one row of cells, with no
     track table, so a worker costs the interpreter and the packets of one file.
 
-    The probes run in as many worker processes as :func:`host_cpus` allows, and
-    never more than there are files. A single file, or a single processor, probes
-    inline and starts no process. The result is in the order of *paths*, whatever
-    order the workers finish in.
+    The probes run in as many worker processes as :func:`default_max_workers` allows
+    (the physical cores, at most the toolkit's ceiling), and never more than there
+    are files. A single file, or a single core, probes inline and starts no process.
+    The result is in the order of *paths*, whatever order the workers finish in.
     """
     outcomes: dict[Path, ProbeMetadata | OSError | MediaProbeError] = {}
-    workers = min(host_cpus(), len(paths))
+    workers = min(default_max_workers(), len(paths))
     if workers <= 1:
         for path in paths:
             try:

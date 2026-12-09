@@ -210,9 +210,11 @@ importing `mosaic.tracking` registers neither.
   would read as claimed by no source. The refusal comes before any index write. Without
   such a sibling a restricted prune drops the unscanned sources' rows as it always did
   (`tests/core/test_scan_sources.py`).
-- A media scan re-measures every row but keeps the identity cells a caller assigned
-  through `MediaIndexScope` (`Dataset._keep_assigned_identity`) unless `reassign=True`,
-  and keeps a store's assigned division rows (`_keep_assigned_divisions`).
+- A media scan reuses the measurement of an unchanged plain video unless
+  `reassign=True` (an imgstore is measured again), and keeps the identity cells a
+  caller assigned through `MediaIndexScope` (`Dataset._keep_assigned_identity`) unless
+  `reassign=True`, and keeps a store's assigned division rows
+  (`_keep_assigned_divisions`).
 - A dividing media source and a division `MediaIndexScope` both divide through
   `Dataset._divided_rows`, which plans each recording with
   `media/division_index.py` and raises every refusal before a row is written

@@ -4,9 +4,9 @@ One comparison, three amounts of baseline. The distinction is what this module
 exists to keep straight, and it is written here rather than in any one caller
 because a later reader will otherwise reconcile them into agreement:
 
-- **Scan** (``index_media``) has no baseline. It derives ``(group, sequence)``
-  from the tracks keymap and probes everything, so there is no prior row to
-  compare against and nothing it could honestly report.
+- **Scan** (``index_media``) has a baseline and skips the probe of an unchanged
+  plain video, unless ``reassign=True`` (an imgstore is measured again). It
+  derives ``(group, sequence)`` from the tracks keymap and reports no drift.
 - **Write** (``write_media_index``) has one, and uses it. It reuses a stored
   measurement when size and mtime both match, and re-probes when they do not --
   which is the moment both values are in hand.
