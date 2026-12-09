@@ -181,6 +181,13 @@ movement = ["movement>=0.17"]
 # one dataset format needs.
 sleap-io = ["sleap-io>=0.9.2"]
 
+# The readers of NWB files (`.nwb`) behind the `nwb_pose` and `nwb_position` track
+# converters: `pynwb` and the `ndx-pose` extension, which both converters import only
+# when they read a file. Outside `all` like `sleap-io`, for a reader that two dataset
+# formats need. Both are declared here, so the `test` CI job relies on no transitive
+# dependency of `sleap-io`.
+nwb = ["pynwb>=4.1", "ndx-pose>=0.3"]
+
 lightning-action = ["lightning-action>=1.0"]
 
 # FERAL V-JEPA video behavior classifier (FeralFeature, training + inference),
@@ -214,10 +221,10 @@ mcp = ["mcp>=2.3,<3"]
 # at all times.
 #
 # Excludes, each for its own reason stated above: `lightning-action` and
-# `movement` and `sleap-io` (heavy and single-purpose), and `feral` (wants its own
-# environment). It reaches no AGPL-licensed distribution: YOLO pose and POLO
-# point work -- tracking, inference and training alike -- runs in an environment
-# you build, which no extra here can install. See
+# `movement` and `sleap-io` (heavy and single-purpose), `nwb` (single-purpose), and
+# `feral` (wants its own environment). It reaches no AGPL-licensed distribution:
+# YOLO pose and POLO point work -- tracking, inference and training alike -- runs in
+# an environment you build, which no extra here can install. See
 # src/mosaic/tracking/external/README.md.
 all = ["mosaic-behavior[deep-learning,faiss]"]
 
