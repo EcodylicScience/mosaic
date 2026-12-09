@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, ClassVar, Literal, Self, cast, final
 
@@ -134,6 +134,47 @@ class _Reservoir:
             self.entry_indices = self.entry_indices[:rows].copy()
             self.frames = self.frames[:rows].copy()
             self.filled = rows
+
+
+@dataclass
+class _EntryTally:
+    """What a fit has seen of its entries, to name why it drew no template."""
+
+    entries: int = 0
+    with_labels: int = 0
+    rows_by_class: dict[int, int] = field(default_factory=lambda: {})
+
+    def add_labeled_rows(self, labels: np.ndarray) -> None:
+        """Count the rows of each class in *labels*, the labeled rows of one entry."""
+        classes, counts = np.unique(labels, return_counts=True)
+        for label, count in zip(classes.tolist(), counts.tolist()):
+            self.rows_by_class[int(label)] = self.rows_by_class.get(
+                int(label), 0
+            ) + int(count)
+
+    def refusal(self) -> RuntimeError:
+        """The error for a fit that drew no template, naming the case that held."""
+        streamed = (
+            f"{self.entries} {'entry' if self.entries == 1 else 'entries'} streamed"
+        )
+        prefix = "[extract-labeled-templates] No data received during fit: "
+        if self.entries == 0:
+            return RuntimeError(
+                f"{prefix}no entry reached the step (0 entries streamed)."
+            )
+        if self.with_labels == 0:
+            return RuntimeError(f"{prefix}{streamed}, 0 with a label file.")
+        counted = f"{streamed}, {self.with_labels} with a label file"
+        labeled_rows = sum(self.rows_by_class.values())
+        if labeled_rows == 0:
+            return RuntimeError(
+                f"{prefix}{counted}, 0 labeled rows match a row of the features."
+            )
+        classes = sorted(self.rows_by_class)
+        return RuntimeError(
+            f"{prefix}{counted}, {labeled_rows} labeled rows in classes {classes}, "
+            "and the sampling allots no row to any of them."
+        )
 
 
 def _check_draw_memory(rows: int, n_features: int) -> None:
@@ -578,6 +619,7 @@ class ExtractLabeledTemplates:
     ) -> None:
         reservoirs: dict[tuple[str, int], _Reservoir] = {}
         n_entries = 0
+        tally = _EntryTally()
         classes_seen: set[int] = set()
 
         for _entry_key, df in inputs():
@@ -593,16 +635,19 @@ class ExtractLabeledTemplates:
             split = split_assignments[n_entries]
             self._sequence_splits[(group, sequence)] = split
             n_entries += 1
+            tally.entries += 1
 
             # Look up label file
             npz_path = self._labels_lookup.get((group, sequence))
             if npz_path is None:
                 continue
+            tally.with_labels += 1
 
             labels = labels_for_rows(npz_path, df, self.params.labels)
             keep = labels != UNLABELED
             self._note_labeled_frames((group, sequence), df, labels)
             labels = labels[keep]
+            tally.add_labeled_rows(labels)
             matrix = df[self._feature_columns].to_numpy(dtype=np.float64)[keep]
             row_frames = df[C.frame_col].to_numpy(dtype=np.int64)[keep]
 
@@ -689,8 +734,7 @@ class ExtractLabeledTemplates:
                     reservoir.n_seen += n_rows
 
         if not reservoirs:
-            msg = "No data received during fit"
-            raise RuntimeError(msg)
+            raise tally.refusal()
 
         # Concatenate all reservoirs
         template_blocks: list[np.ndarray] = []
@@ -709,8 +753,7 @@ class ExtractLabeledTemplates:
             frame_blocks.append(reservoir.frames[: reservoir.filled])
 
         if not template_blocks:
-            msg = "No data received during fit"
-            raise RuntimeError(msg)
+            raise tally.refusal()
 
         self._templates = np.vstack(template_blocks)
         self._labels = np.concatenate(label_blocks)
@@ -748,6 +791,7 @@ class ExtractLabeledTemplates:
         entry_rows: dict[tuple[str, int], dict[int, int]] = {}
         entry_splits: dict[str, str] = {}
         entry_idx_map: dict[str, int] = {}
+        tally = _EntryTally()
         n_seen = 0
 
         for entry_key, df in inputs():
@@ -766,16 +810,19 @@ class ExtractLabeledTemplates:
 
             split = split_assignments[n_seen]
             n_seen += 1
+            tally.entries += 1
             entry_splits[entry_key] = split
             self._sequence_splits[(group, sequence)] = split
 
             npz_path = self._labels_lookup.get((group, sequence))
             if npz_path is None:
                 continue
+            tally.with_labels += 1
 
             labels = labels_for_rows(npz_path, df, self.params.labels)
             self._note_labeled_frames((group, sequence), df, labels)
             labels = labels[labels != UNLABELED]
+            tally.add_labeled_rows(labels)
             for label_int in np.unique(labels).tolist():
                 key = (split, int(label_int))
                 entry_rows.setdefault(key, {})[entry_idx_map[entry_key]] = int(
@@ -783,8 +830,7 @@ class ExtractLabeledTemplates:
                 )
 
         if not entry_rows:
-            msg = "No data received during fit"
-            raise RuntimeError(msg)
+            raise tally.refusal()
 
         # Each (split, class) draws its target, or every row when the class has
         # fewer, and splits that quota across the entries in proportion to the
@@ -854,8 +900,7 @@ class ExtractLabeledTemplates:
                 entry_blocks.append(np.full(take, entry_idx, dtype=np.int32))
 
         if not template_blocks:
-            msg = "No data received during fit"
-            raise RuntimeError(msg)
+            raise tally.refusal()
 
         self._templates = np.vstack(template_blocks)
         self._labels = np.concatenate(label_blocks)

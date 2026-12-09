@@ -1247,6 +1247,110 @@ class TestEdgeCasesLabeled:
         with pytest.raises(RuntimeError, match="No data"):
             feat.fit(InputStream(lambda: iter([]), n_entries=0))
 
+
+_ALLOCATIONS = pytest.mark.parametrize(
+    "pool",
+    [{"allocation": "reservoir"}, {"allocation": "exact"}],
+    ids=["reservoir", "exact"],
+)
+
+
+class TestNoTemplatesDrawn:
+    """Each refusal names the feature and the case, with the counts that tell them apart."""
+
+    @staticmethod
+    def _refusal(
+        tmp_path: Path,
+        pool: dict[str, str],
+        *,
+        entries: list[tuple[str, pd.DataFrame]],
+        label_events: dict[str, list[tuple[int, int, int, int]]],
+        draw: dict[str, object] | None = None,
+    ) -> str:
+        """The message of the fit of *entries*, which have the sparse labels of *label_events*."""
+        lookup = {
+            ("g", sequence): write_sparse_labels(
+                tmp_path / "labels" / f"{sequence}.npz", events
+            )
+            for sequence, events in label_events.items()
+        }
+        feat = _make_feature_with_labels(
+            lookup,
+            params={
+                "labels": {"kind": "behavior"},
+                "test_fraction": 0.0,
+                "pool": pool,
+                **(draw or {"n_per_class": 5}),
+            },
+        )
+        with pytest.raises(RuntimeError) as raised:
+            feat.fit(_make_factory(entries))
+        return str(raised.value)
+
+    @_ALLOCATIONS
+    def test_no_entry_reached_the_step(
+        self, tmp_path: Path, pool: dict[str, str]
+    ) -> None:
+        message = self._refusal(tmp_path, pool, entries=[], label_events={})
+
+        assert message.startswith("[extract-labeled-templates]")
+        assert "no entry reached the step" in message
+        assert "0 entries streamed" in message
+
+    @_ALLOCATIONS
+    def test_no_entry_has_a_label_file(
+        self, tmp_path: Path, pool: dict[str, str]
+    ) -> None:
+        entries = [
+            (f"g__s{i}", _make_labeled_df(10, sequence=f"s{i}", group="g"))
+            for i in range(3)
+        ]
+
+        message = self._refusal(tmp_path, pool, entries=entries, label_events={})
+
+        assert message.startswith("[extract-labeled-templates]")
+        assert "3 entries streamed, 0 with a label file" in message
+
+    @_ALLOCATIONS
+    def test_the_labels_match_no_row_of_the_features(
+        self, tmp_path: Path, pool: dict[str, str]
+    ) -> None:
+        entries = [
+            (f"g__s{i}", _make_labeled_df(10, sequence=f"s{i}", group="g"))
+            for i in range(2)
+        ]
+        beyond = [(frame, 0, -1, 1) for frame in range(100, 110)]
+
+        message = self._refusal(
+            tmp_path,
+            pool,
+            entries=entries,
+            label_events={"s0": beyond, "s1": beyond},
+        )
+
+        assert message.startswith("[extract-labeled-templates]")
+        assert "2 entries streamed, 2 with a label file, 0 labeled rows" in message
+
+    @_ALLOCATIONS
+    def test_the_sampling_allots_no_row_to_any_labeled_class(
+        self, tmp_path: Path, pool: dict[str, str]
+    ) -> None:
+        entries = [("g__s0", _make_labeled_df(10, sequence="s0", group="g"))]
+        events = [(frame, 0, -1, 1 + frame // 5) for frame in range(10)]
+
+        message = self._refusal(
+            tmp_path,
+            pool,
+            entries=entries,
+            label_events={"s0": events},
+            draw={"n_total": 1},
+        )
+
+        assert message.startswith("[extract-labeled-templates]")
+        assert "1 entry streamed, 1 with a label file, 10 labeled rows" in message
+        assert "classes [1, 2]" in message
+        assert "allots no row" in message
+
     def test_single_class(self, tmp_path: Path) -> None:
         """All rows have the same label."""
         n = 100
