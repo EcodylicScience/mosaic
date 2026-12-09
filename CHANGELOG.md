@@ -8,6 +8,30 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: declared converter schemas, one CalMS21 parse, worker options on convert-tracks and blank aggregate rows
+
+`individual-aggregate` and `frame-aggregate` move to `0.4`, so their run ids move. Every
+other run id and golden keeps its value.
+
+- A track converter must declare an `output_schema` that names a registered track
+  schema: `register_track_converter` raises a `ValueError` otherwise, and
+  `TrackingRoot.output_schema` has no default. Previously a producer that forgot it was
+  recorded under the legacy centimeter schema `trex_v1`.
+- A CalMS21 file is parsed once per conversion: the track converter keeps the parsed
+  contents only while it converts that file, so a long-lived process holds no parsed file
+  after the conversion, and a `calms21_json` label converter is registered beside
+  `calms21_npy`.
+- `mosaic convert-tracks` takes `--workers`, `--parallel-mode`,
+  `--min-free-memory-fraction` and `--admission-margin`, and `mosaic run --kind` hands
+  them to an op that converts entries at once and refuses them for any other op.
+- `individual-aggregate` and `frame-aggregate` (both 0.4) write blank rows for an entry
+  whose `filter_expr` keeps no row: one per individual, or per frame that had rows before
+  the filter, with 0 for `sum`, `count` and `duration` and NaN for every other
+  aggregation, so `load_run_matrix` reads the run. A subset that keeps no row of the
+  whole entry also writes blank rows. **Run ids of both features move.**
+- Add a conformance check that refuses a column family declared in a feature's
+  `requires` or in a `when_present`, where the plan reads it as absent.
+
 ## Unreleased: sequence-fit memory from labeled rows, recurrent heads past cuDNN's limit, empty frame exclusions and the `extract_frames` parameter model
 
 `extract-labeled-templates` moves to `0.8`, so its run id moves, and so does the run id
