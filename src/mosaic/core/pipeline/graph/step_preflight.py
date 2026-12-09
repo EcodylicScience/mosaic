@@ -463,8 +463,13 @@ def refuse_shortfall(plan: Plan, planned: PlannedStep) -> None:
         found = _lacking_stack(plan, stacked, target)
         if found is not None:
             lacking[" and ".join(stacked)] = found
-            held[" and ".join(stacked)] = sum(
-                len(plan.step(parent).coverage.covered) for parent in stacked
+            held[" and ".join(stacked)] = len(
+                target
+                & frozenset(
+                    entry
+                    for parent in stacked
+                    for entry in plan.step(parent).coverage.covered
+                )
             )
     for parent in planned.parents:
         if parent in stacked:
@@ -472,7 +477,7 @@ def refuse_shortfall(plan: Plan, planned: PlannedStep) -> None:
         found = _lacking(plan, parent, target, entry_by_entry=parent not in by_status)
         if found is not None:
             lacking[parent] = found
-            held[parent] = len(plan.step(parent).coverage.covered)
+            held[parent] = len(target & plan.step(parent).coverage.covered)
     if not lacking:
         return
     covered = min(held.values(), default=0)
