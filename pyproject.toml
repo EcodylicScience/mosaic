@@ -146,11 +146,6 @@ docs = [
     # function of this one line, which is what the pin was for.
     "typer==0.27.2",
     "mkdocs-material>=9.5",
-    "mkdocstrings[python]>=0.27",
-    # Not a linter here. mkdocstrings formats rendered signatures with Black or
-    # Ruff if either is importable, and falls back to one unwrapped line if
-    # neither is; `separate_signature` above is what makes that visible.
-    "ruff>=0.15.4",
 ]
 
 [project.optional-dependencies]
