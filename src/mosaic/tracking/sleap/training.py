@@ -47,6 +47,7 @@ from mosaic.core.pipeline.pretrained import (
     stock_weights,
 )
 from mosaic.core.pipeline.subprocess_util import (
+    ExplainedIdleTimeoutExpired,
     IdleTimeoutExpired,
     command_summary,
     run_supervised,
@@ -58,7 +59,6 @@ from mosaic.tracking.common.override_keys import (
     colliding_overrides,
 )
 from mosaic.tracking.common.training_progress import lightning_epoch
-from mosaic.tracking.sleap.idle_budget import captured_text
 from mosaic.tracking.sleap.labels import SleapLabelFiles
 from mosaic.tracking.sleap.run import SLEAP_ENV, SleapError
 
@@ -1446,43 +1446,49 @@ def _require_stock_backbone_weights(
             )
 
 
-class SleapEvaluationIdleTimeoutExpired(IdleTimeoutExpired):
-    """An idle timeout after the trainer reported its final epoch.
+class SleapEvaluationIdleTimeoutExpired(ExplainedIdleTimeoutExpired):
+    """An idle timeout after the trainer finished training.
 
     sleap-nn then predicts every labeled frame of the training and validation
     splits and prints nothing while it does, so the silence is that pass and not
     a hang. The checkpoint is on disk, but the run did not finish.
     """
 
-    def __init__(self, expired: IdleTimeoutExpired) -> None:
-        super().__init__(
-            expired.argv,
-            expired.timeout,
-            output=captured_text(expired.output),
-            stderr=captured_text(expired.stderr),
-        )
-
-    def __str__(self) -> str:
+    def explanation(self) -> str:
         return (
-            f"{super().__str__()}. The trainer had finished its final epoch, so "
-            "the silence is sleap-nn's evaluation after training, which predicts "
-            "every labeled frame of the training and validation splits without "
-            "printing. Set idle_timeout above the time that pass takes."
+            "The trainer had finished training, so the silence is sleap-nn's "
+            "evaluation after training, which predicts every labeled frame of "
+            "the training and validation splits without printing. Set "
+            "idle_timeout above the time that pass takes."
         )
 
 
-class _FinalEpochWatch:
-    """Notes that the trainer's progress bar finished its last epoch.
+_TRAINING_FINISHED: Final = "Finished training at"
+"""What sleap-nn logs when its trainer returns, before the evaluation starts."""
 
-    Wraps the caller's *on_output*, which still receives every line.
+
+class _EvaluationWatch:
+    """Notes that sleap-nn finished training and went on to its evaluation.
+
+    Two signals say so. The progress bar finishes epoch ``max_epochs - 1``, and
+    sleap-nn logs :data:`_TRAINING_FINISHED`, which also comes when early
+    stopping ends training before the last epoch. Each method wraps a caller's
+    callback, which still receives every line.
     """
 
-    def __init__(self, max_epochs: int, forward: Callable[[str], None] | None) -> None:
+    def __init__(
+        self,
+        max_epochs: int,
+        forward_output: Callable[[str], None] | None,
+        forward_activity: Callable[[str], None] | None,
+    ) -> None:
         self._last_epoch = max_epochs - 1
-        self._forward = forward
+        self._forward_output = forward_output
+        self._forward_activity = forward_activity
         self.reached = False
 
-    def __call__(self, line: str) -> None:
+    def on_output(self, line: str) -> None:
+        """Watch a line of standard output for the last epoch's finished bar."""
         event = lightning_epoch(line)
         if (
             event is not None
@@ -1491,22 +1497,37 @@ class _FinalEpochWatch:
             and event.done == event.total
         ):
             self.reached = True
-        if self._forward is not None:
-            self._forward(line)
+        if self._forward_output is not None:
+            self._forward_output(line)
+
+    def on_activity(self, line: str) -> None:
+        """Watch a line of either stream for the end of training."""
+        if _TRAINING_FINISHED in line:
+            self.reached = True
+        if self._forward_activity is not None:
+            self._forward_activity(line)
 
 
-def _model_directory_names(run_root: Path, run_name: str) -> set[str]:
-    """The directories of *run_root* that sleap-nn may write a model to.
+def _model_checkpoints(run_root: Path, run_name: str) -> dict[str, tuple[int, int]]:
+    """The checkpoints of the model directories that sleap-nn may write.
 
-    sleap-nn writes *run_name*, and ``<run_name>-1`` and its successors beside
-    a *run_name* that exists.
+    sleap-nn writes into *run_name* when that directory holds no ``best.ckpt``,
+    and into ``<run_name>-1`` and its successors when it does.
+
+    Returns:
+        For each such directory of *run_root* that holds a ``best.ckpt``, the
+        checkpoint's modification time in nanoseconds and its inode.
     """
-    return {
-        entry.name
-        for entry in run_root.iterdir()
-        if entry.is_dir()
-        and (entry.name == run_name or entry.name.startswith(f"{run_name}-"))
-    }
+    checkpoints: dict[str, tuple[int, int]] = {}
+    for entry in run_root.iterdir():
+        if entry.name != run_name and not entry.name.startswith(f"{run_name}-"):
+            continue
+        try:
+            stat = (entry / "best.ckpt").stat()
+        except OSError:
+            continue
+        checkpoints[entry.name] = (stat.st_mtime_ns, stat.st_ino)
+    return checkpoints
 
 
 def train_sleap(
@@ -1563,13 +1584,13 @@ def train_sleap(
 
     Raises:
         FileNotFoundError: Nothing exists at *labels_path*, or training exited
-            zero without writing a model directory of its own.
+            zero without writing a checkpoint of its own.
         RuntimeError: Training wrote more than one new model directory.
         SleapNotFoundError: No SLEAP install could be located.
         SleapError: Training exited non-zero.
         SleapEvaluationIdleTimeoutExpired: The subprocess was silent for
-            *idle_timeout* after its progress bar finished the last epoch,
-            which is the evaluation pass of sleap-nn.
+            *idle_timeout* after training ended, at the last epoch or by early
+            stopping, which is the evaluation pass of sleap-nn.
         IdleTimeoutExpired: The subprocess was silent for *idle_timeout* at any
             earlier point.
         PretrainedWeightsMissing: ``MOSAIC_PRETRAINED_DIR`` is set, and its
@@ -1592,7 +1613,7 @@ def train_sleap(
         before_launch()
 
     run_name = config["trainer_config"]["run_name"]
-    earlier = _model_directory_names(run_root, run_name)
+    earlier = _model_checkpoints(run_root, run_name)
 
     config_path = run_root / "config.yaml"
     _ = config_path.write_text(yaml.safe_dump(config, sort_keys=False))
@@ -1616,7 +1637,9 @@ def train_sleap(
     cmd = [*invocation, *args]
     logger.info("Running: %s", command_summary(cmd))
 
-    watch = _FinalEpochWatch(config["trainer_config"]["max_epochs"], on_output)
+    watch = _EvaluationWatch(
+        config["trainer_config"]["max_epochs"], on_output, on_activity
+    )
     try:
         stdout, stderr, returncode = run_supervised(
             cmd,
@@ -1624,8 +1647,8 @@ def train_sleap(
             cancel_check=cancel_check,
             timeout=max_runtime,
             idle_timeout=idle_timeout,
-            on_output=watch,
-            on_activity=on_activity,
+            on_output=watch.on_output,
+            on_activity=watch.on_activity,
         )
     except IdleTimeoutExpired as expired:
         if watch.reached:
@@ -1634,7 +1657,10 @@ def train_sleap(
     if returncode != 0:
         raise SleapError(cmd, returncode, stdout, stderr)
 
-    written = _model_directory_names(run_root, run_name) - earlier
+    after = _model_checkpoints(run_root, run_name)
+    written = {
+        name for name, signature in after.items() if earlier.get(name) != signature
+    }
     if not written:
         raise FileNotFoundError(
             f"sleap-nn train exited cleanly but wrote no model directory under {run_root}"

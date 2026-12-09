@@ -12,8 +12,9 @@ and how long it trains. All four classes declare them.
 IDLE_TIMEOUT_DESCRIPTION, SLEAP_IDLE_TIMEOUT_DESCRIPTION and
 MAX_RUNTIME_DESCRIPTION belong only to ``TrainLitposeParams`` and
 ``TrainSleapParams``, the two ops that watch the trainer as a subprocess and can
-kill it. ``TrainSleapParams`` takes the SLEAP variant of the idle timeout. train.py's trainers bound their
-runtime with the module constant ``_TRAIN_IDLE_SECONDS`` instead.
+kill it. ``TrainSleapParams`` takes the SLEAP variant of the idle timeout.
+train.py's trainers bound their runtime with the module constant
+``_TRAIN_IDLE_SECONDS`` instead.
 
 LOADER_WORKERS_DESCRIPTION belongs to every op whose tool takes a data-loader
 worker count: ``TrainSleapParams``, ``TrainLitposeParams`` and
@@ -39,10 +40,10 @@ IDLE_TIMEOUT_DESCRIPTION = (
 )
 
 SLEAP_IDLE_TIMEOUT_DESCRIPTION = (
-    f"{IDLE_TIMEOUT_DESCRIPTION} After the last epoch sleap-nn predicts every "
-    "labeled frame of the training and validation splits without printing, "
-    "and the window must cover that pass, which grows with the labeled-frame "
-    "count."
+    f"{IDLE_TIMEOUT_DESCRIPTION} After training ends, at the last epoch or by "
+    "early stopping, sleap-nn predicts every labeled frame of the training and "
+    "validation splits without printing, and the window must cover that pass, "
+    "which grows with the labeled-frame count."
 )
 
 MAX_RUNTIME_DESCRIPTION = (

@@ -3043,6 +3043,30 @@ def test_a_direct_call_returns_the_directory_that_the_attempt_wrote(
     assert (produced / "best.ckpt").exists()
 
 
+def test_a_direct_call_reuses_a_directory_that_holds_no_checkpoint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A crashed attempt leaves ``model/`` without ``best.ckpt``, and sleap-nn reuses it."""
+    launch = _StockLaunch(tmp_path, monkeypatch)
+    crashed = launch.run_root / MODEL_DIRECTORY
+    crashed.mkdir(parents=True)
+    _ = (crashed / "labels_gt.train.0.slp").write_bytes(b"slp")
+
+    def reuses_it(argv: Sequence[str], **kw: object) -> tuple[str, str, int]:
+        _ = write_sleap_model(crashed, head="centroid", merged=True)
+        return ("done", "", 0)
+
+    monkeypatch.setattr(training_module, "run_supervised", reuses_it)
+
+    produced = train_sleap(
+        launch.labels,
+        launch.run_root,
+        config=_stock_config("unet", pretrained=False),
+    )
+
+    assert produced == crashed
+
+
 def test_a_direct_call_that_wrote_no_new_directory_is_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -3069,21 +3093,40 @@ _FINAL_EPOCH_BAR = "Epoch 0: 100%|##########| 8/8 [00:01<00:00, 6.00it/s, loss=0
 _MID_TRAINING_BAR = "Epoch 0: 50%|#####     | 4/8 [00:01<00:00, 6.00it/s, loss=0.5]"
 
 
-def _silent_after(bar: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Run the trainer as a process that prints *bar* and then goes silent."""
-    script = f"import sys, time; print({bar!r}, flush=True); time.sleep(30)"
+_TRAINING_FINISHED_LINE = (
+    "2026-12-09 10:00:00 | INFO | sleap_nn.train:run_training:513 - "
+    "Finished training at: 2026-12-09 10:00:00"
+)
+
+
+def _silent_after(
+    bar: str, monkeypatch: pytest.MonkeyPatch, *, stderr_line: str | None = None
+) -> None:
+    """Run the trainer as a process that prints *bar* and then goes silent.
+
+    *stderr_line* is written to standard error before the silence, as sleap-nn's
+    logger writes.
+    """
+    script = (
+        "import sys, time; "
+        f"print({bar!r}, flush=True); "
+        f"{'' if stderr_line is None else f'print({stderr_line!r}, file=sys.stderr, flush=True); '}"
+        "time.sleep(30)"
+    )
 
     def run(
         argv: Sequence[str],
         *,
         idle_timeout: float | None,
         on_output: Callable[[str], None] | None,
+        on_activity: Callable[[str], None] | None,
         **_: object,
     ) -> tuple[str, str, int]:
         return run_supervised(
             [sys.executable, "-c", script],
             idle_timeout=idle_timeout,
             on_output=on_output,
+            on_activity=on_activity,
         )
 
     monkeypatch.setattr(training_module, "run_supervised", run)
@@ -3108,6 +3151,44 @@ def test_an_idle_kill_after_the_final_epoch_names_the_evaluation(
     assert "evaluation" in message
     assert "idle_timeout" in message
     assert isinstance(raised.value, IdleTimeoutExpired)
+
+
+def test_an_idle_kill_after_an_early_stop_names_the_evaluation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Early stopping ends training before the last epoch, and the log says so."""
+    launch = _StockLaunch(tmp_path, monkeypatch)
+    _silent_after(_MID_TRAINING_BAR, monkeypatch, stderr_line=_TRAINING_FINISHED_LINE)
+
+    with pytest.raises(SleapEvaluationIdleTimeoutExpired, match="evaluation"):
+        _ = train_sleap(
+            launch.labels,
+            launch.run_root,
+            config=_stock_config("unet", pretrained=False),
+            idle_timeout=1.0,
+        )
+
+
+def test_the_activity_callback_still_receives_every_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    launch = _StockLaunch(tmp_path, monkeypatch)
+    _silent_after(_MID_TRAINING_BAR, monkeypatch, stderr_line=_TRAINING_FINISHED_LINE)
+    lines: list[str] = []
+
+    with pytest.raises(IdleTimeoutExpired):
+        _ = train_sleap(
+            launch.labels,
+            launch.run_root,
+            config=_stock_config("unet", pretrained=False),
+            idle_timeout=1.0,
+            on_activity=lines.append,
+        )
+
+    assert [line.strip() for line in lines] == [
+        _MID_TRAINING_BAR,
+        _TRAINING_FINISHED_LINE,
+    ]
 
 
 def test_an_idle_kill_before_the_final_epoch_is_a_plain_idle_timeout(
@@ -3151,6 +3232,6 @@ def test_the_sleap_idle_timeout_description_covers_the_evaluation_pass() -> None
     schema = TrainSleapParams.model_json_schema()
     description = schema["properties"]["idle_timeout"]["description"]
 
-    assert "last epoch" in description
+    assert "early stopping" in description
     assert "labeled frame" in description
     assert "without printing" in description
