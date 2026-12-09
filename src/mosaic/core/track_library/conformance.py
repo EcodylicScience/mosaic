@@ -7,9 +7,11 @@ own tests, so the suite and the package check one contract.
 
 Without a sample file it checks that:
 
-- ``version``, ``carries_tracklets`` and ``output_schema`` are each declared by
-  the class or a parent below :class:`~mosaic.core.track_converter.TrackConverter`,
-  not left to the base class;
+- ``version`` and ``carries_tracklets`` are each declared by the class or a
+  parent below :class:`~mosaic.core.track_converter.TrackConverter`, not left to
+  the base class;
+- ``output_schema``, which the base class gives no default, is declared and names
+  a registered track schema, as registration requires;
 - the class declares a ``src_format``, and ``version`` comes back from the run
   identifier that a conversion of that format would mint;
 - the registry, when it holds a class under ``src_format``, holds this one (a
@@ -24,7 +26,7 @@ Without a sample file it checks that:
 Given a sample file it also converts it with ``EntryHints()`` and checks that:
 
 - the table passes ``ensure_track_schema(..., strict=True)`` against
-  ``output_schema``;
+  ``output_schema`` (skipped when ``output_schema`` is already reported);
 - ``frames_read`` of the sample is ``None`` or a count no smaller than the number
   of distinct ``frame`` values in the table;
 - ``companion_files`` of the sample returns paths that are sorted and without
@@ -42,7 +44,7 @@ from typing import Any, Final
 
 import pandas as pd
 
-from mosaic.core.schema import ensure_track_schema
+from mosaic.core.schema import TRACK_SCHEMAS, ensure_track_schema
 from mosaic.core.track_converter import (
     TRACK_CONVERTERS,
     EntryHints,
@@ -57,7 +59,7 @@ ENTRY_IDENTITY_KEYS: Final = frozenset({"group", "sequence", "group_from"})
 """What entry identity is spelled as. A converter may accept these as hints, and
 none may accept them as parameters, because a parameter reaches the tracks hash."""
 
-_DECLARED_ATTRIBUTES: Final = ("version", "carries_tracklets", "output_schema")
+_DECLARED_ATTRIBUTES: Final = ("version", "carries_tracklets")
 
 
 def _declares(cls: type[TrackConverter[Any]], attribute: str) -> bool:
@@ -103,6 +105,17 @@ def converter_problems(
                 f"{name} does not declare {attribute}, so it takes the base "
                 "class's value."
             )
+    output_schema = getattr(cls, "output_schema", None)
+    if output_schema is None:
+        problems.append(
+            f"{name} does not declare output_schema, which has no default, so "
+            "registration refuses the class."
+        )
+    elif output_schema not in TRACK_SCHEMAS:
+        problems.append(
+            f"{name} names the unregistered schema {output_schema!r} as its "
+            "output_schema, so registration refuses the class."
+        )
 
     src_format = getattr(cls, "src_format", "")
     if not src_format:
@@ -191,18 +204,19 @@ def _sample_problems(
 ) -> list[str]:
     """Convert *sample* and return what is wrong with the table."""
     name = cls.__name__
+    output_schema = getattr(cls, "output_schema", None)
+    if output_schema not in TRACK_SCHEMAS:
+        return []
     try:
         table = cls().convert(sample, params or cls.Params(), EntryHints())
     except Exception as exc:
         return [f"{name} raised {type(exc).__name__} converting {sample.name}: {exc}"]
     try:
-        _ = ensure_track_schema(
-            table, cls.output_schema, strict=True, source=sample.name
-        )
+        _ = ensure_track_schema(table, output_schema, strict=True, source=sample.name)
     except Exception as exc:
         return [
             f"{name} converted {sample.name} to a table that fails the "
-            f"{cls.output_schema} schema: {exc}"
+            f"{output_schema} schema: {exc}"
         ]
     return [
         *_frame_count_problems(cls, sample, table),

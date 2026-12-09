@@ -81,6 +81,10 @@ class _WithoutOutputSchema(TrackConverter[TrackConvertParams]):
     carries_tracklets = False
 
 
+class _UnregisteredOutputSchema(_Conforming):
+    output_schema = "no_such_schema"
+
+
 class _Parent(TrackConverter[TrackConvertParams]):
     """Declares the three attributes, which a child inherits."""
 
@@ -175,9 +179,8 @@ def test_a_conforming_class_has_no_problems() -> None:
     [
         (_WithoutVersion, "version"),
         (_WithoutCarriesTracklets, "carries_tracklets"),
-        (_WithoutOutputSchema, "output_schema"),
     ],
-    ids=["version", "carries_tracklets", "output_schema"],
+    ids=["version", "carries_tracklets"],
 )
 def test_an_attribute_left_to_the_base_class_is_reported(
     cls: type[TrackConverter[TrackConvertParams]], attribute: str
@@ -187,6 +190,39 @@ def test_an_attribute_left_to_the_base_class_is_reported(
     assert len(problems) == 1
     assert f"does not declare {attribute}" in problems[0]
     assert cls.__name__ in problems[0]
+
+
+def test_a_missing_output_schema_is_reported_without_a_default() -> None:
+    problems = converter_problems(_WithoutOutputSchema)
+
+    assert len(problems) == 1
+    assert "does not declare output_schema" in problems[0]
+    assert "no default" in problems[0]
+    assert "base class's value" not in problems[0]
+
+
+def test_a_missing_output_schema_is_reported_when_a_sample_is_given(
+    tmp_path: Path,
+) -> None:
+    sample = tmp_path / "sample.csv"
+    _ = sample.write_text("frame\n0\n")
+
+    problems = converter_problems(_WithoutOutputSchema, sample)
+
+    assert len(problems) == 1
+    assert "does not declare output_schema" in problems[0]
+
+
+def test_an_unregistered_output_schema_is_reported_when_a_sample_is_given(
+    tmp_path: Path,
+) -> None:
+    sample = tmp_path / "sample.csv"
+    _ = sample.write_text("frame\n0\n")
+
+    problems = converter_problems(_UnregisteredOutputSchema, sample)
+
+    assert len(problems) == 1
+    assert "unregistered schema 'no_such_schema'" in problems[0]
 
 
 def test_an_attribute_that_a_parent_declares_counts_as_declared() -> None:

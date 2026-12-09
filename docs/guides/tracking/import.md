@@ -25,6 +25,9 @@ ds.convert_all_tracks()
 `--source-format` converts the raw files of one format only, and `--json` reports the
 tracks variants the conversion wrote into.
 
+`--workers N` converts N raw files at once; the tables and index rows are those of a run
+with one worker.
+
 `--params` takes one set of converter settings. A dataset that holds several formats
 gives each its own under `params_by_format`. A format the mapping does not name takes only
 the top-level settings, and a named format's entry overrides them:
