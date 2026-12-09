@@ -147,8 +147,11 @@ class UltralyticsIndexRow(TrackerRunRowBase):
     ``n_frames`` is how many frames the runner read, from its result on a run
     that tracks and from the response it left beside the predictions on reuse.
     A reuse whose response is gone keeps what the row already records, and ``0``
-    means not known. ``n_keypoints`` is re-derived from the recorded parquet on
-    reuse, so a reuse run does not overwrite a good row with zeros.
+    means not known. ``n_ids`` is the runner's count on a run that tracks. On
+    reuse it is the response's count, else the distinct ``track_id`` values of the
+    predictions, else what the row already records, so a reuse run does not
+    overwrite a good row with zeros. ``n_keypoints`` is the keypoint count of the
+    probed model on every run.
     """
 
     model_id: str = ""
@@ -530,7 +533,8 @@ def run_ultralytics(
             recomputed = True
         else:
             marker, out_path = reusable
-            # Re-derived from disk: the phase that knew these did not run.
+            # The phase that knew the identities did not run: read them from
+            # its response, the predictions or the prior row.
             n_ids = _reused_track_ids(
                 job.ds, out_path, work_dir, minted.run_id, item.group, item.sequence
             )
