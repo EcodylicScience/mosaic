@@ -2563,6 +2563,39 @@ def _phased_manifest(
     return merged
 
 
+class ApplySpan:
+    """The time from the first entry of a phase loading to its last output written.
+
+    Apply threads report from several threads in any order, so the start keeps
+    the earliest time reported and the end the latest, both under one lock. Times
+    are readings of the monotonic clock.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._started: float | None = None
+        self._ended: float | None = None
+
+    def begin(self, at: float) -> None:
+        """Move the start back to *at* when that is earlier."""
+        with self._lock:
+            if self._started is None or at < self._started:
+                self._started = at
+
+    def end(self, at: float) -> None:
+        """Move the end forward to *at* when that is later."""
+        with self._lock:
+            if self._ended is None or at > self._ended:
+                self._ended = at
+
+    def seconds(self) -> float:
+        """The span from start to end, 0 before both are reported."""
+        with self._lock:
+            if self._started is None or self._ended is None:
+                return 0.0
+            return max(0.0, self._ended - self._started)
+
+
 @dataclass
 class _PhaseState:
     """What one phase of apply has measured and holds, beside the run's other figures.
@@ -2576,10 +2609,8 @@ class _PhaseState:
         estimate: The memory an input row in flight has cost.
         worker_bases: What a process worker holds before it applies an entry.
         peak_sample: The largest sample taken with an entry in flight.
-        apply_started: When the phase's first entry began to load, on the
-            monotonic clock, ``None`` before it.
-        apply_ended: When the phase's latest output was written, on the
-            monotonic clock, ``None`` before it.
+        apply_span: From the phase's first entry loading to its latest output
+            written.
         closed: Whether the phase's pool has written its final report, after
             which the run publishes no further report for the phase.
     """
@@ -2589,16 +2620,13 @@ class _PhaseState:
     estimate: RowCostEstimate
     worker_bases: WorkerBases = field(default_factory=WorkerBases)
     peak_sample: PeakSample | None = None
-    apply_started: float | None = None
-    apply_ended: float | None = None
+    apply_span: ApplySpan = field(default_factory=lambda: ApplySpan())
     _peak_lock: threading.Lock = field(default_factory=threading.Lock)
     closed: bool = False
 
     def apply_wall_seconds(self) -> float:
         """From the phase's first flight start to its last output written, else 0."""
-        if self.apply_started is None or self.apply_ended is None:
-            return 0.0
-        return max(0.0, self.apply_ended - self.apply_started)
+        return self.apply_span.seconds()
 
     def consider_peak(
         self,
@@ -3889,7 +3917,7 @@ def _run_feature_impl(
                 measure: EntryMeasure | None = None
                 if span is not None:
                     written = time.monotonic()
-                    state.apply_ended = written
+                    state.apply_span.end(written)
                     if span.rows > 0:
                         cost.entries_with_rows_written += 1
                     grown = (
@@ -4553,8 +4581,7 @@ def _run_feature_impl(
             def _enter(key: str, rows: int) -> None:
                 """Count the entry *key* of *rows* input rows in flight from now."""
                 started = time.monotonic()
-                if state.apply_started is None:
-                    state.apply_started = started
+                state.apply_span.begin(started)
                 covariates = covariates_of(key)
                 state.in_flight.enter(
                     key,
