@@ -36,6 +36,7 @@ from .classifier_common import (
     refuse_entries_outside_scope,
 )
 from .helpers import (
+    check_memory_headroom,
     ensure_columns,
     entries_of_templates,
     entry_identity,
@@ -45,14 +46,16 @@ from .helpers import (
     refuse_repeated_series_rows,
 )
 from .sequence_heads import HeadConfig, assemble_network
-from .sequence_training import TrainingRun
+from .sequence_training import TrainingRun, planned_fit_bytes
 
 if TYPE_CHECKING:
     import numpy.typing as npt
     from torch import nn
 
 __all__ = [
+    "FIT_MEMORY_ADVICE",
     "collect_runs",
+    "labeled_frames_preflight",
     "predict_series",
     "rebuild_network",
     "reference_in",
@@ -60,6 +63,9 @@ __all__ = [
 ]
 
 log = logging.getLogger(__name__)
+
+FIT_MEMORY_ADVICE = "Name fewer columns with `columns`, or narrow the scope."
+"""What a fit that does not fit in memory tells the user to change."""
 
 
 def reference_in(params: RunParams, field: str) -> RunKey | None:
@@ -90,6 +96,55 @@ def templates_train_entries(
     return entries
 
 
+def labeled_frames_preflight(
+    name: str,
+    labeled_frames: Mapping[tuple[str, str], tuple[int, int]] | None,
+    *,
+    target_row_bytes: int,
+    per_frame: int = 0,
+) -> Callable[[int], None] | None:
+    """Return the check that refuses a fit before it keeps its runs, or ``None``.
+
+    The check counts the frames of the train entries' labeled ranges, one series
+    for each entry, with the runs they become and the arrays a fit builds from them
+    (:func:`~mosaic.behavior.feature_library.sequence_training.planned_fit_bytes`).
+    It reads the ranges as a run of ``extract-labeled-templates`` records them in
+    its provenance, and a gap inside a range counts as labeled.
+
+    Args:
+        name: The feature, which the refusal names.
+        labeled_frames: The ``(first, stop)`` labeled frames of each train entry
+            that has one, or ``None`` where the templates run recorded none.
+        target_row_bytes: The bytes of one frame's targets.
+        per_frame: The bytes the fit keeps for each frame besides the matrix and
+            the targets.
+
+    Returns:
+        A function of the number of columns that raises ``MemoryError`` when the
+        estimate exceeds the memory left, or ``None`` when there are no ranges to
+        count and the check after the runs are held is the only one.
+    """
+    if labeled_frames is None:
+        return None
+    n_frames = sum(stop - first for first, stop in labeled_frames.values())
+
+    def check(n_columns: int) -> None:
+        check_memory_headroom(
+            planned_fit_bytes(
+                n_frames,
+                n_columns,
+                target_row_bytes=target_row_bytes,
+                per_frame=per_frame,
+            ),
+            name,
+            f"holding and standardizing the {n_frames:,} labeled frames of the "
+            f"train entries, {n_columns} columns each,",
+            FIT_MEMORY_ADVICE,
+        )
+
+    return check
+
+
 def collect_runs[T: np.generic](
     inputs: InputStream,
     *,
@@ -100,6 +155,7 @@ def collect_runs[T: np.generic](
     min_run: int,
     by_block: bool,
     targets_of: Callable[[Path, pd.DataFrame], npt.NDArray[T]],
+    preflight: Callable[[int], None] | None = None,
 ) -> tuple[list[str], list[TrainingRun[T]], dict[tuple[str, str], tuple[int, int]]]:
     """Stream the train entries and keep each run of consecutive labeled frames.
 
@@ -118,6 +174,9 @@ def collect_runs[T: np.generic](
             where nothing scores it), or one target per frame and output (-1
             where nothing scores it). A frame is labeled when its class index is
             not ``UNLABELED``, or when any of its outputs is not -1.
+        preflight: Called once with the number of columns, when the first train
+            entry that has labels has named them and before any run is kept. It
+            raises to refuse a fit that the memory cannot hold.
 
     Returns:
         The columns the network reads, the runs, each with the targets of its
@@ -128,6 +187,7 @@ def collect_runs[T: np.generic](
     Raises:
         ValueError: A train entry that has labels is missing from the stream.
         RuntimeError: No run is left.
+        MemoryError: *preflight* refused the fit.
     """
     train = set(train_entries)
     runs: list[TrainingRun[T]] = []
@@ -149,6 +209,9 @@ def collect_runs[T: np.generic](
         if columns is None:
             columns = feature_columns(df)
         ensure_columns(df, columns)
+        if preflight is not None:
+            preflight(len(columns))
+            preflight = None
         for _, rows in iter_series(df):
             targets = targets_of(label_file, rows)
             frames = rows[COLUMNS.frame_col].to_numpy()

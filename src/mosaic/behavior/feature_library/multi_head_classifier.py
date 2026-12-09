@@ -122,6 +122,7 @@ from .helpers import (
     entry_identity,
     meta_columns,
     refuse_repeated_series_rows,
+    train_labeled_frames_of_templates,
     write_bundle,
 )
 from .registry import register_feature
@@ -158,7 +159,9 @@ from .sequence_heads import (
     network_reach,
 )
 from .sequence_series import (
+    FIT_MEMORY_ADVICE,
     collect_runs,
+    labeled_frames_preflight,
     predict_series,
     rebuild_network,
 )
@@ -969,6 +972,7 @@ class MultiHeadClassifier(FitReporting):
         self._fold_of: dict[Entry, int] = {}
         self._cv_table: pd.DataFrame | None = None
         self._train_entries: list[Entry] | None = None
+        self._labeled_frames: dict[Entry, tuple[int, int]] | None = None
         self._label_files: DependencyLookup = {}
         self._networks: dict[int, nn.Module] = {}
 
@@ -1010,6 +1014,9 @@ class MultiHeadClassifier(FitReporting):
                 )
                 raise ValueError(msg)
             self._train_entries = entries
+            self._labeled_frames = train_labeled_frames_of_templates(
+                artifact_paths["templates"]
+            )
             self.fitted_entries = tuple(sorted(entries))
             self._label_files = dependency_lookups.get("labels", {})
         return False
@@ -1079,6 +1086,7 @@ class MultiHeadClassifier(FitReporting):
                 mask=labels.mask,
             )
 
+        per_frame = np.dtype(np.intp).itemsize if self._embedding_width() else 0
         columns, runs, _ = collect_runs(
             inputs,
             name=self.name,
@@ -1088,17 +1096,19 @@ class MultiHeadClassifier(FitReporting):
             min_run=p.min_run,
             by_block=False,
             targets_of=targets_of,
+            preflight=labeled_frames_preflight(
+                self.name,
+                self._labeled_frames,
+                target_row_bytes=len(behaviors),
+                per_frame=per_frame,
+            ),
         )
         n_frames = sum(len(run.y) for run in runs)
         check_memory_headroom(
-            fit_peak_bytes(
-                runs,
-                len(columns),
-                per_frame=np.dtype(np.intp).itemsize if self._embedding_width() else 0,
-            ),
+            fit_peak_bytes(runs, len(columns), per_frame=per_frame),
             self.name,
             f"standardizing {n_frames:,} training frames of {len(columns)} columns",
-            "Name fewer columns with `columns`, or narrow the scope.",
+            FIT_MEMORY_ADVICE,
         )
 
         training: list[list[TrainingRun[np.int8]]] = []

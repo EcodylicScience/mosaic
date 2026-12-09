@@ -44,6 +44,7 @@ __all__ = [
     "deterministic_torch",
     "exceeds_cudnn_rnn_limit",
     "fit_peak_bytes",
+    "planned_fit_bytes",
     "holds_recurrent_module",
     "masked_bce_loss",
     "network_state",
@@ -416,6 +417,17 @@ def stack_runs[T: np.generic](
     return frames, targets
 
 
+def _stack_bytes(
+    n_frames: int, n_columns: int, target_bytes: int, per_frame: int
+) -> int:
+    """Return the bytes of the float32 matrix of *n_frames*, their targets and *per_frame* of each."""
+    return (
+        n_frames * n_columns * np.dtype(np.float32).itemsize
+        + target_bytes
+        + n_frames * per_frame
+    )
+
+
 def fit_peak_bytes[T: np.generic](
     runs: Sequence[TrainingRun[T]], n_columns: int, *, per_frame: int = 0
 ) -> int:
@@ -434,11 +446,32 @@ def fit_peak_bytes[T: np.generic](
     """
     n_frames = sum(len(run.y) for run in runs)
     longest = max(len(run.y) for run in runs)
-    return (
-        n_frames * n_columns * np.dtype(np.float32).itemsize
-        + sum(run.y.nbytes for run in runs)
-        + n_frames * per_frame
-        + longest * n_columns * (4 * np.dtype(np.float64).itemsize + 1)
+    return _stack_bytes(
+        n_frames, n_columns, sum(run.y.nbytes for run in runs), per_frame
+    ) + longest * n_columns * (4 * np.dtype(np.float64).itemsize + 1)
+
+
+def planned_fit_bytes(
+    n_frames: int, n_columns: int, *, target_row_bytes: int, per_frame: int = 0
+) -> int:
+    """Return the bytes a fit takes of the memory it is offered, runs included.
+
+    It counts the runs that ``collect_runs`` keeps (a float32 copy of each run's
+    frames and its targets) and the standardized matrix and targets that
+    :func:`stack_runs` builds from them, with *per_frame* bytes for each frame of
+    whatever else the fit keeps. It leaves out the statistics term of
+    :func:`fit_peak_bytes`, which needs the length of the longest run.
+
+    Args:
+        n_frames: The frames the runs hold, or an upper bound of them.
+        n_columns: The columns of each run's frames.
+        target_row_bytes: The bytes of one frame's targets.
+        per_frame: The bytes the fit keeps for each frame besides the matrix and
+            the targets.
+    """
+    targets = n_frames * target_row_bytes
+    return _stack_bytes(n_frames, n_columns, targets, 0) + _stack_bytes(
+        n_frames, n_columns, targets, per_frame
     )
 
 

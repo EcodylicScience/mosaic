@@ -219,11 +219,15 @@ def write_templates_study(
     *,
     train: Sequence[StudyEntry],
     test: Sequence[StudyEntry] = (),
+    labeled: Mapping[StudyEntry, tuple[int, int]] | None = None,
 ) -> TemplatesStudy:
     """Write the label files of *events* and the provenance of a templates run.
 
     An entry with no events has no label file. The provenance lists *train* and
     *test* entries, and an entry in neither is one the templates run never saw.
+    With *labeled*, it records the ``(first, stop)`` labeled frames of those entries
+    as a run of ``extract-labeled-templates`` 0.7 or later does, and without it
+    the provenance has no ``labeled_start`` or ``labeled_stop``, as an older run's.
     """
     label_files: dict[StudyEntry, Path] = {}
     for entry, entry_events in events.items():
@@ -241,6 +245,13 @@ def write_templates_study(
             "proportion": 1.0 / len(listed) if listed else 0.0,
         }
     )
+    if labeled is not None:
+        provenance["labeled_start"] = pd.array(
+            [labeled[e][0] if e in labeled else None for e in listed], dtype="Int64"
+        )
+        provenance["labeled_stop"] = pd.array(
+            [labeled[e][1] if e in labeled else None for e in listed], dtype="Int64"
+        )
     (root / "templates").mkdir(parents=True)
     provenance.to_parquet(root / "templates" / "template_provenance.parquet")
     return TemplatesStudy(root, label_files)

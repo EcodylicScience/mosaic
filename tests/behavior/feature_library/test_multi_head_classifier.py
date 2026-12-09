@@ -55,6 +55,7 @@ from tests.helpers import (
     add_feature_run,
     add_multi_head_labels,
     assert_preflight_counts_the_estimate,
+    assert_preflight_precedes_the_runs,
     builds_before_training,
     entry_error_lines,
     make_dataset,
@@ -596,10 +597,15 @@ def _labels(
 
 
 def _study(
-    root: Path, order: Sequence[MultiHeadEntry] = MULTI_HEAD_ENTRIES
+    root: Path,
+    order: Sequence[MultiHeadEntry] = MULTI_HEAD_ENTRIES,
+    labeled: Mapping[MultiHeadEntry, tuple[int, int]] | None = None,
 ) -> TemplatesStudy:
-    """The provenance of a templates run whose train entries are *order*."""
-    return write_templates_study(root / "study", {}, train=list(order))
+    """The provenance of a templates run whose train entries are *order*.
+
+    It records the labeled frames of the entries in *labeled*.
+    """
+    return write_templates_study(root / "study", {}, train=list(order), labeled=labeled)
 
 
 def _tables(*, pair: bool = True) -> dict[MultiHeadEntry, pd.DataFrame]:
@@ -1525,6 +1531,31 @@ def test_a_frame_trains_under_the_category_and_block_of_its_entry(
     shared_categories, shared_blocks = seen[1]
     assert shared_categories is not None
     assert shared_blocks is None
+
+
+def test_the_preflight_refuses_before_the_fit_keeps_a_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("torch")
+    files, tables = _tiled(
+        tmp_path, dict.fromkeys(MULTI_HEAD_ENTRIES, 20), spacing=50, padding=0
+    )
+    spans = {
+        entry: (int(table["frame"].min()), int(table["frame"].max()) + 1)
+        for entry, table in tables.items()
+    }
+    study = _study(tmp_path, labeled=spans)
+
+    def fit(attempt: int) -> MultiHeadClassifier:
+        return _fit(study, files, tables, run=f"run{attempt}", steps=20)
+
+    assert_preflight_precedes_the_runs(
+        monkeypatch,
+        fit,
+        n_frames=sum(stop - first for first, stop in spans.values()),
+        target_row_bytes=len(MULTI_HEAD_NAMES),
+        per_frame=np.dtype(np.intp).itemsize,
+    )
 
 
 def test_the_preflight_refuses_at_the_peak_the_fit_reaches(

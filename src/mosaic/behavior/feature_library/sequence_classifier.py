@@ -155,6 +155,7 @@ from .helpers import (
     ensure_columns,
     refuse_repeated_series_rows,
     entries_of_templates,
+    train_labeled_frames_of_templates,
     write_bundle,
 )
 from .registry import register_feature
@@ -167,7 +168,9 @@ from .sequence_heads import (
     network_reach,
 )
 from .sequence_series import (
+    FIT_MEMORY_ADVICE,
     collect_runs,
+    labeled_frames_preflight,
     predict_series,
     rebuild_network,
     reference_in,
@@ -809,6 +812,7 @@ class SequenceClassifier(FitReporting):
         self._blocks: FoldLookup | None = None
         self._cv_table: pd.DataFrame | None = None
         self._train_entries: list[tuple[str, str]] | None = None
+        self._labeled_frames: dict[tuple[str, str], tuple[int, int]] | None = None
         self._label_files: DependencyLookup = {}
         self._networks: dict[int, nn.Module] = {}
 
@@ -850,6 +854,9 @@ class SequenceClassifier(FitReporting):
                 )
                 raise ValueError(msg)
             self._train_entries = entries
+            self._labeled_frames = train_labeled_frames_of_templates(
+                artifact_paths["templates"]
+            )
             self.fitted_entries = tuple(sorted(entries))
             self._label_files = dependency_lookups.get("labels", {})
             if self.params.init_from is not None:
@@ -963,7 +970,7 @@ class SequenceClassifier(FitReporting):
             fit_peak_bytes(runs, len(columns)),
             self.name,
             f"standardizing {n_frames:,} training frames of {len(columns)} columns",
-            "Name fewer columns with `columns`, or narrow the scope.",
+            FIT_MEMORY_ADVICE,
         )
 
         plan: RunFolds[TrainingRun[np.intp]] | None = None
@@ -1158,6 +1165,11 @@ class SequenceClassifier(FitReporting):
             min_run=p.min_run,
             by_block=p.cv_folds is not None and p.cv_unit == "block",
             targets_of=targets_of,
+            preflight=labeled_frames_preflight(
+                self.name,
+                self._labeled_frames,
+                target_row_bytes=np.dtype(np.intp).itemsize,
+            ),
         )
         found = sorted({int(c) for run in runs for c in np.unique(run.y)})
         if len(found) < 2:

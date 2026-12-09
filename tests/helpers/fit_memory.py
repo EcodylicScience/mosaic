@@ -23,6 +23,7 @@ if TYPE_CHECKING:
 __all__ = [
     "Build",
     "assert_preflight_counts_the_estimate",
+    "assert_preflight_precedes_the_runs",
     "builds_before_training",
 ]
 
@@ -145,3 +146,73 @@ def assert_preflight_counts_the_estimate(
 
     offered[0] = int(real / 0.8 * 1.03) + 1
     _ = fit(2)
+
+
+def assert_preflight_precedes_the_runs(
+    monkeypatch: pytest.MonkeyPatch,
+    fit: Callable[[int], object],
+    *,
+    n_frames: int,
+    target_row_bytes: int,
+    per_frame: int = 0,
+) -> None:
+    """Assert that a fit refuses on its templates' labeled frames before it keeps a run.
+
+    *fit* runs on a templates run whose provenance records the labeled frames of
+    each train entry. The memory offered is chosen around ``planned_fit_bytes`` of
+    *n_frames*. Below it the fit must raise before it builds one ``TrainingRun``,
+    and above it, and above what the runs it keeps need, the fit runs.
+
+    Args:
+        monkeypatch: The test's.
+        fit: Fits a fresh classifier. Takes a number that makes its run directory
+            unique.
+        n_frames: The frames the provenance counts: its labeled frames summed over
+            the train entries.
+        target_row_bytes: The bytes of one frame's targets.
+        per_frame: Bytes per frame the fit keeps besides the matrix and the targets.
+    """
+    from mosaic.behavior.feature_library import sequence_series
+    from mosaic.behavior.feature_library.sequence_training import (
+        fit_peak_bytes,
+        planned_fit_bytes,
+    )
+
+    kept: list[TrainingRun[np.generic]] = []
+    build = sequence_series.TrainingRun
+
+    def counting(
+        entry: tuple[str, str],
+        x: npt.NDArray[np.float32],
+        y: npt.NDArray[np.generic],
+        first_frame: int | None,
+    ) -> TrainingRun[np.generic]:
+        run = build(entry, x, y, first_frame)
+        kept.append(run)
+        return run
+
+    monkeypatch.setattr(sequence_series, "TrainingRun", counting)
+    offered = [2**40]
+    monkeypatch.setattr(
+        "mosaic.behavior.feature_library.helpers.usable_memory_bytes",
+        lambda: (2**40, offered[0]),
+    )
+
+    _ = fit(0)
+    runs = list(kept)
+    n_columns = runs[0].x.shape[1]
+    planned = planned_fit_bytes(
+        n_frames, n_columns, target_row_bytes=target_row_bytes, per_frame=per_frame
+    )
+    held = sum(run.x.nbytes + run.y.nbytes for run in runs)
+    needed = max(planned, held + fit_peak_bytes(runs, n_columns, per_frame=per_frame))
+
+    for attempt, memory in enumerate((1, int(planned / 0.8 * 0.97)), start=1):
+        kept.clear()
+        offered[0] = memory
+        with pytest.raises(MemoryError, match=r"would take about"):
+            _ = fit(attempt)
+        assert not kept, "a run was kept before the check refused"
+
+    offered[0] = int(needed / 0.8 * 1.03) + 1
+    _ = fit(3)
