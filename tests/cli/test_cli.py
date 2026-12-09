@@ -693,6 +693,18 @@ def test_features_list_lists_partial_matches_and_names_the_words_nothing_has() -
     assert whole.stderr == ""
 
 
+def test_features_list_falls_back_to_partial_matches_among_features_only() -> None:
+    found = runner.invoke(
+        app, ["features", "list", "--query", "train pose model", "--json"]
+    )
+
+    assert found.exit_code == 0
+    names = [row["name"] for row in json.loads(found.stdout)]
+    assert names
+    assert "train-pose" not in names
+    assert found.stderr == ""
+
+
 def test_features_list_filters_by_track_space_and_shows_the_spaces() -> None:
     every = json.loads(runner.invoke(app, ["features", "list", "--json"]).stdout)
     world = json.loads(

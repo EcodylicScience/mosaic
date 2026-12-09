@@ -23,8 +23,8 @@ def list_command(
             "--query",
             help=(
                 "List only the features whose name, summary, keywords or category "
-                "contain every word, best match first. When none has every word, "
-                "list those that have some."
+                "contain every word, best match first. When no feature has every "
+                "word, list those that have some."
             ),
         ),
     ] = "",
@@ -49,7 +49,7 @@ def list_command(
     features that match, best match first: the name, then words of the name,
     then the summary, keywords or category. When no feature has every word, the
     list holds those that have some, the most words first, and a note on stderr
-    names the words no step type has. Under --json each row also lists its
+    names the words no feature has. Under --json each row also lists its
     keywords and names what the installation lacks to run the feature and any
     use its license forbids, and its track_spaces.
 
@@ -75,17 +75,15 @@ def list_command(
         raise typer.BadParameter(msg, param_hint="--track-space")
     with definitions_of(manifest):
         index = catalog_index()
-        missing = unmatched_words(index.entries, query)
+        features = [entry for entry in index.entries if entry.type == "feature"]
+        missing = unmatched_words(features, query)
         entries = [
             match.entry
-            for match in search_catalog(index.entries, query)
-            if match.entry.type == "feature"
-            and (
-                track_space is None or computes_in_track_space(match.entry, track_space)
-            )
+            for match in search_catalog(features, query)
+            if track_space is None or computes_in_track_space(match.entry, track_space)
         ]
     if missing:
-        log(f"No step type has the words: {', '.join(missing)}.")
+        log(f"No feature has the words: {', '.join(missing)}.")
     if as_json:
         emit_json([entry.model_dump(mode="json") for entry in entries])
         return

@@ -826,7 +826,7 @@ Without --query the list is sorted by slug. With --query it holds only the
 features that match, best match first: the name, then words of the name,
 then the summary, keywords or category. When no feature has every word, the
 list holds those that have some, the most words first, and a note on stderr
-names the words no step type has. Under --json each row also lists its
+names the words no feature has. Under --json each row also lists its
 keywords and names what the installation lacks to run the feature and any
 use its license forbids, and its track_spaces.
 
@@ -848,7 +848,7 @@ $ mosaic features list [OPTIONS]
 
 **Options**:
 
-* `--query <str>`: List only the features whose name, summary, keywords or category contain every word, best match first. When none has every word, list those that have some.
+* `--query <str>`: List only the features whose name, summary, keywords or category contain every word, best match first. When no feature has every word, list those that have some.
 * `--track-space <str>`: List only the features that compute in this track space (image_px, plane_cm or world_m).
 * `-m, --manifest <path>`: Path to the dataset manifest (dataset.yaml). Names the dataset whose feature definitions (def:<name>) are listed and resolved, which it opens read-only without importing any. Without it only the built-in features are known.
 * `--json`: Emit the list as a JSON array.

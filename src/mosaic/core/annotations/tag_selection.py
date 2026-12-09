@@ -15,7 +15,7 @@ request is a :class:`TagSelectionInvalid`.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping, Sequence, Set
 from typing import TYPE_CHECKING, ClassVar, Final
 
 from mosaic.core.annotations.sequence_tags import (
@@ -128,7 +128,7 @@ def tagged_scope(
             is one that no index of *ds* holds. The message names those entries
             and says to import the tags again.
     """
-    entries = _selected(ds, resolved, where, groups)
+    entries = _selected(resolved, where, groups, ds.recording_entries())
     return Scope(entries=entries)
 
 
@@ -151,12 +151,12 @@ def tagged_recordings(
             a sequence that the selection leaves out. The message names the
             recording and the values its sequences hold of each selected tag.
     """
-    selected = set(_selected(ds, resolved, where, None))
+    universe = ds.recording_entries()
+    selected = set(_selected(resolved, where, None, universe))
     keys = sorted({ds.recording_of(group, sequence) for group, sequence in selected})
     divided = [key for key in keys if ds.recording_kind(key.group) == "divided"]
     if not divided:
         return tuple(keys)
-    universe = ds.recording_entries()
     for key in divided:
         members = ds.recording_members(key, universe)
         if all(member in selected for member in members):
@@ -170,16 +170,18 @@ def tagged_recordings(
 
 
 def _selected(
-    ds: Dataset,
     resolved: ResolvedTagTable,
     where: Mapping[str, Sequence[TypedAttributeValue]],
     groups: Sequence[str] | None,
+    held: Set[Entry],
 ) -> list[Entry]:
     """The selected entries, sorted, of *groups* when they are given.
 
+    *held* is the entries the dataset holds, from ``recording_entries``.
+
     Raises:
         TagSelectionInvalid: The selection is refused, it selects no entry, or it
-            selects an entry that no index of *ds* holds.
+            selects an entry that is not in *held*.
     """
     try:
         typed = _typed(resolved.table, where)
@@ -198,7 +200,6 @@ def _selected(
         if groups is not None:
             msg += f", among the groups {list(groups)}"
         raise TagSelectionInvalid(msg, revision=resolved.revision, tags=where)
-    held = ds.recording_entries()
     dropped = [entry for entry in entries if entry not in held]
     if dropped:
         msg = (
