@@ -34,7 +34,15 @@ import math
 from collections.abc import Mapping
 from typing import Annotated, ClassVar, Final, Literal, Self
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+    model_validator,
+)
 
 from mosaic.core.filter_bounds import check_one_filter_per_boundary
 from mosaic.core.json_value import JsonValue
@@ -507,7 +515,7 @@ class CleanupSpec(GraphModel):
 
 
 class RetirementKeeper(GraphModel):
-    """A pipeline that stays when recipes are retired: its recipe and its scope.
+    """A pipeline that stays when recipes are retired: its recipe, scope and tag revision.
 
     The runs its plan expects are never removed, and the runs of the storages it
     names are judged against what it expects there. The recipe travels as a
@@ -517,10 +525,31 @@ class RetirementKeeper(GraphModel):
     Attributes:
         recipe: The recipe of the pipeline's current version.
         scope: The entries to plan it over. An unset one is all.
+        tag_revision: The revision of the tag table that its steps reading it
+            are planned against, as a submission records it. It names the key
+            ``dataset``. ``None`` plans against the latest indexed revision.
+            Left out of a dump when ``None``, so a retirement without one reads
+            in an older mosaic and keeps the run id it had.
     """
 
     recipe: Recipe
     scope: Scope = Field(default_factory=Scope)
+    tag_revision: LabelRevisionRef | None = None
+
+    @model_validator(mode="after")
+    def _tag_revision_names_the_dataset_table(self) -> Self:
+        if self.tag_revision is not None:
+            refuse_other_tag_key(self.tag_revision)
+        return self
+
+    @model_serializer(mode="wrap")
+    def _omit_an_unset_tag_revision(
+        self, handler: SerializerFunctionWrapHandler
+    ) -> dict[str, object]:
+        dumped: dict[str, object] = handler(self)
+        if self.tag_revision is None:
+            _ = dumped.pop("tag_revision", None)
+        return dumped
 
 
 class RetirementSpec(GraphModel):

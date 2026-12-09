@@ -81,7 +81,11 @@ def _plan(
     )
     scope = Scope() if chosen.scope is None else chosen.scope
     keepers = [
-        RetirementKeeper(recipe=recipe_argument(each, as_json=as_json), scope=scope)
+        RetirementKeeper(
+            recipe=recipe_argument(each, as_json=as_json),
+            scope=scope,
+            tag_revision=chosen.tag_revision,
+        )
         for each in keeper or ()
     ]
     policy = CleanupPolicy(keep_newest=keep_newest, min_age_hours=min_age_hours)

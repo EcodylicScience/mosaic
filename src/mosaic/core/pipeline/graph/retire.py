@@ -31,6 +31,7 @@ removable, recording each run in the attempt's run-log.
 from __future__ import annotations
 
 import datetime
+import json
 from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
@@ -152,7 +153,8 @@ def plan_retirement(
         retire: The digests of the saved recipes to retire, in any canonical
             form the dataset holds.
         keepers: The pipelines that stay, each with the recipe of its current
-            version and the scope to plan it over.
+            version, the scope to plan it over and the tag revision to plan it
+            against.
         policy: The age and recency rules.
         manager: The manager the plan acts for. It lifts the ``managed_dataset``
             hold when it equals the manifest's ``managed_by``; ``""`` lifts
@@ -227,6 +229,7 @@ def plan_retirement(
             policy=policy,
             retired=ordered,
             not_retired=not_retired,
+            keepers=keepers,
             plans=plans,
             cleanup=judged,
         ),
@@ -390,6 +393,7 @@ def _judge_retirement(
             ds,
             keeper.recipe,
             scope=keeper.scope,
+            tag_revision=keeper.tag_revision,
             inventory=inventory,
             catalog=catalog,
             refuse=False,
@@ -419,7 +423,8 @@ def retirement_fingerprint(
     policy: CleanupPolicy,
     retired: Iterable[str],
     not_retired: Iterable[NotRetiredRecipe],
-    plans: Iterable[Plan],
+    keepers: Sequence[RetirementKeeper],
+    plans: Sequence[Plan],
     cleanup: CleanupPlan,
 ) -> str:
     """Name what a retirement's plan found, for a confirm to compare against.
@@ -427,16 +432,19 @@ def retirement_fingerprint(
     The digest covers the dataset's ``uuid``, the policy, the retired digests, the
     digests not retired with their reasons, each keeper plan's
     :func:`~.serialize.plan_fingerprint` and the removable runs, each set sorted.
-    The instant of the plan, the sizes and the kept runs are left out, so a plan
-    made again differs only when the runs it may remove or a keeper's plan
-    differ.
+    A keeper's tag revision enters it, beside its plan's fingerprint, only when
+    there is one, so a retirement whose keepers name none fingerprints as it did
+    before keepers carried one. The instant of the plan, the sizes and the kept
+    runs are left out, so a plan made again differs only when the runs it may
+    remove, a keeper's plan or a keeper's tag revision differ.
 
     Args:
         dataset_uuid: The ``uuid`` of the dataset's manifest.
         policy: The age and recency rules.
         retired: The digests retired.
         not_retired: The digests not retired.
-        plans: The keepers' plans.
+        keepers: The pipelines that stay.
+        plans: The keepers' plans, in the order of *keepers*.
         cleanup: The judged runs.
 
     Returns:
@@ -450,12 +458,24 @@ def retirement_fingerprint(
         for digest, reason in sorted((each.digest, each.reason) for each in not_retired)
     ]
     retire: list[JsonValue] = [*sorted(retired)]
-    keepers: list[JsonValue] = [*sorted(plan_fingerprint(plan) for plan in plans)]
+    planned: list[JsonValue] = [*sorted(plan_fingerprint(plan) for plan in plans)]
     document: dict[str, JsonValue] = {
         "dataset": dataset_uuid,
         **cleanup_fingerprint_parts(policy, cleanup.removable),
         "retire": retire,
         "not_retired": refused,
-        "keepers": keepers,
+        "keepers": planned,
     }
+    revised: list[JsonValue] = [
+        *sorted(
+            (
+                [plan_fingerprint(plan), keeper.tag_revision.model_dump(mode="json")]
+                for keeper, plan in zip(keepers, plans, strict=True)
+                if keeper.tag_revision is not None
+            ),
+            key=json.dumps,
+        )
+    ]
+    if revised:
+        document["keeper_tags"] = revised
     return document_digest(document)

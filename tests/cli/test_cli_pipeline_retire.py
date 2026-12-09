@@ -17,7 +17,9 @@ from mosaic.core.pipeline import feature_run_removal, graph
 from mosaic.core.pipeline.error_kind import ClassifiedError
 from mosaic.core.pipeline.graph import (
     CleanupOutcome,
+    CleanupPolicy,
     CleanupStatusWire,
+    RetirementKeeper,
     RetirementPlan,
     RetirementPlanWire,
     RetirementSpec,
@@ -32,6 +34,8 @@ from tests.helpers import (
     managed_dataset,
     named_recipe,
     speed_recipe_stepping,
+    tag_table,
+    write_tags,
 )
 
 VARIANT = "convert-trex.0.2-1111111111"
@@ -201,6 +205,47 @@ def test_a_keeper_keeps_the_runs_its_plan_expects(
     assert len(plan.keepers) == 1
     assert report["removed_runs"] == 1
     assert old.exist(dataset) == (True, False)
+
+
+def test_a_keeper_is_planned_at_the_tag_revision_the_scope_was_chosen_at(
+    dataset: Dataset, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for other in ("b", "a"):
+        _ = write_tags(
+            dataset,
+            tag_table(
+                {("", "seq_a"): {"site": "a"}, ("", "seq_b"): {"site": other}},
+                {"site": "categorical"},
+            ),
+        )
+    old = OldRuns(dataset)
+    keeper = tmp_path / "keeper.recipe.json"
+    _ = keeper.write_text(
+        named_recipe(speed_recipe_stepping(1), "keeper").model_dump_json()
+    )
+    planned = graph.plan_retirement
+    seen: list[list[RetirementKeeper]] = []
+
+    def record(
+        ds: Dataset,
+        retire: list[str],
+        keepers: list[RetirementKeeper],
+        policy: CleanupPolicy,
+        manager: str,
+    ) -> RetirementPlan:
+        seen.append(keepers)
+        return planned(ds, retire, keepers, policy, manager)
+
+    monkeypatch.setattr(graph, "plan_retirement", record)
+    keeping = ["--retire", old.digest, "--keeper", f"@{keeper}", *LOOSE, "--json"]
+
+    _ = invoke_json(_retire(dataset, *keeping, "--tag", "site=a"))
+    _ = invoke_json(_retire(dataset, *keeping))
+
+    [[tagged], [untagged]] = seen
+    assert tagged.tag_revision is not None
+    assert tagged.tag_revision.revision == 2
+    assert untagged.tag_revision is None
 
 
 def test_a_keeper_is_planned_over_the_entries_named(
