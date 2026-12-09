@@ -33,7 +33,7 @@ from mosaic.core.params import (
     Params,
 )
 from mosaic.tracking import register_ops
-from tests.helpers import SOURCE_ROOT, params_models, source_tree
+from tests.helpers import SOURCE_ROOT, is_third_party_source, params_models, source_tree
 
 # The op registry fills on an explicit call, not on importing the package.
 register_ops()
@@ -140,10 +140,16 @@ def payload_functions_in(
 
 
 def shipped_payload_functions() -> list[PayloadFunction]:
-    """Return every payload function under ``src/mosaic``."""
+    """Return every payload function under ``src/mosaic``.
+
+    The walk skips the installed packages of an external environment's virtualenv,
+    which are not mosaic's source.
+    """
     models = models_by_name()
     found: list[PayloadFunction] = []
     for path in sorted(SOURCE_ROOT.rglob("*.py")):
+        if is_third_party_source(path, SOURCE_ROOT):
+            continue
         label = str(path.relative_to(SOURCE_ROOT))
         found.extend(payload_functions_in(source_tree(path), label, models))
     return found
