@@ -36,7 +36,7 @@ from typing import TYPE_CHECKING, Annotated, Final, Literal, override
 import numpy as np
 import numpy.typing as npt
 import pandas as pd
-from pydantic import Field, field_validator
+from pydantic import Field
 
 from mosaic.core.params import Declared
 from mosaic.core.track_converter import (
@@ -51,7 +51,6 @@ from mosaic.core.track_library.helpers import norm_hint
 from mosaic.core.track_library.keypoint_selection import (
     ALIASES_DESCRIPTION,
     Keypoints,
-    repeated,
     select_keypoints,
 )
 from mosaic.core.track_library.safe_load import (
@@ -137,16 +136,6 @@ class SleapSlpParams(TimedTrackConvertParams):
     ] = "refuse"
     rate_key: Annotated[str | None, Declared(_RATE_KEY_DESCRIPTION)] = None
     keep_empty_frames: KeepEmptyFrames = False
-
-    @field_validator("keypoints")
-    @classmethod
-    def _distinct_keypoints(cls, names: list[str] | None) -> list[str] | None:
-        if names is not None:
-            twice = repeated(names)
-            if twice:
-                msg = f"keypoints names {twice} more than once"
-                raise ValueError(msg)
-        return names
 
 
 _EMBEDDED_FRAMES: Final = re.compile(r"video[0-9]+/video")

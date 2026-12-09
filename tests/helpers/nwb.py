@@ -167,13 +167,16 @@ def _write(
         identifier=path.stem,
         session_start_time=datetime(2020, 1, 1, tzinfo=UTC),
     )
+    skeletons: dict[str, list[Skeleton]] = {}
     for pose in poses:
         module = _module(nwbfile, pose.module)
         skeleton = None
         if pose.nodes is not None:
             skeleton = Skeleton(name=f"{pose.name}_skeleton", nodes=list(pose.nodes))
-            module.add(Skeletons(skeletons=[skeleton]))
+            skeletons.setdefault(pose.module, []).append(skeleton)
         module.add(_pose_container(pose, skeleton))
+    for module_name, held in skeletons.items():
+        _module(nwbfile, module_name).add(Skeletons(skeletons=held))
     for position in positions:
         _module(nwbfile, position.module).add(_position_container(position))
     with NWBHDF5IO(path, "w") as io:

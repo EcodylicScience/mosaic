@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Annotated, Final
 
-from pydantic import Field
+from pydantic import AfterValidator, Field
 
 from mosaic.core.params import Declared
 
@@ -35,17 +35,29 @@ ALIASES_DESCRIPTION: Final = (
     "keypoints selects by name."
 )
 
-Keypoints = Annotated[
-    list[str] | None,
-    Field(min_length=1),
-    Declared(KEYPOINTS_DESCRIPTION, keypoint="name"),
-]
-"""The ``keypoints`` param: a non-empty list of names, or ``None`` for all."""
-
 
 def repeated(names: Sequence[str]) -> list[str]:
     """Return the names that occur more than once in *names*, sorted."""
     return sorted({name for name in names if names.count(name) > 1})
+
+
+def _distinct(names: list[str] | None) -> list[str] | None:
+    """Return *names*, refusing a name that the list holds more than once."""
+    if names is not None:
+        twice = repeated(names)
+        if twice:
+            msg = f"keypoints names {twice} more than once"
+            raise ValueError(msg)
+    return names
+
+
+Keypoints = Annotated[
+    list[str] | None,
+    Field(min_length=1),
+    AfterValidator(_distinct),
+    Declared(KEYPOINTS_DESCRIPTION, keypoint="name"),
+]
+"""The ``keypoints`` param: a non-empty list of distinct names, or ``None`` for all."""
 
 
 def select_keypoints(

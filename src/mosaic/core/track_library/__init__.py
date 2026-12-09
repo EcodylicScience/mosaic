@@ -34,6 +34,7 @@ from . import calms21
 from . import deeplabcut
 from . import idtracker
 from . import lmt
+from . import nwb
 from . import sdannce
 from . import sleap
 from . import sleap_slp
@@ -53,6 +54,7 @@ __all__ = [
     "deeplabcut",
     "idtracker",
     "lmt",
+    "nwb",
     "sdannce",
     "sleap",
     "sleap_slp",

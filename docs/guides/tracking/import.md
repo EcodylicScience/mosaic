@@ -83,7 +83,7 @@ starts.
 
 ## The formats mosaic reads
 
-Twenty-three converters are registered. `--src-format` names one, and the choice also
+Twenty-four converters are registered. `--src-format` names one, and the choice also
 fixes which schema the output carries.
 
 | `--src-format` | Reads | Emits |
@@ -93,6 +93,7 @@ fixes which schema the output carries.
 | `trex_npz_cm` | The same export where the factor is not recoverable, kept in centimeters | `mosaic_cm_v1` |
 | `sleap_analysis_h5` | SLEAP HDF5 from `sleap-convert --format analysis` | `mosaic_v1` |
 | `sleap_slp` | A [SLEAP labels file](#sleap-labels-files) (`.slp`) or package (`.pkg.slp`), read through `sleap-io` | `mosaic_v1` |
+| `nwb_pose` | The ndx-pose `PoseEstimation` containers of a Neurodata Without Borders file (`.nwb`), read through `pynwb` and `ndx-pose` (the `nwb` extra). Each container is one id, its name is the `track_name`, and `time` is the file's own timestamps. Pixels only | `mosaic_v1` |
 | `deeplabcut` | DeepLabCut `.csv` / `.h5`, single- and multi-animal — and Lightning Pose, which writes the same shape | `mosaic_v1` |
 | `ultralytics_tracks` | Ultralytics tracker predictions parquet | `mosaic_v1` |
 | `calms21_npy` | CalMS21 `.npy` arrays, when [you trust the files](#files-mosaic-will-not-unpickle) | `mosaic_v1` |

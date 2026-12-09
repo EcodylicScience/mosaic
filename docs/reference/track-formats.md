@@ -3,7 +3,7 @@
 
 # Track formats, schemas and label formats
 
-23 track converters read a tracker's output into one of
+24 track converters read a tracker's output into one of
 6 registered schemas, and 8 label
 converters read manual annotations and external predictions. A converter
 declares the schema it emits, in one place, and that declaration is what
@@ -22,6 +22,7 @@ by `mosaic convert-tracks`.
 | `idtracker_matlab_mat` | `0.1` | `mosaic_v1` | no | no | A MATLAB idTracker ``trajectories.mat`` -> a ``mosaic_v1`` table. |
 | `idtrackerai_csv` | `0.1` | `mosaic_v1` | no | no | An idtracker.ai ``trajectories.csv`` -> a ``mosaic_v1`` table. |
 | `lmt_sqlite` | `0.1` | `lmt_v1` | no | no | A Live Mouse Tracker database -> an ``lmt_v1`` table, in pixels. |
+| `nwb_pose` | `0.1` | `mosaic_v1` | no | no | NWB ndx-pose ``PoseEstimation`` -> a ``mosaic_v1`` table. |
 | `sdannce_mat` | `0.1` | `mosaic_world_v1` | no | no | An s-DANNCE ``.mat`` file -> a ``mosaic_world_v1`` table. |
 | `sleap_analysis_h5` | `0.3` | `mosaic_v1` | no | no | SLEAP analysis ``.h5`` -> a ``mosaic_v1`` table. |
 | `sleap_slp` | `0.1` | `mosaic_v1` | no | no | SLEAP labels ``.slp`` or package ``.pkg.slp`` -> a ``mosaic_v1`` table. |
@@ -94,6 +95,15 @@ by `mosaic convert-tracks`.
 | `keep_unidentified` | `boolean` | `false` |  | Keep the detections whose ANIMALID is NULL, under the negative ids -2, -3 and so on within each frame, in DETECTION.ID order. Off, they are dropped and counted. On, the ids no longer follow animals. |
 | `read_chunk_rows` | `integer` | `50000` | >= `1` | Detections fetched per read. A larger chunk reads faster and holds more of them as Python tuples beside the column arrays. It does not change the table. [rows] |
 | `rebuild_run_id` | `string` \| `None` | `null` |  | A rebuild-lmt-events run whose copy of each file is read instead of it; unset reads the raw file. |
+
+#### `nwb_pose`
+
+| Parameter | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- |
+| `strict_schema` | `boolean` | `false` |  | Raise when the converted table is missing a required column or prefix, instead of printing a validation report. |
+| `keypoints` | list of `string` \| `None` | `null` |  | The keypoints to write, by name and in this order, as the columns poseX0, poseY0, poseX1 and so on. A name that the file lacks is written as NaN. Unset writes every keypoint of the file in its order. Only a set list is recorded with the variant. |
+| `aliases` | `object` | _constructed_ |  | Renames a keypoint, from its name in the file to its name here, before keypoints selects by name. |
+| `keep_empty_frames` | `boolean` | `false` |  | Write a row for every frame and individual that the source records, with NaN positions, keypoints and scores where it has none. Unset keeps the converter's default. |
 
 #### `sdannce_mat`
 
