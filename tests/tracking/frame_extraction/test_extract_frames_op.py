@@ -87,6 +87,20 @@ def test_hash_exclude_does_not_change_run_id():
     assert hash_params(c.identity_dump()) != hash_params(a.identity_dump())
 
 
+def test_the_fields_that_name_a_run_are_identity_terms_and_throughput_knobs_are_not():
+    from mosaic.core.params import HashExclude, IdentityTerm
+
+    def marked(marker: type) -> set[str]:
+        return {
+            name
+            for name, info in ExtractFramesParams.model_fields.items()
+            if any(isinstance(entry, marker) for entry in info.metadata)
+        }
+
+    assert marked(IdentityTerm) == {"revision", "frames", "exclude", "exclude_spacing"}
+    assert marked(HashExclude) == {"parallel_workers", "parallel_mode"}
+
+
 # --- extract-frames op (mocked decode) -------------------------------------
 
 

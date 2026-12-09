@@ -115,7 +115,7 @@ def test_a_consumer_can_own_a_trackers_model_and_execution_knobs(kind: str) -> N
     which supply any other required field, such as predict-frames'
     ``frames_run_id``.
     """
-    from mosaic.core.params import HashExclude
+    from mosaic.core.params import HashExclude, IdentityTerm
 
     op = OPS[kind]
     reference = op.model_reference
@@ -123,7 +123,7 @@ def test_a_consumer_can_own_a_trackers_model_and_execution_knobs(kind: str) -> N
     owned = {reference.field} | {
         name
         for name, field in op.Params.model_fields.items()
-        if any(isinstance(meta, HashExclude) for meta in field.metadata)
+        if any(isinstance(meta, (HashExclude, IdentityTerm)) for meta in field.metadata)
     }
 
     exposed = narrowed_params(op.Params, owned)

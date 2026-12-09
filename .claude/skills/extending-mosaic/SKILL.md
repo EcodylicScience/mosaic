@@ -13,7 +13,8 @@ work in before you start. This skill lists what a change must also touch.
 
 1. **Params.** A Pydantic model (`core/params.py`). A field declares its prose with
    `Declared(...)` (`tests/meta/test_params_declaration.py`). `HASH_EXCLUDE` marks
-   throughput knobs only.
+   throughput knobs only. `IDENTITY_TERM` marks a field the op's payload function adds
+   to the run's name itself (`tests/meta/test_identity_terms.py`).
 2. **Version.** A field, default or output that changes meaning bumps the plugin's
    `version` (`AGENTS.md`, "Params are Pydantic").
 3. **Goldens.** An identity that moves fails `tests/core/pipeline/test_feature_run_id_golden.py`

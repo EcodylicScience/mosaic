@@ -80,6 +80,7 @@ from mosaic.core.params import (
     Declared,
     DeclaredModel,
     HashExclude,
+    IdentityTerm,
     KeypointKind,
     Params,
     own_declaration,
@@ -90,6 +91,7 @@ from mosaic.core.strict_model import StrictModel
 from mosaic.tracking import register_ops
 from tests.helpers import (
     is_third_party_source,
+    params_models,
     runs_in_an_external_environment,
     source_tree,
 )
@@ -124,44 +126,6 @@ fails on an entry whose module declares the model of a registered op or feature.
 register_ops()
 for module_name in UNREGISTERED_PARAMS_MODULES:
     _ = importlib.import_module(module_name)
-
-
-def params_models() -> dict[str, type[Params]]:
-    """Return every shipped ``Params`` subclass, keyed by qualified name.
-
-    Walks ``__subclasses__()`` transitively rather than reading the op and
-    feature registries, which hold 62 between them and reach neither the
-    converters nor the ``*_template`` modules.
-
-    Two kinds of subclass are skipped. A model declared by a test module is a
-    fixture rather than a shipped parameter model, so the walk keeps only
-    ``mosaic.*``. Pydantic mints a concrete class for each parametrization of a
-    generic model, named ``GlobalModelParams[KMeansModelArtifact]`` and carrying
-    the generic's own fields, so the walk descends through those and records
-    them under the generic's name instead.
-    """
-    models: dict[str, type[Params]] = {}
-    seen: set[type[Params]] = set()
-    pending: list[type[Params]] = list(Params.__subclasses__())
-    while pending:
-        model = pending.pop()
-        if model in seen:
-            continue
-        seen.add(model)
-        pending.extend(model.__subclasses__())
-        if not model.__module__.startswith("mosaic."):
-            continue
-        if "[" in model.__qualname__:
-            continue
-        held = models.get(model.__qualname__, model)
-        clash = (
-            f"{model.__module__}.{model.__qualname__} and "
-            f"{held.__module__}.{held.__qualname__} share one key; one of them "
-            f"would go unchecked"
-        )
-        assert held is model, clash
-        models[model.__qualname__] = model
-    return models
 
 
 PARAMS_MODELS = params_models()
@@ -433,43 +397,54 @@ def test_hash_exclude_agrees_between_metadata_and_schema(model_name: str) -> Non
     """The set ``identity_dump()`` strips is the set the schema publishes.
 
     ``identity_dump()`` reads ``FieldInfo.metadata`` and a client reads
-    ``x-mosaic-hash-exclude``. A marker whose hook stopped being called would
-    leave the two describing different fields, and only a client would notice.
+    ``x-mosaic-hash-exclude`` and ``x-mosaic-identity-term``. A marker whose hook
+    stopped being called would leave the two describing different fields, and
+    only a client would notice.
 
     A nested config field carries no marker at all, a stronger bar than
     agreement. The marker's hook fires wherever the ``Annotated`` sits, and
-    ``x-mosaic-hash-exclude`` does appear under ``$defs``, while
-    ``identity_dump()`` pops top-level names and never descends into a nested
-    model. The schema then states the field sits outside run identity while the
-    hash covers it. A throughput knob belongs on the ``Params`` model, where the
-    strip reaches it.
+    the key does appear under ``$defs``, while ``identity_dump()`` pops
+    top-level names and never descends into a nested model. The schema then
+    states the field sits outside run identity while the hash covers it. A
+    throughput knob or an identity term belongs on the ``Params`` model, where
+    the strip reaches it. No field carries both markers, since one says the run's
+    name ignores the field and the other says it follows it.
     """
     model = DECLARED_MODELS[model_name]
-    from_metadata = {
-        field
-        for field in model.model_fields
-        if any(isinstance(m, HashExclude) for m in metadata_of(model, field))
-    }
-    from_schema = {
-        field
-        for field, spec in field_schemas(model).items()
-        if spec.get("x-mosaic-hash-exclude") is True
-    }
-    disagreement = (
-        f"{model_name} marks {sorted(from_metadata)} in metadata but publishes "
-        f"{sorted(from_schema)} in the schema."
-    )
-    assert from_metadata == from_schema, disagreement
+    properties = field_schemas(model)
+    marked: dict[str, set[str]] = {}
+    for marker, key in (
+        (HashExclude, "x-mosaic-hash-exclude"),
+        (IdentityTerm, "x-mosaic-identity-term"),
+    ):
+        from_metadata = {
+            field
+            for field in model.model_fields
+            if any(isinstance(m, marker) for m in metadata_of(model, field))
+        }
+        from_schema = {
+            field for field, spec in properties.items() if spec.get(key) is True
+        }
+        disagreement = (
+            f"{model_name} marks {sorted(from_metadata)} {marker.__name__} in "
+            f"metadata but publishes {sorted(from_schema)} as {key} in the schema."
+        )
+        assert from_metadata == from_schema, disagreement
+        marked[key] = from_metadata
+
+    both = marked["x-mosaic-hash-exclude"] & marked["x-mosaic-identity-term"]
+    assert not both, f"{model_name} marks {sorted(both)} with both markers."
 
     if issubclass(model, Params):
         return
+    outside = marked["x-mosaic-hash-exclude"] | marked["x-mosaic-identity-term"]
     nested = (
-        f"{model_name} is not a Params model and marks {sorted(from_metadata)} "
-        f"HASH_EXCLUDE. identity_dump() strips top-level names only. The hash "
-        f"still covers those fields while the schema says otherwise. Move the "
-        f"knob onto the Params model."
+        f"{model_name} is not a Params model and marks {sorted(outside)} "
+        f"HASH_EXCLUDE or IDENTITY_TERM. identity_dump() strips top-level names "
+        f"only. The hash still covers those fields while the schema says "
+        f"otherwise. Move the field onto the Params model."
     )
-    assert not from_metadata, nested
+    assert not outside, nested
 
 
 def test_a_placeholder_declares_the_field_and_leaves_the_prose_empty() -> None:

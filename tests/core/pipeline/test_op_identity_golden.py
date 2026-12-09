@@ -182,7 +182,7 @@ def _media_op_params(kind: str, /, **values: object) -> MediaInputParams:
 MEDIA_VARIANT = "preprocess.0.1-aaaaaaaaaa"
 """The media variant that every ``*-media`` case reads.
 
-``media`` is ``HASH_EXCLUDE``, and an ``OpCase`` digest over ``identity_dump()``
+``media`` is ``IDENTITY_TERM``, and an ``OpCase`` digest over ``identity_dump()``
 omits it. Each consumer folds it in where it mints, and the function cases below
 call those minters.
 """

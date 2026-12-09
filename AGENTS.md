@@ -96,8 +96,10 @@ every registered step (`tests/core/media/preprocess/test_media_steps.py`).
 - **Feature output goes through `run_feature()`** (`core/pipeline/run.py`), which owns
   the index, the `run_id` and the layout.
 - **Params are Pydantic** (`core/params.py`). Add a param as a typed field with a
-  default. `HASH_EXCLUDE` marks throughput knobs only. A field that changes meaning
-  bumps the feature's `version` (`tests/core/test_params.py`). Do not pass a raw
+  default. `HASH_EXCLUDE` marks throughput knobs only. A field that names the run
+  through a term its payload function adds, such as one that enters only when set,
+  is `IDENTITY_TERM` (`tests/meta/test_identity_terms.py`). A field that changes
+  meaning bumps the feature's `version` (`tests/core/test_params.py`). Do not pass a raw
   `dict[str, Any]` across a feature boundary. Use a Pydantic model or a dataclass.
 - **Determinism.** The same params and inputs give the same `run_id` and outputs. Seed
   every random state and keep results independent of filesystem order.

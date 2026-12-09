@@ -18,7 +18,7 @@ from typing import Annotated, ClassVar, Self
 
 from pydantic import model_validator
 
-from mosaic.core.params import HASH_EXCLUDE, Declared, Params, has_fields
+from mosaic.core.params import IDENTITY_TERM, Declared, Params, has_fields
 from mosaic.core.narrowing import is_str_mapping
 from mosaic.core.pipeline.op_identity import parse_op_run_id
 from mosaic.core.pipeline.preprocess_layout import PREPROCESS_KIND
@@ -37,7 +37,7 @@ _MEDIA_DESCRIPTION = (
 class MediaInputParams(Params):
     """Declare ``media`` for every op that reads an entry's media, as a mixin.
 
-    ``media`` is ``HASH_EXCLUDE``, and ``identity_dump()`` omits it. Each consumer
+    ``media`` is ``IDENTITY_TERM``, and ``identity_dump()`` omits it. Each consumer
     adds :func:`media_identity_terms` to the payload that it mints from. The term
     is absent when ``media`` is empty. Every identifier minted before the field
     existed is unchanged.
@@ -46,7 +46,7 @@ class MediaInputParams(Params):
     op kind that a refusal names.
     """
 
-    media: Annotated[str, HASH_EXCLUDE, Declared(_MEDIA_DESCRIPTION)] = ""
+    media: Annotated[str, IDENTITY_TERM, Declared(_MEDIA_DESCRIPTION)] = ""
 
     window_fields: ClassVar[tuple[str, ...]] = ()
     """The fields that select the frames that the op reads."""

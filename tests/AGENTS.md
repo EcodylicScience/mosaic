@@ -94,8 +94,11 @@ CONTRIBUTING.md gives the conditions of `test_suite_layout.py` and
   `core.region_geometry`, `core/expressions.py` importing anything outside the
   standard library at module scope, or `import mosaic.core.expressions` loading
   numpy.
+- `test_identity_terms.py`: a payload function reading a `HASH_EXCLUDE` field, an
+  `IDENTITY_TERM` field that no payload function reads.
 - `test_params_declaration.py`: a parameter field without a description
-  declaration, a declared fact missing from the schema, or a ratchet that grew.
+  declaration, a declared fact or a `HASH_EXCLUDE` or `IDENTITY_TERM` marker missing
+  from the schema, or a ratchet that grew.
 - `test_unwired_fields.py`: a field declared `unwired=` that is now wired.
 - `test_progress_reporting.py`: a job that declares a progress total and reports none.
 - `test_docs_assets.py`: the two hero diagrams differing in words, geometry or

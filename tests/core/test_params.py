@@ -18,6 +18,7 @@ from mosaic.behavior.feature_library.classifier_common import ThresholdsArtifact
 from mosaic.behavior.feature_library.types import InterpolationConfig, SamplingConfig
 from mosaic.core.params import (
     HASH_EXCLUDE,
+    IDENTITY_TERM,
     NestedParams,
     Params,
     declared_field_names,
@@ -220,6 +221,31 @@ def test_real_field_still_changes_run_id() -> None:
     assert run_id_digest(_ThroughputParams(real_field=1)) != run_id_digest(
         _ThroughputParams(real_field=2)
     )
+
+
+# --- IDENTITY_TERM: a field the op's payload function adds back ---
+
+
+class _TermParams(Params):
+    """Params with an identity term and a throughput knob beside a real field."""
+
+    real_field: int = 1
+    term: Annotated[int, IDENTITY_TERM] = 0
+    knob: Annotated[int, HASH_EXCLUDE] = 1
+
+
+def test_identity_dump_drops_an_identity_term_and_model_dump_keeps_it() -> None:
+    params = _TermParams(term=3)
+    assert params.identity_dump() == {"real_field": 1}
+    assert params.model_dump()["term"] == 3
+
+
+def test_an_identity_term_publishes_its_own_schema_key() -> None:
+    properties = _TermParams.model_json_schema()["properties"]
+    assert properties["term"]["x-mosaic-identity-term"] is True
+    assert "x-mosaic-hash-exclude" not in properties["term"]
+    assert properties["knob"]["x-mosaic-hash-exclude"] is True
+    assert "x-mosaic-identity-term" not in properties["knob"]
 
 
 # --- drop_at_default ---

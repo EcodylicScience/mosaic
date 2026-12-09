@@ -26,6 +26,7 @@ from mosaic.core.pipeline.ops import Op, OpIdentity, register_op
 from mosaic.core.pipeline.types import JsonValue
 from mosaic.core.params import (
     HASH_EXCLUDE,
+    IDENTITY_TERM,
     Declared,
     Params,
     has_fields,
@@ -129,11 +130,11 @@ class TrainLitposeParams(Params):
     """Parameters for the ``train-litpose`` op."""
 
     project: Annotated[str, Declared(_PROJECT_DESCRIPTION)]
-    # A location, excluded from the hash. The file's content digest enters
+    # A location, left out of identity_dump(). The file's content digest enters
     # the payload instead, distinguishing two configs at one path and
     # unifying one config reachable at two paths. See the extra argument of
     # train_run_id.
-    base_config: Annotated[str, HASH_EXCLUDE, Declared(_BASE_CONFIG_DESCRIPTION)] = ""
+    base_config: Annotated[str, IDENTITY_TERM, Declared(_BASE_CONFIG_DESCRIPTION)] = ""
     base_model: Annotated[str, Declared(BASE_MODEL_DESCRIPTION)] = ""
     model_type: Annotated[LitposeModelType, Declared(_MODEL_TYPE_DESCRIPTION)] = (
         "heatmap"

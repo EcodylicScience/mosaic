@@ -169,6 +169,8 @@ What lives where:
 - ``pyproject_requirements``: the requirements a ``pyproject.toml`` declares,
   the distributions they name, and what an extra installs through its
   self-references.
+- ``params_models`` -- every shipped ``Params`` model, found by walking the subclasses
+  of ``Params`` once their modules are imported.
 - ``paths`` -- the repository, the source package, the ``tests`` directory and
   the golden-file directory, which a test names from here rather than from its
   own location. It also names the programs of the external tools, relative to
@@ -595,6 +597,7 @@ from tests.helpers.ops import (
     narrowed_params,
     rule_reaching_op_params,
 )
+from tests.helpers.params_models import params_models
 from tests.helpers.paths import (
     GOLDEN_DIR,
     KPMS_PROTOCOL,
@@ -1374,6 +1377,7 @@ __all__ = [
     "modules_loaded_by",
     "named_recipe",
     "narrowed_params",
+    "params_models",
     "nameless_store_dataset",
     "names_called_by",
     "package_of",

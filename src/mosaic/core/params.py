@@ -183,6 +183,37 @@ class HashExclude:
 HASH_EXCLUDE = HashExclude()
 
 
+class IdentityTerm:
+    """Marker for ``Annotated[T, IDENTITY_TERM]`` Params fields that name a run
+    through a term the op's payload function adds.
+
+    ``identity_dump()`` omits the field, as it omits a ``HASH_EXCLUDE`` one, and
+    the op's payload function adds the field's term back where the run is
+    named. The marker is for a field whose term follows a rule of its own, such
+    as entering only when set, so that every identifier minted before the field
+    existed is unchanged. A field that leaves the run's name alone is
+    ``HASH_EXCLUDE``, which marks throughput settings only.
+    ``tests/meta/test_identity_terms.py`` fails on a payload function that reads
+    a ``HASH_EXCLUDE`` field and on an ``IDENTITY_TERM`` field that none reads.
+    """
+
+    __slots__ = ()
+
+    def __get_pydantic_json_schema__(
+        self, source: CoreSchema, handler: GetJsonSchemaHandler
+    ) -> JsonSchemaValue:
+        """Add ``x-mosaic-identity-term`` to the field's schema.
+
+        The hook lives on the marker for the reason :class:`HashExclude` gives.
+        """
+        schema = handler(source)
+        schema["x-mosaic-identity-term"] = True
+        return schema
+
+
+IDENTITY_TERM = IdentityTerm()
+
+
 def declared_field_names(model: type[BaseModel]) -> frozenset[str]:
     """Return every field name that *model* or a pydantic base of it declares.
 
@@ -454,19 +485,21 @@ class Params(DeclaredModel):
     """
 
     def identity_dump(self) -> dict[str, object]:
-        """model_dump() minus HASH_EXCLUDE-marked fields -- the run_id hash
-        input.
+        """model_dump() minus HASH_EXCLUDE- and IDENTITY_TERM-marked fields --
+        the run_id hash input.
 
         Fields tagged ``Annotated[T, HASH_EXCLUDE]`` are throughput-only knobs
         that don't affect output, so they're stripped here to keep them out of
-        run identity. Top-level fields only (throughput knobs are top-level).
+        run identity. Fields tagged ``Annotated[T, IDENTITY_TERM]`` are
+        stripped as well, and the op's payload function adds each one's term.
+        Top-level fields only (throughput knobs are top-level).
         A top-level field whose value is a :class:`NestedParams` dumps as that
         value's own ``identity_dump()``, one level deep. Every other nested
         model dumps whole.
         """
         dumped = self.model_dump()
         for name, info in type(self).model_fields.items():
-            if any(isinstance(m, HashExclude) for m in info.metadata):
+            if any(isinstance(m, (HashExclude, IdentityTerm)) for m in info.metadata):
                 dumped.pop(name, None)
                 continue
             value: object = getattr(self, name, None)

@@ -40,6 +40,7 @@ from mosaic.core.pipeline.ops import Op, OpIdentity, register_op, run_op
 from mosaic.core.pipeline.run import AllEntriesFailed
 from mosaic.core.params import (
     HASH_EXCLUDE,
+    IDENTITY_TERM,
     Declared,
     Params,
 )
@@ -295,7 +296,7 @@ class ExtractFramesParams(Params):
     and adds per-sequence subdirectories under it.
 
     ``revision``, ``frames``, ``exclude`` and ``exclude_spacing`` are
-    ``HASH_EXCLUDE`` and still name the run. Each enters the payload only when
+    ``IDENTITY_TERM`` and name the run. Each enters the payload only when
     set, and ``exclude_spacing`` only beside an ``exclude``
     (:func:`frames_identity_payload`). Every identifier already on disk is
     therefore reproduced. What a run covers and whether it recomputes are
@@ -315,18 +316,18 @@ class ExtractFramesParams(Params):
     frames: Annotated[
         tuple[EntryFrames, ...] | None,
         Field(validate_default=True),
-        HASH_EXCLUDE,
+        IDENTITY_TERM,
         Declared(_FRAMES_DESCRIPTION),
     ] = None
     exclude: Annotated[
         tuple[EntryFrames, ...] | None,
-        HASH_EXCLUDE,
+        IDENTITY_TERM,
         Declared(_EXCLUDE_DESCRIPTION),
     ] = None
     exclude_spacing: Annotated[
         int,
         Field(ge=0),
-        HASH_EXCLUDE,
+        IDENTITY_TERM,
         Declared(_EXCLUDE_SPACING_DESCRIPTION, unit="frames"),
     ] = 0
     start_frame: Annotated[int | None, Declared(_START_FRAME_DESCRIPTION)] = None
@@ -346,7 +347,7 @@ class ExtractFramesParams(Params):
     kmeans_batch_size: Annotated[int, Declared(_KMEANS_BATCH_SIZE_DESCRIPTION)] = 1024
     kmeans_max_iter: Annotated[int, Declared(_KMEANS_MAX_ITER_DESCRIPTION)] = 100
     kmeans_n_init: Annotated[str | int, Declared(_KMEANS_N_INIT_DESCRIPTION)] = "auto"
-    revision: Annotated[int, HASH_EXCLUDE, Declared(_REVISION_DESCRIPTION)] = 0
+    revision: Annotated[int, IDENTITY_TERM, Declared(_REVISION_DESCRIPTION)] = 0
     parallel_workers: Annotated[
         int | str | None, HASH_EXCLUDE, Declared(_PARALLEL_WORKERS_DESCRIPTION)
     ] = "auto"
@@ -994,7 +995,7 @@ def _entry_frames_payload(items: tuple[EntryFrames, ...]) -> list[list[object]]:
 def frames_identity_payload(params: ExtractFramesParams) -> dict[str, object]:
     """What an extraction identifier is hashed from, and what ``run_params.json`` holds.
 
-    ``identity_dump()``, plus the four ``HASH_EXCLUDE`` terms that name a run
+    ``identity_dump()``, plus the four ``IDENTITY_TERM`` terms that name a run
     when they are set: ``_revision`` when non-zero, ``_frames`` under ``list``,
     and ``_exclude`` with ``_exclude_spacing`` when ``exclude`` is set. Each is
     added only when set, the omit-when-absent rule ``compute_run_id`` applies to
@@ -1042,7 +1043,7 @@ def frames_run_id(method: ExtractionMethod, params: ExtractFramesParams) -> str:
     **``revision``, ``frames``, ``exclude`` and ``exclude_spacing`` are the
     four terms that may enter, and only when set**
     (:func:`frames_identity_payload`), ``exclude_spacing`` only beside an
-    ``exclude``. All four are ``HASH_EXCLUDE``, so ``identity_dump()`` never
+    ``exclude``. All four are ``IDENTITY_TERM``, so ``identity_dump()`` never
     carries them, and each is added only when set. So revision 0 of either
     sampling method without an exclude reproduces every identifier on every
     dataset in existence, byte for byte, and the golden corpus proves it rather

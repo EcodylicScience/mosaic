@@ -508,7 +508,11 @@ importing `mosaic.tracking` registers neither.
 
 ## Parameter models
 
-- `Params.identity_dump` drops `HASH_EXCLUDE` fields at the top level only, and a knob
+- `Params.identity_dump` drops `HASH_EXCLUDE` and `IDENTITY_TERM` fields at the top
+  level only. `HASH_EXCLUDE` marks a setting that leaves the run's name alone.
+  `IDENTITY_TERM` marks a field whose term the op's payload function adds back, as
+  `frames_identity_payload` and `media_identity_terms` do. A payload function never
+  reads a `HASH_EXCLUDE` field (`tests/meta/test_identity_terms.py`). A knob
   inside a nested config model is hashed. A top-level `NestedParams` value, such as a
   labels source, dumps through its own `identity_dump()`, one level deep. A field added
   to one leaves its unset value out of that dump, or every run id reading it moves.
