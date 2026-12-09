@@ -57,6 +57,7 @@ from .aggregate_common import (
     BIN_SUFFIX,
     SUBSET,
     AggregateParams,
+    blank_rows,
     reduce_column,
     split_keys,
 )
@@ -77,7 +78,8 @@ class IndividualAggregate:
       - arena: when the input has it
       - <subgroup_col>: when set
       - subset: the subset's name, when ``subsets`` is set; a subset that keeps
-        no row of an individual has no row for it
+        no row of the entry has a blank row for each individual, and one that
+        keeps rows of other individuals but none of this one has no row for it
       - <column>_bin: the 0-based bin of each ``value_bins`` column, a nullable
         integer; ``dense`` writes every bin of each individual
       - bin_start, bin_end: the bin in seconds, when ``bin_s`` is set
@@ -91,6 +93,13 @@ class IndividualAggregate:
 
     Notes
     -----
+    An entry whose ``filter_expr`` keeps no row still writes a row for each
+    individual, with 0 for ``sum``, ``count`` and ``duration`` and NaN for every
+    other aggregation, so that every entry of a run has the same columns.
+    ``share`` is NaN in each column of ``categories``, and writes none when that
+    is unset. With ``bin_s`` the individual has that row for each bin that a row
+    of it starts in before the filter.
+
     Pair input is reduced over every perspective row grouped by ``id1``. Each
     ordered pair row is one focal's view of the pair, so a directional column
     such as ``A_speed`` belongs to its focal, and ``perspective == 0`` would
@@ -105,7 +114,8 @@ class IndividualAggregate:
     category = "summary"
     name = "individual-aggregate"
     # 0.3: the duration and share aggregations write seconds and time fractions.
-    version = "0.3"
+    # 0.4: an entry whose filter keeps no row writes a row of zero counts and NaN.
+    version = "0.4"
     parallelizable = True
     scope_dependent = False
     relates: RelatesLevel = "none"
@@ -190,11 +200,9 @@ class IndividualAggregate:
         # The filter reads the input's own names, so pair input keeps id1 until
         # the rows are reduced.
         focal = C.id_col if C.id_col in df.columns else _FOCAL_ID
-        result = reduce_column(
-            df,
-            self.params,
-            keys=[C.group_col, C.seq_col, focal, *split_keys(df, self.params)],
-            who=self.name,
-            pairs="each_perspective",
+        keys = [C.group_col, C.seq_col, focal, *split_keys(df, self.params)]
+        reduced = reduce_column(
+            df, self.params, keys=keys, who=self.name, pairs="each_perspective"
         )
+        result = blank_rows(df, self.params, keys, reduced)
         return result.rename(columns={focal: C.id_col})

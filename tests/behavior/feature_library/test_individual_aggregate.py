@@ -15,6 +15,7 @@ from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline.column_contract import Column
 from mosaic.core.pipeline.graph import Recipe, plan_pipeline
 from mosaic.core.pipeline.run import OverlapUnsupported, run_feature
+from mosaic.core.pipeline.run_matrix import load_run_matrix
 from mosaic.core.pipeline.writers import write_parquet_atomic
 from mosaic.core.helpers import make_entry_key
 from tests.helpers import (
@@ -207,6 +208,76 @@ def test_the_params_have_no_pairs_field() -> None:
     assert "pairs" not in IndividualAggregate.Params.model_fields
     with pytest.raises(ValueError, match="pairs"):
         _ = IndividualAggregate(params={"columns": ["value"], "pairs": "once"})
+
+
+def test_a_filter_that_keeps_no_row_writes_a_blank_row_for_each_individual() -> None:
+    params: dict[str, object] = {
+        "columns": ["value"],
+        "aggs": ["count", "sum", "mean", "max"],
+    }
+
+    kept = _apply(params, _individual_table())
+    blank = _apply({**params, "filter_expr": "id > 100"}, _individual_table())
+
+    assert list(blank.columns) == list(kept.columns)
+    assert blank["id"].tolist() == [0, 1, 2]
+    assert blank["value_count"].tolist() == [0, 0, 0]
+    assert blank["value_sum"].tolist() == [0.0, 0.0, 0.0]
+    assert blank["value_mean"].isna().all()
+    assert blank["value_max"].isna().all()
+
+
+def test_a_blank_row_of_pair_input_is_keyed_by_the_focal_id() -> None:
+    params: dict[str, object] = {"columns": ["A_speed"], "aggs": ["count", "mean"]}
+
+    kept = _apply(params, _pair_table())
+    blank = _apply({**params, "filter_expr": "id1 > 100"}, _pair_table())
+
+    assert list(blank.columns) == list(kept.columns)
+    assert blank["id"].tolist() == [0, 1, 2]
+    assert blank["A_speed_count"].tolist() == [0, 0, 0]
+    assert blank["A_speed_mean"].isna().all()
+
+
+def test_a_blank_row_has_the_kept_label_and_each_subgroup_value() -> None:
+    table = _timed_individuals().assign(strain="w")
+    params = _kept(aggs=["count", "mean"], subgroup_col="tag")
+
+    kept = _apply(params, table)
+    blank = _apply({**params, "filter_expr": "id > 100"}, table)
+
+    assert list(blank.columns) == list(kept.columns)
+    assert blank[["id", "tag"]].values.tolist() == [
+        [0, "a"],
+        [0, "b"],
+        [1, "a"],
+        [1, "b"],
+    ]
+    assert blank["strain"].tolist() == ["w"] * 4
+    assert blank["value_count"].tolist() == [0] * 4
+
+
+def test_an_entry_the_filter_empties_loads_beside_one_it_keeps(tmp_path: Path) -> None:
+    dataset = make_dataset(tmp_path / "filtered")
+    add_track_sequences(dataset, ("", "seq_a"), ("", "seq_b"), n_rows=10, n_ids=2)
+    aggregate = IndividualAggregate(
+        params={
+            "columns": ["X"],
+            "aggs": ["count", "mean"],
+            "filter_expr": "sequence == 'seq_a'",
+        }
+    )
+
+    result = dataset.run_feature(aggregate)
+    matrix = load_run_matrix(dataset, result)
+
+    assert list(matrix.columns) == ["X_count", "X_mean"]
+    sequences = matrix.index["sequence"].to_numpy()
+    assert len(matrix.values) == 4
+    assert (matrix.values[sequences == "seq_a", 0] == 10).all()
+    assert (matrix.values[sequences == "seq_b", 0] == 0).all()
+    assert np.isfinite(matrix.values[sequences == "seq_a", 1]).all()
+    assert np.isnan(matrix.values[sequences == "seq_b", 1]).all()
 
 
 def test_empty_input_gives_no_output() -> None:
@@ -499,13 +570,14 @@ def test_a_kept_label_is_written_beside_a_duration() -> None:
     assert out["value_duration"].tolist() == pytest.approx([2.3, 2.2])
 
 
-def test_a_filter_that_keeps_nothing_gives_an_empty_table_for_duration() -> None:
+def test_a_filter_that_keeps_nothing_gives_zero_seconds_for_duration() -> None:
     out = _apply(
         {"columns": ["value"], "aggs": ["duration"], "filter_expr": "id > 100"},
         _timed_individuals(),
     )
 
-    assert out.empty
+    assert out["id"].tolist() == [0, 1]
+    assert out["value_duration"].tolist() == [0.0, 0.0]
 
 
 def test_a_mean_alone_reads_no_time() -> None:
@@ -809,13 +881,14 @@ def test_share_reads_every_focal_row_of_a_pair_table() -> None:
     assert out["region_share_near"].tolist() == pytest.approx([0.0, 0.5, 0.5])
 
 
-def test_a_filter_that_keeps_nothing_gives_an_empty_table_for_share() -> None:
+def test_a_filter_that_keeps_nothing_gives_a_nan_share_for_each_category() -> None:
     out = _share(
         {"columns": ["roi"], "categories": ["a"], "filter_expr": "id > 100"},
         _individuals(id0=["a", "b"]),
     )
 
-    assert out.empty
+    assert out["id"].tolist() == [0]
+    assert out["roi_share_a"].isna().all()
 
 
 def test_share_over_input_without_time_names_the_column_and_what_to_do() -> None:
@@ -1175,13 +1248,36 @@ def test_a_subset_that_keeps_no_row_of_an_individual_has_no_row_for_it() -> None
         {
             "columns": ["value"],
             "aggs": ["sum"],
+            "subsets": {"one": "value > 4", "two": "value < 2"},
+        },
+        _individual_table(),
+    )
+
+    assert out[["id", "subset"]].values.tolist() == [[0, "two"], [1, "one"], [2, "one"]]
+    np.testing.assert_array_equal(out["value_sum"], [1.0, 6.0, 8.0])
+
+
+def test_a_subset_that_keeps_no_row_of_the_entry_has_a_blank_row_for_each_individual() -> (
+    None
+):
+    out = _apply(
+        {
+            "columns": ["value"],
+            "aggs": ["sum", "mean"],
             "subsets": {"one": "value > 4", "none": "value > 100"},
         },
         _individual_table(),
     )
 
-    assert out[["id", "subset"]].values.tolist() == [[1, "one"], [2, "one"]]
-    np.testing.assert_array_equal(out["value_sum"], [6.0, 8.0])
+    assert out[["id", "subset"]].values.tolist() == [
+        [0, "none"],
+        [1, "none"],
+        [1, "one"],
+        [2, "none"],
+        [2, "one"],
+    ]
+    assert out["value_sum"].tolist() == [0.0, 0.0, 6.0, 0.0, 8.0]
+    assert out["value_mean"].isna().tolist() == [True, True, False, True, False]
 
 
 def test_duration_reads_the_seconds_before_the_filter_and_the_subsets() -> None:

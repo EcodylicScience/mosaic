@@ -41,7 +41,7 @@ for a group with none. Like ``median`` it reads every row under any ``pairs`` ru
 ``subsets`` names filters that each reduce the rows they keep, after ``filter_expr``,
 and ``subset`` joins the reduction keys after the caller's keys (:data:`SUBSET`). A
 subset that keeps no row has no row in :func:`reduce_column`, and :func:`blank_rows`
-writes the blank row that ``sequence-aggregate`` gives it.
+writes the blank row that the three aggregates give it.
 
 ``value_bins`` assigns each row to a bin of each binned column's :class:`ValueBins`
 edges, drops the rows outside any bin, and adds the key ``<column>_bin`` for each
@@ -256,9 +256,9 @@ _BIN_S_DESCRIPTION = (
     "edge's index, or a billionth of a bin if that is more. The output "
     "gains bin_start and bin_end, in seconds, after the keys, and has one "
     "row per reduced group and bin. A bin that no row starts in is not "
-    "written, and the blank row that sequence-aggregate writes for a group "
-    "that the filters leave no row is written in each bin that a row of the "
-    "group starts in before them. duration and share weigh a row by the seconds of the interval "
+    "written, and the blank row that sequence-aggregate and individual-aggregate "
+    "write for a group that the filters leave no row is written in each bin "
+    "that a row of the group starts in before them. duration and share weigh a row by the seconds of the interval "
     "from its time to the next frame of its individual: a row that crosses "
     "a bin edge gives each bin the seconds it overlaps, and seconds that "
     "fall in a bin where the group has no row starting are dropped. The "
@@ -325,9 +325,8 @@ _SUBSETS_DESCRIPTION = (
     "both. A name is made of letters, digits, underscores and hyphens, and the "
     "order of the mapping does not matter. duration and share weigh a row by "
     "the seconds computed before filter_expr and the subsets. A subset that "
-    "keeps no row of an entry is written as a blank row by sequence-aggregate, "
-    "so that every entry has a row for each subset, and has no row in "
-    "frame-aggregate and individual-aggregate. subset may not be a kept or "
+    "keeps no row of an entry is written as a blank row for each group, "
+    "so that every entry has a row for each subset. subset may not be a kept or "
     "subgroup column, and an input with a subset column is refused. Unset, the "
     "rows are not split."
 )
@@ -360,7 +359,7 @@ _DENSE_DESCRIPTION = (
     "for every combination of bins crossed with each combination of the other "
     "keys that has a row. A cell without rows has 0 for sum, count and "
     "duration and NaN for every other aggregation, as a blank row does. For "
-    "sequence-aggregate, an entry that its filters empty is the full grid of "
+    "sequence-aggregate and individual-aggregate, an entry that its filters empty is the full grid of "
     "bins for each group of its keys. A kept column that takes more than one "
     "value across the bins of a group is refused, since an empty cell would "
     "have none to write. Refused without value_bins."

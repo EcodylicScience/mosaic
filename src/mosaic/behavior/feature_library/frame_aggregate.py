@@ -27,6 +27,7 @@ mean/median/min/max/std read every row under any rule.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
 from typing import ClassVar, Self, final
 
@@ -64,6 +65,7 @@ from .aggregate_common import (
     BIN_SUFFIX,
     SUBSET,
     PairAggregateParams,
+    blank_rows,
     reduce_column,
     split_keys,
 )
@@ -81,7 +83,8 @@ class FrameAggregate:
       - arena (if present in input)
       - <subgroup_col> (when set)
       - subset: the subset's name, when ``subsets`` is set; a subset that keeps
-        no row of a frame has no row for it
+        no row of the entry has a blank row for each frame, and one that keeps
+        rows of other frames but none of this one has no row for it
       - <column>_bin: the 0-based bin of each ``value_bins`` column, a nullable
         integer; ``dense`` writes every bin of each frame
       - time (if present in input)
@@ -105,6 +108,11 @@ class FrameAggregate:
     ``pairs="once"``, or ``filter_expr="perspective == 0"``, to count each pair
     once there. For mean/median/min/max/std every row is read under any rule.
 
+    An entry whose ``filter_expr`` keeps no row still writes a row for each frame
+    that had rows before the filter, with 0 for ``sum`` and ``count`` and NaN for
+    every other aggregation, so that every entry of a run has the same columns.
+    ``share`` is not taken here.
+
     This feature does not filter ``bad_frame`` automatically. Either consume upstream
     output that has already filtered them, or pass
     ``filter_expr="~bad_frame"`` (when the column is present).
@@ -112,7 +120,8 @@ class FrameAggregate:
 
     category = "summary"
     name = "frame-aggregate"
-    version = "0.3"
+    # 0.4: an entry whose filter keeps no row writes a row of zero counts and NaN.
+    version = "0.4"
     parallelizable = True
     scope_dependent = False
     relates: RelatesLevel = "none"
@@ -221,16 +230,20 @@ class FrameAggregate:
         # A table without frames is ordered by its time, which is then the group
         # key and is not aggregated beside it.
         has_time = "time" in df.columns and order_col != "time"
-        result = reduce_column(
+        keys = [order_col, *split_keys(df, self.params)]
+        reduced = reduce_column(
             df,
             self.params,
-            keys=[order_col, *split_keys(df, self.params)],
+            keys=keys,
             who=self.name,
             first=["time"] if has_time else [],
             pairs=self.params.pair_read(),
         )
+        result = blank_rows(df, self.params, keys, reduced)
         if result.empty:
             return pd.DataFrame()
+        if has_time:
+            result = _with_the_time_of_each_frame(result, df, keys, self.params)
 
         # Identity per frame, not from row 0. Constant per sequence, but with
         # overlap the input spans the neighbouring sequences and row 0 is the
@@ -243,3 +256,34 @@ class FrameAggregate:
                 )
 
         return result
+
+
+def _with_the_time_of_each_frame(
+    result: pd.DataFrame,
+    df: pd.DataFrame,
+    keys: Sequence[str],
+    params: PairAggregateParams,
+) -> pd.DataFrame:
+    """*result* with a ``time`` in each blank row, the first of its frame before the filter.
+
+    The blank rows of an entry that reduced to nothing have no ``time`` column. It
+    follows the keys, the subset and the value bins. A blank row beside reduced rows
+    has a null one.
+
+    Args:
+        result: The rows the entry writes, with the frame as the first of *keys*.
+        df: The rows before the filter, which hold the frames and the time.
+        keys: The columns the rows were grouped by.
+        params: The params the rows were reduced with.
+
+    Returns:
+        *result* with a ``time`` in every row.
+    """
+    frame = keys[0]
+    times = result[frame].map(df.groupby(frame)["time"].first())
+    if "time" in result.columns:
+        result["time"] = result["time"].fillna(times)
+    else:
+        at = len(keys) + (params.subsets is not None) + len(params.value_bins or ())
+        result.insert(at, "time", times)
+    return result

@@ -726,9 +726,8 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   it, and reduces the rows each keeps, so several windows or conditions come from one
   step. Subsets may overlap, and the output has a text column `subset`, after the
   subgroup columns, with the name. `duration` and `share` weigh a row by the seconds
-  from before the filters. A subset that keeps no row has a blank row in
-  `sequence-aggregate`, so each entry has a row per subset, and none in
-  `frame-aggregate` and `individual-aggregate`. `subset` may not be a kept or subgroup
+  from before the filters. A subset that keeps no row of the entry has a
+  blank row for each group, so each entry has a row per subset. `subset` may not be a kept or subgroup
   column, and an input with one is refused. `value_bins` splits the rows by the values
   of numeric columns: a list of `{column, edges, closed_last}`, where `edges` is a list
   of at least two finite, strictly increasing numbers, or `{linspace: [start, stop,

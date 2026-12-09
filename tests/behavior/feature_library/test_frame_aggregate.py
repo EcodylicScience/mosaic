@@ -11,7 +11,14 @@ import pytest
 from mosaic.behavior.feature_library.frame_aggregate import FrameAggregate
 from mosaic.core.helpers import make_entry_key
 from mosaic.core.pipeline.column_contract import Column
-from tests.helpers import MIXED, STEADY, run_over_labeled_tracks
+from mosaic.core.pipeline.run_matrix import load_run_matrix
+from tests.helpers import (
+    MIXED,
+    STEADY,
+    add_track_sequences,
+    make_dataset,
+    run_over_labeled_tracks,
+)
 
 
 def _make_df(
@@ -344,12 +351,78 @@ def test_empty_input():
     assert out.empty
 
 
-def test_filter_eliminates_all_rows():
-    df = _make_df({0: [1.0, 2.0]})
-    out = _apply(
-        {"columns": ["value"], "aggs": ["mean"], "filter_expr": "id > 100"}, df
+def test_a_filter_that_keeps_no_row_writes_a_blank_row_for_each_frame():
+    df = _make_df({0: [1.0, 2.0], 1: [3.0, 4.0]})
+    params = {"columns": ["value"], "aggs": ["count", "sum", "mean"]}
+
+    kept = _apply(params, df)
+    blank = _apply({**params, "filter_expr": "id > 100"}, df)
+
+    assert list(blank.columns) == list(kept.columns)
+    assert blank["frame"].tolist() == [0, 1]
+    assert blank["time"].tolist() == pytest.approx([0.0, 0.02])
+    assert blank["value_count"].tolist() == [0, 0]
+    assert blank["value_sum"].tolist() == [0.0, 0.0]
+    assert blank["value_mean"].isna().all()
+    assert blank["sequence"].tolist() == ["S1", "S1"]
+    assert blank["group"].tolist() == ["G", "G"]
+
+
+def test_a_blank_row_has_the_columns_of_a_kept_row_with_keep_columns_and_subgroups():
+    df = _make_df(
+        {0: [1.0, 2.0], 1: [3.0, 4.0]},
+        extra_cols={
+            "strain": ["w"] * 4,
+            "tag": ["a", "b", "a", "b"],
+        },
     )
-    assert out.empty
+    params = {
+        "columns": ["value"],
+        "aggs": ["count", "max"],
+        "keep_columns": ["strain"],
+        "subgroup_col": "tag",
+    }
+
+    kept = _apply(params, df)
+    blank = _apply({**params, "filter_expr": "id > 100"}, df)
+
+    assert list(blank.columns) == list(kept.columns)
+    assert blank[["frame", "tag"]].values.tolist() == [
+        [0, "a"],
+        [0, "b"],
+        [1, "a"],
+        [1, "b"],
+    ]
+    assert blank["strain"].tolist() == ["w"] * 4
+    assert blank["value_count"].tolist() == [0] * 4
+    assert blank["value_max"].isna().all()
+
+
+def test_a_blank_row_has_the_columns_of_a_kept_row_with_subsets_and_value_bins():
+    df = _make_df({0: [1.0, 2.0], 1: [3.0, 4.0]})
+    params = {
+        "columns": ["value"],
+        "aggs": ["count"],
+        "subsets": {"all": "value > 0"},
+        "value_bins": [{"column": "value", "edges": [0, 2.5, 5]}],
+    }
+
+    kept = _apply(params, df)
+    blank = _apply({**params, "filter_expr": "id > 100"}, df)
+
+    assert list(blank.columns) == list(kept.columns)
+    assert blank["frame"].tolist() == [0, 1]
+    assert blank["time"].tolist() == pytest.approx([0.0, 0.02])
+
+
+def test_the_blank_rows_follow_the_frames_before_the_filter():
+    df = _make_df({0: [1.0, 2.0], 5: [3.0, 4.0]})
+
+    out = _apply(
+        {"columns": ["value"], "aggs": ["count"], "filter_expr": "frame > 100"}, df
+    )
+
+    assert out["frame"].tolist() == [0, 5]
 
 
 # ---------------------------------------------------------------------------
@@ -538,22 +611,49 @@ def test_a_subset_that_keeps_no_row_of_a_frame_has_no_row_for_it() -> None:
         {
             "columns": ["value"],
             "aggs": ["sum"],
-            "subsets": {"high": "value > 5", "none": "value > 100"},
+            "subsets": {"high": "value > 5", "low": "value < 3.5"},
         },
         df,
     )
 
-    assert out[["frame", "subset"]].values.tolist() == [[1, "high"]]
-    np.testing.assert_array_equal(out["value_sum"], [30.0])
+    assert out[["frame", "subset"]].values.tolist() == [
+        [0, "low"],
+        [1, "high"],
+        [2, "low"],
+    ]
+    np.testing.assert_array_equal(out["value_sum"], [3.0, 30.0, 3.0])
 
 
-def test_subsets_that_keep_no_row_at_all_leave_an_empty_table() -> None:
+def test_a_subset_that_keeps_no_row_of_the_entry_has_a_blank_row_for_each_frame() -> (
+    None
+):
+    out = _apply(
+        {
+            "columns": ["value"],
+            "aggs": ["count", "mean"],
+            "subsets": {"high": "value > 5", "none": "value > 100"},
+        },
+        _make_df({0: [1.0, 2.0], 1: [10.0, 20.0]}),
+    )
+
+    assert out[["frame", "subset"]].values.tolist() == [
+        [0, "none"],
+        [1, "high"],
+        [1, "none"],
+    ]
+    assert out["value_count"].tolist() == [0, 2, 0]
+    assert out["time"].tolist() == pytest.approx([0.0, 0.02, 0.02])
+    assert out["value_mean"].isna().tolist() == [True, False, True]
+
+
+def test_subsets_that_keep_no_row_at_all_write_blank_rows() -> None:
     out = _apply(
         {"columns": ["value"], "subsets": {"none": "value > 100"}},
         _make_df({0: [1.0, 2.0]}),
     )
 
-    assert out.empty
+    assert out[["frame", "subset"]].values.tolist() == [[0, "none"]]
+    assert out["value_mean"].isna().all()
 
 
 def test_subset_is_refused_as_a_kept_or_split_name_with_subsets() -> None:
@@ -628,3 +728,28 @@ def test_dense_value_bins_write_every_bin_for_each_frame() -> None:
         True,
         False,
     ]
+
+
+def test_an_entry_the_filter_empties_loads_beside_one_it_keeps(tmp_path: Path) -> None:
+    dataset = make_dataset(tmp_path / "filtered")
+    add_track_sequences(dataset, ("", "seq_a"), ("", "seq_b"), n_rows=10, n_ids=2)
+    aggregate = FrameAggregate(
+        params={
+            "columns": ["X"],
+            "aggs": ["count", "mean"],
+            "filter_expr": "sequence == 'seq_a'",
+        }
+    )
+
+    result = dataset.run_feature(aggregate)
+    matrix = load_run_matrix(dataset, result)
+
+    assert "X_count" in matrix.columns
+    count = list(matrix.columns).index("X_count")
+    mean = list(matrix.columns).index("X_mean")
+    sequences = matrix.index["sequence"].to_numpy()
+    assert (matrix.values[sequences == "seq_a", count] == 2).all()
+    assert (matrix.values[sequences == "seq_b", count] == 0).all()
+    assert np.isfinite(matrix.values[sequences == "seq_a", mean]).all()
+    assert np.isnan(matrix.values[sequences == "seq_b", mean]).all()
+    assert (sequences == "seq_b").sum() == 10

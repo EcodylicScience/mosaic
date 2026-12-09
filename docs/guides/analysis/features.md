@@ -158,9 +158,13 @@ bin_s)`, anchored at time 0 of the recording, and the output has one row per ent
 individual and bin, with `bin_start` and `bin_end` in seconds. A bin that no row starts
 in is not written, and `duration` and `share` credit a row that crosses a bin edge to
 each bin by the seconds it overlaps. When the filters leave a group of a
-`sequence-aggregate` no row, its blank row is written in each bin that a row of the
-group starts in before the filters, so a step that joins the output by its bins finds a
-row in each of them.
+`sequence-aggregate` or `individual-aggregate` no row, its blank row is written in each
+bin that a row of the group starts in before the filters, so a step that joins the
+output by its bins finds a row in each of them. An entry whose `filter_expr` keeps no
+row of a group still writes that group's row, 0 for `sum`, `count` and `duration`, and
+NaN for every other aggregation, in all three aggregates, so every entry of a run has
+the same columns; `frame-aggregate` writes it for each frame that had rows before the
+filter.
 
 `first_pass`, which needs `threshold`, writes `<column>_first_pass`: the smallest value
 of `order_col` among the rows that pass the comparison, and NaN for a group where no row
@@ -174,9 +178,9 @@ and reduces the rows each filter keeps, so several windows or conditions come fr
 step. Subsets may overlap, so a row that two keep counts in both. The output has a text
 column `subset`, after the subgroup columns, holding the name, and `duration` and
 `share` weigh a row by the seconds from before the filters. A subset that keeps no row
-of an entry has a blank row in `sequence-aggregate`, so every entry has a row for each
-subset, and has no row in `frame-aggregate` and `individual-aggregate`. `subset` may not
-be a kept or subgroup column, and an input that has a `subset` column is refused.
+of an entry has a blank row, for each group of the entry, so every entry has a row for
+each subset. `subset` may not be a kept or subgroup column, and an input that has a
+`subset` column is refused.
 
 `value_bins` splits the rows by the values of numeric columns. Each entry names a
 `column` and its `edges`: a list of at least two finite numbers that strictly increase,
