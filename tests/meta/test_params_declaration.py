@@ -1123,6 +1123,7 @@ _SCORE_PREDICTIONS = "mosaic.tracking.ops.score_predictions.ScorePredictionsPara
 KEYPOINT_FIELDS: dict[tuple[str, str], KeypointKind] = {
     ("mosaic.core.track_library.nwb.NwbKeypointParams", "keypoints"): "name",
     ("mosaic.core.track_library.nwb.NwbPoseParams", "keypoints"): "name",
+    ("mosaic.core.track_library.nwb.NwbPositionParams", "keypoints"): "name",
     ("mosaic.core.track_library.sleap_slp.SleapSlpParams", "keypoints"): "name",
     (f"{_FEATURES}.kpms.KpmsFeature.Params", "anterior_bodyparts"): "name",
     (f"{_FEATURES}.kpms.KpmsFeature.Params", "posterior_bodyparts"): "name",

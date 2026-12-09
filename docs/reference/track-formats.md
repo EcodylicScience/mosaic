@@ -3,7 +3,7 @@
 
 # Track formats, schemas and label formats
 
-24 track converters read a tracker's output into one of
+25 track converters read a tracker's output into one of
 6 registered schemas, and 8 label
 converters read manual annotations and external predictions. A converter
 declares the schema it emits, in one place, and that declaration is what
@@ -23,6 +23,7 @@ by `mosaic convert-tracks`.
 | `idtrackerai_csv` | `0.1` | `mosaic_v1` | no | no | An idtracker.ai ``trajectories.csv`` -> a ``mosaic_v1`` table. |
 | `lmt_sqlite` | `0.1` | `lmt_v1` | no | no | A Live Mouse Tracker database -> an ``lmt_v1`` table, in pixels. |
 | `nwb_pose` | `0.1` | `mosaic_v1` | no | no | NWB ndx-pose ``PoseEstimation`` -> a ``mosaic_v1`` table. |
+| `nwb_position` | `0.1` | `mosaic_cm_v1` | no | no | NWB ``SpatialSeries`` under ``Position`` -> a ``mosaic_cm_v1`` table. |
 | `sdannce_mat` | `0.1` | `mosaic_world_v1` | no | no | An s-DANNCE ``.mat`` file -> a ``mosaic_world_v1`` table. |
 | `sleap_analysis_h5` | `0.3` | `mosaic_v1` | no | no | SLEAP analysis ``.h5`` -> a ``mosaic_v1`` table. |
 | `sleap_slp` | `0.1` | `mosaic_v1` | no | no | SLEAP labels ``.slp`` or package ``.pkg.slp`` -> a ``mosaic_v1`` table. |
@@ -104,6 +105,17 @@ by `mosaic convert-tracks`.
 | `keypoints` | list of `string` \| `None` | `null` |  | The keypoints to write, by name and in this order, as the columns poseX0, poseY0, poseX1 and so on. A name that the file lacks is written as NaN. Unset writes every keypoint of the file in its order. Only a set list is recorded with the variant. |
 | `aliases` | `object` | _constructed_ |  | Renames a keypoint, from its name in the file to its name here, before keypoints selects by name. |
 | `keep_empty_frames` | `boolean` | `false` |  | Write a row for every frame and individual that the source records, with NaN positions, keypoints and scores where it has none. Unset keeps the converter's default. |
+
+#### `nwb_position`
+
+| Parameter | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- |
+| `strict_schema` | `boolean` | `false` |  | Raise when the converted table is missing a required column or prefix, instead of printing a validation report. |
+| `keypoints` | list of `string` \| `None` | `null` |  | The keypoints to write, by name and in this order, as the columns poseX0, poseY0, poseX1 and so on. A name that the file lacks is written as NaN. Unset writes every keypoint of the file in its order. Only a set list is recorded with the variant. |
+| `aliases` | `object` | _constructed_ |  | Renames a keypoint, from its name in the file to its name here, before keypoints selects by name. |
+| `keep_empty_frames` | `boolean` | `false` |  | Write a row for every frame and individual that the source records, with NaN positions, keypoints and scores where it has none. Unset keeps the converter's default. |
+| `series_pattern` | `string` \| `None` | `null` |  | A regular expression that the whole name of each series must match, with a group named keypoint and optionally a group named individual. Needed for a container of more than one series, whose layout the file does not state. Without an individual group, the container is the individual and the pattern names each series' keypoint; with one, the container holds several individuals. Unset reads a container of one series as one individual and refuses a container of more. |
+| `unit` | `"file"` \| `"m"` \| `"cm"` \| `"mm"` | `"file"` |  | The unit of every series, in place of the unit the file states: m, cm or mm. A file can state its unit wrongly, so the stated unit is only checked against the three lengths it is read as. file reads each series in the unit it states. |
 
 #### `sdannce_mat`
 

@@ -13,6 +13,13 @@ containers into ``mosaic_v1`` pixels. Each container is one ``id``, in sorted pa
 order, and its name is written in a ``track_name`` column. The file records its own
 time, so ``time`` is the timestamp of each row as stored, and a frame is the row's
 index in its series.
+
+:class:`NwbPositionConverter` (``nwb_position``) reads the ``SpatialSeries`` of
+``Position`` and ``BehavioralTimeSeries`` containers into ``mosaic_cm_v1``
+centimeters, from the unit each series states or the ``unit`` param. A container of
+one series is one individual. A container of several is read only when
+``series_pattern`` says which series is which keypoint of which individual, because
+the file does not.
 """
 
 from __future__ import annotations
@@ -23,12 +30,13 @@ from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Literal, NoReturn, override
+import re
 import warnings
 
 import numpy as np
 import numpy.typing as npt
 import pandas as pd
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from mosaic.core.params import Declared
 from mosaic.core.track_converter import (
@@ -66,6 +74,8 @@ __all__ = [
     "NwbKind",
     "NwbPoseConverter",
     "NwbPoseParams",
+    "NwbPositionConverter",
+    "NwbPositionParams",
     "NwbSeries",
     "check_nwb_members",
     "nwb_frame_count",
@@ -391,8 +401,8 @@ def _read_series(
 
 
 _MISSING_CONTAINERS: dict[NwbKind, str] = {
-    "pose": "an ndx-pose PoseEstimation container with a series",
-    "position": "a SpatialSeries under a Position or BehavioralTimeSeries",
+    "pose": "ndx-pose PoseEstimation container with a series",
+    "position": "SpatialSeries under a Position or BehavioralTimeSeries",
 }
 
 
@@ -611,3 +621,247 @@ def _pose_arrays(
             scores[:, out] = series.confidence
             stored = True
     return xy, scores if stored else None
+
+
+_LENGTH_UNITS_IN_CENTIMETERS: dict[str, float] = {
+    "meters": 100.0,
+    "meter": 100.0,
+    "m": 100.0,
+    "centimeters": 1.0,
+    "centimeter": 1.0,
+    "cm": 1.0,
+    "millimeters": 0.1,
+    "millimeter": 0.1,
+    "mm": 0.1,
+}
+_UNIT_PARAM_IN_CENTIMETERS: dict[str, float] = {"m": 100.0, "cm": 1.0, "mm": 0.1}
+
+_SERIES_PATTERN_DESCRIPTION = (
+    "A regular expression that the whole name of each series must match, with a "
+    "group named keypoint and optionally a group named individual. Needed for a "
+    "container of more than one series, whose layout the file does not state. "
+    "Without an individual group, the container is the individual and the "
+    "pattern names each series' keypoint; with one, the container holds several "
+    "individuals. Unset reads a container of one series as one individual and "
+    "refuses a container of more."
+)
+
+_UNIT_DESCRIPTION = (
+    "The unit of every series, in place of the unit the file states: m, cm or mm. "
+    "A file can state its unit wrongly, so the stated unit is only checked "
+    "against the three lengths it is read as. file reads each series in the "
+    "unit it states."
+)
+
+
+class NwbPositionParams(NwbKeypointParams):
+    """Parameters for the plain-position converter.
+
+    ``keypoints`` and ``aliases`` name a series, or the keypoint group of
+    ``series_pattern``.
+    """
+
+    series_pattern: Annotated[str | None, Declared(_SERIES_PATTERN_DESCRIPTION)] = None
+    unit: Annotated[Literal["file", "m", "cm", "mm"], Declared(_UNIT_DESCRIPTION)] = (
+        "file"
+    )
+
+    @field_validator("series_pattern")
+    @classmethod
+    def _pattern_names_the_keypoint(cls, value: str | None) -> str | None:
+        """Refuse a pattern that does not compile or has no ``keypoint`` group."""
+        if value is None:
+            return None
+        try:
+            compiled = re.compile(value)
+        except re.error as exc:
+            msg = f"series_pattern {value!r} is not a regular expression: {exc}"
+            raise ValueError(msg) from exc
+        if "keypoint" not in compiled.groupindex:
+            msg = (
+                f"series_pattern {value!r} has no group named keypoint, such as "
+                "'(?P<keypoint>.+)'"
+            )
+            raise ValueError(msg)
+        return value
+
+
+_PATTERN_FORMS = (
+    "series_pattern '(?P<keypoint>.+)' reads the container as one individual "
+    "whose keypoints are its series, and a pattern with an individual group, "
+    "such as '(?P<individual>left|right) (?P<keypoint>.+)', splits it into "
+    "individuals"
+)
+
+
+@dataclass(frozen=True, slots=True)
+class _Placed:
+    """The series of one individual, by keypoint, and the container they came from."""
+
+    container: str
+    series: dict[str, NwbSeries]
+
+
+def _individuals(
+    path: Path, containers: Sequence[NwbContainer], pattern: str | None
+) -> dict[str, _Placed]:
+    """Assign every series of *containers* to an individual and a keypoint.
+
+    Without *pattern*, a container of one series is an individual named for the
+    container, whose keypoint is the series name. With it, ``re.fullmatch`` on the
+    series name gives the ``keypoint`` and, when the pattern has the group, the
+    ``individual``, which defaults to the container's name.
+
+    Raises:
+        ValueError: A container of several series has no pattern, a series does
+            not match the pattern, an individual appears in two containers, or
+            two series of one individual are one keypoint.
+    """
+    compiled = None if pattern is None else re.compile(pattern)
+    placed: dict[str, _Placed] = {}
+    for container in containers:
+        if compiled is None and len(container.series) > 1:
+            names = ", ".join(repr(series.name) for series in container.series)
+            msg = (
+                f"{path}: {container.name!r} holds {len(container.series)} series "
+                f"({names}), and the file does not say whether they are keypoints "
+                f"of one individual or of several. State it with {_PATTERN_FORMS}"
+            )
+            raise ValueError(msg)
+        for series in container.series:
+            individual, keypoint = container.name, series.name
+            if compiled is not None:
+                found = compiled.fullmatch(series.name)
+                if found is None:
+                    msg = (
+                        f"{path}: series {series.name!r} of {container.name!r} "
+                        f"does not match series_pattern {pattern!r}"
+                    )
+                    raise ValueError(msg)
+                keypoint = found.group("keypoint")
+                if "individual" in compiled.groupindex:
+                    individual = found.group("individual") or container.name
+            held = placed.setdefault(individual, _Placed(container.name, {}))
+            if held.container != container.name:
+                msg = (
+                    f"{path}: the individual {individual!r} is in both "
+                    f"{held.container!r} and {container.name!r}, and mosaic does "
+                    "not join the containers of one individual"
+                )
+                raise ValueError(msg)
+            twin = held.series.get(keypoint)
+            if twin is not None:
+                msg = (
+                    f"{path}: series {twin.name!r} and {series.name!r} of "
+                    f"{container.name!r} are both the keypoint {keypoint!r} of "
+                    f"{individual!r}"
+                )
+                raise ValueError(msg)
+            held.series[keypoint] = series
+    return placed
+
+
+def _centimeters_per_unit(
+    path: Path, container: str, series: NwbSeries, override: str
+) -> float:
+    """The factor that takes *series* to centimeters.
+
+    Args:
+        path: The file, as a refusal names it.
+        container: The name of the series' container.
+        series: The series.
+        override: The ``unit`` param: ``file`` reads the series' own unit.
+
+    Raises:
+        ValueError: The series states a unit that is not a length in meters,
+            centimeters or millimeters, and *override* does not replace it.
+    """
+    if override != "file":
+        return _UNIT_PARAM_IN_CENTIMETERS[override]
+    factor = _LENGTH_UNITS_IN_CENTIMETERS.get(series.unit.casefold())
+    if factor is None:
+        msg = (
+            f"{path}: series {series.name!r} of {container!r} is in "
+            f"{series.unit!r}, and nwb_position reads meters, centimeters and "
+            "millimeters. Set the unit param to m, cm or mm if the file states "
+            "the unit wrongly"
+        )
+        raise ValueError(msg)
+    return factor
+
+
+@register_track_converter
+class NwbPositionConverter(TrackConverter[NwbPositionParams]):
+    """NWB ``SpatialSeries`` under ``Position`` -> a ``mosaic_cm_v1`` table."""
+
+    src_format = "nwb_position"
+    version = "0.1"
+    output_schema = "mosaic_cm_v1"
+    # The file cannot say: a container is an animal only if its writer made it one.
+    carries_tracklets = None
+    Params = NwbPositionParams
+
+    def convert(
+        self, path: Path, params: NwbPositionParams, hints: EntryHints
+    ) -> pd.DataFrame:
+        containers = read_nwb(path, "position")
+        if not containers:
+            refuse_no_containers(path, "position")
+        placed = _individuals(path, containers, params.series_pattern)
+        times = shared_time_axis(path, containers)
+        in_centimeters = {
+            individual: {
+                keypoint: series.values
+                * _centimeters_per_unit(path, held.container, series, params.unit)
+                for keypoint, series in held.series.items()
+            }
+            for individual, held in placed.items()
+        }
+        keypoint_names = sorted(
+            {name for each in in_centimeters.values() for name in each}
+        )
+        names, columns = select_keypoints(
+            keypoint_names, params.keypoints, params.aliases
+        )
+        group = norm_hint(hints.group) or ""
+        sequence = norm_hint(hints.sequence) or path.stem
+        frames: list[pd.DataFrame] = []
+        for track, individual in enumerate(sorted(placed)):
+            xy = np.full((len(times), len(names), 2), np.nan)
+            for out, column in enumerate(columns):
+                values = (
+                    None
+                    if column is None
+                    else in_centimeters[individual].get(keypoint_names[column])
+                )
+                if values is not None:
+                    xy[:, out] = values
+            table = track_table(
+                xy,
+                None,
+                track,
+                group,
+                sequence,
+                None,
+                params.keep_empty_frames,
+                times=times,
+            )
+            if table is not None:
+                table["track_name"] = individual
+                frames.append(table)
+        return pd.concat(frames, ignore_index=True) if frames else empty_sleap_tracks()
+
+    @override
+    def frames_read(self, path: Path) -> int | None:
+        """Return the number of rows of the file's position series.
+
+        Args:
+            path: The NWB file.
+
+        Raises:
+            MissingOptionalDependency: The ``nwb`` extra is not installed.
+            ValueError: The file has no ``SpatialSeries`` under a ``Position`` or
+                ``BehavioralTimeSeries``, or ``pynwb`` cannot read it.
+            OSError: The file cannot be read.
+        """
+        return nwb_frame_count(path, "position")

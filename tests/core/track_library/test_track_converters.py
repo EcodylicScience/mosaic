@@ -50,7 +50,7 @@ from mosaic.core.track_library.idtracker import (
     IdTrackerAiCsvParams,
     IdTrackerMatlabParams,
 )
-from mosaic.core.track_library.nwb import NwbPoseParams
+from mosaic.core.track_library.nwb import NwbPoseParams, NwbPositionParams
 from mosaic.core.track_library.sleap import (
     SleapAnalysisH5Converter,
     SleapConvertParams,
@@ -72,6 +72,7 @@ from mosaic.core.track_library.zebrafish_3d_workflow import (
 
 from tests.helpers import (
     NwbPoseSpec,
+    NwbPositionSpec,
     NwbSeriesSpec,
     calms21_dataset,
     make_dataset,
@@ -81,6 +82,7 @@ from tests.helpers import (
     write_sleap_analysis_h5,
     write_idtracker_recording,
     write_nwb_pose,
+    write_nwb_position,
     write_idtrackerai_csv,
     write_tracktor_recording,
     write_trex_npz,
@@ -323,6 +325,21 @@ def _write_nwb_pose_sample(directory: Path) -> Path:
     return write_nwb_pose(directory / "sample.nwb", [spec])
 
 
+def _write_nwb_position_sample(directory: Path) -> Path:
+    """Write an NWB file of one ``Position`` of one series in meters."""
+    _ = pytest.importorskip("pynwb")
+    _ = pytest.importorskip("ndx_pose")
+    rows = 5
+    series = NwbSeriesSpec(
+        "snout",
+        np.arange(2 * rows, dtype=np.float64).reshape(rows, 2),
+        timestamps=np.arange(rows) / 25,
+    )
+    return write_nwb_position(
+        directory / "sample.nwb", [NwbPositionSpec("mouse", [series])]
+    )
+
+
 CONFORMANCE_SAMPLES: dict[str, tuple[Callable[[Path], Path], TrackConvertParams]] = {
     "idtracker_matlab_mat": (
         _write_idtracker_matlab_sample,
@@ -333,6 +350,7 @@ CONFORMANCE_SAMPLES: dict[str, tuple[Callable[[Path], Path], TrackConvertParams]
         IdTrackerAiCsvParams(),
     ),
     "nwb_pose": (_write_nwb_pose_sample, NwbPoseParams()),
+    "nwb_position": (_write_nwb_position_sample, NwbPositionParams()),
     "sleap_analysis_h5": (_write_sleap_sample, SleapConvertParams(fps=30.0)),
     "tracktor_raw_csv": (_write_tracktor_raw_sample, TracktorRawParams()),
     "tracktor_corrected_tsv": (_write_tracktor_corrected_sample, TracktorParams()),
