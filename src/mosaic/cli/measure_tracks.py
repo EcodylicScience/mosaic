@@ -88,10 +88,10 @@ def measure_tracks_command(
     says that too.
 
     This is the one way to ask that question of any table already on disk. A run
-    records the cells and the comparison as it publishes, and only TRex can
-    publish a table again without tracking again (``mosaic track trex
-    --republish``). A table published before the cells existed is measured here,
-    and reported here, or not at all.
+    records the cells and the comparison as it publishes, and a tracker can
+    publish a table again without tracking again while its output is kept
+    (``mosaic track <tracker> --republish``). A table published before the cells
+    existed is measured here, and reported here, or not at all.
 
     Dry-run by default. A disagreement it finds is a measurement, not a verdict,
     and no table is refused.

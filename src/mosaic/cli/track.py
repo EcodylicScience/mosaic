@@ -223,8 +223,8 @@ def track_command(
     except (ImportError, FileNotFoundError) as exc:
         fail(f"{kind} run failed: {exc}")
     except ValueError as exc:
-        # A request the tracker cannot honor -- a republish it has no path for,
-        # or one combined with --overwrite -- and anything else raised as a
+        # A request the tracker cannot honor -- a republish combined with
+        # --overwrite or --no-convert-to-tracks -- and anything else raised as a
         # plain ValueError, rendered as a message rather than a traceback.
         fail(f"{kind} run failed: {exc}")
 

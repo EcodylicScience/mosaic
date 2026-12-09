@@ -3260,14 +3260,14 @@ class Dataset:
         """Rewrite every row's count of frames the tool should have read.
 
         The media side of the comparison that :meth:`frame_axis_mismatches`
-        makes, for tables already on disk. Only TRex can re-bridge such a table
-        without re-tracking (a republish). A row is rewritten by the rule its
-        producer records it by: a count where the run read the whole entry, and
-        a blank where it read less on purpose or no media at all. A row whose run
-        cannot be established keeps its value, which the result reports in
-        ``not_established``. So does a tracker row in a process that has not
-        called ``mosaic.tracking.register_ops``, which the result reports in
-        ``unregistered``. See :func:`backfill_media_frames`.
+        makes, for tables already on disk. A tracker re-bridges such a table
+        without re-tracking (a republish) only while its output is kept. A row
+        is rewritten by the rule its producer records it by: a count where the
+        run read the whole entry, and a blank where it read less on purpose or no
+        media at all. A row whose run cannot be established keeps its value,
+        which the result reports in ``not_established``. So does a tracker row in
+        a process that has not called ``mosaic.tracking.register_ops``, which the
+        result reports in ``unregistered``. See :func:`backfill_media_frames`.
         """
         return backfill_media_frames(self, dry_run=dry_run)
 
