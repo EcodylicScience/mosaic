@@ -315,6 +315,34 @@ class TestTheExcludeIdentifier:
         ]
         assert _exclude_id(tidy) == _exclude_id(messy)
 
+    def test_an_entry_without_frames_names_the_run_without_the_entry(self) -> None:
+        only_b: list[dict[str, object]] = [{"sequence": "b", "indices": [3]}]
+        empty_a: list[dict[str, object]] = [{"sequence": "a", "indices": []}]
+        assert _exclude_id([*empty_a, *only_b]) == _exclude_id(only_b)
+
+    def test_an_exclude_of_only_empty_entries_reads_as_unset(self) -> None:
+        empty: list[dict[str, object]] = [{"sequence": "a", "indices": []}]
+        params = ExtractFramesParams.model_validate({"n_frames": 10, "exclude": empty})
+        assert params.exclude is None
+        assert _exclude_id(empty) == frames_run_id(
+            "uniform", ExtractFramesParams(n_frames=10)
+        )
+
+    def test_an_empty_entry_is_still_refused_under_frames(self) -> None:
+        with pytest.raises(ValidationError, match="at least 1 item"):
+            _ = ExtractFramesParams.model_validate(
+                {"method": "list", "frames": [{"sequence": "a", "indices": []}]}
+            )
+
+
+def test_a_mapping_converts_without_its_empty_entries_when_asked() -> None:
+    mapping: dict[tuple[str, str], list[int]] = {("", "a"): [], ("", "b"): [3]}
+    assert entry_frames_from_mapping(mapping, skip_empty=True) == (
+        EntryFrames(sequence="b", indices=(3,)),
+    )
+    with pytest.raises(ValidationError):
+        _ = entry_frames_from_mapping(mapping)
+
 
 # --- a run -----------------------------------------------------------------------
 

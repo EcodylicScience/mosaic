@@ -470,7 +470,7 @@ Sample representative video frames as PNGs for annotation.
 | `method` | `"uniform"` \| `"kmeans"` \| `"list"` | `"uniform"` |  | How the frames are chosen: 'uniform' spaces them evenly over the candidate range, 'kmeans' clusters the candidates by pixel content and keeps one frame per cluster, and 'list' writes exactly the frames listed in frames. |
 | `n_frames` | `integer` \| `None` | `null` |  | How many frames to write per camera. Required by 'uniform' and 'kmeans', and refused by 'list', whose listed frames are what is written. |
 | `frames` | list of `EntryFrames` \| `None` | `null` |  | The frames to write under 'list', one item per entry, and refused by the other methods. The list chooses the entries: a run covers every listed entry, narrowed by its scope. Each item's frames apply to every camera of the entry. |
-| `exclude` | list of `EntryFrames` \| `None` | `null` |  | Frames that 'uniform' and 'kmeans' do not write and sample around, one item per entry, on the axis of frames. Each item's frames apply to every camera of the entry, and an entry the run does not cover is ignored. Refused by 'list'. |
+| `exclude` | list of `EntryFrames` \| `None` | `null` |  | Frames that 'uniform' and 'kmeans' do not write and sample around, one item per entry, on the axis of frames. Each item's frames apply to every camera of the entry, and an entry the run does not cover is ignored. An item with no frames is dropped. Refused by 'list'. |
 | `exclude_spacing` | `integer` | `0` | >= `0` | The largest distance from an excluded frame at which a candidate is removed too, so 0 removes each excluded frame alone. Refused above 0 when exclude is unset. [frames] |
 | `start_frame` | `integer` \| `None` | `null` |  | First frame of the range frames are chosen from, inclusive. Unset starts at the beginning of the video. Refused by 'list'. |
 | `end_frame` | `integer` \| `None` | `null` |  | Last frame of the range frames are chosen from, inclusive. Unset runs to the end of the video. Refused by 'list'. |
@@ -516,7 +516,7 @@ Propose frames to annotate from a tracker or infer op's tracks of the full media
 | `low_score` | `LowScoreCriterion` | `{"enabled": true, "threshold": null, "quantile": 0.05}` |  | The row criterion of low keypoint confidence. Skipped for a table without confidence columns. |
 | `missing_keypoints` | `MissingKeypointsCriterion` | `{"enabled": true, "keypoints": []}` |  | The row criterion of a non-finite keypoint. |
 | `duplicate` | `DuplicateCriterion` | `{"enabled": true, "body_lengths": 0.2}` |  | The frame criterion of two rows of one animal. |
-| `exclude` | list of `EntryFrames` | `[]` |  | Frames already annotated, by entry. None of them is chosen, and every chosen frame is at least min_separation_frames from each of them. |
+| `exclude` | list of `EntryFrames` | `[]` |  | Frames already annotated, by entry. None of them is chosen, and every chosen frame is at least min_separation_frames from each of them. An item with no frames is dropped. |
 | `random_state` | `integer` | `0` |  | Seeds the order in which an entry's candidates are taken, together with the entry's key. |
 
 ??? note "`DuplicateCriterion`"

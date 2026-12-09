@@ -80,6 +80,7 @@ from .dataset_runs import (
     ExtractFramesParams,
     entry_frames_from_mapping,
     normalized_frames,
+    without_empty_items,
 )
 from .selection_index import (
     EXTRACT_PARAMS_FILE_NAME,
@@ -221,7 +222,8 @@ _DUPLICATE_DESCRIPTION = "The frame criterion of two rows of one animal."
 
 _EXCLUDE_DESCRIPTION = (
     "Frames already annotated, by entry. None of them is chosen, and every "
-    "chosen frame is at least min_separation_frames from each of them."
+    "chosen frame is at least min_separation_frames from each of them. An item "
+    "with no frames is dropped."
 )
 
 _RANDOM_STATE_DESCRIPTION = (
@@ -362,6 +364,12 @@ class SelectFramesParams(Params):
     )
     exclude: Annotated[tuple[EntryFrames, ...], Declared(_EXCLUDE_DESCRIPTION)] = ()
     random_state: Annotated[int, Declared(_RANDOM_STATE_DESCRIPTION)] = 0
+
+    @field_validator("exclude", mode="before", check_fields=False)
+    @classmethod
+    def _exclude_drops_empty_items(cls, value: object) -> object:
+        """Drop each item that names an entry and no frames."""
+        return without_empty_items(value)
 
     @field_validator("exclude", check_fields=False)
     @classmethod

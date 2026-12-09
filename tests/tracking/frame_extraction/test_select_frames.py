@@ -243,6 +243,22 @@ def test_an_entry_excluded_twice_is_refused() -> None:
         )
 
 
+def test_an_excluded_entry_without_frames_is_dropped() -> None:
+    kept: list[dict[str, object]] = [{"group": "g", "sequence": "s2", "indices": [3]}]
+    empty: list[dict[str, object]] = [{"group": "g", "sequence": "s1", "indices": []}]
+    assert _params(exclude=[*empty, *kept]) == _params(exclude=kept)
+    assert (
+        _params(exclude=[*empty, *kept]).identity_dump()
+        == _params(exclude=kept).identity_dump()
+    )
+
+
+def test_an_exclude_of_only_empty_entries_names_the_run_without_one() -> None:
+    empty: list[dict[str, object]] = [{"group": "g", "sequence": "s1", "indices": []}]
+    assert _params(exclude=empty).exclude == ()
+    assert _params(exclude=empty).identity_dump() == _params().identity_dump()
+
+
 # --- keypoint references -----------------------------------------------------
 
 

@@ -9,7 +9,7 @@ from collections.abc import Collection, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Final, Literal
+from typing import TYPE_CHECKING, Annotated, Final, Literal, TypeIs
 
 from mosaic_media import MediaFacts
 from pydantic import Field, ValidationInfo, field_validator
@@ -92,8 +92,8 @@ _FRAMES_DESCRIPTION = (
 _EXCLUDE_DESCRIPTION = (
     "Frames that 'uniform' and 'kmeans' do not write and sample around, one item "
     "per entry, on the axis of frames. Each item's frames apply to every camera "
-    "of the entry, and an entry the run does not cover is ignored. Refused by "
-    "'list'."
+    "of the entry, and an entry the run does not cover is ignored. An item with "
+    "no frames is dropped. Refused by 'list'."
 )
 
 _EXCLUDE_SPACING_DESCRIPTION = (
@@ -229,15 +229,51 @@ def normalized_frames(
     )
 
 
+def _is_item_list(value: object) -> TypeIs[list[object] | tuple[object, ...]]:
+    """Whether *value* is a list or tuple, whatever it holds."""
+    return isinstance(value, (list, tuple))
+
+
+def _is_raw_item(item: object) -> TypeIs[Mapping[str, object]]:
+    """Whether *item* is a mapping, which a raw item of a JSON list is."""
+    return isinstance(item, Mapping)
+
+
+def _has_empty_indices(item: object) -> bool:
+    """Whether *item* is a mapping whose ``indices`` is an empty list or tuple."""
+    if not _is_raw_item(item):
+        return False
+    indices = item.get("indices")
+    return _is_item_list(indices) and not indices
+
+
+def without_empty_items(value: object) -> object:
+    """*value* without its raw items that name an entry and no frames.
+
+    Runs before the items validate, which refuse an empty ``indices``. An
+    ``exclude`` item with no frames excludes nothing, so it names the same run as
+    leaving the entry out. Anything that is not a list of items passes
+    unchanged, and the validation that follows reports it.
+    """
+    if not _is_item_list(value):
+        return value
+    return tuple(item for item in value if not _has_empty_indices(item))
+
+
 def entry_frames_from_mapping(
-    mapping: Mapping[Entry, Iterable[int]] | None,
+    mapping: Mapping[Entry, Iterable[int]] | None, *, skip_empty: bool = False
 ) -> tuple[EntryFrames, ...] | None:
-    """One :class:`EntryFrames` per entry of *mapping*, or ``None`` for ``None``."""
+    """One :class:`EntryFrames` per entry of *mapping*, or ``None`` for ``None``.
+
+    An entry with no frames is refused, or skipped under *skip_empty*.
+    """
     if mapping is None:
         return None
+    by_entry = {entry: tuple(indices) for entry, indices in mapping.items()}
     return tuple(
-        EntryFrames(group=group, sequence=sequence, indices=tuple(indices))
-        for (group, sequence), indices in mapping.items()
+        EntryFrames(group=group, sequence=sequence, indices=indices)
+        for (group, sequence), indices in by_entry.items()
+        if indices or not skip_empty
     )
 
 
@@ -364,6 +400,12 @@ class ExtractFramesParams(Params):
             )
             raise ValueError(message)
         return normalized_frames(value, field="frames")
+
+    @field_validator("exclude", mode="before", check_fields=False)
+    @classmethod
+    def _exclude_drops_empty_items(cls, value: object) -> object:
+        """Drop each item that names an entry and no frames."""
+        return without_empty_items(value)
 
     @field_validator("exclude", check_fields=False)
     @classmethod
@@ -1398,7 +1440,8 @@ def extract_frames(
 
     *exclude* maps each ``(group, sequence)`` entry to frame indices that
     ``uniform`` and ``kmeans`` do not write and sample around, and becomes
-    ``ExtractFramesParams.exclude``. *exclude_spacing* also removes the
+    ``ExtractFramesParams.exclude``. An entry with no frames is dropped, so the
+    run is the one that leaves the entry out. *exclude_spacing* also removes the
     candidates at most that many frames from an excluded frame. Every entry of
     *exclude* enters the run identifier, so narrow it to the entries in scope.
 
@@ -1420,7 +1463,7 @@ def extract_frames(
         n_frames=n_frames,
         method=method,
         frames=entry_frames_from_mapping(frames),
-        exclude=entry_frames_from_mapping(exclude),
+        exclude=entry_frames_from_mapping(exclude, skip_empty=True),
         exclude_spacing=exclude_spacing,
         start_frame=start_frame,
         end_frame=end_frame,
