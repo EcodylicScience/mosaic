@@ -4576,6 +4576,9 @@ def _run_feature_impl(
                 key = make_entry_key(group, sequence)
                 rows = _rows_of(entry_key)
                 _hold_for_memory(key, rows)
+                # The hold waits for in-flight entries, and a cancel may arrive
+                # during it.
+                ctx.check_cancel()
                 _enter(key, rows)
                 return group, sequence, key
 
@@ -4727,10 +4730,12 @@ def _run_feature_impl(
                 entries'. The footers that the run parsed go with the load, keyed by
                 the paths as the load spells them.
                 """
-                # Cooperative cancel checkpoint. Completed entries are already
-                # durable.
+                # Cooperative cancel checkpoints, before the wait for a worker and
+                # again after it, so that a cancel that arrives during it dispatches
+                # nothing more. Completed entries are already durable.
                 ctx.check_cancel()
                 active.wait_for_worker()
+                ctx.check_cancel()
                 group, sequence, _ = _admit_and_enter(entry_key)
                 entry = compute_manifest[entry_key]
                 overlap = _overlap_of(entry)
