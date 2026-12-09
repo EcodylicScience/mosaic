@@ -458,14 +458,14 @@ def plan_fingerprint(plan: Plan) -> str:
     so one plan has one fingerprint in every process. The plan's step scopes
     enter it only when there are any, which leaves the fingerprint of a plan
     without them unchanged. They are needed while a conversion defers every
-    step's entries, when the counts above cannot tell two narrowings apart.
-    The request's tracks variant enters it only when there is one, for the
-    same reason, and so do the request's pins, as sorted pairs of step id and
-    pinned run id. A step whose fit is due a refit adds what changed under it.
-    A plan reviewed before its fit drifted then reads stale, and a plan without
-    a refit keeps the fingerprint it had. The steps the request asks to fit
-    again enter it as sorted ids when there are any, and a plan reviewed without
-    them reads stale.
+    step's entries, when the target size and asked entries above cannot tell
+    two narrowings apart. The request's tracks variant enters it only when
+    there is one, for the same reason, and so do the request's pins, as sorted
+    pairs of step id and pinned run id. A step whose fit is due a refit adds
+    what changed under it. A plan reviewed before its fit drifted then reads
+    stale, and a plan without a refit keeps the fingerprint it had. The steps
+    the request asks to fit again enter it as sorted ids when there are any, and
+    a plan reviewed without them reads stale.
 
     A plan asked for a cleanup (:func:`~.cleanup.plan_with_cleanup`) adds the
     policy and the runs it may remove, so a submission removes only the runs

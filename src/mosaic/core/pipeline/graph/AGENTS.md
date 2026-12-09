@@ -23,10 +23,14 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   in `Request` (`model.py`), and `submit_request` assigns every step its execution id and
   pins `step_versions` before anything runs (`test_pipeline_submit.py`).
 - `plan_fingerprint` (`serialize.py`) digests the dataset uuid and each step's
-  `run_id`, status, coverage counts and asked entries, and leaves out `reason`. Given
-  `expect_plan`, `submit_request` compares it before writing either file and raises
-  `PlanChanged`, a `conflict` and not a `RefusalReason`
-  (`test_pipeline_plan_fingerprint.py`).
+  `run_id`, target size, drift count and asked entries. It leaves out `reason` and a
+  step's status, finished flag and coverage count, so another request finishing a shared
+  step keeps a reviewed fingerprint valid
+  (`test_another_recipe_finishing_a_shared_step_leaves_the_fingerprint`), while a run
+  over part of the plan's own entries still changes it
+  (`test_a_run_over_part_of_the_entries_changes_the_fingerprint`). Given `expect_plan`,
+  `submit_request` compares it before writing either file and raises `PlanChanged`, a
+  `conflict` and not a `RefusalReason` (`test_pipeline_plan_fingerprint.py`).
 - A bound step (`Request.bind`, `BoundRef`) is the run it names and is never executed
   (`test_pipeline_bind.py`). The plan gives it that `run_id` and storage and the status
   `bound` (`BOUND_STATUS`, in `COMPLETE_STATUSES`; `model.StepStatus` spells it flat
