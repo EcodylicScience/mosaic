@@ -74,6 +74,7 @@ __all__ = [
     "sleap_io_prerequisite",
     "slp_sequence_from_stem",
     "track_ids",
+    "video_name",
 ]
 
 
@@ -237,7 +238,7 @@ def load_slp(path: Path) -> Labels:
     labels = read_labels(str(path), open_videos=False)
     if len(labels.videos) != 1:
         names = ", ".join(
-            _video_name(video, index) for index, video in enumerate(labels.videos)
+            video_name(video, index) for index, video in enumerate(labels.videos)
         )
         msg = (
             f"{path} has {len(labels.videos)} videos ({names}), and mosaic reads "
@@ -248,7 +249,7 @@ def load_slp(path: Path) -> Labels:
     return labels
 
 
-def _video_name(video: Video, index: int) -> str:
+def video_name(video: Video, index: int) -> str:
     """Return the name that identifies *video*, the *index*-th of its file.
 
     A video is named by its file name and an image sequence by the folder of its
@@ -258,7 +259,7 @@ def _video_name(video: Video, index: int) -> str:
     """
     source = video.original_video
     if source is not None:
-        return _video_name(source, index)
+        return video_name(source, index)
     filename = video.filename
     if isinstance(filename, str):
         path = Path(filename)

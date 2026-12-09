@@ -189,7 +189,6 @@ with `--patterns '*.slp'`, which matches a package too.
 - **One video.** A file of several videos, such as a training package or a SLEAP
   project, is refused with the name of each video. Save each video's labels to a file
   of its own.
-
 - **Ids.** Each track of the file is one `id`, its index in the file's track list, and
   its name is written in a `track_name` column. An instance without a track refuses the
   conversion unless `untracked` is `"drop"`.

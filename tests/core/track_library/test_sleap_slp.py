@@ -28,20 +28,20 @@ from mosaic.core.track_library.conformance import converter_problems
 from mosaic.core.track_library.sleap_slp import (
     SleapSlpConverter,
     SleapSlpParams,
-    _video_name,  # pyright: ignore[reportPrivateUsage]
     keypoint_names,
     load_slp,
     slp_sequence_from_stem,
     track_ids,
+    video_name,
 )
 from tests.helpers import (
+    ImageFormat,
     SlpInstance,
     make_dataset,
     slp_labels,
     write_pkg_slp,
     write_slp,
 )
-from tests.helpers.slp_labels import ImageFormat
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
@@ -437,7 +437,7 @@ def test_a_video_is_named_by_its_file_name() -> None:
 
     video = Video(filename="/data/a/video.mp4", open_backend=False)
 
-    assert _video_name(video, 0) == "video.mp4"
+    assert video_name(video, 0) == "video.mp4"
 
 
 def test_an_image_sequence_is_named_by_the_folder_of_its_first_image() -> None:
@@ -448,7 +448,7 @@ def test_an_image_sequence_is_named_by_the_folder_of_its_first_image() -> None:
         open_backend=False,
     )
 
-    assert _video_name(video, 0) == "frames"
+    assert video_name(video, 0) == "frames"
 
 
 def _embedded(source: Video | None) -> Video:
@@ -464,12 +464,12 @@ def test_an_embedded_video_is_named_by_its_source_video() -> None:
 
     source = Video(filename="/data/a/original.mp4", open_backend=False)
 
-    assert _video_name(_embedded(source), 0) == "original.mp4"
+    assert video_name(_embedded(source), 0) == "original.mp4"
 
 
 def test_an_embedded_video_without_a_source_is_named_by_its_index() -> None:
-    assert _video_name(_embedded(None), 0) == "embedded video 0"
-    assert _video_name(_embedded(None), 2) == "embedded video 2"
+    assert video_name(_embedded(None), 0) == "embedded video 0"
+    assert video_name(_embedded(None), 2) == "embedded video 2"
 
 
 def test_a_file_with_several_skeletons_is_refused(tmp_path: Path) -> None:

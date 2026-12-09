@@ -19,8 +19,7 @@ from mosaic.core.track_library.sleap_slp import (
     SleapSlpParams,
     load_slp,
 )
-from tests.helpers import SlpInstance, slp_labels, write_pkg_slp, write_slp
-from tests.helpers.slp_labels import ImageFormat
+from tests.helpers import ImageFormat, SlpInstance, slp_labels, write_pkg_slp, write_slp
 
 pytest.importorskip("sleap_io")
 

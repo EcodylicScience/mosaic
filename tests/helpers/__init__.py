@@ -927,6 +927,7 @@ from tests.helpers.litpose import (
     write_litpose_model,
 )
 from tests.helpers.slp_labels import (
+    ImageFormat,
     SlpEvent,
     SlpInstance,
     slp_labels,
@@ -1594,6 +1595,7 @@ __all__ = [
     "write_idtrackerai_csv",
     "write_sdannce_mat",
     "write_sleap_analysis_h5",
+    "ImageFormat",
     "SlpEvent",
     "SlpInstance",
     "slp_labels",
