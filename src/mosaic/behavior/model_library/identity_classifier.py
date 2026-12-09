@@ -43,14 +43,13 @@ from mosaic.behavior.model_library.timm_backbone import (
     DEFAULT_MODEL_NAME,
     BackboneDataConfig,
     as_sequence,
+    create_timm_backbone,
     data_config_from_metadata,
-    import_timm,
     import_torch,
     normalization_tensors,
     preprocess_batch,
     resolve_backbone_data_config,
     resolve_device,
-    resolve_timm_model_id,
 )
 
 __all__ = ["CHECKPOINT_FORMAT_VERSION", "ClassifierIdentityNetwork"]
@@ -145,6 +144,9 @@ class ClassifierIdentityNetwork:
             the backbone. Set when reloading a checkpoint, so a fitted model
             reproduces the preprocessing it was fitted with even if the
             upstream repository has changed underneath it.
+        _load_backbone_weights: Private to :meth:`from_checkpoint`, which passes
+            False for a checkpoint that stores the whole backbone: the weights
+            it would download are overwritten.
     """
 
     def __init__(
@@ -156,20 +158,16 @@ class ClassifierIdentityNetwork:
         freeze_backbone: bool = True,
         device: str = "auto",
         data_config: BackboneDataConfig | None = None,
+        _load_backbone_weights: bool = True,
     ) -> None:
         self.model_name = model_name
         self.num_classes = num_classes
         self.freeze_backbone = freeze_backbone
         self._device: Any = resolve_device(device)
 
-        timm = import_timm()
         torch = import_torch()
 
-        backbone = timm.create_model(
-            resolve_timm_model_id(model_name),
-            pretrained=True,
-            num_classes=0,  # remove timm's own classifier; the head replaces it
-        )
+        backbone = create_timm_backbone(model_name, load_weights=_load_backbone_weights)
         backbone.eval()
 
         resolved = data_config or resolve_backbone_data_config(backbone)
@@ -432,6 +430,7 @@ class ClassifierIdentityNetwork:
             model_name=str(meta["model_name"]),
             freeze_backbone=frozen,
             data_config=data_config_from_metadata(meta),
+            _load_backbone_weights=frozen,
         )
 
         # Loaded permissively, then judged strictly. A frozen checkpoint

@@ -16,6 +16,7 @@ invites.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
@@ -25,7 +26,10 @@ from mosaic.behavior.model_library.identity_classifier import (
     CHECKPOINT_FORMAT_VERSION,
     ClassifierIdentityNetwork,
 )
-from mosaic.behavior.model_library.timm_backbone import data_config_from_metadata
+from mosaic.behavior.model_library.timm_backbone import (
+    builtin_timm_name,
+    data_config_from_metadata,
+)
 
 # Selected by CI's `identity` job with `-m identity` rather than by a filename
 # list in the workflow, so a new file here is covered the day it lands.
@@ -282,3 +286,164 @@ def test_a_checkpoint_missing_head_weights_is_refused(tmp_path: Path) -> None:
     )
     with pytest.raises(ValueError, match="head"):
         _ = ClassifierIdentityNetwork.from_checkpoint(tmp_path / "headless.pth")
+
+
+# --- Reloading without the pretrained download ----------------------------
+
+
+@pytest.mark.parametrize(
+    ("model_name", "expected"),
+    [
+        ("resnet18", "resnet18"),
+        ("timm/resnet18.a1_in1k", "resnet18.a1_in1k"),
+        ("hf-hub:timm/resnet18.a1_in1k", "resnet18.a1_in1k"),
+        ("hf_hub:timm/resnet18.a1_in1k", "resnet18.a1_in1k"),
+        ("BVRA/MegaDescriptor-L-384", None),
+        ("hf-hub:BVRA/MegaDescriptor-L-384", None),
+        ("timm/an_architecture_timm_lacks", None),
+        ("local-dir:/models/backbone", None),
+    ],
+)
+def test_builtin_timm_name_keeps_only_names_timm_registers(
+    model_name: str, expected: str | None
+) -> None:
+    """A name timm registers builds with no Hub request; any other needs the Hub."""
+    pytest.importorskip("timm")
+
+    assert builtin_timm_name(model_name) == expected
+
+
+class _CreateModelCalls:
+    """``timm.create_model`` stand-in: records each call, builds random weights.
+
+    Keeps the tests offline and makes a request for pretrained weights or for a
+    Hub repository visible instead of reaching the network.
+    """
+
+    def __init__(self, real: Callable[..., object]) -> None:
+        self._real = real
+        self.calls: list[tuple[str, bool]] = []
+
+    def __call__(
+        self, model_name: str, *, pretrained: bool, **kwargs: object
+    ) -> object:
+        self.calls.append((model_name, pretrained))
+        return self._real(
+            model_name.removeprefix("hf-hub:").removeprefix("timm/"),
+            pretrained=False,
+            **kwargs,
+        )
+
+
+def _export_unfrozen(
+    tmp_path: Path, model_name: str, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Path, np.ndarray, np.ndarray]:
+    """Fit and export an unfrozen network built offline; return path, images, probs."""
+    timm = pytest.importorskip("timm")
+    pytest.importorskip("torch")
+
+    rng = np.random.default_rng(5)
+    images = rng.integers(0, 256, size=(8, *_SMALL_SIZE, 3), dtype=np.uint8)
+    labels = np.array([0, 1] * 4, dtype=np.int64)
+
+    writer_calls = _CreateModelCalls(timm.create_model)
+    with monkeypatch.context() as patch:
+        patch.setattr(timm, "create_model", writer_calls)
+        net = ClassifierIdentityNetwork(
+            num_classes=2,
+            model_name=model_name,
+            image_size=_SMALL_SIZE,
+            freeze_backbone=False,
+            device="cpu",
+        )
+    _ = net.fit(images, labels, epochs=1, batch_size=4)
+    path = net.export_checkpoint(tmp_path / "net.pth", class_labels=["a", "b"])
+    return path, images, net.predict(images)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    ("model_name", "built_as"),
+    [(_SMALL_BACKBONE, "resnet18"), ("timm/resnet18.a1_in1k", "resnet18.a1_in1k")],
+)
+def test_an_unfrozen_checkpoint_loads_without_pretrained_weights_or_the_hub(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, model_name: str, built_as: str
+) -> None:
+    """The checkpoint holds every backbone weight, so nothing is downloaded.
+
+    A bare tag and a Hub id both build from timm's built-in name with
+    ``pretrained=False``: a Hub id handed to timm would still fetch its
+    ``config.json``.
+    """
+    timm = pytest.importorskip("timm")
+    path, images, expected = _export_unfrozen(tmp_path, model_name, monkeypatch)
+
+    reader_calls = _CreateModelCalls(timm.create_model)
+    monkeypatch.setattr(timm, "create_model", reader_calls)
+    reloaded = ClassifierIdentityNetwork.from_checkpoint(path)
+
+    assert reader_calls.calls == [(built_as, False)]
+    np.testing.assert_allclose(reloaded.predict(images), expected, atol=1e-5)
+
+
+@pytest.mark.slow
+def test_a_frozen_checkpoint_still_requests_the_pretrained_backbone(
+    trained: ClassifierIdentityNetwork,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A frozen checkpoint omits the backbone, so its weights must be fetched."""
+    timm = pytest.importorskip("timm")
+    path = trained.export_checkpoint(tmp_path / "net.pth", class_labels=["a", "b"])
+
+    reader_calls = _CreateModelCalls(timm.create_model)
+    monkeypatch.setattr(timm, "create_model", reader_calls)
+    _ = ClassifierIdentityNetwork.from_checkpoint(path)
+
+    assert reader_calls.calls == [(_SMALL_BACKBONE, True)]
+
+
+@pytest.mark.slow
+def test_an_unfrozen_checkpoint_of_a_hub_only_architecture_keeps_the_hub_load(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Hub id timm cannot name needs its Hub config, so the load is unchanged."""
+    timm = pytest.importorskip("timm")
+    torch = pytest.importorskip("torch")
+    path, _images, _expected = _export_unfrozen(tmp_path, _SMALL_BACKBONE, monkeypatch)
+    stored = torch.load(path, map_location="cpu", weights_only=False)
+    stored["metadata"]["model_name"] = "BVRA/MegaDescriptor-L-384"
+    torch.save(stored, path)
+
+    seen: list[tuple[str, bool]] = []
+
+    def hub_only(model_name: str, *, pretrained: bool, **_kwargs: object) -> object:
+        seen.append((model_name, pretrained))
+        raise RuntimeError("stop before the Hub")
+
+    monkeypatch.setattr(timm, "create_model", hub_only)
+    with pytest.raises(RuntimeError, match="stop before the Hub"):
+        _ = ClassifierIdentityNetwork.from_checkpoint(path)
+
+    assert seen == [("hf-hub:BVRA/MegaDescriptor-L-384", True)]
+
+
+@pytest.mark.slow
+def test_a_failed_download_names_the_cache_directory(
+    trained: ClassifierIdentityNetwork,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A cache on a mount that refuses locks raises a message that names it."""
+    timm = pytest.importorskip("timm")
+    constants = pytest.importorskip("huggingface_hub.constants")
+    path = trained.export_checkpoint(tmp_path / "net.pth", class_labels=["a", "b"])
+
+    def refused(_model_name: str, **_kwargs: object) -> object:
+        raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr(timm, "create_model", refused)
+    with pytest.raises(OSError, match="HF_HOME") as raised:
+        _ = ClassifierIdentityNetwork.from_checkpoint(path)
+
+    assert str(constants.HF_HUB_CACHE) in str(raised.value)
