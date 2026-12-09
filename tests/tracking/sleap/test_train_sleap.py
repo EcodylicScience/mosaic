@@ -2485,6 +2485,32 @@ def test_a_pretrained_convnext_without_its_checkpoint_is_not_launched(
     assert not (launch.run_root / "config.yaml").exists()
 
 
+def test_a_refused_retrain_keeps_the_model_it_would_have_replaced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A retrain that is refused before it launches leaves the earlier model whole."""
+    ds, labels, seen = _labels_and_fake_trainer(tmp_path, monkeypatch)
+    params = {
+        "labels": str(labels),
+        "max_epochs": 1,
+        "backbone": "convnext",
+        "backbone_size": "tiny",
+        "pretrained_backbone": True,
+    }
+    run_id = run_op(ds, "train-sleap", dict(params))
+    model = _registered_model_directory(ds, run_id)
+    _ = (model / "from-the-first-run.txt").write_text("kept")
+    _ = _checkpoint_folder(pretrained_folder(monkeypatch, tmp_path))
+
+    with pytest.raises(PretrainedWeightsMissing, match=_CONVNEXT_TINY_FILE):
+        _ = run_op(ds, "train-sleap", dict(params), overwrite=True)
+
+    assert len(seen) == 1
+    assert (model / "from-the-first-run.txt").read_text() == "kept"
+    assert (model / "best.ckpt").exists()
+    assert _registered_model_directory(ds, run_id) == model
+
+
 def test_a_pretrained_convnext_with_its_checkpoint_launches_as_without_the_folder(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

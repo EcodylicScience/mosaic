@@ -1453,6 +1453,7 @@ def train_sleap(
     cancel_check: Callable[[], bool] | None = None,
     on_output: Callable[[str], None] | None = None,
     on_activity: Callable[[str], None] | None = None,
+    before_launch: Callable[[], None] | None = None,
 ) -> Path:
     """Train a SLEAP model and return the directory it produced.
 
@@ -1481,6 +1482,10 @@ def train_sleap(
         on_activity: Called with each line on **either** stream, for a caller
             keeping the run root's claim alive. Both are passed straight to
             ``run_supervised``; see its two parameters of the same names.
+        before_launch: Called once every refusal below has passed, and before the
+            configuration is written or the trainer starts. A caller that clears
+            an earlier attempt's output does it here, so a refused launch leaves
+            that output in place.
 
     Returns:
         The model directory, which is what
@@ -1508,6 +1513,8 @@ def train_sleap(
     _require_stock_backbone_weights(config, overrides or {})
     run_root = Path(run_root)
     run_root.mkdir(parents=True, exist_ok=True)
+    if before_launch is not None:
+        before_launch()
 
     config_path = run_root / "config.yaml"
     _ = config_path.write_text(yaml.safe_dump(config, sort_keys=False))

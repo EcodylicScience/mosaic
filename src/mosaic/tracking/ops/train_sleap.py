@@ -348,6 +348,17 @@ def _epochs_trained(training_log: Path) -> int:
 _DECLARATION_KEY: Final = "data_config.identity.track_names_are_global"
 
 
+def _remove_earlier_model(run_root: Path) -> None:
+    """Remove the model directory of an earlier attempt from *run_root*.
+
+    sleap-nn writes ``model-1`` beside a ``model`` that exists, and the index row
+    would then register the directory of that earlier attempt.
+    """
+    earlier = run_root / MODEL_DIRECTORY
+    if earlier.exists():
+        shutil.rmtree(earlier)
+
+
 def _with_article(noun: str) -> str:
     """*noun* after "a" or "an"."""
     return f"{'an' if noun.startswith(('a', 'e', 'i', 'o', 'u')) else 'a'} {noun}"
@@ -971,11 +982,6 @@ class TrainSleapOp(Op[TrainSleapParams]):
             doing="training",
         )
         write_identity_scheme(run_root, OP_IDENTITY_SCHEME)
-        # sleap-nn writes "model-1" beside a "model" that exists, and the row
-        # would then register the directory of an earlier attempt.
-        stale_model = run_root / MODEL_DIRECTORY
-        if stale_model.exists():
-            shutil.rmtree(stale_model)
 
         produced = train_sleap(
             labels_path,
@@ -987,6 +993,7 @@ class TrainSleapOp(Op[TrainSleapParams]):
             cancel_check=ctx.cancel_token.is_cancelled,
             on_activity=phase_activity(ctx, run_root, marker, params.idle_timeout),
             on_output=epoch_reporter(ctx, params.max_epochs),
+            before_launch=lambda: _remove_earlier_model(run_root),
         )
         ctx.check_cancel()
 
