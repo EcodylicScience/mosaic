@@ -7,7 +7,6 @@ gets a test naming what it protects.
 
 from __future__ import annotations
 
-import importlib
 import re
 import shlex
 import tomllib
@@ -18,6 +17,7 @@ import yaml
 from pydantic import BaseModel, Field
 
 from tests.helpers import REPO_ROOT, SEPARATED_TOOLS, CiJob
+from tests.meta import test_behavior_import_is_torch_free as torch_free_import_test
 
 PYPROJECT = REPO_ROOT / "pyproject.toml"
 WORKFLOWS = REPO_ROOT / ".github" / "workflows"
@@ -321,9 +321,6 @@ def test_an_empty_parameter_set_fails_collection() -> None:
     assert _ini_options()["empty_parameter_set_mark"] == "fail_at_collect"
 
 
-_CHECKOUT_DIRECTORY = "mosaic"
-"""Where the ``identity`` job checks this repository out, under the workspace."""
-
 _HASH_FILES_PATTERNS = re.compile(r"hashFiles\((?P<patterns>[^)]*)\)")
 
 
@@ -335,9 +332,8 @@ def test_the_identity_job_collects_the_torch_free_import_test() -> None:
     program string is an ordinary variable, so the module carries the marker at
     module level and the child program never imports pytest.
     """
-    module = importlib.import_module("tests.meta.test_behavior_import_is_torch_free")
-    assert module.pytestmark.name == "identity"
-    assert "pytest" not in module._BLOCK_TORCH_AND_IMPORT  # pyright: ignore[reportPrivateUsage]
+    assert torch_free_import_test.pytestmark.name == "identity"
+    assert "pytest" not in torch_free_import_test.BLOCK_TORCH_AND_IMPORT
 
 
 def test_the_identity_weight_cache_key_hashes_files_of_this_repository() -> None:
@@ -354,6 +350,12 @@ def test_the_identity_weight_cache_key_hashes_files_of_this_repository() -> None
         .jobs["identity"]
         .steps
     )
+    [checkout] = [
+        step
+        for step in steps
+        if step.uses.startswith("actions/checkout") and "repository" not in step.with_
+    ]
+    checkout_directory = str(checkout.with_["path"])
     [cache] = [step for step in steps if step.uses.startswith("actions/cache")]
     key = str(cache.with_["key"])
     found = _HASH_FILES_PATTERNS.search(key)
@@ -363,7 +365,7 @@ def test_the_identity_weight_cache_key_hashes_files_of_this_repository() -> None
         for word in found["patterns"].split(",")
         if word.strip()
     ]
-    prefix = f"{_CHECKOUT_DIRECTORY}/"
+    prefix = f"{checkout_directory}/"
     assert patterns
     assert all(pattern.startswith(prefix) for pattern in patterns), patterns
 
