@@ -153,3 +153,17 @@ def test_the_split_a_frame_was_in_is_preserved(tmp_path: Path) -> None:
     assert (dst / "train" / "labels" / "frame000.txt").exists()
     assert (dst / "valid" / "labels" / "valid.txt").exists()
     assert (dst / "test" / "labels" / "test.txt").exists()
+
+
+def test_a_source_whose_images_are_gone_is_refused_and_writes_nothing(
+    tmp_path: Path,
+) -> None:
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    _degenerate_dataset(src)
+    (src / "train" / "images" / "frame000.png").unlink()
+
+    with pytest.raises(ValueError, match=r"(?s)no training labels.*src"):
+        _ = repad_yolo_pose(
+            src, dst, SCHEMA, policy=BboxPolicy(method="isotropic", min_pad_px=20.0)
+        )
+    assert not dst.exists()

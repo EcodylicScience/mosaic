@@ -143,6 +143,11 @@ extraction, and mosaic's side of the external Ultralytics and POLO environments.
 - `prepare-training-data` (`ops/prepare.py`) copies its images and names each through
   `write_split_tree(name_of=...)`, which refuses two images under one name. The
   revision digests it hashes are sorted and measured off disk at plan time.
+- A converter under `pose_training/converters/` raises `ValueError` when its source holds
+  nothing to train on, and writes nothing first. `usable_frames` and `existing_images`
+  refuse a source with no annotated image on disk. `write_split_tree` refuses a run in
+  which no image yields a label, and `require_positive_patch` does the same for the two
+  localizers. A new converter writes through them and does not print and return.
 - `prepare-training-data` writes its `data.yaml` with `portable=True`
   (`make_data_yaml`, `make_polo_data_yaml`), which leaves out the `path` key.
   Ultralytics then roots the tree at the YAML's directory. `convert-points`

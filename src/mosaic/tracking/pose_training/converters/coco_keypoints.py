@@ -62,6 +62,10 @@ def convert_coco_keypoints(
 
     Returns:
         Keypoint schema with names and skeleton from the COCO categories.
+
+    Raises:
+        ValueError: If no annotated image exists under *images_dir*, or if every
+            instance is skipped for want of a keypoint or a box. Nothing is written.
     """
     coco_json_path = Path(coco_json_path)
     images_dir = Path(images_dir)
@@ -75,15 +79,7 @@ def convert_coco_keypoints(
     )
     schema = annotations.schema
 
-    usable = usable_frames(annotations)
-    if not usable:
-        print(
-            f"[coco_keypoints] WARNING: no usable images found. "
-            f"{len(annotations.frames)} images in JSON, "
-            f"{len(annotations.annotated_frames)} annotated. "
-            f"Check that images_dir contains matching filenames."
-        )
-        return schema
+    usable = usable_frames(annotations, source=coco_json_path)
 
     split_assignment, n_train, n_valid = split_filenames(
         [frame.image_path.name for frame, _ in usable],

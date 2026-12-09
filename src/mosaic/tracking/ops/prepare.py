@@ -1088,7 +1088,7 @@ class PrepareTrainingDataOp(Op[PrepareTrainingDataParams]):
                 n_by_split=n_by_split, holdout=holdout,
                 n_held_out=plan.n_held_out, predicts=schema,
             )  # fmt: skip
-        written, skipped = write_split_tree(
+        written, _ = write_split_tree(
             reported,
             out,
             plan.split_of,
@@ -1096,11 +1096,6 @@ class PrepareTrainingDataOp(Op[PrepareTrainingDataParams]):
             symlink_images=params.symlink_images,
             name_of=name_of,
         )
-        if written == 0:
-            raise ValueError(
-                f"{self.kind} wrote no labels: {skipped} frame(s) held no "
-                "instance this target can express"
-            )
 
         if params.target == "yolo-pose":
             _ = make_data_yaml(

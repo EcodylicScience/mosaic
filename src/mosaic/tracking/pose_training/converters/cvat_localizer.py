@@ -21,13 +21,14 @@ import numpy as np
 
 from .base import LocalizerSchema
 from .coco_localizer import _extract_patch
+from .emit import existing_images, require_positive_patch
 from mosaic.core.annotations.split import (
     assign_splits,
     default_group_key,
     print_split_summary,
 )
 
-from .cvat_points import _parse_cvat_xml
+from .cvat_points import _parse_cvat_xml, class_filter_note
 
 
 def convert_cvat_localizer(
@@ -89,6 +90,11 @@ def convert_cvat_localizer(
 
     Returns:
         Schema with class names and optional thresholds.
+
+    Raises:
+        ValueError: If no annotated image of the XML exists under *images_dir*, or if no
+            image yields a positive patch, because none could be read or *class_names*
+            names no class the export uses. Nothing is written.
     """
     cvat_xml_path = Path(cvat_xml_path)
     images_dir = Path(images_dir)
@@ -118,22 +124,12 @@ def convert_cvat_localizer(
     schema = LocalizerSchema(names=resolved_names, thresholds=thresholds_by_id)
 
     # ── Filter to annotated images that exist on disk ──
-    usable: list[tuple[dict, Path]] = []
-    for img_rec in all_images:
-        if not img_rec["annotations"]:
-            continue
-        img_path = images_dir / img_rec["name"]
-        if img_path.exists():
-            usable.append((img_rec, img_path))
-
-    if not usable:
-        n_annotated = sum(1 for r in all_images if r["annotations"])
-        print(
-            f"[cvat_localizer] WARNING: no usable images found. "
-            f"{len(all_images)} images in XML, {n_annotated} annotated. "
-            f"Check that images_dir contains matching filenames."
-        )
-        return schema
+    usable = existing_images(
+        [(rec, images_dir / rec["name"]) for rec in all_images if rec["annotations"]],
+        n_images=len(all_images),
+        source=cvat_xml_path,
+        images_dir=images_dir,
+    )
 
     # ── Assign images to splits ──
     split_map, n_train, n_valid = assign_splits(
@@ -158,6 +154,8 @@ def convert_cvat_localizer(
     }
     np_rng = np.random.RandomState(seed)
 
+    n_read = 0
+    n_positive = 0
     for img_rec, img_path in usable:
         subset = split_map[img_rec["name"]]
         img_w = img_rec["width"]
@@ -166,6 +164,7 @@ def convert_cvat_localizer(
         image = cv2.imread(str(img_path))
         if image is None:
             continue
+        n_read += 1
 
         # ---- positive patches ----
         ann_points: list[tuple[float, float, int]] = []
@@ -181,6 +180,7 @@ def convert_cvat_localizer(
             label[class_id] = 1.0
             split_patches[subset].append(patch)
             split_labels[subset].append(label)
+            n_positive += 1
 
         # ---- negative patches ----
         n_neg = max(1, int(len(ann_points) * neg_ratio))
@@ -209,6 +209,13 @@ def convert_cvat_localizer(
             split_labels[subset].append(label)
             neg_sampled += 1
             attempts += 1
+
+    require_positive_patch(
+        n_positive,
+        n_usable=len(usable),
+        n_read=n_read,
+        empty_note=class_filter_note(class_names, seen_classes),
+    )
 
     # ── Save patches and labels per split ──
     output_dir.mkdir(parents=True, exist_ok=True)

@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -46,6 +47,7 @@ import numpy as np
 import numpy.typing as npt
 import pytest
 
+from mosaic.core.annotations.split import split_filenames
 from mosaic.tracking.pose_training.converters.coco_keypoints import (
     convert_coco_keypoints,
 )
@@ -441,3 +443,192 @@ def test_the_golden_covers_every_case() -> None:
     if updating_golden():
         pytest.skip("regenerating")
     assert set(read_golden(GOLDEN)) == set(CASES)
+
+
+# --- a source that yields nothing to train on --------------------------------
+
+
+def _elsewhere(sources: dict[str, Any], tmp_path: Path) -> dict[str, Any]:
+    """The same annotations, with no image under ``images_dir`` and no CSV row.
+
+    The frame records of ``convert_lightning_pose`` carry their own image paths,
+    so what matches nothing there is the frame index.
+    """
+    empty = tmp_path / "elsewhere"
+    empty.mkdir()
+    shifted = [
+        {**record, "frame_index": record["frame_index"] + 1000}
+        for record in sources["lp_frames"]
+    ]
+    return {**sources, "images": empty, "lp_frames": shifted}
+
+
+def _annotation_file_key(case: str) -> str:
+    if case.startswith("coco"):
+        return "coco"
+    if case.startswith("cvat"):
+        return "cvat"
+    return "lp_csv"
+
+
+def _run_expecting_refusal(
+    case: str, sources: dict[str, Any], out: Path, pattern: str
+) -> None:
+    """Run *case* into an output directory that already holds an earlier run.
+
+    Whatever the earlier run left must survive the refusal untouched, which is
+    what a corrected export converted a second time depends on.
+    """
+    out.mkdir(parents=True)
+    (out / "data.yaml").write_text("earlier conversion\n")
+    before = sorted(path.relative_to(out) for path in out.rglob("*"))
+    with pytest.raises(ValueError, match=pattern):
+        _ = CASES[case](sources, out)
+    assert sorted(path.relative_to(out) for path in out.rglob("*")) == before
+    assert (out / "data.yaml").read_text() == "earlier conversion\n"
+
+
+@pytest.mark.parametrize("case", sorted(CASES))
+def test_a_source_matching_no_image_raises_and_leaves_the_output_alone(
+    case: str, sources: dict[str, Any], tmp_path: Path
+) -> None:
+    unmatched = _elsewhere(sources, tmp_path)
+    annotation_file = Path(sources[_annotation_file_key(case)])
+    if case == "lightning_pose":
+        expected = [
+            "no training labels to write",
+            re.escape(annotation_file.name),
+            "8 frame records",
+            "1000, 1001, 1002",
+        ]
+    else:
+        expected = [
+            "no training labels to write",
+            re.escape(annotation_file.name),
+            re.escape(str(unmatched["images"])),
+            "8 annotated",
+            re.escape(", ".join(_image_name("vidA", index) for index in range(3))),
+        ]
+    # One alternative per fragment would pass on any one of them; a lookahead
+    # per fragment requires every one.
+    pattern = "(?s)" + "".join(f"(?=.*{fragment})" for fragment in expected)
+    _run_expecting_refusal(case, unmatched, tmp_path / "out" / case, pattern)
+
+
+def _zero_every_keypoint(coco_path: Path) -> None:
+    """Mark every keypoint unplaced, so each instance is skipped as untrainable."""
+    coco = json.loads(coco_path.read_text())
+    for annotation in coco["annotations"]:
+        keypoints = annotation["keypoints"]
+        for offset in range(2, len(keypoints), 3):
+            keypoints[offset] = 0
+    coco_path.write_text(json.dumps(coco))
+
+
+_NOTHING_WRITTEN: dict[str, Callable[[dict[str, Any], Path], object]] = {
+    "coco_keypoints": CASES["coco_keypoints"],
+    "coco_points": CASES["coco_points"],
+    "coco_localizer": CASES["coco_localizer"],
+    "cvat_points": lambda sources, out: convert_cvat_points(
+        sources["cvat"],
+        sources["images"],
+        out,
+        class_names=["nobody"],
+        split=_SPLIT,
+        seed=_SEED,
+    ),
+    "cvat_points_polo": lambda sources, out: convert_cvat_points_polo(
+        sources["cvat"],
+        sources["images"],
+        out,
+        radii={"nobody": 10.0},
+        class_names=["nobody"],
+        split=_SPLIT,
+        seed=_SEED,
+    ),
+    "cvat_localizer": lambda sources, out: convert_cvat_localizer(
+        sources["cvat"],
+        sources["images"],
+        out,
+        class_names=["nobody"],
+        patch_size=_PATCH,
+        min_negative_dist=24.0,
+        split=_SPLIT,
+        seed=_SEED,
+    ),
+    "lightning_pose": lambda sources, out: convert_lightning_pose(
+        sources["lp_csv"],
+        sources["lp_frames"],
+        out,
+        img_w=_IMG_W,
+        img_h=_IMG_H,
+        confidence_threshold=0.95,
+        split=_SPLIT,
+        seed=_SEED,
+    ),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_NOTHING_WRITTEN))
+def test_images_that_yield_no_label_raise_and_leave_the_output_alone(
+    case: str, sources: dict[str, Any], tmp_path: Path
+) -> None:
+    _zero_every_keypoint(sources["coco"])
+    if case in {"coco_localizer", "cvat_localizer"}:
+        pattern = "no positive patch"
+    else:
+        pattern = "no training labels to write"
+    out = tmp_path / "out" / case
+    out.mkdir(parents=True)
+    (out / "data.yaml").write_text("earlier conversion\n")
+    with pytest.raises(ValueError, match=pattern):
+        _ = _NOTHING_WRITTEN[case](sources, out)
+    assert [path.name for path in out.rglob("*")] == ["data.yaml"]
+
+
+@pytest.mark.parametrize("case", ["cvat_points", "cvat_points_polo", "cvat_localizer"])
+def test_a_class_filter_that_excludes_every_point_names_both_class_lists(
+    case: str, sources: dict[str, Any], tmp_path: Path
+) -> None:
+    with pytest.raises(ValueError, match=r"(?s)nobody.*worker.*queen"):
+        _ = _NOTHING_WRITTEN[case](sources, tmp_path / "out")
+
+
+def test_a_nested_image_name_draws_its_split_on_the_name_the_xml_gives(
+    sources: dict[str, Any], tmp_path: Path
+) -> None:
+    """The split key is the XML's ``<image name>``, directories included.
+
+    The tree places an image by its basename, but the draw is made on the full
+    name, so a rerun of an export with directories in its names trains on the
+    images the run id has always named.
+    """
+    folder = "cam1"
+    nested_images = tmp_path / "nested_images"
+    (nested_images / folder).mkdir(parents=True)
+    for image in Path(sources["images"]).iterdir():
+        (nested_images / folder / image.name).symlink_to(image)
+    nested_xml = tmp_path / "nested.xml"
+    nested_xml.write_text(
+        Path(sources["cvat"]).read_text().replace('name="', f'name="{folder}/')
+    )
+    raw_names = [f"{folder}/{_image_name(video, index)}" for video, index in _FRAMES]
+    drawn, _, _ = split_filenames(raw_names, _SPLIT, _SEED)
+    by_basename, _, _ = split_filenames(
+        [Path(name).name for name in raw_names], _SPLIT, _SEED
+    )
+    expected = {Path(name).name: subset for name, subset in drawn.items()}
+    assert expected != by_basename
+
+    out = tmp_path / "out" / "nested"
+    _ = convert_cvat_points_polo(
+        nested_xml,
+        nested_images,
+        out,
+        radii={"worker": 10.0, "queen": 18.0},
+        split=_SPLIT,
+        seed=_SEED,
+    )
+
+    placed = {path.name: path.parent.parent.name for path in out.glob("*/images/*.png")}
+    assert placed == expected

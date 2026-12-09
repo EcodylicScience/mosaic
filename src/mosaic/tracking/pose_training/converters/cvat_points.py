@@ -20,11 +20,10 @@ point; when absent, all annotations receive class ID 0.
 
 from __future__ import annotations
 
-import shutil
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from pathlib import Path
-from typing import Mapping, Sequence, TypedDict
+from typing import Mapping, Sequence
 
 
 import dataclasses
@@ -32,29 +31,24 @@ import dataclasses
 from mosaic.core.annotations import AnnotationFrame, Bbox, KeypointSchema
 from mosaic.core.annotations.readers import read_cvat_points
 from mosaic.core.annotations.split import (
-    assign_splits,
     default_group_key,
     print_split_summary,
     split_filenames,
 )
 
-from .emit import usable_frames, with_progress, write_split_tree, yolo_pose_line
+from .emit import (
+    existing_images,
+    usable_frames,
+    with_progress,
+    write_split_tree,
+    yolo_pose_line,
+)
 
 from .base import (
     PointDetectionSchema,
     format_polo_label_line,
     normalize_coords,
-    write_yolo_label,
 )
-
-
-class _ImageRecord(TypedDict):
-    """One annotated image of a CVAT export."""
-
-    name: str
-    width: int
-    height: int
-    annotations: list[tuple[float, float, str]]
 
 
 def _parse_cvat_xml(
@@ -118,6 +112,22 @@ def _parse_cvat_xml(
     return images, list(seen_classes.keys())
 
 
+def class_filter_note(
+    class_names: Sequence[str] | None, classes_in_export: Sequence[str]
+) -> str:
+    """What to add to a refusal when *class_names* may have excluded every point.
+
+    Empty when the caller did not filter by class, since then no class can have
+    been the reason.
+    """
+    if class_names is None:
+        return ""
+    return (
+        f"Classes asked for: {list(class_names)}. "
+        f"Classes in the export: {list(classes_in_export)}."
+    )
+
+
 def convert_cvat_points(
     cvat_xml_path: str | Path,
     images_dir: str | Path,
@@ -159,6 +169,11 @@ def convert_cvat_points(
 
     Returns:
         Keypoint schema with a single keypoint and no skeleton.
+
+    Raises:
+        ValueError: If no annotated image of the XML exists under *images_dir*, or if
+            every point is skipped, for instance because *class_names* names no class
+            the export uses. Nothing is written.
     """
     cvat_xml_path = Path(cvat_xml_path)
     images_dir = Path(images_dir)
@@ -177,15 +192,7 @@ def convert_cvat_points(
     # rule the old resolver applied, read off the set instead of recomputed.
     name_to_id = annotations.category_ids()
 
-    usable = usable_frames(annotations)
-    if not usable:
-        print(
-            f"[cvat_points] WARNING: no usable images found. "
-            f"{len(annotations.frames)} images in XML, "
-            f"{len(annotations.annotated_frames)} annotated. "
-            f"Check that images_dir contains matching filenames."
-        )
-        return schema
+    usable = usable_frames(annotations, source=cvat_xml_path)
 
     split_assignment, n_train, n_valid = split_filenames(
         [frame.image_path.name for frame, _ in usable],
@@ -228,12 +235,18 @@ def convert_cvat_points(
                 rows.append(row)
         return rows
 
+    classes_in_export = list(
+        dict.fromkeys(
+            obj.category for frame in annotations.frames for obj in frame.objects
+        )
+    )
     written, skipped = write_split_tree(
         usable,
         output_dir,
         split_assignment,
         lines_for,
         symlink_images=symlink_images,
+        empty_note=class_filter_note(class_names, classes_in_export),
     )
 
     print(
@@ -263,84 +276,6 @@ def _resolve_classes(
     if seen_classes:
         return {name: idx for idx, name in enumerate(seen_classes)}
     return {}
-
-
-def _find_usable_images(
-    all_images: list[dict],
-    images_dir: Path,
-) -> list[tuple[dict, Path]]:
-    """Filter to annotated images that exist on disk."""
-    usable: list[tuple[dict, Path]] = []
-    for img_rec in all_images:
-        if not img_rec["annotations"]:
-            continue
-        img_path = images_dir / img_rec["name"]
-        if img_path.exists():
-            usable.append((img_rec, img_path))
-    return usable
-
-
-def _write_images(
-    usable: list[tuple[_ImageRecord, Path]],
-    output_dir: Path,
-    split_assignment: dict[str, str],
-    line_fn,
-    symlink_images: bool,
-    tag: str,
-    on_progress: Callable[[int, int], None] | None = None,
-) -> tuple[int, int, dict[str, int]]:
-    """Write label files and link/copy images for each usable image.
-
-    Args:
-        line_fn: Callable ``(img_rec, x, y, class_name, name_to_id) -> str | None`` that
-            produces a label line for one annotation, or None to skip it.
-        on_progress: Called with the count of images handled and their total, before
-            each image and once more after the last.
-    """
-    for subset in ("train", "valid", "test"):
-        (output_dir / subset / "images").mkdir(parents=True, exist_ok=True)
-        (output_dir / subset / "labels").mkdir(parents=True, exist_ok=True)
-
-    written = 0
-    skipped = 0
-    class_counts: dict[str, int] = {}
-
-    images = usable if on_progress is None else with_progress(usable, on_progress)
-    for img_rec, img_path in images:
-        filename = img_rec["name"]
-        lines: list[str] = []
-        for x, y, class_name in img_rec["annotations"]:
-            line = line_fn(img_rec, x, y, class_name)
-            if line is not None:
-                lines.append(line)
-                class_counts[class_name] = class_counts.get(class_name, 0) + 1
-
-        if not lines:
-            skipped += 1
-            continue
-
-        subset = split_assignment.get(filename, "train")
-        basename = Path(filename).name
-        stem = Path(filename).stem
-
-        write_yolo_label(output_dir / subset / "labels" / f"{stem}.txt", lines)
-
-        dest_image = output_dir / subset / "images" / basename
-        if dest_image.exists() or dest_image.is_symlink():
-            dest_image.unlink()
-        if symlink_images:
-            dest_image.symlink_to(img_path.resolve())
-        else:
-            shutil.copy2(img_path, dest_image)
-
-        written += 1
-
-    # Remove empty test split
-    test_imgs = output_dir / "test" / "images"
-    if test_imgs.exists() and not any(test_imgs.iterdir()):
-        shutil.rmtree(output_dir / "test")
-
-    return written, skipped, class_counts
 
 
 # ----------------------------------------------------------------------- #
@@ -390,6 +325,11 @@ def convert_cvat_points_polo(
 
     Returns:
         Schema with class names and per-class radii.
+
+    Raises:
+        ValueError: If a class has no radius, if no annotated image of the XML exists
+            under *images_dir*, or if every point is skipped, for instance because
+            *class_names* names no class the export uses. Nothing is written.
     """
     cvat_xml_path = Path(cvat_xml_path)
     images_dir = Path(images_dir)
@@ -410,25 +350,26 @@ def convert_cvat_points_polo(
 
     schema = PointDetectionSchema(names=resolved_names, radii=radii_by_id)
 
-    usable = _find_usable_images(all_images, images_dir)
+    usable = existing_images(
+        [(rec, images_dir / rec["name"]) for rec in all_images if rec["annotations"]],
+        n_images=len(all_images),
+        source=cvat_xml_path,
+        images_dir=images_dir,
+    )
 
-    if not usable:
-        n_annotated = sum(1 for r in all_images if r["annotations"])
-        print(
-            f"[cvat_points_polo] WARNING: no usable images found. "
-            f"{len(all_images)} images in XML, {n_annotated} annotated. "
-            f"Check that images_dir contains matching filenames."
-        )
-        return schema
-
-    split_assignment, n_train, n_valid = assign_splits(
-        usable,
+    # The draw is made on the XML's own names, directories included, so a run
+    # id names the same split it always has. The tree places each image by
+    # its basename, so that is what the split is looked up by.
+    drawn, n_train, n_valid = split_filenames(
+        [str(rec["name"]) for rec, _ in usable],
         split,
         seed,
         split_by=split_by,
         group_key=group_key,
     )
+    split_assignment = {Path(name).name: subset for name, subset in drawn.items()}
     n = len(usable)
+    class_counts: dict[str, int] = {}
 
     def _make_line(img_rec, x, y, class_name):
         if not class_name and not class_attribute:
@@ -440,16 +381,23 @@ def convert_cvat_points_polo(
             cid = name_to_id[class_name] if name_to_id else 0
         radius = radii_by_id.get(cid, 100.0)
         x_rel, y_rel = normalize_coords(x, y, img_rec["width"], img_rec["height"])
+        class_counts[class_name] = class_counts.get(class_name, 0) + 1
         return format_polo_label_line(cid, radius, x_rel, y_rel)
 
-    written, skipped, class_counts = _write_images(
-        usable,
+    def lines_for(img_rec: dict) -> list[str]:
+        rows = [
+            _make_line(img_rec, x, y, class_name)
+            for x, y, class_name in img_rec["annotations"]
+        ]
+        return [row for row in rows if row is not None]
+
+    written, skipped = write_split_tree(
+        usable if on_progress is None else with_progress(usable, on_progress),
         output_dir,
         split_assignment,
-        _make_line,
-        symlink_images,
-        tag="cvat_points_polo",
-        on_progress=on_progress,
+        lines_for,
+        symlink_images=symlink_images,
+        empty_note=class_filter_note(class_names, seen_classes),
     )
 
     print(f"[cvat_points_polo] Wrote {written} labels to {output_dir}")
@@ -461,7 +409,7 @@ def convert_cvat_points_polo(
         print(f"  Counts: {class_counts}")
     print(f"  Radii: {radii_by_id}")
     print_split_summary(
-        split_assignment,
+        drawn,
         n_train,
         n_valid,
         n,
