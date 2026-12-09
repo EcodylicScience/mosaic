@@ -6,6 +6,10 @@ domain-agnostic path helpers, currently used by the tracking model-training ops
 (:mod:`mosaic.tracking.ops.train`) to lay out trained pose / point / localizer
 models and their run index.
 
+The module also owns the rule for whether a run under ``models/<kind>/``
+finished and left its artifact (:func:`finished_artifact`), which the training
+and preparation ops and both inventories ask.
+
 Note:
     The legacy ``train_model`` scaffold and its behavior-model index
     (``ModelIndexRow`` / ``model_index``, plus ``load_model_config`` /

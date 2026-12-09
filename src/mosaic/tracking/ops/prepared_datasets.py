@@ -44,9 +44,7 @@ def _read(path: Path) -> pd.DataFrame:
 def prepared_dataset_is_complete(ds: Dataset, row: dict[str, str]) -> bool:
     """Did this preparation finish, and is what it wrote still there?
 
-    Both halves, for the reason a trained model needs both: the row is the only
-    thing on disk that means the writer returned, and a row can outlive the
-    directory it names.
+    The rule is :func:`~mosaic.core.pipeline.models.finished_artifact`.
     """
     return finished_artifact(ds, row, PREPARED_ARTIFACT_COLUMNS) is not None
 
