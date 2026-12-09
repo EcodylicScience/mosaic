@@ -52,12 +52,16 @@ def _dataset_with_table(tmp_path: Path, std_format: str) -> Dataset:
 @pytest.fixture
 def one_clip(monkeypatch: pytest.MonkeyPatch) -> None:
     """Extracted frames of one clip, with no frame files."""
-    manifest = {
+    manifest: dict[str, object] = {
         "video_path": f"{_STEM}.mp4",
         "video_meta": {"width": 640, "height": 480},
         "files": [],
     }
-    monkeypatch.setattr(prep, "get_frame_manifests", lambda *_args: [manifest])
+
+    def manifests(*_args: object) -> list[dict[str, object]]:
+        return [manifest]
+
+    monkeypatch.setattr(prep, "get_frame_manifests", manifests)
 
 
 @pytest.mark.usefixtures("one_clip")

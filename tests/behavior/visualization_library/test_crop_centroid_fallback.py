@@ -167,7 +167,7 @@ def test_an_unrecorded_schema_is_read_as_the_legacy_one(tmp_path: Path) -> None:
 def test_a_centimetre_table_without_a_pixel_factor_refuses(tmp_path: Path) -> None:
     """``mosaic_cm_v1`` used to pass: the guard only knew the ``trex_v1`` family."""
     ds = _dataset_recording(tmp_path, "mosaic_cm_v1")
-    with pytest.raises(ValueError, match="centimetres"):
+    with pytest.raises(ValueError, match="centimeters"):
         require_pixel_positions(ds, "", "seq", "who")
 
 
@@ -201,7 +201,7 @@ def test_the_schema_of_the_table_in_hand_wins_over_the_index(tmp_path: Path) -> 
     """A feature knows which table it was handed; the index row may be another."""
     ds = _dataset_recording(tmp_path, "trex_v1")
     require_pixel_positions(ds, "", "seq", "who", schema="mosaic_v1")
-    with pytest.raises(ValueError, match="centimetres"):
+    with pytest.raises(ValueError, match="centimeters"):
         require_pixel_positions(ds, "", "seq", "who", schema="mosaic_cm_v1")
     with pytest.raises(ValueError, match="projection"):
         require_pixel_positions(ds, "", "seq", "who", schema="mosaic_world_v1")
@@ -231,7 +231,7 @@ def test_the_guard_judges_the_variant_that_was_read(tmp_path: Path) -> None:
     ds = _dataset_recording(tmp_path, "mosaic_cm_v1")
     pixels = _add_pixel_variant(ds)
     require_pixel_positions(ds, "", "seq", "who", tracks_run_id=pixels)
-    with pytest.raises(ValueError, match="centimetres"):
+    with pytest.raises(ValueError, match="centimeters"):
         require_pixel_positions(
             ds, "", "seq", "who", tracks_run_id="convert-x.0.1-aaaaaaaaaa"
         )
@@ -275,7 +275,7 @@ def test_a_crop_reads_the_schema_off_its_scope(
     crop = crop_type(params={"angle_col": "ANGLE"})
     crop.bind_dataset(ds)
     crop.set_scope(ResolvedScope(tracks_schemas={("", "seq"): "mosaic_cm_v1"}))
-    with pytest.raises(ValueError, match="centimetres"):
+    with pytest.raises(ValueError, match="centimeters"):
         _ = getattr(crop, run)(_posed_table())
     crop.set_scope(ResolvedScope(tracks_schemas={("", "seq"): "mosaic_world_v1"}))
     with pytest.raises(ValueError, match="projection"):
@@ -288,7 +288,7 @@ def test_the_overlay_refuses_a_posed_centimetre_table(
 ) -> None:
     """The overlay's gate also ran only for keypoint-less tables."""
     ds = _dataset_recording(tmp_path, std_format, table=_posed_table())
-    with pytest.raises(ValueError, match="centimetres"):
+    with pytest.raises(ValueError, match="centimeters"):
         _ = build_overlay(ds, "", "seq", {}, label_kind=None)
 
 
@@ -303,7 +303,7 @@ def test_the_overlay_judges_the_pinned_variant(tmp_path: Path) -> None:
     ds = _dataset_recording(tmp_path, "mosaic_cm_v1")
     pixels = _add_pixel_variant(ds)
     _ = build_overlay(ds, "", "seq", {}, label_kind=None, tracks_run_id=pixels)
-    with pytest.raises(ValueError, match="centimetres"):
+    with pytest.raises(ValueError, match="centimeters"):
         _ = build_overlay(
             ds,
             "",

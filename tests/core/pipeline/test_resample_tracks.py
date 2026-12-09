@@ -610,7 +610,7 @@ def test_the_op_writes_a_second_variant_and_leaves_the_first_alone(
     assert len(variants) == 2
     assert SOURCE_VARIANT in variants
     produced = next(name for name in variants if name != SOURCE_VARIANT)
-    assert produced.startswith("resample-tracks.0.3-")
+    assert produced.startswith("resample-tracks.0.4-")
 
     rows = index[index["run_id"] == produced]
     assert sorted(rows["sequence"]) == ["s1", "s2"]

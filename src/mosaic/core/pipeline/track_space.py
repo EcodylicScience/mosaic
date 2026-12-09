@@ -189,7 +189,7 @@ def require_pixel_positions(
 
     Called before a step places positions on an image: drawn or cropped on video,
     compared with a pixel arena layout, or written as a pixel label. It holds
-    whether the caller reads the body centre or the keypoints: in every schema
+    whether the caller reads the body center or the keypoints: in every schema
     family both are in the same space, so a keypoint is no safer than ``X``.
     ``mosaic_v1`` and everything extending it store video pixels, so reading them
     is exact there.
@@ -247,7 +247,7 @@ def require_pixel_positions(
     )
     if space == "plane_cm":
         raise ValueError(
-            f"{head} in space 'plane_cm', whose spatial columns are centimetres "
+            f"{head} in space 'plane_cm', whose spatial columns are centimeters "
             "rather than image pixels. A trex_v1 table is converted to pixels by "
             "`mosaic upgrade-tracks`; a mosaic_cm_v1 table records no pixel factor "
             "and cannot be read as pixels."

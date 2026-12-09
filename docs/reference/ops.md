@@ -204,7 +204,7 @@ Copy each Live Mouse Tracker database of the scope and rebuild its events.
 
 #### `resample-tracks`
 
-Version `0.3` &middot; `mosaic.tracking.ops.resample.ResampleTracksOp`
+Version `0.4` &middot; `mosaic.tracking.ops.resample.ResampleTracksOp`
 
 Place a dataset's tracks tables on one uniform frame rate.
 
