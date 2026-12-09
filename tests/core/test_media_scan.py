@@ -3,6 +3,9 @@
 A file source claims the files it lists and no others, so a listed file is probed
 whatever its suffix, as the tracks walk indexes a listed file its patterns miss.
 A listed file that a rule skips is a ``listed_file_skipped`` finding.
+
+A scan probes its new files in worker processes and probes no file that kept its
+resolved path, size and mtime since the index recorded it.
 """
 
 from __future__ import annotations
@@ -11,9 +14,14 @@ import shutil
 from collections.abc import Callable
 from pathlib import Path
 
+import pytest
+
+from mosaic.core import dataset as dataset_module
 from mosaic.core.dataset import Dataset, new_dataset_manifest
 from mosaic.core.manifest import MediaScanSource
+from mosaic.core.media.facts_columns import ProbeMetadata
 from mosaic.core.pipeline.preprocess_layout import media_variants_root
+from mosaic.core.pipeline.process_pool import CallerGuardedPool
 
 VideoWriter = Callable[..., None]
 
@@ -21,6 +29,14 @@ VideoWriter = Callable[..., None]
 def make_dataset(tmp_path: Path) -> Dataset:
     manifest = new_dataset_manifest(name="media-scan", base_dir=tmp_path / "ds")
     return Dataset(manifest_path=manifest).load()
+
+
+def make_clips(folder: Path, write_cfr_mp4: VideoWriter, count: int) -> list[Path]:
+    """Write *count* clips of different lengths, so each has its own content."""
+    clips = [folder / f"clip{index:02d}.mp4" for index in range(count)]
+    for index, clip in enumerate(clips):
+        write_cfr_mp4(clip, frames=4 + index)
+    return clips
 
 
 def indexed_names(dataset: Dataset) -> set[str]:
@@ -120,3 +136,160 @@ class TestListedFileSkipped:
         assert finding.problem == "listed_file_skipped"
         assert finding.path == str(variants / "run" / "v.mp4")
         assert indexed_names(dataset) == set()
+
+
+class ProbeSpy:
+    """The paths probed in this process and the sizes of the process pools built.
+
+    A spy on the probe stays out of a pooled run, whose workers cannot unpickle it.
+    """
+
+    def __init__(
+        self, monkeypatch: pytest.MonkeyPatch, cpus: int, *, count_probes: bool = True
+    ) -> None:
+        self.probed: list[str] = []
+        self.pool_sizes: list[int] = []
+        real_probe = dataset_module.probe_video_metadata
+        real_pool = dataset_module.caller_guarded_process_pool
+
+        def probe(path: Path) -> ProbeMetadata:
+            self.probed.append(path.name)
+            return real_probe(path)
+
+        def pool(
+            max_workers: int, *args: object, **kwargs: object
+        ) -> CallerGuardedPool:
+            self.pool_sizes.append(max_workers)
+            return real_pool(max_workers, *args, **kwargs)  # pyright: ignore[reportArgumentType]
+
+        monkeypatch.setattr(dataset_module, "host_cpus", lambda: cpus)
+        if count_probes:
+            monkeypatch.setattr(dataset_module, "probe_video_metadata", probe)
+        monkeypatch.setattr(dataset_module, "caller_guarded_process_pool", pool)
+
+
+def scan_clips(tmp_path: Path, name: str, folder: Path) -> Dataset:
+    dataset = Dataset(
+        manifest_path=new_dataset_manifest(name=name, base_dir=tmp_path / name)
+    ).load()
+    dataset.add_scan_source(MediaScanSource(id="s", path=str(folder)))
+    return dataset
+
+
+class TestProbePool:
+    def test_a_pooled_scan_writes_the_index_of_one_worker(
+        self,
+        tmp_path: Path,
+        write_cfr_mp4: VideoWriter,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        folder = tmp_path / "nas"
+        _ = make_clips(folder, write_cfr_mp4, 6)
+        single = scan_clips(tmp_path, "single", folder)
+        pooled = scan_clips(tmp_path, "pooled", folder)
+
+        with monkeypatch.context() as patch:
+            one_worker = ProbeSpy(patch, cpus=1)
+            _ = single.scan_media()
+        assert one_worker.pool_sizes == []
+        assert len(one_worker.probed) == 6
+
+        four_workers = ProbeSpy(monkeypatch, cpus=4, count_probes=False)
+        _ = pooled.scan_media()
+        assert four_workers.pool_sizes == [4]
+
+        assert [row["abs_path"] for row in pooled.read_media_index()] == sorted(
+            str(path) for path in folder.glob("*.mp4")
+        )
+        assert pooled.read_media_index() == single.read_media_index()
+
+    def test_the_pool_has_no_more_workers_than_files_to_probe(
+        self,
+        tmp_path: Path,
+        write_cfr_mp4: VideoWriter,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        folder = tmp_path / "nas"
+        _ = make_clips(folder, write_cfr_mp4, 3)
+        dataset = scan_clips(tmp_path, "ds", folder)
+        spy = ProbeSpy(monkeypatch, cpus=8, count_probes=False)
+
+        _ = dataset.scan_media()
+
+        assert spy.pool_sizes == [3]
+
+
+class TestRescan:
+    def test_a_rescan_probes_no_unchanged_file(
+        self,
+        tmp_path: Path,
+        write_cfr_mp4: VideoWriter,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        folder = tmp_path / "nas"
+        _ = make_clips(folder, write_cfr_mp4, 3)
+        dataset = scan_clips(tmp_path, "ds", folder)
+        _ = dataset.scan_media()
+        first = dataset.read_media_index()
+        spy = ProbeSpy(monkeypatch, cpus=1)
+
+        _ = dataset.scan_media()
+
+        assert spy.probed == []
+        assert dataset.read_media_index() == first
+
+    def test_a_rescan_probes_a_new_and_a_changed_file_only(
+        self,
+        tmp_path: Path,
+        write_cfr_mp4: VideoWriter,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        folder = tmp_path / "nas"
+        clips = make_clips(folder, write_cfr_mp4, 3)
+        dataset = scan_clips(tmp_path, "ds", folder)
+        _ = dataset.scan_media()
+        write_cfr_mp4(clips[1], frames=30)
+        write_cfr_mp4(folder / "new.mp4", frames=9)
+        spy = ProbeSpy(monkeypatch, cpus=1)
+
+        _ = dataset.scan_media()
+
+        assert sorted(spy.probed) == ["clip01.mp4", "new.mp4"]
+        assert indexed_names(dataset) == {
+            "clip00.mp4",
+            "clip01.mp4",
+            "clip02.mp4",
+            "new.mp4",
+        }
+
+    def test_a_reassign_rescan_probes_every_file(
+        self,
+        tmp_path: Path,
+        write_cfr_mp4: VideoWriter,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        folder = tmp_path / "nas"
+        _ = make_clips(folder, write_cfr_mp4, 3)
+        dataset = scan_clips(tmp_path, "ds", folder)
+        _ = dataset.scan_media()
+        spy = ProbeSpy(monkeypatch, cpus=1)
+
+        _ = dataset.scan_media(reassign=True)
+
+        assert sorted(spy.probed) == ["clip00.mp4", "clip01.mp4", "clip02.mp4"]
+
+    def test_an_index_media_pass_probes_no_unchanged_file(
+        self,
+        tmp_path: Path,
+        write_cfr_mp4: VideoWriter,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        folder = tmp_path / "nas"
+        _ = make_clips(folder, write_cfr_mp4, 3)
+        dataset = make_dataset(tmp_path)
+        _ = dataset.index_media([folder])
+        spy = ProbeSpy(monkeypatch, cpus=1)
+
+        _ = dataset.index_media([folder])
+
+        assert spy.probed == []

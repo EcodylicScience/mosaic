@@ -404,6 +404,11 @@ once. One call per kind, and each raises if that kind declares no source; the CL
 dispatches over whatever the manifest holds. Rescanning is safe to repeat, because a
 scan replaces only what its own sources claim.
 
+A media scan probes new files in worker processes, as many as the host has
+processors, and reuses the measurement of an indexed file whose resolved path, size and
+modification time are unchanged. A scan with `--reassign` and `mosaic reprobe-media`
+measure every file again.
+
 A scan of a large source takes a while. It writes a `scanning <kind>: sources <ids>`
 line to stderr as each kind starts, and its progress and errors go to stderr too, so a
 scan run in the background redirects both streams:
