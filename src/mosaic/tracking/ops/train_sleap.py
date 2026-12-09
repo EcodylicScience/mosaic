@@ -56,7 +56,7 @@ from mosaic.tracking.ops.trained_models import linked_training_complete
 from mosaic.tracking.ops._train_descriptions import (
     BASE_MODEL_DESCRIPTION,
     EPOCHS_DESCRIPTION,
-    IDLE_TIMEOUT_DESCRIPTION,
+    SLEAP_IDLE_TIMEOUT_DESCRIPTION,
     LOADER_WORKERS_DESCRIPTION,
     MAX_RUNTIME_DESCRIPTION,
 )
@@ -678,7 +678,7 @@ class TrainSleapParams(Params):
         Declared(_DEVICE_DESCRIPTION),
     ] = "auto"
     idle_timeout: Annotated[
-        float, HASH_EXCLUDE, Declared(IDLE_TIMEOUT_DESCRIPTION, unit="s")
+        float, HASH_EXCLUDE, Declared(SLEAP_IDLE_TIMEOUT_DESCRIPTION, unit="s")
     ] = 1800
     max_runtime: Annotated[
         float | None, HASH_EXCLUDE, Declared(MAX_RUNTIME_DESCRIPTION, unit="s")

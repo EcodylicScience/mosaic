@@ -87,7 +87,7 @@ class IdleBudget:
             raise SleapIdleTimeoutExpired(error, self) from error
 
 
-def _text(captured: str | bytes | None) -> str | None:
+def captured_text(captured: str | bytes | None) -> str | None:
     """Return *captured* output as text."""
     if isinstance(captured, bytes):
         return captured.decode(errors="replace")
@@ -105,8 +105,8 @@ class SleapIdleTimeoutExpired(IdleTimeoutExpired):
         super().__init__(
             expired.argv,
             expired.timeout,
-            output=_text(expired.output),
-            stderr=_text(expired.stderr),
+            output=captured_text(expired.output),
+            stderr=captured_text(expired.stderr),
         )
         self.budget: IdleBudget = budget
 
