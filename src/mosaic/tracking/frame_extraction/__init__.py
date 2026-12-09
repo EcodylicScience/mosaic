@@ -6,7 +6,7 @@ it reads media indexed by the dataset and writes to the dataset's ``frames``
 root via ``ds.get_root("frames")``. Low-level frame decode/encode lives in
 :mod:`mosaic.core.media.video_io`.
 
-The headline ``extract_frames(ds, ...)`` is the dataset-wide orchestrator; the
+The headline ``extract_frames(ds, params, ...)`` is the dataset-wide orchestrator; the
 per-video workflow function is exported as ``extract_frames_single``.
 
 This file binds every public name on access, so ``frame_runs`` imports without
@@ -20,6 +20,7 @@ from mosaic.lazy_exports import lazy_export
 if TYPE_CHECKING:
     from .dataset_runs import (
         EntryFrames as EntryFrames,
+        ExtractFramesParams as ExtractFramesParams,
         extract_frames as extract_frames,
         get_frame_manifests as get_frame_manifests,
         get_frame_paths as get_frame_paths,
@@ -42,6 +43,7 @@ if TYPE_CHECKING:
 
 _MODULE_OF: Final[dict[str, str]] = {
     "EntryFrames": ".dataset_runs",
+    "ExtractFramesParams": ".dataset_runs",
     "extract_frames": ".dataset_runs",
     "get_frame_manifests": ".dataset_runs",
     "get_frame_paths": ".dataset_runs",
@@ -65,6 +67,7 @@ def __getattr__(name: str) -> object:
 
 __all__ = [
     "EntryFrames",
+    "ExtractFramesParams",
     "FrameExtractionResult",
     "FramesIndexRow",
     "extract_frames",

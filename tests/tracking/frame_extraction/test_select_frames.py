@@ -44,6 +44,7 @@ from mosaic.tracking import register_ops
 from mosaic.tracking.frame_extraction.dataset_runs import (
     EntryFrames,
     ExtractFramesParams,
+    entry_frames_from_mapping,
     extract_frames,
     frames_run_id,
 )
@@ -1155,10 +1156,20 @@ def test_the_selected_frames_name_one_list_extraction_run(
 ) -> None:
     monkeypatch.setattr(dataset_runs, "run_op", _list_run_id)
     run_id = _run(ds)
-    first = extract_frames(ds, method="list", frames=selected_frames(ds, run_id))
+    first = extract_frames(
+        ds,
+        ExtractFramesParams(
+            method="list", frames=entry_frames_from_mapping(selected_frames(ds, run_id))
+        ),
+    )
 
     _ = _run(ds, overwrite=True)
-    second = extract_frames(ds, method="list", frames=selected_frames(ds, run_id))
+    second = extract_frames(
+        ds,
+        ExtractFramesParams(
+            method="list", frames=entry_frames_from_mapping(selected_frames(ds, run_id))
+        ),
+    )
 
     from_file = ExtractFramesParams.model_validate(_extract_params(ds, run_id))
     assert first == second == frames_run_id("list", from_file)

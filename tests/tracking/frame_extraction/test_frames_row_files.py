@@ -172,10 +172,13 @@ def test_an_extraction_run_serves_the_files_it_wrote(
     scenario_dataset_with_media: Dataset,
 ) -> None:
     from mosaic.tracking import extract_frames
+    from mosaic.tracking.frame_extraction import ExtractFramesParams
 
     ds = scenario_dataset_with_media
     _ = extract_frames(
-        ds, n_frames=2, method="uniform", scope=Scope(entries=[("", "seq_a")])
+        ds,
+        ExtractFramesParams(n_frames=2, method="uniform"),
+        scope=Scope(entries=[("", "seq_a")]),
     )
     (row,) = index_records(list_frame_runs(ds, method="uniform"))
 

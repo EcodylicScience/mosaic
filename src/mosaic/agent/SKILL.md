@@ -1108,7 +1108,8 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
 - Lightning Pose cannot decode AV1. Give it a variant made with `"codec": "h264"`.
   `mosaic prerequisites --kind litpose` plans that variant and names it in `media`.
 - Frame extraction is `mosaic run --kind extract-frames`, or the function
-  `mosaic.tracking.extract_frames(ds, ...)`, which is not a `Dataset` method. Its
+  `mosaic.tracking.extract_frames(ds, params)`, which is not a `Dataset` method and
+  takes an `ExtractFramesParams` from `mosaic.tracking.frame_extraction`. Its
   `exclude` keeps already annotated frames out of a `uniform` or `kmeans` sample.
 - `select-frames` proposes frames from a tracks variant (jumps, low confidence,
   missing keypoints, duplicates, fewer animals than expected). It reads only a variant

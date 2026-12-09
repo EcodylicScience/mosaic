@@ -199,10 +199,10 @@ def _read_selection_index(ds: Dataset, _kind: str) -> pd.DataFrame:
 def selected_frames(ds: Dataset, run_id: str) -> dict[Entry, tuple[int, ...]]:
     """Return the frames that a select-frames run chose, by entry.
 
-    Reads the file of each finished row of *run_id*. The result is the
-    ``frames`` argument of ``extract_frames(ds, method="list", frames=...)``
-    unchanged. The read does not create or write a file, and it does not take a
-    lock.
+    Reads the file of each finished row of *run_id*. Each key and value is the
+    entry and the indices of one ``EntryFrames`` item in the ``frames`` of a
+    ``list`` extraction. The read does not create or write a file, and it does
+    not take a lock.
 
     Args:
         ds: The dataset that contains the run.

@@ -1392,29 +1392,10 @@ class ExtractFramesOp(Op[ExtractFramesParams]):
 
 def extract_frames(
     ds: Dataset,
-    n_frames: int | None = None,
-    method: ExtractionMethod = "uniform",
-    *,
-    frames: Mapping[Entry, Iterable[int]] | None = None,
-    exclude: Mapping[Entry, Iterable[int]] | None = None,
-    exclude_spacing: int = 0,
-    revision: int = 0,
+    params: ExtractFramesParams,
     scope: Scope | None = None,
+    *,
     overwrite: bool = False,
-    start_frame: int | None = None,
-    end_frame: int | None = None,
-    candidate_step: int = 1,
-    crop: tuple[int, int, int, int] | None = None,
-    kmeans_resize: tuple[int, int] = (64, 64),
-    kmeans_grayscale: bool = True,
-    kmeans_max_candidates: int | None = 5000,
-    kmeans_batch_size: int = 1024,
-    kmeans_max_iter: int = 100,
-    kmeans_n_init: str | int = "auto",
-    random_state: int = 42,
-    parallel_workers: int | str | None = "auto",
-    parallel_mode: ParallelMode = "thread",
-    # Job Contract
     execution_id: str | None = None,
     owner: str = "",
     track: bool = True,
@@ -1423,33 +1404,29 @@ def extract_frames(
 ) -> str:
     """Extract representative frames from media as a tracked Job-Contract run.
 
-    Ergonomic typed front door for the ``extract-frames`` tracking op: builds
-    :class:`ExtractFramesParams` and dispatches via
-    :func:`mosaic.core.pipeline.ops.run_op`, which records the attempt, reports
-    per-sequence progress, and supports cooperative cancellation. Returns the
-    content ``run_id``.
+    Ergonomic typed front door for the ``extract-frames`` tracking op: it
+    dispatches *params* via :func:`mosaic.core.pipeline.ops.run_op`, which
+    records the attempt, reports per-sequence progress, and supports
+    cooperative cancellation. Returns the content ``run_id``.
 
-    Parameters mirror :class:`ExtractFramesParams` -- the method, the k-means
-    knobs, ``revision`` and ``parallel_workers`` / ``parallel_mode`` -- plus the
-    standard contract knobs
-    (``execution_id``/``owner``/``track``/``progress_callback``/``cancel_token``).
-
-    *frames* is the list for ``method="list"``: a mapping from each
-    ``(group, sequence)`` entry to the frame indices to write for it, which
-    becomes ``ExtractFramesParams.frames``. ``n_frames`` is then left unset. The
+    *params* is an :class:`ExtractFramesParams`: the method, the frames to list
+    or exclude, the k-means knobs, ``revision`` and ``parallel_workers`` /
+    ``parallel_mode``. A ``list`` extraction passes
+    ``ExtractFramesParams(method="list", frames=(EntryFrames(...), ...))``. The
     list chooses the entries, and *scope* can only narrow it.
 
-    *exclude* maps each ``(group, sequence)`` entry to frame indices that
-    ``uniform`` and ``kmeans`` do not write and sample around, and becomes
-    ``ExtractFramesParams.exclude``. An entry with no frames is dropped, so the
-    run is the one that leaves the entry out. *exclude_spacing* also removes the
-    candidates at most that many frames from an excluded frame. Every entry of
-    *exclude* enters the run identifier, so narrow it to the entries in scope.
+    ``exclude`` names frames that ``uniform`` and ``kmeans`` do not write and
+    sample around. An entry with no frames is dropped, so the run is the one
+    that leaves the entry out. ``exclude_spacing`` also removes the candidates
+    at most that many frames from an excluded frame. Every entry of ``exclude``
+    enters the run identifier, so narrow it to the entries in scope.
 
     *scope* is the selector every other entry point takes, and *overwrite* says
     whether an existing frame set is recomputed. Both reach the op through
     ``run_op`` and neither enters the params. What a run covers and whether it
-    recomputes describe the attempt, where the params describe the recipe.
+    recomputes describe the attempt, where the params describe the recipe. The
+    remaining arguments are the standard contract knobs
+    (``execution_id``/``owner``/``track``/``progress_callback``/``cancel_token``).
 
     A camera is done once the frames index holds its row, which lands as the
     camera finishes. A run with the same parameters extracts the cameras the
@@ -1460,27 +1437,6 @@ def extract_frames(
     execution holds, which a killed run's cameras stay until its attempt is
     recorded as ended or its claim expires after 10 minutes.
     """
-    params = ExtractFramesParams(
-        n_frames=n_frames,
-        method=method,
-        frames=entry_frames_from_mapping(frames),
-        exclude=entry_frames_from_mapping(exclude, skip_empty=True),
-        exclude_spacing=exclude_spacing,
-        start_frame=start_frame,
-        end_frame=end_frame,
-        candidate_step=candidate_step,
-        crop=crop,
-        random_state=random_state,
-        kmeans_resize=kmeans_resize,
-        kmeans_grayscale=kmeans_grayscale,
-        kmeans_max_candidates=kmeans_max_candidates,
-        kmeans_batch_size=kmeans_batch_size,
-        kmeans_max_iter=kmeans_max_iter,
-        kmeans_n_init=kmeans_n_init,
-        revision=revision,
-        parallel_workers=parallel_workers,
-        parallel_mode=parallel_mode,
-    )
     return run_op(
         ds,
         "extract-frames",

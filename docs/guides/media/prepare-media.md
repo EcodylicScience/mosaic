@@ -181,8 +181,13 @@ mosaic run -m dataset.yaml --kind extract-frames --params @frames.json
 
 ```python
 from mosaic.tracking import extract_frames
+from mosaic.tracking.frame_extraction import EntryFrames, ExtractFramesParams
 
-extract_frames(ds, method="list", frames={("", "trial01"): [1745, 3487, 14237]})
+params = ExtractFramesParams(
+    method="list",
+    frames=(EntryFrames(group="", sequence="trial01", indices=(1745, 3487, 14237)),),
+)
+extract_frames(ds, params)
 ```
 
 An index counts from 0 across a recording's clips in order, which is the axis of its

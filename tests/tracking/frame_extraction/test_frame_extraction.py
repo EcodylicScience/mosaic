@@ -342,13 +342,15 @@ def test_an_extracted_frame_set_records_what_it_was_cut_from(
     that looks right and is not.
     """
     from mosaic.tracking import extract_frames
-    from mosaic.tracking.frame_extraction import list_frame_runs
+    from mosaic.tracking.frame_extraction import ExtractFramesParams, list_frame_runs
 
     ds = scenario_dataset_with_media
     expected_uids, expected_compositions = _source_identity_maps(ds, [("", "seq_a")])
 
     _ = extract_frames(
-        ds, n_frames=2, method="uniform", scope=Scope(entries=[("", "seq_a")])
+        ds,
+        ExtractFramesParams(n_frames=2, method="uniform"),
+        scope=Scope(entries=[("", "seq_a")]),
     )
 
     runs = list_frame_runs(ds, method="uniform")
@@ -371,11 +373,13 @@ def test_a_frames_row_stores_its_video_paths_root_relative(
     is multi-valued -- so it is made portable by construction instead.
     """
     from mosaic.tracking import extract_frames
-    from mosaic.tracking.frame_extraction import list_frame_runs
+    from mosaic.tracking.frame_extraction import ExtractFramesParams, list_frame_runs
 
     ds = scenario_dataset_with_media
     _ = extract_frames(
-        ds, n_frames=2, method="uniform", scope=Scope(entries=[("", "seq_a")])
+        ds,
+        ExtractFramesParams(n_frames=2, method="uniform"),
+        scope=Scope(entries=[("", "seq_a")]),
     )
 
     rows = list_frame_runs(ds, method="uniform")
@@ -512,22 +516,30 @@ class TestOverwriteRefuses:
         run is refused before any worker starts.
         """
         from mosaic.tracking import extract_frames
+        from mosaic.tracking.frame_extraction import ExtractFramesParams
         from mosaic.tracking.frame_extraction.dataset_runs import (
             AnnotatedFramesWouldBeDestroyed,
         )
 
         ds = scenario_dataset_with_media
         scope = Scope(entries=[("", "seq_a")])
-        _ = extract_frames(ds, n_frames=2, method="uniform", scope=scope)
+        _ = extract_frames(
+            ds, ExtractFramesParams(n_frames=2, method="uniform"), scope=scope
+        )
         extracted = sorted((ds.get_root("frames")).rglob("*.png"))
         assert extracted, "the fixture must extract something to protect"
 
-        _ = extract_frames(ds, n_frames=2, method="uniform", scope=scope)
+        _ = extract_frames(
+            ds, ExtractFramesParams(n_frames=2, method="uniform"), scope=scope
+        )
         assert sorted((ds.get_root("frames")).rglob("*.png")) == extracted
 
         with pytest.raises(AnnotatedFramesWouldBeDestroyed, match="revision"):
             _ = extract_frames(
-                ds, n_frames=2, method="uniform", scope=scope, overwrite=True
+                ds,
+                ExtractFramesParams(n_frames=2, method="uniform"),
+                scope=scope,
+                overwrite=True,
             )
         assert sorted((ds.get_root("frames")).rglob("*.png")) == extracted
 
@@ -604,7 +616,7 @@ def test_extract_frames_resolves_its_selector_before_the_op_reads_it(
     from mosaic.core.pipeline._utils import ResolvedScope
     from mosaic.core.pipeline.job import JobContext
     from mosaic.tracking import extract_frames
-    from mosaic.tracking.frame_extraction.dataset_runs import ExtractFramesParams
+    from mosaic.tracking.frame_extraction import ExtractFramesParams
 
     reached: list[list[tuple[str, str]] | None] = []
 
@@ -622,6 +634,8 @@ def test_extract_frames_resolves_its_selector_before_the_op_reads_it(
         "mosaic.tracking.frame_extraction.dataset_runs._run_extract_frames", record
     )
 
-    _ = extract_frames(three_entry_dataset, n_frames=2, scope=selector)
+    _ = extract_frames(
+        three_entry_dataset, ExtractFramesParams(n_frames=2), scope=selector
+    )
 
     assert reached == [expected]

@@ -9,6 +9,10 @@ from tests.helpers import make_dataset
 pytest.importorskip("imgstore")
 
 from mosaic.tracking import extract_frames  # noqa: E402
+from mosaic.tracking.frame_extraction.dataset_runs import (  # noqa: E402
+    ExtractFramesParams,
+    entry_frames_from_mapping,
+)
 
 
 @pytest.mark.slow
@@ -23,9 +27,14 @@ def test_extract_frames_from_imgstore(tmp_path, make_imgstore, method):
 
     if method == "list":
         (entry,) = {(row["group"], row["sequence"]) for row in ds.read_media_index()}
-        extract_frames(ds, method="list", frames={entry: [0, 7, 13, 19]})
+        extract_frames(
+            ds,
+            ExtractFramesParams(
+                method="list", frames=entry_frames_from_mapping({entry: [0, 7, 13, 19]})
+            ),
+        )
     else:
-        extract_frames(ds, n_frames=4, method=method)
+        extract_frames(ds, ExtractFramesParams(n_frames=4, method=method))
 
     pngs = list((tmp_path / "frames").rglob("*.png"))
     assert len(pngs) == 4

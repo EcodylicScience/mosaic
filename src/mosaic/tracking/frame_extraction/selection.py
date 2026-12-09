@@ -713,7 +713,8 @@ def _extract_frames_params(
 
     ``mosaic run --kind extract-frames --params @<file>`` reads them from the
     run's ``extract-frames.params.json``, and they name the run that
-    ``extract_frames(ds, method="list", frames=frames)`` names.
+    ``extract_frames(ds, ExtractFramesParams(method="list", frames=...))`` names,
+    with *frames* as one ``EntryFrames`` per entry.
     """
     params = ExtractFramesParams(
         method="list", frames=entry_frames_from_mapping(frames)

@@ -380,8 +380,10 @@ def test_exactly_the_listed_frames_are_written_across_the_clips(
     ds = two_sequences
     run_id = extract_frames(
         ds,
-        method="list",
-        frames={("", "seq_a"): [11, 0, 6, 5, 6]},
+        ExtractFramesParams(
+            method="list",
+            frames=entry_frames_from_mapping({("", "seq_a"): [11, 0, 6, 5, 6]}),
+        ),
     )
 
     seq_dir = _run_root(ds, run_id) / "seq_a"
@@ -411,7 +413,12 @@ def test_exactly_the_listed_frames_are_written_across_the_clips(
 def test_an_unset_scope_extracts_every_listed_entry_and_no_other(
     two_sequences: Dataset,
 ) -> None:
-    run_id = extract_frames(two_sequences, method="list", frames={("", "seq_c"): [1]})
+    run_id = extract_frames(
+        two_sequences,
+        ExtractFramesParams(
+            method="list", frames=entry_frames_from_mapping({("", "seq_c"): [1]})
+        ),
+    )
     written = sorted(p.name for p in _run_root(two_sequences, run_id).iterdir())
     assert "seq_c" in written
     assert "seq_a" not in written
@@ -421,8 +428,7 @@ def test_a_scope_narrows_the_list(two_sequences: Dataset) -> None:
     listed = {("", "seq_a"): [1], ("", "seq_c"): [1]}
     run_id = extract_frames(
         two_sequences,
-        method="list",
-        frames=listed,
+        ExtractFramesParams(method="list", frames=entry_frames_from_mapping(listed)),
         scope=Scope(entries=[("", "seq_a")]),
     )
     root = _run_root(two_sequences, run_id)
@@ -435,8 +441,9 @@ def test_a_scoped_entry_the_list_does_not_name_is_skipped(
 ) -> None:
     run_id = extract_frames(
         two_sequences,
-        method="list",
-        frames={("", "seq_a"): [1]},
+        ExtractFramesParams(
+            method="list", frames=entry_frames_from_mapping({("", "seq_a"): [1]})
+        ),
         scope=Scope(entries=[("", "seq_a"), ("", "seq_c")]),
     )
     root = _run_root(two_sequences, run_id)
@@ -461,8 +468,9 @@ def test_a_scope_sharing_no_entry_with_the_list_is_refused(
     with pytest.raises(ListedFramesRefused, match="lists none of them"):
         _ = extract_frames(
             two_sequences,
-            method="list",
-            frames={("", "seq_a"): [1]},
+            ExtractFramesParams(
+                method="list", frames=entry_frames_from_mapping({("", "seq_a"): [1]})
+            ),
             scope=Scope(entries=[("", "seq_c")]),
         )
 
@@ -472,8 +480,12 @@ def test_a_listed_entry_without_media_is_refused(two_sequences: Dataset) -> None
     with pytest.raises(ListedFramesRefused, match=r"\(, seq_b\)"):
         _ = extract_frames(
             two_sequences,
-            method="list",
-            frames={("", "seq_a"): [1], ("", "seq_b"): [1]},
+            ExtractFramesParams(
+                method="list",
+                frames=entry_frames_from_mapping(
+                    {("", "seq_a"): [1], ("", "seq_b"): [1]}
+                ),
+            ),
         )
     assert not (two_sequences.get_root("frames") / "list").exists()
 
@@ -485,8 +497,10 @@ def test_a_frame_past_the_end_is_refused_before_anything_is_written(
     with pytest.raises(ListedFramesRefused) as excinfo:
         _ = extract_frames(
             two_sequences,
-            method="list",
-            frames={("", "seq_a"): [0, 2 * CLIP, 40]},
+            ExtractFramesParams(
+                method="list",
+                frames=entry_frames_from_mapping({("", "seq_a"): [0, 2 * CLIP, 40]}),
+            ),
         )
     message = str(excinfo.value)
     assert "seq_a has 12 frames" in message
@@ -543,8 +557,13 @@ def test_every_camera_records_the_exclude_entries_the_run_ignores(
     ds = two_sequences
     run_id = extract_frames(
         ds,
-        n_frames=2,
-        exclude={("", "seq_a"): [3], ("", "seq_b"): [1], ("", "ghost"): [0]},
+        ExtractFramesParams(
+            n_frames=2,
+            exclude=entry_frames_from_mapping(
+                {("", "seq_a"): [3], ("", "seq_b"): [1], ("", "ghost"): [0]},
+                skip_empty=True,
+            ),
+        ),
     )
 
     manifests = _manifests(ds, run_id)
@@ -576,8 +595,12 @@ def test_a_camera_left_too_few_candidates_writes_the_rest(
     ds = two_sequences
     run_id = extract_frames(
         ds,
-        n_frames=10,
-        exclude={("", "seq_a"): [3, 4, 5, 6]},
+        ExtractFramesParams(
+            n_frames=10,
+            exclude=entry_frames_from_mapping(
+                {("", "seq_a"): [3, 4, 5, 6]}, skip_empty=True
+            ),
+        ),
         scope=Scope(entries=[("", "seq_a")]),
     )
 
@@ -654,7 +677,7 @@ def mixed_rate(tmp_path: Path, requires_ffmpeg: None) -> Dataset:
 class TestAMixedRateRecording:
     def test_it_is_refused_until_it_is_joined(self, mixed_rate: Dataset) -> None:
         with pytest.raises(JoinedExportMissingError) as excinfo:
-            _ = extract_frames(mixed_rate, n_frames=4)
+            _ = extract_frames(mixed_rate, ExtractFramesParams(n_frames=4))
         message = str(excinfo.value)
         assert "[extract-frames] (, sess)" in message
         assert "--kind export-joined" in message
@@ -665,7 +688,10 @@ class TestAMixedRateRecording:
 
         listed = [0, RATE_CLIP - 1, RATE_CLIP, RATE_CLIP + 1, 2 * RATE_CLIP - 1]
         run_id = extract_frames(
-            mixed_rate, method="list", frames={("", "sess"): listed}
+            mixed_rate,
+            ExtractFramesParams(
+                method="list", frames=entry_frames_from_mapping({("", "sess"): listed})
+            ),
         )
 
         seq_dir = _run_root(mixed_rate, run_id) / "sess"
@@ -680,7 +706,7 @@ class TestAMixedRateRecording:
     ) -> None:
         _ = run_op(mixed_rate, "export-joined", {}, scope=Scope(entries=[("", "sess")]))
 
-        run_id = extract_frames(mixed_rate, n_frames=4)
+        run_id = extract_frames(mixed_rate, ExtractFramesParams(n_frames=4))
 
         pngs = list((mixed_rate.get_root("frames") / "uniform" / run_id).rglob("*.png"))
         assert len(pngs) == 4

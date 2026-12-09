@@ -299,6 +299,7 @@ def test_resolve_media_multicamera_requires_camera(tmp_path, make_imgstore):
 def test_extract_frames_runs_per_camera(tmp_path, make_imgstore):
     """extract-frames processes each camera into its own subdir, no concatenation."""
     from mosaic.tracking import extract_frames
+    from mosaic.tracking.frame_extraction import ExtractFramesParams
     from mosaic.tracking.frame_extraction.dataset_runs import get_frame_paths
 
     ds = make_dataset(tmp_path, roots=_ROOTS, save=False)
@@ -313,7 +314,7 @@ def test_extract_frames_runs_per_camera(tmp_path, make_imgstore):
         )
     ds.index_media([search])
 
-    extract_frames(ds, n_frames=4, method="uniform")
+    extract_frames(ds, ExtractFramesParams(n_frames=4, method="uniform"))
 
     # One run dir; the sequence dir holds a subdir per camera.
     run_dirs = [d for d in (tmp_path / "frames" / "uniform").iterdir() if d.is_dir()]

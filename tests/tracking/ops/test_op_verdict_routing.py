@@ -132,8 +132,11 @@ def test_extract_frames_routes_required_row_to_derivative(tmp_path, monkeypatch)
     monkeypatch.setattr(dr, "_extract_frames", fake)
 
     from mosaic.tracking import extract_frames
+    from mosaic.tracking.frame_extraction import ExtractFramesParams
 
-    extract_frames(ds, n_frames=1, method="uniform", parallel_workers=1)
+    extract_frames(
+        ds, ExtractFramesParams(n_frames=1, method="uniform", parallel_workers=1)
+    )
     # The op read the clean analysis derivative, never the defective original.
     assert [p.resolve() for p in seen] == [derivative.resolve()]
 
@@ -141,9 +144,12 @@ def test_extract_frames_routes_required_row_to_derivative(tmp_path, monkeypatch)
 def test_extract_frames_required_unlinked_raises(tmp_path):
     ds, _original, _ = _routing_dataset(tmp_path, analysis_derivative_path="")
     from mosaic.tracking import extract_frames
+    from mosaic.tracking.frame_extraction import ExtractFramesParams
 
     with pytest.raises(MediaProbeError, match="requires an analysis transcode"):
-        extract_frames(ds, n_frames=1, method="uniform", parallel_workers=1)
+        extract_frames(
+            ds, ExtractFramesParams(n_frames=1, method="uniform", parallel_workers=1)
+        )
 
 
 def test_infer_required_unlinked_fails_its_entry(tmp_path):

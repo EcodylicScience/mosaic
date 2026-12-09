@@ -7,6 +7,7 @@ excluded frames that each camera receives.
 
 from __future__ import annotations
 
+import inspect
 import json
 import multiprocessing
 import shutil
@@ -35,6 +36,7 @@ from mosaic.runlog import TERMINAL_STATUSES, read_entry_errors, read_run
 from mosaic.tracking.frame_extraction.dataset_runs import (
     ExtractFramesParams,
     ListedFramesRefused,
+    entry_frames_from_mapping,
     extract_frames,
     frames_run_id,
     get_frame_manifests,
@@ -133,7 +135,7 @@ def test_extract_frames_lifecycle(tmp_path, monkeypatch):
 
     from mosaic.tracking import extract_frames
 
-    run_id = extract_frames(ds, n_frames=3, method="uniform")
+    run_id = extract_frames(ds, ExtractFramesParams(n_frames=3, method="uniform"))
     assert run_id.startswith("uniform-")
 
     runs = read_runs(run_log_dir(ds.base_dir), kind="extract-frames")
@@ -156,7 +158,7 @@ def test_extract_frames_lifecycle(tmp_path, monkeypatch):
     assert len([p for p in prog if p["step_type"] == "entry"]) == 2
 
     # cache hit: same params -> same run_id, new attempt
-    run_id2 = extract_frames(ds, n_frames=3, method="uniform")
+    run_id2 = extract_frames(ds, ExtractFramesParams(n_frames=3, method="uniform"))
     assert run_id2 == run_id
     assert len(read_runs(run_log_dir(ds.base_dir), kind="extract-frames")) == 2
 
@@ -172,7 +174,12 @@ def test_extract_frames_list_lifecycle(tmp_path, monkeypatch):
         frames_index_path,
     )
 
-    run_id = extract_frames(ds, method="list", frames={("", "vid1"): [3, 1, 3]})
+    run_id = extract_frames(
+        ds,
+        ExtractFramesParams(
+            method="list", frames=entry_frames_from_mapping({("", "vid1"): [3, 1, 3]})
+        ),
+    )
     assert run_id.startswith("list-")
 
     runs = read_runs(run_log_dir(ds.base_dir), kind="extract-frames")
@@ -184,8 +191,33 @@ def test_extract_frames_list_lifecycle(tmp_path, monkeypatch):
     assert list(df["n_frames_requested"]) == [2]
 
     # The same frames, listed another way: the same run, a new attempt.
-    assert extract_frames(ds, method="list", frames={("", "vid1"): [1, 3]}) == run_id
+    assert (
+        extract_frames(
+            ds,
+            ExtractFramesParams(
+                method="list", frames=entry_frames_from_mapping({("", "vid1"): [1, 3]})
+            ),
+        )
+        == run_id
+    )
     assert len(read_runs(run_log_dir(ds.base_dir), kind="extract-frames")) == 2
+
+
+def test_extract_frames_takes_the_params_model_and_no_field_of_it() -> None:
+    """A field added to the model reaches the front door without a signature edit."""
+    from mosaic.tracking.frame_extraction import (
+        ExtractFramesParams as exported_params,
+    )
+
+    signature = inspect.signature(extract_frames)
+    parameters = list(signature.parameters.values())
+
+    assert exported_params is ExtractFramesParams
+    assert [p.name for p in parameters[:3]] == ["ds", "params", "scope"]
+    assert all(p.kind is inspect.Parameter.KEYWORD_ONLY for p in parameters[3:]), (
+        "only the attempt's own arguments follow scope"
+    )
+    assert not {p.name for p in parameters} & set(ExtractFramesParams.model_fields)
 
 
 def test_extract_frames_cancel(tmp_path, monkeypatch):
@@ -209,7 +241,9 @@ def test_extract_frames_cancel(tmp_path, monkeypatch):
 
     with pytest.raises(Cancelled):
         extract_frames(
-            ds, n_frames=2, method="uniform", parallel_workers=1, cancel_token=token
+            ds,
+            ExtractFramesParams(n_frames=2, method="uniform", parallel_workers=1),
+            cancel_token=token,
         )
 
     runs = read_runs(run_log_dir(ds.base_dir), kind="extract-frames")
@@ -302,9 +336,9 @@ def test_a_failed_camera_loses_its_entry_and_keeps_the_other_cameras_row(
 
     run_id = extract_frames(
         dataset,
-        n_frames=2,
-        method="uniform",
-        parallel_workers=parallel_workers,
+        ExtractFramesParams(
+            n_frames=2, method="uniform", parallel_workers=parallel_workers
+        ),
         execution_id="RIGRIGHT",
     )
 
@@ -332,7 +366,9 @@ def test_an_entry_is_recorded_once_naming_every_failed_camera(
     _fail_extracting(monkeypatch, "rig_left", "rig_right")
 
     run_id = extract_frames(
-        dataset, n_frames=2, method="uniform", parallel_workers=2, execution_id="RIG"
+        dataset,
+        ExtractFramesParams(n_frames=2, method="uniform", parallel_workers=2),
+        execution_id="RIG",
     )
 
     errors = read_entry_errors(run_log_dir(dataset.base_dir), "RIG")["items"]
@@ -353,7 +389,9 @@ def test_a_clean_run_records_every_entry_written(
     _fail_extracting(monkeypatch)
 
     _ = extract_frames(
-        dataset, n_frames=2, method="uniform", parallel_workers=1, execution_id="CLEAN"
+        dataset,
+        ExtractFramesParams(n_frames=2, method="uniform", parallel_workers=1),
+        execution_id="CLEAN",
     )
 
     snapshot = read_run(run_log_dir(dataset.base_dir), "CLEAN")
@@ -368,13 +406,17 @@ def test_an_existing_frame_directory_is_skipped_and_not_lost(
     dataset = _rig_dataset(tmp_path)
     _fail_extracting(monkeypatch, "solo")
     run_id = extract_frames(
-        dataset, n_frames=2, method="uniform", parallel_workers=1, execution_id="FIRST"
+        dataset,
+        ExtractFramesParams(n_frames=2, method="uniform", parallel_workers=1),
+        execution_id="FIRST",
     )
 
     # Again with the decode repaired: rig's cameras exist and are skipped.
     _fail_extracting(monkeypatch)
     again = extract_frames(
-        dataset, n_frames=2, method="uniform", parallel_workers=1, execution_id="SECOND"
+        dataset,
+        ExtractFramesParams(n_frames=2, method="uniform", parallel_workers=1),
+        execution_id="SECOND",
     )
 
     assert again == run_id
@@ -385,7 +427,9 @@ def test_an_existing_frame_directory_is_skipped_and_not_lost(
     assert read_entry_errors(run_log_dir(dataset.base_dir), "SECOND")["total"] == 0
     # Every camera is skipped now. The run finishes with zero entries written.
     _ = extract_frames(
-        dataset, n_frames=2, method="uniform", parallel_workers=1, execution_id="THIRD"
+        dataset,
+        ExtractFramesParams(n_frames=2, method="uniform", parallel_workers=1),
+        execution_id="THIRD",
     )
     snapshot = read_run(run_log_dir(dataset.base_dir), "THIRD")
     assert snapshot is not None
@@ -399,7 +443,9 @@ def test_a_camera_that_failed_partway_is_extracted_on_the_next_run(
     """A failed camera leaves no directory, so the next run attempts it again."""
     dataset = _rig_dataset(tmp_path)
     _fail_extracting(monkeypatch, "rig_right", partway=True)
-    run_id = extract_frames(dataset, n_frames=2, method="uniform", parallel_workers=1)
+    run_id = extract_frames(
+        dataset, ExtractFramesParams(n_frames=2, method="uniform", parallel_workers=1)
+    )
 
     run_root = frames_run_root(dataset, "uniform", run_id)
     assert not entry_camera_path(run_root, "", "rig", "right").exists()
@@ -407,7 +453,9 @@ def test_a_camera_that_failed_partway_is_extracted_on_the_next_run(
 
     _fail_extracting(monkeypatch)
     _ = extract_frames(
-        dataset, n_frames=2, method="uniform", parallel_workers=1, execution_id="RETRY"
+        dataset,
+        ExtractFramesParams(n_frames=2, method="uniform", parallel_workers=1),
+        execution_id="RETRY",
     )
 
     snapshot = read_run(run_log_dir(dataset.base_dir), "RETRY")
@@ -434,9 +482,7 @@ def test_losing_every_attempted_entry_fails_the_run(
     with pytest.raises(AllEntriesFailed, match="2 attempted entries"):
         _ = extract_frames(
             dataset,
-            n_frames=2,
-            method="uniform",
-            parallel_workers=1,
+            ExtractFramesParams(n_frames=2, method="uniform", parallel_workers=1),
             execution_id="ALL",
         )
 
@@ -455,10 +501,15 @@ def test_an_entry_lost_after_a_skip_still_fails_the_run(
     """A skipped entry is not attempted. A run that loses every other entry fails."""
     dataset = _rig_dataset(tmp_path)
     _fail_extracting(monkeypatch, "solo")
-    _ = extract_frames(dataset, n_frames=2, method="uniform", parallel_workers=1)
+    _ = extract_frames(
+        dataset, ExtractFramesParams(n_frames=2, method="uniform", parallel_workers=1)
+    )
 
     with pytest.raises(AllEntriesFailed, match="1 attempted entries"):
-        _ = extract_frames(dataset, n_frames=2, method="uniform", parallel_workers=1)
+        _ = extract_frames(
+            dataset,
+            ExtractFramesParams(n_frames=2, method="uniform", parallel_workers=1),
+        )
 
 
 def test_the_cli_reports_a_run_that_lost_an_entry_as_partial(
@@ -534,11 +585,15 @@ def test_every_camera_receives_the_exclusion_of_its_entry(
 
     _ = extract_frames(
         dataset,
-        n_frames=2,
-        method="uniform",
-        parallel_workers=parallel_workers,
-        exclude={("", "rig"): [5, 2, 5], ("", "ghost"): [1]},
-        exclude_spacing=3,
+        ExtractFramesParams(
+            n_frames=2,
+            method="uniform",
+            parallel_workers=parallel_workers,
+            exclude=entry_frames_from_mapping(
+                {("", "rig"): [5, 2, 5], ("", "ghost"): [1]}, skip_empty=True
+            ),
+            exclude_spacing=3,
+        ),
     )
 
     assert extractor.received == {
@@ -555,7 +610,9 @@ def test_a_run_without_exclude_excludes_nothing_from_any_camera(
     dataset = _rig_dataset(tmp_path)
     extractor = _record_exclusions(monkeypatch)
 
-    _ = extract_frames(dataset, n_frames=2, method="uniform", parallel_workers=1)
+    _ = extract_frames(
+        dataset, ExtractFramesParams(n_frames=2, method="uniform", parallel_workers=1)
+    )
 
     assert extractor.received == {"rig_left": None, "rig_right": None, "solo": None}
 
@@ -570,10 +627,14 @@ def test_an_excluded_frame_past_the_end_is_refused_before_any_camera_starts(
     with pytest.raises(ListedFramesRefused) as excinfo:
         _ = extract_frames(
             dataset,
-            n_frames=2,
-            method="uniform",
-            parallel_workers=1,
-            exclude={("", "solo"): [0, 100, 140]},
+            ExtractFramesParams(
+                n_frames=2,
+                method="uniform",
+                parallel_workers=1,
+                exclude=entry_frames_from_mapping(
+                    {("", "solo"): [0, 100, 140]}, skip_empty=True
+                ),
+            ),
         )
 
     message = str(excinfo.value)
@@ -629,10 +690,12 @@ def test_every_outcome_returns_from_a_process_worker(tmp_path: Path) -> None:
     assert (
         extract_frames(
             dataset,
-            n_frames=2,
-            method="uniform",
-            parallel_workers=2,
-            parallel_mode="process",
+            ExtractFramesParams(
+                n_frames=2,
+                method="uniform",
+                parallel_workers=2,
+                parallel_mode="process",
+            ),
             execution_id="PROCESS",
         )
         == run_id
@@ -725,9 +788,11 @@ def _run_uniform(
 ) -> str:
     return extract_frames(
         dataset,
-        n_frames=_FRAMES_PER_CAMERA,
-        method="uniform",
-        parallel_workers=parallel_workers,
+        ExtractFramesParams(
+            n_frames=_FRAMES_PER_CAMERA,
+            method="uniform",
+            parallel_workers=parallel_workers,
+        ),
         overwrite=overwrite,
         scope=scope,
         cancel_token=cancel_token,
@@ -996,6 +1061,7 @@ from pathlib import Path
 import mosaic.tracking.frame_extraction.dataset_runs as dataset_runs
 from mosaic.core.dataset import open_dataset
 from mosaic.tracking import extract_frames
+from mosaic.tracking.frame_extraction import ExtractFramesParams
 
 manifest, mode, victim = sys.argv[1:4]
 
@@ -1020,10 +1086,9 @@ if mode == "process":
     multiprocessing.set_start_method("fork", force=True)
 extract_frames(
     open_dataset(Path(manifest)),
-    n_frames=3,
-    method="uniform",
-    parallel_workers=3,
-    parallel_mode=mode,
+    ExtractFramesParams(
+        n_frames=3, method="uniform", parallel_workers=3, parallel_mode=mode
+    ),
 )
 """
 
