@@ -49,12 +49,12 @@ class StepTypes(StrictModel):
         next_cursor: The cursor of the next page, ``None`` on the last and for
             names.
         unmatched_words: The words of a search that occur in no step type's
-            name, summary, keywords or category, before any filter. When no
-            step type matches every word, the list holds the step types that
-            match some of them.
-        hint: Set when none of a search's words occurs in any step type, before
-            any filter: the route to a measure no step type computes, a
-            feature definition.
+            name, summary, keywords or category, among the step types the
+            filters keep. When no kept step type matches every word, the list
+            holds the kept step types that match some of them.
+        hint: Set when none of a search's words occurs in any step type, filters
+            aside: the route to a measure no step type computes, a feature
+            definition.
     """
 
     schema_version: int

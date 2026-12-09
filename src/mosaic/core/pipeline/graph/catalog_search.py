@@ -72,12 +72,12 @@ def _search_words(text: str) -> tuple[str, ...]:
 def search_catalog(
     entries: Iterable[CatalogIndexEntry], query: str
 ) -> list[CatalogMatch]:
-    """Return the entries that every word of *query* matches, most relevant first.
+    """Return the entries that match *query*, most relevant first.
 
-    When no entry matches every word, the entries that match some of them
-    return instead, with the most matched words first. The tier of a partial
-    match is 4 plus the number of words it misses, so it sorts after every full
-    match.
+    These are the entries that match every word of *query*. When no entry
+    matches every word, the entries that match some of them return instead, with
+    the most matched words first. The tier of a partial match is 4 plus the
+    number of words it misses, so it sorts after every full match.
 
     The ranking tiers of a full match, best first:
 

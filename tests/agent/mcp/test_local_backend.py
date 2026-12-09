@@ -650,6 +650,27 @@ def test_a_search_every_word_of_matches_has_no_unmatched_words(
     assert unsearched.unmatched_words == ()
 
 
+def test_a_type_filter_keeps_the_partial_matches_when_another_type_matches_whole(
+    backend: LocalBackend,
+) -> None:
+    unfiltered = _call(
+        backend, "describe_step_types", StepTypes, query="resample tracks", limit=100
+    )
+    features = _call(
+        backend,
+        "describe_step_types",
+        StepTypes,
+        query="resample tracks",
+        type="feature",
+        limit=100,
+    )
+
+    assert set(_listed(unfiltered)) == {"resample-tracks"}
+    assert features.total > 0
+    assert "resample-tracks" not in _listed(features)
+    assert features.hint is None
+
+
 def test_a_search_a_filter_narrows_to_nothing_has_no_hint(
     backend: LocalBackend,
 ) -> None:
