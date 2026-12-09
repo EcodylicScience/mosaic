@@ -582,7 +582,11 @@ GPU_GLOBAL_FEATURES = {
     "global-identity-model": ("model",),
     "global-identity-embedding": ("model",),
     "global-identity-dinov2-temporal": ("model",),
+    "xgboost": ("model",),
+    "global-kmeans": ("model",),
 }
+
+GPU_WHEN_PARAMS = {"xgboost": {"device": "cuda"}, "global-kmeans": {"device": "cuda"}}
 
 
 def test_every_gpu_global_feature_declares_its_fitted_model_fields() -> None:
@@ -593,7 +597,7 @@ def test_every_gpu_global_feature_declares_its_fitted_model_fields() -> None:
         for name, declared in declaration_catalog().entries.items()
         if declared.produces.kind == "feature"
         and declared.category == "global"
-        and declared.resource_class == "gpu"
+        and (declared.resource_class == "gpu" or declared.gpu_when is not None)
     }
     assert gpu_globals == GPU_GLOBAL_FEATURES
 
@@ -611,13 +615,17 @@ def test_a_gpu_global_run_is_training_until_a_fitted_model_is_named(
     from mosaic.core.pipeline.graph import lane_for, lane_for_step
 
     declared = declaration_catalog()[name]
-    assert lane_for(declared) == "gpu-train"
-    assert lane_for(declared, {}) == "gpu-train"
-    assert lane_for_step(name, {}) == "gpu-train"
+    gpu_params = GPU_WHEN_PARAMS.get(name, {})
+    if not gpu_params:
+        assert lane_for(declared) == "gpu-train"
+    assert lane_for(declared, gpu_params) == "gpu-train"
+    assert lane_for_step(name, gpu_params) == "gpu-train"
     for field_name in fields:
-        assert lane_for(declared, {field_name: None}) == "gpu-train", field_name
+        assert lane_for(declared, {**gpu_params, field_name: None}) == "gpu-train", (
+            field_name
+        )
         for value in ("a-model", {"step": "fit"}):
-            params = {"templates": "t", field_name: value}
+            params = {"templates": "t", **gpu_params, field_name: value}
             assert lane_for(declared, params) == "gpu-infer", (name, field_name)
             assert lane_for_step(name, params) == "gpu-infer", (name, field_name)
 

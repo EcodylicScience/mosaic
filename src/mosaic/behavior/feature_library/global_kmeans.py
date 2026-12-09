@@ -215,6 +215,7 @@ class GlobalKMeansClustering:
     costly_fit = False  # cheap to refit, so a cleanup may remove a superseded run
     fits = True  # learns from its inputs, so a held-out group must stay out of its fit
     gpu_when = GpuWhen(field="device", values=("cuda",))  # a GPU lane only on cuda
+    fitted_model_fields = ("model",)
     name: str = "global-kmeans"
     version: str = "0.5"
     parallelizable = False

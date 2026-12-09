@@ -273,6 +273,7 @@ class XgboostFeature(FitReporting):
     costly_fit = True  # a superseded-run cleanup keeps its runs
     fits = True  # learns from its inputs, so a held-out group must stay out of its fit
     gpu_when = GpuWhen(field="device", values=("cuda",))  # a GPU lane only on cuda
+    fitted_model_fields = ("model",)
     name = "xgboost"
     # 0.2: ``nn_id`` and ``attention_target_id``, track ids, are no longer
     # fitted, from templates written before ``extract-labeled-templates``

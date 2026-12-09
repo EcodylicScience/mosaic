@@ -97,7 +97,8 @@ own environments.
   A feature whose GPU use depends on a param declares
   `gpu_when = GpuWhen(field=..., values=...)` instead of `resource_class`
   (`xgboost` and `global-kmeans` on `device="cuda"`), and the lane follows the
-  step's params.
+  step's params. It declares `fitted_model_fields` too when it can fit a model, so a
+  CUDA run that names its model goes to the inference lane.
 - **Every `global` and `media` feature declares `costly_fit`**, a bool outside the
   protocol (`test_every_global_and_media_feature_declares_costly_fit`). `True` when a
   refit costs a GPU or hours. The superseded-run cleanup keeps every run of such a
