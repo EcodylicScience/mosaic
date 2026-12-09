@@ -98,12 +98,71 @@ def test_a_new_tracks_entry_changes_the_fingerprint(tracked: Dataset) -> None:
     assert _fingerprint(tracked) != before
 
 
-def test_a_new_feature_run_changes_the_fingerprint(tracked: Dataset) -> None:
-    before = _fingerprint(tracked)
+def test_a_run_over_part_of_the_entries_changes_the_fingerprint(
+    tracked: Dataset,
+) -> None:
+    """The plan's own work shrinks to the entries still missing, so it reads stale."""
+    recipe = speed_heading_recipe("shared")
+    reviewed = plan_pipeline(tracked, recipe)
 
-    _ = run_pipeline(tracked, speed_recipe())
+    _ = run_pipeline(tracked, recipe, scope=Scope(entries=[("", "seq_a")]))
+    current = plan_pipeline(tracked, recipe)
 
-    assert _fingerprint(tracked) != before
+    assert asked_of(current.step("speed"), current) == (("", "seq_b"),)
+    assert plan_fingerprint(current) != plan_fingerprint(reviewed)
+    with pytest.raises(PlanChanged):
+        _ = submit_request(tracked, recipe, expect_plan=plan_fingerprint(reviewed))
+
+
+def test_another_recipe_finishing_a_shared_step_leaves_the_fingerprint(
+    tracked: Dataset,
+) -> None:
+    """A step the plan shares with another recipe finishes without a conflict."""
+    recipe = speed_heading_recipe("shared")
+    reviewed = plan_pipeline(tracked, recipe)
+
+    _ = run_pipeline(tracked, speed_recipe_stepping(1))
+    current = plan_pipeline(tracked, recipe)
+
+    assert reviewed.step("speed").status == "absent"
+    assert current.step("speed").status == "complete"
+    assert current.step("speed").run_id == reviewed.step("speed").run_id
+    assert current.step("heading").status == "absent"
+    assert plan_fingerprint(current) == plan_fingerprint(reviewed)
+    submitted = submit_request(tracked, recipe, expect_plan=plan_fingerprint(reviewed))
+    assert submitted.request_path.exists()
+
+
+def test_a_step_that_resolves_another_run_changes_the_fingerprint(
+    tracked: Dataset,
+) -> None:
+    """A step below a conversion gains its run id when the conversion runs."""
+    plan = plan_pipeline(tracked, speed_recipe())
+    unresolved = replace(
+        plan,
+        steps=tuple(replace(step, run_id=None) for step in plan.steps),
+    )
+
+    assert plan.step("speed").run_id is not None
+    assert plan_fingerprint(unresolved) != plan_fingerprint(plan)
+
+
+def test_a_step_asked_for_other_entries_changes_the_fingerprint(
+    tracked: Dataset,
+) -> None:
+    plan = plan_pipeline(tracked, speed_recipe())
+    narrowed = replace(
+        plan,
+        steps=tuple(
+            replace(
+                step, spec=replace(step.spec, entries=Scope(entries=[("", "seq_a")]))
+            )
+            for step in plan.steps
+        ),
+    )
+
+    assert asked_of(narrowed.step("speed"), narrowed) == (("", "seq_a"),)
+    assert plan_fingerprint(narrowed) != plan_fingerprint(plan)
 
 
 def test_drift_in_a_feature_steps_target_changes_the_fingerprint(
@@ -455,10 +514,6 @@ def test_a_plan_without_a_refit_keeps_its_fingerprint(tracked: Dataset) -> None:
         {
             "step": planned.step_id,
             "run_id": planned.run_id,
-            "status": planned.status,
-            "finished": planned.finished,
-            "covers_all": planned.coverage.covers_all,
-            "covered": len(planned.coverage.covered),
             "target": len(planned.coverage.target),
             "drift": len(planned.drift),
             "asked": [list(entry) for entry in asked_of(planned, plan)],

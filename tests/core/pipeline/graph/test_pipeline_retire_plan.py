@@ -466,10 +466,11 @@ def test_the_fingerprint_moves_with_the_dataset(dataset: Dataset) -> None:
 
 def test_the_fingerprint_moves_with_a_keepers_plan(dataset: Dataset) -> None:
     ran = run_pipeline(dataset, speed_heading_recipe())
-    keeper = _keeper(named_recipe(speed_recipe_stepping(2), "keeper"))
+    kept_recipe = named_recipe(speed_recipe_stepping(2), "keeper")
+    keeper = _keeper(kept_recipe)
 
     before = _plan(dataset, [ran.recipe_digest], [keeper])
-    _ = run_speed(dataset, 2)
+    _ = run_pipeline(dataset, kept_recipe, scope=Scope(entries=[("", "seq_a")]))
     after = _plan(dataset, [ran.recipe_digest], [keeper])
 
     assert before.removable == after.removable

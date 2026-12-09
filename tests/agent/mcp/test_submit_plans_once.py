@@ -33,7 +33,6 @@ from tests.helpers import (
     imported_definitions,
     make_dataset,
     observed,
-    run_speed,
 )
 
 VARIANT = "convert-trex.0.2-1111111111"
@@ -118,7 +117,7 @@ def test_a_submission_after_the_dataset_moved_is_refused_as_changed(
     )
     recipe = SPEED_RECIPE_AT_STEP_ONE
     fingerprint = _fingerprint(backend, dataset, recipe)
-    _ = run_speed(dataset, 1)
+    add_tracks_variant(dataset, VARIANT, "seq_c", std_format="mosaic_v1")
 
     refused = call_tool(
         backend,

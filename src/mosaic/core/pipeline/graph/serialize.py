@@ -441,13 +441,18 @@ def plan_fingerprint(plan: Plan) -> str:
     """Name what *plan* found on its dataset, for a submission to compare against.
 
     The digest covers the dataset's manifest ``uuid``, the recipe digest, and per step
-    its id, ``run_id``, status, finished flag, coverage counts, drift count and the
-    entries it would be asked for. A new feature run or a new tracks entry therefore
-    changes it, and so does drift appearing in a feature step's target, through its
-    drift count and the drifted entries it is asked for. A step's ``reason`` is left
-    out, because a resource's occupancy changes from one second to the next. The plan's
-    problems and cautions are left out too. A plan with problems is refused at submit
-    whatever its fingerprint, and a caution refuses nothing.
+    its id, ``run_id``, target size, drift count and the entries it would be asked for:
+    the decisions a submission depends on. A new tracks entry therefore changes it, so
+    does a run over part of a step's entries, which leaves the rest to ask for, and so
+    does drift appearing in a feature step's target, through its drift count and the
+    drifted entries it is asked for. A step's status, finished flag and coverage count
+    are left out, because another request that shares the step moves them, a shared
+    step finishing among them, without changing what this plan resolves or asks. A
+    step that gains a ``run_id`` once the step it reads has run still changes it. A
+    step's ``reason`` is left out, because a resource's occupancy changes from one
+    second to the next. The plan's problems and cautions are left out too. A plan with
+    problems is refused at submit whatever its fingerprint, and a caution refuses
+    nothing.
 
     The document is canonical JSON, with steps sorted by id and entries sorted,
     so one plan has one fingerprint in every process. The plan's step scopes
@@ -546,10 +551,6 @@ def _step_fingerprint(planned: PlannedStep, plan: Plan) -> dict[str, JsonValue]:
     document: dict[str, JsonValue] = {
         "step": planned.step_id,
         "run_id": planned.run_id,
-        "status": planned.status,
-        "finished": planned.finished,
-        "covers_all": coverage.covers_all,
-        "covered": len(coverage.covered),
         "target": len(coverage.target),
         "drift": len(planned.drift),
         "asked": [[group, sequence] for group, sequence in asked_of(planned, plan)],
