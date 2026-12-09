@@ -29,6 +29,7 @@ from mosaic.core.pipeline.tracks_index import read_tracks_index
 from mosaic.core.pipeline.writers import write_parquet_atomic
 from mosaic.core.scope import Scope
 from mosaic.runlog import read_run, run_log_dir
+from mosaic.tracking.ops import chained_tracks
 from mosaic.tracking.ops.assign_identities import AssignIdentitiesParams
 from tests.helpers import (
     add_tracks_table,
@@ -937,6 +938,32 @@ def test_a_recipe_serves_a_relabeled_variant_whose_sources_are_unchanged(
 
     assert plan_pipeline(ds, recipe).step("assign").drift_work == ()
     assert execute_step(ds, again, "assign").state == "cached"
+
+
+def test_a_plan_reads_each_source_table_once_while_it_is_unchanged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The tracks and appearance tables are digested once across repeated plans."""
+    ds = make_dataset(tmp_path / "ds")
+    _seed_standard(ds)
+    recipe = _recipe(_assign_step(SOURCE))
+    request = submit_request(ds, recipe).request
+    assert execute_step(ds, request, "assign").state == "ran"
+    reads: list[Path] = []
+    real = chained_tracks.file_digest
+
+    def counting(path: Path, *, chunk: int = 1 << 20) -> str:
+        reads.append(path)
+        return real(path, chunk=chunk)
+
+    chained_tracks.digest_at_stat.cache_clear()
+    monkeypatch.setattr(chained_tracks, "file_digest", counting)
+
+    _ = plan_pipeline(ds, recipe)
+    _ = plan_pipeline(ds, recipe)
+
+    assert len(reads) == 4
+    assert len(set(reads)) == 4
 
 
 def test_a_rerun_over_unchanged_sources_reuses_every_table_as_a_cache_hit(

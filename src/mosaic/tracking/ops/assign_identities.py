@@ -55,7 +55,6 @@ from mosaic.core.pipeline.appearance_assignment import (
     tracklets,
 )
 from mosaic.core.pipeline.error_kind import ClassifiedError, ErrorKind
-from mosaic.core.pipeline.file_digest import file_digest
 from mosaic.core.pipeline.job import JobContext
 from mosaic.core.pipeline.op_identity import op_run_id
 from mosaic.core.pipeline.ops import Op, OpIdentity, register_op
@@ -89,6 +88,7 @@ from mosaic.tracking.ops.chained_tracks import (
     incomplete_variant_message,
     refuse_incomplete_variant,
     stale_tables,
+    table_digest,
     written_tables,
 )
 
@@ -308,8 +308,8 @@ def _source_entry(ds: Dataset, row: pd.Series, source: str) -> _SourceEntry:
 
 
 def _table_digests(each: _SourceEntry) -> list[str]:
-    """Return the content digests of *each*'s tracks and appearance tables."""
-    return [file_digest(each.tracks), file_digest(each.appearance)]
+    """Return the content digests of *each*'s tables, read while they change."""
+    return [table_digest(each.tracks), table_digest(each.appearance)]
 
 
 def _canonical_digest(recorded: Sequence[object]) -> str:
