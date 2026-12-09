@@ -11,7 +11,12 @@ resolved path, size and mtime since the index recorded it.
 from __future__ import annotations
 
 import shutil
+import subprocess
+import sys
+import textwrap
 from collections.abc import Callable
+from concurrent.futures import Future
+from concurrent.futures.process import BrokenProcessPool
 from multiprocessing.context import BaseContext
 from pathlib import Path
 
@@ -218,6 +223,82 @@ class TestProbePool:
         _ = dataset.scan_media()
 
         assert spy.pool_sizes == [3]
+
+
+class BrokenPool:
+    """A pool whose workers died as they started: every future fails the same way."""
+
+    def __init__(self, max_workers: int, mp_context: BaseContext | None = None) -> None:
+        pass
+
+    def __enter__(self) -> BrokenPool:
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        return None
+
+    def submit(
+        self, _function: Callable[[Path], ProbeMetadata], _path: Path
+    ) -> Future[ProbeMetadata]:
+        future: Future[ProbeMetadata] = Future()
+        future.set_exception(BrokenProcessPool("a worker ended abruptly"))
+        return future
+
+
+class TestBrokenProbePool:
+    def test_a_scan_probes_inline_and_names_the_main_guard_when_the_workers_die(
+        self,
+        tmp_path: Path,
+        write_cfr_mp4: VideoWriter,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        folder = tmp_path / "nas"
+        _ = make_clips(folder, write_cfr_mp4, 3)
+        reference = scan_clips(tmp_path, "reference", folder)
+        broken = scan_clips(tmp_path, "broken", folder)
+        monkeypatch.setattr(dataset_module, "default_max_workers", lambda: 1)
+        _ = reference.scan_media()
+        _ = capsys.readouterr()
+        monkeypatch.setattr(dataset_module, "default_max_workers", lambda: 3)
+        monkeypatch.setattr(dataset_module, "caller_guarded_process_pool", BrokenPool)
+
+        _ = broken.scan_media()
+
+        warning = capsys.readouterr().err
+        assert 'if __name__ == "__main__":' in warning
+        assert broken.read_media_index() == reference.read_media_index()
+
+    def test_a_script_without_the_main_guard_still_scans(
+        self, tmp_path: Path, write_cfr_mp4: VideoWriter
+    ) -> None:
+        folder = tmp_path / "nas"
+        _ = make_clips(folder, write_cfr_mp4, 3)
+        manifest = scan_clips(tmp_path, "ds", folder).manifest_path
+        script = tmp_path / "scan_script.py"
+        _ = script.write_text(
+            textwrap.dedent(
+                f"""
+                from mosaic.core.dataset import Dataset
+
+                dataset = Dataset(manifest_path={str(manifest)!r}).load()
+                dataset.scan_media()
+                print(len(dataset.read_media_index()))
+                """
+            )
+        )
+
+        done = subprocess.run(
+            [sys.executable, str(script)],
+            capture_output=True,
+            text=True,
+            check=False,
+            cwd=tmp_path,
+            timeout=300,
+        )
+
+        assert done.returncode == 0, done.stderr
+        assert done.stdout.strip().splitlines()[-1] == "3"
 
 
 class TestRescan:

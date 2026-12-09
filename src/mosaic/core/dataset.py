@@ -12,7 +12,8 @@ import re
 import sys
 from collections.abc import Collection, Generator, Iterator, Sequence
 from contextlib import contextmanager
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 import dataclasses
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -659,26 +660,49 @@ def _probe_outcomes(
     (the physical cores, at most the toolkit's ceiling), and never more than there
     are files. A single file, or a single core, probes inline and starts no process.
     The result is in the order of *paths*, whatever order the workers finish in.
+    Workers that end before they return, as they do when the calling script starts
+    its scan outside an ``if __name__ == "__main__":`` guard, leave their files to
+    be probed inline after a warning that names the guard.
     """
     outcomes: dict[Path, ProbeMetadata | OSError | MediaProbeError] = {}
     workers = min(default_max_workers(), len(paths))
-    if workers <= 1:
-        for path in paths:
-            try:
-                outcomes[path] = probe_video_metadata(path)
-            except (OSError, MediaProbeError) as error:
-                outcomes[path] = error
-        return outcomes
-    with caller_guarded_process_pool(
-        workers, multiprocessing.get_context("spawn")
-    ) as pool:
-        futures = {path: pool.submit(probe_video_metadata, path) for path in paths}
-        for path, future in futures.items():
-            try:
-                outcomes[path] = future.result()
-            except (OSError, MediaProbeError) as error:
-                outcomes[path] = error
-    return outcomes
+    unprobed = list(paths)
+    if workers > 1:
+        unprobed = []
+        with caller_guarded_process_pool(
+            workers, multiprocessing.get_context("spawn")
+        ) as pool:
+            futures: dict[Path, Future[ProbeMetadata] | None] = {}
+            for path in paths:
+                try:
+                    futures[path] = pool.submit(probe_video_metadata, path)
+                except BrokenProcessPool:
+                    futures[path] = None
+            for path, future in futures.items():
+                if future is None:
+                    unprobed.append(path)
+                    continue
+                try:
+                    outcomes[path] = future.result()
+                except (OSError, MediaProbeError) as error:
+                    outcomes[path] = error
+                except BrokenProcessPool:
+                    unprobed.append(path)
+        if unprobed:
+            guard = 'if __name__ == "__main__":'
+            print(
+                f"[WARN] the probe workers ended before they probed {len(unprobed)} "
+                "media file(s), so those are probed in this process, one at a time. "
+                "Workers start as new processes that import the calling script "
+                f"again: a script that scans media puts the call under `{guard}`.",
+                file=sys.stderr,
+            )
+    for path in unprobed:
+        try:
+            outcomes[path] = probe_video_metadata(path)
+        except (OSError, MediaProbeError) as error:
+            outcomes[path] = error
+    return {path: outcomes[path] for path in paths}
 
 
 def _companion_rule_of(src_format: str) -> CompanionRule:
@@ -4573,7 +4597,8 @@ class Dataset:
 
         Args:
             only: Restrict to these source ids. The declaration is not changed.
-            reassign: Let the scan re-derive identity for rows a caller assigned.
+            reassign: Let the scan re-derive identity for rows a caller assigned, and
+                probe every media file again.
             prune_unsourced: Also drop rows no scanned source claims. Off by
                 default: those rows are usually an assignment or an external
                 reference, not garbage.
