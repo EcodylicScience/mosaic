@@ -99,6 +99,28 @@ def test_each_layout_gives_the_same_set(tmp_path: Path, layout: Layout) -> None:
     assert annotations.image_root == tmp_path
 
 
+@pytest.mark.parametrize("suffix", [".csv", ".h5"])
+def test_a_windows_row_path_reads_as_the_slash_form(
+    tmp_path: Path, suffix: str
+) -> None:
+    _images(tmp_path, "labeled-data/video")
+    path = tmp_path / "labeled-data" / "video" / f"CollectedData_me{suffix}"
+    write_dlc_labels(
+        path,
+        [f"labeled-data\\video\\{name}" for name in _NAMES],
+        _BODYPARTS,
+        _PAIRS,
+    )
+
+    annotations = read_deeplabcut_labels(path)
+
+    assert [frame.image_path for frame in annotations.frames] == [
+        Path("labeled-data/video") / name for name in _NAMES
+    ]
+    assert {frame.video for frame in annotations.frames} == {"video"}
+    assert [frame.frame_index for frame in annotations.frames] == [0, 1, 2]
+
+
 @pytest.mark.parametrize("layout", _LAYOUTS)
 def test_an_unplaced_keypoint_is_absent_and_a_placed_one_is_visible(
     tmp_path: Path, layout: Layout

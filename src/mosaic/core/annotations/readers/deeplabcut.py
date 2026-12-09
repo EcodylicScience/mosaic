@@ -228,10 +228,14 @@ def _skeleton_edges(
 
 
 def _row_paths(index: pd.Index) -> list[str]:
-    """Each row's image path, joining the three path-part columns with ``/``."""
+    """Each row's image path with ``/`` separators.
+
+    The three path-part columns join with ``/``. A single path column written on
+    Windows separates with ``\\``, which reads as ``/``.
+    """
     if isinstance(index, pd.MultiIndex):
         return ["/".join(str(part) for part in row) for row in index]
-    return [str(row) for row in index]
+    return [str(row).replace("\\", "/") for row in index]
 
 
 def _video(row_path: str) -> str:
