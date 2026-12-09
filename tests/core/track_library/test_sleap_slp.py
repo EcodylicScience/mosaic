@@ -8,6 +8,7 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import h5py
 import numpy as np
@@ -23,6 +24,7 @@ from mosaic.core.track_library.conformance import converter_problems
 from mosaic.core.track_library.sleap_slp import (
     SleapSlpConverter,
     SleapSlpParams,
+    _video_name,  # pyright: ignore[reportPrivateUsage]
     keypoint_names,
     load_slp,
     track_ids,
@@ -35,6 +37,10 @@ from tests.helpers import (
     write_slp,
 )
 from tests.helpers.slp_labels import ImageFormat
+
+if TYPE_CHECKING:
+    from sleap_io.model.labels import Labels
+    from sleap_io.model.video import Video
 
 pytest.importorskip("sleap_io")
 
@@ -377,15 +383,87 @@ def test_frames_read_of_a_file_with_no_labeled_frame_is_zero(tmp_path: Path) -> 
 # --- refusals --------------------------------------------------------------
 
 
-def test_a_file_with_several_videos_is_refused(tmp_path: Path) -> None:
+def _labels_of_two_videos() -> Labels:
+    from sleap_io.model.instance import Instance
+    from sleap_io.model.labeled_frame import LabeledFrame
     from sleap_io.model.video import Video
 
     labels = slp_labels(_basic_frames(), nodes=NODES, tracks=TRACKS)
-    labels.videos.append(Video(filename="other.mp4", open_backend=False))
-    path = write_slp(tmp_path / "two.slp", labels)
+    other = Video(filename="other.mp4", open_backend=False)
+    labels.videos.append(other)
+    points = np.asarray([(1.0, 2.0), (3.0, 4.0), (5.0, 6.0)])
+    instance = Instance.from_numpy(points, labels.skeletons[0], track=labels.tracks[0])
+    labels.append(LabeledFrame(other, 0, [instance]))
+    return labels
 
-    with pytest.raises(ValueError, match="2 videos"):
+
+def test_a_file_with_several_videos_is_refused_with_their_names(
+    tmp_path: Path,
+) -> None:
+    path = write_slp(tmp_path / "two.slp", _labels_of_two_videos())
+
+    with pytest.raises(ValueError, match="2 videos") as refused:
         _ = _convert(path)
+
+    message = str(refused.value)
+    assert str(path) in message
+    assert "video.mp4" in message
+    assert "other.mp4" in message
+    assert "one video per file" in message
+    assert "file of their own" in message
+
+
+def test_a_package_with_several_videos_is_refused_with_their_names(
+    tmp_path: Path,
+) -> None:
+    path = write_pkg_slp(tmp_path / "two.pkg.slp", _labels_of_two_videos(), "png")
+
+    with pytest.raises(ValueError, match="2 videos") as refused:
+        _ = _convert(path)
+
+    message = str(refused.value)
+    assert "video_frames" in message
+    assert "other_frames" in message
+
+
+def test_a_video_is_named_by_its_file_name() -> None:
+    from sleap_io.model.video import Video
+
+    video = Video(filename="/data/a/video.mp4", open_backend=False)
+
+    assert _video_name(video, 0) == "video.mp4"
+
+
+def test_an_image_sequence_is_named_by_the_folder_of_its_first_image() -> None:
+    from sleap_io.model.video import Video
+
+    video = Video(
+        filename=["/data/frames/000000.png", "/data/frames/000001.png"],
+        open_backend=False,
+    )
+
+    assert _video_name(video, 0) == "frames"
+
+
+def _embedded(source: Video | None) -> Video:
+    from sleap_io.model.video import Video
+
+    return Video(
+        filename="/data/a/clip.pkg.slp", source_video=source, open_backend=False
+    )
+
+
+def test_an_embedded_video_is_named_by_its_source_video() -> None:
+    from sleap_io.model.video import Video
+
+    source = Video(filename="/data/a/original.mp4", open_backend=False)
+
+    assert _video_name(_embedded(source), 0) == "original.mp4"
+
+
+def test_an_embedded_video_without_a_source_is_named_by_its_index() -> None:
+    assert _video_name(_embedded(None), 0) == "embedded video 0"
+    assert _video_name(_embedded(None), 2) == "embedded video 2"
 
 
 def test_a_file_with_several_skeletons_is_refused(tmp_path: Path) -> None:

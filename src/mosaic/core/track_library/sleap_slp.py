@@ -51,6 +51,7 @@ if TYPE_CHECKING:
     from sleap_io.model.instance import Instance, PredictedInstance
     from sleap_io.model.labels import Labels
     from sleap_io.model.skeleton import Skeleton
+    from sleap_io.model.video import Video
 
     from mosaic.optional_dependency import OptionalModule
 
@@ -222,9 +223,36 @@ def load_slp(path: Path) -> Labels:
 
     labels = read_labels(str(path), open_videos=False)
     if len(labels.videos) != 1:
-        msg = f"{path} has {len(labels.videos)} videos, and mosaic reads one per file"
+        names = ", ".join(
+            _video_name(video, index) for index, video in enumerate(labels.videos)
+        )
+        msg = (
+            f"{path} has {len(labels.videos)} videos ({names}), and mosaic reads "
+            "one video per file. Save the labels of each video to a file of their "
+            "own."
+        )
         raise ValueError(msg)
     return labels
+
+
+def _video_name(video: Video, index: int) -> str:
+    """Return the name that identifies *video*, the *index*-th of its file.
+
+    A video is named by its file name and an image sequence by the folder of its
+    first image. An embedded video, whose file is a labels file, is named by its
+    source video under the same rule, or ``embedded video <index>`` when the file
+    keeps no source video.
+    """
+    source = video.original_video
+    if source is not None:
+        return _video_name(source, index)
+    filename = video.filename
+    if isinstance(filename, str):
+        path = Path(filename)
+        return f"embedded video {index}" if path.suffix.lower() == ".slp" else path.name
+    if not filename:
+        return f"video {index}"
+    return Path(filename[0]).parent.name
 
 
 def track_ids(labels: Labels) -> dict[str, int]:
