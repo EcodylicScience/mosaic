@@ -154,13 +154,13 @@ own environments.
 - **A fitter that streams its inputs hashes its scope, unless it pins its fit set.**
   `fit()` that reads its stream is `scope_dependent = True`
   (`test_stream_fitting_features_declare_scope_dependent`). `sequence-classifier`,
-  `multi-head-classifier`, `lightning-action`, `probability-ensemble`, `tune-threshold`
-  and `feral` instead declare `scope_dependent = False` and `fit_set_pinned_by`, the
-  `Params` field or `"inputs"` that names the training entries outside the request scope
-  (`templates`; the input's `cv_folds.parquet`). Their fit skips every other entry
+  `multi-head-classifier`, `lightning-action`, `probability-ensemble`, `tune-threshold`,
+  `calibrate-probabilities` and `feral` instead declare `scope_dependent = False` and
+  `fit_set_pinned_by`, the `Params` field or `"inputs"` that names the training entries
+  outside the request scope (`templates`; the input's `cv_folds.parquet`). Their fit skips every other entry
   before it touches state. A wider scope is the same run that applies the stored fit to
   the new entries. The first run must be asked for over a scope that contains the
-  training entries, and `refuse_entries_outside_scope` says so. Each of the six reports
+  training entries, and `refuse_entries_outside_scope` says so. Each of the seven reports
   the entries its fit trains on in the instance attribute `fitted_entries`
   (`tuple[Entry, ...] | None`), which its `load_state` sets when it returns `False`, and
   the engine records them as the fit's training set (`reported_fit_entries`,

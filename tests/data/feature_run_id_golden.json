@@ -9,6 +9,8 @@
   "arhmm/from-pair-wavelet/scope-ab": "0.4-b672e7fdcc",
   "body-length/default": "0.1-b30a76e4ff",
   "body-scale/default": "0.2-3b632409e1",
+  "calibrate-probabilities/default": "0.1-589cc4eb0f",
+  "calibrate-probabilities/isotonic": "0.1-2a14297fa5",
   "collective-motion-metrics/default": "0.3-241c885c34",
   "collective-motion-metrics/subgroups-alpha": "0.3-311f7326e0",
   "derive-columns/speed-scaled": "0.1-e52e008c12",

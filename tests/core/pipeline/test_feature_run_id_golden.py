@@ -938,6 +938,25 @@ CASES: tuple[Case, ...] = (
         inputs=[{"feature": "xgboost", "run_id": "0.4-aaaaaaaaaa"}],
         params={"default_class": 0, "decision_threshold": {0: 1.0, 1: 0.2}},
     ),
+    # --- calibrating a classifier's probabilities ---
+    #
+    # Like ``tune-threshold``, the step reads its input's fold table, so the scope
+    # is not hashed.
+    Case(
+        case_id="calibrate-probabilities/default",
+        feature="calibrate-probabilities",
+        inputs=[{"feature": "xgboost", "run_id": "0.4-aaaaaaaaaa"}],
+        params={"default_class": 0},
+        scope=(("train", "s1"), ("train", "s2")),
+        labels_variants=("convert-labels-calms21_npy.0.3-dddddddddd",),
+    ),
+    Case(
+        case_id="calibrate-probabilities/isotonic",
+        feature="calibrate-probabilities",
+        inputs=[{"feature": "xgboost", "run_id": "0.4-aaaaaaaaaa"}],
+        params={"default_class": 0, "method": "isotonic", "normalize": False},
+        labels_variants=("convert-labels-calms21_npy.0.3-dddddddddd",),
+    ),
     # --- smoothing a classifier's probabilities ---
     #
     # A per-frame step over one classifier run, which hashes no scope.

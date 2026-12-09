@@ -3,7 +3,7 @@
 
 # Features
 
-73 features are registered. Each one runs as
+74 features are registered. Each one runs as
 `mosaic run --feature <name>` and constructs directly in a notebook, and the
 parameter tables below are the same JSON-Schema that
 `mosaic features describe <name> --json` prints.
@@ -1211,6 +1211,28 @@ AR-HMM behavioral syllable discovery as a pipeline feature.
     | --- | --- | --- | --- | --- |
     | `kind` | `"joblib"` | `"joblib"` |  | Fixed tag identifying this load specification's format. Selects the matching spec when a LoadSpec value is parsed. |
     | `key` | `string` \| `None` | `null` |  | Dict key extracted from the loaded object. Unset returns the object as loaded. |
+
+### `calibrate-probabilities`
+
+Version `0.1` &middot; `mosaic.behavior.feature_library.calibrate_probabilities.CalibrateProbabilitiesFeature` &middot; Track spaces `image_px`, `plane_cm`, `world_m`
+
+Calibrate a cross-validated classifier's class probabilities.
+
+| Parameter | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- |
+| `labels` | `GroundTruthLabelsSource` | _constructed_ |  | The ground-truth labels the maps are fitted against, resolved from labels/<kind>/index.csv. A {step: <id>} reference names a convert-labels step and pins the variant it writes. |
+| `method` | `"platt"` \| `"isotonic"` | `"platt"` |  | The map fitted for each class: platt is a logistic map of the probability's logit, two numbers per class, which suits few labeled rows and a probability that is too confident or too timid. isotonic is the monotone step map of least squared error, which follows any monotone miscalibration and needs many rows. |
+| `normalize` | `boolean` | `true` |  | Divide each row by the sum of its calibrated class probabilities, so that they sum to 1 as a classifier's do. The classes are calibrated one against the rest, so without it a row's probabilities need not sum to 1. A row whose calibrated probabilities are all 0 stays as it is. |
+| `default_class` | `integer` | _required_ |  | The class that predicted_label gives a row with no probabilities. Every other row takes the class of its highest calibrated probability. |
+
+??? note "`GroundTruthLabelsSource`"
+
+    | Parameter | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- |
+    | `kind` | `string` | `"behavior"` | min length `1` | Which labels/<kind> subdirectory the ground-truth labels resolve to, through labels/<kind>/index.csv. Defaults to behavior. |
+    | `remap` | `object` \| `None` | `null` |  | Maps a class id of the label file to the id every reader sees, as {file_id: id}. |
+    | `mask` | list of `integer` \| `None` | `null` |  | Class ids whose frames are unlabeled, so no step trains on or scores them. |
+    | `behavior` | `string` \| `None` | `null` |  | The behavior of a multi_label_v1 file to read as 1, 0 or unlabeled. |
 
 ### `extract-labeled-templates`
 

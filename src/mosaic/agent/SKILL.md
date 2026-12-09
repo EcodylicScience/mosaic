@@ -1376,6 +1376,13 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
   was tried and not a tuned value. The default class takes threshold 1.0, and a class left
   out of `classes` has 0
   (https://ecodylicscience.github.io/mosaic/guides/analysis/classifier-thresholds-and-blends/).
+- `calibrate-probabilities` fits a Platt (`method` `platt`, the default) or isotonic map per
+  class on the out-of-fold `prob_<class>` of a classifier or ensemble fitted with
+  `cv_folds`, and writes calibrated probabilities. A row of fold `k` is calibrated by the
+  maps fitted on the other folds. It copies the input's folds, so `tune-threshold`,
+  `smooth-probabilities` and `probability-ensemble` take its output as they take a
+  classifier's. `calibration_report.json` gives the Brier score before and after
+  (https://ecodylicscience.github.io/mosaic/guides/analysis/classifier-thresholds-and-blends/).
 - `smooth-probabilities` smooths a classifier's `prob_<class>` over consecutive frames
   (`method` `gaussian`, `median` or `none`) and merges bouts shorter than
   `min_bout_frames`. It keeps the input's folds and refuses a frame step other than 1.
