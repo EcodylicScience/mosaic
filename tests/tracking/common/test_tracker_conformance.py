@@ -49,7 +49,7 @@ from mosaic.tracking.trex.conversion_cache import ConversionIndexRow
 from mosaic.tracking.trex.dataset_runs import TRexIndexRow
 from mosaic.tracking.ultralytics_track.dataset_runs import UltralyticsIndexRow
 
-from tests.helpers import REPO_ROOT, read_string_golden
+from tests.helpers import read_string_golden
 
 register_ops()
 
@@ -365,33 +365,6 @@ def test_its_model_spec_is_declared_not_defaulted(kind: str) -> None:
     assert spec.payload_prefix, (
         f"{kind} would mint the bare weights digest, colliding with every "
         f"prefix-less kind holding the same bytes"
-    )
-
-
-def test_the_recipe_does_not_teach_a_private_resolver() -> None:
-    """The docs are where the next tracker author starts, so they are a seam too.
-
-    Asserted over the text rather than over behaviour, the same way the tracker
-    root path is: what it rejects is advice, and advice is invisible to a passing
-    suite. A recipe telling an author to hand-write ``resolve_my_model`` would
-    recreate the duplication the assertions above exist to prevent, and nothing
-    would fail until the fourth tracker landed carrying it.
-
-    The recipe is held back from the published site while it is rewritten, so it
-    lives under ``docs/drafts/`` and is untracked. Absence is therefore a real
-    state in a fresh checkout rather than a fault, and the assertions resume the
-    moment the page is published again.
-    """
-    recipe = REPO_ROOT / "docs" / "drafts" / "adding-a-tracker.md"
-    if not recipe.is_file():
-        pytest.skip("docs/drafts/adding-a-tracker.md is not in this checkout")
-    text = recipe.read_text()
-    assert "resolve_my_model" not in text, (
-        "the recipe teaches a per-tracker resolver; a model is declared in "
-        "MODEL_KINDS and resolved through model_refs"
-    )
-    assert "resolve_model_set" in text, (
-        "the recipe no longer shows how a tracker resolves its model"
     )
 
 

@@ -38,8 +38,6 @@ _PROSE_SUFFIXES: Final = frozenset({".py", ".md", ".toml", ".yml", ".yaml", ".ip
 _TEST_MODULE_PATH: Final = re.compile(r"(?<![\w/.-])(tests/[\w/]+\.py)\b")
 _TEST_MODULE_NAME: Final = re.compile(r"(?<![\w/.-])(test_\w+\.py)\b")
 _DOCUMENTATION_PAGE_PATH: Final = re.compile(r"(?<![\w/.-])(docs/[\w/.-]*\w\.md)\b")
-_UNTRACKED_PAGES: Final = frozenset({"docs/drafts/adding-a-tracker.md"})
-"""Pages under the gitignored ``docs/drafts/``, which a clean checkout lacks."""
 _REPOSITORY_LINK: Final = re.compile(
     r"github\.com/EcodylicScience/mosaic/(?:blob|tree)/main/([\w./-]*[\w/-])"
 )
@@ -159,7 +157,7 @@ def test_every_documentation_page_path_names_a_page() -> None:
     missing = [
         f"{where} names {path}"
         for where, path in _references(_DOCUMENTATION_PAGE_PATH)
-        if path not in _UNTRACKED_PAGES and not (REPO_ROOT / path).is_file()
+        if not (REPO_ROOT / path).is_file()
     ]
 
     assert not missing, f"name a page that exists, or its replacement: {missing}"
