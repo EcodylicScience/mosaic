@@ -8,6 +8,51 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: reused Ultralytics identities, guarded tracker settings, SLEAP retrains, empty pose conversions, and a typed package
+
+No existing identifier moves: no feature, op or converter version changes, and every
+existing run id and tracks variant keeps its value.
+
+- A reused Ultralytics entry now records the identity count the runner reported. If that
+  report is gone, it counts the distinct `track_id` values in the predictions. If the
+  predictions can't be read, it keeps the count the run's row already records. Before,
+  it recorded 0 when the run did not convert to tracks or the conversion failed. The
+  keypoint count now comes from the probed model, so a reuse no longer reads the whole
+  predictions table.
+- Changed: the TREx `convert_extra_settings` and `track_extra_settings`, the SLEAP
+  `sleap_extra_settings` and the Lightning Pose inference `litpose_overrides` now refuse,
+  when the params are built, any key that replaces the input, output or model mosaic
+  sets, or that names a file or directory the tool reads. One `ValueError` names every
+  refused key and says why. TREx tuning keys that mosaic also sets from a typed field can
+  still be overridden. `sleap_extra_settings` also refuses `device` and `batch_size`.
+- The Lightning Pose training overrides now apply their checks to keys written with a
+  Hydra `+`, `++` or `~` mark as well. So `+training.num_workers` or
+  `++training.max_epochs` is refused like the bare key.
+- `train-sleap` with `overwrite=True` keeps the earlier model and its index row when the
+  retrain is refused before training starts, for example on a missing stock backbone
+  checkpoint or a SLEAP install that cannot be found.
+- `train_sleap` returns the model directory that its own run wrote, so a run root that
+  still holds an earlier attempt's model no longer registers that earlier checkpoint
+  when sleap-nn writes `model-1` beside it.
+- An idle timeout after SLEAP training ends, at the last epoch or by early stopping,
+  raises `SleapEvaluationIdleTimeoutExpired`. Its message names sleap-nn's evaluation
+  after training and `idle_timeout`. The `train-sleap` `idle_timeout` description says
+  the window must cover that silent pass.
+- Changed: the seven pose-training converters (`convert_cvat_points`,
+  `convert_cvat_points_polo`, `convert_coco_keypoints`, `convert_coco_points`,
+  `convert_lightning_pose`, `convert_coco_localizer`, `convert_cvat_localizer`) now
+  raise `ValueError` and write nothing when no annotated image is found under
+  `images_dir`, when no Lightning Pose frame record has a CSV row, or when no image
+  yields a label or a positive patch. Before, they printed a warning and returned as if
+  the conversion had worked. The message names the annotation file, `images_dir`, the
+  counts and the first images not found. When a `class_names` filter excluded every
+  point, it also lists the classes asked for and the classes in the export.
+  `repad_yolo_pose` raises the same way.
+- mosaic now ships a `py.typed` marker and declares the `Typing :: Typed` classifier, so
+  type checkers check consumers against mosaic's declared interface; `MediaIndexScope`
+  (`mosaic.core.dataset`), `LINKED_KINDS` (`mosaic.core.manifest`) and
+  `attempt_liveness` (`mosaic.core.pipeline.graph.liveness`) stay public there.
+
 ## Unreleased: catalog searches by some words, stale tag selections, step progress, offline identity checkpoints, and retirement keepers per tracks variant
 
 No existing identifier moves: no feature, op or converter version changes, and every
