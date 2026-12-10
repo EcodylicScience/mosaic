@@ -70,17 +70,29 @@ def test_the_motionmapper_attributes_hold_the_morlet_band_and_name_the_method() 
     assert attrs["omega0"] == 5.0
 
 
+def test_a_reflect_edge_is_named_after_omega0_in_the_motionmapper_attributes() -> None:
+    zero = WaveletParams(method="motionmapper", omega0=5.0)
+    reflect = WaveletParams(method="motionmapper", omega0=5.0, edge="reflect")
+
+    assert "edge" not in wavelet_attrs(zero, 30.0, ["PC0"])
+    attrs = wavelet_attrs(reflect, 30.0, ["PC0"])
+    assert list(attrs)[-2:] == ["omega0", "edge"]
+    assert attrs["edge"] == "reflect"
+
+
 # The method and omega0 params.
 
 
 @pytest.mark.parametrize("params", [WaveletParams(), WaveletParams(method="pywt")])
-def test_the_pywt_method_dumps_without_method_and_omega0(params: WaveletParams) -> None:
+def test_the_pywt_method_dumps_without_method_omega0_and_edge(
+    params: WaveletParams,
+) -> None:
     dumped = params.identity_dump()
 
-    assert "method" not in dumped
-    assert "omega0" not in dumped
+    left_out = ("method", "omega0", "edge")
+    assert not set(left_out) & set(dumped)
     full = WaveletParams().model_dump()
-    assert dumped == {k: v for k, v in full.items() if k not in ("method", "omega0")}
+    assert dumped == {k: v for k, v in full.items() if k not in left_out}
 
 
 def test_the_motionmapper_method_dumps_method_and_omega0_and_no_wavelet() -> None:
@@ -137,6 +149,11 @@ def test_an_omega0_of_zero_is_refused() -> None:
         ("omega0", {"method": "motionmapper"}, {"method": "motionmapper"}),
         ("method", {"omega0": 5.0}, {"omega0": 5.0}),
         ("wavelet", {"method": "motionmapper", "omega0": 5.0}, {"omega0": 5.0}),
+        (
+            "edge",
+            {"method": "motionmapper", "omega0": 5.0},
+            {"method": "motionmapper", "omega0": 5.0},
+        ),
     ],
 )
 def test_a_narrowed_model_validates_without_a_verdict_and_dumps_an_identity(
@@ -154,6 +171,54 @@ def test_a_narrowed_model_dumps_as_the_full_model_does() -> None:
     narrowed = narrowed_params(WaveletParams, {"method", "omega0"}).model_validate({})
 
     assert narrowed.identity_dump() == WaveletParams().identity_dump()
+
+
+# The edge param.
+
+
+def test_the_zero_edge_is_the_default_and_leaves_identity_unchanged() -> None:
+    plain = WaveletParams(method="motionmapper", omega0=5.0)
+    explicit = WaveletParams(method="motionmapper", omega0=5.0, edge="zero")
+
+    assert plain.edge == "zero"
+    assert "edge" not in plain.identity_dump()
+    assert explicit.identity_dump() == plain.identity_dump()
+    assert "edge" not in WaveletParams().identity_dump()
+
+
+def test_the_reflect_edge_enters_identity_and_survives_a_dump_round_trip() -> None:
+    plain = WaveletParams(method="motionmapper", omega0=5.0)
+    reflect = WaveletParams(method="motionmapper", omega0=5.0, edge="reflect")
+
+    assert reflect.identity_dump()["edge"] == "reflect"
+    assert reflect.identity_dump() != plain.identity_dump()
+    assert WaveletParams(**reflect.model_dump()).edge == "reflect"
+
+
+def test_an_unknown_edge_is_refused() -> None:
+    with pytest.raises(ValidationError, match="edge"):
+        _ = WaveletParams.model_validate(
+            {"method": "motionmapper", "omega0": 5.0, "edge": "wrap"}
+        )
+
+
+def test_a_reflect_edge_under_pywt_is_refused_naming_the_method() -> None:
+    with pytest.raises(ValueError, match=r"edge.*method: motionmapper"):
+        _ = WaveletParams(edge="reflect")
+
+
+def test_the_edge_reaches_the_motionmapper_spectra() -> None:
+    signal = np.random.default_rng(11).standard_normal((300, 2))
+    zero = WaveletParams(method="motionmapper", omega0=5.0, f_min=1.0, f_max=4.0)
+    reflect = zero.model_copy(update={"edge": "reflect"})
+
+    np.testing.assert_array_equal(
+        wavelet_spectra(signal, zero, 30.0),
+        morlet_log_amplitude(signal, morlet_band(1.0, 4.0, 25, 5.0), 30.0, -3.0),
+    )
+    assert not np.array_equal(
+        wavelet_spectra(signal, reflect, 30.0), wavelet_spectra(signal, zero, 30.0)
+    )
 
 
 # The dispatch.
@@ -349,3 +414,77 @@ def test_two_columns_give_the_first_columns_frequencies_first() -> None:
     assert both.shape == (400, 6)
     np.testing.assert_array_equal(both[:, :3], first)
     np.testing.assert_array_equal(both[:, 3:], second)
+
+
+# The edge rule of the Morlet transform.
+
+
+def test_the_zero_edge_is_the_default_rule_of_the_transform() -> None:
+    band = morlet_band(0.5, 5.0, 5, OMEGA0)
+    for n_time in (400, 401):
+        signal = np.random.default_rng(n_time).standard_normal((n_time, 2))
+
+        np.testing.assert_array_equal(
+            morlet_log_amplitude(signal, band, FPS, -5.0, edge="zero"),
+            morlet_log_amplitude(signal, band, FPS, -5.0),
+        )
+
+
+@pytest.mark.parametrize("n_time", [1500, 1501])
+def test_the_reflect_edge_changes_only_rows_within_eight_scales_of_an_end(
+    n_time: int,
+) -> None:
+    band = morlet_band(0.5, 5.0, 5, OMEGA0)
+    signal = np.random.default_rng(7).standard_normal((n_time, 2)) + 3.0
+
+    zero = morlet_log_amplitude(signal, band, FPS, -np.inf, edge="zero")
+    reflect = morlet_log_amplitude(signal, band, FPS, -np.inf, edge="reflect")
+
+    rows = np.arange(n_time)
+    distance = np.minimum(rows, n_time - 1 - rows)
+    for j, scale in enumerate(band.scales):
+        reach = math.ceil(8 * scale * FPS)
+        inside = distance <= reach
+        for column in range(2):
+            index = column * len(band.scales) + j
+            np.testing.assert_allclose(
+                reflect[~inside, index], zero[~inside, index], atol=1e-9, rtol=0
+            )
+            assert (
+                float(np.max(np.abs(reflect[inside, index] - zero[inside, index])))
+                > 0.1
+            )
+
+
+def test_the_reflect_edge_continues_a_cosine_that_is_even_about_each_end() -> None:
+    band = morlet_band(1.0, 1.0, 1, OMEGA0)
+    n_time = 501
+    signal = np.cos(2 * np.pi * np.arange(n_time) / FPS)[:, None]
+
+    zero = morlet_log_amplitude(signal, band, FPS, -np.inf, edge="zero")
+    reflect = morlet_log_amplitude(signal, band, FPS, -np.inf, edge="reflect")
+
+    np.testing.assert_allclose(
+        reflect[:, 0], _flat_log_amplitude(OMEGA0), atol=1e-6, rtol=0
+    )
+    assert abs(zero[0, 0] - _flat_log_amplitude(OMEGA0)) > 0.3
+
+
+def test_the_reflect_edge_reads_a_nan_as_zero_and_blanks_the_same_rows() -> None:
+    band = morlet_band(0.5, 5.0, 5, OMEGA0)
+    signal = np.random.default_rng(3).standard_normal((2001, 1))
+    signal[1000, 0] = np.nan
+
+    zero = morlet_log_amplitude(signal, band, FPS, -5.0, edge="zero")
+    reflect = morlet_log_amplitude(signal, band, FPS, -5.0, edge="reflect")
+
+    np.testing.assert_array_equal(np.isnan(reflect), np.isnan(zero))
+
+
+def test_the_reflect_edge_accepts_a_series_of_one_sample() -> None:
+    band = morlet_band(0.5, 5.0, 3, OMEGA0)
+
+    out = morlet_log_amplitude(np.ones((1, 1)), band, FPS, -5.0, edge="reflect")
+
+    assert out.shape == (1, 3)
+    assert bool(np.all(np.isfinite(out)))

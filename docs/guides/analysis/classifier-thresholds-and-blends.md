@@ -51,6 +51,40 @@ classifier fitted with `cv_folds`, against the labels, and saves it for a step t
   the same run, which applies the stored cuts to the new entries. Ask the first request
   over a scope that holds the classifier's training entries.
 
+## Calibrate probabilities out of fold
+
+A classifier's `prob_<class>` is often not a frequency: a model that reports 0.9 for a
+class that is right 0.6 of the time is overconfident, and an average of members on
+different scales mixes them. `calibrate-probabilities` fits a map per class on the
+out-of-fold probabilities of a classifier, or an ensemble, fitted with `cv_folds`, and
+writes calibrated `prob_<class>` columns with the identity columns and `predicted_label` of
+any classifier:
+
+```json
+{"id": "calibrated", "type": "feature", "feature": "calibrate-probabilities",
+ "inputs": [{"step": "classifier"}],
+ "params": {"labels": {"step": "labels"}, "default_class": 3, "method": "platt"}},
+{"id": "tune_calibrated", "type": "feature", "feature": "tune-threshold",
+ "inputs": [{"step": "calibrated"}],
+ "params": {"labels": {"step": "labels"}, "default_class": 3}}
+```
+
+- `method` is `platt` (default), a logistic map of each class's probability, which suits
+  few labeled rows, or `isotonic`, a monotone step map that follows any monotone
+  miscalibration and needs many rows.
+- **A row is calibrated by a map that did not see it.** A row of fold `k` takes the map
+  fitted on the other folds. A row of an entry outside `cv_folds.parquet` takes the map
+  fitted on every fold. A single fold, or a class with no row of its own (or only rows of
+  its own) outside a fold, is refused: fit the classifier with fewer folds.
+- Classes are calibrated one against the rest, so `normalize` (on by default) divides each
+  row by its sum.
+- The step copies the input's fold table, so `tune-threshold`, `smooth-probabilities`
+  and `probability-ensemble` take its output as they take a classifier's. A
+  `multi-head-classifier`'s behavior columns are refused.
+- `calibration_report.json` gives the Brier score of each class before and after, with
+  each row scored by maps that did not see it. The step hashes no scope: the first request
+  must hold the classifier's training entries, and a wider scope applies the stored maps.
+
 ## Select one behavior of a multi-head classifier
 
 [`multi-head-classifier`](classifier-sequence-networks.md#train-one-network-for-several-behaviors)

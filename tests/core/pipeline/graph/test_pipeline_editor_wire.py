@@ -154,6 +154,7 @@ def test_the_catalog_flags_each_field_and_entry_of_ground_truth_labels() -> None
     dependent = {entry.name for entry in entries if entry.needs_ground_truth}
 
     assert {name: names for name, names in fields.items() if names} == {
+        "calibrate-probabilities": ("labels",),
         "evaluate-labels": ("labels",),
         "event-response": ("labels",),
         "extract-labeled-templates": ("labels",),
@@ -167,6 +168,7 @@ def test_the_catalog_flags_each_field_and_entry_of_ground_truth_labels() -> None
         "tune-threshold": ("labels",),
     }
     assert dependent == {
+        "calibrate-probabilities",
         "evaluate-labels",
         "extract-labeled-templates",
         "feral",

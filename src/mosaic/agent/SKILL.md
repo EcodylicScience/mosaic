@@ -947,7 +947,8 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   Raising `f_min` shortens it. `method: motionmapper` with `omega0` (5 in MotionMapper)
   computes MotionMapper's Morlet log amplitude for either wavelet feature, and a NaN, or
   in `individual-wavelet` a missing frame, then blanks about 32 s at 0.2 Hz and 1.3 s at
-  5 Hz on each side
+  5 Hz on each side. `edge: reflect` mirrors each series at its ends instead of
+  padding with zeros and changes only rows within that reach of an end
   (https://ecodylicscience.github.io/mosaic/guides/analysis/classifier-sequence-networks/).
 - A label of `-1` means unlabeled: no annotation covers the row. Templates leave it
   out and scoring drops and counts it. Never read it as a class. A pair row takes the
@@ -1374,6 +1375,13 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
   and `warnings` when a cut is the lowest or highest `grid` value, which is the edge of what
   was tried and not a tuned value. The default class takes threshold 1.0, and a class left
   out of `classes` has 0
+  (https://ecodylicscience.github.io/mosaic/guides/analysis/classifier-thresholds-and-blends/).
+- `calibrate-probabilities` fits a Platt (`method` `platt`, the default) or isotonic map per
+  class on the out-of-fold `prob_<class>` of a classifier or ensemble fitted with
+  `cv_folds`, and writes calibrated probabilities. A row of fold `k` is calibrated by the
+  maps fitted on the other folds. It copies the input's folds, so `tune-threshold`,
+  `smooth-probabilities` and `probability-ensemble` take its output as they take a
+  classifier's. `calibration_report.json` gives the Brier score before and after
   (https://ecodylicscience.github.io/mosaic/guides/analysis/classifier-thresholds-and-blends/).
 - `smooth-probabilities` smooths a classifier's `prob_<class>` over consecutive frames
   (`method` `gaussian`, `median` or `none`) and merges bouts shorter than

@@ -173,6 +173,7 @@ PARAMS: dict[str, dict[str, JsonValue]] = {
         "field_renames": {"condition": "Condition"},
     },
     "smooth-probabilities": {"default_class": 0},
+    "calibrate-probabilities": {"default_class": 0},
     "tune-threshold": {"default_class": 0, "nested": False},
     "sequence-classifier": {
         "templates": {"step": "extract-labeled-templates"},
@@ -227,6 +228,7 @@ SOURCES: dict[str, tuple[str, ...]] = {
     "individual-wavelet": ("keypoint-kinematics", "speed-angvel"),
     "nn-delta-bins": ("nn-delta-response",),
     "pair-wavelet": ("pair-posedistance-pca",),
+    "calibrate-probabilities": ("xgboost",),
     "probability-ensemble": ("xgboost",),
     "smooth-probabilities": ("xgboost",),
     "tune-threshold": ("xgboost",),
@@ -243,8 +245,16 @@ that its declaration requires.
 ``event-response`` measures ``speed``, which only ``speed-angvel`` writes.
 """
 
-FOLD_TABLES = frozenset({"smooth-probabilities", "tune-threshold"})
+FOLD_TABLES = frozenset(
+    {"calibrate-probabilities", "smooth-probabilities", "tune-threshold"}
+)
 """The features that read their input's ``cv_folds.parquet``, which the fixture writes."""
+
+TWO_FOLDS = frozenset({"calibrate-probabilities"})
+"""The features whose fit needs rows in two folds, which the fixture's table cuts in halves.
+
+``calibrate-probabilities`` calibrates a row by maps fitted on the other folds.
+"""
 
 MEASUREMENTS = "speed-angvel"
 """What a feature that does not read the tracks reads in their place.
@@ -515,6 +525,7 @@ LABELS: dict[str, Callable[[Path, str], Path]] = {
     "fit-label-map": _behavior_labels,
     "label-statistics": _behavior_labels,
     "tune-threshold": _behavior_labels,
+    "calibrate-probabilities": _behavior_labels,
 }
 """The labels file that a feature reads, where it is not the ``id_tags`` one."""
 
@@ -658,19 +669,34 @@ class _ReadsTheDataset(Protocol):
     def bind_dataset(self, ds: Dataset) -> None: ...
 
 
-def _fold_lookup(directory: Path, sequences: tuple[str, ...]) -> DependencyLookup:
+def _fold_lookup(
+    directory: Path, sequences: tuple[str, ...], *, two_folds: bool = False
+) -> DependencyLookup:
     """The input of a step that tunes on out-of-fold rows, keyed by each entry.
 
     The fold table is read from beside an output of the classifier run, which is
     only named here. ``tune-threshold`` reads the table and no output. The table
     holds the first entry alone, in one fold, because the fit streams that entry
     alone, and ``tune-threshold`` refuses a fit that misses an entry of its
-    folds. The later entries are applied with the stored result.
+    folds. The later entries are applied with the stored result. With *two_folds*
+    the first entry's frames are cut in halves, one fold each.
     """
     directory.mkdir(parents=True, exist_ok=True)
-    pd.DataFrame([{"group": GROUP, "sequence": sequences[0], "fold": 0}]).to_parquet(
-        directory / "cv_folds.parquet"
+    rows = (
+        [
+            {
+                "group": GROUP,
+                "sequence": sequences[0],
+                "fold": fold,
+                "start": a,
+                "stop": b,
+            }
+            for fold, (a, b) in enumerate([(0, FRAMES // 2), (FRAMES // 2, FRAMES)])
+        ]
+        if two_folds
+        else [{"group": GROUP, "sequence": sequences[0], "fold": 0}]
     )
+    pd.DataFrame(rows).to_parquet(directory / "cv_folds.parquet")
     return {
         (GROUP, sequence): directory / f"{GROUP}__{sequence}.parquet"
         for sequence in sequences
@@ -790,7 +816,9 @@ def _prepared(
         }
     if step.feature in FOLD_TABLES:
         lookups["_input_0"] = _fold_lookup(
-            directory / step.id / "classifier", sequences
+            directory / step.id / "classifier",
+            sequences,
+            two_folds=step.feature in TWO_FOLDS,
         )
     if isinstance(feature, ReadsTags):
         tags = _tag_revision(directory, sequences)

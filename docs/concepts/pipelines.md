@@ -102,10 +102,11 @@ second when it is given a `model`, which applies a basis fitted by another step.
 Which entries a fit learns from can be named elsewhere than in its scope. The classifiers
 `xgboost`, `sequence-classifier` and `lightning-action` train on the entries of their
 `templates` run, and a `probability-ensemble` with `weights: fit` chooses its weights on
-the entries of its members' fold table, and `tune-threshold` chooses its thresholds on the
-entries of its input's fold table. Their identity holds no scope, so widening one to the
-test groups is the same run: the stored fit is applied to the new entries and nothing fits
-again. For the two networks, the blend and `tune-threshold`, the first request has to
+the entries of its members' fold table. `tune-threshold` and `calibrate-probabilities`
+choose their thresholds and maps on the entries of their input's fold table. Their
+identity holds no scope, so widening one to the test groups is the same run: the stored
+fit is applied to the new entries and nothing fits again. For the two networks, the
+blend, `tune-threshold` and `calibrate-probabilities`, the first request has to
 cover the training entries, and is refused otherwise. The same holds for `arhmm`, `kpms`,
 `vame`, the identity models and `pair-posedistance-pca` when given a `model`. The identity
 models only load their model: their tables copy their input, and nothing applies an

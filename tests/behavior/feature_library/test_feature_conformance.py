@@ -33,11 +33,13 @@ EMITS_LEVELS = frozenset({"individual", "pair", "unidentified", "as-input"})
 """Spelled out rather than derived from the type alias, so a value silently
 added to the alias still has to be added here deliberately."""
 
-ALWAYS_FITS = frozenset({"TuneThresholdFeature"})
+ALWAYS_FITS = frozenset({"CalibrateProbabilitiesFeature", "TuneThresholdFeature"})
 """The scope-free fitters with no mode that fits nothing, so ``fits`` is never narrowed.
 
 ``tune-threshold`` applies the thresholds it chose to its input and has no param
 that names a fit to apply instead. A consumer of its thresholds is another step.
+``calibrate-probabilities`` likewise applies the maps it fitted and takes no stored
+maps.
 """
 
 FEATURE_CLASSES = sorted(FEATURES.values(), key=lambda cls: cls.__name__)
@@ -661,6 +663,7 @@ TRACK_SPACES_DECLARED: dict[str, frozenset[TrackSpace]] = {
     "multi-head-classifier": _EVERY_SPACE,
     "probability-ensemble": _EVERY_SPACE,
     "sequence-classifier": _EVERY_SPACE,
+    "calibrate-probabilities": _EVERY_SPACE,
     "smooth-probabilities": _EVERY_SPACE,
     "tune-threshold": _EVERY_SPACE,
     "xgboost": _EVERY_SPACE,

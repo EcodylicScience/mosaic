@@ -79,7 +79,7 @@ def _replaced(
 ) -> dict[str, Any]:
     """*recipe* with *steps* in place of the steps of the same id, new ones before the last."""
     changed = {step["id"]: step for step in steps}
-    old: list[dict[str, Any]] = recipe["steps"]
+    old: list[dict[str, Any]] = copy.deepcopy(recipe["steps"])
     kept = [changed.pop(step["id"], step) for step in old]
     return {**recipe, "name": name, "steps": [*kept[:-1], *changed.values(), kept[-1]]}
 
@@ -134,6 +134,23 @@ def smoothed(block_validated: dict[str, Any]) -> dict[str, Any]:
     )
     (evaluate,) = [s for s in recipe["steps"] if s["id"] == "evaluate"]
     evaluate["inputs"] = [{"step": "smooth-apply"}]
+    return recipe
+
+
+@pytest.fixture(scope="module")
+def calibrated(block_validated: dict[str, Any]) -> dict[str, Any]:
+    """The block-validated recipe with the steps of the calibration section.
+
+    ``evaluate`` reads the tuning step, which writes ``predicted_label`` over the
+    calibrated probabilities.
+    """
+    recipe = _replaced(
+        block_validated,
+        "calibrated",
+        _guide_steps('"feature": "calibrate-probabilities"'),
+    )
+    (evaluate,) = [s for s in recipe["steps"] if s["id"] == "evaluate"]
+    evaluate["inputs"] = [{"step": "tune_calibrated"}]
     return recipe
 
 
@@ -267,6 +284,34 @@ def test_the_smoothed_thresholds_are_chosen_on_the_smoothed_train_groups_and_app
         pd.read_parquet(roots["smooth"] / "cv_folds.parquet"),
         pd.read_parquet(roots["classifier"] / "cv_folds.parquet"),
     )
+
+
+def test_the_calibrated_probabilities_are_fitted_over_the_train_groups_and_applied_to_every_group(
+    tmp_path: Path, calibrated: dict[str, Any]
+) -> None:
+    ds = guide_dataset(tmp_path / "ds")
+    recipe = Recipe.model_validate(calibrated)
+    scopes = {
+        **step_scopes(_command("cv.json", scored=True)),
+        **step_scopes(
+            '--step-scope \'calibrated={"groups": ["train", "test"]}\' '
+            '--step-scope \'tune_calibrated={"groups": ["train", "test"]}\''
+        ),
+    }
+
+    run = run_pipeline(ds, recipe, step_scopes=scopes)
+
+    assert set(step_states(run).values()) == {"ran"}
+    assert {"calibrated", "tune_calibrated", "evaluate"} <= set(step_states(run))
+    plan = plan_pipeline(ds, recipe, step_scopes=scopes)
+    ids = run_ids(run)
+    roots = {
+        step: ds.get_root("features") / plan.step(step).storage_name / ids[step]
+        for step in ("calibrated", "classifier")
+    }
+    kept = pd.read_parquet(roots["calibrated"] / "cv_folds.parquet")
+    given = pd.read_parquet(roots["classifier"] / "cv_folds.parquet")
+    pd.testing.assert_frame_equal(kept, given[list(kept.columns)])
 
 
 @pytest.mark.usefixtures("fresh_catalogs")

@@ -49,6 +49,7 @@ from . import (
     attention_target,
     body_length,
     body_scale,
+    calibrate_probabilities,
     collective_math,
     collective_motion_metrics,
     derive_columns,
@@ -115,6 +116,7 @@ from .approach_avoidance import ApproachAvoidance
 from .attention_target import AttentionTarget
 from .body_length import BodyLength
 from .body_scale import BodyScaleFeature
+from .calibrate_probabilities import CalibrateProbabilitiesFeature
 from .heading import HeadingFeature
 from .collective_math import STATE_HIGH, STATE_LOW, classify_state
 from .collective_motion_metrics import CollectiveMotionMetrics
@@ -221,6 +223,7 @@ __all__ = [
     "AttentionTarget",
     "BodyLength",
     "BodyScaleFeature",
+    "CalibrateProbabilitiesFeature",
     "HeadingFeature",
     "CollectiveMotionMetrics",
     "DeriveColumns",
@@ -299,6 +302,7 @@ __all__ = [
     "attention_target",
     "body_length",
     "body_scale",
+    "calibrate_probabilities",
     "collective_motion_metrics",
     "derive_columns",
     "dinov2_temporal_identity_model",
