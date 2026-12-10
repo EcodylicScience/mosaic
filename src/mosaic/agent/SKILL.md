@@ -560,7 +560,9 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   table numbered from 1 or missing a keypoint as on one numbered from 0, and
   `keypoint_names[3]` names it. A feature refuses an index whose columns the table lacks,
   naming the columns it lacks and the keypoints it carries. `heading` with its default
-  `front_idx` 0 and `rear_idx` 1 refuses a table numbered from 1.
+  `front_idx` 0 and `rear_idx` 1 refuses a table numbered from 1. `movement-smooth` and
+  `movement-filter-interp` are the exception: their `keypoint_names` lists one name per
+  pose pair, by position, so pass names to them in the order of the table's pairs.
 - `frame` counts media frames from 0 across an entry's clips (imgstore: `frame_index`).
 - A format mosaic does not read needs a converter. A package installed in the environment
   can declare one (its format is named like `acme__ctrax_mat`), and the CLI and the

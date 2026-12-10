@@ -7,8 +7,11 @@ so it keeps its meaning on a table numbered from 1, on one missing a keypoint
 and on one with a ``poseX`` that lacks its ``poseY``.
 :func:`resolve_keypoint_suffixes` turns a reference, an index or a name, into
 its keypoint on a given table and refuses by name when the table carries no
-complete pair for it. Every feature parameter that names a keypoint resolves
-through it.
+complete pair for it. The feature parameters that name a keypoint resolve
+through it, except the ``movement-*`` features' ``keypoint_names``, which
+label keypoints by position among the pose pairs. ``visual_network`` reads its
+head and eye indices as column numbers through its column templates, and
+leaves the refusal naming the table's keypoints to its column contract.
 
 A leaf module by design: numpy, pandas, the standard library and the
 standard-library leaf ``core.keypoint_refs``, and no import from anywhere else
@@ -332,9 +335,7 @@ def pose_confidence_columns(columns: Iterable[str]) -> list[str | None]:
     """
     column_names = list(columns)
     present = set(column_names)
-    suffixes = [
-        x_column[len("poseX") :] for x_column, _ in pose_column_pairs(column_names)
-    ]
+    suffixes = complete_keypoint_suffixes(column_names)
     return [
         f"poseP{suffix}" if f"poseP{suffix}" in present else None for suffix in suffixes
     ]

@@ -55,6 +55,7 @@ from mosaic.core.spaces import TrackSpace
 from mosaic.core.keypoint_refs import check_keypoint_refs
 from mosaic.core.pose_columns import (
     check_keypoint_names_length,
+    complete_keypoint_suffixes,
     pose_column_pairs,
     resolve_keypoint_pairs,
 )
@@ -383,7 +384,7 @@ class BodyLength:
                 "the tracker reports one."
             )
         check_keypoint_names_length(
-            (x[len("poseX") :] for x, _ in pose_pairs), p.keypoint_names, who=self.name
+            complete_keypoint_suffixes(rows.columns), p.keypoint_names, who=self.name
         )
         chain_pairs = (
             pose_pairs
