@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -77,7 +76,7 @@ def test_named_tracks_are_numbered_in_order_and_carry_their_names() -> None:
     table = named_track_tables(
         tracks,
         EntryHints(group=" g "),
-        Path("/data/clip.nwb"),
+        "clip",
         fps=10.0,
         keep_empty_frames=False,
     )
@@ -94,7 +93,7 @@ def test_no_present_track_gives_the_empty_tracks_table() -> None:
     table = named_track_tables(
         [("silent", absent, None)],
         EntryHints(),
-        Path("clip.nwb"),
+        "clip",
         times=np.arange(5.0),
         keep_empty_frames=False,
     )

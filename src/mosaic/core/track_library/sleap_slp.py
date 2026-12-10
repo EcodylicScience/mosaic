@@ -519,7 +519,7 @@ class SleapSlpConverter(TrackConverter[SleapSlpParams]):
                 for index, track in enumerate(labels.tracks)
             ),
             hints,
-            path,
+            self.sequence_from_stem(path.stem),
             fps=fps,
             keep_empty_frames=params.keep_empty_frames,
         )

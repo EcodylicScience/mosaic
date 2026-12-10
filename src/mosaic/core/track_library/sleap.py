@@ -340,7 +340,7 @@ def empty_sleap_tracks() -> pd.DataFrame:
 def named_track_tables(
     tracks: Iterable[tuple[str, np.ndarray, np.ndarray | None]],
     hints: EntryHints,
-    path: Path,
+    file_sequence: str,
     *,
     keep_empty_frames: bool,
     fps: float | None = None,
@@ -349,7 +349,7 @@ def named_track_tables(
     """Build the ``mosaic_v1`` table of the named tracks of one pose file.
 
     The track ids are the positions in *tracks*. The group and the sequence come
-    from *hints*, with the stem of *path* as the sequence when it gives none. Each
+    from *hints*, with *file_sequence* as the sequence when they give none. Each
     row carries its track's name in ``track_name``. A track present on no frame
     has no rows, and no track at all gives the empty tracks table.
 
@@ -357,7 +357,8 @@ def named_track_tables(
         tracks: Each track's name, its ``(n_frames, n_nodes, 2)`` keypoints and its
             ``(n_frames, n_nodes)`` scores or None.
         hints: The entry's hints.
-        path: The file, whose stem is the fallback sequence.
+        file_sequence: The sequence the file's name gives, as the converter's
+            ``sequence_from_stem`` reads it.
         keep_empty_frames: Write a row for every frame, as `track_table` does.
         fps: The frame rate, when the file has one.
         times: The time of each frame, when the file records it.
@@ -366,7 +367,7 @@ def named_track_tables(
         ValueError: Both or neither of *fps* and *times* are given.
     """
     group = norm_hint(hints.group) or ""
-    sequence = norm_hint(hints.sequence) or path.stem
+    sequence = norm_hint(hints.sequence) or file_sequence
     frames: list[pd.DataFrame] = []
     for track_id, (name, xy, scores) in enumerate(tracks):
         table = track_table(

@@ -574,7 +574,7 @@ class NwbPoseConverter(TrackConverter[NwbPoseParams]):
                 for xy, scores in [_pose_arrays(held, len(times))]
             ),
             hints,
-            path,
+            self.sequence_from_stem(path.stem),
             times=times,
             keep_empty_frames=params.keep_empty_frames,
         )
@@ -879,7 +879,7 @@ class NwbPositionConverter(TrackConverter[NwbPositionParams]):
         return named_track_tables(
             tracks(),
             hints,
-            path,
+            self.sequence_from_stem(path.stem),
             times=times,
             keep_empty_frames=params.keep_empty_frames,
         )
