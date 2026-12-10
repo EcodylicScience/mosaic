@@ -32,11 +32,18 @@ from mosaic.core.pipeline.verify import (
     verify_plan,
 )
 from mosaic.core.pipeline.verify import _Found, _walk  # pyright: ignore[reportPrivateUsage]
+from mosaic.core.scope import Scope
 from tests.helpers import (
     assert_tree_unchanged,
+    FilteredEchoWithOverlap,
+    KeyedRows,
+    declared_join_dataset,
+    registered_features,
     add_tracks_variant,
     calms21_dataset,
+    KEEP_AND_DROP,
     drifted_templates,
+    joined_summaries,
     make_dataset,
     scored_classifier_recipe,
     scored_study,
@@ -820,3 +827,98 @@ def test_a_model_that_will_not_serialize_is_unchecked_and_not_counted() -> None:
     assert found.compared == 0
     assert found.within(0.0)
     assert found.unchecked == ["model: the model would not serialize"]
+
+
+def _joined_templates_recipe() -> Recipe:
+    """``extract-templates`` and ``global-scaler`` over a declared join of two summaries.
+
+    The second summary has no row for the last bin, which the declaration keeps
+    with its column null.
+    """
+    templates: dict[str, JsonValue] = {
+        "id": "templates",
+        "type": "feature",
+        "feature": "extract-templates",
+        "params": {"n_templates": 2},
+    }
+    scaler: dict[str, JsonValue] = {
+        "id": "scaler",
+        "type": "feature",
+        "feature": "global-scaler",
+        "params": {"templates": {"step": "templates", "pattern": "templates.parquet"}},
+    }
+    return Recipe.model_validate(
+        joined_summaries(
+            templates, scaler, join=KEEP_AND_DROP, second_filter="time < 0.9"
+        )
+    )
+
+
+def test_a_fit_over_a_declared_join_is_verified_on_the_run_it_stored(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(tmp_path / "joined")
+    add_tracks_variant(ds, VARIANT, "seq_a", "seq_b", n_rows=40, std_format="mosaic_v1")
+    recipe = _joined_templates_recipe()
+    done = run_pipeline(ds, recipe)
+    assert [outcome.state for outcome in done.outcomes] == ["ran"] * 4
+    opened = open_dataset(ds.manifest_path, ensure_roots=False)
+
+    report = verify_plan(opened, plan_pipeline(opened, recipe))
+
+    for step in ("templates", "scaler"):
+        verdict = _verdict(report, step)
+        assert (verdict.role, verdict.status) == ("fit", "ok"), verdict.reason
+
+
+class _FitsOverlapEcho(FilteredEchoWithOverlap):
+    """A fitting ``as-input`` consumer that accepts overlap and counts the table it gets."""
+
+    name = "test-fits-overlap-echo"
+    fits = True
+
+    def load_state(
+        self,
+        run_root: Path,
+        artifact_paths: dict[str, Path],
+        dependency_lookups: dict[str, dict[tuple[str, str], Path]],
+    ) -> bool:
+        return False
+
+
+def test_an_overlapped_fit_over_a_declared_join_reads_no_context_from_a_neighbor_one_input_lacks(
+    tmp_path: Path,
+) -> None:
+    ds = declared_join_dataset(tmp_path, "s1", "s2", "s3", continuous=True)
+    middle = Scope(entries=[("g", "s2")])
+    rows = {"type": "feature", "feature": KeyedRows.name, "inputs": ["tracks"]}
+    recipe = Recipe.model_validate(
+        {
+            "steps": [
+                {**rows, "id": "x", "params": {"column": "a"}},
+                {
+                    **rows,
+                    "id": "y",
+                    "params": {"column": "b", "skip": {"s2": [8]}},
+                },
+                {
+                    "id": "fit",
+                    "type": "feature",
+                    "feature": _FitsOverlapEcho.name,
+                    "inputs": [{"step": "x"}, {"step": "y"}],
+                    "run": {"overlap_frames": 2, "join": {"missing": "keep"}},
+                },
+            ]
+        }
+    )
+    scopes = {"y": middle, "fit": middle}
+    with registered_features(KeyedRows, _FitsOverlapEcho):
+        done = run_pipeline(ds, recipe, step_scopes=scopes)
+        assert [outcome.state for outcome in done.outcomes] == ["ran"] * 3
+        opened = open_dataset(ds.manifest_path, ensure_roots=False)
+
+        report = verify_plan(opened, plan_pipeline(opened, recipe, step_scopes=scopes))
+
+    verdict = _verdict(report, "fit")
+    assert (verdict.role, verdict.status) == ("fit", "ok"), verdict.reason
+    assert verdict.entries_checked == 1

@@ -33,6 +33,7 @@ from mosaic.core.pipeline.graph import input_size as input_size_module
 from mosaic.core.pipeline.graph.input_size import (
     EntryRowsWire,
     StepInputSizeWire,
+    step_entry_sizes,
     step_input_size,
 )
 from mosaic.core.pipeline.params_facts import params_identity_digest
@@ -53,6 +54,7 @@ from tests.helpers import (
     chain_with_sibling_recipe,
     converting_recipe,
     invoke_ok,
+    joined_summaries,
     make_dataset,
     SidecarFeature,
     quarantine_entry,
@@ -588,3 +590,47 @@ def test_a_quarantined_failing_entry_is_not_counted_to_compute(
         report = step_input_size(tracked, request, "sidecar")
 
     assert _entries(report) == [("", "seq_c")]
+
+
+def _summaries_recipe(join: dict[str, JsonValue] | None) -> Recipe:
+    """Two binned summaries of the tracks and a step over both, declaring *join*."""
+    both: dict[str, JsonValue] = {
+        "id": "both",
+        "type": "feature",
+        "feature": "individual-aggregate",
+        "params": {"columns": ["X_mean", "Y_mean"], "aggs": ["mean"]},
+    }
+    return Recipe.model_validate(joined_summaries(both, join=join))
+
+
+def _sized_entries(tracked: Dataset, recipe: Recipe) -> set[Entry]:
+    """The entries that the inputs of ``both`` hold, after ``y_mean`` ran on two."""
+    plan = plan_pipeline(tracked, recipe)
+    first_two = [("", "seq_a"), ("", "seq_b")]
+    _ = run_feature(tracked, build_step_feature(plan.step("x_mean").spec))
+    _ = run_feature(
+        tracked,
+        build_step_feature(plan.step("y_mean").spec),
+        scope=Scope(entries=first_two),
+    )
+    planned = plan_pipeline(tracked, recipe).step("both")
+    sizes = step_entry_sizes(
+        tracked,
+        planned,
+        [("", sequence) for sequence in SIZES],
+        feature=build_step_feature(planned.spec),
+    )
+    assert sizes.reason == ""
+    return set(sizes.sizes)
+
+
+def test_a_declared_step_is_sized_over_the_entries_of_input_zero(
+    tracked: Dataset,
+) -> None:
+    undeclared = _sized_entries(tracked, _summaries_recipe(None))
+    declared = _sized_entries(
+        tracked, _summaries_recipe({"missing": "keep", "extra": "drop"})
+    )
+
+    assert undeclared == {("", "seq_a"), ("", "seq_b")}
+    assert declared == {("", sequence) for sequence in SIZES}

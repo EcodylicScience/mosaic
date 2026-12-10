@@ -2675,6 +2675,7 @@ def _resolve_feature_step(
             frame_end=spec.filter_end_frame,
             overlap_frames=spec.overlap_frames,
             time_window=TimeWindow(spec.filter_start_time, spec.filter_end_time),
+            join=spec.join,
             tag_revision=tag_revision,
             tag_payload=tag_payload,
             reads=reads,

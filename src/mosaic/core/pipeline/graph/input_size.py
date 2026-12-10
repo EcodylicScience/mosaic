@@ -409,6 +409,7 @@ def step_entry_sizes(
             Scope(entries=sorted(target)),
             tracks_run_id=planned.spec.tracks_run_id,
             stack=stacks_inputs(feature),
+            join=planned.spec.join,
         )
     except UnrunFeatureInput as exc:
         return _unmeasured(

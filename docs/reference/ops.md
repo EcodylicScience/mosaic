@@ -941,6 +941,13 @@ Remove the runs an approved retirement of recipes found removable.
     | `params` | `object` | _constructed_ |  |  |
     | `run` | `StepRun` | _constructed_ |  |  |
 
+??? note "`InputJoin`"
+
+    | Parameter | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- |
+    | `missing` | `"keep"` \| `"refuse"` | `"keep"` |  |  |
+    | `extra` | `"refuse"` \| `"drop"` | `"refuse"` |  |  |
+
 ??? note "`LabelRevisionRef`"
 
     | Parameter | Type | Default | Constraints | Description |
@@ -1011,3 +1018,4 @@ Remove the runs an approved retirement of recipes found removable.
     | `filter_start_time` | `number` \| `None` | `null` |  |  |
     | `filter_end_time` | `number` \| `None` | `null` |  |  |
     | `overlap_frames` | `integer` | `0` |  |  |
+    | `join` | `InputJoin` \| `None` | `null` |  |  |

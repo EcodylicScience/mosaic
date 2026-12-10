@@ -79,7 +79,13 @@ from ..column_contract import (
     param_values,
 )
 from ..error_kind import ClassifiedError, ErrorKind
-from ..loading import FallbackJoin, fallback_join, widens
+from ..loading import (
+    FallbackJoin,
+    fallback_join,
+    join_refusal,
+    widening_join_refusal,
+    widens,
+)
 from ..run import (
     MissingConsumedRootsDeclaration,
     MissingScopeDeclaration,
@@ -97,6 +103,7 @@ from .columns import (
     provider_phrase,
     providers_of,
     tracks_columns,
+    widening_position,
 )
 from .compatibility import (
     TRACKS_DECLARATION,
@@ -265,6 +272,7 @@ def _feature_stand_in(spec: StepSpec, feature: Feature) -> str:
         probe,
         overlap_frames=spec.overlap_frames,
         time_window=TimeWindow(spec.filter_start_time, spec.filter_end_time),
+        join=spec.join,
     )
     return _stand_in({"feature": spec.feature, "run_id": run_id})
 
@@ -388,16 +396,20 @@ class _Walk:
             return self.tracks
         return self.columns.get(item.step, UNKNOWN_COLUMNS)
 
+    def input_column_sets(self, step: FeatureStepSpec) -> list[ColumnSet]:
+        """The columns of each input of *step*, with the tracks that *step* reads."""
+        return [
+            self.tracks_of(step.id)
+            if isinstance(item, str)
+            else self.input_columns(item)
+            for item in step.inputs
+        ]
+
     def merged_columns(self, step: FeatureStepSpec) -> ColumnSet:
         """The columns of *step*'s merged input, read with the tracks of *step*."""
         declared = self.catalog.get(step.feature)
         return merged_input(
-            [
-                self.tracks_of(step.id)
-                if isinstance(item, str)
-                else self.input_columns(item)
-                for item in step.inputs
-            ],
+            self.input_column_sets(step),
             stack=declared is not None and declared.consumes.stacks_inputs,
             widen=declared is not None and declared.consumes.expands_individuals,
             cross_join=declared is not None and declared.consumes.cross_joins,
@@ -605,6 +617,8 @@ def _check_step(step: Step, recipe: Recipe, walk: _Walk) -> list[Problem]:
         problems.append(edge)
     empty_inputs = _empty_input_problems(step, recipe, walk)
     problems.extend(empty_inputs)
+    if isinstance(step, FeatureStepSpec):
+        problems.extend(_join_problems(step, declared, walk))
 
     one_run = one_run_problems(step, walk.resolved, walk.runs, alike=_SAME_TERMS)
     if one_run:
@@ -683,6 +697,31 @@ def _check_step(step: Step, recipe: Recipe, walk: _Walk) -> list[Problem]:
         stand_in,
     )
     return problems
+
+
+def _join_problems(
+    step: FeatureStepSpec, declared: Declaration, walk: _Walk
+) -> list[Problem]:
+    """A problem at ``run.join`` where the declared merge has no meaning for *step*.
+
+    The step has one input, stacks its inputs or cross-joins them
+    (:func:`~mosaic.core.pipeline.loading.join_refusal`), or the columns of its
+    inputs guarantee a position that widens individual rows onto pair rows. A
+    position that only the rows decide is the run's refusal.
+    """
+    if step.run.join is None:
+        return []
+    consumes = declared.consumes
+    message = join_refusal(
+        len(step.inputs),
+        stacks=consumes.stacks_inputs,
+        cross_join=consumes.cross_joins,
+    )
+    if not message and consumes.expands_individuals:
+        position = widening_position(walk.input_column_sets(step))
+        if position is not None:
+            message = widening_join_refusal(position)
+    return [Problem(step.id, "run.join", message)] if message else []
 
 
 _SAME_TERMS: Final = "with the same params, inputs and run arguments"

@@ -46,6 +46,7 @@ from pydantic import (
 
 from mosaic.core.filter_bounds import check_one_filter_per_boundary
 from mosaic.core.json_value import JsonValue
+from mosaic.core.pipeline.input_join import InputJoin
 from mosaic.core.pipeline.label_controls import LabelBehavior, LabelMask, LabelRemap
 from mosaic.core.pipeline.label_series import LabelRevisionRef, refuse_other_tag_key
 from mosaic.core.scope import Scope
@@ -192,17 +193,21 @@ class ParamsStepRef(StepRef):
     behavior: LabelBehavior = None
 
 
+def _is_none(value: object) -> bool:
+    return value is None
+
+
 class StepRun(GraphModel):
     """The run arguments that reach a feature's identity, and only those.
 
     Typed rather than a free ``dict`` of run kwargs, because the distinction is
-    load-bearing: ``compute_run_id`` covers the frame range and the overlap
-    width, and covers nothing else a caller might put beside them. A throughput
-    knob (worker counts, parallel mode) changes runtime rather than output, so it
-    is a property of the machine a step lands on and not of the recipe;
-    ``overwrite`` is refused outright, because it mutates content under a stable
-    address and a concurrent downstream reader would get a mixed read its own
-    ``run_id`` records nothing about.
+    load-bearing: ``compute_run_id`` covers the frame range, the overlap width
+    and the declared merge, and covers nothing else a caller might put beside
+    them. A throughput knob (worker counts, parallel mode) changes runtime rather
+    than output, so it is a property of the machine a step lands on and not of
+    the recipe; ``overwrite`` is refused outright, because it mutates content
+    under a stable address and a concurrent downstream reader would get a mixed
+    read its own ``run_id`` records nothing about.
 
     ``extra="forbid"`` is what turns each of those from a convention into a
     parse error.
@@ -213,6 +218,11 @@ class StepRun(GraphModel):
     filter_start_time: float | None = None
     filter_end_time: float | None = None
     overlap_frames: int = 0
+    join: InputJoin | None = Field(default=None, exclude_if=_is_none)
+    """How the later inputs of a step of several inputs merge onto input 0.
+
+    Left out of a dump while unset, so a recipe without it keeps its digest.
+    """
 
     @model_validator(mode="after")
     def _one_filter_per_boundary(self) -> Self:

@@ -26,6 +26,7 @@ from mosaic.core.pipeline.graph import (
     reject_unless_valid,
 )
 from mosaic.core.pipeline.graph import validate as validate_module
+from tests.helpers import KEEP_AND_DROP, joined_summaries
 
 type Document = dict[str, object]
 
@@ -1109,3 +1110,116 @@ def test_a_head_of_a_multi_head_classifier_with_its_category_validates() -> None
 
 def test_a_step_with_no_head_asks_for_no_category() -> None:
     assert _problems(_tuned_head(_XGBOOST)) == ()
+
+
+# --- a declared join -------------------------------------------------------------
+
+
+def _joined(step: Document) -> Document:
+    """Two summaries and the step *step* over both, which declares a join."""
+    return joined_summaries({**step, "id": "joined"}, join=KEEP_AND_DROP)
+
+
+_AGGREGATE_OF_BOTH: Document = {
+    "type": "feature",
+    "feature": "individual-aggregate",
+    "params": {"columns": ["X_mean", "Y_mean"], "aggs": ["mean"]},
+}
+
+
+def test_a_join_on_a_step_of_two_individual_inputs_validates_clean() -> None:
+    assert _problems(_joined(_AGGREGATE_OF_BOTH)) == ()
+
+
+def test_a_join_on_a_step_of_one_input_is_a_problem_at_the_join() -> None:
+    document: Document = {
+        "steps": [{**SPEED_STEP, "run": {"join": {"missing": "keep"}}}]
+    }
+
+    problem = _at(document, "run.join")
+
+    assert problem.step == "speed"
+    assert problem.message == (
+        "join declares how later inputs merge onto input 0, and this step has one input"
+    )
+
+
+def test_a_join_on_a_feature_that_stacks_its_inputs_is_a_problem_at_the_join() -> None:
+    document = _joined({"type": "feature", "feature": "evaluate-labels"})
+
+    problem = _at(document, "run.join")
+
+    assert problem.message.endswith("feature stacks its inputs instead of merging them")
+
+
+def test_a_join_on_a_feature_that_joins_on_frame_alone_is_a_problem_at_the_join() -> (
+    None
+):
+    document = _joined({"type": "feature", "feature": "interaction-crop-pipeline"})
+
+    problem = _at(document, "run.join")
+
+    assert problem.message.endswith("feature joins its inputs on frame alone")
+
+
+_PAIRS_THEN_SPEED: list[Document] = [
+    {
+        "id": "pairs",
+        "type": "feature",
+        "feature": "pair-position",
+        "inputs": ["tracks"],
+    },
+    SPEED_STEP,
+    {
+        "id": "stack",
+        "type": "feature",
+        "feature": "temporal-stack",
+        "inputs": [{"step": "pairs"}, {"step": "speed"}],
+    },
+]
+"""Pair rows, then individual rows, which ``temporal-stack`` widens onto them."""
+
+
+def _stack_declaring(join: Document | None) -> Document:
+    """The recipe of :data:`_PAIRS_THEN_SPEED`, its last step declaring *join*."""
+    *before, last = _PAIRS_THEN_SPEED
+    stack = last if join is None else {**last, "run": {"join": join}}
+    return {"steps": [*before, stack]}
+
+
+def test_a_step_that_widens_an_individual_input_validates_without_a_join() -> None:
+    assert _problems(_stack_declaring(None)) == ()
+
+
+def test_a_join_at_a_position_that_widens_is_a_problem_at_the_join() -> None:
+    document = _stack_declaring({"missing": "keep"})
+
+    problem = _at(document, "run.join")
+
+    assert problem.step == "stack"
+    assert "does not widen individual rows onto pair rows" in problem.message
+    assert "input 1" in problem.message
+
+
+def test_two_steps_that_differ_only_in_their_join_are_two_runs() -> None:
+    """A step may read an undeclared merge and a declared one of the same inputs."""
+    declared: Document = {
+        **_AGGREGATE_OF_BOTH,
+        "id": "declared",
+        "run": {"join": {"missing": "keep"}},
+    }
+    undeclared: Document = {**_AGGREGATE_OF_BOTH, "id": "undeclared"}
+    together: Document = {
+        "id": "together",
+        "type": "feature",
+        "feature": "individual-aggregate",
+        "inputs": [{"step": "declared"}, {"step": "undeclared"}],
+        "params": {"columns": ["X_mean_mean"], "aggs": ["mean"]},
+    }
+
+    messages = [
+        problem.message
+        for problem in _problems(joined_summaries(declared, undeclared, together))
+    ]
+
+    assert not [message for message in messages if "resolve to one run" in message]

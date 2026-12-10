@@ -248,6 +248,19 @@ def join_refusal(n_inputs: int, *, stacks: bool, cross_join: bool) -> str:
     return ""
 
 
+def widening_join_refusal(position: int) -> str:
+    """The sentence that refuses a declared join at a position that would widen.
+
+    Args:
+        position: The declared position of the input that would widen onto the
+            rows of the inputs before it.
+    """
+    return (
+        f"cannot merge input {position}: a declared join keeps the rows of input 0 "
+        "and does not widen individual rows onto pair rows"
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class AlignmentVerdict:
     """Whether two column sets can be joined, and on what.
@@ -1378,10 +1391,7 @@ def _merge_declared(
     """
     prefix = f"cannot merge input {declared}: "
     if step.kind == "widen":
-        raise JoinRefused(
-            f"{prefix}a declared join keeps the rows of input 0 and does not widen "
-            "individual rows onto pair rows"
-        )
+        raise JoinRefused(widening_join_refusal(declared))
     _refuse_missing_summary_keys(merged, incoming, step, declared)
     if step.single == "merged" and len(merged) > 1:
         raise JoinRefused(step.single_refusal)

@@ -75,6 +75,7 @@ from ._utils import FeatureMeta, ResolvedScope
 from .definitions.scope import definition_scope
 from .definitions.store import is_definition_slug
 from .index import feature_run_file, feature_run_rows, has_feature_index
+from .input_join import InputJoin
 from .inventory.params import read_linked_run_params
 from .label_series import TAG_TABLE_KEY, LabelRevisionRef
 from .loading import (
@@ -614,6 +615,7 @@ class _Rebuilt:
     filter_factory: FilterFactory | None
     cross_join: bool
     widens_individuals: bool
+    join: InputJoin | None
     artifact_paths: dict[str, Path]
     dependency_lookups: dict[str, dict[tuple[str, str], Path]]
     run_id: str
@@ -689,6 +691,7 @@ def _build(ds: Dataset, planned: PlannedStep, plan: Plan, n_threads: int) -> _Re
             stack=stacks_inputs(feature),
             consumed_roots=feature.consumed_roots,
             projection=input_projection(feature),
+            join=spec.join,
         )
     resolved.labels_variants = resolve_labels_variants(ds, feature, spec.labels_run_id)
     resolved.labels_content = resolve_labels_content(ds, feature, spec.labels_run_id)
@@ -705,6 +708,7 @@ def _build(ds: Dataset, planned: PlannedStep, plan: Plan, n_threads: int) -> _Re
         resolved,
         overlap_frames=spec.overlap_frames,
         time_window=time_window,
+        join=spec.join,
     )
     if planned.run_id is not None and run_id != planned.run_id:
         raise RuntimeError(
@@ -741,11 +745,17 @@ def _build(ds: Dataset, planned: PlannedStep, plan: Plan, n_threads: int) -> _Re
         manifest=manifest,
         resolved=resolved,
         stream=fit_input_stream(
-            feature, manifest, filter_factory, cross_join, widens_individuals
+            feature,
+            manifest,
+            filter_factory,
+            cross_join,
+            widens_individuals,
+            spec.join,
         ),
         filter_factory=filter_factory,
         cross_join=cross_join,
         widens_individuals=widens_individuals,
+        join=spec.join,
         artifact_paths=artifact_paths,
         dependency_lookups=dependency_lookups,
         run_id=run_id,
@@ -785,6 +795,7 @@ def _entries_of(rebuilt: _Rebuilt) -> Iterator[tuple[tuple[str, str], pd.DataFra
         cross_join=rebuilt.cross_join,
         expands_individuals=rebuilt.widens_individuals,
         on_rows_missing=skip_rows_missing,
+        join=rebuilt.join,
     ):
         yield resolve_sequence_identity(key, entry_map), frame
 
@@ -1003,6 +1014,7 @@ def _verify_fit(
                 cross_join=rebuilt.cross_join,
                 expands_individuals=rebuilt.widens_individuals,
                 on_rows_missing=skip_rows_missing,
+                join=rebuilt.join,
             )
         )
     else:

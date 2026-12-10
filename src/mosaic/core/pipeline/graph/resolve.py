@@ -75,6 +75,7 @@ from ..column_contract import (
     declared_requires,
 )
 from ..error_kind import ClassifiedError, ErrorKind
+from ..input_join import InputJoin
 from ..label_controls import LABEL_CONTROL_FIELDS
 from ..refusal import ToolUnavailable
 from ..track_space import feature_track_spaces
@@ -1462,6 +1463,8 @@ class StepSpec:
     filter_start_time: float | None = None
     filter_end_time: float | None = None
     overlap_frames: int = 0
+    join: InputJoin | None = None
+    """The step's declared merge of its inputs, or ``None`` for the undeclared one."""
 
     @property
     def storage_name(self) -> str:
@@ -1775,6 +1778,7 @@ def resolve_step_spec(
         filter_start_time=step.run.filter_start_time,
         filter_end_time=step.run.filter_end_time,
         overlap_frames=step.run.overlap_frames,
+        join=step.run.join,
     )
 
 

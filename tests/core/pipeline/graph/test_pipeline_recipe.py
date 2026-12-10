@@ -19,6 +19,7 @@ from pydantic import ValidationError
 
 from mosaic.core.pipeline.graph import (
     BoundRef,
+    FeatureStepSpec,
     Recipe,
     RecipeCycle,
     Request,
@@ -347,6 +348,63 @@ def test_the_digest_ignores_an_explicitly_written_default(worked: Recipe) -> Non
         if step["type"] == "feature":
             step["run"] = {"overlap_frames": 0}
     assert recipe_digest(Recipe.model_validate(doc)) == recipe_digest(worked)
+
+
+def _run_blocks(recipe: Recipe) -> list[Document]:
+    """The dumped ``run`` block of each feature step of *recipe*."""
+    return [
+        step.run.model_dump(mode="json")
+        for step in recipe.steps
+        if isinstance(step, FeatureStepSpec)
+    ]
+
+
+def test_a_written_null_join_digests_as_no_join(worked: Recipe) -> None:
+    """An unset ``join`` leaves the dump, so no recipe digest moves."""
+    doc = _copy_of_worked()
+    for step in _steps(doc):
+        if step["type"] == "feature":
+            step["run"] = {"join": None}
+    parsed = Recipe.model_validate(doc)
+
+    assert recipe_digest(parsed) == recipe_digest(worked)
+    assert canonical_json(parsed) == canonical_json(worked)
+    runs = _run_blocks(parsed)
+    assert runs
+    assert all("join" not in run for run in runs)
+
+
+def _joined_document() -> Document:
+    """The worked example with a declared join on its ``tsne`` step."""
+    doc = _copy_of_worked()
+    _steps(doc)[-1]["run"] = {"join": {"missing": "refuse", "extra": "drop"}}
+    return doc
+
+
+def test_a_declared_join_round_trips_and_names_another_recipe(worked: Recipe) -> None:
+    parsed = Recipe.model_validate(_joined_document())
+
+    assert _run_blocks(parsed)[-1]["join"] == {"missing": "refuse", "extra": "drop"}
+    assert Recipe.model_validate(parsed.model_dump(mode="json")) == parsed
+    assert recipe_digest(parsed) != recipe_digest(worked)
+
+
+def test_a_declared_join_that_holds_its_defaults_is_still_written() -> None:
+    doc = _copy_of_worked()
+    _steps(doc)[-1]["run"] = {"join": {}}
+
+    run = _run_blocks(Recipe.model_validate(doc))[-1]
+
+    assert run["join"] == {"missing": "keep", "extra": "refuse"}
+
+
+def test_an_unknown_field_of_the_run_block_or_of_a_join_is_refused() -> None:
+    """An older-shaped document with an extra field still refuses."""
+    for run in ({"merge": "keep"}, {"join": {"missing": "keep", "order": "frame"}}):
+        doc = _copy_of_worked()
+        _steps(doc)[-1]["run"] = run
+        with pytest.raises(ValidationError):
+            _ = Recipe.model_validate(doc)
 
 
 def test_the_digest_moves_when_a_param_moves(worked: Recipe) -> None:

@@ -163,6 +163,8 @@ What lives where:
   ``(id, bin)`` and leave out the frames or bins a param names, the ``as-input``
   consumer of their runs, and the table a run wrote for one entry, for the tests of a
   declared merge and of the rows and entries a merge leaves out.
+- ``joined_summaries`` -- the recipe of two binned summaries of the tracks and the
+  steps that read both, for the tests of a declared merge in a recipe.
 - ``pair_inputs`` -- the stub features that write the pair rows and the individual
   rows of one entry, the ``as-input`` consumer that writes what they merge to, the
   consumer that filters its pair rows and the one that also accepts overlap and
@@ -310,6 +312,7 @@ from tests.helpers.declared_joins import (
     entry_table,
     keyed_run,
 )
+from tests.helpers.joined_summaries import KEEP_AND_DROP, joined_summaries
 from tests.helpers.decode_probe import FakeToolPython, install_fake_tool_python
 from tests.helpers.example_downloads import (
     REVISION,
@@ -1267,6 +1270,8 @@ __all__ = [
     "echo_of",
     "entry_table",
     "keyed_run",
+    "KEEP_AND_DROP",
+    "joined_summaries",
     "EchoFeature",
     "FilteredEcho",
     "FilteredEchoWithOverlap",

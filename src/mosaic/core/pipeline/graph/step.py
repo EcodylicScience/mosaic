@@ -1144,6 +1144,7 @@ def _run(
             tag_revision=tag_revision,
             labels_run_id=spec.labels_run_id,
             overlap_frames=spec.overlap_frames,
+            join=spec.join,
             filter_start_frame=spec.filter_start_frame,
             filter_end_frame=spec.filter_end_frame,
             filter_start_time=spec.filter_start_time,

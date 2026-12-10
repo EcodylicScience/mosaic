@@ -86,6 +86,7 @@ __all__ = [
     "requires_wire",
     "tracks_columns",
     "tracks_provides",
+    "widening_position",
 ]
 
 _NO_NAMES: Final[frozenset[str]] = frozenset()
@@ -249,6 +250,38 @@ def _shared(sets: Iterable[frozenset[str]]) -> frozenset[str]:
     for one in sets:
         shared = one if shared is None else shared & one
     return _NO_NAMES if shared is None else shared
+
+
+def widening_position(inputs: Sequence[ColumnSet]) -> int | None:
+    """The first position of a widening consumer's inputs where the merge widens.
+
+    Folds the guaranteed columns of *inputs* as :func:`merged_input` does, with
+    the widening gate open, so the answer holds for every merge of the step: a
+    position that the columns guarantee widens individual rows onto pair rows.
+    A position whose widening depends on columns that the recipe leaves open
+    is not reported. A cross-join consumer never widens, so it is not asked.
+
+    Args:
+        inputs: The columns of each input in declared order.
+
+    Returns:
+        The declared position, ``None`` when no position is guaranteed to widen.
+    """
+    if not inputs:
+        return None
+    merged = inputs[0].guaranteed
+    for position, incoming in enumerate(inputs[1:], start=1):
+        step = merge_step(
+            merged,
+            incoming.guaranteed,
+            position,
+            cross_join=False,
+            expands_individuals=True,
+        )
+        if step.kind == "widen":
+            return position
+        merged = step.naming.columns
+    return None
 
 
 def merged_input(

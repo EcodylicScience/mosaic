@@ -78,6 +78,8 @@ from mosaic.core.pipeline.index import (
     feature_index_path,
     feature_run_root,
 )
+from mosaic.core.pipeline.input_join import InputJoin
+from mosaic.core.pipeline.inventory.params import read_run_params
 from mosaic.core.pipeline.inventory.wire import RefitWire
 from mosaic.core.pipeline.preprocess import PreprocessParams, preprocess_identity
 from mosaic.core.pipeline.preprocess_layout import media_variants_root
@@ -109,6 +111,7 @@ from tests.helpers import (
     copy_of,
     defined_dataset,
     drifted_templates,
+    joined_summaries,
     definitions_forgotten,
     finish_media_variant,
     install_fake_trex,
@@ -387,6 +390,50 @@ def test_fewer_entries_than_intended_gives_a_different_identity(
     )
 
     assert partial.run_id != plan.step("templates").run_id
+
+
+# --- a declared join -----------------------------------------------------------
+
+
+def _joined_recipe(join: Document | None) -> Recipe:
+    """``derive-columns`` over two binned summaries, with *join* if it is given."""
+    gap: Document = {
+        "id": "gap",
+        "type": "feature",
+        "feature": "derive-columns",
+        "params": {"columns": [{"name": "gap", "expr": "X_mean - Y_mean"}]},
+    }
+    return Recipe.model_validate(joined_summaries(gap, join=join))
+
+
+def test_a_declared_step_hands_its_join_to_the_run_and_names_it(
+    tracked: Dataset,
+) -> None:
+    join: Document = {"missing": "keep", "extra": "drop"}
+    declared = plan_pipeline(tracked, _joined_recipe(join)).step("gap")
+    undeclared = plan_pipeline(tracked, _joined_recipe(None)).step("gap")
+
+    assert declared.spec.join == InputJoin(missing="keep", extra="drop")
+    assert undeclared.spec.join is None
+    assert declared.run_id is not None
+    assert declared.run_id != undeclared.run_id
+
+
+def test_a_planned_declared_step_is_called_what_its_run_is_called(
+    tracked: Dataset,
+) -> None:
+    recipe = _joined_recipe({"missing": "keep", "extra": "drop"})
+    planned = plan_pipeline(tracked, recipe).step("gap")
+
+    done = run_pipeline(tracked, recipe)
+
+    outcomes = {outcome.step_id: outcome for outcome in done.outcomes}
+    assert outcomes["gap"].state == "ran"
+    assert outcomes["gap"].run_id == planned.run_id
+    run_root = feature_run_root(tracked, planned.storage_name, str(planned.run_id))
+    read = read_run_params(run_root)
+    assert read.params is not None
+    assert read.params.join == InputJoin(missing="keep", extra="drop")
 
 
 # --- an op edge ----------------------------------------------------------------
