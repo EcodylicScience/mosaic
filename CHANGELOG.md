@@ -8,6 +8,27 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: SLEAP packages, DeepLabCut and Lightning Pose label files, and an empty first DeepLabCut frame
+
+The `deeplabcut` track converter moves to `0.4`, so its tracks variant identities move.
+No other identifier or name on disk moves.
+
+- `sleap_slp` and `sleap_slp_events` read a SLEAP package (`.pkg.slp`) as the `.slp` it
+  packages, and name its entry by its stem less `.pkg`; `LabelConverter.sequence_from_stem`
+  names a labels file's sequence. A file of several videos is refused with their names.
+- Added: `read_deeplabcut_labels` in `mosaic.core.annotations.readers` reads DeepLabCut
+  `CollectedData_<scorer>.csv`/`.h5` and Lightning Pose `CollectedData.csv` hand-label
+  files (single- and multi-animal, older one-column and newer three-column image paths)
+  into an annotation set. Save it with `widen` and `write_keypoint_set_revision`, then
+  train it through `prepare-training-data`. A multi-animal file's unique bodyparts are
+  refused unless `drop_unique_bodyparts=True`.
+- Changed: the `deeplabcut` track converter moves to `0.4`, so its tracks variant
+  identities move. A file whose first frame has no detection now keeps that frame as
+  frame 0, where `0.3` dropped it and numbered every later frame one too low.
+- Changed: a DeepLabCut or Lightning Pose CSV whose rows differ in length (for example a
+  hand-edited header) is refused with the file named, instead of a bare pandas tokenizer
+  error.
+
 ## Unreleased: wavelet clamp warning
 
 Log only. No output, param, feature version or run id moves.
