@@ -88,6 +88,7 @@ from mosaic.tracking.ops.chained_tracks import (
     incomplete_variant_message,
     refuse_incomplete_variant,
     stale_tables,
+    table_current,
     table_digest,
     written_tables,
 )
@@ -740,7 +741,8 @@ class AssignIdentitiesOp(Op[AssignIdentitiesParams]):
                     if (
                         out_path.exists()
                         and not overwrite
-                        and recorded.get(key) == built_from
+                        and (kept := recorded.get(key)) is not None
+                        and table_current(kept, built_from)
                     ):
                         reused += 1
                     else:

@@ -44,6 +44,7 @@ from tests.helpers import (
     GAP_SECONDS,
     VELOCITY,
     copy_of,
+    drop_table_terms,
     dropped_frame_times,
     dropped_frame_tracks,
     make_dataset,
@@ -838,6 +839,31 @@ def test_a_direct_run_after_a_source_table_changed_makes_that_table_again(
     _ = run_op(ds, "resample-tracks", {"target_fps": 30.0}, track=False)
 
     assert not np.array_equal(pd.read_parquet(redone)["X"].to_numpy(), before)
+
+
+def test_a_variant_written_before_the_table_term_is_served_as_it_is(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    _seed_variant(ds, ("s1", "s2"), 34.679)
+    recipe = _resample_recipe()
+    first = submit_request(ds, recipe).request
+    assert execute_step(ds, first, "grid").state == "ran"
+    drop_table_terms(ds, "resample-tracks")
+    produced = read_tracks_index(ds)
+    produced = produced[produced["producer"] == "resample-tracks"]
+    written = {
+        path: path.stat().st_mtime_ns
+        for path in (ds.resolve_path(str(cell)) for cell in produced["abs_path"])
+    }
+
+    _rewrite_source(ds, "s2")
+
+    assert plan_pipeline(ds, recipe).step("grid").is_complete
+    again = submit_request(ds, recipe).request
+    assert execute_step(ds, again, "grid").state == "cached"
+    _ = run_op(ds, "resample-tracks", {"target_fps": 30.0}, track=False)
+    assert {path: path.stat().st_mtime_ns for path in written} == written
 
 
 def test_a_scoped_run_reads_only_the_entries_it_names(tmp_path: Path) -> None:

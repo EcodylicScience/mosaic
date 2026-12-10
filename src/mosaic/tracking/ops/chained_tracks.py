@@ -12,6 +12,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
+from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
 import pandas as pd
@@ -27,20 +28,22 @@ from mosaic.core.pipeline.tracks_index import (
 )
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from mosaic.core.dataset import Dataset
 
 __all__ = [
     "SOURCE_TRACKS_RUN_ID_DESCRIPTION",
     "WrittenTable",
     "chained_source_rows",
+    "digested_table",
     "folded_composition",
     "incomplete_variant_message",
     "one_source_variant",
     "refuse_incomplete_variant",
+    "source_table_path",
+    "stale_rows",
     "stale_tables",
     "table_composition",
+    "table_current",
     "table_digest",
     "written_tables",
 ]
@@ -86,6 +89,11 @@ def chained_source_rows(
     return rows_in_scope(resolved, entries)
 
 
+def source_table_path(ds: Dataset, row: pd.Series) -> Path:
+    """Return the path of the source table that the tracks *row* records."""
+    return Path(ds.resolve_path(text_cell(row.get("abs_path", ""))))
+
+
 def one_source_variant(rows: pd.DataFrame, kind: str) -> str:
     """Return the single variant that *rows* were produced by.
 
@@ -111,13 +119,22 @@ def one_source_variant(rows: pd.DataFrame, kind: str) -> str:
 class WrittenTable:
     """What the row of one written table of a chained variant records.
 
+    Compare a recorded table with the one a run would write through
+    :func:`table_current`, never with ``==``.
+
     Attributes:
         consumed_composition: The composition the table was built from.
         first_frame: The first frame the table is numbered from, or ``None``.
+        digests_table: Whether the composition ends in a ``table=`` term. A row
+            of the op that records none was written before the term existed.
+        before_digest: What such a row records, or ``None`` when the op does
+            not compare it.
     """
 
     consumed_composition: str
     first_frame: int | None
+    digests_table: bool = False
+    before_digest: str | None = None
 
 
 def folded_composition(source_composition: str, term: str, digest: str) -> str:
@@ -176,6 +193,51 @@ def table_composition(source_composition: str, source: Path) -> str:
     return folded_composition(source_composition, TABLE_TERM, table_digest(source))
 
 
+def digested_table(
+    source_composition: str,
+    source: Path,
+    first_frame: int | None,
+    *,
+    before_digest: bool,
+) -> WrittenTable:
+    """Return what a table built from *source* records, its source table's digest folded in.
+
+    A row written before the digest term was added records *source_composition*
+    alone. *before_digest* says whether that is still compared: an op whose old
+    composition was this one sets it, and an op whose old row recorded something
+    else leaves such a row as unknown.
+    """
+    return WrittenTable(
+        consumed_composition=table_composition(source_composition, source),
+        first_frame=first_frame,
+        digests_table=True,
+        before_digest=source_composition if before_digest else None,
+    )
+
+
+def table_current(recorded: WrittenTable, built: WrittenTable) -> bool:
+    """Whether the table that *recorded* describes is the one a run would write.
+
+    A row with no ``table=`` term, from an op that now digests its source table,
+    holds nothing to compare the digest with. It is read as unknown, not stale:
+    it matches while its first frame agrees and what it recorded then still
+    does. Upgrading then asks no dataset to write its chained tables again.
+    """
+    if recorded.first_frame != built.first_frame:
+        return False
+    if built.digests_table and not _has_table_term(recorded.consumed_composition):
+        return (
+            built.before_digest is None
+            or recorded.consumed_composition == built.before_digest
+        )
+    return recorded.consumed_composition == built.consumed_composition
+
+
+def _has_table_term(composition: str) -> bool:
+    """Whether *composition* ends in the term that :func:`table_composition` folds in."""
+    return composition.rpartition(";")[2].startswith(f"{TABLE_TERM}=")
+
+
 def stale_tables(
     ds: Dataset, variant: str, built: Mapping[Entry, WrittenTable]
 ) -> frozenset[Entry]:
@@ -188,7 +250,8 @@ def stale_tables(
     return frozenset(
         entry
         for entry, table in built.items()
-        if recorded.get(make_entry_key(*entry), table) != table
+        if (kept := recorded.get(make_entry_key(*entry))) is not None
+        and not table_current(kept, table)
     )
 
 

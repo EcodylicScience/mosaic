@@ -783,7 +783,7 @@ def test_an_incomplete_params_parent_refuses_though_it_lacks_nothing_of_the_targ
         refuse_shortfall(plan, templates)
 
     assert (raised.value.covered, raised.value.target) == (1, 1)
-    assert "missing ('train', 's1')" in str(raised.value)
+    assert "parent 'speed' is incomplete: missing ('train', 's1')" in str(raised.value)
 
 
 def _two_parents_each_lacking_entries(

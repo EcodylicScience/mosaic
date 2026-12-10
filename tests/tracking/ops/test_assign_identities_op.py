@@ -941,7 +941,7 @@ def test_a_recipe_serves_a_relabeled_variant_whose_sources_are_unchanged(
 
 
 def test_a_plan_reads_each_source_table_once_while_it_is_unchanged(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, digest_reads: list[Path]
 ) -> None:
     """The tracks and appearance tables are digested once across repeated plans."""
     ds = make_dataset(tmp_path / "ds")
@@ -949,21 +949,31 @@ def test_a_plan_reads_each_source_table_once_while_it_is_unchanged(
     recipe = _recipe(_assign_step(SOURCE))
     request = submit_request(ds, recipe).request
     assert execute_step(ds, request, "assign").state == "ran"
-    reads: list[Path] = []
-    real = chained_tracks.file_digest
-
-    def counting(path: Path, *, chunk: int = 1 << 20) -> str:
-        reads.append(path)
-        return real(path, chunk=chunk)
-
+    digest_reads.clear()
     chained_tracks.digest_at_stat.cache_clear()
-    monkeypatch.setattr(chained_tracks, "file_digest", counting)
 
     _ = plan_pipeline(ds, recipe)
     _ = plan_pipeline(ds, recipe)
 
-    assert len(reads) == 4
-    assert len(set(reads)) == 4
+    assert len(digest_reads) == 4
+    assert len(set(digest_reads)) == 4
+
+
+def test_a_step_below_a_chained_op_reads_no_source_table(
+    tmp_path: Path, digest_reads: list[Path]
+) -> None:
+    """Each step runs in a process of its own, and only the op's own start asks."""
+    ds = make_dataset(tmp_path / "ds")
+    _seed_standard(ds)
+    recipe = _recipe(_assign_step(SOURCE), _speed_step({"step": "assign"}))
+    request = submit_request(ds, recipe).request
+    assert execute_step(ds, request, "assign").state == "ran"
+    digest_reads.clear()
+    chained_tracks.digest_at_stat.cache_clear()
+
+    assert execute_step(ds, request, "speed").covered == 2
+
+    assert digest_reads == []
 
 
 def test_a_rerun_over_unchanged_sources_reuses_every_table_as_a_cache_hit(

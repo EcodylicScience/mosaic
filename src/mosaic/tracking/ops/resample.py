@@ -66,10 +66,12 @@ from mosaic.tracking.ops.chained_tracks import (
     SOURCE_TRACKS_RUN_ID_DESCRIPTION,
     WrittenTable,
     chained_source_rows,
+    digested_table,
     one_source_variant,
     refuse_incomplete_variant,
+    source_table_path,
     stale_rows,
-    table_composition,
+    table_current,
     written_tables,
 )
 
@@ -144,12 +146,11 @@ def _built_from(ds: Dataset, row: pd.Series) -> WrittenTable:
     The composition folds in a digest of the source table, so a table rewritten
     under the row it has is re-gridded again.
     """
-    source = Path(ds.resolve_path(str(row.get("abs_path", ""))))
-    return WrittenTable(
-        consumed_composition=table_composition(
-            text_cell(row.get("consumed_composition", "")), source
-        ),
-        first_frame=None,
+    return digested_table(
+        text_cell(row.get("consumed_composition", "")),
+        source_table_path(ds, row),
+        None,
+        before_digest=False,
     )
 
 
@@ -370,9 +371,14 @@ def resample_one_entry(
     outcome = ResampledEntry()
     try:
         built_from = _built_from(ds, row)
-        if out_path.exists() and not overwrite and recorded == built_from:
+        if (
+            out_path.exists()
+            and not overwrite
+            and recorded is not None
+            and table_current(recorded, built_from)
+        ):
             return outcome
-        source = Path(ds.resolve_path(str(row.get("abs_path", ""))))
+        source = source_table_path(ds, row)
         table = read_parquet_table(source)
         resampled = resample_entry_table(
             table,

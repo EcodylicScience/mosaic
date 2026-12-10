@@ -906,6 +906,7 @@ def _plan(
         catalog=catalog,
         refuse=False,
         ignore_unavailable=True,
+        currency_of=(step_id,),
     )
     ambiguous = plan.ambiguous_labels.get(step_id)
     if ambiguous is not None:

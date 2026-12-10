@@ -59,7 +59,7 @@ from .resolve import build_step_feature
 from .topo import topological_order
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Mapping, Sequence
+    from collections.abc import Collection, Iterable, Mapping, Sequence
 
     from mosaic.core.dataset import Dataset
     from mosaic.core.entry import Entry
@@ -204,14 +204,15 @@ def refuse_mixed_schemas(
     resolves to, which :func:`refuse_mixed_reads` checks once the plan has
     resolved it. A step that reads no tracks, such as a tracker or a converter,
     adds no family, so a sweep over entries of two families passes. With no
-    *recipe* the whole dataset is checked, with no variant.
+    *recipe* the given *tracks_run_id* and *scope* are checked, whatever reads
+    them.
 
     Args:
         ds: The dataset whose tracks rows, with those of its links, to read.
         step_id: The step that refuses, empty for a submission. An empty one
             names the first unpinned reader in a ``variant_ambiguous`` refusal.
         recipe: The recipe whose feature steps read the tracks. ``None`` checks
-            the families of the whole dataset and no variant.
+            the families of the variant *tracks_run_id* names, over *scope*.
         tracks_run_id: The request's variant, ``None`` for none.
         scope: What the request covers, ``None`` for everything.
         only: Ask about this step's reading alone, as a step does at its start.
@@ -565,13 +566,20 @@ def refuse_shortfall(plan: Plan, planned: PlannedStep) -> None:
     if not lacking:
         return
     missing = frozenset(entry for entries in lacking.values() for entry in entries)
-    raise CoverageShortfall(
-        planned.step_id,
-        len(target - missing),
-        len(target),
-        "missing "
-        + ", ".join(sorted(str(entry) for entry in missing)[:MISSING_SAMPLE]),
+    detail = (
+        "; ".join(
+            f"parent {parent!r} is incomplete: missing {_sampled(entries)}"
+            for parent, entries in lacking.items()
+        )
+        if missing - target
+        else f"missing {_sampled(missing)}"
     )
+    raise CoverageShortfall(planned.step_id, len(target - missing), len(target), detail)
+
+
+def _sampled(entries: Iterable[Entry]) -> str:
+    """The first of *entries* in order, as a refusal lists them."""
+    return ", ".join(sorted(str(entry) for entry in entries)[:MISSING_SAMPLE])
 
 
 def _lacking_stack(

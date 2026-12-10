@@ -34,7 +34,13 @@ from mosaic.core.pipeline.tracks_index import (
 )
 from mosaic.core.pipeline.writers import write_parquet_atomic
 from mosaic.core.scope import Scope
-from tests.helpers import MediaClip, logged_events, make_dataset, write_media_index
+from tests.helpers import (
+    MediaClip,
+    drop_table_terms,
+    logged_events,
+    make_dataset,
+    write_media_index,
+)
 
 XS = (0, 506, 1012)
 YS = (0, 170, 346, 524, 702, 878, 1068)
@@ -526,6 +532,47 @@ class TestRecipeDrift:
 
         assert plan_pipeline(dataset, recipe).step("arenas").drift_work == ()
         assert execute_step(dataset, again, "arenas").state == "cached"
+
+    def test_a_variant_written_before_the_table_term_is_served_as_it_is(
+        self, dataset: Dataset
+    ) -> None:
+        recipe = _arenas_recipe()
+        first = submit_request(dataset, recipe).request
+        assert execute_step(dataset, first, "arenas").state == "ran"
+        drop_table_terms(dataset, "assign-arenas")
+        before = _assigned_rows(dataset)
+        written = {
+            dataset.resolve_path(str(path)): dataset.resolve_path(str(path))
+            .stat()
+            .st_mtime_ns
+            for path in before["abs_path"]
+        }
+
+        _rewrite_source_positions(dataset)
+
+        assert plan_pipeline(dataset, recipe).step("arenas").is_complete
+        again = submit_request(dataset, recipe).request
+        assert execute_step(dataset, again, "arenas").state == "cached"
+        _ = run_op(dataset, "assign-arenas", {}, track=False)
+        assert {path: path.stat().st_mtime_ns for path in written} == written
+        recorded = _assigned_rows(dataset)["consumed_composition"]
+        assert [value.count("table=") for value in recorded] == [0, 0]
+
+    def test_a_variant_written_before_the_table_term_still_moves_with_its_layout(
+        self, dataset: Dataset
+    ) -> None:
+        _ = run_op(dataset, "assign-arenas", {}, track=False)
+        drop_table_terms(dataset, "assign-arenas")
+        rows = _assigned_rows(dataset)
+        path = dataset.resolve_path(str(rows["abs_path"].iloc[0]))
+        before = path.stat().st_mtime_ns
+        whole = ArenaLayout.grid(xs=XS, ys=YS, width=1024, height=1080)
+        assert whole.assignment_digest() != princeton_layout().assignment_digest()
+        _ = dataset.set_arena_layout(whole, group="rec")
+
+        _ = run_op(dataset, "assign-arenas", {}, track=False)
+
+        assert path.stat().st_mtime_ns != before
 
 
 def _undivided_dataset(tmp_path: Path) -> Dataset:

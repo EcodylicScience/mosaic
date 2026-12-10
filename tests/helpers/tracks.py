@@ -1987,6 +1987,31 @@ def set_tracks_cell(
     rows.to_csv(path, index=False)
 
 
+def drop_table_terms(dataset: Dataset, producer: str) -> None:
+    """Record the rows of *producer* as a release before the ``table=`` term wrote them.
+
+    The last term of each row's ``consumed_composition`` is removed when it digests
+    a source table. Nothing else of the row moves, so the tables are as they were
+    written and only what they record differs.
+    """
+    path = tracks_index_path(dataset)
+    rows = pd.read_csv(path, dtype=str, keep_default_na=False)
+    compositions = [
+        _without_table_term(str(cell)) if str(made) == producer else str(cell)
+        for cell, made in zip(
+            rows["consumed_composition"], rows["producer"], strict=True
+        )
+    ]
+    rows["consumed_composition"] = compositions
+    rows.to_csv(path, index=False)
+
+
+def _without_table_term(composition: str) -> str:
+    """*composition* without its last term when that term starts ``table=``."""
+    head, _, last = composition.rpartition(";")
+    return head if last.startswith("table=") else composition
+
+
 def raw_index_files(root: Path) -> dict[str, str]:
     """The text of a raw root's ``index.csv`` and ``sequences.csv``, without clocks.
 

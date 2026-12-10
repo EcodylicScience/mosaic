@@ -5,26 +5,9 @@ from __future__ import annotations
 from pathlib import Path
 
 import pandas as pd
-import pytest
 
 from mosaic.core.pipeline.writers import write_parquet_atomic
-from mosaic.tracking.ops import chained_tracks
 from mosaic.tracking.ops.chained_tracks import table_composition
-
-
-@pytest.fixture
-def digest_reads(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
-    """The paths whose bytes the composition digest read, in order."""
-    reads: list[Path] = []
-    real = chained_tracks.file_digest
-
-    def counting(path: Path, *, chunk: int = 1 << 20) -> str:
-        reads.append(path)
-        return real(path, chunk=chunk)
-
-    chained_tracks.digest_at_stat.cache_clear()
-    monkeypatch.setattr(chained_tracks, "file_digest", counting)
-    return reads
 
 
 def _write(path: Path, values: list[int]) -> None:

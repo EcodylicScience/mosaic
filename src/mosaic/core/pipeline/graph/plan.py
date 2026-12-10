@@ -180,7 +180,7 @@ from .validate import (
 from .wire import Problem
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping, Sequence
+    from collections.abc import Collection, Iterable, Mapping, Sequence
 
     from mosaic_media import MediaProbeError
 
@@ -931,6 +931,7 @@ def plan_pipeline(
     ignore_unavailable: bool = False,
     revalidate: bool = True,
     series_payloads: Mapping[tuple[str, str], bytes] | None = None,
+    currency_of: Collection[str] | None = None,
 ) -> Plan:
     """Resolve *recipe* against *ds*. Returns what to run; never submits it.
 
@@ -1029,6 +1030,11 @@ def plan_pipeline(
             the request names no revision, in place of the latest one, so the
             plan is of a table that is not written yet. With neither, a step
             reading the table has no identity yet and reports it unresolved.
+        currency_of: The op steps asked whether the tables they wrote are still
+            current (:func:`_op_currency`), which reads every source table of a
+            chained op. ``None`` asks every such step. A step that runs asks
+            only itself: an op above it already ran in the request, and its
+            drift is not this step's work.
 
     Returns:
         A :class:`Plan`: one :class:`PlannedStep` per step, in topological order.
@@ -1204,6 +1210,7 @@ def plan_pipeline(
                 pinned_inv=pinned_inv if step.id in pins else None,
                 pair_read=pair_reads.get(step.id),
                 tags=tags,
+                asks_currency=currency_of is None or step.id in currency_of,
             )
             if (
                 isinstance(step, FeatureStepSpec)
@@ -1440,6 +1447,7 @@ def _plan_step(
     pinned_inv: DatasetInventory | None = None,
     pair_read: PairRead | None = None,
     tags: _TagSource,
+    asks_currency: bool = True,
 ) -> PlannedStep:
     """Resolve one step against everything the walk has already established.
 
@@ -1465,6 +1473,8 @@ def _plan_step(
     *pair_read* is the rows the step reads of a pair table, from
     :func:`~.validate.pair_rules`. A resolved ``once`` enters its params.
     *tags* is the tag table that every step reading it is planned from.
+    *asks_currency* is whether an op step is asked about its written tables
+    (:func:`_op_currency`).
     """
     pairs: Literal["once"] | None = "once" if pair_read == "once" else None
     declared = catalog[step.feature if isinstance(step, FeatureStepSpec) else step.kind]
@@ -1574,7 +1584,7 @@ def _plan_step(
             remainders[step.id] = remainder
     if isinstance(step, OpStepSpec) and step.kind == ConvertLabelsOp.kind:
         view = _label_conversion_view(ds, step, base, inv, view)
-    if isinstance(step, OpStepSpec):
+    if isinstance(step, OpStepSpec) and asks_currency:
         base, view = _op_currency(ds, step, base, view)
     pinned = _pinned_view(pinned_inv, base.artifact, target)
     if pinned is not None:

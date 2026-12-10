@@ -21,7 +21,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Final
 
 import pandas as pd
@@ -58,11 +57,13 @@ from mosaic.tracking.ops.chained_tracks import (
     SOURCE_TRACKS_RUN_ID_DESCRIPTION,
     WrittenTable,
     chained_source_rows,
+    digested_table,
     folded_composition,
     one_source_variant,
     refuse_incomplete_variant,
+    source_table_path,
     stale_rows,
-    table_composition,
+    table_current,
     written_tables,
 )
 
@@ -185,13 +186,14 @@ def _built_from(ds: Dataset, row: pd.Series, layout: _EntryLayout) -> WrittenTab
     under the row it has is assigned again. The first frame is the source's, so a
     table whose source moved its frame axis is too.
     """
-    source = Path(ds.resolve_path(text_cell(row.get("abs_path", ""))))
     composition = folded_composition(
         text_cell(row.get("consumed_composition", "")), _ARENAS_TERM, layout.digest
     )
-    return WrittenTable(
-        consumed_composition=table_composition(composition, source),
-        first_frame=read_first_frame(row),
+    return digested_table(
+        composition,
+        source_table_path(ds, row),
+        read_first_frame(row),
+        before_digest=True,
     )
 
 
@@ -337,11 +339,12 @@ class AssignArenasOp(Op[AssignArenasParams]):
                 if (
                     out_path.exists()
                     and not overwrite
-                    and written.get(key) == built_from
+                    and (recorded := written.get(key)) is not None
+                    and table_current(recorded, built_from)
                 ):
                     ctx.heartbeat(done)
                     continue
-                source = Path(ds.resolve_path(text_cell(row.get("abs_path", ""))))
+                source = source_table_path(ds, row)
                 table, report = assign_arenas(
                     read_parquet_table(source), layout.declared.layout
                 )
