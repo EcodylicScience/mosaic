@@ -8,6 +8,43 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: republish for every tracker, and one keypoint index rule
+
+Run ids move for the keypoint features: heading moves to 0.2, kpms to 0.3,
+keypoint-kinematics to 0.3, pose-egocentric to 0.2, pair-world to 0.4, pair-keypoints to
+0.4, body-length to 0.2 and hidra to 0.5. No tracker run id or tracks variant moves.
+
+- `mosaic track sleap|litpose|ultralytics --republish` (and `mosaic run --kind <tracker>
+  --republish`) rebuilds each entry's tracks table from the output a finished run kept,
+  without running the tracker. SLEAP exports a missing analysis file again from the kept
+  `.slp` and never predicts. An Ultralytics republish needs no Ultralytics environment.
+  The variant keeps the tool release it recorded when it was tracked.
+- A republish now refuses an entry whose recorded tracker output is gone, as well as a
+  swept entry. The entry is recorded as failed and the tracker is not run. This includes
+  a TRex republish whose `.results` file is gone.
+- A republish's closing line now reads `republished run_id=... (N/M sequences)` and
+  counts the tables it published. Before, it printed 0 of M. Its error and stderr
+  messages now say whether to republish again or to run without `--republish`.
+- A keypoint index is now the number in the keypoint's column name in every feature that
+  takes one: 3 is `poseX3`/`poseY3` on a table numbered from 1 or missing a keypoint, as
+  on one numbered from 0, and `keypoint_names` lists names by that number (its length is
+  one past the highest keypoint number). An index whose columns the table lacks now
+  refuses, naming the missing columns and the keypoints the table carries, where heading
+  and kpms used to read another keypoint by position. heading moves to 0.2, kpms to 0.3,
+  keypoint-kinematics to 0.3, pose-egocentric to 0.2 (`ego_x{k}` now carries the column
+  number), pair-world to 0.4, pair-keypoints to 0.4 and body-length to 0.2.
+- heading with its default `front_idx=0` and `rear_idx=1` now refuses a table numbered
+  from 1 instead of reading its first two keypoints.
+- egocentric-crop and interaction-crop-pipeline now refuse when the table has keypoints
+  but lacks a `heading_points` pair the heading reads, instead of writing every crop
+  unrotated without warning. Only a table with no keypoint columns is still cropped
+  unrotated.
+- hidra (0.5) keys `keypoint_map` by the name at each selected keypoint's column number,
+  so `pose_indices=[2, 4]` sends kp2 and kp4 rather than kp0 and kp1, and refuses a
+  `keypoint_names` list that ends before a selected number.
+- kpms reads only keypoints with both an x and a y column, so a lone `poseX` column is
+  skipped instead of failing with a `KeyError`.
+
 ## Unreleased: reused Ultralytics identities, guarded tracker settings, SLEAP retrains, empty pose conversions, and a typed package
 
 No existing identifier moves: no feature, op or converter version changes, and every
