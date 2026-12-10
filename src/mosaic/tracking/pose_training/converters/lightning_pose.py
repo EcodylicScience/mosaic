@@ -100,28 +100,6 @@ MOUSE_LP_27 = KeypointSchema(
 )
 
 
-def _parse_lp_csv(csv_path: str | Path) -> tuple[pd.DataFrame, list[str]]:
-    """Parse a Lightning Pose multi-header CSV.
-
-    Returns:
-        A tuple ``(df, bodypart_names)``. ``df`` has columns that are a
-        (bodypart, coord) MultiIndex, and its index is the frame number.
-        ``bodypart_names`` lists the unique bodypart names in the order they appear
-        in the CSV.
-    """
-    df = pd.read_csv(csv_path, header=[0, 1, 2], index_col=0)
-    # The top-level header is the scorer name — drop it to get (bodypart, coord)
-    df.columns = df.columns.droplevel(0)
-    # Deduplicate bodypart names preserving order
-    seen = set()
-    bodypart_names = []
-    for bp, _ in df.columns:
-        if bp not in seen:
-            seen.add(bp)
-            bodypart_names.append(bp)
-    return df, bodypart_names
-
-
 def _extract_keypoints_for_frame(
     df: pd.DataFrame,
     frame_idx: int,
@@ -225,8 +203,15 @@ def convert_lightning_pose(
     csv_path = Path(csv_path)
     output_dir = Path(output_dir)
 
-    # Parse CSV
-    df, all_bodyparts = _parse_lp_csv(csv_path)
+    # Deferred: importing the parser runs the track converter package, which
+    # registers every converter and loads pyarrow.
+    from mosaic.core.track_library.deeplabcut_table import (
+        first_level_names,
+        read_deeplabcut_table,
+    )
+
+    df = read_deeplabcut_table(csv_path)
+    all_bodyparts = first_level_names(df)
     if keypoint_indices is not None:
         selected_bodyparts = [all_bodyparts[i] for i in keypoint_indices]
     else:

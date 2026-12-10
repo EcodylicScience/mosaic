@@ -1142,6 +1142,13 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
   splits by sequence until it is saved again.
 - Annotation revisions (`labels_raw/keypoints/<set>/rev<N>/`) are immutable. A changed
   save becomes a new revision, and an edited revision is refused.
+- A DeepLabCut or Lightning Pose label file (`CollectedData_<scorer>.csv` or `.h5`,
+  Lightning Pose's `CollectedData.csv`) is read by `read_deeplabcut_labels` in
+  `mosaic.core.annotations.readers`, then `widen` and `write_keypoint_set_revision` save
+  it as a revision. A multi-animal file's unique bodyparts are refused unless
+  `drop_unique_bodyparts=True`, and `image_root` says where the images are
+  (https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/#save-annotations-as-revisions).
+  Predictions are not labels: the `deeplabcut` track converter reads those.
 - Refer to a model by its run id. To use a model trained in another dataset, link that
   dataset with `mosaic links add --provides models`. Do not pass a path into its
   `models/`. `mosaic models provenance <run_id>` shows what a model was trained on.

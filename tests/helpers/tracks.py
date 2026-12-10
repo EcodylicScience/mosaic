@@ -1461,6 +1461,42 @@ def add_raw_track_files(
     _ = ds.scan_tracks()
 
 
+def _dlc_header_rows(
+    columns: Sequence[tuple[str, str, str]],
+    *,
+    scorer: str,
+    multi_animal: bool,
+    index_columns: int = 1,
+) -> list[list[str]]:
+    """The header rows of a DeepLabCut table, each as its list of cells.
+
+    The rows are ``scorer``, then ``individuals`` for a multi-animal table, then
+    ``bodyparts`` and ``coords``. Each starts with its label and the blank cells
+    of the row index's other columns.
+
+    Args:
+        columns: The ``(individual, bodypart, coord)`` of each data column.
+        scorer: The model named in the ``scorer`` row.
+        multi_animal: Whether to write the ``individuals`` row.
+        index_columns: How many columns the row index takes.
+    """
+    blanks = [""] * (index_columns - 1)
+    rows = [
+        ["scorer", *blanks, *(scorer for _ in columns)],
+        ["individuals", *blanks, *(individual for individual, _, _ in columns)],
+        ["bodyparts", *blanks, *(bodypart for _, bodypart, _ in columns)],
+        ["coords", *blanks, *(coord for _, _, coord in columns)],
+    ]
+    if not multi_animal:
+        del rows[1]
+    return rows
+
+
+def _dlc_cell(value: float) -> str:
+    """One data cell of a DeepLabCut CSV: six decimals, empty for a NaN."""
+    return "" if np.isnan(value) else f"{value:.6f}"
+
+
 def write_dlc_csv(
     path: Path,
     bodyparts: Sequence[str],
@@ -1475,7 +1511,7 @@ def write_dlc_csv(
     The header rows are ``scorer``, then ``individuals`` for a multi-animal
     export, then ``bodyparts`` and ``coords``. Each row after them is a frame
     index followed by ``x``, ``y`` and ``likelihood`` for each bodypart of each
-    individual.
+    individual. A NaN value is an empty cell.
 
     Args:
         path: Where to write the file. Missing parent directories are created.
@@ -1499,22 +1535,124 @@ def write_dlc_csv(
         values = rng.uniform(0, 100, size=(*shape, 3))
         values[..., 2] = rng.uniform(0.5, 1.0, size=shape)
 
-    headers = [["scorer"], ["individuals"], ["bodyparts"], ["coords"]]
-    for individual in individuals or ("",):
-        for bodypart in bodyparts:
-            headers[0] += [scorer] * 3
-            headers[1] += [individual] * 3
-            headers[2] += [bodypart] * 3
-            headers[3] += ["x", "y", "likelihood"]
-    if not individuals:
-        del headers[1]
-
-    lines = [",".join(header) for header in headers]
+    columns = [
+        (individual, bodypart, coord)
+        for individual in individuals or ("",)
+        for bodypart in bodyparts
+        for coord in ("x", "y", "likelihood")
+    ]
+    lines = [
+        ",".join(header)
+        for header in _dlc_header_rows(
+            columns, scorer=scorer, multi_animal=bool(individuals)
+        )
+    ]
     for index, frame in enumerate(values):
-        lines.append(",".join([str(index), *(f"{value:.6f}" for value in frame.flat)]))
+        lines.append(",".join([str(index), *map(_dlc_cell, frame.flat)]))
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("\n".join(lines))
     return values
+
+
+def write_dlc_labels(
+    path: Path,
+    images: Sequence[str],
+    bodyparts: Sequence[str],
+    values: npt.NDArray[np.float64],
+    *,
+    individuals: Sequence[str] = (),
+    unique_bodyparts: Sequence[str] = (),
+    unique_values: npt.NDArray[np.float64] | None = None,
+    path_columns: Literal[1, 3] = 1,
+    scorer: str = "scorer",
+) -> None:
+    """Write a DeepLabCut or Lightning Pose label file, a ``CollectedData`` table.
+
+    The header is ``scorer``, an ``individuals`` row for a multi-animal file,
+    ``bodyparts`` and ``coords``. Each row after it names one image and holds
+    an ``x`` and a ``y`` for each bodypart, with no ``likelihood``. A NaN is an
+    empty cell. The suffix of *path* picks the format: ``.csv``, or ``.h5`` in
+    pandas' ``fixed`` format under the key ``df_with_missing``.
+
+    Args:
+        path: Where to write the file. Missing parent directories are created.
+        images: One path per row, such as ``labeled-data/video/img000.png``.
+        bodyparts: The bodypart names, in column order.
+        values: The ``[x, y]`` pairs, shaped ``(row, bodypart, 2)``, or ``(row,
+            individual, bodypart, 2)`` when *individuals* is given.
+        individuals: The individuals of a multi-animal file. Empty writes a
+            single-animal one.
+        unique_bodyparts: The bodyparts that belong to no individual, written
+            after the individuals under the individual ``single``. Needs
+            *individuals*.
+        unique_values: The ``[x, y]`` pairs of *unique_bodyparts*, shaped
+            ``(row, unique bodypart, 2)``.
+        path_columns: ``1`` writes each image path in one column, as older
+            DeepLabCut and Lightning Pose do. ``3`` writes its three parts,
+            ``labeled-data``, the video and the image, in three columns, as newer
+            DeepLabCut does.
+        scorer: The name in the ``scorer`` row.
+    """
+    if unique_bodyparts and not individuals:
+        raise ValueError("unique bodyparts belong to a multi-animal file")
+    if len(unique_bodyparts) != (
+        0 if unique_values is None else unique_values.shape[1]
+    ):
+        raise ValueError("unique_values must hold one pair per unique bodypart")
+    individual_names = individuals or ("",)
+    columns = [
+        (individual, bodypart, coord)
+        for individual in individual_names
+        for bodypart in bodyparts
+        for coord in ("x", "y")
+    ] + [
+        ("single", bodypart, coord)
+        for bodypart in unique_bodyparts
+        for coord in ("x", "y")
+    ]
+    rows = values.reshape(len(images), -1)
+    if unique_values is not None:
+        rows = np.concatenate([rows, unique_values.reshape(len(images), -1)], axis=1)
+    parts = [tuple(image.split("/")) for image in images]
+    if path_columns == 3 and any(len(row) != 3 for row in parts):
+        raise ValueError("a three-column path needs three parts: dir/video/image")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.suffix == ".csv":
+        lines = [
+            ",".join(header)
+            for header in _dlc_header_rows(
+                columns,
+                scorer=scorer,
+                multi_animal=bool(individuals),
+                index_columns=path_columns,
+            )
+        ]
+        for image, row in zip(images, rows, strict=True):
+            cells = image.split("/") if path_columns == 3 else [image]
+            lines.append(",".join([*cells, *map(_dlc_cell, row)]))
+        path.write_text("\n".join(lines))
+        return
+    names = [
+        "scorer",
+        *(("individuals",) if individuals else ()),
+        "bodyparts",
+        "coords",
+    ]
+    frame_columns = pd.MultiIndex.from_tuples(
+        [
+            (scorer, *((individual,) if individuals else ()), bodypart, coord)
+            for individual, bodypart, coord in columns
+        ],
+        names=names,
+    )
+    index = (
+        pd.MultiIndex.from_tuples(parts)
+        if path_columns == 3
+        else pd.Index(list(images))
+    )
+    pd.DataFrame(rows, index=index, columns=frame_columns).to_hdf(
+        path, key="df_with_missing", mode="w", format="fixed"
+    )
 
 
 def add_tracks_variant(

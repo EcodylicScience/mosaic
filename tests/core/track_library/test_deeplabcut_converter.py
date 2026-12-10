@@ -96,6 +96,22 @@ def test_dlc_converter_multi_animal(tmp_path: Path) -> None:
     assert len(df) == 15 * n
 
 
+def test_dlc_converter_keeps_a_first_frame_without_detections(tmp_path: Path) -> None:
+    """A table whose first row is empty cells is a frame 0 with NaN positions."""
+    csv = tmp_path / "tracklets.csv"
+    values = np.arange(4 * len(_BODYPARTS) * 3, dtype=float).reshape(4, -1, 3)
+    values[0] = np.nan
+    _ = write_dlc_csv(csv, _BODYPARTS, values=values)
+
+    df = DlcConverter().convert(csv, DlcParams(fps=10.0), EntryHints())
+
+    assert df["frame"].tolist() == [0, 1, 2, 3]
+    assert df[["poseX0", "poseY0", "poseP0"]].iloc[0].isna().all()
+    assert df["poseX0"].iloc[1] == values[1, 0, 0]
+    assert df["poseY2"].iloc[3] == values[3, 2, 1]
+    np.testing.assert_allclose(df["time"].to_numpy(), np.arange(4) / 10.0)
+
+
 def test_dlc_converter_csv_h5_roundtrip(tmp_path: Path) -> None:
     """A DLC export saved as HDF5 yields the same poses as the CSV form."""
     csv = tmp_path / "single.csv"

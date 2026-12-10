@@ -13,9 +13,11 @@ from dataclasses import fields, replace
 from pathlib import Path
 from typing import Final
 
+import numpy as np
 import pandas as pd
 import pytest
 import yaml
+from PIL import Image
 from pydantic import ValidationError
 
 from mosaic.core.annotations.bbox import BboxPolicy, derived_bbox
@@ -29,12 +31,14 @@ from mosaic.core.annotations.pose_annotations import (
     PoseObject,
     pose_annotations_payload,
     read_pose_annotations,
+    widen,
 )
 from mosaic.core.annotations.projection import (
     COCO_EXPORT_FILENAME,
     KEYPOINTS_SERIES,
     write_keypoint_set_revision,
 )
+from mosaic.core.annotations.readers import read_deeplabcut_labels
 from mosaic.core.annotations.writers.coco import coco_keypoints_payload
 from mosaic.core.dataset import Dataset, open_dataset
 from mosaic.core.entry import make_entry_key
@@ -93,6 +97,7 @@ from tests.helpers import (
     revision_file,
     rewrite_as_older_prepared_index,
     tree_snapshot,
+    write_dlc_labels,
 )
 
 register_ops()
@@ -579,6 +584,63 @@ def test_a_lightning_pose_project_holds_every_frame_under_its_own_name(
     assert resolve_training_data(library, run_id) == project, (
         "what train-litpose is handed"
     )
+
+
+def test_a_deeplabcut_label_file_prepares_as_yolo_pose(tmp_path: Path) -> None:
+    """Read, widened, saved and prepared, the prepared labels hold the file's keypoints."""
+    mice = make_dataset(tmp_path / "52", name="mice", uuid=WORLD_UUIDS["mice"])
+    library = make_dataset(
+        tmp_path / "libraries" / "7", name="library", uuid=WORLD_UUIDS["library"]
+    )
+    project = mice.base_dir / "dlc"
+    names = [f"img{index:03d}.png" for index in range(4)]
+    (project / "labeled-data" / "video").mkdir(parents=True)
+    for index, name in enumerate(names):
+        Image.new("RGB", (100, 80), (index, 0, 0)).save(
+            project / "labeled-data" / "video" / name
+        )
+    pairs = np.array(
+        [
+            [[np.nan, np.nan], [np.nan, np.nan], [np.nan, np.nan]],
+            [[10.0, 20.0], [50.0, 40.0], [90.0, 60.0]],
+            [[30.0, 8.0], [np.nan, np.nan], [70.0, 48.0]],
+            [[25.0, 16.0], [75.0, 64.0], [5.0, 72.0]],
+        ]
+    )
+    labels = project / "labeled-data" / "video" / "CollectedData_me.csv"
+    write_dlc_labels(
+        labels,
+        [f"labeled-data/video/{name}" for name in names],
+        ["nose", "neck", "tail"],
+        pairs,
+    )
+
+    state = widen(read_deeplabcut_labels(labels))
+    revision = _save(mice, "dlc", state)
+    _claim(library, mice, "dlc", revision)
+    run_id = run_op(
+        library,
+        KIND,
+        {"sets": [{"set_key": "dlc"}], "split": (0.5, 0.5, 0.0), "split_by": "frame"},
+    )
+
+    out = model_run_root(library, KIND, run_id)
+    assert yaml.safe_load((out / "data.yaml").read_text())["kpt_shape"] == [3, 3]
+    prepared = {
+        int(label.stem.rsplit("_", 1)[1]): [
+            [float(cell) for cell in line.split()]
+            for line in label.read_text().splitlines()
+        ]
+        for label in out.rglob("labels/*.txt")
+    }
+    assert sorted(prepared) == [1, 2, 3], "a frame with nothing placed writes no label"
+    for index, (line,) in prepared.items():
+        for slot, (x, y) in enumerate(pairs[index]):
+            found = line[5 + 3 * slot : 8 + 3 * slot]
+            if np.isnan(x):
+                assert found == [0.0, 0.0, 0.0], "an unplaced keypoint is not placed"
+            else:
+                assert found == pytest.approx([x / 100, y / 80, 2.0])
 
 
 SLEAP_SPLIT: Final[dict[str, object]] = {
