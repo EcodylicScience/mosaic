@@ -28,6 +28,7 @@ from .definitions.scope import definition_scope
 from .storage_names import derive_storage_name
 from .parquet_reader import ParquetFooterMemo
 from .inventory.scan import entry_universe, narrow_target, run_coverage
+from .input_join import InputJoin
 from .index import (
     DriftReads,
     drifted_entries,
@@ -234,6 +235,15 @@ def _time_bound(x: object) -> float | None:
     raise TypeError(f"a time filter is a number of seconds, not {x!r}")
 
 
+def _join_of(x: object) -> InputJoin | None:
+    """Narrow a ``join`` run_kwarg to ``InputJoin | None``."""
+    if x is None:
+        return None
+    if isinstance(x, InputJoin):
+        return x
+    raise TypeError(f"a step's join is an InputJoin, not {x!r}")
+
+
 def _as_run_id(x: object) -> str | None:
     """Coerce a ``tracks_run_id`` run_kwarg to ``str | None``.
 
@@ -398,7 +408,10 @@ class Pipeline:
                     continue
 
                 # Frame range and time window from merged kwargs
-                kwargs = {**self.default_run_kwargs, **step.run_kwargs}
+                kwargs: dict[str, object] = {
+                    **self.default_run_kwargs,
+                    **step.run_kwargs,
+                }
                 frame_start = _frame_bound(kwargs.get("filter_start_frame"))
                 frame_end = _frame_bound(kwargs.get("filter_end_frame"))
                 time_window = TimeWindow(
@@ -415,6 +428,7 @@ class Pipeline:
                 # id into the next step's inputs. A missed term then reports "cached"
                 # over a directory built with different edge handling.
                 step_overlap = int(kwargs.get("overlap_frames") or 0)
+                step_join = _join_of(kwargs.get("join"))
 
                 # Target scope for this step: the intended sequence universe
                 # narrowed by the step's selector. Used both for the completeness
@@ -452,6 +466,7 @@ class Pipeline:
                     frame_end=frame_end,
                     overlap_frames=step_overlap,
                     time_window=time_window,
+                    join=step_join,
                 )
 
                 # Check the cache on disk. A step is cached only when the run is

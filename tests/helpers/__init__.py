@@ -159,6 +159,10 @@ What lives where:
 - ``multi_head`` -- four entries of two categories with two mice each, their pair
   rows and individual rows, and their ``multi_label_v1`` labels, for the tests of the
   multi-head classifier.
+- ``declared_joins`` -- stub features that write one row per ``(frame, id)`` or per
+  ``(id, bin)`` and leave out the frames or bins a param names, the ``as-input``
+  consumer of their runs, and the table a run wrote for one entry, for the tests of a
+  declared merge and of the rows and entries a merge leaves out.
 - ``pair_inputs`` -- the stub features that write the pair rows and the individual
   rows of one entry, the ``as-input`` consumer that writes what they merge to, the
   consumer that filters its pair rows and the one that also accepts overlap and
@@ -296,6 +300,15 @@ from tests.helpers.feature_definitions import (
     imported_definitions,
     noting_definition_loads,
     plan_refused,
+)
+from tests.helpers.declared_joins import (
+    BinnedRows,
+    KeyedRows,
+    binned_run,
+    declared_join_dataset,
+    echo_of,
+    entry_table,
+    keyed_run,
 )
 from tests.helpers.decode_probe import FakeToolPython, install_fake_tool_python
 from tests.helpers.example_downloads import (
@@ -1247,6 +1260,13 @@ __all__ = [
     "EMPTY_SEQUENCE",
     "NO_INDIVIDUAL_ROWS",
     "AllIndividualRowsFeature",
+    "BinnedRows",
+    "KeyedRows",
+    "binned_run",
+    "declared_join_dataset",
+    "echo_of",
+    "entry_table",
+    "keyed_run",
     "EchoFeature",
     "FilteredEcho",
     "FilteredEchoWithOverlap",

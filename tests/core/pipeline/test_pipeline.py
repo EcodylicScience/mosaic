@@ -27,10 +27,14 @@ from mosaic.core.pipeline.index import (
     feature_index_path,
     feature_run_root,
 )
+from mosaic.core.pipeline.input_join import InputJoin
+from mosaic.core.pipeline.run import run_feature
 from mosaic.core.pipeline.run_log import read_runs, run_log_dir
 from mosaic.core.pipeline.types import InputStream
 from mosaic.core.scope import Scope
 from tests.helpers import (
+    BinnedRows,
+    EchoFeature,
     SidecarFeature,
     add_track_sequences,
     add_tracks_variant,
@@ -511,3 +515,34 @@ def test_a_step_holding_refit_in_its_run_kwargs_fits_on_every_run(
 
     _ = pipe.run(ds)
     assert len(fits) == 3
+
+
+def test_a_step_that_declares_a_join_runs_the_run_its_declaration_names(
+    tmp_path: Path,
+) -> None:
+    ds = _dataset_with_tracks(tmp_path)
+    join = InputJoin(missing="keep", extra="drop")
+    pipe = Pipeline()
+    pipe.add(FeatureStep("first", BinnedRows, {"column": "a"}))
+    pipe.add(FeatureStep("second", BinnedRows, {"column": "b"}))
+    pipe.add(
+        FeatureStep(
+            "merged",
+            EchoFeature,
+            input_names=["first", "second"],
+            run_kwargs={"join": join},
+        )
+    )
+
+    results = pipe.run(ds)
+
+    predicted = _resolve(pipe, ds, "merged")
+    assert predicted["cached"] is True
+    assert predicted["expected_run_id"] == results["merged"].run_id
+    declared = run_feature(
+        ds,
+        EchoFeature(EchoFeature.Inputs((results["first"], results["second"]))),
+        join=join,
+    )
+    assert declared.run_id == results["merged"].run_id
+    assert declared.cache_hit

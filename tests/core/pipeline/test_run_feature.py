@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Annotated, ClassVar
@@ -12,7 +13,9 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from mosaic.core.helpers import make_entry_key
 from mosaic.core.pipeline import entry_task as entry_task_module
+from mosaic.core.pipeline.graph import build_feature
 from mosaic.core.pipeline.index import (
     FeatureIndexRow,
     adopt_feature_columns,
@@ -22,6 +25,12 @@ from mosaic.core.pipeline.index import (
 )
 from mosaic.core.pipeline.index_csv import IndexCSV
 from mosaic.core.pipeline.index_lock import IndexLockTimeout
+from mosaic.core.pipeline.input_join import InputJoin
+from mosaic.core.pipeline.loading import (
+    UNMATCHED_SAMPLE,
+    join_refusal,
+    load_entry_data,
+)
 from mosaic.core.pipeline.manifest import build_manifest
 from mosaic.core.pipeline._utils import FeatureMeta
 from mosaic.core.pipeline.refusal import ToolUnavailable
@@ -32,6 +41,7 @@ from mosaic.core.pipeline.types import (
     InputRequire,
     Inputs,
     InputStream,
+    ParquetLoadSpec,
     Result,
     TrackInput,
     TrackInputs,
@@ -44,14 +54,26 @@ from mosaic.core.scope import Scope
 from mosaic.runlog import read_run, run_log_dir
 from mosaic.core.dataset import Dataset
 from tests.helpers import (
+    EchoFeature,
+    FilteredEchoWithOverlap,
     MockDataset,
     ParallelFeature,
+    RunMode,
     SidecarFeature,
     add_track_sequences,
     add_tracks_table,
     add_tracks_variant,
+    assert_ran_in_mode,
+    binned_run,
+    declared_join_dataset,
     drifted,
+    echo_of,
+    entry_table,
+    keyed_run,
+    latest_events,
+    latest_snapshot,
     make_dataset,
+    run_modes,
     neighbor_cells,
     no_summary_key,
     result_run_root,
@@ -2080,3 +2102,362 @@ def test_a_step_joins_a_per_arena_collective_with_a_per_entry_collective_by_the_
     assert sorted(written["arena"]) == ["a", "b"]
     assert set(written["first_frame"]) == {0}
     assert _summary_cells(ds, result) == {"s1": ""}
+
+
+# --- a step that declares how its later inputs merge ---------------------------------
+
+_KEEP_DROP = InputJoin(missing="keep", extra="drop")
+
+
+def _recorded_params(ds: Dataset, result: Result) -> dict[str, object]:
+    return json.loads((result_run_root(ds, result) / "params.json").read_text())
+
+
+def test_a_declared_run_has_its_own_run_id_and_records_the_join(tmp_path: Path) -> None:
+    ds = declared_join_dataset(tmp_path, "s1")
+    first, second = binned_run(ds, "a"), binned_run(ds, "b")
+
+    undeclared = run_feature(ds, echo_of(first, second))
+    declared = run_feature(ds, echo_of(first, second), join=_KEEP_DROP)
+    refusing = run_feature(ds, echo_of(first, second), join=InputJoin())
+
+    assert len({undeclared.run_id, declared.run_id, refusing.run_id}) == 3
+    assert "_join" in _recorded_params(ds, undeclared)
+    assert _recorded_params(ds, undeclared)["_join"] is None
+    assert _recorded_params(ds, declared)["_join"] == {
+        "missing": "keep",
+        "extra": "drop",
+    }
+    assert _recorded_params(ds, refusing)["_join"] == {
+        "missing": "keep",
+        "extra": "refuse",
+    }
+
+
+def test_the_same_declaration_names_the_same_run(tmp_path: Path) -> None:
+    ds = declared_join_dataset(tmp_path, "s1")
+    first, second = binned_run(ds, "a"), binned_run(ds, "b")
+
+    one = run_feature(ds, echo_of(first, second), join=_KEEP_DROP)
+    again = run_feature(
+        ds, echo_of(first, second), join=InputJoin(missing="keep", extra="drop")
+    )
+
+    assert again.run_id == one.run_id
+    assert again.cache_hit
+
+
+_FIRST = Result(feature="first__from__tracks", run_id="0.1-aaaaaaaaaa")
+_SECOND = Result(feature="second__from__tracks", run_id="0.1-bbbbbbbbbb")
+
+
+@pytest.mark.parametrize(
+    "slug, inputs, sentence",
+    [
+        (None, [_FIRST], join_refusal(1, stacks=False, cross_join=False)),
+        (
+            "evaluate-labels",
+            [_FIRST, _SECOND],
+            join_refusal(2, stacks=True, cross_join=False),
+        ),
+        (
+            "interaction-crop-pipeline",
+            [_FIRST, _SECOND],
+            join_refusal(2, stacks=False, cross_join=True),
+        ),
+    ],
+    ids=["one-input", "evaluate-labels", "interaction-crop-pipeline"],
+)
+def test_a_join_where_it_has_no_meaning_is_refused_before_anything_is_resolved(
+    tmp_path: Path, slug: str | None, inputs: list[Result], sentence: str
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    feature = (
+        echo_of(*inputs)
+        if slug is None
+        else build_feature(slug, [item.model_dump() for item in inputs], None)
+    )
+
+    with pytest.raises(ValueError, match=re.escape(sentence)):
+        _ = run_feature(ds, feature, join=InputJoin())
+
+    assert sentence
+    assert list(ds.get_root("features").iterdir()) == []
+
+
+def _bins_that_differ(tmp_path: Path) -> tuple[Dataset, Result, Result]:
+    """Two runs over ``s1`` and ``s2`` whose first two bins are cut at 10 and at 5."""
+    ds = declared_join_dataset(tmp_path, "s1", "s2")
+    return (
+        ds,
+        binned_run(ds, "a", edges=(0.0, 10.0, 20.0, 30.0)),
+        binned_run(ds, "b", edges=(0.0, 5.0, 20.0, 30.0)),
+    )
+
+
+@pytest.mark.parametrize("mode", run_modes(2), ids=lambda mode: mode.name)
+def test_a_dropped_row_under_extra_drop_is_recorded_for_its_entry(
+    tmp_path: Path, mode: RunMode
+) -> None:
+    ds = declared_join_dataset(tmp_path, "s1", "s2")
+    first = binned_run(ds, "a", skip={"s2": (2,)})
+    second = binned_run(ds, "b")
+
+    result = run_feature(
+        ds, echo_of(first, second), join=_KEEP_DROP, **mode.run_kwargs()
+    )
+
+    assert_ran_in_mode(ds, mode, entries=2)
+    (event,) = latest_events(ds, "rows_unmatched")
+    assert event["key"] == make_entry_key("g", "s2")
+    assert event["input"] == 1
+    assert event["merged_unmatched"] == 0
+    assert event["incoming_unmatched"] == 3
+    assert len(event["incoming_first"]) == 3
+    assert len(entry_table(ds, result, "s2")) == 6
+    assert len(entry_table(ds, result, "s1")) == 9
+
+
+def test_the_unmatched_rows_of_an_undeclared_run_are_recorded_and_leave_its_output(
+    tmp_path: Path,
+) -> None:
+    ds, first, second = _bins_that_differ(tmp_path)
+
+    result = run_feature(ds, echo_of(first, second))
+
+    events = latest_events(ds, "rows_unmatched")
+    assert sorted(str(event["key"]) for event in events) == [
+        make_entry_key("g", "s1"),
+        make_entry_key("g", "s2"),
+    ]
+    assert {
+        (event["input"], event["merged_unmatched"], event["incoming_unmatched"])
+        for event in events
+    } == {(1, 6, 6)}
+    for sequence in ("s1", "s2"):
+        merged = load_entry_data(
+            [
+                (
+                    result_run_root(ds, run)
+                    / f"{make_entry_key('g', sequence)}.parquet",
+                    ParquetLoadSpec(),
+                )
+                for run in (first, second)
+            ]
+        )
+        assert merged is not None
+        pd.testing.assert_frame_equal(
+            entry_table(ds, result, sequence), merged.reset_index(drop=True)
+        )
+
+
+def test_a_load_that_gives_no_rows_still_records_the_rows_its_merge_dropped(
+    tmp_path: Path,
+) -> None:
+    ds = declared_join_dataset(tmp_path, "s1", "s2")
+    first = keyed_run(ds, "a", skip={"s2": (0,)})
+    second = keyed_run(ds, "b")
+
+    result = run_feature(
+        ds, echo_of(first, second), join=_KEEP_DROP, filter_start_frame=1000
+    )
+
+    assert result.failed_entries == ()
+    assert result.entries_written == 0
+    (event,) = latest_events(ds, "rows_unmatched")
+    assert event["key"] == make_entry_key("g", "s2")
+    assert event["incoming_unmatched"] == 3
+
+
+def _lacking_inputs(
+    tmp_path: Path, sequences: tuple[str, ...]
+) -> tuple[Dataset, Result, Result]:
+    """Runs over *sequences*, the second of which holds ``s1`` alone."""
+    ds = declared_join_dataset(tmp_path, *sequences)
+    return (
+        ds,
+        keyed_run(ds, "a"),
+        keyed_run(ds, "b", scope=Scope(entries=[("g", "s1")])),
+    )
+
+
+def test_the_entries_an_intersection_leaves_out_of_a_scoped_run_are_named(
+    tmp_path: Path,
+) -> None:
+    ds, first, second = _lacking_inputs(tmp_path, ("s1", "s2", "s3"))
+    scope = Scope(entries=[("g", "s1"), ("g", "s2"), ("g", "s3")])
+
+    _ = run_feature(ds, echo_of(first, second), scope=scope)
+
+    (event,) = latest_events(ds, "entries_unmatched")
+    assert event["count"] == 2
+    assert event["entries"] == [
+        {"key": make_entry_key("g", "s2"), "inputs": [1]},
+        {"key": make_entry_key("g", "s3"), "inputs": [1]},
+    ]
+
+
+def test_the_entries_of_the_event_are_capped_and_its_count_is_exact(
+    tmp_path: Path,
+) -> None:
+    sequences = tuple(f"s{number}" for number in range(1, 9))
+    ds, first, second = _lacking_inputs(tmp_path, sequences)
+    scope = Scope(entries=[("g", sequence) for sequence in sequences])
+
+    _ = run_feature(ds, echo_of(first, second), scope=scope)
+
+    (event,) = latest_events(ds, "entries_unmatched")
+    assert event["count"] == 7
+    assert [entry["key"] for entry in event["entries"]] == [
+        make_entry_key("g", f"s{number}") for number in range(2, 2 + UNMATCHED_SAMPLE)
+    ]
+
+
+def test_a_scope_free_run_and_a_run_that_loses_no_entry_name_none(
+    tmp_path: Path,
+) -> None:
+    ds, first, second = _lacking_inputs(tmp_path, ("s1", "s2"))
+
+    _ = run_feature(ds, echo_of(first, second))
+    assert latest_events(ds, "entries_unmatched") == []
+
+    _ = run_feature(
+        ds, echo_of(first, second), scope=Scope(entries=[("g", "s1")]), overwrite=True
+    )
+    assert latest_events(ds, "entries_unmatched") == []
+
+
+class _FitsEcho(EchoFeature):
+    """An ``as-input`` consumer that fits by keeping the table of every entry of its stream."""
+
+    name = "test-fits-merged-echo"
+
+    def __init__(
+        self, inputs: EchoFeature.Inputs, params: dict[str, object] | None = None
+    ) -> None:
+        super().__init__(inputs, params)
+        self.fitted: dict[str, pd.DataFrame] = {}
+        self.fitted_count = 0
+
+    def load_state(
+        self,
+        run_root: Path,
+        artifact_paths: dict[str, Path],
+        dependency_lookups: dict[str, dict[tuple[str, str], Path]],
+    ) -> bool:
+        return False
+
+    def fit(self, inputs: InputStream) -> None:
+        self.fitted_count = inputs.n_entries
+        self.fitted = {entry_key: frame.copy() for entry_key, frame in inputs()}
+
+
+class _PinnedFitsEcho(_FitsEcho):
+    """A fitter that streams ``s1`` and ``s2``, as one pinned to its training set does."""
+
+    name = "test-pinned-fits-echo"
+    fits = True
+    fit_set_pinned_by = "inputs"
+
+    def load_state(
+        self,
+        run_root: Path,
+        artifact_paths: dict[str, Path],
+        dependency_lookups: dict[str, dict[tuple[str, str], Path]],
+    ) -> bool:
+        self.fitted_entries = (("g", "s1"), ("g", "s2"))
+        return False
+
+    def save_state(self, run_root: Path) -> None:
+        _ = (run_root / "state.txt").write_text("fitted")
+
+
+def test_a_fit_again_over_its_training_entries_reads_the_declared_merge_of_input_0(
+    tmp_path: Path,
+) -> None:
+    ds = declared_join_dataset(tmp_path, "s1", "s2")
+    first = keyed_run(ds, "a")
+    second = keyed_run(ds, "b", skip={"s1": (5,)}, scope=Scope(entries=[("g", "s1")]))
+    feature = _PinnedFitsEcho(_PinnedFitsEcho.Inputs((first, second)))
+
+    _ = run_feature(ds, feature, join=InputJoin(), refit=True)
+
+    assert list(feature.fitted) == [make_entry_key("g", "s1")]
+    assert len(feature.fitted[make_entry_key("g", "s1")]) == 18
+    assert feature.fitted_count == 2
+
+
+_MODES = run_modes(2)
+
+
+@pytest.mark.parametrize("mode", _MODES, ids=lambda mode: mode.name)
+def test_a_fit_reads_the_declared_merge(tmp_path: Path, mode: RunMode) -> None:
+    ds = declared_join_dataset(tmp_path, "s1", "s2")
+    first = keyed_run(ds, "a")
+    second = keyed_run(ds, "b", skip={"s1": (5,)})
+    feature = _FitsEcho(_FitsEcho.Inputs((first, second)))
+
+    result = run_feature(ds, feature, join=InputJoin(), **mode.run_kwargs())
+
+    assert_ran_in_mode(ds, mode, entries=2)
+    fitted = feature.fitted[make_entry_key("g", "s1")]
+    assert len(fitted) == 18
+    assert int(fitted["b"].isna().sum()) == 3
+    assert len(entry_table(ds, result, "s1")) == 18
+
+
+@pytest.mark.parametrize("mode", _MODES, ids=lambda mode: mode.name)
+def test_an_overlapped_declared_run_reads_its_neighbors_through_the_declared_merge(
+    tmp_path: Path, mode: RunMode
+) -> None:
+    ds = declared_join_dataset(tmp_path, "s1", "s2", continuous=True)
+    first = keyed_run(ds, "a")
+    second = keyed_run(ds, "b", skip={"s2": (6, 7)})
+    feature = FilteredEchoWithOverlap(FilteredEchoWithOverlap.Inputs((first, second)))
+
+    result = run_feature(
+        ds, feature, join=InputJoin(), overlap_frames=2, **mode.run_kwargs()
+    )
+
+    assert_ran_in_mode(ds, mode, entries=2)
+    for sequence in ("s1", "s2"):
+        assert set(entry_table(ds, result, sequence)["n_pair_rows"]) == {24}
+
+
+class _CrossJoining(EchoFeature):
+    """An ``as-input`` consumer that merges its inputs on the frame alone."""
+
+    name = "interaction-crop-pipeline"
+
+
+def test_the_shared_position_of_a_cross_join_records_the_rows_it_drops(
+    tmp_path: Path,
+) -> None:
+    ds = declared_join_dataset(tmp_path, "s1", "s2")
+    first = keyed_run(ds, "a", skip={"s2": (0,)})
+    second = keyed_run(ds, "b")
+
+    _ = run_feature(ds, _CrossJoining(_CrossJoining.Inputs((first, second))))
+
+    events = latest_events(ds, "rows_unmatched")
+    assert [event["key"] for event in events] == [make_entry_key("g", "s2")]
+    assert events[0]["input"] == 1
+    assert events[0]["keys"] == ["frame", "id"]
+
+
+def test_a_later_input_without_rows_records_its_summary_keys_and_the_rerun_is_cached(
+    tmp_path: Path,
+) -> None:
+    ds = declared_join_dataset(tmp_path, "s1", "s2")
+    first = binned_run(ds, "a")
+    second = binned_run(ds, "b", skip={"s2": (0, 1, 2)})
+
+    result = run_feature(ds, echo_of(first, second), join=InputJoin())
+
+    assert _summary_cells(ds, result) == {
+        "s1": "bin_end,bin_start",
+        "s2": "bin_end,bin_start",
+    }
+    assert set(entry_table(ds, result, "s2")["b"].isna()) == {True}
+    assert run_feature(ds, echo_of(first, second), join=InputJoin()).cache_hit
+    assert latest_snapshot(ds)["status"] == "finished"

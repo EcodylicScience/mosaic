@@ -29,6 +29,7 @@ import pytest
 from mosaic.cli._features import build_feature
 from mosaic.core.pipeline._utils import LabelRevisionTerm, ResolvedScope
 from mosaic.core.pipeline.definitions.scope import definition_scope
+from mosaic.core.pipeline.input_join import InputJoin
 from mosaic.core.pipeline.run import compute_run_id
 
 from tests.helpers import (
@@ -78,6 +79,9 @@ class Case:
         overlap_frames: The neighbour-context width an overlapped run read.
             Omitted from the payload when zero, which is what keeps every case
             written before it existed at the identifier it already has.
+        join: The declared merge of a step over several inputs. Omitted from the
+            payload when ``None``, which is what keeps every case written before it
+            existed at the identifier it already has.
     """
 
     case_id: str
@@ -88,6 +92,7 @@ class Case:
     frame_end: int | None = None
     scope: tuple[tuple[str, str], ...] = field(default_factory=tuple)
     overlap_frames: int = 0
+    join: InputJoin | None = None
     tracks_variants: tuple[str, ...] = field(default_factory=tuple)
     labels_variants: tuple[str, ...] = field(default_factory=tuple)
     labels_content: tuple[str, ...] = field(default_factory=tuple)
@@ -180,6 +185,11 @@ _VAME_REFERENCES: dict[str, object] = {
     "centered_reference_keypoint": 0,
     "orientation_reference_keypoint": 1,
 }
+
+_TWO_RESULTS: list[object] = [
+    {"feature": "speed-angvel", "run_id": "0.1-aaaaaaaaaa"},
+    {"feature": "heading", "run_id": "0.1-bbbbbbbbbb"},
+]
 
 CASES: tuple[Case, ...] = (
     # --- every default-constructible feature, default everything ---
@@ -379,6 +389,46 @@ CASES: tuple[Case, ...] = (
         case_id="speed-angvel/overlap-60",
         feature="speed-angvel",
         overlap_frames=60,
+    ),
+    # --- a declared merge participates in identity, and is omitted when unset ---
+    #
+    # `two-inputs` is the undeclared step the four declared ones differ from. The
+    # four pairs of `missing` and `extra` are four computations: they keep or
+    # refuse the rows of input 0 that a later input does not cover, and refuse or
+    # drop the rows of a later input that match none.
+    Case(
+        case_id="individual-aggregate/two-inputs",
+        feature="individual-aggregate",
+        inputs=_TWO_RESULTS,
+        params={"columns": ["SPEED"]},
+    ),
+    Case(
+        case_id="individual-aggregate/join-keep-refuse",
+        feature="individual-aggregate",
+        inputs=_TWO_RESULTS,
+        params={"columns": ["SPEED"]},
+        join=InputJoin(missing="keep", extra="refuse"),
+    ),
+    Case(
+        case_id="individual-aggregate/join-keep-drop",
+        feature="individual-aggregate",
+        inputs=_TWO_RESULTS,
+        params={"columns": ["SPEED"]},
+        join=InputJoin(missing="keep", extra="drop"),
+    ),
+    Case(
+        case_id="individual-aggregate/join-refuse-refuse",
+        feature="individual-aggregate",
+        inputs=_TWO_RESULTS,
+        params={"columns": ["SPEED"]},
+        join=InputJoin(missing="refuse", extra="refuse"),
+    ),
+    Case(
+        case_id="individual-aggregate/join-refuse-drop",
+        feature="individual-aggregate",
+        inputs=_TWO_RESULTS,
+        params={"columns": ["SPEED"]},
+        join=InputJoin(missing="refuse", extra="drop"),
     ),
     # --- scope participates only for scope_dependent features (P2d) ---
     Case(
@@ -1234,6 +1284,7 @@ def _identifier(case: Case) -> str:
         case.frame_end,
         scope,
         overlap_frames=case.overlap_frames,
+        join=case.join,
     )
     return run_id
 
@@ -1767,6 +1818,24 @@ def test_a_wider_context_is_a_different_run() -> None:
     sixty = golden.get("speed-angvel/overlap-60")
     assert None not in (zero, thirty, sixty)
     assert len({zero, thirty, sixty}) == 3
+
+
+def test_a_declared_merge_is_a_different_run_from_the_undeclared_one() -> None:
+    """The declaration changes the rows a step writes, so it names the run.
+
+    Each of the four pairs of ``missing`` and ``extra`` writes other rows from the
+    undeclared merge and from the other three, and no two share an identifier.
+    """
+    golden = read_string_golden(GOLDEN)
+    identifiers = [
+        golden.get("individual-aggregate/two-inputs"),
+        *(
+            golden.get(f"individual-aggregate/join-{pair}")
+            for pair in ("keep-refuse", "keep-drop", "refuse-refuse", "refuse-drop")
+        ),
+    ]
+    assert None not in identifiers
+    assert len(set(identifiers)) == 5
 
 
 def test_a_pca_applying_a_model_has_one_run_for_every_scope() -> None:

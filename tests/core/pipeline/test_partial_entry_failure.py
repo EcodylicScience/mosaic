@@ -31,6 +31,7 @@ import pytest
 from mosaic.core.dataset import Dataset
 from mosaic.core.helpers import make_entry_key
 from mosaic.core.pipeline.feature_levels import EmitsLevel
+from mosaic.core.pipeline.input_join import InputJoin
 from mosaic.core.pipeline.manifest import ManifestEntry, iter_manifest
 from mosaic.core.pipeline.run import AllEntriesFailed, run_feature
 from mosaic.core.pipeline.types import (
@@ -50,6 +51,9 @@ from tests.helpers import (
     RunMode,
     add_track_sequences,
     assert_ran_in_mode,
+    binned_run,
+    declared_join_dataset,
+    echo_of,
     latest_events,
     latest_snapshot,
     make_dataset,
@@ -539,3 +543,72 @@ def test_every_output_that_cannot_be_written_is_a_failed_run(tmp_path: Path) -> 
         )
 
     assert latest_snapshot(ds)["status"] == "failed"
+
+
+# --- a step that declares how its later inputs merge ---------------------------------
+
+
+def _error_types(ds: Dataset) -> dict[str, str]:
+    """The class name of each ``entry_error`` of the last attempt, by entry key."""
+    return {
+        str(event["key"]): json.loads(str(event["error"]))["type"]
+        for event in latest_events(ds, "entry_error")
+    }
+
+
+@pytest.mark.parametrize("mode", _MODES, ids=lambda mode: mode.name)
+def test_a_refused_entry_of_a_declared_run_fails_alone_and_the_run_is_partial(
+    tmp_path: Path, mode: RunMode
+) -> None:
+    ds = declared_join_dataset(tmp_path, "s1", "s2", "s3")
+    first = binned_run(ds, "a")
+    second = binned_run(ds, "b", skip={"s2": (1,)})
+
+    result = run_feature(
+        ds,
+        echo_of(first, second),
+        join=InputJoin(missing="refuse"),
+        **mode.run_kwargs(),
+    )
+
+    assert_ran_in_mode(ds, mode, entries=2)
+    assert result.failed_entries == (make_entry_key("g", "s2"),)
+    assert _error_types(ds) == {make_entry_key("g", "s2"): "JoinRefused"}
+    assert latest_snapshot(ds)["status"] == "finished"
+    assert latest_snapshot(ds)["entries_failed"] == 1
+    assert set(result_outputs(ds, result)) == {
+        make_entry_key("g", "s1"),
+        make_entry_key("g", "s3"),
+    }
+
+
+def test_a_declared_run_that_refuses_every_entry_is_a_failed_run(
+    tmp_path: Path,
+) -> None:
+    ds = declared_join_dataset(tmp_path, "s1", "s2")
+    first = binned_run(ds, "a")
+    second = binned_run(ds, "b", skip={"s1": (1,), "s2": (1,)})
+
+    with pytest.raises(AllEntriesFailed):
+        _ = run_feature(ds, echo_of(first, second), join=InputJoin(missing="refuse"))
+
+    assert latest_snapshot(ds)["status"] == "failed"
+    assert latest_snapshot(ds)["entries_failed"] == 2
+
+
+@pytest.mark.parametrize("mode", _MODES, ids=lambda mode: mode.name)
+def test_an_entry_a_later_input_lacks_fails_and_one_only_a_later_input_holds_is_outside(
+    tmp_path: Path, mode: RunMode
+) -> None:
+    ds = declared_join_dataset(tmp_path, "s1", "s2", "s3")
+    first = binned_run(ds, "a", scope=Scope(entries=[("g", "s1"), ("g", "s2")]))
+    second = binned_run(ds, "b", scope=Scope(entries=[("g", "s1"), ("g", "s3")]))
+
+    result = run_feature(
+        ds, echo_of(first, second), join=InputJoin(), **mode.run_kwargs()
+    )
+
+    assert_ran_in_mode(ds, mode, entries=1)
+    assert result.failed_entries == (make_entry_key("g", "s2"),)
+    assert _error_types(ds) == {make_entry_key("g", "s2"): "JoinedInputMissing"}
+    assert set(result_outputs(ds, result)) == {make_entry_key("g", "s1")}

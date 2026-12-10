@@ -98,6 +98,7 @@ from .index import (
 )
 from .arena_index import entry_compositions
 from .index_lock import index_lock
+from .input_join import InputJoin
 from .input_size import (
     NO_COVARIATES,
     EntryCovariates,
@@ -117,11 +118,14 @@ from .inventory.params import (
 )
 from .loading import (
     CROSS_JOIN_FEATURES,
+    UNMATCHED_SAMPLE,
     EntryRowsMissing,
+    UnmatchedRows,
     entry_bounds_filters,
     entry_summary_join,
     expands_individuals,
     input_projection,
+    join_refusal,
     stacks_inputs,
     labels_for_rows,
     nn_pair_filter,
@@ -529,11 +533,12 @@ def input_manifest(
     selector: Scope,
     *,
     tracks_run_id: str | None,
+    join: InputJoin | None = None,
 ) -> tuple[Manifest, ResolvedScope]:
     """The manifest of *feature*'s inputs over *selector*.
 
-    Built from the run's inputs, tracks variant, stacking, declared roots and
-    projection. The run builds it over the invocation's selector, and a fit
+    Built from the run's inputs, tracks variant, stacking, declared merge, declared
+    roots and projection. The run builds it over the invocation's selector, and a fit
     pinned to its training set fitted again over the entries its load reports,
     whatever the invocation asks for. An entry the inputs do not hold is left
     out, and a selector naming no entry resolves none.
@@ -543,6 +548,7 @@ def input_manifest(
         feature: The feature about to run.
         selector: The entries to build the manifest over.
         tracks_run_id: The tracks variant the run reads.
+        join: The step's declared merge, ``None`` for the undeclared one.
 
     Returns:
         The manifest and the scope it resolved, both empty for a feature
@@ -558,6 +564,7 @@ def input_manifest(
         stack=stacks_inputs(feature),
         consumed_roots=feature.consumed_roots,
         projection=input_projection(feature),
+        join=join,
     )
 
 
@@ -1037,6 +1044,7 @@ def fit_input_stream(
     filter_factory: FilterFactory | None,
     cross_join: bool,
     widens_individuals: bool,
+    join: InputJoin | None = None,
 ) -> InputStream:
     """The frames ``feature.fit`` reads: the ones its ``apply`` reads, checked alike.
 
@@ -1044,7 +1052,8 @@ def fit_input_stream(
     column fails the fit with the message apply's check gives. ``run_feature`` and
     ``mosaic pipeline verify`` (:mod:`~mosaic.core.pipeline.verify`) build the
     stream here, so a verification fits on what the run fitted on. An entry
-    without pair rows to widen onto is skipped, and apply reports it.
+    without pair rows to widen onto, or one that the step's declared merge *join*
+    refuses, is skipped, and apply reports it.
     """
 
     def input_factory() -> Iterator[tuple[str, pd.DataFrame]]:
@@ -1054,6 +1063,7 @@ def fit_input_stream(
             cross_join=cross_join,
             expands_individuals=widens_individuals,
             on_rows_missing=skip_rows_missing,
+            join=join,
         ):
             check_input_columns(
                 feature,
@@ -1559,6 +1569,7 @@ def compute_run_id(
     *,
     overlap_frames: int = 0,
     time_window: TimeWindow = TimeWindow(),
+    join: InputJoin | None = None,
 ) -> tuple[str, str]:
     """Compute the content-addressed ``(run_id, params_hash)`` for a run.
 
@@ -1607,6 +1618,11 @@ def compute_run_id(
     of its own and not a conversion to frames, because a time window filters rows
     on the ``time`` column and never reads a frame rate. It follows the
     omit-when-absent rule: a run with no window digests as it always has.
+
+    ``_join`` is the step's declared merge (:class:`~.input_join.InputJoin`), as its
+    ``identity_dump()``, under the same omit-when-absent rule. A declared merge
+    keeps rows the undeclared one drops and refuses others, so it writes other
+    rows from the same inputs. A step that declares none digests as it always has.
 
     ``_labels_content`` is the digests of the authored label files a run read, one
     for each labels source that selects any, sorted, under the same omit-when-absent
@@ -1688,6 +1704,8 @@ def compute_run_id(
         hashable["_time_range"] = [
             None if bound is None else float(bound) for bound in time_window
         ]
+    if join is not None:
+        hashable["_join"] = join.identity_dump()
     definition = definition_ref_of(type(feature))
     if definition is not None:
         hashable["_definition"] = definition.digest
@@ -1706,6 +1724,7 @@ def resolve_feature_identity(
     frame_end: int | None = None,
     overlap_frames: int = 0,
     time_window: TimeWindow = TimeWindow(),
+    join: InputJoin | None = None,
     tag_revision: LabelRevisionRef | None = None,
     tag_payload: bytes | None = None,
     reads: PlanReads | None = None,
@@ -1747,6 +1766,7 @@ def resolve_feature_identity(
             identity.
         time_window: The window of ``time`` in seconds, which enters the identity
             as written.
+        join: The step's declared merge, which enters the identity as its dump.
         tag_revision: The revision of the tag table that a feature reading it
             reads, or ``None`` for the latest indexed one. Ignored by a feature
             that reads no tags.
@@ -1826,6 +1846,7 @@ def resolve_feature_identity(
         resolved,
         overlap_frames=overlap_frames,
         time_window=time_window,
+        join=join,
     )
     return run_id, resolved
 
@@ -1877,6 +1898,7 @@ def build_run_params_payload(
     *,
     overlap_frames: int = 0,
     time_window: TimeWindow = TimeWindow(),
+    join: InputJoin | None = None,
     execution_id: str = "",
     mosaic_version: str = "",
     asked: Iterable[tuple[str, str]] | None = None,
@@ -1938,6 +1960,12 @@ def build_run_params_payload(
     identity from this document alone. A document without it reads as an open
     window.
 
+    ``_join`` is the step's declared merge as its ``identity_dump()``, ``null`` for
+    an undeclared step, and it is written unconditionally for the reason
+    ``_overlap_frames`` is: ``mosaic reconcile`` replays a run's identity from this
+    document alone, and a declared run whose record said nothing of its merge would
+    replay to the identifier of the undeclared one.
+
     ``_definition`` is written for a feature definition only, as its ``name`` and
     full source ``digest``. A reader finds the version that wrote the run from it,
     and the digest is the term ``compute_run_id`` hashes.
@@ -1991,6 +2019,7 @@ def build_run_params_payload(
         "_frame_range": [frame_start, frame_end],
         "_overlap_frames": int(overlap_frames),
         "_time_range": list(time_window),
+        "_join": None if join is None else join.identity_dump(),
         "_execution_id": execution_id,
         "_mosaic_version": mosaic_version,
         "_scope": {
@@ -2838,6 +2867,7 @@ def run_feature(
     phases: Sequence[ApplyPhase] | None = None,
     tag_revision: LabelRevisionRef | None = None,
     refit: bool = False,
+    join: InputJoin | None = None,
 ) -> Result:
     """Apply a Feature over a chosen scope (default: whole dataset).
 
@@ -2938,6 +2968,15 @@ def run_feature(
             therefore fit once. A feature that applies a model ignores it. Unlike
             *overwrite*, which recomputes the entries from the stored fit, it
             enters neither the run id nor ``params.json``.
+        join: How the later inputs of a step of several inputs merge onto the rows
+            of input 0 (:class:`~mosaic.core.pipeline.input_join.InputJoin`).
+            ``None``, the default, is the undeclared merge, which keeps the rows
+            that every input covers. A declaration keeps every row of input 0 and
+            every entry of input 0, refuses a later input that repeats a key, and
+            enters the run id and ``params.json``. An entry that it refuses, or
+            that a later input does not hold, fails alone. It has no meaning for a
+            step of one input, for a feature that stacks its inputs and for one
+            that joins them on the frame alone, which raise ``ValueError``.
         overlap_frames: Load this many frames of context from the sequences on either
             side, so a feature computing across frames -- a rolling window, a backward
             difference, a wavelet -- has real data where it would otherwise have an
@@ -3044,6 +3083,7 @@ def run_feature(
                         phases=phases,
                         tag_revision=tag_revision,
                         refit=refit,
+                        join=join,
                     )
             finally:
                 try:
@@ -3079,6 +3119,7 @@ def _run_feature_impl(
     phases: Sequence[ApplyPhase] | None = None,
     tag_revision: LabelRevisionRef | None = None,
     refit: bool = False,
+    join: InputJoin | None = None,
 ) -> Result:
     """Body of :func:`run_feature`, executed inside a :func:`job_context`.
 
@@ -3087,10 +3128,20 @@ def _run_feature_impl(
     outputs on disk, the permanent source of truth. A fit run again, for
     changed inputs or on request (*refit*), offers ``load_state`` the empty
     directory of *scratch*. *footers* is the footer memo the run entered, whose
-    records of an entry's inputs go with each entry its worker loads.
+    records of an entry's inputs go with each entry its worker loads. *join* is the
+    step's declared merge, which reaches every load of the run and its identity.
     """
     # The frame-only-merge escape, for the one feature that declares it.
     cross_join = feature.name in CROSS_JOIN_FEATURES
+    # A declaration is refused where it has no meaning, before anything is resolved.
+    if join is not None:
+        refusal = join_refusal(
+            len(feature.inputs.root),
+            stacks=stacks_inputs(feature),
+            cross_join=cross_join,
+        )
+        if refusal:
+            raise ValueError(refusal)
     # Individual inputs widened onto the pair rows of input 0.
     widens_individuals = expands_individuals(feature)
     # Frame range and time window, which exclude overlap
@@ -3151,7 +3202,7 @@ def _run_feature_impl(
     _refuse_inputs_without_columns(ds, feature)
 
     manifest, resolved = input_manifest(
-        ds, feature, selector, tracks_run_id=tracks_run_id
+        ds, feature, selector, tracks_run_id=tracks_run_id, join=join
     )
 
     # Built once: the property rebuilds the map on each access, and the run asks
@@ -3233,6 +3284,7 @@ def _run_feature_impl(
         resolved,
         overlap_frames=overlap_frames,
         time_window=time_window,
+        join=join,
     )
     ctx.set_run_id(run_id)
     ctx.set_total(len(manifest))
@@ -3241,6 +3293,18 @@ def _run_feature_impl(
     # written at the end is one such an attempt never records. A global feature's
     # ResolvedScope is empty and honestly records none.
     ctx.tracks_variant(resolved.tracks_variants)
+    # The entries of the selector that the inputs' intersection leaves out of the
+    # run, counted in full and named for the first few.
+    if resolved.entries_left_out:
+        ctx.entries_unmatched(
+            len(resolved.entries_left_out),
+            [
+                (make_entry_key(group, sequence), positions)
+                for (group, sequence), positions in list(
+                    resolved.entries_left_out.items()
+                )[:UNMATCHED_SAMPLE]
+            ],
+        )
 
     # The inputs the fit recorded, compared before the run root is made, and a
     # refusal writes nothing. A fit whose inputs changed is fitted again. A refit
@@ -3300,6 +3364,7 @@ def _run_feature_impl(
                 resolution_payload(resolutions),
                 overlap_frames=overlap_frames,
                 time_window=time_window,
+                join=join,
                 execution_id=ctx.execution_id,
                 mosaic_version=installed_version(),
                 asked=asked,
@@ -3659,6 +3724,7 @@ def _run_feature_impl(
                             feature,
                             Scope(entries=list(training)),
                             tracks_run_id=tracks_run_id,
+                            join=join,
                         )
                         fit_filters = _make_filter_factory(
                             ds,
@@ -3694,6 +3760,7 @@ def _run_feature_impl(
                                 fit_filters,
                                 cross_join,
                                 widens_individuals,
+                                join,
                             )
                         )
                     finally:
@@ -3796,6 +3863,7 @@ def _run_feature_impl(
                     input_files.get(entry, []),
                     cross_join=cross_join,
                     expands_individuals=widens_individuals,
+                    join=join,
                 )
                 summary_cells[entry] = cell
             return cell
@@ -4329,9 +4397,14 @@ def _run_feature_impl(
                 if isinstance(outcome, EntryFailure):
                     outcome.reraise()
                 key = make_entry_key(meta.group, meta.sequence)
+                # The rows the entry's merge left out are recorded whether or not
+                # the entry wrote an output.
+                for record in outcome.unmatched:
+                    ctx.rows_unmatched(key, record)
                 if not outcome.written:
                     # A load of no rows: the entry leaves the in-flight record
-                    # without a row, and nothing else is recorded.
+                    # without a row, and its merge's drops are the only thing
+                    # recorded.
                     _ = state.in_flight.leave(key)
                     _ = outcome_set.pop(key, None)
                     return
@@ -4617,6 +4690,17 @@ def _run_feature_impl(
                 group, sequence = resolve_sequence_identity(entry_key, entry_map)
                 _entry_failed(group, sequence, exc)
 
+            def _rows_unmatched(
+                entry_key: str, records: tuple[UnmatchedRows, ...]
+            ) -> None:
+                """Record the rows that the merge of a cross-join entry left out.
+
+                Only an entry that the run loads itself reaches here. A task reports
+                the rows of every other entry in its :class:`EntryReport`.
+                """
+                for record in records:
+                    ctx.rows_unmatched(entry_key, record)
+
             def _arena_count(group: str, sequence: str) -> int | None:
                 """The arenas of the entry's recording, for an arena-blind feature."""
                 if blind_arena_rows is None:
@@ -4750,6 +4834,8 @@ def _run_feature_impl(
                     frame_end=frame_end,
                     time_window=time_window,
                     footers=_footers_of(entry, overlap),
+                    join=join,
+                    missing_inputs=entry.missing_inputs,
                 )
                 _submit_entry(group, sequence, load)
                 print_progress(storage_feature_name, index + 1, len(compute_manifest))
@@ -4773,6 +4859,7 @@ def _run_feature_impl(
                         progress_label=storage_feature_name,
                         cross_join=cross_join,
                         on_rows_missing=_rows_missing,
+                        on_unmatched=_rows_unmatched,
                         before_load=_before_load,
                     ):
                         _process_entry(entry_key, df)

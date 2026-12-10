@@ -200,6 +200,7 @@ from .pipeline._utils import (
     now_iso as _now_iso,
 )
 from .pipeline.id_tags import read_id_tags
+from .pipeline.input_join import InputJoin
 from .pipeline.placement import place_converted
 from .pipeline.appearance import recorded_appearance_path
 from .pipeline.scan_claim import ScanClaim, Unclaimed
@@ -14033,6 +14034,7 @@ class Dataset:
         tracks_run_id: str | None = None,
         labels_run_id: str | None = None,
         refit: bool = False,
+        join: InputJoin | None = None,
         execution_id: str | None = None,
         owner: str = "",
         track: bool = True,
@@ -14085,6 +14087,9 @@ class Dataset:
                 it has one, to accept it.
             refit: Fit the run again under its run id, whatever its fit
                 record says. See :func:`~mosaic.core.pipeline.run.run_feature`.
+            join: How the later inputs of a step of several inputs merge onto
+                the rows of input 0, ``None`` for the undeclared merge. See
+                :func:`~mosaic.core.pipeline.run.run_feature`.
             execution_id: Reuse an externally minted ULID attempt id.
             owner: Free-form attribution recorded on the attempt's run-log.
             track: Record this attempt (status/progress/heartbeat) into an
@@ -14128,6 +14133,7 @@ class Dataset:
             tracks_run_id=tracks_run_id,
             labels_run_id=labels_run_id,
             refit=refit,
+            join=join,
             execution_id=execution_id,
             owner=owner,
             track=track,
