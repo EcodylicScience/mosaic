@@ -600,6 +600,8 @@ _REFUSED_CONVERT_KEYS = (
     "detect_model",
     "region_model",
     "bm",
+    "s",
+    "settings_file",
 )
 
 _REFUSED_TRACK_KEYS = (
@@ -645,8 +647,7 @@ def test_a_refusal_names_every_offending_key_in_sorted_order() -> None:
 
 
 def test_a_key_of_the_other_phase_is_not_refused() -> None:
-    """``s`` belongs to the track phase's list, ``m`` to the convert phase's."""
-    assert TrexParams(convert_extra_settings={"s": "x"}).convert_extra_settings
+    """``m`` belongs to the convert phase's list only."""
     assert TrexParams(track_extra_settings={"m": "x"}).track_extra_settings
 
 

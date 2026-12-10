@@ -146,8 +146,14 @@ _COMMON_KEYS: Final[Mapping[str, str]] = {
     "output_dir": _OUTPUT_DIRECTORY,
     "region_model": _FILE_VALUED,
     "bm": _FILE_VALUED,
+    "s": _FILE_VALUED,
+    "settings_file": _FILE_VALUED,
 }
-"""The settings that both phases refuse, each with why."""
+"""The settings that both phases refuse, each with why.
+
+``s`` and ``settings_file`` name a settings file that TREx reads in either
+phase. The tracking phase gives its own reason for them in :data:`_TRACK_KEYS`.
+"""
 
 _PV_FILE = "mosaic names the .pv file it then looks for"
 _DETECT_MODEL = "set the typed field detect_model instead"
