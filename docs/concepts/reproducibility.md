@@ -60,7 +60,9 @@ whose tracks, declared roots or upstream runs changed reads `complete-but-drifte
 so does a run that reads a fit fitted again under its run id. The next `run_feature`,
 `mosaic run` or recipe rerun recomputes those entries and serves the rest. A tracker run
 over re-transcoded media reports `complete-but-drifted`. A feature run whose rows
-predate a recorded composition reads `complete-but-drifted` until its next run.
+predate a recorded composition reads `complete-but-drifted` until its next run. A recipe
+plan reads a `resample-tracks`, `assign-arenas` or `assign-identities` step the same way
+when its source tables were written again, and a recipe run writes its tables again.
 
 A fit is compared the same way. It records the inputs it read: its training entries'
 tracks, declared roots and upstream runs, and the fits it read, such as its templates. A

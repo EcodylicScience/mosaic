@@ -76,7 +76,7 @@ from ..convert_ops import (
     ConvertTracksOp,
     ConvertTracksParams,
 )
-from ..manifest import tracks_table_columns
+from ..manifest import MixedTrackSchemas, tracks_table_columns
 from ..tracks_index import AmbiguousTracksVariant, rows_without_tracklets
 from ..inventory.cache import InventoryCache
 from ..inventory.wire import RefitWire, asked_refit, refit_wire
@@ -180,7 +180,7 @@ from .validate import (
 from .wire import Problem
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping, Sequence
+    from collections.abc import Collection, Iterable, Mapping, Sequence
 
     from mosaic_media import MediaProbeError
 
@@ -351,21 +351,26 @@ def _drift_work(
     status: StepStatus,
     drift: tuple[Entry, ...],
     target: frozenset[Entry],
+    *,
+    currency_checked: bool = False,
 ) -> tuple[Entry, ...]:
     """The drifted entries a step recomputes: a feature step's, inside its target.
 
     Args:
-        kind: The step's kind. An op step reading drift is still served.
+        kind: The step's kind. An op step reading drift is still served, unless
+            its op compares what it wrote with its sources.
         status: The step's status. Only ``complete-but-drifted`` has drift work,
             so a bound step and a pinned step, whose views read ``bound`` and
             ``complete``, have none.
         drift: The entries of the step's run whose sources moved.
         target: The entries the step is planned over.
+        currency_checked: Whether the step is an op that names its stale tables
+            (:attr:`~mosaic.core.pipeline.ops.Op.compares_written_tables`).
 
     Returns:
         The entries, sorted.
     """
-    if kind != "feature" or status != "complete-but-drifted":
+    if status != "complete-but-drifted" or (kind != "feature" and not currency_checked):
         return ()
     return tuple(sorted(set(drift) & target))
 
@@ -404,6 +409,9 @@ class PlannedStep:
             what a single-artifact kind -- a trained model, a media derivative --
             says instead, because those are not addressed by entry.
         drift: Entries whose recorded sources have moved underneath the run.
+        currency_checked: Whether the step's op names the tables it wrote that
+            its sources have moved under. Its drift is then work, and a recipe
+            runs the step to write those tables again.
         refit: What changed under the step's fit since it was fitted, ``None``
             while the inputs of its fit are unchanged and no request asks for a
             refit. A step reading ``complete-but-drifted`` for it fits again over
@@ -455,6 +463,7 @@ class PlannedStep:
         default_factory=lambda: Coverage[Entry](frozenset(), frozenset())
     )
     drift: tuple[Entry, ...] = ()
+    currency_checked: bool = False
     refit: RefitWire | None = None
     status: StepStatus = "absent"
     finished: bool = False
@@ -471,9 +480,16 @@ class PlannedStep:
 
         A feature step reading ``complete-but-drifted`` recomputes its drifted
         entries inside its target. Drift outside the target is no work, and an
-        op step, a bound step and a pinned step have none.
+        op step that does not name its stale tables, a bound step and a pinned
+        step have none.
         """
-        return _drift_work(self.kind, self.status, self.drift, self.coverage.target)
+        return _drift_work(
+            self.kind,
+            self.status,
+            self.drift,
+            self.coverage.target,
+            currency_checked=self.currency_checked,
+        )
 
     @property
     def refit_asked(self) -> bool:
@@ -800,14 +816,15 @@ class _Findings:
         A variant without tables yet, such as one that an op of this graph
         writes, records nothing, and the step's tracks stay as the schemas
         describe them. So do tables with no single answer, which a step that
-        needs one reports through its identity.
+        needs one reports through its identity, and a variant of two schema
+        families, which :func:`~.step_preflight.refuse_mixed_reads` refuses.
         """
         if variant not in self.read:
             try:
                 tables = tracks_table_columns(
                     ds, variant, Scope(entries=sorted(target))
                 )
-            except AmbiguousTracksVariant:
+            except (AmbiguousTracksVariant, MixedTrackSchemas):
                 self.read[variant] = None
             else:
                 self.read[variant] = measured_columns(tables.values())
@@ -914,6 +931,7 @@ def plan_pipeline(
     ignore_unavailable: bool = False,
     revalidate: bool = True,
     series_payloads: Mapping[tuple[str, str], bytes] | None = None,
+    currency_of: Collection[str] | None = None,
 ) -> Plan:
     """Resolve *recipe* against *ds*. Returns what to run; never submits it.
 
@@ -956,7 +974,9 @@ def plan_pipeline(
             Unset, the problems are recorded on the returned plan. A step that
             runs plans this way and refuses only the problems at its step.
             Set, the tracks tables are checked before any step resolves
-            (:func:`~.step_preflight.refuse_mixed_schemas`).
+            (:func:`~.step_preflight.refuse_mixed_schemas`), and the variant of
+            each step naming one with a ``tracks`` reference once they have
+            (:func:`~.step_preflight.refuse_mixed_reads`).
         step_scopes: Narrow single steps, keyed by step id. ``None`` falls
             back to the request's. A step's target is the graph's narrowed by
             its scope, and a step reading another's entries through ``inputs``
@@ -1010,6 +1030,11 @@ def plan_pipeline(
             the request names no revision, in place of the latest one, so the
             plan is of a table that is not written yet. With neither, a step
             reading the table has no identity yet and reports it unresolved.
+        currency_of: The op steps asked whether the tables they wrote are still
+            current (:func:`_op_currency`), which reads every source table of a
+            chained op. ``None`` asks every such step. A step that runs asks
+            only itself: an op above it already ran in the request, and its
+            drift is not this step's work.
 
     Returns:
         A :class:`Plan`: one :class:`PlannedStep` per step, in topological order.
@@ -1028,6 +1053,10 @@ def plan_pipeline(
             (``schema_family_mismatch``), or a step reads the tracks with no
             variant named while an entry holds two (``variant_ambiguous``).
             Raised before any step resolves, and only when *refuse* is set.
+            Or a step whose ``tracks`` reference resolves to a variant of
+            tables of two families (``schema_family_mismatch``), the first
+            such step in topological order, raised after the walk and only
+            when *refuse* is set.
             Or a feature step reads the labels of a kind with no variant named
             while an entry holds two (``variant_ambiguous``), the first such step
             in topological order, raised after the walk and only when *refuse* is
@@ -1181,6 +1210,7 @@ def plan_pipeline(
                 pinned_inv=pinned_inv if step.id in pins else None,
                 pair_read=pair_reads.get(step.id),
                 tags=tags,
+                asks_currency=currency_of is None or step.id in currency_of,
             )
             if (
                 isinstance(step, FeatureStepSpec)
@@ -1278,20 +1308,24 @@ def plan_pipeline(
         from .step_preflight import (
             StepRefused,
             labels_variant_refusal,
+            refuse_mixed_reads,
             track_space_refusals,
         )
 
         if refuse and findings.ambiguous_labels:
             step_id, ambiguous = next(iter(findings.ambiguous_labels.items()))
             raise labels_variant_refusal(step_id, ambiguous) from ambiguous
+        targets = {
+            step_id: _step_target(step_id, target, narrowed) for step_id in planned
+        }
+        if refuse:
+            refuse_mixed_reads(ds, recipe, planned, targets=targets, exempt=exempt)
         refused_spaces = track_space_refusals(
             ds,
             recipe,
             planned,
             catalog=catalog,
-            targets={
-                step_id: _step_target(step_id, target, narrowed) for step_id in planned
-            },
+            targets=targets,
             exempt=exempt,
         )
         for step_id, refusal in refused_spaces.items():
@@ -1413,6 +1447,7 @@ def _plan_step(
     pinned_inv: DatasetInventory | None = None,
     pair_read: PairRead | None = None,
     tags: _TagSource,
+    asks_currency: bool = True,
 ) -> PlannedStep:
     """Resolve one step against everything the walk has already established.
 
@@ -1438,6 +1473,8 @@ def _plan_step(
     *pair_read* is the rows the step reads of a pair table, from
     :func:`~.validate.pair_rules`. A resolved ``once`` enters its params.
     *tags* is the tag table that every step reading it is planned from.
+    *asks_currency* is whether an op step is asked about its written tables
+    (:func:`_op_currency`).
     """
     pairs: Literal["once"] | None = "once" if pair_read == "once" else None
     declared = catalog[step.feature if isinstance(step, FeatureStepSpec) else step.kind]
@@ -1547,6 +1584,8 @@ def _plan_step(
             remainders[step.id] = remainder
     if isinstance(step, OpStepSpec) and step.kind == ConvertLabelsOp.kind:
         view = _label_conversion_view(ds, step, base, inv, view)
+    if isinstance(step, OpStepSpec) and asks_currency:
+        base, view = _op_currency(ds, step, base, view)
     pinned = _pinned_view(pinned_inv, base.artifact, target)
     if pinned is not None:
         view = pinned
@@ -2942,6 +2981,40 @@ def _resolve_op_step(
     )
 
 
+def _op_currency(
+    ds: Dataset, step: OpStepSpec, base: PlannedStep, view: ArtifactView
+) -> tuple[PlannedStep, ArtifactView]:
+    """Ask a complete chained op whether the tables it wrote are still current.
+
+    A variant that covers the step's target reads complete, whatever its source
+    tables hold now. An op that compares what it wrote with its sources
+    (:attr:`~mosaic.core.pipeline.ops.Op.compares_written_tables`) names the
+    entries it would write again, and the step reads ``complete-but-drifted``
+    with those entries as its drift work. The step is marked so that its drift is
+    work, as a feature's is.
+    """
+    op_cls = op_class_for_kind(step.kind)
+    if op_cls is None or not op_cls.compares_written_tables:
+        return base, view
+    base = replace(base, currency_checked=True)
+    if view.status not in COMPLETE_STATUSES or not base.tracks_variant:
+        return base, view
+    scope = resolve_op_scope(ds, op_cls, base.spec.entries)
+    stale = (
+        op_cls().stale_entries(
+            ds, build_step_op_params(base.spec), scope, base.tracks_variant
+        )
+        & view.coverage.target
+    )
+    if not stale:
+        return base, view
+    return base, replace(
+        view,
+        status="complete-but-drifted",
+        drift=tuple(sorted(set(view.drift) | stale)),
+    )
+
+
 def _places_labels_on_tracks(params: ConvertLabelsParams) -> bool:
     """Whether the converter of *params* places its labels on the entry's tracks."""
     from mosaic.core.label_converter import ClockedLabelConverter, get_label_converter
@@ -3705,7 +3778,15 @@ def _reason_for(
     if base.reason is not None:
         return base.reason
     coverage = view.coverage
-    has_drift_work = bool(_drift_work(kind, view.status, view.drift, coverage.target))
+    has_drift_work = bool(
+        _drift_work(
+            kind,
+            view.status,
+            view.drift,
+            coverage.target,
+            currency_checked=base.currency_checked,
+        )
+    )
     if view.status in COMPLETE_STATUSES and not has_drift_work:
         return None
     blocking = tuple(

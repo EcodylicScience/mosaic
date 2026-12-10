@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Annotated
 
 import pandas as pd
 
+from mosaic.core.entry import Entry
 from mosaic.core.helpers import make_entry_key, text_cell
 from mosaic.core.pipeline.entry_pool import (
     EntryFailure,
@@ -56,7 +57,6 @@ from mosaic.core.pipeline.tracks_identity import (
 from mosaic.core.pipeline.tracks_index import (
     TracksRowDraft,
     read_carries_tracklets,
-    tracks_rows,
 )
 from mosaic.core.params import (
     Declared,
@@ -64,9 +64,15 @@ from mosaic.core.params import (
 )
 from mosaic.tracking.ops.chained_tracks import (
     SOURCE_TRACKS_RUN_ID_DESCRIPTION,
+    WrittenTable,
     chained_source_rows,
+    digested_table,
     one_source_variant,
     refuse_incomplete_variant,
+    source_table_path,
+    stale_rows,
+    table_current,
+    written_tables,
 )
 
 if TYPE_CHECKING:
@@ -134,6 +140,20 @@ class ResampleTracksParams(Params):
     ] = None
 
 
+def _built_from(ds: Dataset, row: pd.Series) -> WrittenTable:
+    """Return what a table re-gridded from the source *row* records.
+
+    The composition folds in a digest of the source table, so a table rewritten
+    under the row it has is re-gridded again.
+    """
+    return digested_table(
+        text_cell(row.get("consumed_composition", "")),
+        source_table_path(ds, row),
+        None,
+        before_digest=False,
+    )
+
+
 @register_op
 class ResampleTracksOp(Op[ResampleTracksParams]):
     """Place a dataset's tracks tables on one uniform frame rate."""
@@ -145,6 +165,7 @@ class ResampleTracksOp(Op[ResampleTracksParams]):
     writes_tracks = True
     scope_takes = "any"
     scope_dependent = True
+    compares_written_tables = True
     parallelizable = True
     Params = ResampleTracksParams
 
@@ -185,6 +206,19 @@ class ResampleTracksOp(Op[ResampleTracksParams]):
             ),
         )
 
+    def stale_entries(
+        self,
+        ds: Dataset,
+        params: ResampleTracksParams,
+        scope: ResolvedScope,
+        variant: str,
+    ) -> frozenset[Entry]:
+        """Name the written tables whose source table was rewritten."""
+        rows = chained_source_rows(
+            ds, params.source_tracks_run_id, scope.op_entries, producer=self.kind
+        )
+        return stale_rows(ds, variant, rows, lambda row: _built_from(ds, row))
+
     def run(
         self,
         ds: Dataset,
@@ -213,14 +247,7 @@ class ResampleTracksOp(Op[ResampleTracksParams]):
         # Files that a run killed before this one left staged are no table of any
         # row, and a worker of this run stages under names of its own.
         _ = sweep_staged(variant_root)
-        tracks = tracks_rows(ds)
-        indexed = set(
-            zip(
-                tracks.loc[tracks["run_id"] == variant, "group"],
-                tracks.loc[tracks["run_id"] == variant, "sequence"],
-                strict=True,
-            )
-        )
+        written = written_tables(ds, variant)
         committer = TableCommitter(ds, overwrite=overwrite)
 
         failed: list[str] = []
@@ -274,7 +301,7 @@ class ResampleTracksOp(Op[ResampleTracksParams]):
                     identity.run_id,
                     self.kind,
                     overwrite,
-                    entry in indexed,
+                    written.get(make_entry_key(*entry)),
                 )
             pool.finish()
             for lost in committer.flush():
@@ -321,14 +348,16 @@ def resample_one_entry(
     run_id: str,
     kind: str,
     overwrite: bool,
-    indexed: bool,
+    recorded: WrittenTable | None,
 ) -> ResampledEntry:
     """Re-grid one source table and stage it, leaving its publication to the caller.
 
-    The unit of work of :class:`ResampleTracksOp`, run by a worker. *indexed* says
-    whether the index already has a row for the entry. A table that exists and has a
-    row is kept. A table with no row is made again. A table that cannot be read,
-    re-gridded or validated comes back as the outcome's ``failure``.
+    The unit of work of :class:`ResampleTracksOp`, run by a worker. *recorded* is
+    what the index records of the entry's table, or ``None`` for an entry with no
+    row. A table that exists and records the source table it is built from is
+    kept. A table with no row, or one built from another source table, is made
+    again. A table that cannot be read, re-gridded or validated comes back as the
+    outcome's ``failure``.
     """
     from mosaic.core.pipeline.resample_tracks import resample_entry_table
     from mosaic.core.pipeline.writers import read_parquet_table
@@ -340,10 +369,16 @@ def resample_one_entry(
     key = make_entry_key(group, sequence)
     out_path = variant_root / f"{key}.parquet"
     outcome = ResampledEntry()
-    if out_path.exists() and indexed and not overwrite:
-        return outcome
     try:
-        source = Path(ds.resolve_path(str(row.get("abs_path", ""))))
+        built_from = _built_from(ds, row)
+        if (
+            out_path.exists()
+            and not overwrite
+            and recorded is not None
+            and table_current(recorded, built_from)
+        ):
+            return outcome
+        source = source_table_path(ds, row)
         table = read_parquet_table(source)
         resampled = resample_entry_table(
             table,
@@ -378,6 +413,7 @@ def resample_one_entry(
                 consumed_source_roots=("tracks",),
                 records_media=False,
                 carries_tracklets=read_carries_tracklets(row),
+                consumed_composition=built_from.consumed_composition,
             ),
         )
     except Exception as exc:

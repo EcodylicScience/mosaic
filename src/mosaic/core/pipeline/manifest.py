@@ -980,6 +980,10 @@ def tracks_table_schemas(
     return dict(sorted(resolved.tracks_schemas.items()))
 
 
+class MixedTrackSchemas(ValueError):
+    """Tracks tables of incompatible schema families are read as one."""
+
+
 def refuse_mixed_track_schemas(
     ds: Dataset,
     *,
@@ -995,10 +999,10 @@ def refuse_mixed_track_schemas(
     and the disagreement would show as a run that loaded a mixture the check said
     was fine.
 
-    **It asks about families and never chooses a variant.** A dataset holding two
-    variants of an entry leaves that choice to whoever reads the entry, so every
-    candidate counts here, and a tracker sweep of one family passes. Two families
-    on one entry raise, whichever one a reader would have named.
+    **It asks about families and never chooses a variant.** Given no
+    *tracks_run_id*, every candidate variant of an entry counts, so two families
+    on one entry raise, whichever one a reader would have named. A caller whose
+    reader has named its variant passes it and asks that variant alone.
 
     Args:
         ds: The dataset whose tracks rows, with those of its links, to read.
@@ -1007,7 +1011,8 @@ def refuse_mixed_track_schemas(
         scope: What to check, or ``None`` for everything.
 
     Raises:
-        ValueError: Naming the families and a sample of the entries in each.
+        MixedTrackSchemas: Naming the families and a sample of the entries in
+            each.
     """
     selector = scope if scope is not None else Scope()
     candidates = variant_candidate_rows(tracks_rows(ds), tracks_run_id)
@@ -1063,7 +1068,7 @@ def _refuse_mixed_schemas(tables: Iterable[tuple[tuple[str, str], str]]) -> None
         return f"  {name}: {shown}{more}"
 
     listing = "\n".join(describe(family) for family in sorted(families))
-    raise ValueError(
+    raise MixedTrackSchemas(
         "This scope resolves tracks tables of incompatible schemas, which do not "
         "mean the same thing and must not be read together:\n"
         f"{listing}\n"

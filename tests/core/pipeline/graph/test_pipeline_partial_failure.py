@@ -39,6 +39,7 @@ from mosaic.core.pipeline.types import (
     TrackInput,
 )
 from mosaic.core.params import Params
+from mosaic.core.scope import Scope
 from mosaic.runlog import read_run, run_log_dir
 from tests.helpers import add_tracks_variant, make_dataset, registered_features
 
@@ -288,6 +289,34 @@ def test_a_scope_dependent_consumer_refuses(tracked: Dataset) -> None:
     assert raised.value.covered == 2
     assert raised.value.target == 3
     assert "allow_partial" in str(raised.value)
+
+
+def test_the_shortfall_counts_only_the_entries_of_the_steps_own_target(
+    tracked: Dataset,
+) -> None:
+    """The parent holds two entries, one inside the consumer's target and one not.
+
+    The consumer is planned over ``seq_a`` and the entry the parent lost, so the
+    count in the refusal and its detail must agree with the one entry it names
+    as missing rather than reading the parent's whole coverage.
+    """
+    scopes = {"consumer": Scope(sequences=["seq_a", DOOMED])}
+    request = submit_request(
+        tracked,
+        Recipe.model_validate(_chain("extract-templates")),
+        step_scopes=scopes,
+    ).request
+    _ = execute_step(tracked, request, "flaky")
+
+    with pytest.raises(CoverageShortfall) as raised:
+        _ = execute_step(tracked, request, "consumer")
+
+    assert raised.value.covered == 1
+    assert raised.value.target == 2
+    assert raised.value.detail["covered"] == 1
+    assert raised.value.detail["target"] == 2
+    assert f"missing ('', '{DOOMED}')" in str(raised.value)
+    assert "1 of 2 entries" in str(raised.value)
 
 
 def test_the_refusal_is_a_failed_attempt_with_a_reason_and_no_new_status(

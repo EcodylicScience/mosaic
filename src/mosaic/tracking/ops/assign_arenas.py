@@ -21,12 +21,12 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Final
 
 import pandas as pd
 
 from mosaic.core.arenas import ArenaKey
+from mosaic.core.entry import Entry
 from mosaic.core.helpers import make_entry_key, text_cell
 from mosaic.core.params import Declared, Params
 from mosaic.core.pipeline.arena_index import (
@@ -55,10 +55,15 @@ from mosaic.core.pipeline.tracks_index import (
 )
 from mosaic.tracking.ops.chained_tracks import (
     SOURCE_TRACKS_RUN_ID_DESCRIPTION,
+    WrittenTable,
     chained_source_rows,
+    digested_table,
     folded_composition,
     one_source_variant,
     refuse_incomplete_variant,
+    source_table_path,
+    stale_rows,
+    table_current,
     written_tables,
 )
 
@@ -174,6 +179,24 @@ def _read_entry_layout(ds: Dataset, row: IndexedLayout) -> _EntryLayout | ValueE
     return _EntryLayout(declared, declared.layout.assignment_digest())
 
 
+def _built_from(ds: Dataset, row: pd.Series, layout: _EntryLayout) -> WrittenTable:
+    """Return what a table assigned from the source *row* by *layout* records.
+
+    The composition folds in a digest of the source table, so a table rewritten
+    under the row it has is assigned again. The first frame is the source's, so a
+    table whose source moved its frame axis is too.
+    """
+    composition = folded_composition(
+        text_cell(row.get("consumed_composition", "")), _ARENAS_TERM, layout.digest
+    )
+    return digested_table(
+        composition,
+        source_table_path(ds, row),
+        read_first_frame(row),
+        before_digest=True,
+    )
+
+
 @register_op
 class AssignArenasOp(Op[AssignArenasParams]):
     """Name each tracks row's arena and keep each id in one arena."""
@@ -185,6 +208,7 @@ class AssignArenasOp(Op[AssignArenasParams]):
     writes_tracks = True
     scope_takes = "any"
     scope_dependent = True
+    compares_written_tables = True
     Params = AssignArenasParams
 
     def plan_identity(
@@ -222,6 +246,41 @@ class AssignArenasOp(Op[AssignArenasParams]):
                 upstream=upstream,
             ),
         )
+
+    def stale_entries(
+        self,
+        ds: Dataset,
+        params: AssignArenasParams,
+        scope: ResolvedScope,
+        variant: str,
+    ) -> frozenset[Entry]:
+        """Name the written tables whose source table, layout or frame axis moved.
+
+        An entry whose layout is not usable is left to a run, which fails it by
+        name.
+        """
+        rows = chained_source_rows(
+            ds, params.source_tracks_run_id, scope.op_entries, producer=self.kind
+        )
+        try:
+            layouts, _ = _layout_digests(ds, rows)
+        except ArenaIndexError:
+            return frozenset()
+
+        def built_from(row: pd.Series) -> WrittenTable | None:
+            layout = layouts[
+                make_entry_key(
+                    text_cell(row.get("group", "")),
+                    text_cell(row.get("sequence", "")),
+                )
+            ]
+            return (
+                _built_from(ds, row, layout)
+                if isinstance(layout, _EntryLayout)
+                else None
+            )
+
+        return stale_rows(ds, variant, rows, built_from)
 
     def run(
         self,
@@ -276,21 +335,16 @@ class AssignArenasOp(Op[AssignArenasParams]):
                         "Dataset.set_arena_layout or 'mosaic arenas set'."
                     )
                     raise LookupError(message)
-                composition = folded_composition(
-                    text_cell(row.get("consumed_composition", "")),
-                    _ARENAS_TERM,
-                    layout.digest,
-                )
-                recorded = written.get(key)
+                built_from = _built_from(ds, row, layout)
                 if (
                     out_path.exists()
                     and not overwrite
-                    and recorded is not None
-                    and recorded.consumed_composition == composition
+                    and (recorded := written.get(key)) is not None
+                    and table_current(recorded, built_from)
                 ):
                     ctx.heartbeat(done)
                     continue
-                source = Path(ds.resolve_path(text_cell(row.get("abs_path", ""))))
+                source = source_table_path(ds, row)
                 table, report = assign_arenas(
                     read_parquet_table(source), layout.declared.layout
                 )
@@ -311,8 +365,8 @@ class AssignArenasOp(Op[AssignArenasParams]):
                     source=source,
                     consumed_source_roots=("tracks",),
                     records_media=False,
-                    first_frame=read_first_frame(row),
-                    consumed_composition=composition,
+                    first_frame=built_from.first_frame,
+                    consumed_composition=built_from.consumed_composition,
                     carries_tracklets=read_carries_tracklets(row),
                 )
                 if any(report.dropped.values()):

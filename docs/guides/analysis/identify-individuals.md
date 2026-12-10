@@ -146,10 +146,10 @@ not exist, and a reference without an `id` whose entry has two rows in one frame
 some entries fail, the run names them and raises. Run it again to resume, because a
 partly relabeled variant is not a place to stop.
 
-`mosaic run` compares the source tables on every run, so a changed source table, of an
-entry or of a reference, recomputes the labels it affects. A recipe step does not: it
-treats a variant that covers its scope as done. After a source run is overwritten, run
-`assign-identities` directly or give its recipe step `overwrite`.
+A run compares the source tables, so a changed source table, of an entry or of a
+reference, recomputes the labels it affects. A recipe step reads `complete-but-drifted`
+while a table was relabeled from source tables that have since changed, and a recipe run
+relabels those entries again. The plan reads a digest of each source table to say so.
 
 ### Pin the relabeled variant
 

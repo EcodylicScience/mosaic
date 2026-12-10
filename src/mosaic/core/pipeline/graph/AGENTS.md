@@ -283,12 +283,19 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   run records none. `save_request` leaves the key out when it is `None`
   (`test_pipeline_tag_revision.py`).
 - `refuse_mixed_schemas` (`step_preflight.py`) runs in `plan_pipeline` before the walk
-  when `refuse` is set, and in `execute_step` for the starting step alone (`only`). With
-  no variant, a feature step reading `tracks` with no `tracks` reference, no bind and
-  no pin hashes every entry's variant, so over such a step both checks read the whole
-  dataset whatever the scope: mixed families raise `schema_family_mismatch`, and an
-  entry of two variants `variant_ambiguous`. Otherwise the family check reads the
-  variant over the scope, and two variants of one family pass a sweep. Under
+  when `refuse` is set, and in `execute_step` for the starting step alone (`only`). A
+  step answers for the variant it reads and no other. With no variant, a feature step
+  reading `tracks` with no `tracks` reference, no bind and no pin hashes every entry's
+  variant, so over such a step both checks read the whole dataset whatever the scope:
+  mixed families raise `schema_family_mismatch`, naming `tracks_run_id`
+  (`--tracks-run-id`) and a `tracks` reference as the ways out, and an entry of two
+  variants `variant_ambiguous`. Given a request variant, the family check reads it over
+  the scope. With neither, and for a step that reads no tracks, such as a tracker or a
+  converter, it asks nothing, so a recipe whose readers all carry a `tracks` reference
+  plans over entries of two families. `refuse_mixed_reads` asks those readers once the
+  plan has resolved their variants, in `plan_pipeline` (when `refuse` is set) and in
+  `_plan` for the starting step: it reads each resolved variant over the step's target,
+  and refuses a variant of two families, the one reading that stays refused. Under
   `refuse=False` the ambiguity stays a `Problem` at `tracks` or
   `params.source_tracks_run_id`, so a step recording its run keeps it
   (`_ambiguous_tracks_problem`, `test_pipeline_step.py`).
@@ -339,8 +346,24 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   `run_feature` without `overwrite`, which recomputes them under the same run id. A step
   below it shows drift once it recomputes, when it is planned again at its
   start. `has_complete_run` asks only whether a complete run exists, which `verify_plan`
-  and `score_heldout` read. An op, bound or pinned step is served
-  (`test_pipeline_run.py`).
+  and `score_heldout` read. A bound or pinned step is served (`test_pipeline_run.py`).
+- An op that sets `compares_written_tables` (`resample-tracks`, `assign-arenas`,
+  `assign-identities`) names, in `Op.stale_entries`, the tables of its variant whose
+  source tables changed under a row that recorded the same composition. `_op_currency`
+  asks it of a complete step and reads the step `complete-but-drifted` with those entries
+  as drift work (`PlannedStep.currency_checked`), so a recipe runs the op, and the op's
+  own reuse check writes those tables again. The op's reuse check and this hook share
+  `chained_tracks.table_current`, which reads a row with no `table=` term (written before
+  the term existed) as unknown: it matches while its first frame and, for `assign-arenas`,
+  its earlier composition agree, so an upgrade rewrites no existing variant. The
+  comparison digests every source table in full, once per process:
+  `chained_tracks.table_digest` keeps a digest while the file's inode, size and `mtime_ns`
+  hold, so a long-lived caller such as an API preview pays the read once and each
+  `mosaic` command pays it again. A step that runs plans with `currency_of=(step_id,)`,
+  so only the step's own start asks, and a queued recipe's later steps, each in a process
+  of its own, read no source table. Any other op step is served whatever drift it
+  reads (`test_assign_identities_op.py`, `test_assign_arenas.py`,
+  `test_resample_tracks.py`).
 - An entry that fails its feature's own `check_output` keeps a complete step from the
   cache. `graph/output_check.py` holds the rule: `step_failing_entries` names the
   covered entries that fail (an op, bound or pinned step, and a feature with no
