@@ -150,7 +150,14 @@ are in `graph/AGENTS.md`.
 - `index_lock` creates the guarded file empty when it is absent. A tracks variant's
   `params.json`, merged under the same lock by `write_tracks_variant`, reads as absent
   while it is empty.
-- An unfamiliar errno keeps polling and ends in `IndexLockTimeout`.
+- `attempt_lock` (`index_lock.py`) is the one reader of a lock refusal, for the index
+  locks and the dataset lock. An errno that is neither contention nor unsupported is
+  retried every 0.1 s, and attempts failing for 1 s raise `IndexLockUnsupported` naming
+  the directory, the mount, the errno and the time the attempts took (one call can block
+  for a minute on a hard NFS mount before it fails). An unexpected errno that clears
+  within the second leaves the polling as it was, and an `IndexLockTimeout` that follows
+  names it in place of a competing writer
+  (`tests/core/pipeline/test_index_lock_capability.py`).
 - A dry run reads without the lock, through `index_lock_unless_dry_run`, and leaves no
   index or sidecar behind. It still sees one whole version, because every writer
   replaces the file by rename.

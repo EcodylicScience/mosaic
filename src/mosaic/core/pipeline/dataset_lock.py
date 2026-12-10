@@ -16,7 +16,8 @@ beside runs leaves the dataset as it was.
 **The guarantee, and its limit.** It is the one of ``index_lock``: an advisory
 POSIX record lock over the whole file, which excludes a process on another machine
 only where the filesystem sends locks to a server. A filesystem that grants them
-locally goes unnoticed. A filesystem that refuses to lock raises
+locally goes unnoticed. A filesystem that refuses to lock, or fails its attempts
+with an unexpected errno for 1 s, raises
 :class:`~mosaic.core.pipeline.index_lock.IndexLockUnsupported` and never degrades to
 an unlocked pass.
 
@@ -75,7 +76,7 @@ from mosaic.core.pipeline.error_kind import ClassifiedError
 from mosaic.core.pipeline.index_lock import (
     IndexLockUnsupported,
     InodeKey,
-    lock_refusal_is_unsupported,
+    attempt_lock,
     sidecar_inode_key,
 )
 
@@ -227,19 +228,16 @@ if hasattr(os, "register_at_fork"):
 
 
 def _take_record_lock(fd: int, *, shared: bool, base_dir: Path) -> bool:
-    """Take the record lock; ``False`` when another holder has it."""
-    try:
-        try_record_lock(fd, shared=shared)
-    except OSError as error:
-        if lock_refusal_is_unsupported(error):
-            raise IndexLockUnsupported(
-                f"the filesystem holding {base_dir} does not support locking "
-                f"({os.strerror(error.errno or 0)}). mosaic refuses to run a pass "
-                f"that moves run roots unlocked: a concurrent writer would lose "
-                f"its rows or write into a root that is no longer the run's."
-            ) from None
-        return False
-    return True
+    """Take the record lock; ``False`` when another holder has it.
+
+    Raises:
+        IndexLockUnsupported: The filesystem refuses locks, or fails them with an
+            unexpected errno for 1 s.
+    """
+    result = attempt_lock(
+        dataset_lock_path(base_dir), lambda: try_record_lock(fd, shared=shared)
+    )
+    return result == "granted"
 
 
 def _live_holders(
@@ -249,7 +247,9 @@ def _live_holders(
 
     A record of this process is live and is read from *own_records* without being
     opened: the process is always granted its own lock, and closing the file would
-    drop it.
+    drop it. A record whose lock cannot be tested, because the filesystem refuses
+    it, is read as live and kept: the dataset lock's own attempt on the same mount
+    has already classified the mount.
     """
     directory = dataset_lock_holders_path(base_dir)
     holders: list[LockHolder] = []
@@ -264,13 +264,18 @@ def _live_holders(
             continue
         try:
             try:
-                try_record_lock(fd, shared=False)
-            except OSError:
-                holder = _read_holder(record)
-                if holder is not None:
-                    holders.append(holder)
+                granted = (
+                    attempt_lock(record, lambda: try_record_lock(fd, shared=False))
+                    == "granted"
+                )
+            except IndexLockUnsupported:
+                granted = False
+            if granted:
+                record.unlink(missing_ok=True)
                 continue
-            record.unlink(missing_ok=True)
+            holder = _read_holder(record)
+            if holder is not None:
+                holders.append(holder)
         finally:
             os.close(fd)
     return tuple(holders)

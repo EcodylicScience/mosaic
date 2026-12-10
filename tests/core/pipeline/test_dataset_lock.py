@@ -26,6 +26,7 @@ import pytest
 
 from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline import dataset_lock as lock_module
+from mosaic.core.pipeline import index_lock as index_lock_module
 from mosaic.core.pipeline.dataset_lock import (
     DatasetLockHeld,
     dataset_lock_path,
@@ -34,7 +35,7 @@ from mosaic.core.pipeline.dataset_lock import (
 )
 from mosaic.core.pipeline.index_lock import IndexLockUnsupported
 from mosaic.core.pipeline.pipeline import Pipeline
-from tests.helpers import read_line, run_child, run_fresh
+from tests.helpers import nfs_mountinfo_line, read_line, run_child, run_fresh
 
 posix_only = pytest.mark.skipif(
     sys.platform == "win32", reason="record locks and fork are POSIX"
@@ -272,6 +273,59 @@ def test_a_mount_that_will_not_lock_is_not_degraded_to_an_unlocked_pass(
     with pytest.raises(IndexLockUnsupported, match="does not support locking"):
         with exclusive_dataset_lock(tmp_path, purpose="reconcile"):
             pass
+
+
+@pytest.mark.parametrize("mode", ["shared", "exclusive"])
+def test_a_mount_whose_lock_keeps_failing_unexpectedly_is_unsupported_not_held(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: Mode
+) -> None:
+    def refuse(fd: int, *, shared: bool) -> None:
+        del fd, shared
+        raise OSError(errno.EIO, "input/output error")
+
+    mountinfo = nfs_mountinfo_line(tmp_path.resolve())
+    monkeypatch.setattr(lock_module, "try_record_lock", refuse)
+    monkeypatch.setattr(index_lock_module, "_read_mountinfo", lambda: mountinfo)
+
+    with pytest.raises(IndexLockUnsupported) as refused:
+        with _lock(tmp_path, mode, "a run"):
+            pass
+
+    assert str(tmp_path.resolve()) in str(refused.value)
+    assert "nfs4" in str(refused.value)
+    assert "EIO" in str(refused.value)
+
+
+def test_a_holder_record_that_cannot_be_tested_is_named_and_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A record whose lock fails with an unexpected errno is not read as dead."""
+    with shared_dataset_lock(tmp_path, purpose="run"):
+        pass
+    records = tmp_path / ".mosaic" / "dataset.lock.holders"
+    records.mkdir(parents=True, exist_ok=True)
+    untestable = records / "untestable.json"
+    _ = untestable.write_text(
+        '{"mode": "shared", "purpose": "a run elsewhere", "host": "other", '
+        '"pid": 1, "since": "2026-01-01T00:00:00+00:00"}'
+    )
+    record_inode = untestable.stat().st_ino
+    real = lock_module.try_record_lock
+
+    def fail_on_the_record(fd: int, *, shared: bool) -> None:
+        if os.fstat(fd).st_ino == record_inode:
+            raise OSError(errno.EIO, "input/output error")
+        real(fd, shared=shared)
+
+    monkeypatch.setattr(lock_module, "try_record_lock", fail_on_the_record)
+
+    with shared_dataset_lock(tmp_path, purpose="run"):
+        with pytest.raises(DatasetLockHeld) as refused:
+            with exclusive_dataset_lock(tmp_path, purpose="reconcile"):
+                pass
+
+    assert "a run elsewhere" in [holder.purpose for holder in refused.value.holders]
+    assert untestable.exists()
 
 
 def test_windows_takes_no_lock_in_either_mode(

@@ -113,10 +113,10 @@ import sys
 import threading
 import time
 import warnings
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager, suppress
 from pathlib import Path
-from typing import Final
+from typing import Final, Literal, NamedTuple
 
 # Platform lock backend. ``try_lock_exclusive`` / ``_release`` take and drop an
 # exclusive lock on the fd ``_open_lock_fd`` returns: the whole file on POSIX, byte
@@ -209,17 +209,19 @@ DEFAULT_TIMEOUT_S = 60.0
 _POLL_S = 0.01
 
 
-# What the OS says to a non-blocking record lock over the whole sidecar. The lock
-# belongs to the process, so a process is never refused its own lock, and only
-# another process or another host holds it against this one: ``EAGAIN`` and
-# ``EACCES`` mean *held by someone else*. Everything in ``_UNSUPPORTED`` says the
-# filesystem will not do locking at all, such as ``ENOLCK`` from an NFS mount
-# without a lock daemon. The split matters because the two look identical from a
-# poll loop: a loop that treats refusal as contention spins the whole timeout on
-# every index write and then reports a phantom other writer. A mount that
-# answers neither way is the third case: a lock call on a ``hard`` NFS mount may
-# never return, and ``index_lock`` then blocks. The module docstring gives the
-# four consequences of a per-process lock.
+# What the OS says to a non-blocking record lock over the whole sidecar, in three
+# kinds. The lock belongs to the process, so a process is never refused its own
+# lock, and only another process or another host holds it against this one:
+# ``EAGAIN`` and ``EACCES`` are *contended*, held by someone else. Everything in
+# ``_UNSUPPORTED`` says the filesystem will not do locking at all, such as
+# ``ENOLCK`` from an NFS mount without a lock daemon. Any other errno is
+# *unexpected*, ``EIO`` from an NFS home among them. The kinds need telling apart
+# because they look identical from a poll loop: a loop that treats unsupported or
+# unexpected as contention spins the whole timeout on every index write and then
+# reports a phantom other writer. :func:`attempt_lock` is the one reader. A mount
+# that answers none of the three is a fourth case: a lock call on a ``hard`` NFS
+# mount may never return, and ``index_lock`` then blocks. The module docstring
+# gives the four consequences of a per-process lock.
 _CONTENDED: Final[frozenset[int]] = frozenset(
     {errno.EAGAIN, errno.EWOULDBLOCK, errno.EACCES}
 )
@@ -228,18 +230,101 @@ _UNSUPPORTED: Final[frozenset[int]] = frozenset(
     {errno.ENOLCK, errno.EOPNOTSUPP, errno.ENOTSUP, errno.ENOSYS, errno.EINVAL}
 )
 
+# An unexpected errno on every attempt for this long, attempts this far apart, is
+# taken to be persistent.
+_UNEXPECTED_BOUND_S: Final = 1.0
+_UNEXPECTED_RETRY_S: Final = 0.1
 
-def lock_refusal_is_unsupported(error: OSError) -> bool:
-    """True when *error* says the filesystem will not lock, not that a holder has it.
 
-    One reading for every lock of the toolkit, so the index locks and the dataset
-    lock tell the two apart the same way.
+def _errno_name(code: int | None) -> str:
+    return errno.errorcode.get(code or 0, str(code))
+
+
+def _mount_description(directory: Path) -> str:
+    """The mount point and filesystem type holding *directory*, where mountinfo says."""
+    mountinfo = _read_mountinfo()
+    mount = None if mountinfo is None else _mount_holding(directory, mountinfo)
+    if mount is None:
+        return ""
+    return f" ({mount.fs_type} mount {mount.mount_point})"
+
+
+def attempt_lock(
+    path: Path, attempt: Callable[[], None]
+) -> Literal["granted", "contended"]:
+    """Run one lock *attempt* on the file *path* and read its refusal.
+
+    The one reader of a lock refusal, so the index locks and the dataset lock tell
+    the three kinds apart the same way. *attempt* is a lock primitive bound to a
+    descriptor of *path*.
+
+    An errno in ``_UNSUPPORTED`` raises at once. Any other errno that is not
+    contention is retried every 0.1 s, and raises when attempts have failed with
+    one for 1 s, counted from the first such failure. A single attempt may block
+    for far longer than a second before it fails, as on a ``hard`` NFS mount, so
+    the message gives the time the attempts took, measured from before the first
+    one. An unexpected errno that clears within that second gives the result of the
+    attempt that cleared.
+
+    Args:
+        path: The file the primitive locks, whose directory the message names.
+        attempt: The primitive. It returns when the lock is granted.
+
+    Returns:
+        ``"granted"`` when the lock is held, ``"contended"`` when another
+        process or host holds it.
+
+    Raises:
+        IndexLockUnsupported: The filesystem refuses locking, or its attempts fail
+            with an unexpected errno for 1 s.
     """
-    return error.errno in _UNSUPPORTED and error.errno not in _CONTENDED
+    began = time.monotonic()
+    first_unexpected: float | None = None
+    while True:
+        try:
+            attempt()
+        except OSError as error:
+            if error.errno in _CONTENDED:
+                return "contended"
+            if error.errno in _UNSUPPORTED:
+                raise IndexLockUnsupported(
+                    _unsupported_message(path, error.errno, took_s=None)
+                ) from None
+            now = time.monotonic()
+            if first_unexpected is None:
+                first_unexpected = now
+            elif now - first_unexpected >= _UNEXPECTED_BOUND_S:
+                raise IndexLockUnsupported(
+                    _unsupported_message(path, error.errno, took_s=now - began)
+                ) from None
+            time.sleep(_UNEXPECTED_RETRY_S)
+        else:
+            return "granted"
+
+
+def _unsupported_message(path: Path, code: int | None, *, took_s: float | None) -> str:
+    """The refusal text. *took_s* is the time the failed attempts took, if they were retried."""
+    directory = path.parent.resolve()
+    name = _errno_name(code)
+    if took_s is not None:
+        reason = (
+            f"failed every lock attempt with {name}; the attempts took {took_s:.0f} s"
+        )
+    else:
+        reason = f"does not support locking ({name})"
+    return (
+        f"the filesystem holding {directory}{_mount_description(directory)} "
+        f"{reason}. Concurrent writers cannot be serialized there, and mosaic "
+        f"refuses to write unlocked: they would silently drop each other's rows. "
+        f"Move the dataset to a mount with working advisory locks."
+    )
 
 
 class IndexLockUnsupported(RuntimeError):
     """This filesystem will not lock, so a dataset on it cannot be written safely.
+
+    Raised when the filesystem refuses locking outright, and when attempts keep
+    failing for a second with an errno that says neither "refused" nor "held".
 
     Its own type rather than a timeout, because the remedy is different in kind:
     contention passes, and this does not. A caller can only move the dataset to a
@@ -247,10 +332,9 @@ class IndexLockUnsupported(RuntimeError):
     other's rows.
 
     **Never degraded into an unlocked write.** That is the lost update this
-    module exists to prevent, and concluding "locking is unsupported" from an
-    unfamiliar error and then proceeding would cause the corruption the check
-    was added to detect. An errno this does not recognise keeps polling, which
-    is the previous behaviour and the conservative one.
+    module exists to prevent. An errno this does not recognize is retried for one
+    second before it is read as persistent, so a mount that recovers is not
+    refused.
     """
 
 
@@ -419,6 +503,42 @@ def _unescape_mount_field(field: str) -> str:
     return re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), field)
 
 
+class _Mount(NamedTuple):
+    """One line of ``/proc/self/mountinfo``: the mount a directory is on."""
+
+    mount_point: str
+    fs_type: str
+    super_options: str
+
+
+def _mount_holding(directory: Path, mountinfo: str) -> _Mount | None:
+    """The mount whose mount point is the longest prefix of *directory*.
+
+    Reads the format of ``/proc/self/mountinfo``, where the per-mount options sit
+    before the ``-`` separator and the superblock options after the source.
+
+    Args:
+        directory: A resolved directory.
+        mountinfo: The text of ``/proc/self/mountinfo``.
+    """
+    best: _Mount | None = None
+    target = str(directory)
+    for line in mountinfo.splitlines():
+        fields = line.split()
+        if "-" not in fields:
+            continue
+        separator = fields.index("-")
+        if len(fields) < 5 or len(fields) < separator + 4:
+            continue
+        mount_point = _unescape_mount_field(fields[4])
+        inside = target == mount_point or target.startswith(
+            mount_point.rstrip("/") + "/"
+        )
+        if inside and (best is None or len(mount_point) >= len(best.mount_point)):
+            best = _Mount(mount_point, fields[separator + 1], fields[separator + 3])
+    return best
+
+
 def cifs_caching_options(
     directory: Path, mountinfo: str
 ) -> tuple[str, list[str]] | None:
@@ -437,25 +557,11 @@ def cifs_caching_options(
     Returns:
         The mount point and each caching option as ``name=value``, or ``None``.
     """
-    best: tuple[str, str, str] | None = None
-    target = str(directory)
-    for line in mountinfo.splitlines():
-        fields = line.split()
-        if "-" not in fields:
-            continue
-        separator = fields.index("-")
-        if len(fields) < 5 or len(fields) < separator + 4:
-            continue
-        mount_point = _unescape_mount_field(fields[4])
-        inside = target == mount_point or target.startswith(
-            mount_point.rstrip("/") + "/"
-        )
-        if inside and (best is None or len(mount_point) >= len(best[0])):
-            best = (mount_point, fields[separator + 1], fields[separator + 3])
-    if best is None or best[1] not in _CIFS_TYPES:
+    mount = _mount_holding(directory, mountinfo)
+    if mount is None or mount.fs_type not in _CIFS_TYPES:
         return None
     options: dict[str, str] = {}
-    for option in best[2].split(","):
+    for option in mount.super_options.split(","):
         name, _, value = option.partition("=")
         options[name] = value
     caching: list[str] = []
@@ -466,7 +572,7 @@ def cifs_caching_options(
     close_timeout = options.get("closetimeo")
     if close_timeout is not None and close_timeout != "0":
         caching.append(f"closetimeo={close_timeout}")
-    return (best[0], caching) if caching else None
+    return (mount.mount_point, caching) if caching else None
 
 
 def _read_mountinfo() -> str | None:
@@ -519,32 +625,37 @@ def _resolved_parent(path: Path) -> Path:
 def _acquire(fd: int, path: Path, timeout: float) -> None:
     """Take an exclusive lock on *fd*, polling until *timeout*."""
     deadline = time.monotonic() + timeout
-    while True:
+    unexpected: int | None = None
+
+    def attempt() -> None:
+        nonlocal unexpected
         try:
             try_lock_exclusive(fd)
+        except OSError as error:
+            if error.errno not in _CONTENDED:
+                unexpected = error.errno
+            raise
+
+    while True:
+        if attempt_lock(lock_path_for(path), attempt) == "granted":
             return
-        except OSError as exc:
-            if lock_refusal_is_unsupported(exc):
-                # Fail now rather than at the deadline. Waiting cannot help --
-                # the mount refuses every attempt -- and the timeout message
-                # would name a competing writer that does not exist, sending a
-                # reader looking for a wedged process.
-                raise IndexLockUnsupported(
-                    f"the filesystem holding {path} does not support locking "
-                    f"({errno.errorcode.get(exc.errno or 0, exc.errno)}). mosaic "
-                    f"refuses to write an index unlocked: concurrent writers "
-                    f"silently drop each other's rows. Move the dataset to a "
-                    f"mount with working advisory locks."
-                ) from None
-            if time.monotonic() >= deadline:
+        if time.monotonic() >= deadline:
+            if unexpected is not None:
                 raise IndexLockTimeout(
                     f"could not acquire the index lock for {path} within "
-                    f"{timeout:g}s. Another writer is holding it, or a process "
-                    f"holding it is wedged. Refusing to write unlocked: a "
-                    f"concurrent read-modify-write silently drops the other "
-                    f"writer's rows."
+                    f"{timeout:g}s. Locking on its filesystem also failed with "
+                    f"{_errno_name(unexpected)}, so the wait may not be for "
+                    f"a writer at all. Refusing to write unlocked: a concurrent "
+                    f"read-modify-write silently drops the other writer's rows."
                 ) from None
-            time.sleep(_POLL_S)
+            raise IndexLockTimeout(
+                f"could not acquire the index lock for {path} within "
+                f"{timeout:g}s. Another writer is holding it, or a process "
+                f"holding it is wedged. Refusing to write unlocked: a "
+                f"concurrent read-modify-write silently drops the other "
+                f"writer's rows."
+            ) from None
+        time.sleep(_POLL_S)
 
 
 def probe_lock_support(directory: Path) -> None:
@@ -565,20 +676,10 @@ def probe_lock_support(directory: Path) -> None:
     probe = directory / f".mosaic-lock-probe{LOCK_SUFFIX}"
     fd = os.open(probe, os.O_RDWR | os.O_CREAT, 0o666)
     try:
-        try:
-            try_lock_exclusive(fd)
-        except OSError as exc:
-            if lock_refusal_is_unsupported(exc):
-                raise IndexLockUnsupported(
-                    f"the filesystem holding {directory} does not support "
-                    f"locking ({errno.errorcode.get(exc.errno or 0, exc.errno)}). "
-                    f"mosaic refuses to write an index unlocked: concurrent "
-                    f"writers silently drop each other's rows."
-                ) from None
-            # Anything else means the probe met a real holder, which can only
-            # happen if two probes race -- and proves locking works.
-            return
-        _release(fd)
+        # A contended probe met a real holder, which can only happen if two
+        # probes race, and proves locking works.
+        if attempt_lock(probe, lambda: try_lock_exclusive(fd)) == "granted":
+            _release(fd)
     finally:
         os.close(fd)
         probe.unlink(missing_ok=True)

@@ -12,7 +12,9 @@ writing unlocked, which is the lost update the whole module exists to prevent.
 from __future__ import annotations
 
 import errno
+import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -20,9 +22,11 @@ from mosaic.core.pipeline import index_lock as lock_module
 from mosaic.core.pipeline.index_lock import (
     IndexLockTimeout,
     IndexLockUnsupported,
+    attempt_lock,
     index_lock,
     probe_lock_support,
 )
+from tests.helpers import nfs_mountinfo_line
 
 
 def _refusing(code: int):
@@ -71,15 +75,163 @@ def test_contention_is_still_contention(
             pass
 
 
-def test_an_unfamiliar_errno_keeps_waiting_rather_than_guessing(
+# Attempts 0.1 s apart over the 1 s bound, with room for a slow start.
+_RETRIES_WITHIN_THE_BOUND = 25
+
+
+def _report_nfs_mount(monkeypatch: pytest.MonkeyPatch, directory: Path) -> None:
+    """Make mountinfo say that *directory* is an NFS mount of its own."""
+    mountinfo = nfs_mountinfo_line(directory.resolve())
+    monkeypatch.setattr(lock_module, "_read_mountinfo", lambda: mountinfo)
+
+
+def test_an_unexpected_errno_that_persists_is_an_unsupported_mount(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The conservative direction. Guessing "unsupported" from an error nobody
-    classified, and then proceeding, is how this check would cause the very
-    corruption it was added to detect."""
-    monkeypatch.setattr(lock_module, "try_lock_exclusive", _refusing(errno.EIO))
+    """EIO on every attempt for a second fails then, naming the mount and the errno.
 
-    with pytest.raises(IndexLockTimeout):
+    Guessing "unsupported" from one unfamiliar error would refuse a mount that
+    recovers, and waiting out the timeout would blame a writer that does not exist.
+    """
+    attempts: list[int] = []
+
+    def refuse(fd: int) -> None:
+        attempts.append(fd)
+        if len(attempts) > _RETRIES_WITHIN_THE_BOUND:
+            raise AssertionError("the lock was still being retried past its bound")
+        raise OSError(errno.EIO, "refused")
+
+    monkeypatch.setattr(lock_module, "try_lock_exclusive", refuse)
+    _report_nfs_mount(monkeypatch, tmp_path)
+
+    started = time.monotonic()
+    with pytest.raises(IndexLockUnsupported) as refused:
+        with index_lock(tmp_path / "index.csv", timeout=30.0):
+            pass
+
+    assert time.monotonic() - started < 2.0
+    message = str(refused.value)
+    assert str(tmp_path.resolve()) in message
+    assert "nfs4" in message
+    assert "EIO" in message
+    assert "cannot be serialized" in message
+
+
+def test_the_refusal_of_slow_failing_attempts_reports_the_measured_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A lock call on a hard NFS mount can block a minute before it fails with EIO.
+
+    The message gives the time the attempts took from before the first one, not the
+    1 s after which the failure is read as persistent.
+    """
+    now = 1000.0
+
+    def advance(seconds: float) -> None:
+        nonlocal now
+        now += seconds
+
+    def slow_failure() -> None:
+        advance(31.0)
+        raise OSError(errno.EIO, "refused")
+
+    monkeypatch.setattr(
+        lock_module,
+        "time",
+        SimpleNamespace(monotonic=lambda: now, sleep=advance),
+    )
+
+    with pytest.raises(IndexLockUnsupported) as refused:
+        attempt_lock(tmp_path / "index.csv.lock", slow_failure)
+
+    message = str(refused.value)
+    assert "failed every lock attempt with EIO" in message
+    assert "the attempts took 62 s" in message
+    assert "for 1 s" not in message
+
+
+def test_unexpected_failures_are_retried_for_a_second_from_the_first_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Attempts 0.2 s long and 0.1 s apart fail at 0.2, 0.5, 0.8, 1.1 and 1.4 s.
+
+    The fifth is the first to find 1 s gone since the first failure.
+    """
+    now = 0.0
+    attempts = 0
+
+    def advance(seconds: float) -> None:
+        nonlocal now
+        now += seconds
+
+    def failing() -> None:
+        nonlocal attempts
+        attempts += 1
+        if attempts > 20:
+            raise AssertionError("the lock was still being retried past its bound")
+        advance(0.2)
+        raise OSError(errno.EIO, "refused")
+
+    monkeypatch.setattr(
+        lock_module,
+        "time",
+        SimpleNamespace(monotonic=lambda: now, sleep=advance),
+    )
+
+    with pytest.raises(IndexLockUnsupported, match="the attempts took 1 s"):
+        attempt_lock(tmp_path / "index.csv.lock", failing)
+
+    assert attempts == 5
+
+
+def test_an_unexpected_errno_that_clears_within_the_bound_acquires(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    attempts: list[int] = []
+
+    def refuse_once(fd: int) -> None:
+        attempts.append(fd)
+        if len(attempts) == 1:
+            raise OSError(errno.EIO, "refused")
+
+    monkeypatch.setattr(lock_module, "try_lock_exclusive", refuse_once)
+
+    with index_lock(tmp_path / "index.csv", timeout=30.0):
+        pass
+
+    assert len(attempts) == 2
+
+
+def test_an_unexpected_errno_that_clears_into_contention_waits_for_the_holder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """EIO and EAGAIN alternate: neither is persistent, so the timeout ends it.
+
+    The timeout names the errno that was not contention and no competing writer.
+    """
+    attempts: list[int] = []
+
+    def alternate(fd: int) -> None:
+        attempts.append(fd)
+        raise OSError(errno.EIO if len(attempts) % 2 else errno.EAGAIN, "refused")
+
+    monkeypatch.setattr(lock_module, "try_lock_exclusive", alternate)
+
+    with pytest.raises(IndexLockTimeout) as refused:
+        with index_lock(tmp_path / "index.csv", timeout=0.5):
+            pass
+
+    message = str(refused.value)
+    assert "EIO" in message
+    assert "Another writer" not in message
+
+
+def test_a_timeout_after_contention_alone_names_a_competing_writer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(lock_module, "try_lock_exclusive", _refusing(errno.EAGAIN))
+
+    with pytest.raises(IndexLockTimeout, match="Another writer"):
         with index_lock(tmp_path / "index.csv", timeout=0.05):
             pass
 

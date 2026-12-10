@@ -13,7 +13,16 @@ from pathlib import Path
 
 from tests.helpers.processes import CHILD_TIMEOUT_SECONDS
 
-__all__ = ["index_locked_out"]
+__all__ = ["index_locked_out", "nfs_mountinfo_line"]
+
+
+def nfs_mountinfo_line(mount_point: Path | str) -> str:
+    """One ``/proc/self/mountinfo`` line for a hard NFS version 4 mount at *mount_point*."""
+    return (
+        f"700 22 0:70 / {mount_point} rw,relatime shared:400 - nfs4 "
+        f"server:/export rw,vers=4.2,hard"
+    )
+
 
 _LOCK_PROBE = """
 import sys
