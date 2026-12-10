@@ -54,14 +54,17 @@ from mosaic.tracking.common.bridge import (
     BridgeCounts,
     publish_or_record,
     publish_tracks_table,
+    record_entry_failure,
     reusable_tracks_table,
     tracks_table_path,
 )
 from mosaic.tracking.common.driver import EntryJob, run_tracker
 from mosaic.tracking.common.entry import (
+    NothingToRepublishError,
     clear_outputs,
+    entry_output,
     record_phase,
-    reusable_output,
+    refuse_contradicted_republish,
 )
 from mosaic.tracking.common.index import (
     TrackerRunRowBase,
@@ -268,6 +271,7 @@ def run_litpose(
     scope: "ResolvedScope | None" = None,
     *,
     overwrite: bool = False,
+    republish: bool = False,
     litpose_conda_env: str | None = None,
     litpose_bin: Path | str | None = None,
     # Job Contract
@@ -291,6 +295,14 @@ def run_litpose(
     ``progress_callback`` / ``cancel_token``) open the run's context, and *ctx*
     runs inside one that is already open instead.
 
+    *republish* runs no Lightning Pose at all. It rebuilds each entry's tracks
+    table from the predictions CSV that an earlier run under the same *params*
+    left in its working directory, which is how a converter fix reaches data
+    already tracked. It needs no Lightning Pose environment and no video, and an
+    entry with no finished prediction to publish from is recorded as failed,
+    never predicted. The tracks variant is unchanged, so the table is replaced in
+    place, and no row is written.
+
     ``litpose_conda_env`` and ``litpose_bin`` are the top two rungs of the
     location ladder, for a caller holding more than one Lightning Pose
     environment; below them the entry point is found through
@@ -300,7 +312,18 @@ def run_litpose(
     else on the host that runs it.
 
     Returns the content-addressed ``run_id``.
+
+    Raises:
+        ValueError: If *republish* is combined with *overwrite*, which deletes
+            the CSV a republish reads, or with ``convert_to_tracks=False``, which
+            asks for no table.
     """
+    refuse_contradicted_republish(
+        "Lightning Pose",
+        republish=republish,
+        overwrite=overwrite,
+        convert_to_tracks=params.convert_to_tracks,
+    )
     # Resolve the model *before* the settings that name it, because what the
     # settings carry is the weights' identity, not the path that pointed at them.
     # An unresolvable reference aborts here, before any run root or tracks variant
@@ -337,6 +360,7 @@ def run_litpose(
             "model_type": resolved_model.model_type,
             **observed_model_source(resolved_model),
         },
+        republish=republish,
     )
     if not (work_items.items or work_items.failures):
         print("[run_litpose] No media entries match the given scope.", file=sys.stderr)
@@ -356,13 +380,26 @@ def run_litpose(
         # Its single output cannot distinguish a complete CSV from a partial one
         # a killed predict left behind, so a run is reusable only on the strength
         # of a marker its own predict wrote.
-        reusable = reusable_output(
-            job.ds,
-            work_dir,
-            "track",
-            params_hash=minted.params_hash,
-            item=item,
-        )
+        #
+        # A republish asks for the same marker and CSV and refuses without them,
+        # so the miss below -- which clears the CSV and predicts -- is never
+        # reached by one.
+        try:
+            reusable = entry_output(
+                job.ds,
+                work_dir,
+                "track",
+                params_hash=minted.params_hash,
+                item=item,
+                run_id=minted.run_id,
+                tool="Lightning Pose",
+                republish=republish,
+            )
+        except NothingToRepublishError as refusal:
+            record_entry_failure(
+                job.ctx, item.key, refusal, kind=LITPOSE_KIND, republish=True
+            )
+            return None
         if reusable is None:
             clear_phase_marker(work_dir, "track")
             clear_outputs(work_dir, LITPOSE_KIND, "track")
@@ -410,6 +447,35 @@ def run_litpose(
             track_marker, csv_out = reusable
             recomputed = False
 
+        def bridge() -> BridgeCounts | None:
+            """Publish the entry's table, over the one that stands when a rebuild is due."""
+            return bridge_csv_to_tracks(
+                job.ds,
+                item.group,
+                item.sequence,
+                csv_out,
+                tracks_variant=minted.tracks_variant,
+                producer_run_id=minted.run_id,
+                consumed_media=item.consumed_media,
+                model_files=list(resolved_model.significant_files),
+                measured_fps=item.measured_fps,
+                fallback_fps=job.ds.meta_float("fps_default"),
+                # A recomputed entry must replace its parquet: the bridge
+                # otherwise declines to overwrite, and the table would keep the
+                # results of the run just invalidated. A republish exists to
+                # replace it.
+                overwrite=job.overwrite or recomputed or republish,
+                axis=item.entry_axis(windowed=bool(params.frame_window)),
+                recorded_first_frame=job.recorded_first_frame,
+            )
+
+        if republish:
+            # The prediction that the row records stands, and so does its row.
+            _ = publish_or_record(
+                job.ctx, item.key, bridge, kind=LITPOSE_KIND, republish=True
+            )
+            return None
+
         row = LitposeIndexRow(
             run_id=minted.run_id,
             group=item.group,
@@ -440,29 +506,7 @@ def run_litpose(
 
         if not params.convert_to_tracks:
             return row
-        # A recomputed entry must replace its parquet: the bridge otherwise
-        # declines to overwrite, and the table would keep the results of the run
-        # just invalidated.
-        bridged = publish_or_record(
-            job.ctx,
-            item.key,
-            lambda: bridge_csv_to_tracks(
-                job.ds,
-                item.group,
-                item.sequence,
-                csv_out,
-                tracks_variant=minted.tracks_variant,
-                producer_run_id=minted.run_id,
-                consumed_media=item.consumed_media,
-                model_files=list(resolved_model.significant_files),
-                measured_fps=item.measured_fps,
-                fallback_fps=job.ds.meta_float("fps_default"),
-                overwrite=job.overwrite or recomputed,
-                axis=item.entry_axis(windowed=bool(params.frame_window)),
-                recorded_first_frame=job.recorded_first_frame,
-            ),
-            kind=LITPOSE_KIND,
-        )
+        bridged = publish_or_record(job.ctx, item.key, bridge, kind=LITPOSE_KIND)
         return row if bridged is None else dataclasses.replace(row, n_ids=bridged.n_ids)
 
     return run_tracker(
@@ -474,6 +518,7 @@ def run_litpose(
         index=litpose_index(litpose_index_path(ds)),
         run_entry=predict_one,
         overwrite=overwrite,
+        republish=republish,
         execution_id=execution_id,
         owner=owner,
         track=track,

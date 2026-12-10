@@ -2123,8 +2123,9 @@ def backfill_media_frames(ds: Dataset, *, dry_run: bool = False) -> CellBackfill
     cells an earlier pass filled against the rule. A run records the number as it
     publishes, and the bridge serves an existing parquet before it converts
     anything, so a table already on disk gains the cell here or not at all,
-    unless TRex publishes it again through a republish. The comparison needs the
-    frames the tool read as well, which :func:`backfill_frames_read` fills.
+    unless its tracker publishes it again through a republish. The comparison
+    needs the frames the tool read as well, which :func:`backfill_frames_read`
+    fills.
 
     **Its own pass, not an extension of :func:`backfill_frame_extents`.** The two
     read different sources of truth: that one opens a column of each parquet,

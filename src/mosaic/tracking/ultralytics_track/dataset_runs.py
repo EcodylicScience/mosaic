@@ -23,8 +23,9 @@ per entry and after the scope, so such a run spawns nothing else.
 from __future__ import annotations
 
 import dataclasses
+import functools
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -49,13 +50,18 @@ from mosaic.tracking.common.bridge import (
     BridgeCounts,
     publish_or_record,
     publish_tracks_table,
+    readable_tracks_table,
+    record_entry_failure,
     reusable_tracks_table,
     tracks_table_path,
 )
 from mosaic.tracking.common.driver import EntryJob, run_tracker
 from mosaic.tracking.common.entry import (
+    NothingToRepublishError,
     clear_outputs,
     record_phase,
+    refuse_contradicted_republish,
+    republishable_output,
     reusable_output,
 )
 from mosaic.tracking.common.index import (
@@ -74,6 +80,7 @@ from mosaic.tracking.common.ultralytics_env import (
     request_sources,
 )
 from mosaic.tracking.external.runner.ultralytics_protocol import (
+    ProbeResponse,
     TrackRequest,
     TrackResponse,
 )
@@ -309,6 +316,68 @@ def _context_token(ctx: JobContext | None) -> CancelToken | None:
     return ctx.cancel_token if ctx is not None else None
 
 
+def _probe_environment(
+    model_path: Path,
+    params: UltralyticsParams,
+    *,
+    cancel: CancelToken | None,
+    conda_env: str | None,
+    bin_path: Path | str | None,
+) -> ProbeResponse:
+    """Probe the Ultralytics environment for *model_path*, and refuse what cannot run.
+
+    A cancel raised while the weights load is answered by killing the probe, the
+    same way it is answered during tracking. The translation is local because
+    this call happens before ``run_tracker`` opens, so a caller outside an op is
+    told ``Cancelled`` whether the cancel comes during the probe or during
+    tracking.
+
+    Raises:
+        Cancelled: The run was cancelled while the weights loaded.
+        UnsupportedTaskError: The weights are a model of another task than the
+            run declares. The declared task is part of the run identifier, so it
+            has to match what the weights are.
+    """
+    try:
+        probe = probe_ultralytics(
+            model_path,
+            tracker=params.tracker,
+            idle_timeout=params.idle_timeout,
+            max_runtime=params.max_runtime,
+            conda_env=conda_env,
+            bin_path=bin_path,
+            cancel_check=cancel_check(cancel),
+        )
+    except ProcessCancelled as exc:
+        raise Cancelled() from exc
+    require_ultralytics(probe, params.tracker, str(model_path))
+    weights_task = require_supported_task(probe.model_task)
+    if weights_task != params.task:
+        raise UnsupportedTaskError(
+            f"{model_path} is a {weights_task!r} model but the run "
+            f"declares task={params.task!r}. The declared task is part of the run "
+            "identifier, so it has to match what the weights actually are."
+        )
+    return probe
+
+
+@dataclass(frozen=True, slots=True)
+class _TrackingTool:
+    """What a run that tracks takes from its probe, fixed for the run.
+
+    ``tracker_yaml`` is written once beside ``run_params.json``: the configuration
+    is run-wide, and Ultralytics reads it exactly once, on the first tracking
+    call. ``columns`` is the raw-parquet column contract, which mosaic owns --
+    the converter that reads the table is mosaic's -- so the runner is told the
+    columns rather than deriving them. It is one list for the run, because the
+    keypoint count belongs to the model.
+    """
+
+    n_keypoints: int
+    tracker_yaml: Path
+    columns: Sequence[str]
+
+
 # --- the run ---------------------------------------------------------------
 
 
@@ -318,6 +387,7 @@ def run_ultralytics(
     scope: "ResolvedScope | None" = None,
     *,
     overwrite: bool = False,
+    republish: bool = False,
     ultralytics_conda_env: str | None = None,
     ultralytics_bin: Path | str | None = None,
     # Job Contract
@@ -342,6 +412,16 @@ def run_ultralytics(
     ``owner`` / ``track`` / ``progress_callback`` / ``cancel_token``) open the
     run's context, and *ctx* runs inside one that is already open instead.
 
+    *republish* starts no tracking at all. It rebuilds each entry's tracks table
+    from the predictions that an earlier run under the same *params* left in its
+    working directory, which is how a converter fix reaches data already tracked.
+    It needs no Ultralytics environment and no video: the environment is not
+    probed, the weights are not loaded, and the variant keeps the
+    ``ultralytics_version`` it recorded when it was tracked. An entry with no
+    finished tracking to publish from is recorded as failed, never tracked. The
+    tracks variant is unchanged, so the table is replaced in place, and no row is
+    written.
+
     ``idle_timeout`` bounds silence and sizes the in-flight claim on each entry's
     working directory: the runner prints a progress line per decoded batch, so a
     process that has printed nothing for that long is hung and is killed. **It
@@ -356,9 +436,20 @@ def run_ultralytics(
     environment. They name a machine rather than a result, so they reach no
     identifier and the op deliberately does not carry them: a queued job would
     ship a path that means something else on the host that runs it.
+
+    Raises:
+        ValueError: If *republish* is combined with *overwrite*, which deletes
+            the predictions a republish reads, or with ``convert_to_tracks=False``,
+            which asks for no table.
     """
+    refuse_contradicted_republish(
+        "Ultralytics",
+        republish=republish,
+        overwrite=overwrite,
+        convert_to_tracks=params.convert_to_tracks,
+    )
     tracker_config = resolve_tracker_config(params.tracker, params.tracker_overrides)
-    task, tracker = params.task, params.tracker
+    task = params.task
     start_frame, end_frame = params.start_frame, params.end_frame
     frame_step, idle_timeout = params.frame_step, params.idle_timeout
     max_runtime = params.max_runtime
@@ -373,32 +464,16 @@ def run_ultralytics(
     # Once per run, before anything is minted: what the environment holds, what
     # the backend ships, what the weights declare and how many keypoints they
     # carry. Every refusal below is decided from what it reported, rather than
-    # from an import mosaic must not make.
-    # A cancel raised while the weights load is answered by killing the probe,
-    # the same way it is answered during tracking. The translation is local
-    # because this call happens before `run_tracker` opens, so a caller outside
-    # an op is told `Cancelled` whether the cancel comes during the probe or
-    # during tracking.
-    cancel = cancel_token if cancel_token is not None else _context_token(ctx)
-    try:
-        probe = probe_ultralytics(
+    # from an import mosaic must not make. A republish tracks nothing and asks
+    # none of it.
+    probe: ProbeResponse | None = None
+    if not republish:
+        probe = _probe_environment(
             resolved_model.path,
-            tracker=tracker,
-            idle_timeout=idle_timeout,
-            max_runtime=max_runtime,
+            params,
+            cancel=cancel_token if cancel_token is not None else _context_token(ctx),
             conda_env=ultralytics_conda_env,
             bin_path=ultralytics_bin,
-            cancel_check=cancel_check(cancel),
-        )
-    except ProcessCancelled as exc:
-        raise Cancelled() from exc
-    require_ultralytics(probe, tracker, str(resolved_model.path))
-    weights_task = require_supported_task(probe.model_task)
-    if weights_task != task:
-        raise UnsupportedTaskError(
-            f"{resolved_model.path} is a {weights_task!r} model but the run "
-            f"declares task={task!r}. The declared task is part of the run "
-            "identifier, so it has to match what the weights actually are."
         )
 
     settings = ultralytics_settings(
@@ -419,10 +494,16 @@ def run_ultralytics(
             "task": task,
             "tracker": params.tracker,
             # Which Ultralytics ran is a property of the machine, so it is
-            # recorded beside the variant as provenance and enters no digest.
-            "ultralytics_version": probe.ultralytics_version,
+            # recorded beside the variant as provenance and enters no digest. A
+            # republish saw none, and the variant keeps the release it recorded.
+            **(
+                {"ultralytics_version": probe.ultralytics_version}
+                if probe is not None
+                else {}
+            ),
             **observed_model_source(resolved_model),
         },
+        republish=republish,
     )
     if not (work_items.items or work_items.failures):
         print(
@@ -431,18 +512,72 @@ def run_ultralytics(
         )
         return minted.run_id
 
-    # Written once per run beside run_params.json: the configuration is run-wide,
-    # and Ultralytics reads it exactly once, on the first tracking call.
-    tracker_yaml = write_tracker_yaml(
-        minted.run_root / TRACKER_CONFIG_NAME,
-        effective_tracker_table(probe.installed_tracker_table, tracker_config),
+    # Only a run that probed tracks, and only that run needs what the probe gave.
+    tool = (
+        None
+        if probe is None
+        else _TrackingTool(
+            n_keypoints=probe.n_keypoints,
+            tracker_yaml=write_tracker_yaml(
+                minted.run_root / TRACKER_CONFIG_NAME,
+                effective_tracker_table(probe.installed_tracker_table, tracker_config),
+            ),
+            columns=list(raw_columns(probe.n_keypoints)),
+        )
     )
-    # Mosaic owns the raw-parquet column contract -- the converter that reads the
-    # table is mosaic's -- so the runner is told the columns rather than deriving
-    # them. One list for the run: the keypoint count belongs to the model.
-    columns = list(raw_columns(probe.n_keypoints))
 
-    def track_one(job: EntryJob) -> UltralyticsIndexRow | None:
+    def bridge_entry(
+        job: EntryJob, out_path: Path, frames_read: int | None, *, rebuild: bool
+    ) -> BridgeCounts | None:
+        """Publish *job*'s table from *out_path*, over the one that stands when *rebuild*."""
+        return bridge_predictions_to_tracks(
+            job.ds,
+            job.item.group,
+            job.item.sequence,
+            out_path,
+            tracks_variant=minted.tracks_variant,
+            producer_run_id=minted.run_id,
+            consumed_media=job.item.consumed_media,
+            model_files=list(resolved_model.significant_files),
+            measured_fps=job.item.measured_fps,
+            fallback_fps=job.ds.meta_float("fps_default"),
+            overwrite=rebuild,
+            axis=job.item.entry_axis(windowed=bool(params.frame_window)),
+            frames_read=frames_read,
+            recorded_first_frame=job.recorded_first_frame,
+        )
+
+    def republish_one(job: EntryJob) -> UltralyticsIndexRow | None:
+        """One entry: its table again from the predictions its tracking left."""
+        item, work_dir = job.item, job.work_dir
+        try:
+            _, out_path = republishable_output(
+                job.ds,
+                work_dir,
+                "track",
+                params_hash=minted.params_hash,
+                item=item,
+                run_id=minted.run_id,
+                tool="Ultralytics",
+            )
+        except NothingToRepublishError as refusal:
+            record_entry_failure(
+                job.ctx, item.key, refusal, kind=ULTRALYTICS_KIND, republish=True
+            )
+            return None
+        # Only the runner knows how many frames it read, and its response is
+        # beside the predictions, as it is for a reuse.
+        frames_read = _frames_read_of_table(job.ds, out_path, work_dir)
+        _ = publish_or_record(
+            job.ctx,
+            item.key,
+            lambda: bridge_entry(job, out_path, frames_read, rebuild=True),
+            kind=ULTRALYTICS_KIND,
+            republish=True,
+        )
+        return None
+
+    def track_one(job: EntryJob, tool: _TrackingTool) -> UltralyticsIndexRow | None:
         item, work_dir, seq_ctx = job.item, job.work_dir, job.ctx
         predictions_path = work_dir / f"{item.key}{PREDICTIONS_SUFFIX}"
 
@@ -481,13 +616,13 @@ def run_ultralytics(
                         [source.facts for source in sources],
                     ),
                     output_parquet=str(predictions_path),
-                    tracker_yaml=str(tracker_yaml),
+                    tracker_yaml=str(tool.tracker_yaml),
                     # Ultralytics computes its own run directory eagerly even
                     # with nothing saved, so it is pinned at the run root rather
                     # than left to walk the shared `runs/` tree.
                     project_dir=str(minted.run_root),
-                    columns=columns,
-                    n_keypoints=probe.n_keypoints,
+                    columns=list(tool.columns),
+                    n_keypoints=tool.n_keypoints,
                     task=task,
                     conf=params.conf,
                     iou=params.iou,
@@ -584,26 +719,17 @@ def run_ultralytics(
         bridged = publish_or_record(
             job.ctx,
             item.key,
-            lambda: bridge_predictions_to_tracks(
-                job.ds,
-                item.group,
-                item.sequence,
-                out_path,
-                tracks_variant=minted.tracks_variant,
-                producer_run_id=minted.run_id,
-                consumed_media=item.consumed_media,
-                model_files=list(resolved_model.significant_files),
-                measured_fps=item.measured_fps,
-                fallback_fps=job.ds.meta_float("fps_default"),
-                overwrite=job.overwrite or recomputed,
-                axis=item.entry_axis(windowed=bool(params.frame_window)),
-                frames_read=frames_read,
-                recorded_first_frame=job.recorded_first_frame,
+            lambda: bridge_entry(
+                job, out_path, frames_read, rebuild=job.overwrite or recomputed
             ),
             kind=ULTRALYTICS_KIND,
         )
         return row if bridged is None else dataclasses.replace(row, n_ids=bridged.n_ids)
 
+    # No probe, no tool: that is a republish, which runs the entry that rebuilds.
+    run_entry: Callable[[EntryJob], UltralyticsIndexRow | None] = (
+        republish_one if tool is None else functools.partial(track_one, tool=tool)
+    )
     return run_tracker(
         ds,
         kind=ULTRALYTICS_KIND,
@@ -611,8 +737,9 @@ def run_ultralytics(
         minted=minted,
         work_items=work_items,
         index=ultralytics_index(ultralytics_index_path(ds)),
-        run_entry=track_one,
+        run_entry=run_entry,
         overwrite=overwrite,
+        republish=republish,
         execution_id=execution_id,
         owner=owner,
         track=track,

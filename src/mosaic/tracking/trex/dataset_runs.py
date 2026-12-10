@@ -80,9 +80,12 @@ from mosaic.tracking.common.bridge import (
 from mosaic.tracking.common.driver import EntryJob, run_tracker
 from mosaic.tracking.common.entry import (
     AdoptEvidence,
+    NothingToRepublishError,
     adopt_completed_directory,
     clear_outputs,
     record_phase,
+    refuse_contradicted_republish,
+    republishable_output,
     reusable_marker,
     reusable_output,
 )
@@ -469,16 +472,6 @@ def _individual_exports(work_dir: Path) -> list[Path]:
     return [f for f in sorted(data_dir.glob("*.npz")) if is_per_individual_export(f)]
 
 
-class NothingToRepublishError(RuntimeError):
-    """A republish found no finished TRex output to publish from.
-
-    Refused rather than falling back to tracking. A republish exists to rebuild
-    a tracks table from what TRex already wrote, in seconds; running TRex
-    instead would cost hours the caller did not ask for, and clearing a stale
-    phase first would delete the very export the republish was meant to read.
-    """
-
-
 def _republish_entry(
     job: EntryJob,
     *,
@@ -493,25 +486,19 @@ def _republish_entry(
     the ``.pv``.
 
     Raises:
-        NothingToRepublishError: If the entry holds no matching track marker,
-            or no per-individual export.
+        NothingToRepublishError: If the entry holds no matching track marker or
+            recorded output, or no per-individual export.
     """
     item, work_dir, run_id = job.item, job.work_dir, job.minted.run_id
-    marker = reusable_marker(
+    _ = republishable_output(
         job.ds,
         work_dir,
         "track",
         params_hash=track_hash,
         item=item,
+        run_id=run_id,
+        tool="TRex",
     )
-    if marker is None:
-        msg = (
-            f"{item.key} holds no finished TRex tracking under {run_id} for its "
-            "current media. Either its working directory was swept, or the "
-            "settings or media differ from the run being republished; a "
-            "republish runs no tracking, so it has nothing to publish."
-        )
-        raise NothingToRepublishError(msg)
     npz_paths = _individual_exports(work_dir)
     if not npz_paths:
         msg = (
@@ -823,18 +810,12 @@ def run_trex(
             the export a republish reads, or with ``convert_to_tracks=False``,
             which asks for no table.
     """
-    if republish and overwrite:
-        msg = (
-            "republish and overwrite cannot be combined: overwrite deletes each "
-            "entry's TRex output, which is what a republish publishes from."
-        )
-        raise ValueError(msg)
-    if republish and not params.convert_to_tracks:
-        msg = (
-            "republish rebuilds tracks tables, and convert_to_tracks=False asks "
-            "for none."
-        )
-        raise ValueError(msg)
+    refuse_contradicted_republish(
+        "TRex",
+        republish=republish,
+        overwrite=overwrite,
+        convert_to_tracks=params.convert_to_tracks,
+    )
 
     # Resolve the detection model *before* the settings that name it, because
     # what the settings must carry is the model's identity and not the string
@@ -899,6 +880,7 @@ def run_trex(
         # Both models, and a linked dataset that served either. A run without
         # a model records that it used none.
         observed=observed_model_source(resolved_model, resolved_vi),
+        republish=republish,
     )
 
     # TREx alone gates two phases on different parameter subsets, so it projects
@@ -962,6 +944,7 @@ def run_trex(
                     job, track_hash=phase_hashes["track"], axis=axis
                 ),
                 kind=TREX_KIND,
+                republish=True,
             )
             return None
 
@@ -1222,12 +1205,13 @@ def run_trex(
     return run_tracker(
         ds,
         kind=TREX_KIND,
-        target="trex-republish" if republish else "trex-track",
+        target="trex-track",
         minted=minted,
         work_items=work_items,
         index=trex_index(trex_index_path(ds)),
         run_entry=convert_and_track,
         overwrite=overwrite,
+        republish=republish,
         execution_id=execution_id,
         owner=owner,
         track=track,

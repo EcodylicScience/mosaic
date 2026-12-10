@@ -1714,10 +1714,10 @@ def test_backfill_media_frames_fills_only_the_rows_that_lack_one(
 ) -> None:
     """The migration for a session tracked before the column existed.
 
-    It is the only route for such a table: a published parquet cannot be
-    re-bridged without re-tracking, because the bridge serves an existing table
-    before it converts anything. The row's variant records that its run read the
-    whole entry, and the tracking ops are registered to read that record.
+    It is the route for a table whose tracker output is gone, which no republish
+    can rebuild: the bridge serves an existing table before it converts
+    anything. The row's variant records that its run read the whole entry, and
+    the tracking ops are registered to read that record.
     """
     from mosaic.core.pipeline.tracks_identity import write_tracks_variant
     from mosaic.tracking import register_ops

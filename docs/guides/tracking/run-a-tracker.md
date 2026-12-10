@@ -301,6 +301,41 @@ spatial column in video pixels and `X`/`Y` at the body center.
 That normalization is the point of the standard, and the rules behind it are in
 [What a tracker reports, and in what units](../../concepts/tracks.md).
 
+## Rebuilding tables without re-tracking
+
+When a mosaic update changes how a tracker's output is converted, `--republish`
+rebuilds each entry's tracks table from the output that a finished run left in
+the entry's working directory, without running the tracker. It works for every
+tracker:
+
+```bash
+mosaic track sleap -m dataset.yaml --republish --set peak_threshold=0.3
+```
+
+The settings name the run, so pass exactly the `--set` values it ran with, and
+keep the model files where the run read them, since their digest is part of the
+name. Any other value names a run that does not exist, and every entry is
+refused. An entry is also refused when `mosaic sweep-tracking` has reclaimed
+its working directory or its recorded output is gone. The entry is recorded as
+failed and the tracker is not run in its place. To track it again, run the
+command again without `--republish`: it tracks the swept entry and reuses the
+entries that finished. `--overwrite` clears every entry's output and tracks all
+of them again. A republish replaces each table in place and writes no tracker
+row, and the run's closing line counts the tables it published. It cannot be
+combined with `--overwrite` or `--no-convert-to-tracks`.
+
+What each tracker reads:
+
+| Tracker | Output it republishes from | Needs the tool's environment |
+|---|---|---|
+| `trex` | the per-individual exports under `data/` | no |
+| `sleap` | `<entry>.analysis.h5`, made again from the `.slp` when it is missing | yes, to probe it and to export |
+| `litpose` | `<entry>.predictions.csv` | no |
+| `ultralytics` | `<entry>.predictions.parquet` | no |
+
+A republish moves no run id, so a feature already computed from a table is served
+from its cache until it is run again with `--overwrite`.
+
 ## Notes on TRex parameters and output
 
 ??? note "TRex: an unset parameter means TRex's own default"
@@ -359,21 +394,6 @@ That normalization is the point of the standard, and the rules behind it are in
 
     Pose keypoints need no entry — TRex appends every keypoint the model reports that
     you did not name yourself, so an override cannot lose them.
-
-??? note "TRex: rebuilding tables without re-tracking"
-
-    When a mosaic update changes how TRex output is converted, `--republish`
-    rebuilds each entry's table from what a finished run left behind, without
-    running TRex:
-
-    ```bash
-    mosaic track trex -m dataset.yaml --republish --set cm_per_pixel=0.05
-    ```
-
-    The settings name the run, so pass exactly the `--set` values it ran with; any
-    other value names a run that does not exist, and every entry is refused. An
-    entry whose working directory `mosaic sweep-tracking` has reclaimed cannot be
-    republished, only tracked again.
 
 ## Worked examples
 

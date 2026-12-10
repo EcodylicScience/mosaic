@@ -52,6 +52,7 @@ from mosaic.core.pipeline.tracks_index import (
 )
 from mosaic.core.pipeline.tracking_roots import tracking_root
 from mosaic.core.schema import ensure_track_schema
+from mosaic.tracking.common.entry import NothingToRepublishError
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
@@ -64,6 +65,7 @@ __all__ = [
     "frame_counts",
     "publish_or_record",
     "publish_tracks_table",
+    "record_entry_failure",
     "tracks_table_path",
 ]
 
@@ -327,6 +329,7 @@ def publish_or_record(
     publish: Callable[[], BridgeCounts | None],
     *,
     kind: str,
+    republish: bool = False,
 ) -> BridgeCounts | None:
     """Run one entry's bridge, recording a failure instead of hiding it.
 
@@ -367,12 +370,9 @@ def publish_or_record(
     file, and still a count that cannot show where the frames went.
 
     Raising instead was considered and rejected. It would be permanent: the
-    condition is deterministic, so every re-run and every TRex republish would
-    fail the same entry, and the other trackers cannot re-publish a table without
-    re-tracking at all -- their bridge serves an existing parquet before it
-    converts anything, and ``overwrite`` clears the whole working tree. A defect
-    that spoils registration would then cost the analyses that never depended on
-    registration.
+    condition is deterministic, so every re-run and every republish would fail
+    the same entry. A defect that spoils registration would then cost the
+    analyses that never depended on registration.
 
     **Dropped columns are reported the same way.** A table mapped from a media
     variant into source space publishes without the columns that the mapping
@@ -385,6 +385,8 @@ def publish_or_record(
         key: The entry's ``<group>__<sequence>`` key, named in the event.
         publish: The tracker's own bridge call, deferred so this can wrap it.
         kind: The tracker, for the stderr line that accompanies the record.
+        republish: Whether the call rebuilds a table from kept output, which
+            changes the advice of the stderr line.
 
     Returns:
         Whatever *publish* returned, or ``None`` when it raised.
@@ -392,16 +394,7 @@ def publish_or_record(
     try:
         counts = publish()
     except Exception as exc:  # noqa: BLE001 - recorded on the attempt, not hidden
-        # Inside the except block on purpose: entry_failed captures
-        # traceback.format_exc(), which only has a traceback while one is being
-        # handled. Called before the print for the same reason -- the record is
-        # the point, and the print is the convenience.
-        ctx.entry_failed(key, exc)
-        print(
-            f"[{kind}] publishing {key} failed: {type(exc).__name__}: {exc}; "
-            f"the tracker output is kept, so a re-run will retry the conversion",
-            file=sys.stderr,
-        )
+        record_entry_failure(ctx, key, exc, kind=kind, republish=republish)
         return None
     if counts is not None:
         _report_frame_axis(ctx, key, counts, kind=kind)
@@ -416,6 +409,44 @@ def publish_or_record(
             file=sys.stderr,
         )
     return counts
+
+
+def record_entry_failure(
+    ctx: JobContext,
+    key: str,
+    exc: Exception,
+    *,
+    kind: str,
+    republish: bool = False,
+) -> None:
+    """Record *exc* on the attempt as the loss of entry *key*, and say so on stderr.
+
+    Call it from the ``except`` block that handles *exc*:
+    :meth:`~mosaic.core.pipeline.job.JobContext.entry_failed` captures
+    ``traceback.format_exc()``, which only has a traceback while one is being
+    handled. The record comes before the line for the same reason. The record is
+    the point, and the line is the convenience.
+
+    Args:
+        ctx: The attempt's Job Contract, which owns the run-log.
+        key: The entry's ``<group>__<sequence>`` key.
+        exc: What lost the entry.
+        kind: The tracker, for the line.
+        republish: Whether the entry was being republished. A plain re-run
+            serves the table that stands rather than converting again, so the
+            advice for a republish is to republish again.
+    """
+    ctx.entry_failed(key, exc)
+    if isinstance(exc, NothingToRepublishError):
+        advice = "a re-run without --republish tracks the entry again"
+    elif republish:
+        advice = "the tracker output is kept, so fix the cause and republish again"
+    else:
+        advice = "the tracker output is kept, so a re-run will retry the conversion"
+    print(
+        f"[{kind}] publishing {key} failed: {type(exc).__name__}: {exc}; {advice}",
+        file=sys.stderr,
+    )
 
 
 def _report_frame_axis(

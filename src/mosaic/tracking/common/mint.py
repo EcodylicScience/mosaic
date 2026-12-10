@@ -28,6 +28,7 @@ from mosaic.core.pipeline.op_identity import OP_IDENTITY_SCHEME, op_run_id
 from mosaic.core.pipeline.ops import IdentityDeferred, OpIdentity
 from mosaic.core.pipeline.tracking_roots import tracking_root_default
 from mosaic.core.pipeline.tracks_identity import (
+    read_tracks_variant,
     tracker_variant_payload,
     tracks_run_id,
     write_tracks_variant,
@@ -107,6 +108,7 @@ def mint_tracker_run(
     version: str,
     settings: Mapping[str, object],
     observed: Mapping[str, str] | None = None,
+    republish: bool = False,
 ) -> MintedRun:
     """Name a tracker run from its resolved settings, and record what it is.
 
@@ -124,6 +126,10 @@ def mint_tracker_run(
             model type a config happened to say, for instance: folding it in
             would re-derive every variant when an unrelated tool upgrade changed
             how the value reads.
+        republish: Whether the run republishes tables that an earlier run
+            tracked. Writing a variant replaces what it observed, and a
+            republish saw none of what the tracking saw: the tool's release, for
+            one. So what the variant already records stands over *observed*.
     """
     if not ds.has_root(kind):
         ds.set_root(kind, tracking_root_default(kind))
@@ -135,6 +141,10 @@ def mint_tracker_run(
     write_identity_scheme(run_root, OP_IDENTITY_SCHEME)
 
     tracks_variant = identity.tracks_variant
+    if republish:
+        recorded = read_tracks_variant(ds.get_root("tracks"), tracks_variant)
+        if recorded is not None:
+            observed = {**(observed or {}), **recorded.observed}
     _ = write_tracks_variant(
         ds.get_root("tracks"),
         tracks_variant,

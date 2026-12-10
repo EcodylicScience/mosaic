@@ -55,6 +55,7 @@ from tests.helpers import (
     point_at_a_store,
     register_trained_model,
     scope_over,
+    set_tracks_cell,
     stub_media_dataset,
     ultralytics_probe_response,
     write_media_index,
@@ -608,3 +609,54 @@ def test_the_facts_describe_the_file_the_tool_will_open(
     assert Path(source.path) == export
     assert source.media_facts["width"] == 64
     assert source.media_facts["height"] == 48
+
+
+# --- a republish rebuilds the table and starts no tracking -------------------
+
+
+def test_a_republish_starts_no_tracking_and_keeps_the_observed_version(
+    ds: Dataset,
+    model: Path,
+    ultralytics: FakeUltralytics,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The probe loads the weights and records the version it saw, so it is skipped.
+
+    A rewrite of the variant record replaces what was observed. A republish on a
+    machine whose Ultralytics differs must not claim that release made the table.
+    """
+    from mosaic.core.pipeline.tracks_identity import read_tracks_variant
+
+    run_id = dr.run_ultralytics(ds, _params(model))
+    tracks_root = ds.get_root("tracks")
+    before = read_tracks_variant(tracks_root, run_id)
+    assert before is not None
+    assert before.observed["ultralytics_version"] == "8.4.63"
+    tracked_before = len(ultralytics.tracked)
+
+    def refuse(*_args: object, **_kwargs: object) -> object:
+        raise AssertionError("a republish started tracking")
+
+    monkeypatch.setattr(dr, "probe_ultralytics", refuse)
+    monkeypatch.setattr(dr, "run_ultralytics_tool", refuse)
+
+    assert dr.run_ultralytics(ds, _params(model), republish=True) == run_id
+
+    after = read_tracks_variant(tracks_root, run_id)
+    assert after is not None
+    assert after.observed == before.observed
+    assert len(ultralytics.tracked) == tracked_before
+    assert len(_index(ds)) == 1, "a republish writes no tracker row"
+
+
+def test_a_republish_records_the_frames_the_runner_read(
+    ds: Dataset, model: Path, ultralytics: FakeUltralytics
+) -> None:
+    """The runner's response beside the predictions gives the count, as on a reuse."""
+    _ = dr.run_ultralytics(ds, _params(model))
+    set_tracks_cell(ds, "frames_read", "")
+
+    _ = dr.run_ultralytics(ds, _params(model), republish=True)
+
+    row = read_tracks_index(ds).iloc[0]
+    assert int(row["frames_read"]) == 100

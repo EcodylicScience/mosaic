@@ -107,3 +107,18 @@ class SleapOp(Op[SleapParams]):
         # runner resolves them from MOSAIC_SLEAP_CONDA_ENV / _BIN -- the run_id
         # stays independent of *where* it ran.
         return run_sleap(ds, params, scope, overwrite=overwrite, ctx=ctx)
+
+    def republish(
+        self,
+        ds: Dataset,
+        params: SleapParams,
+        scope: ResolvedScope,
+        ctx: JobContext,
+    ) -> str:
+        """Rebuild each entry's tracks table from SLEAP's existing analysis file.
+
+        No inference runs. *params* must be the settings of the run being
+        republished, since they name the run root its output is read from.
+        See :func:`~mosaic.tracking.sleap.dataset_runs.run_sleap`.
+        """
+        return run_sleap(ds, params, scope, republish=True, ctx=ctx)

@@ -1,9 +1,9 @@
 """``mosaic measure-tracks``: measure the frame axis of tables already published.
 
 The only way to ask an already-published table whether its frame axis is its
-media's. A run records the comparison as it publishes, but a table on disk
-cannot be re-bridged without re-tracking, so a session tracked before anyone
-was recording the second number can only be measured afterwards.
+media's. A run records the comparison as it publishes, and a republish needs the
+tracker's output, so a session tracked before anyone was recording the second
+number, whose output is gone, can only be measured afterwards.
 """
 
 from __future__ import annotations
