@@ -439,7 +439,8 @@ def test_a_failed_download_names_the_cache_directory(
 ) -> None:
     """A cache on a mount that refuses locks raises a message that names it."""
     timm = pytest.importorskip("timm")
-    constants = pytest.importorskip("huggingface_hub.constants")
+    from huggingface_hub import constants
+
     path = trained.export_checkpoint(tmp_path / "net.pth", class_labels=["a", "b"])
 
     def refused(_model_name: str, **_kwargs: object) -> object:

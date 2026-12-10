@@ -195,7 +195,7 @@ def test_the_embedding_network_names_the_cache_directory_when_the_download_fails
 ) -> None:
     """The embedding model builds its backbone through the shared helper."""
     timm = pytest.importorskip("timm")
-    constants = pytest.importorskip("huggingface_hub.constants")
+    from huggingface_hub import constants
     from mosaic.behavior.model_library.identity_embedding import (
         EmbeddingIdentityNetwork,
     )
