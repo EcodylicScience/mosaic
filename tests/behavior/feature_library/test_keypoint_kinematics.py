@@ -503,9 +503,9 @@ def test_a_parameter_no_table_could_satisfy_is_refused_at_construction(
 @pytest.mark.parametrize(
     ("params", "match"),
     [
-        ({"keypoints": [2]}, "outside the table's 2 keypoints"),
-        ({"distances": [(0, 5)]}, "outside the table's 2 keypoints"),
-        ({"normalize_by": (0, 2)}, "outside the table's 2 keypoints"),
+        ({"keypoints": [2]}, "lacks poseX2, poseY2"),
+        ({"distances": [(0, 5)]}, "lacks poseX5, poseY5"),
+        ({"normalize_by": (0, 2)}, "lacks poseX2, poseY2"),
         ({"keypoint_names": ["a", "b", "c"]}, "has 3 names"),
     ],
 )
@@ -771,5 +771,5 @@ def test_a_heading_no_table_could_satisfy_is_refused_at_construction(
 def test_a_heading_past_the_tables_keypoints_is_refused_at_apply() -> None:
     feature = KeypointKinematics(params={"fps": FPS, "heading": (0, 2)})
     table = _table([_walk(30, 2), _walk(30, 2, seed=1)])
-    with pytest.raises(ValueError, match="outside the table's 2 keypoints"):
+    with pytest.raises(ValueError, match="lacks poseX2, poseY2"):
         _ = feature.apply(table)

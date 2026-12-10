@@ -65,7 +65,6 @@ from mosaic.core.keypoint_refs import (
     check_keypoint_refs,
     check_keypoints_distinct,
     keypoint_index,
-    resolve_keypoint_refs,
 )
 from mosaic.core.params import Declared, Params
 from mosaic.core.pipeline.column_contract import (
@@ -143,16 +142,17 @@ _HEADING_DESCRIPTION = (
 )
 
 _KEYPOINT_NAMES_DESCRIPTION = (
-    "A name for each keypoint, in the table's keypoint order, so that origin, "
-    "lateral, heading, keypoints and scale_by may name keypoints rather than "
-    "number them. Its length must equal the table's keypoint count. Output "
-    "columns are numbered by position whether or not names are given."
+    "A name for each keypoint, listed by the number in the keypoint's column "
+    "name, so that origin, lateral, heading, keypoints and scale_by may name "
+    "keypoints rather than number them. Its length is one past the highest "
+    "keypoint number the table carries. Output columns are numbered by the "
+    "keypoint's column number whether or not names are given."
 )
 
 _KEYPOINTS_DESCRIPTION = (
     "Which keypoints to express in the body frame and emit, by index or by name. "
-    "An index is a keypoint's position in the table's keypoint order, and keypoint "
-    "k is emitted as ego_x{k}, ego_y{k} and, over a 3D table, ego_z{k}. Unset, "
+    "An index is the number in the keypoint's column name, and keypoint k is "
+    "emitted as ego_x{k}, ego_y{k} and, over a 3D table, ego_z{k}. Unset, "
     "every keypoint the table carries."
 )
 
@@ -353,7 +353,7 @@ class PoseEgocentric:
     columns carried through, and these measurements as float32:
 
     - ``ego_x{k}``, ``ego_y{k}``, and over a 3D table ``ego_z{k}``, for each
-      emitted keypoint, ``k`` its position in the table's keypoint order:
+      emitted keypoint, ``k`` the number in its column name:
       forward, leftward and upward of the origin, in the table's length unit
       (meters for a world table), or as a fraction of the body size under
       ``scale_by``. This is the posture.
@@ -391,7 +391,7 @@ class PoseEgocentric:
 
     category = "per-frame"
     name = _NAME
-    version = "0.1"
+    version = "0.2"
     parallelizable = True
     scope_dependent = False
     relates: RelatesLevel = "none"
@@ -584,7 +584,9 @@ class PoseEgocentric:
             if three_d:
                 ego.append(np.where(axes.oriented, offset[:, 2], np.nan))
             for axis, values in zip(axis_names, ego, strict=True):
-                measured[f"ego_{axis}{k}"] = values if scale is None else values / scale
+                measured[f"ego_{axis}{plan.keypoints.suffixes[k]}"] = (
+                    values if scale is None else values / scale
+                )
         if self.params.context:
             # arctan2 returns +pi or -pi for a backward heading depending on the
             # sign of a zero; wrapping gives one spelling for one direction.
@@ -731,11 +733,7 @@ class PoseEgocentric:
         n_keypoints = len(keypoints.columns)
 
         def indices(param: str, refs: Sequence[KeypointRef]) -> tuple[int, ...]:
-            return tuple(
-                resolve_keypoint_refs(
-                    refs, p.keypoint_names, n_keypoints, who=f"{self.name} {param}"
-                )
-            )
+            return tuple(keypoints.positions(refs, f"{self.name} {param}"))
 
         kind: FrameKind = "lateral" if p.lateral is not None else "heading"
         pair_refs = p.lateral if p.lateral is not None else p.heading

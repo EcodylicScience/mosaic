@@ -29,7 +29,9 @@ message.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Final
 
 import numpy as np
 import numpy.typing as npt
@@ -38,7 +40,13 @@ from scipy.ndimage import correlate1d
 from scipy.signal import savgol_coeffs
 
 from mosaic.core.pipeline.types import COLUMNS as C
-from mosaic.core.pose_columns import pose_column_pairs, pose_column_triplets
+from mosaic.core.pose_columns import (
+    keypoint_labels,
+    check_keypoint_names_length,
+    pose_column_pairs,
+    pose_column_triplets,
+    resolve_keypoint_suffixes,
+)
 from mosaic.core.timebase import uniform_grid_rate
 
 __all__ = [
@@ -67,10 +75,12 @@ type BoolArray = npt.NDArray[np.bool_]
 type IntArray = npt.NDArray[np.int64]
 
 KEYPOINT_NAMES_DESCRIPTION = (
-    "A name for each keypoint, in the table's keypoint order. Used in the output "
-    "column names, and accepted wherever a parameter refers to a keypoint. Its "
-    "length must equal the table's keypoint count. Unset, keypoint k is labeled "
-    "kp{k} and is referred to by its index."
+    "A name for each keypoint, listed by the number in the keypoint's column "
+    "name: the name at position 3 is the keypoint of poseX3 and poseY3. Used in "
+    "the output column names, and accepted wherever a parameter refers to a "
+    "keypoint. Its length is one past the highest keypoint number the table "
+    "carries, so a table numbered from 1 leaves position 0 a placeholder. Unset, "
+    "keypoint k is labeled kp{k} and is referred to by its index."
 )
 
 FPS_DESCRIPTION = (
@@ -137,22 +147,62 @@ def check_keypoint_names(names: list[str] | None, who: str) -> None:
         )
 
 
+_AXIS_PREFIXES: Final = ("poseX", "poseY", "poseZ")
+
+
 @dataclass(frozen=True)
 class KeypointColumns:
     """A table's keypoints: their coordinate columns and their labels.
+
+    A keypoint is the number in its column name, so a reference to keypoint
+    ``k`` reaches the columns ``poseX{k}``, ``poseY{k}`` and, in 3D,
+    ``poseZ{k}``, whatever its place among the keypoints the table carries. The
+    arrays of a feature index the keypoints by that place, and
+    :meth:`positions` maps a reference to it.
 
     Attributes:
         columns: The coordinate columns of every keypoint the table carries, in
             keypoint order: pairs on a 2D table, triplets on a 3D one.
         labels: Each keypoint's label in an output column name.
+        suffixes: Each keypoint's suffix, the number in its column names for a
+            numbered keypoint.
+        axes: The prefix of each coordinate column, x and y first.
+        names: ``keypoint_names``, which lists the keypoints by number, or
+            ``None`` when the keypoints are unnamed.
     """
 
     columns: tuple[tuple[str, ...], ...]
     labels: tuple[str, ...]
+    suffixes: tuple[str, ...]
+    axes: tuple[str, ...]
+    names: tuple[str, ...] | None
 
     @property
     def three_d(self) -> bool:
         return len(self.columns[0]) == 3
+
+    def positions(self, refs: Sequence[int | str], who: str) -> list[int]:
+        """Resolve keypoint references to their places among the keypoints.
+
+        Args:
+            refs: Keypoint indices, each the number in a column name, or names.
+            who: The feature and its parameter, for the message.
+
+        Returns:
+            The place of each reference in :attr:`columns`, in the order of
+            *refs*.
+
+        Raises:
+            ValueError: As
+                :func:`~mosaic.core.pose_columns.resolve_keypoint_suffixes`
+                raises, for a name no list gives or a keypoint the table lacks.
+        """
+        carried = [f"{axis}{s}" for s in self.suffixes for axis in self.axes]
+        resolved = resolve_keypoint_suffixes(
+            refs, carried, who=who, names=self.names, prefixes=self.axes
+        )
+        place = {suffix: position for position, suffix in enumerate(self.suffixes)}
+        return [place[suffix] for suffix in resolved]
 
 
 def keypoint_columns(
@@ -170,8 +220,8 @@ def keypoint_columns(
 
     Args:
         df: The tracks table.
-        keypoint_names: A name per keypoint, or ``None`` to label keypoint k
-            ``kp{k}``.
+        keypoint_names: A name for each keypoint number, the name at position k
+            for keypoint k, or ``None`` to label keypoint k ``kp{k}``.
         who: The feature name that opens each error message.
         mixed_axes_hint: Appended after a space to the refusal of a Z axis with
             planar keypoints, when non-empty.
@@ -183,8 +233,8 @@ def keypoint_columns(
 
     Raises:
         ValueError: If the table has a Z axis and some planar keypoints, no
-            keypoints at all, or a different number of keypoints than
-            *keypoint_names* has names.
+            keypoints at all, or *keypoint_names* is not one name for each
+            number up to the table's highest.
     """
     names = [str(column) for column in df.columns]
     pairs = pose_column_pairs(names)
@@ -206,19 +256,17 @@ def keypoint_columns(
         raise ValueError(
             f"{message} {no_keypoints_hint}" if no_keypoints_hint else message
         )
-    n_keypoints = len(columns)
-    if keypoint_names is not None and len(keypoint_names) != n_keypoints:
-        raise ValueError(
-            f"{who}: keypoint_names has {len(keypoint_names)} names "
-            f"and the table carries {n_keypoints} keypoints; a name is matched "
-            "to a keypoint by position, so the two must agree."
-        )
-    labels = (
-        tuple(keypoint_names)
-        if keypoint_names is not None
-        else tuple(f"kp{k}" for k in range(n_keypoints))
+    axes = _AXIS_PREFIXES[: len(columns[0])]
+    suffixes = tuple(column[0][len(axes[0]) :] for column in columns)
+    check_keypoint_names_length(suffixes, keypoint_names, who=who)
+    labels = keypoint_labels(suffixes, keypoint_names, who=who)
+    return KeypointColumns(
+        columns=tuple(columns),
+        labels=labels,
+        suffixes=suffixes,
+        axes=axes,
+        names=None if keypoint_names is None else tuple(keypoint_names),
     )
-    return KeypointColumns(columns=tuple(columns), labels=labels)
 
 
 def keypoint_positions(

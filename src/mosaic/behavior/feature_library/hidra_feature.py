@@ -45,6 +45,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from mosaic.core.entry import make_entry_key
 from mosaic.core.individuals import id_arenas, individual_pairs
 from mosaic.core.params import HASH_EXCLUDE, Declared, Params
+from mosaic.core.pose_columns import keypoint_labels
 from mosaic.core.pipeline.column_contract import (
     Column,
     Keypoints,
@@ -252,8 +253,9 @@ NO_CALL: Final = "none"
 """``predicted_label`` of a row on which no chosen head is called."""
 
 _KEYPOINT_MAP_DESCRIPTION = (
-    "Which HiDRA bodypart each keypoint is, keyed by keypoint name (pose.keypoint_names, "
-    "or kp0, kp1, ... when those are unset). HiDRA reads tail_base, ear_right, "
+    "Which HiDRA bodypart each keypoint is, keyed by keypoint name (pose.keypoint_names "
+    "lists them by column number, so the name at 2 is the keypoint poseX2, and kp2 "
+    "names it when those are unset). HiDRA reads tail_base, ear_right, "
     "ear_left, nose, neck, body_center and tail_tip, and treats a bodypart no keypoint "
     "maps to as unobserved. A keypoint left out is not sent. Two keypoints may not map "
     "to one bodypart."
@@ -499,7 +501,7 @@ class HidraFeature:
 
     category = "per-frame"
     name = "hidra"
-    version = "0.4"
+    version = "0.5"
     parallelizable = False
     scope_dependent = False
     relates: RelatesLevel = "arena-aware"
@@ -780,12 +782,19 @@ class HidraFeature:
         p = self.params
         x_cols, y_cols = p.pose.keypoint_columns()
         indices = p.pose.selected_indices()
-        names = p.pose.names(len(x_cols))
+        try:
+            names = keypoint_labels(
+                [str(index) for index in indices],
+                p.pose.keypoint_names,
+                who="[hidra] keypoint_names",
+            )
+        except ValueError as error:
+            raise HidraInputError(str(error)) from error
         unknown = sorted(set(p.keypoint_map) - set(names))
         if unknown:
             message = (
-                f"[hidra] keypoint_map names {unknown}, which are not keypoints of "
-                f"this pose; its keypoints are {names}."
+                f"[hidra] keypoint_map names {unknown}, which are not selected "
+                f"keypoints of this pose; they are {list(names)}."
             )
             raise HidraInputError(message)
         mouse_of = {identity: f"mouse{n + 1}" for n, identity in enumerate(ids)}

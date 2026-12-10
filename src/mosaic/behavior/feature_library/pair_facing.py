@@ -55,6 +55,7 @@ from mosaic.core.pipeline.types import (
     resolve_order_col,
 )
 from mosaic.core.params import Declared, Params
+from mosaic.core.pose_columns import resolve_keypoint_pairs
 
 from .helpers import ensure_columns, with_frame_times
 from .registry import register_feature
@@ -80,13 +81,17 @@ _CM_PER_PIXEL_DESCRIPTION = (
 )
 
 _POSE_HEAD_INDEX_DESCRIPTION = (
-    "The pose keypoint index for the head. The default of 3 assumes the "
-    "TRex bee layout described in the class docstring."
+    "The pose keypoint index for the head, the number in the keypoint's "
+    "column name: 3 is poseX3 and poseY3, and a table without that pair "
+    "refuses. The default of 3 assumes the TRex bee layout described in the "
+    "class docstring."
 )
 
 _POSE_ABDOMEN_INDEX_DESCRIPTION = (
-    "The pose keypoint index for the abdomen tip. The default of 5 "
-    "assumes the TRex bee layout described in the class docstring."
+    "The pose keypoint index for the abdomen tip, the number in the "
+    "keypoint's column name: 5 is poseX5 and poseY5, and a table without "
+    "that pair refuses. The default of 5 assumes the TRex bee layout "
+    "described in the class docstring."
 )
 
 _BODY_AXIS_FROM_DESCRIPTION = (
@@ -221,11 +226,21 @@ class PairFacing:
             )
 
         order_col = resolve_order_col(df)
-        head_x = f"{p.x_prefix}{p.pose_head_index}"
-        head_y = f"{p.y_prefix}{p.pose_head_index}"
-        abd_x = f"{p.x_prefix}{p.pose_abdomen_index}"
-        abd_y = f"{p.y_prefix}{p.pose_abdomen_index}"
-        ensure_columns(df, [C.id_col, head_x, head_y, abd_x, abd_y])
+        ensure_columns(df, [C.id_col])
+        [(head_x, head_y)] = resolve_keypoint_pairs(
+            [p.pose_head_index],
+            df.columns,
+            who=f"{self.name} pose_head_index",
+            x_prefix=p.x_prefix,
+            y_prefix=p.y_prefix,
+        )
+        [(abd_x, abd_y)] = resolve_keypoint_pairs(
+            [p.pose_abdomen_index],
+            df.columns,
+            who=f"{self.name} pose_abdomen_index",
+            x_prefix=p.x_prefix,
+            y_prefix=p.y_prefix,
+        )
 
         all_rows: list[pd.DataFrame] = []
 

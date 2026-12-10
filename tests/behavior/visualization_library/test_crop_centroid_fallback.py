@@ -75,7 +75,7 @@ def _posed_table(n: int = 5, n_keypoints: int = 7) -> pd.DataFrame:
 def test_a_table_without_keypoints_centres_on_the_body_centre() -> None:
     """The blank-crop defect: these used to come back all-NaN."""
     table = _centroid_table()
-    _, cx, cy = EgocentricCrop(params={"angle_col": "ANGLE"})._precompute_geometry(
+    _, cx, cy = EgocentricCrop(params={"angle_col": "ANGLE"}).precompute_geometry(
         table, False
     )
     assert np.isfinite(cx).all()
@@ -90,7 +90,7 @@ def test_keypoints_still_win_where_they_exist() -> None:
     to ``X`` would mean the fallback had fired over real keypoints.
     """
     table = _posed_table()
-    _, cx, _ = EgocentricCrop(params={"angle_col": "ANGLE"})._precompute_geometry(
+    _, cx, _ = EgocentricCrop(params={"angle_col": "ANGLE"}).precompute_geometry(
         table, False
     )
     assert np.allclose(cx, table["X"] + 3.0)
@@ -99,7 +99,7 @@ def test_keypoints_still_win_where_they_exist() -> None:
 def test_an_explicit_pose_index_refuses_by_name() -> None:
     """It used to be a bare ``KeyError: 'poseX0'`` from the column lookup."""
     with pytest.raises(ValueError, match="center_mode"):
-        _ = EgocentricCrop(params={"center_mode": "pose0"})._precompute_geometry(
+        _ = EgocentricCrop(params={"center_mode": "pose0"}).precompute_geometry(
             _centroid_table(), False
         )
 
@@ -114,7 +114,7 @@ def test_no_derivable_centre_at_all_refuses() -> None:
     table["X"] = np.nan
     table["Y"] = np.nan
     with pytest.raises(ValueError, match="could not derive a centre"):
-        _ = EgocentricCrop(params={"angle_col": "ANGLE"})._precompute_geometry(
+        _ = EgocentricCrop(params={"angle_col": "ANGLE"}).precompute_geometry(
             table, False
         )
 
@@ -354,7 +354,7 @@ def test_xy_never_consults_keypoints() -> None:
     table = _posed_table()
     _, cx, cy = EgocentricCrop(
         params={"angle_col": "ANGLE", "center_mode": "xy"}
-    )._precompute_geometry(table, False)
+    ).precompute_geometry(table, False)
     assert np.allclose(cx, table["X"])
     assert np.allclose(cy, table["Y"])
 
@@ -365,7 +365,7 @@ def test_xy_without_a_body_centre_refuses_by_name() -> None:
     with pytest.raises(ValueError, match="Keypoints are never consulted"):
         _ = EgocentricCrop(
             params={"angle_col": "ANGLE", "center_mode": "xy"}
-        )._precompute_geometry(table, False)
+        ).precompute_geometry(table, False)
 
 
 def test_xy_does_not_quietly_fall_back_to_the_pose_mean() -> None:
@@ -376,7 +376,7 @@ def test_xy_does_not_quietly_fall_back_to_the_pose_mean() -> None:
     with pytest.raises(ValueError, match="could not derive a centre"):
         _ = EgocentricCrop(
             params={"angle_col": "ANGLE", "center_mode": "xy"}
-        )._precompute_geometry(table, False)
+        ).precompute_geometry(table, False)
 
 
 def test_the_refusal_names_every_accepted_mode() -> None:
@@ -384,7 +384,7 @@ def test_the_refusal_names_every_accepted_mode() -> None:
     with pytest.raises(ValueError, match="xy"):
         _ = EgocentricCrop(
             params={"angle_col": "ANGLE", "center_mode": "banana"}
-        )._precompute_geometry(_posed_table(), False)
+        ).precompute_geometry(_posed_table(), False)
 
 
 def test_xy_carries_the_units_refusal_onto_a_posed_table(tmp_path: Path) -> None:
@@ -406,6 +406,6 @@ def test_interaction_crop_xy_never_consults_keypoints() -> None:
     table = _posed_table()
     _, cx, cy = InteractionCropPipeline(
         params={"angle_col": "ANGLE", "center_mode": "xy"}
-    )._precompute_geometry(table, False)
+    ).precompute_geometry(table, False)
     assert np.allclose(cx, table["X"])
     assert np.allclose(cy, table["Y"])

@@ -74,7 +74,9 @@ ds.run_feature(EgocentricCrop(params={"crop_size": (256, 256), "rotate_to_headin
 `crop_size` is a field of view in pixels, not a resize target: a larger value takes in
 more of the surrounding scene. With `rotate_to_heading`, the heading comes from
 `angle_col` when you name one, and otherwise from the two keypoints of
-`heading_points`. With neither, the crop is centered on the animal but not rotated.
+`heading_points`, each the number in a keypoint's column name. A table with keypoints
+that lacks either of them refuses, naming the missing columns. A table with no keypoints
+and no `angle_col` is centered on the animal but not rotated.
 
 `output_mode` defaults to `"video"`, one `egocentric_id<id>.mp4` per individual and no
 images. The identity models read only PNG frames, written with `output_mode` `"frames"`

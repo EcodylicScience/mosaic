@@ -69,10 +69,11 @@ from ._crop_descriptions import (
 )
 from .helpers import (
     CROP_CENTER_REQUIRES,
-    compute_heading_angle,
     crop_output_base,
     create_video_writer,
     infer_angle_degrees,
+    keypoint_center,
+    keypoint_heading_angles,
     named_files_exist,
     safe_crop_with_padding,
 )
@@ -149,8 +150,9 @@ class EgocentricCrop:
     consumed_roots: tuple[str, ...] = ("media_raw",)
     emits: EmitsLevel = "individual"
     follows_ids: bool = True
-    # ``angle_col`` and the ``heading_points`` keypoints are read where present,
-    # and the heading is 0 without them.
+    # The heading comes from ``angle_col`` where it supplies one, and otherwise from
+    # the ``heading_points`` keypoints: a table with keypoints must carry both, and
+    # only a table with no keypoints is cropped at heading 0.
     requires: ClassVar[tuple[Requirement, ...]] = (
         Column(COLUMNS.id_col),
         Column(COLUMNS.frame_col),
@@ -412,87 +414,28 @@ class EgocentricCrop:
 
     # ----------------------- Internal methods --------------------
 
-    def _get_center(
-        self, row: pd.Series, angle: float | None = None
-    ) -> tuple[float, float]:
-        """Extract center point (in pixel coords) from a tracks row.
-
-        If ``center_offset_px`` is non-zero, the center is shifted along the
-        heading direction by that amount.  Requires *angle* (radians) when
-        the offset is active.
-        """
-        p = self.params
-        mode = p.center_mode
-
-        if mode == "default":
-            # Average the pose points present on this row. Every spatial column
-            # in a mosaic_v1 table is video pixels, so the body center in X/Y is
-            # a usable fallback for a tracker that reports no keypoints -- see
-            # require_pixel_positions, which refuses a table in centimeters.
-            xs, ys = [], []
-            for i in range(p.pose.pose_n):
-                px = row.get(f"{p.pose.x_prefix}{i}")
-                py = row.get(f"{p.pose.y_prefix}{i}")
-                if (
-                    px is not None
-                    and py is not None
-                    and np.isfinite(px)
-                    and np.isfinite(py)
-                ):
-                    xs.append(px)
-                    ys.append(py)
-            if xs:
-                cx, cy = float(np.mean(xs)), float(np.mean(ys))
-            else:
-                bx = row.get(COLUMNS.x_col)
-                by = row.get(COLUMNS.y_col)
-                if (
-                    bx is None
-                    or by is None
-                    or not np.isfinite(bx)
-                    or not np.isfinite(by)
-                ):
-                    return (np.nan, np.nan)
-                cx, cy = float(bx), float(by)
-        elif mode == "xy":
-            bx = row.get(COLUMNS.x_col)
-            by = row.get(COLUMNS.y_col)
-            if bx is None or by is None or not np.isfinite(bx) or not np.isfinite(by):
-                return (np.nan, np.nan)
-            cx, cy = float(bx), float(by)
-        elif mode == "pose0" or isinstance(mode, int):
-            idx = 0 if mode == "pose0" else int(mode)
-            x = row.get(f"{p.pose.x_prefix}{idx}")
-            y = row.get(f"{p.pose.y_prefix}{idx}")
-            if x is None or y is None or not np.isfinite(x) or not np.isfinite(y):
-                return (np.nan, np.nan)
-            cx, cy = float(x), float(y)
-        else:
-            raise ValueError(
-                f"Unknown center_mode: {mode}. Use 'default', 'xy', 'pose0', or an int pose index."
-            )
-
-        # Apply offset along heading direction (positive = forward / toward head)
-        if p.center_offset_px != 0.0 and angle is not None and np.isfinite(angle):
-            cx += np.cos(angle) * p.center_offset_px
-            cy += np.sin(angle) * p.center_offset_px
-
-        return (cx, cy)
-
-    def _precompute_geometry(
+    def precompute_geometry(
         self, df_target: pd.DataFrame, angle_is_degrees: bool
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Compute heading angles and centers for all frames as numpy arrays.
 
-        Vectorized equivalent of the per-row ``_get_heading_angle`` /
-        ``_get_center`` path. Returns three arrays indexed by the row
-        order of *df_target*:
+        Args:
+            df_target: The rows of one individual.
+            angle_is_degrees: Whether ``angle_col`` holds degrees.
 
-        - ``angles``: heading in radians (0 = facing +x). 0.0 where invalid
-          or not applicable (no pose points, no angle column).
-        - ``cx``, ``cy``: center in pixel coords, with ``center_offset_px``
-          shift applied along the heading direction. NaN where the center
-          cannot be determined.
+        Returns:
+            Three arrays indexed by the row order of *df_target*:
+
+            - ``angles``: heading in radians (0 = facing +x). 0.0 where invalid
+              or not applicable (no pose points, no angle column).
+            - ``cx``, ``cy``: center in pixel coords, with ``center_offset_px``
+              shift applied along the heading direction. NaN where the center
+              cannot be determined.
+
+        Raises:
+            ValueError: When the table carries pose points and lacks a pair of
+                ``heading_points`` that the heading reads, or a pair that an
+                integer ``center_mode`` names.
         """
         p = self.params
         n = len(df_target)
@@ -506,24 +449,15 @@ class EgocentricCrop:
                 angles[valid] = np.radians(raw[valid])
             else:
                 angles[valid] = raw[valid]
-        else:
-            neck_idx, tail_idx = p.heading_points
-            nx_col = f"{p.pose.x_prefix}{neck_idx}"
-            ny_col = f"{p.pose.y_prefix}{neck_idx}"
-            tx_col = f"{p.pose.x_prefix}{tail_idx}"
-            ty_col = f"{p.pose.y_prefix}{tail_idx}"
-            if all(c in df_target.columns for c in (nx_col, ny_col, tx_col, ty_col)):
-                nx = df_target[nx_col].to_numpy(dtype=np.float64)
-                ny = df_target[ny_col].to_numpy(dtype=np.float64)
-                tx = df_target[tx_col].to_numpy(dtype=np.float64)
-                ty = df_target[ty_col].to_numpy(dtype=np.float64)
-                valid = (
-                    np.isfinite(nx)
-                    & np.isfinite(ny)
-                    & np.isfinite(tx)
-                    & np.isfinite(ty)
-                )
-                angles[valid] = np.arctan2(ny[valid] - ty[valid], nx[valid] - tx[valid])
+        elif p.rotate_to_heading or p.center_offset_px != 0.0:
+            # A centroid-only tracker reports no body axis. Leave the angles at
+            # zero, which is "unrotated" -- the crop is still centered
+            # correctly, it just is not turned to face +x. Set `angle_col` to
+            # use a measured heading where the table carries one. A table with
+            # keypoints names the two of `heading_points` or is refused.
+            angles = keypoint_heading_angles(
+                df_target, p.pose, p.heading_points, who=self.name
+            )
 
         # --- Centers ---
         mode = p.center_mode
@@ -566,20 +500,7 @@ class EgocentricCrop:
             cx = df_target[COLUMNS.x_col].to_numpy(dtype=np.float64).copy()
             cy = df_target[COLUMNS.y_col].to_numpy(dtype=np.float64).copy()
         elif mode == "pose0" or isinstance(mode, int):
-            idx = 0 if mode == "pose0" else int(mode)
-            xc = f"{p.pose.x_prefix}{idx}"
-            yc = f"{p.pose.y_prefix}{idx}"
-            missing = [c for c in (xc, yc) if c not in df_target.columns]
-            if missing:
-                raise ValueError(
-                    f"{self.name} center_mode={mode!r} needs {xc}/{yc} and this "
-                    f"table carries no {', '.join(missing)}. A centroid-only "
-                    "tracker reports no keypoints, so name a centre it does "
-                    "report: center_mode='xy' reads X/Y directly, and "
-                    "center_mode='default' falls back to it."
-                )
-            cx = df_target[xc].to_numpy(dtype=np.float64).copy()
-            cy = df_target[yc].to_numpy(dtype=np.float64).copy()
+            cx, cy = keypoint_center(df_target, p.pose, mode, who=self.name)
         else:
             raise ValueError(
                 f"Unknown center_mode: {mode}. Use 'default', 'xy', 'pose0', or an int pose index."
@@ -601,31 +522,6 @@ class EgocentricCrop:
             cy[finite_a] += np.sin(angles[finite_a]) * p.center_offset_px
 
         return angles, cx, cy
-
-    def _get_heading_angle(self, row: pd.Series) -> float:
-        """Compute heading angle from anatomical landmarks or angle column."""
-        p = self.params
-
-        # If angle column is specified, use it
-        if p.angle_col and p.angle_col in row.index:
-            angle = row.get(p.angle_col)
-            if angle is not None and np.isfinite(angle):
-                return float(angle)
-
-        # Otherwise compute from neck/tail pose points
-        neck_idx, tail_idx = p.heading_points
-
-        neck_x = row.get(f"{p.pose.x_prefix}{neck_idx}")
-        neck_y = row.get(f"{p.pose.y_prefix}{neck_idx}")
-        tail_x = row.get(f"{p.pose.x_prefix}{tail_idx}")
-        tail_y = row.get(f"{p.pose.y_prefix}{tail_idx}")
-
-        if any(
-            v is None or not np.isfinite(v) for v in [neck_x, neck_y, tail_x, tail_y]
-        ):
-            return 0.0
-
-        return compute_heading_angle((neck_x, neck_y), (tail_x, tail_y))
 
     def extract_egocentric_crop(
         self,
@@ -862,7 +758,7 @@ class EgocentricCrop:
 
         # Pre-compute heading + center for every labeled frame (vectorized).
         # Arrays are indexed by position in df_target (see frame_to_pos above).
-        angles, centers_x, centers_y = self._precompute_geometry(
+        angles, centers_x, centers_y = self.precompute_geometry(
             df_target, angle_is_degrees
         )
 

@@ -1,8 +1,8 @@
 """The recordings kpms sends keypoint-MoSeq for one entry, read without the server.
 
 kpms reads every keypoint in a table, in suffix order, whatever ``pose_n`` and
-``pose_indices`` say: keypoint-MoSeq narrows to ``pose_indices`` itself, as
-positions among those keypoints. Each individual is one recording, named by its
+``pose_indices`` say: keypoint-MoSeq narrows to ``pose_indices`` itself, by the
+bodypart name of each column number. Each individual is one recording, named by its
 id and ordered by frame.
 """
 

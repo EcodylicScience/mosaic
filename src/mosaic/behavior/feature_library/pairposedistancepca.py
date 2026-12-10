@@ -485,6 +485,9 @@ class PairPoseDistancePCA:
             self._z_columns(),
             feature=self.name,
         )
+        _ = self.params.pose.table_keypoint_columns(
+            df.columns, who=f"{self.name} pose.pose_indices"
+        )
         pose_cols = self._pose_columns()
         order_col = resolve_order_col(df)
 

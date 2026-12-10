@@ -340,7 +340,7 @@ def build_sessions(
     """
     keypoints = vame_keypoints(settings)
     pose = settings.pose
-    _check_table(df, pose, keypoints)
+    _check_table(df, pose)
     sessions: list[SessionTrack] = []
     excluded: list[Exclusion] = []
     gap_rows = 0
@@ -480,7 +480,7 @@ def write_session_tracks(
     return written
 
 
-def _check_table(df: pd.DataFrame, pose: PoseConfig, keypoints: VameKeypoints) -> None:
+def _check_table(df: pd.DataFrame, pose: PoseConfig) -> None:
     """Refuse a table that VAME's sessions cannot be built from."""
     if not any(str(column).startswith(pose.x_prefix) for column in df.columns):
         msg = (
@@ -488,18 +488,7 @@ def _check_table(df: pd.DataFrame, pose: PoseConfig, keypoints: VameKeypoints) -
             "embeds keypoints"
         )
         raise ValueError(msg)
-    wanted = [
-        f"{prefix}{suffix}"
-        for suffix in keypoints.suffixes
-        for prefix in (pose.x_prefix, pose.y_prefix)
-    ]
-    missing = [column for column in wanted if column not in df.columns]
-    if missing:
-        msg = (
-            f"vame: the table lacks {missing}, the columns of the selected "
-            f"keypoints {list(keypoints.suffixes)}"
-        )
-        raise ValueError(msg)
+    _ = pose.table_keypoint_columns(df.columns, who="vame pose_indices")
     if _CAMERA_COL in df.columns:
         cameras = pd.unique(df[_CAMERA_COL])
         if len(cameras) > 1:

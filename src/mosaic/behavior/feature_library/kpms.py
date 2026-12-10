@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import logging
 import sys
-from collections.abc import Generator
+from collections.abc import Generator, Iterable
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -60,7 +60,13 @@ from mosaic.core.pipeline.toolenv import (
     ToolExitError,
     ToolNotFoundError,
 )
-from mosaic.core.pose_columns import KeypointArrays, keypoint_arrays, keypoint_suffixes
+from mosaic.core.pose_columns import (
+    KeypointArrays,
+    complete_keypoint_suffixes,
+    keypoint_arrays,
+    keypoint_labels,
+    resolve_keypoint_suffixes,
+)
 from mosaic.core.pipeline.types import (
     DependencyLookup,
     InputStream,
@@ -254,12 +260,18 @@ def recording_key(entry_key: str, individual: Scalar | None) -> str:
     return f"{entry_key}__id{individual}"
 
 
+def _pose_suffixes(columns: Iterable[str], pose: PoseConfig) -> list[str]:
+    """The suffix of every keypoint of the table with an x and a y column."""
+    return complete_keypoint_suffixes(columns, (pose.x_prefix, pose.y_prefix))
+
+
 def kpms_keypoint_arrays(rows: pd.DataFrame, pose: PoseConfig) -> KeypointArrays:
     """Read every keypoint in *rows*, as keypoint-MoSeq takes them.
 
-    Every suffix with an x column under ``pose.x_prefix`` is read, in keypoint
-    order, whatever ``pose_n`` says. keypoint-MoSeq narrows to ``pose_indices``
-    itself, as positions among these keypoints, through ``use_bodyparts``.
+    Every keypoint with an x and a y column under the pose's prefixes is read,
+    in keypoint order, whatever ``pose_n`` says. keypoint-MoSeq narrows to
+    ``pose_indices`` itself, by the bodypart names :func:`kpms_bodyparts`
+    gives.
 
     Args:
         rows: One individual's rows.
@@ -269,13 +281,14 @@ def kpms_keypoint_arrays(rows: pd.DataFrame, pose: PoseConfig) -> KeypointArrays
         The arrays, one row per row of *rows*.
 
     Raises:
-        ValueError: When *rows* lacks an x column under ``pose.x_prefix``.
+        ValueError: When *rows* has no keypoint with both columns under the
+            pose's prefixes.
     """
-    suffixes = keypoint_suffixes(rows.columns, pose.x_prefix)
+    suffixes = _pose_suffixes(rows.columns, pose)
     if not suffixes:
         msg = (
-            f"No keypoint columns found with prefix '{pose.x_prefix}'. "
-            f"Available columns: {list(rows.columns)}"
+            f"No keypoint columns found with prefixes '{pose.x_prefix}' and "
+            f"'{pose.y_prefix}'. Available columns: {list(rows.columns)}"
         )
         raise ValueError(msg)
     arrays = keypoint_arrays(
@@ -294,6 +307,46 @@ def kpms_keypoint_arrays(rows: pd.DataFrame, pose: PoseConfig) -> KeypointArrays
             file=sys.stderr,
         )
     return arrays
+
+
+def kpms_bodyparts(
+    columns: Iterable[str], pose: PoseConfig
+) -> tuple[list[str], list[str] | None]:
+    """Name the keypoints :func:`kpms_keypoint_arrays` reads and those to use.
+
+    A keypoint is named by the number in its column name: ``keypoint_names[k]``
+    when the pose names its keypoints and ``kp<k>`` otherwise. A keypoint whose
+    suffix is no number is named by its suffix. ``pose_indices`` are column
+    numbers as well, so each resolves to the keypoint of that number.
+
+    Args:
+        columns: The table's column names.
+        pose: The column prefixes, the names and the keypoints to use.
+
+    Returns:
+        The name of every keypoint read, in the order the arrays hold them, and
+        the names of those ``pose_indices`` selects in their order, or ``None``
+        when it is unset.
+
+    Raises:
+        ValueError: When a keypoint's number lies past the end of
+            ``keypoint_names``, or ``pose_indices`` names a keypoint the table
+            lacks a column of.
+    """
+    suffixes = _pose_suffixes(columns, pose)
+    names = pose.keypoint_names
+
+    labels = keypoint_labels(suffixes, names, who="kpms")
+    bodyparts = dict(zip(suffixes, labels, strict=True))
+    if pose.pose_indices is None:
+        return list(bodyparts.values()), None
+    chosen = resolve_keypoint_suffixes(
+        pose.pose_indices,
+        columns,
+        who="kpms pose_indices",
+        prefixes=(pose.x_prefix, pose.y_prefix),
+    )
+    return list(bodyparts.values()), [bodyparts[suffix] for suffix in chosen]
 
 
 _MODEL_DESCRIPTION = (
@@ -454,7 +507,7 @@ class KpmsFeature:
     resource_class = "gpu"
     name = "kpms"
     tool: ClassVar[str] = KPMS_TOOL_NAME
-    version = "0.2"
+    version = "0.3"
     parallelizable = False
     # The entries in scope are the training set, so a fit hashes them. A run given
     # a ``model`` applies it to each entry alone and hashes none.
@@ -681,7 +734,8 @@ class KpmsFeature:
 
     def fit(self, inputs: InputStream) -> None:
         pose = self.params.pose
-        bodypart_names: list[str] | None = pose.keypoint_names
+        bodypart_names: list[str] | None = None
+        use_bodyparts: list[str] | None = None
         self._model = None
         self._unsaved = None
 
@@ -689,20 +743,13 @@ class KpmsFeature:
             for individual, rows in iter_individuals(df):
                 self._send_track(recording_key(entry_key, individual), rows)
 
-            # Name the keypoints of the first track when the pose names none.
+            # The first track names the keypoints of every track.
             if bodypart_names is None:
-                bodypart_names = pose.names(
-                    len(keypoint_suffixes(df.columns, pose.x_prefix))
-                )
+                bodypart_names, use_bodyparts = kpms_bodyparts(df.columns, pose)
 
         if bodypart_names is None:
             msg = "[kpms] No tracks found -- nothing to fit."
             raise RuntimeError(msg)
-
-        # Derive use_bodyparts from pose_indices
-        use_bodyparts: list[str] | None = None
-        if pose.pose_indices is not None:
-            use_bodyparts = [bodypart_names[i] for i in pose.pose_indices]
 
         # Adjust FPS for downsampling
         params = self.params

@@ -1,12 +1,26 @@
 """The pose-keypoint column vocabulary, the arrays read through it, and the body center.
 
-A leaf module by design: numpy, pandas and the standard library, and no import
-from anywhere else in ``core``. Its callers are the track converters in
-``core/track_library/``, which do not import ``core.pipeline``, the inference
-bridge in ``tracking/``, and the features that read an individual's keypoints as
-arrays. Leaving this beside the pipeline's data loading would put
-``pipeline.index``, ``pipeline.types`` and ``core.scope`` on the import path of
-every converter, for functions that need none of them.
+**A keypoint index is the number in the column name.** ``3`` is the pair
+``poseX3``/``poseY3`` (and ``poseZ3`` in 3D), and ``keypoint_names[3]`` names
+that keypoint. An index is never a position in a list of the table's keypoints,
+so it keeps its meaning on a table numbered from 1, on one missing a keypoint
+and on one with a ``poseX`` that lacks its ``poseY``.
+:func:`resolve_keypoint_suffixes` turns a reference, an index or a name, into
+its keypoint on a given table and refuses by name when the table carries no
+complete pair for it. The feature parameters that name a keypoint resolve
+through it, except the ``movement-*`` features' ``keypoint_names``, which
+label keypoints by position among the pose pairs. ``visual_network`` reads its
+head and eye indices as column numbers through its column templates, and
+leaves the refusal naming the table's keypoints to its column contract.
+
+A leaf module by design: numpy, pandas, the standard library and the
+standard-library leaf ``core.keypoint_refs``, and no import from anywhere else
+in ``core``. Its callers are the track converters in ``core/track_library/``,
+which do not import ``core.pipeline``, the inference bridge in ``tracking/``,
+and the features that read an individual's keypoints as arrays. Leaving this
+beside the pipeline's data loading would put ``pipeline.index``,
+``pipeline.types`` and ``core.scope`` on the import path of every converter,
+for functions that need none of them.
 
 ``keypoint_centroid`` is the one answer to what ``X``/``Y`` mean for a producer
 that measures keypoints and no centroid. It was written out longhand in five
@@ -26,29 +40,36 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
+from mosaic.core.keypoint_refs import resolve_keypoint_refs
+
 __all__ = [
     "KeypointArrays",
+    "check_keypoint_names_length",
+    "complete_keypoint_suffixes",
     "configured_pose_pairs",
     "frame_keypoint_centroid",
     "keypoint_arrays",
     "keypoint_centroid",
+    "keypoint_labels",
     "keypoint_suffixes",
     "pose_column_pairs",
     "pose_column_triplets",
     "pose_confidence_columns",
     "reindex_contiguous",
+    "resolve_keypoint_pairs",
+    "resolve_keypoint_suffixes",
 ]
 
 
 def _keypoint_sort_key(suffix: str) -> tuple[int, int, str]:
     """Order a pose suffix numerically where it is a number, lexically otherwise.
 
-    Keypoint identity is positional: every caller that indexes into the returned
-    list -- ``heading``'s ``front_idx`` / ``rear_idx``, the overlay's skeleton
-    lines -- means "the Nth keypoint the converter emitted". A lexicographic sort
-    breaks that silently from ten keypoints on, ordering ``poseX10`` between
-    ``poseX1`` and ``poseX2``, so a 21-point midline is drawn and measured
-    scrambled with nothing in the output to say so.
+    A keypoint's identity is the number in its column name, never its place in
+    the returned list, so the order decides only how arrays stack and how
+    output columns list. A lexicographic sort would still put ``poseX10``
+    between ``poseX1`` and ``poseX2`` from ten keypoints on, so a 21-point
+    midline would be stacked and drawn scrambled with nothing in the output to
+    say so.
 
     Numeric suffixes sort first and among themselves by value; anything else
     keeps a stable lexicographic order after them, so a named keypoint set
@@ -57,6 +78,208 @@ def _keypoint_sort_key(suffix: str) -> tuple[int, int, str]:
     if suffix.isdigit():
         return (0, int(suffix), "")
     return (1, 0, suffix)
+
+
+def complete_keypoint_suffixes(
+    columns: Iterable[str], prefixes: Sequence[str] = ("poseX", "poseY")
+) -> list[str]:
+    """Return the suffix of every keypoint whose columns are all present.
+
+    Args:
+        columns: Column names to scan.
+        prefixes: The column of each axis before its suffix: x and y, and z
+            for a 3D keypoint. The first one finds the suffixes.
+
+    Returns:
+        The suffixes in keypoint order, numeric ones by value and then the
+        named ones. A keypoint missing any axis is left out rather than
+        half-reported.
+    """
+    column_names = list(columns)
+    present = set(column_names)
+    first, *rest = prefixes
+    return [
+        suffix
+        for suffix in keypoint_suffixes(column_names, first)
+        if all(f"{prefix}{suffix}" in present for prefix in rest)
+    ]
+
+
+def check_keypoint_names_length(
+    suffixes: Iterable[str], names: Sequence[str] | None, *, who: str
+) -> None:
+    """Refuse a ``keypoint_names`` list of the wrong length for a table.
+
+    The list is by keypoint number, so it runs one past the highest number the
+    table carries. A table numbered from 1 leaves position 0 a placeholder, and
+    a keypoint with a named suffix has no number and no entry.
+
+    Args:
+        suffixes: The suffix of each keypoint the table carries.
+        names: The ``keypoint_names`` list, or ``None``, which is never refused.
+        who: The feature's name, to start the refusal with.
+
+    Raises:
+        ValueError: When *names* is not one past the highest numbered suffix
+            long.
+    """
+    if names is None:
+        return
+    wanted = max(
+        (int(suffix) + 1 for suffix in suffixes if suffix.isdigit()), default=0
+    )
+    if len(names) != wanted:
+        msg = (
+            f"{who}: keypoint_names has {len(names)} names and the table's "
+            f"keypoints are numbered up to {wanted - 1}; the name at position k "
+            f"names the keypoint numbered k, so the list needs {wanted} names."
+        )
+        raise ValueError(msg)
+
+
+def keypoint_labels(
+    suffixes: Iterable[str], names: Sequence[str] | None, *, who: str
+) -> tuple[str, ...]:
+    """Label each keypoint by the name listed at its number.
+
+    A numbered suffix takes ``names[number]``, or ``kp<number>`` where no names
+    are given. A named suffix is its own label.
+
+    Args:
+        suffixes: The suffix of each keypoint.
+        names: The ``keypoint_names`` list, by keypoint number, or ``None``.
+        who: The feature's name, to start a refusal with.
+
+    Returns:
+        One label per suffix, in the order given.
+
+    Raises:
+        ValueError: When a keypoint's number lies past the end of *names*.
+    """
+    labels: list[str] = []
+    for suffix in suffixes:
+        if not suffix.isdigit():
+            labels.append(suffix)
+        elif names is None:
+            labels.append(f"kp{suffix}")
+        elif int(suffix) >= len(names):
+            msg = (
+                f"{who}: keypoint {suffix} is carried, and "
+                f"keypoint_names names the keypoints 0 to {len(names) - 1}"
+            )
+            raise ValueError(msg)
+        else:
+            labels.append(names[int(suffix)])
+    return tuple(labels)
+
+
+def resolve_keypoint_suffixes(
+    refs: Sequence[int | str],
+    columns: Iterable[str],
+    *,
+    who: str,
+    names: Sequence[str] | None = None,
+    prefixes: Sequence[str] = ("poseX", "poseY"),
+) -> list[str]:
+    """Resolve keypoint references to the suffixes of their columns on a table.
+
+    An integer reference is the number in the column name, so ``3`` is the
+    suffix ``"3"``. A string is a name from *names*, which lists the keypoints
+    by that same number: ``names[3]`` names keypoint 3. A keypoint named by a
+    suffix that is no number, such as ``poseXnose``, has no number and no name
+    list entry, so no reference reaches it.
+
+    Args:
+        refs: Keypoint indices or names, in the order wanted.
+        columns: The table's column names.
+        who: The caller and its parameter, for the message.
+        names: The keypoint names, or ``None`` when none were given.
+        prefixes: The column of each axis before its suffix, x and y first.
+
+    Returns:
+        The suffix of each reference, in the order of *refs*.
+
+    Raises:
+        ValueError: On an unknown name, a name given no name list, or a
+            keypoint whose columns the table does not carry in full. The last
+            names the columns that are missing and the keypoints the table does
+            carry.
+    """
+    column_names = list(columns)
+    present = set(column_names)
+    carried = complete_keypoint_suffixes(column_names, prefixes)
+    resolved: list[str] = []
+    for ref in refs:
+        number = (
+            resolve_keypoint_refs([ref], names, len(names or ()), who=who)[0]
+            if isinstance(ref, str)
+            else int(ref)
+        )
+        suffix = str(number)
+        if suffix not in carried:
+            missing = [
+                f"{prefix}{suffix}"
+                for prefix in prefixes
+                if f"{prefix}{suffix}" not in present
+            ]
+            label = (
+                f"keypoint {ref!r} (number {number})"
+                if isinstance(ref, str)
+                else f"keypoint {number}"
+            )
+            pair = "/".join(f"{prefix}{suffix}" for prefix in prefixes)
+            msg = (
+                f"{who}: {label} is the column {pair}, and this table lacks "
+                f"{', '.join(missing)}. {_carried_keypoints(carried)}"
+            )
+            raise ValueError(msg)
+        resolved.append(suffix)
+    return resolved
+
+
+def _carried_keypoints(carried: Sequence[str]) -> str:
+    """Say which keypoints a table carries, by number and by name."""
+    numbers = [int(suffix) for suffix in carried if suffix.isdigit()]
+    named = [suffix for suffix in carried if not suffix.isdigit()]
+    if not carried:
+        return "The table carries no keypoint columns."
+    parts = [f"keypoints numbered {numbers}"] if numbers else []
+    if named:
+        parts.append(f"keypoints named {named}, which no index reaches")
+    return f"The table carries {' and '.join(parts)}."
+
+
+def resolve_keypoint_pairs(
+    refs: Sequence[int | str],
+    columns: Iterable[str],
+    *,
+    who: str,
+    names: Sequence[str] | None = None,
+    x_prefix: str = "poseX",
+    y_prefix: str = "poseY",
+) -> list[tuple[str, str]]:
+    """Resolve keypoint references to their ``(x, y)`` columns on a table.
+
+    The 2D form of :func:`resolve_keypoint_suffixes`, which has the contract.
+
+    Args:
+        refs: Keypoint indices or names, in the order wanted.
+        columns: The table's column names.
+        who: The caller and its parameter, for the message.
+        names: The keypoint names, or ``None`` when none were given.
+        x_prefix: What an x column is called before its suffix.
+        y_prefix: The same for y.
+
+    Returns:
+        The pair of each reference, in the order of *refs*.
+
+    Raises:
+        ValueError: As :func:`resolve_keypoint_suffixes` raises.
+    """
+    suffixes = resolve_keypoint_suffixes(
+        refs, columns, who=who, names=names, prefixes=(x_prefix, y_prefix)
+    )
+    return [(f"{x_prefix}{suffix}", f"{y_prefix}{suffix}") for suffix in suffixes]
 
 
 def pose_column_pairs(columns: Iterable[str]) -> list[tuple[str, str]]:
@@ -70,12 +293,9 @@ def pose_column_pairs(columns: Iterable[str]) -> list[tuple[str, str]]:
         keypoint order -- numerically for numeric suffixes. A ``poseX`` without
         its ``poseY`` is skipped rather than half-reported.
     """
-    column_names = list(columns)
-    present = set(column_names)
     return [
         (f"poseX{suffix}", f"poseY{suffix}")
-        for suffix in keypoint_suffixes(column_names, "poseX")
-        if f"poseY{suffix}" in present
+        for suffix in complete_keypoint_suffixes(columns)
     ]
 
 
@@ -92,12 +312,9 @@ def pose_column_triplets(columns: Iterable[str]) -> list[tuple[str, str, str]]:
         keypoint order -- numerically for numeric suffixes. A keypoint missing
         any of its three axes is skipped rather than half-reported.
     """
-    column_names = list(columns)
-    present = set(column_names)
     return [
         (f"poseX{suffix}", f"poseY{suffix}", f"poseZ{suffix}")
-        for suffix in keypoint_suffixes(column_names, "poseX")
-        if f"poseY{suffix}" in present and f"poseZ{suffix}" in present
+        for suffix in complete_keypoint_suffixes(columns, ("poseX", "poseY", "poseZ"))
     ]
 
 
@@ -118,9 +335,7 @@ def pose_confidence_columns(columns: Iterable[str]) -> list[str | None]:
     """
     column_names = list(columns)
     present = set(column_names)
-    suffixes = [
-        x_column[len("poseX") :] for x_column, _ in pose_column_pairs(column_names)
-    ]
+    suffixes = complete_keypoint_suffixes(column_names)
     return [
         f"poseP{suffix}" if f"poseP{suffix}" in present else None for suffix in suffixes
     ]

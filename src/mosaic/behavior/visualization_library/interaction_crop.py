@@ -73,6 +73,8 @@ from mosaic.behavior.visualization_library.helpers import (
     crop_output_base,
     create_video_writer,
     infer_angle_degrees,
+    keypoint_center,
+    keypoint_heading_angles,
     named_files_exist,
     safe_crop_with_padding,
 )
@@ -156,8 +158,9 @@ class InteractionCropPipeline:
     consumed_roots: tuple[str, ...] = ("media_raw",)
     emits: EmitsLevel = "pair"
     follows_ids: bool = True
-    # ``angle_col`` and the ``heading_points`` keypoints are read where present,
-    # and the heading is 0 without them.
+    # The heading comes from ``angle_col`` where it supplies one, and otherwise from
+    # the ``heading_points`` keypoints: a table with keypoints must carry both, and
+    # only a table with no keypoints is cropped at heading 0.
     requires: ClassVar[tuple[Requirement, ...]] = (
         Column("id1"),
         Column("id2"),
@@ -472,7 +475,7 @@ class InteractionCropPipeline:
             angle_is_degrees = infer_angle_degrees(df_target[p.angle_col])
 
         # Pre-compute geometry for all frames (vectorized)
-        angles, centers_x, centers_y = self._precompute_geometry(
+        angles, centers_x, centers_y = self.precompute_geometry(
             df_target, angle_is_degrees
         )
         frame_indices = df_target[C.frame_col].to_numpy(dtype=int)
@@ -535,10 +538,24 @@ class InteractionCropPipeline:
 
     # --- Vectorized geometry ---
 
-    def _precompute_geometry(
+    def precompute_geometry(
         self, df_target: pd.DataFrame, angle_is_degrees: bool
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """Compute angles and centers for all frames as numpy arrays."""
+        """Compute angles and centers for all frames as numpy arrays.
+
+        Args:
+            df_target: The rows of one individual.
+            angle_is_degrees: Whether ``angle_col`` holds degrees.
+
+        Returns:
+            The heading in radians, 0 facing +x, and the crop center in
+            pixels, each indexed by the row order of *df_target*.
+
+        Raises:
+            ValueError: When the table carries pose points and lacks a pair of
+                ``heading_points`` that the heading reads, or a pair that an
+                integer ``center_mode`` names.
+        """
         p = self.params
         n = len(df_target)
 
@@ -551,28 +568,15 @@ class InteractionCropPipeline:
                 angles[valid] = np.radians(raw[valid])
             else:
                 angles[valid] = raw[valid]
-        else:
-            neck_idx, tail_idx = p.heading_points
-            nx_col = f"{p.pose.x_prefix}{neck_idx}"
-            ny_col = f"{p.pose.y_prefix}{neck_idx}"
-            tx_col = f"{p.pose.x_prefix}{tail_idx}"
-            ty_col = f"{p.pose.y_prefix}{tail_idx}"
+        elif p.rotate_to_heading or p.center_offset_px != 0.0:
             # A centroid-only tracker reports no body axis. Leave the angles at
-            # zero, which is "unrotated" -- the crop is still centred correctly,
-            # it just is not turned to face +x. Set `angle_col` to use a measured
-            # heading where the table carries one.
-            if all(c in df_target.columns for c in (nx_col, ny_col, tx_col, ty_col)):
-                nx = df_target[nx_col].to_numpy(dtype=np.float64)
-                ny = df_target[ny_col].to_numpy(dtype=np.float64)
-                tx = df_target[tx_col].to_numpy(dtype=np.float64)
-                ty = df_target[ty_col].to_numpy(dtype=np.float64)
-                valid = (
-                    np.isfinite(nx)
-                    & np.isfinite(ny)
-                    & np.isfinite(tx)
-                    & np.isfinite(ty)
-                )
-                angles[valid] = np.arctan2(ny[valid] - ty[valid], nx[valid] - tx[valid])
+            # zero, which is "unrotated" -- the crop is still centered
+            # correctly, it just is not turned to face +x. Set `angle_col` to
+            # use a measured heading where the table carries one. A table with
+            # keypoints names the two of `heading_points` or is refused.
+            angles = keypoint_heading_angles(
+                df_target, p.pose, p.heading_points, who=self.name
+            )
 
         # --- Centers ---
         mode = p.center_mode
@@ -610,20 +614,7 @@ class InteractionCropPipeline:
             cx = df_target[C.x_col].to_numpy(dtype=np.float64).copy()
             cy = df_target[C.y_col].to_numpy(dtype=np.float64).copy()
         elif mode == "pose0" or isinstance(mode, int):
-            idx = 0 if mode == "pose0" else int(mode)
-            xc = f"{p.pose.x_prefix}{idx}"
-            yc = f"{p.pose.y_prefix}{idx}"
-            missing = [c for c in (xc, yc) if c not in df_target.columns]
-            if missing:
-                raise ValueError(
-                    f"{self.name} center_mode={mode!r} needs {xc}/{yc} and this "
-                    f"table carries no {', '.join(missing)}. A centroid-only "
-                    "tracker reports no keypoints, so name a centre it does "
-                    "report: center_mode='xy' reads X/Y directly, and "
-                    "center_mode='default' falls back to it."
-                )
-            cx = df_target[xc].to_numpy(dtype=np.float64).copy()
-            cy = df_target[yc].to_numpy(dtype=np.float64).copy()
+            cx, cy = keypoint_center(df_target, p.pose, mode, who=self.name)
         else:
             raise ValueError(
                 f"Unknown center_mode: {mode}. Use 'default', 'xy', 'pose0', or an int pose index."

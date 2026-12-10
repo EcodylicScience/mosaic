@@ -30,7 +30,7 @@ import pandas as pd
 from mosaic.core.pipeline.feature_levels import RelatesLevel
 from mosaic.core.individuals import iter_individuals
 from mosaic.core.kinematics import angle_from_pca, angle_from_two_points
-from mosaic.core.pose_columns import pose_column_pairs
+from mosaic.core.pose_columns import pose_column_pairs, resolve_keypoint_pairs
 from mosaic.core.pipeline.column_contract import (
     META_KEPT,
     ORDER_COLUMN,
@@ -64,12 +64,16 @@ _METHOD_DESCRIPTION = (
 
 _FRONT_IDX_DESCRIPTION = (
     "The keypoint index of the forward landmark, such as the head, snout "
-    "or rostrum. Used when method is two_point."
+    "or rostrum. The index is the number in the keypoint's column name, so 3 "
+    "is poseX3 and poseY3, and a table without that pair refuses. Used when "
+    "method is two_point."
 )
 
 _REAR_IDX_DESCRIPTION = (
     "The keypoint index of the rearward landmark, such as the tail base "
-    "or abdomen. Used when method is two_point."
+    "or abdomen. The index is the number in the keypoint's column name, so 1 "
+    "is poseX1 and poseY1, and a table without that pair refuses. Used when "
+    "method is two_point."
 )
 
 _OUTPUT_COL_DESCRIPTION = (
@@ -96,7 +100,7 @@ class HeadingFeature:
     category = "per-frame"
     keywords: ClassVar[tuple[str, ...]] = ("orientation", "direction")
     name = "heading"
-    version = "0.1"
+    version = "0.2"
     parallelizable = True
     scope_dependent = False
     temporal_reach = 0  # one heading per row from its keypoints
@@ -164,6 +168,7 @@ class HeadingFeature:
                 "table carries none. A heading is derived from keypoints; a table "
                 "with only a centroid has no body axis to read."
             )
+        read_pairs = self._pairs_read(df.columns, pose_pairs)
 
         # Sorting by id first yields the individuals in id order.
         df = df.sort_values(C.id_col, kind="stable")
@@ -178,11 +183,11 @@ class HeadingFeature:
                         ],
                         axis=-1,
                     )
-                    for x_col, y_col in pose_pairs
+                    for x_col, y_col in read_pairs
                 ],
                 axis=1,
             )  # (T, L, 2)
-            parts.append(self._with_heading(rows, self._heading(xy, len(pose_pairs))))
+            parts.append(self._with_heading(rows, self._heading(xy)))
         # A row without an id belongs to no individual and keeps a NaN heading.
         unidentified = df[df[C.id_col].isna()].sort_values(order_col, kind="stable")
         if not unidentified.empty:
@@ -190,37 +195,58 @@ class HeadingFeature:
             parts.append(self._with_heading(unidentified, angle))
         return pd.concat(parts, ignore_index=True)
 
-    def _with_heading(self, rows: pd.DataFrame, angle: np.ndarray) -> pd.DataFrame:
-        """Return *angle* as the heading of *rows*, beside their identity columns."""
-        out = pd.DataFrame({self.params.output_col: angle})
-        meta = C.meta_set() & set(rows.columns)
-        return out.join(rows[sorted(meta)].reset_index(drop=True))
+    def _pairs_read(
+        self, columns: pd.Index, pose_pairs: list[tuple[str, str]]
+    ) -> list[tuple[str, str]]:
+        """The keypoints the method reads: all for ``pca``, else two.
 
-    def _heading(self, xy: np.ndarray, n_keypoints: int) -> np.ndarray:
-        """One individual's heading, by the chosen method.
-
-        No fallback between the two. The converters silently dropped from a
-        two-point heading to a principal axis whenever an index was out of
-        range, which meant a table could hold both kinds of number under one
+        No fallback between the two methods. The converters silently dropped
+        from a two-point heading to a principal axis whenever an index was out
+        of range, which meant a table could hold both kinds of number under one
         name. A method that cannot be applied is a configuration error, and
         saying so is more useful than substituting the one whose sign is
         arbitrary.
+
+        Args:
+            columns: The table's columns.
+            pose_pairs: Every complete pose pair of the table, in order.
+
+        Returns:
+            The pairs to stack, one keypoint each.
+
+        Raises:
+            ValueError: When ``front_idx`` and ``rear_idx`` are one keypoint,
+                or the table has no complete pair for one of them.
         """
         p = self.params
         if p.method == "pca":
-            return angle_from_pca(xy)
-
-        for label, index in (("front_idx", p.front_idx), ("rear_idx", p.rear_idx)):
-            if not 0 <= index < n_keypoints:
-                raise ValueError(
-                    f"{self.name}: {label}={index} is out of range for a table with "
-                    f"{n_keypoints} keypoints. Set it to a valid index, or pass "
-                    "method='pca' to use the principal axis instead -- noting that "
-                    "its sign is arbitrary."
-                )
+            return pose_pairs
         if p.front_idx == p.rear_idx:
             raise ValueError(
                 f"{self.name}: front_idx and rear_idx are both {p.front_idx}, which "
                 "names one point rather than an axis."
             )
-        return angle_from_two_points(xy[:, p.front_idx, :], xy[:, p.rear_idx, :])
+        front = resolve_keypoint_pairs(
+            [p.front_idx], columns, who=f"{self.name} front_idx"
+        )
+        rear = resolve_keypoint_pairs(
+            [p.rear_idx], columns, who=f"{self.name} rear_idx"
+        )
+        return [*front, *rear]
+
+    def _with_heading(self, rows: pd.DataFrame, angle: np.ndarray) -> pd.DataFrame:
+        """Return *angle* as the heading of *rows*, beside their identity."""
+        out = pd.DataFrame({self.params.output_col: angle})
+        meta = C.meta_set() & set(rows.columns)
+        return out.join(rows[sorted(meta)].reset_index(drop=True))
+
+    def _heading(self, xy: np.ndarray) -> np.ndarray:
+        """One individual's heading, by the chosen method.
+
+        Args:
+            xy: ``(T, L, 2)`` of the keypoints :meth:`_pairs_read` chose: all
+                of them for ``pca``, the front and the rear for ``two_point``.
+        """
+        if self.params.method == "pca":
+            return angle_from_pca(xy)
+        return angle_from_two_points(xy[:, 0, :], xy[:, 1, :])

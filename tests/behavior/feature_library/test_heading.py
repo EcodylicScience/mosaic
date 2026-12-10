@@ -106,7 +106,7 @@ def test_an_out_of_range_landmark_refuses_instead_of_falling_back() -> None:
     """
     front = np.array([[1.0, 0.0]])
     rear = np.array([[0.0, 0.0]])
-    with pytest.raises(ValueError, match="out of range"):
+    with pytest.raises(ValueError, match=r"keypoint 7 .*lacks poseX7, poseY7"):
         _ = HeadingFeature(params={"front_idx": 0, "rear_idx": 7}).apply(
             _frame(front, rear)
         )
@@ -171,3 +171,73 @@ def test_the_method_is_part_of_the_run_identity() -> None:
     two_point = HeadingFeature(params={"method": "two_point"})
     pca = HeadingFeature(params={"method": "pca"})
     assert two_point.params.identity_dump() != pca.params.identity_dump()
+
+
+def _numbered(
+    suffixes: list[str], points: dict[str, tuple[float, float]]
+) -> pd.DataFrame:
+    """One individual, two frames, a keypoint at each of *points* named by suffix."""
+    df = pd.DataFrame(
+        {
+            "frame": [0, 1],
+            "time": [0.0, 1.0 / 30.0],
+            "id": [0, 0],
+            "group": ["", ""],
+            "sequence": ["seq", "seq"],
+        }
+    )
+    for suffix in suffixes:
+        x, y = points[suffix]
+        df[f"poseX{suffix}"] = [x, x]
+        df[f"poseY{suffix}"] = [y, y]
+    return df
+
+
+# Keypoint k of these tables sits at (k, 0) except keypoint 3, which sits at (0, 3).
+_POINTS = {str(k): (float(k), 0.0) for k in range(8)} | {"3": (0.0, 3.0)}
+
+
+@pytest.mark.parametrize(
+    "suffixes",
+    [["0", "2", "3", "4"], ["1", "2", "3", "4", "5", "6", "7"]],
+    ids=["gapped", "one-based"],
+)
+def test_an_index_is_the_column_number_whatever_the_numbering(
+    suffixes: list[str],
+) -> None:
+    """front_idx=3 reads poseX3/poseY3, not the fourth keypoint of the table."""
+    df = _numbered(suffixes, _POINTS)
+    out = HeadingFeature(params={"front_idx": 3, "rear_idx": 4}).apply(df)
+
+    # From keypoint 4 at (4, 0) to keypoint 3 at (0, 3).
+    assert out["ANGLE"].to_numpy() == pytest.approx([np.arctan2(3.0, -4.0)] * 2)
+
+
+def test_the_default_indices_refuse_on_a_table_numbered_from_one() -> None:
+    """Keypoint 0 is not the first column pair, it is poseX0, which is absent."""
+    df = _numbered(["1", "2", "3"], _POINTS)
+
+    with pytest.raises(ValueError, match=r"heading front_idx: keypoint 0 .*poseX0"):
+        _ = HeadingFeature().apply(df)
+
+
+def test_an_index_that_lacks_its_y_column_refuses_instead_of_shifting_the_rest() -> (
+    None
+):
+    df = _numbered(["0", "1", "2"], _POINTS).drop(columns="poseY1")
+
+    with pytest.raises(
+        ValueError, match=r"heading rear_idx: keypoint 1 .*lacks poseY1"
+    ):
+        _ = HeadingFeature().apply(df)
+    out = HeadingFeature(params={"front_idx": 2, "rear_idx": 0}).apply(df)
+    assert out["ANGLE"].notna().all()
+
+
+def test_a_named_suffix_is_reached_by_no_index() -> None:
+    df = _numbered(["nose", "tail"], {"nose": (1.0, 0.0), "tail": (0.0, 0.0)})
+
+    with pytest.raises(ValueError, match="named"):
+        _ = HeadingFeature().apply(df)
+    out = HeadingFeature(params={"method": "pca"}).apply(df)
+    assert out["ANGLE"].notna().all()

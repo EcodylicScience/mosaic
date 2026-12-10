@@ -18,8 +18,10 @@ CENTER_MODE_DESCRIPTION = (
     "How to compute the crop center. Known values are default, xy and "
     "pose0. default averages the pose points present on each row, and uses "
     "the body center where the table has no pose columns. xy uses the body "
-    "center alone, even where pose points exist. pose0 uses the first pose "
-    "point, and an integer names a specific pose point index. Reading the "
+    "center alone, even where pose points exist. pose0 uses the pose point "
+    "numbered 0, and an integer uses the pose point with that number in its "
+    "column name, so 3 reads poseX3 and poseY3. A table without that pair "
+    "refuses. Reading the "
     "body center needs pixel coordinates, and so do the pose points. A run "
     "refuses an entry recorded in centimeters (the trex_v1 and mosaic_cm_v1 "
     "schemas) under every mode. An unrecorded schema is read as trex_v1. A "
@@ -34,9 +36,13 @@ ROTATE_TO_HEADING_DESCRIPTION = (
 )
 
 HEADING_POINTS_DESCRIPTION = (
-    "Pose point indices used for heading, as (neck index, tail index). "
+    "Pose point indices used for heading, as (neck index, tail index), each "
+    "the number in the pose point's column name: 3 is poseX3 and poseY3. "
     "The heading direction runs from the tail to the neck, the direction "
-    "the animal faces."
+    "the animal faces. A table that has pose points but not both of these "
+    "refuses, and a table with no pose points is cropped unrotated. Read "
+    "only where rotate_to_heading is set or center_offset_px is not 0, and "
+    "where angle_col supplies no heading."
 )
 
 MARGIN_FACTOR_DESCRIPTION = (
