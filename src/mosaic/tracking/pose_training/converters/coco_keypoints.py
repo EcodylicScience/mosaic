@@ -46,7 +46,7 @@ def convert_coco_keypoints(
         output_dir: Root directory for the YOLO dataset output.
         category_name: Which COCO category to convert.  None = use the first category.
         keypoint_indices: Subset of keypoint indices to include.  None = all keypoints.
-        split: Fraction of images per split.  Must sum to ~1.0.
+        split: Fractions of images in (train, valid, test).  Must sum to ~1.0.
         class_id: YOLO class ID (typically 0 for single-class pose).
         bbox_source: ``"annotation"`` uses the COCO annotation bbox directly.
             ``"keypoints"`` recomputes the bbox from keypoint coordinates.

@@ -175,7 +175,7 @@ def convert_coco_localizer(
         neg_ratio: Number of negative patches per positive patch.
         min_negative_dist: Minimum pixel distance from any annotation for negative
             samples.
-        split: Fraction of *images* per split.  Must sum to ~1.0.
+        split: Fractions of *images* in (train, valid, test).  Must sum to ~1.0.
         seed: Random seed for reproducible splits and sampling.
         split_by: ``"image"`` or ``"group"``. When ``"group"``, all images sharing the
             same group key (e.g. frames from the same video) are kept together in one

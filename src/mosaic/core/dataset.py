@@ -13064,8 +13064,7 @@ class Dataset:
             converter_fn: A function that performs the actual label conversion. Must
                 have signature:
 
-                    converter_fn(dataset, labels_root, existing_pairs, overwrite,
-                    **kwargs) -> list[dict]
+                    converter_fn(dataset, labels_root, existing_pairs, overwrite, **kwargs) -> list[dict]
 
                 Where:
                 - dataset: This Dataset instance (for accessing paths, metadata, etc.)

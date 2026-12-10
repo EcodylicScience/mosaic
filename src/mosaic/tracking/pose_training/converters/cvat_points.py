@@ -139,7 +139,7 @@ def convert_cvat_points(
             class names are auto-detected from the XML in insertion order.
         keypoint_name: Name for the single keypoint (used in the returned schema).
         bbox_size: Side length in pixels for the bounding box centred on each point.
-        split: Fraction of *annotated* images per split.
+        split: Fractions of *annotated* images in (train, valid, test).
         symlink_images: If True, create symlinks to source images; if False, copy them.
         seed: Random seed for train/valid/test assignment.
         split_by: ``"image"`` or ``"group"``. When ``"group"``, all images sharing the
@@ -363,7 +363,7 @@ def convert_cvat_points_polo(
             class name.  ``None`` = single-class (all get class 0).
         class_names: Explicit ordered class names (index = class ID).  If ``None``,
             auto-detected from the XML.
-        split: Fraction of annotated images per split.
+        split: Fractions of annotated images in (train, valid, test).
         symlink_images: If True, create symlinks to source images; if False, copy them.
         seed: Random seed for split assignment.
         split_by: ``"image"`` or ``"group"``. When ``"group"``, all images sharing the

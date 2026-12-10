@@ -207,7 +207,7 @@ def convert_lightning_pose(
         keypoint_indices: Indices into the CSV's bodypart list to include.  None = all.
         confidence_threshold: Minimum likelihood to mark a keypoint as visible (vis=2).
             Below this threshold the keypoint is marked invisible (vis=0).
-        split: Fraction of frames per split.  Must sum to ~1.0.
+        split: Fractions of frames in (train, valid, test).  Must sum to ~1.0.
         class_id: YOLO class ID for the animal (typically 0).
         bbox_margin: Fractional margin around keypoints for bounding box.
         symlink_images: If True (default), create symlinks to the original extracted

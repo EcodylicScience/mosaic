@@ -146,7 +146,7 @@ def convert_coco_points(
         category_names: Which COCO categories to include.  ``None`` = all categories.
         point_source: ``"keypoint"`` -- extract from COCO keypoints (1-node skeleton).
             ``"bbox_center"`` -- compute center of annotation bounding box.
-        split: Fraction of images per split.  Must sum to ~1.0.
+        split: Fractions of images in (train, valid, test).  Must sum to ~1.0.
         symlink_images: If True, create symlinks to source images; if False, copy them.
         seed: Random seed for train/valid/test assignment.
         split_by: ``"image"`` or ``"group"``. When ``"group"``, all images sharing the
