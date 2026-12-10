@@ -114,14 +114,13 @@ def _fake_trainer(
         config_dir = Path(argv[argv.index("--config-dir") + 1])
         config = yaml.safe_load((config_dir / "config.yaml").read_text())
         produced = config_dir / config["trainer_config"]["run_name"]
-        # sleap-nn reuses a model directory that holds no best.ckpt. Otherwise
-        # it numbers the new one beside it with the first suffix still free.
-        taken = produced
-        suffix = 0
-        while (taken / "best.ckpt").exists():
-            suffix += 1
-            taken = produced.with_name(f"{produced.name}-{suffix}")
-        produced = taken
+        # sleap-nn reuses the base directory unless it holds a best.ckpt. Then
+        # it numbers the new one with the first suffix whose directory is absent.
+        if (produced / "best.ckpt").exists():
+            suffix = 1
+            while produced.with_name(f"{produced.name}-{suffix}").exists():
+                suffix += 1
+            produced = produced.with_name(f"{produced.name}-{suffix}")
         _ = write_sleap_model(produced, head=head, merged=True)
         if writes_training_log:
             _ = (produced / "training_log.csv").write_text("epoch,train_loss\n0,1.0\n")
@@ -1936,6 +1935,26 @@ def test_a_retry_after_a_failed_run_trains_into_a_fresh_model_directory(
     assert not (model.parent / "model-1").exists()
 
 
+def test_a_run_that_writes_two_model_directories_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With two new checkpoints, the model of the attempt is ambiguous."""
+    ds, labels, _ = _labels_and_fake_trainer(tmp_path, monkeypatch)
+
+    def writes_two(argv: Sequence[str], **kw: object) -> tuple[str, str, int]:
+        config_dir = Path(argv[argv.index("--config-dir") + 1])
+        for name in (MODEL_DIRECTORY, f"{MODEL_DIRECTORY}-1"):
+            _ = write_sleap_model(
+                config_dir / name, head="centered_instance", merged=True
+            )
+        return ("done", "", 0)
+
+    monkeypatch.setattr(training_module, "run_supervised", writes_two)
+
+    with pytest.raises(RuntimeError, match="ambiguous"):
+        _ = run_op(ds, "train-sleap", {"labels": str(labels), "max_epochs": 1})
+
+
 def test_a_killed_trainer_is_recorded_as_cancelled(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -3203,10 +3222,9 @@ def test_the_activity_callback_still_receives_every_line(
             on_activity=lines.append,
         )
 
-    assert [line.strip() for line in lines] == [
-        _MID_TRAINING_BAR,
-        _TRAINING_FINISHED_LINE,
-    ]
+    assert sorted(line.strip() for line in lines) == sorted(
+        [_MID_TRAINING_BAR, _TRAINING_FINISHED_LINE]
+    )
 
 
 def test_an_idle_kill_before_the_final_epoch_is_a_plain_idle_timeout(

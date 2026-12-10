@@ -351,8 +351,10 @@ _DECLARATION_KEY: Final = "data_config.identity.track_names_are_global"
 def _remove_earlier_model(run_root: Path) -> None:
     """Remove the model directory of an earlier attempt from *run_root*.
 
-    sleap-nn writes ``model-1`` beside a ``model`` that exists, and the index row
-    would then register the directory of that earlier attempt.
+    sleap-nn numbers a new directory (``model-1``) when ``model`` holds a
+    ``best.ckpt``. Removing it keeps every attempt's model at ``model``, which
+    is the directory the index row registers, and stops numbered directories
+    from piling up under *run_root*.
     """
     earlier = run_root / MODEL_DIRECTORY
     if earlier.exists():
