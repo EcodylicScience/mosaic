@@ -52,6 +52,7 @@ from mosaic.core.pipeline.loading import (
     InputRowsMissing,
     JoinedInputMissing,
     JoinRefused,
+    JsonScalar,
     MultiInputAlignmentError,
     PairRowsMissing,
     UnmatchedRows,
@@ -1023,17 +1024,20 @@ def _merge_corpus() -> dict[str, _MergeCase]:
     return cases
 
 
-def _merge_record(case: _MergeCase) -> str | dict[str, object]:
+def _merge_record(
+    case: _MergeCase, unmatched: list[UnmatchedRows] | None = None
+) -> str | dict[str, object]:
     """``"refused"``, or the merged frame's column names, dtypes and values digest.
 
     The digest reads the values and the index alone, so the names and the dtypes
-    are recorded beside it.
+    are recorded beside it. *unmatched* is the sink the merge counts into.
     """
     try:
         merged = _merge_parquet_inputs(
             iter(case.inputs),
             cross_join=case.cross_join,
             expands_individuals=case.expands_individuals,
+            unmatched=unmatched,
         )
     except MultiInputAlignmentError:
         return "refused"
@@ -1069,6 +1073,16 @@ def test_the_merge_is_today_s_where_no_summary_key_is_shared() -> None:
             f"the merge of {name!r} differs from the recorded one; "
             f"{UPDATE_GOLDEN_ENV}=1 rewrites it only for a deliberate change"
         )
+
+
+def test_counting_the_unmatched_rows_leaves_every_merge_of_the_corpus_as_it_was() -> (
+    None
+):
+    """The counts read the key columns, so the frame, or the refusal, is the same."""
+    for name, case in _merge_corpus().items():
+        sink: list[UnmatchedRows] = []
+
+        assert _merge_record(case, sink) == _merge_record(case), name
 
 
 # --- shared summary keys ---------------------------------------------------------
@@ -1113,6 +1127,235 @@ def test_binned_rows_whose_bins_differ_between_the_sides_do_not_match() -> None:
 
     assert merged is not None
     assert list(merged["bin_start"]) == [0.0, 0.0]
+
+
+def _key_values(keys: tuple[str, ...], **cells: JsonScalar) -> tuple[JsonScalar, ...]:
+    """The key tuple that names *cells*, with the group and the sequence of the tables."""
+    named: dict[str, JsonScalar] = {"group": "g", "sequence": "s", **cells}
+    return tuple(named[key] for key in keys)
+
+
+def test_a_bin_that_differs_between_the_sides_is_recorded_as_unmatched_on_each() -> (
+    None
+):
+    left = _binned_per_id("speed")
+    right = _binned_per_id("turn", salt=0.5)
+    right.loc[right.index[1], ["bin_start", "bin_end"]] = [5.0, 15.0]
+    unmatched: list[UnmatchedRows] = []
+
+    merged = _merge_parquet_inputs(iter([(0, left), (1, right)]), unmatched=unmatched)
+
+    assert merged is not None
+    assert len(merged) == 3
+    keys = merge_step(
+        left.columns, right.columns, 1, cross_join=False, expands_individuals=False
+    ).keys
+    assert unmatched == [
+        UnmatchedRows(
+            position=1,
+            keys=keys,
+            merged_unmatched=1,
+            incoming_unmatched=1,
+            merged_first=(_key_values(keys, id=0, bin_start=10.0, bin_end=20.0),),
+            incoming_first=(_key_values(keys, id=0, bin_start=5.0, bin_end=15.0),),
+        )
+    ]
+
+
+def test_a_covered_merge_records_nothing() -> None:
+    unmatched: list[UnmatchedRows] = []
+
+    _ = _merge_parquet_inputs(
+        iter([(0, _binned_per_id("speed")), (1, _binned_per_id("turn", salt=0.5))]),
+        unmatched=unmatched,
+    )
+
+    assert unmatched == []
+
+
+def test_each_side_is_counted_by_its_own_rows() -> None:
+    unmatched: list[UnmatchedRows] = []
+
+    merged = _merge_parquet_inputs(
+        iter([(0, _cells([0, 1, 2], "speed")), (1, _cells([0, 1, 5, 6], "turn"))]),
+        unmatched=unmatched,
+    )
+
+    assert merged is not None
+    assert list(merged["frame"]) == [0, 1]
+    assert unmatched == [
+        UnmatchedRows(
+            position=1,
+            keys=("frame", "id"),
+            merged_unmatched=1,
+            incoming_unmatched=2,
+            merged_first=((2, 0),),
+            incoming_first=((5, 0), (6, 0)),
+        )
+    ]
+
+
+def test_a_record_names_five_key_tuples_at_most_and_each_once() -> None:
+    unmatched: list[UnmatchedRows] = []
+
+    _ = _merge_parquet_inputs(
+        iter(
+            [
+                (0, _cells([0], "speed")),
+                (1, _cells([1, *range(1, 9)], "turn")),
+            ]
+        ),
+        unmatched=unmatched,
+    )
+
+    assert [(one.merged_unmatched, one.incoming_unmatched) for one in unmatched] == [
+        (1, 9)
+    ]
+    assert unmatched[0].incoming_first == tuple((frame, 0) for frame in range(1, 6))
+
+
+def test_the_broadcast_side_may_repeat_keys_on_either_side_of_the_merge() -> None:
+    """Rows are counted per side, whichever side repeats the keys."""
+    per_id = _per_id(["speed"])
+    per_frame = _per_frame(["order"], frames=(0, 1, 5))
+    keys = merge_step(
+        per_id.columns,
+        per_frame.columns,
+        1,
+        cross_join=False,
+        expands_individuals=False,
+    ).keys
+    assert keys == ("frame", "time")
+
+    for first, second, repeated_first in (
+        (per_id, per_frame, True),
+        (per_frame, per_id, False),
+    ):
+        unmatched: list[UnmatchedRows] = []
+
+        merged = _merge_parquet_inputs(
+            iter([(0, first), (1, second)]), unmatched=unmatched
+        )
+
+        assert merged is not None
+        assert len(merged) == 4
+        (record,) = unmatched
+        per_id_side = (
+            (record.merged_unmatched, record.merged_first)
+            if repeated_first
+            else (record.incoming_unmatched, record.incoming_first)
+        )
+        per_frame_side = (
+            (record.incoming_unmatched, record.incoming_first)
+            if repeated_first
+            else (record.merged_unmatched, record.merged_first)
+        )
+        assert per_id_side == (2, ((2, 2 / 30),))
+        assert per_frame_side == (1, ((5, 5 / 30),))
+
+
+def test_a_cross_join_consumer_counts_each_side_where_both_repeat_the_keys() -> None:
+    twice = pd.concat([_per_frame(["a"], frames=(0, 1))] * 2, ignore_index=True)
+    later = pd.concat([_per_frame(["b"], frames=(1, 2))] * 2, ignore_index=True)
+    unmatched: list[UnmatchedRows] = []
+
+    merged = _merge_parquet_inputs(
+        iter([(0, twice), (1, later)]), cross_join=True, unmatched=unmatched
+    )
+
+    assert merged is not None
+    assert len(merged) == 4
+    (record,) = unmatched
+    assert (record.merged_unmatched, record.incoming_unmatched) == (2, 2)
+    assert record.merged_first == ((0, 0.0),)
+    assert record.incoming_first == ((2, 2 / 30),)
+
+
+def test_a_summary_position_records_the_summary_row_that_covers_no_row() -> None:
+    unmatched: list[UnmatchedRows] = []
+    wider = _binned_per_entry("total", edges=(0.0, 10.0, 20.0, 30.0))
+
+    merged = _merge_parquet_inputs(
+        iter([(0, _binned_per_id("speed")), (1, wider)]), unmatched=unmatched
+    )
+
+    assert merged is not None
+    assert len(merged) == 4
+    assert unmatched == [
+        UnmatchedRows(
+            position=1,
+            keys=("bin_end", "bin_start"),
+            merged_unmatched=0,
+            incoming_unmatched=1,
+            merged_first=(),
+            incoming_first=((30.0, 20.0),),
+        )
+    ]
+
+
+def test_a_summary_position_that_refuses_records_nothing() -> None:
+    unmatched: list[UnmatchedRows] = []
+
+    with pytest.raises(MultiInputAlignmentError):
+        _ = _merge_parquet_inputs(
+            iter(
+                [
+                    (0, _binned_per_id("speed")),
+                    (1, _binned_per_entry("total", edges=(0.0, 10.0))),
+                ]
+            ),
+            unmatched=unmatched,
+        )
+
+    assert unmatched == []
+
+
+def test_a_cross_join_consumer_records_the_rows_of_its_shared_position() -> None:
+    unmatched: list[UnmatchedRows] = []
+
+    merged = _merge_parquet_inputs(
+        iter([(0, _per_frame(["a"])), (1, _per_frame(["b"]).iloc[1:])]),
+        cross_join=True,
+        unmatched=unmatched,
+    )
+
+    assert merged is not None
+    assert [
+        (one.position, one.merged_unmatched, one.incoming_unmatched)
+        for one in unmatched
+    ] == [(1, 1, 0)]
+
+
+def test_a_position_joined_by_the_entry_records_nothing() -> None:
+    unmatched: list[UnmatchedRows] = []
+
+    merged = _merge_parquet_inputs(
+        iter([(0, _per_id(["speed"])), (1, _per_entry("pooled"))]), unmatched=unmatched
+    )
+
+    assert merged is not None
+    assert unmatched == []
+
+
+def test_a_declared_step_records_through_the_declared_merge_alone() -> None:
+    """A kept row of input 0 is no loss, and a dropped later row is recorded once."""
+    kept: list[UnmatchedRows] = []
+    _ = _merge_parquet_inputs(
+        iter([(0, _cells([0, 1, 2], "speed")), (1, _cells([0], "turn"))]),
+        join=InputJoin(),
+        unmatched=kept,
+    )
+    dropped: list[UnmatchedRows] = []
+    _ = _merge_parquet_inputs(
+        iter([(0, _cells([0, 1, 2], "speed")), (1, _cells([0, 7], "turn"))]),
+        join=InputJoin(extra="drop"),
+        unmatched=dropped,
+    )
+
+    assert kept == []
+    assert [(one.merged_unmatched, one.incoming_unmatched) for one in dropped] == [
+        (2, 1)
+    ]
 
 
 def test_per_frame_rows_with_arena_join_per_frame_per_arena_rows_on_the_arena() -> None:

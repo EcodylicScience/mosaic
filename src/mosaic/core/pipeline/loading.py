@@ -214,7 +214,8 @@ class UnmatchedRows:
         incoming_unmatched: The rows of the later input that matched no merged
             row.
         merged_first: Up to :data:`UNMATCHED_SAMPLE` distinct key tuples of the
-            first, in row order.
+            first, in row order. Where individual rows widen onto pair rows, a
+            pair row's tuples name the individual rows that it lacks.
         incoming_first: The same for the second.
     """
 
@@ -969,12 +970,18 @@ def _column_names(df: pd.DataFrame) -> list[str]:
 
 
 def _widen_onto_pairs(
-    merged: pd.DataFrame, individuals: pd.DataFrame, step: MergeStep, declared: int
+    merged: pd.DataFrame,
+    individuals: pd.DataFrame,
+    step: MergeStep,
+    declared: int,
+    unmatched: list[UnmatchedRows] | None,
 ) -> pd.DataFrame:
     """Join *individuals* onto the pair rows of *merged*, as ``id1`` and as ``id2``.
 
     The keys of *step* are the order column alone, which joins with ``id``, or
-    ``id`` and the summary keys both sides have.
+    ``id`` and the summary keys both sides have. A pair row that lacks an
+    individual row in either slot, and an individual row that no slot names, are
+    appended to *unmatched* when it is given.
     """
     keyed = list(step.keys)
     if COLUMNS.id_col not in keyed:
@@ -986,12 +993,129 @@ def _widen_onto_pairs(
             "row, so a pair row would match more than one"
         )
     others = [key for key in keyed if key != COLUMNS.id_col]
+    pairs = merged
     for slot_index, slot in enumerate(_PAIR_SLOTS):
         part = individuals[keyed].rename(columns={COLUMNS.id_col: slot})
         for column, pair in step.naming.widened.items():
             part[pair[slot_index]] = individuals[column]
         merged = merged.merge(part, how="inner", on=[*others, slot])
+    if unmatched is not None:
+        _record_widening(
+            pairs,
+            individuals,
+            len(pairs) - len(merged),
+            keyed,
+            others,
+            declared,
+            unmatched,
+        )
     return merged
+
+
+def _unmatched_side(
+    rows: pd.DataFrame, other: pd.DataFrame, names: list[str], derived: int | None
+) -> tuple[int, tuple[tuple[JsonScalar, ...], ...]]:
+    """The count and the first key tuples of the rows of *rows* that *other* lacks.
+
+    *derived* is the count where the join's size gives it, ``None`` where it does
+    not and the rows are probed. A side with no unmatched row is not probed.
+    """
+    if derived == 0:
+        return 0, ()
+    without = _without_match(rows, other, names)
+    return (len(without) if derived is None else derived), _key_tuples(without, names)
+
+
+def _record_shared(
+    merged: pd.DataFrame,
+    incoming: pd.DataFrame,
+    joined: pd.DataFrame,
+    on_cols: list[str],
+    declared: int,
+    unmatched: list[UnmatchedRows],
+    *,
+    merged_repeats: bool,
+    both_repeat: bool,
+) -> None:
+    """Append the rows that the inner join of *merged* and *incoming* dropped.
+
+    Where *merged* is unique on the keys, each row of *incoming* yields at most
+    one row of *joined*, so *incoming* lost its rows less the joined ones, and
+    each matched row of *merged* stands for one distinct key tuple of *joined*.
+    Where *merged* repeats a key and *incoming* does not, the same holds with
+    the roles swapped. A side whose count the sizes do not give (*both_repeat*,
+    which only a cross-join consumer may) is probed for it, and a side with
+    unmatched rows is probed for its first key tuples.
+    """
+    merged_count = None
+    incoming_count = None
+    if not merged_repeats:
+        merged_count = len(merged) - _distinct_keys(joined, on_cols)
+        incoming_count = len(incoming) - len(joined)
+    elif not both_repeat:
+        merged_count = len(merged) - len(joined)
+        incoming_count = len(incoming) - _distinct_keys(joined, on_cols)
+    merged_unmatched, merged_first = _unmatched_side(
+        merged, incoming, on_cols, merged_count
+    )
+    incoming_unmatched, incoming_first = _unmatched_side(
+        incoming, merged, on_cols, incoming_count
+    )
+    _record_unmatched(
+        unmatched,
+        declared,
+        tuple(on_cols),
+        merged_unmatched,
+        incoming_unmatched,
+        merged_first,
+        incoming_first,
+    )
+
+
+def _distinct_keys(rows: pd.DataFrame, names: list[str]) -> int:
+    """The number of distinct key tuples among the rows of *rows*."""
+    return len(rows) - int(rows.duplicated(names).sum())
+
+
+def _record_widening(
+    pairs: pd.DataFrame,
+    individuals: pd.DataFrame,
+    dropped: int,
+    keyed: list[str],
+    others: list[str],
+    declared: int,
+    unmatched: list[UnmatchedRows],
+) -> None:
+    """Append the rows that a widening of *individuals* onto *pairs* drops.
+
+    Reads the key columns alone. *keyed* names the columns of *individuals* that
+    the join matches and *others* those of them that *pairs* carries under the
+    same name. *dropped* is the number of pair rows the widening dropped: the
+    individuals are unique on *keyed*, so a pair row matches at most one in each
+    slot, and the slots are probed only when *dropped* is not 0, to name the
+    individual rows the dropped pair rows lack.
+    """
+    slot_keys = [
+        pairs[[*others, slot]].rename(columns={slot: COLUMNS.id_col})[keyed]
+        for slot in _PAIR_SLOTS
+    ]
+    missing_first: tuple[tuple[JsonScalar, ...], ...] = ()
+    if dropped:
+        missing = pd.concat(
+            [_without_match(slot_key, individuals, keyed) for slot_key in slot_keys]
+        ).sort_index(kind="stable")
+        missing_first = _key_tuples(missing, keyed)
+    named = pd.concat(slot_keys).drop_duplicates()
+    individuals_without = _without_match(individuals, named, keyed)
+    _record_unmatched(
+        unmatched,
+        declared,
+        tuple(keyed),
+        dropped,
+        len(individuals_without),
+        missing_first,
+        _key_tuples(individuals_without, keyed),
+    )
 
 
 def _refuse_missing_summary_keys(
@@ -1030,16 +1154,13 @@ def _refuse_uncovered(
     else:
         broadcast, covered = incoming, merged
         broadcast_side, covered_side = f"input {declared}", "the inputs before it"
-    probe = covered[keys].merge(
-        broadcast[keys].drop_duplicates(), how="left", on=keys, indicator=True
-    )
-    unmatched = probe[probe["_merge"] == "left_only"]
-    if unmatched.empty:
+    uncovered = _without_match(covered, broadcast, keys)
+    if uncovered.empty:
         return
-    first = unmatched.iloc[0]
+    first = uncovered.iloc[0]
     values = ", ".join(f"{key}={first[key]}" for key in keys)
     raise MultiInputAlignmentError(
-        f"cannot merge input {declared}: {len(unmatched)} rows of {covered_side} "
+        f"cannot merge input {declared}: {len(uncovered)} rows of {covered_side} "
         f"have no row with the same {', '.join(keys)} in {broadcast_side}, the "
         f"first at {values}"
     )
@@ -1061,26 +1182,42 @@ def _merge_on_shared_keys(
     declared: int,
     *,
     cross_join: bool,
+    unmatched: list[UnmatchedRows] | None,
 ) -> pd.DataFrame:
     """Inner-join *incoming* onto *merged* on the keys of *step*.
 
     Applies the naming of :func:`merge_step` and adds the checks that read rows:
     a ``NaN`` summary key, a key set that is not unique on either side, and, for
     a join on summary keys alone, a row of one side that the other does not
-    cover.
+    cover. The rows that the join drops are appended to *unmatched* when it is
+    given, counted from the key columns alone.
     """
     on_cols = list(step.keys)
     _refuse_missing_summary_keys(merged, incoming, step, declared)
-    if not cross_join and (
-        merged.duplicated(on_cols).any() and incoming.duplicated(on_cols).any()
-    ):
+    merged_repeats = bool(merged.duplicated(on_cols).any())
+    if not cross_join and merged_repeats and incoming.duplicated(on_cols).any():
         raise MultiInputAlignmentError(
             f"cannot merge input {declared}: {on_cols} is not unique on either "
             "side, so the join would multiply rows"
         )
     if step.kind == "summary":
         _refuse_uncovered(merged, incoming, on_cols, declared)
-    return merged.merge(_named(incoming, step.naming), how="inner", on=on_cols)
+    joined = merged.merge(_named(incoming, step.naming), how="inner", on=on_cols)
+    if unmatched is not None:
+        both_repeat = (
+            merged_repeats and cross_join and bool(incoming.duplicated(on_cols).any())
+        )
+        _record_shared(
+            merged,
+            incoming,
+            joined,
+            on_cols,
+            declared,
+            unmatched,
+            merged_repeats=merged_repeats,
+            both_repeat=both_repeat,
+        )
+    return joined
 
 
 def _merge_by_entry(
@@ -1144,6 +1281,29 @@ def _without_match(
         other[names].drop_duplicates(), how="left", on=names, indicator=True
     )
     return rows[names][(probe["_merge"] == "left_only").to_numpy()]
+
+
+def _record_unmatched(
+    unmatched: list[UnmatchedRows],
+    declared: int,
+    keys: tuple[str, ...],
+    merged_count: int,
+    incoming_count: int,
+    merged_first: tuple[tuple[JsonScalar, ...], ...],
+    incoming_first: tuple[tuple[JsonScalar, ...], ...],
+) -> None:
+    """Append an :class:`UnmatchedRows` unless both sides matched every row."""
+    if merged_count or incoming_count:
+        unmatched.append(
+            UnmatchedRows(
+                position=declared,
+                keys=keys,
+                merged_unmatched=merged_count,
+                incoming_unmatched=incoming_count,
+                merged_first=merged_first,
+                incoming_first=incoming_first,
+            )
+        )
 
 
 def _nullable_columns(incoming: pd.DataFrame, keys: Collection[str]) -> pd.DataFrame:
@@ -1258,15 +1418,14 @@ def _merge_declared(
             )
         )
     if join.extra == "drop" and len(incoming_without) and unmatched is not None:
-        unmatched.append(
-            UnmatchedRows(
-                position=declared,
-                keys=step.keys,
-                merged_unmatched=len(merged_without),
-                incoming_unmatched=len(incoming_without),
-                merged_first=merged_first,
-                incoming_first=incoming_first,
-            )
+        _record_unmatched(
+            unmatched,
+            declared,
+            step.keys,
+            len(merged_without),
+            len(incoming_without),
+            merged_first,
+            incoming_first,
         )
     named = _nullable_columns(_named(incoming, step.naming), on)
     joined = merged.merge(named, how="left", on=on)
@@ -1344,7 +1503,10 @@ def _merge_parquet_inputs(
     With *join* the merge is the declared one (:func:`_merge_declared_inputs`):
     *dfs* holds every input, an empty one as a zero-row frame with its types, the
     first is the base, and *empty_inputs* is not read. A row that the declaration
-    drops is appended to *unmatched* when it is given.
+    drops is appended to *unmatched* when it is given. Without it, a shared,
+    summary or widening position that drops a row on either side appends its
+    counts to *unmatched*, read from the key columns alone, and the merged
+    frame is the one the merge returns without it.
 
     Raises:
         BroadcastRowsMissing: Another input loaded rows, and an empty input names
@@ -1382,12 +1544,17 @@ def _merge_parquet_inputs(
         if step.refusal:
             raise MultiInputAlignmentError(step.refusal)
         if step.kind == "widen":
-            merged = _widen_onto_pairs(merged, df_next, step, declared)
+            merged = _widen_onto_pairs(merged, df_next, step, declared, unmatched)
         elif step.kind == "entry":
             merged = _merge_by_entry(merged, df_next, step, declared)
         else:
             merged = _merge_on_shared_keys(
-                merged, df_next, step, declared, cross_join=cross_join
+                merged,
+                df_next,
+                step,
+                declared,
+                cross_join=cross_join,
+                unmatched=unmatched,
             )
 
     lost = _unplaceable_empty_input(merged, empty_inputs)

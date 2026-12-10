@@ -24,7 +24,11 @@ import pytest
 from mosaic.core.dataset import Dataset
 from mosaic.core.helpers import make_entry_key
 from mosaic.core.pipeline import entry_task, parquet_reader
-from mosaic.core.pipeline.loading import MultiInputAlignmentError, load_entry_data
+from mosaic.core.pipeline.loading import (
+    MultiInputAlignmentError,
+    UnmatchedRows,
+    load_entry_data,
+)
 from mosaic.core.pipeline.manifest import ManifestEntry, iter_manifest
 from mosaic.core.pipeline.run import AllEntriesFailed, run_feature
 from mosaic.core.pipeline.types import (
@@ -425,14 +429,18 @@ def test_a_fit_skips_an_entry_without_pair_rows_and_apply_reports_it(
 _BINS: Final = ((0, 10), (10, 20))
 
 
-def _merged_by_entry(tmp_path: Path, *tables: pd.DataFrame) -> pd.DataFrame | None:
+def _merged_by_entry(
+    tmp_path: Path,
+    *tables: pd.DataFrame,
+    unmatched: list[UnmatchedRows] | None = None,
+) -> pd.DataFrame | None:
     """What the loader merges of *tables*, written as one entry's inputs, when it widens."""
     specs: list[tuple[Path, LoadSpec]] = []
     for position, table in enumerate(tables):
         path = tmp_path / f"{position}.parquet"
         table.to_parquet(path)
         specs.append((path, ParquetLoadSpec()))
-    return load_entry_data(specs, expands_individuals=True)
+    return load_entry_data(specs, expands_individuals=True, unmatched=unmatched)
 
 
 def _pair_summary() -> pd.DataFrame:
@@ -468,6 +476,101 @@ def _id_summary() -> pd.DataFrame:
             for identity in (0, 1)
         ]
     )
+
+
+def test_a_pair_row_whose_id2_has_no_individual_row_is_recorded(tmp_path: Path) -> None:
+    pairs = pd.DataFrame(
+        {
+            "frame": [0, 0, 1, 1, 0],
+            "id1": [0, 1, 0, 1, 0],
+            "id2": [1, 0, 1, 0, 2],
+            "perspective": [0, 1, 0, 1, 0],
+            "dist": 1.0,
+        }
+    )
+    individuals = pd.DataFrame(
+        {
+            "frame": [0, 0, 1, 1, 1],
+            "id": [0, 1, 0, 1, 5],
+            "speed": 1.0,
+        }
+    )
+    unmatched: list[UnmatchedRows] = []
+
+    merged = _merged_by_entry(tmp_path, pairs, individuals, unmatched=unmatched)
+
+    assert merged is not None
+    assert len(merged) == 4
+    assert unmatched == [
+        UnmatchedRows(
+            position=1,
+            keys=("frame", "id"),
+            merged_unmatched=1,
+            incoming_unmatched=1,
+            merged_first=((0, 2),),
+            incoming_first=((1, 5),),
+        )
+    ]
+
+
+def test_a_pair_row_without_either_individual_is_counted_once(tmp_path: Path) -> None:
+    pairs = pd.DataFrame(
+        {
+            "frame": [0, 0],
+            "id1": [7, 8],
+            "id2": [9, 0],
+            "perspective": [0, 1],
+            "dist": 1.0,
+        }
+    )
+    individuals = pd.DataFrame({"frame": [0], "id": [0], "speed": 1.0})
+    unmatched: list[UnmatchedRows] = []
+
+    merged = _merged_by_entry(tmp_path, pairs, individuals, unmatched=unmatched)
+
+    assert merged is None
+    assert [(one.merged_unmatched, one.incoming_unmatched) for one in unmatched] == [
+        (2, 0)
+    ]
+    assert unmatched[0].merged_first == ((0, 7), (0, 9), (0, 8))
+
+
+def test_a_pair_row_that_lacks_a_slot_in_the_second_widening_is_recorded(
+    tmp_path: Path,
+) -> None:
+    """The count is of the pair rows the position drops, not of the rows before it."""
+    pairs = pd.DataFrame(
+        {
+            "frame": [0, 0, 1, 1],
+            "id1": [0, 1, 0, 1],
+            "id2": [1, 0, 1, 0],
+            "perspective": [0, 1, 0, 1],
+            "dist": 1.0,
+        }
+    )
+    first = pd.DataFrame({"frame": [0, 0, 1, 1], "id": [0, 1, 0, 1], "speed": 1.0})
+    second = pd.DataFrame({"frame": [0, 0, 1], "id": [0, 1, 0], "turn": 2.0})
+    unmatched: list[UnmatchedRows] = []
+
+    merged = _merged_by_entry(tmp_path, pairs, first, second, unmatched=unmatched)
+
+    assert merged is not None
+    assert len(merged) == 2
+    (record,) = unmatched
+    assert record.position == 2
+    assert (record.merged_unmatched, record.incoming_unmatched) == (2, 0)
+    assert record.merged_first == ((1, 1),)
+
+
+def test_a_widening_that_covers_every_pair_row_records_nothing(tmp_path: Path) -> None:
+    unmatched: list[UnmatchedRows] = []
+
+    merged = _merged_by_entry(
+        tmp_path, _pair_summary(), _id_summary(), unmatched=unmatched
+    )
+
+    assert merged is not None
+    assert unmatched == []
 
 
 def test_a_per_id_summary_widens_onto_pair_rows_by_id(tmp_path: Path) -> None:
