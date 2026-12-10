@@ -13,7 +13,6 @@ manifest, avoiding redundant video decoding.
 
 from __future__ import annotations
 
-import shutil
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Sequence
@@ -27,8 +26,8 @@ from mosaic.core.annotations.bbox import keypoints_to_bbox
 from .base import (
     format_yolo_pose_line,
     normalize_coords,
-    write_yolo_label,
 )
+from .emit import no_training_labels, write_split_tree
 from mosaic.core.annotations.split import (
     default_group_key,
     print_split_summary,
@@ -199,6 +198,11 @@ def convert_lightning_pose(
 
     Returns:
         The keypoint schema used (reflects any subsetting via *keypoint_indices*).
+
+    Raises:
+        ValueError: If no frame record has a row in the CSV, if two records share a
+            frame index, or if no frame yields a label because no keypoint reaches
+            *confidence_threshold* or the box is degenerate. Nothing is written.
     """
     csv_path = Path(csv_path)
     output_dir = Path(output_dir)
@@ -233,18 +237,18 @@ def convert_lightning_pose(
 
     # Filter to frames present in both the extraction manifest and the CSV
     csv_frame_set = set(df.index.values)
-    usable_frames = [
+    usable_records = [
         rec for rec in extracted_frames if int(rec["frame_index"]) in csv_frame_set
     ]
-    if not usable_frames:
-        print(
-            f"[lightning_pose] WARNING: no overlap between extracted frames "
-            f"and LP CSV ({csv_path.name}).  0 labels written."
+    if not usable_records:
+        shown = ", ".join(str(int(rec["frame_index"])) for rec in extracted_frames[:3])
+        raise no_training_labels(
+            f"none of the {len(extracted_frames)} frame records has a row in "
+            f"{csv_path}. First frame indices without a row: {shown}."
         )
-        return schema
 
     # Assign frames to splits (use path basenames as filenames for grouping)
-    frame_filenames = [Path(rec["path"]).name for rec in usable_frames]
+    frame_filenames = [Path(rec["path"]).name for rec in usable_records]
     filename_assignment, n_train, n_valid = split_filenames(
         frame_filenames,
         split,
@@ -252,62 +256,38 @@ def convert_lightning_pose(
         split_by=split_by,
         group_key=group_key,
     )
-    n = len(usable_frames)
+    n = len(usable_records)
 
-    # Map back to frame index for lookup during processing
-    split_assignment: dict[int, str] = {}
-    for rec, fname in zip(usable_frames, frame_filenames):
-        split_assignment[int(rec["frame_index"])] = filename_assignment[fname]
+    def placed_name(rec: dict[str, Any], source: Path) -> str:
+        return f"frame_{int(rec['frame_index']):08d}{source.suffix}"
 
-    # Create output directories
-    for subset in ("train", "valid", "test"):
-        (output_dir / subset / "images").mkdir(parents=True, exist_ok=True)
-        (output_dir / subset / "labels").mkdir(parents=True, exist_ok=True)
+    # Placed images are named by frame index, so that is what the split is keyed by.
+    split_assignment = {
+        placed_name(rec, Path(rec["path"])): filename_assignment[fname]
+        for rec, fname in zip(usable_records, frame_filenames)
+    }
 
-    # Process each extracted frame
-    written = 0
-    skipped = 0
-    for rec in usable_frames:
-        frame_idx = int(rec["frame_index"])
-        src_image = Path(rec["path"])
-        w = int(rec.get("width", img_w))
-        h = int(rec.get("height", img_h))
-
+    def lines_for(rec: dict[str, Any]) -> list[str]:
         line = _extract_keypoints_for_frame(
             df,
-            frame_idx,
+            int(rec["frame_index"]),
             selected_bodyparts,
-            w,
-            h,
+            int(rec.get("width", img_w)),
+            int(rec.get("height", img_h)),
             confidence_threshold,
             bbox_margin,
             class_id,
         )
-        if line is None:
-            skipped += 1
-            continue
+        return [] if line is None else [line]
 
-        subset = split_assignment.get(frame_idx, "train")
-        stem = f"frame_{frame_idx:08d}"
-
-        # Write YOLO label
-        write_yolo_label(output_dir / subset / "labels" / f"{stem}.txt", [line])
-
-        # Link or copy the already-extracted image
-        dest_image = output_dir / subset / "images" / (stem + src_image.suffix)
-        if dest_image.exists() or dest_image.is_symlink():
-            dest_image.unlink()
-        if symlink_images:
-            dest_image.symlink_to(src_image.resolve())
-        else:
-            shutil.copy2(src_image, dest_image)
-
-        written += 1
-
-    # Remove empty test split if no frames assigned
-    test_imgs = output_dir / "test" / "images"
-    if test_imgs.exists() and not any(test_imgs.iterdir()):
-        shutil.rmtree(output_dir / "test")
+    written, skipped = write_split_tree(
+        [(rec, Path(rec["path"])) for rec in usable_records],
+        output_dir,
+        split_assignment,
+        lines_for,
+        symlink_images=symlink_images,
+        name_of=placed_name,
+    )
 
     print(
         f"[lightning_pose] Wrote {written} labels to {output_dir}"

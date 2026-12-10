@@ -20,6 +20,7 @@ import cv2
 import numpy as np
 
 from .base import LocalizerSchema
+from .emit import existing_images, require_positive_patch
 from mosaic.core.annotations.split import (
     default_group_key,
     print_split_summary,
@@ -185,6 +186,11 @@ def convert_coco_localizer(
 
     Returns:
         Schema with class names and optional thresholds.
+
+    Raises:
+        ValueError: If no annotated image of the JSON exists under *images_dir*, or if
+            no image yields a positive patch, because none could be read or no
+            annotation holds a point. Nothing is written.
     """
     coco_json_path = Path(coco_json_path)
     images_dir = Path(images_dir)
@@ -207,28 +213,20 @@ def convert_coco_localizer(
 
     schema = LocalizerSchema(names=class_names, thresholds=thresholds_by_id)
 
-    # Find usable images (exist on disk AND have annotations)
-    usable: list[tuple[dict, Path, list[dict]]] = []
-    for img in images_by_id.values():
-        img_path = images_dir / img["file_name"]
-        if not img_path.exists():
-            continue
-        img_id = img["id"]
-        if img_id not in anns_by_image_id:
-            continue
-        usable.append((img, img_path, anns_by_image_id[img_id]))
-
-    if not usable:
-        print(
-            f"[coco_localizer] WARNING: no usable images found. "
-            f"{len(images_by_id)} images in JSON, "
-            f"{len(anns_by_image_id)} annotated. "
-            f"Check that images_dir contains matching filenames."
-        )
-        return schema
+    # Usable images exist on disk AND have annotations
+    usable = existing_images(
+        [
+            ((img, anns_by_image_id[img["id"]]), images_dir / img["file_name"])
+            for img in images_by_id.values()
+            if img["id"] in anns_by_image_id
+        ],
+        n_images=len(images_by_id),
+        source=coco_json_path,
+        images_dir=images_dir,
+    )
 
     # Assign images to splits
-    filenames = [img_rec["file_name"] for img_rec, _, _ in usable]
+    filenames = [img_rec["file_name"] for (img_rec, _), _ in usable]
     split_map, n_train, n_valid = split_filenames(
         filenames,
         split,
@@ -251,7 +249,9 @@ def convert_coco_localizer(
     }
     np_rng = np.random.RandomState(seed)
 
-    for img_record, img_path, image_annotations in usable:
+    n_read = 0
+    n_positive = 0
+    for (img_record, image_annotations), img_path in usable:
         subset = split_map[img_record["file_name"]]
         img_w = int(img_record["width"])
         img_h = int(img_record["height"])
@@ -259,6 +259,7 @@ def convert_coco_localizer(
         image = cv2.imread(str(img_path))
         if image is None:
             continue
+        n_read += 1
 
         # ---- positive patches ----
         ann_points: list[tuple[float, float, int]] = []
@@ -278,6 +279,7 @@ def convert_coco_localizer(
             label[class_id] = 1.0
             split_patches[subset].append(patch)
             split_labels[subset].append(label)
+            n_positive += 1
 
         # ---- negative patches ----
         n_neg = max(1, int(len(ann_points) * neg_ratio))
@@ -306,6 +308,8 @@ def convert_coco_localizer(
             split_labels[subset].append(label)
             neg_sampled += 1
             attempts += 1
+
+    require_positive_patch(n_positive, n_usable=len(usable), n_read=n_read)
 
     # Save patches and labels per split
     output_dir.mkdir(parents=True, exist_ok=True)

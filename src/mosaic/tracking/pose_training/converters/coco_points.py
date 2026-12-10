@@ -13,7 +13,6 @@ All coordinates normalized to [0, 1].  Radius is in pixels.
 from __future__ import annotations
 
 import json
-import shutil
 from collections import defaultdict
 from collections.abc import Callable
 from pathlib import Path
@@ -23,8 +22,8 @@ from .base import (
     PointDetectionSchema,
     format_polo_label_line,
     normalize_coords,
-    write_yolo_label,
 )
+from .emit import existing_images, write_split_tree
 from mosaic.core.annotations.split import (
     default_group_key,
     print_split_summary,
@@ -157,6 +156,11 @@ def convert_coco_points(
 
     Returns:
         Schema with class names and per-class radii (keyed by class ID).
+
+    Raises:
+        ValueError: If a category has no radius, if no annotated image of the JSON
+            exists under *images_dir*, or if no annotation yields a point. Nothing is
+            written.
     """
     coco_json_path = Path(coco_json_path)
     images_dir = Path(images_dir)
@@ -181,51 +185,36 @@ def convert_coco_points(
 
     schema = PointDetectionSchema(names=class_names, radii=radii_by_id)
 
-    # Find usable images (exist on disk AND have annotations)
-    usable: list[tuple[dict, Path, list[dict]]] = []
-    for img in images_by_id.values():
-        img_path = images_dir / img["file_name"]
-        if not img_path.exists():
-            continue
-        img_id = img["id"]
-        if img_id not in anns_by_image_id:
-            continue
-        usable.append((img, img_path, anns_by_image_id[img_id]))
-
-    if not usable:
-        print(
-            f"[coco_points] WARNING: no usable images found. "
-            f"{len(images_by_id)} images in JSON, "
-            f"{len(anns_by_image_id)} annotated. "
-            f"Check that images_dir contains matching filenames."
-        )
-        return schema
+    # Usable images exist on disk AND have annotations
+    usable = existing_images(
+        [
+            ((img, anns_by_image_id[img["id"]]), images_dir / img["file_name"])
+            for img in images_by_id.values()
+            if img["id"] in anns_by_image_id
+        ],
+        n_images=len(images_by_id),
+        source=coco_json_path,
+        images_dir=images_dir,
+    )
 
     # Assign to splits
-    filenames = [img_rec["file_name"] for img_rec, _, _ in usable]
-    split_assignment, n_train, n_valid = split_filenames(
-        filenames,
+    # The draw is made on the JSON's own file names, directories included, and
+    # the tree places each image by its basename.
+    drawn, n_train, n_valid = split_filenames(
+        [str(image[0]["file_name"]) for image, _ in usable],
         split,
         seed,
         split_by=split_by,
         group_key=group_key,
     )
+    split_assignment = {Path(name).name: subset for name, subset in drawn.items()}
     n = len(usable)
 
-    # Create output directories
-    for subset in ("train", "valid", "test"):
-        (output_dir / subset / "images").mkdir(parents=True, exist_ok=True)
-        (output_dir / subset / "labels").mkdir(parents=True, exist_ok=True)
-
-    # Process each image
-    written = 0
-    skipped = 0
-    for img_record, img_path, image_annotations in usable:
+    def lines_for(image: tuple[dict[str, Any], list[dict[str, Any]]]) -> list[str]:
+        img_record, image_annotations = image
         img_w = int(img_record["width"])
         img_h = int(img_record["height"])
-        filename = img_record["file_name"]
-
-        lines = []
+        lines: list[str] = []
         for ann in image_annotations:
             coco_cat_id = ann.get("category_id")
             if coco_cat_id not in cat_id_to_class_id:
@@ -239,32 +228,15 @@ def convert_coco_points(
 
             x_rel, y_rel = point
             lines.append(format_polo_label_line(class_id, radius, x_rel, y_rel))
+        return lines
 
-        if not lines:
-            skipped += 1
-            continue
-
-        subset = split_assignment.get(filename, "train")
-        stem = Path(filename).stem
-
-        # Write POLO label
-        write_yolo_label(output_dir / subset / "labels" / f"{stem}.txt", lines)
-
-        # Link or copy image
-        dest_image = output_dir / subset / "images" / filename
-        if dest_image.exists() or dest_image.is_symlink():
-            dest_image.unlink()
-        if symlink_images:
-            dest_image.symlink_to(img_path.resolve())
-        else:
-            shutil.copy2(img_path, dest_image)
-
-        written += 1
-
-    # Remove empty test split
-    test_imgs = output_dir / "test" / "images"
-    if test_imgs.exists() and not any(test_imgs.iterdir()):
-        shutil.rmtree(output_dir / "test")
+    written, skipped = write_split_tree(
+        usable,
+        output_dir,
+        split_assignment,
+        lines_for,
+        symlink_images=symlink_images,
+    )
 
     print(
         f"[coco_points] Wrote {written} labels to {output_dir}"
@@ -272,7 +244,7 @@ def convert_coco_points(
     )
     print(f"  Categories: {class_names}, radii: {radii_by_id}")
     print_split_summary(
-        split_assignment,
+        drawn,
         n_train,
         n_valid,
         n,

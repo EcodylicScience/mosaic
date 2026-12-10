@@ -60,8 +60,9 @@ def repad_yolo_pose(
 
     Raises:
         FileNotFoundError: *src_dir* holds none of the expected splits.
-        ValueError: A label row does not match *schema*, or ``"oriented"`` was
-            asked for without both indices.
+        ValueError: A label row does not match *schema*, ``"oriented"`` was
+            asked for without both indices, no image of *src_dir* is on disk, or
+            no box could be derived for any instance.
     """
     from mosaic.core.annotations.readers import read_yolo_pose
 
@@ -85,7 +86,7 @@ def repad_yolo_pose(
         return [row for row in rows if row is not None]
 
     return write_split_tree(
-        usable_frames(annotations),
+        usable_frames(annotations, source=Path(src_dir)),
         Path(dst_dir),
         {f.image_path.name: f.split for f in annotations.frames},
         lines_for,

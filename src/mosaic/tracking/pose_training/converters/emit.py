@@ -5,10 +5,15 @@ The layout every trainer here expects::
     <root>/<split>/images/<stem>.<ext>
     <root>/<split>/labels/<stem>.txt
 
-Four converters wrote that loop separately -- find the usable images, split
+Every converter wrote that loop separately -- find the usable images, split
 them, write a label, place the image beside it, drop the test split when nothing
 landed in it -- differing only in how they built the line. This is the loop; the
 line is a callback.
+
+A source with nothing to train on is refused here rather than returned from: the
+converters share one check for "no image of the source is on disk" and one for
+"images found, no label written", so no caller meets an empty tree as if it were
+a conversion.
 
 It lives in ``tracking`` rather than beside the representation on purpose. An
 annotation set is what was labelled; this directory tree is what one family of
@@ -35,6 +40,9 @@ from .base import format_yolo_pose_line, normalize_coords, write_yolo_label
 
 __all__ = [
     "SPLITS",
+    "existing_images",
+    "no_training_labels",
+    "require_positive_patch",
     "usable_frames",
     "with_progress",
     "write_split_tree",
@@ -42,6 +50,97 @@ __all__ = [
 ]
 
 SPLITS: tuple[str, str, str] = ("train", "valid", "test")
+
+# How many names of images that were not found a refusal lists.
+_NAMES_SHOWN = 3
+
+
+def no_training_labels(reason: str) -> ValueError:
+    """The refusal of a conversion that has no label to write.
+
+    Every converter that writes a label tree words its refusal through this, so
+    the caller reads one phrase whichever converter ran.
+    """
+    return ValueError(f"no training labels to write: {reason}")
+
+
+def require_positive_patch(
+    n_positive: int,
+    *,
+    n_usable: int,
+    n_read: int,
+    empty_note: str = "",
+) -> None:
+    """Refuse a patch conversion that cut no patch around an annotation.
+
+    A patch dataset with background patches only teaches a localizer that
+    nothing is ever there, so it counts as empty. That covers the run that read
+    no image and the run that read images holding no point to cut around.
+
+    Args:
+        n_positive: The positive patches cut.
+        n_usable: The annotated images found on disk.
+        n_read: How many of them the image reader could decode.
+        empty_note: Added to the message for what only the caller knows, such
+            as the classes it filtered by.
+
+    Raises:
+        ValueError: If *n_positive* is zero.
+    """
+    if n_positive:
+        return
+    reason = (
+        f"{n_read} of {n_usable} annotated images could be read, and none "
+        "holds a point to cut a patch around."
+    )
+    raise ValueError(f"no positive patch to write: {reason} {empty_note}".rstrip())
+
+
+def existing_images[Item](
+    candidates: Sequence[tuple[Item, Path]],
+    *,
+    n_images: int,
+    source: Path,
+    images_dir: Path | None,
+) -> list[tuple[Item, Path]]:
+    """The annotated images of *candidates* whose file is on disk.
+
+    Args:
+        candidates: Each annotated image of the source with the path it should
+            have. Unannotated images are left out by the caller.
+        n_images: How many images the source lists, annotated or not.
+        source: The annotation file, named in the refusal.
+        images_dir: Where the paths were looked for, named in the refusal.
+
+    Returns:
+        The candidates whose path exists, in their given order.
+
+    Raises:
+        ValueError: If none exists. The message names *source* and
+            *images_dir*, the counts, and the first few paths not found.
+    """
+    found = [(item, path) for item, path in candidates if path.exists()]
+    if found:
+        return found
+    if not candidates:
+        raise no_training_labels(
+            f"no image in {source} carries an annotation ({n_images} in all)."
+        )
+    where = f"under {images_dir}" if images_dir is not None else "on disk"
+    shown = ", ".join(
+        _relative_name(path, images_dir) for _, path in candidates[:_NAMES_SHOWN]
+    )
+    raise no_training_labels(
+        f"none of the {len(candidates)} annotated images in {source} "
+        f"({n_images} in all) exists {where}. First not found: {shown}. "
+        "Check that the images directory holds files named as the annotations name them."
+    )
+
+
+def _relative_name(path: Path, images_dir: Path | None) -> str:
+    if images_dir is not None and path.is_relative_to(images_dir):
+        return path.relative_to(images_dir).as_posix()
+    return str(path)
 
 
 def with_progress[T](
@@ -61,21 +160,29 @@ def with_progress[T](
 
 def usable_frames(
     annotations: AnnotationSet,
+    *,
+    source: Path,
 ) -> list[tuple[AnnotationFrame, Path]]:
     """Annotated frames whose image is actually on disk, with that path.
 
-    Written five times across the converter package, each over a slightly
-    different record shape, which is how three of them ended up with subtly
-    different definitions of "usable".
+    Args:
+        annotations: What was read from *source*.
+        source: The file or directory *annotations* was read from, named in the
+            refusal.
+
+    Raises:
+        ValueError: If no annotated frame has its image on disk.
     """
-    found: list[tuple[AnnotationFrame, Path]] = []
-    for frame in annotations.frames:
-        if not frame.is_annotated:
-            continue
-        path = annotations.resolve(frame)
-        if path.exists():
-            found.append((frame, path))
-    return found
+    return existing_images(
+        [
+            (frame, annotations.resolve(frame))
+            for frame in annotations.frames
+            if frame.is_annotated
+        ],
+        n_images=len(annotations.frames),
+        source=source,
+        images_dir=annotations.image_root,
+    )
 
 
 def yolo_pose_line(
@@ -135,14 +242,15 @@ def yolo_pose_line(
     return format_yolo_pose_line(class_id, bbox, triplets)
 
 
-def write_split_tree(
-    frames: Iterable[tuple[AnnotationFrame, Path]],
+def write_split_tree[Frame](
+    frames: Iterable[tuple[Frame, Path]],
     output_dir: Path,
     split_of: dict[str, str],
-    line_of: Callable[[AnnotationFrame], list[str]],
+    line_of: Callable[[Frame], list[str]],
     *,
     symlink_images: bool = True,
-    name_of: Callable[[AnnotationFrame, Path], str] | None = None,
+    name_of: Callable[[Frame, Path], str] | None = None,
+    empty_note: str = "",
 ) -> tuple[int, int]:
     """Write labels and place images under ``<output_dir>/<split>/``.
 
@@ -160,22 +268,38 @@ def write_split_tree(
     merging sets passes a rule that makes the name unique, and this refuses a
     rule that does not.
 
+    Every label is built before anything is written, so a refused conversion
+    leaves *output_dir* as it was.
+
+    Args:
+        frames: Each image's record with the path of its file.
+        output_dir: The root of the tree.
+        split_of: Each placed name's split. A name it lacks goes to ``train``.
+        line_of: The label rows of one record, empty when none can be written.
+        symlink_images: Link the images rather than copy them.
+        name_of: The name to place an image under.
+        empty_note: Added to the message when no label can be written, for what
+            only the caller knows, such as the classes it filtered by.
+
     Raises:
-        ValueError: If two frames are given the same name.
+        ValueError: If no frame yields a label, or if two frames are given the
+            same name.
     """
+    pending = [(frame, source, line_of(frame)) for frame, source in frames]
+    labelled = [(frame, source, lines) for frame, source, lines in pending if lines]
+    skipped = len(pending) - len(labelled)
+    if not labelled:
+        reason = f"{skipped} of {len(pending)} usable images held no instance this target can express."
+        raise no_training_labels(f"{reason} {empty_note}".rstrip())
+
     for subset in SPLITS:
         (output_dir / subset / "images").mkdir(parents=True, exist_ok=True)
         (output_dir / subset / "labels").mkdir(parents=True, exist_ok=True)
 
     written = 0
-    skipped = 0
     placed: dict[str, Path] = {}
-    for frame, source in frames:
-        lines = line_of(frame)
-        if not lines:
-            skipped += 1
-            continue
-        filename = name_of(frame, source) if name_of else frame.image_path.name
+    for frame, source, lines in labelled:
+        filename = name_of(frame, source) if name_of else source.name
         if name_of is not None:
             earlier = placed.get(filename)
             if earlier is not None:
