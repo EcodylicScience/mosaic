@@ -179,6 +179,38 @@ class IdleTimeoutExpired(_LimitExpired):
     expired: ClassVar[str] = "produced no output for"
 
 
+class ExplainedIdleTimeoutExpired(IdleTimeoutExpired):
+    """An :class:`IdleTimeoutExpired` that a caller re-raises with an explanation.
+
+    A subclass names what the silence was by overriding :meth:`explanation`.
+    The message is the base message, a period and that sentence. The command,
+    the limit and the captured output are those of *expired*, with any bytes
+    decoded as text.
+    """
+
+    def __init__(self, expired: IdleTimeoutExpired) -> None:
+        super().__init__(
+            expired.argv,
+            expired.timeout,
+            output=_captured_text(expired.output),
+            stderr=_captured_text(expired.stderr),
+        )
+
+    def explanation(self) -> str:
+        """The sentence that says what the silence was."""
+        raise NotImplementedError
+
+    def __str__(self) -> str:
+        return f"{super().__str__()}. {self.explanation()}"
+
+
+def _captured_text(captured: str | bytes | None) -> str | None:
+    """Return *captured* output as text."""
+    if isinstance(captured, bytes):
+        return captured.decode(errors="replace")
+    return captured
+
+
 def set_pdeathsig() -> None:
     """Ask the kernel to send this process SIGTERM when its parent thread exits.
 

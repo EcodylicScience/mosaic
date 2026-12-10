@@ -12,7 +12,10 @@ from collections.abc import Generator
 from dataclasses import dataclass
 from typing import Final, Literal
 
-from mosaic.core.pipeline.subprocess_util import IdleTimeoutExpired
+from mosaic.core.pipeline.subprocess_util import (
+    ExplainedIdleTimeoutExpired,
+    IdleTimeoutExpired,
+)
 
 DeviceClass = Literal["gpu", "cpu"]
 """What a SLEAP run predicts on, for the time that one frame takes."""
@@ -87,14 +90,7 @@ class IdleBudget:
             raise SleapIdleTimeoutExpired(error, self) from error
 
 
-def _text(captured: str | bytes | None) -> str | None:
-    """Return *captured* output as text."""
-    if isinstance(captured, bytes):
-        return captured.decode(errors="replace")
-    return captured
-
-
-class SleapIdleTimeoutExpired(IdleTimeoutExpired):
+class SleapIdleTimeoutExpired(ExplainedIdleTimeoutExpired):
     """An idle timeout of a SLEAP entry, with the parts of its limit named.
 
     Attributes:
@@ -102,16 +98,11 @@ class SleapIdleTimeoutExpired(IdleTimeoutExpired):
     """
 
     def __init__(self, expired: IdleTimeoutExpired, budget: IdleBudget) -> None:
-        super().__init__(
-            expired.argv,
-            expired.timeout,
-            output=_text(expired.output),
-            stderr=_text(expired.stderr),
-        )
+        super().__init__(expired)
         self.budget: IdleBudget = budget
 
-    def __str__(self) -> str:
-        return f"{super().__str__()}. {self.budget.describe()}"
+    def explanation(self) -> str:
+        return self.budget.describe()
 
 
 def entry_idle_budget(

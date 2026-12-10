@@ -10,7 +10,8 @@ have is a row that lies about what was trained.
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+import sys
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path, PurePosixPath
 from typing import Final, get_args
 from urllib.parse import urlparse
@@ -28,7 +29,11 @@ from mosaic.core.pipeline.models import model_index_path, model_run_root
 from mosaic.core.pipeline.ops import OPS, IdentityDeferred, run_op
 from mosaic.core.pipeline.pretrained import PretrainedWeightsMissing
 from mosaic.core.pipeline.run_log import read_runs, run_log_dir
-from mosaic.core.pipeline.subprocess_util import ProcessCancelled
+from mosaic.core.pipeline.subprocess_util import (
+    IdleTimeoutExpired,
+    ProcessCancelled,
+    run_supervised,
+)
 from mosaic.tracking import register_ops
 from mosaic.tracking.ops._common import fingerprint_dataset
 from mosaic.tracking.ops.train import TRAINING_PROVENANCE_FILENAME, train_run_id
@@ -55,6 +60,7 @@ from mosaic.tracking.sleap.labels import (
 from mosaic.tracking.sleap.run import SleapError, SleapNotFoundError
 from mosaic.tracking.sleap import training as training_module
 from mosaic.tracking.sleap.training import (
+    SleapEvaluationIdleTimeoutExpired,
     DEFAULT_EMBEDDING_OBJECTIVE,
     IMAGENET_CHECKPOINTS,
     PREPARED_EMBEDDING_OBJECTIVE,
@@ -108,10 +114,13 @@ def _fake_trainer(
         config_dir = Path(argv[argv.index("--config-dir") + 1])
         config = yaml.safe_load((config_dir / "config.yaml").read_text())
         produced = config_dir / config["trainer_config"]["run_name"]
-        if produced.exists():
-            # sleap-nn never writes into a model directory that exists. It
-            # numbers the new one beside it.
-            produced = produced.with_name(f"{produced.name}-1")
+        # sleap-nn reuses the base directory unless it holds a best.ckpt. Then
+        # it numbers the new one with the first suffix whose directory is absent.
+        if (produced / "best.ckpt").exists():
+            suffix = 1
+            while produced.with_name(f"{produced.name}-{suffix}").exists():
+                suffix += 1
+            produced = produced.with_name(f"{produced.name}-{suffix}")
         _ = write_sleap_model(produced, head=head, merged=True)
         if writes_training_log:
             _ = (produced / "training_log.csv").write_text("epoch,train_loss\n0,1.0\n")
@@ -1926,6 +1935,26 @@ def test_a_retry_after_a_failed_run_trains_into_a_fresh_model_directory(
     assert not (model.parent / "model-1").exists()
 
 
+def test_a_run_that_writes_two_model_directories_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With two new checkpoints, the model of the attempt is ambiguous."""
+    ds, labels, _ = _labels_and_fake_trainer(tmp_path, monkeypatch)
+
+    def writes_two(argv: Sequence[str], **kw: object) -> tuple[str, str, int]:
+        config_dir = Path(argv[argv.index("--config-dir") + 1])
+        for name in (MODEL_DIRECTORY, f"{MODEL_DIRECTORY}-1"):
+            _ = write_sleap_model(
+                config_dir / name, head="centered_instance", merged=True
+            )
+        return ("done", "", 0)
+
+    monkeypatch.setattr(training_module, "run_supervised", writes_two)
+
+    with pytest.raises(RuntimeError, match="ambiguous"):
+        _ = run_op(ds, "train-sleap", {"labels": str(labels), "max_epochs": 1})
+
+
 def test_a_killed_trainer_is_recorded_as_cancelled(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2485,6 +2514,52 @@ def test_a_pretrained_convnext_without_its_checkpoint_is_not_launched(
     assert not (launch.run_root / "config.yaml").exists()
 
 
+def test_a_refused_retrain_keeps_the_model_it_would_have_replaced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A retrain that is refused before it launches leaves the earlier model whole."""
+    ds, labels, seen = _labels_and_fake_trainer(tmp_path, monkeypatch)
+    params = {
+        "labels": str(labels),
+        "max_epochs": 1,
+        "backbone": "convnext",
+        "backbone_size": "tiny",
+        "pretrained_backbone": True,
+    }
+    run_id = run_op(ds, "train-sleap", dict(params))
+    model = _registered_model_directory(ds, run_id)
+    _ = (model / "from-the-first-run.txt").write_text("kept")
+    _ = _checkpoint_folder(pretrained_folder(monkeypatch, tmp_path))
+
+    with pytest.raises(PretrainedWeightsMissing, match=_CONVNEXT_TINY_FILE):
+        _ = run_op(ds, "train-sleap", dict(params), overwrite=True)
+
+    assert len(seen) == 1
+    assert (model / "from-the-first-run.txt").read_text() == "kept"
+    assert (model / "best.ckpt").exists()
+    assert _registered_model_directory(ds, run_id) == model
+
+
+def test_an_unplaceable_install_is_refused_before_the_launch_callback_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A caller that clears an earlier model in the callback loses nothing."""
+    launch = _StockLaunch(tmp_path, monkeypatch)
+    called: list[str] = []
+
+    with pytest.raises(SleapNotFoundError):
+        _ = train_sleap(
+            launch.labels,
+            launch.run_root,
+            config=_stock_config("unet", pretrained=False),
+            sleap_bin="no-such-sleap-console-script",
+            before_launch=lambda: called.append("cleared"),
+        )
+
+    assert called == []
+    assert launch.argv == []
+
+
 def test_a_pretrained_convnext_with_its_checkpoint_launches_as_without_the_folder(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2987,3 +3062,212 @@ def test_an_embedding_run_on_a_directory_without_validation_shards_is_refused(
         (root / "labels" / SHARD_VALIDATION_DIRECTORY).rmdir()
 
     _assert_refused(ds, _embedding_params(labels), seen, "val/")
+
+
+def test_a_direct_call_returns_the_directory_that_the_attempt_wrote(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An earlier attempt's directory is not the model a new attempt produced.
+
+    sleap-nn writes ``model-1`` beside a ``model`` that exists, so a caller that
+    does not clear the run root first must be handed ``model-1``.
+    """
+    launch = _StockLaunch(tmp_path, monkeypatch)
+    earlier = launch.run_root / MODEL_DIRECTORY
+    _ = write_sleap_model(earlier, head="centroid", merged=True)
+
+    produced = train_sleap(
+        launch.labels,
+        launch.run_root,
+        config=_stock_config("unet", pretrained=False),
+    )
+
+    assert produced == launch.run_root / f"{MODEL_DIRECTORY}-1"
+    assert (produced / "best.ckpt").exists()
+
+
+def test_a_direct_call_reuses_a_directory_that_holds_no_checkpoint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A crashed attempt leaves ``model/`` without ``best.ckpt``, and sleap-nn reuses it."""
+    launch = _StockLaunch(tmp_path, monkeypatch)
+    crashed = launch.run_root / MODEL_DIRECTORY
+    crashed.mkdir(parents=True)
+    _ = (crashed / "labels_gt.train.0.slp").write_bytes(b"slp")
+
+    produced = train_sleap(
+        launch.labels,
+        launch.run_root,
+        config=_stock_config("unet", pretrained=False),
+    )
+
+    assert produced == crashed
+
+
+def test_a_direct_call_that_wrote_no_new_directory_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A clean exit that leaves only an earlier attempt's directory has no model."""
+    launch = _StockLaunch(tmp_path, monkeypatch)
+    _ = write_sleap_model(
+        launch.run_root / MODEL_DIRECTORY, head="centroid", merged=True
+    )
+
+    def exits_cleanly(argv: Sequence[str], **kw: object) -> tuple[str, str, int]:
+        return ("done", "", 0)
+
+    monkeypatch.setattr(training_module, "run_supervised", exits_cleanly)
+
+    with pytest.raises(FileNotFoundError, match="wrote no model directory"):
+        _ = train_sleap(
+            launch.labels,
+            launch.run_root,
+            config=_stock_config("unet", pretrained=False),
+        )
+
+
+_FINAL_EPOCH_BAR = "Epoch 0: 100%|##########| 8/8 [00:01<00:00, 6.00it/s, loss=0.5]"
+_MID_TRAINING_BAR = "Epoch 0: 50%|#####     | 4/8 [00:01<00:00, 6.00it/s, loss=0.5]"
+
+
+_TRAINING_FINISHED_LINE = (
+    "2026-12-09 10:00:00 | INFO | sleap_nn.train:run_training:513 - "
+    "Finished training at: 2026-12-09 10:00:00"
+)
+
+
+def _silent_after(
+    bar: str, monkeypatch: pytest.MonkeyPatch, *, stderr_line: str | None = None
+) -> None:
+    """Run the trainer as a process that prints *bar* and then goes silent.
+
+    *stderr_line* is written to standard error before the silence, as sleap-nn's
+    logger writes.
+    """
+    script = (
+        "import sys, time; "
+        f"print({bar!r}, flush=True); "
+        f"{'' if stderr_line is None else f'print({stderr_line!r}, file=sys.stderr, flush=True); '}"
+        "time.sleep(30)"
+    )
+
+    def run(
+        argv: Sequence[str],
+        *,
+        idle_timeout: float | None,
+        on_output: Callable[[str], None] | None,
+        on_activity: Callable[[str], None] | None,
+        **_: object,
+    ) -> tuple[str, str, int]:
+        return run_supervised(
+            [sys.executable, "-c", script],
+            idle_timeout=idle_timeout,
+            on_output=on_output,
+            on_activity=on_activity,
+        )
+
+    monkeypatch.setattr(training_module, "run_supervised", run)
+
+
+def test_an_idle_kill_after_the_final_epoch_names_the_evaluation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The silence after the last epoch is sleap-nn scoring both splits."""
+    launch = _StockLaunch(tmp_path, monkeypatch)
+    _silent_after(_FINAL_EPOCH_BAR, monkeypatch)
+
+    with pytest.raises(SleapEvaluationIdleTimeoutExpired) as raised:
+        _ = train_sleap(
+            launch.labels,
+            launch.run_root,
+            config=_stock_config("unet", pretrained=False),
+            idle_timeout=1.0,
+        )
+
+    message = str(raised.value)
+    assert "evaluation" in message
+    assert "idle_timeout" in message
+    assert isinstance(raised.value, IdleTimeoutExpired)
+
+
+def test_an_idle_kill_after_an_early_stop_names_the_evaluation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Early stopping ends training before the last epoch, and the log says so."""
+    launch = _StockLaunch(tmp_path, monkeypatch)
+    _silent_after(_MID_TRAINING_BAR, monkeypatch, stderr_line=_TRAINING_FINISHED_LINE)
+
+    with pytest.raises(SleapEvaluationIdleTimeoutExpired, match="evaluation"):
+        _ = train_sleap(
+            launch.labels,
+            launch.run_root,
+            config=_stock_config("unet", pretrained=False),
+            idle_timeout=1.0,
+        )
+
+
+def test_the_activity_callback_still_receives_every_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    launch = _StockLaunch(tmp_path, monkeypatch)
+    _silent_after(_MID_TRAINING_BAR, monkeypatch, stderr_line=_TRAINING_FINISHED_LINE)
+    lines: list[str] = []
+
+    with pytest.raises(IdleTimeoutExpired):
+        _ = train_sleap(
+            launch.labels,
+            launch.run_root,
+            config=_stock_config("unet", pretrained=False),
+            idle_timeout=1.0,
+            on_activity=lines.append,
+        )
+
+    assert sorted(line.strip() for line in lines) == sorted(
+        [_MID_TRAINING_BAR, _TRAINING_FINISHED_LINE]
+    )
+
+
+def test_an_idle_kill_before_the_final_epoch_is_a_plain_idle_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    launch = _StockLaunch(tmp_path, monkeypatch)
+    _silent_after(_MID_TRAINING_BAR, monkeypatch)
+
+    with pytest.raises(IdleTimeoutExpired) as raised:
+        _ = train_sleap(
+            launch.labels,
+            launch.run_root,
+            config=_stock_config("unet", pretrained=False),
+            idle_timeout=1.0,
+        )
+
+    assert not isinstance(raised.value, SleapEvaluationIdleTimeoutExpired)
+    assert "evaluation" not in str(raised.value)
+
+
+def test_an_idle_kill_after_the_final_epoch_of_the_op_names_the_evaluation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The op's run records no row, and its error says what the silence was."""
+    ds, labels, _ = _labels_and_fake_trainer(tmp_path, monkeypatch)
+    _silent_after(_FINAL_EPOCH_BAR, monkeypatch)
+
+    with pytest.raises(SleapEvaluationIdleTimeoutExpired, match="evaluation"):
+        _ = run_op(
+            ds,
+            "train-sleap",
+            {"labels": str(labels), "max_epochs": 1, "idle_timeout": 1.0},
+        )
+
+    (run,) = read_runs(run_log_dir(ds.base_dir), kind="train-sleap")
+    assert run["status"] == "failed"
+    assert "evaluation" in run["error_json"]
+
+
+def test_the_sleap_idle_timeout_description_covers_the_evaluation_pass() -> None:
+    schema = TrainSleapParams.model_json_schema()
+    description = schema["properties"]["idle_timeout"]["description"]
+
+    assert "early stopping" in description
+    assert "labeled frame" in description
+    assert "without printing" in description

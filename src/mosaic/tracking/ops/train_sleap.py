@@ -56,7 +56,7 @@ from mosaic.tracking.ops.trained_models import linked_training_complete
 from mosaic.tracking.ops._train_descriptions import (
     BASE_MODEL_DESCRIPTION,
     EPOCHS_DESCRIPTION,
-    IDLE_TIMEOUT_DESCRIPTION,
+    SLEAP_IDLE_TIMEOUT_DESCRIPTION,
     LOADER_WORKERS_DESCRIPTION,
     MAX_RUNTIME_DESCRIPTION,
 )
@@ -346,6 +346,19 @@ def _epochs_trained(training_log: Path) -> int:
 
 
 _DECLARATION_KEY: Final = "data_config.identity.track_names_are_global"
+
+
+def _remove_earlier_model(run_root: Path) -> None:
+    """Remove the model directory of an earlier attempt from *run_root*.
+
+    sleap-nn numbers a new directory (``model-1``) when ``model`` holds a
+    ``best.ckpt``. Removing it keeps every attempt's model at ``model``, which
+    is the directory the index row registers, and stops numbered directories
+    from piling up under *run_root*.
+    """
+    earlier = run_root / MODEL_DIRECTORY
+    if earlier.exists():
+        shutil.rmtree(earlier)
 
 
 def _with_article(noun: str) -> str:
@@ -667,7 +680,7 @@ class TrainSleapParams(Params):
         Declared(_DEVICE_DESCRIPTION),
     ] = "auto"
     idle_timeout: Annotated[
-        float, HASH_EXCLUDE, Declared(IDLE_TIMEOUT_DESCRIPTION, unit="s")
+        float, HASH_EXCLUDE, Declared(SLEAP_IDLE_TIMEOUT_DESCRIPTION, unit="s")
     ] = 1800
     max_runtime: Annotated[
         float | None, HASH_EXCLUDE, Declared(MAX_RUNTIME_DESCRIPTION, unit="s")
@@ -971,11 +984,6 @@ class TrainSleapOp(Op[TrainSleapParams]):
             doing="training",
         )
         write_identity_scheme(run_root, OP_IDENTITY_SCHEME)
-        # sleap-nn writes "model-1" beside a "model" that exists, and the row
-        # would then register the directory of an earlier attempt.
-        stale_model = run_root / MODEL_DIRECTORY
-        if stale_model.exists():
-            shutil.rmtree(stale_model)
 
         produced = train_sleap(
             labels_path,
@@ -987,6 +995,7 @@ class TrainSleapOp(Op[TrainSleapParams]):
             cancel_check=ctx.cancel_token.is_cancelled,
             on_activity=phase_activity(ctx, run_root, marker, params.idle_timeout),
             on_output=epoch_reporter(ctx, params.max_epochs),
+            before_launch=lambda: _remove_earlier_model(run_root),
         )
         ctx.check_cancel()
 
