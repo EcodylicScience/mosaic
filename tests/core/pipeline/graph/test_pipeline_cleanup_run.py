@@ -284,6 +284,42 @@ def _interrupted(
     return request, old
 
 
+def test_finishing_an_interrupted_removal_that_raises_is_a_lost_entry(
+    dataset: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _ = run_speed(dataset, 1)
+    _ = run_speed(dataset, 3)
+    request = _submit(dataset, speed_recipe_stepping(2))
+    _run_steps(dataset, request)
+    rmtree = feature_run_removal.shutil.rmtree
+
+    def killed(path: Path) -> None:
+        raise _Killed(str(path))
+
+    with monkeypatch.context() as patched:
+        patched.setattr(feature_run_removal.shutil, "rmtree", killed)
+        with pytest.raises(_Killed):
+            _ = run_cleanup(dataset, request, token=CancelToken())
+    calls: list[Path] = []
+
+    def refuse_first(path: Path) -> None:
+        calls.append(path)
+        if len(calls) == 1:
+            raise OSError(f"busy: {path}")
+        rmtree(path)
+
+    monkeypatch.setattr(feature_run_removal.shutil, "rmtree", refuse_first)
+
+    outcome = run_cleanup(dataset, request, token=CancelToken())
+
+    assert (outcome.status, len(outcome.removed), len(outcome.failed)) == (
+        "finished",
+        1,
+        1,
+    )
+    assert [_exists(dataset, path.name) for path in calls] == [True, False]
+
+
 def test_a_request_with_cleanup_is_running_until_cleanup_ends(
     dataset: Dataset, monkeypatch: pytest.MonkeyPatch
 ) -> None:

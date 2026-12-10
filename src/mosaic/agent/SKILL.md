@@ -209,10 +209,15 @@ than that without asking the user.
   To reclaim the runs of a recipe without submitting a new one, run `mosaic pipeline
   retire --retire <digest> --keeper <recipe>`, which is a dry run, show the user its
   plan, then repeat it with `--apply`. Each `--keeper` is a pipeline that stays, and its
-  runs are kept. By default a retirement still keeps the newest superseded run of each
-  storage and any run under 24 hours old. If the user wants those runs reclaimed too,
-  offer `--keep-newest 0 --min-age-hours 0` and let the user approve it. A retirement
-  also keeps every run of a feature that costs much to fit again.
+  runs are kept. When an entry holds two tracks variants, pass `--tracks-run-id` (the
+  variant the keeper's pipeline was submitted with) on both runs, otherwise the keeper
+  keeps every run of its storages there (`keeper_unresolved`) and nothing is retired.
+  `--tag` is resolved again by `--apply`, so a tag edited after the dry run changes the
+  entries it judges: repeat the dry run before you apply. By default a retirement still
+  keeps the newest superseded run of each storage and any run under 24 hours old. If the
+  user wants those runs reclaimed too, offer `--keep-newest 0 --min-age-hours 0` and let
+  the user approve it. A retirement also keeps every run of a feature that costs much to
+  fit again.
 - Give a recipe a `name` and keep it across the recipe's versions. A cleanup can then
   remove the runs of its earlier versions, and it keeps every run that a request of
   another recipe recorded, unless you retire that recipe. An unnamed recipe is a version
@@ -1544,11 +1549,15 @@ project directory, or `mosaic agent install --desktop` for Claude Desktop
   operator's hook below), then you may pass its fingerprint to `submit_pipeline`. Once
   the user approved a series of runs of a recipe, such as a sweep of one param, submit
   each change without `plan_fingerprint`: `submit_pipeline` then plans it in the same
-  call, and still refuses with `confirmation_required` when a condition applies. While
-  another request runs or finishes a step that this plan shares, such as another run of
-  a sweep, a reviewed fingerprint goes stale and `submit_pipeline` returns `conflict`.
-  Plan again and show the user the new plan, or submit without a fingerprint, which
-  plans in the same call. A cleanup always needs the reviewed plan's fingerprint. The
+  call, and still refuses with `confirmation_required` when a condition applies. Another
+  request that finishes a step this plan shares, such as another run of a sweep, leaves
+  a reviewed fingerprint valid. One that computes only some of a step's entries, or that
+  changes a step's run or entries, makes `submit_pipeline` return `conflict`. A run the
+  plan reuses that is removed after the review, by a cleanup, a retirement or by hand,
+  does not: the fingerprint cannot tell reusing a run from computing it again, so the
+  submission computes the step. Plan again after any removal. Plan again and show the
+  user the new plan, or submit without a fingerprint, which plans in the same call. A
+  cleanup always needs the reviewed plan's fingerprint. The
   result counts the steps by status and lists the first three to compute
   (`first_steps`); `get_request_status` with `brief: false` lists every step.
 - A plan of about 40 steps or more is over the read limit. Plan it with `limit` (about

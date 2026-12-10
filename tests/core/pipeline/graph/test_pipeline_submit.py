@@ -792,7 +792,8 @@ def test_a_reviewed_plan_is_resolved_again_once_an_index_moved(
 
     assert resolved == [1]
     assert submitted.plan is not plan
-    assert plan_fingerprint(submitted.plan) != plan_fingerprint(plan)
+    assert plan.step("speed").status == "absent"
+    assert submitted.plan.step("speed").status == "complete"
 
 
 def test_a_plan_reviewed_before_an_index_moved_is_refused_by_its_fingerprint(
@@ -801,7 +802,7 @@ def test_a_plan_reviewed_before_an_index_moved_is_refused_by_its_fingerprint(
     recipe = speed_recipe_stepping(1)
     held = InventoryCache(tracked)
     plan = plan_pipeline(tracked, recipe, inventory=held)
-    _ = run_speed(tracked, 1)
+    add_tracks_variant(tracked, VARIANT, "seq_c", std_format="mosaic_v1")
 
     with pytest.raises(PlanChanged):
         _ = submit_request(

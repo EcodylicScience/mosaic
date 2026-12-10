@@ -34,7 +34,15 @@ import math
 from collections.abc import Mapping
 from typing import Annotated, ClassVar, Final, Literal, Self
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+    model_validator,
+)
 
 from mosaic.core.filter_bounds import check_one_filter_per_boundary
 from mosaic.core.json_value import JsonValue
@@ -506,21 +514,72 @@ class CleanupSpec(GraphModel):
     retired: list[str] = Field(default_factory=list)
 
 
+def refuse_blank_tracks_variant(tracks_run_id: str | None) -> None:
+    """Refuse a tracks variant that is set and names nothing.
+
+    Args:
+        tracks_run_id: The tracks variant a request or keeper names, or ``None``.
+
+    Raises:
+        ValueError: If *tracks_run_id* is blank.
+    """
+    if tracks_run_id is not None and not tracks_run_id.strip():
+        raise ValueError(
+            "tracks_run_id names no variant; leave it unset to read each "
+            "entry's one variant"
+        )
+
+
 class RetirementKeeper(GraphModel):
-    """A pipeline that stays when recipes are retired: its recipe and its scope.
+    """A pipeline that stays when recipes are retired: its recipe, scope and sources.
 
     The runs its plan expects are never removed, and the runs of the storages it
     names are judged against what it expects there. The recipe travels as a
     document, because the pipeline's current version may be one no request has
     saved yet.
 
+    ``tag_revision`` and ``tracks_run_id`` are left out of a dump when ``None``,
+    so a retirement without them reads in an older mosaic and keeps the run id
+    it had.
+
     Attributes:
         recipe: The recipe of the pipeline's current version.
         scope: The entries to plan it over. An unset one is all.
+        tag_revision: The revision of the tag table that its steps reading it
+            are planned against, as a submission records it. It names the key
+            ``dataset``. ``None`` plans against the latest indexed revision.
+        tracks_run_id: The tracks variant that each feature step without a
+            ``tracks`` reference reads, as a submission records it. ``None``
+            reads each entry's one variant, and an entry of two variants leaves
+            the step unresolved.
     """
 
     recipe: Recipe
     scope: Scope = Field(default_factory=Scope)
+    tag_revision: LabelRevisionRef | None = None
+    tracks_run_id: str | None = None
+
+    @model_validator(mode="after")
+    def _tag_revision_names_the_dataset_table(self) -> Self:
+        if self.tag_revision is not None:
+            refuse_other_tag_key(self.tag_revision)
+        return self
+
+    @model_validator(mode="after")
+    def _tracks_variant_is_named(self) -> Self:
+        refuse_blank_tracks_variant(self.tracks_run_id)
+        return self
+
+    @model_serializer(mode="wrap")
+    def _omit_unset_sources(
+        self, handler: SerializerFunctionWrapHandler
+    ) -> dict[str, object]:
+        dumped: dict[str, object] = handler(self)
+        if self.tag_revision is None:
+            _ = dumped.pop("tag_revision", None)
+        if self.tracks_run_id is None:
+            _ = dumped.pop("tracks_run_id", None)
+        return dumped
 
 
 class RetirementSpec(GraphModel):
@@ -753,11 +812,7 @@ class Request(GraphModel):
 
     @model_validator(mode="after")
     def _tracks_variant_is_named(self) -> Self:
-        if self.tracks_run_id is not None and not self.tracks_run_id.strip():
-            raise ValueError(
-                "tracks_run_id names no variant; leave it unset to read each "
-                "entry's one variant"
-            )
+        refuse_blank_tracks_variant(self.tracks_run_id)
         return self
 
     @model_validator(mode="after")

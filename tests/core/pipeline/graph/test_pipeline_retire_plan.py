@@ -35,13 +35,17 @@ from mosaic.core.pipeline.graph import (
     submit_request,
 )
 from mosaic.core.pipeline.graph.digest import document_digest
+from mosaic.core.pipeline.label_series import LabelRevisionRef
+from mosaic.core.annotations.tag_table import TagTable
 from mosaic.core.scope import Scope
+from mosaic.core.typed_attribute import TypedAttributeType
 from tests.helpers import (
     CANARY_NAME,
     CANARY_SOURCE,
     CANARY_VARIABLE,
     HEADING_STORAGE,
     LOOSE,
+    OTHER_VARIANT,
     SPEED_STORAGE,
     add_tracks_variant,
     assert_tree_unchanged,
@@ -58,8 +62,10 @@ from tests.helpers import (
     runs_by_id,
     speed_heading_recipe,
     speed_recipe_stepping,
+    tag_table,
     tree_snapshot,
     write_reader_params,
+    write_tags,
 )
 
 VARIANT = "convert-trex.0.2-1111111111"
@@ -438,6 +444,7 @@ def test_the_fingerprint_moves_with_the_dataset(dataset: Dataset) -> None:
             policy=plan.policy,
             retired=plan.retired,
             not_retired=plan.not_retired,
+            keepers=plan.keepers,
             plans=plan.plans,
             cleanup=plan.cleanup,
         )
@@ -451,10 +458,11 @@ def test_the_fingerprint_moves_with_the_dataset(dataset: Dataset) -> None:
 
 def test_the_fingerprint_moves_with_a_keepers_plan(dataset: Dataset) -> None:
     ran = run_pipeline(dataset, speed_heading_recipe())
-    keeper = _keeper(named_recipe(speed_recipe_stepping(2), "keeper"))
+    kept_recipe = named_recipe(speed_recipe_stepping(2), "keeper")
+    keeper = _keeper(kept_recipe)
 
     before = _plan(dataset, [ran.recipe_digest], [keeper])
-    _ = run_speed(dataset, 2)
+    _ = run_pipeline(dataset, kept_recipe, scope=Scope(entries=[("", "seq_a")]))
     after = _plan(dataset, [ran.recipe_digest], [keeper])
 
     assert before.removable == after.removable
@@ -496,6 +504,177 @@ def test_the_fingerprint_moves_when_the_manager_lifts_the_hold(
     lifted = _plan(managed, [ran.recipe_digest], manager="mosaic-api")
 
     assert held.fingerprint != lifted.fingerprint
+
+
+# --- a keeper's tag revision ----------------------------------------------------------
+
+TAG_TYPES: dict[str, TypedAttributeType] = {"treatment": "categorical"}
+
+
+def _tagged_recipe(name: str) -> Recipe:
+    """One step that copies the ``treatment`` tag of each entry into a column."""
+    return Recipe.model_validate(
+        {
+            "schema_version": 1,
+            "name": name,
+            "steps": [
+                {
+                    "id": "tags",
+                    "type": "feature",
+                    "feature": "sequence-tag-columns",
+                    "inputs": ["tracks"],
+                    "params": {"fields": ["treatment"]},
+                }
+            ],
+        }
+    )
+
+
+def _treatments(value: str = "a", kind: TypedAttributeType = "categorical") -> TagTable:
+    """The tag of both entries. A retyped tag moves a step's run id; an edited value does not."""
+    return tag_table(
+        {("", "seq_a"): {"treatment": value}, ("", "seq_b"): {"treatment": value}},
+        {"treatment": kind},
+    )
+
+
+def _tag_ref(revision: int) -> LabelRevisionRef:
+    return LabelRevisionRef(key="dataset", revision=revision)
+
+
+def test_a_keeper_planned_at_its_tag_revision_keeps_the_runs_that_revision_expects(
+    dataset: Dataset,
+) -> None:
+    """The tags change after the keeper was submitted and before it is retired against."""
+    _ = write_tags(dataset, _treatments())
+    old = run_pipeline(dataset, _tagged_recipe("old"), tag_revision=_tag_ref(1))
+    [step] = old.outcomes
+    _ = write_tags(dataset, _treatments(kind="text"))
+    recipe = _tagged_recipe("keeper")
+
+    at_submission = _plan(
+        dataset,
+        [old.recipe_digest],
+        [RetirementKeeper(recipe=recipe, tag_revision=_tag_ref(1))],
+    )
+    latest = _plan(dataset, [old.recipe_digest], [_keeper(recipe)])
+
+    assert step.run_id not in runs_by_id(at_submission.cleanup)
+    assert runs_by_id(latest.cleanup)[step.run_id].removable
+    assert at_submission.fingerprint != latest.fingerprint
+
+
+def test_the_fingerprint_moves_with_a_keepers_tag_revision(dataset: Dataset) -> None:
+    """Two revisions that plan the keeper alike still name different keepers."""
+    _ = write_tags(dataset, _treatments("a"))
+    _ = write_tags(dataset, _treatments("b"))
+    ran = run_pipeline(dataset, speed_heading_recipe())
+    recipe = _tagged_recipe("keeper")
+
+    first, second = (
+        _plan(
+            dataset,
+            [ran.recipe_digest],
+            [RetirementKeeper(recipe=recipe, tag_revision=_tag_ref(revision))],
+        )
+        for revision in (1, 2)
+    )
+
+    assert first.removable == second.removable
+    assert first.fingerprint != second.fingerprint
+
+
+def test_a_keeper_without_a_tag_revision_dumps_without_the_key(
+    dataset: Dataset,
+) -> None:
+    unset = _keeper(speed_heading_recipe())
+    named = RetirementKeeper(recipe=speed_heading_recipe(), tag_revision=_tag_ref(3))
+
+    assert "tag_revision" not in unset.model_dump(mode="json")
+    assert "tag_revision" not in unset.model_dump()
+    assert named.model_dump(mode="json")["tag_revision"]["revision"] == 3
+    assert RetirementKeeper.model_validate(named.model_dump(mode="json")) == named
+
+
+def test_a_keeper_refuses_a_tag_revision_of_another_key() -> None:
+    with pytest.raises(ValueError, match="tag_revision"):
+        _ = RetirementKeeper(
+            recipe=speed_heading_recipe(),
+            tag_revision=LabelRevisionRef(key="other", revision=1),
+        )
+
+
+def test_the_spec_keeps_a_keepers_tag_revision(dataset: Dataset) -> None:
+    ran = run_pipeline(dataset, speed_heading_recipe())
+    keeper = RetirementKeeper(
+        recipe=named_recipe(speed_recipe_stepping(2), "keeper"),
+        tag_revision=_tag_ref(1),
+    )
+
+    spec = _plan(dataset, [ran.recipe_digest], [keeper]).spec
+
+    assert spec.keepers == [keeper]
+    assert RetirementSpec.model_validate(spec.model_dump(mode="json")) == spec
+
+
+# --- a keeper's tracks variant --------------------------------------------------------
+
+
+def test_a_keeper_planned_over_the_variant_it_names_expects_that_variants_runs(
+    two_variants: Dataset,
+) -> None:
+    """Without the variant the keeper cannot choose, so it keeps every run of the storage."""
+    old = run_pipeline(
+        two_variants,
+        named_recipe(speed_recipe_stepping(3), "old"),
+        tracks_run_id=VARIANT,
+    )
+    [step] = old.outcomes
+    recipe = named_recipe(speed_recipe_stepping(1), "keeper")
+
+    unresolved = _plan(two_variants, [old.recipe_digest], [_keeper(recipe)])
+    named = _plan(
+        two_variants,
+        [old.recipe_digest],
+        [RetirementKeeper(recipe=recipe, tracks_run_id=VARIANT)],
+    )
+
+    assert reasons_by_run(unresolved.cleanup)[step.run_id] == "keeper_unresolved"
+    assert runs_by_id(named.cleanup)[step.run_id].removable
+    assert named.plans[0].tracks_run_id == VARIANT
+    assert unresolved.fingerprint != named.fingerprint
+
+
+def test_the_fingerprint_moves_with_a_keepers_tracks_variant(
+    two_variants: Dataset,
+) -> None:
+    old = run_pipeline(
+        two_variants,
+        named_recipe(speed_recipe_stepping(3), "old"),
+        tracks_run_id=VARIANT,
+    )
+    recipe = named_recipe(speed_recipe_stepping(1), "keeper")
+
+    first, second = (
+        _plan(
+            two_variants,
+            [old.recipe_digest],
+            [RetirementKeeper(recipe=recipe, tracks_run_id=variant)],
+        )
+        for variant in (VARIANT, OTHER_VARIANT)
+    )
+
+    assert first.fingerprint != second.fingerprint
+
+
+def test_a_keeper_without_a_tracks_variant_dumps_without_the_key() -> None:
+    unset = _keeper(speed_heading_recipe())
+    named = RetirementKeeper(recipe=speed_heading_recipe(), tracks_run_id=VARIANT)
+
+    assert "tracks_run_id" not in unset.model_dump(mode="json")
+    assert "tracks_run_id" not in unset.model_dump()
+    assert named.model_dump(mode="json")["tracks_run_id"] == VARIANT
+    assert RetirementKeeper.model_validate(named.model_dump(mode="json")) == named
 
 
 # --- the approved form and the wire ---------------------------------------------------

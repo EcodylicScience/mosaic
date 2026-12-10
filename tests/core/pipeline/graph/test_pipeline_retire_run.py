@@ -523,6 +523,40 @@ def test_a_rerun_after_an_earlier_removal_reports_a_raise_as_a_lost_entry(
     assert _records(dataset, execution_id)[first]["state"] == "removed"
 
 
+def test_finishing_an_interrupted_removal_that_raises_is_a_lost_entry(
+    dataset: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old = OldRuns(dataset)
+    first, second = (target.run_id for target in old.spec.approved)
+    rmtree = feature_run_removal.shutil.rmtree
+
+    def killed(path: Path) -> None:
+        raise _Killed(str(path))
+
+    execution_id = new_execution_id()
+    with monkeypatch.context() as patched:
+        patched.setattr(feature_run_removal.shutil, "rmtree", killed)
+        with pytest.raises(_Killed):
+            _ = _retire(dataset, old.spec, execution_id=execution_id)
+    calls: list[Path] = []
+
+    def refuse_first(path: Path) -> None:
+        calls.append(path)
+        if len(calls) == 1:
+            raise OSError(f"busy: {path}")
+        rmtree(path)
+
+    monkeypatch.setattr(feature_run_removal.shutil, "rmtree", refuse_first)
+
+    outcome, _ = _retire(dataset, old.spec, execution_id=execution_id)
+
+    assert (outcome.status, _removed(outcome)) == ("finished", [second])
+    assert [entry.rpartition("/")[2] for entry in outcome.failed] == [first]
+    snapshot = _snapshot(dataset, execution_id)
+    assert (snapshot["status"], snapshot["entries_failed"]) == ("finished", 1)
+    assert _records(dataset, execution_id)[second]["state"] == "removed"
+
+
 def test_a_cancel_stops_between_runs(
     dataset: Dataset, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -613,3 +647,33 @@ def test_a_retirement_of_a_definitions_runs_loads_no_definition(
     assert _removed(outcome) == [run_id_of(ran, "canary")]
     assert not imported_definitions()
     assert not canary.exists()
+
+
+def test_the_removal_plans_a_keeper_over_the_variant_it_names(
+    two_variants: Dataset,
+) -> None:
+    """A keeper that cannot choose a variant keeps the runs of its storages."""
+    old = run_pipeline(
+        two_variants,
+        named_recipe(speed_recipe_stepping(3), "old"),
+        tracks_run_id=VARIANT,
+    )
+    recipe = named_recipe(speed_recipe_stepping(1), "keeper")
+    [step] = old.outcomes
+    assert step.run_id is not None
+
+    def approved(keeper: RetirementKeeper) -> RetirementSpec:
+        return plan_retirement(
+            two_variants, [old.recipe_digest], [keeper], LOOSE, ""
+        ).spec
+
+    unresolved = approved(_keeper(recipe))
+    named = approved(RetirementKeeper(recipe=recipe, tracks_run_id=VARIANT))
+
+    kept_outcome, _ = _retire(two_variants, unresolved)
+    outcome, _ = _retire(two_variants, named)
+
+    assert unresolved.approved == []
+    assert kept_outcome.removed == ()
+    assert _removed(outcome) == [step.run_id]
+    assert not _speed_exists(two_variants, step.run_id)

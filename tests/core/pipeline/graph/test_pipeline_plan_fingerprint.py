@@ -19,6 +19,9 @@ from typer.testing import CliRunner
 from mosaic.cli import app
 from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline.error_envelope import ErrorEnvelope, error_envelope
+from mosaic.core.pipeline.feature_run_removal import remove_feature_run
+from mosaic.core.pipeline.index import feature_run_root
+from mosaic.core.pipeline.inventory.params import read_run_params
 from mosaic.core.json_value import JsonValue
 from mosaic.core.pipeline.graph import serialize as serialize_module
 from mosaic.core.pipeline.graph.digest import document_digest
@@ -37,6 +40,7 @@ from mosaic.core.pipeline.graph import (
     submit_request,
 )
 from mosaic.core.scope import Scope
+from mosaic.runlog import JsonlRunLog, new_execution_id, run_log_path
 from tests.helpers import (
     LOOSE,
     SPEED_RECIPE,
@@ -98,12 +102,108 @@ def test_a_new_tracks_entry_changes_the_fingerprint(tracked: Dataset) -> None:
     assert _fingerprint(tracked) != before
 
 
-def test_a_new_feature_run_changes_the_fingerprint(tracked: Dataset) -> None:
-    before = _fingerprint(tracked)
+def test_a_run_over_part_of_the_entries_changes_the_fingerprint(
+    tracked: Dataset,
+) -> None:
+    """The plan's own work shrinks to the entries still missing, so it reads stale."""
+    recipe = speed_heading_recipe("shared")
+    reviewed = plan_pipeline(tracked, recipe)
 
-    _ = run_pipeline(tracked, speed_recipe())
+    _ = run_pipeline(tracked, recipe, scope=Scope(entries=[("", "seq_a")]))
+    current = plan_pipeline(tracked, recipe)
 
-    assert _fingerprint(tracked) != before
+    assert asked_of(current.step("speed"), current) == (("", "seq_b"),)
+    assert plan_fingerprint(current) != plan_fingerprint(reviewed)
+    with pytest.raises(PlanChanged):
+        _ = submit_request(tracked, recipe, expect_plan=plan_fingerprint(reviewed))
+
+
+def test_another_recipe_finishing_a_shared_step_leaves_the_fingerprint(
+    tracked: Dataset,
+) -> None:
+    """A step the plan shares with another recipe finishes without a conflict."""
+    recipe = speed_heading_recipe("shared")
+    reviewed = plan_pipeline(tracked, recipe)
+
+    _ = run_pipeline(tracked, speed_recipe_stepping(1))
+    current = plan_pipeline(tracked, recipe)
+
+    assert reviewed.step("speed").status == "absent"
+    assert current.step("speed").status == "complete"
+    assert current.step("speed").run_id == reviewed.step("speed").run_id
+    assert current.step("heading").status == "absent"
+    assert plan_fingerprint(current) == plan_fingerprint(reviewed)
+    submitted = submit_request(tracked, recipe, expect_plan=plan_fingerprint(reviewed))
+    assert submitted.request_path.exists()
+
+
+def test_a_reused_run_removed_after_review_leaves_the_fingerprint(
+    tracked: Dataset,
+) -> None:
+    """A reviewed plan that reuses a run is still current once the run is gone.
+
+    A step that is absent and one that is complete are asked for the same entries
+    under the same run id, so the digest cannot tell the plan that reuses a run
+    from the plan that computes it again.
+    """
+    recipe = speed_heading_recipe("shared")
+    run_id = run_speed(tracked, 1)
+    reviewed = plan_pipeline(tracked, recipe)
+    storage = reviewed.step("speed").storage_name
+
+    params = read_run_params(feature_run_root(tracked, storage, run_id)).params
+    assert params is not None
+    execution_id = new_execution_id()
+    with JsonlRunLog(run_log_path(tracked.base_dir, execution_id), execution_id) as log:
+        _ = remove_feature_run(
+            tracked,
+            storage,
+            run_id,
+            params=params,
+            log=log,
+            reason="removed by hand",
+            superseded_by="",
+        )
+    current = plan_pipeline(tracked, recipe)
+
+    assert reviewed.step("speed").status == "complete"
+    assert current.step("speed").status == "absent"
+    assert current.step("speed").run_id == run_id
+    assert plan_fingerprint(current) == plan_fingerprint(reviewed)
+    submitted = submit_request(tracked, recipe, expect_plan=plan_fingerprint(reviewed))
+    assert submitted.request_path.exists()
+
+
+def test_a_step_that_resolves_another_run_changes_the_fingerprint(
+    tracked: Dataset,
+) -> None:
+    """A step below a conversion gains its run id when the conversion runs."""
+    plan = plan_pipeline(tracked, speed_recipe())
+    unresolved = replace(
+        plan,
+        steps=tuple(replace(step, run_id=None) for step in plan.steps),
+    )
+
+    assert plan.step("speed").run_id is not None
+    assert plan_fingerprint(unresolved) != plan_fingerprint(plan)
+
+
+def test_a_step_asked_for_other_entries_changes_the_fingerprint(
+    tracked: Dataset,
+) -> None:
+    plan = plan_pipeline(tracked, speed_recipe())
+    narrowed = replace(
+        plan,
+        steps=tuple(
+            replace(
+                step, spec=replace(step.spec, entries=Scope(entries=[("", "seq_a")]))
+            )
+            for step in plan.steps
+        ),
+    )
+
+    assert asked_of(narrowed.step("speed"), narrowed) == (("", "seq_a"),)
+    assert plan_fingerprint(narrowed) != plan_fingerprint(plan)
 
 
 def test_drift_in_a_feature_steps_target_changes_the_fingerprint(
@@ -455,10 +555,6 @@ def test_a_plan_without_a_refit_keeps_its_fingerprint(tracked: Dataset) -> None:
         {
             "step": planned.step_id,
             "run_id": planned.run_id,
-            "status": planned.status,
-            "finished": planned.finished,
-            "covers_all": planned.coverage.covers_all,
-            "covered": len(planned.coverage.covered),
             "target": len(planned.coverage.target),
             "drift": len(planned.drift),
             "asked": [list(entry) for entry in asked_of(planned, plan)],

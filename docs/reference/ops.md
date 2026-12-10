@@ -941,6 +941,14 @@ Remove the runs an approved retirement of recipes found removable.
     | `params` | `object` | _constructed_ |  |  |
     | `run` | `StepRun` | _constructed_ |  |  |
 
+??? note "`LabelRevisionRef`"
+
+    | Parameter | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- |
+    | `key` | `string` | _required_ |  | The revision's key in its label series. |
+    | `origin_uuid` | `string` | `""` |  | The manifest uuid of the dataset the revision was saved in. Needed only when two datasets' revisions share a key; empty matches the one that has it. |
+    | `revision` | `integer` \| `None` | `null` |  | Which revision to read. Left unset, the latest one indexed when the run is named. The number selects and is recorded; only the content it resolves to enters the run identifier. |
+
 ??? note "`OpStepSpec`"
 
     | Parameter | Type | Default | Constraints | Description |
@@ -965,6 +973,8 @@ Remove the runs an approved retirement of recipes found removable.
     | --- | --- | --- | --- | --- |
     | `recipe` | `Recipe` | _required_ |  |  |
     | `scope` | `Scope` | _constructed_ |  |  |
+    | `tag_revision` | `LabelRevisionRef` \| `None` | `null` |  |  |
+    | `tracks_run_id` | `string` \| `None` | `null` |  |  |
 
 ??? note "`RetirementSpec`"
 

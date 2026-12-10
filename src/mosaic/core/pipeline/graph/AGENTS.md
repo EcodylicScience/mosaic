@@ -22,10 +22,20 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
 - A recipe names neither a resolved `run_id` nor an entry list. A submission's choices go
   in `Request` (`model.py`), and `submit_request` assigns every step its execution id and
   pins `step_versions` before anything runs (`test_pipeline_submit.py`).
-- `plan_fingerprint` (`serialize.py`) digests the dataset uuid and each step's
-  `run_id`, status, coverage counts and asked entries, and leaves out `reason`. Given
-  `expect_plan`, `submit_request` compares it before writing either file and raises
-  `PlanChanged`, a `conflict` and not a `RefusalReason`
+- `plan_fingerprint` (`serialize.py`) digests the dataset uuid and each step's `run_id`,
+  target size, drift count and asked entries. It leaves out `reason` and a step's
+  status, finished flag and coverage count, so another request finishing a shared step
+  keeps a reviewed fingerprint valid
+  (`test_another_recipe_finishing_a_shared_step_leaves_the_fingerprint`), while a run
+  over part of the plan's own entries still changes it
+  (`test_a_run_over_part_of_the_entries_changes_the_fingerprint`). A step is asked for
+  the same entries and has the same `run_id` whether its run exists or not, so a run the
+  plan reuses and that is removed afterward leaves the fingerprint too, and the
+  submission computes the step
+  (`test_a_reused_run_removed_after_review_leaves_the_fingerprint`). Telling that
+  regression from progress needs the reused run ids beside the digest and a subset check
+  in `submit_request`. Given `expect_plan`, `submit_request` compares it before writing
+  either file and raises `PlanChanged`, a `conflict` and not a `RefusalReason`
   (`test_pipeline_plan_fingerprint.py`).
 - A bound step (`Request.bind`, `BoundRef`) is the run it names and is never executed
   (`test_pipeline_bind.py`). The plan gives it that `run_id` and storage and the status
@@ -235,7 +245,15 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   storage (`keeper_unresolved`). `judge_runs` is the judge `plan_cleanup` also calls,
   and `remove_approved_runs` the removal loop `run_cleanup` also calls, so nothing of
   the rules is copied. `RetirementPlan.planned_at` is the cutoff: a request of a retired
-  recipe made after it is not retired. `retirement_fingerprint` leaves out `planned_at`,
+  recipe made after it is not retired. A keeper carries an optional `tag_revision`, the
+  revision of the tag table its plan reads, which the CLI keeps from `--tag`, and an
+  optional `tracks_run_id`, the tracks variant its steps read, which the CLI takes from
+  `--tracks-run-id`. `plan_retirement` and `run_retirement` pass both to
+  `plan_pipeline`. Each is left out of a dump when unset
+  (`test_pipeline_retire_plan.py`). The tag revision enters `retirement_fingerprint`
+  beside its keeper's plan fingerprint, and the variant enters through that plan
+  fingerprint. Without a variant a keeper over an entry of two variants is
+  `keeper_unresolved`. `retirement_fingerprint` leaves out `planned_at`,
   sizes and the kept runs. `RetirementSpec` (`model.py`) is the approved form and the
   params of the `retire-recipes` op (`core/pipeline/retire_recipes.py`), which a worker
   receives, so a keeper's recipe travels as a document. `run_retirement` writes the op

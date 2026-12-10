@@ -41,6 +41,9 @@ SPEED_STORAGE = "speed-angvel__from__tracks"
 HEADING_STORAGE = "heading__from__tracks"
 """The storage of the retired recipe's ``heading`` step."""
 
+OTHER_VARIANT = "convert-other.0.1-2222222222"
+"""A second tracks variant that a retirement test adds beside the dataset's own."""
+
 
 def managed_dataset(dataset: Dataset) -> Dataset:
     """Return *dataset* loaded again after its manifest says ``managed_by: mosaic-api``."""
