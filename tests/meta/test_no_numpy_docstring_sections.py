@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.helpers import SOURCE_ROOT
+from tests.helpers import SOURCE_ROOT, is_third_party_source
 
 NUMPY_SECTIONS = (
     "Parameters",
@@ -65,7 +65,11 @@ def numpy_section_lines(source: str) -> list[int]:
     return sorted(found)
 
 
-SOURCE_FILES = sorted(SOURCE_ROOT.rglob("*.py"))
+SOURCE_FILES = [
+    path
+    for path in sorted(SOURCE_ROOT.rglob("*.py"))
+    if not is_third_party_source(path, SOURCE_ROOT)
+]
 
 
 def test_the_scan_finds_a_numpy_section_and_a_numpy_note() -> None:
