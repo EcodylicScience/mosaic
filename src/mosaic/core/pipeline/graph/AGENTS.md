@@ -203,8 +203,8 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   compared as written (a key restated at its default is a change), pins each locked
   step that fits over its scope to the run its attempt recorded, and takes the named
   request's tracks variant. `plan_pipeline` derives the fit only when given
-  `applies_request_id` as an argument; given a request, it reads the recorded `pins`, `tracks_run_id` and `locked`, so a step's re-plan never
-  reads the named request. `submit_request` derives once and records all four on the
+  `applies_request_id` as an argument; given a request, it reads the recorded `pins`,
+  `tracks_run_id` and `locked`, so a step's re-plan never reads the named request. `submit_request` derives once and records all four on the
   `Request` through `planning_request`. `pins` beside `applies_request_id` as arguments
   raises `ValueError`, which the CLI turns into a usage error and the MCP input models
   into an invalid argument before they call. `Plan.locked` fills

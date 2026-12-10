@@ -231,8 +231,8 @@ def fitting_steps(recipe: Recipe, catalog: DeclarationCatalog) -> dict[str, bool
     """The feature steps of *recipe* that fit, and whether each fits over its scope.
 
     Applies :func:`declared_fit` to every feature step whose feature *catalog*
-    declares. An op step, a step whose feature the catalog lacks and a step given
-    a ``model`` to apply are left out.
+    declares. An op step, a step whose feature the catalog lacks and a step that
+    sets a field of its ``fitted_model_fields`` are left out.
 
     Args:
         recipe: The recipe to read.
