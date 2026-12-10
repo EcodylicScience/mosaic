@@ -12,6 +12,8 @@ from mosaic.cli._features import build_feature
 from mosaic.core.dataset import Dataset
 from mosaic.core.entry import CameraEntry, Entry
 from mosaic.core.pipeline.index import feature_run_root
+from mosaic.core.pipeline.input_join import InputJoin
+from mosaic.core.pipeline.run import run_feature
 from mosaic.core.pipeline.inventory import (
     ARTIFACT_KINDS,
     ARTIFACT_STATUSES,
@@ -44,6 +46,9 @@ from mosaic.core.pipeline.inventory import (
 from mosaic.core.scope import Scope
 from mosaic.core.pipeline.preprocess_layout import media_variant_path
 from tests.helpers import (
+    binned_run,
+    declared_join_dataset,
+    echo_of,
     ScopedFeature,
     add_feature_run,
     add_media_variant,
@@ -615,6 +620,29 @@ def test_a_run_without_a_window_shows_an_open_one(
 
     assert artifact.detail is not None
     assert artifact.detail.time_window == (None, None)
+
+
+def test_a_ref_shows_the_join_a_run_declared_and_none_for_an_undeclared_one(
+    tmp_path: Path,
+) -> None:
+    ds = declared_join_dataset(tmp_path, "s1")
+    first, second = binned_run(ds, "a"), binned_run(ds, "b")
+    declared = run_feature(
+        ds, echo_of(first, second), join=InputJoin(missing="keep", extra="drop")
+    )
+    undeclared = run_feature(ds, echo_of(first, second))
+
+    [declared_artifact] = inventory_wire(
+        ds, inventory(ds), ref=f"feature/{declared.feature}/{declared.run_id}"
+    ).artifacts
+    [undeclared_artifact] = inventory_wire(
+        ds, inventory(ds), ref=f"feature/{undeclared.feature}/{undeclared.run_id}"
+    ).artifacts
+
+    assert declared_artifact.detail is not None
+    assert undeclared_artifact.detail is not None
+    assert declared_artifact.detail.join == InputJoin(missing="keep", extra="drop")
+    assert undeclared_artifact.detail.join is None
 
 
 def test_a_ref_reports_the_orphans_behind_an_inconsistent_status(

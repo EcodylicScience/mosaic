@@ -1082,7 +1082,8 @@ def _current_input_cells(
     roots part being blank. The third element holds the entries the inputs
     still resolve: those every input holds a row for, or any input for a stacked
     run or one whose file does not say, whether or not the row records a
-    composition.
+    composition, and those input 0 holds for a run that declares its merge
+    (``RunParams.join``), which keeps every entry of input 0.
     """
     tracks_variants, _ = run_params.variant_ids()
     sources = run_params.input_sources()
@@ -1119,11 +1120,12 @@ def _current_input_cells(
                 for entry, read in upstream_reads.items()
             }
         )
-    held = (
-        frozenset[Entry]().union(*per_input_held)
-        if run_params.scope.stacks_inputs is not False
-        else per_input_held[0].intersection(*per_input_held[1:])
-    )
+    if run_params.join is not None:
+        held = per_input_held[0]
+    elif run_params.scope.stacks_inputs is not False:
+        held = frozenset[Entry]().union(*per_input_held)
+    else:
+        held = per_input_held[0].intersection(*per_input_held[1:])
     return (
         join_input_cells(per_input_tracks),
         join_input_cells(per_input_roots),

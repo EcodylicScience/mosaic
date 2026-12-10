@@ -34,6 +34,7 @@ from mosaic.core.json_object import JSON_OBJECT
 from mosaic.core.json_value import JsonValue
 from mosaic.core.pipeline.error_kind import ClassifiedError, ErrorKind
 from mosaic.core.pipeline.index import FitDrift, describe_refit, refit_sample
+from mosaic.core.pipeline.input_join import InputJoin
 from mosaic.core.scope import Scope
 from mosaic.core.strict_model import StrictModel
 
@@ -232,6 +233,8 @@ class ArtifactDetailWire(StrictModel):
         time_window: The recorded ``(start, end)`` window of ``time`` in seconds,
             ``(None, None)`` for a run over every row.
         overlap_frames: The recorded overlap width.
+        join: The recorded declared merge of the run's later inputs, ``None`` for
+            the undeclared merge.
         scope_entries: How many entries its latest invocation's scope named.
         mosaic_version: The toolkit version that wrote it, ``""`` when unknown.
         identity_scheme: The hashing contract its run id was minted under.
@@ -249,6 +252,7 @@ class ArtifactDetailWire(StrictModel):
     frame_range: tuple[int | None, int | None]
     time_window: tuple[float | None, float | None] = (None, None)
     overlap_frames: int
+    join: InputJoin | None = None
     scope_entries: int
     mosaic_version: str
     identity_scheme: str
@@ -795,6 +799,7 @@ def _detail(record: ArtifactRecord[AnyKey]) -> ArtifactDetailWire:
         frame_range=params.frames() if params else (None, None),
         time_window=_window_of(params),
         overlap_frames=params.overlap_frames if params else 0,
+        join=params.join if params else None,
         scope_entries=len(params.entry_scope()) if params else 0,
         mosaic_version=params.mosaic_version if params else "",
         identity_scheme=record.identity_scheme,

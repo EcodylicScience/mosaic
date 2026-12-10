@@ -73,6 +73,7 @@ from mosaic.core.pipeline.reconcile_moves import (
     relocate_by_record,
     resume_recorded_moves,
 )
+from mosaic.core.pipeline.input_join import InputJoin
 from mosaic.core.pipeline.loading import (
     CROSS_JOIN_FEATURES,
     entry_summary_join,
@@ -184,6 +185,7 @@ class _RunRead:
     frame_end: int | None
     time_window: TimeWindow
     overlap_frames: int
+    join: InputJoin | None
     entries: set[tuple[str, str]]
     # Written back by the restamp. The inventory measures the run against the
     # entries every invocation asked for.
@@ -262,6 +264,7 @@ class FeatureReconciler:
             frame_end=frame_end,
             time_window=time_window,
             overlap_frames=overlap_frames,
+            join=None if params is None else params.join,
             entries=entries,
             asked=params.asked_scope() if params else set(),
             asked_all=params.scope.asked_all if params else False,
@@ -486,6 +489,7 @@ class FeatureReconciler:
             feature,
             Scope(entries=blank),
             tracks_run_id=next(iter(tracks)) if len(tracks) == 1 else None,
+            join=read.join,
         )
         marks: dict[Entry, str] = {}
         for item in manifest.values():
@@ -493,6 +497,7 @@ class FeatureReconciler:
                 item.file_specs,
                 cross_join=feature.name in CROSS_JOIN_FEATURES,
                 expands_individuals=expands_individuals(feature),
+                join=read.join,
             )
             if keys:
                 marks[(item.group, item.sequence)] = f"{LEGACY_SUMMARY_JOIN}{keys}"
@@ -587,6 +592,7 @@ class FeatureReconciler:
                 scope,
                 overlap_frames=read.overlap_frames,
                 time_window=read.time_window,
+                join=read.join,
             )
         except Exception as exc:  # noqa: BLE001 - a user feature's identity terms can raise anything; the run is reported unresolvable and the sweep goes on (rw-losses-reported)
             return (
@@ -801,6 +807,7 @@ class FeatureReconciler:
             resolutions,
             overlap_frames=read.overlap_frames,
             time_window=read.time_window,
+            join=read.join,
             # Carried from the document being replaced, not minted here. This
             # pass re-addresses an artifact it did not produce, so restamping it
             # with the running toolkit's version would make every re-addressed

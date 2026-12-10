@@ -38,11 +38,16 @@ from mosaic.core.pipeline.identity_scheme import (
     write_identity_scheme,
 )
 from mosaic.core.pipeline.index import (
+    LEGACY_SUMMARY_JOIN,
+    DriftReads,
+    current_entry_cells,
     feature_index,
     feature_index_path,
     feature_run_root,
 )
+from mosaic.core.pipeline.input_join import InputJoin
 from mosaic.core.pipeline.inventory import FeatureRunRef, inventory
+from mosaic.core.pipeline.inventory.params import read_run_params
 from mosaic.core.pipeline.ops import run_op
 from mosaic.core.pipeline import reconcile as reconcile_module
 from mosaic.core.pipeline.dataset_lock import DatasetLockHeld, dataset_lock_path
@@ -88,14 +93,19 @@ from mosaic.core.scope import Scope
 
 from tests.helpers import (
     CONVERTED_ENTRIES,
+    BinnedRows,
+    EchoFeature,
     JOIN_STEPS,
     JoinConsumer,
     JoinDownstream,
     add_feature_run,
     add_labels,
     add_tracks_variant,
+    binned_run,
     converted_source,
     copy_of,
+    declared_join_dataset,
+    echo_of,
     no_summary_key,
     old_merged_run,
     record_path_calls,
@@ -262,7 +272,7 @@ def test_stale_scheme_marker_is_refreshed(
 
 
 def _fabricate_shifted_run(
-    ds: Dataset, true_run_id: str, *, scheme: str | None
+    ds: Dataset, true_run_id: str, *, scheme: str | None, storage: str | None = None
 ) -> tuple[str, Path]:
     """Rewrite a run onto a wrong digest under *scheme*, to simulate a moved id.
 
@@ -272,12 +282,14 @@ def _fabricate_shifted_run(
     marker. Recompute from the untouched ``params.json`` then yields the *true*
     digest, which differs -- exactly the shape a real scheme change leaves behind.
 
+    *storage* names the run's storage directory, where the dataset holds more than one.
+
     Returns ``(fake_run_id, true_run_root)`` -- where an ``--apply`` should land it.
     """
     version, digest = true_run_id.rsplit("-", 1)
     flipped = ("1" if digest[-1] == "0" else "0") + digest[1:]
     fake_run_id = f"{version}-{flipped}"
-    storage = _storage(ds)
+    storage = _storage(ds) if storage is None else storage
     true_root = feature_run_root(ds, storage, true_run_id)
     fake_root = feature_run_root(ds, storage, fake_run_id)
     _ = shutil.move(str(true_root), str(fake_root))
@@ -2009,3 +2021,107 @@ def test_stop_on_error_names_what_earlier_kinds_applied(
     assert [f.old_address for f in stopped.value.applied] == [variant]
     assert (ds.get_root("tracks") / variant_true).exists()
     assert _run_root(ds, fake_run_id).exists()
+
+
+# --- Runs of a step that declares how its later inputs merge -------------------------
+
+_KEEP_DROP = InputJoin(missing="keep", extra="drop")
+_REFUSING = InputJoin()
+
+
+@pytest.fixture
+def declared_join_steps() -> Iterator[None]:
+    with registered_features(BinnedRows, EchoFeature):
+        yield
+
+
+def _recorded_join(root: Path) -> object:
+    """The ``_join`` that the run at *root* records."""
+    return json.loads((root / "params.json").read_text())["_join"]
+
+
+@pytest.mark.parametrize("join", [None, _KEEP_DROP, _REFUSING], ids=str)
+def test_a_declared_run_replays_to_its_own_id_and_an_undeclared_one_keeps_its_id(
+    tmp_path: Path, declared_join_steps: None, join: InputJoin | None
+) -> None:
+    del declared_join_steps
+    ds = declared_join_dataset(tmp_path, "s1", "s2")
+    first, second = binned_run(ds, "a"), binned_run(ds, "b")
+    result = run_feature(ds, echo_of(first, second), join=join)
+    root = feature_run_root(ds, result.feature, str(result.run_id))
+    recorded = _recorded_join(root)
+
+    report = ds.reconcile(apply=True, only=("features",))
+
+    mine = [f for f in report.findings if f.old_address == result.run_id]
+    assert [f.verdict for f in mine] == ["ok"], report.findings
+    assert root.exists()
+    assert _recorded_join(root) == recorded
+
+
+def test_a_relocated_declared_run_lands_on_its_id_and_keeps_its_join(
+    tmp_path: Path, declared_join_steps: None
+) -> None:
+    del declared_join_steps
+    ds = declared_join_dataset(tmp_path, "s1", "s2")
+    first, second = binned_run(ds, "a"), binned_run(ds, "b")
+    result = run_feature(ds, echo_of(first, second), join=_KEEP_DROP)
+    assert result.run_id is not None
+    _, true_root = _fabricate_shifted_run(
+        ds, result.run_id, scheme="5", storage=result.feature
+    )
+
+    applied = ds.reconcile(apply=True, only=("features",))
+
+    assert true_root.exists(), applied.findings
+    assert _recorded_join(true_root) == {"missing": "keep", "extra": "drop"}
+    assert not ds.reconcile(only=("features",)).changed
+
+
+def test_the_marks_of_a_declared_run_read_the_merge_as_it_declares_it(
+    tmp_path: Path, declared_join_steps: None
+) -> None:
+    """An input that holds no row is left out of the undeclared merge and kept in the declared one."""
+    del declared_join_steps
+    ds = declared_join_dataset(tmp_path, "s1", "s2")
+    first = binned_run(ds, "a")
+    second = binned_run(ds, "b", skip={"s1": (0, 1, 2)})
+    result = run_feature(ds, echo_of(first, second), join=_KEEP_DROP)
+    assert result.run_id is not None
+    root = feature_run_root(ds, result.feature, result.run_id)
+    write_identity_scheme(root, "6")
+    _ = feature_index(feature_index_path(ds, result.feature)).update_cells(
+        result.run_id, {"consumed_summary_join": ""}
+    )
+
+    _ = ds.reconcile(apply=True, only=("features",))
+
+    marked = feature_index(feature_index_path(ds, result.feature)).read(
+        run_id=result.run_id
+    )
+    cells = dict(zip(marked["sequence"], marked["consumed_summary_join"], strict=True))
+    assert cells == {
+        "s1": f"{LEGACY_SUMMARY_JOIN}bin_end,bin_start",
+        "s2": f"{LEGACY_SUMMARY_JOIN}bin_end,bin_start",
+    }
+
+
+def test_the_drift_check_of_a_declared_run_holds_an_entry_only_input_0_holds(
+    tmp_path: Path,
+) -> None:
+    ds = declared_join_dataset(tmp_path, "s1", "s2")
+    only_s1 = Scope(entries=[("g", "s1")])
+    first, second = binned_run(ds, "a"), binned_run(ds, "b", scope=only_s1)
+    declared = run_feature(ds, echo_of(first, second), join=InputJoin())
+    undeclared = run_feature(ds, echo_of(first, second))
+    entries = [("g", "s1"), ("g", "s2")]
+
+    def held(result: Result[str]) -> frozenset[tuple[str, str]]:
+        assert result.run_id is not None
+        params = read_run_params(
+            feature_run_root(ds, result.feature, result.run_id)
+        ).params
+        return current_entry_cells(DriftReads(ds), params, entries)[1]
+
+    assert held(declared) == {("g", "s1"), ("g", "s2")}
+    assert held(undeclared) == {("g", "s1")}

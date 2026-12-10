@@ -18,6 +18,7 @@ import pytest
 
 from mosaic.core.filter_bounds import TimeWindow
 from mosaic.core.pipeline.index import FitReference, feature_run_root
+from mosaic.core.pipeline.input_join import InputJoin
 from mosaic.core.pipeline.label_series import LabelRevisionRef
 from mosaic.core.pipeline.inventory import params as params_module
 from mosaic.core.pipeline.inventory.params import (
@@ -169,6 +170,24 @@ def test_the_time_window_is_read_back_and_an_absent_one_is_open(
     assert recorded.time_window() == TimeWindow(start=0.5, end=None)
     assert older.time_window() == TimeWindow()
     assert garbage.time_window() == TimeWindow()
+
+
+def test_the_declared_join_is_read_back_and_an_absent_or_null_one_is_undeclared(
+    tmp_path: Path,
+) -> None:
+    declared = read_run_params(
+        _write(tmp_path / "declared", {"_join": {"missing": "keep", "extra": "drop"}})
+    ).params
+    null = read_run_params(_write(tmp_path / "null", {"_join": None})).params
+    older = read_run_params(_write(tmp_path / "older", {"_frame_range": [1, 2]})).params
+    garbage = read_run_params(_write(tmp_path / "garbage", {"_join": "keep"})).params
+
+    assert declared is not None and null is not None
+    assert older is not None and garbage is not None
+    assert declared.join == InputJoin(missing="keep", extra="drop")
+    assert null.join is None
+    assert older.join is None
+    assert garbage.join is None
 
 
 def test_a_malformed_resolved_entry_costs_that_entry(tmp_path: Path) -> None:

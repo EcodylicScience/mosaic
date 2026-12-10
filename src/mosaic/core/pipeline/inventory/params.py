@@ -54,6 +54,7 @@ from mosaic.core.narrowing import is_str_mapping
 from mosaic.core.pipeline._utils import LabelRevisionTerm
 from mosaic.core.pipeline.definitions.sidecar import DefinitionRef
 from mosaic.core.pipeline.definitions.store import MODEL_FIELD
+from mosaic.core.pipeline.input_join import InputJoin
 from mosaic.core.pipeline.index import (
     DatasetRoots,
     FitReference,
@@ -210,6 +211,9 @@ class RunParams(BaseModel):
     frame_range: list[object] = Field(default_factory=list, alias="_frame_range")
     overlap_frames: int = Field(0, alias="_overlap_frames")
     time_range: list[object] = Field(default_factory=list, alias="_time_range")
+    join: InputJoin | None = Field(None, alias="_join")
+    """The step's declared merge, ``None`` for the undeclared one and for a file
+    written before the key existed."""
     scope: ScopeBlock = Field(default_factory=ScopeBlock, alias="_scope")
     resolved: list[ResolvedRef] = Field(default_factory=list, alias="_resolved")
     execution_id: str = Field("", alias="_execution_id")
