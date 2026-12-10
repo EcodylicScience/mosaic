@@ -50,7 +50,6 @@ from mosaic.tracking.common.bridge import (
     BridgeCounts,
     publish_or_record,
     publish_tracks_table,
-    readable_tracks_table,
     record_entry_failure,
     reusable_tracks_table,
     tracks_table_path,
@@ -709,7 +708,7 @@ def run_ultralytics(
             tracker=params.tracker,
             n_ids=n_ids,
             n_frames=n_frames,
-            n_keypoints=probe.n_keypoints,
+            n_keypoints=tool.n_keypoints,
             predictions_path=job.ds.relative_to_root(out_path),
             media=item.media,
         )

@@ -59,7 +59,6 @@ from mosaic.tracking.trex.dataset_runs import TRexIndexRow
 from mosaic.tracking.ultralytics_track.dataset_runs import UltralyticsIndexRow
 
 from tests.helpers import (
-    REPO_ROOT,
     install_fake_litpose,
     install_fake_sleap,
     install_fake_trex,
