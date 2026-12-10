@@ -35,6 +35,7 @@ message.
 
 from __future__ import annotations
 
+import logging
 import math
 from dataclasses import dataclass
 from functools import lru_cache
@@ -51,6 +52,7 @@ from mosaic.core.params import Declared, Params, has_fields
 from .helpers import feature_columns
 
 __all__ = [
+    "CLAMPED_SHARE_THRESHOLD",
     "MorletBand",
     "WaveletBand",
     "WaveletEdge",
@@ -59,6 +61,7 @@ __all__ = [
     "log_power",
     "morlet_band",
     "morlet_log_amplitude",
+    "warn_if_mostly_clamped",
     "wavelet_attrs",
     "wavelet_band",
     "wavelet_columns",
@@ -66,6 +69,11 @@ __all__ = [
     "wavelet_input_columns",
     "wavelet_spectra",
 ]
+
+log = logging.getLogger(__name__)
+
+CLAMPED_SHARE_THRESHOLD = 0.99
+"""The share of a column's finite coefficients at ``log_floor`` that draws a warning."""
 
 _F_MIN_DESCRIPTION = "Minimum frequency of the CWT frequency band."
 
@@ -475,6 +483,59 @@ def morlet_log_amplitude(
 def wavelet_columns(in_cols: list[str], n_freq: int) -> list[str]:
     """Return the ``W_{col}_f{fi}`` names, input column major, then frequency."""
     return [f"W_{col}_f{fi}" for col in in_cols for fi in range(n_freq)]
+
+
+def warn_if_mostly_clamped(
+    values: npt.NDArray[np.float32 | np.float64],
+    in_cols: list[str],
+    params: WaveletParams,
+    who: str,
+) -> None:
+    """Log one warning naming the input columns that sit mostly at the floor.
+
+    A column qualifies when at least :data:`CLAMPED_SHARE_THRESHOLD` of its
+    finite coefficients, across all its frequencies, are at ``log_floor``. Such
+    a column carries almost no information, and two such columns compare nearly
+    equal. The warning gives each column's count of coefficients at the floor
+    out of its finite coefficients. A column with no finite value is left out,
+    since it is blank and not clamped.
+
+    Args:
+        values: The spectra, shape ``(n_rows, n_columns * n_freq)``, columns as
+            :func:`wavelet_columns` names them.
+        in_cols: The input columns that *values* holds spectra of.
+        params: The feature's wavelet params.
+        who: The message prefix, such as ``[individual-wavelet]``.
+    """
+    n_freq = params.n_freq
+    spectra = values.reshape(len(values), len(in_cols), n_freq)
+    finite = np.isfinite(spectra)
+    at_floor = finite & (spectra <= np.asarray(params.log_floor, dtype=values.dtype))
+    n_finite = finite.sum(axis=(0, 2))
+    n_at_floor = at_floor.sum(axis=(0, 2))
+    shares = n_at_floor / np.maximum(n_finite, 1)
+    flagged = (n_finite > 0) & (shares >= CLAMPED_SHARE_THRESHOLD)
+    entries = [
+        f"{col!r} ({int(at):,} of {int(total):,} finite coefficients)"
+        for col, at, total, flag in zip(in_cols, n_at_floor, n_finite, flagged)
+        if flag
+    ]
+    if not entries:
+        return
+    noun = "column" if len(entries) == 1 else "columns"
+    verb, pronoun = ("sits", "it") if len(entries) == 1 else ("sit", "them")
+    log.warning(
+        "%s %s %s %s at log_floor %s, so the result carries almost no "
+        "information about %s; lowering log_floor restores a column whose "
+        "values are small, but a column that does not vary carries nothing at "
+        "any floor.",
+        who,
+        noun,
+        ", ".join(entries),
+        verb,
+        params.log_floor,
+        pronoun,
+    )
 
 
 def wavelet_input_columns(

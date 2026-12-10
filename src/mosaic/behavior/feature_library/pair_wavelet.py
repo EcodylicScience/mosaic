@@ -40,6 +40,7 @@ from .helpers import ensure_columns
 from .registry import register_feature
 from .wavelet import (
     WaveletParams,
+    warn_if_mostly_clamped,
     wavelet_attrs,
     wavelet_columns,
     wavelet_input_columns,
@@ -81,6 +82,14 @@ class PairWavelet:
     the complex Morlet wavelet ``cmor1.5-1.0`` at 25 frequencies. Each column
     gives the natural log of the squared coefficient magnitude, clamped from
     below at ``log_floor``.
+
+    When at least 99 % of the finite coefficients of an input column, across all
+    its frequencies and every series, sit at ``log_floor``, the feature logs one
+    warning naming the column, its share and the floor. Such a column carries
+    almost no information. Lowering ``log_floor`` below the column's log
+    coefficients (log power under ``pywt``, log amplitude under ``motionmapper``)
+    restores a column whose values are small. A column that does not vary
+    carries nothing at any floor.
 
     Consecutive rows are read as consecutive samples, and missing frames are not
     filled. A NaN in a series makes every coefficient whose wavelet support
@@ -230,6 +239,7 @@ class PairWavelet:
             return pd.DataFrame(columns=[order_col, "perspective"])
 
         out = pd.concat(out_blocks, ignore_index=True)
+        warn_if_mostly_clamped(out[colnames].to_numpy(), in_cols, p, _WHO)
         sort_keys: list[str] = []
         if "id1" in out.columns:
             sort_keys += ["id1", "id2"]

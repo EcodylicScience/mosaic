@@ -8,6 +8,17 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: wavelet clamp warning
+
+Log only. No output, param, feature version or run id moves.
+
+- `individual-wavelet` and `pair-wavelet` log one `[name]` warning when at least 99 % of
+  the finite coefficients of an input column, across its frequencies, sit at
+  `log_floor`. The warning names the column with its counts, such as `36,999 of 37,000
+  finite coefficients`, and says that lowering `log_floor` restores a column whose
+  values are small and that a column that does not vary carries nothing at any floor. A
+  column with no finite coefficient is not named.
+
 ## Unreleased: speed-angvel series boundaries
 
 No identifier moves. A step with `segment_col` and `max_step_s` unset hashes as it did,

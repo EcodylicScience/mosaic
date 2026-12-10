@@ -10,7 +10,9 @@ differs from the feature in the low bits, so it cannot stand in. The
 
 from __future__ import annotations
 
+import logging
 import math
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -511,3 +513,79 @@ def test_a_world_frame_tracks_table_is_computed_with_z_as_one_more_series(
             expected[column].to_numpy(dtype=float),
             equal_nan=True,
         )
+
+
+def _quiet_pairs(column: str) -> pd.DataFrame:
+    """Pair rows whose *column* is too small to rise above the floor."""
+    table = _pairs()
+    table[column] = table[column] * 1e-4
+    return table
+
+
+def _floor_warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if "log_floor" in record.getMessage()
+    ]
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        pytest.param({}, id="pywt"),
+        pytest.param({"method": "motionmapper", "omega0": 5.0}, id="motionmapper"),
+        pytest.param({"log_floor": -3.1}, id="pywt-floor-not-representable"),
+    ],
+)
+def test_a_column_whose_every_coefficient_sits_at_the_floor_is_warned_about_by_name(
+    params: dict[str, object], caplog: pytest.LogCaptureFixture
+) -> None:
+    feature = _feature(params)
+    floor = float(str(params.get("log_floor", -3.0)))
+
+    with caplog.at_level(logging.WARNING):
+        out = feature.apply(_quiet_pairs("PC0"))
+
+    [message] = _floor_warnings(caplog)
+    assert message.startswith("[pair-wavelet]")
+    assert "'PC0'" in message and "'PC1'" not in message
+    assert re.search(r"\((\d[\d,]*) of \1 finite coefficients\)", message)
+    assert f"log_floor {floor}" in message
+    assert "lowering log_floor restores a column whose values are small" in message
+    assert "does not vary carries nothing at any floor" in message
+    pc0 = out[[c for c in out.columns if c.startswith("W_PC0_")]].to_numpy()
+    assert (pc0 == pc0.dtype.type(floor)).all()
+
+
+def test_lowering_the_floor_below_the_coefficients_ends_the_warning(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    feature = _feature({"log_floor": -40.0})
+
+    with caplog.at_level(logging.WARNING):
+        _ = feature.apply(_quiet_pairs("PC0"))
+
+    assert _floor_warnings(caplog) == []
+
+
+def test_a_column_with_some_coefficients_above_the_floor_is_not_warned_about(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with caplog.at_level(logging.WARNING):
+        _ = _feature().apply(_pairs())
+
+    assert _floor_warnings(caplog) == []
+
+
+def test_one_series_above_the_floor_keeps_its_column_from_the_warning(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    table = _quiet_pairs("PC0")
+    loud = (table["id1"] == 0) & (table["id2"] == 2) & (table["perspective"] == 1)
+    table.loc[loud, "PC0"] = np.random.default_rng(3).normal(size=int(loud.sum())) * 3
+
+    with caplog.at_level(logging.WARNING):
+        _ = _feature().apply(table)
+
+    assert _floor_warnings(caplog) == []

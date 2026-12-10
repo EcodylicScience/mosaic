@@ -43,6 +43,7 @@ from .helpers import ensure_columns
 from .registry import register_feature
 from .wavelet import (
     WaveletParams,
+    warn_if_mostly_clamped,
     wavelet_attrs,
     wavelet_columns,
     wavelet_dtype,
@@ -97,6 +98,14 @@ class IndividualWavelet:
     others, so each blank run is ``2 * ceil(8 * s * fps) + 1`` rows long. A
     ``wavelet`` other than its default is refused under ``motionmapper``, and so
     is an ``edge`` other than ``zero`` under ``pywt``.
+
+    **Clamped columns.** When at least 99 % of the finite coefficients of an input
+    column, across all its frequencies, sit at ``log_floor``, the feature logs one
+    warning naming the column, its share and the floor. Such a column carries almost
+    no information. Lowering ``log_floor`` below the column's log coefficients
+    (log power under ``pywt``, log amplitude under ``motionmapper``) restores a
+    column whose values are small. A column that does not vary carries nothing
+    at any floor.
 
     **Gaps.** With a ``frame`` column, each individual's rows are placed on the
     contiguous frames from its first to its last, the frames it lacks reading as
@@ -225,6 +234,8 @@ class IndividualWavelet:
             placed = np.full((int(at[-1]) + 1, len(in_cols)), np.nan)
             placed[at] = signal[start:end]
             values[start:end] = wavelet_spectra(placed, p, fps)[at]
+
+        warn_if_mostly_clamped(values, in_cols, p, _WHO)
 
         keep = [
             c

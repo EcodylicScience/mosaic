@@ -9,7 +9,9 @@ scales of a NaN or a missing frame.
 
 from __future__ import annotations
 
+import logging
 import math
+import re
 from pathlib import Path
 
 import numpy as np
@@ -478,3 +480,112 @@ def test_a_world_frame_tracks_table_is_computed_with_z_as_one_more_series(
             expected[column].to_numpy(dtype=float),
             equal_nan=True,
         )
+
+
+def _quiet_column(table: pd.DataFrame, column: str) -> pd.DataFrame:
+    """A copy of *table* whose *column* is too small to rise above the floor."""
+    quiet = table.copy()
+    quiet[column] = quiet[column] * 1e-4
+    return quiet
+
+
+def _floor_warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if "log_floor" in record.getMessage()
+    ]
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        *METHODS,
+        pytest.param({"log_floor": -3.1}, id="pywt-floor-not-representable"),
+    ],
+)
+def test_a_column_whose_every_coefficient_sits_at_the_floor_is_warned_about_by_name(
+    params: dict[str, object], caplog: pytest.LogCaptureFixture
+) -> None:
+    table = _quiet_column(_tracks(), "a")
+    feature = _feature({**NARROW_BAND, **params})
+    floor = float(str(params.get("log_floor", -3.0)))
+
+    with caplog.at_level(logging.WARNING):
+        out = feature.apply(table)
+
+    [message] = _floor_warnings(caplog)
+    assert message.startswith("[individual-wavelet]")
+    assert "'a'" in message and "'b'" not in message
+    assert re.search(r"\((\d[\d,]*) of \1 finite coefficients\)", message)
+    assert f"log_floor {floor}" in message
+    assert "lowering log_floor restores a column whose values are small" in message
+    assert "does not vary carries nothing at any floor" in message
+    a_values = out[[c for c in _w_columns(out) if c.startswith("W_a_")]].to_numpy()
+    assert (a_values == a_values.dtype.type(floor)).all()
+
+
+@pytest.mark.parametrize("params", METHODS)
+def test_lowering_the_floor_below_the_coefficients_ends_the_warning(
+    params: dict[str, object], caplog: pytest.LogCaptureFixture
+) -> None:
+    table = _quiet_column(_tracks(), "a")
+    feature = _feature({**NARROW_BAND, **params, "log_floor": -40.0})
+
+    with caplog.at_level(logging.WARNING):
+        _ = feature.apply(table)
+
+    assert _floor_warnings(caplog) == []
+
+
+@pytest.mark.parametrize("params", METHODS)
+def test_a_column_with_some_coefficients_above_the_floor_is_not_warned_about(
+    params: dict[str, object], caplog: pytest.LogCaptureFixture
+) -> None:
+    feature = _feature({**NARROW_BAND, **params})
+
+    with caplog.at_level(logging.WARNING):
+        _ = feature.apply(_tracks())
+
+    assert _floor_warnings(caplog) == []
+
+
+def test_blank_coefficients_do_not_count_against_a_column_that_is_otherwise_clamped(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    table = _quiet_column(_tracks(n_frames=N_LONG), "a")
+    table.loc[table["frame"] == 200, "a"] = np.nan
+    feature = _feature(NARROW_BAND)
+
+    with caplog.at_level(logging.WARNING):
+        out = feature.apply(table)
+
+    assert out["W_a_f0"].isna().any()
+    [message] = _floor_warnings(caplog)
+    assert "'a'" in message
+
+
+def test_a_column_of_only_nan_coefficients_is_not_warned_about(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    table = _tracks()
+    table["a"] = np.nan
+    feature = _feature(NARROW_BAND)
+
+    with caplog.at_level(logging.WARNING):
+        _ = feature.apply(table)
+
+    assert _floor_warnings(caplog) == []
+
+
+def test_every_clamped_column_is_named_in_one_warning(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    table = _quiet_column(_quiet_column(_tracks(), "a"), "b")
+    feature = _feature(NARROW_BAND)
+
+    with caplog.at_level(logging.WARNING):
+        _ = feature.apply(table)
+
+    [message] = _floor_warnings(caplog)
+    assert "'a'" in message and "'b'" in message

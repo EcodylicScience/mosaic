@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import warnings
 
@@ -10,10 +11,12 @@ import pytest
 from pydantic import ValidationError
 
 from mosaic.behavior.feature_library.wavelet import (
+    CLAMPED_SHARE_THRESHOLD,
     WaveletParams,
     log_power,
     morlet_band,
     morlet_log_amplitude,
+    warn_if_mostly_clamped,
     wavelet_attrs,
     wavelet_band,
     wavelet_dtype,
@@ -488,3 +491,107 @@ def test_the_reflect_edge_accepts_a_series_of_one_sample() -> None:
 
     assert out.shape == (1, 3)
     assert bool(np.all(np.isfinite(out)))
+
+
+FLOOR = -3.0
+N_CLAMP_ROWS = 1000
+
+
+def _clamp_spectra(clamped_share: float, *, n_freq: int = 2) -> np.ndarray:
+    """One column's spectra, *clamped_share* of them at the floor."""
+    n_clamped = round(clamped_share * N_CLAMP_ROWS)
+    spectra = np.full((N_CLAMP_ROWS, n_freq), FLOOR + 1.0)
+    spectra[:n_clamped] = FLOOR
+    return spectra
+
+
+def _clamp_messages(
+    values: np.ndarray, in_cols: list[str], caplog: pytest.LogCaptureFixture
+) -> list[str]:
+    params = WaveletParams(n_freq=values.shape[1] // len(in_cols), log_floor=FLOOR)
+    with caplog.at_level(logging.WARNING):
+        warn_if_mostly_clamped(values, in_cols, params, "[test-wavelet]")
+    return [record.getMessage() for record in caplog.records]
+
+
+def test_a_column_with_almost_every_coefficient_at_the_floor_warns_with_its_counts(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    [message] = _clamp_messages(_clamp_spectra(0.995), ["a"], caplog)
+
+    assert message.startswith("[test-wavelet]")
+    assert "'a'" in message
+    assert "1,990 of 2,000 finite coefficients" in message
+    assert f"log_floor {FLOOR}" in message
+    assert "lowering log_floor restores a column whose values are small" in message
+    assert "does not vary carries nothing at any floor" in message
+
+
+def test_a_column_at_the_threshold_warns_and_one_just_under_it_does_not(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    at_threshold = _clamp_messages(
+        _clamp_spectra(CLAMPED_SHARE_THRESHOLD), ["a"], caplog
+    )
+    caplog.clear()
+    under = _clamp_messages(_clamp_spectra(0.98), ["a"], caplog)
+
+    assert (
+        len(at_threshold) == 1
+        and "1,980 of 2,000 finite coefficients" in at_threshold[0]
+    )
+    assert under == []
+
+
+def test_a_fully_clamped_column_still_warns_with_every_count_at_the_floor(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    [message] = _clamp_messages(_clamp_spectra(1.0), ["a"], caplog)
+
+    assert "2,000 of 2,000 finite coefficients" in message
+
+
+def test_a_column_with_no_finite_coefficient_does_not_warn_or_crash(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    values = np.full((N_CLAMP_ROWS, 2), np.nan)
+
+    assert _clamp_messages(values, ["a"], caplog) == []
+
+
+def test_blank_coefficients_are_left_out_of_the_counts(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    spectra = _clamp_spectra(1.0)
+    spectra[: N_CLAMP_ROWS // 2] = np.nan
+    spectra[N_CLAMP_ROWS // 2 : N_CLAMP_ROWS // 2 + 5, 0] = FLOOR + 1.0
+
+    [message] = _clamp_messages(spectra, ["a"], caplog)
+
+    assert "995 of 1,000 finite coefficients" in message
+
+
+def test_every_mostly_clamped_column_is_listed_with_its_own_counts_in_one_warning(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    values = np.hstack(
+        [_clamp_spectra(0.995), _clamp_spectra(1.0), _clamp_spectra(0.5)]
+    )
+
+    [message] = _clamp_messages(values, ["a", "b", "c"], caplog)
+
+    assert "'a' (1,990 of 2,000 finite coefficients)" in message
+    assert "'b' (2,000 of 2,000 finite coefficients)" in message
+    assert "'c'" not in message
+
+
+def test_one_coefficient_above_the_floor_is_not_reported_as_a_full_clamp(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    spectra = np.full((37_000, 1), FLOOR)
+    spectra[0, 0] = FLOOR + 1.0
+
+    [message] = _clamp_messages(spectra, ["a"], caplog)
+
+    assert "36,999 of 37,000 finite coefficients" in message
+    assert "37,000 of 37,000" not in message
