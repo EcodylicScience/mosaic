@@ -299,6 +299,25 @@ class TestPatternMisses:
         assert miss.count == 1
         assert miss.paths == [str(folder / "oci_3_fish0.npz")]
 
+    def test_a_package_matches_the_sequence_its_converter_names(
+        self, root: Path
+    ) -> None:
+        ds = _dataset(root)
+        folder = root / "raw"
+        _ = _write(folder / "clip.pkg.slp", b"clip")
+        ds.add_scan_source(
+            TracksScanSource(
+                id="s",
+                path=str(folder),
+                patterns=("*.slp",),
+                src_format="sleap_slp",
+                group_pattern=r"^(\w+)$",
+            )
+        )
+        _ = ds.scan_tracks()
+
+        assert raw_report(ds).pattern_misses == []
+
     def test_a_labels_source_matches_the_stem_itself(self, root: Path) -> None:
         ds = _dataset(root)
         folder = root / "ann"
@@ -311,6 +330,38 @@ class TestPatternMisses:
 
         assert (miss.kind, miss.source, miss.count) == ("labels", "ann", 1)
         assert miss.paths == [str(folder / "plain.csv")]
+
+    def test_a_labels_package_matches_the_sequence_its_format_names(
+        self, root: Path
+    ) -> None:
+        ds = _dataset(root)
+        folder = root / "ann"
+        _ = _write(folder / "clip.pkg.slp", b"clip")
+        _labels_source(
+            ds,
+            "ann",
+            folder,
+            patterns=["*.slp"],
+            src_format="sleap_slp_events",
+            group_pattern=r"^(\w+)$",
+        )
+        _ = ds.scan_labels()
+
+        assert raw_report(ds).pattern_misses == []
+
+    def test_a_labels_source_of_an_unregistered_format_is_left_unjudged(
+        self, root: Path
+    ) -> None:
+        ds = _dataset(root)
+        folder = root / "ann"
+        _ = _write(folder / "plain.csv", b"2")
+        _labels_source(
+            ds, "ann", folder, src_format="no_such_format", group_pattern=r"^(hex)_"
+        )
+
+        report = raw_report(ds)
+
+        assert report.pattern_misses == []
 
     def test_a_source_with_no_pattern_or_no_miss_is_not_listed(
         self, root: Path

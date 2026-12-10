@@ -62,6 +62,7 @@ __all__ = [
     "ensure_label_converters_registered",
     "entry_group",
     "get_label_converter",
+    "label_sequence_from_stem",
     "register_label_converter",
     "registered_label_formats",
     "validate_label_format",
@@ -298,6 +299,30 @@ class LabelConverter(Generic[P]):
         self.produced_kind: str = produced_kind or self.label_kind
         self.found_kinds: set[str] = set()
 
+    @classmethod
+    def sequence_from_stem(cls, stem: str) -> str:
+        """Which sequence a raw file with this stem belongs to.
+
+        The default is the stem itself: one file is one sequence. A format whose
+        file names carry a suffix that is not part of the sequence, such as
+        ``.pkg``, overrides it to drop that suffix, so the file names the entry
+        of the tracks it labels.
+
+        A classmethod, unlike
+        :meth:`~mosaic.core.track_converter.TrackConverter.sequence_from_stem`,
+        because a labels scan knows the format of its files and not the kind
+        they convert to; :func:`label_sequence_from_stem` finds it by format.
+        It describes the format's own naming and is not a ``Params`` field, so
+        it cannot reach a variant identity.
+
+        Args:
+            stem: A file name without its final suffix, as ``Path.stem`` gives it.
+
+        Returns:
+            The name of the sequence the file holds.
+        """
+        return stem
+
     def selects(self, raw_row: Mapping[str, object], params: P) -> bool:
         """Whether the raw file of *raw_row* converts under *params*.
 
@@ -498,6 +523,46 @@ def validate_label_format(src_format: str) -> str:
             f"before indexing, or import the module that registers yours."
         )
     return src_format
+
+
+def label_sequence_from_stem(src_format: str) -> Callable[[str], str]:
+    """Return the rule by which *src_format* names a sequence from a file's stem.
+
+    A labels scan knows the format of its files and not the kind they convert
+    to, and one format may register several kinds, so the rule is looked up by
+    format. Every class registered for the format must give the same rule.
+
+    Args:
+        src_format: The raw format of the files.
+
+    Returns:
+        :meth:`LabelConverter.sequence_from_stem` of the format's classes.
+
+    Raises:
+        ValueError: *src_format* names no registered converter, or two classes
+            registered for it name sequences by different rules. The second
+            refusal names both classes.
+    """
+    _ = validate_label_format(src_format)
+    classes = sorted(
+        (
+            cls
+            for (registered, _kind), cls in LABEL_CONVERTERS.items()
+            if registered == src_format
+        ),
+        key=lambda cls: cls.__qualname__,
+    )
+    first = classes[0]
+    for other in classes[1:]:
+        if other.sequence_from_stem.__func__ is not first.sequence_from_stem.__func__:
+            msg = (
+                f"{first.__qualname__} and {other.__qualname__} are both "
+                f"registered for src_format={src_format!r} and name a "
+                "sequence by different rules, so the format has no one rule "
+                "for its files"
+            )
+            raise ValueError(msg)
+    return first.sequence_from_stem
 
 
 def get_label_converter(

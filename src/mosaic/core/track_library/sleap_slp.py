@@ -1,15 +1,23 @@
 """SLEAP labels-file track converter.
 
-Converts a SLEAP labels file (``.slp``) to the standardized ``mosaic_v1`` parquet
-schema, in pixels. The file is read through the ``sleap-io`` package, which the
-``sleap-io`` extra installs and which is imported only when a file is read.
+Converts a SLEAP labels file (``.slp``) or package (``.pkg.slp``) to the
+standardized ``mosaic_v1`` parquet schema, in pixels. The file is read through the
+``sleap-io`` package, which the ``sleap-io`` extra installs and which is imported
+only when a file is read.
 :func:`load_slp` and :func:`track_ids` are the one way that a mosaic module opens
 a labels file and names its tracks. A reader of the file's events then matches the
 tracks of this converter.
 
-One file holds one video and one skeleton. Each track of the file is one ``id``,
-its index in the file's track list, and the track's name is written in a
-``track_name`` column. A frame is the labeled frame's ``frame_idx``.
+A package is a labels file that embeds frames of its video. It is read as the labels
+file it packages: its embedded frames are not opened, its media comes from the
+dataset's media sources, and its entry is named by the file's stem less ``.pkg``
+(:func:`slp_sequence_from_stem`), so ``clip.pkg.slp`` and ``clip.slp`` name the entry
+``clip``.
+
+One file holds one video and one skeleton, and a file of several videos is refused.
+Each track of the file is one ``id``, its index in the file's track list, and the
+track's name is written in a ``track_name`` column. A frame is the labeled frame's
+``frame_idx``.
 
 A file records the poses of a track as user instances (labeled by hand) and as
 predicted instances. :attr:`SleapSlpParams.instances` chooses between them where a
@@ -51,6 +59,7 @@ if TYPE_CHECKING:
     from sleap_io.model.instance import Instance, PredictedInstance
     from sleap_io.model.labels import Labels
     from sleap_io.model.skeleton import Skeleton
+    from sleap_io.model.video import Video
 
     from mosaic.optional_dependency import OptionalModule
 
@@ -63,7 +72,9 @@ __all__ = [
     "repeated",
     "require_dense_within_limit",
     "sleap_io_prerequisite",
+    "slp_sequence_from_stem",
     "track_ids",
+    "video_name",
 ]
 
 
@@ -80,7 +91,11 @@ def sleap_io_prerequisite() -> OptionalModule:
     """
     from mosaic.optional_dependency import OptionalModule
 
-    return OptionalModule("sleap_io", "sleap-io", "reading SLEAP labels files (.slp)")
+    return OptionalModule(
+        "sleap_io",
+        "sleap-io",
+        "reading SLEAP labels files (.slp) and packages (.pkg.slp)",
+    )
 
 
 _KEYPOINTS_DESCRIPTION = (
@@ -222,9 +237,36 @@ def load_slp(path: Path) -> Labels:
 
     labels = read_labels(str(path), open_videos=False)
     if len(labels.videos) != 1:
-        msg = f"{path} has {len(labels.videos)} videos, and mosaic reads one per file"
+        names = ", ".join(
+            video_name(video, index) for index, video in enumerate(labels.videos)
+        )
+        msg = (
+            f"{path} has {len(labels.videos)} videos ({names}), and mosaic reads "
+            "one video per file. Save the labels of each video to a file of their "
+            "own."
+        )
         raise ValueError(msg)
     return labels
+
+
+def video_name(video: Video, index: int) -> str:
+    """Return the name that identifies *video*, the *index*-th of its file.
+
+    A video is named by its file name and an image sequence by the folder of its
+    first image. An embedded video, whose file is a labels file, is named by its
+    source video under the same rule, or ``embedded video <index>`` when the file
+    keeps no source video.
+    """
+    source = video.original_video
+    if source is not None:
+        return video_name(source, index)
+    filename = video.filename
+    if isinstance(filename, str):
+        path = Path(filename)
+        return f"embedded video {index}" if path.suffix.lower() == ".slp" else path.name
+    if not filename:
+        return f"video {index}"
+    return Path(filename[0]).parent.name
 
 
 def track_ids(labels: Labels) -> dict[str, int]:
@@ -465,9 +507,27 @@ def _pose_arrays(
     return positions, scores
 
 
+def slp_sequence_from_stem(stem: str) -> str:
+    """Return the sequence a SLEAP file with this *stem* belongs to.
+
+    A package (``clip.pkg.slp``) holds the labels of ``clip.slp`` with its
+    frames embedded, so both name the sequence ``clip``. Only one trailing
+    ``.pkg`` goes, and a stem that is ``.pkg`` alone stays whole, because an
+    empty name is no sequence.
+
+    Args:
+        stem: A file name without its final suffix, as ``Path.stem`` gives it.
+
+    Returns:
+        The stem less a trailing ``.pkg``.
+    """
+    base = stem.removesuffix(".pkg")
+    return base or stem
+
+
 @register_track_converter
 class SleapSlpConverter(TrackConverter[SleapSlpParams]):
-    """SLEAP labels ``.slp`` -> a ``mosaic_v1`` table."""
+    """SLEAP labels ``.slp`` or package ``.pkg.slp`` -> a ``mosaic_v1`` table."""
 
     src_format = "sleap_slp"
     version = "0.1"
@@ -476,13 +536,17 @@ class SleapSlpConverter(TrackConverter[SleapSlpParams]):
     carries_tracklets = None
     Params = SleapSlpParams
 
+    @override
+    def sequence_from_stem(self, stem: str) -> str:
+        return slp_sequence_from_stem(stem)
+
     def convert(
         self, path: Path, params: SleapSlpParams, hints: EntryHints
     ) -> pd.DataFrame:
         labels = load_slp(path)
         positions, scores = _pose_arrays(path, labels, params)
         group = norm_hint(hints.group) or ""
-        sequence = norm_hint(hints.sequence) or path.stem
+        sequence = norm_hint(hints.sequence) or self.sequence_from_stem(path.stem)
         explicit = (
             params.fps
             if params.fps is not None

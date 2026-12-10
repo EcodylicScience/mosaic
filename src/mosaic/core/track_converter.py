@@ -452,7 +452,9 @@ class TrackConverter(Generic[P]):
         The default is the stem itself: one file is one sequence. A format that
         declares ``merges_per_sequence`` overrides this to drop whatever names
         the *individual* rather than the entry, so that its several files are
-        recognized as one sequence.
+        recognized as one sequence. A format of one file per sequence overrides
+        it to drop a suffix that is part of its file type, as ``sleap_slp``
+        drops ``.pkg``.
 
         Asked of a stem rather than of a file because ``index_tracks_raw`` has
         to group the files it found into entries before it opens any of them.

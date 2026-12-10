@@ -51,7 +51,6 @@ from mosaic.core.pipeline.tracks_raw_index import (
     sequence_rule,
     source_file_filter,
     source_members_from_rows,
-    stem_as_sequence,
     write_tracks_raw_index_rows,
 )
 
@@ -71,6 +70,11 @@ from tests.helpers import (
 # here reads media, and a root a test never touches would only obscure which
 # ``abs_path`` is being measured against what.
 RAW_AND_CONVERTED = ("tracks_raw", "tracks")
+
+
+def _identity(stem: str) -> str:
+    """The rule of a format that names a sequence by its stem."""
+    return stem
 
 
 def _trex_npz(
@@ -1138,7 +1142,7 @@ class TestGroupForPath:
         multi: bool = False,
         group_from: str | None = None,
         group_from_path: Callable[[Path], str] | None = None,
-        sequence_from_stem: Callable[[str], str] = stem_as_sequence,
+        sequence_from_stem: Callable[[str], str] = _identity,
         sequence_path_pattern: str | None = None,
     ) -> str | None:
         return group_for_path(
@@ -1293,7 +1297,7 @@ class TestSequenceRule:
     def test_a_pattern_needs_a_root(self) -> None:
         with pytest.raises(ValueError, match="group_path_root"):
             _ = sequence_rule(
-                sequence_from_stem=stem_as_sequence,
+                sequence_from_stem=_identity,
                 sequence_path_pattern=r"(a)",
                 path_root=None,
                 source="s",

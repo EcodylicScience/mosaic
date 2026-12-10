@@ -116,7 +116,8 @@ What lives where:
   holds, and any v5 file from its elements. It builds the elements (headers, tags,
   matrices, a struct without fields) and names the data types and classes they use.
 - ``slp_labels`` writes a SLEAP labels file with ``sleap_io``, from the instances
-  of each labeled frame and the events of the file.
+  of each labeled frame and the events of the file, and a package (``.pkg.slp``) that
+  embeds the frames of each video in a stored image format.
 - ``media`` -- media files, media-index rows, transcode derivatives.
 - ``variants`` contains media variant files, their index rows and recorded
   recipes, and a count of the index reads that a variant's consumers make.
@@ -925,7 +926,14 @@ from tests.helpers.litpose import (
     install_fake_litpose_frames,
     write_litpose_model,
 )
-from tests.helpers.slp_labels import SlpEvent, SlpInstance, slp_labels, write_slp
+from tests.helpers.slp_labels import (
+    ImageFormat,
+    SlpEvent,
+    SlpInstance,
+    slp_labels,
+    write_pkg_slp,
+    write_slp,
+)
 from tests.helpers.sleap import (
     EMBEDDING_TRACKER_SETTINGS,
     STUB_NODES,
@@ -1587,9 +1595,11 @@ __all__ = [
     "write_idtrackerai_csv",
     "write_sdannce_mat",
     "write_sleap_analysis_h5",
+    "ImageFormat",
     "SlpEvent",
     "SlpInstance",
     "slp_labels",
+    "write_pkg_slp",
     "write_slp",
     "converted_sleap_dataset",
     "add_counted_row",

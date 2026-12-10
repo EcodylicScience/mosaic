@@ -565,11 +565,14 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   file, with NaN where the track is absent, which per-frame counts and presence
   fractions need. Every conversion records the file's frame count in the tracks index's
   `frames_read`, and `measure-tracks --apply` fills it for an older conversion.
-- A `sleap_slp` conversion reads a SLEAP labels file (`.slp`) of one video and needs
-  `pip install "mosaic-behavior[sleap-io]"`, which `all` leaves out. Each track is one
-  `id`, named in `track_name`. The rate is `fps`, else the provenance value under
-  `rate_key` (DooM: `frames_per_second`), else the entry's measured media rate, else
-  `fallback_fps`. A file read with none of them fails.
+- A `sleap_slp` conversion reads a SLEAP labels file (`.slp`) or package (`.pkg.slp`)
+  of one video and needs `pip install "mosaic-behavior[sleap-io]"`, which `all` leaves
+  out. A package converts as the `.slp` it packages and `x.pkg.slp` is entry `x`, so
+  the tracks scan refuses `x.slp` beside it unless `--exclude-patterns '*.pkg.slp'`
+  keeps one; a file of several videos is refused. Each track is one `id`, named in
+  `track_name`. The rate is `fps`, else the provenance value under `rate_key` (DooM:
+  `frames_per_second`), else the entry's measured media rate, else `fallback_fps`. A
+  file read with none of them fails.
 - Read raw `.h264` streams (Raspberry Pi) only through mosaic, which measures their
   frame count. Other readers misjudge a bare stream.
 - Run `mosaic upgrade-tracks` on TRex tables an older mosaic wrote in centimeters.
@@ -1311,7 +1314,10 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
   `events_key` reads the bouts from a provenance list of
   `[agent, target, action, start_frame, stop_frame]` rows (stop exclusive) in place of
   the file's events, and `missing_events: "events"` reads a file that lacks that key
-  from its own events
+  from its own events. A package (`.pkg.slp`) is read as the `.slp` it packages and
+  `x.pkg.slp` is sequence `x`; a source holding `x.slp` beside it scans both and
+  `convert-labels` refuses the shared entry unless `--exclude-patterns '*.pkg.slp'`
+  keeps one, and a file of several videos is refused
   (https://ecodylicscience.github.io/mosaic/guides/analysis/import-labels/#sleap-labels-files).
 - A CalMS21 file names its classes per sequence in `metadata.vocab`. `convert-labels`
   with `source_format: "calms21_npy"` (the `.npy` files) or `"calms21_json"` (the `.json`

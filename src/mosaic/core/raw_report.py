@@ -358,12 +358,12 @@ def _unhashed(files: list[_RawFile]) -> list[UnhashedRaw]:
 
 def _sequence_rule(kind: RawKind, src_format: str) -> Callable[[str], str] | None:
     """How *src_format* names a sequence from a stem, ``None`` if unknown."""
-    from mosaic.core.pipeline.tracks_raw_index import stem_as_sequence
+    from mosaic.core.label_converter import label_sequence_from_stem
     from mosaic.core.track_converter import get_track_converter
 
-    if kind == "labels":
-        return stem_as_sequence
     try:
+        if kind == "labels":
+            return label_sequence_from_stem(src_format)
         return get_track_converter(src_format).sequence_from_stem
     except ValueError:
         return None

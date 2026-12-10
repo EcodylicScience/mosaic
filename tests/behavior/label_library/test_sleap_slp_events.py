@@ -40,7 +40,15 @@ from mosaic.core.track_library.safe_load import (
     UnsafeRawFileError,
 )
 from mosaic.core.track_library.sleap_slp import load_slp, track_ids
-from tests.helpers import SlpEvent, SlpInstance, run_fresh, slp_labels, write_slp
+from tests.helpers import (
+    ImageFormat,
+    SlpEvent,
+    SlpInstance,
+    run_fresh,
+    slp_labels,
+    write_pkg_slp,
+    write_slp,
+)
 
 pytest.importorskip("sleap_io")
 
@@ -114,6 +122,31 @@ def _rows(entry: LabelEntry) -> dict[Row, dict[int, int]]:
         assert frame not in by_frame, f"row {(first, second)} has frame {frame} twice"
         by_frame[frame] = label
     return rows
+
+
+@pytest.mark.parametrize("image_format", ["png", "hdf5"])
+def test_a_package_converts_to_the_bouts_of_the_plain_file(
+    tmp_path: Path, image_format: ImageFormat
+) -> None:
+    frames = {
+        frame: [SlpInstance(name, [(float(frame), 0.0)]) for name in TRACKS]
+        for frame in range(N_FRAMES)
+    }
+    labels = slp_labels(
+        frames,
+        nodes=("nose",),
+        tracks=TRACKS,
+        events=[SlpEvent("approach", "mouse1", "mouse2", 2, 4)],
+    )
+    plain = write_slp(tmp_path / "clip.slp", labels)
+    package = write_pkg_slp(tmp_path / "clip.pkg.slp", labels, image_format)
+
+    expected = _convert(plain, classes=["approach"], directed="pair")
+    entry = _convert(package, classes=["approach"], directed="pair")
+
+    assert _rows(entry) == _rows(expected)
+    assert _row_labels(_rows(entry)[0, 1]) == [0, 0, 1, 1, 1, 0, 0, 0, 0, 0]
+    assert entry.n_frames == expected.n_frames
 
 
 def _bout(

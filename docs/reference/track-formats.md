@@ -24,7 +24,7 @@ by `mosaic convert-tracks`.
 | `lmt_sqlite` | `0.1` | `lmt_v1` | no | no | A Live Mouse Tracker database -> an ``lmt_v1`` table, in pixels. |
 | `sdannce_mat` | `0.1` | `mosaic_world_v1` | no | no | An s-DANNCE ``.mat`` file -> a ``mosaic_world_v1`` table. |
 | `sleap_analysis_h5` | `0.3` | `mosaic_v1` | no | no | SLEAP analysis ``.h5`` -> a ``mosaic_v1`` table. |
-| `sleap_slp` | `0.1` | `mosaic_v1` | no | no | SLEAP labels ``.slp`` -> a ``mosaic_v1`` table. |
+| `sleap_slp` | `0.1` | `mosaic_v1` | no | no | SLEAP labels ``.slp`` or package ``.pkg.slp`` -> a ``mosaic_v1`` table. |
 | `synthetic` | `0.1` | `mosaic_v1` | no | no | A two-dimensional synthetic track file -> a ``mosaic_v1`` table, in pixels. |
 | `synthetic_3d` | `0.1` | `mosaic_world_v1` | no | no | A three-dimensional synthetic track file -> a ``mosaic_world_v1`` table. |
 | `tracktor_corrected_tsv` | `0.2` | `mosaic_v1` | no | no | Corrected Tracktor ``*_tracked_fixed_final.tsv`` -> a ``mosaic_v1`` table. |
@@ -509,4 +509,4 @@ Applied by `mosaic convert-labels --kind <label_kind>`.
 | `lmt_sqlite` | `id_tags` | A Live Mouse Tracker database -> its animals as individual tags. |
 | `lmt_sqlite` | `lmt_events` | A Live Mouse Tracker database -> its events as segments on its tracks. |
 | `predictions_table` | `predictions` | Read a per-frame table of predictions, with optional probabilities and folds. |
-| `sleap_slp_events` | `behavior` | The bouts of a SLEAP labels file, as per-frame events or as scored intervals. |
+| `sleap_slp_events` | `behavior` | The bouts of a SLEAP labels file or package, as events or scored intervals. |

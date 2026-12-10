@@ -78,7 +78,7 @@ custom template) places each event on the entry's tracks, and so needs them firs
 | `calms21_npy` | CalMS21 `.npy` behavior annotations, which need `MOSAIC_TRUST_PICKLED_FILES=1`. It also reads a `.json` that a dataset declared under this name before `calms21_json` existed |
 | `calms21_json` | CalMS21 `.json` behavior annotations, which load without the flag. Declare a `.json` source with this format, as the tracks source over the same files |
 | `lmt_sqlite` | [Live Mouse Tracker](../tracking/import.md#live-mouse-tracker-databases) events (kind `lmt_events`) and animals (kind `id_tags`) |
-| `sleap_slp_events` | The behavior bouts of a [SLEAP labels file](#sleap-labels-files) (`.slp`), read through `sleap-io` |
+| `sleap_slp_events` | The behavior bouts of a [SLEAP labels file](#sleap-labels-files) (`.slp`) or package (`.pkg.slp`), read through `sleap-io` |
 
 A pickle or a CalMS21 `.npy` can run code when it loads, so mosaic refuses one unless
 you set `MOSAIC_TRUST_PICKLED_FILES=1` for files you trust. A refused file fails the
@@ -124,12 +124,19 @@ goes frame by frame refuses it and names the file.
 
 ## SLEAP labels files
 
-`sleap_slp_events` reads the bouts that a SLEAP labels file of one video holds as
-events: a behavior, the track that acts, the track acted on (none for a self-directed
-bout) and a first and last frame, both inclusive. It needs the `sleap-io` extra, and
-the [`sleap_slp` track converter](../tracking/import.md#sleap-labels-files) reads the
+`sleap_slp_events` reads the bouts that a SLEAP labels file or package of one video
+holds as events: a behavior, the track that acts, the track acted on (none for a
+self-directed bout) and a first and last frame, both inclusive. It needs the
+`sleap-io` extra, and the
+[`sleap_slp` track converter](../tracking/import.md#sleap-labels-files) reads the
 same file, so a track has the same `id` in both. Index the files as a labels source
 with `--patterns '*.slp'`.
+
+A package (`.pkg.slp`) is read as the `.slp` it packages, and `x.pkg.slp` is the
+sequence `x`. A source that holds `x.slp` beside `x.pkg.slp` scans both, and
+`convert-labels` refuses their shared entry and names both files.
+`--exclude-patterns '*.pkg.slp'` keeps the plain files. A file of several videos is
+refused.
 
 ```bash
 mosaic convert-labels -m dataset.yaml --kind behavior --source-format sleap_slp_events \

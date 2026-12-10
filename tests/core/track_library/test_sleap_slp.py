@@ -8,11 +8,17 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping
 from pathlib import Path
+from typing import TYPE_CHECKING
 
+import h5py
 import numpy as np
 import pandas as pd
 import pytest
 
+from mosaic.core.pipeline.tracks_raw_index import (
+    RawEntryNamedTwice,
+    read_tracks_raw_index,
+)
 from mosaic.core.track_converter import (
     EntryHints,
     FrameRateUnknownError,
@@ -24,9 +30,23 @@ from mosaic.core.track_library.sleap_slp import (
     SleapSlpParams,
     keypoint_names,
     load_slp,
+    slp_sequence_from_stem,
     track_ids,
+    video_name,
 )
-from tests.helpers import SlpInstance, make_dataset, slp_labels, write_slp
+from tests.helpers import (
+    ImageFormat,
+    SlpInstance,
+    make_dataset,
+    slp_labels,
+    write_pkg_slp,
+    write_slp,
+)
+
+if TYPE_CHECKING:
+    from mosaic.core.dataset import Dataset
+    from sleap_io.model.labels import Labels
+    from sleap_io.model.video import Video
 
 pytest.importorskip("sleap_io")
 
@@ -369,15 +389,87 @@ def test_frames_read_of_a_file_with_no_labeled_frame_is_zero(tmp_path: Path) -> 
 # --- refusals --------------------------------------------------------------
 
 
-def test_a_file_with_several_videos_is_refused(tmp_path: Path) -> None:
+def _labels_of_two_videos() -> Labels:
+    from sleap_io.model.instance import Instance
+    from sleap_io.model.labeled_frame import LabeledFrame
     from sleap_io.model.video import Video
 
     labels = slp_labels(_basic_frames(), nodes=NODES, tracks=TRACKS)
-    labels.videos.append(Video(filename="other.mp4", open_backend=False))
-    path = write_slp(tmp_path / "two.slp", labels)
+    other = Video(filename="other.mp4", open_backend=False)
+    labels.videos.append(other)
+    points = np.asarray([(1.0, 2.0), (3.0, 4.0), (5.0, 6.0)])
+    instance = Instance.from_numpy(points, labels.skeletons[0], track=labels.tracks[0])
+    labels.append(LabeledFrame(other, 0, [instance]))
+    return labels
 
-    with pytest.raises(ValueError, match="2 videos"):
+
+def test_a_file_with_several_videos_is_refused_with_their_names(
+    tmp_path: Path,
+) -> None:
+    path = write_slp(tmp_path / "two.slp", _labels_of_two_videos())
+
+    with pytest.raises(ValueError, match="2 videos") as refused:
         _ = _convert(path)
+
+    message = str(refused.value)
+    assert str(path) in message
+    assert "video.mp4" in message
+    assert "other.mp4" in message
+    assert "one video per file" in message
+    assert "file of their own" in message
+
+
+def test_a_package_with_several_videos_is_refused_with_their_names(
+    tmp_path: Path,
+) -> None:
+    path = write_pkg_slp(tmp_path / "two.pkg.slp", _labels_of_two_videos(), "png")
+
+    with pytest.raises(ValueError, match="2 videos") as refused:
+        _ = _convert(path)
+
+    message = str(refused.value)
+    assert "video_frames" in message
+    assert "other_frames" in message
+
+
+def test_a_video_is_named_by_its_file_name() -> None:
+    from sleap_io.model.video import Video
+
+    video = Video(filename="/data/a/video.mp4", open_backend=False)
+
+    assert video_name(video, 0) == "video.mp4"
+
+
+def test_an_image_sequence_is_named_by_the_folder_of_its_first_image() -> None:
+    from sleap_io.model.video import Video
+
+    video = Video(
+        filename=["/data/frames/000000.png", "/data/frames/000001.png"],
+        open_backend=False,
+    )
+
+    assert video_name(video, 0) == "frames"
+
+
+def _embedded(source: Video | None) -> Video:
+    from sleap_io.model.video import Video
+
+    return Video(
+        filename="/data/a/clip.pkg.slp", source_video=source, open_backend=False
+    )
+
+
+def test_an_embedded_video_is_named_by_its_source_video() -> None:
+    from sleap_io.model.video import Video
+
+    source = Video(filename="/data/a/original.mp4", open_backend=False)
+
+    assert video_name(_embedded(source), 0) == "original.mp4"
+
+
+def test_an_embedded_video_without_a_source_is_named_by_its_index() -> None:
+    assert video_name(_embedded(None), 0) == "embedded video 0"
+    assert video_name(_embedded(None), 2) == "embedded video 2"
 
 
 def test_a_file_with_several_skeletons_is_refused(tmp_path: Path) -> None:
@@ -463,3 +555,141 @@ def test_a_slp_file_converts_through_a_dataset(tmp_path: Path) -> None:
     parquets = sorted(ds.get_root("tracks").rglob("*.parquet"))
     assert [p.stem for p in parquets] == ["clip"]
     assert set(pd.read_parquet(parquets[0])["track_name"]) == {"mouse1", "mouse2"}
+
+
+# --- a package that sleap-io wrote ----------------------------------------
+
+PACKAGE_FRAMES = {
+    3: [
+        _user("mouse1", (1.0, 2.0), (3.0, 4.0), (5.0, 6.0)),
+        _predicted(
+            "mouse2", (7.0, 8.0), (9.0, 10.0), (11.0, 12.0), scores=(0.9, 0.8, 0.7)
+        ),
+    ],
+    7: [_user("mouse1", (10.0, 11.0), (12.0, 13.0), (14.0, 15.0))],
+}
+"""The frames of a package: a user and a predicted instance, and the last frame at 7."""
+
+
+def _package(tmp_path: Path, image_format: ImageFormat) -> Path:
+    labels = slp_labels(PACKAGE_FRAMES, nodes=NODES, tracks=TRACKS)
+    return write_pkg_slp(tmp_path / "clip.pkg.slp", labels, image_format)
+
+
+@pytest.mark.parametrize("image_format", ["png", "hdf5"])
+def test_a_package_stores_its_frames_in_the_requested_format(
+    tmp_path: Path, image_format: ImageFormat
+) -> None:
+    path = _package(tmp_path, image_format)
+
+    with h5py.File(path, "r") as handle:
+        stored = handle["video0/video"].attrs["format"]
+        assert (
+            stored.decode() if isinstance(stored, bytes) else stored
+        ) == image_format
+        assert "video0/frame_numbers" in handle
+        assert (
+            "json" in handle["video0/source_video"].attrs
+            or "video0/source_video/json" in handle
+        )
+
+
+@pytest.mark.parametrize("image_format", ["png", "hdf5"])
+def test_a_package_converts_as_the_slp_it_packages(
+    tmp_path: Path, image_format: ImageFormat
+) -> None:
+    plain = write_slp(
+        tmp_path / "clip.slp",
+        slp_labels(PACKAGE_FRAMES, nodes=NODES, tracks=TRACKS),
+    )
+    package = _package(tmp_path, image_format)
+    hints = EntryHints(sequence="clip")
+
+    expected = _convert(plain, hints=hints)
+    table = _convert(package, hints=hints)
+
+    pd.testing.assert_frame_equal(table, expected)
+    assert sorted(table["frame"].unique()) == [3, 7]
+
+
+@pytest.mark.parametrize("image_format", ["png", "hdf5"])
+def test_frames_read_of_a_package_is_the_highest_frame_index_plus_one(
+    tmp_path: Path, image_format: ImageFormat
+) -> None:
+    assert SleapSlpConverter().frames_read(_package(tmp_path, image_format)) == 8
+
+
+# --- the entry a package names ---------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("stem", "sequence"),
+    [
+        ("clip.pkg", "clip"),
+        ("clip", "clip"),
+        ("clip.v2", "clip.v2"),
+        ("clip.pkg.pkg", "clip.pkg"),
+        (".pkg", ".pkg"),
+    ],
+)
+def test_a_package_stem_names_its_sequence_without_pkg(
+    stem: str, sequence: str
+) -> None:
+    assert slp_sequence_from_stem(stem) == sequence
+    assert SleapSlpConverter().sequence_from_stem(stem) == sequence
+
+
+def _raw_dataset(tmp_path: Path) -> tuple[Dataset, Path]:
+    ds = make_dataset((tmp_path / "ds").resolve(), roots=("tracks_raw", "tracks"))
+    raw = ds.base_dir / "raw"
+    raw.mkdir()
+    return ds, raw
+
+
+def test_a_package_scans_as_the_entry_without_pkg_and_converts(
+    tmp_path: Path,
+) -> None:
+    ds, raw = _raw_dataset(tmp_path)
+    _ = write_pkg_slp(
+        raw / "clip.pkg.slp",
+        slp_labels(PACKAGE_FRAMES, nodes=NODES, tracks=TRACKS),
+        "png",
+    )
+
+    index = ds.index_tracks_raw([raw], patterns=["*.slp"], src_format="sleap_slp")
+    ds.convert_all_tracks(params={"fps": 10.0})
+
+    rows = read_tracks_raw_index(index)
+    assert [(row["group"], row["sequence"]) for row in rows] == [("", "clip")]
+    parquets = sorted(ds.get_root("tracks").rglob("*.parquet"))
+    assert [p.stem for p in parquets] == ["clip"]
+
+
+def test_a_labels_file_beside_its_package_is_refused_before_the_index_is_written(
+    tmp_path: Path,
+) -> None:
+    ds, raw = _raw_dataset(tmp_path)
+    labels = slp_labels(PACKAGE_FRAMES, nodes=NODES, tracks=TRACKS)
+    _ = write_slp(raw / "clip.slp", labels)
+    _ = write_pkg_slp(raw / "clip.pkg.slp", labels, "png")
+
+    with pytest.raises(RawEntryNamedTwice):
+        _ = ds.index_tracks_raw([raw], patterns=["*.slp"], src_format="sleap_slp")
+
+    index = ds.index_tracks_raw(
+        [raw],
+        patterns=["*.slp"],
+        src_format="sleap_slp",
+        exclude_patterns=["*.pkg.slp"],
+    )
+    assert [row["sequence"] for row in read_tracks_raw_index(index)] == ["clip"]
+
+
+def test_a_package_converted_with_no_hints_is_named_without_pkg(
+    tmp_path: Path,
+) -> None:
+    package = _package(tmp_path, "png")
+
+    table = _convert(package)
+
+    assert set(table["sequence"]) == {"clip"}
