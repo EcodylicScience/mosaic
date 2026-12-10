@@ -17,9 +17,19 @@ beyond. It serializes any number of processes and threads writing through one
 mount, and it reaches across machines wherever the filesystem sends record
 locks to a server: NFS with locking on, CIFS, and a parallel filesystem such as
 GPFS. On Linux NFS the client sends the whole-file range an older release's
-``flock`` took, so writers of both releases still exclude each other there. Two
-hosts writing the same synced folder each lock their own local copy, both
-write, and the sync service produces conflicted copies with no error.
+``flock`` took, so writers of both releases still exclude each other there. On a
+local disk and on GPFS they do not, and every process that writes a dataset
+needs the release that takes record locks. Two hosts writing the same synced
+folder each lock their own local copy, both write, and the sync service
+produces conflicted copies with no error.
+
+**An NFS client may still read an older index.** Excluding the other hosts is
+not enough there either. A client can read an index another host replaced by
+rename as the version it knew before, through its lookup cache, and a writer
+that holds the lock then writes back without the other host's rows. Nothing
+detects it. Concurrent writers on several NFS clients are therefore not safe,
+under a lock that is held correctly. GPFS serialized the writers of 20 hosts
+without loss in a test, and NFS did not.
 
 **A record lock belongs to the process, and four answers follow.**
 

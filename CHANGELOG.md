@@ -50,6 +50,33 @@ No identifier moves. A conversion's run id stays params-only.
   skips on, and the run converts it again. A row that records no composition stays
   converted.
 
+## Unreleased: POSIX record locks for the index and dataset locks
+
+Every run id, feature version, variant id and golden keeps its value, and no output's
+bytes change.
+
+- Index locks and the dataset lock are POSIX record locks (`fcntl`) over the whole lock
+  file, in place of `flock`. Writers on different hosts are serialized on a filesystem
+  whose locks span hosts. Writers on 20 hosts of one GPFS volume lost no rows in a test.
+  The lock files keep their names and stay empty.
+- **On NFS, concurrent writers on several machines are still not safe.** A machine can
+  read an index that another machine replaced as the older version, and write it back
+  without that machine's rows, with no error. The lock excludes the machines and does
+  not prevent this. Write such a dataset from one machine at a time.
+- **Upgrade every process that writes a dataset before running them at once.** On a
+  local disk and on GPFS, an older release's `flock` and this release's record lock do
+  not exclude each other, and a writer of each can lose the other's rows. On NFS they do
+  exclude each other.
+- A record lock belongs to the process. Closing any handle on a lock file drops the
+  process's lock, so code in a process that writes through mosaic, such as a notebook,
+  must not open one. Threads of one process exclude each other through an in-process
+  lock, and a forked child holds nothing and takes each lock afresh. A study copy and
+  the pose-training data copy skip the lock files, and a study copy also leaves the
+  dataset lock's holder records behind.
+- A lock that fails with `EIO` or another unexpected errno for 1 s raises
+  `IndexLockUnsupported`, naming the mount, the errno and how long the attempts took,
+  where it polled for the whole timeout before.
+
 ## Unreleased: calibrated classifier probabilities and an edge param on the motionmapper wavelet
 
 Every existing run id and golden keeps its value.

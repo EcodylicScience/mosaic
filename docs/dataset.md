@@ -179,10 +179,12 @@ covers how to retry one entry instead.
 
 Each file mosaic writes under a lock keeps a zero-byte `<name>.lock` beside it:
 `index.csv.lock`, a tracks variant's `params.json.lock`, and `dataset.yaml.lock`. They
-are not data, and mosaic never removes them.
-Leave them in place. Deleting one while a process writes the index lets two writers
-erase each other's rows. A script that lists a dataset folder should expect them and
-skip them.
+are not data, and mosaic never removes them. Leave them in place. Deleting one while a
+process writes the index lets two writers erase each other's rows. A script that lists a
+dataset folder should expect them and skip them. Code that runs in a process that also
+writes through mosaic, such as a notebook, should not open one: closing any handle on a
+lock file drops that process's lock. The dataset's own lock, `.mosaic/dataset.lock` and
+the records beside it, is the same.
 
 **`labels_raw/keypoints/` and `labels_raw/tags/` are versioned, and the rest of
 `labels_raw/` is not.** An uploaded label file is the current truth about its sequence:
@@ -201,16 +203,30 @@ one table per `rev<N>` folder.
 
 A dataset needs a filesystem that supports file locks, because every index write takes
 one. A local disk does. On a mount that refuses locks, the first index write raises
-`IndexLockUnsupported`, and mosaic does not fall back to writing unlocked. Keep the
-dataset on a disk that locks, and declare the recordings on the share as a
+`IndexLockUnsupported`, and mosaic does not fall back to writing unlocked. A lock that
+fails with `EIO` or another unexpected errno for a second raises the same error. Its
+message names the mount, the errno and how long the attempts took. Keep the dataset on a
+disk that locks, and declare the recordings on the share as a
 [source](#add-sources-and-scan).
 
-A lock excludes the processes of one machine. It excludes other machines only when the
-filesystem enforces locks across them. Two machines writing one synced folder, such as
-a Dropbox folder, each lock their own copy, and the sync service then makes conflicted
-copies of the index without an error. An NFS volume mounted with `nolock` keeps each
-machine's locks local in the same way. Write to such a dataset from one machine at a
-time.
+The locks are POSIX record locks over the whole lock file. They exclude the processes of
+one machine. They exclude other machines only when the filesystem enforces locks across
+them, and two writers on different machines are then serialized. A parallel filesystem
+such as GPFS does, and writers on 20 hosts of one GPFS volume lost no rows in a test.
+Two machines writing one synced folder, such as a Dropbox folder, each lock their own
+copy, and the sync service then makes conflicted copies of the index without an error.
+An NFS volume mounted with `nolock` keeps each machine's locks local in the same way.
+Write to such a dataset from one machine at a time.
+
+An NFS volume with locking on excludes the other machines, but that is not enough for
+concurrent writers. A machine can read an index that another machine replaced as the
+older version, and write it back without that machine's rows. Nothing reports it.
+Concurrent writers on several NFS clients are not safe: write to such a dataset from one
+machine at a time.
+
+Upgrade every process that writes a dataset before running them at once. On a local disk
+and on GPFS, the `flock` of an earlier release and the record lock do not exclude each
+other, so a writer of each can lose the other's rows. On NFS they do.
 
 A CIFS (SMB) share sends locks to its server, but its client caches by default. A
 machine then reads an index another machine replaced as the old version, and writes it

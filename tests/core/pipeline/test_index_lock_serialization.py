@@ -278,7 +278,7 @@ def test_the_lock_survives_the_atomic_writes_it_serializes(tmp_path: Path) -> No
     The regression the sidecar exists for, and it reproduces on any POSIX
     machine. Held on the *index* inode, the first ``atomic_write`` renamed a new
     inode over the path and the block silently lost the lock it thought it had:
-    a second process opened the new inode, flocked it uncontended, and
+    a second process opened the new inode, locked it uncontended, and
     interleaved. Two writes here, and the probe must still be shut out after
     both -- with the final assertion proving the earlier one is not vacuous.
     """
@@ -309,7 +309,7 @@ def test_the_lock_file_is_created_once_and_never_removed(tmp_path: Path) -> None
     """Unlinking a lock file reopens the race the sidecar closed.
 
     A holder's inode would go away while it still held it, the next process
-    would create a fresh one at the same name and flock it uncontended, and both
+    would create a fresh one at the same name and lock it uncontended, and both
     would write. Pinned as an *inode*, not merely as a name: a
     delete-and-recreate leaves the name in place and is the same bug.
     """

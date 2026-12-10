@@ -1656,11 +1656,14 @@ project directory, or `mosaic agent install --desktop` for Claude Desktop
 
 ## Pitfalls
 
-- **`IndexLockUnsupported`**: the filesystem refuses file locks. Keep the dataset on a
-  disk that locks and declare the share as a source.
+- **`IndexLockUnsupported`**: the filesystem refuses file locks, or a lock keeps failing
+  with an unexpected errno such as `EIO`. Keep the dataset on a disk that locks and
+  declare the share as a source.
 - **Several machines on one dataset**: a lock excludes other machines only when the
-  filesystem enforces it across them. A synced folder or an NFS volume mounted with
-  `nolock` does not. Write such a dataset from one machine at a time.
+  filesystem enforces it across them, as GPFS does. A synced folder or an NFS volume
+  mounted with `nolock` does not. On NFS with locking a machine can still read an older
+  index than another machine wrote and drop that machine's rows without an error. Write
+  such a dataset from one machine at a time.
 - **Mosaic is 0.x.** Interfaces, feature names and on-disk layouts may change. Record
   the `mosaic-behavior` version with every result, read the changelog
   (https://github.com/EcodylicScience/mosaic/blob/main/CHANGELOG.md) after an update,

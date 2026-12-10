@@ -1721,7 +1721,7 @@ def test_an_apply_on_windows_runs_unlocked_beside_a_run(
     registered_feature: type[Feature],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Windows has no flock: neither side locks, and the pass still relocates."""
+    """Windows has no record locks: neither side locks, and the pass still relocates."""
     del registered_feature
     ds = scenario_dataset
     fake_run_id, true_run_id = _shift_a_run(ds)

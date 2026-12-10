@@ -55,11 +55,21 @@ are in `graph/AGENTS.md`.
   (`definitions/fit_run.py`), since an apply reads one fit.
 - **A lock the filesystem refuses raises `IndexLockUnsupported`**
   (`core/pipeline/index_lock.py`) and is not degraded to an unlocked write
-  (`tests/core/pipeline/test_index_lock_capability.py`). The lock serializes writers
-  across machines where the filesystem sends locks to its server (NFS, CIFS). A CIFS
-  client that caches still loses rows written by other machines, so `index_lock` warns
-  with `CachingMountWarning` on a Linux CIFS mount without `actimeo=0,closetimeo=0`
+  (`tests/core/pipeline/test_index_lock_capability.py`). The lock is a POSIX record lock
+  (`fcntl.lockf`) over the whole sidecar. It serializes writers across machines where
+  the filesystem sends locks to its server, and GPFS did so for 20 hosts in a test. It
+  does not make an NFS client read the latest index: a client can read an index another
+  host replaced as its older version and drop that host's rows without an error, so
+  concurrent writers on several NFS clients are not safe. A CIFS client that caches
+  loses rows written by other machines in the same way, so `index_lock` warns with
+  `CachingMountWarning` on a Linux CIFS mount without `actimeo=0,closetimeo=0`
   (`tests/core/pipeline/test_index_lock_caching_mount.py`).
+- **A record lock belongs to the process.** Closing any descriptor of a lock file drops
+  the process's lock, so code never opens a `*.lock` file of an index or of the dataset
+  lock, and `sidecar_inode_key` reads a sidecar's `(st_dev, st_ino)` by `os.stat`. The
+  in-process state is keyed by that pair, a per-sidecar `RLock` serializes the threads
+  of one process, and an `os.register_at_fork` hook clears the state in a forked child
+  (`tests/core/pipeline/test_index_lock_serialization.py`, `test_lock_fork_guard.py`).
 - **Entries computed at once go through `EntryPool`** (`entry_pool.py`): `run_feature`
   and each op that sets `parallelizable` (`convert-tracks`, `resample-tracks`), which
   reads its workers from `ctx.parallel`. A worker stages a tracks table under a hidden
@@ -181,7 +191,7 @@ are in `graph/AGENTS.md`.
   caller of `remove_feature_run` and `finish_feature_run_removal`, refused as a
   `failed` outcome) and `Pipeline.clean` with `dry_run=False`. An `IndexCSV` written
   outside all of these does not (`tests/core/pipeline/test_dataset_lock.py`).
-- Windows has no `flock`, so neither side takes the dataset lock there: both
+- Windows has no POSIX record locks, so neither side takes the dataset lock there: both
   `shared_dataset_lock` and `exclusive_dataset_lock` run their block unlocked, and
   `mosaic reconcile --apply` runs as it did before the lock existed, with no refusal.
   The recorded moves and `stop_on_error` still apply. Do not make the exclusive mode
