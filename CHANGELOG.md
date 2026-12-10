@@ -8,6 +8,22 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: calibrated classifier probabilities and an edge param on the motionmapper wavelet
+
+Every existing run id and golden keeps its value.
+
+- New feature `calibrate-probabilities` (0.1) fits a Platt (default) or isotonic map per
+  class on the out-of-fold `prob_<class>` of a classifier or ensemble fitted with
+  `cv_folds`, and calibrates each row with maps fitted on the other folds. It copies the
+  input fold table, so `tune-threshold`, `smooth-probabilities` and
+  `probability-ensemble` take its output, and it reports the Brier score before and after
+  in `calibration_report.json`. The feature count is 74.
+- `individual-wavelet` and `pair-wavelet` take `edge: zero | reflect`, which sets how
+  `method: motionmapper` pads each series at its two ends. `zero`, the default, is the
+  current linear convolution and keeps every run id, because `edge` stays out of identity
+  while it is `zero`. `reflect` mirrors the series about its end samples and changes only
+  rows within eight scales of an end. `edge: reflect` is refused under `method: pywt`.
+
 ## Unreleased: one reuse rule for trained models and prepared data, and decimal byte sizes
 
 Every run id and golden keeps its value.
