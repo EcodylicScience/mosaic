@@ -302,6 +302,8 @@ def test_a_checkpoint_missing_head_weights_is_refused(tmp_path: Path) -> None:
         ("BVRA/MegaDescriptor-L-384", None),
         ("hf-hub:BVRA/MegaDescriptor-L-384", None),
         ("timm/an_architecture_timm_lacks", None),
+        ("timm/resnet18.no_such_tag", None),
+        ("resnet18.no_such_tag", None),
         ("local-dir:/models/backbone", None),
     ],
 )

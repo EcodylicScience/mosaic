@@ -142,8 +142,9 @@ def builtin_timm_name(model_name: str) -> str | None:
         model_name: Architecture tag, hub id, or already-prefixed source.
 
     Returns:
-        The tag to hand ``timm.create_model``, or None if timm does not register
-        its architecture.
+        The tag to hand ``timm.create_model``, or None if the installed timm does
+        not register the architecture, or the pretrained tag a name carries after
+        the architecture.
     """
     if model_name.startswith(_LOCAL_DIR_PREFIX):
         return None
@@ -151,9 +152,11 @@ def builtin_timm_name(model_name: str) -> str | None:
     for prefix in _HUB_PREFIXES:
         tag = tag.removeprefix(prefix)
     tag = tag.removeprefix("timm/")
-    if "/" in tag or not import_timm().is_model(tag):
+    if "/" in tag:
         return None
-    return tag
+    timm = import_timm()
+    registered = timm.is_model_pretrained(tag) if "." in tag else timm.is_model(tag)
+    return tag if registered else None
 
 
 def create_timm_backbone(model_name: str, *, load_weights: bool) -> Any:
