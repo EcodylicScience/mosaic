@@ -567,6 +567,7 @@ class VameFeature:
     fits = True
     # VAME trains a recurrent network, and is built for a GPU.
     resource_class = "gpu"
+    fitted_model_fields = ("model",)
     name = "vame"
     tool: ClassVar[str] = VAME_TOOL_NAME
     version = "0.1"

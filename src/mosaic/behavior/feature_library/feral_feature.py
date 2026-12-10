@@ -1150,13 +1150,16 @@ class FeralFeature:
     # Global, like `xgboost` and `lightning-action`, because it fits a classifier
     # over a collection of labeled sequences and then applies it per sequence. The
     # category groups it in the pipeline diagram and `mosaic features list`. A GPU
-    # feature of category global is also offered to the queue's gpu-train lane.
+    # feature of category global is offered to the queue's gpu-train lane, unless a
+    # run sets a field of `fitted_model_fields`: it then applies a model and is
+    # offered to gpu-infer. A run over a cached fit with neither set stays on gpu-train.
     category = "global"
     costly_fit = True  # a superseded-run cleanup keeps its runs
     # A run given a `model` or a `model_dir` fits nothing, and `__init__` clears this.
     fits = True  # learns from its inputs, so a held-out group must stay out of its fit
     # V-JEPA on CUDA by default (`device="cuda"`), so a run holds a GPU.
     resource_class = "gpu"
+    fitted_model_fields = ("model", "model_dir")
     name = "feral"
     tool: ClassVar[str] = "feral"
     version = "0.3"

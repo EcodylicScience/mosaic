@@ -562,11 +562,7 @@ def test_a_lane_is_decided_from_what_a_step_declares() -> None:
         "export-store": "transcode",
         "train-pose": "gpu-train",
         "train-sleap": "gpu-train",
-        "feral": "gpu-train",
         "sequence-classifier": "gpu-train",
-        "kpms": "gpu-train",
-        "vame": "gpu-train",
-        "global-identity-model": "gpu-train",
         "infer-pose": "gpu-infer",
         "trex": "gpu-infer",
     }
@@ -574,6 +570,79 @@ def test_a_lane_is_decided_from_what_a_step_declares() -> None:
         declared = catalog.get(name)
         assert declared is not None
         assert lane_for(declared) == lane, name
+
+
+GPU_GLOBAL_FEATURES = {
+    "kpms": ("model",),
+    "vame": ("model",),
+    "feral": ("model", "model_dir"),
+    "lightning-action": ("model",),
+    "sequence-classifier": ("model",),
+    "multi-head-classifier": ("model",),
+    "global-identity-model": ("model",),
+    "global-identity-embedding": ("model",),
+    "global-identity-dinov2-temporal": ("model",),
+    "xgboost": ("model",),
+    "global-kmeans": ("model",),
+}
+
+GPU_WHEN_PARAMS = {"xgboost": {"device": "cuda"}, "global-kmeans": {"device": "cuda"}}
+
+
+def test_every_gpu_global_feature_declares_its_fitted_model_fields() -> None:
+    """The lane rule reads the declaration, so a GPU feature that fits a model and
+    declares no field naming one would place an apply-only run on the training lane."""
+    gpu_globals = {
+        name: declared.fitted_model_fields
+        for name, declared in declaration_catalog().entries.items()
+        if declared.produces.kind == "feature"
+        and declared.category == "global"
+        and (declared.resource_class == "gpu" or declared.gpu_when is not None)
+    }
+    assert gpu_globals == GPU_GLOBAL_FEATURES
+
+
+@pytest.mark.parametrize(
+    ("name", "fields"),
+    [pytest.param(*item, id=item[0]) for item in sorted(GPU_GLOBAL_FEATURES.items())],
+)
+def test_a_gpu_global_run_is_training_until_a_fitted_model_is_named(
+    name: str, fields: tuple[str, ...]
+) -> None:
+    """A fit is offered to gpu-train. A run that names its fitted model applies it, and
+    is offered to gpu-infer, whether the field holds a model or a reference to the
+    step that fits one."""
+    from mosaic.core.pipeline.graph import lane_for, lane_for_step
+
+    declared = declaration_catalog()[name]
+    gpu_params = GPU_WHEN_PARAMS.get(name, {})
+    if not gpu_params:
+        assert lane_for(declared) == "gpu-train"
+    assert lane_for(declared, gpu_params) == "gpu-train"
+    assert lane_for_step(name, gpu_params) == "gpu-train"
+    for field_name in fields:
+        assert lane_for(declared, {**gpu_params, field_name: None}) == "gpu-train", (
+            field_name
+        )
+        for value in ("a-model", {"step": "fit"}):
+            params = {"templates": "t", **gpu_params, field_name: value}
+            assert lane_for(declared, params) == "gpu-infer", (name, field_name)
+            assert lane_for_step(name, params) == "gpu-infer", (name, field_name)
+
+
+def test_a_fitted_model_field_names_a_params_field() -> None:
+    from pydantic import BaseModel
+
+    from mosaic.behavior.feature_library.registry import FEATURES
+
+    for name, fields in GPU_GLOBAL_FEATURES.items():
+        feature_cls = next(cls for cls in FEATURES.values() if cls.name == name)
+        params_cls: object = getattr(feature_cls, "Params", None)
+        assert isinstance(params_cls, type)
+        assert issubclass(params_cls, BaseModel)
+        params_fields = params_cls.model_fields
+        for field_name in fields:
+            assert field_name in params_fields, (name, field_name)
 
 
 def test_a_submitted_job_finds_its_lane_by_name() -> None:

@@ -178,6 +178,7 @@ class GlobalIdentityEmbedding:
     fits = True
     # The backbone runs on the best device under `device="auto"`, CUDA first.
     resource_class = "gpu"
+    fitted_model_fields = ("model",)
     name: str = "global-identity-embedding"
     version: str = "0.1"
     parallelizable = False

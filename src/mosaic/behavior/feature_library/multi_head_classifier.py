@@ -693,6 +693,7 @@ class MultiHeadClassifier(FitReporting):
     category = "global"
     costly_fit = True  # a superseded-run cleanup keeps its runs
     resource_class = "gpu"
+    fitted_model_fields = ("model",)
     name = _FEATURE_NAME
     version = "0.1"
     parallelizable = False  # one loaded network per instance, and a pass is a series

@@ -548,6 +548,7 @@ class SequenceClassifier(FitReporting):
     category = "global"
     costly_fit = True  # a superseded-run cleanup keeps its runs
     resource_class = "gpu"
+    fitted_model_fields = ("model",)
     name = "sequence-classifier"
     # 0.2: the run id no longer covers the step's scope. The ``templates`` run names
     # the training set, so a wider scope applies the fit it has.

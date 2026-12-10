@@ -452,6 +452,7 @@ class LightningActionFeature(FitReporting):
     category = "global"
     costly_fit = True  # a superseded-run cleanup keeps its runs
     resource_class = "gpu"
+    fitted_model_fields = ("model",)
     name = "lightning-action"
     tool: ClassVar[str] = LIGHTNING_ACTION_TOOL_NAME
     # 0.3: ``nn_id`` and ``attention_target_id``, track ids, are no longer

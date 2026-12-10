@@ -1530,9 +1530,10 @@ def _plan_step(
         base = replace(resolution.step, reason=inherited)
         if isinstance(step, FeatureStepSpec):
             # What the class declares, since the feature is not built: a fitter
-            # given a ``model`` applies it, and the others fit. Left at the
-            # default, the cross-validation gap of a classifier whose upstream
-            # has not run would go unchecked until its step ran and was refused.
+            # given a field of its ``fitted_model_fields`` applies it, and the
+            # others fit. Left at the default, the cross-validation gap of a
+            # classifier whose upstream has not run would go unchecked until its
+            # step ran and was refused.
             # ``deferred_fit_cautions`` asks a step for both.
             fits, scope_dependent = declared_fit(step.feature, step.params, declared)
             base = replace(

@@ -196,14 +196,14 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   `save_request` leaves `definitions` out when empty
   (`tests/core/pipeline/definitions/test_planning.py`).
 - `Request.applies_request_id` names a finished request whose fit the request applies
-  (`apply.py`). `derive_applied_fit` locks every feature step that fits without a
-  `model` (`fitting_steps`, `resolve.py`, beside `declared_fit`) and every step it reads
-  (`ancestors_of`), refuses a locked step that differs from the named request's recipe
-  in any field but `id` and `after`, params compared as written (a key restated at its
-  default is a change), pins each locked step that fits over its scope to the run its
-  attempt recorded, and takes the named request's tracks variant. `plan_pipeline`
-  derives the fit only when given `applies_request_id` as an argument; given a request,
-  it reads the recorded `pins`, `tracks_run_id` and `locked`, so a step's re-plan never
+  (`apply.py`). `derive_applied_fit` locks every feature step that fits and sets no
+  field of its `fitted_model_fields` (`fitting_steps`, `resolve.py`, beside
+  `declared_fit`) and every step it reads (`ancestors_of`), refuses a locked step that
+  differs from the named request's recipe in any field but `id` and `after`, params
+  compared as written (a key restated at its default is a change), pins each locked
+  step that fits over its scope to the run its attempt recorded, and takes the named
+  request's tracks variant. `plan_pipeline` derives the fit only when given
+  `applies_request_id` as an argument; given a request, it reads the recorded `pins`, `tracks_run_id` and `locked`, so a step's re-plan never
   reads the named request. `submit_request` derives once and records all four on the
   `Request` through `planning_request`. `pins` beside `applies_request_id` as arguments
   raises `ValueError`, which the CLI turns into a usage error and the MCP input models
