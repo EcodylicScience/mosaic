@@ -666,7 +666,7 @@ class LocalBackend:
     def _describe_step_types(self, args: DescribeStepTypesInput) -> StepTypes:
         from mosaic.core.pipeline.graph import (
             catalog_listing,
-            computes_in_track_space,
+            filter_catalog,
             search_catalog,
             unmatched_words,
         )
@@ -677,17 +677,13 @@ class LocalBackend:
         level = args.level
         if args.names is not None:
             return self._named_step_types(args.names, level)
-        kept = [
-            entry
-            for entry in index.entries
-            if (args.type is None or entry.type == args.type)
-            and (args.category is None or entry.category == args.category)
-            and not (args.available_only and entry.unavailable)
-            and (
-                args.track_space is None
-                or computes_in_track_space(entry, args.track_space)
-            )
-        ]
+        kept = filter_catalog(
+            index.entries,
+            type=args.type,
+            category=args.category,
+            track_space=args.track_space,
+            available_only=args.available_only,
+        )
         matched = search_catalog(kept, args.query)
         page, next_cursor = _page(
             matched, lambda match: match.key, args.limit, args.cursor

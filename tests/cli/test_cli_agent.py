@@ -231,7 +231,7 @@ class TestInstallMcp:
             "mcpServers": {"other": other, "mosaic": {"command": "old"}}
         }
         _ = (tmp_path / MCP_CONFIG).write_text(json.dumps(existing), encoding="utf-8")
-        named = make_dataset(tmp_path / "named", name="named").manifest_path.parent
+        named = Path(served_manifest(tmp_path)).parent
         result = runner.invoke(
             app,
             ["agent", "install", str(tmp_path), "--mcp", "--dataset", str(named)],

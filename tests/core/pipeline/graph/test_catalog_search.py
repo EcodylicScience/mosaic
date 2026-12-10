@@ -14,6 +14,7 @@ from mosaic.core.pipeline.graph import (
     CatalogIndexEntry,
     catalog_index,
     catalog_listing,
+    filter_catalog,
     search_catalog,
     unmatched_words,
 )
@@ -135,6 +136,43 @@ def test_unmatched_words_are_the_words_no_entry_contains() -> None:
     assert unmatched_words(entries, "Speed_Angvel") == ()
     assert unmatched_words(entries, "") == ()
     assert unmatched_words(entries, "zzzxqv zzzxqv") == ("zzzxqv",)
+
+
+def test_a_filter_keeps_the_entries_that_satisfy_every_filter_given() -> None:
+    world = _entry("pair-world").model_copy(update={"track_spaces": ("world_m",)})
+    plane = _entry("heading", category="pose").model_copy(
+        update={"track_spaces": ("image_px", "plane_cm")}
+    )
+    op = _entry("convert-tracks").model_copy(update={"type": "op"})
+    missing = _entry("needs-gpu").model_copy(
+        update={"unavailable": "no GPU", "track_spaces": ("world_m",)}
+    )
+    entries = [world, plane, op, missing]
+
+    def names(found: list[CatalogIndexEntry]) -> list[str]:
+        return [entry.name for entry in found]
+
+    assert names(filter_catalog(entries)) == [
+        "pair-world",
+        "heading",
+        "convert-tracks",
+        "needs-gpu",
+    ]
+    assert names(filter_catalog(entries, type="op")) == ["convert-tracks"]
+    assert names(filter_catalog(entries, category="pose")) == ["heading"]
+    assert names(filter_catalog(entries, track_space="world_m")) == [
+        "pair-world",
+        "convert-tracks",
+        "needs-gpu",
+    ]
+    assert names(filter_catalog(entries, available_only=True)) == [
+        "pair-world",
+        "heading",
+        "convert-tracks",
+    ]
+    assert names(
+        filter_catalog(entries, track_space="world_m", available_only=True)
+    ) == ["pair-world", "convert-tracks"]
 
 
 def test_more_words_equal_to_name_words_rank_first_within_a_tier() -> None:

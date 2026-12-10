@@ -705,6 +705,33 @@ def test_features_list_falls_back_to_partial_matches_among_features_only() -> No
     assert found.stderr == ""
 
 
+def test_features_list_filters_by_track_space_before_it_searches() -> None:
+    """A query that a feature outside the space matches whole still lists partial matches."""
+    unfiltered = runner.invoke(
+        app, ["features", "list", "--query", "action egocentric", "--json"]
+    )
+    found = runner.invoke(
+        app,
+        [
+            "features",
+            "list",
+            "--query",
+            "action egocentric",
+            "--track-space",
+            "world_m",
+            "--json",
+        ],
+    )
+
+    assert found.exit_code == 0
+    whole = json.loads(unfiltered.stdout)
+    assert whole
+    assert all("world_m" not in row["track_spaces"] for row in whole)
+    names = {row["name"] for row in json.loads(found.stdout)}
+    assert {"pose-egocentric", "lightning-action"} <= names
+    assert all("world_m" in row["track_spaces"] for row in json.loads(found.stdout))
+
+
 def test_features_list_filters_by_track_space_and_shows_the_spaces() -> None:
     every = json.loads(runner.invoke(app, ["features", "list", "--json"]).stdout)
     world = json.loads(

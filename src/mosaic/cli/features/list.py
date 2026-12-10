@@ -65,7 +65,7 @@ def list_command(
     """
     from mosaic.core.pipeline.graph import (
         catalog_index,
-        computes_in_track_space,
+        filter_catalog,
         search_catalog,
         unmatched_words,
     )
@@ -75,13 +75,11 @@ def list_command(
         raise typer.BadParameter(msg, param_hint="--track-space")
     with definitions_of(manifest):
         index = catalog_index()
-        features = [entry for entry in index.entries if entry.type == "feature"]
+        features = filter_catalog(
+            index.entries, type="feature", track_space=track_space
+        )
         missing = unmatched_words(features, query)
-        entries = [
-            match.entry
-            for match in search_catalog(features, query)
-            if track_space is None or computes_in_track_space(match.entry, track_space)
-        ]
+        entries = [match.entry for match in search_catalog(features, query)]
     if missing:
         log(f"No feature has the words: {', '.join(missing)}.")
     if as_json:

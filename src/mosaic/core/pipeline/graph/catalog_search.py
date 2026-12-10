@@ -20,7 +20,7 @@ import json
 import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, Literal
 
 if TYPE_CHECKING:
     from mosaic.core.spaces import TrackSpace
@@ -55,13 +55,44 @@ class CatalogMatch:
     key: tuple[str, ...]
 
 
-def computes_in_track_space(entry: CatalogIndexEntry, space: TrackSpace) -> bool:
+def _computes_in_track_space(entry: CatalogIndexEntry, space: TrackSpace) -> bool:
     """Whether *entry* computes in *space*, or in no space at all.
 
     A feature computes in the spaces it declares. An op and ``tracks`` declare
     none, which this counts as computing in every space.
     """
     return not entry.track_spaces or space in entry.track_spaces
+
+
+def filter_catalog(
+    entries: Iterable[CatalogIndexEntry],
+    *,
+    type: Literal["feature", "op", "tracks"] | None = None,
+    category: str | None = None,
+    track_space: TrackSpace | None = None,
+    available_only: bool = False,
+) -> list[CatalogIndexEntry]:
+    """Return the entries of *entries* that satisfy every filter given.
+
+    Filter before :func:`search_catalog`, so that a query with no whole match
+    among the kept entries still lists their partial matches.
+
+    Args:
+        entries: The step types to filter.
+        type: Keep this type only.
+        category: Keep this category only.
+        track_space: Keep the entries that compute in this space, per
+            :func:`_computes_in_track_space`.
+        available_only: Leave out the entries this installation cannot run.
+    """
+    return [
+        entry
+        for entry in entries
+        if (type is None or entry.type == type)
+        and (category is None or entry.category == category)
+        and not (available_only and entry.unavailable)
+        and (track_space is None or _computes_in_track_space(entry, track_space))
+    ]
 
 
 def _search_words(text: str) -> tuple[str, ...]:

@@ -43,7 +43,7 @@ if TYPE_CHECKING:
     from .catalog_search import (
         CatalogMatch as CatalogMatch,
         catalog_listing as catalog_listing,
-        computes_in_track_space as computes_in_track_space,
+        filter_catalog as filter_catalog,
         search_catalog as search_catalog,
         unmatched_words as unmatched_words,
     )
@@ -479,7 +479,7 @@ if TYPE_CHECKING:
 _MODULE_OF: Final[dict[str, str]] = {
     "CatalogMatch": ".catalog_search",
     "catalog_listing": ".catalog_search",
-    "computes_in_track_space": ".catalog_search",
+    "filter_catalog": ".catalog_search",
     "search_catalog": ".catalog_search",
     "unmatched_words": ".catalog_search",
     "FileFailureStore": ".claims",
@@ -1074,7 +1074,7 @@ __all__ = [
     "compatible_consumers",
     "compatible_producers",
     "computed_runs",
-    "computes_in_track_space",
+    "filter_catalog",
     "computes_path",
     "computes_root",
     "coverage_against",
