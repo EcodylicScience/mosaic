@@ -53,7 +53,10 @@ from mosaic.core.json_value import JsonValue
 from mosaic.core.media.store_division import RecordingIdentity, recording_name_problem
 from mosaic.core.strict_model import StrictModel
 from mosaic.core.pipeline._utils import atomic_write
-from mosaic.core.pipeline.artifact_kinds import LINKED_KINDS, LinkedKind
+from mosaic.core.pipeline.artifact_kinds import (
+    LINKED_KINDS as LINKED_KINDS,  # re-exported for API/tests
+    LinkedKind,
+)
 from mosaic.core.pipeline.definitions.store import DEFINITIONS_ROOT
 from mosaic.core.pipeline.error_kind import ClassifiedError, ErrorKind
 from mosaic.user_paths import user_path

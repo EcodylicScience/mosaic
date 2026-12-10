@@ -370,6 +370,7 @@ where = ["src"]
 # present in a checkout and absent from a wheel, which is exactly the deployment
 # -- an API or app install -- that needs it most.
 [tool.setuptools.package-data]
+# The typing marker; setuptools includes it implicitly and the entry states it.
 "mosaic" = ["py.typed"]
 "mosaic.tracking.litpose.templates" = ["*.yaml"]
 "mosaic.agent" = ["SKILL.md"]

@@ -17,7 +17,10 @@ from typing import TYPE_CHECKING
 
 from mosaic.runlog import AttemptLiveness
 
-from ..process_liveness import attempt_liveness, is_local
+from ..process_liveness import (
+    attempt_liveness as attempt_liveness,  # re-exported for API/tests
+    is_local,
+)
 
 if TYPE_CHECKING:
     from .rollup import StepAttempt
