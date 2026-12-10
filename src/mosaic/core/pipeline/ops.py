@@ -379,7 +379,8 @@ class Op(Generic[P]):
     plan reads every source table in full the first time its process asks, which
     on a large or network-mounted dataset takes minutes; the process then keeps
     the digest while the file's inode, size and modification time hold. A new
-    process, such as each ``mosaic`` command, reads the tables again.
+    process, such as each ``mosaic`` command, reads the tables again. A step of a
+    queued recipe asks only about itself, so the steps below the op read none.
     """
 
     model_reference: ClassVar[ModelReference | None] = None
