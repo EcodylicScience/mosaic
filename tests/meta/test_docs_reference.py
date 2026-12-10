@@ -1,8 +1,8 @@
 """The generated features reference states the restriction a feature's license carries.
 
 A feature whose prerequisite is a `RestrictedUse` lists the license note in the
-catalog. The reference page renders each feature's docstring summary only, so a
-restriction in the later paragraphs of a docstring never reached it.
+catalog. The reference renders a feature's docstring summary alone, so the license
+note of a restricted feature is rendered under its heading from the catalog.
 """
 
 from __future__ import annotations
