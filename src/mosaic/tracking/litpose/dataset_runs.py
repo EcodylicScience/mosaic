@@ -396,7 +396,9 @@ def run_litpose(
                 republish=republish,
             )
         except NothingToRepublishError as refusal:
-            record_entry_failure(job.ctx, item.key, refusal, kind=LITPOSE_KIND)
+            record_entry_failure(
+                job.ctx, item.key, refusal, kind=LITPOSE_KIND, republish=True
+            )
             return None
         if reusable is None:
             clear_phase_marker(work_dir, "track")
@@ -469,7 +471,9 @@ def run_litpose(
 
         if republish:
             # The prediction that the row records stands, and so does its row.
-            _ = publish_or_record(job.ctx, item.key, bridge, kind=LITPOSE_KIND)
+            _ = publish_or_record(
+                job.ctx, item.key, bridge, kind=LITPOSE_KIND, republish=True
+            )
             return None
 
         row = LitposeIndexRow(

@@ -944,6 +944,7 @@ def run_trex(
                     job, track_hash=phase_hashes["track"], axis=axis
                 ),
                 kind=TREX_KIND,
+                republish=True,
             )
             return None
 

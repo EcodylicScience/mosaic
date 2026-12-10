@@ -1180,7 +1180,9 @@ def run_sleap(
                 republish=republish,
             )
         except NothingToRepublishError as refusal:
-            record_entry_failure(job.ctx, item.key, refusal, kind=SLEAP_KIND)
+            record_entry_failure(
+                job.ctx, item.key, refusal, kind=SLEAP_KIND, republish=True
+            )
             return None
         engine: SleapEngine | None = None
         if reusable is None:
@@ -1338,7 +1340,9 @@ def run_sleap(
 
         if republish:
             # The inference that the row records stands, and so does its row.
-            _ = publish_or_record(job.ctx, item.key, bridge, kind=SLEAP_KIND)
+            _ = publish_or_record(
+                job.ctx, item.key, bridge, kind=SLEAP_KIND, republish=True
+            )
             return None
 
         cells = _entry_cells(

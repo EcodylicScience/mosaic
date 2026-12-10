@@ -329,6 +329,7 @@ def publish_or_record(
     publish: Callable[[], BridgeCounts | None],
     *,
     kind: str,
+    republish: bool = False,
 ) -> BridgeCounts | None:
     """Run one entry's bridge, recording a failure instead of hiding it.
 
@@ -384,6 +385,8 @@ def publish_or_record(
         key: The entry's ``<group>__<sequence>`` key, named in the event.
         publish: The tracker's own bridge call, deferred so this can wrap it.
         kind: The tracker, for the stderr line that accompanies the record.
+        republish: Whether the call rebuilds a table from kept output, which
+            changes the advice of the stderr line.
 
     Returns:
         Whatever *publish* returned, or ``None`` when it raised.
@@ -391,7 +394,7 @@ def publish_or_record(
     try:
         counts = publish()
     except Exception as exc:  # noqa: BLE001 - recorded on the attempt, not hidden
-        record_entry_failure(ctx, key, exc, kind=kind)
+        record_entry_failure(ctx, key, exc, kind=kind, republish=republish)
         return None
     if counts is not None:
         _report_frame_axis(ctx, key, counts, kind=kind)
@@ -409,7 +412,12 @@ def publish_or_record(
 
 
 def record_entry_failure(
-    ctx: JobContext, key: str, exc: Exception, *, kind: str
+    ctx: JobContext,
+    key: str,
+    exc: Exception,
+    *,
+    kind: str,
+    republish: bool = False,
 ) -> None:
     """Record *exc* on the attempt as the loss of entry *key*, and say so on stderr.
 
@@ -424,10 +432,15 @@ def record_entry_failure(
         key: The entry's ``<group>__<sequence>`` key.
         exc: What lost the entry.
         kind: The tracker, for the line.
+        republish: Whether the entry was being republished. A plain re-run
+            serves the table that stands rather than converting again, so the
+            advice for a republish is to republish again.
     """
     ctx.entry_failed(key, exc)
     if isinstance(exc, NothingToRepublishError):
         advice = "a re-run without --republish tracks the entry again"
+    elif republish:
+        advice = "the tracker output is kept, so fix the cause and republish again"
     else:
         advice = "the tracker output is kept, so a re-run will retry the conversion"
     print(

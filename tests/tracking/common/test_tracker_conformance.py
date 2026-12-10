@@ -18,6 +18,7 @@ being portable, an identifier that moves with a green suite.
 from __future__ import annotations
 
 import dataclasses
+import importlib
 import json
 import shutil
 import sys
@@ -642,6 +643,60 @@ def test_a_republish_over_a_swept_entry_refuses_and_leaves_nothing(
     assert "NothingToRepublishError" in err
     assert "will retry the conversion" not in err
     assert "a re-run without --republish tracks the entry again" in err
+
+
+_BRIDGES = {
+    "trex": ("mosaic.tracking.trex.dataset_runs", "bridge_npz_to_tracks"),
+    "sleap": ("mosaic.tracking.sleap.dataset_runs", "bridge_analysis_h5_to_tracks"),
+    "litpose": ("mosaic.tracking.litpose.dataset_runs", "bridge_csv_to_tracks"),
+    "ultralytics": (
+        "mosaic.tracking.ultralytics_track.dataset_runs",
+        "bridge_predictions_to_tracks",
+    ),
+}
+
+
+def test_every_tracker_names_its_bridge_here() -> None:
+    assert sorted(_BRIDGES) == TRACKERS
+
+
+@pytest.mark.parametrize("kind", TRACKERS)
+def test_a_republish_whose_bridge_fails_says_the_output_is_kept(
+    kind: str,
+    finished: FinishedRun,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A converter fault loses every entry while the tool output stands."""
+
+    def broken(*_args: object, **_kwargs: object) -> object:
+        msg = "the converter is broken"
+        raise ValueError(msg)
+
+    module, name = _BRIDGES[kind]
+    monkeypatch.setattr(importlib.import_module(module), name, broken)
+    finished.forbid_the_tool()
+    _ = capsys.readouterr()
+
+    with pytest.raises(AllEntriesFailed) as refused:
+        _ = run_op(
+            finished.ds,
+            kind,
+            finished.params,
+            republish=True,
+            execution_id="exec-broken-bridge",
+        )
+
+    message = str(refused.value)
+    assert "No entry held finished output" not in message
+    assert "tracks them again" not in message
+    assert "is kept" in message
+    assert "republish again" in message
+    err = capsys.readouterr().err
+    assert "the converter is broken" in err
+    assert "will retry the conversion" not in err
+    assert "republish again" in err
+    assert (finished.entry_dir / ".mosaic-track.json").exists()
 
 
 @pytest.mark.parametrize("kind", TRACKERS)

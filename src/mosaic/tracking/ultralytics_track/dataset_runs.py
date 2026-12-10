@@ -561,7 +561,9 @@ def run_ultralytics(
                 tool="Ultralytics",
             )
         except NothingToRepublishError as refusal:
-            record_entry_failure(job.ctx, item.key, refusal, kind=ULTRALYTICS_KIND)
+            record_entry_failure(
+                job.ctx, item.key, refusal, kind=ULTRALYTICS_KIND, republish=True
+            )
             return None
         # Only the runner knows how many frames it read, and its response is
         # beside the predictions, as it is for a reuse.
@@ -571,6 +573,7 @@ def run_ultralytics(
             item.key,
             lambda: bridge_entry(job, out_path, frames_read, rebuild=True),
             kind=ULTRALYTICS_KIND,
+            republish=True,
         )
         return None
 

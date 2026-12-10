@@ -220,6 +220,9 @@ class JobContext:
     """The base directory of the dataset whose run-log records the attempt."""
     run_id: str | None = None
     failed_keys: list[str] = field(default_factory=list)
+    failure_causes: dict[str, BaseException] = field(default_factory=dict)
+    """What lost each entry of ``failed_keys``, by key, for a caller that words its
+    closing message by cause. A key recorded twice keeps its latest cause."""
     _total: int = 0
     _done: int = 0
     _hb_count: int = 0
@@ -312,6 +315,7 @@ class JobContext:
         which is precisely why a printed line cannot be the record.
         """
         self.failed_keys.append(key)
+        self.failure_causes[key] = exc
         if self.run_log is not None:
             tool_log = ""
             if self.base_dir is not None:

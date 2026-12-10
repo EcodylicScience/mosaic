@@ -37,6 +37,7 @@ from mosaic.core.pipeline.run import AllEntriesFailed
 from mosaic.core.pipeline.subprocess_util import ProcessCancelled
 from mosaic.core.pipeline.tracks_index import recorded_first_frames
 from mosaic.core.pipeline.variant_source import unreadable_variant_refusal
+from mosaic.tracking.common.entry import NothingToRepublishError
 from mosaic.tracking.common.index import TrackerRunRowBase
 from mosaic.tracking.common.mint import MintedRun
 from mosaic.tracking.common.scope import (
@@ -77,6 +78,35 @@ class EntryJob:
     (:func:`~mosaic.core.pipeline.tracks_index.recorded_first_frames`). ``None``
     when no row establishes it.
     """
+
+
+def _nothing_to_republish_message(
+    kind: str, run_id: str, attempted: set[str], lost: set[str]
+) -> str:
+    """The closing message of a republish in which no entry held output to publish."""
+    return (
+        f"[{kind}] republish of run_id={run_id} lost every one of "
+        f"{len(attempted)} attempted entries: {', '.join(sorted(lost))}. No entry "
+        f"held finished output under this run id, so nothing was republished and no "
+        f"tool output is kept to adopt. Either the --set values or the media differ "
+        f"from the tracked run, or the working directories were swept, and a run "
+        f"without --republish tracks them again. The per-entry errors are in this "
+        f"attempt's run-log."
+    )
+
+
+def _republish_failed_message(
+    kind: str, run_id: str, attempted: set[str], lost: set[str]
+) -> str:
+    """The closing message of a republish whose conversion failed on every entry."""
+    return (
+        f"[{kind}] republish of run_id={run_id} lost every one of "
+        f"{len(attempted)} attempted entries: {', '.join(sorted(lost))}. The tool "
+        f"output is kept, so fixing the cause and running the republish again "
+        f"converts it again. A run without --republish serves the table that "
+        f"stands rather than converting again. The per-entry errors are in this "
+        f"attempt's run-log."
+    )
 
 
 def run_tracker(
@@ -278,16 +308,15 @@ def run_tracker(
             if not refusal and lost <= never_handed:
                 refusal = never_handed_refusal(kind, minted.run_id, lost)
             if republish and not refusal:
+                refused = {
+                    key
+                    for key in lost
+                    if isinstance(job.failure_causes.get(key), NothingToRepublishError)
+                }
                 refusal = (
-                    f"[{kind}] republish of run_id={minted.run_id} lost every "
-                    f"one of {len(attempted)} attempted entries: "
-                    f"{', '.join(sorted(lost))}. No entry held finished output "
-                    f"under this run id, so nothing was republished and no tool "
-                    f"output is kept to adopt. Either the --set values or the "
-                    f"media differ from the tracked run, or the working "
-                    f"directories were swept, and a run without --republish "
-                    f"tracks them again. The per-entry errors are in this "
-                    f"attempt's run-log."
+                    _nothing_to_republish_message(kind, minted.run_id, attempted, lost)
+                    if lost <= refused
+                    else _republish_failed_message(kind, minted.run_id, attempted, lost)
                 )
             raise AllEntriesFailed(
                 refusal
