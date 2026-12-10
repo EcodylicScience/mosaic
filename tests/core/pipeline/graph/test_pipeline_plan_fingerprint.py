@@ -19,6 +19,9 @@ from typer.testing import CliRunner
 from mosaic.cli import app
 from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline.error_envelope import ErrorEnvelope, error_envelope
+from mosaic.core.pipeline.feature_run_removal import remove_feature_run
+from mosaic.core.pipeline.index import feature_run_root
+from mosaic.core.pipeline.inventory.params import read_run_params
 from mosaic.core.json_value import JsonValue
 from mosaic.core.pipeline.graph import serialize as serialize_module
 from mosaic.core.pipeline.graph.digest import document_digest
@@ -37,6 +40,7 @@ from mosaic.core.pipeline.graph import (
     submit_request,
 )
 from mosaic.core.scope import Scope
+from mosaic.runlog import JsonlRunLog, new_execution_id, run_log_path
 from tests.helpers import (
     LOOSE,
     SPEED_RECIPE,
@@ -128,6 +132,43 @@ def test_another_recipe_finishing_a_shared_step_leaves_the_fingerprint(
     assert current.step("speed").status == "complete"
     assert current.step("speed").run_id == reviewed.step("speed").run_id
     assert current.step("heading").status == "absent"
+    assert plan_fingerprint(current) == plan_fingerprint(reviewed)
+    submitted = submit_request(tracked, recipe, expect_plan=plan_fingerprint(reviewed))
+    assert submitted.request_path.exists()
+
+
+def test_a_reused_run_removed_after_review_leaves_the_fingerprint(
+    tracked: Dataset,
+) -> None:
+    """A reviewed plan that reuses a run is still current once the run is gone.
+
+    A step that is absent and one that is complete are asked for the same entries
+    under the same run id, so the digest cannot tell the plan that reuses a run
+    from the plan that computes it again.
+    """
+    recipe = speed_heading_recipe("shared")
+    run_id = run_speed(tracked, 1)
+    reviewed = plan_pipeline(tracked, recipe)
+    storage = reviewed.step("speed").storage_name
+
+    params = read_run_params(feature_run_root(tracked, storage, run_id)).params
+    assert params is not None
+    execution_id = new_execution_id()
+    with JsonlRunLog(run_log_path(tracked.base_dir, execution_id), execution_id) as log:
+        _ = remove_feature_run(
+            tracked,
+            storage,
+            run_id,
+            params=params,
+            log=log,
+            reason="removed by hand",
+            superseded_by="",
+        )
+    current = plan_pipeline(tracked, recipe)
+
+    assert reviewed.step("speed").status == "complete"
+    assert current.step("speed").status == "absent"
+    assert current.step("speed").run_id == run_id
     assert plan_fingerprint(current) == plan_fingerprint(reviewed)
     submitted = submit_request(tracked, recipe, expect_plan=plan_fingerprint(reviewed))
     assert submitted.request_path.exists()

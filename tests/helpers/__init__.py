@@ -235,6 +235,7 @@ from tests.helpers.catalogs import (
 from tests.helpers.cleanup import (
     HEADING_STORAGE,
     LOOSE,
+    OTHER_VARIANT,
     SPEED_STORAGE,
     OldRuns,
     act_after_judging,
@@ -1009,6 +1010,7 @@ __all__ = [
     "tree_bytes",
     "HEADING_STORAGE",
     "LOOSE",
+    "OTHER_VARIANT",
     "RESULT_READING_FEATURES",
     "SPEED_STORAGE",
     "OldRuns",

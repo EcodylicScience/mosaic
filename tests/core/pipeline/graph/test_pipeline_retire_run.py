@@ -79,21 +79,12 @@ from tests.helpers import (
 
 VARIANT = "convert-trex.0.2-1111111111"
 
-OTHER_VARIANT = "convert-other.0.1-2222222222"
-
 
 @pytest.fixture
 def dataset(tmp_path: Path, lapsed_request_holds: None) -> Dataset:
     ds = make_dataset(tmp_path / "ds")
     add_tracks_variant(ds, VARIANT, "seq_a", "seq_b", std_format="mosaic_v1")
     return ds
-
-
-@pytest.fixture
-def two_variants(dataset: Dataset) -> Dataset:
-    """Entry ``seq_a`` holds two variants of one schema family."""
-    add_tracks_variant(dataset, OTHER_VARIANT, "seq_a", std_format="mosaic_v1")
-    return dataset
 
 
 def _keeper(recipe: Recipe) -> RetirementKeeper:

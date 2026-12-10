@@ -447,12 +447,14 @@ def plan_fingerprint(plan: Plan) -> str:
     does drift appearing in a feature step's target, through its drift count and the
     drifted entries it is asked for. A step's status, finished flag and coverage count
     are left out, because another request that shares the step moves them, a shared
-    step finishing among them, without changing what this plan resolves or asks. A
-    step that gains a ``run_id`` once the step it reads has run still changes it. A
-    step's ``reason`` is left out, because a resource's occupancy changes from one
-    second to the next. The plan's problems and cautions are left out too. A plan with
-    problems is refused at submit whatever its fingerprint, and a caution refuses
-    nothing.
+    step finishing among them, without changing what this plan resolves or asks. A run
+    the plan reuses and that is removed afterward changes none of that either, so the
+    plan reads current and the submission computes the step: the digest cannot tell a
+    step's progress from its regression. A step that gains a ``run_id`` once the step
+    it reads has run still changes it. A step's ``reason`` is left out, because a
+    resource's occupancy changes from one second to the next. The plan's problems and
+    cautions are left out too. A plan with problems is refused at submit whatever its
+    fingerprint, and a caution refuses nothing.
 
     The document is canonical JSON, with steps sorted by id and entries sorted,
     so one plan has one fingerprint in every process. The plan's step scopes

@@ -45,6 +45,7 @@ from tests.helpers import (
     CANARY_VARIABLE,
     HEADING_STORAGE,
     LOOSE,
+    OTHER_VARIANT,
     SPEED_STORAGE,
     add_tracks_variant,
     assert_tree_unchanged,
@@ -69,8 +70,6 @@ from tests.helpers import (
 
 VARIANT = "convert-trex.0.2-1111111111"
 
-OTHER_VARIANT = "convert-other.0.1-2222222222"
-
 TEMPLATES = "extract-templates__from__speed-angvel__from__tracks"
 
 LATER = datetime.datetime.now(datetime.UTC) + datetime.timedelta(days=30)
@@ -82,13 +81,6 @@ def dataset(tmp_path: Path) -> Dataset:
     ds = make_dataset(tmp_path / "ds")
     add_tracks_variant(ds, VARIANT, "seq_a", "seq_b", std_format="mosaic_v1")
     return ds
-
-
-@pytest.fixture
-def two_variants(dataset: Dataset) -> Dataset:
-    """Entry ``seq_a`` holds two variants of one schema family."""
-    add_tracks_variant(dataset, OTHER_VARIANT, "seq_a", std_format="mosaic_v1")
-    return dataset
 
 
 def _keeper(recipe: Recipe, scope: Scope | None = None) -> RetirementKeeper:
