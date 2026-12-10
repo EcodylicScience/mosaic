@@ -60,8 +60,9 @@ def scan_command(
         typer.Option(
             "--reassign",
             help=(
-                "Let the scan re-derive identity for rows a caller assigned. Off "
-                "by default: a scan's identity is a guess and an assignment is not."
+                "Let the scan re-derive identity for rows a caller assigned, and "
+                "probe every media file again. Off by default: a scan's identity is "
+                "a guess and an assignment is not."
             ),
         ),
     ] = False,

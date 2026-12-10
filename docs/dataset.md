@@ -404,6 +404,19 @@ once. One call per kind, and each raises if that kind declares no source; the CL
 dispatches over whatever the manifest holds. Rescanning is safe to repeat, because a
 scan replaces only what its own sources claim.
 
+A media scan probes new files in worker processes, one per physical core, at most 32,
+and no more than the files to probe. It reuses the measurement of an indexed file whose
+resolved path, size and modification time are unchanged. A scan with `--reassign` and
+`mosaic reprobe-media` measure every file again.
+
+The workers start as fresh processes that import the calling script again. A Python
+script that calls `scan_media()`, `index_media()` or `write_media_index()` puts the call
+under `if __name__ == "__main__":`. Without the guard each worker runs the script's code
+above the scan call again, in parallel with the calling process, before it ends. A manifest
+edit, a feature run or a file write placed there happens once more per worker. The scan
+then warns on stderr and probes the files in the calling process one at a time. The CLI
+and notebooks need no guard.
+
 A scan of a large source takes a while. It writes a `scanning <kind>: sources <ids>`
 line to stderr as each kind starts, and its progress and errors go to stderr too, so a
 scan run in the background redirects both streams:

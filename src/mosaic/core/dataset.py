@@ -6,12 +6,14 @@ import functools
 import hashlib
 import itertools
 import json
+import multiprocessing
 import os
 import re
 import sys
 from collections.abc import Collection, Generator, Iterator, Sequence
 from contextlib import contextmanager
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 import dataclasses
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -221,7 +223,8 @@ from .pipeline.entry_pool import (
     dataset_ref,
     worker_dataset,
 )
-from .pipeline.parallelism import ParallelSettings
+from .pipeline.parallelism import ParallelSettings, default_max_workers
+from .pipeline.process_pool import caller_guarded_process_pool
 from .pipeline.staged_tables import (
     StagedTrackTable,
     TableCommitter,
@@ -639,6 +642,72 @@ def _digests(
         read = [_md5(path) for path in unread]
     computed = dict(zip(unread, read, strict=True))
     return {path: known.get(path) or computed[path] for path in distinct}
+
+
+def _probe_outcomes(
+    paths: Sequence[Path],
+) -> dict[Path, ProbeMetadata | OSError | MediaProbeError]:
+    """Probe each of *paths* as a plain video, the failures returned and not raised.
+
+    A probe costs about 0.6 s of CPU for a video of 47,000 packets. ffprobe runs
+    twice, and the parse of its packet rows and the content digest then run in
+    Python under the interpreter lock for as long as ffprobe does. Threads therefore
+    save about a tenth over one probe at a time, and processes scale to the
+    processors. A probe holds one packet list and returns one row of cells, with no
+    track table, so a worker costs the interpreter and the packets of one file.
+
+    The probes run in as many worker processes as :func:`default_max_workers` allows
+    (the physical cores, at most the toolkit's ceiling), and never more than there
+    are files. A single file, or a single core, probes inline and starts no process.
+    The result is in the order of *paths*, whatever order the workers finish in.
+    Workers that end before they return leave their files to be probed inline
+    after a warning. The usual cause is a calling script that starts its scan
+    outside an ``if __name__ == "__main__":`` guard, and the warning names the
+    guard as one cause among others, such as a worker the system stops for lack of
+    memory.
+    """
+    outcomes: dict[Path, ProbeMetadata | OSError | MediaProbeError] = {}
+    workers = min(default_max_workers(), len(paths))
+    unprobed = list(paths)
+    if workers > 1:
+        unprobed = []
+        with caller_guarded_process_pool(
+            workers, multiprocessing.get_context("spawn")
+        ) as pool:
+            futures: dict[Path, Future[ProbeMetadata] | None] = {}
+            for path in paths:
+                try:
+                    futures[path] = pool.submit(probe_video_metadata, path)
+                except BrokenProcessPool:
+                    futures[path] = None
+            for path, future in futures.items():
+                if future is None:
+                    unprobed.append(path)
+                    continue
+                try:
+                    outcomes[path] = future.result()
+                except (OSError, MediaProbeError) as error:
+                    outcomes[path] = error
+                except BrokenProcessPool:
+                    unprobed.append(path)
+        if unprobed:
+            guard = 'if __name__ == "__main__":'
+            print(
+                f"[WARN] the probe workers ended before they probed {len(unprobed)} "
+                "media file(s), so those are probed in this process, one at a time. "
+                "A worker ends early, for example, when the system stops it for "
+                "lack of memory or when the calling script has no "
+                f"`{guard}` guard: workers start as new processes that import "
+                "the script again, and a script that scans media puts the call "
+                "under that guard.",
+                file=sys.stderr,
+            )
+    for path in unprobed:
+        try:
+            outcomes[path] = probe_video_metadata(path)
+        except (OSError, MediaProbeError) as error:
+            outcomes[path] = error
+    return {path: outcomes[path] for path in paths}
 
 
 def _companion_rule_of(src_format: str) -> CompanionRule:
@@ -4527,9 +4596,14 @@ class Dataset:
         the entries of the replaced divisions have outputs, and the recording
         then leaves ``continuous_groups``.
 
+        A plain video that kept its resolved path, size and mtime since the index
+        recorded it keeps that row's measurement. Every other plain video is
+        probed, in worker processes. *reassign* probes every file.
+
         Args:
             only: Restrict to these source ids. The declaration is not changed.
-            reassign: Let the scan re-derive identity for rows a caller assigned.
+            reassign: Let the scan re-derive identity for rows a caller assigned, and
+                probe every media file again.
             prune_unsourced: Also drop rows no scanned source claims. Off by
                 default: those rows are usually an assignment or an external
                 reference, not garbage.
@@ -4582,6 +4656,7 @@ class Dataset:
                 committed=committed,
                 include_partial=include_partial,
                 reassign=reassign,
+                log=log,
             )
             rows.extend(scanned.rows)
             plans.extend(scanned.divided.plans)
@@ -6125,8 +6200,9 @@ class Dataset:
         recursive: bool,
         facts_by_name: Mapping[str, MediaFacts] | None = None,
         cached_facts_by_key: Mapping[MediaRowKey, MediaFacts] | None = None,
+        log: FindingLog | None = None,
     ) -> list[ProbedEntry]:
-        """Probe every media file + imgstore under *search_dirs* (identity-free).
+        """Probe the media files + imgstores under *search_dirs* (identity-free).
 
         Returns one :class:`ProbedEntry` per entry -- plain video files first
         (deterministically ordered by resolved path), then one entry per
@@ -6144,9 +6220,14 @@ class Dataset:
         row, by its resolved path, to the row's measurement, reused only for a
         file with no injected facts;
         the caller admits an entry only when the file's size and mtime still
-        match what that row recorded. Everything else is probed;
-        :meth:`index_media` passes neither map, so it probes every file. The
-        precedence is injection, then cache, then probe.
+        match what that row recorded. Everything else is probed, in worker
+        processes (:func:`_probe_outcomes`). The precedence is injection, then
+        cache, then probe.
+
+        A *search_dirs* item that is a file is a listed file of a file source:
+        the extension filter does not apply to it, and a rule that skips it (a
+        resource fork, a tracker's generated file, a file inside an imgstore, a
+        media variant) is reported to *log* as ``listed_file_skipped``.
         """
         facts_map = facts_by_name or {}
         cache = cached_facts_by_key or {}
@@ -6168,8 +6249,19 @@ class Dataset:
         # must (a) emit one entry per store and (b) exclude those internal chunks
         # from the plain file glob below.
         imgstore_dirs: set[Path] = set()
+        # A listed file has no directory to walk, so the store that holds it is
+        # found from its parents. Those stores are not entries of this scan.
+        stores_around_listed: set[Path] = set()
+        directory_is_store: dict[Path, bool] = {}
         for d in search:
             if not d.exists():
+                continue
+            if d.is_file():
+                for parent in d.resolve().parents:
+                    if parent not in directory_is_store:
+                        directory_is_store[parent] = is_imgstore(parent)
+                    if directory_is_store[parent]:
+                        stores_around_listed.add(parent)
                 continue
             candidates = [d, *(d.rglob("*") if recursive else d.glob("*"))]
             for cand in candidates:
@@ -6186,25 +6278,31 @@ class Dataset:
                     imgstore_dirs.add(cand.resolve())
 
         # Serial glob: collect (path, stat) probe_candidates only. Probing
-        # (ffprobe / MediaFacts, I/O bound) happens afterward through a bounded
-        # thread pool so many-file search dirs index in parallel.
+        # (ffprobe and the parse of its packets, CPU bound) happens afterward in
+        # worker processes (:func:`_probe_outcomes`).
+        chunk_store_dirs = imgstore_dirs | stores_around_listed
         probe_candidates: list[tuple[Path, os.stat_result]] = []
         tracking_skipped = 0
         variants_skipped = 0
+        skipped_listed: list[Path] = []
         for d in search:
             if not d.exists():
                 print(f"[WARN] search dir missing: {d}", file=sys.stderr)
                 continue
             # A file-mode source hands over its individual files rather than a
             # directory to walk. Globbing a file yields nothing, so it would
-            # silently probe zero entries -- accept it as its own candidate and
-            # let the same filters below decide.
-            it = [d] if d.is_file() else (d.rglob("*") if recursive else d.glob("*"))
+            # silently probe zero entries -- accept it as its own candidate. A
+            # listed file is claimed whatever its suffix, so only the filters
+            # that name a kind of file that is never source media apply to it.
+            listed = d.is_file()
+            it = [d] if listed else (d.rglob("*") if recursive else d.glob("*"))
             for p in it:
                 if not p.is_file():
                     continue
                 # Skip macOS resource forks (._* files)
                 if p.name.startswith("._"):
+                    if listed:
+                        skipped_listed.append(p)
                     continue
                 # Never descend into `_tracking`. A tracker writes
                 # debug frames and re-encoded clips into its working directory,
@@ -6212,23 +6310,33 @@ class Dataset:
                 # `.mp4` would be indexed as *source* media, giving a derived
                 # file a `video_uuid` and a place in a sequence's composition.
                 if is_under_tracking_root(p.parts):
-                    tracking_skipped += 1
+                    if listed:
+                        skipped_listed.append(p)
+                    else:
+                        tracking_skipped += 1
                     continue
                 # Definitions hold source and sidecars, never source media.
                 if is_under_definitions_root(p.parts):
+                    if listed:
+                        skipped_listed.append(p)
                     continue
                 # Skip files that live inside an imgstore directory (its chunks).
-                if imgstore_dirs and any(
-                    sd in p.resolve().parents for sd in imgstore_dirs
+                if chunk_store_dirs and any(
+                    sd in p.resolve().parents for sd in chunk_store_dirs
                 ):
+                    if listed:
+                        skipped_listed.append(p)
                     continue
-                if p.suffix.lower() not in exts:
+                if not listed and p.suffix.lower() not in exts:
                     continue
                 # Skip this dataset's media variants. The extension filter above
                 # has already excluded the index and claim files beside them, and
                 # the count names only video files.
                 if is_media_variant(p):
-                    variants_skipped += 1
+                    if listed:
+                        skipped_listed.append(p)
+                    else:
+                        variants_skipped += 1
                     continue
                 try:
                     st = p.stat()
@@ -6236,6 +6344,16 @@ class Dataset:
                     print(f"[WARN] skip {p}: {e}", file=sys.stderr)
                     continue
                 probe_candidates.append((p, st))
+
+        if log is not None:
+            for listed_path in skipped_listed:
+                log.report(
+                    "listed_file_skipped",
+                    f"{listed_path} is listed but skipped (a resource fork, a "
+                    "tracker's generated file, a media variant or a file inside "
+                    "an imgstore), so it is not indexed",
+                    path=listed_path,
+                )
 
         if tracking_skipped:
             print(
@@ -6250,44 +6368,40 @@ class Dataset:
                 file=sys.stderr,
             )
 
-        # Probe deterministically by resolved path so pool completion order
-        # never affects the returned order.
+        # Probe deterministically by resolved path so the order of the returned
+        # entries never depends on the order the workers finish in. Only files
+        # with no injected or cached facts are probed; the others build their row
+        # inline.
         probe_candidates.sort(key=lambda item: str(item[0].resolve()))
         results: list[ProbedEntry] = []
-        max_probe_workers = min(4, (os.cpu_count() or 2))
-        with ThreadPoolExecutor(max_workers=max_probe_workers) as executor:
-            # Only files with no injected facts reach the pool; an injected file
-            # builds its row inline. Iterating probe_candidates (already sorted)
-            # keeps the returned order deterministic regardless.
-            futures = {
-                p: executor.submit(probe_video_metadata, p)
+        outcomes = _probe_outcomes(
+            [
+                p
                 for p, _st in probe_candidates
                 if p.name not in facts_map
                 and MediaRowKey.of(str(p.resolve()), None) not in cache
-            }
-            for p, st in probe_candidates:
-                injected = facts_map.get(p.name)
-                if injected is not None:
-                    results.append(
-                        ProbedEntry(
-                            p, st, row_from_facts(injected), "video", origin="injected"
-                        )
+            ]
+        )
+        for p, st in probe_candidates:
+            injected = facts_map.get(p.name)
+            if injected is not None:
+                results.append(
+                    ProbedEntry(
+                        p, st, row_from_facts(injected), "video", origin="injected"
                     )
-                    continue
-                cached = cache.get(MediaRowKey.of(str(p.resolve()), None))
-                if cached is not None:
-                    results.append(
-                        ProbedEntry(
-                            p, st, row_from_facts(cached), "video", origin="cached"
-                        )
-                    )
-                    continue
-                try:
-                    probe = futures[p].result()
-                except (OSError, MediaProbeError) as e:
-                    print(f"[WARN] skip {p}: {e}", file=sys.stderr)
-                    continue
-                results.append(ProbedEntry(p, st, probe, "video", origin="probed"))
+                )
+                continue
+            cached = cache.get(MediaRowKey.of(str(p.resolve()), None))
+            if cached is not None:
+                results.append(
+                    ProbedEntry(p, st, row_from_facts(cached), "video", origin="cached")
+                )
+                continue
+            probe = outcomes[p]
+            if isinstance(probe, (OSError, MediaProbeError)):
+                print(f"[WARN] skip {p}: {probe}", file=sys.stderr)
+                continue
+            results.append(ProbedEntry(p, st, probe, "video", origin="probed"))
 
         # One entry per imgstore directory (one camera of a recording). The
         # Motif camera_serial / synchronizationuuid ride along as store facts;
@@ -6347,6 +6461,9 @@ class Dataset:
         nothing here writes it.
 
         - No symlinks created; absolute paths recorded.
+        - A plain video that kept its resolved path, size and mtime since the
+          index recorded it keeps that row's measurement, and every other one is
+          probed in worker processes. *reassign* probes every file.
         - **Replaces what the scan claims and preserves everything else.** A row
           under none of the scanned directories survives: an assignment-written
           row for a sequence this pass was not given, and a row whose
@@ -6424,7 +6541,15 @@ class Dataset:
         # a generator argument produced an empty claim, and the write silently
         # became an append instead of the replace it reports.
         search = [user_path(d) for d in search_dirs]
-        rows = self._scan_media_dirs(search, recipe).rows
+        rows = self._scan_media_dirs(
+            search,
+            recipe,
+            committed=_read_media_index(
+                self.get_root(self.resolve_media_root()) / index_filename
+            ),
+            reassign=reassign,
+            log=FindingLog("media", ""),
+        ).rows
         if claim is None:
             claim = ScanClaim.over_directories(search)
         return self._write_scanned_media(
@@ -6443,6 +6568,7 @@ class Dataset:
         committed: Sequence[Mapping[str, object]] = (),
         include_partial: bool = False,
         reassign: bool = False,
+        log: FindingLog,
     ) -> _ScannedMedia:
         """Probe *search_dirs* into media index rows, using *source*'s recipe.
 
@@ -6464,13 +6590,27 @@ class Dataset:
         sequence_match_mode = source.match_mode
         seq_key_map = self._build_media_sequence_keymap()
 
-        # Probe every file + imgstore under the search dirs (identity-free), then
-        # derive each row's (group, sequence) from the track keymap here. Plain
-        # videos key off their stem; imgstore stores are grouped by sync_uuid so
-        # the cameras of one recording share a sequence (see _imgstore_rows).
+        # Probe the new or changed files + every imgstore under the search dirs
+        # (identity-free), then derive each row's (group, sequence) from the
+        # track keymap here. Plain videos key off their stem; imgstore stores are
+        # grouped by sync_uuid so the cameras of one recording share a sequence
+        # (see _imgstore_rows).
         rows: list[dict[str, object]] = []
         imgstore_entries: list[ProbedEntry] = []
-        for entry in self._probe_dir_rows(search_dirs, exts, recursive):
+        # A rescan probes a file only when it is new or its size or mtime moved:
+        # the unchanged files keep the measurement their committed row holds.
+        # ``reassign`` asks for every row to be measured again.
+        cached = (
+            {}
+            if reassign
+            else self._cached_media_facts(
+                committed,
+                ScanClaim.over_directories(user_path(d) for d in search_dirs),
+            )
+        )
+        for entry in self._probe_dir_rows(
+            search_dirs, exts, recursive, cached_facts_by_key=cached, log=log
+        ):
             if entry.media_type == "imgstore":
                 imgstore_entries.append(entry)
                 continue
@@ -7459,18 +7599,9 @@ class Dataset:
             resolved = self.resolve_path(stored).resolve()
             key = dataclasses.replace(media_row_key(row), abs_path=str(resolved))
             prior_row_by_key[key] = dict(row)
-            facts = row_facts_or_none(row)
-            if facts is None:
-                continue
-            try:
-                stat_result = resolved.stat()
-            except OSError:
-                continue
-            if str(row.get("size_bytes", "")) != str(stat_result.st_size):
-                continue
-            if read_link_cell(row, "mtime_iso") != mtime_iso(stat_result.st_mtime):
-                continue
-            cached_facts_by_key[key] = facts
+            facts = self._unchanged_row_facts(row, resolved)
+            if facts is not None:
+                cached_facts_by_key[key] = facts
 
         disagreements: list[MediaIndexDisagreement] = []
         drift: list[MediaDrift] = []
@@ -8276,12 +8407,12 @@ class Dataset:
         follows. Writing the projection first would record a composition for an
         index state that had not committed.
 
-        This does not make the audit path agree with the write path on caching,
-        and must not be read as a step toward that. ``drift``'s module docstring
-        keeps the three apart deliberately -- *scan has no baseline, write has one
-        and uses it, audit re-probes unconditionally* -- and the audit's no-cache
-        rule is the only thing that catches a replacement preserving size and
-        mtime. What is added here is the projection refresh the audit owed, not a
+        This does not make the audit path agree with the scan and write paths on
+        caching, and must not be read as a step toward that. ``drift``'s module
+        docstring keeps them apart deliberately -- *scan and write reuse the
+        committed measurement of an unchanged file, audit re-probes
+        unconditionally* -- and the audit's no-cache rule is the only thing that
+        catches a replacement preserving size and mtime. What is added here is the projection refresh the audit owed, not a
         shared cache.
         """
         index_filename = "index.csv"
@@ -8890,6 +9021,48 @@ class Dataset:
                 continue
         return ScanClaim.over_files(claimed)
 
+    @staticmethod
+    def _unchanged_row_facts(
+        row: Mapping[str, object], resolved: Path
+    ) -> MediaFacts | None:
+        """The measurement *row* holds, when its file *resolved* kept its size and mtime.
+
+        ``None`` for a row with no stored measurement, a file that cannot be read
+        and a file that changed. A file replaced with the same size and mtime
+        passes; ``reprobe-media`` is the check that finds it.
+        """
+        facts = row_facts_or_none(row)
+        if facts is None:
+            return None
+        try:
+            stat_result = resolved.stat()
+        except OSError:
+            return None
+        if str(row.get("size_bytes", "")) != str(stat_result.st_size):
+            return None
+        if read_link_cell(row, "mtime_iso") != mtime_iso(stat_result.st_mtime):
+            return None
+        return facts
+
+    def _cached_media_facts(
+        self, committed: Iterable[Mapping[str, object]], claim: ScanClaim
+    ) -> dict[MediaRowKey, MediaFacts]:
+        """The measurements of the committed rows under *claim* whose files are unchanged.
+
+        Keyed on the resolved path, as :meth:`write_media_index` keys them, so a
+        scan probes only a file that is new or whose size or mtime moved.
+        """
+        cached: dict[MediaRowKey, MediaFacts] = {}
+        for row in committed:
+            if not self._row_claimed(row, claim):
+                continue
+            resolved = self.resolve_path(read_link_cell(row, "abs_path")).resolve()
+            facts = self._unchanged_row_facts(row, resolved)
+            if facts is not None:
+                key = dataclasses.replace(media_row_key(row), abs_path=str(resolved))
+                cached[key] = facts
+        return cached
+
     def _row_under_dirs(self, row: Mapping[str, object], dirs: list[Path]) -> bool:
         """True if *row*'s resolved ``abs_path`` lives under any of *dirs*.
 
@@ -9022,11 +9195,11 @@ class Dataset:
     ) -> None:
         """Preserve per-target derivative links across a media reindex.
 
-        A reindex freshly measures every column -- which would reset the
+        A reindex builds each row's columns anew -- which would reset the
         transcode-written ``analysis_derivative_path`` /
         ``playback_derivative_path`` links to empty. Those links record a
         transcode decision, not a measurement, so carry them forward: for each
-        freshly probed row matching a row in the prior index (*index_path*, read
+        rebuilt row matching a row in the prior index (*index_path*, read
         before it is overwritten), copy the two link cells over. A link whose
         derivative file no longer exists is dropped rather than carried as a
         dangling reference.

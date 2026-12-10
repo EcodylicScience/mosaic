@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+import mosaic.core.dataset as dataset_module
 import mosaic.core.media.probe_row as probe_row_module
 from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline.media_index import MediaIndexScope
@@ -200,7 +201,7 @@ def test_the_cache_does_not_cross_two_sequences_sharing_a_basename(
     assert uuid_for("seqB") == uuid_b
 
 
-def test_index_media_still_probes_everything(
+def test_index_media_probes_every_new_file(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     make_media_dataset: MakeDataset,
@@ -212,11 +213,12 @@ def test_index_media_still_probes_everything(
     write_cfr_mp4(media_raw / "one.mp4")
     write_cfr_mp4(media_raw / "two.mp4")
 
+    monkeypatch.setattr(dataset_module, "default_max_workers", lambda: 1)
     calls = _record_probe_calls(monkeypatch)
     _ = dataset.index_media([media_raw])
 
     assert {c.name for c in calls} == {"one.mp4", "two.mp4"}
-    assert len(calls) == 2, "index_media takes no cache and probes every file"
+    assert len(calls) == 2, "a file with no committed row is probed"
 
 
 def test_an_injected_scope_writes_facts_without_probing(

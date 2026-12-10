@@ -50,19 +50,6 @@ from mosaic.core.pipeline.transcode import (
 from mosaic.media_probe_config import media_thresholds
 from mosaic.runlog import reduce_run_log, run_log_path
 
-# Every transcode here leaks one file descriptor, and it is not this suite's doing.
-# `mosaic_media.transcode.convert._run_ffmpeg` starts ffmpeg with
-# `stdout=subprocess.PIPE, text=True`, hands the pipe to a draining thread, and
-# never closes it -- `process.wait()` does not close stdout -- so the
-# `TextIOWrapper` is finalized by the garbage collector and Python reports the
-# leak. Harmless across a test run; a long-lived transcode worker walks toward its
-# descriptor limit.
-#
-# Scoped to this module rather than allowed in the suite-wide `filterwarnings`, so
-# that an unclosed file anywhere else still fails. Remove once mosaic-media closes
-# the pipe.
-pytestmark = pytest.mark.filterwarnings("ignore:unclosed file:ResourceWarning")
-
 GS = Scope(entries=[("g", "s")])
 """The one entry the fixtures below index, as the selector a caller writes."""
 

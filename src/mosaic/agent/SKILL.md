@@ -46,7 +46,8 @@ mosaic inventory -m study/dataset.yaml
 For tracks made elsewhere, skip `mosaic track`. Declare them as a `--kind tracks` source
 with `--patterns` and `--src-format`, scan, then run `mosaic convert-tracks -m
 study/dataset.yaml`, with `--workers N` to convert N raw files at once. The same work
-from Python:
+from Python, in a script (the guard keeps the scan's worker processes from running it
+again):
 
 ```python
 from mosaic.behavior.feature_library import SpeedAngvel
@@ -56,16 +57,21 @@ from mosaic.core.pipeline.inventory import inventory
 from mosaic.tracking import run_trex
 from mosaic.tracking.trex import TrexParams
 
-ds = open_dataset(new_dataset_manifest("Experiment 1", "study"))
-ds.add_scan_source(MediaScanSource(id="day1", path="/data/day1", extensions=(".mp4",)))
-ds.scan_media()
-run_trex(ds, TrexParams(track_max_individuals=4))
-# For imported tracks, in place of run_trex:
-# ds.add_scan_source(TracksScanSource(id="day1-tracks", path="/data/day1",
-#                                     patterns=("*.npz",), src_format="trex_npz"))
-# ds.scan_tracks(); ds.convert_all_tracks()
-result = ds.run_feature(SpeedAngvel())
-inventory(ds)
+def main() -> None:
+    ds = open_dataset(new_dataset_manifest("Experiment 1", "study"))
+    ds.add_scan_source(MediaScanSource(id="day1", path="/data/day1", extensions=(".mp4",)))
+    ds.scan_media()
+    run_trex(ds, TrexParams(track_max_individuals=4))
+    # For imported tracks, in place of run_trex:
+    # ds.add_scan_source(TracksScanSource(id="day1-tracks", path="/data/day1",
+    #                                     patterns=("*.npz",), src_format="trex_npz"))
+    # ds.scan_tracks(); ds.convert_all_tracks()
+    result = ds.run_feature(SpeedAngvel())
+    inventory(ds)
+
+
+if __name__ == "__main__":
+    main()
 ```
 
 Reopen a dataset with `open_dataset("study/dataset.yaml")`. The bare `Dataset(path)`
@@ -242,6 +248,12 @@ A dataset is a directory with `dataset.yaml` and named roots
   (`mosaic sources add --file ...`) claims only the paths it lists, and indexes each
   that exists, whatever its suffix. A source whose path is missing keeps its rows
   through a scan.
+- A media scan probes files in worker processes that import the calling script again.
+  In a script, put `ds.scan_media()`, `ds.index_media()` and `ds.write_media_index()`
+  under `if __name__ == "__main__":`. Without the guard each worker runs the script's
+  code above the scan call again, in parallel, before it ends: a manifest edit, a
+  feature run or a file write there happens once more per worker. The scan then warns
+  and probes one file at a time. The CLI and notebooks need no guard.
 - Read a scan's `findings` (`mosaic scan --json`, or `manage_dataset` `scan`): a source
   whose path is missing or a dangling link, a listed file that a rule skips, a group
   pattern that matches no file and a `group_pattern_missed` finding each name their
