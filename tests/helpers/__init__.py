@@ -171,11 +171,11 @@ What lives where:
   counts the table it receives, and the checks that runs of them share: a lost
   entry without pair rows, a corrupt input, and a run that ends without an
   ``entry_error``.
-- ``spies`` -- a function with its own signature that calls a watcher first, one
-  that hands its call to an interceptor, a
-  module function that records the paths it receives, and a property that records
-  its reads, for the tests that count what a run calls, and
-  a process high-water mark that rises once a feature has applied.
+- ``spies`` -- a function with its own signature that calls a watcher first,
+  one that hands its call to an interceptor, a module function that records the
+  paths it receives, and a property that records its reads, for the tests that
+  count what a run calls, and a process high-water mark that rises once a
+  feature has applied.
 - ``source_scan`` -- reads a module's source as a tree, for the tests that
   assert what a code path reads, calls and imports.
 - ``pyproject_requirements``: the requirements a ``pyproject.toml`` declares,

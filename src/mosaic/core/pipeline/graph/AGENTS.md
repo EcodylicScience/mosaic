@@ -728,6 +728,21 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   producer that names nobody and sets `subgroup_col` where the merge joins by the
   entry: the run refuses the join where both sides have more than one row, so the plan
   only warns (`test_pipeline_compatibility.py`).
+- `StepRun.join` (`InputJoin`, `core/pipeline/input_join.py`) is a run argument beside
+  the frame range and `overlap_frames`, and it enters a step's run identifier. It is
+  left out of a dump while unset, which keeps every recipe digest
+  (`tests/core/pipeline/graph/test_pipeline_golden.py`). `_join_problems`
+  (`validate.py`) reports a problem at `run.join` from `join_refusal` (`loading.py`) for
+  a step of one input, a stacking feature and the frame-only join, and `run_feature`
+  raises `ValueError` with the same sentence. It also reports one from
+  `widening_join_refusal` where the declared columns guarantee a position that widens
+  individual rows onto pair rows (`widening_position`, `columns.py`). `run_feature` does
+  not raise for that case. Each entry fails as `JoinRefused`, and the run ends
+  `partial`. `plan.py`, the step runner, `verify.py` and the input-size estimate pass
+  the declaration to `build_manifest` and the loads. `_collision_caution` is a caution
+  at `inputs` where a params field names one column that two inputs may write
+  (`column_holders`, `columns.py`). It is a caution because reading input 0's column is
+  the documented rule (`test_pipeline_validate.py`).
 - `merged_input` names the merged columns by `merge_step`, the merge's own decision. A
   summary key that both sides have is one column, and one that a side alone has keeps
   its name, so no possible set holds `<key>__<position>`. A cross-join consumer

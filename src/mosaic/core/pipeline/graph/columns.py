@@ -418,11 +418,12 @@ def merged_input(
     A symmetric column keeps its symmetry under the name the merge gives it. A
     widened column is not symmetric, because its two names hold two
     individuals' values. Under *stack*, a column is symmetric when every input
-    declares it so. The merge is an inner join, so the rows are mirrored only
-    when every pair-level input's are: an input missing a mirror row drops that
-    row's partner from the join. A widened individual-level input drops a
-    pair's two rows together, since both need the same two individuals. A
-    stack is mirrored when every input is.
+    declares it so. The undeclared merge is an inner join, so the rows are
+    mirrored only when every pair-level input's are: an input missing a mirror
+    row drops that row's partner from the join. A declared merge keeps input
+    0's rows, so the same rule can only under-claim there. A widened
+    individual-level input drops a pair's two rows together, since both need
+    the same two individuals. A stack is mirrored when every input is.
     """
     if not inputs:
         return ColumnSet()

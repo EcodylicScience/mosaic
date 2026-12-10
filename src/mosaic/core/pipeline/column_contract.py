@@ -1,8 +1,8 @@
 """The columns a feature reads from its merged input, and the columns of its output.
 
-All of a step's inputs are inner-joined into one frame before ``apply`` sees it.
-A feature reads columns from the frame by name, often a name stated by one of its
-params. Two class attributes declare those names:
+All of a step's inputs are merged into one frame (``load_entry_data``) before
+``apply`` sees it. A feature reads columns from the frame by name, often a name
+stated by one of its params. Two class attributes declare those names:
 
 - ``requires``: a tuple of requirements, each naming a column that ``apply`` reads.
 - ``provides``: one :class:`Provides`, the columns of a non-empty output.

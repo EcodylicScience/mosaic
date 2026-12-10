@@ -20,6 +20,17 @@ are in `graph/AGENTS.md`.
   lists them, and the request and run status wires carry both. The event is neither a
   status nor terminal, and a reader that predates it folds the log as before
   (`tests/core/test_irregular_time_notices.py`).
+- **A merge reports the rows and entries it leaves out as run-log events.** The merge of
+  an entry collects an `UnmatchedRows` for each position that dropped rows, the entry's
+  `EntryReport.unmatched` returns them from the worker, and `run_feature` writes one
+  `rows_unmatched` event before the entry's `entry_end`. `build_manifest` records the
+  entries of a run with a scope that the intersection leaves out
+  (`ResolvedScope.entries_left_out`), and `run_feature` writes one `entries_unmatched`
+  event. `RunLogSnapshot` folds them as `entries_rows_unmatched` (the distinct entries
+  with a `rows_unmatched` event) and `entries_unmatched` (the last event's count). The
+  status wires and the `mosaic run` payload report both counts. Neither event is a
+  status or terminal, and neither marks the run `partial`
+  (`tests/core/test_unmatched_rows_events.py`).
 - **A feature run with files ahead of its rows is `inconsistent` once it has ended.**
   `process_liveness.py` is the one rule for whether an attempt's process may still run.
   The inventory reads it over the run-logs (`IndexReader.run_ended`) for an unfinished
@@ -120,11 +131,15 @@ are in `graph/AGENTS.md`.
   as `_scope.labels_content`), `_label_revisions` (the sorted `[key, digest]` of each
   label series revision read, never its origin, number or payload digest; a tag read's
   digest covers the definitions of the named tags, each name and its type, and no
-  value), `_overlap_frames` and `_definition` (a feature definition's source digest)
-  only when present. A new term is omitted when absent, which leaves existing
-  identifiers unchanged (`tests/core/pipeline/test_feature_run_id_golden.py`). The
-  neighbors an overlapped entry read are recorded on its row and left out of the
-  identifier.
+  value), `_overlap_frames`, `_join` (`InputJoin.identity_dump()`, the declared merge)
+  and `_definition` (a feature definition's source digest) only when present. A new term
+  is omitted when absent, which leaves existing identifiers unchanged
+  (`tests/core/pipeline/test_feature_run_id_golden.py`). The neighbors an overlapped
+  entry read are recorded on its row and left out of the identifier. `params.json`
+  records `_join` always, `null` when unset, as it does `_overlap_frames`, because
+  `mosaic reconcile` replays an identifier from it alone (`RunParams.join`,
+  `reconcile_features.py`). A field added to `InputJoin` joins `LATER_FIELDS`, and the
+  dump leaves it out while it equals its default.
 - `id_tags.read_id_tags` is the one reader of the `id_tags_v1` format, shared by
   `Dataset.load_id_labels` and `id-tag-columns`.
 - `resolve_labels_variants` takes a pinned `labels_run_id` as given, as a pinned
@@ -406,11 +421,11 @@ are in `graph/AGENTS.md`.
   (`TestDriftedEntries` in
   `tests/core/pipeline/test_tracks_source_staleness.py`). An entry the inputs no longer
   resolve, such as one dropped from the tracks index, is not drift: every input holds it
-  for a run that intersects its inputs, and any input for a stacked run, as
-  `_scope.stacks_inputs` in `params.json` records (`stacks_inputs`, `loading.py`). A
-  file without the key counts any input, so a false drift lasts one run, where every
-  input would hide a stacked run's drift. Without params it compares the declared roots
-  alone.
+  for an intersecting run, any input for a stacked run (`_scope.stacks_inputs` in
+  `params.json`, `stacks_inputs` in `loading.py`), and input 0 for a run that declares
+  its merge (`_join`, `RunParams.join`). A file without the key counts any input, so a
+  false drift lasts one run, where every input would hide a stacked run's drift. Without
+  params it compares the declared roots alone.
 - `arenas` is a composition root outside `SourceRoot`: an entry's layout digest
   (`arenas_compositions`, `arena_index.py`), read only where a feature declares it in
   `consumed_roots`. `build_manifest(consumed_roots=...)`, `resolve_feature_identity`
@@ -524,7 +539,17 @@ are in `graph/AGENTS.md`.
   fills. An input empty at every entry loses every entry, which raises
   `AllEntriesFailed`. `load_values` does not widen, and skips such an entry with a note
   on standard error, as it skips a missing output, so no entry of its result lacks a
-  column that the others carry (`tests/core/pipeline/test_load_values.py`).
+  column that the others carry (`tests/core/pipeline/test_load_values.py`). A declared
+  merge reads an empty input as a zero-row frame of its footer's columns, so none of
+  these errors applies to it. It adds two subclasses. `JoinedInputMissing` is an entry
+  without a file of a later input, raised before any file is read, because the step
+  keeps every row of input 0. `JoinRefused` is an entry whose rows break the
+  declaration: a later input repeats a key, `missing: "refuse"` or `extra: "refuse"`
+  refuses rows, or a position would widen individual rows onto pair rows. Both are
+  recorded as an `entry_error` and fail the entry alone
+  (`tests/core/pipeline/test_multi_input_alignment.py`, `test_partial_entry_failure.py`).
+  At a declared step an overlapped entry gets context from a neighbor only when every
+  input has it and its merge is not refused.
 - Inputs otherwise cover the entries they all hold. A feature that declares
   `stacks_inputs = True` (`stacks_inputs` in `loading.py`, `evaluate-labels`) reads its
   inputs as runs over disjoint entries: `build_manifest(stack=True)` unions them, takes

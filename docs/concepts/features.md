@@ -134,6 +134,90 @@ A symmetric quantity, such as the distance between the two, is written the same 
 both rows rather than stored once. One shape with no special case is what lets any
 two pair results join.
 
+### Columns that two inputs write
+
+A later input numbers a measurement by its position among the inputs when an earlier
+input writes the same name, as `speed__1` for input 1. The first input to write a column
+keeps the name. A param named `speed` reads that input's values. The numbering applies
+to every join except the widening of individual results onto pair rows, which writes
+`<column>__id1` and `<column>__id2` (`<column>__<position>__id1` where a name collides).
+An input without rows still counts as a position. A column that the join keys on stays
+one column, and so do the identity and bookkeeping columns of the inputs, such as `id`.
+Validation cautions where a step's param names a column of two inputs, and says which
+input it reads.
+
+## Keeping every row of input 0
+
+A merge keeps the rows that every input covers. It drops a row of input 0 when a later
+input lacks a row for it, and it leaves out an entry when one input lacks the entry. A
+step that must keep every row of input 0 declares `join` in its `run` block, and the
+later inputs are merged onto input 0 row for row:
+
+```json
+{"id": "speed_join", "type": "feature", "feature": "individual-aggregate",
+ "inputs": [{"step": "bbmetrics"}, {"step": "speed_bins"}],
+ "params": {"columns": ["speed_median", "speed_median__1"], "aggs": ["mean"], "bin_s": 300},
+ "run": {"join": {"missing": "keep", "extra": "drop"}}}
+```
+
+`run_feature` takes the same declaration as `join=InputJoin(missing="keep",
+extra="drop")`, and `InputJoin` is exported from `mosaic.core.pipeline`. It has two
+fields:
+
+- `missing` sets the fate of a row of input 0, or of the inputs already merged onto it,
+  when a later input lacks a row for it. `"keep"`, the default, keeps the row with the
+  later input's columns empty. `"refuse"` fails the entry.
+- `extra` sets the fate of a row of a later input that none of the earlier rows
+  matches. `"refuse"`, the default, fails the entry. `"drop"` drops the row and
+  records it as a `rows_unmatched` event.
+
+The merge keeps input 0's row order and row count. The inputs join on the keys that the
+merge picks without a declaration. A later input must be unique on those keys, or have
+one row where it joins by the entry, and an input that repeats a key fails the entry. A
+refusal names the input, the count and up to five key values. An input without rows
+covers none of the rows: under `"keep"` the entry is written with that input's columns
+empty, and under `"refuse"` the entry fails. Where input 0 is empty, every row of a
+later input is extra.
+
+- **Entries.** A declared step runs the entries of input 0, where an undeclared step
+  runs the entries that every input has. An entry without an output of a later input
+  fails as `JoinedInputMissing`. An entry whose rows break the declaration fails as
+  `JoinRefused`. Both subclass `EntryRowsMissing`. Each entry fails alone as an
+  `entry_error`, the other entries are written, and the run ends `partial`.
+- **Types.** A later input's integer columns become nullable integers (`Int64`) and its
+  boolean columns nullable booleans (`boolean`) in the merged table, because a kept row
+  can lack a value there.
+- **Where it applies.** The step needs several inputs. A feature that stacks its inputs
+  refuses `join`, and so does `interaction-crop-pipeline`, which joins its inputs on the
+  frame alone. Validation reports each at `run.join`, and `run_feature` raises
+  `ValueError`. A position that would widen individual rows onto pair rows is refused
+  too. Validation reports it at `run.join` where the declared columns guarantee it. At
+  run time each entry fails as `JoinRefused`, the run ends `partial`, and a run whose
+  entries all widen raises `AllEntriesFailed`.
+- **Identity.** A step with `join` gets another run identifier than the same step
+  without it, and `params.json` records the declaration as `_join`. A step without
+  `join` keeps its identifier.
+- **Filters.** The merge reads each entry's whole tables before the step's frame and
+  time filters apply. A refusal or a count covers the whole tables, and a window of
+  frames does not narrow it.
+
+### What a merge reports
+
+An undeclared merge still drops rows and leaves out entries that another input does not
+cover, and the run still ends `finished`. The run-log records each loss. A declared
+`extra: "drop"` records its dropped rows the same way, and input 0 keeps every row.
+
+- `rows_unmatched` is one event for each entry and input position that dropped rows. It
+  gives the counts and up to five key values of each side.
+- `entries_unmatched` is one event for a run with a scope (entries, groups or sequences)
+  when the inputs' intersection leaves out entries the scope names. It gives their count
+  and up to five of them with the inputs that lack each. A run without a scope reports
+  none.
+
+`mosaic status` and `mosaic run` print `entries_rows_unmatched`, the number of entries
+with a `rows_unmatched` event, and `entries_unmatched`, the count of the other event. A
+step that must keep every row declares `join`.
+
 ## Arenas
 
 A tracks table that `assign-arenas` wrote names each row's `arena`, the tank of its

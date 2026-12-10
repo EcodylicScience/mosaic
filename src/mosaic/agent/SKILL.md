@@ -553,6 +553,16 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   file was converted from that file as it is now, and a run then converts every lost
   entry. A file with another converted entry is not planned unless another file makes
   the step run, so run `mosaic convert-labels` again for it.
+- A merge that drops rows or leaves entries out of a run does not mark it `partial`.
+  The run-log gets a `rows_unmatched` event for each entry and input position with
+  dropped rows. It gets one `entries_unmatched` event when the run's scope names entries
+  that an input lacks. `mosaic status`, `mosaic run` and the status tools report
+  `entries_rows_unmatched` (entries with dropped rows) and `entries_unmatched` (entries
+  left out). On an undeclared step a nonzero count means the output has fewer rows or
+  entries than the inputs. Tell the user, and declare `join` where every row of input 0
+  must stay. A step with `join` keeps every row of input 0. There
+  `entries_rows_unmatched` counts the entries where `extra: "drop"` dropped later-input
+  rows that matched none. Input 0 loses nothing.
 - Velocity, speed and heading angle come from features. The `mosaic_v1` schema refuses
   them in a tracks table. Run `speed-angvel`, or `heading` with its method chosen.
 - Keypoints are optional. Features defined on keypoints refuse a table without them.
@@ -939,6 +949,23 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   input with the finest rows first. A table that names nobody and has bins or an arena
   that the other input lacks is refused, unless the other input also names nobody, has
   no bins or arena, and has one row.
+- A step of several inputs keeps the rows and the entries that every input covers.
+  Declare `"run": {"join": {"missing": "keep", "extra": "drop"}}`
+  (`join=InputJoin(...)` in `run_feature`) where input 0 is the table to keep whole.
+  `missing` is `keep` (the default: the later input's columns are empty there) or
+  `refuse`, for a row of input 0 that a later input lacks. `extra` is `refuse` (the
+  default) or `drop`, for a row of a later input that none of the earlier rows matches.
+  A later input must be unique on the join keys. The step then runs the entries of
+  input 0. An entry without an output of a later input, or with rows that break the
+  declaration, fails alone and the run ends `partial`. `join` is refused at `run.join`
+  on a step of one input, on `evaluate-labels` (it stacks its inputs) and on
+  `interaction-crop-pipeline` (it joins its inputs on the frame alone). A position that
+  would widen individual rows onto pair rows fails each entry as `JoinRefused`, and
+  validation reports it at `run.join` where the declared columns guarantee it. A later
+  input's integer and boolean columns become nullable. When two inputs write a column,
+  the later one is numbered `<column>__<position>`, as `speed_median__1` for input 1. A
+  param named `speed_median` reads input 0's. Validation cautions where a param names
+  such a column.
 - `arhmm` reads each individual, or each ordered pair and perspective of a pair table,
   as its own sequence, and writes `id1`, `id2`, `perspective`, `group` and `sequence`
   beside its states, so `fit-label-map` can score them (`prediction_column: syllable`).

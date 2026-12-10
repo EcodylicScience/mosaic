@@ -887,8 +887,9 @@ def drifted_entries(
     The neighbors cell is compared by ``run_feature`` alone. An entry the run's
     inputs no longer resolve, dropped from the tracks index for instance, is
     not reported: a run would recompute nothing for it. A run that intersects
-    its inputs resolves an entry every input holds, and a stacked run one that
-    any input holds. A ``params.json`` written before it recorded stacking
+    its inputs resolves an entry every input holds, a stacked run one that any
+    input holds, and a run that declares its merge (``RunParams.join``) one that
+    input 0 holds. A ``params.json`` written before it recorded stacking
     counts an entry any input holds: a false drift there lasts one run, which
     records the stacking, while counting only the entries every input holds
     misses the drift of a stacked run that nothing then recomputes.

@@ -541,7 +541,9 @@ def input_manifest(
     roots and projection. The run builds it over the invocation's selector, and a fit
     pinned to its training set fitted again over the entries its load reports,
     whatever the invocation asks for. An entry the inputs do not hold is left
-    out, and a selector naming no entry resolves none.
+    out; under a declared merge an entry input 0 holds is kept, and its load
+    refuses it when a later input lacks it. A selector naming no entry resolves
+    none.
 
     Args:
         ds: The dataset the run belongs to.

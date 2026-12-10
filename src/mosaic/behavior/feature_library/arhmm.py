@@ -9,9 +9,9 @@ et al. (2015), Neuron 88(6):1121-1135, doi:10.1016/j.neuron.2015.11.031. See
 NOTICE.
 
 The feature accepts any combination of upstream ``Result`` inputs.  Mosaic's
-manifest system merges them via inner join on alignment columns, so the
-feature receives a single merged DataFrame whose numeric columns are the
-union of all input features.
+manifest system merges them on alignment columns (an inner join unless the
+step declares ``join``), so the feature receives a single merged DataFrame
+whose numeric columns are the union of all input features.
 """
 
 from __future__ import annotations

@@ -8,6 +8,43 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: keyed join of feature results
+
+No identifier moves. A step that does not declare `join` hashes, merges and writes as it
+did, and every existing run id, recipe digest, output and golden keeps its value.
+
+- Added: a step of several inputs declares how its later inputs merge onto input 0 with
+  `run.join` in a recipe, or `join=InputJoin(...)` in `run_feature` and
+  `Dataset.run_feature` (`InputJoin` is exported from `mosaic.core.pipeline`).
+  `missing` (`"keep"` by default, or `"refuse"`) sets the fate of a row of input 0 that
+  a later input does not cover. `extra` (`"refuse"` by default, or `"drop"`) sets the
+  fate of a row of a later input that matches none. The merge keeps input 0's row order
+  and row count and refuses a later input that repeats a key. It makes a later input's
+  integer and boolean columns nullable, and runs before the step's frame and time
+  filters.
+- Added: a declared step runs the entries of input 0. An entry without an output of a
+  later input fails alone as `JoinedInputMissing`. An entry whose rows break the
+  declaration fails alone as `JoinRefused`. Both subclass `EntryRowsMissing`, each is an
+  `entry_error`, and the run ends `partial`.
+- Added: validation reports `join` at `run.join` on a step of one input, a stacking
+  feature, a frame-only join, and a step whose declared columns make a position widen
+  individual rows onto pair rows. `run_feature` raises `ValueError` for the first three.
+  A widening position fails each entry as `JoinRefused` instead.
+- Added: a declared run's identifier includes `_join`, and `params.json` records `_join`
+  for every run, `null` when unset. `mosaic reconcile`, the drift check and the
+  inventory (`ArtifactDetailWire.join`) read it back. A run without it reads as
+  undeclared.
+- Added: the run-log events `rows_unmatched` (an entry and input position where a merge
+  dropped rows) and `entries_unmatched` (entries that the inputs' intersection left out
+  of a run with a scope). `mosaic status`, `mosaic run` and the status wires report
+  `entries_rows_unmatched` and `entries_unmatched`. A declared `extra: "drop"` records
+  its dropped rows as `rows_unmatched` too. An undeclared merge still drops rows and
+  entries without marking the run `partial`, and a step that must keep them declares
+  `join`.
+- Added: validation cautions at `inputs` where a param names a column of two inputs. The
+  caution says which input the step reads. A later input's column is numbered
+  `<column>__<position>`.
+
 ## Unreleased: apply-only GPU runs on the inference lane, and the kpms license in the features reference
 
 No identifier moves: no feature, op or converter version changes, and no run id moves.

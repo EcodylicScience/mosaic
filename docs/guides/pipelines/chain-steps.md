@@ -172,6 +172,32 @@ the bounds as seconds. `filter_start_frame` and `filter_end_frame` filter on `fr
 instead, and one boundary takes one of the two. A window and `overlap_frames` are
 mutually exclusive.
 
+### Keep every row of input 0
+
+A step of several inputs drops the rows of input 0 that a later input does not cover.
+`run.join` keeps them. Declare it where input 0 is the table to keep whole and a later
+input adds measurements where it has them:
+
+```json
+{"id": "speed_join", "type": "feature", "feature": "individual-aggregate",
+ "inputs": [{"step": "bbmetrics"}, {"step": "speed_bins"}],
+ "params": {"columns": ["speed_median", "speed_median__1"], "aggs": ["mean"], "bin_s": 300},
+ "run": {"join": {"missing": "keep", "extra": "drop"}}}
+```
+
+`missing` is `"keep"` (the default: the row stays, with the later input's columns empty)
+or `"refuse"`. `extra` is `"refuse"` (the default) or `"drop"`, for a row of a later
+input that none of the earlier rows matches. A refused entry fails alone and the run
+ends `partial`. The step runs the entries of input 0, and an entry that a later input
+lacks fails too. `join` is refused at `run.join` on a step of one input, on a feature
+that stacks its inputs and on `interaction-crop-pipeline` (it joins its inputs on the
+frame alone). A position that would widen individual rows onto pair rows fails each
+entry as `JoinRefused`, and validation reports it at `run.join` where the declared
+columns guarantee it. When both inputs write a column, the later one is numbered
+`<column>__<position>`. The example reads input 1's `speed_median` as `speed_median__1`.
+The [concepts page](../../concepts/features.md#keeping-every-row-of-input-0) gives the
+rest.
+
 ### Narrow one step: step scopes
 
 A request covers a set of entries, and a step scope narrows one step to part of it.
