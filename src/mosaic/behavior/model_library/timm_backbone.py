@@ -1,11 +1,13 @@
 """Shared timm-backbone plumbing for the identity networks.
 
 Every identity network in this package that stands on a pretrained image
-backbone needs the same four things before it can do anything of its own:
+backbone needs the same five things before it can do anything of its own:
 resolve a user-typed model name into something ``timm.create_model`` accepts,
-discover the preprocessing recipe that backbone was trained under, turn a batch
-of crops into a normalized tensor, and pick a device. This module owns all four
-so that a network module holds only what makes it that network.
+build the backbone without its classifier (pretrained, or offline from timm's
+built-in name when a checkpoint supplies the weights), discover the
+preprocessing recipe that backbone was trained under, turn a batch of crops into
+a normalized tensor, and pick a device. This module owns all five so that a
+network module holds only what makes it that network.
 
 **A backbone's recipe travels with it.** Input size and normalization statistics
 are read from the loaded model's own ``pretrained_cfg`` rather than assumed, so
@@ -72,7 +74,9 @@ resolution existed, so the no-information path is the previous behavior rather
 than a third one.
 """
 
-_TIMM_SOURCE_PREFIXES: Final = ("hf-hub:", "hf_hub:", "local-dir:")
+_HUB_PREFIXES: Final = ("hf-hub:", "hf_hub:")
+_LOCAL_DIR_PREFIX: Final = "local-dir:"
+_TIMM_SOURCE_PREFIXES: Final = (*_HUB_PREFIXES, _LOCAL_DIR_PREFIX)
 
 
 TORCH: Final = OptionalModule("torch", "deep-learning", "the identity networks")
@@ -124,6 +128,78 @@ def resolve_timm_model_id(model_name: str) -> str:
     if "/" in model_name:
         return f"hf-hub:{model_name}"
     return model_name
+
+
+def builtin_timm_name(model_name: str) -> str | None:
+    """*model_name* as a name timm builds with no Hub request, or None.
+
+    ``hf-hub:timm/convnext_tiny.fb_in1k`` and ``convnext_tiny.fb_in1k`` are the
+    same architecture, but timm fetches the first one's ``config.json`` from the
+    Hub even without pretrained weights. A repository under any other owner, or
+    a local directory, has no built-in name and needs what it carries.
+
+    Args:
+        model_name: Architecture tag, hub id, or already-prefixed source.
+
+    Returns:
+        The tag to hand ``timm.create_model``, or None if the installed timm does
+        not register the architecture, or the pretrained tag a name carries after
+        the architecture.
+    """
+    if model_name.startswith(_LOCAL_DIR_PREFIX):
+        return None
+    tag = model_name
+    for prefix in _HUB_PREFIXES:
+        tag = tag.removeprefix(prefix)
+    tag = tag.removeprefix("timm/")
+    if "/" in tag:
+        return None
+    timm = import_timm()
+    registered = timm.is_model_pretrained(tag) if "." in tag else timm.is_model(tag)
+    return tag if registered else None
+
+
+def create_timm_backbone(model_name: str, *, load_weights: bool) -> Any:
+    """Build the timm backbone for *model_name*, without its classifier.
+
+    Args:
+        model_name: Architecture tag, hub id, or already-prefixed source.
+        load_weights: Whether the caller needs the pretrained weights. False
+            when the caller overwrites every weight from a checkpoint: an
+            architecture timm registers is then built with random weights and
+            no network access. Any other architecture still loads from its
+            source, which it needs for its configuration.
+
+    Returns:
+        The backbone, with timm's own classifier removed.
+
+    Raises:
+        OSError: If fetching from the Hugging Face cache or Hub fails. The
+            message names the cache directory. A ``local-dir:`` source raises
+            its own error unchanged.
+    """
+    timm = import_timm()
+    if not load_weights:
+        tag = builtin_timm_name(model_name)
+        if tag is not None:
+            return timm.create_model(tag, pretrained=False, num_classes=0)
+    try:
+        return timm.create_model(
+            resolve_timm_model_id(model_name), pretrained=True, num_classes=0
+        )
+    except OSError as error:
+        if model_name.startswith(_LOCAL_DIR_PREFIX):
+            raise
+        from huggingface_hub import constants
+
+        msg = (
+            f"Could not load the pretrained backbone {model_name!r}: {error}. "
+            f"The Hugging Face cache is {constants.HF_HUB_CACHE}. It must be "
+            "writable and support file locks, and the weights must be in it "
+            "when the Hub is unreachable. Set HF_HOME to a directory on a local "
+            "disk to move it."
+        )
+        raise OSError(msg) from error
 
 
 def _is_object_sequence(value: object) -> TypeGuard[Sequence[object]]:

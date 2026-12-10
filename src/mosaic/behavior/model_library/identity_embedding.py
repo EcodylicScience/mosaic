@@ -62,13 +62,12 @@ from mosaic.behavior.model_library.timm_backbone import (
     DEFAULT_MODEL_NAME,
     BackboneDataConfig,
     data_config_from_metadata,
-    import_timm,
+    create_timm_backbone,
     import_torch,
     normalization_tensors,
     preprocess_batch,
     resolve_backbone_data_config,
     resolve_device,
-    resolve_timm_model_id,
 )
 
 CHECKPOINT_FORMAT_VERSION: Final = 2
@@ -108,14 +107,9 @@ class EmbeddingIdentityNetwork:
         self.model_name = model_name
         self._device: Any = resolve_device(device)
 
-        timm = import_timm()
         torch = import_torch()
 
-        backbone = timm.create_model(
-            resolve_timm_model_id(model_name),
-            pretrained=True,
-            num_classes=0,  # remove classifier; we want pooled embeddings
-        )
+        backbone = create_timm_backbone(model_name, load_weights=True)
         backbone.eval()
         for p in backbone.parameters():
             p.requires_grad_(False)

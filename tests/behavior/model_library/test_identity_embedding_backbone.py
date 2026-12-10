@@ -2,8 +2,9 @@
 
 Everything here runs without ``torch`` or ``timm``, which is why the model-id
 rule and the data-config parsing live at module scope as pure functions rather
-than inside the network's ``__init__``. Constructing a real backbone is one
-``slow`` test at the end, skipped unless the extra is installed.
+than inside the network's ``__init__``. The tests that construct a backbone are
+``slow``, import the network inside the test and are skipped unless the extra is
+installed.
 """
 
 from __future__ import annotations
@@ -186,3 +187,24 @@ def test_constructs_the_real_backbone() -> None:
     net = EmbeddingIdentityNetwork(model_name=DEFAULT_MODEL_NAME)
     assert net.image_size == (384, 384)
     assert net.embedding_dim == 1536
+
+
+@pytest.mark.slow
+def test_the_embedding_network_names_the_cache_directory_when_the_download_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The embedding model builds its backbone through the shared helper."""
+    timm = pytest.importorskip("timm")
+    constants = pytest.importorskip("huggingface_hub.constants")
+    from mosaic.behavior.model_library.identity_embedding import (
+        EmbeddingIdentityNetwork,
+    )
+
+    def refused(_model_name: str, **_kwargs: object) -> object:
+        raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr(timm, "create_model", refused)
+    with pytest.raises(OSError, match="HF_HOME") as raised:
+        _ = EmbeddingIdentityNetwork(model_name="resnet18", device="cpu")
+
+    assert str(constants.HF_HUB_CACHE) in str(raised.value)
