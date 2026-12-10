@@ -27,7 +27,7 @@ import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import pandas as pd
 
@@ -44,12 +44,11 @@ from mosaic.core.pipeline.tracks_axis import register_frames_read_reader
 from mosaic.core.pipeline.tracks_index import media_composition_for
 from mosaic.core.pipeline.subprocess_util import ProcessCancelled
 from mosaic.core.scope import Scope
-from mosaic.core.track_library.ultralytics_tracks import raw_columns
+from mosaic.core.track_library.ultralytics_tracks import RAW_TRACK_ID, raw_columns
 from mosaic.tracking.common.bridge import (
     BridgeCounts,
     publish_or_record,
     publish_tracks_table,
-    readable_tracks_table,
     reusable_tracks_table,
     tracks_table_path,
 )
@@ -71,6 +70,7 @@ from mosaic.tracking.common.tool_input import entry_runner_sources
 from mosaic.tracking.common.ultralytics_env import (
     progress_activity,
     reported_frames_read,
+    reported_track_ids,
     request_sources,
 )
 from mosaic.tracking.external.runner.ultralytics_protocol import (
@@ -147,8 +147,11 @@ class UltralyticsIndexRow(TrackerRunRowBase):
     ``n_frames`` is how many frames the runner read, from its result on a run
     that tracks and from the response it left beside the predictions on reuse.
     A reuse whose response is gone keeps what the row already records, and ``0``
-    means not known. ``n_keypoints`` is re-derived from the recorded parquet on
-    reuse, so a reuse run does not overwrite a good row with zeros.
+    means not known. ``n_ids`` is the runner's count on a run that tracks. On
+    reuse it is the response's count, else the distinct ``track_id`` values of the
+    predictions, else what the row already records, so a reuse run does not
+    overwrite a good row with zeros. ``n_keypoints`` is the keypoint count of the
+    probed model on every run.
     """
 
     model_id: str = ""
@@ -294,12 +297,6 @@ def bridge_predictions_to_tracks(
         frames_read=frames_read,
         carries_tracklets=True,
     )
-
-
-def _keypoint_count_of(path: Path) -> int:
-    """How many keypoint triples a recorded predictions table carries."""
-    columns = pd.read_parquet(path).columns
-    return sum(1 for name in columns if str(name).startswith("kpx"))
 
 
 def _context_token(ctx: JobContext | None) -> CancelToken | None:
@@ -531,16 +528,16 @@ def run_ultralytics(
             )
             out_path = result.predictions_path
             n_ids = result.n_ids
-            n_keypoints = _keypoint_count_of(out_path)
             frames_read: int | None = result.n_frames
             n_frames = result.n_frames
             recomputed = True
         else:
             marker, out_path = reusable
-            # Re-derived from disk: the phase that knew these did not run.
-            counts = readable_tracks_table(out_path) if out_path.exists() else None
-            n_ids = counts.n_ids if counts is not None else 0
-            n_keypoints = _keypoint_count_of(out_path)
+            # The phase that knew the identities did not run: read them from
+            # its response, the predictions or the prior row.
+            n_ids = _reused_track_ids(
+                job.ds, out_path, work_dir, minted.run_id, item.group, item.sequence
+            )
             # Only the runner knows how many frames it read, and its response is
             # beside the predictions until the phase runs again. The predictions
             # hold the frames with a detection, which is not that count.
@@ -577,7 +574,7 @@ def run_ultralytics(
             tracker=params.tracker,
             n_ids=n_ids,
             n_frames=n_frames,
-            n_keypoints=n_keypoints,
+            n_keypoints=probe.n_keypoints,
             predictions_path=job.ds.relative_to_root(out_path),
             media=item.media,
         )
@@ -630,28 +627,75 @@ def list_ultralytics_runs(ds: Dataset) -> pd.DataFrame:
     return list_tracker_runs(ds, ULTRALYTICS_KIND, UltralyticsIndexRow)
 
 
-def _recorded_n_frames(ds: Dataset, run_id: str, group: str, sequence: str) -> int:
-    """Return the frames read that *run_id*'s row for the entry records, or ``0``.
+def _recorded_count(
+    ds: Dataset,
+    run_id: str,
+    group: str,
+    sequence: str,
+    column: Literal["n_frames", "n_ids"],
+) -> int | None:
+    """Return the *column* count that *run_id*'s row for the entry records, or ``None``.
 
     A reuse keeps this count when the runner's response is gone. The run that
     tracked recorded it, and the reuse reads no file that can replace it.
     """
     path = ultralytics_index_path(ds)
     if not path.exists():
-        return 0
+        return None
     try:
         rows = ultralytics_index(path).read(
             run_id=run_id, scope=Scope(entries=[(group, sequence)])
         )
     except FileNotFoundError:
-        return 0
+        return None
     recorded = index_records(rows)
     if not recorded:
-        return 0
+        return None
     try:
-        return int(float(recorded[-1]["n_frames"]))
+        return int(float(recorded[-1][column]))
     except ValueError:
-        return 0
+        return None
+
+
+def _recorded_n_frames(ds: Dataset, run_id: str, group: str, sequence: str) -> int:
+    """Return the frames read that *run_id*'s row for the entry records, or ``0``."""
+    return _recorded_count(ds, run_id, group, sequence, "n_frames") or 0
+
+
+def _distinct_track_ids_of(predictions: Path) -> int | None:
+    """Return how many distinct ``track_id`` values a predictions table holds.
+
+    ``None`` when the table does not read. A table that reads and holds no rows
+    holds no identities, which is a result.
+    """
+    try:
+        column = pd.read_parquet(predictions, columns=[RAW_TRACK_ID])[RAW_TRACK_ID]
+    except (OSError, ValueError, KeyError):
+        return None
+    return int(column.nunique())
+
+
+def _reused_track_ids(
+    ds: Dataset,
+    predictions: Path,
+    work_dir: Path,
+    run_id: str,
+    group: str,
+    sequence: str,
+) -> int:
+    """Return the track identities of an entry whose tracking phase is reused.
+
+    What the runner reported beside the predictions, else the distinct
+    ``track_id`` values of the predictions, else what the run's row for the entry
+    already records, which is ``0`` for an entry the index never saw.
+    """
+    reported = reported_track_ids(work_dir / TRACK_RESPONSE_NAME)
+    if reported is not None:
+        return reported
+    counted = _distinct_track_ids_of(predictions)
+    if counted is not None:
+        return counted
+    return _recorded_count(ds, run_id, group, sequence, "n_ids") or 0
 
 
 def _frames_read_of_table(

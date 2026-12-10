@@ -14,9 +14,10 @@ own adapter. ``tracking/trex/version.py`` is declared here for the same reason.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Annotated, Final
 
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from mosaic.core.pipeline.markers import Phase
 from mosaic.core.pipeline.media_input import MediaInputParams
@@ -25,6 +26,10 @@ from mosaic.core.pipeline.types import JsonValue
 from mosaic.core.params import (
     Declared,
     Probability,
+)
+from mosaic.tracking.common.override_keys import (
+    colliding_overrides,
+    refuse_colliding_overrides,
 )
 from mosaic.tracking.common.params import PhasedTrackerOpParams
 from mosaic.tracking.trex.version import TREX_KIND
@@ -121,6 +126,66 @@ _FRAME_SETTINGS: tuple[str, ...] = (
     "gui_stop_after",
     "video_conversion_range",
 )
+
+_INPUT = "mosaic names the video or file TREx reads"
+_PHASE = "mosaic sets the phase"
+_HEADLESS = "mosaic runs TREx without a window"
+_OUTPUT_DIRECTORY = "mosaic sets the output directory"
+_FILE_VALUED = (
+    "TREx reads the file or directory it names, which mosaic neither resolves "
+    "nor records in the run identity"
+)
+
+_COMMON_KEYS: Final[Mapping[str, str]] = {
+    "i": _INPUT,
+    "source": _INPUT,
+    "task": _PHASE,
+    "nowindow": _HEADLESS,
+    "auto_quit": _HEADLESS,
+    "d": _OUTPUT_DIRECTORY,
+    "output_dir": _OUTPUT_DIRECTORY,
+    "region_model": _FILE_VALUED,
+    "bm": _FILE_VALUED,
+    "s": _FILE_VALUED,
+    "settings_file": _FILE_VALUED,
+}
+"""The settings that both phases refuse, each with why.
+
+``s`` and ``settings_file`` name a settings file that TREx reads in either
+phase. The tracking phase gives its own reason for them in :data:`_TRACK_KEYS`.
+"""
+
+_PV_FILE = "mosaic names the .pv file it then looks for"
+_DETECT_MODEL = "set the typed field detect_model instead"
+
+_CONVERT_KEYS: Final[Mapping[str, str]] = {
+    **_COMMON_KEYS,
+    "filename": _PV_FILE,
+    "o": _PV_FILE,
+    "m": _DETECT_MODEL,
+    "detect_model": _DETECT_MODEL,
+}
+"""The conversion settings that mosaic sets or that TREx reads as a file.
+
+Each is a setting that mosaic sends or resolves itself, with why it is refused
+or what to set instead. TREx accepts the short spelling and the long one, and
+both are listed where it has two.
+"""
+
+_SETTINGS_FILE = "mosaic names the settings file of the conversion"
+
+_TRACK_KEYS: Final[Mapping[str, str]] = {
+    **_COMMON_KEYS,
+    "s": _SETTINGS_FILE,
+    "settings_file": _SETTINGS_FILE,
+    "visual_identification_model_path": (
+        "set the typed field visual_identification_model_path instead"
+    ),
+}
+"""The tracking settings that mosaic sets or that TREx reads as a file.
+
+Listed as :data:`_CONVERT_KEYS` is.
+"""
 
 
 class TrexParams(PhasedTrackerOpParams, MediaInputParams):
@@ -247,6 +312,34 @@ class TrexParams(PhasedTrackerOpParams, MediaInputParams):
         Declared(_TRACK_EXTRA_SETTINGS_DESCRIPTION),
         Phase("track"),
     ] = None
+
+    @field_validator("convert_extra_settings", check_fields=False)
+    @classmethod
+    def _convert_settings_leave_mosaics_keys_alone(
+        cls, value: dict[str, JsonValue] | None
+    ) -> dict[str, JsonValue] | None:
+        """Refuse a conversion setting that names an input, output or model.
+
+        A key mosaic sets from a typed field, such as ``detect_conf_threshold``,
+        stays overridable, and a ``None`` still removes it.
+        """
+        refuse_colliding_overrides(
+            "convert_extra_settings",
+            colliding_overrides(sorted(value or {}), _CONVERT_KEYS),
+        )
+        return value
+
+    @field_validator("track_extra_settings", check_fields=False)
+    @classmethod
+    def _track_settings_leave_mosaics_keys_alone(
+        cls, value: dict[str, JsonValue] | None
+    ) -> dict[str, JsonValue] | None:
+        """Refuse a tracking setting that names an input, output or model."""
+        refuse_colliding_overrides(
+            "track_extra_settings",
+            colliding_overrides(sorted(value or {}), _TRACK_KEYS),
+        )
+        return value
 
 
 TREX_DETECT_MODEL: Final = ModelReference(

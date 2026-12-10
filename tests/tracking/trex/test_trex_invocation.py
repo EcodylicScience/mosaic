@@ -582,3 +582,94 @@ def test_the_batch_wrapper_sends_each_phase_the_fields_it_declares(
         assert argv[argv.index("-track_max_individuals") + 1] == "4", (
             "the cap is a convert input as well as a track one"
         )
+
+
+# --- keys that name what mosaic sets or what TREx reads as a file -------------
+
+_REFUSED_CONVERT_KEYS = (
+    "i",
+    "source",
+    "task",
+    "nowindow",
+    "auto_quit",
+    "d",
+    "output_dir",
+    "filename",
+    "o",
+    "m",
+    "detect_model",
+    "region_model",
+    "bm",
+    "s",
+    "settings_file",
+)
+
+_REFUSED_TRACK_KEYS = (
+    "i",
+    "source",
+    "task",
+    "nowindow",
+    "auto_quit",
+    "d",
+    "output_dir",
+    "s",
+    "settings_file",
+    "visual_identification_model_path",
+    "region_model",
+    "bm",
+)
+
+
+@pytest.mark.parametrize("key", _REFUSED_CONVERT_KEYS)
+def test_convert_extra_settings_refuse_a_key_mosaic_sets(key: str) -> None:
+    with pytest.raises(ValueError, match=rf"convert_extra_settings may not set {key}:"):
+        _ = TrexParams(convert_extra_settings={key: "x"})
+
+
+@pytest.mark.parametrize("key", _REFUSED_TRACK_KEYS)
+def test_track_extra_settings_refuse_a_key_mosaic_sets(key: str) -> None:
+    with pytest.raises(ValueError, match=rf"track_extra_settings may not set {key}:"):
+        _ = TrexParams(track_extra_settings={key: "x"})
+
+
+def test_a_refusal_names_every_offending_key_in_sorted_order() -> None:
+    with pytest.raises(ValueError) as caught:
+        _ = TrexParams(
+            convert_extra_settings={
+                "m": "a.pt",
+                "detect_conf_threshold": 0.2,
+                "d": "/x",
+            }
+        )
+    message = str(caught.value)
+    assert message.index("may not set d:") < message.index("may not set m:")
+    assert "detect_conf_threshold" not in message
+
+
+def test_a_key_of_the_other_phase_is_not_refused() -> None:
+    """``m`` belongs to the convert phase's list only."""
+    assert TrexParams(track_extra_settings={"m": "x"}).track_extra_settings
+
+
+def test_an_allowed_convert_key_reaches_the_argv(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    argv = _captured_argv(
+        monkeypatch,
+        tmp_path,
+        "convert",
+        convert_extra_settings={"detect_batch_size": 4},
+    )
+    assert argv[argv.index("-detect_batch_size") + 1] == "4"
+
+
+def test_an_allowed_track_key_reaches_the_argv(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    argv = _captured_argv(
+        monkeypatch,
+        tmp_path,
+        "track",
+        track_extra_settings={"track_posture_threshold": 15},
+    )
+    assert argv[argv.index("-track_posture_threshold") + 1] == "15"

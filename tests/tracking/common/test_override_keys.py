@@ -7,6 +7,7 @@ import pytest
 from mosaic.tracking.common.override_keys import (
     OverrideCollision,
     colliding_overrides,
+    hydra_config_path,
     refuse_colliding_overrides,
 )
 
@@ -38,6 +39,19 @@ def test_the_path_of_a_key_is_compared() -> None:
     found = colliding_overrides({"+a.d": 1}, _WRITTEN, path_of=strip_plus)
 
     assert [c.key for c in found] == ["+a.d"]
+
+
+@pytest.mark.parametrize(
+    ("key", "path"),
+    [
+        ("a.d", "a.d"),
+        ("+a.d", "a.d"),
+        ("++a.d", "a.d"),
+        ("~a.d", "a.d"),
+    ],
+)
+def test_a_hydra_mark_is_not_part_of_the_config_path(key: str, path: str) -> None:
+    assert hydra_config_path(key) == path
 
 
 def test_the_refusal_names_the_param_the_key_and_what_to_do() -> None:

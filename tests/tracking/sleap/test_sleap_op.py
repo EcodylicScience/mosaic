@@ -543,6 +543,18 @@ def test_input_scale_in_the_extra_settings_is_refused_naming_the_field() -> None
     assert "typed" in message
 
 
+def test_one_refusal_names_a_typed_setting_and_a_path_key_together() -> None:
+    with pytest.raises(ValidationError) as caught:
+        _ = SleapParams(
+            model_paths=["m"],
+            sleap_extra_settings={"runtime": "x", "data_path": "y"},
+        )
+
+    message = str(caught.value)
+    assert "may not set data_path" in message
+    assert "may not set runtime" in message
+
+
 def test_other_extra_settings_are_still_accepted() -> None:
     params = SleapParams(model_paths=["m"], sleap_extra_settings={"queue_maxsize": 8})
 
@@ -573,3 +585,70 @@ def test_a_run_without_an_input_scale_sends_none(
 
     (settings,) = fake.track_settings
     assert settings["input_scale"] is None
+
+
+_PATH_AND_EXECUTION_KEYS = (
+    "data_path",
+    "output_path",
+    "model_paths",
+    "backbone_ckpt_path",
+    "head_ckpt_path",
+    "device",
+    "batch_size",
+    "stream_to_file",
+    "stream-to-file",
+    "sam_checkpoint",
+    "sam-checkpoint",
+    "overlay_path",
+    "overlay-path",
+)
+
+
+@pytest.mark.parametrize("key", _PATH_AND_EXECUTION_KEYS)
+def test_extra_settings_refuse_a_path_or_execution_key(key: str) -> None:
+    with pytest.raises(ValidationError) as caught:
+        _ = SleapParams(model_paths=["m"], sleap_extra_settings={key: "x"})
+
+    assert f"sleap_extra_settings may not set {key}:" in str(caught.value)
+
+
+def test_a_refusal_names_every_offending_extra_setting() -> None:
+    with pytest.raises(ValidationError) as caught:
+        _ = SleapParams(
+            model_paths=["m"],
+            sleap_extra_settings={
+                "output_path": "x",
+                "of_img_scale": 0.5,
+                "data_path": "y",
+            },
+        )
+
+    message = str(caught.value)
+    assert message.index("may not set data_path:") < message.index(
+        "may not set output_path:"
+    )
+    assert "of_img_scale" not in message
+
+
+def test_an_allowed_extra_setting_reaches_the_argv(tmp_path: Path) -> None:
+    from mosaic.tracking.sleap.run import sleap_predict_argv
+
+    params = SleapParams(model_paths=["m"], sleap_extra_settings={"of_img_scale": 0.5})
+
+    argv = sleap_predict_argv(
+        tmp_path / "v.mp4",
+        tmp_path / "out.slp",
+        [Path("m")],
+        tracker=None,
+        save_embeddings=False,
+        peak_threshold=0.2,
+        batch_size=4,
+        max_instances=None,
+        frames=None,
+        input_scale=None,
+        runtime="checkpoint",
+        device=None,
+        extra_settings=params.sleap_extra_settings,
+    )
+
+    assert argv[argv.index("--of_img_scale") + 1] == "0.5"

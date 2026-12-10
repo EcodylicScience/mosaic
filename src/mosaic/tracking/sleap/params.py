@@ -14,6 +14,7 @@ The model is declared beside the integration rather than beside the op, because
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Annotated, Final, Self
 
 from pydantic import Field, field_validator, model_validator
@@ -25,6 +26,10 @@ from mosaic.core.params import (
     HASH_EXCLUDE,
     Declared,
     has_fields,
+)
+from mosaic.tracking.common.override_keys import (
+    colliding_overrides,
+    refuse_colliding_overrides,
 )
 from mosaic.tracking.common.params import DEVICE_INDEX_NOTE, TrackerOpParams
 from mosaic.tracking.sleap.run import (
@@ -148,8 +153,46 @@ _DEVICE_DESCRIPTION = (
 ) + DEVICE_INDEX_NOTE
 
 
-_TYPED_SETTINGS: Final = frozenset({"input_scale", "runtime", "precision"})
-"""The ``sleap-nn predict`` options that a typed field of :class:`SleapParams` sets."""
+_INPUT = "mosaic names the video sleap-nn reads"
+_OUTPUT = "mosaic names the .slp file it then looks for"
+_MODELS = "mosaic resolves the models from model_paths"
+_CHECKPOINT = (
+    "sleap-nn reads the checkpoint it names, which mosaic neither resolves "
+    "nor records in the run identity"
+)
+_EXECUTION = (
+    "mosaic sends it from the field of the same name, which the run identity leaves out"
+)
+_WRITTEN = "sleap-nn writes the path it names, outside the run directory"
+_TYPED = (
+    "set the typed field of the same name instead, or the run identity names one "
+    "run two ways"
+)
+
+_SLEAP_REFUSED_KEYS: Final[Mapping[str, str]] = {
+    "data_path": _INPUT,
+    "output_path": _OUTPUT,
+    "model_paths": _MODELS,
+    "backbone_ckpt_path": _CHECKPOINT,
+    "head_ckpt_path": _CHECKPOINT,
+    "device": _EXECUTION,
+    "batch_size": _EXECUTION,
+    "stream_to_file": _WRITTEN,
+    "stream-to-file": _WRITTEN,
+    "sam_checkpoint": _CHECKPOINT,
+    "sam-checkpoint": _CHECKPOINT,
+    "overlay_path": _WRITTEN,
+    "overlay-path": _WRITTEN,
+    "input_scale": _TYPED,
+    "runtime": _TYPED,
+    "precision": _TYPED,
+}
+"""The ``sleap-nn predict`` options that name a file or directory, that mosaic
+sends from an execution field, or that a typed field of :class:`SleapParams` sets,
+each with why it is refused.
+
+Both spellings are listed for an option that sleap-nn declares with a hyphen too.
+"""
 
 
 class SleapParams(TrackerOpParams, MediaInputParams):
@@ -237,22 +280,20 @@ class SleapParams(TrackerOpParams, MediaInputParams):
 
     @field_validator("sleap_extra_settings", check_fields=False)
     @classmethod
-    def _typed_settings_are_not_extra(
+    def _paths_are_not_extra(
         cls, value: dict[str, JsonValue] | None
     ) -> dict[str, JsonValue] | None:
-        """Refuse a setting that has a typed field, naming the field.
+        """Refuse an option that mosaic sets or reads from another field.
 
-        Everything in ``sleap_extra_settings`` reaches the run identity, so the
-        same scale spelled there would name one run two ways.
+        A path key replaces or adds to what mosaic names for the run, and neither
+        the model nor the video it then reads reaches the run identity as mosaic
+        resolves them. A setting that has a typed field would name one run two
+        ways in the run identity. One error names every refused key.
         """
-        shadowed = sorted(_TYPED_SETTINGS.intersection(value or {}))
-        if shadowed:
-            names = ", ".join(shadowed)
-            msg = (
-                f"sleap_extra_settings may not set {names}: set the typed field "
-                "of the same name instead."
-            )
-            raise ValueError(msg)
+        refuse_colliding_overrides(
+            "sleap_extra_settings",
+            colliding_overrides(sorted(value or {}), _SLEAP_REFUSED_KEYS),
+        )
         return value
 
     @model_validator(mode="after")
