@@ -304,10 +304,10 @@ def _loaded(load: EntryLoad) -> tuple[pd.DataFrame, CoreSelector | None] | None:
 
     The footers that *load* carries are known to the load's reads, so a footer
     whose file did not move is not parsed again. That includes the footer of an
-    empty input at any position, which the loader reads to check its level under
-    ``expands_individuals`` and to place its columns in the merge: it comes from
-    the records too. The neighbor table is no input of the entry, and its footer is
-    read once per entry.
+    empty input at any position, which the loader reads to check the input's
+    level under ``expands_individuals`` and to choose which refusal the load
+    raises: it comes from the records too. The neighbor table is no input of
+    the entry, and its footer is read once per entry.
 
     Returns:
         The table and, under overlap, the selector of the entry's own rows, which

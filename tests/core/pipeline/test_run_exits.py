@@ -21,7 +21,8 @@ rename an output without a row. A cancel that arrives while the last entries are
 flight ends the run cancelled with their rows. A SIGTERM or SIGINT sent to the
 process group of a child running the run ends the loop once the dispatch of
 ``seq_c`` returns, the process workers finish the entries they hold, and a SIGKILL
-of the child alone ends its process workers with it.
+of the child alone ends its process workers with it. A SIGTERM to the group while
+``seq_d`` waits for a worker ends the run cancelled without dispatching ``seq_d``.
 
 The run's own threads alone write the index and the run-log, and a pool's threads
 do not.
@@ -1608,6 +1609,117 @@ def test_an_interrupt_of_the_group_records_the_outputs_of_the_process_workers_in
         failed=set(),
         rows=_COMPUTED_BEFORE_THE_EXIT,
         mode="process",
+    )
+
+
+_WAITING_FOR_A_WORKER = "waiting-for-a-worker"
+"""The mark a child touches once its run waits for a worker with ``seq_b`` and
+``seq_c`` held."""
+
+_SIGNALLED_AT_A_FULL_POOL = """
+import sys
+from tests.core.pipeline.test_run_exits import run_at_a_full_pool
+run_at_a_full_pool(sys.argv[1:])
+"""
+
+
+def run_at_a_full_pool(arguments: Sequence[str]) -> None:
+    """Run :class:`HoldsBC` on two workers in a child that a group signal cancels.
+
+    *arguments* are the dataset's manifest, the mode and the execution id. The two
+    workers hold ``seq_b`` and ``seq_c``, so the run waits for a worker before it
+    dispatches ``seq_d``, and the child marks :data:`_WAITING_FOR_A_WORKER` while it
+    waits. SIGTERM cancels the run's token, and a thread releases the held entries
+    once it is cancelled, so the worker that ``seq_d`` waited for frees up after the
+    cancel. The child exits with :data:`_CANCELLED_EXIT` once the run raises
+    :class:`Cancelled`.
+    """
+    manifest, mode_name, execution_id = arguments
+    modes: dict[str, Mode] = {candidate: candidate for candidate in _PARALLEL}
+    exits = Exits(
+        ds=Dataset(manifest_path=Path(manifest)).load(),
+        marks=Path(os.environ[HOLD_DIRECTORY_VARIABLE]),
+    )
+    patches = pytest.MonkeyPatch()
+    _wrap_pools(patches, exits.marks)
+    real_submit = RunPool.submit
+    real_drain = RunPool.drain_one
+    seq_c_submitted = threading.Event()
+
+    def submit(
+        self: RunPool,
+        tag: FeatureMeta,
+        fn: Callable[..., RunOutcome],
+        *args: object,
+    ) -> None:
+        real_submit(self, tag, fn, *args)
+        if tag.sequence == "seq_c":
+            seq_c_submitted.set()
+
+    def drain_one(self: RunPool) -> None:
+        if seq_c_submitted.is_set():
+            (exits.marks / _WAITING_FOR_A_WORKER).touch()
+        real_drain(self)
+
+    patches.setattr(EntryPool, "submit", submit)
+    patches.setattr(EntryPool, "drain_one", drain_one)
+    install_signal_handler(exits.token)
+
+    def release_once_cancelled() -> None:
+        wait_for(
+            exits.token.is_cancelled,
+            CHILD_TIMEOUT_SECONDS,
+            "the run was never cancelled",
+        )
+        (exits.marks / "release").touch()
+
+    releaser = threading.Thread(target=release_once_cancelled, daemon=True)
+    releaser.start()
+    try:
+        _ = exits.run(HoldsBC(), modes[mode_name], execution_id, RunOptions(workers=2))
+    except Cancelled:
+        sys.exit(_CANCELLED_EXIT)
+    finally:
+        (exits.marks / "release").touch()
+
+
+@pytest.mark.parametrize("mode", _PARALLEL)
+def test_a_cancel_of_the_group_while_every_worker_is_busy_dispatches_no_further_entry(
+    exits: Exits, mode: Mode
+) -> None:
+    # seq_d waits for a worker when the cancel arrives, and the worker frees up
+    # after it. The run ends cancelled without sending seq_d to it.
+    execution_id = f"TESTEXITGROUPBUSY{mode.upper()}"
+    child = signal_group_when(
+        [
+            sys.executable,
+            "-c",
+            _SIGNALLED_AT_A_FULL_POOL,
+            str(exits.ds.manifest_path),
+            mode,
+            execution_id,
+        ],
+        lambda: (
+            exits.held()
+            and _computed(exits.marks, "seq_a")
+            and (exits.marks / _WAITING_FOR_A_WORKER).exists()
+        ),
+        signal.SIGTERM,
+        extra_env={HOLD_DIRECTORY_VARIABLE: str(exits.marks)},
+        errors=exits.marks.parent / f"{execution_id}.stderr",
+        waiting="the child waited for a worker with seq_b and seq_c held",
+    )
+
+    assert child.status == _CANCELLED_EXIT, child.errors
+    assert "seq_d" not in exits.applied()
+    _check_exit(
+        exits,
+        execution_id,
+        status="cancelled",
+        failed=set(),
+        rows=_COMPUTED_BEFORE_THE_EXIT,
+        mode=mode,
+        options=RunOptions(workers=2),
     )
 
 

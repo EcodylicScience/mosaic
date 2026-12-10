@@ -44,6 +44,7 @@ from mosaic.core.pipeline.loading import (
     BroadcastRowsMissing,
     EntryRowsMissing,
     IndividualRowsMissing,
+    InputRowsMissing,
     MultiInputAlignmentError,
     PairRowsMissing,
     _merge_parquet_inputs,
@@ -401,7 +402,8 @@ def test_an_empty_pair_input_beside_individual_rows_is_refused(tmp_path: Path) -
 
     assert isinstance(raised.value, EntryRowsMissing)
 
-    assert load_entry_data(_specs(tmp_path, tables)) is not None
+    with pytest.raises(InputRowsMissing):
+        _ = load_entry_data(_specs(tmp_path, tables))
 
 
 def _the_widening_message(position: int) -> str:
@@ -442,29 +444,55 @@ def test_an_empty_individual_summary_beside_pair_summaries_is_refused(
         )
 
 
-def test_an_empty_individual_input_is_left_out_where_the_merge_does_not_widen(
+def _the_input_message(position: int) -> str:
+    return (
+        f"input {position} holds no rows for this entry while another input "
+        "does, so the entry would be written without its columns"
+    )
+
+
+def test_an_empty_individual_input_is_refused_where_the_merge_does_not_widen(
     tmp_path: Path,
 ) -> None:
+    """Without it the entry lacks the columns the run's other entries carry."""
     cells = [(0, 0), (0, 1)]
     tables = [_individuals(cells), _individuals(cells).iloc[0:0]]
 
-    merged = load_entry_data(_specs(tmp_path, tables), expands_individuals=True)
+    with pytest.raises(InputRowsMissing) as raised:
+        _ = load_entry_data(_specs(tmp_path, tables), expands_individuals=True)
 
-    assert merged is not None
-    assert "speed__1" not in merged.columns
+    assert str(raised.value) == _the_input_message(1)
+    assert isinstance(raised.value, EntryRowsMissing)
+    assert not isinstance(
+        raised.value, PairRowsMissing | BroadcastRowsMissing | IndividualRowsMissing
+    )
 
 
-def test_an_empty_individual_input_beside_pair_rows_is_left_out_without_widening(
+def test_an_empty_individual_input_beside_pair_rows_is_refused_without_widening(
     tmp_path: Path,
 ) -> None:
-    """A consumer that does not widen keeps the entry as the pair rows alone."""
-    pairs = _pairs([0])
-    tables = [pairs, _individuals([(0, 0), (0, 1)]).iloc[0:0]]
+    """A consumer that does not widen still loses the columns of the empty input."""
+    tables = [_pairs([0]), _individuals([(0, 0), (0, 1)]).iloc[0:0]]
 
-    merged = load_entry_data(_specs(tmp_path, tables))
+    with pytest.raises(InputRowsMissing) as raised:
+        _ = load_entry_data(_specs(tmp_path, tables))
 
-    assert merged is not None
-    assert list(merged.columns) == list(pairs.columns)
+    assert str(raised.value) == _the_input_message(1)
+
+
+@pytest.mark.parametrize("expands", [True, False], ids=["widening", "not-widening"])
+def test_an_empty_later_pair_input_beside_pair_rows_is_refused(
+    tmp_path: Path, expands: bool
+) -> None:
+    """A pair input that holds no rows at a widening position is lost the same way."""
+    tables = [_pairs([0]), _individuals([(0, 0), (0, 1)]), _pairs([0]).iloc[0:0]]
+    if not expands:
+        del tables[1]
+
+    with pytest.raises(InputRowsMissing) as raised:
+        _ = load_entry_data(_specs(tmp_path, tables), expands_individuals=expands)
+
+    assert str(raised.value) == _the_input_message(len(tables) - 1)
 
 
 def test_an_empty_pair_input_and_an_empty_individual_input_hold_no_entry(
@@ -532,17 +560,18 @@ def test_the_first_of_two_empty_broadcast_inputs_is_named(tmp_path: Path) -> Non
     ],
     ids=["frame-and-time", "perspective", "id", "pair-id"],
 )
-def test_an_empty_input_that_shares_an_alignment_column_or_names_nobody_else_is_left_out(
+def test_an_empty_input_that_shares_an_alignment_column_or_names_somebody_is_refused(
     tmp_path: Path, empty: pd.DataFrame
 ) -> None:
-    """The input has an identity or joins on a key, so the rows stay as they were."""
+    """The input has an identity or joins on a key, and its columns are still lost."""
     present = _frame(["frame", "time", "id", "perspective", "speed"])
     tables = [present, empty.iloc[0:0]]
 
-    merged = load_entry_data(_specs(tmp_path, tables))
+    with pytest.raises(InputRowsMissing) as raised:
+        _ = load_entry_data(_specs(tmp_path, tables))
 
-    assert merged is not None
-    assert list(merged.columns) == list(present.columns)
+    assert str(raised.value) == _the_input_message(1)
+    assert not isinstance(raised.value, BroadcastRowsMissing)
 
 
 def test_the_alignment_columns_are_those_of_the_merged_inputs(tmp_path: Path) -> None:
@@ -551,10 +580,10 @@ def test_the_alignment_columns_are_those_of_the_merged_inputs(tmp_path: Path) ->
     scalar = pd.DataFrame({"total": [1.0]})
     empty = pd.DataFrame({"frame": [0], "spread": [1.0]}).iloc[0:0]
 
-    merged = load_entry_data(_specs(tmp_path, [keyed, scalar, empty]))
+    with pytest.raises(InputRowsMissing) as raised:
+        _ = load_entry_data(_specs(tmp_path, [keyed, scalar, empty]))
 
-    assert merged is not None
-    assert {"order", "total"} <= set(merged.columns)
+    assert not isinstance(raised.value, BroadcastRowsMissing)
 
     again = tmp_path / "again"
     again.mkdir()
@@ -1444,14 +1473,17 @@ def test_the_entry_cell_is_read_from_the_footers_of_the_files(tmp_path: Path) ->
     assert cell == "arena"
 
 
-def test_an_input_whose_footer_records_no_rows_is_left_out(tmp_path: Path) -> None:
+def test_the_cell_leaves_out_an_input_whose_footer_records_no_rows(
+    tmp_path: Path,
+) -> None:
     empty = _arena_table("count").iloc[0:0]
     specs = _specs(tmp_path, [_arena_table("speed"), empty])
 
     cell = entry_summary_join(specs, cross_join=False, expands_individuals=False)
 
     assert cell == ""
-    assert load_entry_data(specs) is not None
+    with pytest.raises(InputRowsMissing):
+        _ = load_entry_data(specs)
 
 
 def test_an_empty_input_leaves_the_others_to_join(tmp_path: Path) -> None:

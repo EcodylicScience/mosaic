@@ -161,6 +161,18 @@ class BroadcastRowsMissing(EntryRowsMissing):
     """
 
 
+class InputRowsMissing(EntryRowsMissing):
+    """An input holds no rows for an entry while another input loaded rows.
+
+    The rule behind every :class:`EntryRowsMissing` of an empty input: the
+    merge cannot place the empty input's columns, so the entry would be written
+    without them while the run's other entries carry them. This is the error for
+    an empty input that is neither :class:`BroadcastRowsMissing` nor
+    :class:`IndividualRowsMissing`, such as a pair-level input at a later
+    position or an individual-level input of a merge that does not widen.
+    """
+
+
 @dataclass(frozen=True, slots=True)
 class AlignmentVerdict:
     """Whether two column sets can be joined, and on what.
@@ -646,7 +658,8 @@ def summary_join_cell(
 
     Args:
         column_sets: The columns of each input, by declared position. ``None``
-            for an input that is left out of the merge because it loads no rows.
+            for an input that loads no rows, which the entry's load refuses and
+            the cell leaves out.
         cross_join: Whether the consumer declares a frame-only merge.
         expands_individuals: Whether the consumer widens individual inputs onto
             pair rows.
@@ -686,9 +699,9 @@ def entry_summary_join(
 
     Each input's column names and row count come from one
     :func:`~.parquet_reader.read_footer`, which a footer memo answers without a
-    second parse. An input is left out as :func:`load_entry_data` leaves it out:
-    a spec that is not a parquet, a footer that records no rows, and a file whose
-    footer cannot be read.
+    second parse. The cell leaves out an input that holds no rows, a spec that is
+    not a parquet and a file whose footer cannot be read. The entry's load fails
+    on the first, so its cell is never written, and leaves out the other two.
 
     Args:
         file_specs: The entry's input files, in declared order.
@@ -1045,6 +1058,9 @@ def _merge_parquet_inputs(
         IndividualRowsMissing: Under *expands_individuals*, the merged inputs are
             pair rows and an empty input is individual-level (see
             :func:`_unwidened_empty_input`).
+        InputRowsMissing: Another input loaded rows, and any other input is empty.
+            The merge places no empty input's columns, so the entry fails
+            instead of carrying fewer columns than the run's other entries.
     """
     it = iter(dfs)
     first = next(it, None)
@@ -1086,6 +1102,11 @@ def _merge_parquet_inputs(
                 "the pair rows of the merged inputs would lack the columns it "
                 "widens them with"
             )
+    if empty_inputs:
+        raise InputRowsMissing(
+            f"input {empty_inputs[0][0]} holds no rows for this entry while "
+            "another input does, so the entry would be written without its columns"
+        )
     if merged.empty:
         return None
     return merged
@@ -1198,9 +1219,10 @@ def load_entry_data(
     All manifest entries are parquet. Multiple inputs are merged via
     inner join on shared alignment columns. DataFrames are loaded
     lazily and merged incrementally to minimize peak memory. An input that
-    loads no rows is left out of the merge, unless the merge would then lose its
-    columns. *projection* selects the columns each table is read for, and ``None``
-    reads every column.
+    loads no rows fails the entry while another input loads rows, because the
+    merge cannot place its columns. Only an empty input whose footer cannot be
+    read is left out. *projection* selects the columns each table is read for,
+    and ``None`` reads every column.
 
     Raises:
         PairRowsMissing: Under *expands_individuals*, input 0 is pair-level and
@@ -1214,6 +1236,9 @@ def load_entry_data(
         IndividualRowsMissing: Under *expands_individuals*, input 0 loaded pair
             rows and an individual-level input loaded none. Leaving it out would
             give the entry's pair rows no ``__id1`` and ``__id2`` columns for it.
+        InputRowsMissing: Another input loaded rows, and any other input whose
+            footer can be read loaded none. Leaving it out would give the entry
+            fewer columns than the run's other entries.
     """
     empty: list[tuple[int, tuple[str, ...]]] = []
 

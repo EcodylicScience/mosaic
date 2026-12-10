@@ -859,10 +859,9 @@ def _built_feature(build: FeatureBuild) -> Feature:
     narrow_to_apply(feature)
     try:
         if build.manifest_path is not None and hasattr(feature, "bind_dataset"):
-            from mosaic.core.dataset import Dataset
+            from mosaic.core.dataset import open_dataset
 
-            ds_local = Dataset(manifest_path=Path(build.manifest_path)).load()
-            feature.bind_dataset(ds_local)
+            feature.bind_dataset(open_dataset(build.manifest_path, ensure_roots=False))
         _hand_tracklets(feature, build.tracklets if build.tracklets is not None else {})
         feature.load_state(
             Path(build.run_root),
@@ -4577,6 +4576,9 @@ def _run_feature_impl(
                 key = make_entry_key(group, sequence)
                 rows = _rows_of(entry_key)
                 _hold_for_memory(key, rows)
+                # The hold waits for in-flight entries, and a cancel may arrive
+                # during it.
+                ctx.check_cancel()
                 _enter(key, rows)
                 return group, sequence, key
 
@@ -4728,8 +4730,10 @@ def _run_feature_impl(
                 entries'. The footers that the run parsed go with the load, keyed by
                 the paths as the load spells them.
                 """
-                # Cooperative cancel checkpoint. Completed entries are already
-                # durable.
+                # Cooperative cancel checkpoints, before the wait for a worker and
+                # after the wait and the memory hold, which ``_admit_and_enter``
+                # checks, so that a cancel that arrives during either dispatches
+                # nothing more. Completed entries are already durable.
                 ctx.check_cancel()
                 active.wait_for_worker()
                 group, sequence, _ = _admit_and_enter(entry_key)
@@ -5093,6 +5097,11 @@ def _find_merged_column(column: str, input_index: int, df: pd.DataFrame) -> str 
     return suffixed if suffixed in df.columns else None
 
 
+def _note_skipped_entry(entry_key: str, exc: EntryRowsMissing) -> None:
+    """Say on standard error that ``load_values`` leaves the entry *entry_key* out."""
+    print(f"[load_values] skipping {entry_key!r}: {exc}", file=sys.stderr)
+
+
 def load_values(
     ds: Dataset,
     sources: Iterable[ValueSource],
@@ -5129,6 +5138,11 @@ def load_values(
     (:data:`~mosaic.core.helpers.UNLABELED`) marks a row no label event covers,
     and every row of an entry with no label file. ``pair_filter`` selects the
     rows first, and the labels then align to each row that survives it.
+
+    An entry in which one input holds no rows while another loaded rows
+    (:class:`~mosaic.core.pipeline.loading.EntryRowsMissing`) is left out of
+    the result with a note on standard error, as an entry with a missing output
+    is, so no entry's rows lack a column that the others carry.
 
     Raises:
         ValueError: An entry has a label file but its rows have no ``frame``
@@ -5206,7 +5220,9 @@ def load_values(
     all_parts: list[pd.DataFrame] = []
 
     entry_map = resolved_scope.entry_map
-    for entry_key, entry_df in iter_manifest(manifest, filter_factory=filter_factory):
+    for entry_key, entry_df in iter_manifest(
+        manifest, filter_factory=filter_factory, on_rows_missing=_note_skipped_entry
+    ):
         group, sequence = resolve_sequence_identity(entry_key, entry_map)
 
         entry_data: dict[str, object] = {}

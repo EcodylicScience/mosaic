@@ -163,6 +163,15 @@ class IndividualRowsFeature(TracksFeature):
         return table
 
 
+class AllIndividualRowsFeature(TracksFeature):
+    """``speed`` of one for every frame and individual."""
+
+    name = "test-all-individual-rows"
+
+    def apply(self, df: pd.DataFrame) -> pd.DataFrame:
+        return pd.DataFrame({"frame": df["frame"], "id": df["id"], "speed": 1.0})
+
+
 class EchoFeature(StubFeature):
     """An ``as-input`` consumer that writes its merged input."""
 
@@ -386,4 +395,29 @@ def pair_run_results(
         Result(feature=pairs.feature, run_id=pairs.run_id),
         Result(feature=individuals.feature, run_id=individuals.run_id),
         NNResult(feature=neighbors.feature, run_id=neighbors.run_id),
+    )
+
+
+def individual_rows_beside_empty(
+    base: Path, *sequences: str
+) -> tuple[Dataset, Result, Result]:
+    """A dataset over *sequences* with an individual table and one that lacks a sequence.
+
+    Args:
+        base: Where the dataset goes, as ``base / "ds"``.
+        sequences: The sequences of group ``g``, two individuals over six frames
+            each.
+
+    Returns:
+        The dataset and the runs of the table that has rows for every sequence
+        and of the one that has none for ``NO_INDIVIDUAL_ROWS``.
+    """
+    ds = make_dataset(base / "ds")
+    add_track_sequences(ds, *(("g", s) for s in sequences), n_rows=ROWS, n_ids=2)
+    full = run_feature(ds, AllIndividualRowsFeature())
+    sparse = run_feature(ds, IndividualRowsFeature())
+    return (
+        ds,
+        Result(feature=full.feature, run_id=full.run_id),
+        Result(feature=sparse.feature, run_id=sparse.run_id),
     )

@@ -68,6 +68,13 @@ def fail_on_three(value: int) -> int:
     return value
 
 
+def hold_until_released(value: int, started: Path, release: Path) -> int:
+    """Mark *value* in *started*, wait for the file *release*, and return *value*."""
+    (started / str(value)).touch()
+    wait_for(release.exists, CHILD_TIMEOUT_SECONDS, "the test never released the call")
+    return value
+
+
 def die(_value: int) -> int:
     os._exit(1)
 
@@ -218,7 +225,6 @@ def test_a_dead_worker_ends_the_pool_with_the_memory_it_used() -> None:
 def test_a_pool_that_breaks_while_a_cancel_is_requested_raises_the_cancel() -> None:
     heard = _Heard()
     token = CancelToken()
-    token.cancel()
     pool = EntryPool(
         workers=2,
         mode="process",
@@ -229,10 +235,44 @@ def test_a_pool_that_breaks_while_a_cancel_is_requested_raises_the_cancel() -> N
 
     with pytest.raises(Cancelled):
         pool.submit(1, die, 1)
-        pool.submit(2, die, 2)
+        token.cancel()
         pool.finish()
 
     pool.close()
+
+
+@pytest.mark.parametrize("mode", ["thread", "process"])
+def test_a_cancel_that_arrives_while_a_call_waits_for_a_worker_starts_nothing(
+    mode: ParallelMode, tmp_path: Path
+) -> None:
+    heard = _Heard()
+    token = CancelToken()
+    started = tmp_path / "started"
+    started.mkdir()
+    release = tmp_path / "release"
+    pool = EntryPool[int, int](
+        workers=2,
+        mode=mode,
+        on_result=heard.on_result,
+        on_error=heard.on_error,
+        cancel_check=token.raise_if_cancelled,
+    )
+    pool.submit(1, hold_until_released, 1, started, release)
+    pool.submit(2, hold_until_released, 2, started, release)
+
+    def cancel_then_release() -> None:
+        token.cancel()
+        release.touch()
+
+    canceller = threading.Timer(0.3, cancel_then_release)
+    canceller.start()
+    with pytest.raises(Cancelled):
+        pool.submit(3, hold_until_released, 3, started, release)
+    canceller.join()
+    pool.finish()
+
+    assert sorted(path.name for path in started.iterdir()) == ["1", "2"]
+    assert sorted(heard.results) == [(1, 1), (2, 2)]
 
 
 def test_a_cancel_that_arrives_after_the_pool_broke_is_still_the_cancel() -> None:
@@ -1000,7 +1040,6 @@ def test_a_cancel_during_the_hand_back_keeps_the_results_and_records_no_error(
     _hand_out(monkeypatch, _broken_set())
     events = _Events()
     token = CancelToken()
-    token.cancel()
 
     def failed_unless_cancelled(tag: int, exc: Exception) -> None:
         if token.is_cancelled():
@@ -1013,6 +1052,7 @@ def test_a_cancel_during_the_hand_back_keeps_the_results_and_records_no_error(
         cancel_check=token.raise_if_cancelled,
     )
     _submit_all(pool, 4)
+    token.cancel()
 
     with pytest.raises(Cancelled):
         pool.finish()

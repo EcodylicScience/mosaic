@@ -121,11 +121,12 @@ class EntryPool[Tag, Result]:
             computing. With several workers it is called from the executor's thread
             as the call ends and again where its outcome is handed back, and a
             caller keeps the earlier of the two.
-        cancel_check: Called when a process pool breaks. It raises when a cancel was
-            requested, and the pool raises that exception instead of
-            :class:`WorkerProcessDied`. The check is polled for
-            ``CANCEL_ARRIVAL_SECONDS`` because the cancel that killed the workers
-            may not have reached the caller yet.
+        cancel_check: Called when :meth:`submit` has waited for a worker and the
+            floor, and when a process pool breaks. It raises when a cancel was
+            requested. :meth:`submit` then starts nothing, and a broken pool raises
+            that exception instead of :class:`WorkerProcessDied`. After a break the
+            check is polled for ``CANCEL_ARRIVAL_SECONDS`` because the cancel that
+            killed the workers may not have reached the caller yet.
         hand_back_on_break: Whether a broken pool hands back the calls that
             finished before the break. A call that failed with the break itself is
             dropped, and a call not yet done stays in flight.
@@ -208,8 +209,11 @@ class EntryPool[Tag, Result]:
         """Compute ``fn(*args)`` and report its outcome under *tag*.
 
         With several workers the call waits for a free worker and, unless the pool
-        was built with ``floor_at_submit=False``, for the memory floor. The outcome
-        of this or an earlier call arrives here or in a later call of this pool. With one worker the outcome has arrived on return.
+        was built with ``floor_at_submit=False``, for the memory floor. A cancel
+        that arrived during the wait raises what the pool's cancel check raises,
+        and the call is not started. The outcome of this or an earlier call arrives
+        here or in a later call of this pool. With one worker the outcome has
+        arrived on return.
 
         Raises:
             WorkerProcessDied: A process worker ended without returning and no cancel
@@ -233,6 +237,8 @@ class EntryPool[Tag, Result]:
         self.wait_for_worker()
         if self._floor_at_submit:
             self.wait_for_memory()
+        if self._cancel_check is not None:
+            self._cancel_check()
         if self._on_dispatch is not None:
             self._on_dispatch(tag)
         not_done = sum(1 for pending in self._pending if not pending.done())
