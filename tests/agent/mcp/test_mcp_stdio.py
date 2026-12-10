@@ -67,6 +67,9 @@ INITIALIZE: Final[dict[str, JsonValue]] = {
     "clientInfo": {"name": "test", "version": "0"},
 }
 
+LOST_ENTRY: Final = "seq_a lost to a recorded fault"
+"""The failure that the report test records for the speed step."""
+
 LIBRARY_PRINT: Final = "a stray print from the library"
 
 CHILD_PRINT: Final = "a stray print from a child process"
@@ -102,6 +105,9 @@ DEFERRED_MODULES: Final = (
     "torch",
 )
 """Modules that the catalog build imports and the path to ``initialize`` must not."""
+
+STDERR_TAIL_CHARACTERS: Final = 4000
+"""How much of the server's standard error a failed check quotes."""
 
 REPORTED: Final = "reported: "
 
@@ -253,6 +259,37 @@ def _envelope(result: dict[str, JsonValue]) -> dict[str, JsonValue]:
     return envelope
 
 
+def _request_report(
+    status: dict[str, JsonValue], dataset: Dataset, errors: Path
+) -> str:
+    """What a failed check on a request needs to name its cause.
+
+    The report holds the request's verdict, each step's outcome, run, entry
+    counts and recorded error, the whole run-log of each step, and the tail of
+    the server's standard error.
+    """
+    lines = [f"verdict {status['verdict']}, terminal {status['terminal']}"]
+    steps = status["steps"]
+    assert isinstance(steps, list)
+    for step in steps:
+        assert isinstance(step, dict)
+        lines.append(
+            f"step {step['step']}: outcome {step['outcome']}, "
+            f"run {step['run_id']!r}, written {step['entries_written']}, "
+            f"failed {step['entries_failed']}, error {step['error_json']!r}"
+        )
+        execution_id = step["execution_id"]
+        assert isinstance(execution_id, str)
+        path = run_log_path(dataset.base_dir, execution_id)
+        recorded = path.read_text(encoding="utf-8") if path.exists() else "(none)"
+        lines.append(f"run-log of {step['step']}:\n{recorded}")
+    tail = errors.read_text(encoding="utf-8")[-STDERR_TAIL_CHARACTERS:]
+    lines.append(
+        f"server stderr, its last {STDERR_TAIL_CHARACTERS} characters:\n{tail}"
+    )
+    return "\n".join(lines)
+
+
 @pytest.fixture
 def dataset(tmp_path: Path) -> Dataset:
     """Two schema-valid track tables, and nothing computed."""
@@ -344,20 +381,26 @@ def test_a_client_plans_submits_polls_and_previews_over_clean_stdout(
             "get_request_status", dataset=uuid, request_id=request_id, brief=False
         )
     )
+    errors = tmp_path / "server.stderr"
+    # A request is terminal when it failed or was cancelled as well, and a step
+    # that lost its entry leaves no table to preview.
+    assert status["verdict"] == "finished", _request_report(status, dataset, errors)
     steps = status["steps"]
     assert isinstance(steps, list)
     speed = steps[0]
     assert isinstance(speed, dict)
-    preview = _structured(
-        session.call(
-            "preview_output",
-            dataset=uuid,
-            ref=f"feature/{STORAGE}/{speed['run_id']}",
-            group="",
-            sequence="seq_a",
-            limit=5,
-        )
+    answer = session.call(
+        "preview_output",
+        dataset=uuid,
+        ref=f"feature/{STORAGE}/{speed['run_id']}",
+        group="",
+        sequence="seq_a",
+        limit=5,
     )
+    assert answer.get("isError") is not True, (
+        f"{answer}\n{_request_report(status, dataset, errors)}"
+    )
+    preview = _structured(answer)
     code = session.close()
 
     assert initialized["protocolVersion"] == PROTOCOL_VERSION
@@ -365,15 +408,48 @@ def test_a_client_plans_submits_polls_and_previews_over_clean_stdout(
     assert isinstance(tools, list) and len(tools) == len(TOOLS)
     assert valid["valid"] is True
     assert (refused["reason"], refused["kind"]) == ("confirmation_required", "invalid")
-    assert status["verdict"] == "finished", status
     rows = preview["rows"]
     assert isinstance(rows, list) and len(rows) == 5
     assert code == 0
     for line in session.lines:
         _ = types.jsonrpc_message_adapter.validate_json(line)
-    errors = (tmp_path / "server.stderr").read_text(encoding="utf-8")
-    assert LIBRARY_PRINT in errors
-    assert CHILD_PRINT in errors
+    stderr = errors.read_text(encoding="utf-8")
+    assert LIBRARY_PRINT in stderr
+    assert CHILD_PRINT in stderr
+
+
+def test_a_failed_request_is_reported_with_its_step_states_and_run_logs(
+    session: StdioSession, dataset: Dataset, tmp_path: Path
+) -> None:
+    """The report that a failing preview carries names the cause of the missing table."""
+    _ = session.request("initialize", INITIALIZE)
+    session.notify("notifications/initialized")
+    uuid = dataset.manifest.uuid
+    assert uuid is not None
+    request = submit_request(dataset, chain_recipe()).request
+    execution_id = request.execution_of("speed")
+    with JsonlRunLog(run_log_path(dataset.base_dir, execution_id), execution_id) as log:
+        log.started(kind="feature", target=STORAGE)
+        log.entry_failed("seq_a", LOST_ENTRY)
+        log.failed(LOST_ENTRY)
+    status = _structured(
+        session.call(
+            "get_request_status",
+            dataset=uuid,
+            request_id=request.request_id,
+            brief=False,
+        )
+    )
+
+    report = _request_report(status, dataset, tmp_path / "server.stderr")
+    code = session.close()
+
+    assert code == 0
+    assert "verdict failed" in report, report
+    assert "step speed: outcome failed" in report, report
+    assert "entry_error" in report, report
+    assert LOST_ENTRY in report, report
+    assert "server stderr" in report, report
 
 
 WAIT_SECONDS: Final = MAX_WAIT_SECONDS

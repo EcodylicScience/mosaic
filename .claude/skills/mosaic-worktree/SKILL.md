@@ -58,8 +58,14 @@ Merge and push only on the user's word. After the user has merged:
 ```bash
 rm .claude/worktrees/<branch>/.venv
 git worktree remove .claude/worktrees/<branch>
+git worktree remove --force .claude/worktrees/.<branch>-mutate
 git branch -d <branch>
 ```
 
 Remove the symlink first. A removal step then cannot delete files of the shared
 environment through it.
+
+`mutate` keeps a detached worktree, `.claude/worktrees/.<branch>-mutate`, for its next
+run. It exists only when the branch ran `mutate`, so skip the third command when
+`git worktree list` shows no such path. `--force` removes it because it is a detached
+checkout of a snapshot, with no work to keep.

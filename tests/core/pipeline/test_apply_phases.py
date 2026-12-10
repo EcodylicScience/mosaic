@@ -16,7 +16,7 @@ from pydantic import TypeAdapter
 
 from mosaic.core.dataset import Dataset
 from mosaic.core.entry import Entry
-from mosaic.core.pipeline.run import ApplyPhase, run_feature
+from mosaic.core.pipeline.run import ApplyPhase, ApplySpan, run_feature
 from mosaic.runlog import read_run, run_log_dir
 from tests.helpers import (
     ParallelFeature,
@@ -172,7 +172,7 @@ class _SlowFirstFeature(ParallelFeature):
     """A feature whose entry ``seq_d`` takes a fixed time to apply."""
 
     name = "prov-slow-first"
-    delay_seconds = 0.5
+    delay_seconds = 3.0
 
     def apply(self, df: pd.DataFrame) -> pd.DataFrame:
         if not df.empty and str(df["sequence"].iloc[0]) == "seq_d":
@@ -197,10 +197,25 @@ def test_each_phase_reports_the_apply_time_of_its_own_entries(
     last = reports[-1]
     assert last["workers"] == 3
     assert float(str(first["apply_wall_seconds"])) >= _SlowFirstFeature.delay_seconds
-    assert float(str(last["apply_wall_seconds"])) < _SlowFirstFeature.delay_seconds
+    assert float(str(last["apply_wall_seconds"])) < _SlowFirstFeature.delay_seconds / 2
     assert float(str(last["wall_seconds"])) >= (
         float(str(first["apply_wall_seconds"])) + float(str(last["apply_wall_seconds"]))
     )
+
+
+def test_a_span_keeps_the_earliest_start_and_the_latest_end() -> None:
+    """Workers that report out of order cannot shorten the span."""
+    span = ApplySpan()
+
+    assert span.seconds() == 0.0
+    span.begin(10.0)
+    span.begin(9.0)
+    span.begin(11.0)
+    span.end(20.0)
+    span.end(25.0)
+    span.end(22.0)
+
+    assert span.seconds() == pytest.approx(16.0)
 
 
 def test_a_later_phase_never_lowers_the_attempts_peak_memory(
