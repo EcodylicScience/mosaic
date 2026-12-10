@@ -114,10 +114,14 @@ def _fake_trainer(
         config_dir = Path(argv[argv.index("--config-dir") + 1])
         config = yaml.safe_load((config_dir / "config.yaml").read_text())
         produced = config_dir / config["trainer_config"]["run_name"]
-        if produced.exists():
-            # sleap-nn never writes into a model directory that exists. It
-            # numbers the new one beside it.
-            produced = produced.with_name(f"{produced.name}-1")
+        # sleap-nn reuses a model directory that holds no best.ckpt. Otherwise
+        # it numbers the new one beside it with the first suffix still free.
+        taken = produced
+        suffix = 0
+        while (taken / "best.ckpt").exists():
+            suffix += 1
+            taken = produced.with_name(f"{produced.name}-{suffix}")
+        produced = taken
         _ = write_sleap_model(produced, head=head, merged=True)
         if writes_training_log:
             _ = (produced / "training_log.csv").write_text("epoch,train_loss\n0,1.0\n")
@@ -3071,12 +3075,6 @@ def test_a_direct_call_reuses_a_directory_that_holds_no_checkpoint(
     crashed = launch.run_root / MODEL_DIRECTORY
     crashed.mkdir(parents=True)
     _ = (crashed / "labels_gt.train.0.slp").write_bytes(b"slp")
-
-    def reuses_it(argv: Sequence[str], **kw: object) -> tuple[str, str, int]:
-        _ = write_sleap_model(crashed, head="centroid", merged=True)
-        return ("done", "", 0)
-
-    monkeypatch.setattr(training_module, "run_supervised", reuses_it)
 
     produced = train_sleap(
         launch.labels,
