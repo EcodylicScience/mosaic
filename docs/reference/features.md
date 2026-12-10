@@ -568,9 +568,9 @@ Per-frame geometry of every pair of individuals, in the world frame.
 
 | Parameter | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- |
-| `front` | `integer` \| `string` | _required_ |  | The keypoint at the front of the heading, by index or by name, such as the head. The focal's heading is front minus rear. |
-| `rear` | `integer` \| `string` | _required_ |  | The keypoint at the rear of the heading, by index or by name, such as the pectoral point. It must differ from front. |
-| `position` | `integer` \| `string` \| `None` | `null` |  | The keypoint each individual's position is read from, by index or by name. Unset, the body center X/Y/Z. |
+| `front` | `integer` \| `string` | _required_ |  | The keypoint at the front of the heading, by index or by name, such as the head. An index is the number in the keypoint's column name, so 3 is poseX3 and poseY3. The focal's heading is front minus rear. |
+| `rear` | `integer` \| `string` | _required_ |  | The keypoint at the rear of the heading, by index or by name, such as the pectoral point. An index is the number in the keypoint's column name, so 3 is poseX3 and poseY3. It must differ from front. |
+| `position` | `integer` \| `string` \| `None` | `null` |  | The keypoint each individual's position is read from, by index or by name. An index is the number in the keypoint's column name, so 3 is poseX3 and poseY3. Unset, the body center X/Y/Z. |
 | `keypoint_names` | list of `string` \| `None` | `null` |  | A name for each keypoint, listed by the number in the keypoint's column name, so that front, rear and position may name keypoints rather than number them. Its length is one past the highest keypoint number the table carries. |
 
 ### `pose-egocentric`

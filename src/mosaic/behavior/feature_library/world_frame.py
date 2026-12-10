@@ -34,7 +34,8 @@ __all__ = [
 ]
 
 KeypointRef = int | str
-"""A keypoint named by its position or, given ``keypoint_names``, by its name."""
+"""A keypoint named by the number in its column name or, given
+``keypoint_names``, by its name."""
 
 VERTICAL_TOLERANCE: Final = 1e-6
 """The smallest horizontal share of the frame's pair vector that still fixes a yaw.

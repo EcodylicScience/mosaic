@@ -164,7 +164,7 @@ def keypoint_labels(
             labels.append(f"kp{suffix}")
         elif int(suffix) >= len(names):
             msg = (
-                f"{who}: keypoint {suffix} is a column of the table, and "
+                f"{who}: keypoint {suffix} is carried, and "
                 f"keypoint_names names the keypoints 0 to {len(names) - 1}"
             )
             raise ValueError(msg)

@@ -550,7 +550,7 @@ def test_a_named_suffix_is_its_own_label() -> None:
 
 
 def test_a_number_past_the_names_is_refused() -> None:
-    with pytest.raises(ValueError, match=r"t: keypoint 3 .*0 to 1"):
+    with pytest.raises(ValueError, match=r"t: keypoint 3 is carried, and .*0 to 1"):
         keypoint_labels(["3"], ["a", "b"], who="t")
 
 

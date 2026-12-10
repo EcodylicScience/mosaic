@@ -113,17 +113,20 @@ PAIR_WORLD_PROVIDES: Final = Provides(
 
 _FRONT_DESCRIPTION = (
     "The keypoint at the front of the heading, by index or by name, such as the "
-    "head. The focal's heading is front minus rear."
+    "head. An index is the number in the keypoint's column name, so 3 is poseX3 "
+    "and poseY3. The focal's heading is front minus rear."
 )
 
 _REAR_DESCRIPTION = (
     "The keypoint at the rear of the heading, by index or by name, such as the "
-    "pectoral point. It must differ from front."
+    "pectoral point. An index is the number in the keypoint's column name, so 3 "
+    "is poseX3 and poseY3. It must differ from front."
 )
 
 _POSITION_DESCRIPTION = (
     "The keypoint each individual's position is read from, by index or by name. "
-    "Unset, the body center X/Y/Z."
+    "An index is the number in the keypoint's column name, so 3 is poseX3 and "
+    "poseY3. Unset, the body center X/Y/Z."
 )
 
 _KEYPOINT_NAMES_DESCRIPTION = (
