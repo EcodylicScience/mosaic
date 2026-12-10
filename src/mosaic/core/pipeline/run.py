@@ -2846,172 +2846,147 @@ def run_feature(
     a single upstream feature, or a multi-input set. Within a run each parquet's
     footer is read once until the file changes.
 
-    Parameters
-    ----------
-    feature : Feature
-        The feature object implementing the Feature protocol.  Its ``inputs``
-        attribute controls where data is read from.
-    scope : Scope | None
-        What to cover, as :class:`~mosaic.core.scope.Scope` -- the selector the
-        command line, a recipe and every op already take. ``None``, the default,
-        covers every entry the inputs resolve. ``Scope(entries=[...])`` names an
-        arbitrary subset, unambiguous where sequence names repeat across groups.
-        ``Scope(groups=[...], sequences=[...])`` narrows by name, combining as a
-        cross product. A camera-addressed selector narrows to the
-        ``(group, sequence)`` pairs it names, since a feature output is keyed
-        without a camera.
-    tracks_run_id : str | None
-        Which tracks *variant* the ``"tracks"`` input resolves to. ``None``, the
-        default, lets each entry resolve to whichever variant it has -- which is
-        every dataset except one holding two genuinely different recipes for the
-        same sequence, where resolution refuses rather than guesses and this is
-        the way to answer it. ``""`` names the unlabelled tables written before
-        tracks carried an identity.
-    overwrite : bool
-        Overwrite existing outputs for this run_id.
-    parallel_workers : int | None
-        When >1 and the feature declares itself parallelizable, run the apply
-        phase in parallel. Defaults to sequential execution.
-    parallel_mode : {'thread','process'}
-        Execution backend when parallel_workers > 1. 'thread' (default) uses
-        ThreadPoolExecutor; 'process' uses ProcessPoolExecutor, which spawns an
-        interpreter per worker and pickles each entry's table to it, and so uses
-        much more memory than threads. A worker that dies raises
-        :class:`~mosaic.core.pipeline.parallelism.WorkerProcessDied`, and the
-        entries already written are kept.
-    min_free_memory_fraction : float, default 0.0
-        With several workers, the share of the memory limit that applies, a
-        container's or else the host's, that must stay available. While it is lower
-        the run waits for its in-flight entries before it starts another, and raises
-        :class:`~mosaic.core.pipeline.parallelism.MemoryFloorReached` when it is
-        still lower with none in flight. 0 turns the check off. The check runs
-        before each entry's table is loaded.
-    admission_margin : float, default 0.0
-        With several workers, the factor on an entry's predicted memory before
-        it is admitted beside the entries in flight; 0 turns the gate off,
-        otherwise from 1 to 4. The prediction comes from what the run's own
-        entries cost per input row, so the first entry runs alone, and entries
-        start largest first. An entry starts beside others only when its
-        prediction fits what the run may grow to: the memory available under the
-        limit plus the run's own, less the floor. Otherwise it waits for the
-        entries in flight and starts alone. The prediction and the run's own
-        memory are the memory the kernel cannot reclaim where the run measures
-        it, else the process tree's resident memory. An entry whose prediction
-        without the margin exceeds the limit less the floor raises
-        :class:`~mosaic.core.pipeline.parallelism.EntryOverMemoryLimit`, and the
-        entries already written are kept. The margin changes neither the run id
-        nor the outputs.
-    measure_worker_base : bool, default False
-        After the last entry, start one process worker that rebuilds the feature
-        and loads its state without applying anything, and record its resident
-        memory as ``worker_base_rss_bytes`` in one more ``resources`` event, which
-        repeats the run's other figures. Only for a feature that may run in
-        process workers, and skipped when the memory limit has less available
-        than the run's own base. A process-mode run records the figure from its
-        workers instead.
-    probe : ProbeRecord | None
-        Marks the attempt as a probe or a named subset of a pipeline step: the
-        record is written as the run-log's ``probe`` event right after
-        ``started``. ``None``, the default, writes none.
-    phases : Sequence[ApplyPhase] | None
-        Applies the entries in phases, each with its own workers, mode, gate and
-        worker-base measure, which replace *parallel_workers*, *parallel_mode*,
-        *admission_margin* and *measure_worker_base*. *min_free_memory_fraction*
-        applies to every phase. The phases are one attempt: one ``started``, one
-        run id, one fit, a total of every phase's entries and one final
-        ``entries_written``. Every entry the run's inputs resolve is in exactly
-        one phase, and an entry a phase names that they do not resolve is left
-        out. A phase that is left with no entry is skipped, and consecutive
-        phases that run alike (the same workers, the same way of running them,
-        the same gate and floor, as one entry at a time in threads is whatever
-        mode was asked) are one phase. Each phase has its own state: it writes
-        its own levels, peak sample, per-row estimate and worker bases in its own
-        final ``resources`` event, and a reader that takes each mode's last event
-        reads the phase of that mode. The fit, the memory and CPU of the process
-        tree and the admission waits span the attempt, and the peak resident
-        memory never falls below an earlier report's. ``apply_wall_seconds`` is the
-        phase's own, from its first entry's flight start to its last output written. A
-        later phase runs after the earlier phase's pool has closed. An entry lost
-        in any phase is in ``Result.failed_entries``, :class:`AllEntriesFailed`
-        is raised only when every entry the run computed was lost, and an
-        exception from a phase ends the attempt there, with the earlier phases'
-        final events kept. ``None``, the default, is one phase over every entry.
-    tag_revision : LabelRevisionRef | None
-        For a feature that reads the tag table, the revision to read, naming the
-        key ``dataset``. ``None``, and a reference without a revision, read the
-        latest indexed revision, resolved once before the run id is computed. A
-        feature that reads no tags ignores it.
-    refit : bool, default False
-        Fit the run again under its run id, whatever its fit record says, and
-        compute every entry the invocation asks for from the new fit. No record
-        is read before the fit. An unreadable record, or a fit a linked dataset
-        holds, is therefore fitted again into this dataset's own run root.
-        A fit pinned to its training set is fitted over its training entries,
-        whatever the scope. A run whose own record already names
-        *execution_id* loads that fit instead. The attempts of one request
-        therefore fit once. A feature that applies a model ignores it. Unlike
-        *overwrite*, which recomputes the entries from the stored fit, it
-        enters neither the run id nor ``params.json``.
-    overlap_frames : int, default 0
-        Load this many frames of context from the sequences on either side, so a
-        feature computing across frames -- a rolling window, a backward
-        difference, a wavelet -- has real data where it would otherwise have an
-        edge. The context is trimmed back off the output, so the run writes
-        exactly the rows it would have without it, with better numbers near the
-        boundaries.
+    Args:
+        feature: The feature object implementing the Feature protocol.  Its ``inputs``
+            attribute controls where data is read from.
+        scope: What to cover, as :class:`~mosaic.core.scope.Scope` -- the selector the
+            command line, a recipe and every op already take. ``None``, the default,
+            covers every entry the inputs resolve. ``Scope(entries=[...])`` names an
+            arbitrary subset, unambiguous where sequence names repeat across groups.
+            ``Scope(groups=[...], sequences=[...])`` narrows by name, combining as a
+            cross product. A camera-addressed selector narrows to the
+            ``(group, sequence)`` pairs it names, since a feature output is keyed
+            without a camera.
+        tracks_run_id: Which tracks *variant* the ``"tracks"`` input resolves to.
+            ``None``, the default, lets each entry resolve to whichever variant it has
+            -- which is every dataset except one holding two genuinely different recipes
+            for the same sequence, where resolution refuses rather than guesses and this
+            is the way to answer it. ``""`` names the unlabelled tables written before
+            tracks carried an identity.
+        overwrite: Overwrite existing outputs for this run_id.
+        parallel_workers: When >1 and the feature declares itself parallelizable, run
+            the apply phase in parallel. Defaults to sequential execution.
+        parallel_mode: Execution backend when parallel_workers > 1. 'thread' (default)
+            uses ThreadPoolExecutor; 'process' uses ProcessPoolExecutor, which spawns an
+            interpreter per worker and pickles each entry's table to it, and so uses
+            much more memory than threads. A worker that dies raises
+            :class:`~mosaic.core.pipeline.parallelism.WorkerProcessDied`, and the
+            entries already written are kept.
+        min_free_memory_fraction: With several workers, the share of the memory limit
+            that applies, a container's or else the host's, that must stay available.
+            While it is lower the run waits for its in-flight entries before it starts
+            another, and raises
+            :class:`~mosaic.core.pipeline.parallelism.MemoryFloorReached` when it is
+            still lower with none in flight. 0 turns the check off. The check runs
+            before each entry's table is loaded.
+        admission_margin: With several workers, the factor on an entry's predicted
+            memory before it is admitted beside the entries in flight; 0 turns the gate
+            off, otherwise from 1 to 4. The prediction comes from what the run's own
+            entries cost per input row, so the first entry runs alone, and entries start
+            largest first. An entry starts beside others only when its prediction fits
+            what the run may grow to: the memory available under the limit plus the
+            run's own, less the floor. Otherwise it waits for the entries in flight and
+            starts alone. The prediction and the run's own memory are the memory the
+            kernel cannot reclaim where the run measures it, else the process tree's
+            resident memory. An entry whose prediction without the margin exceeds the
+            limit less the floor raises
+            :class:`~mosaic.core.pipeline.parallelism.EntryOverMemoryLimit`, and the
+            entries already written are kept. The margin changes neither the run id nor
+            the outputs.
+        measure_worker_base: After the last entry, start one process worker that
+            rebuilds the feature and loads its state without applying anything, and
+            record its resident memory as ``worker_base_rss_bytes`` in one more
+            ``resources`` event, which repeats the run's other figures. Only for a
+            feature that may run in process workers, and skipped when the memory limit
+            has less available than the run's own base. A process-mode run records the
+            figure from its workers instead.
+        probe: Marks the attempt as a probe or a named subset of a pipeline step: the
+            record is written as the run-log's ``probe`` event right after
+            ``started``. ``None``, the default, writes none.
+        phases: Applies the entries in phases, each with its own workers, mode, gate and
+            worker-base measure, which replace *parallel_workers*, *parallel_mode*,
+            *admission_margin* and *measure_worker_base*. *min_free_memory_fraction*
+            applies to every phase. The phases are one attempt: one ``started``, one
+            run id, one fit, a total of every phase's entries and one final
+            ``entries_written``. Every entry the run's inputs resolve is in exactly
+            one phase, and an entry a phase names that they do not resolve is left
+            out. A phase that is left with no entry is skipped, and consecutive
+            phases that run alike (the same workers, the same way of running them,
+            the same gate and floor, as one entry at a time in threads is whatever
+            mode was asked) are one phase. Each phase has its own state: it writes
+            its own levels, peak sample, per-row estimate and worker bases in its own
+            final ``resources`` event, and a reader that takes each mode's last event
+            reads the phase of that mode. The fit, the memory and CPU of the process
+            tree and the admission waits span the attempt, and the peak resident
+            memory never falls below an earlier report's. ``apply_wall_seconds`` is the
+            phase's own, from its first entry's flight start to its last output written.
+            A later phase runs after the earlier phase's pool has closed. An entry lost
+            in any phase is in ``Result.failed_entries``, :class:`AllEntriesFailed` is
+            raised only when every entry the run computed was lost, and an exception
+            from a phase ends the attempt there, with the earlier phases' final events
+            kept. ``None``, the default, is one phase over every entry.
+        tag_revision: For a feature that reads the tag table, the revision to read,
+            naming the key ``dataset``. ``None``, and a reference without a revision,
+            read the latest indexed revision, resolved once before the run id is
+            computed. A feature that reads no tags ignores it.
+        refit: Fit the run again under its run id, whatever its fit record says, and
+            compute every entry the invocation asks for from the new fit. No record
+            is read before the fit. An unreadable record, or a fit a linked dataset
+            holds, is therefore fitted again into this dataset's own run root.
+            A fit pinned to its training set is fitted over its training entries,
+            whatever the scope. A run whose own record already names
+            *execution_id* loads that fit instead. The attempts of one request
+            therefore fit once. A feature that applies a model ignores it. Unlike
+            *overwrite*, which recomputes the entries from the stored fit, it
+            enters neither the run id nor ``params.json``.
+        overlap_frames: Load this many frames of context from the sequences on either
+            side, so a feature computing across frames -- a rolling window, a backward
+            difference, a wavelet -- has real data where it would otherwise have an
+            edge. The context is trimmed back off the output, so the run writes exactly
+            the rows it would have without it, with better numbers near the boundaries.
 
-        Frames, not rows: the window is a neighboring entry's last (or first) N
-        frame *numbers*, however many individuals each holds.
+            Frames, not rows: the window is a neighboring entry's last (or first) N
+            frame *numbers*, however many individuals each holds.
 
-        Neighbors exist only inside a **continuous group**, one whose sequences
-        are time divisions of a single recording, numbered on one frame axis. An
-        entry outside one reads only its own frames, and the run prints one note
-        to stderr counting such entries. A continuous group whose sequences
-        restart their numbering is refused, because they are not one axis and
-        splicing them produces plausible, wrong numbers. The feature must also
-        declare ``accepts_overlap``. Mutually exclusive with frame/time filters.
-    filter_start_frame : int | None
-        If set, only include frames >= this value.
-    filter_end_frame : int | None
-        If set, only include frames < this value.
-    filter_start_time : float | None
-        If set, only include rows whose ``time`` is >= this many seconds.
-    filter_end_time : float | None
-        If set, only include rows whose ``time`` is < this many seconds.
-    check_output : bool, default False
-        A feature's own validator, ``check_output(self, meta, run_root) -> bool``
-        (e.g. one that verifies side-car media), always runs on each candidate
-        cache hit, and an entry that fails it is recomputed. When True, each
-        candidate is also read in full before it is skipped (``pq.read_table``),
-        which costs roughly an input-load per entry, so leave it off for routine
-        runs. No effect when overwrite=True or when state is not cached.
-    execution_id : str | None
-        Reuse an externally minted ULID attempt id (how a Layer-2 subprocess
-        inherits its identity); otherwise a fresh one is generated.
-    owner : str
-        Free-form attribution recorded on the attempt's run-log.
-    track : bool, default True
-        Record this attempt (status/progress/heartbeat) into an append-only
-        JSONL run-log under ``<dataset_root>/.mosaic/runs/``. Set False to run
-        without leaving any attempt record.
-    progress_callback : ProgressCallback | None
-        Receives per-entry (and, for trainers, per-epoch) progress. Defaults to
-        the JSONL run-log keyed by ``execution_id`` when tracking is on.
-    cancel_token : CancelToken | None
-        Cooperative cancellation, polled between entries. The default token is
-        inert.
-    asks_every_entry : bool | None
-        Whether this invocation asks for every entry of the dataset, whatever
-        *scope* names. A scope-free run asked once for every entry reads
-        ``partial`` in the inventory when the dataset gains an entry it lacks.
-        ``None``, the default, reads the answer from *scope*: an unset selector
-        asks for every entry. A recipe step passes the entries it computes as
-        *scope* and passes ``True`` here when neither its request nor its step
-        scope narrowed it.
+            Neighbors exist only inside a **continuous group**, one whose sequences
+            are time divisions of a single recording, numbered on one frame axis. An
+            entry outside one reads only its own frames, and the run prints one note
+            to stderr counting such entries. A continuous group whose sequences
+            restart their numbering is refused, because they are not one axis and
+            splicing them produces plausible, wrong numbers. The feature must also
+            declare ``accepts_overlap``. Mutually exclusive with frame/time filters.
+        filter_start_frame: If set, only include frames >= this value.
+        filter_end_frame: If set, only include frames < this value.
+        filter_start_time: If set, only include rows whose ``time`` is >= this many
+            seconds.
+        filter_end_time: If set, only include rows whose ``time`` is < this many
+            seconds.
+        check_output: A feature's own validator,
+            ``check_output(self, meta, run_root) -> bool`` (e.g. one that verifies
+            side-car media), always runs on each candidate cache hit, and an entry that
+            fails it is recomputed. When True, each candidate is also read in full
+            before it is skipped (``pq.read_table``), which costs roughly an input-load
+            per entry, so leave it off for routine runs. No effect when overwrite=True
+            or when state is not cached.
+        execution_id: Reuse an externally minted ULID attempt id (how a Layer-2
+            subprocess inherits its identity); otherwise a fresh one is generated.
+        owner: Free-form attribution recorded on the attempt's run-log.
+        track: Record this attempt (status/progress/heartbeat) into an append-only
+            JSONL run-log under ``<dataset_root>/.mosaic/runs/``. Set False to run
+            without leaving any attempt record.
+        progress_callback: Receives per-entry (and, for trainers, per-epoch) progress.
+            Defaults to the JSONL run-log keyed by ``execution_id`` when tracking is on.
+        cancel_token: Cooperative cancellation, polled between entries. The default
+            token is inert.
+        asks_every_entry: Whether this invocation asks for every entry of the dataset,
+            whatever *scope* names. A scope-free run asked once for every entry reads
+            ``partial`` in the inventory when the dataset gains an entry it lacks.
+            ``None``, the default, reads the answer from *scope*: an unset selector asks
+            for every entry. A recipe step passes the entries it computes as *scope* and
+            passes ``True`` here when neither its request nor its step scope narrowed
+            it.
 
-    Returns
-    -------
-    Result
+    Returns:
         Carries ``feature`` and ``run_id`` (the content id), plus ``execution_id``,
         ``cache_hit``, ``failed_entries`` and ``entries_written`` (excluded from
         serialization, so they never perturb a downstream feature's ``run_id``).

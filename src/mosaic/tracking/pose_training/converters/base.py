@@ -54,18 +54,12 @@ def format_yolo_pose_line(
 ) -> str:
     """Format a single YOLO pose annotation line.
 
-    Parameters
-    ----------
-    class_id : int
-        Object class (typically 0 for single-class pose).
-    bbox_cxcywh : tuple
-        Normalized (center_x, center_y, width, height).
-    keypoints_xyv : sequence of (x, y, visibility)
-        Normalized keypoint coordinates and visibility flag per keypoint.
+    Args:
+        class_id: Object class (typically 0 for single-class pose).
+        bbox_cxcywh: Normalized (center_x, center_y, width, height).
+        keypoints_xyv: Normalized keypoint coordinates and visibility flag per keypoint.
 
-    Returns
-    -------
-    str
+    Returns:
         Formatted YOLO pose label line.
     """
     parts = [str(class_id)]
@@ -83,18 +77,12 @@ def format_polo_label_line(
 ) -> str:
     """Format a single POLO point-detection annotation line.
 
-    Parameters
-    ----------
-    class_id : int
-        Object class.
-    radius : float
-        Class-specific radius in pixels.
-    x_rel, y_rel : float
-        Normalized point coordinates in [0, 1].
+    Args:
+        class_id: Object class.
+        radius: Class-specific radius in pixels.
+        x_rel, y_rel: Normalized point coordinates in [0, 1].
 
-    Returns
-    -------
-    str
+    Returns:
         Formatted POLO label line: ``<class_id> <radius> <x_rel> <y_rel>``.
     """
     return f"{class_id} {radius:.1f} {x_rel:.6f} {y_rel:.6f}"

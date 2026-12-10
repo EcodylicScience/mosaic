@@ -204,14 +204,12 @@ def assign_splits(
     Thin wrapper around :func:`split_filenames` for converters that hold their
     images as ``(record, path)`` tuples, where the record carries a ``name``.
 
-    Parameters
-    ----------
-    split_by : ``"image"`` or ``"group"``
-        When ``"group"``, all images sharing the same *group_key* are kept
-        together in the same split (e.g. all frames from one video).
-    group_key : callable, optional
-        Function ``filename -> group_name``.  Defaults to
-        :func:`default_group_key` which splits on ``__frame``.
+    Args:
+        split_by: ``"image"`` or ``"group"``. When ``"group"``, all images sharing the
+            same *group_key* are kept together in the same split (e.g. all frames from
+            one video).
+        group_key: Function ``filename -> group_name``.  Defaults to
+            :func:`default_group_key` which splits on ``__frame``.
     """
     filenames = [str(record["name"]) for record, _ in usable]
     return split_filenames(

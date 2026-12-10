@@ -77,26 +77,17 @@ def detect_locations(
 ) -> list[LocalizerDetection]:
     """Detect animal locations in a single image.
 
-    Parameters
-    ----------
-    model : LocalizerEncoder
-        Localizer model (must be in eval mode).  Automatically moved to
-        *device* if not already there.
-    image : ndarray
-        BGR or grayscale image.
-    thresholds : dict or float
-        Per-class detection thresholds ``{class_id: threshold}``, or a
-        single threshold applied to all classes.
-    device : str
-        Device string for inference (e.g. ``"0"`` for first GPU, ``"cpu"``).
-    min_distance : int
-        Minimum distance between peaks in heatmap pixels.
-    refine_window : int
-        Window size for subpixel center-of-mass refinement.
+    Args:
+        model: Localizer model (must be in eval mode).  Automatically moved to
+            *device* if not already there.
+        image: BGR or grayscale image.
+        thresholds: Per-class detection thresholds ``{class_id: threshold}``, or a
+            single threshold applied to all classes.
+        device: Device string for inference (e.g. ``"0"`` for first GPU, ``"cpu"``).
+        min_distance: Minimum distance between peaks in heatmap pixels.
+        refine_window: Window size for subpixel center-of-mass refinement.
 
-    Returns
-    -------
-    list of dict
+    Returns:
         Each dict: ``{x, y, confidence, class_id}`` in image pixel coords.
     """
     torch = _require_torch()
@@ -209,48 +200,29 @@ def run_localizer_inference(
 ) -> list[LocalizerFrame]:
     """Run localizer inference on a video, or on an entry's clips as one video.
 
-    Parameters
-    ----------
-    model_path : path
-        Path to trained ``.pt`` or ``.h5`` model weights.
-    video_paths : path or sequence of path
-        The input video, or an entry's clips in order. A frame is numbered by its
-        index counted across them (:func:`read_entry_frames`).
-    output_dir : path, optional
-        Where to save annotated frames.
-    num_classes : int
-        Number of output heatmap channels.
-    initial_channels : int
-        Base channel width.
-    thresholds : dict or float
-        Detection thresholds per class.
-    start_frame, end_frame, frame_step : int
-        Frame selection parameters.
-    max_frames : int, optional
-        Stop after this many processed frames.
-    device : str
-        Device for inference.
-    save_images : bool
-        Save annotated frames to *output_dir*.
-    min_distance : int
-        Minimum peak distance in heatmap pixels.
-    refine_window : int
-        Subpixel refinement window size.
-    point_radius : int
-        Radius of drawn detection points (for visualization).
-    class_colors : dict, optional
-        ``{class_id: (B, G, R)}`` color mapping for visualization.
-    facts : sequence of MediaFacts, optional
-        The probed facts of *video_paths*, parallel to them, as an index row or
-        a probe records them. They are gated for analysis before any frame is
-        read, and each file is probed for them when they are not given.
-    windows : sequence of StoreWindow or None, optional
-        The chunks of each store that are read, parallel to *video_paths*.
-        ``None`` reads every file whole.
+    Args:
+        model_path: Path to trained ``.pt`` or ``.h5`` model weights.
+        video_paths: The input video, or an entry's clips in order. A frame is numbered
+            by its index counted across them (:func:`read_entry_frames`).
+        output_dir: Where to save annotated frames.
+        num_classes: Number of output heatmap channels.
+        initial_channels: Base channel width.
+        thresholds: Detection thresholds per class.
+        start_frame, end_frame, frame_step: Frame selection parameters.
+        max_frames: Stop after this many processed frames.
+        device: Device for inference.
+        save_images: Save annotated frames to *output_dir*.
+        min_distance: Minimum peak distance in heatmap pixels.
+        refine_window: Subpixel refinement window size.
+        point_radius: Radius of drawn detection points (for visualization).
+        class_colors: ``{class_id: (B, G, R)}`` color mapping for visualization.
+        facts: The probed facts of *video_paths*, parallel to them, as an index row or
+            a probe records them. They are gated for analysis before any frame is
+            read, and each file is probed for them when they are not given.
+        windows: The chunks of each store that are read, parallel to *video_paths*.
+            ``None`` reads every file whole.
 
-    Returns
-    -------
-    list of LocalizerFrame
+    Returns:
         The detections of each frame read, in order, each with the frame's index.
         Under ``start_frame`` or ``frame_step`` that is the index of the frame
         read, not its place among the frames read.
@@ -357,17 +329,12 @@ def localizer_detections_to_dataframe(
 ) -> pd.DataFrame:
     """Convert localizer detection results to a DataFrame.
 
-    Parameters
-    ----------
-    results : sequence of LocalizerFrame
-        Per-frame detections from :func:`run_localizer_inference`. Each row's
-        ``frame`` is the ``frame`` of its :class:`LocalizerFrame`.
-    class_names : list of str, optional
-        Human-readable class names.
+    Args:
+        results: Per-frame detections from :func:`run_localizer_inference`. Each row's
+            ``frame`` is the ``frame`` of its :class:`LocalizerFrame`.
+        class_names: Human-readable class names.
 
-    Returns
-    -------
-    DataFrame
+    Returns:
         The columns of :data:`POINT_COLUMNS`, typed by :data:`POINT_DTYPES`,
         whether or not any frame contains a detection. Frames without a detection
         give an empty table that still names every column.

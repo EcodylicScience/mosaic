@@ -117,25 +117,24 @@ class PairSeriesCorrelation:
     Field documentation is on
     :class:`~mosaic.behavior.feature_library.pair_series_correlation.PairSeriesCorrelation.Params`.
 
-    Notes
-    -----
-    Only individuals of one arena form a pair. The correlation, ``n_samples`` and
-    ``peak_correlation`` are the same on the two rows of a pair, and
-    ``peak_lag_s`` changes sign, because the second row reads the pair the other
-    way round. A pair with fewer than ``min_samples`` frames, a series that does
-    not vary, and a circular series whose angles all agree have a NaN
-    correlation.
+    Notes:
+        Only individuals of one arena form a pair. The correlation, ``n_samples`` and
+        ``peak_correlation`` are the same on the two rows of a pair, and
+        ``peak_lag_s`` changes sign, because the second row reads the pair the other
+        way round. A pair with fewer than ``min_samples`` frames, a series that does
+        not vary, and a circular series whose angles all agree have a NaN
+        correlation.
 
-    At each lag the first individual's frame ``f`` is paired with the second
-    individual's frame ``f + lag``, and the lags are the whole frame steps of the
-    entry from ``-max_lag_s`` to ``max_lag_s``. The peak is the largest signed
-    correlation among the lags with ``min_samples`` samples. Two equal peaks take
-    the lag nearest 0, and the negative one of two at the same distance. The
-    rate that turns frames into seconds is measured from ``time``, and a table
-    whose steps are uneven logs a warning that names ``resample-tracks``.
+        At each lag the first individual's frame ``f`` is paired with the second
+        individual's frame ``f + lag``, and the lags are the whole frame steps of the
+        entry from ``-max_lag_s`` to ``max_lag_s``. The peak is the largest signed
+        correlation among the lags with ``min_samples`` samples. Two equal peaks take
+        the lag nearest 0, and the negative one of two at the same distance. The
+        rate that turns frames into seconds is measured from ``time``, and a table
+        whose steps are uneven logs a warning that names ``resample-tracks``.
 
-    An entry with fewer than two individuals, or none that share an arena, has
-    no rows.
+        An entry with fewer than two individuals, or none that share an arena, has
+        no rows.
     """
 
     category = "summary"

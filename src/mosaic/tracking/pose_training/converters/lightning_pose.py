@@ -103,12 +103,11 @@ MOUSE_LP_27 = KeypointSchema(
 def _parse_lp_csv(csv_path: str | Path) -> tuple[pd.DataFrame, list[str]]:
     """Parse a Lightning Pose multi-header CSV.
 
-    Returns
-    -------
-    df : DataFrame
-        Columns are (bodypart, coord) MultiIndex.  Index is frame number.
-    bodypart_names : list[str]
-        Ordered unique bodypart names as they appear in the CSV.
+    Returns:
+        A tuple ``(df, bodypart_names)``. ``df`` has columns that are a
+        (bodypart, coord) MultiIndex, and its index is the frame number.
+        ``bodypart_names`` lists the unique bodypart names in the order they appear
+        in the CSV.
     """
     df = pd.read_csv(csv_path, header=[0, 1, 2], index_col=0)
     # The top-level header is the scorer name — drop it to get (bodypart, coord)
@@ -197,46 +196,30 @@ def convert_lightning_pose(
     symlinks (or copies) the already-extracted image into the YOLO dataset
     tree.
 
-    Parameters
-    ----------
-    csv_path : path
-        Lightning Pose CSV file.
-    extracted_frames : list of dict
-        Each dict must have ``"frame_index"`` (int) and ``"path"`` (str)
-        keys, plus ``"width"`` and ``"height"`` (optional — falls back to
-        *img_w* / *img_h*).  This is the ``files`` field from a
-        ``FrameExtractionResult`` or ``load_extraction_manifest()``.
-    output_dir : path
-        Root directory for the YOLO dataset output.
-    img_w, img_h : int
-        Image dimensions (from ``video_meta`` in the manifest).
-    keypoint_indices : sequence of int, optional
-        Indices into the CSV's bodypart list to include.  None = all.
-    confidence_threshold : float
-        Minimum likelihood to mark a keypoint as visible (vis=2).
-        Below this threshold the keypoint is marked invisible (vis=0).
-    split : (train, valid, test) floats
-        Fraction of frames per split.  Must sum to ~1.0.
-    class_id : int
-        YOLO class ID for the animal (typically 0).
-    bbox_margin : float
-        Fractional margin around keypoints for bounding box.
-    symlink_images : bool
-        If True (default), create symlinks to the original extracted frame
-        images.  If False, copy them.
-    seed : int
-        Random seed for train/valid/test assignment.
-    split_by : ``"image"`` or ``"group"``
-        When ``"group"``, all frames sharing the same group key are kept
-        together in one split.  Note: Lightning Pose data is typically
-        single-video, so grouping has limited effect here.
-    group_key : callable, optional
-        Function ``filename -> group_name``.  Only used when
-        ``split_by="group"``.  Defaults to splitting on ``__frame``.
+    Args:
+        csv_path: Lightning Pose CSV file.
+        extracted_frames: Each dict must have ``"frame_index"`` (int) and ``"path"``
+            (str) keys, plus ``"width"`` and ``"height"`` (optional — falls back to
+            *img_w* / *img_h*).  This is the ``files`` field from a
+            ``FrameExtractionResult`` or ``load_extraction_manifest()``.
+        output_dir: Root directory for the YOLO dataset output.
+        img_w, img_h: Image dimensions (from ``video_meta`` in the manifest).
+        keypoint_indices: Indices into the CSV's bodypart list to include.  None = all.
+        confidence_threshold: Minimum likelihood to mark a keypoint as visible (vis=2).
+            Below this threshold the keypoint is marked invisible (vis=0).
+        split: Fractions of frames in (train, valid, test).  Must sum to ~1.0.
+        class_id: YOLO class ID for the animal (typically 0).
+        bbox_margin: Fractional margin around keypoints for bounding box.
+        symlink_images: If True (default), create symlinks to the original extracted
+            frame images.  If False, copy them.
+        seed: Random seed for train/valid/test assignment.
+        split_by: ``"image"`` or ``"group"``. When ``"group"``, all frames sharing the
+            same group key are kept together in one split.  Note: Lightning Pose data is
+            typically single-video, so grouping has limited effect here.
+        group_key: Function ``filename -> group_name``.  Only used when
+            ``split_by="group"``.  Defaults to splitting on ``__frame``.
 
-    Returns
-    -------
-    KeypointSchema
+    Returns:
         The keypoint schema used (reflects any subsetting via *keypoint_indices*).
     """
     csv_path = Path(csv_path)

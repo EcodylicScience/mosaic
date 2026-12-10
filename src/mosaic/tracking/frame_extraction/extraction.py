@@ -333,51 +333,34 @@ def extract_frames(
     """
     Extract representative frames from a single video.
 
-    Parameters
-    ----------
-    video_path
-        Path to source video.
-    output_root
-        Root directory where run outputs are created.
-    n_frames
-        Number of frames to extract under "uniform" or "kmeans". Not read under
-        "list".
-    method
-        "uniform", "kmeans" or "list".
-    start_frame, end_frame
-        Optional inclusive frame range; defaults to full video.
-    candidate_step
-        Candidate downsampling stride in frames (>=1).
-    crop
-        Optional crop rectangle as (x, y, w, h) or {"x","y","w","h"}.
-    kmeans_resize
-        Feature image size (width, height) for k-means.
-    kmeans_grayscale
-        If True, convert candidate frames to grayscale before feature flattening.
-    kmeans_max_candidates
-        Optional cap on candidate frames decoded for k-means.
-    random_state
-        Random seed for k-means and tie-breaking.
-    run_id
-        Optional explicit run id. If omitted, generated automatically.
-    output_dir
-        Optional explicit output directory. When provided, frames are written
-        directly into this directory instead of the auto-computed path under
-        output_root. Useful for Dataset integration where the caller controls
-        the directory layout. If set, output_root is ignored.
-    facts
-        Stored media facts for *video_path*, injected into the candidate-frame
-        reader so it does not re-probe. ``None`` for bare-path callers.
-    frame_indices
-        The frames to write under "list", and given only then. Sorted and
-        de-duplicated; an index outside the video raises ``ValueError``.
-    excluded
-        The frames that "uniform" or "kmeans" sampling avoids and samples around,
-        or ``None``. Its keys extend the ``sampling`` record. Not read under
-        "list".
-    window
-        The chunks of a store that a division reads, or ``None`` for the whole
-        file. Frame indices count from the window's first frame.
+    Args:
+        video_path: Path to source video.
+        output_root: Root directory where run outputs are created.
+        n_frames: Number of frames to extract under "uniform" or "kmeans". Not read
+            under "list".
+        method: "uniform", "kmeans" or "list".
+        start_frame, end_frame: Optional inclusive frame range; defaults to full video.
+        candidate_step: Candidate downsampling stride in frames (>=1).
+        crop: Optional crop rectangle as (x, y, w, h) or {"x","y","w","h"}.
+        kmeans_resize: Feature image size (width, height) for k-means.
+        kmeans_grayscale: If True, convert candidate frames to grayscale before feature
+            flattening.
+        kmeans_max_candidates: Optional cap on candidate frames decoded for k-means.
+        random_state: Random seed for k-means and tie-breaking.
+        run_id: Optional explicit run id. If omitted, generated automatically.
+        output_dir: Optional explicit output directory. When provided, frames are
+            written directly into this directory instead of the auto-computed path under
+            output_root. Useful for Dataset integration where the caller controls the
+            directory layout. If set, output_root is ignored.
+        facts: Stored media facts for *video_path*, injected into the candidate-frame
+            reader so it does not re-probe. ``None`` for bare-path callers.
+        frame_indices: The frames to write under "list", and given only then. Sorted and
+            de-duplicated; an index outside the video raises ``ValueError``.
+        excluded: The frames that "uniform" or "kmeans" sampling avoids and samples
+            around, or ``None``. Its keys extend the ``sampling`` record. Not read under
+            "list".
+        window: The chunks of a store that a division reads, or ``None`` for the whole
+            file. Frame indices count from the window's first frame.
     """
     method_norm = _checked_method(method, n_frames, candidate_step, frame_indices)
 
@@ -509,20 +492,15 @@ def extract_frames_multi(
 
     Parameters are the same as :func:`extract_frames` except:
 
-    Parameters
-    ----------
-    video_paths : list[Path | str]
-        Ordered list of video file paths forming the sequence.
-    facts : sequence of MediaFacts, optional
-        Stored media facts parallel to *video_paths*, injected into the reader
-        so it does not re-probe. ``None`` for bare-path callers.
-    frame_indices : sequence of int, optional
-        Global frame indices to write under "list", counted across the clips.
-    excluded : Exclusion, optional
-        The global frames that sampling avoids and samples around.
-    windows : sequence of StoreWindow or None, optional
-        The chunks of each store that are read, parallel to *video_paths*.
-        ``None`` reads every file whole.
+    Args:
+        video_paths: Ordered list of video file paths forming the sequence.
+        facts: Stored media facts parallel to *video_paths*, injected into the reader
+            so it does not re-probe. ``None`` for bare-path callers.
+        frame_indices: Global frame indices to write under "list", counted across the
+            clips.
+        excluded: The global frames that sampling avoids and samples around.
+        windows: The chunks of each store that are read, parallel to *video_paths*.
+            ``None`` reads every file whole.
     """
     method_norm = _checked_method(method, n_frames, candidate_step, frame_indices)
 

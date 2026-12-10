@@ -74,43 +74,6 @@ extra_css:
 
 plugins:
   - search
-  - mkdocstrings:
-      default_handler: python
-      handlers:
-        python:
-          # Pins which copy of the source griffe reads. The handler analyses
-          # `src/` statically rather than importing the package, so without this
-          # it would document whichever `mosaic` the environment resolved --
-          # which is the checkout today only by coincidence of the editable
-          # install.
-          paths: [src]
-          options:
-            docstring_style: google
-            # Docstring *parsing* warnings are off; every other warning still
-            # fails the build under `--strict`. Without this the site cannot be
-            # built strictly at all: the tree produces 562 of them, and none
-            # describes a broken document.
-            #
-            # Two pre-existing conventions cause all of it. 280 feature classes
-            # document their nested pydantic model under a `Params:` heading,
-            # which griffe reads as an alias for `Args:` and then checks against
-            # `__init__`, so every field is reported as an undeclared, unannotated
-            # parameter. And 122 docstring sections are NumPy-style
-            # (`Parameters` over a rule) in a tree configured for Google style,
-            # so they parse as prose. Both render imperfectly and neither is a
-            # navigation defect, which is what `--strict` is here to catch; the
-            # generated reference under `docs/reference/` now carries the
-            # authoritative parameter tables regardless. Tracked in
-            # `docs/issues/two-docstring-conventions-fight-the-parser.md`.
-            docstring_options:
-              warnings: false
-            show_source: true
-            show_root_heading: true
-            show_root_full_path: false
-            members_order: source
-            merge_init_into_class: true
-            show_signature_annotations: true
-            separate_signature: true
 
 markdown_extensions:
   - admonition

@@ -100,53 +100,33 @@ def train_localizer(
 ) -> TrainingResult:
     """Train a localizer heatmap model.
 
-    Parameters
-    ----------
-    dataset_dir : path
-        Directory with ``train/`` and ``valid/`` subdirs containing
-        ``patches.npy`` and ``labels.npy`` (from :func:`convert_coco_localizer`).
-    num_classes : int
-        Number of output heatmap channels.
-    initial_channels : int
-        Base channel width.
-    weights : path, optional
-        Path to pretrained weights (``.pt`` or ``.h5``) for fine-tuning.
-    freeze_encoder : bool
-        Freeze all layers except the 1×1 output head.  Useful for
-        fine-tuning on small datasets.
-    epochs : int
-        Maximum training epochs.
-    batch_size : int
-        Training batch size.
-    lr : float
-        Initial learning rate (Adam).
-    min_lr : float
-        Minimum learning rate for scheduler.
-    lr_patience : int
-        ``ReduceLROnPlateau`` patience (epochs).
-    lr_factor : float
-        ``ReduceLROnPlateau`` multiplicative factor.
-    early_stopping_patience : int
-        Stop if val loss doesn't improve for this many epochs.
-    device : str
-        ``"0"`` for first GPU, ``"cpu"`` for CPU.
-    project : path, optional
-        Project directory.  Defaults to ``"./runs/localizer"``.
-    name : str, optional
-        Run name.  Defaults to a timestamp.
-    augment : bool, str, or LocalizerAugmentConfig
-        Augmentation configuration.  Can be:
+    Args:
+        dataset_dir: Directory with ``train/`` and ``valid/`` subdirs containing
+            ``patches.npy`` and ``labels.npy`` (from :func:`convert_coco_localizer`).
+        num_classes: Number of output heatmap channels.
+        initial_channels: Base channel width.
+        weights: Path to pretrained weights (``.pt`` or ``.h5``) for fine-tuning.
+        freeze_encoder: Freeze all layers except the 1×1 output head.  Useful for
+            fine-tuning on small datasets.
+        epochs: Maximum training epochs.
+        batch_size: Training batch size.
+        lr: Initial learning rate (Adam).
+        min_lr: Minimum learning rate for scheduler.
+        lr_patience: ``ReduceLROnPlateau`` patience (epochs).
+        lr_factor: ``ReduceLROnPlateau`` multiplicative factor.
+        early_stopping_patience: Stop if val loss doesn't improve for this many epochs.
+        device: ``"0"`` for first GPU, ``"cpu"`` for CPU.
+        project: Project directory.  Defaults to ``"./runs/localizer"``.
+        name: Run name.  Defaults to a timestamp.
+        augment: Augmentation configuration.  Can be:
 
-        - ``True``: use ``"light"`` preset (flip + rotate, backwards compatible).
-        - ``False``: no augmentation.
-        - A preset name: ``"none"``, ``"light"``, ``"medium"``, ``"heavy"``.
-        - A :class:`~.augmentation.LocalizerAugmentConfig` for full control.
-    seed : int
-        Random seed.
+            - ``True``: use ``"light"`` preset (flip + rotate, backwards compatible).
+            - ``False``: no augmentation.
+            - A preset name: ``"none"``, ``"light"``, ``"medium"``, ``"heavy"``.
+            - A :class:`~.augmentation.LocalizerAugmentConfig` for full control.
+        seed: Random seed.
 
-    Returns
-    -------
-    TrainingResult
+    Returns:
         Paths to best/last checkpoints, run directory, and training history.
     """
     torch = _require_torch()

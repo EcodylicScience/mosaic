@@ -32,10 +32,9 @@ Expected structure:
     - Comment stop (str)
     - [Independent variables columns]
 
-References
-----------
-BORIS User Guide: http://www.boris.unito.it/user_guide/export_events/
-GitHub: https://github.com/olivierfriard/BORIS
+References:
+    BORIS User Guide: http://www.boris.unito.it/user_guide/export_events/
+    GitHub: https://github.com/olivierfriard/BORIS
 """
 
 from __future__ import annotations

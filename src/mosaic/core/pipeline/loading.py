@@ -2459,16 +2459,12 @@ def load_joblib_artifact(ds: Dataset, artifact: ArtifactSpec) -> object:
     """
     Load a joblib artifact from a feature run root.
 
-    Parameters
-    ----------
-    ds : Dataset
-        Dataset instance
-    artifact : ArtifactSpec
-        Typed artifact specification with feature, run_id, pattern, and load spec.
+    Args:
+        ds: Dataset instance
+        artifact: Typed artifact specification with feature, run_id, pattern, and load
+            spec.
 
-    Returns
-    -------
-    object
+    Returns:
         The loaded object, or obj[key] if load spec has a key
     """
     if not isinstance(artifact.load, JoblibLoadSpec):

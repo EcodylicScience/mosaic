@@ -55,8 +55,7 @@ jobs:
 
       # No ffmpeg and no mosaic-media checkout, unlike every job in `ci.yml`.
       # Nothing here decodes a frame: the generator imports the registries and
-      # the Typer app, and mkdocstrings analyses `src/` statically without
-      # importing anything.
+      # the Typer app.
       #
       # mosaic-media resolves from PyPI, which is deliberate -- the published
       # CLI reference should describe the `mosaic media` subcommands a normal

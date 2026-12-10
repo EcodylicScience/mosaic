@@ -148,15 +148,11 @@ def list_frame_runs(ds: Dataset, method: str | None = None) -> pd.DataFrame:
     """
     List all frame extraction runs tracked in the frames index.
 
-    Parameters
-    ----------
-    method : str, optional
-        Filter to a specific method ("uniform", "kmeans" or "list").
-        If None, returns runs across all methods.
+    Args:
+        method: Filter to a specific method ("uniform", "kmeans" or "list").
+            If None, returns runs across all methods.
 
-    Returns
-    -------
-    pd.DataFrame
+    Returns:
         Index rows for matching extraction runs.
     """
     frames_root = ds.get_root("frames")

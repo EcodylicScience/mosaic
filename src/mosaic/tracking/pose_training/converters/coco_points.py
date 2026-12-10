@@ -38,16 +38,15 @@ def _load_coco_multi(
 ) -> tuple[dict[int, dict], dict[int, list[dict]], list[dict], dict[int, int]]:
     """Load COCO JSON and return lookup structures for one or more categories.
 
-    Returns
-    -------
-    images_by_id : dict[int, dict]
-        Mapping from image ID to image record.
-    anns_by_image_id : dict[int, list[dict]]
-        Annotations grouped by image ID, filtered to selected categories.
-    categories : list[dict]
-        Selected COCO categories, in order.
-    cat_id_to_class_id : dict[int, int]
-        Mapping from COCO category_id to contiguous 0-indexed class ID.
+    Returns:
+        A tuple ``(images_by_id, anns_by_image_id, categories, cat_id_to_class_id)``:
+
+        - ``images_by_id``: Mapping from image ID to image record.
+        - ``anns_by_image_id``: Annotations grouped by image ID, filtered to
+          selected categories.
+        - ``categories``: Selected COCO categories, in order.
+        - ``cat_id_to_class_id``: Mapping from COCO category_id to contiguous
+          0-indexed class ID.
     """
     with open(coco_json_path) as f:
         coco = json.load(f)
@@ -90,19 +89,14 @@ def _extract_point(
 ) -> tuple[float, float] | None:
     """Extract a single (x_norm, y_norm) point from a COCO annotation.
 
-    Parameters
-    ----------
-    ann : dict
-        COCO annotation dict.
-    img_w, img_h : int
-        Image dimensions for normalization.
-    point_source : str
-        ``"keypoint"`` -- use first visible keypoint.
-        ``"bbox_center"`` -- compute center of annotation bbox.
+    Args:
+        ann: COCO annotation dict.
+        img_w, img_h: Image dimensions for normalization.
+        point_source: ``"keypoint"`` -- use first visible keypoint.
+            ``"bbox_center"`` -- compute center of annotation bbox.
 
-    Returns
-    -------
-    (x_norm, y_norm) or None if no valid point can be extracted.
+    Returns:
+        The point as ``(x_norm, y_norm)``, or None if no valid point can be extracted.
     """
     if point_source == "keypoint":
         raw_kps = ann.get("keypoints", [])
@@ -142,38 +136,26 @@ def convert_coco_points(
 ) -> PointDetectionSchema:
     """Convert COCO JSON to POLO point-detection labels.
 
-    Parameters
-    ----------
-    coco_json_path : path
-        Path to the COCO JSON file (e.g. CVAT COCO Keypoints 1.0 export).
-    images_dir : path
-        Directory containing the source images.
-    output_dir : path
-        Root directory for the POLO dataset output.
-    radii : dict
-        Mapping from **class name** to radius in pixels.  Every category
-        being converted must have a radius.  Example: ``{"bee": 30.0}``.
-    category_names : list of str, optional
-        Which COCO categories to include.  ``None`` = all categories.
-    point_source : str
-        ``"keypoint"`` -- extract from COCO keypoints (1-node skeleton).
-        ``"bbox_center"`` -- compute center of annotation bounding box.
-    split : (train, valid, test) floats
-        Fraction of images per split.  Must sum to ~1.0.
-    symlink_images : bool
-        If True, create symlinks to source images; if False, copy them.
-    seed : int
-        Random seed for train/valid/test assignment.
-    split_by : ``"image"`` or ``"group"``
-        When ``"group"``, all images sharing the same group key (e.g.
-        frames from the same video) are kept together in one split.
-    group_key : callable, optional
-        Function ``filename -> group_name``.  Only used when
-        ``split_by="group"``.  Defaults to splitting on ``__frame``.
+    Args:
+        coco_json_path: Path to the COCO JSON file (e.g. CVAT COCO Keypoints 1.0
+            export).
+        images_dir: Directory containing the source images.
+        output_dir: Root directory for the POLO dataset output.
+        radii: Mapping from **class name** to radius in pixels.  Every category
+            being converted must have a radius.  Example: ``{"bee": 30.0}``.
+        category_names: Which COCO categories to include.  ``None`` = all categories.
+        point_source: ``"keypoint"`` -- extract from COCO keypoints (1-node skeleton).
+            ``"bbox_center"`` -- compute center of annotation bounding box.
+        split: Fractions of images in (train, valid, test).  Must sum to ~1.0.
+        symlink_images: If True, create symlinks to source images; if False, copy them.
+        seed: Random seed for train/valid/test assignment.
+        split_by: ``"image"`` or ``"group"``. When ``"group"``, all images sharing the
+            same group key (e.g. frames from the same video) are kept together in one
+            split.
+        group_key: Function ``filename -> group_name``.  Only used when
+            ``split_by="group"``.  Defaults to splitting on ``__frame``.
 
-    Returns
-    -------
-    PointDetectionSchema
+    Returns:
         Schema with class names and per-class radii (keyed by class ID).
     """
     coco_json_path = Path(coco_json_path)

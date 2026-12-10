@@ -78,17 +78,13 @@ def _temporal_stack(
 ) -> tuple[np.ndarray, list[str]]:
     """Compute temporal stacking and pooled stats on a feature matrix.
 
-    Parameters
-    ----------
-    base : ndarray, shape (T, D)
-        Input feature matrix.
-    base_names : list[str]
-        Column names for each of the D features.
+    Args:
+        base: Input feature matrix, shape (T, D).
+        base_names: Column names for each of the D features.
 
-    Returns
-    -------
-    result : ndarray, shape (T, D_out), float32
-    result_names : list[str]
+    Returns:
+        A tuple ``(result, result_names)``. ``result`` is a float32 array of shape
+        (T, D_out), and ``result_names`` is a list of its D_out column names.
     """
     num_rows, num_cols = base.shape
     offsets = list(range(-half, half + 1, skip))

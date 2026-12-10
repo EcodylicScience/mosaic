@@ -174,21 +174,16 @@ def filter_index_rows(
 class IndexCSV(Generic[RowT]):
     """Generic CSV index: ensure, append-with-dedup, read.
 
-    Parameters
-    ----------
-    path : Path
-        Path to the CSV file.
-    row_cls : type[RowT]
-        Dataclass whose fields define the CSV columns. Type hints are mapped
-        to pandas dtypes (str -> "string", int -> "Int64", float -> "float64",
-        bool -> "boolean").
-    dedup_keys : list[str] | None
-        If set, existing rows matching ALL these columns are removed
-        before appending new rows.
-    adopt : Callable[[pd.DataFrame], pd.DataFrame] | None
-        If set, called on the existing frame inside the write lock before rows
-        are appended, to bring an older on-disk schema up to the current one.
-        See :meth:`_append_locked` for the contract it must satisfy.
+    Args:
+        path: Path to the CSV file.
+        row_cls: Dataclass whose fields define the CSV columns. Type hints are mapped
+            to pandas dtypes (str -> "string", int -> "Int64", float -> "float64",
+            bool -> "boolean").
+        dedup_keys: If set, existing rows matching ALL these columns are removed
+            before appending new rows.
+        adopt: If set, called on the existing frame inside the write lock before rows
+            are appended, to bring an older on-disk schema up to the current one.
+            See :meth:`_append_locked` for the contract it must satisfy.
     """
 
     def __init__(
@@ -313,33 +308,27 @@ class IndexCSV(Generic[RowT]):
     ) -> pd.DataFrame:
         """Read the CSV with optional filtering and validation.
 
-        Parameters
-        ----------
-        run_id : str | None
-            If set, only rows matching this run_id are returned.
-            Raises FileNotFoundError if the index contains no entries
-            for the requested run_id.
-        filter_ext : str | None
-            If set (e.g. ``".parquet"``), only rows whose ``abs_path``
-            ends with this suffix are returned.
-        scope : Scope | None
-            Which rows to keep. ``Scope(groups=...)`` and
-            ``Scope(sequences=...)`` keep the rows whose column is named, and
-            combine as a cross product. ``Scope(entries=...)`` keeps the
-            ``(group, sequence)`` pairs it lists, reducing a camera-addressed
-            selection to its pairs because an index row is keyed without a
-            camera. ``None`` and an unset selector both keep every row.
-        validate_paths : bool
-            If True, raise FileNotFoundError when abs_path entries point to
-            missing files. Defaults to False. This check is deliberately
-            naive: it stats the *raw* stored path (relative paths resolved
-            only against the index's dataset root) and does NOT apply
-            ``Dataset.resolve_path`` remapping. Dataset-aware callers must
-            therefore resolve each ``abs_path`` via ``Dataset.resolve_path``
-            and check existence themselves (see ``manifest._resolve_feature``
-            and ``run._build_result_lookup``) so that relative/relocated
-            paths on a moved or synced dataset resolve correctly instead of
-            false-failing here.
+        Args:
+            run_id: If set, only rows matching this run_id are returned.
+                Raises FileNotFoundError if the index contains no entries
+                for the requested run_id.
+            filter_ext: If set (e.g. ``".parquet"``), only rows whose ``abs_path``
+                ends with this suffix are returned.
+            scope: Which rows to keep. ``Scope(groups=...)`` and
+                ``Scope(sequences=...)`` keep the rows whose column is named, and
+                combine as a cross product. ``Scope(entries=...)`` keeps the
+                ``(group, sequence)`` pairs it lists, reducing a camera-addressed
+                selection to its pairs because an index row is keyed without a
+                camera. ``None`` and an unset selector both keep every row.
+            validate_paths: If True, raise FileNotFoundError when abs_path entries point
+                to missing files. Defaults to False. This check is deliberately naive:
+                it stats the *raw* stored path (relative paths resolved only against the
+                index's dataset root) and does NOT apply ``Dataset.resolve_path``
+                remapping. Dataset-aware callers must therefore resolve each
+                ``abs_path`` via ``Dataset.resolve_path`` and check existence themselves
+                (see ``manifest._resolve_feature`` and ``run._build_result_lookup``) so
+                that relative/relocated paths on a moved or synced dataset resolve
+                correctly instead of false-failing here.
         """
         if not self.path.exists():
             raise FileNotFoundError(f"Index not found: {self.path}")

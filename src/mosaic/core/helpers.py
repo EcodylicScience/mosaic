@@ -416,22 +416,17 @@ def detect_label_format(npz_data: "dict[str, object] | np.lib.npyio.NpzFile") ->
     """
     Detect the label format from an NPZ file's contents.
 
-    Parameters
-    ----------
-    npz_data : dict or np.lib.npyio.NpzFile
-        Loaded NPZ data (from np.load())
+    Args:
+        npz_data: Loaded NPZ data (from np.load())
 
-    Returns
-    -------
-    str
+    Returns:
         The file's ``label_format`` when it records one, such as ``"segments_v1"``
         or ``"multi_label_v1"``. Otherwise ``"individual_pair_v1"`` or ``"dense"``
         by the arrays it holds, else ``"unknown"``.
 
-    Examples
-    --------
-    >>> with np.load("labels.npz", allow_pickle=True) as npz:
-    ...     fmt = detect_label_format(npz)
+    Examples:
+        >>> with np.load("labels.npz", allow_pickle=True) as npz:
+        ...     fmt = detect_label_format(npz)
     """
     # Check for explicit label_format key
     if (
@@ -543,45 +538,38 @@ def expand_labels_to_dense(
     Converts from individual_pair_v1 format (sparse events) to a dense array
     where labels[i] is the label at frame i.
 
-    Parameters
-    ----------
-    frames : np.ndarray
-        1D array of frame indices for each event, shape (n_events,)
-    labels : np.ndarray
-        1D array of label IDs for each event, shape (n_events,)
-    individual_ids : np.ndarray, optional
-        2D array of [id1, id2] for each event, shape (n_events, 2).
-        If provided with individual_filter, only events matching the filter
-        are included.
-    n_frames : int, optional
-        Total number of frames in the dense output. If None, uses max(frames) + 1.
-    default_label : int, optional
-        Label value for frames without events. ``None`` (the default) means
-        :data:`UNLABELED`: there is no file here to say what the background is.
-    individual_filter : tuple of (int, int), optional
-        If provided, only include events where individual_ids matches this pair.
-        For symmetric behaviors, you may want to filter for a specific direction.
-        Use (-1, -1) for scene-level labels, (id, -1) for individual labels.
+    Args:
+        frames: 1D array of frame indices for each event, shape (n_events,)
+        labels: 1D array of label IDs for each event, shape (n_events,)
+        individual_ids: 2D array of [id1, id2] for each event, shape (n_events, 2).
+            If provided with individual_filter, only events matching the filter
+            are included.
+        n_frames: Total number of frames in the dense output. If None, uses max(frames)
+            + 1.
+        default_label: Label value for frames without events. ``None`` (the default)
+            means :data:`UNLABELED`: there is no file here to say what the background
+            is.
+        individual_filter: If provided, only include events where individual_ids matches
+            this pair. For symmetric behaviors, you may want to filter for a specific
+            direction. Use (-1, -1) for scene-level labels, (id, -1) for individual
+            labels.
 
-    Returns
-    -------
-    np.ndarray
+    Returns:
         Dense 1D array of shape (n_frames,) where output[i] is the label at frame i.
         If multiple events occur at the same frame, the last one wins.
 
-    Examples
-    --------
-    >>> frames = np.array([10, 11, 12, 50, 51])
-    >>> labels = np.array([1, 1, 1, 2, 2])
-    >>> dense = expand_labels_to_dense(frames, labels, n_frames=100)
-    >>> dense[10:13]  # [1, 1, 1]
-    >>> dense[0]      # -1 (UNLABELED)
+    Examples:
+        >>> frames = np.array([10, 11, 12, 50, 51])
+        >>> labels = np.array([1, 1, 1, 2, 2])
+        >>> dense = expand_labels_to_dense(frames, labels, n_frames=100)
+        >>> dense[10:13]  # [1, 1, 1]
+        >>> dense[0]      # -1 (UNLABELED)
 
-    With individual filtering:
-    >>> individual_ids = np.array([[0, 1], [0, 1], [0, 1], [1, 0], [1, 0]])
-    >>> dense_01 = expand_labels_to_dense(frames, labels, individual_ids,
-    ...                                    individual_filter=(0, 1))
-    >>> # Only includes events where individual_ids == [0, 1]
+        With individual filtering:
+        >>> individual_ids = np.array([[0, 1], [0, 1], [0, 1], [1, 0], [1, 0]])
+        >>> dense_01 = expand_labels_to_dense(frames, labels, individual_ids,
+        ...                                    individual_filter=(0, 1))
+        >>> # Only includes events where individual_ids == [0, 1]
     """
     if default_label is None:
         default_label = UNLABELED
@@ -636,48 +624,36 @@ def load_labels_auto(
     ``segments_v1`` or ``multi_label_v1`` file holds no label per frame and is
     refused.
 
-    Parameters
-    ----------
-    path : str or Path
-        Path to the NPZ label file
-    n_frames : int, optional
-        For sparse formats, the total number of frames to expand to.
-        If None, uses max(frames) + 1 from the file.
-    default_label : int, optional
-        Label for frames without an event when expanding sparse to dense.
-        ``None`` (the default) takes the file's background class
-        (:func:`label_background_id`), which is :data:`UNLABELED` for a file
-        with none. Ignored for a dense file, which labels every frame.
-    individual_filter : tuple of (int, int), optional
-        For individual_pair_v1 format, filter to specific individual pair
-    return_format : str, default="dense"
-        Output format: "dense" returns per-frame array, "sparse" returns
-        (frames, labels, individual_ids) tuple for individual_pair_v1
-    allow_pickle : bool, default=True
-        Whether an object array in the file may be unpickled. A reader acting
-        for someone other than the file's author passes False, and a file that
-        needs unpickling then raises ValueError.
+    Args:
+        path: Path to the NPZ label file
+        n_frames: For sparse formats, the total number of frames to expand to.
+            If None, uses max(frames) + 1 from the file.
+        default_label: Label for frames without an event when expanding sparse to dense.
+            ``None`` (the default) takes the file's background class
+            (:func:`label_background_id`), which is :data:`UNLABELED` for a file
+            with none. Ignored for a dense file, which labels every frame.
+        individual_filter: For individual_pair_v1 format, filter to specific
+            individual pair
+        return_format: Output format: "dense" returns per-frame array, "sparse" returns
+            (frames, labels, individual_ids) tuple for individual_pair_v1
+        allow_pickle: Whether an object array in the file may be unpickled. A reader
+            acting for someone other than the file's author passes False, and a file
+            that needs unpickling then raises ValueError.
 
-    Returns
-    -------
-    np.ndarray or tuple
+    Returns:
         If return_format="dense": 1D array of shape (n_frames,)
         If return_format="sparse": tuple of (frames, labels, individual_ids)
 
-    Raises
-    ------
-    MultiLabelRefused
-        The file is ``multi_label_v1``.
-    SegmentsOnlyLabels
-        The file is ``segments_v1``.
+    Raises:
+        MultiLabelRefused: The file is ``multi_label_v1``.
+        SegmentsOnlyLabels: The file is ``segments_v1``.
 
-    Examples
-    --------
-    >>> labels = load_labels_auto("behavior/hex_03.npz")
-    >>> labels.shape  # (n_frames,)
+    Examples:
+        >>> labels = load_labels_auto("behavior/hex_03.npz")
+        >>> labels.shape  # (n_frames,)
 
-    >>> frames, labels, ids = load_labels_auto("behavior/hex_03.npz",
-    ...                                         return_format="sparse")
+        >>> frames, labels, ids = load_labels_auto("behavior/hex_03.npz",
+        ...                                         return_format="sparse")
     """
     from pathlib import Path
 
@@ -746,60 +722,51 @@ def load_labels_for_feature_frames(
     expanding to a full dense array, it looks up the label for each
     specific frame in feature_frames.
 
-    Parameters
-    ----------
-    path : str or Path
-        Path to the NPZ label file
-    feature_frames : np.ndarray
-        1D array of frame indices from the feature data. Each element
-        specifies which video frame that feature row corresponds to.
-        The output will have one label per element in feature_frames.
-    default_label : int, optional
-        Label for rows no event matches. ``None`` (the default) takes the
-        file's background class (:func:`label_background_id`), read only when
-        some row is unmatched, which is :data:`UNLABELED` for a file with none.
-        For a dense file, a frame outside the file is :data:`UNLABELED`: every
-        frame inside it is labeled, so one outside is outside the annotation.
-    deduplicate_symmetric : bool, default=True
-        For individual_pair_v1 format with symmetric storage (both [i,j] and
-        [j,i] stored), deduplicate by keeping only id1 <= id2 pair events.
-        An event with a ``-1`` side is kept. Ignored when individual_filter
-        is set (filtering is more specific).
-    individual_filter : tuple of (int, int) or np.ndarray, optional
-        For individual_pair_v1 format, the individuals of each row: an array
-        of shape ``(len(feature_frames), 2)`` gives each row's ``(id1, id2)``,
-        and a tuple is the same pair for every row. An event ``(e1, e2)``
-        labels a row ``(r1, r2)`` at its frame when each id equals the row's
-        or either side is ``-1``, so a scene event labels every row, an
-        individual event ``(i, -1)`` every row focal on ``i``, and a pair
-        event only the row of its direction. The last matching event wins.
-        When set, deduplicate_symmetric is skipped. A dense file ignores it.
+    Args:
+        path: Path to the NPZ label file
+        feature_frames: 1D array of frame indices from the feature data. Each element
+            specifies which video frame that feature row corresponds to.
+            The output will have one label per element in feature_frames.
+        default_label: Label for rows no event matches. ``None`` (the default) takes the
+            file's background class (:func:`label_background_id`), read only when
+            some row is unmatched, which is :data:`UNLABELED` for a file with none.
+            For a dense file, a frame outside the file is :data:`UNLABELED`: every
+            frame inside it is labeled, so one outside is outside the annotation.
+        deduplicate_symmetric: For individual_pair_v1 format with symmetric storage
+            (both [i,j] and [j,i] stored), deduplicate by keeping only id1 <= id2 pair
+            events. An event with a ``-1`` side is kept. Ignored when individual_filter
+            is set (filtering is more specific).
+        individual_filter: For individual_pair_v1 format, the individuals of each row:
+            an array of shape ``(len(feature_frames), 2)`` gives each row's
+            ``(id1, id2)``, and a tuple is the same pair for every row. An event
+            ``(e1, e2)`` labels a row ``(r1, r2)`` at its frame when each id equals the
+            row's or either side is ``-1``, so a scene event labels every row, an
+            individual event ``(i, -1)`` every row focal on ``i``, and a pair event only
+            the row of its direction. The last matching event wins. When set,
+            deduplicate_symmetric is skipped. A dense file ignores it.
 
-    Returns
-    -------
-    np.ndarray
+    Returns:
         1D array of labels with shape (len(feature_frames),).
         labels[i] is the label for frame feature_frames[i].
 
-    Examples
-    --------
-    >>> # Feature data has 1000 rows covering frames 5000-6000
-    >>> feature_frames = np.array([5000, 5001, 5002, ...])  # from parquet
-    >>> labels = load_labels_for_feature_frames("behavior.npz", feature_frames)
-    >>> labels.shape  # (1000,) - one label per feature row
+    Examples:
+        >>> # Feature data has 1000 rows covering frames 5000-6000
+        >>> feature_frames = np.array([5000, 5001, 5002, ...])  # from parquet
+        >>> labels = load_labels_for_feature_frames("behavior.npz", feature_frames)
+        >>> labels.shape  # (1000,) - one label per feature row
 
-    Notes
-    -----
-    This function solves the frame coordinate alignment problem that occurs
-    when:
-    - Behavior labels are stored with original video frame indices (e.g., 15002-65927)
-    - Feature data is row-indexed (0, 1, 2, ...) but each row corresponds to
-      a specific video frame stored in a 'frame' column
-    - The feature frame range may not fully overlap with labeled frames
+    Notes:
+        This function solves the frame coordinate alignment problem that occurs
+        when:
+        - Behavior labels are stored with original video frame indices (e.g.,
+          15002-65927)
+        - Feature data is row-indexed (0, 1, 2, ...) but each row corresponds to
+          a specific video frame stored in a 'frame' column
+        - The feature frame range may not fully overlap with labeled frames
 
-    For frames without labeled events, the background is returned (see
-    ``default_label``). For frames with multiple labeled events, the last one
-    wins.
+        For frames without labeled events, the background is returned (see
+        ``default_label``). For frames with multiple labeled events, the last one
+        wins.
     """
     return _row_events(
         Path(path),
@@ -1001,26 +968,16 @@ def filter_time_range(
     """
     Filter DataFrame to a time/frame range.
 
-    Parameters
-    ----------
-    df : pd.DataFrame
-        Input DataFrame with frame and/or time columns
-    filter_start_frame : int, optional
-        Discard frames < this value
-    filter_end_frame : int, optional
-        Discard frames >= this value
-    filter_start_time : float, optional
-        Discard rows where time < this value (seconds)
-    filter_end_time : float, optional
-        Discard rows where time >= this value (seconds)
-    frame_col : str, default "frame"
-        Name of the frame column
-    time_col : str, default "time"
-        Name of the time column
+    Args:
+        df: Input DataFrame with frame and/or time columns
+        filter_start_frame: Discard frames < this value
+        filter_end_frame: Discard frames >= this value
+        filter_start_time: Discard rows where time < this value (seconds)
+        filter_end_time: Discard rows where time >= this value (seconds)
+        frame_col: Name of the frame column
+        time_col: Name of the time column
 
-    Returns
-    -------
-    pd.DataFrame
+    Returns:
         Filtered DataFrame with index reset
     """
     if df is None or df.empty:
@@ -1057,28 +1014,22 @@ def parse_compound_name(name: str, separator: str = "__") -> list[str]:
 
     Supports arbitrary depths (2, 3, 4+ levels).
 
-    Parameters
-    ----------
-    name : str
-        Compound name like "individual_01__speed_3__loop_1"
-    separator : str, default "__"
-        The separator between hierarchy levels
+    Args:
+        name: Compound name like "individual_01__speed_3__loop_1"
+        separator: The separator between hierarchy levels
 
-    Returns
-    -------
-    list[str]
+    Returns:
         List of components, e.g. ["individual_01", "speed_3", "loop_1"]
 
-    Examples
-    --------
-    >>> parse_compound_name("individual_01__speed_3__loop_1")
-    ['individual_01', 'speed_3', 'loop_1']
+    Examples:
+        >>> parse_compound_name("individual_01__speed_3__loop_1")
+        ['individual_01', 'speed_3', 'loop_1']
 
-    >>> parse_compound_name("arena_1__day_015__hour_14")
-    ['arena_1', 'day_015', 'hour_14']
+        >>> parse_compound_name("arena_1__day_015__hour_14")
+        ['arena_1', 'day_015', 'hour_14']
 
-    >>> parse_compound_name("simple_name")
-    ['simple_name']
+        >>> parse_compound_name("simple_name")
+        ['simple_name']
     """
     if not name:
         return []
@@ -1091,28 +1042,22 @@ def build_compound_name(*parts: str, separator: str = "__") -> str:
 
     Supports any number of parts.
 
-    Parameters
-    ----------
-    *parts : str
-        Hierarchy components to join, e.g. "individual_01", "speed_3", "loop_1"
-    separator : str, default "__"
-        The separator between hierarchy levels
+    Args:
+        *parts: Hierarchy components to join, e.g. "individual_01", "speed_3", "loop_1"
+        separator: The separator between hierarchy levels
 
-    Returns
-    -------
-    str
+    Returns:
         Compound name, e.g. "individual_01__speed_3__loop_1"
 
-    Examples
-    --------
-    >>> build_compound_name("individual_01", "speed_3", "loop_1")
-    'individual_01__speed_3__loop_1'
+    Examples:
+        >>> build_compound_name("individual_01", "speed_3", "loop_1")
+        'individual_01__speed_3__loop_1'
 
-    >>> build_compound_name("arena_1", "day_015", "hour_14")
-    'arena_1__day_015__hour_14'
+        >>> build_compound_name("arena_1", "day_015", "hour_14")
+        'arena_1__day_015__hour_14'
 
-    >>> build_compound_name("single")
-    'single'
+        >>> build_compound_name("single")
+        'single'
     """
     # Filter out None and empty strings
     valid_parts = [p for p in parts if p]
@@ -1131,37 +1076,31 @@ def parse_hierarchy(
     The full hierarchy is constructed by concatenating group and sequence
     components, then mapping them to the provided level names.
 
-    Parameters
-    ----------
-    group : str
-        The group name. A group written now is one level, as
-        :func:`~mosaic.core.entry.validate_group_name` refuses ``__``; an older
-        group may be compound, e.g. "experiment_A__arena_1"
-    sequence : str
-        The sequence name (may be compound, e.g. "day_015__hour_14")
-    level_names : list[str]
-        Names for each hierarchy level, e.g. ["experiment", "arena", "day", "hour"]
-    separator : str, default "__"
-        The separator between hierarchy levels
+    Args:
+        group: The group name. A group written now is one level, as
+            :func:`~mosaic.core.entry.validate_group_name` refuses ``__``; an older
+            group may be compound, e.g. "experiment_A__arena_1"
+        sequence: The sequence name (may be compound, e.g. "day_015__hour_14")
+        level_names: Names for each hierarchy level, e.g. ["experiment", "arena", "day",
+            "hour"]
+        separator: The separator between hierarchy levels
 
-    Returns
-    -------
-    dict[str, str | None]
+    Returns:
         Dictionary mapping level names to values. Missing levels are None.
 
-    Examples
-    --------
-    >>> parse_hierarchy("individual_01", "speed_3__loop_1",
-    ...                 level_names=["individual", "speed", "loop"])
-    {'individual': 'individual_01', 'speed': 'speed_3', 'loop': 'loop_1'}
+    Examples:
+        >>> parse_hierarchy("individual_01", "speed_3__loop_1",
+        ...                 level_names=["individual", "speed", "loop"])
+        {'individual': 'individual_01', 'speed': 'speed_3', 'loop': 'loop_1'}
 
-    >>> parse_hierarchy("experiment_A__arena_1", "day_015__hour_14",
-    ...                 level_names=["experiment", "arena", "day", "hour"])
-    {'experiment': 'experiment_A', 'arena': 'arena_1', 'day': 'day_015', 'hour': 'hour_14'}
+        >>> parse_hierarchy("experiment_A__arena_1", "day_015__hour_14",
+        ...                 level_names=["experiment", "arena", "day", "hour"])
+        {'experiment': 'experiment_A', 'arena': 'arena_1', 'day': 'day_015', 'hour':
+        'hour_14'}
 
-    >>> # Handles fewer parts than names (missing levels are None)
-    >>> parse_hierarchy("individual_01", "loop_1", level_names=["individual", "speed", "loop"])
-    {'individual': 'individual_01', 'speed': 'loop_1', 'loop': None}
+        >>> # Handles fewer parts than names (missing levels are None)
+        >>> parse_hierarchy("individual_01", "loop_1", level_names=["individual", "speed", "loop"])
+        {'individual': 'individual_01', 'speed': 'loop_1', 'loop': None}
     """
     # Combine group and sequence parts
     group_parts = parse_compound_name(group, separator) if group else []

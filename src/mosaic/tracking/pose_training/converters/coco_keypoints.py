@@ -39,43 +39,28 @@ def convert_coco_keypoints(
     Reads a COCO Keypoints 1.0 JSON file (e.g. exported from CVAT) and
     produces a YOLO pose dataset with train/valid/test splits.
 
-    Parameters
-    ----------
-    coco_json_path : path
-        Path to the COCO Keypoints JSON file.
-    images_dir : path
-        Directory containing the source images.  Image filenames must match
-        the ``file_name`` field in the COCO JSON ``images`` array.
-    output_dir : path
-        Root directory for the YOLO dataset output.
-    category_name : str, optional
-        Which COCO category to convert.  None = use the first category.
-    keypoint_indices : sequence of int, optional
-        Subset of keypoint indices to include.  None = all keypoints.
-    split : (train, valid, test) floats
-        Fraction of images per split.  Must sum to ~1.0.
-    class_id : int
-        YOLO class ID (typically 0 for single-class pose).
-    bbox_source : str
-        ``"annotation"`` uses the COCO annotation bbox directly.
-        ``"keypoints"`` recomputes the bbox from keypoint coordinates.
-    bbox_margin : float
-        Margin for keypoint-derived bbox (only used when
-        ``bbox_source="keypoints"``).
-    symlink_images : bool
-        If True, create symlinks to source images.  If False, copy them.
-    seed : int
-        Random seed for train/valid/test assignment.
-    split_by : ``"image"`` or ``"group"``
-        When ``"group"``, all images sharing the same group key (e.g.
-        frames from the same video) are kept together in one split.
-    group_key : callable, optional
-        Function ``filename -> group_name``.  Only used when
-        ``split_by="group"``.  Defaults to splitting on ``__frame``.
+    Args:
+        coco_json_path: Path to the COCO Keypoints JSON file.
+        images_dir: Directory containing the source images.  Image filenames must match
+            the ``file_name`` field in the COCO JSON ``images`` array.
+        output_dir: Root directory for the YOLO dataset output.
+        category_name: Which COCO category to convert.  None = use the first category.
+        keypoint_indices: Subset of keypoint indices to include.  None = all keypoints.
+        split: Fractions of images in (train, valid, test).  Must sum to ~1.0.
+        class_id: YOLO class ID (typically 0 for single-class pose).
+        bbox_source: ``"annotation"`` uses the COCO annotation bbox directly.
+            ``"keypoints"`` recomputes the bbox from keypoint coordinates.
+        bbox_margin: Margin for keypoint-derived bbox (only used when
+            ``bbox_source="keypoints"``).
+        symlink_images: If True, create symlinks to source images.  If False, copy them.
+        seed: Random seed for train/valid/test assignment.
+        split_by: ``"image"`` or ``"group"``. When ``"group"``, all images sharing the
+            same group key (e.g. frames from the same video) are kept together in one
+            split.
+        group_key: Function ``filename -> group_name``.  Only used when
+            ``split_by="group"``.  Defaults to splitting on ``__frame``.
 
-    Returns
-    -------
-    KeypointSchema
+    Returns:
         Keypoint schema with names and skeleton from the COCO categories.
     """
     coco_json_path = Path(coco_json_path)

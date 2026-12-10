@@ -25,16 +25,12 @@ if TYPE_CHECKING:
 def load_training_curves(run_dir: str | Path) -> "pd.DataFrame":
     """Load per-epoch training metrics from a YOLO training run.
 
-    Parameters
-    ----------
-    run_dir : path
-        Path to the training run directory (contains ``results.csv``).
-        Also accepts a path to ``weights/best.pt`` — will resolve to
-        the parent run directory automatically.
+    Args:
+        run_dir: Path to the training run directory (contains ``results.csv``).
+            Also accepts a path to ``weights/best.pt`` — will resolve to
+            the parent run directory automatically.
 
-    Returns
-    -------
-    DataFrame
+    Returns:
         One row per epoch with columns for train losses and val metrics.
     """
     import pandas as pd
@@ -73,24 +69,17 @@ def find_best_model(project_dir: str | Path) -> Path | None:
 def find_last_checkpoint(project_dir: str | Path, name: str | None = None) -> Path:
     """Find the last.pt checkpoint for resuming training.
 
-    Parameters
-    ----------
-    project_dir : path
-        Project directory containing training runs.
-    name : str, optional
-        Specific run name.  If given, looks for
-        ``project_dir/name/weights/last.pt``.  Otherwise searches all
-        subdirectories and returns the most recently modified checkpoint.
+    Args:
+        project_dir: Project directory containing training runs.
+        name: Specific run name.  If given, looks for
+            ``project_dir/name/weights/last.pt``.  Otherwise searches all
+            subdirectories and returns the most recently modified checkpoint.
 
-    Returns
-    -------
-    Path
+    Returns:
         Path to the ``last.pt`` checkpoint.
 
-    Raises
-    ------
-    FileNotFoundError
-        If no checkpoint is found.
+    Raises:
+        FileNotFoundError: If no checkpoint is found.
     """
     project_path = Path(project_dir)
     if name is not None:

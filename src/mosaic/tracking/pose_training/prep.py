@@ -149,30 +149,22 @@ def prepare_yolo_dataset(
 ) -> None:
     """End-to-end pipeline to prepare a YOLO dataset.
 
-    Parameters
-    ----------
-    dataset_path : str
-        Input dataset root (must contain images/ and labels/ or split dirs).
-    out_dir : str
-        Destination for the prepared dataset.
-    collapse_map : dict, optional
-        Mapping from original class id -> group name.
-    new_class_ids : dict, optional
-        Reverse mapping from group name -> new contiguous id.
-    allowed_ids : set, optional
-        Class IDs to keep before collapsing.
-    prune_empty_fraction : float
-        Fraction of empty-label pairs to remove (1.0 = remove all).
-    do_rebalance : bool
-        If True, redistribute into train/valid/test splits.
-    split : tuple
-        (train, valid, test) fractions.
-    split_by : ``"image"`` or ``"group"``
-        When ``"group"``, all images sharing the same group key (e.g.
-        frames from the same video) are kept together in one split.
-    group_key : callable, optional
-        Function ``filename -> group_name``.  Defaults to splitting
-        on ``__frame``.
+    Args:
+        dataset_path: Input dataset root (must contain images/ and labels/ or split
+            dirs).
+        out_dir: Destination for the prepared dataset.
+        collapse_map: Mapping from original class id -> group name.
+        new_class_ids: Reverse mapping from group name -> new contiguous id.
+        allowed_ids: Class IDs to keep before collapsing.
+        prune_empty_fraction: Fraction of empty-label pairs to remove (1.0 = remove
+            all).
+        do_rebalance: If True, redistribute into train/valid/test splits.
+        split: (train, valid, test) fractions.
+        split_by: ``"image"`` or ``"group"``. When ``"group"``, all images sharing the
+            same group key (e.g. frames from the same video) are kept together in one
+            split.
+        group_key: Function ``filename -> group_name``.  Defaults to splitting
+            on ``__frame``.
     """
     # Canonicalise label-mapping parameters
     collapse_keys = set(collapse_map.keys()) if collapse_map else set()
@@ -679,22 +671,17 @@ def make_data_yaml(
     resolved against the process's working directory, or against the
     Ultralytics datasets folder, never against the YAML.
 
-    Parameters
-    ----------
-    dataset_root : path
-        Root directory of the YOLO dataset.
-    new_class_ids : dict
-        Mapping from class name -> contiguous integer ID.
-    kpt_shape : [num_keypoints, dims], optional
-        For pose models, e.g. [27, 3] for 27 keypoints with (x, y, vis).
-    flip_idx : sequence of int, optional
-        Each keypoint's left-right mirror, for pose models whose keypoints have
-        mirror pairs. Ultralytics disables horizontal and vertical flips when a
-        pose ``data.yaml`` declares none, so leaving it out is safe and giving an
-        identity for a pose that has pairs is not: every flipped image would
-        label a left keypoint on the right.
-    has_test : bool, optional
-        Whether a test split exists.  Auto-detected if None.
+    Args:
+        dataset_root: Root directory of the YOLO dataset.
+        new_class_ids: Mapping from class name -> contiguous integer ID.
+        kpt_shape: For pose models, ``[num_keypoints, dims]``, e.g. [27, 3] for 27
+            keypoints with (x, y, vis).
+        flip_idx: Each keypoint's left-right mirror, for pose models whose keypoints
+            have mirror pairs. Ultralytics disables horizontal and vertical flips when a
+            pose ``data.yaml`` declares none, so leaving it out is safe and giving an
+            identity for a pose that has pairs is not: every flipped image would label a
+            left keypoint on the right.
+        has_test: Whether a test split exists.  Auto-detected if None.
     """
     max_id = max(new_class_ids.values())
     names: list[str | None] = [None] * (max_id + 1)
@@ -743,23 +730,15 @@ def make_polo_data_yaml(
 
     *portable* leaves the ``path`` key out; see :func:`make_data_yaml`.
 
-    Parameters
-    ----------
-    dataset_root : path
-        Root directory of the POLO dataset.
-    class_names : dict or list
-        If dict: mapping from class name -> contiguous integer ID.
-        If list: names in order (index = class ID).
-    radii : dict
-        Mapping from class_id (int) -> radius (float) in pixels.
-    yaml_name : str
-        Output filename.
-    has_test : bool, optional
-        Whether a test split exists.  Auto-detected if None.
+    Args:
+        dataset_root: Root directory of the POLO dataset.
+        class_names: If dict: mapping from class name -> contiguous integer ID.
+            If list: names in order (index = class ID).
+        radii: Mapping from class_id (int) -> radius (float) in pixels.
+        yaml_name: Output filename.
+        has_test: Whether a test split exists.  Auto-detected if None.
 
-    Returns
-    -------
-    str
+    Returns:
         Path to the written YAML file.
     """
     # Build ordered name list
@@ -814,20 +793,14 @@ def _keypoint_to_yolo_label(
 ) -> str | None:
     """Convert one animal's keypoints to a YOLO pose label line.
 
-    Parameters
-    ----------
-    pose_x, pose_y : ndarray, shape (K,)
-        Keypoint x, y coordinates in pixels for one animal.
-    img_w, img_h : int
-        Image dimensions.
-    class_id : int
-        Class index (default 0).
-    bbox_padding : float
-        Fractional padding around the keypoint bounding box.
+    Args:
+        pose_x, pose_y: Keypoint x, y coordinates in pixels for one animal, each of
+            shape (K,).
+        img_w, img_h: Image dimensions.
+        class_id: Class index (default 0).
+        bbox_padding: Fractional padding around the keypoint bounding box.
 
-    Returns
-    -------
-    str or None
+    Returns:
         YOLO pose label line, or None if the keypoints are invalid.
     """
     if np.allclose(pose_x, 0) and np.allclose(pose_y, 0):
@@ -874,41 +847,28 @@ def tracks_to_yolo_pose(
     matches them to extracted frames, and writes YOLO pose label files
     with train/valid/test splits.
 
-    Parameters
-    ----------
-    ds : Dataset
-        Loaded mosaic Dataset with indexed media, extracted frames, and
-        converted tracks.
-    extraction_method : str
-        Frame extraction method name: ``"uniform"``, ``"kmeans"`` or ``"list"``.
-    n_keypoints : int
-        Number of keypoints per animal (e.g. 7 for CalMS21 MARS).
-    output_dir : path
-        Root directory for the output YOLO dataset.  Will contain
-        ``train/``, ``valid/``, ``test/`` subdirectories.
-    class_id : int
-        YOLO class index for all detections (default 0).
-    bbox_padding : float
-        Fractional padding around keypoint bounding box (default 0.15).
-    split : (float, float, float)
-        Train / valid / test fractions (must sum to ~1.0).
-    seed : int
-        Random seed for split assignment.
-    video_stem_to_sequence : dict, optional
-        Explicit mapping from video filename stem to track sequence name.
-        If None, auto-built from the tracks rows of *ds* and its links using
-        ``Path(sequence).name`` as the video stem.
+    Args:
+        ds: Loaded mosaic Dataset with indexed media, extracted frames, and
+            converted tracks.
+        extraction_method: Frame extraction method name: ``"uniform"``, ``"kmeans"`` or
+            ``"list"``.
+        n_keypoints: Number of keypoints per animal (e.g. 7 for CalMS21 MARS).
+        output_dir: Root directory for the output YOLO dataset.  Will contain
+            ``train/``, ``valid/``, ``test/`` subdirectories.
+        class_id: YOLO class index for all detections (default 0).
+        bbox_padding: Fractional padding around keypoint bounding box (default 0.15).
+        split: Train / valid / test fractions (must sum to ~1.0).
+        seed: Random seed for split assignment.
+        video_stem_to_sequence: Explicit mapping from video filename stem to track
+            sequence name. If None, auto-built from the tracks rows of *ds* and its
+            links using ``Path(sequence).name`` as the video stem.
 
-    Returns
-    -------
-    Path
+    Returns:
         Path to the merged output directory containing the final
         train/valid/test dataset.
 
-    Raises
-    ------
-    ValueError
-        If a matched table's schema is not in image pixels.
+    Raises:
+        ValueError: If a matched table's schema is not in image pixels.
     """
     output_dir = Path(output_dir)
 

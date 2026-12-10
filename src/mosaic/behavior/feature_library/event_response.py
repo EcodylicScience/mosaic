@@ -155,39 +155,38 @@ class EventResponse:
     Field documentation is on
     :class:`~mosaic.behavior.feature_library.event_response.EventResponse.Params`.
 
-    Notes
-    -----
-    A window with no value gives NaN for its statistics. The latency is the time
-    from the onset to the first value at or above the recovery level after the
-    response window's minimum, the trough. It is 0 when the minimum is at or
-    above the level, and NaN with ``recovered`` false when nothing after the
-    trough reaches it. It is NaN with ``recovered`` null, not false, when there is
-    nothing to measure: the baseline is NaN, or the response window holds no
-    value. A column of nulls does not say the value failed to recover.
+    Notes:
+        A window with no value gives NaN for its statistics. The latency is the time
+        from the onset to the first value at or above the recovery level after the
+        response window's minimum, the trough. It is 0 when the minimum is at or
+        above the level, and NaN with ``recovered`` false when nothing after the
+        trough reaches it. It is NaN with ``recovered`` null, not false, when there is
+        nothing to measure: the baseline is NaN, or the response window holds no
+        value. A column of nulls does not say the value failed to recover.
 
-    ``recovery_time_s`` is the latency when the value recovered. When it did
-    not, it is ``response_s`` if a row with a value lies at or after
-    ``onset_time + response_s``, and otherwise the time of the individual's
-    last row with a value, less the onset. A row without a value observes
-    nothing, so it does not extend the time. ``recovered`` is the event flag
-    and ``recovery_time_s`` the time of a survival analysis, and the mean of
-    the time is the latency capped at the time observed.
+        ``recovery_time_s`` is the latency when the value recovered. When it did
+        not, it is ``response_s`` if a row with a value lies at or after
+        ``onset_time + response_s``, and otherwise the time of the individual's
+        last row with a value, less the onset. A row without a value observes
+        nothing, so it does not extend the time. ``recovered`` is the event flag
+        and ``recovery_time_s`` the time of a survival analysis, and the mean of
+        the time is the latency capped at the time observed.
 
-    An individual with no row inside an explicit onset's windows still has a row
-    for it, with counts of 0. Under ``onset_column`` and ``labels``, ``event``
-    counts an individual's own onsets, so the same stimulus can be event 1 of one
-    individual and event 0 of another. ``onset_time`` is the key that joins one
-    stimulus across individuals. Two events closer than ``response_s`` share rows
-    of their windows.
+        An individual with no row inside an explicit onset's windows still has a row
+        for it, with counts of 0. Under ``onset_column`` and ``labels``, ``event``
+        counts an individual's own onsets, so the same stimulus can be event 1 of one
+        individual and event 0 of another. ``onset_time`` is the key that joins one
+        stimulus across individuals. Two events closer than ``response_s`` share rows
+        of their windows.
 
-    A single low sample sets the trough, so a noisy value gives a latency
-    measured from the wrong sample. Filter it upstream: ``speed-angvel`` writes
-    ``speed_smooth`` when ``smooth_window`` is set (name it as ``value_column``),
-    and ``trajectory-smooth`` smooths the positions before ``speed-angvel``.
+        A single low sample sets the trough, so a noisy value gives a latency
+        measured from the wrong sample. Filter it upstream: ``speed-angvel`` writes
+        ``speed_smooth`` when ``smooth_window`` is set (name it as ``value_column``),
+        and ``trajectory-smooth`` smooths the positions before ``speed-angvel``.
 
-    The value is the column of an upstream input, so join the table that carries
-    ``onset_column`` as a second input, such as the tracks beside a
-    ``speed-angvel`` result.
+        The value is the column of an upstream input, so join the table that carries
+        ``onset_column`` as a second input, such as the tracks beside a
+        ``speed-angvel`` result.
     """
 
     category = "summary"

@@ -547,13 +547,10 @@ class _ImgStoreMultiReader:
     For single-store sequences, accepts a single Path and works as a
     thin wrapper with minimal overhead.
 
-    Parameters
-    ----------
-    video_paths : list[Path] | Path | str
-        One or more imgstore directory paths, in playback order.
-    windows : sequence of StoreWindow or None, or None
-        The chunks of each store that its segment reads, parallel to
-        *video_paths*. ``None`` reads every store whole.
+    Args:
+        video_paths: One or more imgstore directory paths, in playback order.
+        windows: The chunks of each store that its segment reads, parallel to
+            *video_paths*. ``None`` reads every store whole.
     """
 
     def __init__(

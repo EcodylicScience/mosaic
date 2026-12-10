@@ -43,22 +43,16 @@ def visualize_keypoints(
 ) -> np.ndarray:
     """Draw keypoints and skeleton on a frame.
 
-    Parameters
-    ----------
-    frame : ndarray, shape (H, W, 3)
-        BGR image.
-    keypoints : ndarray, shape (N, 2) or (N, 3)
-        Keypoint coordinates in pixels.  If shape (N, 3), third column is confidence.
-    skeleton : list of (i, j), optional
-        Pairs of keypoint indices to connect with lines.
-    confidence : ndarray, shape (N,), optional
-        Per-keypoint confidence (overrides 3rd column of keypoints if present).
-    conf_threshold : float
-        Only draw keypoints with confidence above this.
+    Args:
+        frame: BGR image, shape (H, W, 3).
+        keypoints: Keypoint coordinates in pixels, shape (N, 2) or (N, 3).  If shape (N,
+            3), third column is confidence.
+        skeleton: Pairs of keypoint indices to connect with lines.
+        confidence: Per-keypoint confidence, shape (N,) (overrides 3rd column of
+            keypoints if present).
+        conf_threshold: Only draw keypoints with confidence above this.
 
-    Returns
-    -------
-    ndarray
+    Returns:
         Annotated frame (copy).
     """
     out = frame.copy()
@@ -115,25 +109,16 @@ def visualize_detections(
 ) -> np.ndarray:
     """Draw point detections on a frame.
 
-    Parameters
-    ----------
-    frame : ndarray, shape (H, W, 3)
-        BGR image.
-    detections : list of dict
-        Each dict has keys ``x``, ``y``, ``confidence``, and optionally
-        ``class_id`` and ``class_name``.
-    conf_threshold : float
-        Only draw detections with confidence above this.
-    point_radius : int
-        Radius of detection circles.
-    class_colors : dict, optional
-        ``{class_id: (B, G, R)}``.  Falls back to a built-in palette.
-    show_labels : bool
-        If True, draw class name or id next to each detection.
+    Args:
+        frame: BGR image, shape (H, W, 3).
+        detections: Each dict has keys ``x``, ``y``, ``confidence``, and optionally
+            ``class_id`` and ``class_name``.
+        conf_threshold: Only draw detections with confidence above this.
+        point_radius: Radius of detection circles.
+        class_colors: ``{class_id: (B, G, R)}``.  Falls back to a built-in palette.
+        show_labels: If True, draw class name or id next to each detection.
 
-    Returns
-    -------
-    ndarray
+    Returns:
         Annotated frame (copy).
     """
     colors = class_colors or _DEFAULT_CLASS_COLORS
@@ -263,60 +248,37 @@ def visualize_inference(
     - **point**: POLO point-detection results with ``.locations`` — draws detection dots
     - **localizer**: ``list[list[dict]]`` from localizer — draws detection dots
 
-    Parameters
-    ----------
-    video_path : path
-        Source video file.
-    results : list
-        Inference results — Ultralytics Results objects or
-        ``list[list[dict]]`` for localizer.
-    result_type : str, optional
-        ``"pose"``, ``"point"``, or ``"localizer"``.  Auto-detected if None.
-    output_path : path, optional
-        Save annotated video to this path (MP4).  Uses ffmpeg for fast
-        H.264 encoding when available, falls back to OpenCV VideoWriter.
-    show_window : bool
-        Display video in an OpenCV window with interactive controls. Needs an
-        OpenCV built with a GUI backend (conda-forge ``py-opencv``, not the
-        headless wheel); without one the call raises ``WindowSupportError``
-        before it reads anything. A call with ``show_window=False`` and no
-        ``output_path`` has nothing to do and raises ``ValueError`` before it
-        reads anything.
-    window_name : str
-        Name for the display window.
-    start_frame : int
-        Frame index of the first result (must match the inference run).
-    frame_step : int
-        Frame stepping used during inference (must match).
-    skeleton : list of (i, j), optional
-        Keypoint index pairs for skeleton lines (pose only).
-    conf_threshold : float
-        Minimum confidence for drawing keypoints/detections.
-    point_radius : int
-        Keypoint circle radius (pose).
-    point_color : tuple
-        BGR color for keypoints (pose).
-    line_color : tuple
-        BGR color for skeleton lines (pose).
-    line_thickness : int
-        Skeleton line width (pose).
-    class_colors : dict, optional
-        ``{class_id: (B, G, R)}`` for detection dots (point/localizer).
-    show_labels : bool
-        Draw class labels next to detections (point/localizer).
-    det_point_radius : int
-        Detection dot radius (point/localizer).
-    crf : int
-        H.264 quality (0–51, lower = better).  Only used with ffmpeg writer.
-    verbose : bool
-        Show tqdm progress bar.
-    window : StoreWindow, optional
-        The chunks of a store that the results were read from, for a division
-        of a store. Frame 0 is the window's first frame.
+    Args:
+        video_path: Source video file.
+        results: Inference results — Ultralytics Results objects or
+            ``list[list[dict]]`` for localizer.
+        result_type: ``"pose"``, ``"point"``, or ``"localizer"``.  Auto-detected if
+            None.
+        output_path: Save annotated video to this path (MP4).  Uses ffmpeg for fast
+            H.264 encoding when available, falls back to OpenCV VideoWriter.
+        show_window: Display video in an OpenCV window with interactive controls. Needs
+            an OpenCV built with a GUI backend (conda-forge ``py-opencv``, not the
+            headless wheel); without one the call raises ``WindowSupportError`` before
+            it reads anything. A call with ``show_window=False`` and no ``output_path``
+            has nothing to do and raises ``ValueError`` before it reads anything.
+        window_name: Name for the display window.
+        start_frame: Frame index of the first result (must match the inference run).
+        frame_step: Frame stepping used during inference (must match).
+        skeleton: Keypoint index pairs for skeleton lines (pose only).
+        conf_threshold: Minimum confidence for drawing keypoints/detections.
+        point_radius: Keypoint circle radius (pose).
+        point_color: BGR color for keypoints (pose).
+        line_color: BGR color for skeleton lines (pose).
+        line_thickness: Skeleton line width (pose).
+        class_colors: ``{class_id: (B, G, R)}`` for detection dots (point/localizer).
+        show_labels: Draw class labels next to detections (point/localizer).
+        det_point_radius: Detection dot radius (point/localizer).
+        crf: H.264 quality (0–51, lower = better).  Only used with ffmpeg writer.
+        verbose: Show tqdm progress bar.
+        window: The chunks of a store that the results were read from, for a division
+            of a store. Frame 0 is the window's first frame.
 
-    Returns
-    -------
-    Path or None
+    Returns:
         Path to saved video file, or None if ``output_path`` was not set.
 
     Keyboard Controls (when show_window=True)

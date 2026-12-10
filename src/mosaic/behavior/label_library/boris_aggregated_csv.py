@@ -18,10 +18,9 @@ Key features:
 - Reads the partner of a pair behavior from the Modifiers column
 - Reads no behavioral category
 
-References
-----------
-BORIS User Guide: http://www.boris.unito.it/user_guide/export_events/
-GitHub: https://github.com/olivierfriard/BORIS
+References:
+    BORIS User Guide: http://www.boris.unito.it/user_guide/export_events/
+    GitHub: https://github.com/olivierfriard/BORIS
 """
 
 from __future__ import annotations

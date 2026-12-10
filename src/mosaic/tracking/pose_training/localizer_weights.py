@@ -26,9 +26,7 @@ def _extract_keras_weights(h5_path: Path) -> list[np.ndarray]:
 
     Handles both ``model.save_weights()`` and ``model.save()`` formats.
 
-    Returns
-    -------
-    list of ndarray
+    Returns:
         Flat list of weight arrays in model layer order: conv kernels,
         biases, BN gamma/beta/mean/var, etc.
     """
@@ -199,21 +197,14 @@ def convert_keras_weights(
 ) -> Path:
     """Convert Keras H5 weights to a PyTorch state_dict ``.pt`` file.
 
-    Parameters
-    ----------
-    keras_h5_path : path
-        Path to Keras ``.h5`` weight file.
-    output_pt_path : path, optional
-        Where to save the ``.pt`` file.  Defaults to the same directory
-        with a ``.pt`` extension.
-    num_classes : int
-        Number of output classes in the model.
-    initial_channels : int
-        Base channel width.
+    Args:
+        keras_h5_path: Path to Keras ``.h5`` weight file.
+        output_pt_path: Where to save the ``.pt`` file.  Defaults to the same directory
+            with a ``.pt`` extension.
+        num_classes: Number of output classes in the model.
+        initial_channels: Base channel width.
 
-    Returns
-    -------
-    Path
+    Returns:
         Path to the saved ``.pt`` file.
     """
     import torch
@@ -245,18 +236,13 @@ def load_localizer_weights(
     Auto-detects format: ``.h5`` (Keras — auto-converted) or ``.pt``
     (PyTorch state_dict).
 
-    Parameters
-    ----------
-    model : LocalizerEncoder
-        Model instance to load weights into.
-    weights_path : path
-        Path to ``.h5`` or ``.pt`` weight file.
-    strict : bool
-        If True, requires exact match between state dict keys and model.
+    Args:
+        model: Model instance to load weights into.
+        weights_path: Path to ``.h5`` or ``.pt`` weight file.
+        strict: If True, requires exact match between state dict keys and model.
 
-    Returns
-    -------
-    The model with loaded weights.
+    Returns:
+        The model with loaded weights.
     """
     import torch
 

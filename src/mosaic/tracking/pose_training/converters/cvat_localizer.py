@@ -64,44 +64,30 @@ def convert_cvat_localizer(
                 patches.npy
                 labels.npy
 
-    Parameters
-    ----------
-    cvat_xml_path : path
-        Path to CVAT for Images 1.1 XML export file.
-    images_dir : path
-        Directory containing the source images.  Filenames must match
-        the ``name`` attribute in the XML ``<image>`` elements.
-    output_dir : path
-        Root directory for the output patch dataset.
-    class_attribute : str or None
-        Name of the ``<attribute>`` element on each ``<points>`` that
-        holds the class name (e.g. ``"class"``).  ``None`` = single-class.
-    class_names : sequence of str, optional
-        Explicit ordered list of class names (index = class ID).
-        ``None`` = auto-detect from the XML in insertion order.
-    thresholds : dict, optional
-        Per-class detection thresholds (by name).  Stored in the manifest
-        for later use in inference.
-    patch_size : int
-        Size of extracted patches (square, in pixels).
-    neg_ratio : float
-        Number of negative patches per positive patch.
-    min_negative_dist : float
-        Minimum pixel distance from any annotation for negative samples.
-    split : (train, valid, test) floats
-        Fraction of *images* per split.  Must sum to ~1.0.
-    seed : int
-        Random seed for reproducible splits and sampling.
-    split_by : ``"image"`` or ``"group"``
-        When ``"group"``, all images sharing the same group key (e.g.
-        frames from the same video) are kept together in one split.
-    group_key : callable, optional
-        Function ``filename -> group_name``.  Only used when
-        ``split_by="group"``.  Defaults to splitting on ``__frame``.
+    Args:
+        cvat_xml_path: Path to CVAT for Images 1.1 XML export file.
+        images_dir: Directory containing the source images.  Filenames must match
+            the ``name`` attribute in the XML ``<image>`` elements.
+        output_dir: Root directory for the output patch dataset.
+        class_attribute: Name of the ``<attribute>`` element on each ``<points>`` that
+            holds the class name (e.g. ``"class"``).  ``None`` = single-class.
+        class_names: Explicit ordered list of class names (index = class ID).
+            ``None`` = auto-detect from the XML in insertion order.
+        thresholds: Per-class detection thresholds (by name).  Stored in the manifest
+            for later use in inference.
+        patch_size: Size of extracted patches (square, in pixels).
+        neg_ratio: Number of negative patches per positive patch.
+        min_negative_dist: Minimum pixel distance from any annotation for negative
+            samples.
+        split: Fractions of *images* in (train, valid, test).  Must sum to ~1.0.
+        seed: Random seed for reproducible splits and sampling.
+        split_by: ``"image"`` or ``"group"``. When ``"group"``, all images sharing the
+            same group key (e.g. frames from the same video) are kept together in one
+            split.
+        group_key: Function ``filename -> group_name``.  Only used when
+            ``split_by="group"``.  Defaults to splitting on ``__frame``.
 
-    Returns
-    -------
-    LocalizerSchema
+    Returns:
         Schema with class names and optional thresholds.
     """
     cvat_xml_path = Path(cvat_xml_path)

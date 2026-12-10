@@ -216,23 +216,18 @@ def prepare_overlay(
     """
     Precompute lightweight per-frame overlay structures (pose keypoints, bounding boxes, labels).
 
-    Parameters
-    ----------
-    tracks_df : DataFrame
-        Output of load_tracks_and_labels()[0].
-    labels : dict
-        Output of load_tracks_and_labels()[1].
-    gt_df : DataFrame, optional
-        Output of load_ground_truth_labels (used as global per-frame labels).
-    kinds : Iterable[str]
-        Overlay primitives to compute ("pose", "bbox").
+    Args:
+        tracks_df: Output of load_tracks_and_labels()[0].
+        labels: Output of load_tracks_and_labels()[1].
+        gt_df: Output of load_ground_truth_labels (used as global per-frame labels).
+        kinds: Overlay primitives to compute ("pose", "bbox").
 
-    Returns
-    -------
-    dict with keys:
-        frames: sorted list of frame numbers
-        per_frame: {frame -> {"ids": {id -> info}, "global_labels": {...}}}
-        id_colors: {id -> (B,G,R)}
+    Returns:
+        A dict with keys:
+
+        - ``frames``: sorted list of frame numbers
+        - ``per_frame``: {frame -> {"ids": {id -> info}, "global_labels": {...}}}
+        - ``id_colors``: {id -> (B,G,R)}
     """
     if tracks_df.empty:
         raise ValueError("tracks_df is empty; cannot build overlay.")

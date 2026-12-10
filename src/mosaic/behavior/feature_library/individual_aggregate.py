@@ -91,24 +91,23 @@ class IndividualAggregate:
     Field documentation is on
     :class:`~mosaic.behavior.feature_library.individual_aggregate.IndividualAggregate.Params`.
 
-    Notes
-    -----
-    An entry whose ``filter_expr`` keeps no row still writes a row for each
-    individual, with 0 for ``sum``, ``count`` and ``duration`` and NaN for every
-    other aggregation, so that every entry of a run has the same columns.
-    ``share`` is NaN in each column of ``categories``, and writes none when that
-    is unset. With ``bin_s`` the individual has that row for each bin that a row
-    of it starts in before the filter.
+    Notes:
+        An entry whose ``filter_expr`` keeps no row still writes a row for each
+        individual, with 0 for ``sum``, ``count`` and ``duration`` and NaN for every
+        other aggregation, so that every entry of a run has the same columns.
+        ``share`` is NaN in each column of ``categories``, and writes none when that
+        is unset. With ``bin_s`` the individual has that row for each bin that a row
+        of it starts in before the filter.
 
-    Pair input is reduced over every perspective row grouped by ``id1``. Each
-    ordered pair row is one focal's view of the pair, so a directional column
-    such as ``A_speed`` belongs to its focal, and ``perspective == 0`` would
-    drop every row whose focal is the higher id. Every aggregation reads all of
-    a focal's rows; the params have no ``pairs`` field.
+        Pair input is reduced over every perspective row grouped by ``id1``. Each
+        ordered pair row is one focal's view of the pair, so a directional column
+        such as ``A_speed`` belongs to its focal, and ``perspective == 0`` would
+        drop every row whose focal is the higher id. Every aggregation reads all of
+        a focal's rows; the params have no ``pairs`` field.
 
-    This feature does not filter ``bad_frame`` automatically. Either consume
-    upstream output that has already filtered them, or pass
-    ``filter_expr="~bad_frame"`` (when the column is present).
+        This feature does not filter ``bad_frame`` automatically. Either consume
+        upstream output that has already filtered them, or pass
+        ``filter_expr="~bad_frame"`` (when the column is present).
     """
 
     category = "summary"
