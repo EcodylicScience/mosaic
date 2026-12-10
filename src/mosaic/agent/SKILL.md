@@ -202,7 +202,8 @@ A dataset is a directory with `dataset.yaml` and named roots
   runs are kept. When an entry holds two tracks variants, pass `--tracks-run-id` (the
   variant the keeper's pipeline was submitted with) on both runs, otherwise the keeper
   keeps every run of its storages there (`keeper_unresolved`) and nothing is retired.
-  `--tag` pins each keeper to the tag revision it resolved.
+  `--tag` is resolved again by `--apply`, so a tag edited after the dry run changes the
+  entries it judges: repeat the dry run before you apply.
 - Give a recipe a `name` and keep it across the recipe's versions. A cleanup can then
   remove the runs of its earlier versions, and it keeps every run that a request of
   another recipe recorded, unless you retire that recipe. An unnamed recipe is a version

@@ -158,8 +158,10 @@ mosaic pipeline retire -m dataset.yaml --retire <digest of the old recipe> \
 When an entry holds two tracks variants, give `--tracks-run-id` the variant the
 keeper's pipeline was submitted with, and again with `--apply`. Without it the keeper
 cannot choose a variant and keeps every run of its storages in that entry, so nothing
-there is retired (each run shows as `keeper_unresolved`). `--tag` pins each keeper to
-the tag revision it resolved, so the preview and `--apply` judge the same entries.
+there is retired (each run shows as `keeper_unresolved`). `--tag` lowers to the
+latest tag revision each time the verb runs, `--apply` included, and each keeper is
+planned at the revision that run resolved. A tag edited after the preview changes which
+entries `--apply` judges, so run the preview again before you apply.
 
 `--apply` judges every run again and removes the ones still removable, so a run that
 stopped being removable since the preview stays. `--json` prints the plan, or with
