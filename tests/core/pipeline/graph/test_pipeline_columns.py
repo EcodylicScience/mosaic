@@ -28,6 +28,7 @@ from mosaic.behavior.feature_library.derive_columns import DeriveColumns
 from mosaic.behavior.feature_library.frame_aggregate import FrameAggregate
 from mosaic.behavior.feature_library.individual_aggregate import IndividualAggregate
 from mosaic.behavior.feature_library.roi_occupancy import RoiOccupancy
+from mosaic.behavior.feature_library.speed_angvel import SpeedAngvel
 from mosaic.behavior.feature_library.neighbor_delta_response import (
     NeighborDeltaResponse,
 )
@@ -967,6 +968,28 @@ def test_a_subgroup_list_naming_a_column_the_input_lacks_is_refused(
     assert validation_report({"steps": [_SPEED, step]}).problems == (
         Problem("agg", "inputs", expected),
     )
+
+
+def test_a_segment_column_is_named_in_the_wire_only_while_set() -> None:
+    """``speed-angvel`` needs the column ``segment_col`` names, and none when unset."""
+    named = SpeedAngvel.Params(segment_col="cam_id").model_dump(mode="json")
+    unset = SpeedAngvel.Params().model_dump(mode="json")
+
+    needs = [
+        need
+        for need in requires_wire(SpeedAngvel.requires, named)
+        if need.params == ("segment_col",)
+    ]
+    unset_wire = requires_wire(SpeedAngvel.requires, unset)
+
+    assert [need.columns for need in needs] == [("cam_id",)]
+    assert [need.columns for need in unset_wire] == [
+        ("id",),
+        ("X",),
+        ("Y",),
+        ("time",),
+    ]
+    assert not [need for need in unset_wire if need.params == ("segment_col",)]
 
 
 @pytest.mark.parametrize(

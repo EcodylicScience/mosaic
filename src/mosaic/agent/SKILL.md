@@ -497,11 +497,12 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
 - A table that dropped frames is read by its `time` column. A feature that differences
   positions divides by the seconds between rows and takes no `fps`: `speed-angvel`,
   `collective-motion-metrics`, `trajectory-smooth`, `social-motion-summary` and the pair
-  and response features. A method that reads rows as evenly spaced (the Savitzky-Golay
-  features, the wavelets, `temporal-stack`, `hidra`, `approach-avoidance`'s
-  `smooth_window_sec`) measures one rate from `time` and warns, naming the largest gap
-  and `resample-tracks`. The warning is a `time_irregular` event of the run-log, so
-  `mosaic status` and the status tools of a run or request report
+  and response features. `speed-angvel`'s `max_step_s` gives a step over that many
+  seconds no speed and starts a new series. A method that reads rows as evenly spaced
+  (the Savitzky-Golay features, the wavelets, `temporal-stack`, `hidra`,
+  `approach-avoidance`'s `smooth_window_sec`) measures one rate from `time` and warns,
+  naming the largest gap and `resample-tracks`. The warning is a `time_irregular` event
+  of the run-log, so `mosaic status` and the status tools of a run or request report
   `entries_time_irregular` and list the first 20 in `time_irregular`: the entry, the
   feature, the largest step and the frames it lies between. The run still `finished`.
   `temporal-stack` takes an explicit `fps` to skip the measure. Run `resample-tracks`
@@ -622,7 +623,9 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   tracks that carry tracklets, by `tracks_run_id` or a `tracks` reference to a tracker
   that produces them, or use a step that reads each row alone, such as `heading`. A
   blank answer is not refused. When converting SLEAP tracks that follow an animal, set
-  `tracks_named`.
+  `tracks_named`. `speed-angvel`'s `segment_col` (for example `cam_id`) stops a step
+  crossing a camera switch, so a track interleaved across cameras gets no speed between
+  them.
 - `derive-columns` appends columns computed from the arithmetic of other columns, so a
   unit change or a threshold needs no code. `columns` is a list of `{name, expr}`
   entries run in order, and an entry may read an earlier one: `[{"name": "speed_m",

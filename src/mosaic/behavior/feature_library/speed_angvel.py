@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Annotated, ClassVar, final
+from typing import Annotated, ClassVar, final, override
 
 import numpy as np
 import pandas as pd
@@ -14,6 +14,7 @@ from mosaic.core.pipeline.column_contract import (
     META_KEPT,
     Column,
     Conditional,
+    ParamColumn,
     Provides,
     Requirement,
 )
@@ -39,9 +40,25 @@ _STEP_SIZE_DESCRIPTION = (
 _SMOOTH_WINDOW_DESCRIPTION = (
     "The window Savitzky-Golay smoothing (polyorder 1) averages speed "
     "over to produce speed_smooth. Unset, speed_smooth is not emitted. "
-    "Smoothing raises when the window is 0 or 1. An individual with fewer "
-    "rows than the window is smoothed with the largest odd window that "
-    "fits, and one with fewer than 3 rows keeps its unsmoothed speed."
+    "Smoothing raises when the window is 0 or 1. A series (an individual's "
+    "rows, cut by segment_col and max_step_s) with fewer rows than the "
+    "window is smoothed with the largest odd window that fits, and one with "
+    "fewer than 3 rows keeps its unsmoothed speed."
+)
+
+_SEGMENT_COL_DESCRIPTION = (
+    "The column that cuts each individual's rows into series. A new series "
+    "starts at every row whose value in this column differs from the "
+    "individual's previous row, so a value that comes back after another "
+    "starts a third series. A step, a multi-row step and the smoothing never "
+    "reach across the start of a series, and a missing value equals another "
+    "missing value. Unset, a column does not cut the rows."
+)
+
+_MAX_STEP_DESCRIPTION = (
+    "The longest step between consecutive rows that gets a value. A longer "
+    "step gets no value, and its later row starts a new series. Unset, a "
+    "step has no longest."
 )
 
 _MIN_SMOOTH_WINDOW = 3
@@ -64,27 +81,69 @@ def _angular_diff(arr: np.ndarray, step: int) -> np.ndarray:
     return raw
 
 
+def _within_series(values: np.ndarray, series: np.ndarray, step: int) -> np.ndarray:
+    """*values* with NaN where the step reaches back into another series.
+
+    Args:
+        values: A step's result for each row, NaN where the row has none.
+        series: The series number of each row, from :func:`_series_numbers`.
+        step: How many rows back the step reaches.
+
+    Returns:
+        A copy of *values* in which a row is NaN unless the row *step* before it
+        is in its series.
+    """
+    out = values.copy()
+    if series.size > step:
+        out[step:][series[step:] != series[:-step]] = np.nan
+    return out
+
+
 def _compute_speed(
     x: np.ndarray,
     y: np.ndarray,
     step: int,
     time_arr: np.ndarray,
+    series: np.ndarray,
 ) -> np.ndarray:
     """Translational speed: displacement over the seconds the rows span."""
     dx = _diff_with_step(x, step)
     dy = _diff_with_step(y, step)
     dist = np.sqrt(dx**2 + dy**2)
-    return dist / step_seconds(time_arr, lag=step)
+    return _within_series(dist / step_seconds(time_arr, lag=step), series, step)
 
 
 def _compute_angvel(
     angle: np.ndarray,
     step: int,
     time_arr: np.ndarray,
+    series: np.ndarray,
 ) -> np.ndarray:
     """Angular velocity: wrapped angle difference over the seconds the rows span."""
     dtheta = _angular_diff(angle, step)
-    return dtheta / step_seconds(time_arr, lag=step)
+    return _within_series(dtheta / step_seconds(time_arr, lag=step), series, step)
+
+
+def _series_starts(
+    time_arr: np.ndarray,
+    segments: pd.Series | None,
+    max_step_s: float | None,
+) -> np.ndarray:
+    """Whether each row starts a series.
+
+    The first row does. So does a row whose segment differs from the previous
+    row's, with a missing value equal to a missing value, and a row more than
+    *max_step_s* seconds after the previous row.
+    """
+    starts = np.zeros(time_arr.shape[0], dtype=bool)
+    starts[:1] = True
+    if segments is not None:
+        codes = pd.factorize(segments, use_na_sentinel=False)[0]
+        starts[1:] |= codes[1:] != codes[:-1]
+    if max_step_s is not None:
+        with np.errstate(invalid="ignore"):
+            starts[1:] |= np.diff(time_arr) > max_step_s
+    return starts
 
 
 @final
@@ -94,7 +153,10 @@ class SpeedAngvel:
     Per-sequence feature computing translational speed and angular velocity.
 
     Outputs (per frame):
-      - speed: displacement magnitude between consecutive frames divided by dt
+      - speed: displacement magnitude between consecutive frames divided by dt,
+        on the later of the two rows (a step's value lands on the row it ends
+        at, so an individual's first row, and the first row of every series,
+        has none)
       - vx / vy: the signed components of that same displacement over dt
       - angvel: wrapped heading difference (rad) divided by dt
       - speed_step / angvel_step: same, but using a configurable step_size
@@ -109,6 +171,19 @@ class SpeedAngvel:
       long a step lasted only on a table that dropped no frame, and the
       ``time`` column says it on every table. A row whose step is not positive
       has NaN speed and angular velocity.
+
+    Series:
+      An individual's rows are one series unless ``segment_col`` or
+      ``max_step_s`` cuts them. A series starts at a row whose ``segment_col``
+      value differs from the individual's previous row, and at a row more than
+      ``max_step_s`` seconds after it. Speed, ``vx``, ``vy``, angular velocity,
+      the ``step_size`` variants and ``speed_smooth`` are computed within one
+      series: its first row has NaN like an individual's first row, a step of
+      several rows never reaches back into an earlier series, and smoothing
+      never reads across a series' start. Rows are cut where the value changes,
+      not grouped by value: tracks of one id that alternate between two cameras
+      get no step at all, because stepping from one camera's row to the next
+      would difference two animals as one.
 
     Field documentation is on
     :class:`~mosaic.behavior.feature_library.speed_angvel.SpeedAngvel.Params`.
@@ -126,14 +201,16 @@ class SpeedAngvel:
     emits: EmitsLevel = "individual"
     follows_ids: bool = True
     # Its input is read for the columns below alone: ``apply`` reads the id,
-    # position, time and order columns, ``ANGLE`` where present, and the
-    # identity columns it keeps (``declares_every_read`` in ``loading.py``).
+    # position, time and order columns, ``segment_col`` when set, ``ANGLE``
+    # where present, and the identity columns it keeps (``declares_every_read``
+    # in ``loading.py``).
     declares_every_read: ClassVar[bool] = True
     requires: ClassVar[tuple[Requirement, ...]] = (
         Column(C.id_col),
         Column(C.x_col),
         Column(C.y_col),
         Column(C.time_col),
+        ParamColumn("segment_col"),
     )
     provides: ClassVar[Provides] = Provides(
         adds=(Column("speed"), Column("vx"), Column("vy")),
@@ -160,6 +237,22 @@ class SpeedAngvel:
         smooth_window: Annotated[
             int | None, Declared(_SMOOTH_WINDOW_DESCRIPTION, unit="frames")
         ] = None
+        segment_col: Annotated[
+            str | None, Field(min_length=1), Declared(_SEGMENT_COL_DESCRIPTION)
+        ] = None
+        max_step_s: Annotated[
+            float | None, Field(gt=0.0), Declared(_MAX_STEP_DESCRIPTION, unit="s")
+        ] = None
+
+        @override
+        def identity_dump(self) -> dict[str, object]:
+            """The hashed params, with the series fields left out while unset.
+
+            A run that sets neither keeps the identity it had before they existed.
+            """
+            return self.drop_at_default(
+                super().identity_dump(), ("segment_col", "max_step_s")
+            )
 
     def __init__(
         self,
@@ -180,7 +273,8 @@ class SpeedAngvel:
         ``smooth_window // 2`` frames of speed on each side, and each speed reads
         one frame further back. Near a sequence's ends the filter fits its first
         or last window instead, which reaches further and is not counted. Rows
-        are taken to be consecutive frames.
+        are taken to be consecutive frames. A series start only removes values,
+        so ``segment_col`` and ``max_step_s`` do not lengthen the reach.
         """
         reach = params.step_size or 1
         if params.smooth_window is not None:
@@ -207,7 +301,10 @@ class SpeedAngvel:
         if df.empty:
             return pd.DataFrame()
 
-        ensure_columns(df, [C.time_col])
+        required = [C.time_col]
+        if self.params.segment_col is not None:
+            required.append(self.params.segment_col)
+        ensure_columns(df, required)
         order_col = resolve_order_col(df)
         # Sorting by id first yields the individuals in id order.
         out_parts = [
@@ -236,6 +333,14 @@ class SpeedAngvel:
         smoothed[bad] = np.nan
         return smoothed
 
+    @classmethod
+    def _smooth_each_series(
+        cls, speed: np.ndarray, starts: np.ndarray, window: int
+    ) -> np.ndarray:
+        """Smooth *speed* within each series, so no window reads across a start."""
+        pieces = np.split(speed, np.flatnonzero(starts)[1:])
+        return np.concatenate([cls._smooth_speed(piece, window) for piece in pieces])
+
     def _compute_one_id(self, sub: pd.DataFrame, order_col: str) -> pd.DataFrame:
         """Measure one individual's rows, sorted by *order_col*."""
         x = sub[C.x_col].to_numpy(dtype=float)
@@ -247,6 +352,14 @@ class SpeedAngvel:
         )
         time_arr = sub[C.time_col].to_numpy(dtype=float)
 
+        segment_col = self.params.segment_col
+        starts = _series_starts(
+            time_arr,
+            None if segment_col is None else sub[segment_col].reset_index(drop=True),
+            self.params.max_step_s,
+        )
+        series = np.cumsum(starts)
+
         # Velocity components alongside the magnitude. They are the same
         # differencing the speed already does, and the converters used to write
         # them into the track table as VX/VY -- deriving them there made them
@@ -255,25 +368,25 @@ class SpeedAngvel:
         dt = step_seconds(time_arr)
         out = pd.DataFrame(
             {
-                "speed": _compute_speed(x, y, 1, time_arr),
-                "vx": _diff_with_step(x, 1) / dt,
-                "vy": _diff_with_step(y, 1) / dt,
+                "speed": _compute_speed(x, y, 1, time_arr, series),
+                "vx": _within_series(_diff_with_step(x, 1) / dt, series, 1),
+                "vy": _within_series(_diff_with_step(y, 1) / dt, series, 1),
             },
             index=sub.index,
         )
         if angle is not None:
-            out["angvel"] = _compute_angvel(angle, 1, time_arr)
+            out["angvel"] = _compute_angvel(angle, 1, time_arr, series)
 
         if self.params.smooth_window is not None:
-            out["speed_smooth"] = self._smooth_speed(
-                out["speed"].to_numpy(), self.params.smooth_window
+            out["speed_smooth"] = self._smooth_each_series(
+                out["speed"].to_numpy(), starts, self.params.smooth_window
             )
 
         step_size = self.params.step_size
         if step_size is not None:
-            out["speed_step"] = _compute_speed(x, y, step_size, time_arr)
+            out["speed_step"] = _compute_speed(x, y, step_size, time_arr, series)
             if angle is not None:
-                out["angvel_step"] = _compute_angvel(angle, step_size, time_arr)
+                out["angvel_step"] = _compute_angvel(angle, step_size, time_arr, series)
 
         meta = C.meta_set() & set(sub.columns)
         return out.join(sub[sorted(meta)])

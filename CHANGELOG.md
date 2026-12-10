@@ -8,6 +8,24 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: speed-angvel series boundaries
+
+No identifier moves. A step with `segment_col` and `max_step_s` unset hashes as it did,
+`speed-angvel` stays at `0.3`, and every existing run id, output and golden keeps its
+value.
+
+- `speed-angvel` gains `segment_col` and `max_step_s` (seconds, above 0). A new series
+  starts at every row of an individual whose `segment_col` value differs from the
+  individual's previous row, and at a row more than `max_step_s` seconds after it. Speed,
+  `vx`, `vy`, `angvel`, the `step_size` columns and `speed_smooth` are computed within a
+  series: the first row of a series has NaN, a step of several rows does not reach back
+  into an earlier series, and smoothing does not read across a series' start. A step's
+  value lands on the later row, as before.
+- A table of tracks from two cameras with a `cam_id` column, rows of one `id`
+  interleaved, takes `segment_col: cam_id`. A switch of camera then has no speed, and an
+  id that alternates between the cameras has no step. `segment_col` joins `requires`, so
+  a step whose input declares its columns without the named one is refused at plan time.
+
 ## Unreleased: a conversion step whose sources changed is planned again
 
 No identifier moves. A conversion's run id stays params-only.

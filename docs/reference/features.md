@@ -740,7 +740,9 @@ Per-sequence feature computing translational speed and angular velocity.
 | Parameter | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- |
 | `step_size` | `integer` \| `None` | `null` |  | The additional frame step for speed_step and angvel_step, computed beside the one-frame difference. Unset, neither column is emitted. [frames] |
-| `smooth_window` | `integer` \| `None` | `null` |  | The window Savitzky-Golay smoothing (polyorder 1) averages speed over to produce speed_smooth. Unset, speed_smooth is not emitted. Smoothing raises when the window is 0 or 1. An individual with fewer rows than the window is smoothed with the largest odd window that fits, and one with fewer than 3 rows keeps its unsmoothed speed. [frames] |
+| `smooth_window` | `integer` \| `None` | `null` |  | The window Savitzky-Golay smoothing (polyorder 1) averages speed over to produce speed_smooth. Unset, speed_smooth is not emitted. Smoothing raises when the window is 0 or 1. A series (an individual's rows, cut by segment_col and max_step_s) with fewer rows than the window is smoothed with the largest odd window that fits, and one with fewer than 3 rows keeps its unsmoothed speed. [frames] |
+| `segment_col` | `string` \| `None` | `null` |  | The column that cuts each individual's rows into series. A new series starts at every row whose value in this column differs from the individual's previous row, so a value that comes back after another starts a third series. A step, a multi-row step and the smoothing never reach across the start of a series, and a missing value equals another missing value. Unset, a column does not cut the rows. |
+| `max_step_s` | `number` \| `None` | `null` |  | The longest step between consecutive rows that gets a value. A longer step gets no value, and its later row starts a new series. Unset, a step has no longest. [s] |
 
 ### `temporal-stack`
 

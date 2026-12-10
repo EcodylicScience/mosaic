@@ -249,7 +249,13 @@ def test_a_bridged_prediction_reaches_only_its_own_frame(tmp_path: Path) -> None
 
 @pytest.mark.parametrize(
     "params",
-    [{}, {"step_size": 4}, {"smooth_window": 9}, {"step_size": 2, "smooth_window": 21}],
+    [
+        {},
+        {"step_size": 4},
+        {"smooth_window": 9},
+        {"step_size": 2, "smooth_window": 21},
+        {"max_step_s": 1000.0, "step_size": 2, "smooth_window": 9},
+    ],
 )
 def test_a_speed_declares_the_distance_it_reads(params: dict[str, object]) -> None:
     feature = SpeedAngvel(params=params)
