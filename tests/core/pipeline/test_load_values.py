@@ -31,11 +31,13 @@ from mosaic.core.pipeline.types import (
     ResultColumn,
     TracksColumn,
 )
-from tests.core.pipeline.test_partial_entry_failure import (
-    EMPTY_SEQUENCE,
-    speeds_beside_empty,
+from tests.helpers import (
+    NO_INDIVIDUAL_ROWS,
+    MockDataset,
+    add_track_sequences,
+    individual_rows_beside_empty,
+    make_dataset,
 )
-from tests.helpers import MockDataset, add_track_sequences, make_dataset
 
 
 def test_the_refusal_names_a_keyword_the_caller_can_pass() -> None:
@@ -100,7 +102,9 @@ def test_an_entry_whose_result_table_is_empty_is_skipped_with_a_note(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Its rows would lack the column, so the read leaves the entry out and says so."""
-    ds, _, sparse = speeds_beside_empty(tmp_path, "s1", EMPTY_SEQUENCE, "s2")
+    ds, _, sparse = individual_rows_beside_empty(
+        tmp_path, "s1", NO_INDIVIDUAL_ROWS, "s2"
+    )
 
     values = load_values(
         ds,
@@ -112,7 +116,7 @@ def test_an_entry_whose_result_table_is_empty_is_skipped_with_a_note(
 
     assert set(values["sequence"]) == {"s1", "s2"}
     assert len(values) == 2 * 6 * 2
-    assert make_entry_key("g", EMPTY_SEQUENCE) in capsys.readouterr().err
+    assert make_entry_key("g", NO_INDIVIDUAL_ROWS) in capsys.readouterr().err
 
 
 def _labels_file(path: Path) -> Path:

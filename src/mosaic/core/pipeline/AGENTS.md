@@ -314,12 +314,11 @@ are in `graph/AGENTS.md`.
   entry: `summary_join_cell` (`loading.py`) folds `merge_step` over the footers' column
   names, which `entry_summary_join` reads under the run's footer memo, leaving out an
   input that records no rows (the entry's load fails on it, so its cell is never
-  written). The cell is sorted keys joined with `,`, and blank for
-  none. `_servable` compares it through `cached_entry_disposition` after the other
-  channels, so a row that recorded another cell recomputes once, and a cell blank on
-  both sides is served, without a warning. Any other step records `""` and reads no
-  input footer. The cell stays out of `run_id`
-  (`tests/core/pipeline/test_run_feature.py`).
+  written). The cell is sorted keys joined with `,`, and blank for none. `_servable`
+  compares it through `cached_entry_disposition` after the other channels, so a row
+  that recorded another cell recomputes once, and a cell blank on both sides is served,
+  without a warning. Any other step records `""` and reads no input footer. The cell
+  stays out of `run_id` (`tests/core/pipeline/test_run_feature.py`).
 - `mosaic reconcile` marks the rows of a multi-input run that were merged when a shared
   summary key was kept as two columns (`FeatureReconciler._summary_marks`). It selects a
   run that `summary_join_pending` (`identity_scheme.py`) accepts, a run of more than one
@@ -515,11 +514,11 @@ are in `graph/AGENTS.md`.
   entry of a widening step whose pair rows loaded while an individual-level input
   loaded none: the pair rows would lack its `<column>__id1` and `<column>__id2`
   columns (`tests/core/pipeline/test_widening_join.py`). `InputRowsMissing` is the rule
-  for every other empty input of an entry whose other inputs loaded rows, such as a later
-  pair-level input or an individual-level input of a merge that does not widen: the merge
-  places no empty input's columns, so the entry fails and no entry is written with fewer
-  columns than the run's others. An empty input whose footer cannot be read is the one
-  left out (`tests/core/pipeline/test_multi_input_alignment.py`,
+  for every other empty input of an entry whose other inputs loaded rows, such as a
+  later pair-level input or an individual-level input of a merge that does not widen:
+  the merge places no empty input's columns, so the entry fails and no entry is written
+  with fewer columns than the run's others. An empty input whose footer cannot be read
+  is the one left out (`tests/core/pipeline/test_multi_input_alignment.py`,
   `tests/core/pipeline/test_partial_entry_failure.py`). A fit's input stream skips each
   of these entries through `iter_manifest`'s `on_rows_missing`, which `skip_rows_missing`
   fills. An input empty at every entry loses every entry, which raises

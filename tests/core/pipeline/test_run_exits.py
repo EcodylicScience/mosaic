@@ -1624,7 +1624,7 @@ run_at_a_full_pool(sys.argv[1:])
 
 
 def run_at_a_full_pool(arguments: Sequence[str]) -> None:
-    """Run :class:`HoldsBC` on two workers in a child that a signal to its group cancels.
+    """Run :class:`HoldsBC` on two workers in a child that a group signal cancels.
 
     *arguments* are the dataset's manifest, the mode and the execution id. The two
     workers hold ``seq_b`` and ``seq_c``, so the run waits for a worker before it
