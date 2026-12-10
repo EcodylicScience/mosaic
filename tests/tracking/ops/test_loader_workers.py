@@ -98,11 +98,13 @@ def test_sleap_overrides_still_take_everything_else() -> None:
     assert params.sleap_overrides == {"trainer_config.optimizer.lr": 5e-4}
 
 
-def test_litpose_overrides_refuse_the_worker_count() -> None:
+@pytest.mark.parametrize(
+    "key", ["training.num_workers", "+training.num_workers", "++training.num_workers"]
+)
+def test_litpose_overrides_refuse_the_worker_count(key: str) -> None:
+    """However it is spelled: the bag passes a ``+`` or ``++`` through as written."""
     with pytest.raises(ValidationError, match="num_workers instead"):
-        _ = TrainLitposeParams(
-            project="p", litpose_overrides={"training.num_workers": 8}
-        )
+        _ = TrainLitposeParams(project="p", litpose_overrides={key: 8})
 
 
 def test_train_overrides_refuse_the_worker_count() -> None:

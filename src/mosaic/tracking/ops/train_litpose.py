@@ -192,9 +192,12 @@ class TrainLitposeParams(Params):
 
         Everything in *litpose_overrides* reaches the run identity, so a worker
         count set there mints a new identifier and retrains a model that
-        nothing about has changed. *num_workers* is the one route to it.
+        nothing about has changed. *num_workers* is the one route to it. A
+        ``+``, ``++`` or ``~`` before the key names the same path.
         """
-        if value and LITPOSE_LOADER_WORKER_KEY in value:
+        if value and any(
+            hydra_config_path(key) == LITPOSE_LOADER_WORKER_KEY for key in value
+        ):
             msg = (
                 f"litpose_overrides may not set {LITPOSE_LOADER_WORKER_KEY}: set "
                 "num_workers instead, which does not retrain the model when it "

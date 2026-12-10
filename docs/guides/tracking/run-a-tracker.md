@@ -72,9 +72,10 @@ for. The four differ, because the tools do:
 Python API rather than a console verb, so an override edits the model's Hydra
 configuration and its keys are config paths rather than flags.
 
-A passthrough of `trex`, `sleap` or `litpose` refuses a key that names the video, the
-output or the model mosaic resolves, or any other file or directory the tool reads, and
-the error lists each refused key. Set the typed field of the same purpose instead.
+A passthrough of `trex`, `sleap` or `litpose` refuses the keys that name the video, the
+output or the model mosaic resolves, and the file-valued keys of the tool that mosaic
+lists. The error names each refused key and says why. Where it names a typed field, set
+that field instead.
 `sleap_extra_settings` also refuses `device` and `batch_size`, which mosaic sends from
 the execution fields, and `input_scale`, `runtime` and `precision`, which have typed
 fields. In `trex` and `litpose`, a tuning key that mosaic also sets from a typed field
