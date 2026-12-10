@@ -6,6 +6,7 @@ pipeline infrastructure they depend on.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -51,6 +52,7 @@ from .column_contract import (
     param_values,
     resolve_names,
 )
+from .input_join import InputJoin
 from .parquet_reader import ParquetUnreadable, read_footer, read_parquet_column_names
 from .index import (
     feature_run_roots,
@@ -128,10 +130,14 @@ class MultiInputAlignmentError(ValueError):
 
 
 class EntryRowsMissing(MultiInputAlignmentError):
-    """An input holds no rows for an entry whose merge needs them.
+    """An entry whose rows its merge cannot place.
 
-    Dropping the empty input would change what the merged frame means. The run
-    records the entry as an ``entry_error`` instead of merging the rest.
+    An input holds no rows the merge needs, and dropping the empty input would
+    change what the merged frame means. Or a declared merge
+    (:class:`~mosaic.core.pipeline.input_join.InputJoin`) refuses the entry: an
+    input it needs holds no output (:class:`JoinedInputMissing`), or the rows
+    break the declaration (:class:`JoinRefused`). The run records the entry as
+    an ``entry_error`` instead of merging the rest.
     """
 
 
@@ -171,6 +177,75 @@ class InputRowsMissing(EntryRowsMissing):
     :class:`IndividualRowsMissing`, such as a pair-level input at a later
     position or an individual-level input of a merge that does not widen.
     """
+
+
+class JoinedInputMissing(EntryRowsMissing):
+    """A later input of a declared merge holds no output for the entry.
+
+    The declaration keeps every row of input 0, which a missing input could not
+    cover.
+    """
+
+
+class JoinRefused(EntryRowsMissing):
+    """The rows of an entry break the join a step declares.
+
+    A later input repeats a key, leaves a row of the inputs before it uncovered
+    under ``missing: "refuse"``, holds a row that matches none under
+    ``extra: "refuse"``, or would widen individual rows onto pair rows.
+    """
+
+
+type JsonScalar = str | int | float | bool | None
+"""A key value as the run-log records it."""
+
+UNMATCHED_SAMPLE: Final = 5
+"""The key tuples that a refusal or an :class:`UnmatchedRows` names per side."""
+
+
+@dataclass(frozen=True, slots=True)
+class UnmatchedRows:
+    """The rows of one merge position that matched no row on the other side.
+
+    Attributes:
+        position: The declared position of the input that was merged.
+        keys: The columns joined on. Empty for a join by the entry.
+        merged_unmatched: The rows of the merged side that matched no later row.
+        incoming_unmatched: The rows of the later input that matched no merged
+            row.
+        merged_first: Up to :data:`UNMATCHED_SAMPLE` distinct key tuples of the
+            first, in row order.
+        incoming_first: The same for the second.
+    """
+
+    position: int
+    keys: tuple[str, ...]
+    merged_unmatched: int
+    incoming_unmatched: int
+    merged_first: tuple[tuple[JsonScalar, ...], ...]
+    incoming_first: tuple[tuple[JsonScalar, ...], ...]
+
+
+def join_refusal(n_inputs: int, *, stacks: bool, cross_join: bool) -> str:
+    """The sentence that refuses a join declaration where it has no meaning.
+
+    Args:
+        n_inputs: The step's number of inputs.
+        stacks: Whether the feature stacks its inputs (:func:`stacks_inputs`).
+        cross_join: Whether the feature is a cross-join consumer
+            (:data:`CROSS_JOIN_FEATURES`).
+
+    Returns:
+        The sentence, ``""`` when the declaration applies.
+    """
+    prefix = "join declares how later inputs merge onto input 0, and this "
+    if n_inputs < 2:
+        return f"{prefix}step has one input"
+    if stacks:
+        return f"{prefix}feature stacks its inputs instead of merging them"
+    if cross_join:
+        return f"{prefix}feature joins its inputs on frame alone"
+    return ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -845,6 +920,24 @@ def _projected_columns(path: Path, projection: ColumnProjection) -> list[str] | 
     return selected
 
 
+def _read_parquet_table(
+    path: Path, load_spec: LoadSpec, projection: ColumnProjection | None
+) -> pd.DataFrame | None:
+    """The table at *path* with the columns of *projection*, ``None`` for a non-parquet spec.
+
+    A file with no rows reads as a zero-row frame whose columns carry the
+    file's types.
+    """
+    if not isinstance(load_spec, ParquetLoadSpec):
+        return None
+    columns = None if projection is None else _projected_columns(path, projection)
+    return (
+        pd.read_parquet(path)
+        if columns is None
+        else pd.read_parquet(path, columns=columns)
+    )
+
+
 def load_parquet_dataframe(
     path: Path,
     load_spec: LoadSpec,
@@ -859,14 +952,9 @@ def load_parquet_dataframe(
     Returns None for non-parquet specs or if the result is empty after
     filtering.
     """
-    if not isinstance(load_spec, ParquetLoadSpec):
+    df = _read_parquet_table(path, load_spec, projection)
+    if df is None:
         return None
-    columns = None if projection is None else _projected_columns(path, projection)
-    df = (
-        pd.read_parquet(path)
-        if columns is None
-        else pd.read_parquet(path, columns=columns)
-    )
     if df_filter is not None:
         df = df_filter(df)
     if df.empty:
@@ -1018,12 +1106,214 @@ def _merge_by_entry(
     return merged.merge(_named(incoming, step.naming), how="cross")
 
 
+_ENTRY_KEY: Final = "_mosaic_entry_key"
+"""The constant column that a declared join by the entry matches on."""
+
+
+def _json_scalar(value: object) -> JsonScalar:
+    """*value*, a Python cell of a key column, as a JSON scalar."""
+    if isinstance(value, bool | int | str):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    return str(value)
+
+
+def _key_tuples(
+    keys: pd.DataFrame, names: Sequence[str]
+) -> tuple[tuple[JsonScalar, ...], ...]:
+    """Up to :data:`UNMATCHED_SAMPLE` distinct key tuples of *keys*, in row order."""
+    if not names:
+        return ()
+    distinct = keys[list(names)].drop_duplicates().head(UNMATCHED_SAMPLE).astype(object)
+    return tuple(
+        tuple(_json_scalar(cell) for cell in row)
+        for row in distinct.itertuples(index=False, name=None)
+    )
+
+
+def _tuples_text(tuples: tuple[tuple[JsonScalar, ...], ...]) -> str:
+    return ", ".join(f"({', '.join(str(cell) for cell in one)})" for one in tuples)
+
+
+def _without_match(
+    rows: pd.DataFrame, other: pd.DataFrame, names: list[str]
+) -> pd.DataFrame:
+    """The key columns of the rows of *rows* that match no row of *other*."""
+    probe = rows[names].merge(
+        other[names].drop_duplicates(), how="left", on=names, indicator=True
+    )
+    return rows[names][(probe["_merge"] == "left_only").to_numpy()]
+
+
+def _nullable_columns(incoming: pd.DataFrame, keys: Collection[str]) -> pd.DataFrame:
+    """*incoming* with its integer and boolean payload columns nullable.
+
+    A left join gives a row that matches nothing null cells, which an integer or
+    a boolean numpy column cannot hold.
+    """
+    casts: dict[str, str] = {}
+    for name in _column_names(incoming):
+        if name in keys:
+            continue
+        dtype = incoming[name].dtype
+        if pd.api.types.is_bool_dtype(dtype):
+            casts[name] = "boolean"
+        elif pd.api.types.is_integer_dtype(dtype):
+            casts[name] = "Int64"
+    return incoming.astype(casts) if casts else incoming
+
+
+def _unmatched_refusal(
+    declared: int,
+    count: int,
+    side: str,
+    other: str,
+    keys: tuple[str, ...],
+    tuples: tuple[tuple[JsonScalar, ...], ...],
+) -> str:
+    """The refusal of *count* rows of *side* that match no row of *other*.
+
+    A join by the entry has no keys to name, so its text says so and ends
+    without key tuples.
+    """
+    prefix = f"cannot merge input {declared}: {count} rows of {side} have no row"
+    if not keys:
+        return f"{prefix} in {other}, and input {declared} joins by the entry"
+    return (
+        f"{prefix} with the same {', '.join(keys)} in {other}: {_tuples_text(tuples)}"
+    )
+
+
+def _merge_declared(
+    merged: pd.DataFrame,
+    incoming: pd.DataFrame,
+    step: MergeStep,
+    declared: int,
+    join: InputJoin,
+    unmatched: list[UnmatchedRows] | None,
+) -> pd.DataFrame:
+    """Left-join *incoming* onto the rows of *merged* as *join* declares.
+
+    In order: *incoming* must be unique on the keys of *step* (or hold one row
+    where it joins by the entry), the rows of *merged* that *incoming* does not
+    cover are kept or refused, and the rows of *incoming* that match no row of
+    *merged* are dropped or refused. The merged side keeps its row order and
+    row count. A dropped row is appended to *unmatched* when it is given.
+
+    Raises:
+        JoinRefused: A position that widens individual rows onto pair rows, a
+            repeated key, or a row the declaration refuses.
+        MultiInputAlignmentError: A ``NaN`` summary key.
+    """
+    prefix = f"cannot merge input {declared}: "
+    if step.kind == "widen":
+        raise JoinRefused(
+            f"{prefix}a declared join keeps the rows of input 0 and does not widen "
+            "individual rows onto pair rows"
+        )
+    _refuse_missing_summary_keys(merged, incoming, step, declared)
+    if step.single == "merged" and len(merged) > 1:
+        raise JoinRefused(step.single_refusal)
+    on = list(step.keys) or [_ENTRY_KEY]
+    keys_text = ", ".join(step.keys) or "the entry"
+    if not step.keys:
+        merged = merged.assign(**{_ENTRY_KEY: 0})
+        incoming = incoming.assign(**{_ENTRY_KEY: 0})
+    repeated = incoming.duplicated(on)
+    if repeated.any():
+        text = (
+            f"{prefix}it repeats {int(repeated.sum())} rows of {keys_text}, so a row "
+            "of the inputs before it would match more than one"
+        )
+        if step.keys:
+            first = _key_tuples(incoming.loc[repeated], on)[0]
+            values = ", ".join(f"{key}={cell}" for key, cell in zip(on, first))
+            text = f"{text}, the first at {values}"
+        raise JoinRefused(text)
+    merged_without = _without_match(merged, incoming, on)
+    incoming_without = _without_match(incoming, merged, on)
+    merged_first = _key_tuples(merged_without, step.keys)
+    incoming_first = _key_tuples(incoming_without, step.keys)
+    if join.missing == "refuse" and len(merged_without):
+        raise JoinRefused(
+            _unmatched_refusal(
+                declared,
+                len(merged_without),
+                "the inputs before it",
+                f"input {declared}",
+                step.keys,
+                merged_first,
+            )
+        )
+    if join.extra == "refuse" and len(incoming_without):
+        raise JoinRefused(
+            _unmatched_refusal(
+                declared,
+                len(incoming_without),
+                f"input {declared}",
+                "the inputs before it",
+                step.keys,
+                incoming_first,
+            )
+        )
+    if join.extra == "drop" and len(incoming_without) and unmatched is not None:
+        unmatched.append(
+            UnmatchedRows(
+                position=declared,
+                keys=step.keys,
+                merged_unmatched=len(merged_without),
+                incoming_unmatched=len(incoming_without),
+                merged_first=merged_first,
+                incoming_first=incoming_first,
+            )
+        )
+    named = _nullable_columns(_named(incoming, step.naming), on)
+    joined = merged.merge(named, how="left", on=on)
+    return joined if step.keys else joined.drop(columns=[_ENTRY_KEY])
+
+
+def _merge_declared_inputs(
+    dfs: Iterable[tuple[int, pd.DataFrame]],
+    join: InputJoin,
+    *,
+    cross_join: bool,
+    expands_individuals: bool,
+    unmatched: list[UnmatchedRows] | None,
+) -> pd.DataFrame | None:
+    """Merge the inputs of a declared step onto the rows of the first.
+
+    The first item is the base, whether or not it holds rows. Each later item
+    takes :func:`merge_step`'s keys and naming and goes through
+    :func:`_merge_declared`. ``None`` when the merged side holds no row.
+    """
+    it = iter(dfs)
+    first = next(it, None)
+    if first is None:
+        return None
+    merged = first[1]
+    for declared, df_next in it:
+        step = merge_step(
+            _column_names(merged),
+            _column_names(df_next),
+            declared,
+            cross_join=cross_join,
+            expands_individuals=expands_individuals,
+        )
+        if step.refusal:
+            raise MultiInputAlignmentError(step.refusal)
+        merged = _merge_declared(merged, df_next, step, declared, join, unmatched)
+    return None if merged.empty else merged
+
+
 def _merge_parquet_inputs(
     dfs: Iterable[tuple[int, pd.DataFrame]],
     *,
     cross_join: bool = False,
     expands_individuals: bool = False,
     empty_inputs: Sequence[tuple[int, tuple[str, ...]]] = (),
+    join: InputJoin | None = None,
+    unmatched: list[UnmatchedRows] | None = None,
 ) -> pd.DataFrame | None:
     """Merge parquet inputs on the identity columns they share.
 
@@ -1051,6 +1341,11 @@ def _merge_parquet_inputs(
     loaded no rows. It is read once *dfs* is exhausted, so a caller that fills it
     while *dfs* loads passes the list itself.
 
+    With *join* the merge is the declared one (:func:`_merge_declared_inputs`):
+    *dfs* holds every input, an empty one as a zero-row frame with its types, the
+    first is the base, and *empty_inputs* is not read. A row that the declaration
+    drops is appended to *unmatched* when it is given.
+
     Raises:
         BroadcastRowsMissing: Another input loaded rows, and an empty input names
             no identity column and shares no alignment column with the merged
@@ -1062,6 +1357,14 @@ def _merge_parquet_inputs(
             The merge places no empty input's columns, so the entry fails
             instead of carrying fewer columns than the run's other entries.
     """
+    if join is not None:
+        return _merge_declared_inputs(
+            dfs,
+            join,
+            cross_join=cross_join,
+            expands_individuals=expands_individuals,
+            unmatched=unmatched,
+        )
     it = iter(dfs)
     first = next(it, None)
     if first is None:
@@ -1213,6 +1516,9 @@ def load_entry_data(
     cross_join: bool = False,
     expands_individuals: bool = False,
     projection: ColumnProjection | None = None,
+    join: InputJoin | None = None,
+    unmatched: list[UnmatchedRows] | None = None,
+    missing_inputs: Sequence[int] = (),
 ) -> pd.DataFrame | None:
     """Load and merge data for a single manifest entry.
 
@@ -1224,7 +1530,17 @@ def load_entry_data(
     read is left out. *projection* selects the columns each table is read for,
     and ``None`` reads every column.
 
+    With *join*, input 0 is the base and every other input is joined onto its
+    rows as the declaration says (:func:`_merge_declared`). An input that loads
+    no rows is read as a zero-row frame with the types of its footer, and takes
+    part in the merge like any other. *unmatched* collects the rows the
+    declaration drops. *missing_inputs* lists the positions of the inputs that
+    hold no file for the entry.
+
     Raises:
+        JoinedInputMissing: *missing_inputs* is not empty. Raised before a file
+            is read.
+        JoinRefused: Under *join*, the rows break the declaration.
         PairRowsMissing: Under *expands_individuals*, input 0 is pair-level and
             holds no rows, and a later individual-level input does. Leaving
             input 0 out would merge individual rows for a consumer keyed by
@@ -1240,7 +1556,18 @@ def load_entry_data(
             footer can be read loaded none. Leaving it out would give the entry
             fewer columns than the run's other entries.
     """
+    if missing_inputs:
+        raise JoinedInputMissing(
+            f"input {min(missing_inputs)} holds no output for this entry, and the "
+            "step keeps every row of input 0"
+        )
     empty: list[tuple[int, tuple[str, ...]]] = []
+
+    def _load_declared() -> Iterator[tuple[int, pd.DataFrame]]:
+        for declared, (path, load_spec) in enumerate(file_specs):
+            df = _read_parquet_table(path, load_spec, projection)
+            if df is not None:
+                yield declared, df
 
     def _load_dfs() -> Iterator[tuple[int, pd.DataFrame]]:
         pair_input_empty = False
@@ -1269,10 +1596,12 @@ def load_entry_data(
             yield declared, df
 
     merged = _merge_parquet_inputs(
-        _load_dfs(),
+        _load_dfs() if join is None else _load_declared(),
         cross_join=cross_join,
         expands_individuals=expands_individuals,
         empty_inputs=empty,
+        join=join,
+        unmatched=unmatched,
     )
     if merged is None:
         return None

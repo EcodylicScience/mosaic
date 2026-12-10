@@ -30,6 +30,7 @@ if TYPE_CHECKING:
         list_feature_runs as list_feature_runs,
     )
     from .index_csv import IndexCSV as IndexCSV
+    from .input_join import InputJoin as InputJoin
     from .loading import (
         alignment_verdict as alignment_verdict,
         entity_level_of as entity_level_of,
@@ -88,6 +89,7 @@ _MODULE_OF: Final[dict[str, str]] = {
     "latest_feature_run_root": ".index",
     "list_feature_runs": ".index",
     "IndexCSV": ".index_csv",
+    "InputJoin": ".input_join",
     "alignment_verdict": ".loading",
     "entity_level_of": ".loading",
     "FileSpecs": ".manifest",
@@ -140,6 +142,7 @@ __all__ = [
     "FileSpecs",
     "FilterFactory",
     "IndexCSV",
+    "InputJoin",
     "Inputs",
     "InputsLike",
     "Manifest",

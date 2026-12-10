@@ -38,18 +38,27 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from mosaic.core.pipeline import alignment_verdict, entity_level_of, loading
+from mosaic.core.pipeline import (
+    InputJoin,
+    alignment_verdict,
+    entity_level_of,
+    loading,
+)
 from mosaic.core.pipeline.types import JoblibLoadSpec, LoadSpec, ParquetLoadSpec
 from mosaic.core.pipeline.loading import (
     BroadcastRowsMissing,
     EntryRowsMissing,
     IndividualRowsMissing,
     InputRowsMissing,
+    JoinedInputMissing,
+    JoinRefused,
     MultiInputAlignmentError,
     PairRowsMissing,
+    UnmatchedRows,
     _merge_parquet_inputs,
     entry_summary_join,
     fallback_join,
+    join_refusal,
     load_entry_data,
     merge_naming,
     merge_step,
@@ -2260,3 +2269,394 @@ def test_the_cell_records_nothing_for_a_position_joined_by_the_entry() -> None:
     )
 
     assert cell == "bin_end,bin_start"
+
+
+# --- a declared join onto the rows of input 0 --------------------------------------
+
+
+def _cells(
+    frames: list[int], payload: str, *, ids: tuple[int, ...] = (0,)
+) -> pd.DataFrame:
+    """One float row per ``(frame, id)`` in the order given, which the payload names."""
+    rows = [(frame, identity) for frame in frames for identity in ids]
+    return pd.DataFrame(
+        {
+            "frame": [frame for frame, _ in rows],
+            "id": [identity for _, identity in rows],
+            payload: [10.0 * frame + identity for frame, identity in rows],
+        }
+    )
+
+
+def _declared(
+    *tables: pd.DataFrame,
+    join: InputJoin | None = None,
+    unmatched: list[UnmatchedRows] | None = None,
+) -> pd.DataFrame | None:
+    return _merge_parquet_inputs(
+        iter(enumerate(tables)),
+        join=InputJoin() if join is None else join,
+        unmatched=unmatched,
+    )
+
+
+def _declared_refusal(*tables: pd.DataFrame, join: InputJoin | None = None) -> str:
+    with pytest.raises(JoinRefused) as raised:
+        _ = _declared(*tables, join=join)
+    assert isinstance(raised.value, EntryRowsMissing)
+    return str(raised.value)
+
+
+def test_the_join_declares_what_happens_to_rows_that_match_nothing() -> None:
+    assert InputJoin() == InputJoin(missing="keep", extra="refuse")
+    with pytest.raises(ValueError, match="extra"):
+        _ = InputJoin.model_validate({"missing": "keep", "extras": "drop"})
+    assert InputJoin.model_config.get("frozen") is True
+
+
+def test_the_join_dumps_both_fields_for_the_run_identity() -> None:
+    assert InputJoin().identity_dump() == {"missing": "keep", "extra": "refuse"}
+    assert InputJoin(missing="refuse", extra="drop").identity_dump() == {
+        "missing": "refuse",
+        "extra": "drop",
+    }
+
+
+def test_a_row_of_input_0_that_a_later_input_misses_is_kept_with_null_columns() -> None:
+    first = _cells([2, 0, 1], "speed")
+    later = _cells([0, 2], "turn")
+
+    merged = _declared(first, later)
+
+    assert merged is not None
+    assert list(merged["frame"]) == [2, 0, 1]
+    assert list(merged.columns) == ["frame", "id", "speed", "turn"]
+    assert merged["turn"].isna().tolist() == [False, False, True]
+    assert merged["turn"].iloc[0] == 20.0
+
+
+@pytest.mark.parametrize("covered", [True, False], ids=["covered", "with-a-null"])
+def test_a_later_integer_or_boolean_column_is_nullable_with_or_without_a_null(
+    *, covered: bool
+) -> None:
+    first = _cells([0, 1, 2], "speed")
+    later = _cells([0, 1, 2] if covered else [0, 1], "turn")
+    later["count"] = [3 * frame for frame in later["frame"]]
+    later["flag"] = [frame % 2 == 0 for frame in later["frame"]]
+
+    merged = _declared(first, later)
+
+    assert merged is not None
+    assert merged["count"].dtype == "Int64"
+    assert merged["flag"].dtype == "boolean"
+    assert merged["turn"].dtype == "float64"
+    assert merged["frame"].dtype == "int64"
+    assert merged["count"].isna().sum() == (0 if covered else 1)
+
+
+def test_missing_refuse_names_the_count_and_the_first_key_tuples() -> None:
+    message = _declared_refusal(
+        _cells([0, 1, 2], "speed"),
+        _cells([0], "turn"),
+        join=InputJoin(missing="refuse"),
+    )
+
+    assert message == (
+        "cannot merge input 1: 2 rows of the inputs before it have no row with the "
+        "same frame, id in input 1: (1, 0), (2, 0)"
+    )
+
+
+def test_missing_refuse_names_five_key_tuples_at_most() -> None:
+    message = _declared_refusal(
+        _cells(list(range(8)), "speed"),
+        _cells([0], "turn"),
+        join=InputJoin(missing="refuse"),
+    )
+
+    assert message == (
+        "cannot merge input 1: 7 rows of the inputs before it have no row with the "
+        "same frame, id in input 1: (1, 0), (2, 0), (3, 0), (4, 0), (5, 0)"
+    )
+
+
+def test_missing_refuse_lets_a_covered_input_through() -> None:
+    merged = _declared(
+        _cells([0, 1], "speed"),
+        _cells([1, 0], "turn"),
+        join=InputJoin(missing="refuse"),
+    )
+
+    assert merged is not None
+    assert merged["turn"].isna().sum() == 0
+
+
+def test_extra_refuse_refuses_a_later_row_that_matches_no_merged_row() -> None:
+    message = _declared_refusal(_cells([0, 1], "speed"), _cells([0, 1, 5], "turn"))
+
+    assert message == (
+        "cannot merge input 1: 1 rows of input 1 have no row with the same "
+        "frame, id in the inputs before it: (5, 0)"
+    )
+
+
+def test_extra_drop_drops_the_later_row_and_records_it() -> None:
+    unmatched: list[UnmatchedRows] = []
+
+    merged = _declared(
+        _cells([0, 1, 2], "speed"),
+        _cells([0, 7, 8], "turn"),
+        join=InputJoin(extra="drop"),
+        unmatched=unmatched,
+    )
+
+    assert merged is not None
+    assert list(merged["frame"]) == [0, 1, 2]
+    assert unmatched == [
+        UnmatchedRows(
+            position=1,
+            keys=("frame", "id"),
+            merged_unmatched=2,
+            incoming_unmatched=2,
+            merged_first=((1, 0), (2, 0)),
+            incoming_first=((7, 0), (8, 0)),
+        )
+    ]
+    record = unmatched[0]
+    assert all(type(value) is int for one in record.incoming_first for value in one)
+
+
+def test_extra_drop_records_nothing_where_no_later_row_is_dropped() -> None:
+    unmatched: list[UnmatchedRows] = []
+
+    _ = _declared(
+        _cells([0, 1], "speed"),
+        _cells([0], "turn"),
+        join=InputJoin(extra="drop"),
+        unmatched=unmatched,
+    )
+
+    assert unmatched == []
+
+
+def test_a_later_input_that_repeats_a_key_refuses() -> None:
+    later = pd.concat([_cells([0, 1], "turn"), _cells([0], "turn")])
+
+    message = _declared_refusal(_cells([0, 1], "speed"), later)
+
+    assert message == (
+        "cannot merge input 1: it repeats 1 rows of frame, id, so a row of the "
+        "inputs before it would match more than one, the first at frame=0, id=0"
+    )
+
+
+def test_input_0_that_repeats_a_key_keeps_its_row_count() -> None:
+    first = pd.concat([_cells([0, 1], "speed"), _cells([0], "speed")])
+
+    merged = _declared(first, _cells([0, 1], "turn"))
+
+    assert merged is not None
+    assert len(merged) == 3
+    assert list(merged["turn"]) == [0.0, 10.0, 0.0]
+
+
+def test_a_later_input_joined_by_the_entry_with_two_rows_refuses() -> None:
+    first = _binned_per_id("speed")
+    later = pd.concat([_per_entry("pooled"), _per_entry("pooled", 8.0)])
+
+    message = _declared_refusal(first, later)
+
+    assert message == (
+        "cannot merge input 1: it repeats 1 rows of the entry, so a row of the "
+        "inputs before it would match more than one"
+    )
+
+
+def test_a_later_input_joined_by_the_entry_with_one_row_gives_every_row_its_value() -> (
+    None
+):
+    merged = _declared(_binned_per_id("speed"), _per_entry("pooled"))
+
+    assert merged is not None
+    assert len(merged) == 4
+    assert set(merged["pooled"]) == {7.0}
+
+
+@pytest.mark.parametrize(
+    "tables",
+    [
+        pytest.param(
+            (
+                _cells([2, 0, 1], "speed", ids=(0, 1)),
+                _cells([1, 2, 0], "turn", ids=(1, 0)),
+            ),
+            id="shared",
+        ),
+        pytest.param(
+            (
+                _binned_per_id("speed"),
+                _binned_per_entry("total", edges=(0.0, 10.0, 20.0)),
+            ),
+            id="summary",
+        ),
+        pytest.param((_binned_per_id("speed"), _per_entry("pooled")), id="entry"),
+    ],
+)
+def test_with_every_key_covered_the_declared_merge_is_the_undeclared_one(
+    tables: tuple[pd.DataFrame, pd.DataFrame],
+) -> None:
+    undeclared = _merged(*tables)
+
+    declared = _declared(*tables)
+
+    assert declared is not None
+    pd.testing.assert_frame_equal(declared, undeclared, check_dtype=False)
+
+
+def test_an_empty_later_input_gives_null_columns_named_and_typed_from_its_footer(
+    tmp_path: Path,
+) -> None:
+    later = _cells([0], "turn")
+    later["count"] = 1
+    later["flag"] = True
+    specs = _specs(tmp_path, [_cells([0, 1], "speed"), later.iloc[0:0]])
+
+    merged = load_entry_data(specs, join=InputJoin())
+
+    assert merged is not None
+    assert list(merged.columns) == ["frame", "id", "speed", "turn", "count", "flag"]
+    assert len(merged) == 2
+    assert merged["turn"].isna().all() and merged["turn"].dtype == "float64"
+    assert merged["count"].dtype == "Int64"
+    assert merged["flag"].dtype == "boolean"
+
+
+def test_an_empty_broadcast_input_raises_no_broadcast_error_under_the_join(
+    tmp_path: Path,
+) -> None:
+    specs = _specs(tmp_path, [_binned_per_id("speed"), _per_entry("pooled").iloc[0:0]])
+
+    with pytest.raises(BroadcastRowsMissing):
+        _ = load_entry_data(specs)
+    merged = load_entry_data(specs, join=InputJoin())
+
+    assert merged is not None
+    assert merged["pooled"].isna().all()
+
+
+def test_an_empty_later_input_refuses_under_missing_refuse(tmp_path: Path) -> None:
+    specs = _specs(tmp_path, [_cells([0, 1], "speed"), _cells([0], "turn").iloc[0:0]])
+
+    with pytest.raises(JoinRefused, match="2 rows of the inputs before it"):
+        _ = load_entry_data(specs, join=InputJoin(missing="refuse"))
+
+
+def test_an_empty_input_0_writes_nothing_under_extra_drop_and_records_the_later_rows(
+    tmp_path: Path,
+) -> None:
+    specs = _specs(tmp_path, [_cells([0], "speed").iloc[0:0], _cells([0, 1], "turn")])
+    unmatched: list[UnmatchedRows] = []
+
+    merged = load_entry_data(specs, join=InputJoin(extra="drop"), unmatched=unmatched)
+
+    assert merged is None
+    assert [(one.position, one.incoming_unmatched) for one in unmatched] == [(1, 2)]
+
+
+def test_an_empty_input_0_refuses_under_extra_refuse(tmp_path: Path) -> None:
+    specs = _specs(tmp_path, [_cells([0], "speed").iloc[0:0], _cells([0, 1], "turn")])
+
+    with pytest.raises(JoinRefused, match="2 rows of input 1"):
+        _ = load_entry_data(specs, join=InputJoin())
+
+
+def test_an_empty_input_0_beside_a_widening_input_is_not_a_pair_rows_error(
+    tmp_path: Path,
+) -> None:
+    specs = _specs(tmp_path, [_pairs([0]).iloc[0:0], _individuals([(0, 0), (0, 1)])])
+
+    with pytest.raises(JoinRefused):
+        _ = load_entry_data(specs, expands_individuals=True, join=InputJoin())
+
+
+def test_a_listed_input_the_entry_lacks_raises_before_a_file_is_opened(
+    tmp_path: Path,
+) -> None:
+    absent: list[tuple[Path, LoadSpec]] = [
+        (tmp_path / f"{position}.parquet", ParquetLoadSpec()) for position in range(3)
+    ]
+
+    with pytest.raises(JoinedInputMissing) as raised:
+        _ = load_entry_data(absent, join=InputJoin(), missing_inputs=(2, 1))
+
+    assert str(raised.value) == (
+        "input 1 holds no output for this entry, and the step keeps every row of "
+        "input 0"
+    )
+    assert isinstance(raised.value, EntryRowsMissing)
+    assert not isinstance(raised.value, JoinRefused)
+
+
+def test_a_pair_input_0_refuses_an_individual_input_under_the_declaration() -> None:
+    pairs, individuals = _pairs([0]), _individuals([(0, 0), (0, 1)])
+
+    with pytest.raises(JoinRefused, match="does not widen individual rows"):
+        _ = _merge_parquet_inputs(
+            iter([(0, pairs), (1, individuals)]),
+            expands_individuals=True,
+            join=InputJoin(),
+        )
+    with pytest.raises(MultiInputAlignmentError, match="individual") as raised:
+        _ = _merge_parquet_inputs(
+            iter([(0, pairs), (1, individuals)]), join=InputJoin()
+        )
+    assert not isinstance(raised.value, JoinRefused)
+
+
+def test_a_merged_side_that_must_hold_one_row_refuses_as_the_undeclared_merge_does() -> (
+    None
+):
+    first = pd.DataFrame(
+        {"group": ["g", "g"], "sequence": ["s", "s"], "pooled": [1.0, 2.0]}
+    )
+    later = _binned_per_entry("total", edges=(0.0, 10.0))
+
+    undeclared = _refusal(first, later)
+    declared = _declared_refusal(first, later)
+
+    assert declared == undeclared
+
+
+def test_missing_and_extra_refusals_at_an_entry_position_name_no_keys() -> None:
+    per_id = _binned_per_id("speed")
+    empty_later = _per_entry("pooled").iloc[0:0]
+    empty_first = per_id.iloc[0:0]
+
+    missing = _declared_refusal(per_id, empty_later, join=InputJoin(missing="refuse"))
+    extra = _declared_refusal(empty_first, _per_entry("pooled"))
+
+    assert missing == (
+        "cannot merge input 1: 4 rows of the inputs before it have no row in "
+        "input 1, and input 1 joins by the entry"
+    )
+    assert extra == (
+        "cannot merge input 1: 1 rows of input 1 have no row in the inputs "
+        "before it, and input 1 joins by the entry"
+    )
+
+
+def test_a_nan_summary_key_still_refuses_under_the_declaration() -> None:
+    later = _binned_per_entry("total")
+    later.loc[0, "bin_start"] = float("nan")
+
+    with pytest.raises(MultiInputAlignmentError, match="bin_start is missing in 1"):
+        _ = _declared(_binned_per_id("speed"), later)
+
+
+def test_the_declaration_has_no_meaning_for_one_input_a_stack_or_a_cross_join() -> None:
+    assert join_refusal(2, stacks=False, cross_join=False) == ""
+    assert join_refusal(1, stacks=False, cross_join=False) == (
+        "join declares how later inputs merge onto input 0, and this step has one input"
+    )
+    assert "stacks its inputs" in join_refusal(2, stacks=True, cross_join=False)
+    assert "frame alone" in join_refusal(2, stacks=False, cross_join=True)
