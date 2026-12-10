@@ -13,7 +13,7 @@ and need the name and the knobs.
 | [Ops](ops.md) | 31 registered ops -- trackers, training, inference, frame extraction and media |
 | [Media steps](media-steps.md) | 7 steps a `preprocess` run applies to make a media variant, with their parameters |
 | [CLI](cli.md) | Every `mosaic` command and flag |
-| [Track formats](track-formats.md) | 23 track converters, 6 schemas, 8 label converters |
+| [Track formats](track-formats.md) | 25 track converters, 6 schemas, 8 label converters |
 
 These five pages are generated from the registries themselves by
 `scripts/gen_docs_reference.py`. Continuous integration regenerates them and

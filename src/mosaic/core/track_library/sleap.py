@@ -43,7 +43,7 @@ record per instance with a track, and its appearance vector where it has one.
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Final, override
@@ -228,13 +228,20 @@ def track_table(
     track_id: int,
     group: str,
     sequence: str,
-    fps: float,
+    fps: float | None,
     keep_empty_frames: bool,
+    *,
+    times: npt.NDArray[np.float64] | None = None,
 ) -> pd.DataFrame | None:
     """Build a per-frame ``mosaic_v1`` frame for one track.
 
-    The one writer of the rows of a SLEAP file, shared by the converters that read
+    The one writer of the rows of a pose file, shared by the converters that read
     one. The frame of a row is its index on the frame axis of *xy*.
+
+    The time of a row is ``frame / fps`` when the file has a rate, or ``times[frame]``
+    when the file records the time of each frame. Give exactly one of *fps* and
+    *times*. *times* has one entry per frame of *xy*, kept as given where it repeats
+    or steps back.
 
     *xy* is ``(n_frames, n_nodes, 2)`` for this track; *scores* is
     ``(n_frames, n_nodes)`` or None. Frames where every node is NaN (the track is
@@ -245,8 +252,21 @@ def track_table(
     present on no frame included. On a frame where every node is NaN the
     keypoints, ``X``, ``Y`` and every score are NaN, whatever score the file
     holds there.
+
+    Raises:
+        ValueError: Both or neither of *fps* and *times* are given, or *times* does
+            not have one entry per frame of *xy*.
     """
+    if (fps is None) == (times is None):
+        message = "track_table takes exactly one of fps and times"
+        raise ValueError(message)
     n_frames, n_nodes = xy.shape[0], xy.shape[1]
+    if times is not None and times.shape != (n_frames,):
+        message = (
+            f"times has shape {times.shape}, "
+            f"but the frame axis of xy has {n_frames} frames"
+        )
+        raise ValueError(message)
     present = ~np.all(np.isnan(xy.reshape(n_frames, -1)), axis=1)
     if keep_empty_frames:
         rows = np.ones(n_frames, dtype=bool)
@@ -260,11 +280,11 @@ def track_table(
     y = xy[rows, :, 1]
     cx, cy = keypoint_centroid(x, y)
 
-    frame_f = frame_idx.astype(float)
+    frame_time = times[frame_idx] if times is not None else frame_idx / fps
 
     data: dict[str, np.ndarray] = {
         "frame": frame_idx,
-        "time": frame_f / fps,
+        "time": frame_time,
         "id": np.full(len(frame_idx), track_id, dtype=int),
         "X": cx,
         "Y": cy,
@@ -315,6 +335,55 @@ class SleapConvertParams(TimedTrackConvertParams):
 def empty_sleap_tracks() -> pd.DataFrame:
     """Return the tracks table of an entry that has no tracked instance."""
     return pd.DataFrame(columns=["frame", "time", "id", "group", "sequence"])
+
+
+def named_track_tables(
+    tracks: Iterable[tuple[str, np.ndarray, np.ndarray | None]],
+    hints: EntryHints,
+    file_sequence: str,
+    *,
+    keep_empty_frames: bool,
+    fps: float | None = None,
+    times: npt.NDArray[np.float64] | None = None,
+) -> pd.DataFrame:
+    """Build the ``mosaic_v1`` table of the named tracks of one pose file.
+
+    The track ids are the positions in *tracks*. The group and the sequence come
+    from *hints*, with *file_sequence* as the sequence when they give none. Each
+    row carries its track's name in ``track_name``. A track present on no frame
+    has no rows, and no track at all gives the empty tracks table.
+
+    Args:
+        tracks: Each track's name, its ``(n_frames, n_nodes, 2)`` keypoints and its
+            ``(n_frames, n_nodes)`` scores or None.
+        hints: The entry's hints.
+        file_sequence: The sequence the file's name gives, as the converter's
+            ``sequence_from_stem`` reads it.
+        keep_empty_frames: Write a row for every frame, as `track_table` does.
+        fps: The frame rate, when the file has one.
+        times: The time of each frame, when the file records it.
+
+    Raises:
+        ValueError: Both or neither of *fps* and *times* are given.
+    """
+    group = norm_hint(hints.group) or ""
+    sequence = norm_hint(hints.sequence) or file_sequence
+    frames: list[pd.DataFrame] = []
+    for track_id, (name, xy, scores) in enumerate(tracks):
+        table = track_table(
+            xy,
+            scores,
+            track_id,
+            group,
+            sequence,
+            fps,
+            keep_empty_frames,
+            times=times,
+        )
+        if table is not None:
+            table["track_name"] = name
+            frames.append(table)
+    return pd.concat(frames, ignore_index=True) if frames else empty_sleap_tracks()
 
 
 @register_track_converter

@@ -36,7 +36,7 @@ from typing import TYPE_CHECKING, Annotated, Final, Literal, override
 import numpy as np
 import numpy.typing as npt
 import pandas as pd
-from pydantic import Field, field_validator
+from pydantic import Field
 
 from mosaic.core.params import Declared
 from mosaic.core.track_converter import (
@@ -47,13 +47,17 @@ from mosaic.core.track_converter import (
     conversion_rate,
     register_track_converter,
 )
-from mosaic.core.track_library.helpers import norm_hint
+from mosaic.core.track_library.keypoint_selection import (
+    Aliases,
+    Keypoints,
+    select_keypoints,
+)
 from mosaic.core.track_library.safe_load import (
     check_hdf5_link,
     check_hdf5_member,
     require_within_limit,
 )
-from mosaic.core.track_library.sleap import empty_sleap_tracks, track_table
+from mosaic.core.track_library.sleap import named_track_tables
 
 if TYPE_CHECKING:
     from sleap_io.model.instance import Instance, PredictedInstance
@@ -69,7 +73,6 @@ __all__ = [
     "frame_count",
     "keypoint_names",
     "load_slp",
-    "repeated",
     "require_dense_within_limit",
     "sleap_io_prerequisite",
     "slp_sequence_from_stem",
@@ -98,18 +101,6 @@ def sleap_io_prerequisite() -> OptionalModule:
     )
 
 
-_KEYPOINTS_DESCRIPTION = (
-    "The keypoints to write, by name and in this order, as the columns poseX0, "
-    "poseY0, poseX1 and so on. A name that the skeleton lacks is written as NaN. "
-    "Unset writes every node of the skeleton in its order. Only a set list is "
-    "recorded with the variant."
-)
-
-_ALIASES_DESCRIPTION = (
-    "Renames a skeleton node, from its name in the file to its name here, before "
-    "keypoints selects by name."
-)
-
 _INSTANCES_DESCRIPTION = (
     "Which instance a track takes on a frame where it has a user instance and a "
     "predicted one: 'user' takes the user instance, 'predicted' the predicted one, "
@@ -129,22 +120,11 @@ _RATE_KEY_DESCRIPTION = (
 )
 
 
-def repeated(names: Sequence[str]) -> list[str]:
-    """Return the names that occur more than once in *names*, sorted."""
-    return sorted({name for name in names if names.count(name) > 1})
-
-
 class SleapSlpParams(TimedTrackConvertParams):
     """Parameters for the SLEAP labels-file converter."""
 
-    keypoints: Annotated[
-        list[str] | None,
-        Field(min_length=1),
-        Declared(_KEYPOINTS_DESCRIPTION, keypoint="name"),
-    ] = None
-    aliases: Annotated[dict[str, str], Declared(_ALIASES_DESCRIPTION)] = Field(
-        default_factory=dict
-    )
+    keypoints: Keypoints = None
+    aliases: Aliases = Field(default_factory=dict)
     instances: Annotated[
         Literal["user", "predicted", "refuse"], Declared(_INSTANCES_DESCRIPTION)
     ] = "user"
@@ -153,16 +133,6 @@ class SleapSlpParams(TimedTrackConvertParams):
     ] = "refuse"
     rate_key: Annotated[str | None, Declared(_RATE_KEY_DESCRIPTION)] = None
     keep_empty_frames: KeepEmptyFrames = False
-
-    @field_validator("keypoints")
-    @classmethod
-    def _distinct_keypoints(cls, names: list[str] | None) -> list[str] | None:
-        if names is not None:
-            twice = repeated(names)
-            if twice:
-                msg = f"keypoints names {twice} more than once"
-                raise ValueError(msg)
-        return names
 
 
 _EMBEDDED_FRAMES: Final = re.compile(r"video[0-9]+/video")
@@ -304,17 +274,9 @@ def _written_nodes(
     Raises:
         ValueError: *params* gives two nodes of the skeleton one name.
     """
-    renamed = [params.aliases.get(name, name) for name in _skeleton(labels).node_names]
-    twice = repeated(renamed)
-    if twice:
-        msg = f"the aliases give more than one node the name {twice}"
-        raise ValueError(msg)
-    if params.keypoints is None:
-        return renamed, list(range(len(renamed)))
-    nodes = [
-        renamed.index(name) if name in renamed else None for name in params.keypoints
-    ]
-    return list(params.keypoints), nodes
+    return select_keypoints(
+        _skeleton(labels).node_names, params.keypoints, params.aliases
+    )
 
 
 def keypoint_names(labels: Labels, params: SleapSlpParams) -> list[str]:
@@ -545,29 +507,22 @@ class SleapSlpConverter(TrackConverter[SleapSlpParams]):
     ) -> pd.DataFrame:
         labels = load_slp(path)
         positions, scores = _pose_arrays(path, labels, params)
-        group = norm_hint(hints.group) or ""
-        sequence = norm_hint(hints.sequence) or self.sequence_from_stem(path.stem)
         explicit = (
             params.fps
             if params.fps is not None
             else _provenance_rate(labels, params.rate_key)
         )
         fps = conversion_rate(explicit, params.fallback_fps, hints, str(path))
-        frames: list[pd.DataFrame] = []
-        for track, track_name in enumerate(track.name for track in labels.tracks):
-            table = track_table(
-                positions[:, track],
-                scores[:, track],
-                track,
-                group,
-                sequence,
-                fps,
-                params.keep_empty_frames,
-            )
-            if table is not None:
-                table["track_name"] = track_name
-                frames.append(table)
-        return pd.concat(frames, ignore_index=True) if frames else empty_sleap_tracks()
+        return named_track_tables(
+            (
+                (track.name, positions[:, index], scores[:, index])
+                for index, track in enumerate(labels.tracks)
+            ),
+            hints,
+            self.sequence_from_stem(path.stem),
+            fps=fps,
+            keep_empty_frames=params.keep_empty_frames,
+        )
 
     @override
     def frames_read(self, path: Path) -> int | None:

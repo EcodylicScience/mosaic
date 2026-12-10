@@ -3,7 +3,7 @@
 
 # Track formats, schemas and label formats
 
-23 track converters read a tracker's output into one of
+25 track converters read a tracker's output into one of
 6 registered schemas, and 8 label
 converters read manual annotations and external predictions. A converter
 declares the schema it emits, in one place, and that declaration is what
@@ -22,6 +22,8 @@ by `mosaic convert-tracks`.
 | `idtracker_matlab_mat` | `0.1` | `mosaic_v1` | no | no | A MATLAB idTracker ``trajectories.mat`` -> a ``mosaic_v1`` table. |
 | `idtrackerai_csv` | `0.1` | `mosaic_v1` | no | no | An idtracker.ai ``trajectories.csv`` -> a ``mosaic_v1`` table. |
 | `lmt_sqlite` | `0.1` | `lmt_v1` | no | no | A Live Mouse Tracker database -> an ``lmt_v1`` table, in pixels. |
+| `nwb_pose` | `0.1` | `mosaic_v1` | no | no | NWB ndx-pose ``PoseEstimation`` -> a ``mosaic_v1`` table. |
+| `nwb_position` | `0.1` | `mosaic_cm_v1` | no | no | NWB ``SpatialSeries`` under ``Position`` or ``BehavioralTimeSeries`` -> a ``mosaic_cm_v1`` table. |
 | `sdannce_mat` | `0.1` | `mosaic_world_v1` | no | no | An s-DANNCE ``.mat`` file -> a ``mosaic_world_v1`` table. |
 | `sleap_analysis_h5` | `0.3` | `mosaic_v1` | no | no | SLEAP analysis ``.h5`` -> a ``mosaic_v1`` table. |
 | `sleap_slp` | `0.1` | `mosaic_v1` | no | no | SLEAP labels ``.slp`` or package ``.pkg.slp`` -> a ``mosaic_v1`` table. |
@@ -95,6 +97,26 @@ by `mosaic convert-tracks`.
 | `read_chunk_rows` | `integer` | `50000` | >= `1` | Detections fetched per read. A larger chunk reads faster and holds more of them as Python tuples beside the column arrays. It does not change the table. [rows] |
 | `rebuild_run_id` | `string` \| `None` | `null` |  | A rebuild-lmt-events run whose copy of each file is read instead of it; unset reads the raw file. |
 
+#### `nwb_pose`
+
+| Parameter | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- |
+| `strict_schema` | `boolean` | `false` |  | Raise when the converted table is missing a required column or prefix, instead of printing a validation report. |
+| `keypoints` | list of `string` \| `None` | `null` |  | The keypoints to write, by name and in this order, as the columns poseX0, poseY0, poseX1 and so on. A name that the file lacks is written as NaN. Unset writes every keypoint of the file in its order. Only a set list is recorded with the variant. |
+| `aliases` | `object` | _constructed_ |  | Renames a keypoint, from its name in the file to its name here, before keypoints selects by name. |
+| `keep_empty_frames` | `boolean` | `false` |  | Write a row for every frame and individual that the source records, with NaN positions, keypoints and scores where it has none. Unset keeps the converter's default. |
+
+#### `nwb_position`
+
+| Parameter | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- |
+| `strict_schema` | `boolean` | `false` |  | Raise when the converted table is missing a required column or prefix, instead of printing a validation report. |
+| `keypoints` | list of `string` \| `None` | `null` |  | The keypoints to write, by name and in this order, as the columns poseX0, poseY0, poseX1 and so on. A name that the file lacks is written as NaN. Unset writes every keypoint of the file in its order. Only a set list is recorded with the variant. |
+| `aliases` | `object` | _constructed_ |  | Renames a keypoint, from its name in the file to its name here, before keypoints selects by name. |
+| `keep_empty_frames` | `boolean` | `false` |  | Write a row for every frame and individual that the source records, with NaN positions, keypoints and scores where it has none. Unset keeps the converter's default. |
+| `series_pattern` | `string` \| `None` | `null` |  | A regular expression that the whole name of each series must match, with a group named keypoint and optionally a group named individual. Needed for a container of more than one series, whose layout the file does not state. Without an individual group, the container is the individual and the pattern names each series' keypoint; with one, the container holds several individuals. Unset reads a container of one series as one individual and refuses a container of more. |
+| `unit` | `"file"` \| `"m"` \| `"cm"` \| `"mm"` | `"file"` |  | The unit of every series, in place of the unit the file states: m, cm or mm. Use it when a file states its unit wrongly; the stated unit is then ignored. "file" reads each series in the unit it states, which must be meters, centimeters or millimeters. |
+
 #### `sdannce_mat`
 
 | Parameter | Type | Default | Constraints | Description |
@@ -122,8 +144,8 @@ by `mosaic convert-tracks`.
 | `strict_schema` | `boolean` | `false` |  | Raise when the converted table is missing a required column or prefix, instead of printing a validation report. |
 | `fps` | `number` \| `None` | `null` |  | Frame rate that derives time, taken before the entry's measured media rate and the dataset's fps_default. Leave unset to time each entry at its media's measured rate. |
 | `fallback_fps` | `number` \| `None` | `null` |  | Frame rate for an entry whose media has no measured rate. The dataset fills it from meta.fps_default. |
-| `keypoints` | list of `string` \| `None` | `null` |  | The keypoints to write, by name and in this order, as the columns poseX0, poseY0, poseX1 and so on. A name that the skeleton lacks is written as NaN. Unset writes every node of the skeleton in its order. Only a set list is recorded with the variant. |
-| `aliases` | `object` | _constructed_ |  | Renames a skeleton node, from its name in the file to its name here, before keypoints selects by name. |
+| `keypoints` | list of `string` \| `None` | `null` |  | The keypoints to write, by name and in this order, as the columns poseX0, poseY0, poseX1 and so on. A name that the file lacks is written as NaN. Unset writes every keypoint of the file in its order. Only a set list is recorded with the variant. |
+| `aliases` | `object` | _constructed_ |  | Renames a keypoint, from its name in the file to its name here, before keypoints selects by name. |
 | `instances` | `"user"` \| `"predicted"` \| `"refuse"` | `"user"` |  | Which instance a track takes on a frame where it has a user instance and a predicted one: 'user' takes the user instance, 'predicted' the predicted one, and 'refuse' fails the conversion. A track with one kind on a frame takes that one, except under 'refuse'. |
 | `untracked` | `"refuse"` \| `"drop"` | `"refuse"` |  | What to do with an instance that has no track: 'refuse' fails the conversion, and 'drop' leaves the instance out. |
 | `rate_key` | `string` \| `None` | `null` |  | The key of the file's provenance that holds the frame rate. The rate is fps, else this key's value, else the entry's measured media rate, else fallback_fps. Unset reads no key of the file. |

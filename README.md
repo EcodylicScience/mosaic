@@ -29,7 +29,7 @@ tells you exactly what a dataset already holds.
 
 | Step | What mosaic does |
 | --- | --- |
-| **Track** | Run **4 integrated trackers** over your videos from one command — or import tracks you already have, from **23 formats** |
+| **Track** | Run **4 integrated trackers** over your videos from one command — or import tracks you already have, from **25 formats** |
 | **Standardize** | Every tracker's output becomes one validated schema: `X`/`Y` at the body center, keypoints optional, in video pixels, or in centimeters or 3D world meters when the source is |
 | **Feature** | **74 registered features** — kinematic, social, collective-motion, spectral, reduction, temporal context |
 | **Model** | t-SNE, k-means, Ward, AR-HMM, keypoint-MoSeq, VAME; XGBoost / Lightning-Action / FERAL classifiers; three visual identity models |
@@ -56,7 +56,9 @@ project named `mosaic` exists on PyPI, so never run `pip install mosaic`.
 features, clustering, classifiers, overlays. `[all]` adds the deep-learning surface:
 the heatmap localizer and the identity models, which means PyTorch. YOLO pose and POLO
 point work is not in it. Tracking, inference and training alike run in an environment
-you build, so no install of mosaic carries an AGPL-licensed dependency.
+you build, so no install of mosaic carries an AGPL-licensed dependency. Two readers sit
+outside `[all]`, each in an extra of its own: `sleap-io` for SLEAP labels files and `nwb`
+for Neurodata Without Borders files.
 
 `ffmpeg` and `ffprobe` must be on `PATH`. `av` and `py-opencv` are installed from
 conda-forge, before pip runs, so that the environment holds a single ffmpeg build. A

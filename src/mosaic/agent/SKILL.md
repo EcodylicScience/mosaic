@@ -573,6 +573,15 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   `track_name`. The rate is `fps`, else the provenance value under `rate_key` (DooM:
   `frames_per_second`), else the entry's measured media rate, else `fallback_fps`. A
   file read with none of them fails.
+- An `nwb_pose` or `nwb_position` conversion reads a Neurodata Without Borders file
+  (`.nwb`) and needs `pip install "mosaic-behavior[nwb]"`, which `all` leaves out.
+  `nwb_pose` reads ndx-pose `PoseEstimation` containers in pixels, one `id` per
+  container, named in `track_name`. `nwb_position` reads `SpatialSeries` in
+  centimeters, and a container of several series is refused until `series_pattern`
+  names the `keypoint` group and, for several animals, an `individual` group. A file
+  can state its unit wrongly, so the `unit` param (`"m"`, `"cm"` or `"mm"`) overrides
+  it. The file records its own time, so no frame rate is set. See
+  [NWB files](https://ecodylicscience.github.io/mosaic/guides/tracking/import/#nwb-files).
 - Read raw `.h264` streams (Raspberry Pi) only through mosaic, which measures their
   frame count. Other readers misjudge a bare stream.
 - Run `mosaic upgrade-tracks` on TRex tables an older mosaic wrote in centimeters.

@@ -151,6 +151,10 @@ CI_MCP_MODULES = ("mcp",)
 # labels-file converters' tests and sets MOSAIC_CI_SLEAP_IO=1.
 CI_SLEAP_IO_MODULES = ("sleap_io",)
 
+# And for the same job, which installs the `nwb` extra for the NWB converters'
+# tests and sets MOSAIC_CI_NWB=1.
+CI_NWB_MODULES = ("pynwb", "ndx_pose")
+
 
 def missing_ffmpeg_tools() -> tuple[str, ...]:
     """Which of the ffmpeg toolchain's binaries are not on ``PATH``."""

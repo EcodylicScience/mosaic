@@ -395,7 +395,11 @@ importing `mosaic.tracking` registers neither.
 - A converter reads HDF5 datasets through `checked_hdf5_datasets` (a lookup of named
   datasets, each checked and none read, within the array limit) and strings through
   `read_hdf5_strings`, both in `track_library/safe_load.py`, and imports h5py inside the
-  function that opens the file (`sleap.py`, `zebrafish_3d_workflow.py`).
+  function that opens the file (`sleap.py`, `zebrafish_3d_workflow.py`). A converter
+  over a library reader, `sleap_io` for `sleap_slp` or `pynwb` for the NWB formats,
+  first checks the file's members with the readers of `safe_load.py` and then lets the
+  library read it (`check_nwb_members` in `nwb.py`), and a library error fails the entry
+  with the file named.
 - A converter loads a MAT-file only through `load_mat_variables` (or lists it with
   `mat_file_variables`) in `track_library/safe_load.py`, which refuses a v7.3 file and
   one past `MOSAIC_RAW_ARRAY_LIMIT_BYTES` first
