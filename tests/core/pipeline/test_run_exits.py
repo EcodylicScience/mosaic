@@ -66,7 +66,7 @@ from mosaic.core.pipeline.index_csv import IndexCSV
 from mosaic.core.pipeline.index_lock import IndexLockTimeout
 from mosaic.core.pipeline.job import Cancelled, CancelToken, install_signal_handler
 from mosaic.core.pipeline.markers import ATOMIC_TEMP_PREFIX, ATOMIC_TEMP_SUFFIX
-from mosaic.core.pipeline.loading import ColumnProjection, CoreSelector
+from mosaic.core.pipeline.loading import CoreSelector
 from mosaic.core.pipeline.memory_watch import MemoryWatch
 from mosaic.core.pipeline.parallelism import (
     EntryOverMemoryLimit,
@@ -86,6 +86,7 @@ from tests.helpers import (
     HoldsUntilReleased,
     SignalledGroup,
     add_tracks_variant,
+    around,
     kill_running,
     logged_events,
     make_dataset,
@@ -396,28 +397,15 @@ def _on_load_of_seq_d(
 
     def load(
         file_specs: list[tuple[Path, LoadSpec]],
-        filters: Iterable[Callable[[pd.DataFrame], pd.DataFrame]] = (),
-        *,
-        cross_join: bool = False,
-        expands_individuals: bool = False,
-        projection: ColumnProjection | None = None,
+        load_now: Callable[[], pd.DataFrame | None],
     ) -> pd.DataFrame | None:
-        def load_now() -> pd.DataFrame | None:
-            return real(
-                file_specs,
-                filters,
-                cross_join=cross_join,
-                expands_individuals=expands_individuals,
-                projection=projection,
-            )
-
         if not any(path.stem == "seq_d" for path, _ in file_specs):
             return load_now()
         if site == "cross-join" and mode != "serial":
             wait_for(exits.held, CHILD_TIMEOUT_SECONDS, "seq_b and seq_c never held")
         return fault(load_now)
 
-    monkeypatch.setattr(module, "load_entry_data", load)
+    monkeypatch.setattr(module, "load_entry_data", around(real, load))
 
 
 def _cancel(exits: Exits) -> Fault:

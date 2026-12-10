@@ -722,22 +722,25 @@ def summary_join_cell(
     *,
     cross_join: bool,
     expands_individuals: bool,
+    join: InputJoin | None = None,
 ) -> str:
     """The summary keys that the shared-key join of the merge joins, as a cell.
 
     Folds :func:`merge_step` over *column_sets* as the merge folds it over the
     loaded frames, and returns the sorted union of each position's
     ``summary_keys`` joined with ``,``. A refusal ends the fold, since the
-    entry's merge fails there. A cross-join consumer, a widening position and a
+    entry's merge fails there, and so does a widening position under *join*,
+    which refuses to widen. A cross-join consumer, a widening position and a
     position that shares no summary key add none.
 
     Args:
         column_sets: The columns of each input, by declared position. ``None``
-            for an input that loads no rows, which the entry's load refuses and
-            the cell leaves out.
+            for an input the cell leaves out, such as one that loads no rows,
+            which the load of an undeclared merge refuses.
         cross_join: Whether the consumer declares a frame-only merge.
         expands_individuals: Whether the consumer widens individual inputs onto
             pair rows.
+        join: The step's declared merge, ``None`` for the undeclared one.
 
     Returns:
         The keys, and ``""`` when none is joined.
@@ -757,7 +760,7 @@ def summary_join_cell(
             cross_join=cross_join,
             expands_individuals=expands_individuals,
         )
-        if step.refusal:
+        if step.refusal or (join is not None and step.kind == "widen"):
             break
         joined.update(step.summary_keys)
         merged = step.naming.columns
@@ -769,20 +772,25 @@ def entry_summary_join(
     *,
     cross_join: bool,
     expands_individuals: bool,
+    join: InputJoin | None = None,
 ) -> str:
     """The summary keys the shared-key join joins for one entry, read from footers.
 
     Each input's column names and row count come from one
     :func:`~.parquet_reader.read_footer`, which a footer memo answers without a
     second parse. The cell leaves out an input that holds no rows, a spec that is
-    not a parquet and a file whose footer cannot be read. The entry's load fails
-    on the first, so its cell is never written, and leaves out the other two.
+    not a parquet and a file whose footer cannot be read. The load of an
+    undeclared merge fails on the first, so its cell is never written, and leaves
+    out the other two. Under *join* an input whose footer records no rows is
+    kept, because the declared merge reads it as a zero-row frame of its
+    footer's columns.
 
     Args:
         file_specs: The entry's input files, in declared order.
         cross_join: Whether the consumer declares a frame-only merge.
         expands_individuals: Whether the consumer widens individual inputs onto
             pair rows.
+        join: The step's declared merge, ``None`` for the undeclared one.
 
     Returns:
         What :func:`summary_join_cell` returns for those columns.
@@ -795,11 +803,14 @@ def entry_summary_join(
                 footer = read_footer(path)
             except ParquetUnreadable:
                 footer = None
-            if footer is not None and footer.n_rows > 0:
+            if footer is not None and (footer.n_rows > 0 or join is not None):
                 names = tuple(column.name for column in footer.columns)
         column_sets.append(names)
     return summary_join_cell(
-        column_sets, cross_join=cross_join, expands_individuals=expands_individuals
+        column_sets,
+        cross_join=cross_join,
+        expands_individuals=expands_individuals,
+        join=join,
     )
 
 
@@ -1861,12 +1872,15 @@ def load_neighbor(
     *,
     expands_individuals: bool,
     projection: ColumnProjection | None,
+    join: InputJoin | None,
 ) -> pd.DataFrame | None:
     """Load the input of a neighboring entry with that entry's own filters applied.
 
     A neighboring entry with an input that holds no rows its merge needs
     (:class:`EntryRowsMissing`, such as pair rows or the per-entry rows of a
-    broadcast input) gives no context, as one that loads no rows does.
+    broadcast input), or whose rows break the declared merge, gives no context,
+    as one that loads no rows does. The rows the merge drops are not recorded:
+    the run reports the entry's own load.
 
     Args:
         file_specs: The neighboring entry's input files and how each is read.
@@ -1875,6 +1889,7 @@ def load_neighbor(
             the pair rows of input 0, as the entry's own load does.
         projection: The columns read from each input, as the entry's load reads
             them, ``None`` for every column.
+        join: The step's declared merge, ``None`` for the undeclared one.
 
     Returns:
         The neighboring entry's table, or ``None`` for no context.
@@ -1885,6 +1900,7 @@ def load_neighbor(
             filters=filters,
             expands_individuals=expands_individuals,
             projection=projection,
+            join=join,
         )
     except EntryRowsMissing:
         return None

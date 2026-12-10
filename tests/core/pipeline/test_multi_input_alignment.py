@@ -2903,3 +2903,97 @@ def test_the_declaration_has_no_meaning_for_one_input_a_stack_or_a_cross_join() 
     )
     assert "stacks its inputs" in join_refusal(2, stacks=True, cross_join=False)
     assert "frame alone" in join_refusal(2, stacks=False, cross_join=True)
+
+
+# --- the summary keys of a declared step --------------------------------------------
+
+
+def test_an_input_that_holds_no_rows_joins_its_summary_key_under_the_declaration(
+    tmp_path: Path,
+) -> None:
+    empty = _arena_table("count").iloc[0:0]
+    specs = _specs(tmp_path, [_arena_table("speed"), empty])
+
+    declared = entry_summary_join(
+        specs, cross_join=False, expands_individuals=False, join=InputJoin()
+    )
+    undeclared = entry_summary_join(specs, cross_join=False, expands_individuals=False)
+
+    assert declared == "arena"
+    assert undeclared == ""
+    merged = load_entry_data(specs, join=InputJoin())
+    assert merged is not None
+    assert merged["count"].isna().all()
+
+
+def test_an_empty_first_and_an_empty_middle_input_join_their_summary_keys(
+    tmp_path: Path,
+) -> None:
+    empty = _arena_table("count").iloc[0:0]
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    first_empty = _specs(tmp_path / "a", [empty, _arena_table("speed")])
+    middle_empty = _specs(
+        tmp_path / "b", [_arena_table("speed"), empty, _arena_table("share")]
+    )
+
+    for specs in (first_empty, middle_empty):
+        cell = entry_summary_join(
+            specs, cross_join=False, expands_individuals=False, join=InputJoin()
+        )
+        assert cell == "arena"
+
+
+def test_an_unreadable_input_is_left_out_under_the_declaration(tmp_path: Path) -> None:
+    specs = _specs(tmp_path, [_arena_table("speed"), _arena_table("count")])
+    _ = specs[1][0].write_bytes(b"not a parquet")
+
+    cell = entry_summary_join(
+        specs, cross_join=False, expands_individuals=False, join=InputJoin()
+    )
+
+    assert cell == ""
+
+
+def test_a_widening_position_ends_the_fold_under_the_declaration() -> None:
+    """The declared merge refuses to widen, so no position after it merges."""
+    pairs = ["frame", "perspective", "id1", "id2", "arena", "ego_x"]
+    columns = [
+        pairs,
+        ["frame", "id", "arena", "speed"],
+        [*pairs[:5], "wave"],
+    ]
+
+    undeclared = summary_join_cell(columns, cross_join=False, expands_individuals=True)
+    declared = summary_join_cell(
+        columns, cross_join=False, expands_individuals=True, join=InputJoin()
+    )
+
+    assert undeclared == "arena"
+    assert declared == ""
+
+
+def test_the_entry_cell_ends_its_fold_at_a_widening_position_under_the_declaration(
+    tmp_path: Path,
+) -> None:
+    pairs = pd.DataFrame(
+        {
+            "frame": [0],
+            "perspective": [0],
+            "id1": [0],
+            "id2": [1],
+            "arena": ["a"],
+            "ego_x": [1.0],
+        }
+    )
+    individuals = _arena_table("speed", rows=1)
+    later_pairs = pairs.drop(columns=["ego_x"]).assign(wave=2.0)
+    specs = _specs(tmp_path, [pairs, individuals, later_pairs])
+
+    undeclared = entry_summary_join(specs, cross_join=False, expands_individuals=True)
+    declared = entry_summary_join(
+        specs, cross_join=False, expands_individuals=True, join=InputJoin()
+    )
+
+    assert undeclared == "arena"
+    assert declared == ""

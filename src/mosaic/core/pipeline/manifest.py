@@ -3,7 +3,15 @@
 from __future__ import annotations
 
 import sys
-from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
+from collections.abc import (
+    Callable,
+    Collection,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+    Set,
+)
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, overload
@@ -32,10 +40,12 @@ from .index import (
     readable_feature_storages,
 )
 from .index_csv import filter_index_rows
+from .input_join import InputJoin
 from .loading import (
     ColumnProjection,
     CoreSelector,
     EntryRowsMissing,
+    UnmatchedRows,
     core_selector,
     load_entry_data,
     load_neighbor,
@@ -97,6 +107,9 @@ class ManifestEntry:
     prev_extent: tuple[int, int] | None = None
     next_extent: tuple[int, int] | None = None
     projection: ColumnProjection | None = None
+    missing_inputs: tuple[int, ...] = ()
+    """Under a declared merge, the positions of the later inputs that hold no
+    file for the entry. Empty without one."""
 
 
 Manifest = dict[str, ManifestEntry]
@@ -279,12 +292,29 @@ def build_manifest(
     stack: bool = False,
     consumed_roots: Collection[str] = (),
     projection: ColumnProjection | None = None,
+    join: InputJoin | None = None,
 ) -> tuple[Manifest, ResolvedScope]:
     """Build unified manifest for all input types.
 
     Returns the manifest (entry_key -> ManifestEntry) and the resolved
-    ``ResolvedScope`` (entries present in ALL inputs after intersection, or in
-    ANY input under *stack*), recording the selector it came from.
+    ``ResolvedScope`` (entries present in ALL inputs after intersection, in ANY
+    input under *stack*, or in input 0 under *join*), recording the selector it
+    came from.
+
+    *join* is the step's declared merge, which keeps every row of input 0 and so
+    every entry of input 0 (narrowed by the selector). Each entry records, in
+    ``ManifestEntry.missing_inputs``, the later inputs that hold no file for it,
+    and its load refuses it. A neighbor gives context only when every input holds
+    it, because the files of a neighbor that a later input lacks would sit at the
+    wrong positions of the merge. Each input's ``input_tracks_parts`` keep that
+    input's own entries, and the joined cells of ``input_tracks_compositions`` and
+    ``input_root_compositions`` cover the entries of input 0. A declaration has no
+    meaning for a step that stacks (:func:`~.loading.join_refusal`), so *join* is
+    ignored where *stack* is given.
+
+    Without *join* and without *stack*, ``ResolvedScope.entries_left_out`` names
+    each entry that the intersection leaves out of a run whose selector is set,
+    with the inputs that lack it.
 
     *stack* is the reading of a feature that declares ``stacks_inputs``: its
     inputs are runs over disjoint parts of the data, and the entries are their
@@ -334,6 +364,8 @@ def build_manifest(
     reads every column.
     """
     selector = scope if scope is not None else Scope()
+    if stack:
+        join = None
     per_input_entries: list[set[tuple[str, str]]] = []
     per_input_paths: list[dict[tuple[str, str], tuple[Path, LoadSpec]]] = []
     per_input_paths_all: list[dict[tuple[str, str], tuple[Path, LoadSpec]]] = []
@@ -396,9 +428,18 @@ def build_manifest(
         _refuse_stacked_overlap(per_input_entries)
         shared_entries = {entry for entries in per_input_entries for entry in entries}
         first_full_order = sorted(stacked_full_order)
+    elif join is not None and per_input_entries:
+        shared_entries = set(per_input_entries[0])
     elif per_input_entries:
         # Intersect entries across all inputs
         shared_entries = per_input_entries[0].intersection(*per_input_entries[1:])
+    # A stack keeps the union and a declaration input 0's entries, so only the
+    # intersection leaves entries out.
+    entries_left_out = (
+        {}
+        if join is not None or selector.is_unset
+        else _left_out_of(per_input_entries, shared_entries)
+    )
 
     # Per-entry, and therefore read *after* the narrowing -- the opposite of
     # tracks_variants above, which is a property of the dataset under the
@@ -426,6 +467,11 @@ def build_manifest(
         if upstream_runs
         else ()
     )
+    joined_cells_over = (
+        set(per_input_paths_all[0])
+        if join is not None and per_input_paths_all
+        else None
+    )
     resolved = ResolvedScope(
         entries=shared_entries,
         # What was asked for, beside what it resolved to. An empty resolution
@@ -441,15 +487,16 @@ def build_manifest(
             for spaces in per_input_spaces
         ),
         input_tracks_compositions=(
-            join_input_cells([part.cells for part in tracks_parts])
+            _joined_cells([part.cells for part in tracks_parts], joined_cells_over)
             if upstream_runs
             else None
         ),
         input_tracks_parts=tracks_parts,
         input_root_compositions=(
-            join_input_cells(per_input_roots) if upstream_runs else None
+            _joined_cells(per_input_roots, joined_cells_over) if upstream_runs else None
         ),
         feature_inputs=tuple(feature_inputs),
+        entries_left_out=entries_left_out,
     )
 
     # Neighbors are the adjacent members of a divided recording
@@ -484,9 +531,12 @@ def build_manifest(
     for group, sequence in sorted(shared_entries):
         key = make_entry_key(group, sequence)
         specs: FileSpecs = []
-        for path_map in per_input_paths:
+        missing_inputs: list[int] = []
+        for position, path_map in enumerate(per_input_paths):
             if (group, sequence) in path_map:
                 specs.append(path_map[(group, sequence)])
+            else:
+                missing_inputs.append(position)
 
         members = divided.get(ds.recording_of(group, sequence))
         continuous = members is not None
@@ -495,8 +545,12 @@ def build_manifest(
         if members is not None:
             prev_entry, next_entry = _neighbors((group, sequence), members, order_facts)
 
-        prev_key, prev_specs = _neighbor_specs(prev_entry, per_input_paths_all)
-        next_key, next_specs = _neighbor_specs(next_entry, per_input_paths_all)
+        prev_key, prev_specs = _neighbor_specs(
+            prev_entry, per_input_paths_all, every_input=join is not None
+        )
+        next_key, next_specs = _neighbor_specs(
+            next_entry, per_input_paths_all, every_input=join is not None
+        )
 
         manifest[key] = ManifestEntry(
             file_specs=specs,
@@ -512,9 +566,54 @@ def build_manifest(
             prev_extent=None if prev_entry is None else frame_extents.get(prev_entry),
             next_extent=None if next_entry is None else frame_extents.get(next_entry),
             projection=projection,
+            missing_inputs=tuple(missing_inputs) if join is not None else (),
         )
 
     return manifest, resolved
+
+
+def _left_out_of(
+    per_input_entries: Sequence[Set[Entry]], shared_entries: Set[Entry]
+) -> dict[Entry, tuple[int, ...]]:
+    """Each entry of the union of *per_input_entries* outside *shared_entries*.
+
+    Args:
+        per_input_entries: The entries each input resolves under the scope, by
+            declared position.
+        shared_entries: The intersection that the run keeps.
+
+    Returns:
+        The left-out entries in sorted order, each with the positions of the
+        inputs that lack it.
+    """
+    union = {entry for entries in per_input_entries for entry in entries}
+    return {
+        entry: tuple(
+            position
+            for position, entries in enumerate(per_input_entries)
+            if entry not in entries
+        )
+        for entry in sorted(union - shared_entries)
+    }
+
+
+def _joined_cells(
+    per_input: Sequence[Mapping[Entry, str]], over: Set[Entry] | None
+) -> dict[Entry, str]:
+    """The inputs' parts joined per entry, over the entries in *over* when it is given.
+
+    Args:
+        per_input: Each input's parts by entry, in declared input order.
+        over: The entries to join, ``None`` for every entry that any input names.
+    """
+    if over is None:
+        return join_input_cells(per_input)
+    return join_input_cells(
+        [
+            {entry: cell for entry, cell in cells.items() if entry in over}
+            for cells in per_input
+        ]
+    )
 
 
 class StackedEntryOverlap(ValueError):
@@ -651,10 +750,20 @@ def _neighbors(
 def _neighbor_specs(
     neighbor: tuple[str, str] | None,
     per_input_paths_all: list[dict[tuple[str, str], tuple[Path, LoadSpec]]],
+    *,
+    every_input: bool,
 ) -> tuple[str | None, FileSpecs | None]:
-    """A neighbor's entry key and the files every input holds for it."""
+    """A neighbor's entry key and the files of the inputs that hold it.
+
+    Under *every_input*, a declared step, the files are given only when every
+    input holds the neighbor: a merge reads its files by declared position, and
+    the files of the inputs that hold it would sit at the wrong ones.
+    """
     if neighbor is None:
         return None, None
+    held = [neighbor in path_map_all for path_map_all in per_input_paths_all]
+    if every_input and not all(held):
+        return make_entry_key(neighbor[0], neighbor[1]), None
     collected: FileSpecs = [
         path_map_all[neighbor]
         for path_map_all in per_input_paths_all
@@ -1203,6 +1312,7 @@ def _neighboring_entry_input(
     *,
     expands_individuals: bool,
     projection: ColumnProjection | None,
+    join: InputJoin | None,
 ) -> pd.DataFrame | None:
     """The input of a neighboring entry under its own filters, ``None`` for none.
 
@@ -1219,6 +1329,7 @@ def _neighboring_entry_input(
         filters,
         expands_individuals=expands_individuals,
         projection=projection,
+        join=join,
     )
 
 
@@ -1252,7 +1363,9 @@ def iter_manifest(
     cross_join: bool = False,
     expands_individuals: bool = False,
     on_rows_missing: Callable[[str, EntryRowsMissing], None] | None = None,
+    on_unmatched: Callable[[str, tuple[UnmatchedRows, ...]], None] | None = None,
     before_load: Callable[[str], None] | None = None,
+    join: InputJoin | None = None,
 ) -> Iterator[tuple[str, pd.DataFrame]]: ...
 
 
@@ -1267,7 +1380,9 @@ def iter_manifest(
     cross_join: bool = False,
     expands_individuals: bool = False,
     on_rows_missing: Callable[[str, EntryRowsMissing], None] | None = None,
+    on_unmatched: Callable[[str, tuple[UnmatchedRows, ...]], None] | None = None,
     before_load: Callable[[str], None] | None = None,
+    join: InputJoin | None = None,
 ) -> Iterator[tuple[str, pd.DataFrame, CoreSelector]]: ...
 
 
@@ -1281,7 +1396,9 @@ def iter_manifest(
     cross_join: bool = False,
     expands_individuals: bool = False,
     on_rows_missing: Callable[[str, EntryRowsMissing], None] | None = None,
+    on_unmatched: Callable[[str, tuple[UnmatchedRows, ...]], None] | None = None,
     before_load: Callable[[str], None] | None = None,
+    join: InputJoin | None = None,
 ) -> Iterator[tuple[str, pd.DataFrame] | tuple[str, pd.DataFrame, CoreSelector]]:
     """Iterate manifest entries, yielding data per sequence.
 
@@ -1304,6 +1421,16 @@ def iter_manifest(
     then holds no pair rows, or an input that joins by the entry holds none) is
     handed to *on_rows_missing* and skipped, and raises without it.
     *before_load* is called with each entry's key before its table is read.
+
+    *join* is the step's declared merge, for the entry and for its neighbors
+    (:func:`build_manifest`). An entry that a later input lacks
+    (``ManifestEntry.missing_inputs``) is refused as
+    :class:`~mosaic.core.pipeline.loading.JoinedInputMissing`.
+
+    *on_unmatched* is called with the key of an entry whose merge dropped rows and
+    the records of the drops, once the entry's load returns, whether or not it
+    gives rows. A load that raises reports none. A neighbor's load reports none.
+    Without it the merge counts nothing.
     """
     n_entries = len(manifest)
     collector = PacedCollector()
@@ -1316,6 +1443,7 @@ def iter_manifest(
         # Load current segment
         if before_load is not None:
             before_load(entry_key)
+        unmatched: list[UnmatchedRows] | None = None if on_unmatched is None else []
         try:
             df = load_entry_data(
                 entry.file_specs,
@@ -1323,12 +1451,17 @@ def iter_manifest(
                 cross_join=cross_join,
                 expands_individuals=expands_individuals,
                 projection=entry.projection,
+                join=join,
+                unmatched=unmatched,
+                missing_inputs=entry.missing_inputs,
             )
         except EntryRowsMissing as exc:
             if on_rows_missing is None:
                 raise
             on_rows_missing(entry_key, exc)
             continue
+        if on_unmatched is not None and unmatched:
+            on_unmatched(entry_key, tuple(unmatched))
         if df is None:
             continue
 
@@ -1345,6 +1478,7 @@ def iter_manifest(
                     filter_factory,
                     expands_individuals=expands_individuals,
                     projection=entry.projection,
+                    join=join,
                 )
                 following = _neighboring_entry_input(
                     entry.next_file_specs,
@@ -1352,6 +1486,7 @@ def iter_manifest(
                     filter_factory,
                     expands_individuals=expands_individuals,
                     projection=entry.projection,
+                    join=join,
                 )
                 df = with_neighbors(df, previous, following, overlap_frames)
 

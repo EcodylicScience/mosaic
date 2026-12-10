@@ -38,9 +38,11 @@ from .admission import WorkerMeasure
 from .arena_guard import refuse_arena_blind
 from .column_contract import check_input_columns
 from .entry_pool import EntryFailure, worker_dataset
+from .input_join import InputJoin
 from .loading import (
     ColumnProjection,
     EntryRowsMissing,
+    UnmatchedRows,
     core_selector,
     entry_bounds_filters,
     load_entry_data,
@@ -186,6 +188,9 @@ class EntryLoad:
         footers: The footers of the inputs that the run read to size the entry,
             each keyed by the path spelled as in *file_specs*. The load parses
             only the footers of inputs that are missing here or moved since.
+        join: The step's declared merge, ``None`` for the undeclared one.
+        missing_inputs: The positions of the later inputs that hold no file for
+            the entry, which the declared merge refuses before it reads a file.
     """
 
     entry_key: str
@@ -198,6 +203,8 @@ class EntryLoad:
     frame_end: int | None
     time_window: TimeWindow
     footers: tuple[FooterRecord, ...]
+    join: InputJoin | None = None
+    missing_inputs: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True, eq=False)
@@ -238,6 +245,10 @@ class EntryReport:
         input_bytes: The memory of the table the task loaded, its index included,
             0 for a table the run handed over, which the run counted.
         notices: The uneven-time notices that ``apply`` raised.
+        unmatched: The rows that the merge of the entry's own load left out, one
+            record for each input position that dropped rows. Also carried by a
+            report that is not ``written``, where input 0 or the filters left no
+            row to write. A neighboring entry's load adds none.
         seconds_after_apply: The seconds from the end of ``apply`` to the
             task's return, the write included.
         worker: The memory of the worker process that ran the task, ``None``
@@ -255,6 +266,7 @@ class EntryReport:
     seconds_after_apply: float
     worker: WorkerMeasure | None = None
     build_seconds: float = 0.0
+    unmatched: tuple[UnmatchedRows, ...] = ()
 
 
 def _nearest_neighbor_filters(
@@ -287,10 +299,13 @@ def _neighboring_entry_input(
         _nearest_neighbor_filters(neighbor.pair_filter),
         expands_individuals=load.expands_individuals,
         projection=load.projection,
+        join=load.join,
     )
 
 
-def _loaded(load: EntryLoad) -> tuple[pd.DataFrame, CoreSelector | None] | None:
+def _loaded(
+    load: EntryLoad, unmatched: list[UnmatchedRows]
+) -> tuple[pd.DataFrame, CoreSelector | None] | None:
     """The entry's table and its trim, ``None`` for an entry of no rows.
 
     The entry's filters are the run's, in its order: the nearest-neighbor filter,
@@ -302,12 +317,20 @@ def _loaded(load: EntryLoad) -> tuple[pd.DataFrame, CoreSelector | None] | None:
     by frame value around the entry's rows. A neighboring entry that holds no rows
     its merge needs gives no context.
 
+    The rows that the entry's own merge leaves out are appended to *unmatched*,
+    whether or not the load gives rows. A neighboring entry's merge is not
+    counted.
+
     The footers that *load* carries are known to the load's reads, so a footer
     whose file did not move is not parsed again. That includes the footer of an
     empty input at any position, which the loader reads to check the input's
     level under ``expands_individuals`` and to choose which refusal the load
     raises: it comes from the records too. The neighbor table is no input of
     the entry, and its footer is read once per entry.
+
+    Args:
+        load: The entry's load.
+        unmatched: The list that the entry's own merge appends its records to.
 
     Returns:
         The table and, under overlap, the selector of the entry's own rows, which
@@ -325,6 +348,9 @@ def _loaded(load: EntryLoad) -> tuple[pd.DataFrame, CoreSelector | None] | None:
             filters=filters,
             expands_individuals=load.expands_individuals,
             projection=load.projection,
+            join=load.join,
+            unmatched=unmatched,
+            missing_inputs=load.missing_inputs,
         )
         if table is None:
             return None
@@ -350,7 +376,8 @@ def run_entry(
     merges and filters the entry's input first, and under overlap adds the frames
     of its neighboring entries and trims the output to its own frames. A load of no
     rows writes nothing, skips *after_apply*, and returns a report that is not
-    ``written``.
+    ``written``. Both reports carry the rows that the merge of the entry's own
+    load left out.
 
     The output is written without creating its directory, so a run root that a
     removal deleted is not made again and the write fails instead.
@@ -388,9 +415,10 @@ def run_entry(
             ends that entry alone.
     """
     selector: CoreSelector | None = None
+    unmatched: list[UnmatchedRows] = []
     if isinstance(task.source, EntryLoad):
         try:
-            loaded = _loaded(task.source)
+            loaded = _loaded(task.source, unmatched)
         except EntryRowsMissing:
             raise
         except Exception as error:
@@ -403,6 +431,7 @@ def run_entry(
                 input_bytes=0,
                 notices=(),
                 seconds_after_apply=0.0,
+                unmatched=tuple(unmatched),
             )
         table, selector = loaded
         input_bytes = int(table.memory_usage(index=True).sum())
@@ -444,6 +473,7 @@ def run_entry(
         input_bytes=input_bytes,
         notices=notices,
         seconds_after_apply=time.monotonic() - applied,
+        unmatched=tuple(unmatched),
     )
 
 

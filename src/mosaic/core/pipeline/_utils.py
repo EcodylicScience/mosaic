@@ -187,6 +187,14 @@ class ResolvedScope:
     feature_inputs: tuple[tuple[str, str], ...] = ()
     """The ``(storage, run_id)`` of each feature input, in input order. Never
     hashed."""
+    entries_left_out: Mapping[Entry, tuple[int, ...]] = field(
+        default_factory=dict[Entry, tuple[int, ...]]
+    )
+    """The entries that the intersection of the inputs left out of a run whose
+    selector names entries, each with the declared positions of the inputs that
+    lack it. Empty for a run with no selector, which names no entry to lose, for a
+    step that stacks its inputs and for a step that declares its merge, whose
+    entries are input 0's. Never hashed."""
 
     def composition_of(self, entry: tuple[str, str], root: str) -> str:
         """*root*'s recorded composition for *entry*, or ``""`` when none is.

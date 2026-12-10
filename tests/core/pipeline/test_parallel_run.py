@@ -12,7 +12,7 @@ import json
 import os
 import signal
 import sys
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -30,7 +30,6 @@ from mosaic.core.pipeline.admission import RowCostEstimate
 from mosaic.core.pipeline.column_contract import MissingInputColumns
 from mosaic.core.pipeline.index import feature_index, feature_index_path
 from mosaic.core.pipeline.input_size import EntryInputSize
-from mosaic.core.pipeline.loading import ColumnProjection
 from mosaic.core.pipeline.manifest import ManifestEntry
 from mosaic.core.pipeline.memory_limit import MemoryLimit
 from mosaic.core.pipeline.memory_watch import MemoryWatch
@@ -53,9 +52,11 @@ from tests.helpers import (
     ParallelFeature,
     SignalledGroup,
     add_tracks_variant,
+    around,
     kill_running,
     logged_events,
     make_dataset,
+    observed,
     process_alive,
     signal_group_when,
     wait_for,
@@ -466,28 +467,16 @@ def _recorded_loads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     loads: list[str] = []
     real = entry_task_module.load_entry_data
 
-    def load(
-        file_specs: list[tuple[Path, LoadSpec]],
-        filters: Iterable[Callable[[pd.DataFrame], pd.DataFrame]] = (),
-        *,
-        cross_join: bool = False,
-        expands_individuals: bool = False,
-        projection: ColumnProjection | None = None,
-    ) -> pd.DataFrame | None:
+    def on_load(
+        file_specs: list[tuple[Path, LoadSpec]], *_: object, **__: object
+    ) -> None:
         loads.extend(
             name
             for name in _SEQUENCES
             if any(name in str(path) for path, _ in file_specs)
         )
-        return real(
-            file_specs,
-            filters,
-            cross_join=cross_join,
-            expands_individuals=expands_individuals,
-            projection=projection,
-        )
 
-    monkeypatch.setattr(entry_task_module, "load_entry_data", load)
+    monkeypatch.setattr(entry_task_module, "load_entry_data", observed(real, on_load))
     return loads
 
 
@@ -895,23 +884,13 @@ def test_an_entry_without_a_table_never_stalls_the_gate(
 
     def load(
         file_specs: list[tuple[Path, LoadSpec]],
-        filters: Iterable[Callable[[pd.DataFrame], pd.DataFrame]] = (),
-        *,
-        cross_join: bool = False,
-        expands_individuals: bool = False,
-        projection: ColumnProjection | None = None,
+        load_now: Callable[[], pd.DataFrame | None],
     ) -> pd.DataFrame | None:
         if any("seq_b" in str(path) for path, _ in file_specs):
             return None
-        return real(
-            file_specs,
-            filters,
-            cross_join=cross_join,
-            expands_individuals=expands_individuals,
-            projection=projection,
-        )
+        return load_now()
 
-    monkeypatch.setattr(entry_task_module, "load_entry_data", load)
+    monkeypatch.setattr(entry_task_module, "load_entry_data", around(real, load))
 
     result = run_feature(
         ds,

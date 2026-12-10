@@ -37,6 +37,7 @@ from mosaic.core.pipeline.column_contract import (
     Requirement,
 )
 from mosaic.core.pipeline.entry_pool import EntryFailure
+from mosaic.core.pipeline.input_join import InputJoin
 from mosaic.core.pipeline.entry_task import (
     EntryLoad,
     EntryReport,
@@ -50,8 +51,10 @@ from mosaic.core.pipeline.entry_task import (
 from mosaic.core.pipeline.loading import (
     ColumnProjection,
     EntryRowsMissing,
+    JoinedInputMissing,
     MultiInputAlignmentError,
     PairRowsMissing,
+    UnmatchedRows,
     load_entry_data,
     nn_pair_filter,
 )
@@ -169,6 +172,8 @@ def _load_task(
     footers: tuple[FooterRecord, ...] = (),
     pair_filter: PairFilter | None = None,
     overlap: Overlap | None = None,
+    join: InputJoin | None = None,
+    missing_inputs: tuple[int, ...] = (),
 ) -> EntryTask:
     meta = FeatureMeta(group="g", sequence="s", out_path=run_root / "g__s.parquet")
     load = EntryLoad(
@@ -182,6 +187,8 @@ def _load_task(
         frame_end=frame_end,
         time_window=time_window,
         footers=footers,
+        join=join,
+        missing_inputs=missing_inputs,
     )
     return EntryTask(meta=meta, source=load)
 
@@ -1257,3 +1264,211 @@ def test_a_process_worker_given_a_load_reads_its_base_before_it_and_subtracts_no
     assert report.worker is not None
     assert report.worker.base_rss_bytes == 7_000
     assert report.worker.base_nonreclaimable_bytes == 5_000
+
+
+# --- the rows a merge leaves out ---------------------------------------------------------
+
+
+def _frames_of(directory: Path, name: str, frames: range, payload: str) -> Path:
+    """A file of one individual over *frames*, with a ``sequence`` and a *payload* column."""
+    directory.mkdir(exist_ok=True)
+    path = directory / f"{name}.parquet"
+    table = pd.DataFrame(
+        {
+            "frame": list(frames),
+            "id": 0,
+            "sequence": "s",
+            payload: [float(frame) for frame in frames],
+        }
+    )
+    table.to_parquet(path)
+    return path
+
+
+def _two_inputs(directory: Path, first: range, later: range) -> tuple[Path, Path]:
+    """Input 0 over the frames *first* and a later input over *later*."""
+    return (
+        _frames_of(directory, "first", first, "speed"),
+        _frames_of(directory, "later", later, "turn"),
+    )
+
+
+def _records_of(paths: tuple[Path, ...], join: InputJoin | None) -> list[UnmatchedRows]:
+    """What the loader collects for *paths*, the figures a task must report as they are."""
+    records: list[UnmatchedRows] = []
+    _ = load_entry_data(list(_specs(paths)), join=join, unmatched=records)
+    return records
+
+
+def test_a_declared_merge_that_drops_rows_reports_them(
+    run_root: Path, tmp_path: Path
+) -> None:
+    join = InputJoin(extra="drop")
+    paths = _two_inputs(tmp_path / "inputs", range(1, 4), range(3))
+    expected = _records_of(paths, join)
+    assert [(one.merged_unmatched, one.incoming_unmatched) for one in expected] == [
+        (1, 1)
+    ]
+
+    report = report_of(
+        run_entry(_Echoes(), _load_task(run_root, paths, join=join), None)
+    )
+
+    assert report.written
+    assert report.rows == 3
+    assert report.unmatched == tuple(expected)
+
+
+def test_an_undeclared_merge_that_drops_rows_reports_them(
+    run_root: Path, tmp_path: Path
+) -> None:
+    paths = _two_inputs(tmp_path / "inputs", range(3), range(5))
+    expected = _records_of(paths, None)
+    assert [one.incoming_unmatched for one in expected] == [2]
+
+    report = report_of(run_entry(_Echoes(), _load_task(run_root, paths), None))
+
+    assert report.unmatched == tuple(expected)
+
+
+def test_a_merge_that_drops_nothing_reports_nothing(
+    run_root: Path, tmp_path: Path
+) -> None:
+    paths = _two_inputs(tmp_path / "inputs", range(3), range(3))
+
+    declared = report_of(
+        run_entry(
+            _Echoes(), _load_task(run_root, paths, join=InputJoin(extra="drop")), None
+        )
+    )
+
+    assert declared.written
+    assert declared.unmatched == ()
+
+
+def test_an_empty_input_0_writes_nothing_and_still_reports_the_rows_it_dropped(
+    run_root: Path, tmp_path: Path
+) -> None:
+    join = InputJoin(extra="drop")
+    paths = _two_inputs(tmp_path / "inputs", range(0), range(5))
+    expected = _records_of(paths, join)
+    assert [one.incoming_unmatched for one in expected] == [5]
+    calls: list[bool] = []
+
+    report = report_of(
+        run_entry(
+            _Echoes(),
+            _load_task(run_root, paths, join=join),
+            lambda: calls.append(True),
+        )
+    )
+
+    assert not report.written
+    assert report.unmatched == tuple(expected)
+    assert calls == []
+    assert list(run_root.iterdir()) == []
+
+
+def test_a_neighboring_entrys_dropped_rows_are_not_the_entrys_to_report(
+    run_root: Path, tmp_path: Path
+) -> None:
+    own = _frames_of(tmp_path / "own", "own", range(10, 13), "speed")
+    neighbor = _two_inputs(tmp_path / "neighbor", range(3), range(5))
+    assert _records_of(neighbor, None)
+    overlap = Overlap(
+        frames=2,
+        previous=NeighborLoad(file_specs=_specs(neighbor), pair_filter=None),
+        following=None,
+    )
+
+    report = report_of(
+        run_entry(_Echoes(), _load_task(run_root, (own,), overlap=overlap), None)
+    )
+
+    assert report.written
+    assert report.rows == 3
+    assert report.unmatched == ()
+
+
+def test_a_load_that_raises_reports_nothing_of_the_rows_it_dropped(
+    run_root: Path, tmp_path: Path
+) -> None:
+    """The position before the refusal dropped a row, and the entry has no report."""
+    directory = tmp_path / "inputs"
+    paths = (
+        _frames_of(directory, "first", range(2), "speed"),
+        _frames_of(directory, "second", range(3), "turn"),
+        _frames_of(directory, "third", range(1), "share"),
+    )
+    join = InputJoin(missing="refuse", extra="drop")
+    assert _records_of(paths[:2], join)
+
+    with pytest.raises(EntryRowsMissing, match="input 2"):
+        _ = run_entry(_Echoes(), _load_task(run_root, paths, join=join), None)
+
+    assert list(run_root.iterdir()) == []
+
+
+def test_an_input_the_entry_lacks_raises_as_the_entrys_error(
+    run_root: Path, tmp_path: Path
+) -> None:
+    paths = _two_inputs(tmp_path / "inputs", range(3), range(3))
+
+    with pytest.raises(JoinedInputMissing, match="input 1 holds no output"):
+        _ = run_entry(
+            _Echoes(),
+            _load_task(run_root, paths[:1], join=InputJoin(), missing_inputs=(1,)),
+            None,
+        )
+
+    assert list(run_root.iterdir()) == []
+
+
+def test_a_declared_load_and_its_report_survive_pickle(
+    run_root: Path, tmp_path: Path
+) -> None:
+    join = InputJoin(missing="refuse", extra="drop")
+    paths = _two_inputs(tmp_path / "inputs", range(3), range(5))
+    task = _load_task(run_root, paths, join=join, missing_inputs=(2,))
+    report = report_of(
+        run_entry_in_process(
+            _Echoes(), _load_task(run_root, paths, join=InputJoin(extra="drop"))
+        )
+    )
+    assert report.unmatched
+
+    crossed = _crossed(task)
+
+    assert isinstance(crossed.source, EntryLoad)
+    assert crossed.source.join == join
+    assert crossed.source.missing_inputs == (2,)
+    assert crossed.source == task.source
+    assert _crossed(report) == report
+
+
+def test_a_neighboring_entry_is_merged_as_the_entrys_declaration_says(
+    run_root: Path, tmp_path: Path
+) -> None:
+    """The neighbor's later input covers two frames, so ``seen`` counts three or two."""
+    own = (
+        _frames_of(tmp_path / "own", "first", range(10, 13), "speed"),
+        _frames_of(tmp_path / "own", "later", range(10, 13), "turn"),
+    )
+    neighbor = (
+        _frames_of(tmp_path / "neighbor", "first", range(5), "speed"),
+        _frames_of(tmp_path / "neighbor", "later", range(2), "turn"),
+    )
+    overlap = Overlap(
+        frames=3,
+        previous=NeighborLoad(file_specs=_specs(neighbor), pair_filter=None),
+        following=None,
+    )
+    seen: dict[str, int] = {}
+    for name, join in (("declared", InputJoin()), ("undeclared", None)):
+        out = run_root / name
+        out.mkdir()
+        task = _load_task(out, own, overlap=overlap, join=join)
+        _ = report_of(run_entry(_CountsItsRows(), task, None))
+        seen[name] = int(pd.read_parquet(task.meta.out_path)["seen"].iloc[0])
+
+    assert seen == {"declared": 6, "undeclared": 5}

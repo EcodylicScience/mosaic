@@ -36,11 +36,13 @@ from mosaic.core.pipeline._utils import FeatureMeta
 from mosaic.core.pipeline.column_contract import Column, Provides, Requirement
 from mosaic.core.pipeline.entry_pool import EntryPool
 from mosaic.core.pipeline.entry_task import EntryLoad, EntryTask
+from mosaic.core.pipeline.input_join import InputJoin
 from mosaic.core.pipeline.loading import input_projection
+from mosaic.core.pipeline.manifest import build_manifest, iter_manifest
 from mosaic.core.pipeline.parallelism import process_capable
 from mosaic.core.pipeline.run import AllEntriesFailed, run_feature
 from mosaic.core.pipeline.tracks_index import backfill_frame_extents
-from mosaic.core.pipeline.types import Result
+from mosaic.core.pipeline.types import Inputs, Result
 from mosaic.core.scope import Scope
 from tests.helpers import (
     EMPTY_SEQUENCE,
@@ -542,3 +544,73 @@ def test_an_overlapped_run_parses_each_input_footer_once(
     for sequence in _SEQUENCES:
         held = ds.get_root("tracks") / f"{_key('g', sequence)}.parquet"
         assert parsed.count(held) == 1, held
+
+
+# --- a declared step reads the neighbors that every input holds -----------------------
+
+
+def _declared_run_without(
+    ds: Dataset, held: list[tuple[str, str]]
+) -> tuple[Inputs, Result]:
+    """The tracks beside a run of ``_SeesItsWindow`` over the entries *held* alone."""
+    later = run_feature(ds, _SeesItsWindow(), scope=Scope(entries=held))
+    assert later.failed_entries == ()
+    result = Result(feature=later.feature, run_id=later.run_id)
+    return Inputs(("tracks", result)), result
+
+
+def _declared_frames(
+    ds: Dataset, inputs: Inputs
+) -> tuple[dict[str, tuple[int, int, int]], list[str]]:
+    """Per entry the first frame, last frame and the last frame of its own rows, and the lost keys."""
+    manifest, _ = build_manifest(ds, inputs, join=InputJoin())
+    lost: list[str] = []
+    frames: dict[str, tuple[int, int, int]] = {}
+    for key, table, selector in iter_manifest(
+        manifest,
+        overlap_frames=2,
+        join=InputJoin(),
+        on_rows_missing=lambda key, _exc: lost.append(key),
+    ):
+        frames[key] = (
+            int(table["frame"].min()),
+            int(table["frame"].max()),
+            selector.last,
+        )
+    return frames, lost
+
+
+def test_a_declared_entry_reads_the_neighbor_every_input_holds(tmp_path: Path) -> None:
+    ds = _dataset(tmp_path)
+    inputs, _ = _declared_run_without(ds, [("g", "s1"), ("g", "s2")])
+
+    frames, lost = _declared_frames(ds, inputs)
+
+    assert lost == [_key("c", "c1"), _key("g", "s3")]
+    assert frames[_key("g", "s1")] == (0, ROWS + 1, ROWS - 1)
+
+
+def test_a_declared_entry_reads_no_context_from_a_neighbor_a_later_input_lacks(
+    tmp_path: Path,
+) -> None:
+    """``s3`` holds tracks and no later row, so ``s2`` has no following entry to read."""
+    ds = _dataset(tmp_path)
+    inputs, _ = _declared_run_without(ds, [("g", "s1"), ("g", "s2")])
+
+    frames, _ = _declared_frames(ds, inputs)
+
+    assert frames[_key("g", "s2")] == (ROWS - 2, 2 * ROWS - 1, 2 * ROWS - 1)
+
+
+def test_an_undeclared_entry_keeps_the_files_of_the_inputs_that_hold_its_neighbor(
+    tmp_path: Path,
+) -> None:
+    """Without the declaration the neighbor ``s3`` is read from the tracks alone."""
+    ds = _dataset(tmp_path)
+    inputs, _ = _declared_run_without(ds, [("g", "s1"), ("g", "s2")])
+
+    manifest, _ = build_manifest(ds, inputs)
+
+    following = manifest[_key("g", "s2")].next_file_specs
+    assert following is not None
+    assert [path.name for path, _ in following] == [f"{_key('g', 's3')}.parquet"]

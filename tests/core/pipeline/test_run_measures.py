@@ -15,7 +15,7 @@ import json
 import os
 import threading
 import time
-from collections.abc import Callable, Collection, Generator, Iterable
+from collections.abc import Callable, Collection, Generator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import override
@@ -35,7 +35,9 @@ from mosaic.core.pipeline.memory_watch import MemorySample, MemoryWatch
 from mosaic.core.pipeline import entry_task as entry_task_module
 from mosaic.core.pipeline import run as run_module
 from mosaic.core.pipeline.column_contract import MissingInputColumns
-from mosaic.core.pipeline.loading import ColumnProjection, EntryRowsMissing
+from mosaic.core.pipeline.loading import (
+    EntryRowsMissing,
+)
 from mosaic.core.pipeline.memory_limit import MemoryLimit
 from mosaic.core.pipeline.admission import (
     EntriesInFlight,
@@ -77,6 +79,7 @@ from tests.helpers import (
     ParallelFeature,
     add_tracks_table,
     add_tracks_variant,
+    around,
     logged_events,
     make_dataset,
     report_of,
@@ -463,23 +466,13 @@ def _on_seq_b(
 
     def load(
         file_specs: list[tuple[Path, LoadSpec]],
-        filters: Iterable[Callable[[pd.DataFrame], pd.DataFrame]] = (),
-        *,
-        cross_join: bool = False,
-        expands_individuals: bool = False,
-        projection: ColumnProjection | None = None,
+        load_now: Callable[[], pd.DataFrame | None],
     ) -> pd.DataFrame | None:
         if any("seq_b" in str(path) for path, _ in file_specs):
             return answer()
-        return real(
-            file_specs,
-            filters,
-            cross_join=cross_join,
-            expands_individuals=expands_individuals,
-            projection=projection,
-        )
+        return load_now()
 
-    monkeypatch.setattr(entry_task_module, "load_entry_data", load)
+    monkeypatch.setattr(entry_task_module, "load_entry_data", around(real, load))
 
 
 def _raise_rows_missing() -> pd.DataFrame | None:

@@ -7,13 +7,14 @@ import threading
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
-from typing import ParamSpec, TypeVar
+from typing import Concatenate, ParamSpec, TypeVar
 
 import pytest
 
 Params = ParamSpec("Params")
 Result = TypeVar("Result")
 Owner = TypeVar("Owner")
+First = TypeVar("First")
 
 
 def observed(
@@ -24,6 +25,24 @@ def observed(
     def wrapper(*args: Params.args, **kwargs: Params.kwargs) -> Result:
         _ = on_call(*args, **kwargs)
         return real(*args, **kwargs)
+
+    return wrapper
+
+
+def around(
+    real: Callable[Concatenate[First, Params], Result],
+    intercept: Callable[[First, Callable[[], Result]], Result],
+) -> Callable[Concatenate[First, Params], Result]:
+    """*real* with the same signature, handed to *intercept* in place of a call.
+
+    *intercept* receives the first argument and a callable that makes the real call
+    with every argument as it was given, and returns what the caller gets. It may
+    return without making the call, raise, or make it late. No site names
+    *real*'s parameters, so a parameter added to *real* reaches it unchanged.
+    """
+
+    def wrapper(first: First, /, *args: Params.args, **kwargs: Params.kwargs) -> Result:
+        return intercept(first, lambda: real(first, *args, **kwargs))
 
     return wrapper
 

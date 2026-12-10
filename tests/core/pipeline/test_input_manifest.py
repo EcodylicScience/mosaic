@@ -19,9 +19,16 @@ from mosaic.core.pipeline.index import (
     drifted_entries,
     feature_index,
 )
+from mosaic.core.pipeline.input_join import InputJoin
 from mosaic.core.pipeline.inventory.params import RunParams
-from mosaic.core.pipeline.loading import EntryRowsMissing
+from mosaic.core.pipeline.loading import (
+    EntryRowsMissing,
+    JoinedInputMissing,
+    JoinRefused,
+    UnmatchedRows,
+)
 from mosaic.core.pipeline.manifest import (
+    Manifest,
     ManifestEntry,
     UnrunFeatureInput,
     build_manifest,
@@ -1179,3 +1186,403 @@ def test_only_the_rows_recorded_as_an_earlier_merge_read_as_drifted(
     stored.to_csv(path, index=False)
 
     assert drifted_entries(ds, "mixed", run_id, run_params) == (("g1", "s2"),)
+
+
+# --- a declared step takes the entries of input 0 ----------------------------------
+
+_S1, _S2, _S3, _S4, _S9 = (
+    ("g1", "s1"),
+    ("g1", "s2"),
+    ("g1", "s3"),
+    ("g1", "s4"),
+    ("g2", "s9"),
+)
+
+
+def _three_inputs(ds: MockDataset) -> Inputs:
+    """Tracks of four entries, a run without ``s2``, and a run without ``s3``.
+
+    Each later run also holds an entry that the tracks lack.
+    """
+    add_track_sequences(ds, _S1, _S2, _S3, _S4)
+    early = _setup_feature(ds, "early", [_S1, _S3, _S9], run_id="v1-aaa")
+    late = _setup_feature(ds, "late", [_S1, _S2], run_id="v1-bbb")
+    return Inputs(
+        (
+            "tracks",
+            Result(feature="early", run_id=early),
+            Result(feature="late", run_id=late),
+        )
+    )
+
+
+def test_a_declared_step_takes_the_entries_of_input_0_and_notes_the_inputs_that_lack_one(
+    tmp_path: Path,
+) -> None:
+    ds = MockDataset(tmp_path)
+    inputs = _three_inputs(ds)
+
+    manifest, scope = build_manifest(_dataset(ds), inputs, join=InputJoin())
+    undeclared, undeclared_scope = build_manifest(_dataset(ds), inputs)
+
+    assert scope.entries == {_S1, _S2, _S3, _S4}
+    assert sorted(manifest) == ["g1__s1", "g1__s2", "g1__s3", "g1__s4"]
+    assert {key: entry.missing_inputs for key, entry in manifest.items()} == {
+        "g1__s1": (),
+        "g1__s2": (1,),
+        "g1__s3": (2,),
+        "g1__s4": (1, 2),
+    }
+    assert {key: len(entry.file_specs) for key, entry in manifest.items()} == {
+        "g1__s1": 3,
+        "g1__s2": 2,
+        "g1__s3": 2,
+        "g1__s4": 1,
+    }
+    assert undeclared_scope.entries == {_S1}
+    assert [entry.missing_inputs for entry in undeclared.values()] == [()]
+
+
+def test_the_selector_narrows_the_entries_of_input_0_under_a_declaration(
+    tmp_path: Path,
+) -> None:
+    ds = MockDataset(tmp_path)
+    inputs = _three_inputs(ds)
+
+    manifest, scope = build_manifest(
+        _dataset(ds), inputs, Scope(entries=[_S2, _S9]), join=InputJoin()
+    )
+
+    assert scope.entries == {_S2}
+    assert list(manifest) == ["g1__s2"]
+    assert manifest["g1__s2"].missing_inputs == (1,)
+
+
+def _cell_inputs(ds: MockDataset) -> Inputs:
+    """Two runs, input 0 over ``s1`` and ``s2`` and input 1 over ``s2`` and ``s3``."""
+    first = _setup_feature(
+        ds,
+        "first",
+        [_S1, _S2],
+        run_id="v1-aaa",
+        consumed_tracks_composition="a",
+        consumed_composition="own-a",
+    )
+    second = _setup_feature(
+        ds,
+        "second",
+        [_S2, _S3],
+        run_id="v1-bbb",
+        consumed_tracks_composition="b",
+        consumed_composition="own-b",
+    )
+    return Inputs(
+        (Result(feature="first", run_id=first), Result(feature="second", run_id=second))
+    )
+
+
+def test_a_declared_step_builds_the_inputs_cells_over_the_entries_of_input_0(
+    tmp_path: Path,
+) -> None:
+    ds = MockDataset(tmp_path)
+    inputs = _cell_inputs(ds)
+    first_part = input_part("own-a", "", "", "")
+    second_part = input_part("own-b", "", "", "")
+
+    _, declared = build_manifest(_dataset(ds), inputs, join=InputJoin())
+    _, undeclared = build_manifest(_dataset(ds), inputs)
+
+    assert declared.input_tracks_compositions == {_S1: "a+", _S2: "a+b"}
+    assert declared.input_root_compositions == {
+        _S1: f"{first_part}+",
+        _S2: f"{first_part}+{second_part}",
+    }
+    assert undeclared.input_tracks_compositions == {_S1: "a+", _S2: "a+b", _S3: "+b"}
+    assert [part.entries for part in declared.input_tracks_parts] == [
+        {_S1, _S2},
+        {_S2, _S3},
+    ]
+
+
+def test_a_declared_step_keeps_the_cells_of_a_neighbor_outside_the_selector(
+    tmp_path: Path,
+) -> None:
+    ds = MockDataset(tmp_path)
+    inputs = _cell_inputs(ds)
+
+    _, declared = build_manifest(
+        _dataset(ds), inputs, Scope(entries=[_S1]), join=InputJoin()
+    )
+
+    assert declared.entries == {_S1}
+    assert declared.input_tracks_compositions == {_S1: "a+", _S2: "a+b"}
+
+
+# --- the entries an undeclared intersection leaves out ----------------------------
+
+
+def _intersected_inputs(ds: MockDataset) -> Inputs:
+    """Tracks of three entries, a run of ``s1``, ``s3`` and ``s9``, and a run of ``s1``."""
+    add_track_sequences(ds, _S1, _S2, _S3)
+    wide = _setup_feature(ds, "wide", [_S1, _S3, _S9], run_id="v1-aaa")
+    narrow = _setup_feature(ds, "narrow", [_S1], run_id="v1-bbb")
+    return Inputs(
+        (
+            "tracks",
+            Result(feature="wide", run_id=wide),
+            Result(feature="narrow", run_id=narrow),
+        )
+    )
+
+
+def test_a_selected_run_names_the_entries_the_intersection_leaves_out(
+    tmp_path: Path,
+) -> None:
+    ds = MockDataset(tmp_path)
+    inputs = _intersected_inputs(ds)
+
+    manifest, scope = build_manifest(
+        _dataset(ds), inputs, Scope(entries=[_S1, _S2, _S3])
+    )
+
+    assert list(manifest) == ["g1__s1"]
+    assert scope.entries_left_out == {_S2: (1, 2), _S3: (2,)}
+
+
+def test_the_entries_a_selector_does_not_name_are_not_left_out(tmp_path: Path) -> None:
+    ds = MockDataset(tmp_path)
+    inputs = _intersected_inputs(ds)
+
+    _, scope = build_manifest(_dataset(ds), inputs, Scope(entries=[_S1, _S3]))
+
+    assert scope.entries_left_out == {_S3: (2,)}
+
+
+def test_a_scope_free_run_leaves_no_entry_out(tmp_path: Path) -> None:
+    ds = MockDataset(tmp_path)
+    inputs = _intersected_inputs(ds)
+
+    _, unscoped = build_manifest(_dataset(ds), inputs)
+    _, explicit = build_manifest(_dataset(ds), inputs, Scope())
+
+    assert unscoped.entries == {_S1}
+    assert unscoped.entries_left_out == {}
+    assert explicit.entries_left_out == {}
+
+
+def test_a_stack_and_a_declaration_leave_no_entry_out(tmp_path: Path) -> None:
+    ds = MockDataset(tmp_path)
+    inputs = _intersected_inputs(ds)
+    selector = Scope(entries=[_S1, _S2, _S3, _S9])
+    stacked_inputs = _two_runs(ds, [_S1], [_S2])
+
+    _, undeclared = build_manifest(_dataset(ds), inputs, selector)
+    _, declared = build_manifest(_dataset(ds), inputs, selector, join=InputJoin())
+    _, stacked = build_manifest(_dataset(ds), stacked_inputs, selector, stack=True)
+
+    assert undeclared.entries_left_out == {_S2: (1, 2), _S3: (2,), _S9: (0, 2)}
+    assert declared.entries_left_out == {}
+    assert stacked.entries_left_out == {}
+
+
+def test_a_stack_ignores_a_declaration(tmp_path: Path) -> None:
+    ds = MockDataset(tmp_path)
+    inputs = _two_runs(ds, [_S1, _S2], [_S3])
+
+    plain, plain_scope = build_manifest(_dataset(ds), inputs, stack=True)
+    declared, declared_scope = build_manifest(
+        _dataset(ds), inputs, stack=True, join=InputJoin()
+    )
+
+    assert declared == plain
+    assert declared_scope.entries == plain_scope.entries
+    assert all(entry.missing_inputs == () for entry in declared.values())
+
+
+# --- a declared step in the iteration ----------------------------------------------
+
+
+def _one_run_short(ds: MockDataset) -> Inputs:
+    """Tracks of ``s1`` and ``s2`` beside a run that holds ``s1`` alone."""
+    add_track_sequences(ds, _S1, _S2, n_rows=10)
+    later = _setup_feature(ds, "later", [_S1], run_id="v1-aaa")
+    return Inputs(("tracks", Result(feature="later", run_id=later)))
+
+
+def test_an_entry_a_later_input_lacks_goes_to_on_rows_missing_under_a_declaration(
+    tmp_path: Path,
+) -> None:
+    ds = MockDataset(tmp_path)
+    manifest, _ = build_manifest(_dataset(ds), _one_run_short(ds), join=InputJoin())
+    lost: list[tuple[str, EntryRowsMissing]] = []
+
+    loaded = list(
+        iter_manifest(
+            manifest,
+            join=InputJoin(),
+            on_rows_missing=lambda key, exc: lost.append((key, exc)),
+        )
+    )
+
+    assert [key for key, _ in loaded] == ["g1__s1"]
+    assert [key for key, _ in lost] == ["g1__s2"]
+    assert isinstance(lost[0][1], JoinedInputMissing)
+    assert "input 1 holds no output for this entry" in str(lost[0][1])
+
+
+def _entry_of(directory: Path, *tables: pd.DataFrame) -> Manifest:
+    """A manifest of one entry whose inputs are *tables*, in order."""
+    directory.mkdir(exist_ok=True)
+    specs: list[tuple[Path, LoadSpec]] = []
+    for position, table in enumerate(tables):
+        path = directory / f"{position}.parquet"
+        table.to_parquet(path)
+        specs.append((path, ParquetLoadSpec()))
+    return {"g__s": ManifestEntry(file_specs=specs, entry_key="g__s")}
+
+
+def _frames_table(frames: range, payload: str) -> pd.DataFrame:
+    return pd.DataFrame(
+        {
+            "frame": list(frames),
+            "id": 0,
+            payload: [float(frame) for frame in frames],
+        }
+    )
+
+
+def test_the_rows_a_declared_merge_drops_go_to_on_unmatched_with_the_entry(
+    tmp_path: Path,
+) -> None:
+    manifest = _entry_of(
+        tmp_path, _frames_table(range(1, 4), "speed"), _frames_table(range(3), "turn")
+    )
+    reported: list[tuple[str, tuple[UnmatchedRows, ...]]] = []
+
+    loaded = list(
+        iter_manifest(
+            manifest,
+            join=InputJoin(extra="drop"),
+            on_unmatched=lambda key, records: reported.append((key, records)),
+        )
+    )
+
+    ((_, table),) = loaded
+    assert len(table) == 3
+    ((key, records),) = reported
+    assert key == "g__s"
+    assert [
+        (one.position, one.merged_unmatched, one.incoming_unmatched) for one in records
+    ] == [(1, 1, 1)]
+
+
+def test_a_load_that_drops_nothing_does_not_call_on_unmatched(tmp_path: Path) -> None:
+    manifest = _entry_of(
+        tmp_path, _frames_table(range(3), "speed"), _frames_table(range(3), "turn")
+    )
+    reported: list[str] = []
+
+    loaded = list(
+        iter_manifest(
+            manifest,
+            join=InputJoin(extra="drop"),
+            on_unmatched=lambda key, _records: reported.append(key),
+        )
+    )
+
+    assert len(loaded) == 1
+    assert reported == []
+
+
+def test_a_load_of_no_rows_still_reports_the_rows_it_dropped(tmp_path: Path) -> None:
+    manifest = _entry_of(
+        tmp_path, _frames_table(range(0), "speed"), _frames_table(range(5), "turn")
+    )
+    reported: list[tuple[str, tuple[UnmatchedRows, ...]]] = []
+
+    loaded = list(
+        iter_manifest(
+            manifest,
+            join=InputJoin(extra="drop"),
+            on_unmatched=lambda key, records: reported.append((key, records)),
+        )
+    )
+
+    assert loaded == []
+    ((_, records),) = reported
+    assert [one.incoming_unmatched for one in records] == [5]
+
+
+def test_a_load_that_raises_does_not_call_on_unmatched(tmp_path: Path) -> None:
+    """The first later input dropped a row before the second refused the entry."""
+    manifest = _entry_of(
+        tmp_path,
+        _frames_table(range(2), "speed"),
+        _frames_table(range(3), "turn"),
+        _frames_table(range(1), "share"),
+    )
+    reported: list[str] = []
+    lost: list[EntryRowsMissing] = []
+
+    loaded = list(
+        iter_manifest(
+            manifest,
+            join=InputJoin(missing="refuse", extra="drop"),
+            on_rows_missing=lambda _key, exc: lost.append(exc),
+            on_unmatched=lambda key, _records: reported.append(key),
+        )
+    )
+
+    assert loaded == []
+    assert [type(exc) for exc in lost] == [JoinRefused]
+    assert reported == []
+
+
+def test_the_undeclared_merge_reports_the_rows_it_drops_to_on_unmatched(
+    tmp_path: Path,
+) -> None:
+    manifest = _entry_of(
+        tmp_path, _frames_table(range(3), "speed"), _frames_table(range(5), "turn")
+    )
+    reported: list[tuple[UnmatchedRows, ...]] = []
+
+    _ = list(
+        iter_manifest(manifest, on_unmatched=lambda _key, rows: reported.append(rows))
+    )
+
+    ((record,),) = reported
+    assert record.incoming_unmatched == 2
+
+
+def _neighbor_manifest(directory: Path) -> Manifest:
+    """An entry over frames 10 to 12 and a previous neighbor over frames 0 to 4.
+
+    The later input of the neighbor covers frames 0 and 1 only, so a merge that
+    keeps the rows of input 0 reads three frames before the entry and an inner
+    join reads two.
+    """
+    entry = _entry_of(
+        directory / "entry",
+        _frames_table(range(10, 13), "speed"),
+        _frames_table(range(10, 13), "turn"),
+    )["g__s"]
+    previous = _entry_of(
+        directory / "previous",
+        _frames_table(range(5), "speed"),
+        _frames_table(range(2), "turn"),
+    )["g__s"]
+    entry.prev_file_specs = previous.file_specs
+    entry.prev_entry_key = "g__p"
+    return {"g__s": entry}
+
+
+def test_a_neighbor_is_merged_as_the_declaration_says(tmp_path: Path) -> None:
+    manifest = _neighbor_manifest(tmp_path)
+
+    ((_, declared, _),) = iter_manifest(manifest, overlap_frames=3, join=InputJoin())
+    ((_, undeclared, _),) = iter_manifest(manifest, overlap_frames=3)
+
+    assert sorted(declared["frame"])[:3] == [2, 3, 4]
+    assert declared.loc[declared["frame"] < 10, "turn"].isna().sum() == 3
+    assert sorted(undeclared["frame"])[:2] == [0, 1]
+    assert undeclared["frame"].lt(10).sum() == 2

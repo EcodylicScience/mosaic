@@ -35,7 +35,7 @@ import os
 import signal
 import threading
 import time
-from collections.abc import Callable, Collection, Generator, Iterable
+from collections.abc import Callable, Collection, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -60,9 +60,10 @@ from mosaic.core.pipeline.types import (
     TrackInput,
 )
 from mosaic.core.pipeline.feature_levels import EmitsLevel
-from mosaic.core.pipeline.loading import ColumnProjection, CoreSelector
+from mosaic.core.pipeline.loading import CoreSelector
 from mosaic.core.pipeline.writers import FeatureOutput
 from tests.helpers.entry_writes import wrapped_write
+from tests.helpers.spies import around
 
 
 class _P(Params):
@@ -372,25 +373,15 @@ def _install_fault(
     if fault == "unreadable-input":
         real_load = entry_task.load_entry_data
 
-        def load_entry_data(
+        def load(
             file_specs: list[tuple[Path, LoadSpec]],
-            filters: Iterable[Callable[[pd.DataFrame], pd.DataFrame]] = (),
-            *,
-            cross_join: bool = False,
-            expands_individuals: bool = False,
-            projection: ColumnProjection | None = None,
+            load_now: Callable[[], pd.DataFrame | None],
         ) -> pd.DataFrame | None:
             if any(path.stem in sequences for path, _ in file_specs):
                 raise OSError(errno.EIO, "input/output error")
-            return real_load(
-                file_specs,
-                filters,
-                cross_join=cross_join,
-                expands_individuals=expands_individuals,
-                projection=projection,
-            )
+            return load_now()
 
-        entry_task.load_entry_data = load_entry_data
+        entry_task.load_entry_data = around(real_load, load)
     elif fault in ("full-disk", "slow-write"):
 
         def before(meta: FeatureMeta) -> None:
