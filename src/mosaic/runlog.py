@@ -98,6 +98,7 @@ __all__ = [
     "FlightSpan",
     "InFlightLevel",
     "JsonlRunLog",
+    "JsonScalar",
     "MachineFacts",
     "ProbeRecord",
     "ProgressEventRecord",
@@ -150,6 +151,10 @@ __all__ = [
     "tool_log_path",
     "written_since",
 ]
+
+
+type JsonScalar = str | int | float | bool | None
+"""A key value as the run-log records it."""
 
 
 class RunLogSnapshot(TypedDict):
@@ -209,6 +214,14 @@ class RunLogSnapshot(TypedDict):
     feature, the largest step and the frames it lies between, and
     ``resample-tracks`` as the remedy. A reader that predates the event folds the
     log as before.
+
+    ``entries_rows_unmatched`` counts the distinct entries named by the attempt's
+    ``rows_unmatched`` events: each entry whose merge dropped rows at one input
+    position or more. ``entries_unmatched`` is the ``count`` of the attempt's last
+    ``entries_unmatched`` event: the entries that an intersection of the inputs
+    left out of the run. Both reset at each ``started`` event and, like
+    ``entries_time_irregular``, do not bear on the attempt's success. A reader
+    that predates the events folds the log as before.
 
     ``tracks_variant`` names the tracks recipes the attempt *read*, comma-joined
     and sorted, empty for a run that reads none. Never what an op *produced* --
@@ -279,6 +292,8 @@ class RunLogSnapshot(TypedDict):
     entries_frame_tail_short: int
     entries_columns_dropped: int
     entries_time_irregular: int
+    entries_rows_unmatched: int
+    entries_unmatched: int
     cache_hit: bool
     tracks_variant: str
     boot_id: str
@@ -1293,6 +1308,56 @@ class JsonlRunLog:
             rate=float(rate),
         )
 
+    def rows_unmatched(
+        self,
+        key: str,
+        *,
+        position: int,
+        keys: Sequence[str],
+        merged_unmatched: int,
+        incoming_unmatched: int,
+        merged_first: Sequence[Sequence[JsonScalar]],
+        incoming_first: Sequence[Sequence[JsonScalar]],
+    ) -> None:
+        """Record that a merge left rows of one entry out at one input position.
+
+        Rows of the merged inputs that matched no row of input *position*, and rows
+        of that input that matched none of the merged rows, are counted. *keys*
+        names the columns joined on, empty for a join by the entry, and the first
+        key tuples of each side name the rows, at most five of each as the caller
+        lists them. The entry's output is still written, or is empty because every
+        row dropped. It is an ordinary event kind, for the reason
+        :meth:`entry_failed` gives, and never a status.
+        """
+        self._emit(
+            "rows_unmatched",
+            key=key,
+            input=int(position),
+            keys=list(keys),
+            merged_unmatched=int(merged_unmatched),
+            incoming_unmatched=int(incoming_unmatched),
+            merged_first=[list(values) for values in merged_first],
+            incoming_first=[list(values) for values in incoming_first],
+        )
+
+    def entries_unmatched(
+        self, count: int, entries: Sequence[tuple[str, Sequence[int]]]
+    ) -> None:
+        """Record that the inputs' intersection left *count* entries out of the run.
+
+        *entries* names some of them, at most five as the caller lists them, each
+        with the positions of the inputs that lack it. It is an ordinary event
+        kind, for the reason :meth:`entry_failed` gives, and never a status.
+        """
+        self._emit(
+            "entries_unmatched",
+            count=int(count),
+            entries=[
+                {"key": key, "inputs": [int(position) for position in positions]}
+                for key, positions in entries
+            ],
+        )
+
     def entries_written(self, count: int) -> None:
         """How many entries this attempt leaves holding a valid output row.
 
@@ -1768,6 +1833,8 @@ def fold_run_records(
         "entries_frame_tail_short": 0,
         "entries_columns_dropped": 0,
         "entries_time_irregular": 0,
+        "entries_rows_unmatched": 0,
+        "entries_unmatched": 0,
         "cache_hit": False,
         "tracks_variant": "",
         "boot_id": "",
@@ -1785,6 +1852,7 @@ def fold_run_records(
     }
     if not records:
         return None
+    unmatched_entries: set[str] = set()
     for rec in records:
         ev = record_text(rec, "ev")
         ts = record_text(rec, "t")
@@ -1792,6 +1860,7 @@ def fold_run_records(
             snap["heartbeat_at"] = ts  # last-seen event time == liveness
         if ev == "started":
             _reset_for_start(snap)
+            unmatched_entries.clear()
             snap["kind"] = record_text(rec, "kind")
             snap["target"] = record_text(rec, "target")
             snap["owner"] = record_text(rec, "owner")
@@ -1833,6 +1902,13 @@ def fold_run_records(
             snap["entries_columns_dropped"] += 1
         elif ev == "time_irregular":
             snap["entries_time_irregular"] += 1
+        elif ev == "rows_unmatched":
+            unmatched_entries.add(record_text(rec, "key"))
+            snap["entries_rows_unmatched"] = len(unmatched_entries)
+        elif ev == "entries_unmatched":
+            snap["entries_unmatched"] = _count_or(
+                rec, "count", snap["entries_unmatched"]
+            )
         elif ev == "entries_written":
             snap["entries_written"] = _count_or(
                 rec, "entries_written", snap["entries_written"]
@@ -1882,6 +1958,8 @@ def _reset_for_start(snap: RunLogSnapshot) -> None:
     snap["entries_frame_tail_short"] = 0
     snap["entries_columns_dropped"] = 0
     snap["entries_time_irregular"] = 0
+    snap["entries_rows_unmatched"] = 0
+    snap["entries_unmatched"] = 0
     snap["cache_hit"] = False
     snap["tracks_variant"] = ""
     snap["phase"] = ""

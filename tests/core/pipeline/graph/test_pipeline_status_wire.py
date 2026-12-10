@@ -258,6 +258,35 @@ def test_a_step_reports_its_workers_and_the_memory_it_has_used(tmp_path: Path) -
     )
 
 
+def test_the_run_and_request_wires_carry_the_unmatched_counts(tmp_path: Path) -> None:
+    with _log(tmp_path, "E1") as log:
+        log.started(kind="feature", target="speed")
+        for key, position in (("g__a", 1), ("g__a", 2), ("g__b", 1)):
+            log.rows_unmatched(
+                key,
+                position=position,
+                keys=("frame",),
+                merged_unmatched=1,
+                incoming_unmatched=0,
+                merged_first=((3,),),
+                incoming_first=(),
+            )
+        log.entries_unmatched(4, [("g__c", (1,))])
+        log.finished()
+
+    attempt = run_status_wire(tmp_path, "E1")
+    report = request_status_wire(tmp_path, _request(speed="E1", templates="E2"))
+
+    assert attempt is not None
+    assert (attempt.entries_rows_unmatched, attempt.entries_unmatched) == (2, 4)
+    assert attempt.outcome == "finished"
+    speed, templates = report.steps
+    assert (speed.entries_rows_unmatched, speed.entries_unmatched) == (2, 4)
+    assert (templates.entries_rows_unmatched, templates.entries_unmatched) == (0, 0)
+    assert StepAttempt(step_id="speed", execution_id="E1").entries_unmatched == 0
+    assert StepAttempt(step_id="speed", execution_id="E1").entries_rows_unmatched == 0
+
+
 def test_a_finished_request_with_lost_entries_is_partial(tmp_path: Path) -> None:
     with _log(tmp_path, "E1") as log:
         log.started(kind="feature", target="speed")

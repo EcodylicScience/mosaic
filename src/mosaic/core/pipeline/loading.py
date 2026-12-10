@@ -16,6 +16,8 @@ import numpy as np
 import numpy.typing as npt
 import pandas as pd
 
+from mosaic.runlog import JsonScalar
+
 from ..filter_bounds import TimeWindow
 from ..helpers import (
     UNLABELED,
@@ -195,9 +197,6 @@ class JoinRefused(EntryRowsMissing):
     ``extra: "refuse"``, or would widen individual rows onto pair rows.
     """
 
-
-type JsonScalar = str | int | float | bool | None
-"""A key value as the run-log records it."""
 
 UNMATCHED_SAMPLE: Final = 5
 """The key tuples that a refusal or an :class:`UnmatchedRows` names per side."""

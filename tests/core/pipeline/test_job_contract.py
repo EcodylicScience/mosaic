@@ -33,6 +33,7 @@ from mosaic.core.pipeline.job import (
     job_context,
 )
 from mosaic.core.pipeline.graph.status import run_status_wire
+from mosaic.core.pipeline.loading import UnmatchedRows
 from mosaic.core.pipeline.markers import current_boot_id, current_pid_namespace
 from mosaic.core.pipeline.progress import CompositeProgressCallback
 from mosaic.core.pipeline.refusal import Refusal
@@ -722,6 +723,7 @@ def test_a_log_predating_the_new_events_folds_to_their_zero_defaults(tmp_path: P
     assert snap["cache_hit"] is False
     assert snap["tracks_variant"] == ""
     assert snap["entries_columns_dropped"] == 0
+    assert (snap["entries_rows_unmatched"], snap["entries_unmatched"]) == (0, 0)
     assert (snap["workers"], snap["parallel_mode"]) == (0, "")
     assert (snap["peak_rss_bytes"], snap["min_available_bytes"]) == (0, 0)
     assert snap["total_memory_bytes"] == 0
@@ -1073,6 +1075,66 @@ def test_the_job_context_records_dropped_columns_without_failing_the_entry(
     assert snap["entries_failed"] == 0
     assert ctx.failed_keys == []
     assert snap["status"] == "finished"
+
+
+# --- rows and entries a merge leaves out are reports, never a status --------
+
+
+def test_the_job_context_records_unmatched_rows_before_the_terminal_event(
+    tmp_path: Path,
+) -> None:
+    """The events precede the terminal event and leave the status alone."""
+    ds = make_dataset(tmp_path)
+    record = UnmatchedRows(
+        position=1,
+        keys=("frame",),
+        merged_unmatched=2,
+        incoming_unmatched=1,
+        merged_first=((3,), (4,)),
+        incoming_first=((9,),),
+    )
+    with job_context(ds, kind="feature", target="x") as ctx:
+        ctx.rows_unmatched("g__a", record)
+        ctx.entries_unmatched(3, [("g__b", (1,))])
+
+    path = run_log_path(ds.base_dir, ctx.execution_id)
+    records = [json.loads(line) for line in path.read_text().splitlines()]
+    events = [record["ev"] for record in records]
+    [rows] = [record for record in records if record["ev"] == "rows_unmatched"]
+    [left_out] = [record for record in records if record["ev"] == "entries_unmatched"]
+    assert (rows["key"], rows["input"], rows["keys"]) == ("g__a", 1, ["frame"])
+    assert (rows["merged_unmatched"], rows["incoming_unmatched"]) == (2, 1)
+    assert (rows["merged_first"], rows["incoming_first"]) == ([[3], [4]], [[9]])
+    assert left_out["count"] == 3
+    assert left_out["entries"] == [{"key": "g__b", "inputs": [1]}]
+    snap = read_run(run_log_dir(ds.base_dir), ctx.execution_id)
+    assert snap is not None
+    assert events.index("rows_unmatched") < events.index("finished")
+    assert events.index("entries_unmatched") < events.index("finished")
+    assert (snap["entries_rows_unmatched"], snap["entries_unmatched"]) == (1, 3)
+    assert snap["entries_failed"] == 0
+    assert ctx.failed_keys == []
+    assert snap["status"] == "finished"
+
+
+def test_the_job_context_without_a_run_log_ignores_the_unmatched_reports(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(tmp_path)
+    record = UnmatchedRows(
+        position=1,
+        keys=(),
+        merged_unmatched=1,
+        incoming_unmatched=0,
+        merged_first=(),
+        incoming_first=(),
+    )
+    with job_context(ds, kind="feature", target="x", track=False) as ctx:
+        ctx.rows_unmatched("g__a", record)
+        ctx.entries_unmatched(1, [("g__a", (1,))])
+
+    assert ctx.failed_keys == []
+    assert not run_log_dir(ds.base_dir).exists()
 
 
 # --- liveness and phases ------------------------------------------------------

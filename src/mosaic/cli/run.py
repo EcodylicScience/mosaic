@@ -5,6 +5,7 @@ to ``mosaic run --json`` in its own process group. It pre-mints the ULID
 ``execution_id`` so it can be printed up front (and injected via ``--execution-id``
 by the executor), installs a SIGTERM/SIGINT -> cooperative-cancel handler, and
 prints ``{execution_id, feature|kind, run_id, status, cache_hit, entries_written}``.
+A feature or step run adds ``entries_rows_unmatched`` and ``entries_unmatched``.
 
 The third form, ``--graph-request <id> --step <id>``, is **step-addressed**: it
 names a step of a submitted pipeline and lets the step read the rest out of the
@@ -26,7 +27,7 @@ from typing import TYPE_CHECKING, Annotated, cast
 import typer
 from pydantic import ValidationError
 
-from mosaic.cli._context import attempt_facts, load_dataset
+from mosaic.cli._context import attempt_facts, load_dataset, run_log_dir_for
 from mosaic.cli._features import build_feature
 from mosaic.cli._io import (
     RUN_SCOPE_FLAGS_REMEDY,
@@ -60,9 +61,10 @@ from mosaic.cli._render import render_kv
 from mosaic.core.pipeline.definitions.scope import definition_scope
 from mosaic.core.pipeline.definitions.store import is_definition_slug
 from mosaic.core.strict_model import terse
-from mosaic.runlog import attempt_outcome
+from mosaic.runlog import attempt_outcome, read_run
 
 if TYPE_CHECKING:
+    from mosaic.core.dataset import Dataset
     from mosaic.core.pipeline.graph.subset import StepSubset
 
 
@@ -342,6 +344,7 @@ def run_command(
                     entry_token(group, sequence)
                     for group, sequence in outcome.entries_asked
                 ],
+                **_unmatched_counts(ds, exec_id),
             }
         elif feature is not None:
             # Only the build of a definition loads its source. The run reads the
@@ -391,6 +394,7 @@ def run_command(
                 "cache_hit": result.cache_hit,
                 "failed_entries": list(result.failed_entries),
                 "entries_written": result.entries_written,
+                **_unmatched_counts(ds, exec_id),
             }
         else:
             if inputs is not None:
@@ -472,6 +476,24 @@ def run_command(
         emit_json(payload)
     else:
         render_kv(payload)
+
+
+def _unmatched_counts(ds: Dataset, execution_id: str) -> dict[str, int]:
+    """The entries a merge left rows or entries out of, from the attempt's run-log.
+
+    The run reports them as it reports ``entries_written``: through the log, which
+    the queue leaves as the only record of what the child did.
+    ``entries_rows_unmatched`` counts the entries that had rows dropped, and
+    ``entries_unmatched`` the entries that the inputs' intersection left out of
+    the run. An attempt with no log reports 0 of each.
+    """
+    snapshot = read_run(run_log_dir_for(ds), execution_id)
+    if snapshot is None:
+        return {"entries_rows_unmatched": 0, "entries_unmatched": 0}
+    return {
+        "entries_rows_unmatched": snapshot["entries_rows_unmatched"],
+        "entries_unmatched": snapshot["entries_unmatched"],
+    }
 
 
 def _refuse_parallel_flags_of_serial_op(kind: str) -> None:

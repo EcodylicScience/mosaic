@@ -84,6 +84,8 @@ class StepAttempt:
         entries_failed: How many entities it lost while carrying on.
         entries_written: How many entries it left holding an output row.
         entries_time_irregular: How many uneven-time events it recorded.
+        entries_rows_unmatched: How many entries had rows that a merge left out.
+        entries_unmatched: How many entries its inputs left out of the run.
         cache_hit: Whether it found the whole of its work already done.
         progress_done: How many entries or epochs it has completed.
         progress_total: How many it declared it would run, 0 until declared.
@@ -125,6 +127,8 @@ class StepAttempt:
     entries_failed: int = 0
     entries_written: int = 0
     entries_time_irregular: int = 0
+    entries_rows_unmatched: int = 0
+    entries_unmatched: int = 0
     cache_hit: bool = False
     progress_done: int = 0
     progress_total: int = 0
@@ -307,6 +311,8 @@ def _attempt(logs: Path, step_id: str, execution_id: str) -> StepAttempt:
         entries_failed=snapshot["entries_failed"],
         entries_written=snapshot["entries_written"],
         entries_time_irregular=snapshot["entries_time_irregular"],
+        entries_rows_unmatched=snapshot["entries_rows_unmatched"],
+        entries_unmatched=snapshot["entries_unmatched"],
         cache_hit=snapshot["cache_hit"],
         progress_done=snapshot["progress_done"],
         progress_total=snapshot["progress_total"],

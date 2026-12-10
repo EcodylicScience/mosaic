@@ -7,6 +7,7 @@ import threading
 import time
 from pathlib import Path
 
+import pytest
 from pydantic import TypeAdapter
 from typer.testing import CliRunner
 
@@ -23,6 +24,8 @@ from mosaic.core.pipeline.graph import (
     request_status_wire,
     submit_request,
 )
+from mosaic.core.pipeline.job import JobContext
+from mosaic.core.pipeline.loading import UnmatchedRows
 from mosaic.core.pipeline.refusal import Refusal
 from mosaic.runlog import JsonlRunLog, run_log_path
 from tests.helpers import invoke_json, invoke_ok, write_driver_lease
@@ -112,6 +115,142 @@ def test_pipeline_status_prints_a_request_status_report(
     )
     assert after.steps[0].outcome == "finished"
     assert after.steps[0].entries_written == 2
+
+
+def _write_unmatched_events(log: JsonlRunLog) -> None:
+    for key in ("g__a", "g__a", "g__b"):
+        log.rows_unmatched(
+            key,
+            position=1,
+            keys=("frame",),
+            merged_unmatched=1,
+            incoming_unmatched=0,
+            merged_first=((3,),),
+            incoming_first=(),
+        )
+    log.entries_unmatched(4, [("g__c", (1,))])
+
+
+def test_status_prints_the_unmatched_counts(dataset: tuple[Path, Dataset]) -> None:
+    manifest, ds = dataset
+    with JsonlRunLog(run_log_path(ds.base_dir, "E1"), "E1") as log:
+        log.started(kind="feature", target="speed")
+        _write_unmatched_events(log)
+        log.finished()
+
+    plain = invoke_ok(["status", "-m", str(manifest), "--execution-id", "E1"])
+    payload = invoke_json(
+        ["status", "-m", str(manifest), "--execution-id", "E1", "--json"]
+    )
+
+    lines = plain.stdout.splitlines()
+    assert "entries_rows_unmatched: 2" in lines
+    assert "entries_unmatched: 4" in lines
+    report = RunStatusWire.model_validate(payload)
+    assert (report.entries_rows_unmatched, report.entries_unmatched) == (2, 4)
+    assert report.outcome == "finished"
+
+
+def test_pipeline_status_carries_the_unmatched_counts_of_a_step(
+    dataset: tuple[Path, Dataset],
+) -> None:
+    manifest, ds = dataset
+    request = submit_request(ds, Recipe.model_validate(RECIPE)).request
+    execution_id = request.execution_of("speed")
+    with JsonlRunLog(run_log_path(ds.base_dir, execution_id), execution_id) as log:
+        log.started(kind="feature", target="speed")
+        _write_unmatched_events(log)
+
+    report = RequestStatusWire.model_validate(
+        invoke_json(
+            [
+                "pipeline",
+                "status",
+                "-m",
+                str(manifest),
+                "--request",
+                request.request_id,
+                "--json",
+            ]
+        )
+    )
+
+    (step,) = report.steps
+    assert (step.entries_rows_unmatched, step.entries_unmatched) == (2, 4)
+
+
+def _report_unmatched_before_the_count(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make every feature run record two entries with unmatched rows and 4 left out."""
+    entries_written = JobContext.entries_written
+
+    def report_then_count(self: JobContext, count: int) -> None:
+        for key in ("g__a", "g__a", "g__b"):
+            self.rows_unmatched(
+                key,
+                UnmatchedRows(
+                    position=1,
+                    keys=("frame",),
+                    merged_unmatched=1,
+                    incoming_unmatched=0,
+                    merged_first=((3,),),
+                    incoming_first=(),
+                ),
+            )
+        self.entries_unmatched(4, [("g__c", (1,))])
+        entries_written(self, count)
+
+    monkeypatch.setattr(JobContext, "entries_written", report_then_count)
+
+
+def test_run_prints_the_unmatched_counts_of_a_feature_run(
+    dataset: tuple[Path, Dataset], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manifest, _ = dataset
+    _report_unmatched_before_the_count(monkeypatch)
+
+    payload = invoke_json(
+        ["run", "-m", str(manifest), "--feature", "speed-angvel", "--json"]
+    )
+
+    assert (payload["entries_rows_unmatched"], payload["entries_unmatched"]) == (2, 4)
+    assert payload["entries_written"] == 2
+
+
+def test_run_prints_the_unmatched_counts_of_a_step(
+    dataset: tuple[Path, Dataset], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manifest, ds = dataset
+    submitted = submit_request(ds, Recipe.model_validate(RECIPE))
+    _report_unmatched_before_the_count(monkeypatch)
+
+    payload = invoke_json(
+        [
+            "run",
+            "-m",
+            str(manifest),
+            "--graph-request",
+            submitted.request.request_id,
+            "--step",
+            "speed",
+            "--execution-id",
+            submitted.request.execution_of("speed"),
+            "--json",
+        ]
+    )
+
+    assert (payload["entries_rows_unmatched"], payload["entries_unmatched"]) == (2, 4)
+
+
+def test_a_run_that_reports_nothing_unmatched_prints_zero_counts(
+    dataset: tuple[Path, Dataset],
+) -> None:
+    manifest, _ = dataset
+
+    payload = invoke_json(
+        ["run", "-m", str(manifest), "--feature", "speed-angvel", "--json"]
+    )
+
+    assert (payload["entries_rows_unmatched"], payload["entries_unmatched"]) == (0, 0)
 
 
 def test_pipeline_status_prints_phase_and_liveness(

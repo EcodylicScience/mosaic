@@ -246,6 +246,8 @@ class RunStatusWire(GraphModel):
     entries_frame_tail_short: int
     entries_columns_dropped: int
     entries_time_irregular: int
+    entries_rows_unmatched: int = 0
+    entries_unmatched: int = 0
     cache_hit: bool
     tracks_variant: str
     boot_id: str
@@ -301,6 +303,8 @@ class StepStatusWire(GraphModel):
         time_irregular: The first of them, at most :data:`FAILED_ENTRY_SAMPLE`.
         time_irregular_has_more: Whether it recorded more than ``time_irregular``
             lists.
+        entries_rows_unmatched: How many entries had rows that a merge left out.
+        entries_unmatched: How many entries its inputs left out of the run.
         host: The host its process recorded, ``""`` before it starts.
         started_at: When that process started, ``""`` before.
         heartbeat_at: When the attempt last wrote a line, ``""`` before.
@@ -342,6 +346,8 @@ class StepStatusWire(GraphModel):
     entries_time_irregular: int = 0
     time_irregular: tuple[TimeIrregularWire, ...] = ()
     time_irregular_has_more: bool = False
+    entries_rows_unmatched: int = 0
+    entries_unmatched: int = 0
     host: str = ""
     started_at: str = ""
     heartbeat_at: str = ""
@@ -1060,6 +1066,8 @@ def _step_status(
         entries_time_irregular=attempt.entries_time_irregular,
         time_irregular=irregular,
         time_irregular_has_more=irregular_more,
+        entries_rows_unmatched=attempt.entries_rows_unmatched,
+        entries_unmatched=attempt.entries_unmatched,
         host=attempt.host,
         started_at=attempt.started_at,
         heartbeat_at=attempt.heartbeat_at,

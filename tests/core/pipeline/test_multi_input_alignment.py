@@ -52,7 +52,6 @@ from mosaic.core.pipeline.loading import (
     InputRowsMissing,
     JoinedInputMissing,
     JoinRefused,
-    JsonScalar,
     MultiInputAlignmentError,
     PairRowsMissing,
     UnmatchedRows,
@@ -65,6 +64,7 @@ from mosaic.core.pipeline.loading import (
     merge_step,
     summary_join_cell,
 )
+from mosaic.runlog import JsonScalar
 from tests.helpers import (
     UPDATE_GOLDEN_ENV,
     frame_record,

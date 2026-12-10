@@ -141,7 +141,12 @@ def test_json_stream_separation(dataset: tuple[Path, Dataset]) -> None:
         "cache_hit",
         "failed_entries",
         "entries_written",
+        "entries_rows_unmatched",
+        "entries_unmatched",
     }
+    # A run whose merge dropped no row and left no entry out reports 0 of each.
+    assert obj["entries_rows_unmatched"] == 0
+    assert obj["entries_unmatched"] == 0
     # ``failed_entries`` is always present rather than only when non-empty: this
     # payload is a machine contract, so a consumer should not have to tell an
     # absent key from an empty one to know whether a run lost anything.

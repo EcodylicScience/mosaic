@@ -60,6 +60,7 @@ from .toolenv import failed_tool_streams
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
+    from mosaic.core.pipeline.loading import UnmatchedRows
     from mosaic.core.timebase import IrregularNotice
     from mosaic.runlog import EntryMeasure, ResourceReport
 
@@ -403,6 +404,36 @@ class JobContext:
                 median_step=notice.median_step,
                 rate=notice.rate,
             )
+
+    def rows_unmatched(self, key: str, record: UnmatchedRows) -> None:
+        """Record that a merge left rows of one entry out at one input position.
+
+        A report like :meth:`columns_dropped`: the entry's output is written or
+        is empty, nothing is appended to ``failed_keys`` and no status moves.
+        Without a run-log it is a no-op.
+        """
+        if self.run_log is not None:
+            self.run_log.rows_unmatched(
+                key,
+                position=record.position,
+                keys=record.keys,
+                merged_unmatched=record.merged_unmatched,
+                incoming_unmatched=record.incoming_unmatched,
+                merged_first=record.merged_first,
+                incoming_first=record.incoming_first,
+            )
+
+    def entries_unmatched(
+        self, count: int, entries: Sequence[tuple[str, Sequence[int]]]
+    ) -> None:
+        """Record that the inputs' intersection left *count* entries out of the run.
+
+        *entries* names at most five of them, each with the positions of the
+        inputs that lack it. A report like :meth:`rows_unmatched`. Without a
+        run-log it is a no-op.
+        """
+        if self.run_log is not None:
+            self.run_log.entries_unmatched(count, entries)
 
     def entries_written(self, count: int) -> None:
         """Record how many entries this attempt leaves holding an output row.
