@@ -20,6 +20,7 @@ from concurrent.futures.process import BrokenProcessPool
 from multiprocessing.context import BaseContext
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from mosaic.core import dataset as dataset_module
@@ -142,6 +143,30 @@ class TestListedFileSkipped:
         assert finding.problem == "listed_file_skipped"
         assert finding.path == str(variants / "run" / "v.mp4")
         assert indexed_names(dataset) == set()
+
+    def test_a_listed_imgstore_chunk_is_reported(
+        self,
+        tmp_path: Path,
+        write_cfr_mp4: VideoWriter,
+        make_imgstore: Callable[..., tuple[Path, list[np.ndarray]]],
+    ) -> None:
+        dataset = make_dataset(tmp_path)
+        folder = tmp_path / "nas"
+        write_cfr_mp4(folder / "a.mp4")
+        store, _ = make_imgstore(name="store", nframes=2, parent=folder)
+        _ = shutil.copy(folder / "a.mp4", store / "000000.mp4")
+        dataset.add_scan_source(
+            MediaScanSource(
+                id="s", path=str(folder), files=("a.mp4", "store/000000.mp4")
+            )
+        )
+
+        scanned = dataset.scan_media()
+
+        (finding,) = scanned.findings
+        assert finding.problem == "listed_file_skipped"
+        assert finding.path == str(store / "000000.mp4")
+        assert "000000.mp4" not in indexed_names(dataset)
 
 
 class ProbeSpy:
@@ -267,6 +292,7 @@ class TestBrokenProbePool:
 
         warning = capsys.readouterr().err
         assert 'if __name__ == "__main__":' in warning
+        assert "for example" in warning
         assert broken.read_media_index() == reference.read_media_index()
 
     def test_a_script_without_the_main_guard_still_scans(

@@ -660,9 +660,11 @@ def _probe_outcomes(
     (the physical cores, at most the toolkit's ceiling), and never more than there
     are files. A single file, or a single core, probes inline and starts no process.
     The result is in the order of *paths*, whatever order the workers finish in.
-    Workers that end before they return, as they do when the calling script starts
-    its scan outside an ``if __name__ == "__main__":`` guard, leave their files to
-    be probed inline after a warning that names the guard.
+    Workers that end before they return leave their files to be probed inline
+    after a warning. The usual cause is a calling script that starts its scan
+    outside an ``if __name__ == "__main__":`` guard, and the warning names the
+    guard as one cause among others, such as a worker the system stops for lack of
+    memory.
     """
     outcomes: dict[Path, ProbeMetadata | OSError | MediaProbeError] = {}
     workers = min(default_max_workers(), len(paths))
@@ -693,8 +695,11 @@ def _probe_outcomes(
             print(
                 f"[WARN] the probe workers ended before they probed {len(unprobed)} "
                 "media file(s), so those are probed in this process, one at a time. "
-                "Workers start as new processes that import the calling script "
-                f"again: a script that scans media puts the call under `{guard}`.",
+                "A worker ends early, for example, when the system stops it for "
+                "lack of memory or when the calling script has no "
+                f"`{guard}` guard: workers start as new processes that import "
+                "the script again, and a script that scans media puts the call "
+                "under that guard.",
                 file=sys.stderr,
             )
     for path in unprobed:
@@ -6197,7 +6202,7 @@ class Dataset:
         cached_facts_by_key: Mapping[MediaRowKey, MediaFacts] | None = None,
         log: FindingLog | None = None,
     ) -> list[ProbedEntry]:
-        """Probe every media file + imgstore under *search_dirs* (identity-free).
+        """Probe the media files + imgstores under *search_dirs* (identity-free).
 
         Returns one :class:`ProbedEntry` per entry -- plain video files first
         (deterministically ordered by resolved path), then one entry per
@@ -6244,8 +6249,19 @@ class Dataset:
         # must (a) emit one entry per store and (b) exclude those internal chunks
         # from the plain file glob below.
         imgstore_dirs: set[Path] = set()
+        # A listed file has no directory to walk, so the store that holds it is
+        # found from its parents. Those stores are not entries of this scan.
+        stores_around_listed: set[Path] = set()
+        directory_is_store: dict[Path, bool] = {}
         for d in search:
             if not d.exists():
+                continue
+            if d.is_file():
+                for parent in d.resolve().parents:
+                    if parent not in directory_is_store:
+                        directory_is_store[parent] = is_imgstore(parent)
+                    if directory_is_store[parent]:
+                        stores_around_listed.add(parent)
                 continue
             candidates = [d, *(d.rglob("*") if recursive else d.glob("*"))]
             for cand in candidates:
@@ -6264,6 +6280,7 @@ class Dataset:
         # Serial glob: collect (path, stat) probe_candidates only. Probing
         # (ffprobe and the parse of its packets, CPU bound) happens afterward in
         # worker processes (:func:`_probe_outcomes`).
+        chunk_store_dirs = imgstore_dirs | stores_around_listed
         probe_candidates: list[tuple[Path, os.stat_result]] = []
         tracking_skipped = 0
         variants_skipped = 0
@@ -6304,8 +6321,8 @@ class Dataset:
                         skipped_listed.append(p)
                     continue
                 # Skip files that live inside an imgstore directory (its chunks).
-                if imgstore_dirs and any(
-                    sd in p.resolve().parents for sd in imgstore_dirs
+                if chunk_store_dirs and any(
+                    sd in p.resolve().parents for sd in chunk_store_dirs
                 ):
                     if listed:
                         skipped_listed.append(p)
@@ -6573,10 +6590,11 @@ class Dataset:
         sequence_match_mode = source.match_mode
         seq_key_map = self._build_media_sequence_keymap()
 
-        # Probe every file + imgstore under the search dirs (identity-free), then
-        # derive each row's (group, sequence) from the track keymap here. Plain
-        # videos key off their stem; imgstore stores are grouped by sync_uuid so
-        # the cameras of one recording share a sequence (see _imgstore_rows).
+        # Probe the new or changed files + every imgstore under the search dirs
+        # (identity-free), then derive each row's (group, sequence) from the
+        # track keymap here. Plain videos key off their stem; imgstore stores are
+        # grouped by sync_uuid so the cameras of one recording share a sequence
+        # (see _imgstore_rows).
         rows: list[dict[str, object]] = []
         imgstore_entries: list[ProbedEntry] = []
         # A rescan probes a file only when it is new or its size or mtime moved:
@@ -8389,12 +8407,12 @@ class Dataset:
         follows. Writing the projection first would record a composition for an
         index state that had not committed.
 
-        This does not make the audit path agree with the write path on caching,
-        and must not be read as a step toward that. ``drift``'s module docstring
-        keeps the three apart deliberately -- *scan has no baseline, write has one
-        and uses it, audit re-probes unconditionally* -- and the audit's no-cache
-        rule is the only thing that catches a replacement preserving size and
-        mtime. What is added here is the projection refresh the audit owed, not a
+        This does not make the audit path agree with the scan and write paths on
+        caching, and must not be read as a step toward that. ``drift``'s module
+        docstring keeps them apart deliberately -- *scan and write reuse the
+        committed measurement of an unchanged file, audit re-probes
+        unconditionally* -- and the audit's no-cache rule is the only thing that
+        catches a replacement preserving size and mtime. What is added here is the projection refresh the audit owed, not a
         shared cache.
         """
         index_filename = "index.csv"
@@ -9177,11 +9195,11 @@ class Dataset:
     ) -> None:
         """Preserve per-target derivative links across a media reindex.
 
-        A reindex freshly measures every column -- which would reset the
+        A reindex builds each row's columns anew -- which would reset the
         transcode-written ``analysis_derivative_path`` /
         ``playback_derivative_path`` links to empty. Those links record a
         transcode decision, not a measurement, so carry them forward: for each
-        freshly probed row matching a row in the prior index (*index_path*, read
+        rebuilt row matching a row in the prior index (*index_path*, read
         before it is overwritten), copy the two link cells over. A link whose
         derivative file no longer exists is dropped rather than carried as a
         dangling reference.

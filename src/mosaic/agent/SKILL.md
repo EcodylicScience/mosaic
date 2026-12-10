@@ -250,9 +250,10 @@ A dataset is a directory with `dataset.yaml` and named roots
   through a scan.
 - A media scan probes files in worker processes that import the calling script again.
   In a script, put `ds.scan_media()`, `ds.index_media()` and `ds.write_media_index()`
-  under `if __name__ == "__main__":`. Without the guard the workers end as they start,
-  and the scan warns, then probes one file at a time. The CLI and notebooks need no
-  guard.
+  under `if __name__ == "__main__":`. Without the guard each worker runs the script's
+  code above the scan call again, in parallel, before it ends: a manifest edit, a
+  feature run or a file write there happens once more per worker. The scan then warns
+  and probes one file at a time. The CLI and notebooks need no guard.
 - Read a scan's `findings` (`mosaic scan --json`, or `manage_dataset` `scan`): a source
   whose path is missing or a dangling link, a listed file that a rule skips, a group
   pattern that matches no file and a `group_pattern_missed` finding each name their

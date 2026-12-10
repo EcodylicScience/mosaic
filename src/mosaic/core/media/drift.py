@@ -1,15 +1,15 @@
 """Whether a file's recorded identity still describes the file on disk.
 
-One comparison, three amounts of baseline. The distinction is what this module
+One comparison, two rules for its baseline. The distinction is what this module
 exists to keep straight, and it is written here rather than in any one caller
 because a later reader will otherwise reconcile them into agreement:
 
-- **Scan** (``index_media``) has a baseline and skips the probe of an unchanged
-  plain video, unless ``reassign=True`` (an imgstore is measured again). It
-  derives ``(group, sequence)`` from the tracks keymap and reports no drift.
-- **Write** (``write_media_index``) has one, and uses it. It reuses a stored
-  measurement when size and mtime both match, and re-probes when they do not --
-  which is the moment both values are in hand.
+- **Scan** (``index_media``) and **write** (``write_media_index``) share one rule.
+  Each reuses the stored measurement of a plain video whose resolved path, size
+  and mtime match the committed row, and probes the file when they do not --
+  which is the moment both values are in hand. A scan with ``reassign=True``
+  probes every file. A scan also derives ``(group, sequence)`` from the tracks
+  keymap and reports no drift.
 - **Audit** (``reprobe-media``) re-probes unconditionally. It must: a cache that
   skips the probe skips the comparison that *is* the check.
 
@@ -19,10 +19,10 @@ backups, an abort exception and CLI-shaped report types. Neither side owns the
 other.
 
 **What escapes, stated rather than implied.** A replacement preserving size
-*and* mtime exactly is invisible to the write path, because the cache serves the
-stored measurement and never probes. ``touch -r`` after a re-encode produces
+*and* mtime exactly is invisible to a scan and to the write path, because the
+cache serves the stored measurement and never probes. ``touch -r`` after a re-encode produces
 exactly that. The audit path is the only detector, which is why its no-cache rule
-must never be optimized into agreement with the write path.
+must never be optimized into agreement with the scan and write paths.
 """
 
 from __future__ import annotations
