@@ -8,6 +8,25 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: apply-only GPU runs on the inference lane, and the kpms license in the features reference
+
+No identifier moves: no feature, op or converter version changes, and no run id moves.
+
+- A global feature that can run on a GPU now declares `fitted_model_fields`, the params
+  fields that name a fitted model for it to apply: `model` for kpms, vame,
+  lightning-action, the three global identity models, multi-head-classifier,
+  sequence-classifier, and xgboost and global-kmeans on `device="cuda"`, and `model` or
+  `model_dir` for feral. A run that sets one, by a
+  model or by a step reference to the fit step, fits nothing and is now offered to
+  `gpu-infer` instead of `gpu-train`, both in the plan and through `lane_for_step` at
+  submit. A fit stays on `gpu-train`, as does a feral run that applies a model cached in
+  its run root with neither field set.
+- The same declaration decides whether a fitter step fits when planned and which steps
+  an applied fit (`applies_request_id`) locks, so a feral step given only `model_dir`
+  counts as applying a model there as well.
+- `docs/reference/features.md` states a feature's license restriction under its
+  heading, so kpms now carries its non-commercial notice there.
+
 ## Unreleased: republish for every tracker, and one keypoint index rule
 
 Run ids move for the keypoint features: heading moves to 0.2, kpms to 0.3,
