@@ -472,6 +472,27 @@ def test_an_empty_selection_is_refused_with_the_revision_it_read(
     assert _regridded(scoped) == []
 
 
+def test_a_tag_selection_of_an_entry_the_dataset_lacks_is_refused_naming_it(
+    scoped: Dataset,
+) -> None:
+    _ = write_tags(
+        scoped,
+        tag_table(
+            {("A", "one"): {"site": "a"}, ("Z", "gone"): {"site": "a"}},
+            {"site": "categorical"},
+        ),
+    )
+
+    result = _regrid(scoped, "--scope", _by_site("a"), "--json")
+
+    assert result.exit_code == 1
+    payload = json.loads(result.stdout)
+    assert payload["kind"] == "invalid"
+    assert "('Z', 'gone')" in payload["message"]
+    assert "mosaic sequence-tags import" in payload["message"]
+    assert _regridded(scoped) == []
+
+
 def test_a_tag_selection_of_a_dataset_without_tags_says_how_to_import_them(
     scoped: Dataset,
 ) -> None:

@@ -759,7 +759,10 @@ class DescribeStepTypesInput(ToolInput):
 
     query: str = Field(
         default="",
-        description="Words to find in a step type's name, summary, keywords or category.",
+        description=(
+            "Words to find in a step type's name, summary, keywords or category. "
+            "Step types with every word come first; with none, those with some."
+        ),
     )
     type: Literal["feature", "op", "tracks"] | None = Field(
         default=None, description="Return step types of this type only."
@@ -2021,11 +2024,14 @@ TOOLS: Final[tuple[ToolSpec, ...]] = (
             "by words in their name, summary, keywords or category lists them by "
             "category, name to summary, best match first; a long page shortens "
             "the summaries, and track_space keeps the step types that compute "
-            "in one track space. A search no step type matches returns a hint "
-            "to write a feature definition. names with detail 'summary' returns "
-            "each one's lane, the columns it reads and writes, its track spaces, "
-            "what this installation lacks to run it and any license "
-            "restriction. names (up to "
+            "in one track space. The filters apply first: when no step type "
+            "they keep has every word, it lists the kept step types with some "
+            "of them, and unmatched_words names the words none of them has. A "
+            "search none of whose words any step type has returns a hint to "
+            "write a feature definition. names with "
+            "detail 'summary' returns each one's lane, the columns it reads and "
+            "writes, its track spaces, what this installation lacks to run it "
+            "and any license restriction. names (up to "
             f"{MAX_DESCRIBED_STEP_TYPES}) returns each "
             "one's params as a flat table: dotted paths for nested fields, "
             "type, default, constraints and meaning. A field marked reference "

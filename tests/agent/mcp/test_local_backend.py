@@ -603,6 +603,74 @@ def test_a_search_no_step_type_matches_points_to_a_feature_definition(
     assert "define_feature" not in found_refused.hint
 
 
+def test_a_search_some_of_whose_words_match_lists_those_step_types_without_a_hint(
+    backend: LocalBackend,
+) -> None:
+    several = _call(
+        backend,
+        "describe_step_types",
+        StepTypes,
+        query="cluster kmeans state model hmm embedding",
+        limit=100,
+    )
+    chase = _call(
+        backend, "describe_step_types", StepTypes, query="follow chase pair", limit=100
+    )
+
+    assert {"arhmm", "global-kmeans"} <= set(_listed(several))
+    assert several.unmatched_words == ()
+    assert several.hint is None
+    assert chase.total > 0
+    assert any(name.startswith("pair-") for name in _listed(chase))
+    assert chase.unmatched_words == ("follow", "chase")
+    assert chase.hint is None
+
+
+def test_a_search_no_word_of_matches_names_its_words_in_the_hint(
+    backend: LocalBackend,
+) -> None:
+    found = _call(
+        backend, "describe_step_types", StepTypes, query=f"{NO_STEP_TYPE_WORDS} qqqxz"
+    )
+
+    assert found.total == 0
+    assert found.unmatched_words == (NO_STEP_TYPE_WORDS, "qqqxz")
+    assert found.hint is not None
+    assert f"'{NO_STEP_TYPE_WORDS}'" in found.hint
+    assert "'qqqxz'" in found.hint
+
+
+def test_a_search_every_word_of_matches_has_no_unmatched_words(
+    backend: LocalBackend,
+) -> None:
+    searched = _call(backend, "describe_step_types", StepTypes, query="speed")
+    unsearched = _call(backend, "describe_step_types", StepTypes)
+
+    assert searched.unmatched_words == ()
+    assert unsearched.unmatched_words == ()
+
+
+def test_a_type_filter_keeps_the_partial_matches_when_another_type_matches_whole(
+    backend: LocalBackend,
+) -> None:
+    unfiltered = _call(
+        backend, "describe_step_types", StepTypes, query="resample tracks", limit=100
+    )
+    features = _call(
+        backend,
+        "describe_step_types",
+        StepTypes,
+        query="resample tracks",
+        type="feature",
+        limit=100,
+    )
+
+    assert set(_listed(unfiltered)) == {"resample-tracks"}
+    assert features.total > 0
+    assert "resample-tracks" not in _listed(features)
+    assert features.hint is None
+
+
 def test_a_search_a_filter_narrows_to_nothing_has_no_hint(
     backend: LocalBackend,
 ) -> None:

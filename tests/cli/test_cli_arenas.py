@@ -422,7 +422,8 @@ def test_a_selected_entry_outside_the_recordings_is_refused_before_any_write(
     result = CliRunner().invoke(app, _set_by_tag(ds, "--tag", "place=3", *GRID))
 
     assert result.exit_code == 1
-    assert "no entry of the media or tracks index" in result.stderr
+    assert "('g', 'ghost')" in result.stderr
+    assert "mosaic sequence-tags import" in result.stderr
     assert ds.arena_layouts() == {}
 
 

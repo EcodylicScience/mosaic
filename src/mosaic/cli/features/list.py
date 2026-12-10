@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Annotated
 import typer
 
 from mosaic.cli._context import definitions_of
-from mosaic.cli._io import emit_json
+from mosaic.cli._io import emit_json, log
 from mosaic.cli._render import DIGEST_PREFIX_LENGTH, render_table
 from mosaic.cli.tags import DefinitionsManifestOption
 from mosaic.core.spaces import TRACK_SPACES, is_track_space
@@ -23,7 +23,8 @@ def list_command(
             "--query",
             help=(
                 "List only the features whose name, summary, keywords or category "
-                "contain every word, best match first."
+                "contain every word, best match first. When no feature has every "
+                "word, list those that have some."
             ),
         ),
     ] = "",
@@ -46,7 +47,9 @@ def list_command(
 
     Without --query the list is sorted by slug. With --query it holds only the
     features that match, best match first: the name, then words of the name,
-    then the summary, keywords or category. Under --json each row also lists its
+    then the summary, keywords or category. When no feature has every word, the
+    list holds those that have some, the most words first, and a note on stderr
+    names the words no feature has. Under --json each row also lists its
     keywords and names what the installation lacks to run the feature and any
     use its license forbids, and its track_spaces.
 
@@ -62,22 +65,23 @@ def list_command(
     """
     from mosaic.core.pipeline.graph import (
         catalog_index,
-        computes_in_track_space,
+        filter_catalog,
         search_catalog,
+        unmatched_words,
     )
 
     if track_space is not None and not is_track_space(track_space):
         msg = f"{track_space!r} is not one of {', '.join(TRACK_SPACES)}"
         raise typer.BadParameter(msg, param_hint="--track-space")
     with definitions_of(manifest):
-        entries = [
-            match.entry
-            for match in search_catalog(catalog_index().entries, query)
-            if match.entry.type == "feature"
-            and (
-                track_space is None or computes_in_track_space(match.entry, track_space)
-            )
-        ]
+        index = catalog_index()
+        features = filter_catalog(
+            index.entries, type="feature", track_space=track_space
+        )
+        missing = unmatched_words(features, query)
+        entries = [match.entry for match in search_catalog(features, query)]
+    if missing:
+        log(f"No feature has the words: {', '.join(missing)}.")
     if as_json:
         emit_json([entry.model_dump(mode="json") for entry in entries])
         return

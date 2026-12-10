@@ -284,12 +284,26 @@ def _served_datasets(directory: Path, given: list[Path]) -> list[Path]:
     """Return the datasets that the server entry names, as absolute paths.
 
     *given* when it names any, else the datasets in and below *directory*, else
-    the dataset enclosing it.
+    the dataset enclosing it. A given path that is neither a manifest nor a
+    directory holding one ends the command, because the server would not start
+    on it.
     """
     from mosaic.agent.mcp.local import discovered_manifests
+    from mosaic.core.manifest import resolve_manifest_path
 
     if given:
-        return [user_path(path).resolve() for path in given]
+        served: list[Path] = []
+        for path in given:
+            resolved = user_path(path).resolve()
+            try:
+                _ = resolve_manifest_path(resolved)
+            except FileNotFoundError:
+                fail(
+                    f"--dataset {resolved} is not a dataset: name its manifest "
+                    "or the directory that holds it."
+                )
+            served.append(resolved)
+        return served
     found = discovered_manifests(directory)
     if found:
         return [path.resolve() for path in found]

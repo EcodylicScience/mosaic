@@ -97,9 +97,9 @@ def resolved(ds: Dataset) -> ResolvedTagTable:
 
 class TestTheScope:
     def test_it_holds_the_selected_entries_sorted(
-        self, resolved: ResolvedTagTable
+        self, ds: Dataset, resolved: ResolvedTagTable
     ) -> None:
-        scope = tagged_scope(resolved, {"site": ["b", "a"]}, groups=["g1", "g2"])
+        scope = tagged_scope(ds, resolved, {"site": ["b", "a"]}, groups=["g1", "g2"])
 
         assert scope == Scope(
             entries=[
@@ -112,82 +112,144 @@ class TestTheScope:
         )
 
     def test_names_combine_as_and_and_values_as_or(
-        self, resolved: ResolvedTagTable
+        self, ds: Dataset, resolved: ResolvedTagTable
     ) -> None:
-        scope = tagged_scope(resolved, {"site": ["a", "b"], "n": [3]})
+        scope = tagged_scope(ds, resolved, {"site": ["a", "b"], "n": [3]})
 
         assert scope.entries == [("g1", "s1"), ("g1", "s3")]
 
     def test_a_label_takes_no_values_and_matches_where_assigned(
-        self, resolved: ResolvedTagTable
+        self, ds: Dataset, resolved: ResolvedTagTable
     ) -> None:
-        scope = tagged_scope(resolved, {"flag": []})
+        scope = tagged_scope(ds, resolved, {"flag": []})
 
         assert scope.entries == [("g1", "s1"), ("g2", "s4")]
 
     def test_groups_keep_the_selected_entries_of_those_groups(
-        self, resolved: ResolvedTagTable
+        self, ds: Dataset, resolved: ResolvedTagTable
     ) -> None:
-        scope = tagged_scope(resolved, {"site": ["a"]}, groups=["g2"])
+        scope = tagged_scope(ds, resolved, {"site": ["a"]}, groups=["g2"])
 
         assert scope.entries == [("g2", "s4")]
 
     def test_groups_that_hold_no_selected_entry_are_refused(
-        self, resolved: ResolvedTagTable
+        self, ds: Dataset, resolved: ResolvedTagTable
     ) -> None:
         with pytest.raises(TagSelectionInvalid, match="no entry") as raised:
-            _ = tagged_scope(resolved, {"site": ["a"]}, groups=["c"])
+            _ = tagged_scope(ds, resolved, {"site": ["a"]}, groups=["c"])
 
         assert raised.value.error_kind == "invalid"
+
+
+class TestAnEntryTheDatasetNoLongerHolds:
+    @pytest.fixture
+    def stale(self, ds: Dataset) -> ResolvedTagTable:
+        """A revision that still tags ``g9:s9`` and ``g8:s8``, which no index holds."""
+        table = _table()
+        ghosts = tag_table(
+            {("g9", "s9"): {"site": "a"}, ("g8", "s8"): {"site": "b"}}, _TYPES
+        )
+        _ = write_tags(
+            ds,
+            TagTable(
+                definitions=table.definitions,
+                sequences=(*table.sequences, *ghosts.sequences),
+            ),
+        )
+        return selection_tag_table(ds)
+
+    def test_a_scope_that_selects_one_is_refused_naming_each_and_the_import(
+        self, ds: Dataset, stale: ResolvedTagTable
+    ) -> None:
+        with pytest.raises(TagSelectionInvalid) as raised:
+            _ = tagged_scope(ds, stale, {"site": ["a", "b"]})
+
+        message = str(raised.value)
+        assert "('g8', 's8')" in message
+        assert "('g9', 's9')" in message
+        assert "mosaic sequence-tags import" in message
+        assert raised.value.error_kind == "invalid"
+        assert raised.value.error_detail() == {
+            "revision": 1,
+            "tags": {"site": ["a", "b"]},
+        }
+
+    def test_the_refusal_names_only_the_selected_ones(
+        self, ds: Dataset, stale: ResolvedTagTable
+    ) -> None:
+        with pytest.raises(TagSelectionInvalid) as raised:
+            _ = tagged_scope(ds, stale, {"site": ["a"]})
+
+        assert "('g9', 's9')" in str(raised.value)
+        assert "s8" not in str(raised.value)
+
+    def test_a_selection_that_leaves_them_out_is_not_refused(
+        self, ds: Dataset, stale: ResolvedTagTable
+    ) -> None:
+        by_tag = tagged_scope(ds, stale, {"n": [3]})
+        by_group = tagged_scope(ds, stale, {"site": ["a"]}, groups=["g1"])
+
+        assert by_tag.entries == [("g1", "s1"), ("g1", "s3")]
+        assert by_group.entries == [("g1", "s1"), ("g1", "s2")]
+
+    def test_recordings_that_select_one_are_refused(
+        self, ds: Dataset, stale: ResolvedTagTable
+    ) -> None:
+        with pytest.raises(TagSelectionInvalid, match=r"\('g9', 's9'\)"):
+            _ = tagged_recordings(ds, stale, {"site": ["a"]})
 
 
 class TestTheValuesAreReadByTheTagsType:
     @pytest.mark.parametrize("text", ["3", "03"])
     def test_text_for_an_int_tag_selects_the_entries_holding_the_number(
-        self, resolved: ResolvedTagTable, text: str
+        self, ds: Dataset, resolved: ResolvedTagTable, text: str
     ) -> None:
-        scope = tagged_scope(resolved, {"n": [text]})
+        scope = tagged_scope(ds, resolved, {"n": [text]})
 
         assert scope.entries == [("g1", "s1"), ("g1", "s3")]
 
     def test_a_leading_zero_for_a_categorical_tag_is_kept(
-        self, resolved: ResolvedTagTable
+        self, ds: Dataset, resolved: ResolvedTagTable
     ) -> None:
-        assert tagged_scope(resolved, {"code": ["03"]}).entries == [("g1", "s1")]
-        assert tagged_scope(resolved, {"code": ["3"]}).entries == [("g1", "s2")]
+        assert tagged_scope(ds, resolved, {"code": ["03"]}).entries == [("g1", "s1")]
+        assert tagged_scope(ds, resolved, {"code": ["3"]}).entries == [("g1", "s2")]
 
     def test_a_number_for_a_categorical_tag_is_refused(
-        self, resolved: ResolvedTagTable
+        self, ds: Dataset, resolved: ResolvedTagTable
     ) -> None:
         with pytest.raises(TagSelectionInvalid, match="'code'") as raised:
-            _ = tagged_scope(resolved, {"code": [3]})
+            _ = tagged_scope(ds, resolved, {"code": [3]})
 
         assert raised.value.error_kind == "invalid"
 
     def test_text_that_is_not_a_number_is_refused_for_an_int_tag(
-        self, resolved: ResolvedTagTable
+        self, ds: Dataset, resolved: ResolvedTagTable
     ) -> None:
         with pytest.raises(
             TagSelectionInvalid,
             match=r"tag 'n' of type int refuses the value 'three': .*a whole number",
         ):
-            _ = tagged_scope(resolved, {"n": ["three"]})
+            _ = tagged_scope(ds, resolved, {"n": ["three"]})
 
     def test_an_unknown_tag_is_refused_listing_the_defined_names(
-        self, resolved: ResolvedTagTable
+        self, ds: Dataset, resolved: ResolvedTagTable
     ) -> None:
         with pytest.raises(TagSelectionInvalid, match="'nope'.*'site'"):
-            _ = tagged_scope(resolved, {"nope": ["a"]})
+            _ = tagged_scope(ds, resolved, {"nope": ["a"]})
 
-    def test_a_label_given_values_is_refused(self, resolved: ResolvedTagTable) -> None:
+    def test_a_label_given_values_is_refused(
+        self, ds: Dataset, resolved: ResolvedTagTable
+    ) -> None:
         with pytest.raises(TagSelectionInvalid, match="takes no values"):
-            _ = tagged_scope(resolved, {"flag": ["yes"]})
+            _ = tagged_scope(ds, resolved, {"flag": ["yes"]})
 
-    def test_a_selection_of_no_tag_is_refused(self, resolved: ResolvedTagTable) -> None:
+    def test_a_selection_of_no_tag_is_refused(
+        self, ds: Dataset, resolved: ResolvedTagTable
+    ) -> None:
         with pytest.raises(
             TagSelectionInvalid, match="a tag selection names at least one tag"
         ) as raised:
-            _ = tagged_scope(resolved, {})
+            _ = tagged_scope(ds, resolved, {})
 
         assert raised.value.error_kind == "invalid"
 
@@ -219,7 +281,7 @@ class TestTheRevision:
         first = selection_tag_table(ds, 1)
 
         assert first.revision == 1
-        assert tagged_scope(first, {"site": ["a"]}).entries == [
+        assert tagged_scope(ds, first, {"site": ["a"]}).entries == [
             ("g1", "s1"),
             ("g1", "s2"),
             ("g2", "s4"),
@@ -310,7 +372,7 @@ class TestAnEmptySelection:
         read = selection_tag_table(ds)
 
         with pytest.raises(TagSelectionInvalid) as raised:
-            _ = tagged_scope(read, {"site": ["zzz", "yyy"]})
+            _ = tagged_scope(ds, read, {"site": ["zzz", "yyy"]})
 
         message = str(raised.value)
         assert "'site'" in message
@@ -320,10 +382,10 @@ class TestAnEmptySelection:
         assert raised.value.error_kind == "invalid"
 
     def test_the_detail_holds_the_revision_and_the_tags(
-        self, resolved: ResolvedTagTable
+        self, ds: Dataset, resolved: ResolvedTagTable
     ) -> None:
         with pytest.raises(TagSelectionInvalid) as raised:
-            _ = tagged_scope(resolved, {"site": ["zzz"], "flag": []})
+            _ = tagged_scope(ds, resolved, {"site": ["zzz"], "flag": []})
 
         assert raised.value.error_detail() == {
             "revision": 1,

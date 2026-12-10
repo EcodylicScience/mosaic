@@ -681,6 +681,57 @@ def test_features_list_ranks_the_features_a_query_matches() -> None:
     assert plain.stdout.splitlines()[1].split()[0] == "speed-angvel"
 
 
+def test_features_list_lists_partial_matches_and_names_the_words_nothing_has() -> None:
+    found = runner.invoke(
+        app, ["features", "list", "--query", "speed follow chase", "--json"]
+    )
+    whole = runner.invoke(app, ["features", "list", "--query", "speed", "--json"])
+
+    assert found.exit_code == 0
+    assert json.loads(found.stdout)[0]["name"] == "speed-angvel"
+    assert "follow, chase" in found.stderr
+    assert whole.stderr == ""
+
+
+def test_features_list_falls_back_to_partial_matches_among_features_only() -> None:
+    found = runner.invoke(
+        app, ["features", "list", "--query", "train pose model", "--json"]
+    )
+
+    assert found.exit_code == 0
+    names = [row["name"] for row in json.loads(found.stdout)]
+    assert names
+    assert "train-pose" not in names
+    assert found.stderr == ""
+
+
+def test_features_list_filters_by_track_space_before_it_searches() -> None:
+    """A query that a feature outside the space matches whole still lists partial matches."""
+    unfiltered = runner.invoke(
+        app, ["features", "list", "--query", "action egocentric", "--json"]
+    )
+    found = runner.invoke(
+        app,
+        [
+            "features",
+            "list",
+            "--query",
+            "action egocentric",
+            "--track-space",
+            "world_m",
+            "--json",
+        ],
+    )
+
+    assert found.exit_code == 0
+    whole = json.loads(unfiltered.stdout)
+    assert whole
+    assert all("world_m" not in row["track_spaces"] for row in whole)
+    names = {row["name"] for row in json.loads(found.stdout)}
+    assert {"pose-egocentric", "lightning-action"} <= names
+    assert all("world_m" in row["track_spaces"] for row in json.loads(found.stdout))
+
+
 def test_features_list_filters_by_track_space_and_shows_the_spaces() -> None:
     every = json.loads(runner.invoke(app, ["features", "list", "--json"]).stdout)
     world = json.loads(

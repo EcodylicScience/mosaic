@@ -1493,8 +1493,11 @@ project directory, or `mosaic agent install --desktop` for Claude Desktop
 - Find step types with `describe_step_types`, which lists them by category with a
   summary each, or with a query. Search by the measure's common name first, since step
   types carry keywords. Then call it with `names=[...]` for the params of the ones you
-  choose, and `detail: "summary"` for the columns they read and write. When no step
-  type computes the measure (the result's `hint` says so), write a feature definition:
+  choose, and `detail: "summary"` for the columns they read and write. A query with
+  several words lists the step types that have every word, or when none does, those that
+  have some, with the most words first; the result's `unmatched_words` names the words no
+  step type has. When no word of the query matches a step type (the result's `hint` says
+  so), write a feature definition:
   `manage_dataset` with `define_feature` where the server allows it, otherwise propose
   `mosaic features define` to the user.
 - A dataset that is not ready says so in `describe_dataset`'s `next_steps`. Where the

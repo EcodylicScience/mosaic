@@ -48,8 +48,13 @@ class StepTypes(StrictModel):
         total: How many step types the search matches, or the names described.
         next_cursor: The cursor of the next page, ``None`` on the last and for
             names.
-        hint: Set when a search's words match no step type, before any filter:
-            the route to a measure no step type computes, a feature definition.
+        unmatched_words: The words of a search that occur in no step type's
+            name, summary, keywords or category, among the step types the
+            filters keep. When no kept step type matches every word, the list
+            holds the kept step types that match some of them.
+        hint: Set when none of a search's words occurs in any step type, filters
+            aside: the route to a measure no step type computes, a feature
+            definition.
     """
 
     schema_version: int
@@ -61,6 +66,7 @@ class StepTypes(StrictModel):
     unknown: tuple[str, ...] = ()
     total: int
     next_cursor: str | None
+    unmatched_words: tuple[str, ...] = ()
     hint: str | None = None
 
 

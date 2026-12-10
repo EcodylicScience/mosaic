@@ -666,8 +666,9 @@ class LocalBackend:
     def _describe_step_types(self, args: DescribeStepTypesInput) -> StepTypes:
         from mosaic.core.pipeline.graph import (
             catalog_listing,
-            computes_in_track_space,
+            filter_catalog,
             search_catalog,
+            unmatched_words,
         )
 
         from .outputs import StepTypes
@@ -676,21 +677,21 @@ class LocalBackend:
         level = args.level
         if args.names is not None:
             return self._named_step_types(args.names, level)
-        searched = search_catalog(index.entries, args.query)
-        matched = [
-            match
-            for match in searched
-            if (args.type is None or match.entry.type == args.type)
-            and (args.category is None or match.entry.category == args.category)
-            and not (args.available_only and match.entry.unavailable)
-            and (
-                args.track_space is None
-                or computes_in_track_space(match.entry, args.track_space)
-            )
-        ]
+        kept = filter_catalog(
+            index.entries,
+            type=args.type,
+            category=args.category,
+            track_space=args.track_space,
+            available_only=args.available_only,
+        )
+        matched = search_catalog(kept, args.query)
         page, next_cursor = _page(
             matched, lambda match: match.key, args.limit, args.cursor
         )
+        unmatched = unmatched_words(kept, args.query)
+        hint = None
+        if not matched and not search_catalog(index.entries, args.query):
+            hint = self._no_match_hint(unmatched_words(index.entries, args.query))
         return StepTypes(
             schema_version=index.schema_version,
             mosaic_version=index.mosaic_version,
@@ -700,17 +701,19 @@ class LocalBackend:
             ),
             total=len(matched),
             next_cursor=next_cursor,
-            hint=None if searched else self._no_match_hint(),
+            unmatched_words=unmatched,
+            hint=hint,
         )
 
-    def _no_match_hint(self) -> str:
-        """Return the route to a measure that no step type computes."""
+    def _no_match_hint(self, words: tuple[str, ...]) -> str:
+        """Return the route to a measure that no step type computes, naming *words*."""
         route = (
             "manage_dataset with define_feature"
             if self._allow_feature_definitions
             else "propose mosaic features define to the user"
         )
-        lead = "No step type matches these words. To compute the measure, "
+        named = ", ".join(map(repr, words))
+        lead = f"No step type matches any of {named}. To compute the measure, "
         return f"{lead}write a feature definition: {route}."
 
     def _named_step_types(
@@ -1788,7 +1791,7 @@ def _summary(dataset: Dataset, args: PreviewOutputInput) -> RunSummaryWire:
         )
 
         tags = selection_tag_table(dataset, tag_revision)
-        scope = tagged_scope(tags, args.sequence_tags, groups=args.groups)
+        scope = tagged_scope(dataset, tags, args.sequence_tags, groups=args.groups)
         tag_revision = None
         tag_table = tags
     return summarize_ref(
@@ -2051,7 +2054,7 @@ def _scope(
             from mosaic.core.annotations.tag_selection import tagged_scope
 
             assert tags is not None
-            return tagged_scope(tags, entries.sequence_tags)
+            return tagged_scope(dataset, tags, entries.sequence_tags)
         return Scope(
             entries=None if entries.entries is None else list(entries.entries),
             groups=entries.groups,
