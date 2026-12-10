@@ -685,9 +685,9 @@ _SERIES_PATTERN_DESCRIPTION = (
 
 _UNIT_DESCRIPTION = (
     "The unit of every series, in place of the unit the file states: m, cm or mm. "
-    "A file can state its unit wrongly, so the stated unit is only checked "
-    "against the three lengths it is read as. file reads each series in the "
-    "unit it states."
+    "Use it when a file states its unit wrongly; the stated unit is then "
+    'ignored. "file" reads each series in the unit it states, which must be '
+    "meters, centimeters or millimeters."
 )
 
 

@@ -115,7 +115,7 @@ by `mosaic convert-tracks`.
 | `aliases` | `object` | _constructed_ |  | Renames a keypoint, from its name in the file to its name here, before keypoints selects by name. |
 | `keep_empty_frames` | `boolean` | `false` |  | Write a row for every frame and individual that the source records, with NaN positions, keypoints and scores where it has none. Unset keeps the converter's default. |
 | `series_pattern` | `string` \| `None` | `null` |  | A regular expression that the whole name of each series must match, with a group named keypoint and optionally a group named individual. Needed for a container of more than one series, whose layout the file does not state. Without an individual group, the container is the individual and the pattern names each series' keypoint; with one, the container holds several individuals. Unset reads a container of one series as one individual and refuses a container of more. |
-| `unit` | `"file"` \| `"m"` \| `"cm"` \| `"mm"` | `"file"` |  | The unit of every series, in place of the unit the file states: m, cm or mm. A file can state its unit wrongly, so the stated unit is only checked against the three lengths it is read as. file reads each series in the unit it states. |
+| `unit` | `"file"` \| `"m"` \| `"cm"` \| `"mm"` | `"file"` |  | The unit of every series, in place of the unit the file states: m, cm or mm. Use it when a file states its unit wrongly; the stated unit is then ignored. "file" reads each series in the unit it states, which must be meters, centimeters or millimeters. |
 
 #### `sdannce_mat`
 
