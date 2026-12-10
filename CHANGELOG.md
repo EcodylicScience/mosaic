@@ -8,6 +8,19 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: a conversion step whose sources changed is planned again
+
+No identifier moves. A conversion's run id stays params-only.
+
+- Fixed: a `convert-tracks` step of a recipe read complete from the presence of its
+  entries and source files alone, so after a rescan that recorded a companion file that
+  appeared, vanished or changed, or an edit of the source file itself, `run_pipeline`
+  served the stale table from cache (`convert cached`). The plan now marks a held entry
+  that a raw row of the step's format names as missing when the composition its row
+  recorded differs from the raw source's now, by the rule `convert_all_tracks` already
+  skips on, and the run converts it again. A row that records no composition stays
+  converted.
+
 ## Unreleased: calibrated classifier probabilities and an edge param on the motionmapper wavelet
 
 Every existing run id and golden keeps its value.

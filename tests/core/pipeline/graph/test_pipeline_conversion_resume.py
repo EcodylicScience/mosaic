@@ -8,7 +8,9 @@ its format.
 
 from __future__ import annotations
 
+import os
 import socket
+from collections.abc import Callable
 from pathlib import Path
 
 import pandas as pd
@@ -31,16 +33,23 @@ from mosaic.core.pipeline.graph.conversion_remainder import (
     conversion_remainder,
     stand_ins,
 )
-from mosaic.core.pipeline.tracks_index import read_tracks_index
+from mosaic.core.pipeline.tracks_index import (
+    consumed_composition_for,
+    read_tracks_index,
+    tracks_index_path,
+)
 from mosaic.runlog import JsonlRunLog, run_log_path
 from tests.helpers import (
     CONVERTED_ENTRIES,
+    TRACKTOR_STEM,
     converted_source,
     copy_of,
     calms21_dataset,
     exited_pid,
     make_dataset,
+    tracktor_dataset,
     write_calms21_npy,
+    write_tracktor_recording,
     write_trex_npz,
 )
 
@@ -523,3 +532,166 @@ def test_two_convert_steps_of_different_formats_both_finish(
     assert len(read_tracks_index(ds)) == 4
     assert plan_pipeline(ds, recipe).pending == ()
     assert "claimed by no current raw source" not in capsys.readouterr().err
+
+
+TRACKTOR_FORMAT = "tracktor_corrected_tsv"
+TRACKTOR_PATTERN = "*_tracked_fixed_final.tsv"
+
+
+def _tracktor_converted(root: Path, *, write_csv: bool = True) -> Dataset:
+    """A dataset with one Tracktor recording scanned and converted.
+
+    The corrected table is the source, and the raw table beside it is its
+    companion, so a change to either moves the sequence's composition.
+    """
+    ds, _ = tracktor_dataset(
+        root, TRACKTOR_FORMAT, TRACKTOR_PATTERN, write_csv=write_csv
+    )
+    assert ds.convert_all_tracks().failed == 0
+    return ds
+
+
+def _scanned_again(ds: Dataset) -> None:
+    _ = ds.index_tracks_raw(
+        [ds.base_dir / "raw"], patterns=[TRACKTOR_PATTERN], src_format=TRACKTOR_FORMAT
+    )
+
+
+def _edited(path: Path, column: str, separator: str) -> None:
+    """Add *column* to the table at *path* and move its mtime past the last scan's."""
+    table = pd.read_csv(path, sep=separator, dtype=str, keep_default_na=False)
+    table[column] = "edited"
+    table.to_csv(path, sep=separator, index=False)
+    later = path.stat().st_mtime + 10
+    os.utime(path, (later, later))
+
+
+def _recorded_composition(ds: Dataset) -> str:
+    return str(read_tracks_index(ds)["consumed_composition"].iloc[0])
+
+
+def _current_composition(ds: Dataset) -> str:
+    return consumed_composition_for(ds, "", TRACKTOR_STEM, ("tracks_raw",))
+
+
+def _appears(ds: Dataset) -> None:
+    _ = write_tracktor_recording(ds.base_dir / "raw")
+
+
+def _disappears(ds: Dataset) -> None:
+    (ds.base_dir / "raw" / f"{TRACKTOR_STEM}_tracked.csv").unlink()
+
+
+def _companion_edited(ds: Dataset) -> None:
+    _edited(ds.base_dir / "raw" / f"{TRACKTOR_STEM}_tracked.csv", "center_x", ",")
+
+
+def _source_edited(ds: Dataset) -> None:
+    _edited(
+        ds.base_dir / "raw" / f"{TRACKTOR_STEM}_tracked_fixed_final.tsv",
+        "timestamp",
+        "\t",
+    )
+
+
+@pytest.mark.parametrize(
+    ("write_csv", "change"),
+    [
+        pytest.param(False, _appears, id="companion-appears"),
+        pytest.param(True, _disappears, id="companion-disappears"),
+        pytest.param(True, _companion_edited, id="companion-changes"),
+        pytest.param(True, _source_edited, id="source-changes"),
+    ],
+)
+def test_a_source_that_changed_since_its_conversion_is_converted_again(
+    tmp_path: Path, write_csv: bool, change: Callable[[Dataset], None]
+) -> None:
+    ds = _tracktor_converted(tmp_path / "ds", write_csv=write_csv)
+    recipe = _convert_recipe(TRACKTOR_FORMAT)
+    assert plan_pipeline(ds, recipe).step("convert").is_complete
+    recorded = _recorded_composition(ds)
+
+    change(ds)
+    _scanned_again(ds)
+
+    step = plan_pipeline(ds, recipe).step("convert")
+    assert not step.is_complete
+    assert step.coverage.missing == frozenset({("", TRACKTOR_STEM)})
+    assert _current_composition(ds) != recorded
+    run = run_pipeline(ds, recipe)
+    assert [outcome.state for outcome in run.outcomes] == ["ran"]
+    assert _recorded_composition(ds) == _current_composition(ds)
+    assert _recorded_composition(ds) != recorded
+    assert len(read_tracks_index(ds)) == 1
+    assert plan_pipeline(ds, recipe).step("convert").is_complete
+    again = run_pipeline(ds, recipe)
+    assert [outcome.state for outcome in again.outcomes] == ["cached"]
+
+
+def test_a_rescan_that_changes_nothing_keeps_the_conversion_cached(
+    tmp_path: Path,
+) -> None:
+    ds = _tracktor_converted(tmp_path / "ds")
+    recipe = _convert_recipe(TRACKTOR_FORMAT)
+    recorded = _recorded_composition(ds)
+
+    _scanned_again(ds)
+
+    assert plan_pipeline(ds, recipe).step("convert").is_complete
+    run = run_pipeline(ds, recipe)
+    assert [outcome.state for outcome in run.outcomes] == ["cached"]
+    assert _recorded_composition(ds) == recorded
+
+
+def test_a_row_that_records_no_composition_stays_converted_after_a_change(
+    tmp_path: Path,
+) -> None:
+    """A row from before compositions were recorded cannot say it is stale."""
+    ds = _tracktor_converted(tmp_path / "ds", write_csv=False)
+    recipe = _convert_recipe(TRACKTOR_FORMAT)
+    index_path = tracks_index_path(ds)
+    rows = pd.read_csv(index_path, dtype=str, keep_default_na=False)
+    rows["consumed_composition"] = ""
+    rows.to_csv(index_path, index=False)
+    assert _recorded_composition(ds) == ""
+
+    _appears(ds)
+    _scanned_again(ds)
+
+    assert _current_composition(ds) != ""
+    assert plan_pipeline(ds, recipe).step("convert").is_complete
+    run = run_pipeline(ds, recipe)
+    assert [outcome.state for outcome in run.outcomes] == ["cached"]
+
+
+def test_an_entry_rescanned_under_another_format_does_not_stall_the_step(
+    tmp_path: Path,
+) -> None:
+    """The entry's composition then holds another format's rows.
+
+    This step never converts those rows, so the entry is not compared.
+    """
+    ds = make_dataset((tmp_path / "ds").resolve())
+    first = ds.base_dir / "raw" / "a"
+    second = ds.base_dir / "raw" / "b"
+    _ = write_tracktor_recording(first)
+    _ = write_tracktor_recording(
+        second, stem="20211117111002_900s_no13-DGRP101-female-2to4-6-1"
+    )
+    _ = ds.index_tracks_raw(
+        [first, second], patterns=[TRACKTOR_PATTERN], src_format=TRACKTOR_FORMAT
+    )
+    recipe = _convert_recipe(TRACKTOR_FORMAT)
+    _ = run_pipeline(ds, recipe)
+    assert plan_pipeline(ds, recipe).step("convert").is_complete
+
+    (first / f"{TRACKTOR_STEM}_tracked_fixed_final.tsv").unlink()
+    _ = ds.index_tracks_raw(
+        [first], patterns=["*_tracked.csv"], src_format="tracktor_raw_csv"
+    )
+
+    step = plan_pipeline(ds, recipe).step("convert")
+    assert step.is_complete
+    assert step.coverage.missing == frozenset()
+    run = run_pipeline(ds, recipe)
+    assert [outcome.state for outcome in run.outcomes] == ["cached"]

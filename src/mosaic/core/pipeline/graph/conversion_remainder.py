@@ -6,6 +6,16 @@ complete. Its work is the raw rows of its format, so the plan measures it agains
 them: each entry that the rows name, and each raw file that names no sequence, is
 held when a table of the step's variant answers for it.
 
+A held entry that a raw row of the format names, and whose table was made from
+sources that have since changed, is missing again. The comparison is the one a
+conversion makes before it skips a table
+(:meth:`~mosaic.core.dataset.ConversionFacts.is_current`): the composition the
+row recorded against what the raw source holds now, so a companion file that
+appeared, vanished or changed, or an edit of the source itself, reads as work
+once a scan has recorded it. A row that records no composition, and an entry
+whose source has none, are current, so a table from before compositions were
+recorded is not made again. The run id stays as it was.
+
 A file that names no sequence is expanded into entries of its own that only
 reading it can list. Until a table of the variant records it as its source, it
 stands in the target as an entry of group ``""`` named by its path. Once one
@@ -60,9 +70,12 @@ class ConversionRemainder:
     """The work of one ``convert-tracks`` step, and what of it is not yet done.
 
     Attributes:
-        target: Every entry that the raw rows of the step's format name, and a
-            stand-in for each file that names no sequence and has no table yet.
-        missing: The part of *target* that no table of the variant answers for.
+        target: Every entry that the raw rows of the step's format name, a
+            stand-in for each file that names no sequence and has no table yet, and
+            each held entry that is stale.
+        missing: The part of *target* that no table of the variant answers for,
+            or that the variant's table answers for from sources that have since
+            changed.
         unnamed: The stand-ins of *target*, one for each pending file that names
             no sequence.
     """
@@ -77,8 +90,8 @@ def conversion_remainder(
 ) -> ConversionRemainder:
     """Measure the raw rows of *params*' format against the tables of *variant*.
 
-    Reads the raw index and the tracks rows of *ds* and its links, and writes
-    nothing.
+    Reads the raw index, the per-sequence compositions and the tracks rows of
+    *ds* and its links, and writes nothing.
     """
     sources = ds.track_conversion_sources(params.source_format)
     frame = tracks_rows(ds)
@@ -97,9 +110,15 @@ def conversion_remainder(
     pending = [file for file in sources.files if file not in held_sources]
     unconverted = stand_ins(ds, pending)
     entries = sources.entries
+    facts = ds.conversion_facts({variant})
+    stale = frozenset(
+        entry
+        for entry in held_entries & entries
+        if not facts.is_current(variant, *entry)
+    )
     return ConversionRemainder(
-        target=entries | unconverted,
-        missing=(entries - held_entries) | unconverted,
+        target=entries | unconverted | stale,
+        missing=(entries - held_entries) | unconverted | stale,
         unnamed=unconverted,
     )
 

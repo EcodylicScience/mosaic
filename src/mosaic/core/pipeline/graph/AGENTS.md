@@ -420,6 +420,13 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   attempt is not stalled, and `_measured` measures a `convert-tracks` attempt through
   `conversion_view` too, so a step that writes entries outside the plan's scope, such as
   the second of two formats, is complete once every raw row of its format is converted
+  (`test_pipeline_conversion_resume.py`). A held entry that a raw row of the format names
+  is missing again when its row records a composition that differs from the raw source's
+  now (a companion that appeared, vanished or changed, or an edit of the source, after a
+  rescan), by `ConversionFacts.is_current`, the rule `convert_all_tracks` skips on, read
+  once per plan through `Dataset.conversion_facts`. An entry no raw row of the format
+  names is not compared, because its composition may come from another format's rows. A
+  blank recorded or current composition is current, and the run id is unchanged
   (`test_pipeline_conversion_resume.py`).
 - A `convert-labels` step is measured against the raw files its converter selects
   (`_label_conversion_view`, `label_conversion_remainder`). A selected file that no row of

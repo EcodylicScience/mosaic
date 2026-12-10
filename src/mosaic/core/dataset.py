@@ -11981,7 +11981,7 @@ class Dataset:
         variant_ids = self._conversion_variant_ids(df, params)
         for variant_id in variant_ids:
             _ = sweep_staged(tracks_variant_root(self.get_root("tracks"), variant_id))
-        facts = self._conversion_facts(variant_ids)
+        facts = self.conversion_facts(variant_ids)
 
         def report_lost(lost: EntryFailure) -> None:
             """Report a table that was gone when it was published, as a failure."""
@@ -12106,7 +12106,7 @@ class Dataset:
             )
         return outcome
 
-    def _conversion_facts(self, variant_ids: set[str]) -> ConversionFacts:
+    def conversion_facts(self, variant_ids: set[str]) -> ConversionFacts:
         """Read, once, what the tracks index and the raw sources say of *variant_ids*.
 
         The facts that ``_located_table`` and ``_conversion_is_current`` would
