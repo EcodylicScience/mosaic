@@ -683,6 +683,7 @@ class LocalBackend:
             category=args.category,
             track_space=args.track_space,
             available_only=args.available_only,
+            lane=args.lane,
         )
         matched = search_catalog(kept, args.query)
         page, next_cursor = _page(

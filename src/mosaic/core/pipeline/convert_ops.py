@@ -193,11 +193,6 @@ class ConvertTracksOp(Op[ConvertTracksParams]):
         identity = self.plan_identity(ds, params, scope)
         ctx.set_run_id(identity.run_id)
 
-        def progress(done: int, total: int) -> None:
-            if total != ctx.total:
-                ctx.set_total(total)
-            ctx.heartbeat(done)
-
         outcome = ds.convert_all_tracks(
             params=dict(params.params),
             overwrite=overwrite,
@@ -205,7 +200,7 @@ class ConvertTracksOp(Op[ConvertTracksParams]):
             group_from=params.group_from,
             source_format=params.source_format,
             scope=None if scope.selector.is_unset else scope.selector,
-            progress=progress,
+            progress=ctx.report_progress,
             cancel_check=ctx.check_cancel,
             on_failure=ctx.entry_failed,
             parallel=ctx.parallel,
@@ -336,18 +331,13 @@ class ConvertLabelsOp(Op[ConvertLabelsParams]):
         identity = self.plan_identity(ds, params, scope)
         ctx.set_run_id(identity.run_id)
 
-        def progress(done: int, total: int) -> None:
-            if total != ctx.total:
-                ctx.set_total(total)
-            ctx.heartbeat(done)
-
         outcome = ds.convert_all_labels(
             kind=params.kind,
             overwrite=overwrite,
             params=dict(params.params),
             source_format=params.source_format,
             tracks_run_id=params.tracks_run_id,
-            progress=progress,
+            progress=ctx.report_progress,
             cancel_check=ctx.check_cancel,
             on_failure=ctx.entry_failed,
         )

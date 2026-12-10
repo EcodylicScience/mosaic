@@ -200,7 +200,7 @@ by that first `create`.
 | `list_datasets`, `describe_dataset` | The served datasets, and one dataset's manifest fields, notes, tags, `splits`, saved selections, counts and recordings. With `raw: true`, a `raw_report` of duplicate raw files, files with no checksum, files a group or sequence pattern misses, tracks tables with an odd frame count or span, uneven time steps and missing source paths, as [`mosaic describe --raw`](dataset.md#check-the-raw-data) prints it |
 | `list_sequences` | The entries of the media and tracks indexes, each with its recording and the tracks table it resolves to, filtered by group to list one divided recording's sequences |
 | `get_inventory` | A dataset's computed artifacts, each with its status and coverage, and one artifact in depth with its params |
-| `describe_step_types` | The features and ops a recipe may run, listed by category or found by words in their name, summary or keywords and kept to one track space, and the ones named with their params as a table. The filters apply first: when no step type they keep has every word, it lists the kept ones with some, and `unmatched_words` names the words none of them has. Only a search none of whose words occurs returns a hint to write a [feature definition](#feature-definitions). With the server's `allow_feature_definitions` and a `dataset`, the dataset's [feature definitions](#feature-definitions) are listed beside them |
+| `describe_step_types` | The features and ops a recipe may run, listed by category or found by words in their name, summary or keywords and kept to one track space or one queue lane, and the ones named with their params as a table. The filters apply first: when no step type they keep has every word, it lists the kept ones with some, and `unmatched_words` names the words none of them has. Only a search none of whose words occurs returns a hint to write a [feature definition](#feature-definitions). With the server's `allow_feature_definitions` and a `dataset`, the dataset's [feature definitions](#feature-definitions) are listed beside them |
 | `validate_recipe`, `suggest_steps` | A recipe checked against the step types, and the steps or inputs that may be added |
 | `manage_dataset` | Creates a dataset, declares or removes a source of raw files, scans the sources, sets the dataset's tags, imports or lists its [sequence tags](dataset.md#sequence-tags), inside the roots you allow, or, when you allow [feature definitions](#feature-definitions), defines one. `save_selection` keeps a set of entries as a [saved selection](#saved-selections). Reports the dataset's `next_steps` |
 | `patch_recipe` | A recipe changed by edits (add, remove or replace a step, set a param) and saved in the dataset, so the other tools take its digest instead of the document. Its validation report lists only the cautions the edits added, and counts the ones the base recipe already held (`cautions_unchanged`). `validate_recipe` gives the full list, with a caution that several steps share said once |
@@ -889,7 +889,7 @@ mosaic agent guide
 
 prints the guide, then the paths of this installation: the `mosaic` executable, the
 Python interpreter, the local copy of these docs, and the dataset the current
-directory is inside, if any.
+directory is inside, if any, or else the datasets one level below it.
 
 ## Agents inside the mosaic checkout
 

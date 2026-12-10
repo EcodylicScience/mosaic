@@ -99,12 +99,16 @@ class Installation:
             without one.
         manifest: The manifest of the dataset enclosing the working directory,
             or ``None`` outside a dataset.
+        nested_manifests: The manifests of the datasets in the working
+            directory's subdirectories, sorted, when no dataset encloses it.
+            Empty otherwise.
     """
 
     executable: Path | None
     interpreter: Path
     docs: Path | None
     manifest: Path | None
+    nested_manifests: tuple[Path, ...] = ()
 
     @property
     def mosaic_command(self) -> tuple[str, ...]:
@@ -135,6 +139,9 @@ class Installation:
 def find_installation(working_directory: Path) -> Installation:
     """Locate the running mosaic, its documentation and the enclosing dataset.
 
+    When no dataset encloses *working_directory*, the datasets one level below it
+    are listed too.
+
     The executable is the script the process was started as when that is
     ``mosaic``, else the ``mosaic`` script in the running interpreter's scripts
     directory. A ``mosaic`` found on ``$PATH`` may belong to another
@@ -146,11 +153,25 @@ def find_installation(working_directory: Path) -> Installation:
     Returns:
         The resolved paths.
     """
+    from mosaic.core.dataset_discovery import discover_datasets
+
+    directory = working_directory.resolve()
+    enclosing = _enclosing_manifest(directory)
+    nested = (
+        ()
+        if enclosing is not None
+        else tuple(
+            Path(found.manifest)
+            for found in discover_datasets(directory, max_depth=1)
+            if found.error is None
+        )
+    )
     return Installation(
         executable=_mosaic_executable(),
         interpreter=Path(sys.executable).absolute(),
         docs=_docs_directory(),
-        manifest=_enclosing_manifest(working_directory.resolve()),
+        manifest=enclosing,
+        nested_manifests=nested,
     )
 
 

@@ -357,8 +357,17 @@ class CatalogIndexEntry(GraphModel):
     track_spaces: tuple[TrackSpace, ...] = ()
 
 
+def _is_unset(value: object) -> bool:
+    """Whether *value* is the empty form of its field: false, ``None`` or ``""``."""
+    return value is None or value is False or value == ""
+
+
 class ParamRow(GraphModel):
     """One params field of a step type, as a table row.
+
+    A dump leaves out ``required``, ``constructed``, ``constraints`` and
+    ``reference`` when they are false, empty or ``None``, so a row without one
+    reads as that.
 
     Attributes:
         path: The field's name, dotted through the models that hold it:
@@ -378,16 +387,20 @@ class ParamRow(GraphModel):
 
     path: str
     type: str
-    required: bool
-    constructed: bool = False
+    required: bool = Field(default=False, exclude_if=_is_unset)
+    constructed: bool = Field(default=False, exclude_if=_is_unset)
     default: JsonValue = None
-    constraints: str = ""
+    constraints: str = Field(default="", exclude_if=_is_unset)
     description: str = ""
-    reference: Literal["result"] | None = None
+    reference: Literal["result"] | None = Field(default=None, exclude_if=_is_unset)
 
 
 class StepTypeDetail(CatalogIndexEntry):
     """One step type in detail: its index row, what it consumes, and its params.
+
+    A dump leaves out ``passthrough``, ``payload_families``, ``unavailable`` and
+    ``license_note`` when they are false or ``None``, so a detail without one
+    reads as that.
 
     Attributes:
         consumes: What a step of it reads: ``tracks``, ``features``, ``media``,
@@ -419,6 +432,10 @@ class StepTypeDetail(CatalogIndexEntry):
             docstrings, given only when asked for. ``None`` otherwise.
     """
 
+    passthrough: bool = Field(default=False, exclude_if=_is_unset)
+    payload_families: bool = Field(default=False, exclude_if=_is_unset)
+    unavailable: str | None = Field(default=None, exclude_if=_is_unset)
+    license_note: str | None = Field(default=None, exclude_if=_is_unset)
     consumes: tuple[str, ...]
     resource_class: str
     scope_dependent: bool

@@ -58,6 +58,7 @@ from mosaic.core.pipeline.models import (
 )
 from mosaic.core.pipeline.op_identity import op_run_id
 from mosaic.core.pipeline.ops import OPS, IdentityDeferred, run_op
+from mosaic.core.pipeline.run_log import read_runs, run_log_dir
 from mosaic.core.recording import RecordingKey
 from mosaic.tracking import register_ops
 from mosaic.tracking.keypoint_sets import resolve_keypoint_sets
@@ -227,6 +228,18 @@ def test_a_union_across_projects_loses_no_image(
     )
     contents = {p.read_bytes() for p in out.rglob("images/*.png")}
     assert len(contents) == 16, "sixteen distinct images, none written over another"
+
+
+@pytest.mark.parametrize("target", ["yolo-pose", "litpose"])
+def test_a_preparation_reports_its_frames_as_progress(
+    world: tuple[Dataset, Dataset, Dataset], target: str
+) -> None:
+    _mice, _rats, library = world
+
+    _ = _prepare(library, target=target, split=(0.5, 0.25, 0.25))
+
+    (run,) = read_runs(run_log_dir(library.base_dir), kind=KIND)
+    assert (run["progress_done"], run["progress_total"]) == (16, 16)
 
 
 def test_the_tree_is_portable_and_is_a_yolo_pose_dataset(

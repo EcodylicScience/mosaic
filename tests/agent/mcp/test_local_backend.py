@@ -753,6 +753,69 @@ def test_named_step_types_are_described_as_param_tables(
     assert missing.detail == {"names": ["no-such-step"]}
 
 
+def test_a_search_narrowed_to_a_lane_lists_the_step_types_of_that_lane(
+    backend: LocalBackend,
+) -> None:
+    lanes = {entry.name: entry.lane for entry in catalog_index().entries}
+    expected = {name for name, lane in lanes.items() if lane == "gpu-train"}
+
+    found = _call(
+        backend, "describe_step_types", StepTypes, lane="gpu-train", limit=100
+    )
+
+    assert expected
+    assert found.total == len(expected) < len(lanes)
+    assert set(_listed(found)) == expected
+
+
+def test_names_take_no_lane(backend: LocalBackend) -> None:
+    refused = _refusal(
+        backend, "describe_step_types", names=["speed-angvel"], lane="gpu-train"
+    )
+
+    assert (refused.kind, refused.reason) == ("invalid", "invalid_arguments")
+    assert "takes no lane" in str(refused.detail)
+
+
+def test_a_step_type_detail_leaves_out_the_fields_that_hold_their_default(
+    backend: LocalBackend,
+) -> None:
+    named = ["speed-angvel", "trex", "extract-templates"]
+    found = _call(backend, "describe_step_types", StepTypes, names=named)
+
+    for detail in found.details:
+        wire = detail.model_dump(mode="json")
+        for field in ("passthrough", "payload_families", "unavailable", "license_note"):
+            assert (field in wire) == bool(getattr(detail, field)), (detail.name, field)
+        assert detail.params
+        for row, row_wire in zip(detail.params, wire["params"], strict=True):
+            for field in ("required", "constructed", "constraints", "reference"):
+                assert (field in row_wire) == bool(getattr(row, field)), (
+                    detail.name,
+                    row.path,
+                    field,
+                )
+    speed = found.details[0].model_dump(mode="json")
+    assert "passthrough" not in speed
+    assert "license_note" not in speed
+
+
+def test_the_template_steps_say_that_they_write_only_their_sample(
+    backend: LocalBackend,
+) -> None:
+    found = _call(
+        backend,
+        "describe_step_types",
+        StepTypes,
+        names=["extract-templates", "extract-labeled-templates"],
+        detail="summary",
+    )
+
+    assert len(found.entries) == 2
+    for entry in found.entries:
+        assert "only" in entry.summary, entry.summary
+
+
 def test_unknown_names_are_reported_beside_the_known(backend: LocalBackend) -> None:
     found = _call(
         backend,

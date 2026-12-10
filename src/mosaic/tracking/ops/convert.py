@@ -298,6 +298,7 @@ class ConvertPointsOp(Op[ConvertPointsParams]):
             symlink_images=params.symlink_images,
             seed=params.seed,
             split_by=params.split_by,
+            on_progress=ctx.report_progress,
         )
 
         n_train = _count_labels(out / "train")

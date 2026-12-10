@@ -24,6 +24,13 @@ installed mosaic and matches its version. The block after it names this installa
   the report then needs that tree's commit. Work around it in the user's code
   meanwhile.
 
+## Reading this guide in parts
+
+The guide is long, and a tool that shows you a command's output may cut its middle.
+Read it in parts and do not print it whole again: `mosaic agent guide | sed -n
+'1,300p'`, then `'301,600p'` and so on, and `mosaic agent guide | grep -n '^## '` lists
+each section with its line number. Through MCP, read the `mosaic://guide` resource once.
+
 ## Mosaic in brief
 
 Mosaic runs trackers (TRex, SLEAP, Lightning Pose, Ultralytics) or imports tracks other
@@ -164,7 +171,10 @@ Commands and environments are on https://ecodylicscience.github.io/mosaic/instal
 ## Dataset files
 
 A dataset is a directory with `dataset.yaml` and named roots
-(https://ecodylicscience.github.io/mosaic/dataset/).
+(https://ecodylicscience.github.io/mosaic/dataset/). `mosaic agent guide` names the
+dataset that encloses the working directory. When none does, it lists the datasets one
+level below, so a project holding `study/dataset.yaml` shows it there. Look no deeper
+than that without asking the user.
 
 - The user's files go in `media_raw/`, `tracks_raw/` or `labels_raw/`, or stay where
   they are as a declared source. Mosaic writes everything else.
@@ -199,7 +209,10 @@ A dataset is a directory with `dataset.yaml` and named roots
   To reclaim the runs of a recipe without submitting a new one, run `mosaic pipeline
   retire --retire <digest> --keeper <recipe>`, which is a dry run, show the user its
   plan, then repeat it with `--apply`. Each `--keeper` is a pipeline that stays, and its
-  runs are kept.
+  runs are kept. By default a retirement still keeps the newest superseded run of each
+  storage and any run under 24 hours old. If the user wants those runs reclaimed too,
+  offer `--keep-newest 0 --min-age-hours 0` and let the user approve it. A retirement
+  also keeps every run of a feature that costs much to fit again.
 - Give a recipe a `name` and keep it across the recipe's versions. A cleanup can then
   remove the runs of its earlier versions, and it keeps every run that a request of
   another recipe recorded, unless you retire that recipe. An unnamed recipe is a version
@@ -1493,13 +1506,16 @@ project directory, or `mosaic agent install --desktop` for Claude Desktop
 - Find step types with `describe_step_types`, which lists them by category with a
   summary each, or with a query. Search by the measure's common name first, since step
   types carry keywords. Then call it with `names=[...]` for the params of the ones you
-  choose, and `detail: "summary"` for the columns they read and write. A query with
-  several words lists the step types that have every word, or when none does, those that
-  have some, with the most words first; the result's `unmatched_words` names the words no
-  step type has. When no word of the query matches a step type (the result's `hint` says
-  so), write a feature definition:
-  `manage_dataset` with `define_feature` where the server allows it, otherwise propose
-  `mosaic features define` to the user.
+  choose, and `detail: "summary"` for the columns they read and write. `lane` shortens
+  the listing to the step types of one queue, such as `feature-compute`. It is no test
+  of what the host can run: the `transcode` lane (`preprocess`, `transcode`,
+  `export-store`, `export-joined`) and `tracks` also run without a GPU, so search
+  without `lane` before deciding that no step type fits. A query with several words
+  lists the step types that have every word, or when none does, those that have some,
+  with the most words first; the result's `unmatched_words` names the words no step type
+  has. When no word of the query matches a step type (the result's `hint` says so),
+  write a feature definition: `manage_dataset` with `define_feature` where the server
+  allows it, otherwise propose `mosaic features define` to the user.
 - A dataset that is not ready says so in `describe_dataset`'s `next_steps`. Where the
   server allows it, `manage_dataset` creates a dataset (`create`, a `path` inside the
   server's dataset roots), declares raw files (`add_source` with `kind`, `path` inside
@@ -1572,7 +1588,12 @@ project directory, or `mosaic agent install --desktop` for Claude Desktop
   `retire: [digest]`, show the user `cleanup.retired_runs` and every entry of a step's
   `superseded` whose `retired` is set, and pass the same `retire` and the new
   fingerprint to `submit_pipeline`. A retirement lasts for that call, so repeat it each
-  time.
+  time. Retiring a recipe does not reclaim every run it wrote. The cleanup policy is the
+  operator's and applies to a retired run as to any other: by default it keeps the
+  newest superseded run of each storage, any run under 24 hours old, and every run of a
+  feature that costs much to fit again. A run that stays has `removable` false and a
+  `reason` in the plan. Report those runs and their reasons to the user, and do not
+  remove them by other means.
 - A run's report, such as `evaluate-labels`' scores or the explained variance of a
   `pair-posedistance-pca` fit, is the resource
   `mosaic://dataset/{id}/artifacts/feature/{name}/{run_id}/report`. `preview_output` in
@@ -1648,6 +1669,11 @@ project directory, or `mosaic agent install --desktop` for Claude Desktop
   `allow_process_mode` true. Each process worker holds about one entry's tables of its
   own, so check that the memory available under the limit holds that per worker, and
   lower `workers` before a step runs out of memory.
+- `workers` limits how many entries `xgboost` applies at once and not the threads of its
+  fit. Its `n_jobs` defaults to every core and does not read the operator's
+  `max_workers`. On a shared host set `n_jobs` in each `xgboost` step so that `n_jobs`
+  times `workers` stays within the operator's `max_workers`. Setting it keeps the step's
+  run id, since `n_jobs` is not hashed.
 - Watch memory while a step runs: `get_request_status` reports each step's
   `peak_rss_bytes` and `min_available_bytes`. `peak_rss_bytes` is resident memory, which
   counts a page several workers map once for each. When a step ends with

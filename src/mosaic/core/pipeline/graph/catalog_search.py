@@ -71,6 +71,7 @@ def filter_catalog(
     category: str | None = None,
     track_space: TrackSpace | None = None,
     available_only: bool = False,
+    lane: str | None = None,
 ) -> list[CatalogIndexEntry]:
     """Return the entries of *entries* that satisfy every filter given.
 
@@ -84,6 +85,7 @@ def filter_catalog(
         track_space: Keep the entries that compute in this space, per
             :func:`_computes_in_track_space`.
         available_only: Leave out the entries this installation cannot run.
+        lane: Keep the entries whose work is offered to this queue only.
     """
     return [
         entry
@@ -91,6 +93,7 @@ def filter_catalog(
         if (type is None or entry.type == type)
         and (category is None or entry.category == category)
         and not (available_only and entry.unavailable)
+        and (lane is None or entry.lane == lane)
         and (track_space is None or _computes_in_track_space(entry, track_space))
     ]
 

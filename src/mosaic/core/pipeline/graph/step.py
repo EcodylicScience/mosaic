@@ -1299,6 +1299,9 @@ def _cached(
     holds at the end of the attempt, cache hits included, and a cached step holds
     all of it. Zero would read as a step that lost everything.
 
+    The log also records that count as its progress, ``covered`` of ``covered``,
+    so a status reads the step as complete and not as 0 of 0.
+
     A subset attempt answered from the cache records its *probe* event too.
     """
     covered = len(planned.coverage.target)
@@ -1311,6 +1314,7 @@ def _cached(
         run_id=planned.run_id or "",
         cache_hit=True,
         entries_written=covered,
+        progress_total=covered,
         gpu_card=leased_card(),
         probe=probe,
     )
@@ -1410,6 +1414,7 @@ def _record_terminal(
     error_json: str = "",
     cache_hit: bool = False,
     entries_written: int = 0,
+    progress_total: int = 0,
     cancelled: bool = False,
     gpu_card: str = "",
     probe: ProbeRecord | None = None,
@@ -1424,6 +1429,10 @@ def _record_terminal(
     the run-log format rules out.
 
     *probe* marks a subset attempt, and is written right after ``started``.
+
+    *progress_total* is the count of a step that found all its work done: the
+    record declares it as the total and reports all of it complete. Zero writes
+    no progress.
 
     *gpu_card* is the card of the process that makes the record
     (:func:`~mosaic.core.pipeline.gpu_lease.leased_card`). A driver recording a step
@@ -1448,6 +1457,9 @@ def _record_terminal(
             log.set_run_id(run_id)
         if cache_hit:
             log.cache_hit()
+        if progress_total:
+            log.set_total(progress_total)
+            log.heartbeat(progress_total, progress_total)
         log.entries_written(entries_written)
         if cancelled:
             log.cancelled()

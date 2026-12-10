@@ -110,6 +110,16 @@ def _converted_params(ds: Dataset, xml: Path, images_dir: Path) -> dict[str, obj
     }
 
 
+def test_convert_points_reports_its_images_as_progress(tmp_path: Path) -> None:
+    ds = stub_media_dataset(tmp_path, ["vid1", "vid2"])
+    xml, images_dir = _write_cvat_points_fixture(ds.base_dir)
+
+    _ = run_op(ds, "convert-points", _converted_params(ds, xml, images_dir))
+
+    (run,) = read_runs(run_log_dir(ds.base_dir), kind="convert-points")
+    assert (run["progress_done"], run["progress_total"]) == (10, 10)
+
+
 def test_convert_points_overwrite_rebuilds_the_dataset(tmp_path: Path) -> None:
     """A finished conversion is reused, and overwrite clears and rebuilds it.
 

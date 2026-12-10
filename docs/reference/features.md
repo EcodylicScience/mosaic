@@ -1240,7 +1240,7 @@ Calibrate a cross-validated classifier's class probabilities.
 
 Version `0.8` &middot; `mosaic.behavior.feature_library.extract_labeled_templates.ExtractLabeledTemplates` &middot; Track spaces `image_px`, `plane_cm`, `world_m`
 
-Extract labeled, split-annotated templates from upstream features.
+Extract labeled, split-annotated templates, writing only the sampled rows.
 
 | Parameter | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- |
@@ -1274,7 +1274,7 @@ Extract labeled, split-annotated templates from upstream features.
 
 Version `0.4` &middot; `mosaic.behavior.feature_library.extract_templates.ExtractTemplates` &middot; Track spaces `image_px`, `plane_cm`, `world_m`
 
-Subsample per-sequence data into a representative template matrix.
+Subsample per-sequence data into a template matrix, writing only the sampled rows.
 
 | Parameter | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- |

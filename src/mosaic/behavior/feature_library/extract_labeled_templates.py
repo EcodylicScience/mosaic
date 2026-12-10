@@ -243,7 +243,7 @@ class LabeledProvenanceArtifact(ParquetArtifact):
 @final
 @register_feature
 class ExtractLabeledTemplates:
-    """Extract labeled, split-annotated templates from upstream features.
+    """Extract labeled, split-annotated templates, writing only the sampled rows.
 
     Streams upstream feature data, aligns ground truth labels from NPZ
     files, assigns train/test splits by sequence, and subsamples per

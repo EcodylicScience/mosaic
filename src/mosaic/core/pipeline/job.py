@@ -249,6 +249,16 @@ class JobContext:
         if self.run_log is not None:
             self.run_log.set_total(total)
 
+    def report_progress(self, done: int, total: int) -> None:
+        """Record ``done`` of ``total`` from a loop that counts its own work.
+
+        The total is declared again whenever it differs from the declared one, so a
+        loop that learns its size late or revises it keeps the denominator right.
+        """
+        if total != self._total:
+            self.set_total(total)
+        self.heartbeat(done)
+
     def heartbeat(self, done: int | None = None) -> None:
         """Refresh liveness (throttled) and, optionally, the completed count.
 

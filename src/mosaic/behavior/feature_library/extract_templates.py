@@ -91,7 +91,7 @@ class ProvenanceArtifact(ParquetArtifact):
 @final
 @register_feature
 class ExtractTemplates:
-    """Subsample per-sequence data into a representative template matrix.
+    """Subsample per-sequence data into a template matrix, writing only the sampled rows.
 
     Entry point for the global feature pipeline. Streams per-sequence
     inputs, builds a candidate pool with proportional per-entry

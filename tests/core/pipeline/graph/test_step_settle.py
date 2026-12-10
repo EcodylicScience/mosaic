@@ -149,6 +149,8 @@ def test_a_complete_step_settles_with_the_record_of_a_cached_attempt(
         "started",
         "run_id",
         "cache_hit",
+        "total",
+        "heartbeat",
         "entries_written",
         "finished",
     ]

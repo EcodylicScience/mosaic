@@ -802,6 +802,10 @@ def test_a_plan_over_a_dataset_with_no_tracks_says_to_convert_first(
     )
 
     assert any("no converted tracks" in caution.message for caution in plan.cautions)
+    assert any(
+        "covers no entry (the 2 raw tracks files the scan found)" in caution.message
+        for caution in plan.cautions
+    )
     assert not any("covers all 0" in caution.message for caution in plan.cautions)
 
 

@@ -78,6 +78,7 @@ from ..convert_ops import (
 )
 from ..manifest import MixedTrackSchemas, tracks_table_columns
 from ..tracks_index import AmbiguousTracksVariant, rows_without_tracklets
+from ..tracks_raw_index import read_tracks_raw_index
 from ..inventory.cache import InventoryCache
 from ..inventory.wire import RefitWire, asked_refit, refit_wire
 from ..inventory.model import (
@@ -591,6 +592,9 @@ class Plan:
             plan's scope is empty then, and the held-out guard sees no group
             (:func:`~.heldout.deferred_fit_cautions` says so). ``None``
             otherwise. Not part of the wire or the fingerprint.
+        scanned_files: The raw tracks files the scan indexed, counted for a plan
+            whose scope holds no entry, which the whole-dataset caution names.
+            0 otherwise. Not part of the wire or the fingerprint.
         bound: The ids of the steps a request binds to a run. They are not
             executed, so they fit nothing. Not part of the wire or the
             fingerprint.
@@ -654,6 +658,7 @@ class Plan:
         default_factory=lambda: cast("dict[str, SplitRole]", {})
     )
     deferred_by: str | None = None
+    scanned_files: int = field(default=0, compare=False)
     reach_cautions: tuple[Problem, ...] = ()
     bound: frozenset[str] = frozenset()
     pinned: frozenset[str] = frozenset()
@@ -1384,6 +1389,7 @@ def plan_pipeline(
             step_scopes=narrowed,
             splits=splits,
             deferred_by=deferred_by,
+            scanned_files=0 if target else _scanned_tracks_files(ds),
             reach_cautions=reached.cautions,
             bound=frozenset(bind),
             pinned=frozenset(step_id for step_id in pins if step_id in planned),
@@ -2459,6 +2465,13 @@ def _deferring_converter(
     if not converters or reportable_universe(ds, None):
         return None
     return converters[0]
+
+
+def _scanned_tracks_files(ds: Dataset) -> int:
+    """The raw tracks files that the scan indexed, 0 when it indexed none."""
+    if not ds.has_root("tracks_raw"):
+        return 0
+    return len(read_tracks_raw_index(ds.get_root("tracks_raw") / "index.csv"))
 
 
 def _awaiting_entries(deferred_by: str) -> IdentityUnresolved:

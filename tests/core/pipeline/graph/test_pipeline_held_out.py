@@ -288,7 +288,8 @@ def test_a_graph_that_converts_first_cautions_the_fit_it_cannot_yet_check(
     assert plan.problems == ()
     assert cautions[0].message == (
         "the dataset holds no tracks yet, so the plan covers every entry that step "
-        "'tracks' converts. The manifest gives the groups 'test' (test), "
+        "'tracks' converts from the 2 raw tracks files the scan found. The "
+        "manifest gives the groups 'test' (test), "
         "'train' (train) a role"
     )
     assert [(c.step, c.where) for c in cautions[1:]] == [("templates", "scope")]

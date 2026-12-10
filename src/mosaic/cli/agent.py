@@ -85,6 +85,9 @@ def _installation_lines(installation: Installation) -> list[str]:
         )
     else:
         lines.append("- Dataset: the working directory is not inside one")
+        if installation.nested_manifests:
+            nested = ", ".join(str(path) for path in installation.nested_manifests)
+            lines.append(f"  One level down: {nested}")
     return lines
 
 

@@ -269,18 +269,21 @@ def _plan_cautions(
                 "",
                 "scope",
                 "the dataset holds no tracks yet, so the plan covers every entry "
-                f"that step {plan.deferred_by!r} converts" + _roles_named(plan),
+                f"that step {plan.deferred_by!r} converts"
+                + _scanned_clause(plan, " from ")
+                + _roles_named(plan),
             )
         )
     elif plan.covers_dataset and not plan.scope:
+        scanned = _scanned_clause(plan, " (", ")")
         cautions.append(
             Problem(
                 "",
                 "scope",
                 "the dataset holds no converted tracks, so the plan covers no "
-                "entry. Begin the recipe with a convert-tracks step, or convert "
-                "the raw tracks first. mosaic describe and describe_dataset list "
-                "the next steps",
+                f"entry{scanned}. Begin the recipe with a convert-tracks step, "
+                "or convert the raw tracks first. mosaic describe and "
+                "describe_dataset list the next steps",
             )
         )
     elif plan.covers_dataset:
@@ -356,6 +359,18 @@ def _growth_note_sentence(note: GrowthNote) -> str:
         f"{_entries(note.target)} beside run {note.read_run_id} over "
         f"{note.covered}. The {_entries(added)} added since {joins} the new run"
     )
+
+
+def _scanned_clause(plan: Plan, lead: str, tail: str = "") -> str:
+    """The raw tracks files the scan found, for a plan that has no entry yet.
+
+    Empty when the scan indexed none, else *lead*, the count and *tail*.
+    """
+    files = plan.scanned_files
+    if not files:
+        return ""
+    noun = "file" if files == 1 else "files"
+    return f"{lead}the {files} raw tracks {noun} the scan found{tail}"
 
 
 def _covered_sentence(plan: Plan) -> str:

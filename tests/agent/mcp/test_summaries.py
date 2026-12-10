@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from mosaic.agent.mcp.summaries import summarize
+from mosaic.core.pipeline.graph import Request, request_status_wire
 from mosaic.core.pipeline.run_summary import (
     GroupWire,
     KruskalWire,
@@ -11,6 +14,8 @@ from mosaic.core.pipeline.run_summary import (
     StatisticsWire,
     TagRevisionRead,
 )
+
+from mosaic.runlog import JsonlRunLog, run_log_path
 
 RUN_ID = "0.2-1a2b3c4d5e"
 
@@ -188,3 +193,32 @@ def test_a_selection_without_tag_keys_names_the_revision_that_chose_the_entries(
     assert "Entries chosen by revision 4 of the sequence tags" in paragraph
     assert "tag key" not in paragraph
     assert "abc" not in paragraph
+
+
+def test_a_running_step_names_its_phase(tmp_path: Path) -> None:
+    with JsonlRunLog(run_log_path(tmp_path, "E1"), "E1") as log:
+        log.started(kind="feature", target="xgboost")
+        log.set_total(19)
+        log.on_phase("fit", "19 entries")
+        request = Request(
+            request_id="R1", recipe_digest="d" * 64, step_executions={"xgboost": "E1"}
+        )
+        paragraph = summarize(request_status_wire(tmp_path, request))
+
+    assert "xgboost running (fit phase" in paragraph, paragraph
+
+
+def test_a_finished_step_names_no_phase(tmp_path: Path) -> None:
+    with JsonlRunLog(run_log_path(tmp_path, "E1"), "E1") as log:
+        log.started(kind="feature", target="xgboost")
+        log.on_phase("fit", "19 entries")
+        log.entries_written(19)
+        log.finished()
+    request = Request(
+        request_id="R1", recipe_digest="d" * 64, step_executions={"xgboost": "E1"}
+    )
+
+    paragraph = summarize(request_status_wire(tmp_path, request, brief=False))
+
+    assert "xgboost finished" in paragraph, paragraph
+    assert "phase" not in paragraph
