@@ -46,6 +46,7 @@ from mosaic.core.pipeline.label_series_index import (
 )
 from mosaic.core.pipeline.ops import IdentityDeferred
 from mosaic.core.pipeline.types.feature import Feature, ReadsTags
+from mosaic.core.wording import and_listed
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
@@ -246,16 +247,11 @@ def _colliding_columns(read: TagRead) -> list[str]:
     for name in dict.fromkeys(read.sequence_tags):
         writers.setdefault(renamed.get(name, name), []).append(name)
     return [
-        f"fields {_joined(names)} {'both' if len(names) == 2 else 'all'} "
-        f"write the column '{column}'"
+        f"fields {and_listed([repr(name) for name in names])} "
+        f"{'both' if len(names) == 2 else 'all'} write the column '{column}'"
         for column, names in sorted(writers.items())
         if len(names) > 1
     ]
-
-
-def _joined(names: list[str]) -> str:
-    quoted = [f"'{name}'" for name in names]
-    return f"{', '.join(quoted[:-1])} and {quoted[-1]}"
 
 
 def refuse_tag_read(feature_name: str, table: TagTable, read: TagRead) -> None:

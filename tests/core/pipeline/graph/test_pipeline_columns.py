@@ -75,6 +75,7 @@ from mosaic.core.pipeline.graph import (
 )
 from mosaic.core.pipeline.graph.validate import pair_rules
 from mosaic.core.pipeline.graph.columns import (
+    column_holders,
     measured_columns,
     merged_input,
     need_status,
@@ -1473,6 +1474,21 @@ def test_a_widening_merge_names_each_individual_column_twice() -> None:
     assert "fps" not in widened.possible
     reversed_order = merged_input([individuals, pairs], widen=True)
     assert "speed__id1" not in reversed_order.possible
+
+
+def test_a_widened_input_is_no_holder_of_the_column_it_widens() -> None:
+    """A widening position writes ``speed__id1`` and ``speed__id2``, never ``speed``."""
+    pairs = frozenset({"frame", "id1", "id2", "dist"})
+    individuals = frozenset({"frame", "id", "speed"})
+    later_pairs = frozenset({"frame", "id1", "id2", "speed"})
+    inputs = [
+        ColumnSet(guaranteed=names, possible=names)
+        for names in (pairs, individuals, later_pairs, later_pairs)
+    ]
+
+    holders = column_holders(inputs, "speed", widen=True)
+
+    assert holders == [(2, "speed"), (3, "speed__3")]
 
 
 def _over_tracks(step_id: str, feature: str) -> dict[str, JsonValue]:

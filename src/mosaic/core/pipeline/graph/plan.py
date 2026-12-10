@@ -59,6 +59,7 @@ from mosaic.core.filter_bounds import TimeWindow
 from mosaic.core.label_converter import TracksPlacementRefused
 from mosaic.core.media.facts_columns import AnalysisDerivativeMissingError
 from mosaic.core.scope import Scope
+from mosaic.core.wording import and_listed
 
 from ..column_contract import PairRead
 from ..definitions.fit_run import refuse_unusable_fit_run
@@ -2379,14 +2380,6 @@ def _scope_summary(scope: Scope) -> str:
     )
 
 
-def _quoted(names: Sequence[str]) -> str:
-    """*names* quoted and joined as prose."""
-    quoted = [repr(name) for name in names]
-    if len(quoted) < 3:
-        return " and ".join(quoted)
-    return f"{', '.join(quoted[:-1])} and {quoted[-1]}"
-
-
 def _refusal_message(
     refusal: _Refusal,
     narrowing: _Narrowing | None,
@@ -2417,13 +2410,13 @@ def _refusal_message(
     parts = [
         f"{head} (its step scope is {_scope_summary(narrowing.scope)}): {sample}.",
         f"Narrow each step that reads entries outside {parent!r}: "
-        f"{_quoted(narrowing.readers)}, or widen {parent!r}.",
+        f"{and_listed([repr(name) for name in narrowing.readers])}, or widen {parent!r}.",
     ]
     if narrowing.dependent:
         subject = (
             f"{narrowing.dependent[0]!r} is"
             if len(narrowing.dependent) == 1
-            else f"{_quoted(narrowing.dependent)} are"
+            else f"{and_listed([repr(name) for name in narrowing.dependent])} are"
         )
         parts.append(
             f"{subject} scope-dependent: narrowing one fits it over fewer entries "

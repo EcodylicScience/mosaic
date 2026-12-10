@@ -25,7 +25,7 @@ a caution. A plan reads the tables that a step reads, and states their columns
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable, Sequence
+from collections.abc import Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from typing import Final, Literal
 
@@ -49,7 +49,7 @@ from ..column_contract import (
     needs_of,
     resolve_names,
 )
-from ..loading import CROSS_JOIN_FEATURES, merge_naming, merge_step
+from ..loading import CROSS_JOIN_FEATURES, MergeNaming, merge_naming, merge_step
 from ..storage_names import feature_slug_of
 from ..types import Feature, Result
 from ..types.data_config import NON_PAYLOAD_COLS, SUMMARY_KEYS
@@ -71,6 +71,7 @@ from .wire import (
 __all__ = [
     "ColumnSet",
     "UNKNOWN_COLUMNS",
+    "column_holders",
     "copied_columns",
     "declared_vocabulary",
     "may_share_summary_key",
@@ -284,6 +285,103 @@ def widening_position(inputs: Sequence[ColumnSet]) -> int | None:
     return None
 
 
+@dataclass(frozen=True, slots=True)
+class _Fold:
+    """One position of the left-to-right fold of a step's inputs.
+
+    Attributes:
+        position: The declared position of the incoming input.
+        incoming: The columns of the incoming input.
+        naming: What the merge does to the possible names at this position.
+        widened: Whether the guaranteed columns make this position widen.
+        guaranteed: The guaranteed columns merged so far, this input included.
+        possible: The possible columns merged so far, this input included.
+    """
+
+    position: int
+    incoming: ColumnSet
+    naming: MergeNaming
+    widened: bool
+    guaranteed: frozenset[str]
+    possible: frozenset[str]
+
+
+def _fold_steps(
+    inputs: Sequence[ColumnSet], *, cross_join: bool, widen: bool
+) -> Iterator[_Fold]:
+    """The merge's decision at each later position of *inputs*, in order.
+
+    Applies :func:`~mosaic.core.pipeline.loading.merge_step` to the guaranteed
+    sets, and to the possible sets unless the guaranteed ones widen, which the
+    possible sets then follow.
+    """
+    guaranteed = inputs[0].guaranteed
+    possible = inputs[0].possible
+    for position, incoming in enumerate(inputs[1:], start=1):
+        sure = merge_step(
+            guaranteed,
+            incoming.guaranteed,
+            position,
+            cross_join=cross_join,
+            expands_individuals=widen,
+        )
+        widened = sure.kind == "widen"
+        if widened:
+            naming = merge_naming(possible, incoming.possible, position, widen=True)
+        else:
+            naming = merge_step(
+                possible,
+                incoming.possible,
+                position,
+                cross_join=cross_join,
+                expands_individuals=False,
+            ).naming
+        guaranteed = sure.naming.columns
+        possible = naming.columns
+        yield _Fold(position, incoming, naming, widened, guaranteed, possible)
+
+
+def column_holders(
+    inputs: Sequence[ColumnSet],
+    column: str,
+    *,
+    cross_join: bool = False,
+    widen: bool = False,
+) -> list[tuple[int, str]]:
+    """The inputs that may write *column*, each with the name the merge gives it.
+
+    Folds the possible columns of *inputs* as :func:`merged_input` does. The
+    first input that holds *column* keeps its name, and a later input whose
+    column the merge numbers carries the numbered name, ``<column>__<position>``.
+    An input whose column is a key of the join, or is dropped as identity, is
+    not a holder, and neither is one that a widening position turns into
+    ``__id1`` and ``__id2`` columns. Only a column that an input names literally
+    is held: an unbounded input or a family prefix holds none.
+
+    Args:
+        inputs: The columns of each input in declared order.
+        column: The column a step names.
+        cross_join: Whether the consumer joins on the alignment columns alone.
+        widen: Whether the consumer widens individual inputs onto pair rows.
+
+    Returns:
+        ``(position, name)`` for each holder in declared order, the name being
+        *column* for the first.
+    """
+    if not inputs:
+        return []
+    holders = [(0, column)] if column in inputs[0].possible else []
+    for fold in _fold_steps(inputs, cross_join=cross_join, widen=widen):
+        if fold.widened or column not in fold.incoming.possible:
+            continue
+        numbered = fold.naming.renamed.get(column)
+        if numbered is not None:
+            holders.append((fold.position, numbered))
+        elif not holders:
+            holders.append((fold.position, column))
+    return holders
+
+
 def merged_input(
     inputs: Sequence[ColumnSet],
     *,
@@ -343,39 +441,21 @@ def merged_input(
                 mirrored=all(one.mirrored for one in inputs),
             ),
         )
-    first, *rest = inputs
+    first = inputs[0]
     guaranteed = first.guaranteed
     possible = first.possible
     symmetric = set(first.symmetric)
     symmetric_prefixes = set(first.symmetric_prefixes)
-    for position, incoming in enumerate(rest, start=1):
-        sure = merge_step(
-            guaranteed,
-            incoming.guaranteed,
-            position,
-            cross_join=cross_join,
-            expands_individuals=widen,
-        )
-        widened = sure.kind == "widen"
-        if widened:
-            naming = merge_naming(possible, incoming.possible, position, widen=True)
-        else:
-            naming = merge_step(
-                possible,
-                incoming.possible,
-                position,
-                cross_join=cross_join,
-                expands_individuals=False,
-            ).naming
-        guaranteed = sure.naming.columns
-        possible = naming.columns
-        if widened:
+    for fold in _fold_steps(inputs, cross_join=cross_join, widen=widen):
+        guaranteed = fold.guaranteed
+        possible = fold.possible
+        if fold.widened:
             continue
-        symmetric_prefixes.update(incoming.symmetric_prefixes)
-        for column in incoming.symmetric:
-            if column in naming.dropped:
+        symmetric_prefixes.update(fold.incoming.symmetric_prefixes)
+        for column in fold.incoming.symmetric:
+            if column in fold.naming.dropped:
                 continue
-            symmetric.add(naming.renamed.get(column, column))
+            symmetric.add(fold.naming.renamed.get(column, column))
     pair_inputs = [one for one in inputs if one.admits(_PERSPECTIVE)]
     input_prefixes = (prefix for one in inputs for prefix in one.possible_prefixes)
     return _column_set(

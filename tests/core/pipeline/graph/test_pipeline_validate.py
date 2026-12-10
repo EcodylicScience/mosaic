@@ -24,6 +24,7 @@ from mosaic.core.pipeline.graph import (
     RecipeInvalid,
     check_recipe,
     reject_unless_valid,
+    validation_report,
 )
 from mosaic.core.pipeline.graph import validate as validate_module
 from tests.helpers import KEEP_AND_DROP, joined_summaries
@@ -1223,3 +1224,193 @@ def test_two_steps_that_differ_only_in_their_join_are_two_runs() -> None:
     ]
 
     assert not [message for message in messages if "resolve to one run" in message]
+
+
+# --- the caution where two inputs write one named column -------------------------
+
+
+def _median_of(step_id: str, column: str, before: int) -> Document:
+    """A summary of the tracks that writes ``<column>_median``.
+
+    It keeps the rows before time *before*, so that two summaries of one column
+    differ in their params and are two runs.
+    """
+    return {
+        "id": step_id,
+        "type": "feature",
+        "feature": "individual-aggregate",
+        "inputs": ["tracks"],
+        "params": {
+            "columns": [column],
+            "aggs": ["median"],
+            "filter_expr": f"time < {before}",
+        },
+    }
+
+
+def _reading(column: str, *sources: str, run: Document | None = None) -> Document:
+    """A step that averages *column* of the summaries named by *sources*."""
+    step: Document = {
+        "id": "reader",
+        "type": "feature",
+        "feature": "individual-aggregate",
+        "inputs": [{"step": source} for source in sources],
+        "params": {"columns": [column], "aggs": ["mean"]},
+    }
+    if run is not None:
+        step["run"] = run
+    return step
+
+
+def _collision_cautions(document: Document) -> list[str]:
+    """The messages of the cautions that name a column that inputs both write."""
+    return [
+        caution.message
+        for caution in validation_report(document).cautions
+        if "both write" in caution.message or "all write" in caution.message
+    ]
+
+
+def test_a_step_naming_a_column_that_two_inputs_write_draws_a_caution() -> None:
+    document: Document = {
+        "steps": [
+            _median_of("first", "X", 1),
+            _median_of("second", "X", 2),
+            _reading("X_median", "first", "second"),
+        ]
+    }
+
+    report = validation_report(document)
+
+    assert report.valid, report.problems
+    (caution,) = report.cautions
+    assert caution.step == "reader"
+    assert caution.where == "inputs"
+    assert caution.message == (
+        "columns names X_median, which inputs 0 and 1 both write. "
+        "It reads input 0's; input 1's is X_median__1"
+    )
+
+
+def test_the_caution_names_the_first_input_holding_the_column_as_the_one_read() -> None:
+    document: Document = {
+        "steps": [
+            _median_of("other", "Y", 4),
+            _median_of("another", "Z", 5),
+            _median_of("first", "X", 1),
+            _median_of("second", "X", 2),
+            _reading("X_median", "other", "another", "first", "second"),
+        ]
+    }
+
+    assert _collision_cautions(document) == [
+        "columns names X_median, which inputs 2 and 3 both write. "
+        "It reads input 2's; input 3's is X_median__3"
+    ]
+
+
+def test_the_caution_numbers_each_later_input_that_writes_the_column() -> None:
+    document: Document = {
+        "steps": [
+            _median_of("first", "X", 1),
+            _median_of("second", "X", 2),
+            _median_of("third", "X", 3),
+            _reading("X_median", "first", "second", "third"),
+        ]
+    }
+
+    assert _collision_cautions(document) == [
+        "columns names X_median, which inputs 0, 1 and 2 all write. "
+        "It reads input 0's; input 1's is X_median__1 and input 2's is X_median__2"
+    ]
+
+
+def test_a_step_that_stacks_its_inputs_draws_no_caution() -> None:
+    """Stacked inputs are runs over disjoint entries, and none is renamed."""
+    document: Document = {
+        "steps": [
+            {**SPEED_STEP, "id": "first", "params": {"smooth_window": 3}},
+            {**SPEED_STEP, "id": "second", "params": {"smooth_window": 5}},
+            {
+                "id": "reader",
+                "type": "feature",
+                "feature": "evaluate-labels",
+                "inputs": [{"step": "first"}, {"step": "second"}],
+                "params": {"prediction_column": "speed"},
+            },
+        ]
+    }
+
+    report = validation_report(document)
+
+    assert _collision_cautions(document) == []
+    assert not [problem for problem in report.problems if "speed" in problem.message]
+
+
+def test_a_step_naming_a_column_that_one_input_writes_draws_no_caution() -> None:
+    document: Document = {
+        "steps": [
+            _median_of("first", "X", 1),
+            _median_of("second", "Y", 2),
+            _reading("X_median", "first", "second"),
+        ]
+    }
+
+    assert _collision_cautions(document) == []
+
+
+def test_a_step_naming_a_column_that_the_merge_joins_on_draws_no_caution() -> None:
+    document: Document = {
+        "steps": [
+            _median_of("first", "X", 1),
+            _median_of("second", "X", 2),
+            _reading("id", "first", "second"),
+        ]
+    }
+
+    assert _collision_cautions(document) == []
+
+
+def test_a_step_naming_the_numbered_column_draws_no_caution() -> None:
+    document: Document = {
+        "steps": [
+            _median_of("first", "X", 1),
+            _median_of("second", "X", 2),
+            _reading("X_median__1", "first", "second"),
+        ]
+    }
+
+    report = validation_report(document)
+
+    assert report.valid, report.problems
+    assert _collision_cautions(document) == []
+
+
+def test_a_step_reading_its_inputs_under_a_declared_join_gets_the_same_caution() -> (
+    None
+):
+    document: Document = {
+        "steps": [
+            _median_of("first", "X", 1),
+            _median_of("second", "X", 2),
+            _reading("X_median", "first", "second", run={"join": KEEP_AND_DROP}),
+        ]
+    }
+
+    assert _collision_cautions(document) == [
+        "columns names X_median, which inputs 0 and 1 both write. "
+        "It reads input 0's; input 1's is X_median__1"
+    ]
+
+
+def test_the_caution_does_not_make_check_recipe_refuse() -> None:
+    document: Document = {
+        "steps": [
+            _median_of("first", "X", 1),
+            _median_of("second", "X", 2),
+            _reading("X_median", "first", "second"),
+        ]
+    }
+
+    assert _problems(document) == ()
+    reject_unless_valid(Recipe.model_validate(document))

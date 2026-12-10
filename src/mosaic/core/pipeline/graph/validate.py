@@ -92,6 +92,7 @@ from ..run import (
     compute_run_id,
 )
 from .columns import (
+    column_holders,
     UNKNOWN_COLUMNS,
     ColumnSet,
     copied_columns,
@@ -177,6 +178,7 @@ from mosaic.core.pipeline.types.data_config import (
 )
 from mosaic.core.params import Params
 from mosaic.core.scope import Scope
+from mosaic.core.wording import and_listed
 
 if TYPE_CHECKING:
     from mosaic.core.pipeline.types import Feature
@@ -768,9 +770,7 @@ def _one_run_reason(labels: Sequence[str], runs: Mapping[str, str], alike: str) 
             f"{named[0]!r} appears {len(labels)} times among the inputs, and a "
             "step reads each input once"
         )
-    listed = " and ".join(
-        [", ".join(repr(label) for label in named[:-1]), repr(named[-1])]
-    )
+    listed = and_listed([repr(label) for label in named])
     return (
         f"{listed} run {runs[named[0]]} {alike}. "
         "They resolve to one run, and a step reads each run once"
@@ -789,8 +789,10 @@ def _column_problems(
 
     A required column that the merged input cannot contain is a problem. Columns
     it may contain, and columns that an undeclared step may produce, are
-    cautions, one of each kind per step. A step whose feature does not declare
-    ``requires`` is not checked, and :func:`_check_step` lists it as unchecked.
+    cautions, one of each kind per step. A column that a params field names and
+    two inputs both write is a caution of its own (:func:`_collision_caution`).
+    A step whose feature does not declare ``requires`` is not checked, and
+    :func:`_check_step` lists it as unchecked.
     """
     values = param_values(built, contract_fields(declared.requires, declared.provides))
     merged = walk.merged_columns(step)
@@ -808,7 +810,11 @@ def _column_problems(
         return problems
     maybe: list[str] = []
     unchecked: list[str] = []
+    inputs = [] if declared.consumes.stacks_inputs else walk.input_column_sets(step)
     for need in needs_of(declared.requires, values):
+        collision = _collision_caution(declared, need, inputs)
+        if collision is not None:
+            walk.cautions.append(Problem(step.id, "inputs", collision))
         status = need_status(need, merged)
         if status == "absent":
             problems.append(
@@ -831,6 +837,47 @@ def _column_problems(
         )
         walk.cautions.append(Problem(step.id, "inputs", message))
     return problems
+
+
+def _collision_caution(
+    declared: Declaration, need: NamedColumns, inputs: Sequence[ColumnSet]
+) -> str | None:
+    """The caution for a column that a params field names and two inputs both write.
+
+    The merge numbers a later input's column ``<column>__<position>`` and reads
+    the first input's under the bare name, so a step that names the bare column
+    reads one input's values and not the others'. It is a caution and not a
+    problem, because reading the first input's column is the documented rule.
+    Only a need that names one column through a params field is read, and a
+    step that stacks its inputs, which are not renamed, is passed no *inputs*.
+
+    Args:
+        declared: The step's declaration, which says how its inputs merge.
+        need: One requirement of the step, resolved against its params.
+        inputs: The columns of each input, empty where the inputs are stacked.
+
+    Returns:
+        The caution's text, ``None`` where fewer than two inputs write the column.
+    """
+    if len(need.columns) != 1 or need.prefixes or need.payload or not need.params:
+        return None
+    (column,) = need.columns
+    holders = column_holders(
+        inputs,
+        column,
+        cross_join=declared.consumes.cross_joins,
+        widen=declared.consumes.expands_individuals,
+    )
+    if len(holders) < 2:
+        return None
+    (read, _), *later = holders
+    positions = and_listed([str(position) for position, _ in holders])
+    renamed = and_listed([f"input {position}'s is {name}" for position, name in later])
+    return (
+        f"{', '.join(need.params)} names {column}, which inputs {positions} "
+        f"{'both' if len(holders) == 2 else 'all'} write. "
+        f"It reads input {read}'s; {renamed}"
+    )
 
 
 def _tag_key_problems(
