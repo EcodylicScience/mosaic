@@ -57,9 +57,12 @@ from mosaic.core.pipeline.inventory import inventory
 from mosaic.tracking import run_trex
 from mosaic.tracking.trex import TrexParams
 
+
 def main() -> None:
     ds = open_dataset(new_dataset_manifest("Experiment 1", "study"))
-    ds.add_scan_source(MediaScanSource(id="day1", path="/data/day1", extensions=(".mp4",)))
+    ds.add_scan_source(
+        MediaScanSource(id="day1", path="/data/day1", extensions=(".mp4",))
+    )
     ds.scan_media()
     run_trex(ds, TrexParams(track_max_individuals=4))
     # For imported tracks, in place of run_trex:

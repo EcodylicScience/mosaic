@@ -8,6 +8,57 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: NWB track files, multi-input entries with an empty input, media scans in worker processes, and recipe preflight
+
+No existing identifier moves: no feature, op or converter version changes, and every
+existing run id and tracks variant keeps its value.
+
+- Added: `nwb_pose` (`0.1`) and `nwb_position` (`0.1`) convert Neurodata Without Borders
+  files: ndx-pose `PoseEstimation` containers to `mosaic_v1` pixels, one id per container
+  named in `track_name`, and `SpatialSeries` under `Position` or `BehavioralTimeSeries`
+  to `mosaic_cm_v1` centimeters, with `series_pattern` for a container of several series
+  and `unit` for a file that states its unit wrongly. Time comes from the file. They need
+  the new `nwb` extra (`pip install "mosaic-behavior[nwb]"`).
+- The `keypoints` and `aliases` param descriptions of `sleap_slp` now name a keypoint in
+  the file instead of a skeleton node (descriptions only; no variant moves).
+- Changed: a multi-input feature run now fails an entry in which any input holds no rows
+  while another input loaded rows, as an `entry_error` (`InputRowsMissing`). Such an
+  entry used to be written without that input's columns. `load_values` skips such an
+  entry with a note on standard error. Outputs that earlier runs wrote without those
+  columns stay cached until they are overwritten.
+- A cancel that arrives while a feature run waits for a free worker or for memory now
+  stops the run before it dispatches another entry.
+- A process worker that binds its dataset (interaction and egocentric crops, FERAL) no
+  longer creates missing dataset root directories.
+- Changed: a media file source now indexes every file it lists, whatever its suffix
+  (`.mkv`, `.mov`, `.h264`). A listed file that a rule skips (a resource fork, a
+  tracker's generated file, a media variant, a file inside an imgstore) is reported as a
+  `listed_file_skipped` finding.
+- Changed: a media scan, `index_media` and `write_media_index` probe videos in worker
+  processes, one per physical core (at most 32, and no more than there are files to
+  probe), instead of four threads. A rescan reuses the measurement of a file whose
+  resolved path, size and mtime are unchanged and probes only new or changed files.
+  `--reassign` and `mosaic reprobe-media` probe every file again. A Python script that
+  scans media should put the call under `if __name__ == "__main__":`. Without the guard
+  the scan warns and probes inline, and the worker processes run the script's code above
+  the scan call again.
+- The `coverage_shortfall` refusal now counts only the step's own target: `covered` plus
+  the missing entries equals the target, an entry two parents lack is listed once, and a
+  status parent that lost entries outside the target is reported as "parent X is
+  incomplete".
+- A recipe whose tracks readers each name their variant with a `tracks` reference, or
+  that reads no tracks (trackers, converters), now plans, submits and runs over entries
+  that hold tracks of two schema families. A feature step that reads tracks without a
+  reference is still refused with `schema_family_mismatch`, and the message now names
+  both fixes: `tracks_run_id` (`--tracks-run-id`) and a `tracks` reference. A step whose
+  own variant holds two families is refused by name.
+- A recipe now marks a `resample-tracks`, `assign-arenas` or `assign-identities` step
+  complete-but-drifted when its source tables were written again under an unchanged
+  composition, and a recipe run writes the affected tables again. `assign-arenas` also
+  catches a moved first frame. The plan digests each source table once per process.
+  `resample-tracks` and `assign-arenas` variants written by an earlier release are
+  compared only after their next overwrite.
+
 ## Unreleased: SLEAP packages, DeepLabCut and Lightning Pose label files, and an empty first DeepLabCut frame
 
 The `deeplabcut` track converter moves to `0.4`, so its tracks variant identities move.
