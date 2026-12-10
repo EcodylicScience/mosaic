@@ -8,6 +8,72 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: catalog searches by some words, stale tag selections, step progress, offline identity checkpoints, and retirement keepers per tracks variant
+
+No existing identifier moves: no feature, op or converter version changes, and every
+existing run id and tracks variant keeps its value. A retirement keeper without a tracks
+run id or a tag revision dumps as before, so the run id of an existing retirement does not
+move.
+
+- `mosaic agent install --mcp` and `--desktop` now refuse a `--dataset` that is neither a
+  dataset manifest nor a directory holding one, naming the path and writing nothing.
+- When no step type has every word of a query, `describe_step_types` and `mosaic
+  features list --query` now list the ones that have some, most matched words first.
+  `unmatched_words` (or a note on stderr) names the words that nothing has. The hint to
+  write a feature definition now appears only when no word matches, and it names the
+  words.
+- Changed: a tag selection (`--tag`, `sequence_tags` in `--scope`/`--step-scope`, the MCP
+  `sequence_tags`) that reaches an entry the dataset no longer holds is now refused. The
+  message names those entries and says to run `mosaic sequence-tags import` again.
+- A pipeline step served from the cache now reports its covered entries as its progress
+  (N of N, fraction 1.0), not 0 of 0.
+- The `get_request_status` text summary names a running step's phase, for example
+  `xgboost running (fit phase)`, so a long fit no longer reads as stalled at 0.
+- `convert-points` reports the images it converts and `prepare-training-data` reports the
+  frames it writes as run progress. `convert_cvat_points_polo` takes an
+  `on_progress(done, total)` callback.
+- `describe_step_types` takes a `lane` filter (for example `gpu-train` or
+  `feature-compute`).
+- Changed: step type details (`describe_step_types`, `mosaic features describe --json`,
+  `mosaic pipeline catalog <name> --json`) now leave out `passthrough`,
+  `payload_families`, `unavailable` and `license_note`, and each param row's `required`,
+  `constructed`, `constraints` and `reference`, when they are false, empty or null. A
+  missing key reads as that value.
+- The summaries of `extract-templates` and `extract-labeled-templates` say that the step
+  writes only the sampled rows.
+- The plan caution for a dataset with no converted tracks names how many raw tracks
+  files the scan found.
+- `mosaic agent guide` lists the datasets one level below the working directory when the
+  directory is inside none.
+- The agent guide explains how to read it in parts, which runs a retirement keeps by
+  default and how to reclaim them (`--keep-newest 0 --min-age-hours 0`), and how to set
+  xgboost's `n_jobs` on a shared host.
+- `JobContext.report_progress(done, total)` records progress from an op's own loop and
+  declares the total again when it changes.
+- `ClassifierIdentityNetwork.from_checkpoint`, and with it the identity-model apply
+  step, now loads a checkpoint fitted with `freeze_backbone=False` without downloading
+  pretrained weights and without contacting the Hugging Face Hub, provided timm
+  registers the backbone (a bare tag such as `resnet18`, or a `timm/` Hub id such as
+  `timm/convnext_tiny.fb_in1k`). A frozen checkpoint, an embedding network, and a
+  Hub-only backbone such as `BVRA/MegaDescriptor-L-384` still fetch from the Hub.
+- When an identity backbone fails to download or to read the Hugging Face cache (for
+  example, a cache on an NFS home that refuses file locks), the `OSError` now names the
+  cache directory and says to set `HF_HOME` to a local disk.
+- `mosaic pipeline retire` takes `--tracks-run-id`, so a keeper over an entry with two
+  tracks variants plans against the variant you name instead of keeping every run of its
+  storages (`keeper_unresolved`). `RetirementKeeper` gains an optional `tracks_run_id`.
+- A retirement keeper selected with `--tag` is planned at the tag revision that the
+  selection resolved. `RetirementKeeper.tag_revision` is optional, and the retirement
+  fingerprint includes it when it is set.
+- A reviewed plan fingerprint stays valid when another request finishes a step the plan
+  shares, such as another run of a parallel sweep. A partial run of the plan's own
+  steps, a new tracks entry, or a step whose run id or entries change still returns
+  `conflict`. A run the plan reuses that is removed after the review leaves the
+  fingerprint unchanged, and the submission then computes that step again.
+- A cleanup or retirement that hits an OS error while finishing an interrupted removal
+  records that run as one lost entry (`entry_error`, `failed`) and goes on with the
+  other approved runs, instead of failing the whole attempt.
+
 ## Unreleased: NWB track files, multi-input entries with an empty input, media scans in worker processes, and recipe preflight
 
 No existing identifier moves: no feature, op or converter version changes, and every
