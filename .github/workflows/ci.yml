@@ -181,7 +181,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/huggingface
-          key: pretrained-weights-${{ hashFiles('src/mosaic/behavior/model_library/**/*.py', 'tests/test_identity_*.py') }}
+          key: pretrained-weights-${{ hashFiles('mosaic/src/mosaic/behavior/model_library/**/*.py', 'mosaic/tests/**/test_identity_*.py') }}
           restore-keys: pretrained-weights-
 
       - name: Test identity checkpoints

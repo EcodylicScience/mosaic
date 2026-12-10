@@ -234,7 +234,7 @@ from .pipeline.staged_tables import (
 from .pipeline.models import MODEL_INDEX_PATH_COLUMNS
 from .pipeline.media_index import (
     MEDIA_NUMERIC_COLUMNS,
-    MediaIndexScope,
+    MediaIndexScope as MediaIndexScope,  # re-exported for API/tests
     RowStat,
     StoreGroupingError,
     build_media_index_row,

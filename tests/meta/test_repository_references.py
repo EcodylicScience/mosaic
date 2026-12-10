@@ -1,12 +1,13 @@
-"""Every reference to a test module, and every link into this repository, resolves.
+"""Every named test module, documentation page and repository link resolves.
 
 Docstrings, comments and documents name the test that enforces a rule, and a reader
-follows the name to it. The documentation site publishes links into the
-repository on GitHub. Both stop resolving when a file moves or is renamed, and
-no other check fails when they do.
+follows the name to it. Messages and documents name the page that explains a
+topic. The documentation site publishes links into the repository on GitHub. Each
+stops resolving when a file moves, is renamed or is never published, and no other
+check fails when it does.
 
 The scan reads the repository's prose: ``src``, ``tests``, ``docs``,
-``notebooks``, ``.github`` and the top-level documents. It leaves out
+``notebooks``, ``.github``, ``scripts`` and the top-level documents. It leaves out
 ``CHANGELOG.md``, whose entries describe the tree at each release, and the
 plans, specs, issues and drafts under ``docs/``, which describe it as it was
 when each was written.
@@ -23,7 +24,7 @@ from typing import Final
 from tests.helpers import REPO_ROOT, TESTS_ROOT
 
 _SCANNED_FILES: Final = ("AGENTS.md", "CONTRIBUTING.md", "README.md", "pyproject.toml")
-_SCANNED_TREES: Final = ("src", "tests", "docs", "notebooks", ".github")
+_SCANNED_TREES: Final = ("src", "tests", "docs", "notebooks", ".github", "scripts")
 _UNSCANNED_TREES: Final = frozenset(
     Path("docs", name) for name in ("plans", "specs", "issues", "drafts")
 )
@@ -36,6 +37,7 @@ _PROSE_SUFFIXES: Final = frozenset({".py", ".md", ".toml", ".yml", ".yaml", ".ip
 
 _TEST_MODULE_PATH: Final = re.compile(r"(?<![\w/.-])(tests/[\w/]+\.py)\b")
 _TEST_MODULE_NAME: Final = re.compile(r"(?<![\w/.-])(test_\w+\.py)\b")
+_DOCUMENTATION_PAGE_PATH: Final = re.compile(r"(?<![\w/.-])(docs/[\w/.-]*\w\.md)\b")
 _REPOSITORY_LINK: Final = re.compile(
     r"github\.com/EcodylicScience/mosaic/(?:blob|tree)/main/([\w./-]*[\w/-])"
 )
@@ -104,6 +106,7 @@ def test_the_scan_reads_the_documents_that_name_tests() -> None:
         "pyproject.toml",
         ".github/workflows/ci.yml",
         "docs/guides/tracking/write-a-converter.md",
+        "scripts/gen_docs_reference.py",
         "src/mosaic/core/params.py",
         "tests/meta/test_repository_references.py",
     } <= names
@@ -142,3 +145,19 @@ def test_every_link_into_the_repository_names_a_path() -> None:
     ]
 
     assert not broken, f"link a path that exists on main: {broken}"
+
+
+def test_every_documentation_page_path_names_a_page() -> None:
+    """A page path written in prose is plain text to mkdocs.
+
+    ``mkdocs build --strict`` checks links, not a path written in a docstring, a
+    message or a script's output, so a page that moves or is never published
+    leaves its readers sent to nothing.
+    """
+    missing = [
+        f"{where} names {path}"
+        for where, path in _references(_DOCUMENTATION_PAGE_PATH)
+        if not (REPO_ROOT / path).is_file()
+    ]
+
+    assert not missing, f"name a page that exists, or its replacement: {missing}"

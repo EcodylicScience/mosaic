@@ -20,17 +20,19 @@ from __future__ import annotations
 
 import sys
 
+import pytest
+
 from tests.helpers import run_child
+
+# Selected by CI's `identity` job with `-m identity` rather than by a filename
+# list in the workflow, so a new file here is covered the day it lands. That job
+# installs torch, so only there does the block below change what the child
+# imports.
+pytestmark = pytest.mark.identity
 
 _BLOCK_TORCH_AND_IMPORT = """
 import importlib.abc
 import sys
-
-import pytest
-
-# Selected by CI's `identity` job with `-m identity` rather than by a filename
-# list in the workflow, so a new file here is covered the day it lands.
-pytestmark = pytest.mark.identity
 
 
 class NoTorch(importlib.abc.MetaPathFinder):

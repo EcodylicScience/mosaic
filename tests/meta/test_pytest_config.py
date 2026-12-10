@@ -7,6 +7,7 @@ gets a test naming what it protects.
 
 from __future__ import annotations
 
+import ast
 import re
 import shlex
 import tomllib
@@ -16,7 +17,7 @@ import pytest
 import yaml
 from pydantic import BaseModel, Field
 
-from tests.helpers import REPO_ROOT, SEPARATED_TOOLS, CiJob
+from tests.helpers import REPO_ROOT, SEPARATED_TOOLS, CiJob, source_tree
 
 PYPROJECT = REPO_ROOT / "pyproject.toml"
 WORKFLOWS = REPO_ROOT / ".github" / "workflows"
@@ -55,6 +56,8 @@ def _declared_markers() -> list[str]:
 
 
 class _Step(BaseModel):
+    uses: str = ""
+    with_: dict[str, object] = Field(default={}, alias="with")
     run: str = ""
     env: dict[str, object] = {}
     working_directory: str = Field(default="", alias="working-directory")
@@ -316,3 +319,72 @@ def test_an_empty_parameter_set_fails_collection() -> None:
     pointed at a directory that is not there it would find none.
     """
     assert _ini_options()["empty_parameter_set_mark"] == "fail_at_collect"
+
+
+_HASH_FILES_PATTERNS = re.compile(r"hashFiles\((?P<patterns>[^)]*)\)")
+
+
+def test_the_identity_job_collects_the_torch_free_import_test() -> None:
+    """The torch-free import test runs where the block it installs changes anything.
+
+    The ``identity`` job installs torch, so only there does the import block change
+    what the child interpreter sees. A ``pytestmark`` assigned inside the child's
+    program string is an ordinary variable, so the module carries the marker at
+    module level and the child program never imports pytest.
+    """
+    module = source_tree(REPO_ROOT / "tests/meta/test_behavior_import_is_torch_free.py")
+    assignments = {
+        target.id: node.value
+        for node in module.body
+        if isinstance(node, ast.Assign)
+        for target in node.targets
+        if isinstance(target, ast.Name)
+    }
+    assert ast.unparse(assignments["pytestmark"]) == "pytest.mark.identity"
+    program = assignments["_BLOCK_TORCH_AND_IMPORT"]
+    assert isinstance(program, ast.Constant)
+    assert isinstance(program.value, str)
+    assert "pytest" not in program.value
+
+
+def test_the_identity_weight_cache_key_hashes_files_of_this_repository() -> None:
+    """The cache key moves when a file that names a downloaded backbone does.
+
+    ``hashFiles`` resolves patterns against the workspace, and the ``identity`` job
+    checks this repository out under ``mosaic/``. A pattern without that prefix, or
+    one that names a path since moved, matches nothing, and ``hashFiles`` then
+    returns an empty string: the key becomes a constant and the first saved entry
+    is restored for ever.
+    """
+    steps = (
+        _Workflow.model_validate(yaml.safe_load((WORKFLOWS / "ci.yml").read_text()))
+        .jobs["identity"]
+        .steps
+    )
+    [checkout] = [
+        step
+        for step in steps
+        if step.uses.startswith("actions/checkout") and "repository" not in step.with_
+    ]
+    checkout_directory = str(checkout.with_["path"])
+    [cache] = [step for step in steps if step.uses.startswith("actions/cache")]
+    key = str(cache.with_["key"])
+    found = _HASH_FILES_PATTERNS.search(key)
+    assert found is not None, key
+    patterns = [
+        word.strip().strip("'\"")
+        for word in found["patterns"].split(",")
+        if word.strip()
+    ]
+    prefix = f"{checkout_directory}/"
+    assert patterns
+    assert all(pattern.startswith(prefix) for pattern in patterns), patterns
+
+    matched = {
+        path.relative_to(REPO_ROOT).as_posix()
+        for pattern in patterns
+        for path in REPO_ROOT.glob(pattern.removeprefix(prefix))
+    }
+    assert "src/mosaic/behavior/model_library/timm_backbone.py" in matched
+    assert "tests/behavior/model_library/test_identity_classifier.py" in matched
+    assert cache.with_["restore-keys"] == "pretrained-weights-"
