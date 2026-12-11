@@ -75,6 +75,7 @@ from mosaic.core.pipeline.series_context import (
     reads_recording_series,
     require_frame,
     run_bounds,
+    series_overlap_refusal,
     stream_part,
     walk_width,
 )
@@ -2474,8 +2475,10 @@ def test_overlap_frames_under_recording_raises_before_anything_is_resolved(
 ) -> None:
     recording = divided_recording(tmp_path / "ds", monkeypatch)
 
-    with pytest.raises(ValueError, match=r"series.*recording.*overlap_frames"):
+    with pytest.raises(ValueError) as refused:
         _ = run_feature(recording.ds, _reader(), overlap_frames=2)
+
+    assert str(refused.value) == series_overlap_refusal(WidthReader.name, 2)
 
     features = recording.ds.get_root("features")
     assert not (features / "test-width-reader__from__tracks").exists()

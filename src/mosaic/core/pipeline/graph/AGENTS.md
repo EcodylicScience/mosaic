@@ -743,6 +743,10 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   at `inputs` where a params field names one column that two inputs may write
   (`column_holders`, `columns.py`). It is a caution because reading input 0's column is
   the documented rule (`test_pipeline_validate.py`).
+- `_series_overlap_problems` (`validate.py`) reports a problem at `run.overlap_frames` for
+  a step whose built feature reads `series: "recording"` (`reads_recording_series`),
+  in the sentence of `series_overlap_refusal` that `run_feature` raises
+  (`test_pipeline_validate.py`, `test_series_context.py`).
 - `merged_input` names the merged columns by `merge_step`, the merge's own decision. A
   summary key that both sides have is one column, and one that a side alone has keeps
   its name, so no possible set holds `<key>__<position>`. A cross-join consumer

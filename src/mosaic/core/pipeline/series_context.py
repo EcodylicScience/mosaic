@@ -98,6 +98,20 @@ def reads_recording_series(feature: object) -> bool:
     return series == "recording"
 
 
+def series_overlap_refusal(feature_name: str, overlap_frames: int) -> str:
+    """The sentence that refuses ``overlap_frames`` beside ``series: "recording"``.
+
+    A series read across a recording takes its neighbors from the recording's
+    members, which overlap would read a second time. ``run_feature`` raises it
+    and the recipe's check reports it.
+    """
+    return (
+        f"{feature_name}: series 'recording' reads its neighbors through the "
+        f"recording's members and refuses overlap_frames={overlap_frames}. Run "
+        "it with overlap_frames=0, or with series 'entry'."
+    )
+
+
 def run_bounds(
     frames: npt.NDArray[np.float64], finite: npt.NDArray[np.bool_], step: float
 ) -> tuple[npt.NDArray[np.intp], npt.NDArray[np.intp]]:

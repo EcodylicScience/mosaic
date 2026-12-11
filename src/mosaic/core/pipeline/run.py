@@ -159,6 +159,7 @@ from .series_context import (
     StreamPart,
     StreamedEmpty,
     reads_recording_series,
+    series_overlap_refusal,
 )
 from .series_layout import SeriesLayout, SeriesSide, series_sides
 from .fit_scope import (
@@ -2695,6 +2696,257 @@ class _StreamPlan:
     preloaded: Mapping[str, MemberRows]
 
 
+@dataclass(frozen=True, slots=True)
+class EntryLoader:
+    """Builds the loads of a run's entries, their neighbors and their series members.
+
+    The run and ``mosaic pipeline verify`` both read an entry's input through a load
+    that this builds, so a verification reads what the run read.
+
+    Attributes:
+        manifest: The entries to load, by entry key.
+        resolved: The scope that resolved the manifest, which names each series
+            member's files.
+        entry_map: Each entry key's group and sequence, as *resolved* gives them.
+            Read from the scope once, since each read builds the mapping.
+        dataset: What :func:`~mosaic.core.pipeline.entry_pool.dataset_ref` gave for
+            the mode in which the loads run.
+        pair_filter_spec: The nearest-neighbor run of a pair-filtered feature,
+            ``None`` for none.
+        widens_individuals: Whether an entry's load widens individual inputs onto
+            the pair rows of input 0.
+        overlap_frames: The frames of context read from each neighboring entry,
+            ``None`` without overlap.
+        frame_start: The first frame kept, ``None`` for no lower bound.
+        frame_end: The frame after the last kept, ``None`` for no upper bound.
+        time_window: The window of ``time`` kept.
+        join: The step's declared merge, ``None`` for the undeclared one.
+        footers: The footer memo whose records go with each load.
+    """
+
+    manifest: Manifest
+    resolved: ResolvedScope
+    entry_map: dict[str, tuple[str, str]]
+    dataset: Dataset | str
+    pair_filter_spec: NNResult | None
+    widens_individuals: bool
+    overlap_frames: int | None
+    frame_start: int | None
+    frame_end: int | None
+    time_window: TimeWindow
+    join: InputJoin | None
+    footers: ParquetFooterMemo
+
+    def pair_filter(self, group: str, sequence: str) -> PairFilter | None:
+        """The nearest-neighbor filter a task builds for the entry, ``None`` for none."""
+        if self.pair_filter_spec is None:
+            return None
+        return PairFilter(
+            dataset=self.dataset,
+            spec=self.pair_filter_spec,
+            group=group,
+            sequence=sequence,
+        )
+
+    def _neighbor_load(
+        self, neighbor_key: str | None, file_specs: FileSpecs | None
+    ) -> NeighborLoad | None:
+        """The load of a neighboring entry's input, ``None`` for no such entry."""
+        if neighbor_key is None or file_specs is None:
+            return None
+        return NeighborLoad(
+            file_specs=tuple(file_specs),
+            pair_filter=self.pair_filter(
+                *resolve_sequence_identity(neighbor_key, self.entry_map)
+            ),
+        )
+
+    def _overlap_of(self, entry: ManifestEntry) -> Overlap | None:
+        """The neighboring entries the entry's task reads, ``None`` without overlap."""
+        if self.overlap_frames is None:
+            return None
+        return Overlap(
+            frames=self.overlap_frames,
+            previous=self._neighbor_load(entry.prev_entry_key, entry.prev_file_specs),
+            following=self._neighbor_load(entry.next_entry_key, entry.next_file_specs),
+        )
+
+    def _footers_of(
+        self, entry: ManifestEntry, overlap: Overlap | None
+    ) -> tuple[FooterRecord, ...]:
+        """The footers the run parsed of the entry's inputs and, where the load reads them, its neighbors'.
+
+        The load reads a neighboring entry's footers when it projects columns
+        or widens individual inputs onto pair rows. They are parsed here, in
+        the run's process and under its memo, so that a neighboring entry's
+        footer is parsed once, whatever the entry that reads it. A file whose
+        footer cannot be read is left to the task's load, which fails with the
+        error of the read.
+        """
+        paths = [path for path, _ in entry.file_specs]
+        if overlap is not None and (
+            entry.projection is not None or self.widens_individuals
+        ):
+            for neighbor in (overlap.previous, overlap.following):
+                if neighbor is None:
+                    continue
+                for path, _ in neighbor.file_specs:
+                    with suppress(ParquetUnreadable):
+                        _ = read_footer(path)
+                    paths.append(path)
+        return self.footers.records(paths)
+
+    def entry_load(
+        self, entry_key: str, series: SeriesLoad[NeighborLoad] | None = None
+    ) -> EntryLoad:
+        """The load of the entry *entry_key*, as the run hands it to a worker."""
+        group, sequence = resolve_sequence_identity(entry_key, self.entry_map)
+        entry = self.manifest[entry_key]
+        overlap = self._overlap_of(entry)
+        return EntryLoad(
+            entry_key=entry_key,
+            file_specs=tuple(entry.file_specs),
+            projection=entry.projection,
+            expands_individuals=self.widens_individuals,
+            pair_filter=self.pair_filter(group, sequence),
+            overlap=overlap,
+            frame_start=self.frame_start,
+            frame_end=self.frame_end,
+            time_window=self.time_window,
+            footers=self._footers_of(entry, overlap),
+            join=self.join,
+            missing_inputs=entry.missing_inputs,
+            series=series,
+        )
+
+    def member_load(self, member: Entry) -> NeighborLoad:
+        """The load of *member* of a recording, read around an entry."""
+        files = self.resolved.series_files[member]
+        return NeighborLoad(
+            file_specs=files.file_specs,
+            pair_filter=self.pair_filter(*member),
+            entry_key=make_entry_key(*member),
+            missing_inputs=files.missing_inputs,
+        )
+
+    def _side_load(self, side: SeriesSide) -> SeriesSideLoad[NeighborLoad]:
+        return SeriesSideLoad(
+            tuple(self.member_load(member) for member in side.members), side.end
+        )
+
+    def series_load(
+        self, layout: SeriesLayout, entry: Entry
+    ) -> SeriesLoad[NeighborLoad]:
+        """The members the width walk of *entry* reads on each side."""
+        before, after = series_sides(layout, entry)
+        return SeriesLoad(self._side_load(before), self._side_load(after))
+
+    def stream_part(
+        self, layout: SeriesLayout, entry: Entry, compute: frozenset[str]
+    ) -> StreamPart[NeighborLoad]:
+        """The members of the recording part that holds *entry*, and its ends."""
+        members = next(
+            (
+                part.members
+                for part in layout.recording_of(entry).parts
+                if any(member.entry == entry for member in part.members)
+            ),
+            (layout.member(entry),),
+        )
+        absent = {
+            make_entry_key(*member.entry): SeriesEnd(
+                "absent",
+                make_entry_key(*member.entry),
+                member.cases.index("absent"),
+            )
+            for member in members
+            if "absent" in member.cases
+        }
+        return StreamPart(
+            name=layout.part_of(entry),
+            members=tuple(
+                NeighborLoad(
+                    file_specs=(),
+                    pair_filter=None,
+                    entry_key=make_entry_key(*member.entry),
+                )
+                if make_entry_key(*member.entry) in absent
+                else self.member_load(member.entry)
+                for member in members
+            ),
+            absent=absent,
+            compute=compute,
+            before=series_sides(layout, members[0].entry)[0].end,
+            after=series_sides(layout, members[-1].entry)[1].end,
+        )
+
+
+def entries_by_part(
+    layout: SeriesLayout, by_entry: Mapping[Entry, str]
+) -> dict[str, list[Entry]]:
+    """The entries of *by_entry* in each recording part, in recording order."""
+    by_part: dict[str, list[Entry]] = {}
+    for recording in layout.recordings:
+        for member in recording.members:
+            if member.entry in by_entry:
+                by_part.setdefault(layout.part_of(member.entry), []).append(
+                    member.entry
+                )
+    return by_part
+
+
+@dataclass(frozen=True, slots=True)
+class PartProbe:
+    """What asking a recording part's entries for their context came to.
+
+    Attributes:
+        context: The context the first entry that answered declared, ``None``
+            when none answered or the feature declares none.
+        template: The load of the entry that answered, which the part's members
+            are loaded like. ``None`` when none answered.
+        answered: The key of the entry that answered, blank for none.
+        rows: The table that entry's probe read and the rows its merge left out.
+    """
+
+    context: SeriesContext | None
+    template: EntryLoad | None
+    answered: str
+    rows: MemberRows
+
+    def streaming(self) -> tuple[SeriesContext, EntryLoad] | None:
+        """The context and template load of a part that reads until a break.
+
+        ``None`` for a part whose entries take the width walk, each asking for its
+        own context again.
+        """
+        if self.context is None or self.template is None:
+            return None
+        return (self.context, self.template) if self.context.until_break else None
+
+
+def probe_part(
+    feature: Feature,
+    loader: EntryLoader,
+    entries_of_part: Sequence[Entry],
+    by_entry: Mapping[Entry, str],
+) -> PartProbe:
+    """Ask the entries of one recording part, in order, for the feature's context.
+
+    The entries are loaded until one answers, so that an entry of no rows or one
+    that cannot be read leaves the choice to the next. The part's entries then take
+    the width walk, each asking for its own context again, or the part is streamed
+    at once.
+    """
+    for entry in entries_of_part:
+        load = loader.entry_load(by_entry[entry])
+        probe = probe_series_context(feature, load)
+        if probe.answered:
+            return PartProbe(
+                probe.context, load, by_entry[entry], (probe.rows, probe.unmatched)
+            )
+    return PartProbe(None, None, "", (None, ()))
+
+
 @dataclass
 class _PhaseState:
     """What one phase of apply has measured and holds, beside the run's other figures.
@@ -3217,12 +3469,7 @@ def _run_feature_impl(
     # recording's rule names, which overlap would read a second time.
     reads_series = reads_recording_series(feature)
     if reads_series and overlap_frames > 0:
-        msg = (
-            f"{feature.name}: series 'recording' reads its neighbors through the "
-            f"recording's members and refuses overlap_frames={overlap_frames}. Run "
-            "it with overlap_frames=0, or with series 'entry'."
-        )
-        raise ValueError(msg)
+        raise ValueError(series_overlap_refusal(feature.name, overlap_frames))
     # Individual inputs widened onto the pair rows of input 0.
     widens_individuals = expands_individuals(feature)
     # Frame range and time window, which exclude overlap
@@ -4906,114 +5153,20 @@ def _run_feature_impl(
                 group, sequence = resolve_sequence_identity(entry_key, entry_map)
                 _submit_entry(group, sequence, df)
 
-            def _pair_filter(group: str, sequence: str) -> PairFilter | None:
-                """The nearest-neighbor filter a task builds for the entry, ``None`` for none."""
-                if pair_filter_spec is None:
-                    return None
-                return PairFilter(
-                    dataset=pair_filter_dataset,
-                    spec=pair_filter_spec,
-                    group=group,
-                    sequence=sequence,
-                )
-
-            def _neighbor_load(
-                neighbor_key: str | None, file_specs: FileSpecs | None
-            ) -> NeighborLoad | None:
-                """The load of a neighboring entry's input, ``None`` for no such entry."""
-                if neighbor_key is None or file_specs is None:
-                    return None
-                return NeighborLoad(
-                    file_specs=tuple(file_specs),
-                    pair_filter=_pair_filter(
-                        *resolve_sequence_identity(neighbor_key, entry_map)
-                    ),
-                )
-
-            def _overlap_of(entry: ManifestEntry) -> Overlap | None:
-                """The neighboring entries the entry's task reads, ``None`` without overlap."""
-                if apply_overlap is None:
-                    return None
-                return Overlap(
-                    frames=apply_overlap,
-                    previous=_neighbor_load(
-                        entry.prev_entry_key, entry.prev_file_specs
-                    ),
-                    following=_neighbor_load(
-                        entry.next_entry_key, entry.next_file_specs
-                    ),
-                )
-
-            def _footers_of(
-                entry: ManifestEntry, overlap: Overlap | None
-            ) -> tuple[FooterRecord, ...]:
-                """The footers the run parsed of the entry's inputs and, where the load reads them, its neighbors'.
-
-                The load reads a neighboring entry's footers when it projects columns
-                or widens individual inputs onto pair rows. They are parsed here, in
-                the run's process and under its memo, so that a neighboring entry's
-                footer is parsed once, whatever the entry that reads it. A file whose
-                footer cannot be read is left to the task's load, which fails with the
-                error of the read.
-                """
-                paths = [path for path, _ in entry.file_specs]
-                if overlap is not None and (
-                    entry.projection is not None or widens_individuals
-                ):
-                    for neighbor in (overlap.previous, overlap.following):
-                        if neighbor is None:
-                            continue
-                        for path, _ in neighbor.file_specs:
-                            with suppress(ParquetUnreadable):
-                                _ = read_footer(path)
-                            paths.append(path)
-                return footers.records(paths)
-
-            def _entry_load(
-                entry_key: str,
-                series: SeriesLoad[NeighborLoad] | None = None,
-            ) -> EntryLoad:
-                """The load of the entry *entry_key*, as the run hands it to a worker."""
-                group, sequence = resolve_sequence_identity(entry_key, entry_map)
-                entry = compute_manifest[entry_key]
-                overlap = _overlap_of(entry)
-                return EntryLoad(
-                    entry_key=entry_key,
-                    file_specs=tuple(entry.file_specs),
-                    projection=entry.projection,
-                    expands_individuals=widens_individuals,
-                    pair_filter=_pair_filter(group, sequence),
-                    overlap=overlap,
-                    frame_start=frame_start,
-                    frame_end=frame_end,
-                    time_window=time_window,
-                    footers=_footers_of(entry, overlap),
-                    join=join,
-                    missing_inputs=entry.missing_inputs,
-                    series=series,
-                )
-
-            def _member_load(member: Entry) -> NeighborLoad:
-                """The load of *member* of a recording, read around an entry."""
-                files = resolved.series_files[member]
-                return NeighborLoad(
-                    file_specs=files.file_specs,
-                    pair_filter=_pair_filter(*member),
-                    entry_key=make_entry_key(*member),
-                    missing_inputs=files.missing_inputs,
-                )
-
-            def _side_load(side: SeriesSide) -> SeriesSideLoad[NeighborLoad]:
-                return SeriesSideLoad(
-                    tuple(_member_load(member) for member in side.members), side.end
-                )
-
-            def _series_load(
-                layout: SeriesLayout, entry: Entry
-            ) -> SeriesLoad[NeighborLoad]:
-                """The members the width walk of *entry* reads on each side."""
-                before, after = series_sides(layout, entry)
-                return SeriesLoad(_side_load(before), _side_load(after))
+            loader = EntryLoader(
+                manifest=compute_manifest,
+                resolved=resolved,
+                entry_map=entry_map,
+                dataset=pair_filter_dataset,
+                pair_filter_spec=pair_filter_spec,
+                widens_individuals=widens_individuals,
+                overlap_frames=apply_overlap,
+                frame_start=frame_start,
+                frame_end=frame_end,
+                time_window=time_window,
+                join=join,
+                footers=footers,
+            )
 
             # The walk each entry of a series run takes: the members its width walk
             # reads, or, for the entries of a part whose context reads until a break,
@@ -5022,101 +5175,37 @@ def _run_feature_impl(
             streamed_keys: set[str] = set()
             streamed_entries = 0
 
-            def _stream_part(
-                layout: SeriesLayout, entry: Entry, compute: frozenset[str]
-            ) -> StreamPart[NeighborLoad]:
-                """The members of the recording part that holds *entry*, and its ends."""
-                members = next(
-                    (
-                        part.members
-                        for part in layout.recording_of(entry).parts
-                        if any(member.entry == entry for member in part.members)
-                    ),
-                    (layout.member(entry),),
-                )
-                absent = {
-                    make_entry_key(*member.entry): SeriesEnd(
-                        "absent",
-                        make_entry_key(*member.entry),
-                        member.cases.index("absent"),
-                    )
-                    for member in members
-                    if "absent" in member.cases
-                }
-                return StreamPart(
-                    name=layout.part_of(entry),
-                    members=tuple(
-                        NeighborLoad(
-                            file_specs=(),
-                            pair_filter=None,
-                            entry_key=make_entry_key(*member.entry),
-                        )
-                        if make_entry_key(*member.entry) in absent
-                        else _member_load(member.entry)
-                        for member in members
-                    ),
-                    absent=absent,
-                    compute=compute,
-                    before=series_sides(layout, members[0].entry)[0].end,
-                    after=series_sides(layout, members[-1].entry)[1].end,
-                )
+            def _choose_walks(layout: SeriesLayout) -> None:
+                """Choose the walk of each recording part that holds an entry to compute.
 
-            def _choose_walk(
-                layout: SeriesLayout,
-                entries_of_part: Sequence[Entry],
-                by_entry: Mapping[Entry, str],
-            ) -> None:
-                """Choose the walk of one recording part, and stream it when it reads to a break.
-
-                The part's entries in scope, in recording order, are loaded until one
-                answers the feature's question for its context, so that an entry of no
-                rows or one that cannot be read leaves the choice to the next. The
-                part's entries then take the width walk, each asking for its own
+                The part's entries take the width walk, each asking for its own
                 context again, or the part is streamed at once, which holds the table
                 its probe read for that part alone.
                 """
-                context: SeriesContext | None = None
-                template: EntryLoad | None = None
-                answered = ""
-                probed: MemberRows = (None, ())
-                for entry in entries_of_part:
-                    load = _entry_load(by_entry[entry])
-                    probe = probe_series_context(feature, load)
-                    if probe.answered:
-                        context, template = probe.context, load
-                        answered = by_entry[entry]
-                        probed = (probe.rows, probe.unmatched)
-                        break
-                keys = [by_entry[entry] for entry in entries_of_part]
-                if context is None or template is None or not context.until_break:
-                    for entry, key in zip(entries_of_part, keys, strict=True):
-                        series_loads[key] = _series_load(layout, entry)
-                    return
-                streamed_keys.update(keys)
-                _stream_plan(
-                    _StreamPlan(
-                        _stream_part(layout, entries_of_part[0], frozenset(keys)),
-                        context,
-                        template,
-                        {answered: probed},
-                    )
-                )
-
-            def _choose_walks(layout: SeriesLayout) -> None:
-                """Choose the walk of each recording part that holds an entry to compute."""
                 by_entry = {
                     resolve_sequence_identity(key, entry_map): key
                     for key in compute_manifest
                 }
-                by_part: dict[str, list[Entry]] = {}
-                for recording in layout.recordings:
-                    for member in recording.members:
-                        if member.entry in by_entry:
-                            by_part.setdefault(layout.part_of(member.entry), []).append(
-                                member.entry
-                            )
-                for entries_of_part in by_part.values():
-                    _choose_walk(layout, entries_of_part, by_entry)
+                for entries_of_part in entries_by_part(layout, by_entry).values():
+                    probe = probe_part(feature, loader, entries_of_part, by_entry)
+                    keys = [by_entry[entry] for entry in entries_of_part]
+                    streamed = probe.streaming()
+                    if streamed is None:
+                        for entry, key in zip(entries_of_part, keys, strict=True):
+                            series_loads[key] = loader.series_load(layout, entry)
+                        continue
+                    context, template = streamed
+                    streamed_keys.update(keys)
+                    _stream_plan(
+                        _StreamPlan(
+                            loader.stream_part(
+                                layout, entries_of_part[0], frozenset(keys)
+                            ),
+                            context,
+                            template,
+                            {probe.answered: probe.rows},
+                        )
+                    )
 
             def _record_streamed(event: StreamEvent) -> None:
                 """Write or fail the entry that a stream gave up."""
@@ -5184,7 +5273,7 @@ def _run_feature_impl(
                 ctx.check_cancel()
                 active.wait_for_worker()
                 group, sequence, _ = _admit_and_enter(entry_key)
-                load = _entry_load(entry_key, series_loads.get(entry_key))
+                load = loader.entry_load(entry_key, series_loads.get(entry_key))
                 _submit_entry(group, sequence, load)
                 print_progress(storage_feature_name, index + 1, len(compute_manifest))
 

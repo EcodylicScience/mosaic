@@ -91,6 +91,7 @@ from ..run import (
     MissingScopeDeclaration,
     compute_run_id,
 )
+from ..series_context import reads_recording_series, series_overlap_refusal
 from .columns import (
     column_holders,
     UNKNOWN_COLUMNS,
@@ -691,6 +692,7 @@ def _check_step(step: Step, recipe: Recipe, walk: _Walk) -> list[Problem]:
         problems.extend(_column_problems(step, declared, built, walk, checked=checked))
         if feature is not None:
             problems.extend(_tag_key_problems(step, feature, declared, walk))
+            problems.extend(_series_overlap_problems(step, feature))
 
     walk.record(
         step,
@@ -724,6 +726,19 @@ def _join_problems(
         if position is not None:
             message = widening_join_refusal(position)
     return [Problem(step.id, "run.join", message)] if message else []
+
+
+def _series_overlap_problems(step: FeatureStepSpec, feature: Feature) -> list[Problem]:
+    """A problem at ``run.overlap_frames`` for a step reading a recording's series.
+
+    The step reads the members of its recording itself, which overlap would read
+    a second time. ``run_feature`` refuses it in the same sentence.
+    """
+    overlap = step.run.overlap_frames
+    if overlap <= 0 or not reads_recording_series(feature):
+        return []
+    message = series_overlap_refusal(feature.name, overlap)
+    return [Problem(step.id, "run.overlap_frames", message)]
 
 
 _SAME_TERMS: Final = "with the same params, inputs and run arguments"

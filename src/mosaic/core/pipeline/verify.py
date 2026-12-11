@@ -75,11 +75,14 @@ from ._utils import FeatureMeta, ResolvedScope
 from .definitions.scope import definition_scope
 from .definitions.store import is_definition_slug
 from .index import feature_run_file, feature_run_rows, has_feature_index
+from .entry_task import apply_series, load_entry_table, stream_recording_part
 from .input_join import InputJoin
 from .inventory.params import read_linked_run_params
 from .label_series import TAG_TABLE_KEY, LabelRevisionRef
 from .loading import (
     CROSS_JOIN_FEATURES,
+    CoreSelector,
+    EntryRowsMissing,
     expands_individuals,
     input_projection,
     resolve_sequence_identity,
@@ -93,20 +96,30 @@ from .manifest import (
     skip_rows_missing,
     verify_overlap_supported,
 )
+from .parquet_reader import ParquetFooterMemo
 from .run import (
+    EntryLoader,
     _make_filter_factory,  # pyright: ignore[reportPrivateUsage]
     _resolve_dependencies,  # pyright: ignore[reportPrivateUsage]
     _resolve_pair_filter,  # pyright: ignore[reportPrivateUsage]
     bind_fit_root,
     build_output_path,
     compute_run_id,
+    entries_by_part,
     fit_input_stream,
+    probe_part,
     resolve_labels_content,
     resolve_labels_variants,
 )
 from .resolve import resolve_references
 from .run_tables import declared_run_tables
-from .series_context import reads_recording_series
+from .series_layout import SeriesLayout
+from .series_context import (
+    StreamedEmpty,
+    StreamedEntry,
+    StreamFailure,
+    reads_recording_series,
+)
 from .tag_reads import feature_tag_read
 from .types import InputStream
 from .types.data_config import COLUMNS, META_COLS
@@ -1006,23 +1019,12 @@ def _verify_fit(
     worst = 0.0
     n_rows = n_agree = n_compared = 0
     entries: list[EntryDiff] = []
-    entry_map = rebuilt.resolved.entry_map
-    if overlap > 0:
-        stream = (
-            (resolve_sequence_identity(key, entry_map), frame, sel)
-            for key, frame, sel in iter_manifest(
-                rebuilt.manifest,
-                filter_factory=rebuilt.filter_factory,
-                overlap_frames=overlap,
-                cross_join=rebuilt.cross_join,
-                expands_individuals=rebuilt.widens_individuals,
-                on_rows_missing=skip_rows_missing,
-                join=rebuilt.join,
-            )
-        )
-    else:
-        stream = ((entry, frame, None) for entry, frame in _entries_of(rebuilt))
-    for entry, frame, selector in stream:
+    stream = (
+        _series_stream(ds, planned, rebuilt, stored)
+        if reads_recording_series(feature)
+        else _entry_stream(rebuilt, overlap)
+    )
+    for entry, fresh_of in stream:
         stored_path = stored.get(entry)
         if stored_path is None:
             # The plan called this run complete for the entries asked, so an
@@ -1042,9 +1044,19 @@ def _verify_fit(
             )
             worst = math.inf
             continue
-        fresh = feature.apply(frame)
-        if selector is not None:
-            fresh = trim_feature_output(fresh, selector)
+        fresh = fresh_of()
+        if isinstance(fresh, str):
+            entries.append(
+                EntryDiff(
+                    group=entry[0],
+                    sequence=entry[1],
+                    status="differs",
+                    max_abs_diff=None,
+                    detail=fresh,
+                )
+            )
+            worst = math.inf
+            continue
         _write_entry(outputs, entry, fresh)
         stored_frame = pd.read_parquet(stored_path)
         # Read back from the file, so the comparison is with what the writer persists.
@@ -1085,6 +1097,154 @@ def _verify_fit(
         verdict.reason = "the stored run holds nothing this fit writes again"
     applied[(storage, run_id)] = _Applied(outputs=outputs, tolerant=tolerant)
     return verdict
+
+
+type _Fresh = Callable[[], FeatureOutput | str]
+"""The output of an entry fitted again, or why the new fit has none for it."""
+
+
+def _reapply(
+    feature: Feature, frame: pd.DataFrame, selector: CoreSelector | None
+) -> _Fresh:
+    """Apply *feature* to *frame*, trimmed to *selector* where one is given."""
+
+    def fresh() -> FeatureOutput:
+        output = feature.apply(frame)
+        return output if selector is None else trim_feature_output(output, selector)
+
+    return fresh
+
+
+def _entry_stream(
+    rebuilt: _Rebuilt, overlap: int
+) -> Iterator[tuple[tuple[str, str], _Fresh]]:
+    """Each entry of the manifest, with its fresh output, as the run applies it alone."""
+    if overlap <= 0:
+        for entry, frame in _entries_of(rebuilt):
+            yield entry, _reapply(rebuilt.feature, frame, None)
+        return
+    entry_map = rebuilt.resolved.entry_map
+    for key, frame, selector in iter_manifest(
+        rebuilt.manifest,
+        filter_factory=rebuilt.filter_factory,
+        overlap_frames=overlap,
+        cross_join=rebuilt.cross_join,
+        expands_individuals=rebuilt.widens_individuals,
+        on_rows_missing=skip_rows_missing,
+        join=rebuilt.join,
+    ):
+        yield (
+            resolve_sequence_identity(key, entry_map),
+            _reapply(rebuilt.feature, frame, selector),
+        )
+
+
+def _series_stream(
+    ds: Dataset,
+    planned: PlannedStep,
+    rebuilt: _Rebuilt,
+    stored: Mapping[tuple[str, str], Path],
+) -> Iterator[tuple[tuple[str, str], _Fresh]]:
+    """Each entry of the manifest, with its output as the run decodes it across its recording.
+
+    The run's loads and its choice of walk are the ones it uses: each recording
+    part is asked for the context its feature declares, and a part that reads until
+    a break is streamed, while any other entry reads the members of its width. Both
+    write nothing, so the outputs wait for the comparison in memory.
+    """
+    feature = rebuilt.feature
+    layout = rebuilt.resolved.series_layout
+    if layout is None:
+        return
+    spec = planned.spec
+    entry_map = rebuilt.resolved.entry_map
+    loader = EntryLoader(
+        manifest=rebuilt.manifest,
+        resolved=rebuilt.resolved,
+        entry_map=entry_map,
+        dataset=ds,
+        pair_filter_spec=_resolve_pair_filter(feature.params),
+        widens_individuals=rebuilt.widens_individuals,
+        overlap_frames=None,
+        frame_start=spec.filter_start_frame,
+        frame_end=spec.filter_end_frame,
+        time_window=TimeWindow(spec.filter_start_time, spec.filter_end_time),
+        join=rebuilt.join,
+        footers=ParquetFooterMemo(),
+    )
+    by_entry = {
+        resolve_sequence_identity(key, entry_map): key for key in rebuilt.manifest
+    }
+    for entries_of_part in entries_by_part(layout, by_entry).values():
+        probe = probe_part(feature, loader, entries_of_part, by_entry)
+        streamed = probe.streaming()
+        if streamed is None:
+            for entry in entries_of_part:
+                yield (
+                    entry,
+                    _width_fresh(feature, loader, layout, entry, by_entry[entry]),
+                )
+            continue
+        context, template = streamed
+        keys = frozenset(by_entry[entry] for entry in entries_of_part)
+        for event in stream_recording_part(
+            feature,
+            loader.stream_part(layout, entries_of_part[0], keys),
+            context,
+            template,
+            preloaded={probe.answered: probe.rows},
+            arena_counts=lambda _key: None,
+            check_cancel=lambda: None,
+            note=lambda _sentence: None,
+        ):
+            entry = resolve_sequence_identity(event.key, entry_map)
+            match event:
+                case StreamedEntry():
+                    yield entry, _reapply_streamed(event)
+                case StreamFailure():
+                    reason = f"the new fit could not decode it: {_named(event.error)}"
+                    yield entry, _lost(reason)
+                case StreamedEmpty():
+                    if entry in stored:
+                        yield entry, _lost("the new fit's walk read no rows for it")
+
+
+def _named(error: Exception) -> str:
+    return f"{type(error).__name__}: {error}"
+
+
+def _lost(reason: str) -> _Fresh:
+    """A fresh output that is the *reason* the new fit has none."""
+    return lambda: reason
+
+
+def _reapply_streamed(event: StreamedEntry) -> _Fresh:
+    """The states that the stream decoded for an entry, trimmed to its frames."""
+    return lambda: trim_feature_output(event.output, event.selector)
+
+
+def _width_fresh(
+    feature: Feature,
+    loader: EntryLoader,
+    layout: SeriesLayout,
+    entry: tuple[str, str],
+    key: str,
+) -> _Fresh:
+    """The output of *entry* computed from its own table and the members of its width."""
+
+    def fresh() -> FeatureOutput | str:
+        series = loader.series_load(layout, entry)
+        load = loader.entry_load(key, series)
+        try:
+            loaded = load_entry_table(load, [])
+        except EntryRowsMissing as error:
+            return _named(error)
+        if loaded is None:
+            return "the new fit's load read no rows for this entry"
+        output, selector, _ = apply_series(feature, load, series, loaded[0])
+        return output if selector is None else trim_feature_output(output, selector)
+
+    return fresh
 
 
 def _write_entry(outputs: Path, entry: tuple[str, str], frame: FeatureOutput) -> None:

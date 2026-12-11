@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import json
 import shutil
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from dataclasses import replace
 from pathlib import Path
+from typing import NoReturn
 
 import pandas as pd
 import pytest
@@ -20,10 +22,13 @@ from pydantic import TypeAdapter
 from mosaic.core.dataset import Dataset, open_dataset
 from mosaic.core.json_value import JsonValue
 from mosaic.core.pipeline.graph import Plan, Recipe, plan_pipeline, run_pipeline
+from mosaic.behavior.feature_library.arhmm import ArHmmFeature
 from mosaic.behavior.feature_library.evaluate_labels import EvaluateLabels
 from mosaic.behavior.feature_library.xgboost_feature import XgboostFeature
+from mosaic.core.pipeline.entry_task import stream_recording_part
 from mosaic.core.pipeline.index import feature_index_path
-from mosaic.core.pipeline.types import InputStream
+from mosaic.core.pipeline.series_context import StreamEvent, StreamedEntry
+from mosaic.core.pipeline.types import InputStream, SeriesWindow
 from mosaic.core.pipeline.verify import (
     ScratchRefused,
     StepVerdict,
@@ -38,6 +43,11 @@ from tests.helpers import (
     FilteredEchoWithOverlap,
     KeyedRows,
     declared_join_dataset,
+    DividedRecording,
+    WidthReader,
+    divided_recording,
+    record_compositions,
+    write_signal_tracks,
     registered_features,
     add_tracks_variant,
     calms21_dataset,
@@ -922,3 +932,282 @@ def test_an_overlapped_fit_over_a_declared_join_reads_no_context_from_a_neighbor
     verdict = _verdict(report, "fit")
     assert (verdict.role, verdict.status) == ("fit", "ok"), verdict.reason
     assert verdict.entries_checked == 1
+
+
+def _recording_arhmm_recipe() -> Recipe:
+    """A signal derived from the tracks and an AR-HMM fitted across the recording."""
+    return Recipe.model_validate(
+        {
+            "steps": [
+                {
+                    "id": "signal",
+                    "type": "feature",
+                    "feature": "derive-columns",
+                    "inputs": ["tracks"],
+                    "params": {
+                        "columns": [
+                            {"name": "u", "expr": "X * 2"},
+                            {"name": "v", "expr": "Y * 2"},
+                        ]
+                    },
+                },
+                {
+                    "id": "arhmm",
+                    "type": "feature",
+                    "feature": "arhmm",
+                    "inputs": [{"step": "signal"}],
+                    "params": {
+                        "series": "recording",
+                        "columns": ["u", "v"],
+                        "n_states": 3,
+                        "n_iter": 5,
+                        "backend": "numpy",
+                    },
+                },
+            ]
+        }
+    )
+
+
+def _recording_fit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[DividedRecording, Recipe]:
+    """Run the recording AR-HMM recipe over four members with a gap before the third."""
+    recording = divided_recording(
+        tmp_path / "recording",
+        monkeypatch,
+        members=4,
+        total_rows=120,
+        n_ids=2,
+        breaks_before=(2,),
+    )
+    write_signal_tracks(recording)
+    _ = record_compositions(recording)
+    recipe = _recording_arhmm_recipe()
+    done = run_pipeline(recording.ds, recipe)
+    assert [outcome.state for outcome in done.outcomes] == ["ran"] * 2
+    return recording, recipe
+
+
+def _stored_output(recording: DividedRecording, recipe: Recipe, sequence: str) -> Path:
+    """The file of the stored AR-HMM output of the member named *sequence*."""
+    planned = plan_pipeline(recording.ds, recipe).step("arhmm")
+    run_root = (
+        recording.ds.get_root("features") / planned.storage_name / str(planned.run_id)
+    )
+    [path] = sorted(run_root.glob(f"{recording.group}__{sequence}*.parquet"))
+    return path
+
+
+def test_a_fit_across_a_recording_refits_to_the_state_and_outputs_it_stored(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording, recipe = _recording_fit(tmp_path, monkeypatch)
+
+    report = verify_plan(recording.ds, plan_pipeline(recording.ds, recipe))
+
+    verdict = _verdict(report, "arhmm")
+    assert (verdict.role, verdict.status) == ("fit", "ok"), verdict.reason
+    assert [(state.file, state.status) for state in verdict.state] == [
+        ("arhmm_model.joblib", "ok")
+    ]
+    assert verdict.entries_checked == 4
+    assert [(e.sequence, e.status) for e in verdict.entries] == [
+        (sequence, "ok") for sequence in recording.sequences
+    ]
+    assert all(e.n_rows > 0 for e in verdict.entries)
+    assert verdict.max_abs_diff == 0.0
+    assert "state alone" not in verdict.reason
+    assert report.ok
+
+
+def test_one_changed_syllable_of_a_recording_fit_names_its_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording, recipe = _recording_fit(tmp_path, monkeypatch)
+    path = _stored_output(recording, recipe, "s02")
+    stored = pd.read_parquet(path)
+    stored.loc[stored.index[0], "syllable"] += 1
+    stored.to_parquet(path)
+
+    report = verify_plan(recording.ds, plan_pipeline(recording.ds, recipe))
+
+    verdict = _verdict(report, "arhmm")
+    assert not report.ok
+    assert verdict.status == "differs"
+    assert [e.sequence for e in verdict.entries if e.status == "differs"] == ["s02"]
+    assert [e.sequence for e in verdict.entries if e.status == "ok"] == [
+        "s00",
+        "s01",
+        "s03",
+    ]
+    assert [state.status for state in verdict.state] == ["ok"]
+
+
+def test_a_recording_fit_whose_stored_output_is_missing_for_an_entry_is_not_ok(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording, recipe = _recording_fit(tmp_path, monkeypatch)
+    _stored_output(recording, recipe, "s01").unlink()
+
+    report = verify_plan(recording.ds, plan_pipeline(recording.ds, recipe))
+
+    verdict = _verdict(report, "arhmm")
+    assert not report.ok
+    assert verdict.status == "skipped"
+    assert "no complete run" in verdict.reason
+    assert report.unfinished == 1
+
+
+def test_a_recording_fit_whose_stored_file_is_gone_after_the_plan_is_a_finding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording, recipe = _recording_fit(tmp_path, monkeypatch)
+    gone = (recording.group, "s01")
+    held = {
+        (recording.group, sequence): _stored_output(recording, recipe, sequence)
+        for sequence in recording.sequences
+        if sequence != "s01"
+    }
+
+    def without_s01(
+        ds: Dataset, storage: str, run_id: str
+    ) -> tuple[dict[tuple[str, str], Path], set[tuple[str, str]]]:
+        return held, {gone}
+
+    monkeypatch.setattr("mosaic.core.pipeline.verify._stored_outputs", without_s01)
+
+    report = verify_plan(recording.ds, plan_pipeline(recording.ds, recipe))
+
+    verdict = _verdict(report, "arhmm")
+    assert verdict.status == "differs"
+    found = {e.sequence: e.detail for e in verdict.entries if e.status == "differs"}
+    assert found == {"s01": "the index records this output but its file is missing"}
+
+
+def _with_rows_beyond_the_entry[**P](
+    stream: Callable[P, Iterator[StreamEvent]],
+) -> Callable[P, Iterator[StreamEvent]]:
+    """Wrap *stream* so each entry it decodes also holds rows far past its frames."""
+
+    def padded(*args: P.args, **kwargs: P.kwargs) -> Iterator[StreamEvent]:
+        for event in stream(*args, **kwargs):
+            if isinstance(event, StreamedEntry):
+                beyond = event.output.assign(frame=event.output["frame"] + 100_000)
+                longer = pd.concat([event.output, beyond], ignore_index=True)
+                event = replace(event, output=longer)
+            yield event
+
+    return padded
+
+
+def test_the_rows_a_decoded_run_holds_beyond_an_entry_are_trimmed_as_the_run_trims_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording, recipe = _recording_fit(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        "mosaic.core.pipeline.verify.stream_recording_part",
+        _with_rows_beyond_the_entry(stream_recording_part),
+    )
+
+    report = verify_plan(recording.ds, plan_pipeline(recording.ds, recipe))
+
+    verdict = _verdict(report, "arhmm")
+    assert (verdict.status, verdict.entries_checked) == ("ok", 4), verdict.reason
+
+
+def test_a_decode_that_fails_for_a_stored_entry_makes_it_differ_with_the_reason(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording, recipe = _recording_fit(tmp_path, monkeypatch)
+
+    def refuse(self: ArHmmFeature, df: pd.DataFrame, window: SeriesWindow) -> NoReturn:
+        raise RuntimeError("decode refused")
+
+    monkeypatch.setattr(ArHmmFeature, "apply_window", refuse)
+
+    report = verify_plan(recording.ds, plan_pipeline(recording.ds, recipe))
+
+    verdict = _verdict(report, "arhmm")
+    assert not report.ok
+    assert verdict.status == "differs"
+    assert {e.status for e in verdict.entries} == {"differs"}
+    assert all("decode refused" in e.detail for e in verdict.entries)
+
+
+def test_an_input_that_now_holds_no_rows_for_a_stored_entry_makes_it_differ(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording, recipe = _recording_fit(tmp_path, monkeypatch)
+    planned = plan_pipeline(recording.ds, recipe).step("signal")
+    root = (
+        recording.ds.get_root("features") / planned.storage_name / str(planned.run_id)
+    )
+    [path] = sorted(root.glob(f"{recording.group}__s01*.parquet"))
+    pd.read_parquet(path).iloc[:0].to_parquet(path)
+
+    report = verify_plan(recording.ds, plan_pipeline(recording.ds, recipe))
+
+    verdict = _verdict(report, "arhmm")
+    differing = {e.sequence: e.detail for e in verdict.entries if e.status == "differs"}
+    assert "s01" in differing
+    assert "no rows" in differing["s01"]
+
+
+class _FittingWidthReader(WidthReader):
+    """A fitting stand-in that reads a width of members around each entry."""
+
+    name = "test-fitting-width-reader"
+    fits = True
+
+    def load_state(
+        self,
+        run_root: Path,
+        artifact_paths: dict[str, Path],
+        dependency_lookups: dict[str, dict[tuple[str, str], Path]],
+    ) -> bool:
+        return False
+
+
+def test_a_fit_whose_context_is_a_width_is_verified_on_each_entry_window(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording = divided_recording(
+        tmp_path / "recording", monkeypatch, members=4, total_rows=120, n_ids=2
+    )
+    recipe = Recipe.model_validate(
+        {
+            "steps": [
+                {
+                    "id": "wide",
+                    "type": "feature",
+                    "feature": _FittingWidthReader.name,
+                    "inputs": ["tracks"],
+                    "params": {"series": "recording", "width": 4},
+                }
+            ]
+        }
+    )
+    with registered_features(_FittingWidthReader):
+        done = run_pipeline(recording.ds, recipe)
+        assert [outcome.state for outcome in done.outcomes] == ["ran"]
+        planned = plan_pipeline(recording.ds, recipe).step("wide")
+        run_root = (
+            recording.ds.get_root("features")
+            / planned.storage_name
+            / str(planned.run_id)
+        )
+        [path] = sorted(run_root.glob(f"{recording.group}__s01*.parquet"))
+        report = verify_plan(recording.ds, plan_pipeline(recording.ds, recipe))
+        untouched = _verdict(report, "wide")
+        stored = pd.read_parquet(path)
+        stored["window_first"] = stored["window_first"] + 1
+        stored.to_parquet(path)
+        tampered = _verdict(
+            verify_plan(recording.ds, plan_pipeline(recording.ds, recipe)), "wide"
+        )
+
+    assert (untouched.role, untouched.status) == ("fit", "ok"), untouched.reason
+    assert untouched.entries_checked == 4
+    assert tampered.status == "differs"
+    assert [e.sequence for e in tampered.entries if e.status == "differs"] == ["s01"]

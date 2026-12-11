@@ -27,6 +27,7 @@ from mosaic.core.pipeline.graph import (
     validation_report,
 )
 from mosaic.core.pipeline.graph import validate as validate_module
+from mosaic.core.pipeline.series_context import series_overlap_refusal
 from tests.helpers import KEEP_AND_DROP, joined_summaries
 
 type Document = dict[str, object]
@@ -1414,3 +1415,54 @@ def test_the_caution_does_not_make_check_recipe_refuse() -> None:
 
     assert _problems(document) == ()
     reject_unless_valid(Recipe.model_validate(document))
+
+
+# --- a series step reads its neighbors through the recording ----------------------
+
+
+def _series_reader(feature: str, series: str, **run: object) -> Document:
+    """A step of *feature* reading ``series`` over the speed of each entry."""
+    params: Document = {"series": series}
+    if feature == "arhmm":
+        params.update({"n_states": 2, "n_iter": 2})
+    else:
+        params["cols"] = ["speed"]
+    return {
+        "steps": [
+            SPEED_STEP,
+            {
+                "id": "series",
+                "type": "feature",
+                "feature": feature,
+                "inputs": [{"step": "speed"}],
+                "params": params,
+                "run": run,
+            },
+        ]
+    }
+
+
+@pytest.mark.parametrize("feature", ["arhmm", "individual-wavelet"])
+def test_overlap_beside_series_recording_is_a_problem_at_the_overlap(
+    feature: str,
+) -> None:
+    document = _series_reader(feature, "recording", overlap_frames=5)
+
+    problem = _at(document, "run.overlap_frames")
+
+    assert problem.step == "series"
+    assert problem.message == series_overlap_refusal(feature, 5)
+
+
+@pytest.mark.parametrize("feature", ["arhmm", "individual-wavelet"])
+def test_overlap_under_series_entry_validates_clean(feature: str) -> None:
+    document = _series_reader(feature, "entry", overlap_frames=5)
+
+    assert [p for p in _problems(document) if p.where == "run.overlap_frames"] == []
+
+
+@pytest.mark.parametrize("feature", ["arhmm", "individual-wavelet"])
+def test_series_recording_without_overlap_has_no_overlap_problem(feature: str) -> None:
+    document = _series_reader(feature, "recording")
+
+    assert [p for p in _problems(document) if p.where == "run.overlap_frames"] == []

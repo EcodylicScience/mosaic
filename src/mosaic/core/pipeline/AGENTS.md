@@ -866,6 +866,15 @@ are in `graph/AGENTS.md`.
   compared (`_Found.compared`, `unchecked`, `mismatch`).
 - The fit's frames come from `fit_input_stream` (`run.py`), the one stream `run_feature`
   fits on. A change to what a fit reads changes both.
+- A fit with `series: "recording"` is refitted on the recording's layout
+  (`build_manifest(series=)`, the layout handed to `fit_input_stream`), and its entries
+  are decoded again as the run decodes them. `verify.py` builds the loads through
+  `EntryLoader` and chooses each recording part's walk through `probe_part`, which
+  `run_feature` calls too. A part that reads until a break goes through
+  `stream_recording_part` and any other entry through `load_entry_table` and
+  `apply_series`, each with nothing written, and an output compares with the stored one
+  as an entry's does. A walk that fails or reads no rows for a stored entry is `differs`
+  (`tests/core/pipeline/test_verify_plan.py`).
 - A feature is held to equality unless it has an `n_threads` param or a `device` other
   than `cpu`. A new network feature declares one of them, or its verification fails on
   a machine with another thread count.

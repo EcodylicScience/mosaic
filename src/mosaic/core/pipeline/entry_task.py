@@ -102,7 +102,9 @@ __all__ = [
     "PairFilter",
     "SeriesProbe",
     "apply_noting_irregular_time",
+    "apply_series",
     "check_entry_table",
+    "load_entry_table",
     "probe_series_context",
     "run_entry",
     "run_entry_in_process",
@@ -336,7 +338,7 @@ def _neighboring_entry_input(
     )
 
 
-def _loaded(
+def load_entry_table(
     load: EntryLoad, unmatched: list[UnmatchedRows]
 ) -> tuple[pd.DataFrame, CoreSelector | None] | None:
     """The entry's table and its trim, ``None`` for an entry of no rows.
@@ -499,7 +501,7 @@ def probe_series_context(feature: Feature, load: EntryLoad) -> SeriesProbe:
         return SeriesProbe(answered=True)
     unmatched: list[UnmatchedRows] = []
     try:
-        loaded = _loaded(load, unmatched)
+        loaded = load_entry_table(load, unmatched)
     except Exception:
         return SeriesProbe(answered=False)
     if loaded is None:
@@ -513,13 +515,13 @@ def probe_series_context(feature: Feature, load: EntryLoad) -> SeriesProbe:
     )
 
 
-def _apply_series(
+def apply_series(
     feature: Feature,
     load: EntryLoad,
     series: SeriesLoad[NeighborLoad],
     core: pd.DataFrame,
 ) -> tuple[FeatureOutput, CoreSelector | None, SeriesReach | None]:
-    """Apply *feature* to the entry's window of its recording part.
+    """Apply *feature* to the entry's window of its recording part, writing nothing.
 
     The feature's ``series_context`` is asked of the entry's own table. A context
     of ``None`` leaves the entry to ``apply``. A width reads the members around
@@ -772,7 +774,7 @@ def run_entry(
     series = task.source.series if isinstance(task.source, EntryLoad) else None
     if isinstance(task.source, EntryLoad):
         try:
-            loaded = _loaded(task.source, unmatched)
+            loaded = load_entry_table(task.source, unmatched)
         except EntryRowsMissing:
             raise
         except Exception as error:
@@ -796,7 +798,7 @@ def run_entry(
     if isinstance(task.source, EntryLoad) and series is not None:
         source = task.source
         (output, selector, reach), notices = apply_noting_irregular_time(
-            lambda core: _apply_series(feature, source, series, core), table
+            lambda core: apply_series(feature, source, series, core), table
         )
     else:
         output, notices = apply_noting_irregular_time(feature.apply, table)
