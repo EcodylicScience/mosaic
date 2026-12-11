@@ -603,12 +603,9 @@ def test_every_clamped_column_is_named_in_one_warning(
 
 # A band whose longest wavelet reaches 49 frames (pywt) or 39 (motionmapper) on
 # each side at 30 frames per second, so that a part of 300 frames holds a cut,
-# a gap and its recovery between the edges. Its top frequency keeps the
-# Fourier-domain Morlet wavelet's cut at the Nyquist frequency of 15 Hz below
-# 1e-12 of its peak. A wavelet near the Nyquist frequency has a tail beyond
-# eight scales, and a bounded window then differs from the whole part by that
-# tail.
-RECORDING_BAND: dict[str, object] = {"f_min": 5.0, "f_max": 6.0, "n_freq": 4}
+# a gap and its recovery between the edges. Its top frequency, 14 Hz, lies
+# beside the Nyquist frequency of 15 Hz.
+RECORDING_BAND: dict[str, object] = {"f_min": 5.0, "f_max": 14.0, "n_freq": 4}
 PART_FRAMES = 300
 CUT_FRAME = 150
 GAP_FRAMES = range(140, 144)

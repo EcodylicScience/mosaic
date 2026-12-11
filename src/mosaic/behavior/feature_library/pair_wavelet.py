@@ -180,8 +180,7 @@ class PairWavelet:
         the scale is the frame rate over ``f_min`` times the central frequency.
         Under ``motionmapper`` the support is ``8 s fps`` samples at the scale of
         ``f_min``, ``s = (omega0 + sqrt(2 + omega0^2)) / (4 pi f_min)`` seconds,
-        and every row also depends within rounding on the whole series, through
-        one FFT over the padded series. The frame rate is measured from the
+        and no row reads further. The frame rate is measured from the
         input's ``time`` column, and a table at 60 frames per second reads twice
         the samples of one at 30, so no params bound the reach.
         """

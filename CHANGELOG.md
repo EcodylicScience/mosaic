@@ -8,6 +8,33 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: a motionmapper wavelet that reads eight scales and no further
+
+Run ids move for `method: motionmapper` only. The ids of `individual-wavelet`
+and `pair-wavelet` under `method: pywt`, and every other feature's, keep their
+values.
+
+- `individual-wavelet` and `pair-wavelet` under `method: motionmapper` now
+  convolve each series with the sampled Morlet kernel cut at eight scales,
+  instead of multiplying the padded series' spectrum by the continuous Fourier
+  response. The old response, sampled up to the Nyquist frequency, left a tail
+  across the whole transform for a band near Nyquist, so a row of such a band
+  depended on distant samples and on the length of the series. A row now reads
+  at most `ceil(8 s fps)` samples to each side, `s` being the largest scale of
+  the band.
+- Output moves only where the old transform was not local: a band near Nyquist
+  (at 30 frames per second, an `f_max` from about 8 Hz up, which moves a value
+  by about 3e-4 at 8 Hz and by more than 1 at 14 Hz), and a series shorter than
+  the longest reach, where the old transform wrapped the kernel around its
+  padded series. A band far from Nyquist on a longer series changes only by the
+  rounding of the transform, about 1e-11 in the log amplitude for the default
+  band.
+- The run id of a `method: motionmapper` run takes the term
+  `kernel: "sampled"`. `mosaic reconcile` reports a run written before this
+  change as one whose recorded recipe no longer reproduces its identifier, and
+  the next run computes it again under its new id.
+  `method: pywt` runs, and the `edge` and `log_floor` semantics, do not change.
+
 ## Unreleased: keyed join of feature results
 
 No identifier moves. A step that does not declare `join` hashes, merges and writes as it

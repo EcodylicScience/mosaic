@@ -225,8 +225,7 @@ class IndividualWavelet:
         the scale is the frame rate over ``f_min`` times the central frequency.
         Under ``motionmapper`` the support is ``8 s fps`` samples at the scale of
         ``f_min``, ``s = (omega0 + sqrt(2 + omega0^2)) / (4 pi f_min)`` seconds,
-        and every row also depends within rounding on the whole series, through
-        one FFT over the padded series. The function
+        and no row reads further. The function
         :func:`~mosaic.behavior.feature_library.wavelet.half_support` computes
         the first two, and ``series_context`` returns it under ``series:
         "recording"``. The frame rate is measured from the input's ``time``

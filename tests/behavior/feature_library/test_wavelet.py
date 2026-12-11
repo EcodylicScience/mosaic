@@ -12,6 +12,8 @@ from pydantic import ValidationError
 
 from mosaic.behavior.feature_library.wavelet import (
     CLAMPED_SHARE_THRESHOLD,
+    MorletBand,
+    WaveletEdge,
     WaveletParams,
     log_power,
     morlet_band,
@@ -595,3 +597,129 @@ def test_one_coefficient_above_the_floor_is_not_reported_as_a_full_clamp(
 
     assert "36,999 of 37,000 finite coefficients" in message
     assert "37,000 of 37,000" not in message
+
+
+# The support of the Morlet transform.
+
+NYQUIST_FPS = 30.0
+NEAR_NYQUIST_TOPS = [6.0, 12.0, 14.0]
+EDGES: list[WaveletEdge] = ["zero", "reflect"]
+
+
+def _support(band: MorletBand, fps: float) -> int:
+    """The half support in samples that the transform reads: eight scales of the lowest frequency."""
+    return math.ceil(8 * float(np.max(band.scales)) * fps)
+
+
+def _truncated_kernel(scale: float, fps: float) -> np.ndarray:
+    """The Morlet kernel of *scale* sampled every ``1 / fps`` seconds, to eight scales."""
+    reach = math.ceil(8 * scale * fps)
+    t = np.arange(-reach, reach + 1) / fps
+    return (
+        np.pi**-0.25
+        / np.sqrt(2 * np.pi * scale)
+        * np.exp(-1j * OMEGA0 * t / scale)
+        * np.exp(-(t**2) / (2 * scale**2))
+        / fps
+    )
+
+
+@pytest.mark.parametrize("top", NEAR_NYQUIST_TOPS)
+@pytest.mark.parametrize("edge", EDGES)
+def test_a_window_of_the_support_reproduces_the_whole_series_up_to_the_nyquist_band(
+    top: float, edge: WaveletEdge
+) -> None:
+    """A band whose top frequency nears Nyquist (15 Hz at 30 fps) reads eight scales."""
+    band = morlet_band(3.0, top, 5, OMEGA0)
+    support = _support(band, NYQUIST_FPS)
+    signal = np.random.default_rng(0).standard_normal((6000, 1))
+    first, last = 3000 - 100, 3000 + 100
+
+    whole = morlet_log_amplitude(signal, band, NYQUIST_FPS, -50.0, edge=edge)
+    window = morlet_log_amplitude(
+        signal[first - support : last + support + 1],
+        band,
+        NYQUIST_FPS,
+        -50.0,
+        edge=edge,
+    )
+
+    np.testing.assert_allclose(
+        window[support : support + (last - first) + 1],
+        whole[first : last + 1],
+        atol=1e-9,
+        rtol=0,
+    )
+
+
+@pytest.mark.parametrize("top", NEAR_NYQUIST_TOPS)
+@pytest.mark.parametrize("edge", EDGES)
+def test_a_row_does_not_depend_on_samples_beyond_the_support(
+    top: float, edge: WaveletEdge
+) -> None:
+    band = morlet_band(3.0, top, 5, OMEGA0)
+    signal = np.random.default_rng(1).standard_normal((6000, 1))
+
+    longer = morlet_log_amplitude(signal, band, NYQUIST_FPS, -50.0, edge=edge)
+    shorter = morlet_log_amplitude(signal[:5000], band, NYQUIST_FPS, -50.0, edge=edge)
+
+    np.testing.assert_allclose(longer[:4500], shorter[:4500], atol=1e-9, rtol=0)
+
+
+@pytest.mark.parametrize("top", NEAR_NYQUIST_TOPS)
+@pytest.mark.parametrize("edge", EDGES)
+def test_the_transform_is_the_sampled_kernel_to_eight_scales_convolved_linearly(
+    top: float, edge: WaveletEdge
+) -> None:
+    """Every row equals the direct convolution of the padded series, ends included."""
+    band = morlet_band(3.0, top, 4, OMEGA0)
+    support = _support(band, NYQUIST_FPS)
+    series = np.random.default_rng(2).standard_normal(400)
+    padded = np.pad(
+        series, support, mode="reflect" if edge == "reflect" else "constant"
+    )
+    normalization = np.pi**-0.25 * np.exp(0.25 * (OMEGA0 - np.sqrt(OMEGA0**2 + 2)) ** 2)
+
+    out = morlet_log_amplitude(series[:, None], band, NYQUIST_FPS, -np.inf, edge=edge)
+
+    for j, scale in enumerate(band.scales):
+        kernel = _truncated_kernel(float(scale), NYQUIST_FPS)
+        reach = (len(kernel) - 1) // 2
+        q = np.convolve(padded, kernel)[support + reach : support + reach + len(series)]
+        expected = np.log(np.abs(q) * normalization / np.sqrt(2 * scale))
+        np.testing.assert_allclose(out[:, j], expected, atol=1e-9, rtol=0)
+
+
+@pytest.mark.parametrize("edge", EDGES)
+def test_a_series_shorter_than_the_support_is_padded_by_the_support(
+    edge: WaveletEdge,
+) -> None:
+    band = morlet_band(3.0, 6.0, 3, OMEGA0)
+    support = _support(band, NYQUIST_FPS)
+    series = np.random.default_rng(4).standard_normal(20)
+    assert len(series) < support
+
+    short = morlet_log_amplitude(series[:, None], band, NYQUIST_FPS, -50.0, edge=edge)
+
+    padded = np.pad(
+        series, support, mode="reflect" if edge == "reflect" else "constant"
+    )
+    longer = morlet_log_amplitude(
+        padded[:, None], band, NYQUIST_FPS, -50.0, edge="zero"
+    )
+    np.testing.assert_allclose(
+        short, longer[support : support + len(series)], atol=1e-9, rtol=0
+    )
+
+
+def test_only_the_motionmapper_method_names_its_kernel_in_the_identity() -> None:
+    """The transform of ``motionmapper`` is a sampled kernel, so its runs hash apart."""
+    pywt = WaveletParams().identity_dump()
+    morlet = WaveletParams(method="motionmapper", omega0=5.0).identity_dump()
+
+    assert "kernel" not in pywt
+    assert morlet["kernel"] == "sampled"
+    assert WaveletParams(method="pywt").identity_dump() == pywt
+    assert WaveletParams(
+        method="motionmapper", omega0=5.0, edge="reflect"
+    ).identity_dump() == {**morlet, "edge": "reflect"}

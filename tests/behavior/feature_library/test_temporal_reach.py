@@ -401,24 +401,20 @@ def _assert_motionmapper_reach(
     at_60: pd.DataFrame,
     column: str,
 ) -> None:
-    """The reach is unknown, the support is eight scales, and every row moves a little.
+    """The reach is unknown, and a row reads the samples within eight scales.
 
     ``temporal_reach`` takes the params only, and the support in samples follows
-    the frame rate of the data. One FFT spans the whole series, so a moved
-    frame changes every row, down to rounding.
+    the frame rate of the data. A moved frame changes the rows within the support
+    and no row beyond it, except through the rounding of the FFT convolution.
     """
     assert declared is None
-    for frames in (at_30, at_60):
-        changed = _changed_rows(apply, frames, column)
-        assert changed[0] == 0
-        assert changed[-1] == N - 1
     reach_30 = _farthest_change(apply, at_30, column, MOTIONMAPPER_FLOOR)
     reach_60 = _farthest_change(apply, at_60, column, MOTIONMAPPER_FLOOR)
     assert reach_30 < reach_60 < min(AT, N - 1 - AT)
     scale = (5.0 + np.sqrt(27.0)) / (4.0 * np.pi * 2.0)
     for reach, fps in ((reach_30, 30.0), (reach_60, 60.0)):
         samples = int(np.ceil(scale * fps))
-        assert 6 * samples <= reach <= 9 * samples
+        assert 6 * samples <= reach <= 8 * samples
 
 
 def test_a_motionmapper_pair_wavelet_declares_no_reach_and_reads_eight_scales() -> None:

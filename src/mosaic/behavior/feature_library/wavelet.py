@@ -17,9 +17,15 @@ A second transform, :func:`morlet_log_amplitude`, follows Berman et al. 2014
 Interface 11:20140672). A Morlet wavelet of scale ``s`` seconds, with
 ``s = (omega0 + sqrt(2 + omega0**2)) / (4 * pi * f)`` at frequency ``f``, has the
 Fourier factor ``H(w) = pi**-0.25 * sqrt(s) * exp(-(s * w + omega0) ** 2 / 2)`` at
-angular frequency ``w``. Each column is padded and convolved by FFT, by default
-with zeros, the linear convolution of a finite series (Berman et al. 2014,
-eq. C1), and the log amplitude is
+angular frequency ``w``, and so the kernel
+``pi**-0.25 * exp(-i * omega0 * t / s) * exp(-t**2 / (2 * s**2)) / sqrt(2 * pi * s)``
+in time. Each column is convolved linearly, by FFT, with that kernel sampled every
+``1 / fps`` seconds and cut at ``8 * s * fps`` samples on each side, where the
+envelope is below 1.3e-14 of its peak. The series is padded by the longest such
+reach, by default with zeros, the linear convolution of a finite series (Berman et
+al. 2014, eq. C1). A coefficient therefore reads the samples within eight scales
+of its row and no others, whatever the band or the length of the series. The log
+amplitude is
 ``log(|q| * pi**-0.25 * exp((omega0 - sqrt(omega0**2 + 2)) ** 2 / 4) / sqrt(2 * s))``,
 which gives a unit sinusoid at any band frequency one value. It runs in float64
 throughout, and its output is float64.
@@ -46,6 +52,7 @@ import numpy.typing as npt
 import pandas as pd
 import pywt
 from pydantic import Field, model_validator
+from scipy.signal import fftconvolve
 
 from mosaic.core.params import Declared, Params, has_fields
 
@@ -188,6 +195,13 @@ class WaveletParams(Params):
         ``edge`` while it is ``zero``, and ``wavelet`` under ``motionmapper``,
         which does not read it. A run that sets none of them keeps the identity
         of a params set without them.
+
+        Under ``motionmapper`` the dump adds ``kernel``: the transform is the
+        Morlet kernel sampled in time and cut at eight scales, where it was the
+        Fourier factor sampled on the FFT grid, which a band near the Nyquist
+        frequency left reading the whole series. A ``motionmapper`` run reads
+        other values than before, so its identifier moves, and a ``pywt`` run
+        keeps its own.
         """
         dumped = super().identity_dump()
         if getattr(self, "method", "pywt") == "pywt":
@@ -198,6 +212,7 @@ class WaveletParams(Params):
             _ = dumped.pop("edge", None)
         if getattr(self, "method", "pywt") == "motionmapper":
             _ = dumped.pop("wavelet", None)
+            dumped["kernel"] = "sampled"
         return dumped
 
 
@@ -451,22 +466,26 @@ def morlet_log_amplitude(
 ) -> Float64Array:
     """Return the clamped log amplitude of each column of *signal* at each frequency.
 
-    Per column, a NaN sample reads as 0, an odd length gets one zero appended to
-    reach an even length ``M``, and ``M // 2`` samples go before and after, so the
-    padded length is ``2 * M``. Under ``edge="zero"`` those samples are zeros,
-    the linear convolution of a finite series (Berman et al. 2014, eq. C1).
-    Under ``edge="reflect"`` they mirror the series about its end samples
-    (``numpy.pad`` mode ``reflect``), and the rest of the padded length stays
-    zero. Either rule changes only rows within ``ceil(8 * s * fps)`` samples of
-    an end. The padded series is multiplied in the Fourier
-    domain by ``H(w) = pi**-0.25 * sqrt(s) * exp(-(s * w + omega0) ** 2 / 2)``
-    with ``w = 2 * pi * fftfreq`` in rad/s, one scale at a time, and the middle
-    samples are kept. The amplitude is
+    Per column, a NaN sample reads as 0. The series is padded by ``support``
+    samples at each end, the ``ceil(8 * s * fps)`` of the largest scale ``s``:
+    under ``edge="zero"`` with zeros, the linear convolution of a finite series
+    (Berman et al. 2014, eq. C1), and under ``edge="reflect"`` with its mirror
+    about the end samples (``numpy.pad`` mode ``reflect``). It is convolved, by FFT
+    and without wrap, with the Morlet kernel of each scale
+
+        ``pi**-0.25 * exp(-i * omega0 * t / s) * exp(-t**2 / (2 * s**2)) / sqrt(2 * pi * s)``
+
+    sampled at ``t = k / fps`` for ``|k| <= ceil(8 * s * fps)`` and scaled by
+    ``1 / fps``. The kernel is that of the Fourier factor
+    ``H(w) = pi**-0.25 * sqrt(s) * exp(-(s * w + omega0) ** 2 / 2)``, cut where its
+    envelope is below 1.3e-14 of its peak. A coefficient reads the samples within
+    ``ceil(8 * s * fps)`` of its row and no others, for every band up to the
+    Nyquist frequency, and the padding differs from a longer series only within
+    that reach of an end. The amplitude is
     ``|q| * pi**-0.25 * exp((omega0 - sqrt(omega0**2 + 2)) ** 2 / 4) / sqrt(2 * s)``
     and the output its natural log, clamped from below at *log_floor*. An
     amplitude of exactly 0 gives *log_floor*. A row within
-    ``ceil(8 * s * fps)`` samples of a NaN of its column is NaN, since the
-    wavelet envelope is below 1.3e-14 of its peak at 8 scales.
+    ``ceil(8 * s * fps)`` samples of a NaN of its column is NaN.
 
     Args:
         signal: The series, one column each, shape ``(n_time, n_columns)``.
@@ -491,35 +510,37 @@ def morlet_log_amplitude(
     n_columns = int(signal.shape[1])
     n_freq = len(band.scales)
     omega0 = band.omega0
-    even = n_time + n_time % 2
-    start = even // 2
-    angular = 2.0 * np.pi * np.fft.fftfreq(2 * even, d=1.0 / float(fps))
+    reaches = [math.ceil(8.0 * float(scale) * float(fps)) for scale in band.scales]
+    support = max(reaches)
     normalization = np.pi**-0.25 * np.exp(
         0.25 * (omega0 - np.sqrt(omega0**2 + 2.0)) ** 2
     )
+    kernels: list[npt.NDArray[np.complex128]] = []
+    for scale, reach in zip(band.scales, reaches):
+        seconds = np.arange(-reach, reach + 1) / float(fps)
+        kernels.append(
+            np.pi**-0.25
+            / np.sqrt(2.0 * np.pi * scale)
+            * np.exp(-1j * omega0 * seconds / scale)
+            * np.exp(-(seconds**2) / (2.0 * scale**2))
+            / float(fps)
+        )
     out = np.empty((n_time, n_columns * n_freq), dtype=np.float64)
     for column in range(n_columns):
         missing = np.isnan(signal[:, column])
-        padded = np.zeros(2 * even, dtype=np.float64)
         series = np.where(missing, 0.0, signal[:, column])
-        padded[start : start + n_time] = series
-        if edge == "reflect":
-            padded[: start + n_time + start] = np.pad(series, start, mode="reflect")
-        spectrum = np.fft.fft(padded)
+        padded = np.pad(
+            series, support, mode="reflect" if edge == "reflect" else "constant"
+        )
         nan_count = np.concatenate(([0], np.cumsum(missing)))
         rows = np.arange(n_time, dtype=np.intp)
-        for j, scale in enumerate(band.scales):
-            response = (
-                np.pi**-0.25
-                * np.sqrt(scale)
-                * np.exp(-0.5 * (scale * angular + omega0) ** 2)
-            )
-            coefficients = np.fft.ifft(spectrum * response)[start : start + n_time]
+        for j, (scale, reach, kernel) in enumerate(zip(band.scales, reaches, kernels)):
+            valid = fftconvolve(padded, kernel, mode="valid")
+            coefficients = valid[support - reach : support - reach + n_time]
             amplitude = np.abs(coefficients) * normalization / np.sqrt(2.0 * scale)
             with np.errstate(divide="ignore"):
                 log_amplitude = np.maximum(np.log(amplitude), log_floor)
             if nan_count[-1]:
-                reach = math.ceil(8.0 * float(scale) * float(fps))
                 near = (
                     nan_count[np.minimum(rows + reach + 1, n_time)]
                     - nan_count[np.maximum(rows - reach, 0)]
