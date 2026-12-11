@@ -4,8 +4,9 @@ The feature library and ``core.pipeline.resample_tracks`` both read a tracks
 table one individual at a time. ``core`` does not import ``behavior``, and this
 leaf below both defines the rule once. :func:`individual_pairs` is the one rule
 for which individuals a feature relates: two individuals of one arena, or any
-two in a table without ``arena``. It imports only the standard library, numpy
-and pandas.
+two in a table without ``arena``. :func:`series_columns` is the one rule for
+which columns key a series, an individual or an ordered pair. It imports only
+the standard library, numpy and pandas.
 
 The id and frame columns are named as in the standard track schemas of
 ``core.schema``, because this module cannot read ``COLUMNS`` from
@@ -33,11 +34,27 @@ __all__ = [
     "refuse_repeated_rows",
     "same_arena_codes",
     "same_arena_mask",
+    "series_columns",
 ]
 
 _ID_COLUMN = "id"
 _FRAME_COLUMN = "frame"
 _ARENA_COLUMN = "arena"
+_PAIR_ORDER = ("id1", "id2", "perspective")
+"""The columns of a pair row, in the order that a series is keyed and sorted by them."""
+
+
+def series_columns(df: pd.DataFrame) -> list[str]:
+    """Return the columns that key the series of *df*, in the order of their key.
+
+    A series is the rows of one individual (the ``id`` column), of one ordered
+    pair (``id1``, ``id2`` and ``perspective``, those of them *df* has), or the
+    whole table when it has neither. A table with an ``id`` is read by
+    individual whatever else it carries.
+    """
+    if _ID_COLUMN in df.columns:
+        return [_ID_COLUMN]
+    return [column for column in _PAIR_ORDER if column in df.columns]
 
 
 def iter_individuals(

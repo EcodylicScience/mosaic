@@ -18,9 +18,10 @@ import pandas as pd
 
 from mosaic.byte_sizes import format_size
 from mosaic.core.entry import Entry
-from mosaic.core.individuals import iter_individuals
+from mosaic.core.individuals import iter_individuals, series_columns
 from mosaic.core.pipeline._utils import atomic_write
 from mosaic.core.pipeline.memory_limit import usable_memory_bytes
+from mosaic.core.pipeline.series_context import run_bounds
 from mosaic.core.pipeline.types import (
     COLUMNS,
     META_COLS,
@@ -40,6 +41,9 @@ if TYPE_CHECKING:
 __all__ = [
     "BodyFrame",
     "ExcludeScope",
+    "Run",
+    "RunExclusions",
+    "SeriesRuns",
     "apply_exclude_cols",
     "block_rows",
     "body_frame",
@@ -62,6 +66,7 @@ __all__ = [
     "finite_rows",
     "gradient_along",
     "identity_columns",
+    "iter_runs",
     "iter_series",
     "iter_series_positions",
     "label_individuals",
@@ -77,7 +82,6 @@ __all__ = [
     "row_median",
     "row_quantile",
     "scored_entry",
-    "series_columns",
     "smooth_1d",
     "sort_nan_last",
     "train_entries_and_labeled_rows_of_templates",
@@ -276,23 +280,6 @@ def label_individuals(
     return pd.concat(labeled, ignore_index=True)
 
 
-# The columns of a pair row, in the order that a series is keyed and sorted by them.
-_PAIR_ORDER = ("id1", "id2", "perspective")
-
-
-def series_columns(df: pd.DataFrame) -> list[str]:
-    """Return the columns that key the series of *df*, in the order of their key.
-
-    A series is the rows of one individual (the ``id`` column), of one ordered
-    pair (``id1``, ``id2`` and ``perspective``, those of them *df* has), or the
-    whole table when it has neither. A table with an ``id`` is read by
-    individual whatever else it carries.
-    """
-    if COLUMNS.id_col in df.columns:
-        return [COLUMNS.id_col]
-    return [column for column in _PAIR_ORDER if column in df.columns]
-
-
 def iter_series(
     df: pd.DataFrame, order_col: str = COLUMNS.frame_col
 ) -> Iterator[tuple[tuple[Scalar, ...], pd.DataFrame]]:
@@ -323,6 +310,115 @@ def iter_series(
     for _, rows in df.groupby(columns, sort=True):
         rows = rows.sort_values(order_col, kind="stable").reset_index(drop=True)
         yield tuple(rows[name].iloc[0] for name in columns), rows
+
+
+@dataclass
+class RunExclusions:
+    """The rows that :func:`iter_runs` leaves out of every run, by reason.
+
+    Attributes:
+        nonfinite: Rows with a non-finite model input.
+        short_run: Rows of the runs of ``n_lags`` rows or fewer after
+            ``downsample_rate``, counted before it.
+        short_runs: The number of those runs.
+    """
+
+    nonfinite: int = 0
+    short_run: int = 0
+    short_runs: int = 0
+
+
+@dataclass(frozen=True)
+class Run:
+    """One run of consecutive samples of a series.
+
+    Attributes:
+        key: The series' key, as :func:`iter_series` yields it.
+        rows: Every row of the run in frame order, indexed from 0, before
+            ``downsample_rate`` subsamples it. A caller that gives each row of
+            the run a value from the sampled ones reads the run's length here.
+        sampled: Every ``downsample_rate``-th row of *rows* from the first,
+            indexed from 0. It is *rows* when no downsampling is asked.
+    """
+
+    key: tuple[Scalar, ...]
+    rows: pd.DataFrame
+    sampled: pd.DataFrame
+
+
+class SeriesRuns:
+    """The runs of consecutive samples of each series, with the rows left out.
+
+    Iterating yields a :class:`Run` per run, as :func:`iter_runs` documents.
+    :attr:`excluded` counts the rows that the pass left out, and is complete once
+    the pass has ended. Each pass counts afresh.
+    """
+
+    def __init__(
+        self,
+        df: pd.DataFrame,
+        columns: Sequence[str],
+        step: float,
+        n_lags: int,
+        downsample_rate: int | None,
+    ) -> None:
+        self._df = df
+        self._columns = list(columns)
+        self._step = step
+        self._n_lags = n_lags
+        self._rate = downsample_rate if downsample_rate and downsample_rate > 1 else 1
+        self.excluded = RunExclusions()
+
+    def __iter__(self) -> Iterator[Run]:
+        self.excluded = RunExclusions()
+        for key, rows in iter_series(self._df):
+            finite = np.isfinite(rows[self._columns].to_numpy(dtype=np.float64)).all(
+                axis=1
+            )
+            self.excluded.nonfinite += int((~finite).sum())
+            frames = rows[COLUMNS.frame_col].to_numpy(dtype=np.float64)
+            starts, ends = run_bounds(frames, finite, self._step)
+            for start, end in zip(starts.tolist(), ends.tolist(), strict=True):
+                run = rows.iloc[start:end].reset_index(drop=True)
+                sampled = run.iloc[:: self._rate].reset_index(drop=True)
+                if len(sampled) <= self._n_lags:
+                    self.excluded.short_run += len(run)
+                    self.excluded.short_runs += 1
+                    continue
+                yield Run(key=key, rows=run, sampled=sampled)
+
+
+def iter_runs(
+    df: pd.DataFrame,
+    columns: Sequence[str],
+    step: float,
+    n_lags: int,
+    downsample_rate: int | None,
+) -> SeriesRuns:
+    """Return the runs of consecutive samples of each series of *df*.
+
+    A run is a maximal stretch of one series' consecutive rows
+    (:func:`~mosaic.core.pipeline.series_context.run_bounds`) whose *columns* are
+    all finite. A missing frame and a non-finite value each end a run, and a row
+    with a non-finite value is in no run. *downsample_rate* then samples every
+    n-th row of each run, from the run's own first row. A run whose sampled rows
+    number *n_lags* or fewer is left out.
+
+    Args:
+        df: The rows to split, with a ``frame`` column. Left unchanged.
+        columns: The model inputs, whose non-finite value ends a run.
+        step: The table's sample step, as ``frame_step`` measures it.
+        n_lags: The lag of the model, which a run must exceed.
+        downsample_rate: Keep every n-th row of each run, or ``None`` for every row.
+
+    Returns:
+        An iterable of a :class:`Run` per run, in the order of
+        :func:`iter_series` and then of frame. A run holds its full rows and
+        its sampled rows, so a caller can give every row of the run a value
+        from the sampled ones. The iterable's ``excluded`` attribute holds the
+        rows left out, by reason, once the iteration has ended.
+    """
+    return SeriesRuns(df, columns, step, n_lags, downsample_rate)
 
 
 def iter_series_positions(

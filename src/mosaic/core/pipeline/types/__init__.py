@@ -33,6 +33,9 @@ from mosaic.core.pipeline.types.feature import (
     DependencyLookup,
     Feature,
     InputStream,
+    ReadsSeriesContext,
+    SeriesContext,
+    SeriesWindow,
 )
 from mosaic.core.pipeline.types.inputs import (
     InputItem,
@@ -98,8 +101,11 @@ __all__ = [
     "ParquetArtifact",
     "ParquetLoadSpec",
     "PoseConfig",
+    "ReadsSeriesContext",
     "Result",
     "ResultColumn",
+    "SeriesContext",
+    "SeriesWindow",
     "TrackInput",
     "TrackInputs",
     "TEMPLATES_ARTIFACT_NAME",

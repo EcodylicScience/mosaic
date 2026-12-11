@@ -14,13 +14,15 @@ import pandas as pd
 import pytest
 
 from mosaic.behavior.feature_library.helpers import (
+    Run,
+    RunExclusions,
+    iter_runs,
     iter_series,
     label_individuals,
     label_series,
     refuse_repeated_series_rows,
-    series_columns,
 )
-from mosaic.core.individuals import iter_individuals
+from mosaic.core.individuals import iter_individuals, series_columns
 
 
 def _pairs() -> pd.DataFrame:
@@ -312,3 +314,198 @@ def test_a_row_in_no_series_repeats_nothing() -> None:
     )
 
     refuse_repeated_series_rows(rows, "feature")
+
+
+# --- Runs ---
+
+
+def _walk(
+    rows: pd.DataFrame,
+    *,
+    columns: list[str] | None = None,
+    step: float = 1.0,
+    n_lags: int = 1,
+    downsample_rate: int | None = None,
+) -> tuple[list[Run], RunExclusions]:
+    """Return the runs the walk yielded, and the exclusions it counted."""
+    walk = iter_runs(rows, columns or ["value"], step, n_lags, downsample_rate)
+    return list(walk), walk.excluded
+
+
+def _shown(runs: list[Run]) -> list[tuple[tuple[object, ...], list[int]]]:
+    """Each run's key and the frames of its full rows."""
+    return [(run.key, run.rows["frame"].tolist()) for run in runs]
+
+
+def _sampled(runs: list[Run]) -> list[list[int]]:
+    """The frames of each run's sampled rows."""
+    return [run.sampled["frame"].tolist() for run in runs]
+
+
+def _series_rows(
+    frames: list[int], values: list[float], identity: int = 1
+) -> pd.DataFrame:
+    return pd.DataFrame({"frame": frames, "id": identity, "value": values})
+
+
+def test_a_gap_in_the_frames_splits_an_individual_into_runs() -> None:
+    rows = _series_rows([0, 1, 2, 5, 6, 7], [1.0] * 6)
+
+    runs, excluded = _walk(rows)
+
+    assert _shown(runs) == [((1,), [0, 1, 2]), ((1,), [5, 6, 7])]
+    assert excluded == RunExclusions(nonfinite=0, short_run=0, short_runs=0)
+
+
+def test_each_individual_forms_its_own_runs_in_the_order_of_iter_series() -> None:
+    rows = pd.concat(
+        [
+            _series_rows([0, 1, 2], [1.0] * 3, identity=7),
+            _series_rows([0, 1, 3, 4], [1.0] * 4, identity=3),
+        ]
+    )
+
+    runs, _ = _walk(rows)
+
+    assert _shown(runs) == [((7,), [0, 1, 2]), ((3,), [0, 1]), ((3,), [3, 4])]
+
+
+def test_a_pair_table_forms_runs_per_ordered_pair_and_perspective() -> None:
+    rows = _pairs().assign(frame=[2, 2, 1, 1], value=[92.0, 42.0, 91.0, 41.0])
+
+    runs, _ = _walk(rows)
+
+    assert _shown(runs) == [((4, 9, 0), [1, 2]), ((9, 4, 1), [1, 2])]
+
+
+def test_a_non_finite_input_ends_a_run_and_is_counted() -> None:
+    rows = _series_rows([0, 1, 2, 3, 4], [1.0, 1.0, np.nan, 1.0, 1.0])
+
+    runs, excluded = _walk(rows)
+
+    assert _shown(runs) == [((1,), [0, 1]), ((1,), [3, 4])]
+    assert excluded == RunExclusions(nonfinite=1, short_run=0, short_runs=0)
+
+
+def test_a_row_is_non_finite_when_any_of_the_columns_is() -> None:
+    rows = _series_rows([0, 1, 2], [1.0, 1.0, 1.0]).assign(other=[1.0, np.inf, 1.0])
+
+    runs, excluded = _walk(rows, columns=["value", "other"], n_lags=0)
+
+    assert _shown(runs) == [((1,), [0]), ((1,), [2])]
+    assert excluded.nonfinite == 1
+
+
+def test_a_column_the_model_does_not_read_ends_no_run() -> None:
+    rows = _series_rows([0, 1, 2], [1.0, 1.0, 1.0]).assign(other=[1.0, np.nan, 1.0])
+
+    runs, excluded = _walk(rows, columns=["value"])
+
+    assert _shown(runs) == [((1,), [0, 1, 2])]
+    assert excluded.nonfinite == 0
+
+
+def test_a_run_of_n_lags_rows_or_fewer_is_excluded_and_counted() -> None:
+    rows = _series_rows([0, 1, 2, 3, 6, 7, 10], [1.0] * 7)
+
+    runs, excluded = _walk(rows, n_lags=2)
+
+    assert _shown(runs) == [((1,), [0, 1, 2, 3])]
+    assert excluded == RunExclusions(nonfinite=0, short_run=3, short_runs=2)
+
+
+def test_a_run_longer_than_n_lags_is_kept() -> None:
+    rows = _series_rows([0, 1, 2], [1.0] * 3)
+
+    runs, excluded = _walk(rows, n_lags=2)
+
+    assert _shown(runs) == [((1,), [0, 1, 2])]
+    assert excluded.short_runs == 0
+
+
+def test_a_step_of_two_reads_a_decimated_table_as_consecutive() -> None:
+    rows = _series_rows([0, 2, 4, 8, 10], [1.0] * 5)
+
+    runs, _ = _walk(rows, step=2.0)
+
+    assert _shown(runs) == [((1,), [0, 2, 4]), ((1,), [8, 10])]
+
+
+def test_downsampling_keeps_every_nth_row_of_a_run_from_its_first_row() -> None:
+    rows = _series_rows([0, 1, 2, 3, 4, 5, 6, 7], [1.0] * 8)
+
+    runs, _ = _walk(rows, downsample_rate=3)
+
+    assert _shown(runs) == [((1,), [0, 1, 2, 3, 4, 5, 6, 7])]
+    assert _sampled(runs) == [[0, 3, 6]]
+
+
+def test_downsampling_restarts_at_each_run() -> None:
+    """The second run starts at frame 5, so its first row is kept, not frame 6."""
+    rows = _series_rows([0, 1, 2, 5, 6, 7, 8, 9], [1.0] * 8)
+
+    runs, _ = _walk(rows, downsample_rate=2)
+
+    assert _shown(runs) == [((1,), [0, 1, 2]), ((1,), [5, 6, 7, 8, 9])]
+    assert _sampled(runs) == [[0, 2], [5, 7, 9]]
+
+
+def test_a_run_that_downsampling_shortens_to_n_lags_rows_is_excluded() -> None:
+    rows = _series_rows([0, 1, 2, 3], [1.0] * 4)
+
+    runs, excluded = _walk(rows, n_lags=2, downsample_rate=2)
+
+    assert runs == []
+    assert excluded == RunExclusions(nonfinite=0, short_run=4, short_runs=1)
+
+
+def test_a_downsample_rate_of_one_or_none_keeps_every_row() -> None:
+    rows = _series_rows([0, 1, 2], [1.0] * 3)
+
+    for rate in (None, 1):
+        runs, _ = _walk(rows, downsample_rate=rate)
+
+        assert _shown(runs) == [((1,), [0, 1, 2])]
+        assert _sampled(runs) == [[0, 1, 2]]
+
+
+def test_a_run_and_its_sampled_rows_are_indexed_from_zero() -> None:
+    rows = _series_rows([0, 1, 2, 5, 6, 7], [1.0] * 6)
+
+    runs, _ = _walk(rows, downsample_rate=2)
+
+    for run in runs:
+        assert run.rows.index.tolist() == list(range(len(run.rows)))
+        assert run.sampled.index.tolist() == list(range(len(run.sampled)))
+
+
+def test_the_sampled_rows_are_every_nth_row_of_the_full_run() -> None:
+    rows = _series_rows([0, 1, 2, 3, 4], [10.0, 11.0, 12.0, 13.0, 14.0])
+
+    [run], _ = _walk(rows, downsample_rate=2)
+
+    assert run.rows["value"].tolist() == [10.0, 11.0, 12.0, 13.0, 14.0]
+    assert run.sampled["value"].tolist() == [10.0, 12.0, 14.0]
+
+
+def test_the_exclusions_add_up_over_individuals() -> None:
+    rows = pd.concat(
+        [
+            _series_rows([0, 1, 2], [1.0, np.nan, 1.0], identity=1),
+            _series_rows([0, 1, 2], [1.0, np.nan, 1.0], identity=2),
+        ]
+    )
+
+    _, excluded = _walk(rows, n_lags=1)
+
+    assert excluded == RunExclusions(nonfinite=2, short_run=4, short_runs=4)
+
+
+def test_a_second_pass_over_the_runs_counts_its_exclusions_afresh() -> None:
+    rows = _series_rows([0, 1, 2], [1.0, np.nan, 1.0])
+    walk = iter_runs(rows, ["value"], 1.0, 1, None)
+
+    _ = list(walk)
+    _ = list(walk)
+
+    assert walk.excluded == RunExclusions(nonfinite=1, short_run=2, short_runs=2)

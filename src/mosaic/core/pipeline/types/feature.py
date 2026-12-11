@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, final, runtime_checkable
 
@@ -58,6 +59,8 @@ class Feature(Protocol):
     - ``bind_run_root(run_root)``: see :class:`BindsRunRoot`.
     - ``bind_fit_inputs(digest)``: see :class:`ResumesFits`.
     - ``pin_from_dataset(ds)``: see :class:`PinsFromDataset`.
+    - ``series_context(core)`` and ``apply_window(df, window)``: see
+      :class:`ReadsSeriesContext`.
     - ``set_scope(resolved)``: passes the run's chosen tracks variant to a
       feature that resolves tracks itself.
     - ``set_tracklets(by_entry)``: see :class:`SetsTracklets`.
@@ -316,6 +319,82 @@ class PinsFromDataset(Protocol):
     """
 
     def pin_from_dataset(self, ds: Dataset) -> None: ...
+
+
+@dataclass(frozen=True)
+class SeriesContext:
+    """How far a feature reads beside an entry along each individual's series.
+
+    Exactly one of *width* and *until_break* is set.
+
+    Attributes:
+        width: Frames on each side of the entry that the feature reads, or
+            ``None`` when it reads until a break.
+        until_break: Whether the feature reads each series until it breaks, as a
+            model that decodes whole runs does.
+        rate: The frame rate that sized *width*, measured once on the entry's own
+            table, or ``None`` when the feature measures none.
+        breaks_on: The columns whose non-finite value ends a series' run when
+            *until_break* is set. Empty for a *width*.
+    """
+
+    width: int | None = None
+    until_break: bool = False
+    rate: float | None = None
+    breaks_on: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if (self.width is None) == (not self.until_break):
+            msg = (
+                "a series context sets exactly one of width and until_break, got "
+                f"width={self.width} and until_break={self.until_break}"
+            )
+            raise ValueError(msg)
+
+
+@dataclass(frozen=True)
+class SeriesWindow:
+    """The rows of a recording that one entry's ``apply_window`` call is handed.
+
+    Attributes:
+        context: The :class:`SeriesContext` that the entry's ``series_context``
+            call returned.
+        entry_first: The entry's first frame.
+        entry_last: The entry's last frame.
+        window_first: The first frame of the rows handed over.
+        window_last: The last frame of the rows handed over.
+        first_at_part_end: Whether the window stops at the start of its recording
+            part, so that no rows lie before it.
+        last_at_part_end: Whether the window stops at the end of its recording
+            part, so that no rows lie after it.
+    """
+
+    context: SeriesContext
+    entry_first: int
+    entry_last: int
+    window_first: int
+    window_last: int
+    first_at_part_end: bool
+    last_at_part_end: bool
+
+
+@runtime_checkable
+class ReadsSeriesContext(Protocol):
+    """Declares the hooks of a feature that reads whole series across a recording.
+
+    A feature whose ``series`` param is ``"recording"`` reads each individual's
+    series across the entries of one recording part rather than within one
+    entry. ``series_context`` receives the entry's own table and returns ``None``
+    under ``"entry"``, and ``run_feature`` then calls ``apply`` as it does for any
+    feature. Otherwise it returns the :class:`SeriesContext` that sizes the rows
+    beside the entry, and ``run_feature`` calls ``apply_window`` with the entry's
+    rows and those beside them. A feature run under ``"recording"`` refuses
+    ``overlap_frames``.
+    """
+
+    def series_context(self, core: pd.DataFrame) -> SeriesContext | None: ...
+
+    def apply_window(self, df: pd.DataFrame, window: SeriesWindow) -> pd.DataFrame: ...
 
 
 @runtime_checkable
