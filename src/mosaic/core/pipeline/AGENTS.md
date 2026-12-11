@@ -332,7 +332,9 @@ are in `graph/AGENTS.md`.
   recorded adjacency, a member now follows a side recorded as `end`, a member past an
   `edge` is now asked of that input's upstream run (held or not), or a side ends at an
   `edge` while that upstream run's `params.json` cannot be read. The cells of a member
-  past a break or an edge are not compared. Both read the recording now through
+  past a break or an edge are not compared. A side whose runs all end inside the entry
+  records no member and names the entry itself as the member that stopped it, and it
+  holds for any members beside the entry. Both read the recording now through
   `DriftReads.series_now` and `neighbors_now`
   (`tests/core/pipeline/test_series_context.py`, `test_overlap_load.py`).
 - `series_context.py` has the two walks over a recording part's members for a feature

@@ -59,6 +59,7 @@ __all__ = [
     "reads_recording_series",
     "require_frame",
     "run_bounds",
+    "series_overlap_refusal",
     "stream_part",
     "walk_width",
 ]
@@ -522,10 +523,6 @@ class _Run:
     chunks: list[pd.DataFrame] = field(default_factory=list[pd.DataFrame])
 
     @property
-    def length(self) -> int:
-        return sum(len(chunk) for chunk in self.chunks)
-
-    @property
     def first_frame(self) -> float:
         return float(self.chunks[0][COLUMNS.frame_col].iloc[0])
 
@@ -947,7 +944,11 @@ class _PartStream[M: MemberLoad]:
         )
 
     def _reach(self, entry: _Awaiting) -> SeriesReach:
-        """The members the entry's runs read, and what ended each side."""
+        """The members the entry's runs read, and what ended each side.
+
+        A side that no run of the entry crosses reads no member and names the
+        entry itself as the member that stopped it.
+        """
         keys = self._keys
         index = entry.index
         before = tuple(keys[k] for k in range(index - 1, max(entry.earliest, -1), -1))

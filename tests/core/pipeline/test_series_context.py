@@ -1788,6 +1788,32 @@ def test_the_members_a_run_spans_are_listed_and_the_one_that_showed_its_end_stop
     assert entries["g__m3"].reach.next == SideReach((), SeriesEnd("end"))
 
 
+def test_an_entry_whose_runs_end_inside_it_names_itself_as_the_member_that_stopped_the_side() -> (
+    None
+):
+    streamed = _stream(_members(4, blank={0: [10, 19]}), _keys(4))
+
+    own = SideReach((), SeriesEnd("stop", "g__m1"))
+    assert streamed.entries()["g__m1"].reach == SeriesReach(own, own)
+
+
+def test_a_side_that_no_run_crosses_names_the_entry_and_the_other_side_names_a_neighbor() -> (
+    None
+):
+    streamed = _stream(_members(4, blank={0: [19]}), _keys(4))
+
+    reach = streamed.entries()["g__m1"].reach
+    assert reach.prev == SideReach(("g__m0",), SeriesEnd("end"))
+    assert reach.next == SideReach((), SeriesEnd("stop", "g__m1"))
+
+
+def test_an_entry_that_no_run_touches_names_itself_on_both_sides() -> None:
+    streamed = _stream(_members(4, blank={0: range(10, 20)}), _keys(4))
+
+    own = SideReach((), SeriesEnd("stop", "g__m1"))
+    assert streamed.entries()["g__m1"].reach == SeriesReach(own, own)
+
+
 def test_earlier_members_are_read_while_a_series_is_open_on_the_first_frame_read() -> (
     None
 ):
@@ -2807,6 +2833,94 @@ def test_an_unchanged_dataset_serves_every_entry_and_reports_none(
     assert reported == again == ()
 
 
+def _assert_sides_stop_at_the_entry(
+    recording: DividedRecording, first: Result, sequence: str
+) -> None:
+    """Assert that the cell of *sequence* names the entry itself on both sides."""
+    cell = json.loads(neighbor_cells(recording.ds, first)[sequence])["series"]
+    for side in ("prev", "next"):
+        assert cell[side]["members"] == []
+        assert cell[side]["end"]["reason"] == "stop"
+        assert cell[side]["end"]["member"]["entry"] == make_entry_key(
+            RECORDING_GROUP, sequence
+        )
+
+
+def _edges_of_s01_blank(recording: DividedRecording) -> None:
+    _blanked(recording, [10, 19])
+
+
+def _s01_blank(recording: DividedRecording) -> None:
+    _blanked(recording, range(10, 20))
+
+
+@pytest.mark.parametrize("blank", [_edges_of_s01_blank, _s01_blank])
+def test_an_entry_whose_runs_end_inside_it_is_served_and_reports_no_drift(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    blank: Callable[[DividedRecording], None],
+) -> None:
+    recording = divided_recording(tmp_path / "ds", monkeypatch)
+    blank(recording)
+    _ = record_compositions(recording)
+
+    reported, again = _computed_again(
+        recording,
+        _breaks_over_tracks,
+        lambda: None,
+        inspect=lambda first: _assert_sides_stop_at_the_entry(recording, first, "s01"),
+    )
+
+    assert reported == again == ()
+
+
+@pytest.mark.parametrize("blank", [_edges_of_s01_blank, _s01_blank])
+def test_a_neighbor_that_changes_leaves_an_entry_whose_runs_end_inside_it_served(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    blank: Callable[[DividedRecording], None],
+) -> None:
+    recording = divided_recording(tmp_path / "ds", monkeypatch)
+    blank(recording)
+    _ = record_compositions(recording)
+
+    reported, again = _computed_again(
+        recording, _breaks_over_tracks, lambda: recompose(recording, 0)
+    )
+
+    assert reported == again == ("s00",)
+
+
+@pytest.mark.parametrize("blank", [_edges_of_s01_blank, _s01_blank])
+def test_the_entry_whose_runs_end_inside_it_recomputes_when_it_changes_and_so_do_the_members_that_read_it(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    blank: Callable[[DividedRecording], None],
+) -> None:
+    recording = divided_recording(tmp_path / "ds", monkeypatch)
+    blank(recording)
+    _ = record_compositions(recording)
+
+    reported, again = _computed_again(
+        recording, _breaks_over_tracks, lambda: recompose(recording, 1)
+    )
+
+    assert reported == again == ("s00", "s01", "s02", "s03")
+
+
+def test_an_entry_whose_runs_end_inside_it_is_left_served_when_a_member_is_appended_to_the_part(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording = divided_recording(tmp_path / "ds", monkeypatch, division_records=False)
+    _blanked(recording, [10, 19])
+
+    reported, again = _computed_again(
+        recording, _breaks_over_tracks, lambda: add_member(recording, "s04", 40)
+    )
+
+    assert reported == again == ("s02", "s03")
+
+
 def test_a_row_written_without_the_cell_recomputes_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -3055,6 +3169,40 @@ def test_members_reordered_around_the_entry_recompute() -> None:
         _reason(_two_each_side(), _now(("a", "c", "b", "d", "e"), cells=_THEN))
         is not None
     )
+
+
+def _own_side() -> SideReach:
+    return _side(reason="stop", end="c")
+
+
+def test_a_side_whose_runs_end_inside_the_entry_is_served_for_any_neighbors() -> None:
+    recorded = _recorded_cell(_own_side(), _own_side(), _THEN)
+
+    assert _reason(recorded, _now(_ORDER, cells=_THEN)) is None
+    assert _reason(recorded, _now(("c",), cells=_THEN)) is None
+    assert _reason(recorded, _now(("x", "c", "y", "z"), cells=_THEN)) is None
+    assert _reason(recorded, _now(_ORDER, gaps=("c", "d"), cells=_THEN)) is None
+    changed = {key: EntryCells("", "moved", "moved") for key in _THEN}
+    assert _reason(recorded, _now(_ORDER, cells=changed)) is None
+
+
+def test_a_side_whose_runs_end_inside_the_entry_leaves_the_other_side_compared() -> (
+    None
+):
+    recorded = _recorded_cell(_own_side(), _side("d", reason="stop", end="e"), _THEN)
+    moved = {**_THEN, make_entry_key("g", "d"): EntryCells("", "moved", "moved")}
+
+    assert _reason(recorded, _now(_ORDER, cells=_THEN)) is None
+    assert _reason(recorded, _now(_ORDER, cells=moved)) is not None
+    assert _reason(recorded, _now(("a", "b", "c", "e"), cells=_THEN)) is not None
+
+
+def test_a_side_that_names_the_entry_with_members_read_is_not_served() -> None:
+    recorded = _recorded_cell(
+        _side("b", reason="stop", end="c"), _side("d", reason="stop", end="e"), _THEN
+    )
+
+    assert _reason(recorded, _now(_ORDER, cells=_THEN)) is not None
 
 
 def test_a_member_beyond_the_stopping_member_changes_nothing() -> None:

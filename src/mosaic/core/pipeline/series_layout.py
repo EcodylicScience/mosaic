@@ -250,7 +250,10 @@ class SeriesLayout:
 def _continues(
     ordered: Sequence[Entry], order_facts: Mapping[Entry, OrderFacts]
 ) -> list[bool]:
-    """Whether each of *ordered* continues the one before it, the first being ``False``."""
+    """Whether each of *ordered* continues the one before it.
+
+    The first is ``False``.
+    """
     flags = [False]
     flags.extend(
         adjacent(order_facts.get(before), order_facts.get(after))
@@ -418,10 +421,10 @@ def recording_neighbors(
 ) -> dict[Entry, tuple[Entry | None, Entry | None]]:
     """Return the entries before and after each member of a divided recording.
 
-    The members of a recording are in recording order. A neighbor that an entry does not continue, or
-    that does not continue the entry (:func:`~mosaic.core.recording.adjacent`),
-    is ``None``. An entry of an undivided recording has no neighbors and is not
-    in the result.
+    The members of a recording are in recording order. A neighbor that an entry
+    does not continue, or that does not continue the entry
+    (:func:`~mosaic.core.recording.adjacent`), is ``None``. An entry of an undivided
+    recording has no neighbors and is not in the result.
 
     Args:
         recordings: The recordings of the entries to lay out, before any scope

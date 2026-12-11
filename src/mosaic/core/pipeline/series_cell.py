@@ -38,8 +38,9 @@ __all__ = [
 
 type SeriesEndReason = Literal["stop", "end", "break", "edge", "absent"]
 """Why a side of a series ended. ``stop``: the rows loaded reached the width, or
-the run through the entry ended inside the member. ``end``: the recording has no
-member beyond. ``break``: the member beyond does not continue the one before.
+the run through the entry ended inside the member, which is the entry itself when
+every run ended inside its own rows and no member was read. ``end``: the recording
+has no member beyond. ``break``: the member beyond does not continue the one before.
 ``edge``: an input's upstream run was not asked for the member beyond. ``absent``:
 an upstream run was asked for the member beyond and holds none, which fails the
 entry that needs it, so no cell records it."""
@@ -51,9 +52,9 @@ class SeriesEnd:
 
     Attributes:
         reason: The cause.
-        member: The key of the member that stopped the walk (``stop``) or that
-            lies beyond the part's end (``break``, ``edge``, ``absent``), ``None``
-            for ``end``.
+        member: The key of the member that stopped the walk (``stop``, the entry
+            itself when its runs all end inside it) or that lies beyond the
+            part's end (``break``, ``edge``, ``absent``), ``None`` for ``end``.
         input: The position of the input whose upstream run did not ask for the
             member (``edge``) or does not hold it (``absent``), ``None`` for the
             other reasons.
@@ -261,14 +262,23 @@ def _differs(recorded: str, current: str) -> bool:
 
 
 def _side_reason(
-    recorded: _RecordedSide, now: CurrentSide, series: CurrentSeries
+    recorded: _RecordedSide, now: CurrentSide, series: CurrentSeries, own: str
 ) -> str | None:
-    """Return why a recorded side must be read again, ``None`` if not."""
+    """Return why a recorded side must be read again, ``None`` if not.
+
+    A side that names the entry *own* as the member that stopped it recorded
+    runs that all ended inside the entry, with no member read. No neighbor can
+    join a run at an edge where the entry has no finite row, so the side holds
+    for any members beside the entry. A neighbor whose rows now cross into the
+    entry cannot arise without the entry's own cells changing too.
+    """
     keys = [make_entry_key(*entry) for entry in now.members]
     read = list(recorded.members)
     if recorded.end.reason == "stop":
         if recorded.end.member is None:
             return _MEMBERS_MOVED
+        if recorded.end.member.entry == own:
+            return _MEMBERS_MOVED if read else None
         read.append(recorded.end.member)
         if keys[: len(read)] != [member.entry for member in read]:
             return _MEMBERS_MOVED
@@ -317,7 +327,9 @@ def recompute_reason(
     no readable asked scope, because the edge cannot be told from a member it
     asks for. The cells of a member past a break or an edge are not compared:
     no walk read it. A member whose cell was blank when recorded and is known
-    now counts as changed, once.
+    now counts as changed, once. A side recorded as stopping at the entry itself
+    read no member, because every run ended inside the entry, and no change
+    beside the entry moves it.
 
     An overlap cell is compared for equality with *overlap*, under
     :func:`~.cache_disposition.cached_entry_disposition`: a cell blank on both
@@ -348,6 +360,7 @@ def recompute_reason(
     if sides is None:
         return _NOT_A_MEMBER
     previous, following = sides
-    return _side_reason(document.series.prev, previous, series) or _side_reason(
-        document.series.next, following, series
+    own = make_entry_key(*entry)
+    return _side_reason(document.series.prev, previous, series, own) or _side_reason(
+        document.series.next, following, series, own
     )
