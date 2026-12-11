@@ -148,11 +148,16 @@ from .manifest import (
 )
 from .op_identity import parse_op_run_id
 from . import series_cell
+from .series_cell import SeriesEnd
 from .series_context import (
     SeriesLoad,
     SeriesSideLoad,
+    MemberRows,
+    StreamEvent,
+    StreamFailure,
+    StreamPart,
+    StreamedEmpty,
     reads_recording_series,
-    until_break_refusal,
 )
 from .series_layout import SeriesLayout, SeriesSide, series_sides
 from .fit_scope import (
@@ -194,6 +199,7 @@ from .ops import IdentityDeferred
 from .types.feature import (
     BindsRunRoot,
     ReadsSeriesContext,
+    SeriesContext,
     ReadsTags,
     ResumesFits,
     SetsTracklets,
@@ -228,6 +234,8 @@ from .entry_task import (
     probe_series_context,
     run_entry,
     run_entry_in_process,
+    run_streamed_entry,
+    stream_recording_part,
 )
 from .memory_watch import (
     MemorySample,
@@ -2680,6 +2688,25 @@ class ApplySpan:
             return max(0.0, self._ended - self._started)
 
 
+@dataclass(frozen=True, slots=True)
+class _StreamPlan:
+    """One recording part that the run streams: its members, context and a template load.
+
+    Attributes:
+        part: The part's members and the entries to compute.
+        context: The context the feature declared for the part.
+        load: The load of one entry of the part, which the members are loaded
+            like.
+        preloaded: The table of the entry that answered the probe, which the
+            stream takes in place of reading it again.
+    """
+
+    part: StreamPart[NeighborLoad]
+    context: SeriesContext
+    load: EntryLoad
+    preloaded: Mapping[str, MemberRows]
+
+
 @dataclass
 class _PhaseState:
     """What one phase of apply has measured and holds, beside the run's other figures.
@@ -4514,6 +4541,12 @@ def _run_feature_impl(
                 # the entry wrote an output.
                 for record in outcome.unmatched:
                     ctx.rows_unmatched(key, record)
+                if outcome.without_state:
+                    print(
+                        f"[feature:{feature.name}] {key}: {outcome.without_state} "
+                        "rows have no state",
+                        file=sys.stderr,
+                    )
                 if not outcome.written:
                     # A load of no rows: the entry leaves the in-flight record
                     # without a row, and its merge's drops are the only thing
@@ -4971,47 +5004,157 @@ def _run_feature_impl(
                 return SeriesLoad(_side_load(before), _side_load(after))
 
             # The walk each entry of a series run takes: the members its width walk
-            # reads, or, for an entry whose part reads until a break, the reason it
-            # fails.
+            # reads, or, for the entries of a part whose context reads until a break,
+            # the stream of that part.
             series_loads: dict[str, SeriesLoad[NeighborLoad]] = {}
-            series_refusals: dict[str, str] = {}
+            streamed_keys: set[str] = set()
+            streamed_entries = 0
+
+            def _stream_part(
+                layout: SeriesLayout, entry: Entry, compute: frozenset[str]
+            ) -> StreamPart[NeighborLoad]:
+                """The members of the recording part that holds *entry*, and its ends."""
+                members = next(
+                    (
+                        part.members
+                        for part in layout.recording_of(entry).parts
+                        if any(member.entry == entry for member in part.members)
+                    ),
+                    (layout.member(entry),),
+                )
+                absent = {
+                    make_entry_key(*member.entry): SeriesEnd(
+                        "absent",
+                        make_entry_key(*member.entry),
+                        member.cases.index("absent"),
+                    )
+                    for member in members
+                    if "absent" in member.cases
+                }
+                return StreamPart(
+                    name=layout.part_of(entry),
+                    members=tuple(
+                        NeighborLoad(
+                            file_specs=(),
+                            pair_filter=None,
+                            entry_key=make_entry_key(*member.entry),
+                        )
+                        if make_entry_key(*member.entry) in absent
+                        else _member_load(member.entry)
+                        for member in members
+                    ),
+                    absent=absent,
+                    compute=compute,
+                    before=series_sides(layout, members[0].entry)[0].end,
+                    after=series_sides(layout, members[-1].entry)[1].end,
+                )
+
+            def _choose_walk(
+                layout: SeriesLayout,
+                entries_of_part: Sequence[Entry],
+                by_entry: Mapping[Entry, str],
+            ) -> None:
+                """Choose the walk of one recording part, and stream it when it reads to a break.
+
+                The part's entries in scope, in recording order, are loaded until one
+                answers the feature's question for its context, so that an entry of no
+                rows or one that cannot be read leaves the choice to the next. The
+                part's entries then take the width walk, each asking for its own
+                context again, or the part is streamed at once, which holds the table
+                its probe read for that part alone.
+                """
+                context: SeriesContext | None = None
+                template: EntryLoad | None = None
+                answered = ""
+                probed: MemberRows = (None, ())
+                for entry in entries_of_part:
+                    load = _entry_load(by_entry[entry])
+                    probe = probe_series_context(feature, load)
+                    if probe.answered:
+                        context, template = probe.context, load
+                        answered = by_entry[entry]
+                        probed = (probe.rows, probe.unmatched)
+                        break
+                keys = [by_entry[entry] for entry in entries_of_part]
+                if context is None or template is None or not context.until_break:
+                    for entry, key in zip(entries_of_part, keys, strict=True):
+                        series_loads[key] = _series_load(layout, entry)
+                    return
+                streamed_keys.update(keys)
+                _stream_plan(
+                    _StreamPlan(
+                        _stream_part(layout, entries_of_part[0], frozenset(keys)),
+                        context,
+                        template,
+                        {answered: probed},
+                    )
+                )
 
             def _choose_walks(layout: SeriesLayout) -> None:
-                """Choose the walk of each recording part that holds an entry to compute.
-
-                The part's entries in scope, in recording order, are loaded here until
-                one answers the feature's question for its context, so that an entry
-                of no rows or one that cannot be read leaves the choice to the next.
-                A part whose context reads until a break fails its entries, and any
-                other part's entries take the width walk, each asking for its own
-                context again.
-                """
+                """Choose the walk of each recording part that holds an entry to compute."""
                 by_entry = {
                     resolve_sequence_identity(key, entry_map): key
                     for key in compute_manifest
                 }
-                reads_until_break: set[str] = set()
-                settled: set[str] = set()
+                by_part: dict[str, list[Entry]] = {}
                 for recording in layout.recordings:
                     for member in recording.members:
-                        key = by_entry.get(member.entry)
-                        part = layout.part_of(member.entry)
-                        if key is None or part in settled:
-                            continue
-                        probe = probe_series_context(feature, _entry_load(key))
-                        if not probe.answered:
-                            continue
-                        settled.add(part)
-                        if probe.context is not None and probe.context.until_break:
-                            reads_until_break.add(part)
-                for entry, key in by_entry.items():
-                    part = layout.part_of(entry)
-                    if part in reads_until_break:
-                        series_refusals[key] = until_break_refusal(
-                            feature.name, f"the part {part}"
-                        )
-                    else:
-                        series_loads[key] = _series_load(layout, entry)
+                        if member.entry in by_entry:
+                            by_part.setdefault(layout.part_of(member.entry), []).append(
+                                member.entry
+                            )
+                for entries_of_part in by_part.values():
+                    _choose_walk(layout, entries_of_part, by_entry)
+
+            def _record_streamed(event: StreamEvent) -> None:
+                """Write or fail the entry that a stream gave up."""
+                group, sequence = resolve_sequence_identity(event.key, entry_map)
+                if isinstance(event, StreamFailure):
+                    for record in event.unmatched:
+                        ctx.rows_unmatched(event.key, record)
+                    _entry_failed(group, sequence, event.error)
+                    return
+                meta = build_feature_meta(group, sequence, run_root)
+                if isinstance(event, StreamedEmpty):
+                    outcome: EntryReport | EntryFailure = EntryReport(
+                        written=False,
+                        rows=0,
+                        output_bytes=0,
+                        input_bytes=0,
+                        notices=(),
+                        seconds_after_apply=0.0,
+                        unmatched=event.unmatched,
+                    )
+                else:
+                    try:
+                        outcome = run_streamed_entry(feature, meta, event)
+                    except Exception as exc:
+                        _entry_failed(group, sequence, exc)
+                        return
+                _record_result(meta, outcome)
+
+            def _stream_plan(plan: _StreamPlan) -> None:
+                """Stream one recording part whose context reads until a break."""
+                nonlocal streamed_entries
+                for event in stream_recording_part(
+                    feature,
+                    plan.part,
+                    plan.context,
+                    plan.load,
+                    preloaded=plan.preloaded,
+                    arena_counts=lambda key: _arena_count(
+                        *resolve_sequence_identity(key, entry_map)
+                    ),
+                    check_cancel=ctx.check_cancel,
+                    note=lambda sentence: print(
+                        f"[feature:{feature.name}] {sentence}", file=sys.stderr
+                    ),
+                ):
+                    _record_streamed(event)
+                    streamed_entries += 1
+                    print_progress(
+                        storage_feature_name, streamed_entries, len(compute_manifest)
+                    )
 
             def _dispatch_load(index: int, entry_key: str) -> None:
                 """Dispatch the entry *entry_key*, whose task loads its input.
@@ -5027,17 +5170,6 @@ def _run_feature_impl(
                 # checks, so that a cancel that arrives during either dispatches
                 # nothing more. Completed entries are already durable.
                 ctx.check_cancel()
-                refusal = series_refusals.get(entry_key)
-                if refusal is not None:
-                    group, sequence = resolve_sequence_identity(entry_key, entry_map)
-                    try:
-                        raise NotImplementedError(refusal)
-                    except NotImplementedError as refused:
-                        _entry_failed(group, sequence, refused)
-                    print_progress(
-                        storage_feature_name, index + 1, len(compute_manifest)
-                    )
-                    return
                 active.wait_for_worker()
                 group, sequence, _ = _admit_and_enter(entry_key)
                 load = _entry_load(entry_key, series_loads.get(entry_key))
@@ -5057,7 +5189,8 @@ def _run_feature_impl(
                     if resolved.series_layout is not None:
                         _choose_walks(resolved.series_layout)
                     for index, entry_key in enumerate(compute_manifest):
-                        _dispatch_load(index, entry_key)
+                        if entry_key not in streamed_keys:
+                            _dispatch_load(index, entry_key)
                 else:
                     for entry_key, df in iter_manifest(
                         compute_manifest,

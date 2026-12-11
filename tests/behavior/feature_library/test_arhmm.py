@@ -19,6 +19,7 @@ from mosaic.behavior.feature_library.fit_label_map import (
     FitLabelMap,
     read_label_map,
 )
+from mosaic.behavior.feature_library.derive_columns import DeriveColumns
 from mosaic.behavior.feature_library.helpers import entry_identity
 from mosaic.behavior.feature_library.speed_angvel import SpeedAngvel
 from mosaic.core.helpers import make_entry_key
@@ -48,12 +49,17 @@ from mosaic.core.scope import Scope
 from mosaic.core.timebase import collect_irregular_notices
 from mosaic.runlog import read_run_records, read_runs, run_log_dir
 from tests.helpers import (
+    RECORDING_GROUP,
+    DividedRecording,
     add_tracks_variant,
+    blank_signal,
+    divided_recording,
     make_dataset,
     model_reference,
     result_outputs,
     result_run_root,
     run_id_digest,
+    write_signal_tracks,
     write_sparse_labels,
 )
 
@@ -1590,3 +1596,137 @@ class TestSeriesParam:
         assert across.load_state(tmp_path, {}, {})
         assert len(by_entry.apply(table)) == len(table)
         assert len(across.apply(table)) == len(table)
+
+
+# --------------------------------------------------------------------------
+# One recording cut two ways, through run_feature
+# --------------------------------------------------------------------------
+
+CUT_FRAMES = 120
+OTHER_GROUP = "rec2"
+# Individual 0 loses a frame inside a member and two that straddle the middle cut,
+# and individual 1 loses two that straddle the quarter cut at frame 30.
+BLANKED = {0: (10, 59, 60), 1: (29, 30)}
+
+
+def _cut_two_ways(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[DividedRecording, DividedRecording]:
+    """Write one dataset holding the same signal as four members and as two."""
+    quarters = divided_recording(
+        root, monkeypatch, members=4, total_rows=CUT_FRAMES, n_ids=2
+    )
+    halves = divided_recording(
+        root,
+        monkeypatch,
+        members=2,
+        total_rows=CUT_FRAMES,
+        n_ids=2,
+        group=OTHER_GROUP,
+        ds=quarters.ds,
+        continuous_groups=[RECORDING_GROUP, OTHER_GROUP],
+    )
+    write_signal_tracks(halves)
+    for recording in (quarters, halves):
+        for individual, frames in BLANKED.items():
+            blank_signal(recording, individual, frames)
+    return quarters, halves
+
+
+def _across_recording(signal: Result, **params: object) -> ArHmmFeature:
+    return ArHmmFeature(
+        inputs=ArHmmFeature.Inputs((signal,)),
+        params={
+            "series": "recording",
+            "columns": ["u", "v"],
+            "n_states": 3,
+            "n_iter": 5,
+            "backend": "numpy",
+            **params,
+        },
+    )
+
+
+def _states(outputs: dict[str, pd.DataFrame], group: str) -> pd.Series:
+    """The syllable of each ``(id, frame)`` that the entries of *group* decoded."""
+    table = pd.concat(outputs.values(), ignore_index=True)
+    table = table[table["group"] == group]
+    return table.set_index(["id", "frame"])["syllable"].sort_index()
+
+
+class TestRepartitionInvariance:
+    @pytest.fixture
+    def cuts(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> tuple[DividedRecording, DividedRecording]:
+        return _cut_two_ways(tmp_path / "dataset", monkeypatch)
+
+    @staticmethod
+    def _signal(ds: Dataset) -> Result:
+        """The coordinates of every entry doubled, row by row, so no cut moves a value."""
+        return run_feature(
+            ds,
+            DeriveColumns(
+                params={
+                    "columns": [
+                        {"name": "u", "expr": "X * 2"},
+                        {"name": "v", "expr": "Y * 2"},
+                    ]
+                }
+            ),
+        )
+
+    @staticmethod
+    def _assert_same_decoding(first: pd.Series, second: pd.Series) -> None:
+        pd.testing.assert_series_equal(first, second, check_names=False)
+        decoded = set(first.index.tolist())
+        assert len(decoded) < 2 * CUT_FRAMES
+        for individual, frames in BLANKED.items():
+            assert not decoded & {(individual, frame) for frame in frames}
+        assert {(0, 29), (0, 30), (1, 59), (1, 60)} <= decoded
+        assert len(set(first.tolist())) > 1
+
+    def test_one_model_applied_to_both_cuts_gives_the_same_states(
+        self, cuts: tuple[DividedRecording, DividedRecording]
+    ) -> None:
+        quarters, halves = cuts
+        ds = quarters.ds
+        signal = self._signal(ds)
+        fitted = run_feature(
+            ds,
+            _across_recording(signal),
+            scope=Scope(entries=list(quarters.entries)),
+        )
+
+        applied = run_feature(
+            ds, _across_recording(signal, model=model_reference(fitted))
+        )
+
+        outputs = result_outputs(ds, applied)
+        assert len(outputs) == len(quarters.entries) + len(halves.entries)
+        self._assert_same_decoding(
+            _states(outputs, RECORDING_GROUP), _states(outputs, OTHER_GROUP)
+        )
+
+    def test_a_fit_on_each_cut_gives_the_same_states(
+        self, cuts: tuple[DividedRecording, DividedRecording]
+    ) -> None:
+        quarters, halves = cuts
+        ds = quarters.ds
+
+        signal = self._signal(ds)
+        fit_quarters = run_feature(
+            ds,
+            _across_recording(signal),
+            scope=Scope(entries=list(quarters.entries)),
+        )
+        fit_halves = run_feature(
+            ds,
+            _across_recording(signal),
+            scope=Scope(entries=list(halves.entries)),
+        )
+
+        self._assert_same_decoding(
+            _states(result_outputs(ds, fit_quarters), RECORDING_GROUP),
+            _states(result_outputs(ds, fit_halves), OTHER_GROUP),
+        )

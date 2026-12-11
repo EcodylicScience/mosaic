@@ -18,7 +18,7 @@ import pandas as pd
 
 from mosaic.byte_sizes import format_size
 from mosaic.core.entry import Entry
-from mosaic.core.individuals import iter_individuals, series_columns
+from mosaic.core.individuals import iter_individuals, iter_series, series_columns
 from mosaic.core.pipeline._utils import atomic_write
 from mosaic.core.pipeline.memory_limit import usable_memory_bytes
 from mosaic.core.pipeline.series_context import run_bounds
@@ -67,7 +67,6 @@ __all__ = [
     "gradient_along",
     "identity_columns",
     "iter_runs",
-    "iter_series",
     "iter_series_positions",
     "label_individuals",
     "label_rows",
@@ -280,38 +279,6 @@ def label_individuals(
             result[COLUMNS.id_col] = individual
         labeled.append(result)
     return pd.concat(labeled, ignore_index=True)
-
-
-def iter_series(
-    df: pd.DataFrame, order_col: str = COLUMNS.frame_col
-) -> Iterator[tuple[tuple[Scalar, ...], pd.DataFrame]]:
-    """Yield the rows of each series in *df*, ordered by *order_col*.
-
-    A model that reads rows in order, as an autoregressive one does, reads one
-    animal's rows at a time. A pair table holds two rows per frame, one per
-    perspective, so reading it as a single series would interleave the animals.
-
-    Args:
-        df: The rows to split. Left unchanged.
-        order_col: The column that orders each series' rows.
-
-    Yields:
-        ``(key, rows)`` per series, the rows sorted by *order_col* and indexed
-        from 0. The key holds the values of :func:`series_columns`, and is
-        empty for a table without identity. A table with an ``id`` splits as
-        :func:`~mosaic.core.individuals.iter_individuals` splits it, the ids in
-        the order they first appear. A pair table's series come sorted by
-        ``(id1, id2, perspective)``, whatever the order of its rows. A row
-        whose key is missing belongs to no series and is not yielded.
-    """
-    columns = series_columns(df)
-    if not columns or columns == [COLUMNS.id_col]:
-        for individual, rows in iter_individuals(df, order_col):
-            yield (() if individual is None else (individual,)), rows
-        return
-    for _, rows in df.groupby(columns, sort=True):
-        rows = rows.sort_values(order_col, kind="stable").reset_index(drop=True)
-        yield tuple(rows[name].iloc[0] for name in columns), rows
 
 
 @dataclass

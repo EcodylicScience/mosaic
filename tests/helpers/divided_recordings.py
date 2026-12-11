@@ -37,6 +37,7 @@ __all__ = [
     "UPSTREAM_RUN",
     "DividedRecording",
     "divided_recording",
+    "blank_signal",
     "record_compositions",
     "upstream_file",
     "write_signal_tracks",
@@ -97,6 +98,9 @@ def divided_recording(
     breaks_before: Collection[int] = (),
     division_records: bool = True,
     sequences: Sequence[str] | None = None,
+    group: str = RECORDING_GROUP,
+    ds: Dataset | None = None,
+    continuous_groups: Sequence[str] | None = None,
 ) -> DividedRecording:
     """Write a recording of *total_rows* frames cut into *members* members.
 
@@ -119,6 +123,11 @@ def divided_recording(
             one the members are ordered by their tracks' first frame.
         sequences: The members' names in recording order, ``s00``, ``s01``, ...
             by default.
+        group: The recording's continuous group.
+        ds: A dataset that already holds another recording, which this one is
+            written beside. A new dataset under *root* when ``None``.
+        continuous_groups: The groups the dataset declares continuous, *group*
+            alone by default. A second recording names both.
 
     Returns:
         The recording.
@@ -139,24 +148,30 @@ def divided_recording(
             shift += rows
         first_frames.append(position * rows + shift)
     facts = {
-        (RECORDING_GROUP, name): OrderFacts(
+        (group, name): OrderFacts(
             first_frame=first,
             frame_count=rows,
             follows_gap=position in breaks,
         )
         for position, (name, first) in enumerate(zip(names, first_frames, strict=True))
     }
-    ds = make_dataset(root)
+    earlier = None if ds is None else ds.division_facts
+    ds = make_dataset(root) if ds is None else ds
     for name, first in zip(names, first_frames, strict=True):
         add_track_sequences(
-            ds, (RECORDING_GROUP, name), n_rows=rows, n_ids=n_ids, start_frame=first
+            ds, (group, name), n_rows=rows, n_ids=n_ids, start_frame=first
         )
     _ = backfill_frame_extents(ds)
-    ds.set_continuous_groups([RECORDING_GROUP])
+    ds.set_continuous_groups(
+        [group] if continuous_groups is None else list(continuous_groups)
+    )
     if division_records:
 
         def division_facts(entries: Iterable[Entry]) -> dict[Entry, OrderFacts]:
-            return {entry: facts[entry] for entry in entries if entry in facts}
+            entries = list(entries)
+            found = {} if earlier is None else dict(earlier(entries))
+            found.update({entry: facts[entry] for entry in entries if entry in facts})
+            return found
 
         monkeypatch.setattr(ds, "division_facts", division_facts)
     return DividedRecording(
@@ -165,6 +180,7 @@ def divided_recording(
         first_frames=tuple(first_frames),
         rows_per_member=rows,
         n_ids=n_ids,
+        group=group,
     )
 
 
@@ -295,6 +311,28 @@ def write_signal_tracks(recording: DividedRecording) -> None:
         table["Y"] = np.cos(frame / 17.0 - identity) + 0.5 * np.cos(
             frame * 2.3 + identity
         )
+        table.to_parquet(path)
+
+
+def blank_signal(
+    recording: DividedRecording, individual: int, frames: Collection[int]
+) -> None:
+    """Make the signal of *individual* missing on *frames* of *recording*.
+
+    ``X`` and ``Y`` are NaN on those frames in whichever member holds them, so
+    the individual's series has a non-finite stretch there under any cut. Other
+    recordings of the dataset are left alone.
+    """
+    index = pd.read_csv(
+        recording.ds.get_root("tracks") / "index.csv", dtype=str, keep_default_na=False
+    )
+    for row in index.to_dict("records"):
+        if row["group"] != recording.group:
+            continue
+        path = Path(row["abs_path"])
+        table = pd.read_parquet(path)
+        blank = (table["id"] == individual) & table["frame"].isin(list(frames))
+        table.loc[blank, ["X", "Y"]] = np.nan
         table.to_parquet(path)
 
 

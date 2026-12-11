@@ -17,12 +17,11 @@ from mosaic.behavior.feature_library.helpers import (
     Run,
     RunExclusions,
     iter_runs,
-    iter_series,
     label_individuals,
     label_series,
     refuse_repeated_series_rows,
 )
-from mosaic.core.individuals import iter_individuals, series_columns
+from mosaic.core.individuals import iter_individuals, iter_series, series_columns
 
 
 def _pairs() -> pd.DataFrame:

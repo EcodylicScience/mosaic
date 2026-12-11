@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import ClassVar, Final, Literal, TypedDict
 
@@ -25,8 +25,17 @@ from mosaic.core.dataset import Dataset
 from mosaic.core.entry import Entry
 from mosaic.core.helpers import make_entry_key
 from mosaic.core.params import Params
+from mosaic.core.pipeline.index import feature_index_path
 from mosaic.core.pipeline.input_join import InputJoin
-from mosaic.core.pipeline.loading import ColumnProjection, UnmatchedRows
+from mosaic.core.pipeline.job import Cancelled
+from mosaic.core.pipeline.loading import (
+    ColumnProjection,
+    InputRowsMissing,
+    JoinedInputMissing,
+    JoinRefused,
+    UnmatchedRows,
+)
+
 from mosaic.core.pipeline import entry_task, tracks_index
 from mosaic.core.pipeline._utils import ResolvedScope
 from mosaic.core.pipeline.manifest import Manifest, build_manifest
@@ -41,15 +50,23 @@ from mosaic.core.pipeline.series_layout import (
 )
 from mosaic.core.pipeline.series_cell import SeriesEnd, SeriesReach, SideReach
 from mosaic.core.pipeline.series_context import (
+    MemberRows,
     SeriesLoad,
     SeriesMemberMissing,
     SeriesPartRefused,
     SeriesSideLoad,
+    SeriesStreamFailed,
+    StreamEvent,
+    StreamedEmpty,
+    StreamedEntry,
+    StreamFailure,
+    StreamPart,
     check_frame_order,
     part_step,
     reads_recording_series,
     require_frame,
     run_bounds,
+    stream_part,
     walk_width,
 )
 from mosaic.core.pipeline.types import (
@@ -64,6 +81,7 @@ from mosaic.core.pipeline.types import (
 )
 from mosaic.core.recording import OrderFacts, recordings
 from mosaic.core.scope import Scope
+from mosaic.core.timebase import IrregularNotice
 from mosaic.runlog import read_run, run_log_dir
 from tests.helpers import (
     RECORDING_GROUP,
@@ -75,13 +93,16 @@ from tests.helpers import (
     WidthReader,
     add_track_sequences,
     assert_ran_in_mode,
+    blank_signal,
     divided_recording,
     entry_error_lines,
     make_dataset,
     neighbor_cells,
     record_compositions,
     result_outputs,
+    result_run_root,
     run_modes,
+    run_states,
     upstream_file,
     write_upstream,
 )
@@ -1226,10 +1247,17 @@ def _over_upstream(
 
 
 class _Loads:
-    """The files that ``load_entry_data`` read, in order, while a run computed."""
+    """The files that ``load_entry_data`` read, in order, while a run computed.
 
-    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    Given the dataset it also counts the feature outputs written when each file
+    was read.
+    """
+
+    def __init__(
+        self, monkeypatch: pytest.MonkeyPatch, ds: Dataset | None = None
+    ) -> None:
         self.paths: list[str] = []
+        self.outputs: list[int] = []
         real = entry_task.load_entry_data
 
         def counted(
@@ -1244,6 +1272,11 @@ class _Loads:
             missing_inputs: Sequence[int] = (),
         ) -> pd.DataFrame | None:
             self.paths.append(file_specs[0][0].stem)
+            self.outputs.append(
+                0
+                if ds is None
+                else sum(1 for _ in ds.get_root("features").rglob("*.parquet"))
+            )
             return real(
                 file_specs,
                 filters,
@@ -1534,80 +1567,904 @@ def test_an_absent_upstream_member_fails_the_entries_that_need_it_and_the_run_is
     assert all(_key(1) in line for line in lines)
 
 
-def test_an_until_break_context_fails_the_parts_entries_as_not_available(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    recording = divided_recording(tmp_path / "ds", monkeypatch)
-    reader = UntilBreakReader(
-        UntilBreakReader.Inputs(("tracks",)), {"series": "recording"}
-    )
-
-    with pytest.raises(AllEntriesFailed):
-        _ = run_feature(recording.ds, reader, execution_id="stream")
-
-    lines = entry_error_lines(recording.ds, "stream")
-    assert len(lines) == 4
-    assert all("not available" in line for line in lines)
+# --- The run walk on members given as tables ---
 
 
-def _until_break_over(run: Result) -> UntilBreakReader:
-    return UntilBreakReader(UntilBreakReader.Inputs((run,)), {"series": "recording"})
+BREAKS: Final = SeriesContext(until_break=True, breaks_on=("X",))
 
 
-def _refused_as_not_available(recording: DividedRecording, name: str) -> None:
-    lines = entry_error_lines(recording.ds, name)
-    assert len(lines) == 4
-    assert all("not available" in line for line in lines)
+def _signal(
+    first: int,
+    last: int,
+    *,
+    ids: Sequence[int] = (0,),
+    blank: dict[int, Collection[int]] | None = None,
+    missing: dict[int, Collection[int]] | None = None,
+    sequence: str = "m",
+) -> pd.DataFrame:
+    """The frames *first* to *last* of each individual of *ids*, with ``X`` finite.
 
-
-def test_an_until_break_part_whose_first_entry_holds_no_rows_is_still_refused(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    recording = divided_recording(tmp_path / "ds", monkeypatch)
-    reader = UntilBreakReader(
-        UntilBreakReader.Inputs(("tracks",)), {"series": "recording"}
-    )
-
-    with pytest.raises(AllEntriesFailed):
-        _ = run_feature(
-            recording.ds,
-            reader,
-            execution_id="empty-first",
-            filter_start_frame=recording.first_frames[1],
+    ``blank`` names, per individual, the frames whose ``X`` is NaN and ``missing``
+    those that have no row.
+    """
+    blank = blank or {}
+    missing = missing or {}
+    blocks: list[pd.DataFrame] = []
+    for identity in ids:
+        frames = np.arange(first, last + 1)
+        frames = frames[~np.isin(frames, list(missing.get(identity, ())))]
+        values = np.where(np.isin(frames, list(blank.get(identity, ()))), np.nan, 1.0)
+        blocks.append(
+            pd.DataFrame(
+                {
+                    "frame": frames,
+                    "id": identity,
+                    "group": "g",
+                    "sequence": sequence,
+                    "X": values,
+                }
+            )
         )
+    return pd.concat(blocks, ignore_index=True)
 
-    _refused_as_not_available(recording, "empty-first")
+
+def _states(rows: pd.DataFrame) -> tuple[pd.DataFrame, tuple[IrregularNotice, ...]]:
+    """Decode *rows* as the stub does: each row gets the bounds of its run."""
+    return run_states(rows), ()
 
 
-def test_an_until_break_part_whose_first_entry_cannot_be_read_is_still_refused(
+@dataclasses.dataclass
+class _Streamed:
+    """What a stream did: its events, the reads made before each, and what it decoded."""
+
+    events: list[StreamEvent]
+    read_before: list[int]
+    reads: list[tuple[str, bool]]
+    decoded: list[pd.DataFrame]
+    notes: list[str]
+
+    def entries(self) -> dict[str, StreamedEntry]:
+        return {e.key: e for e in self.events if isinstance(e, StreamedEntry)}
+
+    def failures(self) -> dict[str, StreamFailure]:
+        return {e.key: e for e in self.events if isinstance(e, StreamFailure)}
+
+    def keys(self) -> list[str]:
+        return [e.key for e in self.events]
+
+    def reads_of(self, key: str) -> int:
+        return sum(1 for read, _ in self.reads if read == key)
+
+
+def _stream(
+    members: Mapping[str, pd.DataFrame | None],
+    compute: Collection[str],
+    *,
+    absent: dict[str, SeriesEnd] | None = None,
+    after: SeriesEnd = SeriesEnd("end"),
+    failing: Mapping[str, Exception] | None = None,
+    check_cancel: Callable[[], None] = lambda: None,
+) -> _Streamed:
+    part = StreamPart(
+        name="rec/g__m0",
+        members=tuple(_Member(key) for key in members),
+        absent=absent or {},
+        compute=frozenset(compute),
+        before=SeriesEnd("end"),
+        after=after,
+    )
+    result = _Streamed([], [], [], [], [])
+
+    def read(member: _Member, own: bool) -> MemberRows:
+        result.reads.append((member.entry_key, own))
+        if failing is not None and member.entry_key in failing:
+            raise failing[member.entry_key]
+        return members[member.entry_key], ()
+
+    def decode(
+        rows: pd.DataFrame, window: SeriesWindow
+    ) -> tuple[pd.DataFrame, tuple[IrregularNotice, ...]]:
+        result.decoded.append(rows)
+        assert window.context == BREAKS
+        return _states(rows)
+
+    for event in stream_part(
+        part,
+        BREAKS,
+        read=read,
+        check=lambda key, table: None,
+        decode=decode,
+        check_cancel=check_cancel,
+        note=result.notes.append,
+    ):
+        result.events.append(event)
+        result.read_before.append(len(result.reads))
+    return result
+
+
+def _members(
+    count: int,
+    *,
+    rows: int = 10,
+    ids: Sequence[int] = (0,),
+    blank: dict[int, Collection[int]] | None = None,
+    missing: dict[int, Collection[int]] | None = None,
+) -> dict[str, pd.DataFrame | None]:
+    """*count* members of *rows* frames each, ``g__m0`` onward, cut from one signal."""
+    whole = _signal(0, count * rows - 1, ids=ids, blank=blank, missing=missing)
+    return {
+        f"g__m{position}": whole[
+            (whole["frame"] >= position * rows)
+            & (whole["frame"] < (position + 1) * rows)
+        ].reset_index(drop=True)
+        for position in range(count)
+    }
+
+
+def _keys(count: int) -> list[str]:
+    return [f"g__m{position}" for position in range(count)]
+
+
+def test_a_run_through_the_whole_part_is_decoded_once_and_each_member_read_once() -> (
+    None
+):
+    streamed = _stream(_members(4, ids=(0, 1)), _keys(4))
+
+    assert [key for key, _ in streamed.reads] == _keys(4)
+    assert len(streamed.decoded) == 1
+    assert len(streamed.decoded[0]) == 80
+    assert streamed.keys() == _keys(4)
+    assert streamed.read_before == [4, 4, 4, 4]
+    for entry in streamed.entries().values():
+        assert len(entry.output) == 20
+        assert set(entry.output["run_first"]) == {0}
+        assert set(entry.output["run_last"]) == {39}
+
+
+def test_a_missing_frame_ends_a_run_and_frees_the_entries_before_it() -> None:
+    streamed = _stream(_members(4, missing={0: [12]}), _keys(4))
+
+    assert streamed.keys() == _keys(4)
+    assert streamed.read_before == [2, 4, 4, 4]
+    first = streamed.entries()["g__m0"]
+    assert set(first.output["run_last"]) == {11}
+    second = streamed.entries()["g__m1"]
+    assert sorted(set(second.output["run_first"])) == [0, 13]
+    assert 12 not in set(second.output["frame"])
+    assert len(streamed.decoded) == 2
+
+
+def test_a_non_finite_input_ends_a_run_and_has_no_state() -> None:
+    streamed = _stream(_members(4, blank={0: [25]}), _keys(4))
+
+    assert streamed.read_before == [3, 3, 4, 4]
+    third = streamed.entries()["g__m2"]
+    assert 25 not in set(third.output["frame"])
+    assert len(third.output) == 9
+    assert sorted(set(third.output["run_first"])) == [0, 26]
+
+
+def test_the_part_ends_every_run_and_names_what_ended_it() -> None:
+    end = SeriesEnd("break", "g__after")
+
+    streamed = _stream(_members(2), _keys(2), after=end)
+
+    assert [key for key, _ in streamed.reads] == _keys(2)
+    first = streamed.entries()["g__m0"]
+    assert first.reach.next == SideReach(("g__m1",), end)
+    assert first.reach.prev == SideReach((), SeriesEnd("end"))
+    assert streamed.entries()["g__m1"].reach.next == SideReach((), end)
+
+
+def test_the_members_a_run_spans_are_listed_and_the_one_that_showed_its_end_stops_the_side() -> (
+    None
+):
+    streamed = _stream(_members(4, blank={0: [25]}), _keys(4))
+
+    entries = streamed.entries()
+    assert entries["g__m0"].reach.prev == SideReach((), SeriesEnd("end"))
+    assert entries["g__m0"].reach.next == SideReach(
+        ("g__m1",), SeriesEnd("stop", "g__m2")
+    )
+    assert entries["g__m1"].reach.prev == SideReach(("g__m0",), SeriesEnd("end"))
+    assert entries["g__m1"].reach.next == SideReach((), SeriesEnd("stop", "g__m2"))
+    assert entries["g__m3"].reach.prev == SideReach((), SeriesEnd("stop", "g__m2"))
+    assert entries["g__m3"].reach.next == SideReach((), SeriesEnd("end"))
+
+
+def test_earlier_members_are_read_while_a_series_is_open_on_the_first_frame_read() -> (
+    None
+):
+    members = _members(5, ids=(0, 1), blank={0: [10], 1: [10]})
+
+    streamed = _stream(members, ["g__m3", "g__m4"])
+
+    assert [key for key, _ in streamed.reads] == [
+        "g__m3",
+        "g__m2",
+        "g__m1",
+        "g__m4",
+    ]
+    assert streamed.keys() == ["g__m3", "g__m4"]
+    for entry in streamed.entries().values():
+        assert set(entry.output["run_first"]) == {11}
+        assert set(entry.output["run_last"]) == {49}
+
+
+def test_earlier_members_are_read_back_to_the_start_of_the_part() -> None:
+    streamed = _stream(_members(4, ids=(0, 1)), ["g__m3"])
+
+    assert [key for key, _ in streamed.reads] == ["g__m3", "g__m2", "g__m1", "g__m0"]
+    assert set(streamed.entries()["g__m3"].output["run_first"]) == {0}
+
+
+def test_a_member_outside_the_scope_is_read_as_context_not_as_an_entry() -> None:
+    streamed = _stream(_members(4, ids=(0, 1)), ["g__m3"])
+
+    assert dict(streamed.reads) == {
+        "g__m3": True,
+        "g__m2": False,
+        "g__m1": False,
+        "g__m0": False,
+    }
+    assert streamed.keys() == ["g__m3"]
+
+
+def test_a_run_that_touches_no_entry_to_compute_is_not_decoded() -> None:
+    members = _members(4, ids=(0, 1), missing={0: range(10, 40)})
+
+    streamed = _stream(members, ["g__m2", "g__m3"])
+
+    handed = pd.concat(streamed.decoded, ignore_index=True)
+    assert set(handed["id"]) == {1}
+    assert streamed.keys() == ["g__m2", "g__m3"]
+
+
+def test_a_run_that_touches_an_entry_to_compute_and_one_outside_is_decoded_whole() -> (
+    None
+):
+    streamed = _stream(_members(4, ids=(0, 1)), ["g__m2"])
+
+    assert len(streamed.decoded) == 1
+    assert set(streamed.decoded[0]["frame"]) == set(range(40))
+    (entry,) = streamed.entries().values()
+    assert set(entry.output["frame"]) == set(range(20, 30))
+    assert set(entry.output["run_first"]) == {0}
+
+
+def test_reading_stops_once_no_open_run_touches_an_entry_awaiting_states() -> None:
+    members = _members(5, blank={0: [12]})
+
+    streamed = _stream(members, ["g__m0"])
+
+    assert [key for key, _ in streamed.reads] == ["g__m0", "g__m1"]
+    assert streamed.keys() == ["g__m0"]
+
+
+def test_an_entry_of_no_rows_writes_nothing() -> None:
+    members = _members(3)
+    members["g__m1"] = None
+
+    streamed = _stream(members, _keys(3))
+
+    kinds = {event.key: type(event) for event in streamed.events}
+    assert kinds["g__m1"] is StreamedEmpty
+    assert kinds["g__m0"] is StreamedEntry and kinds["g__m2"] is StreamedEntry
+    assert set(streamed.entries()["g__m0"].output["run_last"]) == {9}
+
+
+def test_an_entry_with_no_run_gets_an_empty_table_of_the_states_columns() -> None:
+    members = _members(2, blank={0: range(0, 10)})
+
+    streamed = _stream(members, ["g__m0"])
+
+    output = streamed.entries()["g__m0"].output
+    assert output.empty
+    assert list(output.columns) == [
+        "frame",
+        "id",
+        "group",
+        "sequence",
+        "run_first",
+        "run_last",
+        "run_rows",
+    ]
+
+
+def test_runs_of_one_row_are_decoded_alone_when_no_run_shows_the_step() -> None:
+    members = _members(1, blank={0: [0, 2, 4, 6, 8]})
+
+    streamed = _stream(members, ["g__m0"])
+
+    assert len(streamed.decoded) == 5
+    assert set(streamed.entries()["g__m0"].output["run_rows"]) == {1}
+
+
+def test_runs_of_one_row_are_decoded_with_a_run_that_shows_the_step() -> None:
+    members = _members(1, rows=15, blank={0: [1, 3, 5, 14]})
+
+    streamed = _stream(members, ["g__m0"])
+
+    assert len(streamed.decoded) == 1
+    output = streamed.entries()["g__m0"].output
+    assert sorted(output["run_rows"].unique().tolist()) == [1, 8]
+
+
+def test_a_member_that_cannot_be_read_fails_the_entries_not_yet_written() -> None:
+    members = _members(4, blank={0: [15]})
+
+    streamed = _stream(
+        members, _keys(4), failing={"g__m3": OSError("the file is damaged")}
+    )
+
+    assert streamed.keys() == _keys(4)
+    assert list(streamed.entries()) == ["g__m0"]
+    assert sorted(streamed.failures()) == ["g__m1", "g__m2", "g__m3"]
+    for failure in streamed.failures().values():
+        assert isinstance(failure.error, SeriesStreamFailed)
+        assert "g__m3" in str(failure.error)
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        pytest.param(JoinRefused("input 1 repeats a key"), id="join-refused"),
+        pytest.param(JoinedInputMissing("input 1 holds no output"), id="join-missing"),
+    ],
+)
+@pytest.mark.parametrize(
+    "compute", [["g__m0", "g__m2"], _keys(3)], ids=["context", "own"]
+)
+def test_a_member_that_breaks_the_declared_merge_fails_the_part_not_one_entry(
+    refusal: Exception, compute: list[str]
+) -> None:
+    streamed = _stream(_members(3), compute, failing={"g__m1": refusal})
+
+    assert streamed.entries() == {}
+    assert sorted(streamed.failures()) == compute
+    for failure in streamed.failures().values():
+        assert isinstance(failure.error, SeriesStreamFailed)
+        assert "g__m1" in str(failure.error)
+        assert type(refusal).__name__ in str(failure.error)
+
+
+def test_an_entry_whose_input_holds_no_rows_fails_alone_and_reads_as_a_gap() -> None:
+    refusal = InputRowsMissing("input 1 holds no rows")
+
+    streamed = _stream(_members(3), _keys(3), failing={"g__m1": refusal})
+
+    assert list(streamed.failures()) == ["g__m1"]
+    assert streamed.failures()["g__m1"].error is refusal
+    assert sorted(streamed.entries()) == ["g__m0", "g__m2"]
+    assert set(streamed.entries()["g__m0"].output["run_last"]) == {9}
+    assert set(streamed.entries()["g__m2"].output["run_first"]) == {20}
+
+
+def test_a_context_member_that_holds_no_rows_for_its_input_reads_as_a_gap() -> None:
+    members = _members(3)
+    members["g__m1"] = None
+
+    streamed = _stream(members, ["g__m0", "g__m2"])
+
+    assert sorted(streamed.entries()) == ["g__m0", "g__m2"]
+    assert set(streamed.entries()["g__m0"].output["run_last"]) == {9}
+
+
+def test_a_member_without_the_column_that_ends_a_run_fails_the_entries() -> None:
+    members = _members(3)
+    lacking = members["g__m1"]
+    assert lacking is not None
+    members["g__m1"] = lacking.drop(columns="X")
+
+    streamed = _stream(members, ["g__m0", "g__m2"])
+
+    assert streamed.entries() == {}
+    assert sorted(streamed.failures()) == ["g__m0", "g__m2"]
+    for failure in streamed.failures().values():
+        assert isinstance(failure.error, SeriesPartRefused)
+        assert "lacks the columns ['X']" in str(failure.error)
+
+
+def test_a_member_whose_rows_hold_no_finite_frame_fails_that_entry_alone() -> None:
+    members = _members(3)
+    lost = members["g__m1"]
+    assert lost is not None
+    members["g__m1"] = lost.assign(frame=np.nan)
+
+    streamed = _stream(members, _keys(3))
+
+    assert list(streamed.failures()) == ["g__m1"]
+    error = streamed.failures()["g__m1"].error
+    assert isinstance(error, ValueError) and "no finite frame" in str(error)
+    assert sorted(streamed.entries()) == ["g__m0", "g__m2"]
+
+
+def test_a_decimated_run_through_the_whole_part_is_decoded_once() -> None:
+    members = {
+        key: table[table["frame"] % 2 == 0].reset_index(drop=True)
+        for key, table in _members(3, ids=(0, 1)).items()
+        if table is not None
+    }
+
+    streamed = _stream(members, _keys(3))
+
+    assert streamed.failures() == {}
+    assert len(streamed.decoded) == 1
+    for entry in streamed.entries().values():
+        assert set(entry.output["run_first"]) == {0}
+        assert set(entry.output["run_last"]) == {28}
+
+
+def test_series_on_offset_grids_are_decoded_run_by_run_at_the_parts_step() -> None:
+    whole = _signal(0, 39, ids=(0, 1))
+    odd = whole[(whole["frame"] % 2 == 1) & (whole["frame"] < 20)]
+    even = whole[
+        (whole["frame"] % 2 == 0)
+        & (whole["frame"] >= 20)
+        & ((whole["id"] == 0) | (whole["frame"] <= 30))
+    ]
+    members = {
+        "g__m0": odd.reset_index(drop=True),
+        "g__m1": even.reset_index(drop=True),
+    }
+
+    streamed = _stream(members, list(members))
+
+    assert streamed.failures() == {}
+    first, second = streamed.entries()["g__m0"], streamed.entries()["g__m1"]
+    assert set(first.output["run_first"]) == {1}
+    assert set(first.output["run_last"]) == {19}
+    assert set(first.output["run_rows"]) == {10}
+    assert set(second.output["run_first"]) == {20}
+    assert sorted(set(second.output["run_last"])) == [30, 38]
+    assert set(second.output["run_rows"]) == {6, 10}
+
+
+def test_an_absent_member_the_walk_needs_fails_the_entries_naming_it() -> None:
+    end = SeriesEnd("absent", "g__m1", 0)
+
+    streamed = _stream(_members(4), ["g__m0", "g__m2", "g__m3"], absent={"g__m1": end})
+
+    assert sorted(streamed.failures()) == ["g__m0", "g__m2", "g__m3"]
+    for failure in streamed.failures().values():
+        assert isinstance(failure.error, SeriesMemberMissing)
+        assert "g__m1" in str(failure.error) and "input 0" in str(failure.error)
+
+
+def test_members_whose_frames_restart_fail_the_entries_naming_both() -> None:
+    members = _members(3)
+    members["g__m1"] = _signal(0, 9, sequence="m1")
+
+    streamed = _stream(members, _keys(3))
+
+    assert sorted(streamed.failures()) == _keys(3)
+    error = streamed.failures()["g__m1"].error
+    assert isinstance(error, SeriesPartRefused)
+    assert "g__m0" in str(error) and "g__m1" in str(error)
+
+
+def test_members_of_differing_steps_fail_the_entries() -> None:
+    members = _members(3)
+    members["g__m2"] = _signal(20, 38).iloc[::2].reset_index(drop=True)
+
+    streamed = _stream(members, _keys(3))
+
+    assert sorted(streamed.failures()) == _keys(3)
+    assert isinstance(streamed.failures()["g__m2"].error, SeriesPartRefused)
+
+
+def test_a_decode_that_raises_fails_the_entries_naming_the_series_and_frame() -> None:
+    members = _members(2, blank={0: [7]})
+    part = StreamPart(
+        "rec/g__m0",
+        tuple(_Member(key) for key in members),
+        {},
+        frozenset(members),
+        SeriesEnd("end"),
+        SeriesEnd("end"),
+    )
+
+    def decode(
+        rows: pd.DataFrame, window: SeriesWindow
+    ) -> tuple[pd.DataFrame, tuple[IrregularNotice, ...]]:
+        message = "the model refused"
+        raise RuntimeError(message)
+
+    events = list(
+        stream_part(
+            part,
+            BREAKS,
+            read=lambda member, own: (members[member.entry_key], ()),
+            check=lambda key, table: None,
+            decode=decode,
+            check_cancel=lambda: None,
+            note=lambda sentence: None,
+        )
+    )
+
+    assert [type(event) for event in events] == [StreamFailure, StreamFailure]
+    error = next(e.error for e in events if isinstance(e, StreamFailure))
+    assert isinstance(error, SeriesStreamFailed)
+    assert "(0,)" in str(error) and "frame 0" in str(error)
+    assert "the model refused" in str(error)
+
+
+def test_a_table_that_fails_the_check_fails_that_entry_alone() -> None:
+    members = _members(3)
+    part = StreamPart(
+        "rec/g__m0",
+        tuple(_Member(key) for key in members),
+        {},
+        frozenset(members),
+        SeriesEnd("end"),
+        SeriesEnd("end"),
+    )
+
+    def check(key: str, table: pd.DataFrame) -> None:
+        if key == "g__m1":
+            message = "this entry spans arenas"
+            raise ValueError(message)
+
+    events = list(
+        stream_part(
+            part,
+            BREAKS,
+            read=lambda member, own: (members[member.entry_key], ()),
+            check=check,
+            decode=lambda rows, window: _states(rows),
+            check_cancel=lambda: None,
+            note=lambda sentence: None,
+        )
+    )
+
+    failed = [e for e in events if isinstance(e, StreamFailure)]
+    assert [e.key for e in failed] == ["g__m1"]
+    assert sorted(e.key for e in events if isinstance(e, StreamedEntry)) == [
+        "g__m0",
+        "g__m2",
+    ]
+
+
+def test_the_cancel_is_checked_before_each_member_is_read() -> None:
+    calls: list[int] = []
+
+    def check_cancel() -> None:
+        calls.append(1)
+        if len(calls) > 2:
+            message = "cancelled"
+            raise Cancelled(message)
+
+    with pytest.raises(Cancelled):
+        _ = _stream(_members(4), _keys(4), check_cancel=check_cancel)
+
+    assert len(calls) == 3
+
+
+def test_a_run_open_across_many_members_is_noted_once_per_part() -> None:
+    streamed = _stream(_members(30, rows=2), _keys(30))
+
+    assert len(streamed.notes) == 1
+    assert "(0,)" in streamed.notes[0] and "25 members" in streamed.notes[0]
+
+
+def test_a_run_open_across_few_members_is_not_noted() -> None:
+    streamed = _stream(_members(24, rows=2), _keys(24))
+
+    assert streamed.notes == []
+
+
+# --- The run walk through run_feature ---
+
+
+def _breaks_over_tracks() -> UntilBreakReader:
+    return UntilBreakReader(
+        UntilBreakReader.Inputs(("tracks",)), {"series": "recording"}
+    )
+
+
+def _breaks_over_upstream(run: Result) -> UntilBreakReader:
+    return UntilBreakReader(
+        UntilBreakReader.Inputs((run,)),
+        {"series": "recording", "column": "payload_a"},
+    )
+
+
+def _blanked(recording: DividedRecording, frames: Collection[int]) -> None:
+    for identity in range(recording.n_ids):
+        blank_signal(recording, identity, frames)
+
+
+def test_a_part_whose_context_reads_until_a_break_is_streamed_and_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording = divided_recording(tmp_path / "ds", monkeypatch)
+    loads = _Loads(monkeypatch)
+
+    result = run_feature(recording.ds, _breaks_over_tracks(), execution_id="stream")
+
+    assert result.failed_entries == ()
+    outputs = result_outputs(recording.ds, result)
+    assert sorted(outputs) == [_key(position) for position in range(4)]
+    for table in outputs.values():
+        assert len(table) == 20
+        assert set(table["run_first"]) == {0} and set(table["run_last"]) == {39}
+    assert sorted(loads.paths) == sorted(set(loads.paths))
+    assert loads.sequences() == set(SEQUENCES)
+    assert not entry_error_lines(recording.ds, "stream")
+
+
+def test_the_stream_stops_at_a_break_and_does_not_join_the_parts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording = divided_recording(tmp_path / "ds", monkeypatch, breaks_before=(2,))
+    loads = _Loads(monkeypatch)
+
+    result = run_feature(recording.ds, _breaks_over_tracks())
+
+    outputs = result_outputs(recording.ds, result)
+    assert sorted(outputs) == [_key(position) for position in range(4)]
+    for position in (0, 1):
+        assert set(outputs[_key(position)]["run_last"]) == {19}
+    for position in (2, 3):
+        assert set(outputs[_key(position)]["run_first"]) == {30}
+    assert sorted(loads.paths) == sorted(set(loads.paths))
+
+
+def test_a_run_that_starts_before_the_scope_is_decoded_whole_and_only_the_scope_is_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording = divided_recording(
+        tmp_path / "ds", monkeypatch, members=5, total_rows=50
+    )
+    _blanked(recording, [10])
+    loads = _Loads(monkeypatch)
+
+    result = run_feature(
+        recording.ds, _breaks_over_tracks(), scope=_only(recording, 3, 4)
+    )
+
+    outputs = result_outputs(recording.ds, result)
+    assert sorted(outputs) == [
+        make_entry_key(RECORDING_GROUP, "s03"),
+        make_entry_key(RECORDING_GROUP, "s04"),
+    ]
+    for table in outputs.values():
+        assert set(table["run_first"]) == {11}
+        assert set(table["run_last"]) == {49}
+    assert loads.sequences() == {"s01", "s02", "s03", "s04"}
+    assert sorted(loads.paths) == sorted(set(loads.paths))
+
+
+def _forget_cells(ds: Dataset, result: Result, positions: Collection[int]) -> None:
+    """Blank the context cell of the entries at *positions*, as a row written before it."""
+    path = feature_index_path(ds, result.feature)
+    index = pd.read_csv(path, dtype=str, keep_default_na=False)
+    named = {SEQUENCES[position] for position in positions}
+    index.loc[index["sequence"].isin(named), "consumed_neighbors"] = ""
+    index.to_csv(path, index=False)
+
+
+def test_an_entry_served_from_cache_is_read_as_context_and_keeps_its_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording = divided_recording(tmp_path / "ds", monkeypatch)
+    first = run_feature(
+        recording.ds, _breaks_over_tracks(), scope=_only(recording, 0, 1)
+    )
+    _forget_cells(recording.ds, first, [0, 1])
+    written = {
+        position: (result_run_root(recording.ds, first) / f"{_key(position)}.parquet")
+        .stat()
+        .st_mtime_ns
+        for position in (0, 1)
+    }
+    loads = _Loads(monkeypatch)
+
+    second = run_feature(recording.ds, _breaks_over_tracks())
+
+    assert second.run_id == first.run_id
+    assert loads.sequences() == set(SEQUENCES)
+    outputs = result_outputs(recording.ds, second)
+    assert sorted(outputs) == [_key(position) for position in range(4)]
+    for position in (0, 1):
+        path = result_run_root(recording.ds, second) / f"{_key(position)}.parquet"
+        assert path.stat().st_mtime_ns == written[position]
+    assert sorted(neighbor_cells(recording.ds, second)) == list(SEQUENCES)
+
+
+def test_a_run_that_touches_only_cached_entries_is_not_decoded_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording = divided_recording(tmp_path / "ds", monkeypatch, n_ids=2)
+    blank_signal(recording, 0, range(10, 40))
+    first = run_feature(
+        recording.ds, _breaks_over_tracks(), scope=_only(recording, 0, 1)
+    )
+    _forget_cells(recording.ds, first, [0, 1])
+    handed: list[pd.DataFrame] = []
+    real = UntilBreakReader.apply_window
+
+    def spy(
+        self: UntilBreakReader, df: pd.DataFrame, window: SeriesWindow
+    ) -> pd.DataFrame:
+        handed.append(df)
+        return real(self, df, window)
+
+    monkeypatch.setattr(UntilBreakReader, "apply_window", spy)
+
+    _ = run_feature(recording.ds, _breaks_over_tracks())
+
+    assert len(handed) == 1
+    assert set(handed[0]["id"]) == {1}
+    assert set(handed[0]["frame"]) == set(range(40))
+
+
+def test_a_member_whose_file_cannot_be_read_fails_the_parts_entries_and_the_next_part_is_computed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording = divided_recording(tmp_path / "ds", monkeypatch, breaks_before=(2,))
+    run = write_upstream(recording)
+    _ = upstream_file(recording, 1).write_bytes(b"not a parquet file")
+
+    result = run_feature(recording.ds, _breaks_over_upstream(run), execution_id="part")
+
+    assert result.failed_entries == (_key(0), _key(1))
+    assert sorted(result_outputs(recording.ds, result)) == [_key(2), _key(3)]
+    snapshot = read_run(run_log_dir(recording.ds.base_dir), "part")
+    assert snapshot is not None
+    assert snapshot["entries_failed"] == 2
+    assert snapshot["entries_written"] == 2
+    lines = entry_error_lines(recording.ds, "part")
+    assert len(lines) == 2
+    assert all(_key(1) in line for line in lines)
+
+
+def test_a_context_member_without_the_breaking_column_fails_its_part_and_the_next_is_computed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording = divided_recording(tmp_path / "ds", monkeypatch, breaks_before=(2,))
+    run = write_upstream(recording)
+    _rewritten(recording, 1, lambda table: table.drop(columns="payload_a"))
+
+    result = run_feature(
+        recording.ds,
+        _breaks_over_upstream(run),
+        scope=_only(recording, 0, 2, 3),
+        execution_id="nocolumn",
+    )
+
+    assert result.failed_entries == (_key(0),)
+    assert sorted(result_outputs(recording.ds, result)) == [_key(2), _key(3)]
+    (line,) = entry_error_lines(recording.ds, "nocolumn")
+    assert _key(0) in line and "payload_a" in line
+
+
+def test_a_part_is_streamed_and_released_before_the_next_part_is_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording = divided_recording(tmp_path / "ds", monkeypatch, breaks_before=(2,))
+    loads = _Loads(monkeypatch, recording.ds)
+
+    result = run_feature(recording.ds, _breaks_over_tracks(), execution_id="release")
+
+    assert result.failed_entries == ()
+    assert sorted(loads.paths) == sorted(set(loads.paths))
+    assert loads.outputs[loads.paths.index(_key(2))] == 2
+    assert loads.outputs[loads.paths.index(_key(0))] == 0
+
+
+def test_entries_written_before_a_member_fails_to_read_stay_written(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     recording = divided_recording(tmp_path / "ds", monkeypatch)
     run = write_upstream(recording)
-    _ = upstream_file(recording, 0).write_bytes(b"not a parquet file")
+    _rewritten(
+        recording,
+        1,
+        lambda table: table.assign(
+            payload_a=table["payload_a"].where(table["frame"] != 15)
+        ),
+    )
+    _ = upstream_file(recording, 3).write_bytes(b"not a parquet file")
+
+    result = run_feature(recording.ds, _breaks_over_upstream(run), execution_id="late")
+
+    assert result.failed_entries == (_key(1), _key(2), _key(3))
+    outputs = result_outputs(recording.ds, result)
+    assert sorted(outputs) == [_key(0)]
+    assert set(outputs[_key(0)]["run_last"]) == {14}
+    snapshot = read_run(run_log_dir(recording.ds.base_dir), "late")
+    assert snapshot is not None
+    assert snapshot["entries_written"] == 1
+
+
+@pytest.mark.parametrize("missing", [0, 1])
+def test_an_absent_member_the_stream_needs_fails_every_entry_of_the_part(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, missing: int
+) -> None:
+    recording = divided_recording(tmp_path / "ds", monkeypatch)
+    run = write_upstream(recording, not_held=(missing,))
 
     with pytest.raises(AllEntriesFailed):
-        _ = run_feature(
-            recording.ds, _until_break_over(run), execution_id="unreadable-first"
-        )
+        _ = run_feature(recording.ds, _breaks_over_upstream(run), execution_id="absent")
 
-    _refused_as_not_available(recording, "unreadable-first")
+    lines = entry_error_lines(recording.ds, "absent")
+    assert len(lines) == 3
+    assert all(_key(missing) in line and "holds no output" in line for line in lines)
 
 
-def test_an_until_break_part_whose_first_entry_lacks_an_input_is_still_refused(
+def test_a_part_whose_first_entry_holds_no_rows_is_streamed_from_the_next(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     recording = divided_recording(tmp_path / "ds", monkeypatch)
-    run = write_upstream(recording, not_held=(0,))
 
-    with pytest.raises(AllEntriesFailed):
-        _ = run_feature(
-            recording.ds, _until_break_over(run), execution_id="missing-first"
-        )
+    result = run_feature(
+        recording.ds,
+        _breaks_over_tracks(),
+        filter_start_frame=recording.first_frames[1],
+    )
 
-    lines = entry_error_lines(recording.ds, "missing-first")
-    assert len(lines) == 3
-    assert all("not available" in line for line in lines)
+    assert result.failed_entries == ()
+    outputs = result_outputs(recording.ds, result)
+    assert sorted(outputs) == [_key(1), _key(2), _key(3)]
+    assert set(outputs[_key(1)]["run_first"]) == {10}
+
+
+def test_the_stream_gives_equal_outputs_and_cells_in_serial_thread_and_process_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    outputs: list[dict[str, pd.DataFrame]] = []
+    cells: list[dict[str, str]] = []
+    for mode in _MODES:
+        recording = divided_recording(tmp_path / mode.name, monkeypatch)
+        _ = record_compositions(recording)
+        _blanked(recording, [25])
+        result = run_feature(recording.ds, _breaks_over_tracks(), **mode.run_kwargs())
+        outputs.append(result_outputs(recording.ds, result))
+        cells.append(neighbor_cells(recording.ds, result))
+
+    assert sorted(outputs[0]) == [_key(position) for position in range(4)]
+    for other in range(1, len(_MODES)):
+        assert outputs[other].keys() == outputs[0].keys()
+        for name, table in outputs[0].items():
+            pd.testing.assert_frame_equal(
+                outputs[other][name].reset_index(drop=True),
+                table.reset_index(drop=True),
+                check_exact=True,
+            )
+        assert cells[other] == cells[0]
+
+
+def test_the_cell_of_a_streamed_entry_names_the_members_its_runs_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording = divided_recording(tmp_path / "ds", monkeypatch)
+    made = record_compositions(recording)
+    _blanked(recording, [25])
+
+    result = run_feature(recording.ds, _breaks_over_tracks())
+
+    cells = neighbor_cells(recording.ds, result)
+    second = cells["s01"]
+    assert [m["entry"] for m in _members_of(second, "prev")] == [_key(0)]
+    assert _end_of(second, "prev")["reason"] == "end"
+    assert _end_of(second, "next")["reason"] == "stop"
+    stop = _end_of(second, "next")["member"]
+    assert stop == _member_cell(_key(2), made[recording.entry(2)])
+    assert [m["entry"] for m in _members_of(cells["s03"], "prev")] == []
+    assert _end_of(cells["s03"], "prev")["reason"] == "stop"
+    assert _end_of(cells["s03"], "next")["reason"] == "end"
+
+
+def test_the_rows_of_an_entry_left_without_a_state_are_printed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    recording = divided_recording(tmp_path / "ds", monkeypatch)
+    _blanked(recording, [25])
+
+    _ = run_feature(recording.ds, _breaks_over_tracks())
+
+    assert f"{_key(2)}: 2 rows have no state" in capsys.readouterr().err
 
 
 def test_overlap_frames_under_recording_raises_before_anything_is_resolved(

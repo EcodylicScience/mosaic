@@ -48,6 +48,7 @@ from mosaic.core.pipeline.entry_task import (
     probe_series_context,
     run_entry,
     run_entry_in_process,
+    stream_recording_part,
 )
 from mosaic.core.pipeline.loading import (
     ColumnProjection,
@@ -67,7 +68,11 @@ from mosaic.core.pipeline.manifest import (
 )
 from mosaic.core.pipeline.memory_watch import NonreclaimablePeak
 from mosaic.core.pipeline.series_cell import SeriesEnd, SeriesReach, SideReach
-from mosaic.core.pipeline.series_context import SeriesLoad, SeriesSideLoad
+from mosaic.core.pipeline.series_context import (
+    SeriesLoad,
+    SeriesSideLoad,
+    StreamPart,
+)
 from mosaic.core.pipeline.parquet_reader import FooterRecord, ParquetFooterMemo
 from mosaic.core.pipeline.types import NNResult, Result, SeriesContext
 from mosaic.core.pipeline.tracks_index import backfill_frame_extents
@@ -1548,7 +1553,7 @@ def test_an_entry_whose_feature_asks_for_no_context_is_applied_alone(
     assert report.reach is None
 
 
-def test_an_entry_whose_context_reads_until_a_break_is_refused_not_walked(
+def test_an_entry_task_does_not_walk_a_context_that_reads_until_a_break(
     run_root: Path, tmp_path: Path
 ) -> None:
     manifest = _group_manifest(_continuous_group(tmp_path / "ds"))
@@ -1557,10 +1562,38 @@ def test_an_entry_whose_context_reads_until_a_break_is_refused_not_walked(
         UntilBreakReader.Inputs(("tracks",)), {"series": "recording"}
     )
 
-    with pytest.raises(NotImplementedError, match="until a break is not available"):
+    with pytest.raises(ValueError, match="a width walk needs a context of a width"):
         _ = run_entry(reader, task, None)
 
     assert list(run_root.iterdir()) == []
+
+
+def test_a_feature_that_does_not_read_a_series_cannot_be_streamed(
+    tmp_path: Path,
+) -> None:
+    manifest = _group_manifest(_continuous_group(tmp_path / "ds"))
+    task = _overlapped_task(tmp_path / "out", manifest, _MIDDLE)
+    assert isinstance(task.source, EntryLoad)
+    part = StreamPart(
+        name="part",
+        members=(),
+        absent={},
+        compute=frozenset(),
+        before=SeriesEnd("end"),
+        after=SeriesEnd("end"),
+    )
+
+    with pytest.raises(TypeError, match="does not read its series across a recording"):
+        _ = stream_recording_part(
+            ParallelFeature(),
+            part,
+            SeriesContext(until_break=True),
+            task.source,
+            preloaded={},
+            arena_counts=lambda key: None,
+            check_cancel=lambda: None,
+            note=lambda sentence: None,
+        )
 
 
 def test_the_probe_reads_the_context_of_an_entry_that_has_rows(

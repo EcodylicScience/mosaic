@@ -357,6 +357,7 @@ from tests.helpers.divided_recordings import (
     UPSTREAM_FEATURE,
     UPSTREAM_RUN,
     DividedRecording,
+    blank_signal,
     divided_recording,
     record_compositions,
     upstream_file,
@@ -705,7 +706,7 @@ from tests.helpers.aggregates import (
     without_time,
     without_time_in_mixed,
 )
-from tests.helpers.series_features import UntilBreakReader, WidthReader
+from tests.helpers.series_features import UntilBreakReader, WidthReader, run_states
 from tests.helpers.pair_inputs import (
     EMPTY_SEQUENCE,
     NO_INDIVIDUAL_ROWS,
@@ -1199,6 +1200,7 @@ __all__ = [
     "UPSTREAM_FEATURE",
     "UPSTREAM_RUN",
     "DividedRecording",
+    "blank_signal",
     "divided_recording",
     "record_compositions",
     "upstream_file",
@@ -1206,6 +1208,7 @@ __all__ = [
     "write_upstream",
     "UntilBreakReader",
     "WidthReader",
+    "run_states",
     "HoldsBC",
     "HoldsUntilReleased",
     "LineChildren",

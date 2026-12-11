@@ -31,6 +31,7 @@ __all__ = [
     "id_arenas",
     "individual_pairs",
     "iter_individuals",
+    "iter_series",
     "refuse_repeated_rows",
     "same_arena_codes",
     "same_arena_mask",
@@ -82,6 +83,38 @@ def iter_individuals(
             individual,
             rows.sort_values(order_col, kind="stable").reset_index(drop=True),
         )
+
+
+def iter_series(
+    df: pd.DataFrame, order_col: str = _FRAME_COLUMN
+) -> Iterator[tuple[tuple[Scalar, ...], pd.DataFrame]]:
+    """Yield the rows of each series in *df*, ordered by *order_col*.
+
+    A model that reads rows in order, as an autoregressive one does, reads one
+    animal's rows at a time. A pair table holds two rows per frame, one per
+    perspective, so reading it as a single series would interleave the animals.
+
+    Args:
+        df: The rows to split. Left unchanged.
+        order_col: The column that orders each series' rows.
+
+    Yields:
+        ``(key, rows)`` per series, the rows sorted by *order_col* and indexed
+        from 0. The key holds the values of :func:`series_columns`, and is
+        empty for a table without identity. A table with an ``id`` splits as
+        :func:`iter_individuals` splits it, the ids in
+        the order they first appear. A pair table's series come sorted by
+        ``(id1, id2, perspective)``, whatever the order of its rows. A row
+        whose key is missing belongs to no series and is not yielded.
+    """
+    columns = series_columns(df)
+    if not columns or columns == [_ID_COLUMN]:
+        for individual, rows in iter_individuals(df, order_col):
+            yield (() if individual is None else (individual,)), rows
+        return
+    for _, rows in df.groupby(columns, sort=True):
+        rows = rows.sort_values(order_col, kind="stable").reset_index(drop=True)
+        yield tuple(rows[name].iloc[0] for name in columns), rows
 
 
 def refuse_repeated_rows(

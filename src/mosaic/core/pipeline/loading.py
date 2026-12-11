@@ -198,6 +198,16 @@ class JoinRefused(EntryRowsMissing):
     """
 
 
+EMPTY_INPUT_REFUSALS: Final = (
+    InputRowsMissing,
+    BroadcastRowsMissing,
+    PairRowsMissing,
+    IndividualRowsMissing,
+)
+"""The refusals of an input that has a file and no rows for an entry, which a
+series reads as no rows for a member that is not an entry to compute. The
+other :class:`EntryRowsMissing` subclasses refuse a declared merge."""
+
 UNMATCHED_SAMPLE: Final = 5
 """The key tuples that a refusal or an :class:`UnmatchedRows` names per side."""
 

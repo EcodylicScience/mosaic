@@ -21,6 +21,7 @@ import numpy as np
 import pandas as pd
 
 from mosaic.core.helpers import UNLABELED
+from mosaic.core.individuals import iter_series
 from mosaic.core.pipeline.index import DatasetRoots, feature_run_root
 from mosaic.core.pipeline.inventory.params import (
     RunKey,
@@ -41,7 +42,6 @@ from .helpers import (
     entries_of_templates,
     entry_identity,
     feature_columns,
-    iter_series,
     iter_series_positions,
     refuse_repeated_series_rows,
 )

@@ -39,7 +39,7 @@ from mosaic.core.pipeline.feature_levels import RelatesLevel
 from mosaic.core.pipeline.job import Cancelled, CancelToken
 from mosaic.core.pipeline.progress import ProgressCallback
 from mosaic.core.entry import Entry, parse_entry_key
-from mosaic.core.individuals import series_columns
+from mosaic.core.individuals import iter_series, series_columns
 from mosaic.core.pipeline.series_context import (
     check_frame_order,
     part_step,
@@ -80,7 +80,6 @@ from .helpers import (
     SeriesRuns,
     chosen_payload_columns,
     iter_runs,
-    iter_series,
     iter_series_positions,
     label_rows,
     label_series,

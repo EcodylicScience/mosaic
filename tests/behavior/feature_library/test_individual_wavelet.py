@@ -37,6 +37,7 @@ from mosaic.core.pipeline.series_context import SeriesPartRefused
 from mosaic.core.pipeline.types import Result, SeriesContext, SeriesWindow
 from tests.helpers import (
     add_tracks_table,
+    blank_signal,
     divided_recording,
     make_dataset,
     result_outputs,
@@ -807,12 +808,7 @@ def _cut_and_run(
         root, monkeypatch, members=members, total_rows=PART_FRAMES, n_ids=2
     )
     write_signal_tracks(recording)
-    index = pd.read_csv(recording.ds.get_root("tracks") / "index.csv", dtype=str)
-    for path in index["abs_path"]:
-        table = pd.read_parquet(path)
-        gap = (table["id"] == 0) & table["frame"].isin(list(GAP_FRAMES))
-        table.loc[gap, ["X", "Y"]] = np.nan
-        table.to_parquet(path)
+    blank_signal(recording, 0, GAP_FRAMES)
     feature = IndividualWavelet(
         IndividualWavelet.Inputs(("tracks",)),
         params={

@@ -61,6 +61,7 @@ from mosaic.core.pipeline.feature_levels import RelatesLevel
 from mosaic.core.pipeline.writers import write_parquet_atomic
 from mosaic.core.entry import Entry
 from mosaic.core.helpers import UNLABELED
+from mosaic.core.individuals import iter_series
 from mosaic.core.params import HASH_EXCLUDE, Declared
 from mosaic.core.spaces import TRACK_SPACES, TrackSpace
 from mosaic.core.pipeline.column_contract import (
@@ -126,7 +127,6 @@ from .helpers import (
     ensure_columns,
     entry_identity,
     feature_columns,
-    iter_series,
     iter_series_positions,
     refuse_repeated_series_rows,
     entries_of_templates,

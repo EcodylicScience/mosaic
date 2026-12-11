@@ -4,17 +4,21 @@
 ``series: "recording"`` and writes, for each row of its entry, what its window
 held: the first and last frame handed over, the window's own range and whether it
 stopped at the part's end. ``UntilBreakReader`` declares a context that reads
-until a break. Under ``series: "entry"`` both are computed by ``apply`` alone,
-which marks its rows. Each is built as ``cls(inputs, params)`` so that a process
-worker can build it.
+until a break and writes, for each row of each run it is handed, the run's first
+and last frame and its length. Under ``series: "entry"`` both are computed by
+``apply`` alone, which marks its rows. Each is built as ``cls(inputs, params)``
+so that a process worker can build it.
 """
 
 from __future__ import annotations
 
 from typing import Literal
 
+import numpy as np
 import pandas as pd
 
+from mosaic.core.individuals import iter_series
+from mosaic.core.pipeline.series_context import run_bounds
 from mosaic.core.pipeline.types import (
     Inputs,
     Result,
@@ -22,9 +26,40 @@ from mosaic.core.pipeline.types import (
     SeriesWindow,
     TrackInput,
 )
+from mosaic.core.timebase import frame_step
 from tests.helpers.pair_inputs import StubFeature
 
-__all__ = ["UntilBreakReader", "WidthReader"]
+__all__ = ["UntilBreakReader", "WidthReader", "run_states"]
+
+
+def run_states(rows: pd.DataFrame, column: str = "X") -> pd.DataFrame:
+    """Give each row of each run of *rows* the run's first and last frame and length.
+
+    A run is consecutive frames of one series on which *column* is finite, read
+    at the step of *rows*. A row in no run has no output row, and rows with no
+    run give an empty table of the same columns.
+    """
+    step = frame_step(rows["frame"].to_numpy(dtype=np.float64))
+    decoded: list[pd.DataFrame] = []
+    for _, series in iter_series(rows):
+        frames = series["frame"].to_numpy(dtype=np.float64)
+        finite = np.isfinite(series[column].to_numpy(dtype=np.float64))
+        starts, ends = run_bounds(frames, finite, step)
+        for start, end in zip(starts.tolist(), ends.tolist(), strict=True):
+            decoded.append(
+                series.iloc[start:end][["frame", "id", "group", "sequence"]].assign(
+                    run_first=int(frames[start]),
+                    run_last=int(frames[end - 1]),
+                    run_rows=end - start,
+                )
+            )
+    if not decoded:
+        return (
+            rows[["frame", "id", "group", "sequence"]]
+            .iloc[:0]
+            .assign(run_first=0, run_last=0, run_rows=0)
+        )
+    return pd.concat(decoded, ignore_index=True)
 
 
 class WidthReader(StubFeature):
@@ -74,11 +109,22 @@ class WidthReader(StubFeature):
 
 
 class UntilBreakReader(WidthReader):
-    """A stub that reads each series until it breaks."""
+    """A stub that reads each series until a non-finite ``column`` breaks it."""
 
     name = "test-until-break-reader"
+
+    class Params(WidthReader.Params):
+        column: str = "X"
+
+    @property
+    def _breaking(self) -> UntilBreakReader.Params:
+        assert isinstance(self.params, UntilBreakReader.Params)
+        return self.params
 
     def series_context(self, core: pd.DataFrame) -> SeriesContext | None:
         if self._own.series == "entry":
             return None
-        return SeriesContext(until_break=True, breaks_on=("X",))
+        return SeriesContext(until_break=True, breaks_on=(self._breaking.column,))
+
+    def apply_window(self, df: pd.DataFrame, window: SeriesWindow) -> pd.DataFrame:
+        return run_states(df, self._breaking.column)
