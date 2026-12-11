@@ -114,6 +114,21 @@ own environments.
   `pair-position` and `pair-egocentric` smooth and difference, so they stay undeclared
   until their reach is measured. A head of `sequence-classifier` declares its reach
   with `HeadSpec(reach=...)`, and none declared is unknown.
+- **A feature that reads each individual's series across a recording implements
+  `ReadsSeriesContext`** (`core/pipeline/types/feature.py`) and takes a `series` param,
+  `Literal["entry", "recording"]` defaulting to `"entry"`. `identity_dump` drops the
+  field at its default, and every existing run id stays. `series_context(core)` returns
+  `None` under `"entry"`. Under `"recording"` it returns a `SeriesContext` of a `width`
+  or of `until_break`, with `breaks_on` naming the columns whose non-finite value ends a
+  run. `apply_window` then receives the entry's rows with those beside it and a
+  `SeriesWindow`, and returns its rows, which may lie beyond the entry's frames. Core
+  trims them through the entry's selector. `run_feature` refuses `overlap_frames` beside
+  it, and validation reports that at `run.overlap_frames`.
+  `arhmm` and `individual-wavelet` implement it. They share the series key through
+  `series_columns` and `iter_series` in `mosaic.core.individuals`, and `arhmm` reads its
+  runs through `iter_runs` in `helpers.py`. The `arhmm` model bundle gains `excluded`,
+  the rows its runs left out, only on a `"recording"` fit
+  (`tests/core/pipeline/test_series_context.py`).
 - **Every `global` or `scope_dependent` feature declares `fits`**, a bool outside the
   protocol (`test_every_global_or_scope_dependent_feature_declares_fits`). `True` when
   the feature learns something from its inputs, whether its scope names its run

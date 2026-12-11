@@ -335,6 +335,14 @@ are in `graph/AGENTS.md`.
   past a break or an edge are not compared. Both read the recording now through
   `DriftReads.series_now` and `neighbors_now`
   (`tests/core/pipeline/test_series_context.py`, `test_overlap_load.py`).
+- `series_context.py` has the two walks over a recording part's members for a feature
+  of `series: "recording"`: `walk_width` around an entry for a width, `stream_part` for
+  a feature that reads until a break. `series_cell.py` and `series_layout.py` import
+  neither `loading.py` nor `index.py`, and `series_context.py` imports `loading.py`;
+  `index.py` does not import it (`tests/meta/test_series_cell_imports.py`). An absent
+  member of an upstream run's scope raises `SeriesMemberMissing`, and a part that
+  cannot be read as one series raises `SeriesPartRefused`. Both stay internal: the entry
+  fails with an `entry_error` that repeats the message.
 - A step whose inputs may both hold a summary key (`may_share_summary_key`,
   `graph/columns.py`: two inputs whose producers' declarations admit `bin_start`,
   `bin_end` or `arena`, and an undeclared producer admits any) records in

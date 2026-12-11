@@ -1038,6 +1038,41 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   5 Hz on each side. `edge: reflect` mirrors each series at its ends instead of
   padding with zeros and changes only rows within that reach of an end
   (https://ecodylicscience.github.io/mosaic/guides/analysis/classifier-sequence-networks/).
+- Set `series: "recording"` on `arhmm` or `individual-wavelet` when the data is a
+  divided recording (the sequences of a continuous group). A state or a coefficient then
+  does not depend on where the recording was cut. The default `"entry"` keeps every run
+  id and output, and a run of a divided entry under it prints a note that its result
+  depends on the cut. Under `"recording"` the wavelet reads each individual on the frame
+  axis of the recording part (the sequences between breaks). A frame the individual
+  lacks is missing, and a coefficient whose support covers one is NaN. An `arhmm` run is
+  a stretch of consecutive rows with finite inputs. A missing frame, a non-finite input
+  and a part's end each end it, the run does not fill a value in, and a run of `n_lags`
+  rows or fewer is left out of the fit and stays without a state. The fit and the apply
+  print the rows left out per reason, the model bundle records the fit's counts as
+  `excluded`, and each applied entry prints how many of its rows lack a state. A pose
+  table with per-keypoint NaNs or dropped frames forms many short runs.
+  `resample-tracks` puts dropped frames on a regular grid as rows of NaN and does not
+  fill a hole. Fill the holes before `arhmm`, for example with `max_gap` on
+  `pose-egocentric` or with `movement-filter-interpolate`, or keep `"entry"`. The step
+  reads the sequences that its windows and runs cover, those outside its scope included.
+  It refuses, naming the cause, sequences of one part sharing or restarting frame
+  numbers, sequences with different steps, a table without `frame`, and `overlap_frames`
+  (validation reports that at `run.overlap_frames`). It refuses too when an upstream run
+  without a readable `params.json` is missing a sequence of a divided recording the step
+  reads, since the step cannot tell an edge from an absent sequence. Run the upstream
+  step again so that it writes its `params.json`, or run the step under `"entry"`. When
+  the upstream run was asked for a sequence and has not written an output of it, the
+  entries that read it fail with an `entry_error` naming it and the run ends `partial`.
+  Compute that upstream sequence, or run the step under `"entry"`. A sequence outside
+  the upstream run's scope ends the part like a break. A cached entry recomputes when a
+  sequence it read changes, is added or has a break filled, and `mosaic status`,
+  `mosaic pipeline plan` and `Pipeline.run` report it stale. Suppose an entry stopped at
+  an upstream run's edge sequence X. Once X is asked of that run, the entry recomputes,
+  whether or not the run has X yet. Until the upstream computes X, the recompute fails
+  with an `entry_error` naming X, and the run reports `partial`. When that upstream
+  run's `params.json` cannot be read, status reports the entry stale. An
+  `overlap_frames` run drifts with its neighbors the same way
+  (https://ecodylicscience.github.io/mosaic/concepts/features/#reading-an-individuals-series-across-a-recording).
 - A label of `-1` means unlabeled: no annotation covers the row. Templates leave it
   out and scoring drops and counts it. Never read it as a class. A pair row takes the
   label of its own direction, so a CalMS21 label marks only the resident-focal row.
@@ -1061,6 +1096,9 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   - one file with absolute imports (`mosaic.behavior.feature_library.helpers`; a
     relative import fails), importing only what the environment has, without
     `register_feature`;
+  - `series_columns` and `iter_series` imported from `mosaic.core.individuals`, which
+    declares them (`mosaic.behavior.feature_library.helpers` no longer exports them):
+    `from mosaic.core.individuals import iter_series, series_columns`;
   - deterministic at import and in `apply`, with `version` bumped when the meaning of
     the output changes;
   - `parallelizable`, `scope_dependent`, `accepts_overlap`, `emits`, `consumed_roots`,

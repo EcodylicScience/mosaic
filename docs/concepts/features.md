@@ -281,5 +281,110 @@ A 6-hour recording is either one sequence covering six hours, or a continuous gr
 whose sequences are its half-hour divisions. It is not a group of independent
 half-hours, in which one frame number would name a different moment in each.
 
+## Reading an individual's series across a recording
+
+`individual-wavelet` and `arhmm` read each individual's rows one entry at a time by
+default, `series: "entry"`. In a divided recording the wavelet then pads at every cut
+and `arhmm` decodes each entry alone. A result near a cut depends on where the recording
+was cut, and the run prints a note saying so. `series: "recording"` reads each
+individual's series across the recording's sequences instead, and the result does not
+depend on the cut. Under `"entry"`, the default, every run id and output stays as it
+was. The value enters the run id of a `"recording"` run as a param. On an undivided
+recording the entry is the recording, and `"recording"` reads that one entry.
+
+### Recording parts
+
+A **recording part** is a stretch of a recording's sequences, in recording order, that
+follow one another without a break. A break between two sequences (a gap, a store
+boundary or a missing sequence; `mosaic describe` counts them as `n_breaks`) ends a
+part, and an undivided entry is one part. A series does not cross the end of a part: an
+`arhmm` run ends there, and the wavelet pads there as `edge` says.
+
+Two rows of one individual are consecutive when their `frame` values differ by the
+table's sample step. The step is 1 on video frames, on a resampled grid and on a product
+whose `frame` is a sample index, and `k` on a variant decimated by `k`.
+
+### The series of each feature
+
+- **`individual-wavelet`** reads each individual on the frame axis of the part, from its
+  first frame to its last. A frame at which the individual lacks a row is missing, the
+  frames before its first row and after its last included. A coefficient whose support
+  covers a missing frame is NaN. The part's first and last frames are padded as `edge`
+  says.
+- **`arhmm`** reads a **run**: a maximal stretch of one individual's consecutive rows
+  whose model inputs are all finite. A missing frame, a non-finite input and a part's
+  end each end a run, and the run does not fill a value in. `"entry"` reads a missing
+  value as the column mean. A run of `n_lags` rows or fewer, after `downsample_rate`, is
+  left out of the fit and stays without a state. Each run is decoded whole. The fit and
+  the apply print the rows left out per reason, the model bundle records the fit's
+  counts as `excluded`, and each applied entry prints how many of its rows lack a state.
+  A join from the input to the states on the series key and `frame` finds a left-out bin
+  as a row without a state.
+
+A pose table with per-keypoint NaNs or dropped frames forms many short runs under
+`arhmm`. `resample-tracks` puts dropped frames on a regular grid as rows of NaN and does
+not fill a hole. Fill the holes before `arhmm`, for example with `max_gap` on
+`pose-egocentric` or with `movement-filter-interpolate`, or keep `"entry"`.
+
+### Members read beyond the scope
+
+A run reads the sequences, called members, that its windows and runs cover, including
+members outside the scope it was asked for. The wavelet reads members out to the half
+support of its lowest frequency on each side of an entry. `arhmm` reads each run until
+it ends. A run over a subset of a season reads only those members. An individual tracked
+without a break across a whole part keeps its run in memory for the part, and the run
+prints a note when a run stays open across more than 24 members.
+
+### Edges of an upstream interval
+
+A step that reads another step's output reads the members the upstream run was asked
+for. A member outside the upstream run's scope ends the part, as a break does. An
+upstream step built over eight hours of a hive, with more hours in its tracks, therefore
+gives parts that end at the interval's ends. A run ends there, and the wavelet pads
+there.
+
+Suppose a cached entry stopped at an edge member X. Once X is asked of the upstream run,
+the entry recomputes, whether or not the upstream has X yet, as when the interval is
+extended under the same run id. Until the upstream computes X, the recompute fails with
+an `entry_error` naming X, and the run reports `partial`. When the upstream run's
+`params.json` cannot be read, `mosaic status` reports such an entry stale, because it
+cannot tell an edge from a member the upstream asks for, and a run refuses it as the
+list below says.
+
+### A member the upstream run lacks
+
+An entry fails when it needs a member that the upstream run was asked for and has not
+written an output of. Its `entry_error` names the member, the run ends `partial`, and
+`failed_entries` lists the entry. A later run computes the entry once the upstream has
+written the member. To repair it, compute the upstream member, or run the step under
+`"entry"`. Rows of an empty member are absent, and its frames are missing.
+
+### Refusals
+
+Each refusal names its cause:
+
+- members of one part that share or restart frame numbers, naming both members and their
+  frame ranges;
+- members of one part whose sample steps differ, naming each member and its step;
+- a table without `frame`;
+- `overlap_frames` on the step. The run raises it, and `mosaic pipeline validate`
+  reports it at `run.overlap_frames`. The members already supply the neighbors;
+- an upstream run without a readable `params.json` that is missing a member of a divided
+  recording the step reads, since the step cannot tell an edge from an absent member.
+  Run the upstream step again so that it writes its `params.json`, or run the step under
+  `"entry"`.
+
+### When an entry recomputes
+
+An entry records the members it read, with the cells of each. A cached entry recomputes
+when a member it read changes, when a member is added beside it, when a break between
+members is filled, and when an upstream run's scope widens past an edge it recorded.
+`mosaic status`, `mosaic pipeline plan` and `Pipeline.run` report it stale. An
+`overlap_frames` run drifts with its neighbors in the same way.
+
+An `arhmm` fit records each training entry's recording part. A change of the continuous
+group or of a break that moves a training entry to another part fits it again under its
+run id. The fit's runs stop at the edges of its training entries.
+
 See the [features reference](../reference/features.md) for every registered feature and
 its parameters.

@@ -173,10 +173,12 @@ Start from the per-sequence template above, with these differences:
 
 - **One file, with absolute imports.** Write
   `from mosaic.behavior.feature_library.helpers import meta_columns`. A relative
-  import such as `from .helpers import ...` fails. Leave `register_feature` out, as the
-  template does. The file is UTF-8 of at most 1 MiB. The class whose `name` is the
-  definition's name is the only one that counts, and other classes and helpers in the
-  file are allowed. Do not declare `__mosaic_definition__`.
+  import such as `from .helpers import ...` fails. Import `series_columns` and
+  `iter_series` from `mosaic.core.individuals`:
+  `from mosaic.core.individuals import iter_series, series_columns`. Leave
+  `register_feature` out, as the template does. The file is UTF-8 of at most 1 MiB. Only
+  the class whose `name` matches the definition's counts. Other classes and helpers in
+  the file are allowed. Do not declare `__mosaic_definition__`.
 - **Import only what the environment has.** A definition runs wherever a step runs:
   your machine, the MCP server's, a queue worker's. A module missing there fails the
   step.

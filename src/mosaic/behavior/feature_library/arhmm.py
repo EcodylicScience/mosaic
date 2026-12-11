@@ -199,8 +199,10 @@ _SERIES_DESCRIPTION = (
     "states do not depend on where the recording was cut into entries. It "
     "refuses a table without frame, a part whose frames restart across its "
     "entries or whose entries step differently, and overlap_frames. A pose table "
-    "with per-keypoint dropouts or dropped frames forms many short runs: "
-    "resample it first (resample-tracks) or keep entry."
+    "with per-keypoint dropouts or dropped frames forms many short runs. "
+    "resample-tracks puts dropped frames on a regular grid as rows of NaN and "
+    "does not fill a hole. Fill the holes first, for example with max_gap on "
+    "pose-egocentric or with movement-filter-interpolate, or keep entry."
 )
 
 _BACKEND_DESCRIPTION = (
@@ -324,12 +326,14 @@ class ArHmmFeature:
     input and a part's end each end a run, nothing is filled, and a run of
     ``n_lags`` rows or fewer after ``downsample_rate`` is left out of the fit and
     has no state. Each run is decoded whole, so the states do not depend on where
-    the recording was cut. The fit refuses a table without ``frame``, a part
-    whose frames restart across its entries, and entries of one part that step
-    differently. A pose table with per-keypoint dropouts or dropped frames forms
-    many short runs, so resample it first (``resample-tracks``) or keep
-    ``"entry"``. The model bundle then records the rows left out, as
-    ``excluded``.
+    the recording was cut. The fit refuses a table without ``frame``, frames
+    restarting across the entries of a part, entries of one part stepping
+    differently, and ``overlap_frames``. A pose table with per-keypoint dropouts
+    or dropped frames forms many short runs. ``resample-tracks`` puts dropped
+    frames on a regular grid as rows of NaN and does not fill a hole. Fill the
+    holes first, for example with ``max_gap`` on ``pose-egocentric`` or with
+    ``movement-filter-interpolate``, or keep ``"entry"``. The model bundle then
+    records the rows left out, as ``excluded``.
 
     Field documentation is on
     :class:`~mosaic.behavior.feature_library.arhmm.ArHmmFeature.Params`.

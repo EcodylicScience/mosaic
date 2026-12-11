@@ -107,6 +107,9 @@ the recipe produces today. `mosaic pipeline verify` can. It plans a finished rec
 dataset, and compares the new fit with the stored run: the entries' outputs, the files
 the fit saves and the score of each `evaluate-labels` step, which is scored on the
 predictions of the new fit. Nothing is written under the dataset.
+A step with `series: "recording"` is checked across its recording: the new fit reads the
+entries the stored one fitted on, and each stored entry is decoded again through the
+sequences the run read around it.
 
 Most features must match exactly. A feature that trains a network matches exactly on a
 CPU at one thread count, and is otherwise held to `--atol`, which is 1e-5 unless you say

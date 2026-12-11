@@ -8,6 +8,56 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: individual series across a recording
+
+No identifier moves for the series field. A run at its default, `series: "entry"`, keeps
+its run id, its outputs and every golden. The run ids that move for
+`method: motionmapper` are in the section below. One import path moves, as a breaking
+change.
+
+- Breaking: `series_columns` and `iter_series` moved from
+  `mosaic.behavior.feature_library.helpers` to `mosaic.core.individuals`, the one
+  definition of the series key that `core` and the features now share. A feature
+  definition (`def:`) or script imports them from `mosaic.core.individuals`, and
+  `helpers` no longer exports them. The change is one line:
+  `from mosaic.core.individuals import iter_series, series_columns`.
+- Added: `arhmm` and `individual-wavelet` take `series: "entry" | "recording"`,
+  `"entry"` by default. `"recording"` reads each individual's rows across the sequences
+  of a recording part, the stretch between breaks of a continuous group, and a result
+  then no longer depends on where the recording was cut. The field enters the run id
+  only when it is `"recording"`. A divided entry run under `"entry"` prints a note that
+  its result depends on the cut.
+- Added: under `"recording"` an `arhmm` run is a maximal stretch of consecutive rows
+  with finite model inputs. A missing frame, a non-finite input and a part's end each
+  end one, the run does not fill a value in, and a run of `n_lags` rows or fewer stays
+  without a state. The wavelet reads each individual on the frame axis of the part, and
+  a coefficient whose support covers a frame the individual lacks is NaN. A run reads
+  the sequences its windows and runs cover, those outside its scope included. An entry
+  whose needed sequence the upstream run was asked for and lacks fails with an
+  `entry_error`, and the run ends `partial`.
+- Added: a run under `"recording"` refuses five causes and names each: sequences sharing
+  or restarting frame numbers, sequences with different sample steps, a table without
+  `frame`, `overlap_frames`, and an upstream run with an unreadable `params.json` that
+  lacks a sequence of a divided recording the step reads. `mosaic pipeline validate`
+  reports `overlap_frames` on such a step at `run.overlap_frames`.
+- Added: the neighbors cell of a run under `"recording"` records the sequences each
+  entry read, their cells and what ended each side. A cached entry recomputes when one
+  changes, when a sequence is added, when a break is filled, or when an upstream run's
+  scope widens past an edge the entry recorded, whether or not the upstream has the
+  sequence yet. `mosaic status`, `mosaic pipeline plan` and `Pipeline.run` report it
+  stale. An `overlap_frames` run gains the same drift detection for its neighbors.
+- Added: `fit_scope.json` of a `"recording"` fit records each training entry's recording
+  `part`, and a fit whose entry moves to another part is fitted again. The key is absent
+  for every other run, and every existing `fit_scope.json` stays as it was. The `arhmm`
+  model bundle of a `"recording"` fit has `excluded`, the rows left out by reason. The
+  fit prints the same counts, and each applied entry prints how many of its rows lack a
+  state.
+- Added: `ReadsSeriesContext`, `SeriesContext` and `SeriesWindow` are exported from
+  `mosaic.core.pipeline.types`, for a feature that reads series across a recording, and
+  `InputStream.parts` names the recording part of each entry a fit reads.
+  `mosaic pipeline verify` refits a `"recording"` fit and decodes every stored entry
+  again through the walk the run used.
+
 ## Unreleased: a motionmapper wavelet that reads eight scales and no further
 
 Run ids move for `method: motionmapper` only. The ids of `individual-wavelet`

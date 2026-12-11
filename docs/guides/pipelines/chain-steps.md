@@ -172,6 +172,32 @@ the bounds as seconds. `filter_start_frame` and `filter_end_frame` filter on `fr
 instead, and one boundary takes one of the two. A window and `overlap_frames` are
 mutually exclusive.
 
+### Read an individual across a divided recording
+
+`arhmm` and `individual-wavelet` read each entry alone by default. Over a recording
+divided into sequences of a continuous group, the result near each cut then depends on
+where the recording was cut. Set `series` to read each individual across the whole
+recording instead:
+
+```json
+{"id": "wavelet", "type": "feature", "feature": "individual-wavelet",
+ "inputs": [{"step": "smooth"}],
+ "params": {"cols": ["speed"], "series": "recording"}}
+```
+
+Prefer `"recording"` for a divided recording, where a coefficient or a state comes out
+the same however the recording was cut, and a step over a subset of the sequences still
+reads the neighbors it needs. The default, `"entry"`, keeps every run id and output. The
+step refuses sequences that share or restart frame numbers or step differently, a table
+without `frame` and `overlap_frames`, and `mosaic pipeline validate` reports
+`overlap_frames` at `run.overlap_frames`. A pose table with per-keypoint NaNs or dropped
+frames forms many short `arhmm` runs. `resample-tracks` puts dropped frames on a regular
+grid as rows of NaN and does not fill a hole. Fill the holes before `arhmm`, for example
+with `max_gap` on `pose-egocentric` or with `movement-filter-interpolate`, or keep
+`"entry"`. The
+[concepts page](../../concepts/features.md#reading-an-individuals-series-across-a-recording)
+gives the parts, the edges of an upstream interval and the rest.
+
 ### Keep every row of input 0
 
 A step of several inputs drops the rows of input 0 that a later input does not cover.
