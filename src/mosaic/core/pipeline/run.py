@@ -73,6 +73,7 @@ from .identity_scheme import (
 from .index import (
     OWN_STATE_PART,
     DriftReads,
+    EntryCells,
     FeatureIndexRow,
     FitDrift,
     FitReference,
@@ -146,8 +147,14 @@ from .manifest import (
     verify_overlap_supported,
 )
 from .op_identity import parse_op_run_id
-from .series_context import reads_recording_series
-from .series_layout import SeriesLayout
+from . import series_cell
+from .series_context import (
+    SeriesLoad,
+    SeriesSideLoad,
+    reads_recording_series,
+    until_break_refusal,
+)
+from .series_layout import SeriesLayout, SeriesSide, series_sides
 from .fit_scope import (
     FIT_SCOPE_NAME,
     CannotFitAgain,
@@ -184,8 +191,14 @@ from .tracks_identity import converted_format
 from .tracks_index import tracklets_by_entry, tracks_compositions
 from .types.data_config import META_COLS
 from .ops import IdentityDeferred
-from .types.feature import BindsRunRoot, ReadsTags, ResumesFits, SetsTracklets
-from mosaic.core.entry import Entry
+from .types.feature import (
+    BindsRunRoot,
+    ReadsSeriesContext,
+    ReadsTags,
+    ResumesFits,
+    SetsTracklets,
+)
+from mosaic.core.entry import Entry, parse_entry_key
 from .types import (
     ArtifactSpec,
     ClosesResources,
@@ -212,6 +225,7 @@ from .entry_task import (
     NeighborLoad,
     Overlap,
     PairFilter,
+    probe_series_context,
     run_entry,
     run_entry_in_process,
 )
@@ -3184,6 +3198,16 @@ def _run_feature_impl(
         )
         if refusal:
             raise ValueError(refusal)
+    # A feature that reads its series across a recording reads the members the
+    # recording's rule names, which overlap would read a second time.
+    reads_series = reads_recording_series(feature)
+    if reads_series and overlap_frames > 0:
+        msg = (
+            f"{feature.name}: series 'recording' reads its neighbors through the "
+            f"recording's members and refuses overlap_frames={overlap_frames}. Run "
+            "it with overlap_frames=0, or with series 'entry'."
+        )
+        raise ValueError(msg)
     # Individual inputs widened onto the pair rows of input 0.
     widens_individuals = expands_individuals(feature)
     # Frame range and time window, which exclude overlap
@@ -3246,6 +3270,21 @@ def _run_feature_impl(
     manifest, resolved = input_manifest(
         ds, feature, selector, tracks_run_id=tracks_run_id, join=join
     )
+
+    # A feature that can read across a recording but reads each entry alone gives
+    # a divided recording a result that depends on its cuts.
+    if (
+        isinstance(feature, ReadsSeriesContext)
+        and not reads_series
+        and any(entry.continuous for entry in manifest.values())
+    ):
+        print(
+            f"[feature:{feature.name}] series 'entry': a divided recording was cut "
+            "into entries, and each is computed alone, so the result depends on "
+            "where the recording was cut. Set series to 'recording' to read each "
+            "individual's series across the recording.",
+            file=sys.stderr,
+        )
 
     # Built once: the property rebuilds the map on each access, and the run asks
     # for it once for each entry.
@@ -4435,6 +4474,36 @@ def _run_feature_impl(
             # apply's end is read back.
             outcome_set: dict[str, float] = {}
 
+            # The cells of each member that a series walk named, read from the indexes
+            # once per member and run.
+            member_cells: dict[str, EntryCells] = {}
+            series_reads = DriftReads(ds)
+
+            def _member_cells(
+                reach: series_cell.SeriesReach,
+            ) -> Mapping[str, EntryCells]:
+                """The cells each member of *reach* records, built once per member."""
+                named = {
+                    key
+                    for side in (reach.prev, reach.next)
+                    for key in (
+                        *side.members,
+                        *(() if side.end.member is None else (side.end.member,)),
+                    )
+                }
+                wanted = [
+                    parse_entry_key(key) for key in sorted(named - set(member_cells))
+                ]
+                if wanted and run_params_now is not None:
+                    built, _ = current_entry_cells(series_reads, run_params_now, wanted)
+                    member_cells.update(
+                        {
+                            make_entry_key(*entry): cells
+                            for entry, cells in built.items()
+                        }
+                    )
+                return member_cells
+
             def _record_result(
                 meta: FeatureMeta, outcome: EntryReport | EntryFailure
             ) -> None:
@@ -4507,8 +4576,12 @@ def _run_feature_impl(
                         consumed_input_composition=inputs_now_by_entry.get(
                             (meta.group, meta.sequence), ""
                         ),
-                        consumed_neighbors=neighbors_now_by_entry.get(
-                            (meta.group, meta.sequence), ""
+                        consumed_neighbors=(
+                            neighbors_now_by_entry.get((meta.group, meta.sequence), "")
+                            if outcome.reach is None
+                            else series_cell.encode(
+                                outcome.reach, _member_cells(outcome.reach)
+                            )
                         ),
                         consumed_model_state=model_state_now,
                         consumed_summary_join=summary_join_now(
@@ -4851,23 +4924,15 @@ def _run_feature_impl(
                             paths.append(path)
                 return footers.records(paths)
 
-            def _dispatch_load(index: int, entry_key: str) -> None:
-                """Dispatch the entry *entry_key*, whose task loads its input.
-
-                The task reads the entry's input and, under overlap, its neighboring
-                entries'. The footers that the run parsed go with the load, keyed by
-                the paths as the load spells them.
-                """
-                # Cooperative cancel checkpoints, before the wait for a worker and
-                # after the wait and the memory hold, which ``_admit_and_enter``
-                # checks, so that a cancel that arrives during either dispatches
-                # nothing more. Completed entries are already durable.
-                ctx.check_cancel()
-                active.wait_for_worker()
-                group, sequence, _ = _admit_and_enter(entry_key)
+            def _entry_load(
+                entry_key: str,
+                series: SeriesLoad[NeighborLoad] | None = None,
+            ) -> EntryLoad:
+                """The load of the entry *entry_key*, as the run hands it to a worker."""
+                group, sequence = resolve_sequence_identity(entry_key, entry_map)
                 entry = compute_manifest[entry_key]
                 overlap = _overlap_of(entry)
-                load = EntryLoad(
+                return EntryLoad(
                     entry_key=entry_key,
                     file_specs=tuple(entry.file_specs),
                     projection=entry.projection,
@@ -4880,7 +4945,102 @@ def _run_feature_impl(
                     footers=_footers_of(entry, overlap),
                     join=join,
                     missing_inputs=entry.missing_inputs,
+                    series=series,
                 )
+
+            def _member_load(member: Entry) -> NeighborLoad:
+                """The load of *member* of a recording, read around an entry."""
+                files = resolved.series_files[member]
+                return NeighborLoad(
+                    file_specs=files.file_specs,
+                    pair_filter=_pair_filter(*member),
+                    entry_key=make_entry_key(*member),
+                    missing_inputs=files.missing_inputs,
+                )
+
+            def _side_load(side: SeriesSide) -> SeriesSideLoad[NeighborLoad]:
+                return SeriesSideLoad(
+                    tuple(_member_load(member) for member in side.members), side.end
+                )
+
+            def _series_load(
+                layout: SeriesLayout, entry: Entry
+            ) -> SeriesLoad[NeighborLoad]:
+                """The members the width walk of *entry* reads on each side."""
+                before, after = series_sides(layout, entry)
+                return SeriesLoad(_side_load(before), _side_load(after))
+
+            # The walk each entry of a series run takes: the members its width walk
+            # reads, or, for an entry whose part reads until a break, the reason it
+            # fails.
+            series_loads: dict[str, SeriesLoad[NeighborLoad]] = {}
+            series_refusals: dict[str, str] = {}
+
+            def _choose_walks(layout: SeriesLayout) -> None:
+                """Choose the walk of each recording part that holds an entry to compute.
+
+                The part's entries in scope, in recording order, are loaded here until
+                one answers the feature's question for its context, so that an entry
+                of no rows or one that cannot be read leaves the choice to the next.
+                A part whose context reads until a break fails its entries, and any
+                other part's entries take the width walk, each asking for its own
+                context again.
+                """
+                by_entry = {
+                    resolve_sequence_identity(key, entry_map): key
+                    for key in compute_manifest
+                }
+                reads_until_break: set[str] = set()
+                settled: set[str] = set()
+                for recording in layout.recordings:
+                    for member in recording.members:
+                        key = by_entry.get(member.entry)
+                        part = layout.part_of(member.entry)
+                        if key is None or part in settled:
+                            continue
+                        probe = probe_series_context(feature, _entry_load(key))
+                        if not probe.answered:
+                            continue
+                        settled.add(part)
+                        if probe.context is not None and probe.context.until_break:
+                            reads_until_break.add(part)
+                for entry, key in by_entry.items():
+                    part = layout.part_of(entry)
+                    if part in reads_until_break:
+                        series_refusals[key] = until_break_refusal(
+                            feature.name, f"the part {part}"
+                        )
+                    else:
+                        series_loads[key] = _series_load(layout, entry)
+
+            def _dispatch_load(index: int, entry_key: str) -> None:
+                """Dispatch the entry *entry_key*, whose task loads its input.
+
+                The task reads the entry's input and, under overlap, its neighboring
+                entries'. The footers that the run parsed go with the load, keyed by
+                the paths as the load spells them. An entry of a part that the run
+                cannot read yet fails here, and the others read their members in the
+                task.
+                """
+                # Cooperative cancel checkpoints, before the wait for a worker and
+                # after the wait and the memory hold, which ``_admit_and_enter``
+                # checks, so that a cancel that arrives during either dispatches
+                # nothing more. Completed entries are already durable.
+                ctx.check_cancel()
+                refusal = series_refusals.get(entry_key)
+                if refusal is not None:
+                    group, sequence = resolve_sequence_identity(entry_key, entry_map)
+                    try:
+                        raise NotImplementedError(refusal)
+                    except NotImplementedError as refused:
+                        _entry_failed(group, sequence, refused)
+                    print_progress(
+                        storage_feature_name, index + 1, len(compute_manifest)
+                    )
+                    return
+                active.wait_for_worker()
+                group, sequence, _ = _admit_and_enter(entry_key)
+                load = _entry_load(entry_key, series_loads.get(entry_key))
                 _submit_entry(group, sequence, load)
                 print_progress(storage_feature_name, index + 1, len(compute_manifest))
 
@@ -4894,6 +5054,8 @@ def _run_feature_impl(
                 # its own input, a widening or pair-filtered one included, and under
                 # overlap its neighboring entries' inputs.
                 if not cross_join:
+                    if resolved.series_layout is not None:
+                        _choose_walks(resolved.series_layout)
                     for index, entry_key in enumerate(compute_manifest):
                         _dispatch_load(index, entry_key)
                 else:

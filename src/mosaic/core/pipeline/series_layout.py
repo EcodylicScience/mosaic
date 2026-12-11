@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Literal
 
 from mosaic.core.entry import Entry, make_entry_key
+from mosaic.core.pipeline.series_cell import SeriesEnd
 from mosaic.core.pipeline.types import LoadSpec
 from mosaic.core.recording import (
     OrderFacts,
@@ -39,9 +40,11 @@ __all__ = [
     "SeriesMemberFiles",
     "SeriesPart",
     "SeriesRecording",
+    "SeriesSide",
     "SeriesUpstreamUnrecorded",
     "recording_neighbors",
     "series_layout",
+    "series_sides",
 ]
 
 
@@ -298,6 +301,87 @@ def series_layout(
         )
         found.append(SeriesRecording(recording.key, members, _parts(members)))
     return SeriesLayout(tuple(found))
+
+
+@dataclass(frozen=True, slots=True)
+class SeriesSide:
+    """The members that lie on one side of an entry in its recording part.
+
+    Attributes:
+        members: The members a walk may read, outward from the entry, up to but
+            not including the one that ends the side. Never an ``edge`` member,
+            and never an ``absent`` one.
+        end: What ends the side when the walk exhausts *members*: ``end`` where
+            the recording has no member beyond, ``break`` naming the member past
+            a break, ``edge`` naming the member past an upstream run's asked
+            scope and the input that did not ask for it, or ``absent`` naming
+            the member an upstream run was asked for and does not hold and the
+            input that lacks it.
+    """
+
+    members: tuple[Entry, ...]
+    end: SeriesEnd
+
+
+def _ended_by(member: SeriesMember) -> SeriesEnd | None:
+    """Return what *member* ends a side as, ``None`` where a walk may read it."""
+    key = make_entry_key(*member.entry)
+    if member.edge_input is not None:
+        return SeriesEnd("edge", key, member.edge_input)
+    for position, case in enumerate(member.cases):
+        if case == "absent":
+            return SeriesEnd("absent", key, position)
+    return None
+
+
+def _side(members: Sequence[SeriesMember], continues: Sequence[bool]) -> SeriesSide:
+    """Walk *members* outward, where ``continues[k]`` says member ``k`` is reachable.
+
+    A member that no input reads, or that does not continue the one nearer the
+    entry, ends the side.
+    """
+    reachable: list[Entry] = []
+    for member, joined in zip(members, continues, strict=True):
+        key = make_entry_key(*member.entry)
+        if not joined:
+            return SeriesSide(tuple(reachable), SeriesEnd("break", key))
+        ended = _ended_by(member)
+        if ended is not None:
+            return SeriesSide(tuple(reachable), ended)
+        reachable.append(member.entry)
+    return SeriesSide(tuple(reachable), SeriesEnd("end"))
+
+
+def series_sides(layout: SeriesLayout, entry: Entry) -> tuple[SeriesSide, SeriesSide]:
+    """Return the members before and after *entry* that a series walk may read.
+
+    The sides follow the parts of :func:`series_layout`: a side runs outward
+    through the members of the entry's recording and ends at the first member that
+    continues no member nearer the entry, at one an input marks ``edge``, at one
+    an input marks ``absent`` (which fails an entry that needs it), or at the
+    recording's end. A break is checked before an edge, and an edge before an
+    absent member.
+
+    Args:
+        layout: The layout of the run's recordings.
+        entry: A member of the layout.
+
+    Returns:
+        The side before the entry, then the side after it.
+
+    Raises:
+        KeyError: If *entry* is no member of the layout.
+    """
+    members = layout.recording_of(entry).members
+    position = next(k for k, member in enumerate(members) if member.entry == entry)
+    before = members[:position][::-1]
+    after = members[position + 1 :]
+    # Going outward from the entry, a member before it is reached across the
+    # member nearer the entry, and that member's flag says whether it continues
+    # the one before it.
+    before_continues = [members[k + 1].adjacent for k in range(position - 1, -1, -1)]
+    after_continues = [member.adjacent for member in after]
+    return _side(before, before_continues), _side(after, after_continues)
 
 
 def recording_neighbors(

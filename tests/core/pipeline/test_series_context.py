@@ -10,54 +10,79 @@ feature's ``series`` field.
 from __future__ import annotations
 
 import dataclasses
+import json
+from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
-from typing import ClassVar, Literal
+from typing import ClassVar, Final, Literal, TypedDict
 
 import numpy as np
 import numpy.typing as npt
 import pandas as pd
 import pytest
+from pydantic import TypeAdapter
 
 from mosaic.core.dataset import Dataset
 from mosaic.core.entry import Entry
 from mosaic.core.helpers import make_entry_key
 from mosaic.core.params import Params
 from mosaic.core.pipeline.input_join import InputJoin
-from mosaic.core.pipeline import tracks_index
+from mosaic.core.pipeline.loading import ColumnProjection, UnmatchedRows
+from mosaic.core.pipeline import entry_task, tracks_index
 from mosaic.core.pipeline._utils import ResolvedScope
 from mosaic.core.pipeline.manifest import Manifest, build_manifest
-from mosaic.core.pipeline.run import fit_input_stream
+from mosaic.core.pipeline.run import AllEntriesFailed, fit_input_stream, run_feature
 from mosaic.core.pipeline.series_layout import (
     SeriesInput,
     SeriesLayout,
     SeriesUpstreamUnrecorded,
     recording_neighbors,
     series_layout,
+    series_sides,
 )
+from mosaic.core.pipeline.series_cell import SeriesEnd, SeriesReach, SideReach
 from mosaic.core.pipeline.series_context import (
+    SeriesLoad,
+    SeriesMemberMissing,
     SeriesPartRefused,
+    SeriesSideLoad,
     check_frame_order,
     part_step,
     reads_recording_series,
     require_frame,
     run_bounds,
+    walk_width,
 )
 from mosaic.core.pipeline.types import (
     InputStream,
     Inputs,
+    LoadSpec,
     ReadsSeriesContext,
+    Result,
     SeriesContext,
     SeriesWindow,
+    TrackInput,
 )
 from mosaic.core.recording import OrderFacts, recordings
 from mosaic.core.scope import Scope
+from mosaic.runlog import read_run, run_log_dir
 from tests.helpers import (
     RECORDING_GROUP,
     UPSTREAM_FEATURE,
+    UPSTREAM_RUN,
     DividedRecording,
     TracksFeature,
+    UntilBreakReader,
+    WidthReader,
     add_track_sequences,
+    assert_ran_in_mode,
     divided_recording,
+    entry_error_lines,
+    make_dataset,
+    neighbor_cells,
+    record_compositions,
+    result_outputs,
+    run_modes,
+    upstream_file,
     write_upstream,
 )
 
@@ -912,3 +937,862 @@ def test_a_manifest_entry_that_the_layout_does_not_hold_is_refused(
 
 def test_a_stream_made_without_parts_has_none() -> None:
     assert InputStream(lambda: iter(()), 0).parts == {}
+
+
+# --- The sides of an entry ---
+
+
+def test_the_sides_of_a_member_run_outward_to_the_recordings_ends(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording, layout = _layout_of(tmp_path, monkeypatch)
+
+    before, after = series_sides(layout, recording.entry(1))
+
+    assert before.members == (recording.entry(0),)
+    assert before.end == SeriesEnd("end")
+    assert after.members == (recording.entry(2), recording.entry(3))
+    assert after.end == SeriesEnd("end")
+
+
+def test_a_side_ends_at_a_break_naming_the_member_past_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording, layout = _layout_of(tmp_path, monkeypatch, breaks_before=(2,))
+
+    before, after = series_sides(layout, recording.entry(1))
+    before_two, _ = series_sides(layout, recording.entry(2))
+
+    assert after.members == ()
+    assert after.end == SeriesEnd("break", _key(2))
+    assert before_two.members == ()
+    assert before_two.end == SeriesEnd("break", _key(1))
+    assert before.members == (recording.entry(0),)
+
+
+def test_a_side_ends_at_an_edge_naming_the_member_and_the_input(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording, layout = _layout_of(tmp_path, monkeypatch, asked=[0, 1, 2])
+
+    _, after = series_sides(layout, recording.entry(2))
+
+    assert after.members == ()
+    assert after.end == SeriesEnd("edge", _key(3), 0)
+
+
+def test_a_side_ends_at_an_absent_member_naming_the_input(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording, layout = _layout_of(tmp_path, monkeypatch, not_held=(2,))
+
+    before, _ = series_sides(layout, recording.entry(3))
+    _, after_first = series_sides(layout, recording.entry(0))
+
+    assert before.members == () and before.end == SeriesEnd("absent", _key(2), 0)
+    assert after_first.members == (recording.entry(1),)
+    assert after_first.end == SeriesEnd("absent", _key(2), 0)
+
+
+def test_an_undivided_entry_has_no_members_on_either_side(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording = divided_recording(tmp_path / "ds", monkeypatch)
+    add_track_sequences(recording.ds, ("", "solo"), n_rows=5)
+    _, resolved = build_manifest(recording.ds, Inputs(("tracks",)), series=True)
+    assert resolved.series_layout is not None
+
+    before, after = series_sides(resolved.series_layout, ("", "solo"))
+
+    assert before.members == after.members == ()
+    assert before.end == after.end == SeriesEnd("end")
+
+
+# --- walk_width on members given as tables ---
+
+
+@dataclasses.dataclass(frozen=True)
+class _Member:
+    entry_key: str
+
+
+def _table(first: int, last: int, *, step: int = 1) -> pd.DataFrame:
+    frames = np.arange(first, last + 1, step)
+    return pd.DataFrame({"frame": frames, "id": np.zeros(len(frames), dtype=np.int64)})
+
+
+type Side = tuple[tuple[str, ...], SeriesEnd]
+
+
+def _walk(
+    members: dict[str, pd.DataFrame | None],
+    before: Side,
+    after: Side,
+    core: pd.DataFrame,
+    *,
+    width: int = 3,
+) -> tuple[pd.DataFrame, SeriesWindow, SeriesReach, list[str]]:
+    series = SeriesLoad(
+        SeriesSideLoad(tuple(_Member(key) for key in before[0]), before[1]),
+        SeriesSideLoad(tuple(_Member(key) for key in after[0]), after[1]),
+    )
+    read: list[str] = []
+
+    def load(member: _Member) -> pd.DataFrame | None:
+        read.append(member.entry_key)
+        return members[member.entry_key]
+
+    rows, window, reach = walk_width(
+        series, "g__core", core, SeriesContext(width=width, rate=30.0), load
+    )
+    return rows, window, reach, read
+
+
+def test_a_side_stops_at_the_member_whose_rows_reach_the_width() -> None:
+    rows, window, reach, read = _walk(
+        {"g__a": _table(0, 9), "g__b": _table(0, 0), "g__c": _table(30, 39)},
+        (("g__a", "g__b"), SeriesEnd("end")),
+        (("g__c",), SeriesEnd("end")),
+        _table(10, 19),
+        width=4,
+    )
+
+    assert read == ["g__a", "g__c"]
+    assert rows["frame"].tolist() == list(range(6, 20))
+    assert (window.entry_first, window.entry_last) == (10, 19)
+    assert (window.window_first, window.window_last) == (6, 23)
+    assert not window.first_at_part_end and not window.last_at_part_end
+    assert reach == SeriesReach(
+        SideReach((), SeriesEnd("stop", "g__a")),
+        SideReach((), SeriesEnd("stop", "g__c")),
+    )
+
+
+def test_a_side_that_runs_out_of_members_holds_the_rows_it_read() -> None:
+    rows, window, reach, _ = _walk(
+        {"g__a": _table(8, 9)},
+        (("g__a",), SeriesEnd("end")),
+        ((), SeriesEnd("break", "g__next")),
+        _table(10, 19),
+    )
+
+    assert rows["frame"].tolist() == list(range(8, 20))
+    assert window.first_at_part_end and window.last_at_part_end
+    assert (window.window_first, window.window_last) == (8, 19)
+    assert reach == SeriesReach(
+        SideReach(("g__a",), SeriesEnd("end")),
+        SideReach((), SeriesEnd("break", "g__next")),
+    )
+
+
+def test_a_member_of_no_rows_is_listed_and_passed() -> None:
+    rows, window, reach, read = _walk(
+        {"g__a": None, "g__b": _table(0, 9)},
+        (("g__a", "g__b"), SeriesEnd("end")),
+        ((), SeriesEnd("end")),
+        _table(10, 19),
+    )
+
+    assert read == ["g__a", "g__b"]
+    assert rows["frame"].tolist() == list(range(7, 20))
+    assert reach.prev == SideReach(("g__a",), SeriesEnd("stop", "g__b"))
+    assert not window.first_at_part_end
+
+
+def test_an_edge_ends_a_side_at_the_parts_end() -> None:
+    _, window, reach, _ = _walk(
+        {},
+        ((), SeriesEnd("edge", "g__past", 1)),
+        ((), SeriesEnd("end")),
+        _table(10, 19),
+    )
+
+    assert window.first_at_part_end
+    assert reach.prev == SideReach((), SeriesEnd("edge", "g__past", 1))
+
+
+def test_an_absent_member_the_walk_must_cross_is_refused_naming_it_and_the_input() -> (
+    None
+):
+    with pytest.raises(SeriesMemberMissing, match=r"g__core.*g__gone.*input 1"):
+        _ = _walk(
+            {},
+            ((), SeriesEnd("absent", "g__gone", 1)),
+            ((), SeriesEnd("end")),
+            _table(10, 19),
+        )
+
+
+def test_an_absent_member_beyond_the_rows_that_reach_the_width_is_not_met() -> None:
+    _, _, reach, _ = _walk(
+        {"g__a": _table(0, 9)},
+        (("g__a",), SeriesEnd("absent", "g__gone", 0)),
+        ((), SeriesEnd("end")),
+        _table(10, 19),
+    )
+
+    assert reach.prev == SideReach((), SeriesEnd("stop", "g__a"))
+
+
+def test_a_member_whose_frames_do_not_follow_the_one_before_is_refused() -> None:
+    with pytest.raises(SeriesPartRefused, match=r"increase.*g__core.*g__a"):
+        _ = _walk(
+            {"g__a": _table(10, 19)},
+            (("g__a",), SeriesEnd("end")),
+            ((), SeriesEnd("end")),
+            _table(10, 19),
+        )
+
+
+def test_members_of_differing_steps_are_refused() -> None:
+    with pytest.raises(SeriesPartRefused, match="sample step"):
+        _ = _walk(
+            {"g__a": _table(0, 8, step=2)},
+            (("g__a",), SeriesEnd("end")),
+            ((), SeriesEnd("end")),
+            _table(10, 19),
+        )
+
+
+def _no_members() -> SeriesLoad[_Member]:
+    return SeriesLoad(
+        SeriesSideLoad((), SeriesEnd("end")), SeriesSideLoad((), SeriesEnd("end"))
+    )
+
+
+def _no_read(member: _Member) -> pd.DataFrame | None:
+    raise AssertionError(member)
+
+
+def test_a_context_without_a_width_is_refused() -> None:
+    with pytest.raises(ValueError, match="width"):
+        _ = walk_width(
+            _no_members(),
+            "g__core",
+            _table(10, 19),
+            SeriesContext(until_break=True),
+            _no_read,
+        )
+
+
+def test_an_entry_without_a_finite_frame_is_refused() -> None:
+    core = pd.DataFrame({"frame": [np.nan], "id": [0]})
+
+    with pytest.raises(ValueError, match="no finite frame"):
+        _ = walk_width(_no_members(), "g__core", core, SeriesContext(width=3), _no_read)
+
+
+def test_an_entry_without_a_frame_column_is_refused_by_name() -> None:
+    with pytest.raises(SeriesPartRefused, match="g__core.*frame"):
+        _ = walk_width(
+            _no_members(),
+            "g__core",
+            pd.DataFrame({"time": [0.0]}),
+            SeriesContext(width=3),
+            _no_read,
+        )
+
+
+# --- The width walk through run_feature ---
+
+
+SEQUENCES: Final = ("s00", "s01", "s02", "s03")
+"""The members of the recording that the walk tests read, ten frames each."""
+
+type Source = Inputs[Result | TrackInput]
+
+
+def _key(position: int) -> str:
+    return make_entry_key(RECORDING_GROUP, SEQUENCES[position])
+
+
+def _reader(inputs: Source | None = None, **params: object) -> WidthReader:
+    """A ``series: "recording"`` reader over the tracks, or over *inputs*."""
+    items: Source = Inputs(("tracks",)) if inputs is None else inputs
+    return WidthReader(
+        WidthReader.Inputs(items.root), {"series": "recording", **params}
+    )
+
+
+def _over_upstream(
+    recording: DividedRecording,
+    *,
+    asked: list[int] | None = None,
+    not_held: tuple[int, ...] = (),
+    width: int = 3,
+) -> WidthReader:
+    run = write_upstream(recording, asked=asked, not_held=not_held)
+    return _reader(Inputs((run,)), width=width)
+
+
+class _Loads:
+    """The files that ``load_entry_data`` read, in order, while a run computed."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.paths: list[str] = []
+        real = entry_task.load_entry_data
+
+        def counted(
+            file_specs: list[tuple[Path, LoadSpec]],
+            filters: Iterable[Callable[[pd.DataFrame], pd.DataFrame]] = (),
+            *,
+            cross_join: bool = False,
+            expands_individuals: bool = False,
+            projection: ColumnProjection | None = None,
+            join: InputJoin | None = None,
+            unmatched: list[UnmatchedRows] | None = None,
+            missing_inputs: Sequence[int] = (),
+        ) -> pd.DataFrame | None:
+            self.paths.append(file_specs[0][0].stem)
+            return real(
+                file_specs,
+                filters,
+                cross_join=cross_join,
+                expands_individuals=expands_individuals,
+                projection=projection,
+                join=join,
+                unmatched=unmatched,
+                missing_inputs=missing_inputs,
+            )
+
+        monkeypatch.setattr(entry_task, "load_entry_data", counted)
+
+    def sequences(self) -> set[str]:
+        return {path.split("__")[-1] for path in self.paths}
+
+
+def _written(ds: Dataset, result: Result, position: int) -> pd.DataFrame:
+    return result_outputs(ds, result)[_key(position)]
+
+
+def _only(recording: DividedRecording, *positions: int) -> Scope:
+    return Scope(entries=[recording.entry(position) for position in positions])
+
+
+def test_the_width_walk_reads_the_members_within_the_width_and_those_outside_the_scope(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording = divided_recording(tmp_path / "ds", monkeypatch)
+    loads = _Loads(monkeypatch)
+
+    result = run_feature(recording.ds, _reader(width=3), scope=_only(recording, 2))
+
+    assert loads.sequences() == {"s01", "s02", "s03"}
+    assert sorted(result_outputs(recording.ds, result)) == [_key(2)]
+    own = _written(recording.ds, result, 2)
+    assert set(own["frame"]) == set(range(20, 30))
+    assert set(own["seen_first"]) == {17}
+    assert set(own["seen_last"]) == {32}
+    assert set(own["window_first"]) == {17}
+    assert set(own["window_last"]) == {32}
+    assert not own["first_at_end"].any() and not own["last_at_end"].any()
+    assert set(own["rows"]) == {(32 - 17 + 1) * 2}
+
+
+def test_a_side_that_runs_out_of_members_stops_at_the_part_end_with_the_rows_it_holds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording = divided_recording(tmp_path / "ds", monkeypatch)
+
+    result = run_feature(recording.ds, _reader(width=12), scope=_only(recording, 2))
+
+    own = _written(recording.ds, result, 2)
+    assert set(own["seen_first"]) == {8}
+    assert set(own["window_first"]) == {8}
+    assert not own["first_at_end"].any()
+    assert set(own["seen_last"]) == {39}
+    assert set(own["window_last"]) == {39}
+    assert own["last_at_end"].all()
+
+
+def test_a_side_stops_when_loaded_rows_reach_the_width_in_frames_not_in_rows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two individuals put twenty rows in a member, more than the twelve frames asked."""
+    recording = divided_recording(tmp_path / "ds", monkeypatch)
+    loads = _Loads(monkeypatch)
+
+    _ = run_feature(recording.ds, _reader(width=12), scope=_only(recording, 3))
+
+    assert loads.sequences() == {"s01", "s02", "s03"}
+
+
+def test_the_walk_stops_at_a_break_and_does_not_read_the_member_past_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording = divided_recording(tmp_path / "ds", monkeypatch, breaks_before=(2,))
+    loads = _Loads(monkeypatch)
+
+    result = run_feature(recording.ds, _reader(width=12), scope=_only(recording, 1))
+
+    assert loads.sequences() == {"s00", "s01"}
+    own = _written(recording.ds, result, 1)
+    assert set(own["window_last"]) == {19}
+    assert own["last_at_end"].all()
+    assert set(own["window_first"]) == {0}
+    assert own["first_at_end"].all()
+
+
+def test_the_walk_stops_at_the_end_of_a_part(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording = divided_recording(tmp_path / "ds", monkeypatch)
+
+    result = run_feature(recording.ds, _reader(width=5), scope=_only(recording, 3))
+
+    own = _written(recording.ds, result, 3)
+    assert set(own["window_last"]) == {39}
+    assert own["last_at_end"].all()
+    assert set(own["window_first"]) == {25}
+    assert not own["first_at_end"].any()
+
+
+def _emptied(
+    recording: DividedRecording,
+    position: int,
+    *,
+    feature: str = UPSTREAM_FEATURE,
+    run_id: str = UPSTREAM_RUN,
+) -> None:
+    """Replace the upstream file of a member with one of its columns and no rows."""
+    path = upstream_file(recording, position, feature=feature, run_id=run_id)
+    pd.read_parquet(path).iloc[0:0].to_parquet(path)
+
+
+def test_an_empty_members_frames_are_missing_and_the_walk_passes_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording = divided_recording(tmp_path / "ds", monkeypatch)
+    reader = _over_upstream(recording)
+    _emptied(recording, 1)
+
+    result = run_feature(recording.ds, reader, scope=_only(recording, 2))
+
+    own = _written(recording.ds, result, 2)
+    assert set(own["frame"]) == set(range(20, 30))
+    assert set(own["seen_first"]) == {20}
+    assert set(own["window_first"]) == {17}
+
+
+def _two_inputs(recording: DividedRecording, *, width: int) -> WidthReader:
+    early = write_upstream(recording, feature="early", run_id="v1-early")
+    late = write_upstream(recording, feature="late", run_id="v1-late")
+    return _reader(Inputs((early, late)), width=width)
+
+
+def test_a_member_of_which_one_input_holds_no_rows_is_a_gap_where_an_entry_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The case that raises ``InputRowsMissing`` for an entry is no rows for a member."""
+    recording = divided_recording(tmp_path / "ds", monkeypatch)
+    reader = _two_inputs(recording, width=12)
+    _emptied(recording, 1, feature="late", run_id="v1-late")
+
+    with pytest.raises(AllEntriesFailed):
+        _ = run_feature(
+            recording.ds, reader, scope=_only(recording, 1), execution_id="ownrows"
+        )
+    (line,) = entry_error_lines(recording.ds, "ownrows")
+    assert "InputRowsMissing" in line
+
+    result = run_feature(recording.ds, reader, scope=_only(recording, 2))
+
+    own = _written(recording.ds, result, 2)
+    assert set(own["frame"]) == set(range(20, 30))
+    assert set(own["seen_first"]) == {8}
+
+
+def test_a_member_whose_rows_break_a_declared_join_fails_the_entry_that_needs_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording = divided_recording(tmp_path / "ds", monkeypatch)
+    reader = _two_inputs(recording, width=3)
+    path = upstream_file(recording, 1, feature="late", run_id="v1-late")
+    table = pd.read_parquet(path)
+    pd.concat([table, table]).to_parquet(path)
+
+    result = run_feature(
+        recording.ds,
+        reader,
+        scope=_only(recording, 2, 3),
+        join=InputJoin(),
+        execution_id="refused",
+    )
+
+    assert result.failed_entries == (_key(2),)
+    assert sorted(result_outputs(recording.ds, result)) == [_key(3)]
+    (line,) = entry_error_lines(recording.ds, "refused")
+    assert "JoinRefused" in line
+
+
+def test_a_member_without_a_later_input_under_a_declared_join_fails_the_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The tracks of ``s01`` are not indexed, so its later input holds no file."""
+    recording = divided_recording(tmp_path / "ds", monkeypatch)
+    run = write_upstream(recording)
+    index_path = recording.ds.get_root("tracks") / "index.csv"
+    index = pd.read_csv(index_path, dtype=str, keep_default_na=False)
+    index[index["sequence"] != "s01"].to_csv(index_path, index=False)
+    reader = _reader(Inputs((run, "tracks")), width=3)
+
+    result = run_feature(
+        recording.ds,
+        reader,
+        scope=_only(recording, 2, 3),
+        join=InputJoin(),
+        execution_id="nofile",
+    )
+
+    assert result.failed_entries == (_key(2),)
+    assert sorted(result_outputs(recording.ds, result)) == [_key(3)]
+    (line,) = entry_error_lines(recording.ds, "nofile")
+    assert "JoinedInputMissing" in line
+
+
+def test_a_members_unreadable_file_fails_that_one_entry_and_the_run_continues(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording = divided_recording(tmp_path / "ds", monkeypatch)
+    reader = _over_upstream(recording)
+    _ = upstream_file(recording, 1).write_bytes(b"not a parquet file")
+
+    result = run_feature(
+        recording.ds, reader, scope=_only(recording, 2, 3), execution_id="unreadable"
+    )
+
+    assert result.failed_entries == (_key(2),)
+    assert sorted(result_outputs(recording.ds, result)) == [_key(3)]
+    snapshot = read_run(run_log_dir(recording.ds.base_dir), "unreadable")
+    assert snapshot is not None
+    assert snapshot["entries_failed"] == 1
+    assert snapshot["entries_written"] == 1
+    (line,) = entry_error_lines(recording.ds, "unreadable")
+    assert _key(2) in line
+
+
+def _rewritten(
+    recording: DividedRecording,
+    position: int,
+    change: Callable[[pd.DataFrame], pd.DataFrame],
+) -> None:
+    path = upstream_file(recording, position)
+    change(pd.read_parquet(path)).to_parquet(path)
+
+
+def test_members_whose_frames_restart_fail_the_entry_naming_both_and_the_run_continues(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording = divided_recording(tmp_path / "ds", monkeypatch)
+    reader = _over_upstream(recording)
+    _rewritten(recording, 1, lambda table: table.assign(frame=table["frame"] - 10))
+
+    result = run_feature(
+        recording.ds, reader, scope=_only(recording, 1, 2), execution_id="restart"
+    )
+
+    assert result.failed_entries == (_key(1),)
+    assert sorted(result_outputs(recording.ds, result)) == [_key(2)]
+    (line,) = entry_error_lines(recording.ds, "restart")
+    assert _key(0) in line and _key(1) in line and "increase" in line
+
+
+def test_members_of_differing_steps_fail_the_entry_naming_them_and_the_run_continues(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording = divided_recording(tmp_path / "ds", monkeypatch)
+    reader = _over_upstream(recording)
+    _rewritten(
+        recording, 2, lambda table: table.assign(frame=(table["frame"] - 20) * 2 + 20)
+    )
+
+    result = run_feature(
+        recording.ds, reader, scope=_only(recording, 0, 1), execution_id="steps"
+    )
+
+    assert result.failed_entries == (_key(1),)
+    assert sorted(result_outputs(recording.ds, result)) == [_key(0)]
+    (line,) = entry_error_lines(recording.ds, "steps")
+    assert "step" in line and _key(1) in line and _key(2) in line
+
+
+def test_an_absent_upstream_member_fails_the_entries_that_need_it_and_the_run_is_partial(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording = divided_recording(tmp_path / "ds", monkeypatch)
+    reader = _over_upstream(recording, not_held=(1,))
+
+    result = run_feature(recording.ds, reader, execution_id="missing")
+
+    assert result.failed_entries == (_key(0), _key(2))
+    assert sorted(result_outputs(recording.ds, result)) == [_key(3)]
+    snapshot = read_run(run_log_dir(recording.ds.base_dir), "missing")
+    assert snapshot is not None
+    assert snapshot["entries_failed"] == 2
+    lines = entry_error_lines(recording.ds, "missing")
+    assert len(lines) == 2
+    assert all(_key(1) in line for line in lines)
+
+
+def test_an_until_break_context_fails_the_parts_entries_as_not_available(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording = divided_recording(tmp_path / "ds", monkeypatch)
+    reader = UntilBreakReader(
+        UntilBreakReader.Inputs(("tracks",)), {"series": "recording"}
+    )
+
+    with pytest.raises(AllEntriesFailed):
+        _ = run_feature(recording.ds, reader, execution_id="stream")
+
+    lines = entry_error_lines(recording.ds, "stream")
+    assert len(lines) == 4
+    assert all("not available" in line for line in lines)
+
+
+def _until_break_over(run: Result) -> UntilBreakReader:
+    return UntilBreakReader(UntilBreakReader.Inputs((run,)), {"series": "recording"})
+
+
+def _refused_as_not_available(recording: DividedRecording, name: str) -> None:
+    lines = entry_error_lines(recording.ds, name)
+    assert len(lines) == 4
+    assert all("not available" in line for line in lines)
+
+
+def test_an_until_break_part_whose_first_entry_holds_no_rows_is_still_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording = divided_recording(tmp_path / "ds", monkeypatch)
+    reader = UntilBreakReader(
+        UntilBreakReader.Inputs(("tracks",)), {"series": "recording"}
+    )
+
+    with pytest.raises(AllEntriesFailed):
+        _ = run_feature(
+            recording.ds,
+            reader,
+            execution_id="empty-first",
+            filter_start_frame=recording.first_frames[1],
+        )
+
+    _refused_as_not_available(recording, "empty-first")
+
+
+def test_an_until_break_part_whose_first_entry_cannot_be_read_is_still_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording = divided_recording(tmp_path / "ds", monkeypatch)
+    run = write_upstream(recording)
+    _ = upstream_file(recording, 0).write_bytes(b"not a parquet file")
+
+    with pytest.raises(AllEntriesFailed):
+        _ = run_feature(
+            recording.ds, _until_break_over(run), execution_id="unreadable-first"
+        )
+
+    _refused_as_not_available(recording, "unreadable-first")
+
+
+def test_an_until_break_part_whose_first_entry_lacks_an_input_is_still_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording = divided_recording(tmp_path / "ds", monkeypatch)
+    run = write_upstream(recording, not_held=(0,))
+
+    with pytest.raises(AllEntriesFailed):
+        _ = run_feature(
+            recording.ds, _until_break_over(run), execution_id="missing-first"
+        )
+
+    lines = entry_error_lines(recording.ds, "missing-first")
+    assert len(lines) == 3
+    assert all("not available" in line for line in lines)
+
+
+def test_overlap_frames_under_recording_raises_before_anything_is_resolved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording = divided_recording(tmp_path / "ds", monkeypatch)
+
+    with pytest.raises(ValueError, match=r"series.*recording.*overlap_frames"):
+        _ = run_feature(recording.ds, _reader(), overlap_frames=2)
+
+    features = recording.ds.get_root("features")
+    assert not (features / "test-width-reader__from__tracks").exists()
+
+
+def _entry_reader() -> WidthReader:
+    return WidthReader(WidthReader.Inputs(("tracks",)), {"series": "entry"})
+
+
+def test_overlap_frames_stays_available_under_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording = divided_recording(tmp_path / "ds", monkeypatch)
+
+    result = run_feature(recording.ds, _entry_reader(), overlap_frames=2)
+
+    assert result.failed_entries == ()
+    assert len(neighbor_cells(recording.ds, result)) == 4
+    assert "" not in neighbor_cells(recording.ds, result).values()
+
+
+def test_an_entry_run_is_computed_by_apply_alone_and_its_cells_are_todays(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording = divided_recording(tmp_path / "ds", monkeypatch)
+    loads = _Loads(monkeypatch)
+
+    result = run_feature(recording.ds, _entry_reader())
+
+    assert len(loads.paths) == 4
+    outputs = result_outputs(recording.ds, result)
+    assert all(table["via_apply"].all() for table in outputs.values())
+    assert set(neighbor_cells(recording.ds, result).values()) == {""}
+
+
+def test_an_entry_run_over_a_divided_recording_notes_that_the_cut_matters(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    recording = divided_recording(tmp_path / "ds", monkeypatch)
+
+    _ = run_feature(recording.ds, _entry_reader())
+
+    notes = [line for line in capsys.readouterr().err.splitlines() if "was cut" in line]
+    assert len(notes) == 1
+    assert "test-width-reader" in notes[0] and "'recording'" in notes[0]
+
+
+def test_an_entry_run_over_undivided_entries_prints_no_such_note(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    add_track_sequences(ds, ("", "a"), ("", "b"))
+
+    _ = run_feature(ds, _entry_reader())
+
+    assert "was cut" not in capsys.readouterr().err
+
+
+class _CellSide(TypedDict):
+    members: list[dict[str, str]]
+    end: dict[str, object]
+
+
+_CELL: Final = TypeAdapter(dict[str, dict[str, _CellSide]])
+
+
+def _members_of(cell: str, side: str) -> list[dict[str, str]]:
+    """The listed members of a series cell's *side*, with their cells."""
+    return _CELL.validate_json(cell)["series"][side]["members"]
+
+
+def _end_of(cell: str, side: str) -> dict[str, object]:
+    return _CELL.validate_json(cell)["series"][side]["end"]
+
+
+def _member_cell(entry: str, made: str) -> dict[str, str]:
+    return {"entry": entry, "tracks": made, "inputs": ""}
+
+
+def test_the_cell_names_the_members_loaded_and_the_end_of_the_recording(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording = divided_recording(tmp_path / "ds", monkeypatch)
+    made = record_compositions(recording)
+
+    result = run_feature(recording.ds, _reader(width=12))
+
+    cell = neighbor_cells(recording.ds, result)[SEQUENCES[1]]
+    assert cell == json.dumps(json.loads(cell), sort_keys=True, separators=(",", ":"))
+    assert _members_of(cell, "prev") == [
+        _member_cell(_key(0), made[recording.entry(0)])
+    ]
+    assert _end_of(cell, "prev") == {"reason": "end", "member": None, "input": None}
+    assert _members_of(cell, "next") == [
+        _member_cell(_key(2), made[recording.entry(2)])
+    ]
+    assert _end_of(cell, "next") == {
+        "reason": "stop",
+        "member": _member_cell(_key(3), made[recording.entry(3)]),
+        "input": None,
+    }
+
+
+def test_the_cell_names_the_member_whose_rows_stopped_the_walk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording = divided_recording(tmp_path / "ds", monkeypatch)
+    made = record_compositions(recording)
+
+    result = run_feature(recording.ds, _reader(width=12))
+
+    cell = neighbor_cells(recording.ds, result)[SEQUENCES[3]]
+    assert _members_of(cell, "prev") == [
+        _member_cell(_key(2), made[recording.entry(2)])
+    ]
+    assert _end_of(cell, "prev") == {
+        "reason": "stop",
+        "member": _member_cell(_key(1), made[recording.entry(1)]),
+        "input": None,
+    }
+
+
+def test_a_break_names_the_member_past_it_in_the_cell(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording = divided_recording(tmp_path / "ds", monkeypatch, breaks_before=(3,))
+    made = record_compositions(recording)
+
+    result = run_feature(recording.ds, _reader(width=12))
+
+    cell = neighbor_cells(recording.ds, result)[SEQUENCES[2]]
+    assert _members_of(cell, "next") == []
+    assert _end_of(cell, "next") == {
+        "reason": "break",
+        "member": _member_cell(_key(3), made[recording.entry(3)]),
+        "input": None,
+    }
+
+
+def test_an_edge_names_the_member_past_the_upstream_scope_and_the_input_in_the_cell(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording = divided_recording(tmp_path / "ds", monkeypatch)
+    reader = _over_upstream(recording, asked=[0, 1, 2], width=12)
+
+    result = run_feature(recording.ds, reader)
+
+    cell = neighbor_cells(recording.ds, result)[SEQUENCES[2]]
+    end = _end_of(cell, "next")
+    assert end["reason"] == "edge" and end["input"] == 0
+    member = end["member"]
+    assert isinstance(member, dict) and member["entry"] == _key(3)
+
+
+_MODES: Final = run_modes(2)
+
+
+def test_serial_thread_and_process_mode_give_equal_outputs_and_cells(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    outputs: list[dict[str, pd.DataFrame]] = []
+    cells: list[dict[str, str]] = []
+    for mode in _MODES:
+        recording = divided_recording(tmp_path / mode.name, monkeypatch)
+        _ = record_compositions(recording)
+        result = run_feature(recording.ds, _reader(width=12), **mode.run_kwargs())
+        assert_ran_in_mode(recording.ds, mode, entries=4)
+        outputs.append(result_outputs(recording.ds, result))
+        cells.append(neighbor_cells(recording.ds, result))
+
+    for other in range(1, len(_MODES)):
+        assert outputs[other].keys() == outputs[0].keys()
+        for name, table in outputs[0].items():
+            pd.testing.assert_frame_equal(
+                outputs[other][name].reset_index(drop=True),
+                table.reset_index(drop=True),
+                check_exact=True,
+            )
+        assert cells[other] == cells[0]

@@ -45,6 +45,7 @@ from mosaic.core.pipeline.entry_task import (
     NeighborLoad,
     Overlap,
     PairFilter,
+    probe_series_context,
     run_entry,
     run_entry_in_process,
 )
@@ -65,8 +66,10 @@ from mosaic.core.pipeline.manifest import (
     verify_overlap_supported,
 )
 from mosaic.core.pipeline.memory_watch import NonreclaimablePeak
+from mosaic.core.pipeline.series_cell import SeriesEnd, SeriesReach, SideReach
+from mosaic.core.pipeline.series_context import SeriesLoad, SeriesSideLoad
 from mosaic.core.pipeline.parquet_reader import FooterRecord, ParquetFooterMemo
-from mosaic.core.pipeline.types import NNResult, Result
+from mosaic.core.pipeline.types import NNResult, Result, SeriesContext
 from mosaic.core.pipeline.tracks_index import backfill_frame_extents
 from mosaic.core.pipeline.writers import (
     FeatureOutput,
@@ -77,6 +80,8 @@ from mosaic.core.timebase import IrregularNotice, uniform_grid_rate
 from tests.helpers import (
     ParallelFeature,
     TracksFeature,
+    UntilBreakReader,
+    WidthReader,
     add_track_sequences,
     corrupt_output,
     dropped_frame_tracks,
@@ -1472,3 +1477,151 @@ def test_a_neighboring_entry_is_merged_as_the_entrys_declaration_says(
         seen[name] = int(pd.read_parquet(task.meta.out_path)["seen"].iloc[0])
 
     assert seen == {"declared": 6, "undeclared": 5}
+
+
+# --- a series read across the members of a recording ------------------------------------
+
+_FIRST_OF_GROUP = make_entry_key("g", "s1")
+_LAST_OF_GROUP = make_entry_key("g", "s3")
+
+
+def _member(manifest: Manifest, key: str) -> NeighborLoad:
+    return NeighborLoad(
+        file_specs=tuple(manifest[key].file_specs), pair_filter=None, entry_key=key
+    )
+
+
+def _series_task(
+    run_root: Path,
+    manifest: Manifest,
+    *,
+    before: SeriesSideLoad[NeighborLoad] | None = None,
+    after: SeriesSideLoad[NeighborLoad] | None = None,
+) -> EntryTask:
+    """The load of the middle entry, with its neighbors as members of a series."""
+    side_before = before or SeriesSideLoad(
+        (_member(manifest, _FIRST_OF_GROUP),), SeriesEnd("end")
+    )
+    side_after = after or SeriesSideLoad(
+        (_member(manifest, _LAST_OF_GROUP),), SeriesEnd("end")
+    )
+    task = _overlapped_task(run_root, manifest, _MIDDLE)
+    assert isinstance(task.source, EntryLoad)
+    load = replace(
+        task.source, overlap=None, series=SeriesLoad(side_before, side_after)
+    )
+    return replace(task, source=load)
+
+
+def _width_reader(series: str = "recording") -> WidthReader:
+    return WidthReader(WidthReader.Inputs(("tracks",)), {"series": series, "width": 3})
+
+
+def test_an_entry_with_a_series_is_applied_to_its_window_and_trimmed_to_its_frames(
+    run_root: Path, tmp_path: Path
+) -> None:
+    manifest = _group_manifest(_continuous_group(tmp_path / "ds"))
+    task = _series_task(run_root, manifest)
+
+    report = report_of(run_entry(_width_reader(), task, None))
+
+    written = pd.read_parquet(task.meta.out_path)
+    assert set(written["frame"]) == set(range(10, 20))
+    assert set(written["seen_first"]) == {7} and set(written["seen_last"]) == {22}
+    assert report.reach == SeriesReach(
+        SideReach((), SeriesEnd("stop", _FIRST_OF_GROUP)),
+        SideReach((), SeriesEnd("stop", _LAST_OF_GROUP)),
+    )
+    assert _crossed(report) == report
+
+
+def test_an_entry_whose_feature_asks_for_no_context_is_applied_alone(
+    run_root: Path, tmp_path: Path
+) -> None:
+    manifest = _group_manifest(_continuous_group(tmp_path / "ds"))
+    task = _series_task(run_root, manifest)
+
+    report = report_of(run_entry(_width_reader("entry"), task, None))
+
+    written = pd.read_parquet(task.meta.out_path)
+    assert written["via_apply"].all()
+    assert report.reach is None
+
+
+def test_an_entry_whose_context_reads_until_a_break_is_refused_not_walked(
+    run_root: Path, tmp_path: Path
+) -> None:
+    manifest = _group_manifest(_continuous_group(tmp_path / "ds"))
+    task = _series_task(run_root, manifest)
+    reader = UntilBreakReader(
+        UntilBreakReader.Inputs(("tracks",)), {"series": "recording"}
+    )
+
+    with pytest.raises(NotImplementedError, match="until a break is not available"):
+        _ = run_entry(reader, task, None)
+
+    assert list(run_root.iterdir()) == []
+
+
+def test_the_probe_reads_the_context_of_an_entry_that_has_rows(
+    tmp_path: Path,
+) -> None:
+    manifest = _group_manifest(_continuous_group(tmp_path / "ds"))
+    task = _overlapped_task(tmp_path / "out", manifest, _MIDDLE)
+    assert isinstance(task.source, EntryLoad)
+
+    width = probe_series_context(_width_reader(), task.source)
+    until_break = probe_series_context(
+        UntilBreakReader(UntilBreakReader.Inputs(("tracks",)), {"series": "recording"}),
+        task.source,
+    )
+    none = probe_series_context(_width_reader("entry"), task.source)
+
+    assert width.answered and width.context == SeriesContext(width=3, rate=30.0)
+    assert until_break.answered and until_break.context is not None
+    assert until_break.context.until_break
+    assert none.answered and none.context is None
+
+
+def test_the_probe_tells_an_entry_it_could_not_read_from_a_feature_without_a_context(
+    tmp_path: Path,
+) -> None:
+    manifest = _group_manifest(_continuous_group(tmp_path / "ds"))
+    task = _overlapped_task(tmp_path / "out", manifest, _MIDDLE)
+    assert isinstance(task.source, EntryLoad)
+    emptied = replace(task.source, frame_start=10_000)
+    broken = replace(
+        task.source,
+        file_specs=((tmp_path / "gone.parquet", task.source.file_specs[0][1]),),
+    )
+
+    for load in (emptied, broken):
+        probe = probe_series_context(_width_reader(), load)
+
+        assert not probe.answered
+        assert probe.context is None
+
+
+def test_a_load_without_a_series_reports_no_reach(
+    run_root: Path, tmp_path: Path
+) -> None:
+    paths = _inputs(tmp_path / "tracks")
+
+    report = report_of(run_entry(ParallelFeature(), _load_task(run_root, paths), None))
+
+    assert report.reach is None
+
+
+def test_a_members_unreadable_file_raises_as_the_entrys_error_after_the_entrys_own_load(
+    run_root: Path, tmp_path: Path
+) -> None:
+    """The walk is not part of the guarded load, whose errors end the run."""
+    manifest = _group_manifest(_continuous_group(tmp_path / "ds"))
+    _ = manifest[_FIRST_OF_GROUP].file_specs[0][0].write_bytes(b"not a parquet file")
+
+    with pytest.raises(Exception, match="Parquet") as raised:
+        _ = run_entry(_width_reader(), _series_task(run_root, manifest), None)
+
+    assert type(raised.value).__name__ == "ArrowInvalid"
+
+    assert list(run_root.iterdir()) == []

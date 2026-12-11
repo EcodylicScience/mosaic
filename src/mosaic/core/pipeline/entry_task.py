@@ -10,10 +10,13 @@ from the report the task returns.
 
 An entry error (missing pair rows, the column check, the arena refusal, ``apply``, a
 trim or an Arrow conversion that refuses the entry's data) raises, and the run records
-it as the entry's loss. An input failure (any other error of the load) and an output
-failure (any other error of the trim or the write, an ``OSError`` above all) are
-returned as an :class:`~mosaic.core.pipeline.entry_pool.EntryFailure`, and the run
-raises it as its own failure.
+it as the entry's loss. A feature that reads its series across a recording has its
+members read and its window applied after the entry's own load, so an error of a
+member, an unreadable file included, is such an entry error too. An input failure
+(any other error of the load) and an output failure (any other error of the trim or
+the write, an ``OSError`` above all) are returned as an
+:class:`~mosaic.core.pipeline.entry_pool.EntryFailure`, and the run raises it as its
+own failure.
 """
 
 from __future__ import annotations
@@ -40,8 +43,13 @@ from .column_contract import check_input_columns
 from .entry_pool import EntryFailure, worker_dataset
 from .input_join import InputJoin
 from .loading import (
+    BroadcastRowsMissing,
     ColumnProjection,
+    CoreSelector,
     EntryRowsMissing,
+    IndividualRowsMissing,
+    InputRowsMissing,
+    PairRowsMissing,
     UnmatchedRows,
     core_selector,
     entry_bounds_filters,
@@ -64,6 +72,9 @@ from .parquet_reader import (
     memoized_footers,
     release_arrow_memory,
 )
+from .series_cell import SeriesReach
+from .series_context import SeriesLoad, until_break_refusal, walk_width
+from .types import COLUMNS, ReadsSeriesContext, SeriesContext
 from .writers import (
     FeatureOutput,
     is_entry_output_error,
@@ -75,7 +86,6 @@ from .writers import (
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
 
-    from .loading import CoreSelector
     from .types import Feature, NNResult
 
 __all__ = [
@@ -83,23 +93,20 @@ __all__ = [
     "EntryReport",
     "EntryTask",
     "NeighborLoad",
-    "NotedOutput",
     "Overlap",
     "PairFilter",
+    "SeriesProbe",
     "apply_noting_irregular_time",
+    "probe_series_context",
     "run_entry",
     "run_entry_in_process",
 ]
 
 
-type NotedOutput = tuple[FeatureOutput, tuple[IrregularNotice, ...]]
-"""One entry's output with the uneven-time notices its ``apply`` raised."""
-
-
-def apply_noting_irregular_time(
-    apply: Callable[[pd.DataFrame], FeatureOutput], df: pd.DataFrame
-) -> NotedOutput:
-    """Run *apply* on *df* and return its output with the notices it raised.
+def apply_noting_irregular_time[T](
+    apply: Callable[[pd.DataFrame], T], df: pd.DataFrame
+) -> tuple[T, tuple[IrregularNotice, ...]]:
+    """Run *apply* on *df* and return what it returned with the notices it raised.
 
     A method that reads its rows as evenly spaced warns when a table steps
     unevenly (:func:`~mosaic.core.timebase.warn_if_irregular`). The notices are
@@ -140,10 +147,17 @@ class NeighborLoad:
             declared order.
         pair_filter: The nearest-neighbor filter of the neighboring entry, built
             from that entry's group and sequence, ``None`` for none.
+        entry_key: The entry's key, which a series walk names. Blank for a
+            neighbor under overlap.
+        missing_inputs: Under a declared merge, the positions of the later
+            inputs that hold no file for the entry. Read by a series walk, whose
+            member the merge then refuses. Empty for a neighbor under overlap.
     """
 
     file_specs: tuple[tuple[Path, LoadSpec], ...]
     pair_filter: PairFilter | None
+    entry_key: str = ""
+    missing_inputs: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -191,6 +205,10 @@ class EntryLoad:
         join: The step's declared merge, ``None`` for the undeclared one.
         missing_inputs: The positions of the later inputs that hold no file for
             the entry, which the declared merge refuses before it reads a file.
+        series: The members of the entry's recording part that a series walk
+            reads around the entry, ``None`` for a feature that does not read
+            its series across a recording. Each member is loaded whole with the
+            entry's merge, projection and filters.
     """
 
     entry_key: str
@@ -205,6 +223,7 @@ class EntryLoad:
     footers: tuple[FooterRecord, ...]
     join: InputJoin | None = None
     missing_inputs: tuple[int, ...] = ()
+    series: SeriesLoad[NeighborLoad] | None = None
 
 
 @dataclass(frozen=True, eq=False)
@@ -256,6 +275,8 @@ class EntryReport:
         build_seconds: The seconds the worker spent building the feature before
             this task, 0 where it found the feature built or the task ran in the
             run's own process.
+        reach: The members that a series walk loaded around the entry and why
+            each side ended, ``None`` for an entry that read none.
     """
 
     written: bool
@@ -267,6 +288,7 @@ class EntryReport:
     worker: WorkerMeasure | None = None
     build_seconds: float = 0.0
     unmatched: tuple[UnmatchedRows, ...] = ()
+    reach: SeriesReach | None = None
 
 
 def _nearest_neighbor_filters(
@@ -365,6 +387,146 @@ def _loaded(
         return table, selector
 
 
+_EMPTY_INPUT_REFUSALS: Final = (
+    InputRowsMissing,
+    BroadcastRowsMissing,
+    PairRowsMissing,
+    IndividualRowsMissing,
+)
+"""The refusals of an input that has a file and no rows, which read as no rows
+for a member of a series."""
+
+
+def _member_rows(load: EntryLoad, member: NeighborLoad) -> pd.DataFrame | None:
+    """The rows of *member*, a member of the entry's recording part, ``None`` for none.
+
+    The member is loaded whole as the entry is: its nearest-neighbor filter, the
+    run's frame and time filters, and the entry's widening, projection and declared
+    merge. An input that has a file for the member and no rows the merge needs
+    (an empty-input refusal of :class:`~mosaic.core.pipeline.loading.EntryRowsMissing`)
+    reads as a member of no rows, and its frames are missing. A member whose rows
+    break a declared merge, or whose file cannot be read, raises: its rows exist and
+    cannot be placed. The rows the merge drops are not recorded, as a neighbor's are
+    not.
+    """
+    filters = _nearest_neighbor_filters(member.pair_filter)
+    filters.extend(
+        entry_bounds_filters(
+            member.entry_key, load.frame_start, load.frame_end, load.time_window
+        )
+    )
+    try:
+        return load_entry_data(
+            list(member.file_specs),
+            filters=filters,
+            expands_individuals=load.expands_individuals,
+            projection=load.projection,
+            join=load.join,
+            missing_inputs=member.missing_inputs,
+        )
+    except _EMPTY_INPUT_REFUSALS:
+        return None
+
+
+@dataclass(frozen=True, slots=True)
+class SeriesProbe:
+    """What asking a feature for its context of one entry's table came to.
+
+    Attributes:
+        answered: Whether the entry's table was read and the feature answered. It
+            is false for an entry of no rows, a load that raised and a
+            ``series_context`` call that raised, where the entry says nothing
+            about the feature.
+        context: The context the feature declared. ``None`` when the feature
+            declares none, which an answered probe tells from one that did not
+            answer.
+    """
+
+    answered: bool
+    context: SeriesContext | None = None
+
+
+def probe_series_context(feature: Feature, load: EntryLoad) -> SeriesProbe:
+    """Ask *feature* for the context it declares for the table that *load* reads.
+
+    The run asks this on the entries of a recording part in recording order until
+    one answers, to choose the part's walk. An entry whose load gives no rows or
+    raises, and one whose ``series_context`` call raises, does not answer: the run
+    asks the next entry, and each entry reports its own error when it is computed.
+
+    Args:
+        feature: The feature, which reads its series across a recording.
+        load: The load of the entry to probe, without a series.
+
+    Returns:
+        Whether the entry answered and the context it gave.
+    """
+    if not isinstance(feature, ReadsSeriesContext):
+        return SeriesProbe(answered=True)
+    try:
+        loaded = _loaded(load, [])
+    except Exception:
+        return SeriesProbe(answered=False)
+    if loaded is None:
+        return SeriesProbe(answered=False)
+    try:
+        context = feature.series_context(loaded[0])
+    except Exception:
+        return SeriesProbe(answered=False)
+    return SeriesProbe(answered=True, context=context)
+
+
+def _apply_series(
+    feature: Feature,
+    load: EntryLoad,
+    series: SeriesLoad[NeighborLoad],
+    core: pd.DataFrame,
+) -> tuple[FeatureOutput, CoreSelector | None, SeriesReach | None]:
+    """Apply *feature* to the entry's window of its recording part.
+
+    The feature's ``series_context`` is asked of the entry's own table. A context
+    of ``None`` leaves the entry to ``apply``, and one that reads until a break is
+    refused as not available. A width reads the members around
+    the entry (:func:`~mosaic.core.pipeline.series_context.walk_width`) and the
+    feature's ``apply_window`` transforms the window. The members are loaded
+    inside the memo of the footers the run parsed.
+
+    Returns:
+        The output, the selector of the entry's own frames that trims it (``None``
+        where ``apply`` computed it), and what the walk loaded.
+
+    Raises:
+        NotImplementedError: If the feature's context reads until a break.
+        SeriesMemberMissing: If an absent member must be read.
+        SeriesPartRefused: If the members cannot be read as one series.
+        Exception: Whatever a member's load or ``apply_window`` raises.
+    """
+    if not isinstance(feature, ReadsSeriesContext):
+        return feature.apply(core), None, None
+    context = feature.series_context(core)
+    if context is None:
+        return feature.apply(core), None, None
+    if context.until_break:
+        raise NotImplementedError(
+            until_break_refusal(feature.name, f"the entry {load.entry_key}")
+        )
+    with memoized_footers(ParquetFooterMemo.from_records(load.footers)):
+        window_rows, window, reach = walk_width(
+            series,
+            load.entry_key,
+            core,
+            context,
+            lambda member: _member_rows(load, member),
+        )
+    selector = CoreSelector(
+        order_col=COLUMNS.frame_col,
+        first=window.entry_first,
+        last=window.entry_last,
+        entry_key=load.entry_key,
+    )
+    return feature.apply_window(window_rows, window), selector, reach
+
+
 def run_entry(
     feature: Feature,
     task: EntryTask,
@@ -415,7 +577,9 @@ def run_entry(
             ends that entry alone.
     """
     selector: CoreSelector | None = None
+    reach: SeriesReach | None = None
     unmatched: list[UnmatchedRows] = []
+    series = task.source.series if isinstance(task.source, EntryLoad) else None
     if isinstance(task.source, EntryLoad):
         try:
             loaded = _loaded(task.source, unmatched)
@@ -443,7 +607,13 @@ def run_entry(
     )
     if task.arena_count is not None:
         refuse_arena_blind(feature.name, table, task.arena_count)
-    output, notices = apply_noting_irregular_time(feature.apply, table)
+    if isinstance(task.source, EntryLoad) and series is not None:
+        source = task.source
+        (output, selector, reach), notices = apply_noting_irregular_time(
+            lambda core: _apply_series(feature, source, series, core), table
+        )
+    else:
+        output, notices = apply_noting_irregular_time(feature.apply, table)
     applied = time.monotonic()
     if after_apply is not None:
         after_apply()
@@ -474,6 +644,7 @@ def run_entry(
         notices=notices,
         seconds_after_apply=time.monotonic() - applied,
         unmatched=tuple(unmatched),
+        reach=reach,
     )
 
 

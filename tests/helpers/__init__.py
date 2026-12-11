@@ -167,6 +167,8 @@ What lives where:
   breaks, and a stand-in upstream run over it that was asked for a subset or for a
   member it does not hold, for the tests of a run that reads its series across a
   recording.
+- ``series_features`` -- stub features that read their series across a recording,
+  one by a width and one until a break, and write what their window held.
 - ``joined_summaries`` -- the recipe of two binned summaries of the tracks and the
   steps that read both, for the tests of a declared merge in a recipe.
 - ``pair_inputs`` -- the stub features that write the pair rows and the individual
@@ -353,8 +355,12 @@ from tests.helpers.carried_lengths import (
 from tests.helpers.divided_recordings import (
     RECORDING_GROUP,
     UPSTREAM_FEATURE,
+    UPSTREAM_RUN,
     DividedRecording,
     divided_recording,
+    record_compositions,
+    upstream_file,
+    write_signal_tracks,
     write_upstream,
 )
 from tests.helpers.dropped_frames import (
@@ -699,6 +705,7 @@ from tests.helpers.aggregates import (
     without_time,
     without_time_in_mixed,
 )
+from tests.helpers.series_features import UntilBreakReader, WidthReader
 from tests.helpers.pair_inputs import (
     EMPTY_SEQUENCE,
     NO_INDIVIDUAL_ROWS,
@@ -1190,9 +1197,15 @@ __all__ = [
     "HOLD_DIRECTORY_VARIABLE",
     "RECORDING_GROUP",
     "UPSTREAM_FEATURE",
+    "UPSTREAM_RUN",
     "DividedRecording",
     "divided_recording",
+    "record_compositions",
+    "upstream_file",
+    "write_signal_tracks",
     "write_upstream",
+    "UntilBreakReader",
+    "WidthReader",
     "HoldsBC",
     "HoldsUntilReleased",
     "LineChildren",

@@ -37,9 +37,11 @@ from mosaic.core.pipeline.series_context import SeriesPartRefused
 from mosaic.core.pipeline.types import Result, SeriesContext, SeriesWindow
 from tests.helpers import (
     add_tracks_table,
+    divided_recording,
     make_dataset,
     result_outputs,
     world_track_table,
+    write_signal_tracks,
 )
 
 type FloatArray = npt.NDArray[np.float64]
@@ -681,14 +683,18 @@ def _window_of(
     entry: tuple[int, int],
     part: tuple[int, int] = (0, PART_FRAMES - 1),
 ) -> tuple[pd.DataFrame, SeriesWindow]:
-    """The rows the run hands ``apply_window`` for the entry's frames, and their window."""
+    """The rows the run hands ``apply_window`` for the entry's frames, and their window.
+
+    A side stops short of the part's end when the part holds a row at or beyond
+    the width from the entry, and otherwise the window runs to the part's end.
+    """
     first, last = entry
     entry_rows = table[table["frame"].between(first, last)]
     context = feature.series_context(entry_rows)
     assert context is not None
     assert context.width is not None
-    first_at_end = first - context.width <= part[0]
-    last_at_end = last + context.width >= part[1]
+    first_at_end = first - context.width < part[0]
+    last_at_end = last + context.width > part[1]
     window_first = part[0] if first_at_end else first - context.width
     window_last = part[1] if last_at_end else last + context.width
     rows = table[table["frame"].between(window_first, window_last)]
@@ -752,6 +758,91 @@ def test_a_window_of_the_width_reproduces_the_whole_part_for_the_entrys_rows(
     assert len(own) == len(table[table["frame"].between(*entry)])
     _assert_matches(own, _whole_series(table, params, 0, PART_FRAMES - 1))
     assert len(rows) < len(table) or entry == (0, 299)
+
+
+@pytest.mark.parametrize("method", METHODS)
+def test_the_rows_of_a_part_are_the_same_under_any_division_of_it_into_entries(
+    method: dict[str, object],
+) -> None:
+    params = {**RECORDING_BAND, **method}
+    table = _part_table()
+    feature = _recording(params)
+    divisions = (
+        [(0, 149), (150, 299)],
+        [(0, 99), (100, 199), (200, 299)],
+        [(0, 59), (60, 61), (62, 241), (242, 299)],
+    )
+
+    outputs: list[pd.DataFrame] = []
+    for division in divisions:
+        pieces: list[pd.DataFrame] = []
+        for entry in division:
+            rows, window = _window_of(table, feature, entry)
+            out = feature.apply_window(rows, window)
+            pieces.append(out[out["frame"].between(*entry)])
+        outputs.append(
+            pd.concat(pieces, ignore_index=True)
+            .sort_values(["id", "frame"])
+            .reset_index(drop=True)
+        )
+
+    reference = _whole_series(table, params, 0, PART_FRAMES - 1)
+    for out in outputs:
+        assert len(out) == len(table)
+        _assert_matches(out, reference)
+
+
+def _cut_and_run(
+    root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    members: int,
+    params: dict[str, object],
+) -> pd.DataFrame:
+    """Cut one recording into *members* members, run the feature, and join its outputs.
+
+    The members hold the same two series of two individuals whatever the cut,
+    and individual 0 has a gap of missing coordinates.
+    """
+    recording = divided_recording(
+        root, monkeypatch, members=members, total_rows=PART_FRAMES, n_ids=2
+    )
+    write_signal_tracks(recording)
+    index = pd.read_csv(recording.ds.get_root("tracks") / "index.csv", dtype=str)
+    for path in index["abs_path"]:
+        table = pd.read_parquet(path)
+        gap = (table["id"] == 0) & table["frame"].isin(list(GAP_FRAMES))
+        table.loc[gap, ["X", "Y"]] = np.nan
+        table.to_parquet(path)
+    feature = IndividualWavelet(
+        IndividualWavelet.Inputs(("tracks",)),
+        params={
+            "series": "recording",
+            "cols": ["X", "Y"],
+            **RECORDING_BAND,
+            **params,
+        },
+    )
+    result = run_feature(recording.ds, feature, execution_id=f"cut-{members}")
+    outputs = result_outputs(recording.ds, result)
+    assert len(outputs) == members
+    return pd.concat(outputs.values(), ignore_index=True)
+
+
+@pytest.mark.parametrize("method", METHODS)
+def test_a_recording_cut_two_ways_gives_the_same_coefficients_through_run_feature(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, method: dict[str, object]
+) -> None:
+    whole = _cut_and_run(tmp_path / "whole", monkeypatch, 1, method)
+    halves = _cut_and_run(tmp_path / "halves", monkeypatch, 2, method)
+    quarters = _cut_and_run(tmp_path / "quarters", monkeypatch, 4, method)
+
+    assert len(whole) == len(halves) == len(quarters) == PART_FRAMES * 2
+    blanks = whole[_w_columns(whole)].isna().to_numpy()
+    assert blanks.any() and not blanks.all()
+    _assert_matches(halves, whole)
+    _assert_matches(quarters, whole)
+    _assert_matches(quarters, halves)
+    _assert_matches(halves, quarters)
 
 
 @pytest.mark.parametrize("method", METHODS)

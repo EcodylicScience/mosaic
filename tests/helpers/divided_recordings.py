@@ -34,8 +34,12 @@ from tests.helpers.tracks import add_track_sequences
 __all__ = [
     "RECORDING_GROUP",
     "UPSTREAM_FEATURE",
+    "UPSTREAM_RUN",
     "DividedRecording",
     "divided_recording",
+    "record_compositions",
+    "upstream_file",
+    "write_signal_tracks",
     "write_upstream",
 ]
 
@@ -45,7 +49,11 @@ RECORDING_GROUP: Final = "rec"
 UPSTREAM_FEATURE: Final = "payload"
 """The storage name of the stand-in upstream feature."""
 
-_UPSTREAM_RUN: Final = "v1-aaaaaaaaaa"
+VARIANT: Final = "convert-tracks.0.1-aaaaaaaaaa"
+"""The tracks variant that :func:`record_compositions` gives the members' rows."""
+
+UPSTREAM_RUN: Final = "v1-aaaaaaaaaa"
+"""The run id that :func:`write_upstream` gives its run by default."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -185,7 +193,7 @@ def write_upstream(
     asked_all: bool = False,
     not_held: Collection[int] = (),
     feature: str = UPSTREAM_FEATURE,
-    run_id: str = _UPSTREAM_RUN,
+    run_id: str = UPSTREAM_RUN,
 ) -> Result:
     """Write a finished upstream feature run over the members of *recording*.
 
@@ -252,3 +260,60 @@ def write_upstream(
     }
     _ = (run_dir / "params.json").write_text(json.dumps(document))
     return Result(feature=feature, run_id=run_id)
+
+
+def upstream_file(
+    recording: DividedRecording,
+    position: int,
+    *,
+    feature: str = UPSTREAM_FEATURE,
+    run_id: str = UPSTREAM_RUN,
+) -> Path:
+    """Return the file that :func:`write_upstream` wrote for the member at *position*."""
+    root = recording.ds.get_root("features") / feature / run_id
+    return root / f"{make_entry_key(*recording.entry(position))}.parquet"
+
+
+def write_signal_tracks(recording: DividedRecording) -> None:
+    """Give every member the same signal on the shared frame axis, whatever the cut.
+
+    ``X`` and ``Y`` of an individual at a frame depend on the frame and the
+    individual alone, so two cuts of one recording hold the same series. The
+    tracks index rows and their frame extents stay as they were.
+    """
+    index = pd.read_csv(
+        recording.ds.get_root("tracks") / "index.csv", dtype=str, keep_default_na=False
+    )
+    for row in index.to_dict("records"):
+        path = Path(row["abs_path"])
+        table = pd.read_parquet(path)
+        frame = table["frame"].to_numpy(dtype=np.float64)
+        identity = table["id"].to_numpy(dtype=np.float64)
+        table["X"] = np.sin(frame / 11.0 + identity) + 0.5 * np.sin(
+            frame * 1.7 + 3 * identity
+        )
+        table["Y"] = np.cos(frame / 17.0 - identity) + 0.5 * np.cos(
+            frame * 2.3 + identity
+        )
+        table.to_parquet(path)
+
+
+def record_compositions(recording: DividedRecording) -> dict[Entry, str]:
+    """Label the members' tracks as one variant and record each one's source composition.
+
+    A tracks cell is the composition of a labeled variant's row, so each member's
+    row names the variant ``VARIANT`` and a composition of its own.
+
+    Returns:
+        Each member's composition, which its tracks cell then reads.
+    """
+    path = recording.ds.get_root("tracks") / "index.csv"
+    index = pd.read_csv(path, dtype=str, keep_default_na=False)
+    made = {entry: f"made-{make_entry_key(*entry)}" for entry in recording.entries}
+    index["run_id"] = VARIANT
+    index["consumed_composition"] = [
+        made[(str(group), str(sequence))]
+        for group, sequence in zip(index["group"], index["sequence"], strict=True)
+    ]
+    index.to_csv(path, index=False)
+    return made

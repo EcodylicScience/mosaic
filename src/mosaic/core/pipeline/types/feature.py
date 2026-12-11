@@ -375,8 +375,14 @@ class SeriesWindow:
             call returned.
         entry_first: The entry's first frame.
         entry_last: The entry's last frame.
-        window_first: The first frame of the rows handed over.
-        window_last: The last frame of the rows handed over.
+        window_first: The first frame of the frame range that the rows handed
+            over lie on. At a side where the window stops at the part's start it
+            is the part's first row frame, and elsewhere the entry's first frame
+            less the context's width. No row need lie on it, as a frame without
+            a row is missing.
+        window_last: The last frame of that range: the part's last row frame
+            where the window stops at the part's end, and elsewhere the entry's
+            last frame plus the context's width.
         first_at_part_end: Whether the window stops at the start of its recording
             part, so that no rows lie before it.
         last_at_part_end: Whether the window stops at the end of its recording
