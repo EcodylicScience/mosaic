@@ -106,6 +106,7 @@ from .run import (
 )
 from .resolve import resolve_references
 from .run_tables import declared_run_tables
+from .series_context import reads_recording_series
 from .tag_reads import feature_tag_read
 from .types import InputStream
 from .types.data_config import COLUMNS, META_COLS
@@ -692,6 +693,7 @@ def _build(ds: Dataset, planned: PlannedStep, plan: Plan, n_threads: int) -> _Re
             consumed_roots=feature.consumed_roots,
             projection=input_projection(feature),
             join=spec.join,
+            series=reads_recording_series(feature),
         )
     resolved.labels_variants = resolve_labels_variants(ds, feature, spec.labels_run_id)
     resolved.labels_content = resolve_labels_content(ds, feature, spec.labels_run_id)
@@ -751,6 +753,7 @@ def _build(ds: Dataset, planned: PlannedStep, plan: Plan, n_threads: int) -> _Re
             cross_join,
             widens_individuals,
             spec.join,
+            resolved.series_layout,
         ),
         filter_factory=filter_factory,
         cross_join=cross_join,

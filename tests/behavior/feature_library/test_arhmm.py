@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 
 import numpy as np
@@ -12,6 +13,7 @@ import pytest
 from pydantic import ValidationError
 
 from mosaic.behavior.feature_library.arhmm import ArHmmFeature
+from mosaic.behavior.feature_library.arhmm_model import ARHMM, IterationCallback
 from mosaic.behavior.feature_library.fit_label_map import (
     LABEL_MAP_FILE,
     FitLabelMap,
@@ -34,7 +36,14 @@ from mosaic.core.pipeline.loading import load_entry_data
 from mosaic.core.pipeline.progress import NullProgressCallback
 from mosaic.core.pipeline.run import compute_run_id, run_feature
 from mosaic.core.pipeline._utils import ResolvedScope
-from mosaic.core.pipeline.types import InputStream, ParquetLoadSpec, Result
+from mosaic.core.pipeline.series_context import SeriesPartRefused
+from mosaic.core.pipeline.types import (
+    InputStream,
+    ParquetLoadSpec,
+    Result,
+    SeriesContext,
+    SeriesWindow,
+)
 from mosaic.core.scope import Scope
 from mosaic.core.timebase import collect_irregular_notices
 from mosaic.runlog import read_run_records, read_runs, run_log_dir
@@ -1090,3 +1099,494 @@ def test_a_step_in_its_fit_phase_shows_its_restart_iteration_and_log_likelihood(
     assert last.epoch_metrics == reported[-1]
     assert last.epoch_metrics["restart"] == n_restarts - 1
     assert last.epoch_metrics["iteration"] < n_iter
+
+
+# --------------------------------------------------------------------------
+# series: "recording"
+# --------------------------------------------------------------------------
+
+
+def _recording_feature(**params: object) -> ArHmmFeature:
+    """A numpy AR-HMM that reads each series across a recording part."""
+    return _make_feature("numpy", series="recording", n_states=3, n_iter=5, **params)
+
+
+def _encoded(
+    frames: Iterable[int], identity: int = 0, *, missing: Iterable[int] = ()
+) -> pd.DataFrame:
+    """Rows whose ``f0`` names their individual and frame, ``f1`` the frame.
+
+    ``f0`` is NaN on the frames in *missing*, so a fit without standardizing
+    shows each run by the frames it holds.
+    """
+    frame = np.asarray(list(frames), dtype=np.int64)
+    f0 = identity * 1000.0 + frame
+    f0[np.isin(frame, list(missing))] = np.nan
+    return pd.DataFrame(
+        {
+            "frame": frame,
+            "time": frame / 30.0,
+            "id": identity,
+            "group": "g",
+            "sequence": "m",
+            "f0": f0,
+            "f1": frame * 0.5,
+        }
+    )
+
+
+def _split(table: pd.DataFrame, cuts: Sequence[int]) -> list[tuple[str, pd.DataFrame]]:
+    """Cut *table* into members at the frames in *cuts*, named ``g__m0``, ``g__m1``."""
+    members: list[tuple[str, pd.DataFrame]] = []
+    for position, (first, end) in enumerate(zip(cuts, cuts[1:], strict=False)):
+        rows = table[(table["frame"] >= first) & (table["frame"] < end)]
+        name = f"m{position}"
+        members.append(
+            (
+                make_entry_key("g", name),
+                rows.assign(sequence=name).reset_index(drop=True),
+            )
+        )
+    return members
+
+
+def _stream(
+    members: list[tuple[str, pd.DataFrame]], parts: Sequence[str]
+) -> InputStream:
+    """The fit stream of *members*, one recording part named per member."""
+    names = {key: part for (key, _), part in zip(members, parts, strict=True)}
+    return InputStream(lambda: iter(members), len(members), parts=names)
+
+
+def _whole(feat: ArHmmFeature, df: pd.DataFrame) -> SeriesWindow:
+    """The window of a table that is one whole part."""
+    context = feat.series_context(df)
+    assert context is not None
+    first, last = int(df["frame"].min()), int(df["frame"].max())
+    return SeriesWindow(context, first, last, first, last, True, True)
+
+
+def _decoded(feat: ArHmmFeature, df: pd.DataFrame) -> pd.DataFrame:
+    return feat.apply_window(df, _whole(feat, df))
+
+
+@pytest.fixture
+def fitted_runs(monkeypatch: pytest.MonkeyPatch) -> list[np.ndarray]:
+    """The sequences that each fit hands the model, in order."""
+    seen: list[np.ndarray] = []
+    real_fit = ARHMM.fit
+
+    def spy(
+        self: ARHMM,
+        sequences: list[np.ndarray],
+        *,
+        on_iteration: IterationCallback | None = None,
+    ) -> ARHMM:
+        seen.extend(sequences)
+        return real_fit(self, sequences, on_iteration=on_iteration)
+
+    monkeypatch.setattr(ARHMM, "fit", spy)
+    return seen
+
+
+def _read(runs: list[np.ndarray]) -> list[list[float]]:
+    """The ``f0`` of each fitted run."""
+    return [run[:, 0].tolist() for run in runs]
+
+
+def _span(first: int, last: int, identity: int = 0) -> list[float]:
+    """The ``f0`` of an individual's rows on frames *first* to *last*."""
+    return [identity * 1000.0 + frame for frame in range(first, last + 1)]
+
+
+class TestRecordingRuns:
+    """A missing frame, a non-finite input and a part's end each end a run."""
+
+    def test_a_missing_frame_ends_a_run_that_spans_members(
+        self, fitted_runs: list[np.ndarray]
+    ) -> None:
+        table = _encoded([frame for frame in range(20) if frame != 5])
+        members = _split(table, [0, 10, 20])
+
+        _recording_feature(standardize=False).fit(_stream(members, ["p", "p"]))
+
+        assert _read(fitted_runs) == [_span(0, 4), _span(6, 19)]
+
+    def test_a_non_finite_input_ends_a_run_that_spans_members(
+        self, fitted_runs: list[np.ndarray]
+    ) -> None:
+        table = _encoded(range(20), missing=[7])
+        members = _split(table, [0, 10, 20])
+
+        _recording_feature(standardize=False).fit(_stream(members, ["p", "p"]))
+
+        assert _read(fitted_runs) == [_span(0, 6), _span(8, 19)]
+
+    def test_a_part_end_ends_a_run_and_a_shared_part_does_not(
+        self, fitted_runs: list[np.ndarray]
+    ) -> None:
+        members = _split(_encoded(range(20)), [0, 10, 20])
+
+        _recording_feature(standardize=False).fit(_stream(members, ["a", "b"]))
+        _recording_feature(standardize=False).fit(_stream(members, ["a", "a"]))
+
+        assert _read(fitted_runs) == [_span(0, 9), _span(10, 19), _span(0, 19)]
+
+    def test_a_decimated_table_forms_runs_at_its_step(
+        self, fitted_runs: list[np.ndarray]
+    ) -> None:
+        table = _encoded([frame for frame in range(0, 20, 2) if frame != 14])
+        members = _split(table, [0, 10, 20])
+
+        _recording_feature(standardize=False).fit(_stream(members, ["p", "p"]))
+
+        assert _read(fitted_runs) == [
+            [float(frame) for frame in range(0, 14, 2)],
+            [16.0, 18.0],
+        ]
+
+    def test_the_fit_reads_runs_in_recording_part_key_and_frame_order(
+        self, fitted_runs: list[np.ndarray]
+    ) -> None:
+        first = _encoded([frame for frame in range(40) if frame != 12], identity=0)
+        second = _encoded([frame for frame in range(40) if frame != 25], identity=1)
+        table = pd.concat([first, second]).sort_values(["frame", "id"])
+        expected = [
+            _span(0, 11),
+            _span(13, 19),
+            _span(0, 19, identity=1),
+            _span(20, 39),
+            _span(20, 24, identity=1),
+            _span(26, 39, identity=1),
+        ]
+
+        coarse = _split(table, [0, 10, 20, 30, 40])
+        _recording_feature(standardize=False).fit(_stream(coarse, ["a", "a", "b", "b"]))
+        coarse_runs = _read(fitted_runs)
+        fitted_runs.clear()
+        fine = _split(table, list(range(0, 41, 5)))
+        _recording_feature(standardize=False).fit(_stream(fine, ["a"] * 4 + ["b"] * 4))
+
+        assert coarse_runs == expected
+        assert _read(fitted_runs) == expected
+
+
+class TestRecordingExclusions:
+    """Runs of ``n_lags`` rows or fewer, and non-finite rows, are counted."""
+
+    @staticmethod
+    def _table() -> pd.DataFrame:
+        """Ten rows, a two-row run, a lone non-finite row, and ten more rows."""
+        frames = [*range(10), 12, 13, 15, *range(17, 27)]
+        return _encoded(frames, missing=[15])
+
+    def test_the_fit_counts_what_it_excludes_and_records_it(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        members = _split(self._table(), [0, 14, 30])
+        feat = _recording_feature(n_lags=2)
+
+        feat.fit(_stream(members, ["p", "p"]))
+        feat.save_state(tmp_path)
+
+        bundle = ArHmmFeature.ModelArtifact().from_path(tmp_path / "arhmm_model.joblib")
+        assert bundle.get("excluded") == {
+            "nonfinite": 1,
+            "short_run": 2,
+            "short_runs": 1,
+        }
+        assert (
+            "[arhmm] excluded from the fit: 1 rows with a non-finite input, "
+            "2 rows in 1 runs of n_lags rows or fewer" in capsys.readouterr().err
+        )
+
+    def test_apply_counts_what_it_excludes(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        table = self._table()
+        feat = _recording_feature(n_lags=2)
+        feat.fit(_stream(_split(table, [0, 14, 30]), ["p", "p"]))
+        _ = capsys.readouterr()
+
+        result = _decoded(feat, table)
+
+        assert result["frame"].tolist() == [*range(10), *range(17, 27)]
+        assert (
+            "[arhmm] excluded from decoding: 1 rows with a non-finite input, "
+            "2 rows in 1 runs of n_lags rows or fewer" in capsys.readouterr().err
+        )
+
+    def test_a_run_is_short_by_the_rows_that_downsampling_keeps(self) -> None:
+        table = _encoded(range(40))
+        feat = _recording_feature(downsample_rate=2, n_lags=3)
+        feat.fit(_stream(_split(table, [0, 40]), ["p"]))
+
+        kept = _decoded(feat, _encoded(range(7)))
+        short = _decoded(feat, _encoded(range(6)))
+
+        assert len(kept) == 7
+        assert short.empty
+
+    def test_the_scaler_reads_the_fitted_runs_only(self, tmp_path: Path) -> None:
+        table = self._table()
+        table.loc[table["frame"].isin([12, 13]), ["f0", "f1"]] = 1e6
+        table.loc[table["frame"] == 15, "f1"] = 1e6
+        feat = _recording_feature(n_lags=2)
+
+        feat.fit(_stream(_split(table, [0, 14, 30]), ["p", "p"]))
+        feat.save_state(tmp_path)
+
+        fitted = table[table["frame"].isin([*range(10), *range(17, 27)])]
+        bundle = ArHmmFeature.ModelArtifact().from_path(tmp_path / "arhmm_model.joblib")
+        mean, std = bundle["scaler_mean"], bundle["scaler_std"]
+        assert mean is not None
+        assert std is not None
+        values = fitted[["f0", "f1"]].to_numpy(dtype=np.float64)
+        np.testing.assert_allclose(mean, values.mean(axis=0))
+        np.testing.assert_allclose(std, values.std(axis=0))
+
+    def test_nothing_is_filled_with_zero_in_the_fit_or_in_decoding(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def refuse(arr: np.ndarray) -> np.ndarray:
+            msg = "a missing value was filled"
+            raise AssertionError(msg)
+
+        monkeypatch.setattr(
+            "mosaic.behavior.feature_library.arhmm._fill_missing", refuse
+        )
+        feat = _recording_feature()
+        feat.fit(_stream(_split(self._table(), [0, 14, 30]), ["p", "p"]))
+
+        assert not _decoded(feat, self._table()).empty
+
+    def test_the_entry_fit_records_no_exclusions(self, tmp_path: Path) -> None:
+        feat = _fit(_make_feature("numpy"), [_make_sequence_df("s1")])
+        feat.save_state(tmp_path)
+
+        bundle = ArHmmFeature.ModelArtifact().from_path(tmp_path / "arhmm_model.joblib")
+        assert "excluded" not in bundle
+
+
+def _walk_members(cuts: Sequence[int]) -> list[tuple[str, pd.DataFrame]]:
+    """The 400 frames of one two-regime walk, cut at *cuts*."""
+    return _split(_make_sequence_df("m", n=400, seed=2), cuts)
+
+
+class TestRecordingDecoding:
+    @pytest.fixture
+    def fitted(self) -> ArHmmFeature:
+        members = _walk_members([0, 100, 200, 300, 400])
+        feat = _recording_feature()
+        feat.fit(_stream(members, ["p"] * 4))
+        return feat
+
+    @staticmethod
+    def _table(**changes: dict[int, float]) -> pd.DataFrame:
+        table = _make_sequence_df("m", n=400, seed=2)
+        for column, values in changes.items():
+            for frame, value in values.items():
+                table.loc[table["frame"] == frame, column] = value
+        return table
+
+    def test_a_gapless_table_decodes_as_the_entry_fit_decodes_it(self) -> None:
+        table = _make_sequence_df("m", n=400, seed=2)
+        by_entry = _fit(_make_feature("numpy", n_states=3, n_iter=5), [table])
+        across = _recording_feature()
+        across.fit(_stream(_split(table, [0, 200, 400]), ["p", "p"]))
+
+        pd.testing.assert_frame_equal(across.apply(table), by_entry.apply(table))
+
+    def test_a_non_finite_row_has_no_state_and_moves_none(
+        self, fitted: ArHmmFeature
+    ) -> None:
+        table = self._table(f1={150: np.nan})
+        before = table[table["frame"] < 150]
+        after = table[table["frame"] > 150]
+
+        result = _decoded(fitted, table)
+
+        assert 150 not in result["frame"].tolist()
+        assert len(result) == len(table) - 1
+        np.testing.assert_array_equal(
+            result["syllable"].to_numpy(),
+            np.concatenate(
+                [
+                    _decoded(fitted, before)["syllable"].to_numpy(),
+                    _decoded(fitted, after)["syllable"].to_numpy(),
+                ]
+            ),
+        )
+
+    def test_a_missing_frame_ends_a_run_in_decoding(self, fitted: ArHmmFeature) -> None:
+        table = self._table()
+        gapped = table[table["frame"] != 150]
+
+        result = _decoded(fitted, gapped)
+
+        np.testing.assert_array_equal(
+            result["syllable"].to_numpy(),
+            np.concatenate(
+                [
+                    _decoded(fitted, table[table["frame"] < 150])[
+                        "syllable"
+                    ].to_numpy(),
+                    _decoded(fitted, table[table["frame"] > 150])[
+                        "syllable"
+                    ].to_numpy(),
+                ]
+            ),
+        )
+
+    def test_a_downsampled_run_gives_every_row_its_sampled_state(self) -> None:
+        feat = _recording_feature(downsample_rate=2)
+        feat.fit(_stream(_walk_members([0, 400]), ["p"]))
+        table = self._table()
+        table = table[table["frame"] < 101]
+
+        states = _decoded(feat, table)["syllable"].to_numpy()
+
+        assert len(states) == 101
+        np.testing.assert_array_equal(states[0:100:2], states[1:101:2])
+
+    def test_the_states_keep_the_frame_and_identity_columns(
+        self, fitted: ArHmmFeature
+    ) -> None:
+        result = _decoded(fitted, self._table())
+
+        assert list(result.columns) == [
+            "frame",
+            "syllable",
+            "id",
+            "group",
+            "sequence",
+            "time",
+        ]
+
+    def test_a_decimated_table_decodes_as_one_run(self) -> None:
+        table = _encoded(range(0, 80, 2))
+        feat = _recording_feature()
+        feat.fit(_stream(_split(table, [0, 40, 80]), ["p", "p"]))
+
+        assert len(_decoded(feat, table)) == len(table)
+
+    def test_apply_reads_its_table_as_one_whole_part(
+        self, fitted: ArHmmFeature
+    ) -> None:
+        table = self._table(f1={150: np.nan})
+
+        pd.testing.assert_frame_equal(fitted.apply(table), _decoded(fitted, table))
+
+
+class TestRecordingRefusals:
+    def test_decoding_without_a_model_is_refused(self) -> None:
+        feat = _recording_feature()
+        table = _encoded(range(10))
+
+        with pytest.raises(RuntimeError, match="AR-HMM not fitted"):
+            _ = feat.apply_window(
+                table,
+                SeriesWindow(SeriesContext(until_break=True), 0, 9, 0, 9, True, True),
+            )
+
+    def test_restarting_frames_refuse_the_fit_naming_the_members(self) -> None:
+        members = _split(_encoded(range(10)), [0, 10])
+        again = _split(_encoded(range(10)), [0, 10])[0][1].assign(sequence="m1")
+        members.append((make_entry_key("g", "m1"), again))
+
+        with pytest.raises(SeriesPartRefused, match=r"g__m1.*does not follow g__m0"):
+            _recording_feature().fit(_stream(members, ["p", "p"]))
+
+    def test_differing_steps_refuse_the_fit_naming_the_members(self) -> None:
+        table = pd.concat([_encoded(range(10)), _encoded(range(10, 20, 2))])
+        members = _split(table, [0, 10, 20])
+
+        with pytest.raises(
+            SeriesPartRefused, match=r"g__m0 \(step 1\), g__m1 \(step 2\)"
+        ):
+            _recording_feature().fit(_stream(members, ["p", "p"]))
+
+    def test_steps_that_differ_across_parts_are_read_by_each_part(
+        self, fitted_runs: list[np.ndarray]
+    ) -> None:
+        table = pd.concat([_encoded(range(10)), _encoded(range(10, 20, 2))])
+        members = _split(table, [0, 10, 20])
+
+        _recording_feature(standardize=False).fit(_stream(members, ["a", "b"]))
+
+        assert _read(fitted_runs) == [_span(0, 9), _span(10, 18)[::2]]
+
+    def test_an_entry_without_frame_refuses_the_fit_naming_the_feature(self) -> None:
+        members = [
+            (key, df.drop(columns="frame"))
+            for key, df in _split(_encoded(range(20)), [0, 20])
+        ]
+
+        with pytest.raises(SeriesPartRefused, match=r"^arhmm: series 'recording'"):
+            _recording_feature().fit(_stream(members, ["p"]))
+
+    def test_decoding_a_table_without_frame_is_refused(self) -> None:
+        table = _encoded(range(40))
+        feat = _recording_feature()
+        feat.fit(_stream(_split(table, [0, 40]), ["p"]))
+
+        with pytest.raises(SeriesPartRefused, match=r"^arhmm: series 'recording'"):
+            _ = feat.apply_window(
+                table.drop(columns="frame"),
+                SeriesWindow(SeriesContext(until_break=True), 0, 39, 0, 39, True, True),
+            )
+
+    def test_an_entry_without_frame_is_read_as_before_under_entry(self) -> None:
+        df = _make_sequence_df("s1").drop(columns="frame")
+
+        with pytest.raises(KeyError, match="frame"):
+            _ = _fit(_make_feature("numpy"), [df])
+
+    def test_a_stream_without_parts_is_refused(self) -> None:
+        members = _split(_encoded(range(20)), [0, 20])
+
+        with pytest.raises(ValueError, match="recording part of each entry"):
+            _recording_feature().fit(InputStream(lambda: iter(members), len(members)))
+
+
+class TestSeriesContext:
+    def test_it_is_none_under_entry(self) -> None:
+        assert _make_feature().series_context(_make_sequence_df()) is None
+
+    def test_it_reads_until_a_break_of_the_fit_columns(self) -> None:
+        feat = _recording_feature(columns=["f2", "f0"])
+
+        assert feat.series_context(_make_sequence_df()) == SeriesContext(
+            until_break=True, breaks_on=("f0", "f2")
+        )
+
+    def test_it_refuses_a_table_without_frame(self) -> None:
+        with pytest.raises(SeriesPartRefused, match=r"^arhmm: series 'recording'"):
+            _ = _recording_feature().series_context(
+                _make_sequence_df().drop(columns="frame")
+            )
+
+
+class TestSeriesParam:
+    def test_series_enters_the_identity_only_when_it_is_recording(self) -> None:
+        default = ArHmmFeature.Params().identity_dump()
+
+        assert "series" not in default
+        assert ArHmmFeature.Params(series="entry").identity_dump() == default
+        assert ArHmmFeature.Params(series="recording").identity_dump()["series"] == (
+            "recording"
+        )
+
+    def test_a_bundle_without_exclusions_applies_under_either_value(
+        self, tmp_path: Path
+    ) -> None:
+        table = _make_sequence_df("m", n=400, seed=2)
+        _fit(_make_feature("numpy", n_states=3, n_iter=5), [table]).save_state(tmp_path)
+
+        by_entry = _make_feature("numpy")
+        across = _recording_feature()
+
+        assert by_entry.load_state(tmp_path, {}, {})
+        assert across.load_state(tmp_path, {}, {})
+        assert len(by_entry.apply(table)) == len(table)
+        assert len(across.apply(table)) == len(table)

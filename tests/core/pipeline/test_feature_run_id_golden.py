@@ -513,6 +513,31 @@ CASES: tuple[Case, ...] = (
         inputs=[{"feature": "pair-wavelet"}],
         scope=(("", "seq_a"), ("", "seq_b")),
     ),
+    # series: "recording" names the run through the field, and the scope still
+    # names a fit. The same run given a model applies it, whatever the scope.
+    *(
+        Case(
+            case_id=f"arhmm/from-pair-wavelet/series-recording-{label}",
+            feature="arhmm",
+            inputs=[{"feature": "pair-wavelet"}],
+            params={**params, "series": "recording"},
+            scope=scope,
+        )
+        for label, params, scope in (
+            ("scope-a", {}, (("", "seq_a"),)),
+            ("scope-ab", {}, (("", "seq_a"), ("", "seq_b"))),
+            (
+                "model-scope-a",
+                {"model": {"feature": "arhmm", "run_id": "0.1-0123456789"}},
+                (("", "seq_a"),),
+            ),
+            (
+                "model-scope-ab",
+                {"model": {"feature": "arhmm", "run_id": "0.1-0123456789"}},
+                (("", "seq_a"), ("", "seq_b")),
+            ),
+        )
+    ),
     # The default sweep cannot construct vame, which requires its two reference
     # keypoints.
     Case(
@@ -1848,6 +1873,20 @@ def test_a_pca_applying_a_model_has_one_run_for_every_scope() -> None:
     assert one is not None
     assert one == both
     assert one != golden.get("pair-posedistance-pca/scope-a")
+
+
+def test_arhmm_reading_series_across_a_recording_is_another_run() -> None:
+    """The field names the run, and a model it applies still ignores the scope."""
+    if updating_golden():
+        pytest.skip(f"{UPDATE_GOLDEN_ENV}=1: regenerating")
+    golden = read_string_golden(GOLDEN)
+    prefix = "arhmm/from-pair-wavelet"
+    recording = f"{prefix}/series-recording"
+
+    assert golden[f"{recording}-scope-a"] != golden[f"{prefix}/scope-a"]
+    assert golden[f"{recording}-scope-a"] != golden[f"{recording}-scope-ab"]
+    assert golden[f"{recording}-model-scope-a"] == golden[f"{recording}-model-scope-ab"]
+    assert golden[f"{recording}-model-scope-a"] != golden[f"{prefix}/model-scope-a"]
 
 
 @pytest.mark.parametrize("slug", sorted(_APPLY_MODELS))

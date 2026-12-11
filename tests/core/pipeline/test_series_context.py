@@ -9,6 +9,8 @@ feature's ``series`` field.
 
 from __future__ import annotations
 
+import dataclasses
+from pathlib import Path
 from typing import ClassVar, Literal
 
 import numpy as np
@@ -16,8 +18,22 @@ import numpy.typing as npt
 import pandas as pd
 import pytest
 
+from mosaic.core.dataset import Dataset
 from mosaic.core.entry import Entry
+from mosaic.core.helpers import make_entry_key
 from mosaic.core.params import Params
+from mosaic.core.pipeline.input_join import InputJoin
+from mosaic.core.pipeline import tracks_index
+from mosaic.core.pipeline._utils import ResolvedScope
+from mosaic.core.pipeline.manifest import Manifest, build_manifest
+from mosaic.core.pipeline.run import fit_input_stream
+from mosaic.core.pipeline.series_layout import (
+    SeriesInput,
+    SeriesLayout,
+    SeriesUpstreamUnrecorded,
+    recording_neighbors,
+    series_layout,
+)
 from mosaic.core.pipeline.series_context import (
     SeriesPartRefused,
     check_frame_order,
@@ -27,9 +43,22 @@ from mosaic.core.pipeline.series_context import (
     run_bounds,
 )
 from mosaic.core.pipeline.types import (
+    InputStream,
+    Inputs,
     ReadsSeriesContext,
     SeriesContext,
     SeriesWindow,
+)
+from mosaic.core.recording import OrderFacts, recordings
+from mosaic.core.scope import Scope
+from tests.helpers import (
+    RECORDING_GROUP,
+    UPSTREAM_FEATURE,
+    DividedRecording,
+    TracksFeature,
+    add_track_sequences,
+    divided_recording,
+    write_upstream,
 )
 
 
@@ -370,3 +399,516 @@ def test_a_table_with_a_frame_passes() -> None:
 def test_a_table_without_a_frame_is_refused_naming_the_feature() -> None:
     with pytest.raises(SeriesPartRefused, match="arhmm.*frame"):
         require_frame(pd.DataFrame({"time": [0.0, 1.0]}), "arhmm")
+
+
+# --- The recording layout ---
+
+
+def _layout_of(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    asked: list[int] | None = None,
+    asked_all: bool = False,
+    not_held: tuple[int, ...] = (),
+    breaks_before: tuple[int, ...] = (),
+    tracks_too: bool = False,
+    sequences: tuple[str, ...] | None = None,
+    division_records: bool = True,
+) -> tuple[DividedRecording, SeriesLayout]:
+    """The layout that ``build_manifest`` resolves over an upstream run alone, or beside tracks."""
+    recording = divided_recording(
+        tmp_path / "ds",
+        monkeypatch,
+        breaks_before=breaks_before,
+        sequences=sequences,
+        division_records=division_records,
+    )
+    upstream = write_upstream(
+        recording, asked=asked, asked_all=asked_all, not_held=not_held
+    )
+    inputs = Inputs(("tracks", upstream) if tracks_too else (upstream,))
+    _, resolved = build_manifest(recording.ds, inputs, series=True)
+    assert resolved.series_layout is not None
+    return recording, resolved.series_layout
+
+
+def _cases(
+    layout: SeriesLayout, recording: DividedRecording, position: int
+) -> tuple[str, ...]:
+    return layout.member(recording.entry(position)).cases
+
+
+def test_a_member_whose_upstream_entry_is_absent_is_listed_and_marked_absent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording, layout = _layout_of(tmp_path, monkeypatch, not_held=(2,))
+
+    (found,) = layout.recordings
+    assert [member.entry for member in found.members] == list(recording.entries)
+    assert [_cases(layout, recording, k) for k in range(4)] == [
+        ("read",),
+        ("read",),
+        ("absent",),
+        ("read",),
+    ]
+
+
+def test_a_member_outside_the_upstream_asked_scope_is_an_edge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording, layout = _layout_of(tmp_path, monkeypatch, asked=[0, 1, 2])
+
+    assert _cases(layout, recording, 3) == ("edge",)
+    assert layout.member(recording.entry(3)).edge_input == 0
+    assert _cases(layout, recording, 2) == ("read",)
+
+
+def test_an_upstream_run_asked_for_every_entry_marks_a_missing_member_absent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording, layout = _layout_of(
+        tmp_path, monkeypatch, asked=[0, 1, 3], asked_all=True, not_held=()
+    )
+
+    assert _cases(layout, recording, 2) == ("absent",)
+
+
+def test_a_tracks_input_reads_every_member(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording, layout = _layout_of(
+        tmp_path, monkeypatch, asked=[0, 1, 2], tracks_too=True
+    )
+
+    assert [_cases(layout, recording, k) for k in range(4)] == [
+        ("read", "read"),
+        ("read", "read"),
+        ("read", "read"),
+        ("read", "edge"),
+    ]
+
+
+def test_a_break_ends_a_part(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    recording, layout = _layout_of(tmp_path, monkeypatch, breaks_before=(2,))
+
+    (found,) = layout.recordings
+    assert [[m.entry for m in part.members] for part in found.parts] == [
+        list(recording.entries[:2]),
+        list(recording.entries[2:]),
+    ]
+    assert [member.adjacent for member in found.members] == [False, True, False, True]
+    assert layout.part_of(recording.entry(1)) == "rec/rec__s00"
+    assert layout.part_of(recording.entry(3)) == "rec/rec__s02"
+
+
+def test_an_edge_ends_a_part_and_belongs_to_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording, layout = _layout_of(tmp_path, monkeypatch, asked=[0, 1, 3])
+
+    (found,) = layout.recordings
+    assert [[m.entry for m in part.members] for part in found.parts] == [
+        list(recording.entries[:2]),
+        [recording.entry(3)],
+    ]
+    assert layout.part_of(recording.entry(0)) == "rec/rec__s00"
+    assert layout.part_of(recording.entry(3)) == "rec/rec__s03"
+    assert layout.part_of(recording.entry(2)) == "rec/rec__s02"
+
+
+def test_an_absent_member_stays_in_its_part(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording, layout = _layout_of(tmp_path, monkeypatch, not_held=(2,))
+
+    (found,) = layout.recordings
+    assert len(found.parts) == 1
+    assert layout.part_of(recording.entry(2)) == layout.part_of(recording.entry(0))
+
+
+def test_an_undivided_entry_is_a_recording_of_one_member_and_its_own_part(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording = divided_recording(tmp_path / "ds", monkeypatch)
+    add_track_sequences(recording.ds, ("", "solo"), n_rows=5)
+
+    _, resolved = build_manifest(recording.ds, Inputs(("tracks",)), series=True)
+
+    layout = resolved.series_layout
+    assert layout is not None
+    solo = layout.recording_of(("", "solo"))
+    assert [member.entry for member in solo.members] == [("", "solo")]
+    assert layout.part_of(("", "solo")) == "solo/solo"
+    assert layout.part_of(recording.entry(0)) == "rec/rec__s00"
+
+
+def test_members_are_ordered_by_division_facts_before_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    names = ("s03", "s02", "s01", "s00")
+    _, layout = _layout_of(tmp_path, monkeypatch, sequences=names)
+
+    (found,) = layout.recordings
+    assert [member.entry[1] for member in found.members] == list(names)
+
+
+def test_members_without_division_facts_are_ordered_by_their_frame_extents(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    names = ("s03", "s02", "s01", "s00")
+    recording, layout = _layout_of(
+        tmp_path, monkeypatch, sequences=names, division_records=False
+    )
+
+    (found,) = layout.recordings
+    assert [member.entry[1] for member in found.members] == list(names)
+    assert recording.first_frames == (0, 10, 20, 30)
+
+
+def test_members_with_no_facts_at_all_are_ordered_by_name() -> None:
+    entries = [(RECORDING_GROUP, name) for name in ("s10", "s2", "s1")]
+
+    layout = series_layout(recordings((RECORDING_GROUP,), entries), {}, [None])
+
+    (found,) = layout.recordings
+    assert [member.entry[1] for member in found.members] == ["s1", "s2", "s10"]
+
+
+def test_an_entry_that_an_input_holds_has_a_place_without_a_tracks_row() -> None:
+    held = frozenset({("", "a")})
+
+    layout = series_layout(
+        recordings((), held),
+        {},
+        [SeriesInput(held=held, asked=frozenset(), asked_all=False)],
+    )
+
+    assert layout.part_of(("", "a")) == "a/a"
+
+
+def test_the_files_of_a_member_follow_the_inputs_that_hold_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording = divided_recording(tmp_path / "ds", monkeypatch)
+    early = write_upstream(recording, feature="early", run_id="v1-early")
+    late = write_upstream(recording, feature="late", run_id="v1-late", not_held=(1,))
+    inputs = Inputs((early, late))
+
+    _, declared = build_manifest(recording.ds, inputs, join=InputJoin(), series=True)
+    _, undeclared = build_manifest(recording.ds, inputs, series=True)
+
+    second = recording.entry(1)
+    assert len(declared.series_files[second].file_specs) == 1
+    assert declared.series_files[second].missing_inputs == (1,)
+    assert declared.series_files[recording.entry(0)].missing_inputs == ()
+    assert len(declared.series_files[recording.entry(0)].file_specs) == 2
+    assert undeclared.series_files[second].missing_inputs == ()
+
+
+def test_a_declared_merge_does_not_change_a_members_case(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording = divided_recording(tmp_path / "ds", monkeypatch)
+    early = write_upstream(recording, feature="early", run_id="v1-early")
+    late = write_upstream(
+        recording, feature="late", run_id="v1-late", asked=[0, 1, 2], not_held=(1,)
+    )
+
+    _, resolved = build_manifest(
+        recording.ds, Inputs((early, late)), join=InputJoin(), series=True
+    )
+
+    assert resolved.series_layout is not None
+    cases = [_cases(resolved.series_layout, recording, k) for k in range(4)]
+    assert cases == [
+        ("read", "read"),
+        ("read", "absent"),
+        ("read", "read"),
+        ("read", "edge"),
+    ]
+
+
+def _unrecorded(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    params_text: str | None,
+    not_held: tuple[int, ...],
+) -> tuple[DividedRecording, Inputs]:
+    """An upstream run whose ``params.json`` is *params_text*, ``None`` for none."""
+    recording = divided_recording(tmp_path / "ds", monkeypatch)
+    upstream = write_upstream(recording, not_held=not_held)
+    (sidecar,) = (recording.ds.get_root("features") / UPSTREAM_FEATURE).glob(
+        "*/params.json"
+    )
+    if params_text is None:
+        sidecar.unlink()
+    else:
+        _ = sidecar.write_text(params_text)
+    return recording, Inputs((upstream,))
+
+
+@pytest.mark.parametrize(
+    ("params_text", "finding"),
+    [(None, "params.json is missing"), ("[1, 2]", "params.json is unreadable")],
+    ids=["absent", "unreadable"],
+)
+def test_an_upstream_without_a_readable_scope_that_lacks_a_member_is_refused(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    params_text: str | None,
+    finding: str,
+) -> None:
+    recording, inputs = _unrecorded(
+        tmp_path, monkeypatch, params_text=params_text, not_held=(2,)
+    )
+
+    with pytest.raises(SeriesUpstreamUnrecorded) as refused:
+        _ = build_manifest(recording.ds, inputs, series=True)
+
+    message = str(refused.value)
+    assert "'payload'" in message
+    assert "v1-aaaaaaaaaa" in message
+    assert finding in message
+    assert make_entry_key(*recording.entry(2)) in message
+    assert 'series: "entry"' in message
+
+
+def test_an_upstream_without_a_readable_scope_that_holds_every_member_is_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording, inputs = _unrecorded(
+        tmp_path, monkeypatch, params_text=None, not_held=()
+    )
+
+    _, resolved = build_manifest(recording.ds, inputs, series=True)
+
+    assert resolved.series_layout is not None
+    assert [_cases(resolved.series_layout, recording, k) for k in range(4)] == [
+        ("read",)
+    ] * 4
+
+
+def _with_solo(recording: DividedRecording) -> None:
+    """Add the undivided entry ``solo``, which the recording's upstream never holds."""
+    add_track_sequences(recording.ds, ("", "solo"), n_rows=5, n_ids=2)
+
+
+def test_an_upstream_without_a_readable_scope_that_lacks_only_an_undivided_entry_is_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording, inputs = _unrecorded(
+        tmp_path, monkeypatch, params_text=None, not_held=()
+    )
+    _with_solo(recording)
+
+    _, resolved = build_manifest(
+        recording.ds, Inputs(("tracks", *inputs.root[:1])), series=True
+    )
+
+    assert resolved.entries == set(recording.entries)
+    assert resolved.series_layout is not None
+
+
+def test_an_upstream_without_a_readable_scope_that_lacks_only_an_out_of_scope_recording_is_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording, inputs = _unrecorded(
+        tmp_path, monkeypatch, params_text=None, not_held=(2,)
+    )
+    _with_solo(recording)
+
+    manifest, resolved = build_manifest(
+        recording.ds,
+        Inputs(("tracks", *inputs.root[:1])),
+        Scope(entries=[("", "solo")]),
+        join=InputJoin(),
+        series=True,
+    )
+
+    assert list(manifest) == ["solo"]
+    assert resolved.series_layout is not None
+
+
+def test_a_member_in_another_part_of_the_recording_still_refuses_an_unrecorded_upstream(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording = divided_recording(tmp_path / "ds", monkeypatch, breaks_before=(2,))
+    upstream = write_upstream(recording, not_held=(3,))
+    (sidecar,) = (recording.ds.get_root("features") / UPSTREAM_FEATURE).glob(
+        "*/params.json"
+    )
+    sidecar.unlink()
+
+    with pytest.raises(SeriesUpstreamUnrecorded, match="rec__s03"):
+        _ = build_manifest(
+            recording.ds,
+            Inputs((upstream,)),
+            Scope(entries=[recording.entry(0)]),
+            series=True,
+        )
+
+
+def test_an_upstream_without_a_readable_scope_is_read_under_entry_series(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording, inputs = _unrecorded(
+        tmp_path, monkeypatch, params_text=None, not_held=(2,)
+    )
+
+    manifest, resolved = build_manifest(recording.ds, inputs)
+
+    assert len(manifest) == 3
+    assert resolved.series_layout is None
+
+
+def test_the_members_come_from_every_inputs_groups_not_input_0s(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording = divided_recording(tmp_path / "ds", monkeypatch)
+    add_track_sequences(recording.ds, ("", "solo"), n_rows=5, n_ids=2)
+    solo = DividedRecording(
+        ds=recording.ds,
+        sequences=("solo",),
+        first_frames=(0,),
+        rows_per_member=5,
+        n_ids=2,
+        group="",
+    )
+    first = write_upstream(solo, feature="solo", run_id="v1-solo")
+    late = write_upstream(recording, feature="late", run_id="v1-late", not_held=(2, 3))
+
+    _, resolved = build_manifest(
+        recording.ds, Inputs((first, late)), join=InputJoin(), series=True
+    )
+
+    assert resolved.series_layout is not None
+    found = resolved.series_layout.recording_of(recording.entry(0))
+    assert [member.entry for member in found.members] == list(recording.entries)
+
+
+def test_a_tracks_index_is_read_once_for_a_series(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording = divided_recording(tmp_path / "ds", monkeypatch)
+    inputs = Inputs((write_upstream(recording),))
+    reads: list[int] = []
+    real = tracks_index.tracks_rows
+
+    def counted(ds: Dataset) -> pd.DataFrame:
+        reads.append(1)
+        return real(ds)
+
+    monkeypatch.setattr(tracks_index, "tracks_rows", counted)
+
+    _ = build_manifest(recording.ds, inputs, series=True)
+
+    assert len(reads) == 1
+
+
+def test_build_manifest_without_series_fills_no_layout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording = divided_recording(tmp_path / "ds", monkeypatch)
+    inputs = Inputs((write_upstream(recording),))
+
+    plain, plain_scope = build_manifest(recording.ds, inputs)
+    series, series_scope = build_manifest(recording.ds, inputs, series=True)
+
+    assert plain_scope.series_layout is None
+    assert plain_scope.series_files == {}
+    assert series_scope.series_layout is not None
+    assert plain == series
+    assert dataclasses.replace(
+        series_scope, series_layout=None, series_files={}
+    ) == dataclasses.replace(plain_scope)
+
+
+# --- The neighbors of an entry ---
+
+
+def _facts(first_frame: int, *, follows_gap: bool = False) -> OrderFacts:
+    return OrderFacts(first_frame=first_frame, frame_count=10, follows_gap=follows_gap)
+
+
+def test_neighbors_do_not_cross_a_break() -> None:
+    entries = [("g", "a"), ("g", "b"), ("g", "c")]
+    facts = {
+        ("g", "a"): _facts(0),
+        ("g", "b"): _facts(10),
+        ("g", "c"): _facts(20, follows_gap=True),
+    }
+
+    neighbors = recording_neighbors(recordings(("g",), entries, facts), facts)
+
+    assert neighbors == {
+        ("g", "a"): (None, ("g", "b")),
+        ("g", "b"): (("g", "a"), None),
+        ("g", "c"): (None, None),
+    }
+
+
+def test_an_undivided_entry_has_no_neighbors() -> None:
+    assert recording_neighbors(recordings(("g",), [("", "a"), ("", "b")]), {}) == {}
+
+
+# --- The fit stream ---
+
+
+def _fit_manifest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[DividedRecording, Manifest, ResolvedScope]:
+    names = ("s03", "s02", "s01", "s00")
+    recording = divided_recording(tmp_path / "ds", monkeypatch, sequences=names)
+    manifest, resolved = build_manifest(recording.ds, Inputs(("tracks",)), series=True)
+    return recording, manifest, resolved
+
+
+def test_the_fit_stream_with_a_layout_yields_recording_order_and_fills_parts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording, manifest, resolved = _fit_manifest(tmp_path, monkeypatch)
+    assert sorted(manifest) == [
+        make_entry_key(RECORDING_GROUP, name) for name in sorted(recording.sequences)
+    ]
+
+    stream = fit_input_stream(
+        TracksFeature(), manifest, None, False, False, None, resolved.series_layout
+    )
+    yielded = [key for key, _ in stream()]
+
+    assert yielded == [make_entry_key(*entry) for entry in recording.entries]
+    first = make_entry_key(*recording.entry(0))
+    assert stream.parts == {key: f"rec/{first}" for key in yielded}
+    assert stream.n_entries == 4
+
+
+def test_the_fit_stream_without_a_layout_keeps_the_manifest_order_and_has_no_parts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording, manifest, _ = _fit_manifest(tmp_path, monkeypatch)
+
+    stream = fit_input_stream(TracksFeature(), manifest, None, False, False)
+
+    assert [key for key, _ in stream()] == sorted(manifest)
+    assert stream.parts == {}
+    assert recording.sequences[0] == "s03"
+
+
+def test_a_manifest_entry_that_the_layout_does_not_hold_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording, manifest, _ = _fit_manifest(tmp_path, monkeypatch)
+    smaller = series_layout(
+        recordings((RECORDING_GROUP,), list(recording.entries[:2])), {}, [None]
+    )
+
+    with pytest.raises(ValueError, match="holds no member"):
+        _ = fit_input_stream(
+            TracksFeature(), manifest, None, False, False, None, smaller
+        )
+
+
+def test_a_stream_made_without_parts_has_none() -> None:
+    assert InputStream(lambda: iter(()), 0).parts == {}

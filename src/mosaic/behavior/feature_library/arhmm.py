@@ -19,17 +19,34 @@ from __future__ import annotations
 import logging
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, ClassVar, Literal, TypedDict, final
+from typing import (
+    TYPE_CHECKING,
+    Annotated,
+    ClassVar,
+    Literal,
+    NotRequired,
+    TypedDict,
+    final,
+    override,
+)
 
 import numpy as np
+import pandas as pd
 from pydantic import Field
 from sklearn.decomposition import PCA
 
 from mosaic.core.pipeline.feature_levels import RelatesLevel
 from mosaic.core.pipeline.job import Cancelled, CancelToken
 from mosaic.core.pipeline.progress import ProgressCallback
+from mosaic.core.entry import Entry, parse_entry_key
+from mosaic.core.individuals import series_columns
+from mosaic.core.pipeline.series_context import (
+    check_frame_order,
+    part_step,
+    require_frame,
+)
 from mosaic.core.spaces import TRACK_SPACES, TrackSpace
-from mosaic.core.timebase import measure_time_axis, warn_if_irregular
+from mosaic.core.timebase import frame_step, measure_time_axis, warn_if_irregular
 from mosaic.core.pipeline.column_contract import (
     Column,
     ParamColumn,
@@ -47,6 +64,8 @@ from mosaic.core.pipeline.types import (
     JoblibArtifact,
     JoblibLoadSpec,
     Result,
+    SeriesContext,
+    SeriesWindow,
 )
 from mosaic.core.pipeline.feature_levels import EmitsLevel
 from mosaic.core.params import (
@@ -57,10 +76,15 @@ from mosaic.core.params import (
 
 from .arhmm_model import ARHMM, FitIteration, fit_numba, predict_numba
 from .helpers import (
+    RunExclusions,
+    SeriesRuns,
     chosen_payload_columns,
+    iter_runs,
     iter_series,
     iter_series_positions,
+    label_rows,
     label_series,
+    no_labels,
     refuse_repeated_series_rows,
     with_source_time,
     write_bundle,
@@ -70,13 +94,21 @@ from .registry import register_feature
 from .types import PAYLOAD_COLUMNS_DESCRIPTION, PayloadColumnNames
 
 if TYPE_CHECKING:
-    import pandas as pd
+    import numpy.typing as npt
     from pandas._typing import Scalar
 
 log = logging.getLogger(__name__)
 
 
 # --- Model artifact ---
+
+
+class ArHmmExcluded(TypedDict):
+    """The rows a ``series: "recording"`` fit left out of its runs."""
+
+    nonfinite: int
+    short_run: int
+    short_runs: int
 
 
 class ArHmmModelBundle(TypedDict):
@@ -87,6 +119,7 @@ class ArHmmModelBundle(TypedDict):
     feature_columns: list[str]
     downsample_rate: int | None
     version: str
+    excluded: NotRequired[ArHmmExcluded]
 
 
 class ArHmmModelArtifact(JoblibArtifact[ArHmmModelBundle]):
@@ -156,6 +189,21 @@ _RANDOM_STATE_DESCRIPTION = (
     "The random seed for PCA and model fitting, for reproducible restarts."
 )
 
+_SERIES_DESCRIPTION = (
+    "What a series is. entry reads each individual's rows within one entry, "
+    "joins a gap by reading a missing value as the column mean, and decodes each "
+    "entry alone. recording reads each individual's rows across the entries of "
+    "one recording part, and a run is a stretch of consecutive frames with finite "
+    "inputs: a missing frame, a non-finite input and a part's end each end a run, "
+    "nothing is filled, and a run of n_lags rows or fewer, after downsample_rate, "
+    "is left out of the fit and has no state. Each run is decoded whole, so the "
+    "states do not depend on where the recording was cut into entries. It "
+    "refuses a table without frame, a part whose frames restart across its "
+    "entries or whose entries step differently, and overlap_frames. A pose table "
+    "with per-keypoint dropouts or dropped frames forms many short runs: "
+    "resample it first (resample-tracks) or keep entry."
+)
+
 _BACKEND_DESCRIPTION = (
     "The compute backend for EM and Viterbi decoding. auto uses the "
     "numba-compiled path when available and falls back to numpy. numba "
@@ -196,6 +244,64 @@ def _fill_missing(arr: np.ndarray) -> np.ndarray:
     return np.where(np.isfinite(arr), arr, 0.0)
 
 
+def _print_exclusions(where: str, excluded: RunExclusions) -> None:
+    """Report the rows that *where* leaves out of its runs, when there are any."""
+    if excluded.nonfinite or excluded.short_run:
+        print(
+            f"[arhmm] excluded from {where}: {excluded.nonfinite} rows with a "
+            f"non-finite input, {excluded.short_run} rows in {excluded.short_runs} "
+            "runs of n_lags rows or fewer",
+            file=sys.stderr,
+        )
+
+
+def _shows_step(frames: npt.NDArray[np.float64]) -> bool:
+    """Return whether *frames* hold two distinct finite values, which give a step."""
+    return np.unique(frames[np.isfinite(frames)]).size >= 2
+
+
+class _PartReader:
+    """The fit columns of one recording part, read as its entries arrive.
+
+    Each entry's frames are checked against the entries before it as it is added,
+    so a part that restarts or changes its step refuses the fit before the rest
+    of the stream is read.
+    """
+
+    def __init__(self, columns: list[str]) -> None:
+        self.columns = columns
+        self._rows: list[pd.DataFrame] = []
+        self._last: tuple[Entry, npt.NDArray[np.float64]] | None = None
+        self._stepped: tuple[Entry, npt.NDArray[np.float64]] | None = None
+
+    def add(self, entry: Entry, df: pd.DataFrame) -> None:
+        """Check *df* against the part so far and keep its fit columns.
+
+        Raises:
+            SeriesPartRefused: If the entry's frames do not follow the entries
+                before it, or it steps differently from them.
+        """
+        frames = df[COLUMNS.frame_col].to_numpy(dtype=np.float64)
+        member = (entry, frames)
+        if self._last is not None:
+            check_frame_order([self._last, member])
+        if np.isfinite(frames).any():
+            self._last = member
+        if _shows_step(frames):
+            if self._stepped is None:
+                self._stepped = member
+            else:
+                _ = part_step([self._stepped, member])
+        keep = [COLUMNS.frame_col, *series_columns(df), *self.columns]
+        self._rows.append(df[keep])
+
+    def runs(self, n_lags: int, downsample_rate: int | None) -> SeriesRuns:
+        """Return the runs of the part's rows, at the step its entries share."""
+        step = 1.0 if self._stepped is None else part_step([self._stepped])
+        rows = pd.concat(self._rows, ignore_index=True)
+        return iter_runs(rows, self.columns, step, n_lags, downsample_rate)
+
+
 # --- Feature class ---
 
 
@@ -212,6 +318,19 @@ class ArHmmFeature:
     ``time`` of each frame when the input has it. The model reads rows as evenly
     spaced, so an input whose time axis steps unevenly after ``downsample_rate``
     is warned about, and ``resample-tracks`` places it on a uniform grid.
+
+    Under ``series: "recording"`` a series is one individual's rows across the
+    entries of a recording part, and the model reads runs of consecutive frames
+    with finite inputs instead of an entry's rows. A missing frame, a non-finite
+    input and a part's end each end a run, nothing is filled, and a run of
+    ``n_lags`` rows or fewer after ``downsample_rate`` is left out of the fit and
+    has no state. Each run is decoded whole, so the states do not depend on where
+    the recording was cut. The fit refuses a table without ``frame``, a part
+    whose frames restart across its entries, and entries of one part that step
+    differently. A pose table with per-keypoint dropouts or dropped frames forms
+    many short runs, so resample it first (``resample-tracks``) or keep
+    ``"entry"``. The model bundle then records the rows left out, as
+    ``excluded``.
 
     Field documentation is on
     :class:`~mosaic.behavior.feature_library.arhmm.ArHmmFeature.Params`.
@@ -306,6 +425,18 @@ class ArHmmFeature:
             HASH_EXCLUDE,
             Declared(_BACKEND_DESCRIPTION),
         ] = "auto"
+        series: Annotated[
+            Literal["entry", "recording"], Declared(_SERIES_DESCRIPTION)
+        ] = "entry"
+
+        @override
+        def identity_dump(self) -> dict[str, object]:
+            """The hashed params, with ``series`` left out while it is ``"entry"``.
+
+            A run that reads each entry alone has the identity it had before the
+            field existed.
+            """
+            return self.drop_at_default(super().identity_dump(), ("series",))
 
     def __init__(
         self,
@@ -328,6 +459,7 @@ class ArHmmFeature:
         self._scaler_mean: np.ndarray | None = None
         self._scaler_std: np.ndarray | None = None
         self._feature_columns: list[str] | None = None
+        self._excluded: ArHmmExcluded | None = None
 
     # --- Feature protocol ---
 
@@ -342,6 +474,7 @@ class ArHmmFeature:
         self._scaler_mean = None
         self._scaler_std = None
         self._feature_columns = None
+        self._excluded = None
 
         # Branch 1: cached model in run_root
         cached_path = run_root / "arhmm_model.joblib"
@@ -360,23 +493,18 @@ class ArHmmFeature:
         return False
 
     def fit(self, inputs: InputStream) -> None:
-        sequences: list[np.ndarray] = []
         p = self.params
-
-        for entry_key, df in inputs():
-            if self._feature_columns is None:
-                self._feature_columns = chosen_payload_columns(df, p.columns, self.name)
-                if not self._feature_columns:
-                    msg = "[arhmm] No numeric feature columns found in input."
-                    raise RuntimeError(msg)
-
-            cols = self._feature_columns
-            refuse_repeated_series_rows(df, self.name)
-            self._warn_if_irregular(df)
-            for _, rows in iter_series(df):
-                arr = self._df_to_array(rows, cols)
-                if arr is not None:
-                    sequences.append(arr)
+        if p.series == "recording":
+            sequences, excluded = self._recording_sequences(inputs)
+            self._excluded = ArHmmExcluded(
+                nonfinite=excluded.nonfinite,
+                short_run=excluded.short_run,
+                short_runs=excluded.short_runs,
+            )
+            _print_exclusions("the fit", excluded)
+        else:
+            self._excluded = None
+            sequences = self._entry_sequences(inputs)
 
         if not sequences:
             msg = "[arhmm] No valid sequences found for fitting."
@@ -402,7 +530,8 @@ class ArHmmFeature:
         if p.standardize:
             self._scaler_mean, self._scaler_std = _finite_moments(sequences)
             sequences = [(s - self._scaler_mean) / self._scaler_std for s in sequences]
-        sequences = [_fill_missing(s) for s in sequences]
+        if p.series == "entry":
+            sequences = [_fill_missing(s) for s in sequences]
 
         # PCA
         if p.pca_dim is not None and p.pca_dim < D:
@@ -457,6 +586,95 @@ class ArHmmFeature:
         n_states = self._model.n_states
         print(f"[arhmm] Fit complete: {n_states} active states.", file=sys.stderr)
 
+    def _fitted_columns(self) -> list[str]:
+        """Return the columns of the fitted model.
+
+        Raises:
+            RuntimeError: If no model is fitted or loaded.
+        """
+        if self._model is None or self._feature_columns is None:
+            msg = "AR-HMM not fitted — call fit() or load_state() first."
+            raise RuntimeError(msg)
+        return self._feature_columns
+
+    def _choose_columns(self, df: pd.DataFrame) -> list[str]:
+        """Return the columns the model reads, choosing them from *df* at the first entry."""
+        if self._feature_columns is None:
+            self._feature_columns = chosen_payload_columns(
+                df, self.params.columns, self.name
+            )
+            if not self._feature_columns:
+                msg = "[arhmm] No numeric feature columns found in input."
+                raise RuntimeError(msg)
+        return self._feature_columns
+
+    def _entry_sequences(self, inputs: InputStream) -> list[np.ndarray]:
+        """Return each series of each entry, which a gap is filled across."""
+        sequences: list[np.ndarray] = []
+        for _, df in inputs():
+            cols = self._choose_columns(df)
+            refuse_repeated_series_rows(df, self.name)
+            self._warn_if_irregular(df)
+            for _, rows in iter_series(df):
+                arr = self._df_to_array(rows, cols)
+                if arr is not None:
+                    sequences.append(arr)
+        return sequences
+
+    def _recording_sequences(
+        self, inputs: InputStream
+    ) -> tuple[list[np.ndarray], RunExclusions]:
+        """Return the sampled rows of each run of each recording part, and the exclusions.
+
+        The runs come in the order of the parts in the stream, which is recording
+        order, and within a part by series key and first frame.
+
+        Raises:
+            SeriesPartRefused: If an entry has no ``frame``, or a part's frames
+                restart or its entries step differently.
+            ValueError: If the stream names no recording part for an entry.
+        """
+        sequences: list[np.ndarray] = []
+        excluded = RunExclusions()
+        reader: _PartReader | None = None
+        current_part: str | None = None
+        for entry_key, df in inputs():
+            require_frame(df, self.name)
+            columns = self._choose_columns(df)
+            refuse_repeated_series_rows(df, self.name)
+            self._warn_if_irregular(df)
+            part = inputs.parts.get(entry_key)
+            if part is None:
+                msg = (
+                    "[arhmm] series 'recording' needs the recording part of each "
+                    f"entry, and the stream names none for {entry_key}"
+                )
+                raise ValueError(msg)
+            if reader is None or part != current_part:
+                if reader is not None:
+                    self._take_runs(reader, sequences, excluded)
+                reader = _PartReader(columns)
+                current_part = part
+            reader.add(parse_entry_key(entry_key), df)
+        if reader is not None:
+            self._take_runs(reader, sequences, excluded)
+        return sequences, excluded
+
+    def _take_runs(
+        self,
+        reader: _PartReader,
+        sequences: list[np.ndarray],
+        excluded: RunExclusions,
+    ) -> None:
+        """Append the sampled rows of the part's runs to *sequences*, and count the rest."""
+        walk = reader.runs(self.params.n_lags, self.params.downsample_rate)
+        sequences.extend(
+            run.sampled[reader.columns].to_numpy(dtype=np.float64) for run in walk
+        )
+        excluded.nonfinite += walk.excluded.nonfinite
+        excluded.short_run += walk.excluded.short_run
+        excluded.short_runs += walk.excluded.short_runs
+
     def _on_iteration(self, iteration: FitIteration) -> None:
         """Stop a cancelled fit, and report the iteration that just ran.
 
@@ -479,11 +697,15 @@ class ArHmmFeature:
             )
 
     def apply(self, df: pd.DataFrame) -> pd.DataFrame:
-        if self._model is None or self._feature_columns is None:
-            msg = "AR-HMM not fitted — call fit() or load_state() first."
-            raise RuntimeError(msg)
+        cols = self._fitted_columns()
+        if self.params.series == "recording":
+            context = self._series_context(df)
+            frames = df[COLUMNS.frame_col]
+            first, last = (int(frames.min()), int(frames.max())) if len(df) else (0, 0)
+            return self.apply_window(
+                df, SeriesWindow(context, first, last, first, last, True, True)
+            )
 
-        cols = self._feature_columns
         refuse_repeated_series_rows(df, self.name)
         self._warn_if_irregular(df)
         left_out: list[int] = []
@@ -494,9 +716,7 @@ class ArHmmFeature:
                 left_out.append(len(rows))
             return states
 
-        result = with_source_time(label_series(df, decode), df)
-        if result.empty and COLUMNS.time_col in df.columns:
-            result[COLUMNS.time_col] = np.empty(0, dtype=np.float64)
+        result = self._with_time(label_series(df, decode), df)
         if left_out:
             print(
                 f"[arhmm] {len(left_out)} series of {sum(left_out)} rows are too "
@@ -504,6 +724,70 @@ class ArHmmFeature:
                 file=sys.stderr,
             )
         return result
+
+    def series_context(self, core: pd.DataFrame) -> SeriesContext | None:
+        """Return how far the model reads beside an entry, or ``None`` per entry.
+
+        Args:
+            core: The entry's own table.
+
+        Returns:
+            ``None`` under ``series: "entry"``. Under ``"recording"`` a context
+            that reads each series until it breaks on a non-finite value of a fit
+            column.
+
+        Raises:
+            SeriesPartRefused: Under ``"recording"``, if *core* has no ``frame``.
+        """
+        if self.params.series == "entry":
+            return None
+        return self._series_context(core)
+
+    def _series_context(self, core: pd.DataFrame) -> SeriesContext:
+        require_frame(core, self.name)
+        columns = self._feature_columns
+        if columns is None:
+            columns = chosen_payload_columns(core, self.params.columns, self.name)
+        return SeriesContext(until_break=True, breaks_on=tuple(columns))
+
+    def apply_window(self, df: pd.DataFrame, window: SeriesWindow) -> pd.DataFrame:
+        """Decode each run of *df* whole, and return a state per decoded row.
+
+        A run is a stretch of one series' consecutive frames whose fit columns
+        are all finite. A row outside every run, because its input is not finite
+        or its run is too short, has no row in the result. Each run of
+        ``downsample_rate`` samples gives every row of the run the state of the
+        sample at or before it.
+
+        Args:
+            df: The rows to decode, which hold whole runs.
+            window: The rows of the recording that *df* holds. The model decodes
+                whole runs, so the window sizes nothing here.
+
+        Returns:
+            The ``frame``, ``syllable``, the series key columns, ``group`` and
+            ``sequence``, and ``time`` where *df* has it, of each decoded row.
+
+        Raises:
+            RuntimeError: If no model is fitted or loaded.
+            SeriesPartRefused: If *df* has no ``frame``.
+        """
+        cols = self._fitted_columns()
+        del window
+        require_frame(df, self.name)
+        refuse_repeated_series_rows(df, self.name)
+        self._warn_if_irregular(df)
+        step = frame_step(df[COLUMNS.frame_col].to_numpy(dtype=np.float64))
+        walk = iter_runs(
+            df, cols, step, self.params.n_lags, self.params.downsample_rate
+        )
+        decoded = [
+            label_rows(run.rows, self._decode_run(run.sampled[cols], len(run.rows)))
+            for run in walk
+        ]
+        _print_exclusions("decoding", walk.excluded)
+        result = pd.concat(decoded, ignore_index=True) if decoded else no_labels(df)
+        return self._with_time(result, df)
 
     def save_state(self, run_root: Path) -> None:
         if self._model is None or self._feature_columns is None:
@@ -519,6 +803,8 @@ class ArHmmFeature:
             "downsample_rate": self.params.downsample_rate,
             "version": self.version,
         }
+        if self._excluded is not None:
+            bundle["excluded"] = self._excluded
         write_bundle(run_root / "arhmm_model.joblib", bundle)
 
     # --- Helpers ---
@@ -593,7 +879,6 @@ class ArHmmFeature:
             The state of each row, or ``None`` for a sequence too short for the
             model to decode, which the fit leaves out as well.
         """
-        assert self._model is not None
         original_len = len(df)
         arr = df[cols].to_numpy(dtype=np.float64)
 
@@ -603,10 +888,31 @@ class ArHmmFeature:
         if arr.shape[0] <= self.params.n_lags:
             return None
 
+        return self._decode(arr, original_len, fill_missing=True)
+
+    def _decode_run(self, sampled: pd.DataFrame, length: int) -> np.ndarray:
+        """Decode a run from its sampled rows, and give each of its *length* rows a state."""
+        arr = sampled.to_numpy(dtype=np.float64)
+        return self._decode(arr, length, fill_missing=False)
+
+    def _decode(
+        self, arr: np.ndarray, length: int, *, fill_missing: bool
+    ) -> np.ndarray:
+        """Return the state of each of *length* rows from their sampled values *arr*.
+
+        Args:
+            arr: The model inputs of the rows that downsampling kept, in order.
+            length: The rows before downsampling, which the states are repeated
+                up to.
+            fill_missing: Whether a non-finite value reads as the column mean.
+        """
+        assert self._model is not None
+
         # Standardize, then read a missing value as the column mean
         if self._scaler_mean is not None and self._scaler_std is not None:
             arr = (arr - self._scaler_mean) / self._scaler_std
-        arr = _fill_missing(arr)
+        if fill_missing:
+            arr = _fill_missing(arr)
 
         # PCA
         if self._pca is not None:
@@ -623,7 +929,16 @@ class ArHmmFeature:
             syllables = self._model.predict(arr)
 
         # Upsample if downsampled
+        ds_rate = self.params.downsample_rate
         if ds_rate is not None and ds_rate > 1:
-            syllables = np.repeat(syllables, ds_rate)[:original_len]
+            syllables = np.repeat(syllables, ds_rate)[:length]
 
         return syllables
+
+    @staticmethod
+    def _with_time(result: pd.DataFrame, df: pd.DataFrame) -> pd.DataFrame:
+        """Return *result* with the ``time`` of each frame that *df* records."""
+        result = with_source_time(result, df)
+        if result.empty and COLUMNS.time_col in df.columns:
+            result[COLUMNS.time_col] = np.empty(0, dtype=np.float64)
+        return result

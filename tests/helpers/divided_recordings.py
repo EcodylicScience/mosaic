@@ -1,0 +1,254 @@
+"""A recording cut into members on one frame axis, and an upstream run over it.
+
+``divided_recording`` writes one continuous group whose members share a frame
+axis, each with its tracks table and, by default, its division record. Cutting
+the same total rows into twice the members gives the same rows under other
+member boundaries. ``write_upstream`` writes a stand-in upstream feature run over
+the members: its rows carry ``frame``, ``id`` and two payload columns that the
+frame and the id alone set, and its ``params.json`` records which members the
+run was asked for, so a test can leave a member unasked or asked and not held.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Collection, Iterable, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Final
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from mosaic.core.dataset import Dataset
+from mosaic.core.entry import Entry
+from mosaic.core.helpers import make_entry_key
+from mosaic.core.pipeline.index import FeatureIndexRow, feature_index
+from mosaic.core.pipeline.tracks_index import backfill_frame_extents
+from mosaic.core.pipeline.types import Result
+from mosaic.core.recording import OrderFacts
+from tests.helpers.datasets import make_dataset
+from tests.helpers.tracks import add_track_sequences
+
+__all__ = [
+    "RECORDING_GROUP",
+    "UPSTREAM_FEATURE",
+    "DividedRecording",
+    "divided_recording",
+    "write_upstream",
+]
+
+RECORDING_GROUP: Final = "rec"
+"""The continuous group that :func:`divided_recording` declares."""
+
+UPSTREAM_FEATURE: Final = "payload"
+"""The storage name of the stand-in upstream feature."""
+
+_UPSTREAM_RUN: Final = "v1-aaaaaaaaaa"
+
+
+@dataclass(frozen=True, slots=True)
+class DividedRecording:
+    """A dataset that holds one recording cut into members.
+
+    Attributes:
+        ds: The dataset, whose continuous group is ``RECORDING_GROUP``.
+        sequences: The members' sequence names, in recording order.
+        first_frames: The first frame of each member on the shared frame axis.
+        rows_per_member: The frames of each member.
+        n_ids: The individuals in every frame.
+        group: The members' group, ``RECORDING_GROUP`` unless a test lays an
+            undivided entry beside the recording.
+    """
+
+    ds: Dataset
+    sequences: tuple[str, ...]
+    first_frames: tuple[int, ...]
+    rows_per_member: int
+    n_ids: int
+    group: str = RECORDING_GROUP
+
+    @property
+    def entries(self) -> tuple[Entry, ...]:
+        """The members' ``(group, sequence)`` in recording order."""
+        return tuple((self.group, sequence) for sequence in self.sequences)
+
+    def entry(self, position: int) -> Entry:
+        """Return the member at *position* of the recording."""
+        return self.entries[position]
+
+
+def divided_recording(
+    root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    members: int = 4,
+    total_rows: int = 40,
+    n_ids: int = 2,
+    breaks_before: Collection[int] = (),
+    division_records: bool = True,
+    sequences: Sequence[str] | None = None,
+) -> DividedRecording:
+    """Write a recording of *total_rows* frames cut into *members* members.
+
+    Member ``k`` starts at frame ``k * total_rows // members`` on a frame axis
+    that every member shares, so cutting the same *total_rows* into twice the
+    members writes the same rows under other boundaries.
+
+    Args:
+        root: The dataset's directory.
+        monkeypatch: Gives the dataset its division records, which the media index
+            would otherwise hold.
+        members: The number of members, which divides *total_rows*.
+        total_rows: The recording's frames.
+        n_ids: The individuals in every frame.
+        breaks_before: The positions of the members that follow a gap. The
+            member's frames and every later member's shift by one frame length
+            so that the frame axis holds the gap, and its division record says
+            so.
+        division_records: Whether each member has a division record. Without
+            one the members are ordered by their tracks' first frame.
+        sequences: The members' names in recording order, ``s00``, ``s01``, ...
+            by default.
+
+    Returns:
+        The recording.
+    """
+    assert total_rows % members == 0
+    rows = total_rows // members
+    names = (
+        tuple(sequences)
+        if sequences is not None
+        else tuple(f"s{position:02d}" for position in range(members))
+    )
+    assert len(names) == members
+    breaks = set(breaks_before)
+    first_frames: list[int] = []
+    shift = 0
+    for position in range(members):
+        if position in breaks:
+            shift += rows
+        first_frames.append(position * rows + shift)
+    facts = {
+        (RECORDING_GROUP, name): OrderFacts(
+            first_frame=first,
+            frame_count=rows,
+            follows_gap=position in breaks,
+        )
+        for position, (name, first) in enumerate(zip(names, first_frames, strict=True))
+    }
+    ds = make_dataset(root)
+    for name, first in zip(names, first_frames, strict=True):
+        add_track_sequences(
+            ds, (RECORDING_GROUP, name), n_rows=rows, n_ids=n_ids, start_frame=first
+        )
+    _ = backfill_frame_extents(ds)
+    ds.set_continuous_groups([RECORDING_GROUP])
+    if division_records:
+
+        def division_facts(entries: Iterable[Entry]) -> dict[Entry, OrderFacts]:
+            return {entry: facts[entry] for entry in entries if entry in facts}
+
+        monkeypatch.setattr(ds, "division_facts", division_facts)
+    return DividedRecording(
+        ds=ds,
+        sequences=names,
+        first_frames=tuple(first_frames),
+        rows_per_member=rows,
+        n_ids=n_ids,
+    )
+
+
+def _upstream_rows(
+    entry: Entry, first_frame: int, rows: int, n_ids: int
+) -> pd.DataFrame:
+    """The stand-in upstream's rows: the payload is set by the frame and the id."""
+    frame = np.repeat(np.arange(first_frame, first_frame + rows, dtype=np.int64), n_ids)
+    identity = np.tile(np.arange(n_ids, dtype=np.int64), rows)
+    return pd.DataFrame(
+        {
+            "frame": frame,
+            "id": identity,
+            "group": entry[0],
+            "sequence": entry[1],
+            "payload_a": frame * 0.5 + identity,
+            "payload_b": np.sqrt(frame.astype(np.float64)) - identity,
+        }
+    )
+
+
+def write_upstream(
+    recording: DividedRecording,
+    *,
+    asked: Collection[int] | None = None,
+    asked_all: bool = False,
+    not_held: Collection[int] = (),
+    feature: str = UPSTREAM_FEATURE,
+    run_id: str = _UPSTREAM_RUN,
+) -> Result:
+    """Write a finished upstream feature run over the members of *recording*.
+
+    The run holds a file for every member it was asked for and does not hold
+    in *not_held*, as a run whose entry failed does.
+
+    Args:
+        recording: The recording to run over.
+        asked: The positions of the members the run was asked for, every member
+            when ``None``.
+        asked_all: Whether the run records that an invocation asked for every
+            entry of the dataset.
+        not_held: The positions of members the run was asked for and holds no
+            file for.
+        feature: The run's storage name.
+        run_id: The run's identifier.
+
+    Returns:
+        The input that names the run.
+    """
+    ds = recording.ds
+    positions = range(len(recording.sequences)) if asked is None else sorted(set(asked))
+    feature_dir = ds.get_root("features") / feature
+    run_dir = feature_dir / run_id
+    run_dir.mkdir(parents=True, exist_ok=True)
+    index = feature_index(feature_dir / "index.csv")
+    index.ensure()
+    rows: list[FeatureIndexRow] = []
+    for position in positions:
+        if position in not_held:
+            continue
+        entry = recording.entry(position)
+        path = run_dir / f"{make_entry_key(*entry)}.parquet"
+        _upstream_rows(
+            entry,
+            recording.first_frames[position],
+            recording.rows_per_member,
+            recording.n_ids,
+        ).to_parquet(path)
+        rows.append(
+            FeatureIndexRow(
+                run_id=run_id,
+                feature=feature,
+                version="0.1",
+                group=entry[0],
+                sequence=entry[1],
+                abs_path=path,
+                n_rows=recording.rows_per_member * recording.n_ids,
+                params_hash="aaa",
+            )
+        )
+    index.append(rows)
+    index.mark_finished(run_id)
+    asked_entries = [list(recording.entry(position)) for position in positions]
+    document: dict[str, object] = {
+        "_params": {},
+        "_inputs": [],
+        "_resolved": [],
+        "_scope": {
+            "entries": asked_entries,
+            "asked": asked_entries,
+            "asked_all": asked_all,
+        },
+    }
+    _ = (run_dir / "params.json").write_text(json.dumps(document))
+    return Result(feature=feature, run_id=run_id)

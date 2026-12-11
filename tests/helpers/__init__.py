@@ -163,6 +163,10 @@ What lives where:
   ``(id, bin)`` and leave out the frames or bins a param names, the ``as-input``
   consumer of their runs, and the table a run wrote for one entry, for the tests of a
   declared merge and of the rows and entries a merge leaves out.
+- ``divided_recordings`` -- a recording cut into members on one frame axis, with
+  breaks, and a stand-in upstream run over it that was asked for a subset or for a
+  member it does not hold, for the tests of a run that reads its series across a
+  recording.
 - ``joined_summaries`` -- the recipe of two binned summaries of the tracks and the
   steps that read both, for the tests of a declared merge in a recipe.
 - ``pair_inputs`` -- the stub features that write the pair rows and the individual
@@ -345,6 +349,13 @@ from tests.helpers.carried_lengths import (
     CARRIED_LENGTH_COLUMNS,
     CARRIED_UNSCALED_COLUMNS,
     carried_length_table,
+)
+from tests.helpers.divided_recordings import (
+    RECORDING_GROUP,
+    UPSTREAM_FEATURE,
+    DividedRecording,
+    divided_recording,
+    write_upstream,
 )
 from tests.helpers.dropped_frames import (
     ANGULAR_VELOCITY,
@@ -1177,6 +1188,11 @@ __all__ = [
     "StudyEntry",
     "TemplatesStudy",
     "HOLD_DIRECTORY_VARIABLE",
+    "RECORDING_GROUP",
+    "UPSTREAM_FEATURE",
+    "DividedRecording",
+    "divided_recording",
+    "write_upstream",
     "HoldsBC",
     "HoldsUntilReleased",
     "LineChildren",

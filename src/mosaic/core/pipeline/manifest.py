@@ -20,9 +20,6 @@ import pandas as pd
 
 from ...core.helpers import make_entry_key, text_cell
 from ...core.recording import (
-    OrderFacts,
-    RecordingKey,
-    adjacent,
     facts_from_frame_extents,
 )
 from ...core.schema import LEGACY_SCHEMA, schema_family, schema_spaces
@@ -40,6 +37,14 @@ from .index import (
     readable_feature_storages,
 )
 from .index_csv import filter_index_rows
+from .series_layout import (
+    SeriesInput,
+    SeriesLayout,
+    SeriesMemberFiles,
+    SeriesUpstreamUnrecorded,
+    recording_neighbors,
+    series_layout,
+)
 from .input_join import InputJoin
 from .loading import (
     ColumnProjection,
@@ -54,7 +59,8 @@ from .loading import (
 from .track_universe import carries_z, current_run_id, is_track_shaped
 from .tracks_index import (
     FrameExtents,
-    read_frame_extents,
+    frame_extents_of,
+    read_variant_rows,
     select_variant_rows,
     tracks_compositions,
     tracks_index_path,
@@ -293,6 +299,7 @@ def build_manifest(
     consumed_roots: Collection[str] = (),
     projection: ColumnProjection | None = None,
     join: InputJoin | None = None,
+    series: bool = False,
 ) -> tuple[Manifest, ResolvedScope]:
     """Build unified manifest for all input types.
 
@@ -354,6 +361,14 @@ def build_manifest(
     :class:`UnrunFeatureInput`. Under ``"empty"`` it resolves to no entries.
 
     Both are keyword-only, so a positional argument cannot land in the wrong one.
+
+    *series* is the reading of a feature that reads each series across a
+    recording (:func:`~.series_context.reads_recording_series`). It fills
+    ``ResolvedScope.series_layout`` with the recording layout of the run's inputs
+    (:func:`~.series_layout.series_layout`), reading each feature input's upstream
+    asked scope once, and ``ResolvedScope.series_files`` with each member's files
+    and, under *join*, its ``missing_inputs``. Without it neither is filled and
+    nothing else changes.
 
     *consumed_roots* are the roots the feature declares. When they hold
     ``arenas``, each entry's layout digest (:func:`arenas_compositions`) joins
@@ -514,18 +529,24 @@ def build_manifest(
     # division whose frames it continues (`adjacent`). A gap, a store boundary,
     # or a division that is refused or missing leaves the division before it
     # without a next neighbor.
-    frame_extents = _continuous_frame_extents(
-        ds, first_full_order, tracks_run_id, variants, upstream_runs
+    # A run that reads its series across a recording reads the tracks rows of
+    # every input's continuous groups once, for the extents here and for the
+    # members of the layout below.
+    continuous_rows = _continuous_rows(
+        ds,
+        stacked_full_order if series else first_full_order,
+        tracks_run_id,
+        variants,
+        upstream_runs,
     )
+    frame_extents = {} if continuous_rows is None else frame_extents_of(continuous_rows)
     order_facts = {
         **facts_from_frame_extents(frame_extents),
         **ds.division_facts(first_full_order),
     }
-    divided: dict[RecordingKey, tuple[tuple[str, str], ...]] = {
-        recording.key: recording.members
-        for recording in ds.recordings(first_full_order, order_facts=order_facts)
-        if recording.kind == "divided"
-    }
+    neighbors = recording_neighbors(
+        ds.recordings(first_full_order, order_facts=order_facts), order_facts
+    )
 
     manifest: Manifest = {}
     for group, sequence in sorted(shared_entries):
@@ -538,12 +559,8 @@ def build_manifest(
             else:
                 missing_inputs.append(position)
 
-        members = divided.get(ds.recording_of(group, sequence))
-        continuous = members is not None
-        prev_entry: tuple[str, str] | None = None
-        next_entry: tuple[str, str] | None = None
-        if members is not None:
-            prev_entry, next_entry = _neighbors((group, sequence), members, order_facts)
+        continuous = (group, sequence) in neighbors
+        prev_entry, next_entry = neighbors.get((group, sequence), (None, None))
 
         prev_key, prev_specs = _neighbor_specs(
             prev_entry, per_input_paths_all, every_input=join is not None
@@ -567,6 +584,17 @@ def build_manifest(
             next_extent=None if next_entry is None else frame_extents.get(next_entry),
             projection=projection,
             missing_inputs=tuple(missing_inputs) if join is not None else (),
+        )
+
+    if series:
+        resolved.series_layout, resolved.series_files = _series_resolution(
+            ds,
+            continuous_rows,
+            per_input_sources,
+            per_input_paths_all,
+            stacked_full_order,
+            shared_entries,
+            join_declared=join is not None,
         )
 
     return manifest, resolved
@@ -649,22 +677,26 @@ def _refuse_stacked_overlap(per_input_entries: list[set[tuple[str, str]]]) -> No
     raise StackedEntryOverlap(msg)
 
 
-def _continuous_frame_extents(
+def _continuous_rows(
     ds: Dataset,
     universe: Iterable[tuple[str, str]],
     tracks_run_id: str | None,
     tracks_variants: Iterable[str],
     upstream_runs: Iterable[tuple[str, str | None]],
-) -> FrameExtents:
-    """Return the recorded frame extents of the continuous-group members of *universe*.
+) -> pd.DataFrame | None:
+    """Return the tracks rows of the continuous-group members of *universe*.
 
-    Only a continuous group's members have neighbors, and only their extents
-    are read. Two variants of another entry do not refuse the read. A pinned
+    Only a continuous group's members have neighbors, and only their rows are
+    read. Two variants of another entry do not refuse the read. A pinned
     *tracks_run_id* names the variant. Otherwise each member resolves among the
     variants that the inputs read: *tracks_variants* from a ``tracks`` input,
     and the variants each feature run of *upstream_runs* read, from its
     ``params.json``. A run whose variants are unknown leaves every variant in
     play.
+
+    Returns:
+        One row per member, or ``None`` when *universe* holds no continuous
+        group's entry.
 
     Raises:
         ValueError: If a member has two labeled variants and neither the pin
@@ -672,11 +704,173 @@ def _continuous_frame_extents(
     """
     groups = {group for group, _ in universe if ds.recording_kind(group) == "divided"}
     if not groups:
-        return {}
+        return None
     if tracks_run_id is not None:
-        return read_frame_extents(ds, tracks_run_id, groups=groups)
+        return read_variant_rows(ds, tracks_run_id, groups=groups)
     read = tracks_variants_read(ds, tracks_variants, upstream_runs)
-    return read_frame_extents(ds, None, groups=groups, variants=read)
+    return read_variant_rows(ds, None, groups=groups, variants=read)
+
+
+@dataclass(frozen=True, slots=True)
+class _UnrecordedUpstream:
+    """An upstream run whose ``params.json`` could not be read."""
+
+    position: int
+    source: tuple[str, str]
+    reason: str
+    held: frozenset[Entry]
+
+
+def _refuse_unrecorded_upstreams(
+    ds: Dataset,
+    layout: SeriesLayout,
+    run_entries: Collection[Entry],
+    unrecorded: Sequence[_UnrecordedUpstream],
+) -> None:
+    """Raise when an upstream run without readable params lacks a member of *layout*.
+
+    Without ``params.json`` the run cannot say which members it was asked for,
+    and every member it lacks would read as an edge and cut the series short
+    without notice. An upstream that holds every member needs no answer, and
+    only the members of a divided recording that holds an entry of the run count:
+    an undivided entry and a recording outside the run's scope are read by no
+    series. A recording counts whole, because its parts depend on the very edges
+    that the missing scope leaves unknown.
+
+    Args:
+        ds: The dataset, which says which recordings are divided.
+        layout: The layout resolved with those runs read as asked for nothing.
+        run_entries: The entries the run computes.
+        unrecorded: Each upstream whose params could not be read.
+
+    Raises:
+        SeriesUpstreamUnrecorded: Naming each such upstream, its reason and the
+            members it lacks.
+    """
+    read = {layout.recording_of(entry).key for entry in run_entries if entry in layout}
+    members = [
+        member.entry
+        for recording in layout.recordings
+        if recording.key in read and ds.recording_kind(recording.key.group) == "divided"
+        for member in recording.members
+    ]
+    problems: list[str] = []
+    for upstream in unrecorded:
+        lacking = [entry for entry in members if entry not in upstream.held]
+        if not lacking:
+            continue
+        shown = ", ".join(make_entry_key(*entry) for entry in lacking[:3])
+        more = f" and {len(lacking) - 3} more" if len(lacking) > 3 else ""
+        problems.append(
+            f"input {upstream.position}, {upstream.source[0]!r} run "
+            f"{upstream.source[1]!r}: {upstream.reason}, so it "
+            f"cannot say which members it was asked for, and it holds no file for "
+            f"{len(lacking)} of the {len(members)} members: {shown}{more}"
+        )
+    if problems:
+        msg = (
+            "series: 'recording' needs each upstream run to record the entries it "
+            "was asked for. " + "; ".join(problems) + ". Run the upstream step "
+            'again so that it writes its params.json, or run this step under series: "entry".'
+        )
+        raise SeriesUpstreamUnrecorded(msg)
+
+
+def _series_resolution(
+    ds: Dataset,
+    continuous_rows: pd.DataFrame | None,
+    sources: Sequence[tuple[str, str] | None],
+    paths_all: Sequence[Mapping[Entry, tuple[Path, LoadSpec]]],
+    universe: Iterable[Entry],
+    run_entries: Collection[Entry],
+    *,
+    join_declared: bool,
+) -> tuple[SeriesLayout, dict[Entry, SeriesMemberFiles]]:
+    """Lay out the recordings that a run's inputs read, with each member's files.
+
+    The members of a divided recording are the entries that the tracks index
+    holds for its group under the variants the inputs read, so the first input's
+    universe does not decide them. Each feature input's upstream run is read once
+    for the entries it was asked for.
+
+    Args:
+        ds: The dataset whose run parameters to read.
+        continuous_rows: The tracks rows of the continuous groups of *universe*
+            (:func:`_continuous_rows`), ``None`` when it names none.
+        sources: Per input, its upstream ``(storage, run_id)``, ``None`` for a
+            ``tracks`` input.
+        paths_all: Per input, the file of every entry it holds.
+        universe: The entries whose recordings are laid out, which say which
+            continuous groups are read.
+        run_entries: The entries the run computes.
+        join_declared: Whether the step declares its merge, which records each
+            member's ``missing_inputs``.
+
+    Returns:
+        The layout and each member's files.
+
+    Raises:
+        SeriesUpstreamUnrecorded: If a feature input's upstream run has no
+            readable ``params.json`` and lacks a member of the layout, so that
+            the run cannot say whether it was asked for it.
+    """
+    from .inventory.params import read_linked_run_params
+
+    entries = set(universe)
+    tracks_members: set[Entry] = set()
+    extents: FrameExtents = {}
+    if continuous_rows is not None:
+        extents = frame_extents_of(continuous_rows)
+        tracks_members = {
+            (str(group), str(sequence))
+            for group, sequence in zip(
+                continuous_rows["group"], continuous_rows["sequence"], strict=True
+            )
+        }
+    inputs: list[SeriesInput | None] = []
+    unrecorded: list[_UnrecordedUpstream] = []
+    for position, (source, path_map_all) in enumerate(
+        zip(sources, paths_all, strict=True)
+    ):
+        if source is None:
+            inputs.append(None)
+            continue
+        read = read_linked_run_params(ds, *source) if source[1] else None
+        params = None if read is None else read.params
+        if read is not None and params is None:
+            unrecorded.append(
+                _UnrecordedUpstream(
+                    position, source, read.finding, frozenset(path_map_all)
+                )
+            )
+        inputs.append(
+            SeriesInput(
+                held=frozenset(path_map_all),
+                asked=frozenset()
+                if params is None
+                else frozenset(params.asked_scope()),
+                asked_all=params is not None and params.scope.asked_all,
+            )
+        )
+    members = tracks_members | entries
+    order_facts = {**facts_from_frame_extents(extents), **ds.division_facts(members)}
+    layout = series_layout(
+        ds.recordings(members, order_facts=order_facts), order_facts, inputs
+    )
+    _refuse_unrecorded_upstreams(ds, layout, run_entries, unrecorded)
+    files: dict[Entry, SeriesMemberFiles] = {}
+    for recording in layout.recordings:
+        for member in recording.members:
+            held = [entry_map.get(member.entry) for entry_map in paths_all]
+            files[member.entry] = SeriesMemberFiles(
+                file_specs=tuple(spec for spec in held if spec is not None),
+                missing_inputs=tuple(
+                    position for position, spec in enumerate(held) if spec is None
+                )
+                if join_declared
+                else (),
+            )
+    return layout, files
 
 
 def tracks_variants_read(
@@ -721,30 +915,6 @@ def upstream_tracks_variants(
             return frozenset()
         run_id = _leaf_run_of(ds, storage)
     return run_tracks_variants(ds, storage, run_id, read_params=linked_run_params(ds))
-
-
-def _neighbors(
-    entry: tuple[str, str],
-    ordered: tuple[tuple[str, str], ...],
-    order_facts: Mapping[tuple[str, str], OrderFacts],
-) -> tuple[tuple[str, str] | None, tuple[str, str] | None]:
-    """The entries before and after *entry* in its recording's order.
-
-    An entry absent from *ordered* has neither. A neighbor that *entry* does not
-    continue, or that does not continue *entry* (:func:`adjacent`), is none.
-    """
-    try:
-        idx = ordered.index(entry)
-    except ValueError:
-        return None, None
-    prev_entry = ordered[idx - 1] if idx > 0 else None
-    next_entry = ordered[idx + 1] if idx < len(ordered) - 1 else None
-    facts = order_facts.get(entry)
-    if prev_entry is not None and not adjacent(order_facts.get(prev_entry), facts):
-        prev_entry = None
-    if next_entry is not None and not adjacent(facts, order_facts.get(next_entry)):
-        next_entry = None
-    return prev_entry, next_entry
 
 
 def _neighbor_specs(

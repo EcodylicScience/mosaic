@@ -70,8 +70,10 @@ __all__ = [
     "iter_series",
     "iter_series_positions",
     "label_individuals",
+    "label_rows",
     "label_series",
     "meta_columns",
+    "no_labels",
     "one_row_per_frame_and_id",
     "out_of_fold_choice",
     "pair_sample_times",
@@ -454,6 +456,49 @@ def iter_series_positions(
         yield rows[np.argsort(order[rows], kind="stable")]
 
 
+def _label_keys(df: pd.DataFrame) -> list[str]:
+    """The columns that a labeled row carries beside its frame and label."""
+    return [
+        *series_columns(df),
+        *(c for c in (COLUMNS.group_col, COLUMNS.seq_col) if c in df.columns),
+    ]
+
+
+def label_rows(
+    rows: pd.DataFrame, labels: npt.ArrayLike, column: str = "syllable"
+) -> pd.DataFrame:
+    """Return one series' *rows* with a label each, as :func:`label_series` writes them.
+
+    Args:
+        rows: One series' rows, in frame order.
+        labels: One label per row.
+        column: The column of the labels.
+
+    Returns:
+        The frame and the label of each row, the columns of
+        :func:`series_columns`, and the ``group`` and ``sequence`` of *rows* when
+        it has them.
+    """
+    result = pd.DataFrame(
+        {COLUMNS.frame_col: rows[COLUMNS.frame_col].to_numpy(), column: labels}
+    )
+    for name in _label_keys(rows):
+        result[name] = rows[name].to_numpy()
+    return result
+
+
+def no_labels(df: pd.DataFrame, column: str = "syllable") -> pd.DataFrame:
+    """Return the result of labeling no row of *df*.
+
+    The frame and key columns keep the dtypes they have in *df*, and the label
+    column is ``int64``, so that concatenating it with another result keeps their
+    dtypes.
+    """
+    empty = df.iloc[:0][[COLUMNS.frame_col, *_label_keys(df)]].reset_index(drop=True)
+    empty.insert(1, column, np.empty(0, dtype=np.int64))
+    return empty
+
+
 def label_series(
     df: pd.DataFrame,
     label: Callable[[tuple[Scalar, ...], pd.DataFrame], npt.ArrayLike | None],
@@ -473,29 +518,16 @@ def label_series(
         describe, and the ``group`` and ``sequence`` of *df* when it has them, as
         the output of any other feature names its entry. The series come in the
         order of :func:`iter_series`, each in frame order. When no series is
-        labeled the result has no rows, the frame and key columns keep the dtypes
-        they have in *df*, and the label column is ``int64``, so that
-        concatenating it with another result keeps their dtypes.
+        labeled the result has no rows, as :func:`no_labels` gives it.
     """
-    keys = [
-        *series_columns(df),
-        *(c for c in (COLUMNS.group_col, COLUMNS.seq_col) if c in df.columns),
-    ]
     labeled: list[pd.DataFrame] = []
     for key, rows in iter_series(df):
         labels = label(key, rows)
         if labels is None:
             continue
-        result = pd.DataFrame(
-            {COLUMNS.frame_col: rows[COLUMNS.frame_col].to_numpy(), column: labels}
-        )
-        for name in keys:
-            result[name] = rows[name].to_numpy()
-        labeled.append(result)
+        labeled.append(label_rows(rows, labels, column))
     if not labeled:
-        empty = df.iloc[:0][[COLUMNS.frame_col, *keys]].reset_index(drop=True)
-        empty.insert(1, column, np.empty(0, dtype=np.int64))
-        return empty
+        return no_labels(df, column)
     return pd.concat(labeled, ignore_index=True)
 
 

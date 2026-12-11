@@ -27,20 +27,34 @@ class InputStream:
     Each call creates a fresh iterator over the manifest entries.
     ``n_entries`` exposes the total number of entries so features can
     make exact allocation decisions (e.g. train/test split counts)
-    without an extra data pass.
+    without an extra data pass. ``parts`` names the recording part of each
+    entry of a run that reads its series across a recording.
     """
 
     def __init__(
         self,
         factory: Callable[[], Iterator[tuple[str, pd.DataFrame]]],
         n_entries: int,
+        parts: Mapping[str, str] | None = None,
     ) -> None:
         self._factory = factory
         self._n_entries = n_entries
+        self._parts: Mapping[str, str] = {} if parts is None else dict(parts)
 
     @property
     def n_entries(self) -> int:
         return self._n_entries
+
+    @property
+    def parts(self) -> Mapping[str, str]:
+        """The recording part of each entry, by entry key.
+
+        The part is named by its recording's storage name and the key of its
+        first member (:meth:`~mosaic.core.pipeline.series_layout.SeriesLayout.part_of`).
+        Empty for a stream of a run that does not read its series across a
+        recording.
+        """
+        return self._parts
 
     def __call__(self) -> Iterator[tuple[str, pd.DataFrame]]:
         return self._factory()

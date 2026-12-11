@@ -15,6 +15,7 @@ from mosaic.core import scope as scope_module
 from mosaic.core.entry import Entry
 from mosaic.core.helpers import make_entry_key
 from mosaic.core.pipeline.markers import ATOMIC_TEMP_PREFIX, ATOMIC_TEMP_SUFFIX
+from mosaic.core.pipeline.series_layout import SeriesLayout, SeriesMemberFiles
 from mosaic.core.pipeline.storage_names import text_digest
 from mosaic.core.spaces import TrackSpace
 
@@ -195,6 +196,17 @@ class ResolvedScope:
     lack it. Empty for a run with no selector, which names no entry to lose, for a
     step that stacks its inputs and for a step that declares its merge, whose
     entries are input 0's. Never hashed."""
+    series_layout: SeriesLayout | None = None
+    """The recordings of a run that reads each series across a recording, with
+    each member's case per input and the parts they make
+    (:func:`~mosaic.core.pipeline.series_layout.series_layout`). ``None`` for every
+    other run. Never hashed."""
+    series_files: Mapping[Entry, SeriesMemberFiles] = field(
+        default_factory=dict[Entry, SeriesMemberFiles]
+    )
+    """The files of each member of ``series_layout``, and under a declared merge the
+    later inputs that hold none. Empty where ``series_layout`` is ``None``. Never
+    hashed."""
 
     def composition_of(self, entry: tuple[str, str], root: str) -> str:
         """*root*'s recorded composition for *entry*, or ``""`` when none is.

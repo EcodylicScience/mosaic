@@ -1878,12 +1878,45 @@ def read_frame_extents(
         ValueError: If an entry read under ``run_id=None`` has two labeled
             variants among those considered.
     """
+    return frame_extents_of(
+        read_variant_rows(ds, run_id, groups=groups, variants=variants)
+    )
+
+
+def read_variant_rows(
+    ds: Dataset,
+    run_id: str | None = None,
+    *,
+    groups: Collection[str] | None = None,
+    variants: Collection[str] | None = None,
+) -> pd.DataFrame:
+    """Every entry's tracks row under one variant, from the merged tracks rows.
+
+    The rows :func:`read_frame_extents` reads its extents from, so the entries
+    the index holds and their extents come from one resolution.
+
+    Args:
+        ds: The dataset whose tracks rows to read, with its links'.
+        run_id: The tracks variant to read, or ``None`` for the variant each
+            entry resolves to (:func:`select_variant_rows`).
+        groups: Read only the entries of these groups, or ``None`` for every
+            entry.
+        variants: Under ``run_id=None``, resolve each entry among these variants
+            and its unlabeled rows, or ``None`` for every variant.
+
+    Returns:
+        One row per entry, as :func:`select_variant_rows` returns them.
+
+    Raises:
+        ValueError: If an entry read under ``run_id=None`` has two labeled
+            variants among those considered.
+    """
     df = tracks_rows(ds)
     if groups is not None:
         df = df[df["group"].astype(str).isin(set(groups))]
     if run_id is None and variants is not None:
         df = df[df["run_id"].astype(str).isin({*variants, ""})]
-    return frame_extents_of(select_variant_rows(df, run_id))
+    return select_variant_rows(df, run_id)
 
 
 def frame_extents_of(rows: pd.DataFrame) -> FrameExtents:

@@ -146,6 +146,8 @@ from .manifest import (
     verify_overlap_supported,
 )
 from .op_identity import parse_op_run_id
+from .series_context import reads_recording_series
+from .series_layout import SeriesLayout
 from .fit_scope import (
     FIT_SCOPE_NAME,
     CannotFitAgain,
@@ -567,6 +569,7 @@ def input_manifest(
         consumed_roots=feature.consumed_roots,
         projection=input_projection(feature),
         join=join,
+        series=reads_recording_series(feature),
     )
 
 
@@ -1040,6 +1043,29 @@ def _make_filter_factory(
     return factory
 
 
+def _in_recording_order(manifest: Manifest, layout: SeriesLayout) -> Manifest:
+    """Return *manifest* with its entries in the order of *layout*'s recordings.
+
+    A recording's entries come together, in recording order. Recordings follow
+    the layout's key order.
+
+    Raises:
+        ValueError: If an entry of *manifest* is no member of *layout*.
+    """
+    by_entry = {(entry.group, entry.sequence): key for key, entry in manifest.items()}
+    ordered = {
+        by_entry[member.entry]: manifest[by_entry[member.entry]]
+        for recording in layout.recordings
+        for member in recording.members
+        if member.entry in by_entry
+    }
+    if len(ordered) != len(manifest):
+        lost = sorted(set(manifest) - set(ordered))
+        msg = f"the series layout holds no member for the entries {lost}"
+        raise ValueError(msg)
+    return ordered
+
+
 def fit_input_stream(
     feature: Feature,
     manifest: Manifest,
@@ -1047,6 +1073,7 @@ def fit_input_stream(
     cross_join: bool,
     widens_individuals: bool,
     join: InputJoin | None = None,
+    layout: SeriesLayout | None = None,
 ) -> InputStream:
     """The frames ``feature.fit`` reads: the ones its ``apply`` reads, checked alike.
 
@@ -1056,7 +1083,20 @@ def fit_input_stream(
     stream here, so a verification fits on what the run fitted on. An entry
     without pair rows to widen onto, or one that the step's declared merge *join*
     refuses, is skipped, and apply reports it.
+
+    With a *layout* (a run that reads its series across a recording) the stream
+    yields the entries in recording order, recording by recording and member by
+    member, and ``InputStream.parts`` names each entry's recording part. Without
+    one the stream keeps the manifest's order and ``parts`` is empty.
     """
+    if layout is not None:
+        manifest = _in_recording_order(manifest, layout)
+        parts = {
+            key: layout.part_of((entry.group, entry.sequence))
+            for key, entry in manifest.items()
+        }
+    else:
+        parts = {}
 
     def input_factory() -> Iterator[tuple[str, pd.DataFrame]]:
         for entry_key, frame in iter_manifest(
@@ -1074,7 +1114,7 @@ def fit_input_stream(
             )
             yield entry_key, frame
 
-    return InputStream(input_factory, n_entries=len(manifest))
+    return InputStream(input_factory, n_entries=len(manifest), parts=parts)
 
 
 # --- Main entry point ---
@@ -3719,6 +3759,7 @@ def _run_feature_impl(
                     # entries its load reports, whatever the invocation asks for.
                     # Any other fit streams the invocation's manifest.
                     fit_manifest, fit_filters = manifest, filter_factory
+                    fit_resolved = resolved
                     training = reported_fit_entries(feature) if fit_again else None
                     if training is not None:
                         fit_manifest, fit_resolved = input_manifest(
@@ -3763,6 +3804,7 @@ def _run_feature_impl(
                                 cross_join,
                                 widens_individuals,
                                 join,
+                                fit_resolved.series_layout,
                             )
                         )
                     finally:
