@@ -459,7 +459,7 @@ class FitReference:
 
 @dataclass(frozen=True)
 class EntryCells:
-    """The three cells an entry's row records of what it consumed.
+    """The cells an entry's row records of what it consumed, and its recording part.
 
     Attributes:
         roots: The entry's composition under the run's declared roots.
@@ -467,11 +467,17 @@ class EntryCells:
             inputs' cells joined in input order.
         inputs: The upstream-roots cell: its feature inputs' parts joined in
             input order, blank for a run whose only input is ``tracks``.
+        part: The name of the recording part that holds the entry, for a run
+            that reads its series across a recording
+            (:func:`~.series_layout.run_reads_recording_series`) and blank for
+            every other run. A fit records it so that a change of the part
+            drifts the fit. Blank on both sides is absence.
     """
 
     roots: str
     tracks: str
     inputs: str
+    part: str = ""
 
 
 OWN_STATE_PART: Final = "_state"
@@ -729,6 +735,13 @@ class SeriesNow:
             return None
         return series_sides(self._layout, entry)
 
+    def part_of(self, entry: Entry) -> str:
+        """The name of the recording part that holds *entry* now.
+
+        Blank for an entry that no recording of the layout holds.
+        """
+        return self._layout.part_of(entry) if entry in self._layout else ""
+
     def unreadable(self, position: int) -> bool:
         """Whether input *position*'s upstream run records no readable scope.
 
@@ -792,6 +805,7 @@ class DriftReads:
         self._recorded: dict[Entry, dict[str, str]] | None = None
         self._fit_states: dict[FitReference, str] = {}
         self._upstream_params: dict[tuple[str, str], RunParams | None] = {}
+        self._series: tuple[RunParams, SeriesNow] | None = None
 
     @property
     def dataset(self) -> Dataset:
@@ -951,6 +965,9 @@ class DriftReads:
         (:func:`~.manifest.series_layout_over`), with each feature input's
         upstream run read once for the entries it was asked for.
 
+        The layout of the last *run_params* object asked for is kept, so every
+        call that reads one run's series shares it.
+
         Args:
             run_params: The run's ``params.json``, which names its inputs.
 
@@ -959,6 +976,8 @@ class DriftReads:
         """
         from .manifest import series_layout_over
 
+        if self._series is not None and self._series[0] is run_params:
+            return self._series[1]
         held, runs = self._input_universe(run_params)
         variants, _ = run_params.variant_ids()
         inputs: list[SeriesInput | None] = []
@@ -975,7 +994,7 @@ class DriftReads:
                 unreadable.add(position)
             inputs.append(SeriesInput.of_run(entries, upstream))
         universe = frozenset[Entry]().union(*held)
-        return SeriesNow(
+        now = SeriesNow(
             self,
             run_params,
             series_layout_over(
@@ -986,6 +1005,8 @@ class DriftReads:
             ),
             frozenset(unreadable),
         )
+        self._series = (run_params, now)
+        return now
 
     def neighbors_now(self, run_params: RunParams) -> dict[Entry, str]:
         """The ``overlap_frames`` cell now of each entry of input 0's order.
@@ -1244,7 +1265,10 @@ def current_entry_cells(
     A run whose only input is ``tracks`` compares its variants' tracks rows and
     no upstream roots. A run with a feature input joins each input's part in
     input order, a ``tracks`` input's roots part being blank. An entry no input
-    holds has blank tracks and upstream-roots cells.
+    holds has blank tracks and upstream-roots cells. A run that reads its series
+    across a recording (:func:`~.series_layout.run_reads_recording_series`)
+    also gives each entry the recording part that holds it now; the part is
+    blank for every other run.
 
     Args:
         reads: The index reads shared with other calls.
@@ -1298,6 +1322,11 @@ def current_entry_cells(
         if run_params
         else ({}, {}, frozenset(entries))
     )
+    series = (
+        reads.series_now(run_params)
+        if run_params and run_reads_recording_series(run_params)
+        else None
+    )
     cells: dict[Entry, EntryCells] = {}
     for entry in entries:
         roots = tuple(recorded.get(entry, declared))
@@ -1307,6 +1336,7 @@ def current_entry_cells(
             else "",
             tracks=tracks_now.get(entry, ""),
             inputs=inputs_now.get(entry, ""),
+            part="" if series is None else series.part_of(entry),
         )
     return cells, held
 
@@ -1512,6 +1542,7 @@ def fit_drift(
                 (was.roots, now.roots),
                 (was.tracks, now.tracks),
                 (was.inputs, now.inputs),
+                (was.part, now.part),
             )
             if any(
                 cached_entry_disposition(before, after) == "recompute"

@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Collection, Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Final
 
@@ -25,6 +25,7 @@ from mosaic.core.dataset import Dataset
 from mosaic.core.entry import Entry
 from mosaic.core.helpers import make_entry_key
 from mosaic.core.pipeline.index import FeatureIndexRow, feature_index
+from mosaic.core.pipeline.run import run_feature
 from mosaic.core.pipeline.tracks_index import backfill_frame_extents
 from mosaic.core.pipeline.types import Result
 from mosaic.core.recording import OrderFacts
@@ -39,6 +40,9 @@ __all__ = [
     "add_member",
     "divided_recording",
     "blank_signal",
+    "doubled_signal",
+    "fill_break",
+    "join_stores",
     "record_compositions",
     "recompose",
     "upstream_file",
@@ -71,6 +75,9 @@ class DividedRecording:
         n_ids: The individuals in every frame.
         group: The members' group, ``RECORDING_GROUP`` unless a test lays an
             undivided entry beside the recording.
+        division: The division record of each member, which the dataset reads, or
+            ``None`` for a recording written without division records. A test
+            that changes a record changes this mapping.
     """
 
     ds: Dataset
@@ -79,6 +86,7 @@ class DividedRecording:
     rows_per_member: int
     n_ids: int
     group: str = RECORDING_GROUP
+    division: dict[Entry, OrderFacts] | None = None
 
     @property
     def entries(self) -> tuple[Entry, ...]:
@@ -98,6 +106,7 @@ def divided_recording(
     total_rows: int = 40,
     n_ids: int = 2,
     breaks_before: Collection[int] = (),
+    boundaries_before: Collection[int] = (),
     division_records: bool = True,
     sequences: Sequence[str] | None = None,
     group: str = RECORDING_GROUP,
@@ -121,6 +130,9 @@ def divided_recording(
             member's frames and every later member's shift by one frame length
             so that the frame axis holds the gap, and its division record says
             so.
+        boundaries_before: The positions of the members that follow a store
+            boundary: their division records say that a gap precedes them, and
+            their frames continue the member before without a shift.
         division_records: Whether each member has a division record. Without
             one the members are ordered by their tracks' first frame.
         sequences: The members' names in recording order, ``s00``, ``s01``, ...
@@ -143,6 +155,7 @@ def divided_recording(
     )
     assert len(names) == members
     breaks = set(breaks_before)
+    boundaries = set(boundaries_before)
     first_frames: list[int] = []
     shift = 0
     for position in range(members):
@@ -153,7 +166,7 @@ def divided_recording(
         (group, name): OrderFacts(
             first_frame=first,
             frame_count=rows,
-            follows_gap=position in breaks,
+            follows_gap=position in breaks or position in boundaries,
         )
         for position, (name, first) in enumerate(zip(names, first_frames, strict=True))
     }
@@ -183,6 +196,7 @@ def divided_recording(
         rows_per_member=rows,
         n_ids=n_ids,
         group=group,
+        division=facts if division_records else None,
     )
 
 
@@ -338,18 +352,48 @@ def blank_signal(
         table.to_parquet(path)
 
 
+def doubled_signal(ds: Dataset) -> Result:
+    """Derive ``u`` and ``v``, the coordinates of every entry doubled, row by row.
+
+    No cut of a recording moves a value, so the run reads as the same series
+    under any cut. A run over entries it was not asked for before holds those
+    too.
+
+    Returns:
+        The input that names the run.
+    """
+    from mosaic.behavior.feature_library.derive_columns import DeriveColumns
+
+    return run_feature(
+        ds,
+        DeriveColumns(
+            params={
+                "columns": [
+                    {"name": "u", "expr": "X * 2"},
+                    {"name": "v", "expr": "Y * 2"},
+                ]
+            }
+        ),
+    )
+
+
 def record_compositions(recording: DividedRecording) -> dict[Entry, str]:
     """Label the members' tracks as one variant and record each one's source composition.
 
-    A tracks cell is the composition of a labeled variant's row, so each member's
-    row names the variant ``VARIANT`` and a composition of its own.
+    A tracks cell is the composition of a labeled variant's row, so each row of
+    the tracks index names the variant ``VARIANT`` and a composition of its own,
+    the members written since included. A member written by :func:`add_member`
+    has no variant until this is called again.
 
     Returns:
-        Each member's composition, which its tracks cell then reads.
+        Each entry's composition, which its tracks cell then reads.
     """
     path = recording.ds.get_root("tracks") / "index.csv"
     index = pd.read_csv(path, dtype=str, keep_default_na=False)
-    made = {entry: f"made-{make_entry_key(*entry)}" for entry in recording.entries}
+    made = {
+        (str(group), str(sequence)): f"made-{make_entry_key(str(group), str(sequence))}"
+        for group, sequence in zip(index["group"], index["sequence"], strict=True)
+    }
     index["run_id"] = VARIANT
     index["consumed_composition"] = [
         made[(str(group), str(sequence))]
@@ -395,4 +439,47 @@ def add_member(recording: DividedRecording, sequence: str, first_frame: int) -> 
         start_frame=first_frame,
     )
     _ = backfill_frame_extents(recording.ds)
+    return entry
+
+
+def fill_break(recording: DividedRecording, sequence: str, first_frame: int) -> Entry:
+    """Write the member that fills the break before a member, and join the two.
+
+    The member starts at *first_frame*, has a division record that follows its
+    neighbor, and the record of the member after it no longer follows a gap.
+    Use it on a recording made with division records.
+
+    Returns:
+        The new member's ``(group, sequence)``.
+    """
+    division = recording.division
+    assert division is not None
+    entry = add_member(recording, sequence, first_frame)
+    division[entry] = OrderFacts(
+        first_frame=first_frame, frame_count=recording.rows_per_member
+    )
+    after = min(
+        (
+            member
+            for member, facts in division.items()
+            if (facts.first_frame or 0) > first_frame
+        ),
+        key=lambda member: division[member].first_frame or 0,
+    )
+    division[after] = replace(division[after], follows_gap=False)
+    return entry
+
+
+def join_stores(recording: DividedRecording, position: int) -> Entry:
+    """Record that the member at *position* no longer follows a store boundary.
+
+    Use it on a recording made with division records.
+
+    Returns:
+        The member's ``(group, sequence)``.
+    """
+    division = recording.division
+    assert division is not None
+    entry = recording.entry(position)
+    division[entry] = replace(division[entry], follows_gap=False)
     return entry

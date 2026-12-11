@@ -1,4 +1,4 @@
-"""Read the run root, the outputs and the recorded neighbors of a ``run_feature`` attempt from its Result."""
+"""Read the run root, the outputs, the recorded neighbors and the fit record of a ``run_feature`` attempt from its Result."""
 
 from __future__ import annotations
 
@@ -7,12 +7,15 @@ from pathlib import Path
 import pandas as pd
 
 from mosaic.core.dataset import Dataset
+from mosaic.core.pipeline.fit_scope import read_fit_scope
 from mosaic.core.pipeline.index import (
     DatasetRoots,
+    FitDrift,
     drifted_entries,
     feature_index,
     feature_index_path,
     feature_run_root,
+    fit_drift,
 )
 from mosaic.core.pipeline.inventory.params import read_run_params
 from mosaic.core.pipeline.types import Result
@@ -67,3 +70,23 @@ def output_mtimes(ds: DatasetRoots, result: Result) -> dict[str, int]:
         path.stem: path.stat().st_mtime_ns
         for path in result_run_root(ds, result).glob("*.parquet")
     }
+
+
+def fit_parts(ds: DatasetRoots, result: Result) -> dict[str, str]:
+    """Return the recording part that *result*'s fit record names for each entry.
+
+    Keyed by sequence. An entry whose record names no part reads as blank.
+    """
+    fitted = read_fit_scope(result_run_root(ds, result), strict=True)
+    assert fitted is not None
+    assert fitted.inputs is not None
+    return {item.sequence: item.cells.part for item in fitted.inputs}
+
+
+def fit_drift_of(ds: Dataset, result: Result) -> FitDrift:
+    """Return what ``fit_drift`` reports for *result*'s run, which holds a fit record."""
+    assert result.run_id is not None
+    params = read_run_params(result_run_root(ds, result)).params
+    drift = fit_drift(ds, result.feature, result.run_id, params)
+    assert drift is not None
+    return drift

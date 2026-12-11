@@ -107,6 +107,8 @@ from tests.helpers import (
     divided_recording,
     drifted_sequences,
     entry_error_lines,
+    fill_break,
+    join_stores,
     make_dataset,
     neighbor_cells,
     output_mtimes,
@@ -2662,8 +2664,16 @@ def _computed_again(
     recording: DividedRecording,
     make: Callable[[], WidthReader],
     change: Callable[[], object],
+    *,
+    inspect: Callable[[Result], None] | None = None,
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """Run, change the dataset, and say what drifted and what a rerun redoes.
+
+    Args:
+        recording: The recording to run over.
+        make: Builds the feature.
+        change: Changes the dataset after the first run.
+        inspect: Reads the first run's result before *change*, when given.
 
     Returns:
         The sequences ``drifted_entries`` reports after *change*, and the
@@ -2674,6 +2684,8 @@ def _computed_again(
     first = run_feature(ds, make())
     before = output_mtimes(ds, first)
     assert drifted_sequences(ds, first) == ()
+    if inspect is not None:
+        inspect(first)
     _ = change()
     reported = drifted_sequences(ds, first)
     second = run_feature(ds, make())
@@ -2716,15 +2728,39 @@ def test_an_entry_recomputes_after_a_member_is_appended_past_its_end(
     assert reported == again == ("s03",)
 
 
+def _assert_next_side_ends_at_a_break(
+    recording: DividedRecording, first: Result
+) -> None:
+    """Assert that the recorded cell of ``s01`` ends its next side at a break."""
+    cell = json.loads(neighbor_cells(recording.ds, first)["s01"])
+    assert cell["series"]["next"]["end"]["reason"] == "break"
+
+
 def test_an_entry_recomputes_after_a_break_is_filled(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    recording = divided_recording(
-        tmp_path / "ds", monkeypatch, breaks_before=(2,), division_records=False
-    )
+    recording = divided_recording(tmp_path / "ds", monkeypatch, breaks_before=(2,))
 
     reported, again = _computed_again(
-        recording, _narrow, lambda: add_member(recording, "s01b", 20)
+        recording,
+        _narrow,
+        lambda: fill_break(recording, "s01b", 20),
+        inspect=lambda first: _assert_next_side_ends_at_a_break(recording, first),
+    )
+
+    assert reported == again == ("s01", "s02")
+
+
+def test_an_entry_recomputes_after_a_store_boundary_is_removed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording = divided_recording(tmp_path / "ds", monkeypatch, boundaries_before=(2,))
+
+    reported, again = _computed_again(
+        recording,
+        _narrow,
+        lambda: join_stores(recording, 2),
+        inspect=lambda first: _assert_next_side_ends_at_a_break(recording, first),
     )
 
     assert reported == again == ("s01", "s02")
@@ -3032,6 +3068,14 @@ def test_a_break_that_is_filled_or_moved_recomputes() -> None:
     assert _reason(recorded, _now(_ORDER, gaps=("c",), cells=_THEN)) is None
     assert _reason(recorded, _now(_ORDER, cells=_THEN)) is not None
     assert _reason(recorded, _now(_ORDER, gaps=("b",), cells=_THEN)) is not None
+
+
+def test_a_member_past_a_break_that_is_gone_recomputes() -> None:
+    recorded = _recorded_cell(
+        _side(reason="break", end="b"), _side("d", reason="stop", end="e"), _THEN
+    )
+
+    assert _reason(recorded, _now(("c", "d", "e"), cells=_THEN)) is not None
 
 
 def test_a_member_that_now_follows_a_side_recorded_as_the_end_recomputes() -> None:

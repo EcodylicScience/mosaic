@@ -74,7 +74,6 @@ from .identity_scheme import (
 from .index import (
     OWN_STATE_PART,
     DriftReads,
-    SeriesNow,
     EntryCells,
     FeatureIndexRow,
     FitDrift,
@@ -4195,7 +4194,6 @@ def _run_feature_impl(
             )
 
             drift_reads = DriftReads(ds)
-            series_read: list[SeriesNow] = []
 
             def _neighbors_refusal(
                 recorded: str, entry: Entry, overlap_now: str
@@ -4212,10 +4210,11 @@ def _run_feature_impl(
                     )
                 if run_params_now is None:
                     return "the members it read cannot be compared"
-                if not series_read:
-                    series_read.append(drift_reads.series_now(run_params_now))
                 return series_cell.recompute_reason(
-                    recorded, entry, series=series_read[0], overlap=""
+                    recorded,
+                    entry,
+                    series=drift_reads.series_now(run_params_now),
+                    overlap="",
                 )
 
             def _servable(meta: FeatureMeta, root: Path) -> _CachedOutput | None:

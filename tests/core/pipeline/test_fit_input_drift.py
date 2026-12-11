@@ -1364,6 +1364,98 @@ def test_the_fit_inputs_digest_ignores_order_and_follows_each_state() -> None:
     )
 
 
+BEFORE_PARTS_DIGEST: Final = "9326003a76b5310a"
+"""The digest of :func:`_digest_inputs` and :data:`_DIGEST_STATES` before a part
+entered the entry's row, which no entry of a blank part may move."""
+
+_DIGEST_STATES: Final = {"labels": "11", "templates": "22"}
+
+
+def _digest_inputs(part: str = "") -> tuple[FitEntryInputs, ...]:
+    """Two entries of group ``g``, the second one in *part*."""
+    return (
+        FitEntryInputs(
+            group="g",
+            sequence="a",
+            cells=EntryCells(roots="r1", tracks="t1", inputs="i1"),
+        ),
+        FitEntryInputs(
+            group="g",
+            sequence="b",
+            cells=EntryCells(roots="", tracks="t2", inputs="", part=part),
+        ),
+    )
+
+
+def test_the_fit_inputs_digest_of_blank_parts_is_the_digest_before_parts() -> None:
+    assert fit_inputs_digest(_digest_inputs(), _DIGEST_STATES) == BEFORE_PARTS_DIGEST
+
+
+def test_a_part_moves_the_fit_inputs_digest() -> None:
+    digest = fit_inputs_digest(_digest_inputs("rec/s00"), _DIGEST_STATES)
+
+    assert digest != BEFORE_PARTS_DIGEST
+    assert digest != fit_inputs_digest(_digest_inputs("rec/s01"), _DIGEST_STATES)
+    assert digest == fit_inputs_digest(_digest_inputs("rec/s00")[::-1], _DIGEST_STATES)
+
+
+def _written_entries(
+    root: Path, inputs: tuple[FitEntryInputs, ...]
+) -> list[dict[str, str]]:
+    """The ``fit_inputs`` entries of the record that writing *inputs* leaves in *root*."""
+    write_fit_scope(
+        root,
+        FitScope(
+            scope_dependent=True,
+            entries=(),
+            tracks_variants=(),
+            labels_variants=(),
+            fitted_at="2026-01-01T00:00:00Z",
+            identity_scheme="x",
+            inputs=inputs,
+        ),
+    )
+    stored: dict[str, dict[str, list[dict[str, str]]]] = json.loads(
+        (root / FIT_SCOPE_NAME).read_text()
+    )
+    return stored["fit_inputs"]["entries"]
+
+
+def test_a_record_writes_a_part_only_for_an_entry_that_has_one(tmp_path: Path) -> None:
+    entries = _written_entries(tmp_path, _digest_inputs("rec/s00"))
+
+    assert entries == [
+        {
+            "group": "g",
+            "sequence": "a",
+            "roots": "r1",
+            "tracks": "t1",
+            "inputs": "i1",
+        },
+        {
+            "group": "g",
+            "sequence": "b",
+            "roots": "",
+            "tracks": "t2",
+            "inputs": "",
+            "part": "rec/s00",
+        },
+    ]
+    fitted = read_fit_scope(tmp_path, strict=True)
+    assert fitted is not None
+    assert [item.cells.part for item in fitted.inputs or ()] == ["", "rec/s00"]
+
+
+def test_a_record_of_blank_parts_has_the_keys_it_had_before_parts(
+    tmp_path: Path,
+) -> None:
+    entries = _written_entries(tmp_path, _digest_inputs())
+
+    assert [sorted(item) for item in entries] == [
+        ["group", "inputs", "roots", "sequence", "tracks"]
+    ] * 2
+
+
 def _state_files(root: Path) -> dict[str, bytes]:
     """The state and the fit record in *root*."""
     return {name: (root / name).read_bytes() for name in ("state.json", FIT_SCOPE_NAME)}

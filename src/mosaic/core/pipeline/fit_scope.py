@@ -138,7 +138,7 @@ class FitEntryInputs:
         group: The entry's group.
         sequence: The entry's sequence.
         cells: The entry's roots, tracks and upstream-roots cells at fit time,
-            the cells a feature row records.
+            the cells a feature row records, and its recording part.
     """
 
     group: str
@@ -449,7 +449,10 @@ def fit_inputs_digest(
 
     Independent of the order of *inputs* and *states*. It is recorded nowhere
     and enters no run id: a feature that resumes an interrupted fit compares it
-    with the digest the interrupted attempt was handed.
+    with the digest the interrupted attempt was handed. An entry's recording
+    part enters its row only when it is not blank, so the digest of a fit that
+    records no part is the digest it had before parts were recorded, and a fit
+    resumes only over the parts it began with.
 
     Args:
         inputs: The cells of each entry the fit reads.
@@ -465,6 +468,7 @@ def fit_inputs_digest(
             item.cells.roots,
             item.cells.tracks,
             item.cells.inputs,
+            *([item.cells.part] if item.cells.part else []),
         ]
         for item in inputs
     )
@@ -694,8 +698,9 @@ def write_fit_scope(run_root: Path, scope: FitScope) -> None:
 
     *scope* comes from :func:`derive_fit_scope`. Its unknown sets are written as
     JSON ``null``. Its ``inputs`` are written under ``fit_inputs`` sorted by
-    group and sequence, and left out when ``None``. ``via`` is written sorted by
-    field. The file does not depend on the order of either.
+    group and sequence, and left out when ``None``, each with its ``part`` only
+    when that is not blank. ``via`` is written sorted by field. The file does
+    not depend on the order of either.
     """
     payload: dict[str, object] = {
         "scope_dependent": scope.scope_dependent,
@@ -738,6 +743,7 @@ def write_fit_scope(run_root: Path, scope: FitScope) -> None:
                     "roots": entry.cells.roots,
                     "tracks": entry.cells.tracks,
                     "inputs": entry.cells.inputs,
+                    **({"part": entry.cells.part} if entry.cells.part else {}),
                 }
                 for entry in sorted(
                     scope.inputs, key=lambda entry: (entry.group, entry.sequence)
@@ -994,6 +1000,7 @@ def _entry_inputs(value: object) -> FitEntryInputs | None:
             roots=str(value.get("roots", "")),
             tracks=str(value.get("tracks", "")),
             inputs=str(value.get("inputs", "")),
+            part=str(value.get("part", "")),
         ),
     )
 

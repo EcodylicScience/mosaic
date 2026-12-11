@@ -19,7 +19,6 @@ from mosaic.behavior.feature_library.fit_label_map import (
     FitLabelMap,
     read_label_map,
 )
-from mosaic.behavior.feature_library.derive_columns import DeriveColumns
 from mosaic.behavior.feature_library.helpers import entry_identity
 from mosaic.behavior.feature_library.speed_angvel import SpeedAngvel
 from mosaic.core.helpers import make_entry_key
@@ -32,6 +31,8 @@ from mosaic.core.pipeline.graph import (
 )
 from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline.graph import Request, StepStatusWire, request_status_wire
+from mosaic.core.pipeline.fit_scope import FIT_SCOPE_NAME
+from mosaic.core.pipeline.index import FitDrift
 from mosaic.core.pipeline.job import Cancelled, CancelToken
 from mosaic.core.pipeline.loading import load_entry_data
 from mosaic.core.pipeline.progress import NullProgressCallback
@@ -54,8 +55,13 @@ from tests.helpers import (
     add_tracks_variant,
     blank_signal,
     divided_recording,
+    doubled_signal,
+    fill_break,
+    fit_drift_of,
+    fit_parts,
     make_dataset,
     model_reference,
+    record_compositions,
     result_outputs,
     result_run_root,
     run_id_digest,
@@ -1662,21 +1668,6 @@ class TestRepartitionInvariance:
         return _cut_two_ways(tmp_path / "dataset", monkeypatch)
 
     @staticmethod
-    def _signal(ds: Dataset) -> Result:
-        """The coordinates of every entry doubled, row by row, so no cut moves a value."""
-        return run_feature(
-            ds,
-            DeriveColumns(
-                params={
-                    "columns": [
-                        {"name": "u", "expr": "X * 2"},
-                        {"name": "v", "expr": "Y * 2"},
-                    ]
-                }
-            ),
-        )
-
-    @staticmethod
     def _assert_same_decoding(first: pd.Series, second: pd.Series) -> None:
         pd.testing.assert_series_equal(first, second, check_names=False)
         decoded = set(first.index.tolist())
@@ -1691,7 +1682,7 @@ class TestRepartitionInvariance:
     ) -> None:
         quarters, halves = cuts
         ds = quarters.ds
-        signal = self._signal(ds)
+        signal = doubled_signal(ds)
         fitted = run_feature(
             ds,
             _across_recording(signal),
@@ -1714,7 +1705,7 @@ class TestRepartitionInvariance:
         quarters, halves = cuts
         ds = quarters.ds
 
-        signal = self._signal(ds)
+        signal = doubled_signal(ds)
         fit_quarters = run_feature(
             ds,
             _across_recording(signal),
@@ -1729,4 +1720,138 @@ class TestRepartitionInvariance:
         self._assert_same_decoding(
             _states(result_outputs(ds, fit_quarters), RECORDING_GROUP),
             _states(result_outputs(ds, fit_halves), OTHER_GROUP),
+        )
+
+
+# --------------------------------------------------------------------------
+# The fit's record of each training entry's recording part
+# --------------------------------------------------------------------------
+
+PART_FRAMES = 120
+
+
+def _gapped_recording(root: Path, monkeypatch: pytest.MonkeyPatch) -> DividedRecording:
+    """Four members of one recording with a gap before the third."""
+    recording = divided_recording(
+        root,
+        monkeypatch,
+        members=4,
+        total_rows=PART_FRAMES,
+        n_ids=2,
+        breaks_before=(2,),
+    )
+    write_signal_tracks(recording)
+    _ = record_compositions(recording)
+    return recording
+
+
+def _fill_the_gap(recording: DividedRecording) -> None:
+    """Write the member that the gap lacks, and derive its signal as the others'."""
+    _ = fill_break(recording, "s01b", 2 * recording.rows_per_member)
+    _ = record_compositions(recording)
+    _ = doubled_signal(recording.ds)
+
+
+def _spy_fits(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
+    """Record each AR-HMM fit from now on, ``True`` for one given a ``model``."""
+    fits: list[bool] = []
+    real = ArHmmFeature.fit
+
+    def fit(self: ArHmmFeature, inputs: InputStream) -> None:
+        fits.append(self.params.model is not None)
+        real(self, inputs)
+
+    monkeypatch.setattr(ArHmmFeature, "fit", fit)
+    return fits
+
+
+class TestFitRecordsRecordingPart:
+    @pytest.fixture
+    def recording(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> DividedRecording:
+        return _gapped_recording(tmp_path / "dataset", monkeypatch)
+
+    @staticmethod
+    def _fit(recording: DividedRecording, **params: object) -> Result:
+        """Fit over every member, under the run id that scope gives."""
+        return run_feature(
+            recording.ds,
+            _across_recording(doubled_signal(recording.ds), **params),
+            scope=Scope(entries=list(recording.entries)),
+        )
+
+    def test_a_recording_fit_records_the_part_of_each_training_entry(
+        self, recording: DividedRecording
+    ) -> None:
+        fitted = self._fit(recording)
+
+        parts = fit_parts(recording.ds, fitted)
+
+        assert parts["s00"] == parts["s01"] != ""
+        assert parts["s02"] == parts["s03"] != ""
+        assert parts["s00"] != parts["s02"]
+        assert parts["s00"] == f"rec/{make_entry_key(*recording.entry(0))}"
+        assert parts["s02"] == f"rec/{make_entry_key(*recording.entry(2))}"
+
+    def test_an_entry_fit_records_no_part(self, recording: DividedRecording) -> None:
+        fitted = self._fit(recording, series="entry")
+
+        text = (result_run_root(recording.ds, fitted) / FIT_SCOPE_NAME).read_text()
+
+        assert '"part"' not in text
+        assert set(fit_parts(recording.ds, fitted).values()) == {""}
+
+    def test_a_run_given_a_model_records_no_fit_and_fits_nothing(
+        self, recording: DividedRecording, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        fitted = self._fit(recording)
+        fits = _spy_fits(monkeypatch)
+
+        applied = self._fit(recording, model=model_reference(fitted))
+
+        assert fits == []
+        assert not (result_run_root(recording.ds, applied) / FIT_SCOPE_NAME).exists()
+
+    def test_a_break_filled_under_a_recording_fit_moves_the_entries_it_rejoined(
+        self, recording: DividedRecording, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        fitted = self._fit(recording)
+        was = fit_parts(recording.ds, fitted)
+        assert fit_drift_of(recording.ds, fitted).moved == ()
+        _fill_the_gap(recording)
+        fits = _spy_fits(monkeypatch)
+
+        drift = fit_drift_of(recording.ds, fitted)
+
+        assert drift == FitDrift(
+            link_id="",
+            recorded=True,
+            moved=recording.entries[2:],
+            dropped=(),
+            refitted=(),
+        )
+        assert fits == []
+        again = self._fit(recording)
+        assert again.run_id == fitted.run_id
+        assert fits == [False]
+        now = fit_parts(recording.ds, again)
+        assert now["s00"] == now["s01"] == now["s02"] == now["s03"] == was["s00"]
+        assert not fit_drift_of(recording.ds, again).drifted
+
+    def test_a_break_filled_under_an_entry_fit_moves_nothing(
+        self, recording: DividedRecording, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        fitted = self._fit(recording, series="entry")
+        record = (result_run_root(recording.ds, fitted) / FIT_SCOPE_NAME).read_bytes()
+        _fill_the_gap(recording)
+        fits = _spy_fits(monkeypatch)
+
+        again = self._fit(recording, series="entry")
+
+        assert again.run_id == fitted.run_id
+        assert fits == []
+        assert not fit_drift_of(recording.ds, again).drifted
+        assert (result_run_root(recording.ds, again) / FIT_SCOPE_NAME).read_bytes() == (
+            record
         )
