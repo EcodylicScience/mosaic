@@ -56,6 +56,7 @@ from tests.helpers import (
     blank_signal,
     divided_recording,
     doubled_signal,
+    drop_individual_rows,
     fill_break,
     fit_drift_of,
     fit_parts,
@@ -65,6 +66,7 @@ from tests.helpers import (
     result_outputs,
     result_run_root,
     run_id_digest,
+    store_by_individual,
     write_signal_tracks,
     write_sparse_labels,
 )
@@ -1282,6 +1284,38 @@ class TestRecordingRuns:
         assert coarse_runs == expected
         assert _read(fitted_runs) == expected
 
+    def test_the_fit_reads_runs_in_key_order_whatever_the_order_ids_first_appear_in(
+        self, fitted_runs: list[np.ndarray]
+    ) -> None:
+        late = _encoded(range(35, 60), identity=1)
+        early = _encoded([frame for frame in range(40) if frame != 12], identity=5)
+        table = pd.concat([late, early]).sort_values(["id", "frame"])
+        expected = [
+            _span(35, 59, identity=1),
+            _span(0, 11, identity=5),
+            _span(13, 39, identity=5),
+        ]
+
+        for cuts in ([0, 30, 60], [0, 40, 60]):
+            fitted_runs.clear()
+            members = _split(table, cuts)
+            _recording_feature(standardize=False).fit(_stream(members, ["p", "p"]))
+
+            assert _read(fitted_runs) == expected
+
+    def test_an_entry_fit_reads_series_in_the_order_their_ids_first_appear(
+        self, fitted_runs: list[np.ndarray]
+    ) -> None:
+        table = pd.concat(
+            [_encoded(range(30), identity=5), _encoded(range(30), identity=1)]
+        )
+
+        _ = _fit(
+            _make_feature("numpy", standardize=False, n_states=3, n_iter=5), [table]
+        )
+
+        assert _read(fitted_runs) == [_span(0, 29, 5), _span(0, 29, 1)]
+
 
 class TestRecordingExclusions:
     """Runs of ``n_lags`` rows or fewer, and non-finite rows, are counted."""
@@ -1721,6 +1755,50 @@ class TestRepartitionInvariance:
             _states(result_outputs(ds, fit_quarters), RECORDING_GROUP),
             _states(result_outputs(ds, fit_halves), OTHER_GROUP),
         )
+
+
+class TestFirstAppearanceOrder:
+    """The runs a fit reads do not depend on which member an individual enters in."""
+
+    @staticmethod
+    def _model_of(ds: Dataset, fitted: Result) -> ARHMM:
+        bundle = ArHmmFeature.ModelArtifact().from_path(
+            result_run_root(ds, fitted) / "arhmm_model.joblib"
+        )
+        return bundle["model"]
+
+    def test_a_fit_on_each_cut_of_a_recording_whose_individuals_enter_late_agrees(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        quarters, halves = _cut_two_ways(tmp_path / "dataset", monkeypatch)
+        ds = quarters.ds
+        for recording in (quarters, halves):
+            drop_individual_rows(recording, 0, range(45))
+            store_by_individual(recording)
+        signal = doubled_signal(ds)
+
+        fit_quarters = run_feature(
+            ds, _across_recording(signal), scope=Scope(entries=list(quarters.entries))
+        )
+        fit_halves = run_feature(
+            ds, _across_recording(signal), scope=Scope(entries=list(halves.entries))
+        )
+
+        by_quarters = self._model_of(ds, fit_quarters)
+        by_halves = self._model_of(ds, fit_halves)
+        for name in ("A_", "Q_", "log_transmat_", "log_startprob_"):
+            np.testing.assert_allclose(
+                getattr(by_quarters, name), getattr(by_halves, name), rtol=1e-9
+            )
+        states = _states(result_outputs(ds, fit_quarters), RECORDING_GROUP)
+        pd.testing.assert_series_equal(
+            states,
+            _states(result_outputs(ds, fit_halves), OTHER_GROUP),
+            check_names=False,
+        )
+        assert (0, 44) not in states.index
+        assert (0, 45) in states.index
+        assert len(set(states.tolist())) > 1
 
 
 # --------------------------------------------------------------------------

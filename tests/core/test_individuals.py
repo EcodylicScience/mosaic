@@ -38,6 +38,17 @@ def test_individuals_come_in_the_order_they_first_appear() -> None:
     assert [individual for individual, _ in iter_individuals(_rows())] == [7, 2, 5]
 
 
+def test_individuals_come_sorted_by_id_on_request() -> None:
+    rows = _rows()
+    mixed = pd.concat([rows.assign(id="b"), rows.assign(id=3), rows.assign(id="a")])
+
+    sorted_ids = [individual for individual, _ in iter_individuals(rows, sort_ids=True)]
+    mixed_ids = [individual for individual, _ in iter_individuals(mixed, sort_ids=True)]
+
+    assert sorted_ids == [2, 5, 7]
+    assert mixed_ids == [3, "a", "b"]
+
+
 def test_each_individual_is_ordered_by_frame_with_a_fresh_index() -> None:
     by_id = dict(iter_individuals(_rows()))
 

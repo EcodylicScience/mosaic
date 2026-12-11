@@ -59,17 +59,21 @@ def series_columns(df: pd.DataFrame) -> list[str]:
 
 
 def iter_individuals(
-    df: pd.DataFrame, order_col: str = _FRAME_COLUMN
+    df: pd.DataFrame, order_col: str = _FRAME_COLUMN, *, sort_ids: bool = False
 ) -> Iterator[tuple[Scalar | None, pd.DataFrame]]:
     """Yield the rows of each individual in *df*, ordered by *order_col*.
 
-    Individuals come in the order in which their ids first appear in *df*. A
-    table without an id column is one individual, yielded with ``None``. A row
-    whose id is missing belongs to no individual and is not yielded.
+    Individuals come in the order in which their ids first appear in *df*, or
+    sorted by id with *sort_ids*. A table without an id column is one individual,
+    yielded with ``None``. A row whose id is missing belongs to no individual and
+    is not yielded.
 
     Args:
         df: The rows to split. Left unchanged.
         order_col: The column that orders each individual's rows.
+        sort_ids: Yield the individuals sorted by id, which does not depend on
+            the order of *df*'s rows. Ids of mixed types sort numbers before
+            strings.
 
     Yields:
         ``(id, rows)`` per individual, the rows sorted by *order_col* and indexed
@@ -78,7 +82,7 @@ def iter_individuals(
     if _ID_COLUMN not in df.columns:
         yield None, df.sort_values(order_col, kind="stable").reset_index(drop=True)
         return
-    for individual, rows in df.groupby(_ID_COLUMN, sort=False):
+    for individual, rows in df.groupby(_ID_COLUMN, sort=sort_ids):
         yield (
             individual,
             rows.sort_values(order_col, kind="stable").reset_index(drop=True),
@@ -86,7 +90,7 @@ def iter_individuals(
 
 
 def iter_series(
-    df: pd.DataFrame, order_col: str = _FRAME_COLUMN
+    df: pd.DataFrame, order_col: str = _FRAME_COLUMN, *, sort_ids: bool = False
 ) -> Iterator[tuple[tuple[Scalar, ...], pd.DataFrame]]:
     """Yield the rows of each series in *df*, ordered by *order_col*.
 
@@ -97,19 +101,21 @@ def iter_series(
     Args:
         df: The rows to split. Left unchanged.
         order_col: The column that orders each series' rows.
+        sort_ids: Yield the series of a table with an ``id`` sorted by id, as a
+            pair table's series always come.
 
     Yields:
         ``(key, rows)`` per series, the rows sorted by *order_col* and indexed
         from 0. The key holds the values of :func:`series_columns`, and is
         empty for a table without identity. A table with an ``id`` splits as
-        :func:`iter_individuals` splits it, the ids in
-        the order they first appear. A pair table's series come sorted by
+        :func:`iter_individuals` splits it, the ids in the order they first
+        appear, or sorted with *sort_ids*. A pair table's series come sorted by
         ``(id1, id2, perspective)``, whatever the order of its rows. A row
         whose key is missing belongs to no series and is not yielded.
     """
     columns = series_columns(df)
     if not columns or columns == [_ID_COLUMN]:
-        for individual, rows in iter_individuals(df, order_col):
+        for individual, rows in iter_individuals(df, order_col, sort_ids=sort_ids):
             yield (() if individual is None else (individual,)), rows
         return
     for _, rows in df.groupby(columns, sort=True):

@@ -297,10 +297,16 @@ class _PartReader:
         self._rows.append(df[keep])
 
     def runs(self, n_lags: int, downsample_rate: int | None) -> SeriesRuns:
-        """Return the runs of the part's rows, at the step its entries share."""
+        """Return the runs of the part's rows, at the step its entries share.
+
+        The runs come sorted by series key and first frame, so their order
+        does not depend on which entry holds an individual's first row.
+        """
         step = 1.0 if self._stepped is None else part_step([self._stepped])
         rows = pd.concat(self._rows, ignore_index=True)
-        return iter_runs(rows, self.columns, step, n_lags, downsample_rate)
+        return iter_runs(
+            rows, self.columns, step, n_lags, downsample_rate, sort_ids=True
+        )
 
 
 # --- Feature class ---
@@ -630,7 +636,7 @@ class ArHmmFeature:
         """Return the sampled rows of each run of each recording part, and the exclusions.
 
         The runs come in the order of the parts in the stream, which is recording
-        order, and within a part by series key and first frame.
+        order, and within a part sorted by series key and first frame.
 
         Raises:
             SeriesPartRefused: If an entry has no ``frame``, or a part's frames

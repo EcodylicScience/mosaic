@@ -112,6 +112,16 @@ def test_an_id_table_is_split_exactly_as_its_individuals_are() -> None:
         pd.testing.assert_frame_equal(from_series, from_individuals)
 
 
+def test_an_id_table_is_split_by_sorted_id_on_request() -> None:
+    rows = _individuals()
+
+    series = list(iter_series(rows, sort_ids=True))
+
+    assert [key for key, _ in series] == [(3,), (7,)]
+    for key, from_series in series:
+        pd.testing.assert_frame_equal(from_series, dict(iter_individuals(rows))[key[0]])
+
+
 def test_a_table_without_identity_is_yielded_whole_in_frame_order() -> None:
     [(key, rows)] = list(iter_series(_pairs()[["frame", "value"]]))
 

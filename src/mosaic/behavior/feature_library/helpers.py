@@ -330,17 +330,19 @@ class SeriesRuns:
         step: float,
         n_lags: int,
         downsample_rate: int | None,
+        sort_ids: bool,
     ) -> None:
         self._df = df
         self._columns = list(columns)
         self._step = step
         self._n_lags = n_lags
         self._rate = downsample_rate if downsample_rate and downsample_rate > 1 else 1
+        self._sort_ids = sort_ids
         self.excluded = RunExclusions()
 
     def __iter__(self) -> Iterator[Run]:
         self.excluded = RunExclusions()
-        for key, rows in iter_series(self._df):
+        for key, rows in iter_series(self._df, sort_ids=self._sort_ids):
             finite = np.isfinite(rows[self._columns].to_numpy(dtype=np.float64)).all(
                 axis=1
             )
@@ -363,6 +365,8 @@ def iter_runs(
     step: float,
     n_lags: int,
     downsample_rate: int | None,
+    *,
+    sort_ids: bool = False,
 ) -> SeriesRuns:
     """Return the runs of consecutive samples of each series of *df*.
 
@@ -379,6 +383,9 @@ def iter_runs(
         step: The table's sample step, as ``frame_step`` measures it.
         n_lags: The lag of the model, which a run must exceed.
         downsample_rate: Keep every n-th row of each run, or ``None`` for every row.
+        sort_ids: Order the runs of a table with an ``id`` by id, as
+            :func:`iter_series` does with its *sort_ids*, so that the order does
+            not depend on where each individual's rows first appear.
 
     Returns:
         An iterable of a :class:`Run` per run, in the order of
@@ -387,7 +394,7 @@ def iter_runs(
         from the sampled ones. The iterable's ``excluded`` attribute holds the
         rows left out, by reason, once the iteration has ended.
     """
-    return SeriesRuns(df, columns, step, n_lags, downsample_rate)
+    return SeriesRuns(df, columns, step, n_lags, downsample_rate, sort_ids)
 
 
 def iter_series_positions(

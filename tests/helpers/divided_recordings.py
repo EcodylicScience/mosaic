@@ -40,11 +40,13 @@ __all__ = [
     "add_member",
     "divided_recording",
     "blank_signal",
+    "drop_individual_rows",
     "doubled_signal",
     "fill_break",
     "join_stores",
     "record_compositions",
     "recompose",
+    "store_by_individual",
     "upstream_file",
     "write_signal_tracks",
     "write_upstream",
@@ -350,6 +352,47 @@ def blank_signal(
         blank = (table["id"] == individual) & table["frame"].isin(list(frames))
         table.loc[blank, ["X", "Y"]] = np.nan
         table.to_parquet(path)
+
+
+def drop_individual_rows(
+    recording: DividedRecording, individual: int, frames: Collection[int]
+) -> None:
+    """Remove the rows of *individual* on *frames* from the members of *recording*.
+
+    The individual then has no row on those frames, as one that has not yet
+    entered the arena. Other recordings of the dataset are left alone.
+    """
+    for path in _member_tracks(recording):
+        table = pd.read_parquet(path)
+        gone = (table["id"] == individual) & table["frame"].isin(list(frames))
+        table[~gone].reset_index(drop=True).to_parquet(path)
+
+
+def store_by_individual(recording: DividedRecording) -> None:
+    """Write each member's rows individual by individual, each in frame order.
+
+    A tracker that writes one individual after another leaves a member whose
+    first row belongs to the lowest id it holds, so the order in which ids first
+    appear in a recording depends on how it is cut. Other recordings of the
+    dataset are left alone.
+    """
+    for path in _member_tracks(recording):
+        table = pd.read_parquet(path)
+        table.sort_values(["id", "frame"], kind="stable").reset_index(
+            drop=True
+        ).to_parquet(path)
+
+
+def _member_tracks(recording: DividedRecording) -> list[Path]:
+    """Return the tracks files of the members of *recording*."""
+    index = pd.read_csv(
+        recording.ds.get_root("tracks") / "index.csv", dtype=str, keep_default_na=False
+    )
+    return [
+        Path(row["abs_path"])
+        for row in index.to_dict("records")
+        if row["group"] == recording.group
+    ]
 
 
 def doubled_signal(ds: Dataset) -> Result:
