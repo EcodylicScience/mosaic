@@ -33,8 +33,14 @@ from mosaic.core.pipeline.column_contract import (
 )
 from mosaic.core.pipeline.index import feature_run_root
 from mosaic.core.pipeline.run import run_feature
-from mosaic.core.pipeline.types import Result
-from tests.helpers import add_tracks_table, make_dataset, world_track_table
+from mosaic.core.pipeline.series_context import SeriesPartRefused
+from mosaic.core.pipeline.types import Result, SeriesContext, SeriesWindow
+from tests.helpers import (
+    add_tracks_table,
+    make_dataset,
+    result_outputs,
+    world_track_table,
+)
 
 type FloatArray = npt.NDArray[np.float64]
 
@@ -589,3 +595,360 @@ def test_every_clamped_column_is_named_in_one_warning(
 
     [message] = _floor_warnings(caplog)
     assert "'a'" in message and "'b'" in message
+
+
+# --------------------------------------------------------------------------
+# series: "recording"
+# --------------------------------------------------------------------------
+
+# A band whose longest wavelet reaches 49 frames (pywt) or 39 (motionmapper) on
+# each side at 30 frames per second, so that a part of 300 frames holds a cut,
+# a gap and its recovery between the edges. Its top frequency keeps the
+# Fourier-domain Morlet wavelet's cut at the Nyquist frequency of 15 Hz below
+# 1e-12 of its peak. A wavelet near the Nyquist frequency has a tail beyond
+# eight scales, and a bounded window then differs from the whole part by that
+# tail.
+RECORDING_BAND: dict[str, object] = {"f_min": 5.0, "f_max": 6.0, "n_freq": 4}
+PART_FRAMES = 300
+CUT_FRAME = 150
+GAP_FRAMES = range(140, 144)
+LAST_FRAME_OF_FIRST = 270
+FIRST_FRAME_OF_SECOND = 60
+
+
+def _recording(params: dict[str, object] | None = None) -> IndividualWavelet:
+    return _feature({"series": "recording", **(params or {})})
+
+
+def _part_table() -> pd.DataFrame:
+    """One recording part of two members, cut at ``CUT_FRAME``, with gaps.
+
+    Individual 0 lacks ``GAP_FRAMES`` and every frame after ``LAST_FRAME_OF_FIRST``.
+    Individual 1 starts at ``FIRST_FRAME_OF_SECOND``.
+    """
+    table = _tracks(PART_FRAMES)
+    frame, identity = table["frame"], table["id"]
+    gone = (
+        ((identity == 0) & frame.isin(list(GAP_FRAMES)))
+        | ((identity == 0) & (frame > LAST_FRAME_OF_FIRST))
+        | ((identity == 1) & (frame < FIRST_FRAME_OF_SECOND))
+    )
+    table = table[~gone].reset_index(drop=True)
+    table["sequence"] = np.where(table["frame"] < CUT_FRAME, "s1", "s2")
+    return table
+
+
+def _whole_series(
+    table: pd.DataFrame, params: dict[str, object], first: int, last: int
+) -> pd.DataFrame:
+    """The registered transform applied once to each individual's whole part.
+
+    Each individual's series is placed on the frames from *first* to *last*, a
+    frame without a row as a row of NaN.
+    """
+    blocks: list[pd.DataFrame] = []
+    for identity in IDENTITIES:
+        placed = pd.DataFrame({"frame": np.arange(first, last + 1, dtype=np.int64)})
+        rows = table[table["id"] == identity].set_index("frame")
+        for column in ("a", "b"):
+            placed[column] = rows[column].reindex(placed["frame"]).to_numpy()
+        placed["time"] = placed["frame"] / FPS
+        placed["id"] = identity
+        placed["sequence"] = "seq"
+        placed["group"] = "grp"
+        blocks.append(placed)
+    return _feature(params).apply(pd.concat(blocks, ignore_index=True))
+
+
+def _assert_matches(out: pd.DataFrame, reference: pd.DataFrame) -> None:
+    """Each row of *out* equals the reference row of its id and frame.
+
+    The coefficients agree within 1e-9 where finite, and the NaN masks are equal.
+    """
+    got = out.set_index(["id", "frame"]).sort_index()
+    want = reference.set_index(["id", "frame"]).sort_index().loc[got.index]
+    assert len(got) > 0
+    for column in _w_columns(out):
+        mine = got[column].to_numpy(dtype=float)
+        theirs = want[column].to_numpy(dtype=float)
+        np.testing.assert_array_equal(np.isnan(mine), np.isnan(theirs), err_msg=column)
+        finite = ~np.isnan(theirs)
+        np.testing.assert_allclose(
+            mine[finite], theirs[finite], rtol=0, atol=1e-9, err_msg=column
+        )
+
+
+def _window_of(
+    table: pd.DataFrame,
+    feature: IndividualWavelet,
+    entry: tuple[int, int],
+    part: tuple[int, int] = (0, PART_FRAMES - 1),
+) -> tuple[pd.DataFrame, SeriesWindow]:
+    """The rows the run hands ``apply_window`` for the entry's frames, and their window."""
+    first, last = entry
+    entry_rows = table[table["frame"].between(first, last)]
+    context = feature.series_context(entry_rows)
+    assert context is not None
+    assert context.width is not None
+    first_at_end = first - context.width <= part[0]
+    last_at_end = last + context.width >= part[1]
+    window_first = part[0] if first_at_end else first - context.width
+    window_last = part[1] if last_at_end else last + context.width
+    rows = table[table["frame"].between(window_first, window_last)]
+    window = SeriesWindow(
+        context, first, last, window_first, window_last, first_at_end, last_at_end
+    )
+    return rows.reset_index(drop=True), window
+
+
+@pytest.mark.parametrize("method", METHODS)
+def test_a_series_is_the_part_axis_with_each_missing_frame_as_nan(
+    method: dict[str, object],
+) -> None:
+    params = {**RECORDING_BAND, **method}
+    table = _part_table()
+    feature = _recording(params)
+
+    out = feature.apply(table)
+
+    reference = _whole_series(table, params, 0, PART_FRAMES - 1)
+    _assert_matches(out, reference)
+    width = feature.series_context(table)
+    assert width is not None and width.width is not None
+    reach = width.width
+    lowest = {
+        identity: reference[reference["id"] == identity].set_index("frame")["W_a_f0"]
+        for identity in IDENTITIES
+    }
+    first, second = lowest[0], lowest[1]
+    # Either side of the cut the second individual has finite coefficients.
+    assert second.loc[CUT_FRAME - 1 : CUT_FRAME].notna().all()
+    # Inside the gap's support the first individual is blank, and past its recovery
+    # it is finite.
+    gap_end = GAP_FRAMES[-1]
+    assert first.loc[GAP_FRAMES[0] - 1 : gap_end + 1].isna().all()
+    assert pd.notna(first.loc[gap_end + reach + 2])
+    # The frames before an individual's first row and after its last are missing.
+    assert second.loc[: FIRST_FRAME_OF_SECOND + reach - 1].isna().all()
+    assert pd.notna(second.loc[FIRST_FRAME_OF_SECOND + reach + 1])
+    assert first.loc[LAST_FRAME_OF_FIRST] != first.loc[LAST_FRAME_OF_FIRST]
+    assert pd.notna(first.loc[LAST_FRAME_OF_FIRST - reach - 2])
+
+
+@pytest.mark.parametrize("method", METHODS)
+@pytest.mark.parametrize(
+    "entry",
+    [(150, 229), (0, 79), (220, 299), (0, 299), (100, 149)],
+    ids=["interior", "part-start", "part-end", "whole-part", "up-to-the-cut"],
+)
+def test_a_window_of_the_width_reproduces_the_whole_part_for_the_entrys_rows(
+    method: dict[str, object], entry: tuple[int, int]
+) -> None:
+    params = {**RECORDING_BAND, **method}
+    table = _part_table()
+    feature = _recording(params)
+    rows, window = _window_of(table, feature, entry)
+
+    out = feature.apply_window(rows, window)
+
+    own = out[out["frame"].between(*entry)]
+    assert len(own) == len(table[table["frame"].between(*entry)])
+    _assert_matches(own, _whole_series(table, params, 0, PART_FRAMES - 1))
+    assert len(rows) < len(table) or entry == (0, 299)
+
+
+@pytest.mark.parametrize("method", METHODS)
+def test_a_side_where_the_window_does_not_stop_at_the_part_end_is_blank_not_padded(
+    method: dict[str, object],
+) -> None:
+    params = {**RECORDING_BAND, **method}
+    table = _tracks(PART_FRAMES)
+    feature = _recording(params)
+    rows, window = _window_of(table, feature, (150, 229))
+    assert not window.first_at_part_end and not window.last_at_part_end
+    reach = window.context.width
+    assert reach is not None
+
+    out = feature.apply_window(rows, window)
+
+    for identity in IDENTITIES:
+        mine = _individual(out, identity).set_index("frame")[_w_columns(out)]
+        assert mine.loc[window.window_first].isna().to_numpy().all()
+        assert mine.loc[window.window_last].isna().to_numpy().all()
+        assert mine.loc[window.entry_first : window.entry_last].notna().all().all()
+
+    whole, whole_window = _window_of(table, feature, (0, PART_FRAMES - 1))
+    padded = feature.apply_window(whole, whole_window)
+    for identity in IDENTITIES:
+        mine = _individual(padded, identity).set_index("frame")[_w_columns(out)]
+        assert mine.notna().all().all()
+
+
+def test_the_rate_of_the_window_is_the_one_the_context_carries() -> None:
+    table = _tracks()
+    feature = _recording()
+    rows, window = _window_of(table, feature, (0, 95), part=(0, 95))
+    slower = SeriesWindow(
+        SeriesContext(width=window.context.width, rate=60.0),
+        *(
+            window.entry_first,
+            window.entry_last,
+            window.window_first,
+            window.window_last,
+            window.first_at_part_end,
+            window.last_at_part_end,
+        ),
+    )
+
+    out = feature.apply_window(rows, slower)
+
+    assert out.attrs["fps"] == 60.0
+    expected = _feature().apply(_tracks(fps=60.0))
+    assert out.attrs["fps"] == expected.attrs["fps"]
+    for column in _w_columns(out):
+        np.testing.assert_array_equal(
+            out.sort_values(["id", "frame"])[column].to_numpy(),
+            expected.sort_values(["id", "frame"])[column].to_numpy(),
+            err_msg=column,
+        )
+
+
+def test_a_context_without_a_width_and_rate_is_refused_by_name() -> None:
+    table = _tracks()
+    feature = _recording()
+    rows, window = _window_of(table, feature, (0, 95), part=(0, 95))
+    for context in (
+        SeriesContext(until_break=True, rate=30.0),
+        SeriesContext(width=10),
+    ):
+        with pytest.raises(
+            ValueError, match=r"^\[individual-wavelet\].*width and a rate"
+        ):
+            _ = feature.apply_window(
+                rows,
+                SeriesWindow(
+                    context,
+                    window.entry_first,
+                    window.entry_last,
+                    window.window_first,
+                    window.window_last,
+                    True,
+                    True,
+                ),
+            )
+
+
+def test_a_row_outside_the_window_is_refused() -> None:
+    table = _tracks()
+    feature = _recording()
+    rows, window = _window_of(table, feature, (10, 50), part=(0, 95))
+    assert window.window_first == 0
+
+    for first, last in ((5, 95), (0, 90)):
+        narrow = SeriesWindow(window.context, 10, 50, first, last, True, True)
+        with pytest.raises(ValueError, match=r"^\[individual-wavelet\].*outside"):
+            _ = feature.apply_window(rows, narrow)
+
+
+@pytest.mark.parametrize("method", METHODS)
+def test_the_width_is_the_half_support_that_a_missing_frame_blanks(
+    method: dict[str, object],
+) -> None:
+    params = {**RECORDING_BAND, **method}
+    table = _tracks(N_LONG)
+    nan_frame = N_LONG // 2
+    table.loc[(table["id"] == 0) & (table["frame"] == nan_frame), "a"] = np.nan
+
+    context = _recording(params).series_context(table)
+    out = _feature(params).apply(table)
+
+    blank = np.flatnonzero(_individual(out, 0)["W_a_f0"].isna().to_numpy())
+    assert context is not None and context.width is not None
+    assert context.width == max(nan_frame - blank[0], blank[-1] - nan_frame)
+    assert context.rate == pytest.approx(FPS)
+    assert context.width > 1
+    assert context.breaks_on == ()
+
+
+def test_the_width_of_the_motionmapper_transform_is_eight_scales_of_the_lowest_frequency() -> (
+    None
+):
+    omega0 = 5.0
+    scale = (omega0 + math.sqrt(2 + omega0**2)) / (4 * math.pi * 5.0)
+    params = {**RECORDING_BAND, "method": "motionmapper", "omega0": omega0}
+
+    context = _recording(params).series_context(_tracks())
+
+    assert context is not None
+    assert context.width == math.ceil(8 * scale * FPS)
+
+
+def test_series_context_is_none_while_a_series_is_one_entry() -> None:
+    assert _feature().series_context(_tracks()) is None
+    assert _feature({"series": "entry"}).series_context(_tracks()) is None
+    assert IndividualWavelet.temporal_reach(IndividualWavelet.Params()) is None
+    assert (
+        IndividualWavelet.temporal_reach(IndividualWavelet.Params(series="recording"))
+        is None
+    )
+
+
+@pytest.mark.parametrize("method", METHODS)
+def test_a_table_with_only_time_is_refused_under_recording_by_name(
+    method: dict[str, object],
+) -> None:
+    table = _tracks().drop(columns="frame")
+    feature = _recording(method)
+    rows, window = _window_of(_tracks(), feature, (0, 95), part=(0, 95))
+    expected = r"^individual-wavelet: series 'recording'"
+
+    with pytest.raises(SeriesPartRefused, match=expected):
+        _ = feature.series_context(table)
+    with pytest.raises(SeriesPartRefused, match=expected):
+        _ = feature.apply_window(table, window)
+    with pytest.raises(SeriesPartRefused, match=expected):
+        _ = feature.apply(table)
+    assert len(feature.apply_window(rows, window)) == len(rows)
+    assert len(_feature(method).apply(table)) == len(table)
+
+
+def test_series_enters_the_identity_only_when_it_is_recording() -> None:
+    default = IndividualWavelet.Params().identity_dump()
+
+    assert "series" not in default
+    assert IndividualWavelet.Params(series="entry").identity_dump() == default
+    assert IndividualWavelet.Params(series="recording").identity_dump()["series"] == (
+        "recording"
+    )
+    assert {**default, "series": "recording"} == (
+        IndividualWavelet.Params(series="recording").identity_dump()
+    )
+
+
+def test_entry_output_is_what_the_transform_writes_on_disk(tmp_path: Path) -> None:
+    """A run under the default, and under ``entry`` stated, writes the same bytes.
+
+    They are the bytes of the transform of each series, as before the field existed.
+    """
+    table = _tracks(120)
+    written: list[dict[str, pd.DataFrame]] = []
+    for name, params in (("default", {}), ("entry", {"series": "entry"})):
+        dataset = make_dataset(tmp_path / name, name=name, uuid=name)
+        add_tracks_table(dataset, "convert-world.0.1-aaaaaaaaaa", table)
+        feature = IndividualWavelet(
+            IndividualWavelet.Inputs(("tracks",)),
+            params={"cols": ["a", "b"], **params},
+        )
+        written.append(result_outputs(dataset, run_feature(dataset, feature)))
+
+    assert written[0].keys() == written[1].keys() and len(written[0]) == 1
+    (name,) = written[0]
+    default, entry = written[0][name], written[1][name]
+    pd.testing.assert_frame_equal(default, entry, check_exact=True)
+    for identity in IDENTITIES:
+        expected = _expected(table, identity, ["a", "b"])
+        mine = default[default["id"] == identity].sort_values("frame")
+        for column in expected.columns:
+            np.testing.assert_array_equal(
+                mine[column].to_numpy(), expected[column].to_numpy(), err_msg=column
+            )

@@ -8,9 +8,10 @@ numeric feature column. The transform is the one ``pair-wavelet`` runs, shared i
 from __future__ import annotations
 
 from pathlib import Path
-from typing import ClassVar, final
+from typing import Annotated, ClassVar, Literal, final, override
 
 import numpy as np
+import numpy.typing as npt
 import pandas as pd
 
 from mosaic.core.pipeline.column_contract import (
@@ -24,12 +25,16 @@ from mosaic.core.pipeline.column_contract import (
     Requirement,
     kept,
 )
+from mosaic.core.params import Declared
+from mosaic.core.pipeline.series_context import require_frame
 from mosaic.core.pipeline.types import (
     COLUMNS as C,
     DependencyLookup,
     Inputs,
     InputStream,
     Result,
+    SeriesContext,
+    SeriesWindow,
     TrackInput,
     resolve_order_col,
 )
@@ -38,11 +43,12 @@ from mosaic.core.pipeline.feature_levels import RelatesLevel
 from mosaic.core.spaces import TRACK_SPACES, TrackSpace
 from mosaic.core.timebase import uniform_grid_rate
 
-from .derivatives import IntArray, frame_axis
+from .derivatives import FrameAxis, IntArray, frame_axis
 from .helpers import ensure_columns
 from .registry import register_feature
 from .wavelet import (
     WaveletParams,
+    half_support,
     warn_if_mostly_clamped,
     wavelet_attrs,
     wavelet_columns,
@@ -53,6 +59,21 @@ from .wavelet import (
 
 _NAME = "individual-wavelet"
 _WHO = f"[{_NAME}]"
+
+_SERIES_DESCRIPTION = (
+    "What a series is. entry places each individual's rows on the frames from "
+    "its first to its last within one entry. recording places them on the frame "
+    "axis of the whole recording part that holds the entry, from the part's "
+    "first frame to its last: a frame where the individual has no row, before "
+    "its first row and after its last included, is missing, a coefficient whose "
+    "wavelet support covers a missing frame is blank, and the part's two ends "
+    "are padded as edge says. A coefficient then depends only on the frames "
+    "within its support, so the values do not depend on where the recording was "
+    "cut into entries. It reads the entries beside an entry up to the half "
+    "support of the wavelet at f_min, and refuses a table without frame, a part "
+    "whose frames restart across its entries or whose entries step "
+    "differently, and overlap_frames."
+)
 
 
 @final
@@ -116,6 +137,20 @@ class IndividualWavelet:
     blank longer: a dropout blanks each frequency for half its wavelet's support
     on each side.
 
+    **Series.** ``series: "recording"`` reads each individual's series on the
+    frame axis of the whole recording part that holds the entry, from the part's
+    first frame to its last, so a coefficient does not depend on where the
+    recording was cut into entries. Every frame at which the individual has no
+    row is missing, including the frames before its first row and after its last,
+    and a coefficient whose wavelet support covers one is NaN. The part's first
+    and last frames are its edges, padded as ``edge`` says, and a side where the
+    rows read stop short of them reads beyond as missing. The run reads the
+    entries within the half support at ``f_min`` of each entry, those outside its
+    scope included, and the rows of an entry are the same wherever the recording
+    is cut. It refuses a table without ``frame``, a part whose frames restart
+    across its entries or whose entries step differently, and ``overlap_frames``.
+    The default, ``"entry"``, is the behavior above.
+
     **Track spaces.** The transform reads the columns it is given as series and
     interprets no coordinate, so it computes in every track space. Over
     ``mosaic_world_v1`` tracks a ``Z`` column is one more series.
@@ -160,7 +195,18 @@ class IndividualWavelet:
         pass
 
     class Params(WaveletParams):
-        pass
+        series: Annotated[
+            Literal["entry", "recording"], Declared(_SERIES_DESCRIPTION)
+        ] = "entry"
+
+        @override
+        def identity_dump(self) -> dict[str, object]:
+            """The hashed params, with ``series`` left out while it is ``"entry"``.
+
+            A run that reads each entry alone has the identity it had before the
+            field existed.
+            """
+            return self.drop_at_default(super().identity_dump(), ("series",))
 
     def __init__(
         self,
@@ -180,9 +226,12 @@ class IndividualWavelet:
         Under ``motionmapper`` the support is ``8 s fps`` samples at the scale of
         ``f_min``, ``s = (omega0 + sqrt(2 + omega0^2)) / (4 pi f_min)`` seconds,
         and every row also depends within rounding on the whole series, through
-        one FFT over the padded series. The frame rate is measured from the
-        input's ``time`` column, and a table at 60 frames per second reads twice
-        the samples of one at 30, so no params bound the reach.
+        one FFT over the padded series. The function
+        :func:`~mosaic.behavior.feature_library.wavelet.half_support` computes
+        the first two, and ``series_context`` returns it under ``series:
+        "recording"``. The frame rate is measured from the input's ``time``
+        column, and a table at 60 frames per second reads twice the samples of
+        one at 30, so no params bound the reach.
         """
         return None
 
@@ -205,15 +254,18 @@ class IndividualWavelet:
         order_col = resolve_order_col(df)
         if df.empty:
             return pd.DataFrame(columns=[order_col, C.id_col])
+        if p.series == "recording":
+            context = self._series_context(df)
+            frames = df[C.frame_col]
+            first, last = int(frames.min()), int(frames.max())
+            window = SeriesWindow(context, first, last, first, last, True, True)
+            return self.apply_window(df, window)
         ensure_columns(df, [C.id_col])
         fps = uniform_grid_rate(df, self.name)
         in_cols = wavelet_input_columns(df, p, _WHO)
 
         if order_col == C.frame_col:
-            # The group and sequence of a row are left out of the axis, so that an
-            # individual's rows from neighboring sequences are one track.
-            axis_columns = [C.frame_col, C.id_col, "camera"]
-            axis = frame_axis(df[[c for c in axis_columns if c in df.columns]], _NAME)
+            axis = _frame_axis(df)
             order, frames, starts, ends = (
                 axis.order,
                 axis.frames,
@@ -235,6 +287,101 @@ class IndividualWavelet:
             placed[at] = signal[start:end]
             values[start:end] = wavelet_spectra(placed, p, fps)[at]
 
+        return self._output(df, order_col, order, values, in_cols, fps)
+
+    def series_context(self, core: pd.DataFrame) -> SeriesContext | None:
+        """Return how far the transform reads beside an entry, or ``None``.
+
+        Args:
+            core: The entry's own table.
+
+        Returns:
+            ``None`` under ``series: "entry"``. Under ``"recording"`` the half
+            support of the wavelet at ``f_min`` in samples, and the frame rate
+            measured on *core*, which :meth:`apply_window` then uses.
+
+        Raises:
+            SeriesPartRefused: Under ``"recording"``, if *core* has no ``frame``.
+        """
+        if self.params.series == "entry":
+            return None
+        return self._series_context(core)
+
+    def _series_context(self, core: pd.DataFrame) -> SeriesContext:
+        require_frame(core, self.name)
+        fps = uniform_grid_rate(core, self.name)
+        return SeriesContext(width=half_support(self.params, fps), rate=fps)
+
+    def apply_window(self, df: pd.DataFrame, window: SeriesWindow) -> pd.DataFrame:
+        """Transform each individual's series on the frame axis of *window*.
+
+        Each individual is placed on the frames from ``window.window_first`` to
+        ``window.window_last``, every frame without its row missing, the frames
+        before its first row and after its last included. A side where the
+        window stops at the part's end is padded as ``edge`` says. A side where
+        it stops short reads beyond it as missing, so the rows within the half
+        support of that side are blank and the rows of the entry, which lie
+        farther, are those of the whole part.
+
+        Args:
+            df: The window's rows.
+            window: The rows of the recording that *df* holds. Its context
+                carries the half support and the frame rate that sized it.
+
+        Returns:
+            One row per row of *df*, sorted by id and frame, with the
+            coefficients, ``frame``, ``id``, and ``time``, ``sequence`` and
+            ``group`` where *df* has them. The caller keeps the entry's own rows.
+
+        Raises:
+            SeriesPartRefused: If *df* has no ``frame``.
+            ValueError: If the window's context carries no width or no rate, or
+                a row of *df* lies outside the window's frames.
+        """
+        p = self.params
+        require_frame(df, self.name)
+        if df.empty:
+            return pd.DataFrame(columns=[C.frame_col, C.id_col])
+        ensure_columns(df, [C.id_col])
+        fps, reach = window.context.rate, window.context.width
+        if fps is None or reach is None:
+            msg = (
+                f"{_WHO} series 'recording' reads a width and a rate from the "
+                "entry's context, and this one carries "
+                f"width={reach} and rate={fps}"
+            )
+            raise ValueError(msg)
+        in_cols = wavelet_input_columns(df, p, _WHO)
+        axis = _frame_axis(df)
+        signal = df[in_cols].to_numpy(dtype=float)[axis.order]
+        values = np.empty((len(df), len(in_cols) * p.n_freq), dtype=wavelet_dtype(p))
+        lead = 0 if window.first_at_part_end else reach
+        trail = 0 if window.last_at_part_end else reach
+        span = window.window_last - window.window_first + 1
+        for start, end in zip(axis.starts, axis.ends):
+            at = axis.frames[start:end] - window.window_first
+            if at.min() < 0 or at.max() >= span:
+                msg = (
+                    f"{_WHO} a row lies outside the window's frames "
+                    f"{window.window_first} to {window.window_last}"
+                )
+                raise ValueError(msg)
+            placed = np.full((lead + span + trail, len(in_cols)), np.nan)
+            placed[lead + at] = signal[start:end]
+            values[start:end] = wavelet_spectra(placed, p, fps)[lead + at]
+        return self._output(df, C.frame_col, axis.order, values, in_cols, fps)
+
+    def _output(
+        self,
+        df: pd.DataFrame,
+        order_col: str,
+        order: IntArray,
+        values: npt.NDArray[np.float32 | np.float64],
+        in_cols: list[str],
+        fps: float,
+    ) -> pd.DataFrame:
+        """Return the spectra *values* of the rows of *df* in *order*, with their identity."""
+        p = self.params
         warn_if_mostly_clamped(values, in_cols, p, _WHO)
 
         keep = [
@@ -250,6 +397,16 @@ class IndividualWavelet:
 
         out.attrs.update(wavelet_attrs(p, fps, in_cols))
         return out
+
+
+def _frame_axis(df: pd.DataFrame) -> FrameAxis:
+    """Order the rows by individual, then frame.
+
+    The group and sequence of a row are left out of the axis, so that an
+    individual's rows from neighboring sequences are one track.
+    """
+    axis_columns = [C.frame_col, C.id_col, "camera"]
+    return frame_axis(df[[c for c in axis_columns if c in df.columns]], _NAME)
 
 
 def _rows_by_order(

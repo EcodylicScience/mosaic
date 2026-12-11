@@ -229,6 +229,16 @@ CASES: tuple[Case, ...] = (
         params={"method": "motionmapper", "omega0": 5.0},
     ),
     Case(
+        case_id="individual-wavelet/series-recording",
+        feature="individual-wavelet",
+        params={"series": "recording"},
+    ),
+    Case(
+        case_id="individual-wavelet/series-recording-method-motionmapper",
+        feature="individual-wavelet",
+        params={"series": "recording", "method": "motionmapper", "omega0": 5.0},
+    ),
+    Case(
         case_id="pair-interaction-filter/position-columns",
         feature="pair-interaction-filter",
         params={"position_columns": ["X#head", "Y#head"]},
@@ -1404,6 +1414,37 @@ def test_the_pywt_method_keeps_each_wavelet_run_id(slug: str) -> None:
     assert pywt == golden
     assert unset == golden
     assert morlet != golden
+
+
+def test_individual_wavelet_reading_series_across_a_recording_is_another_run() -> None:
+    """The field names the run only when it is ``recording``, whatever the method."""
+    if updating_golden():
+        pytest.skip(f"{UPDATE_GOLDEN_ENV}=1: regenerating")
+    golden = read_string_golden(GOLDEN)
+    default = next(c for c in CASES if c.case_id == "individual-wavelet/default")
+    morlet = next(
+        c for c in CASES if c.case_id == "individual-wavelet/method-motionmapper"
+    )
+
+    assert (
+        _identifier(replace(default, params={"series": "entry"}))
+        == (golden["individual-wavelet/default"])
+    )
+    assert (
+        _identifier(
+            replace(morlet, params={**(morlet.params or {}), "series": "entry"})
+        )
+        == (golden["individual-wavelet/method-motionmapper"])
+    )
+    recording = golden["individual-wavelet/series-recording"]
+    assert recording != golden["individual-wavelet/default"]
+    assert (
+        recording != golden["individual-wavelet/series-recording-method-motionmapper"]
+    )
+    assert (
+        golden["individual-wavelet/series-recording-method-motionmapper"]
+        != (golden["individual-wavelet/method-motionmapper"])
+    )
 
 
 @pytest.mark.parametrize("slug", ["pair-wavelet", "individual-wavelet"])

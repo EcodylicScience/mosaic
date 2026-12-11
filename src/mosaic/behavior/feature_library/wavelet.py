@@ -58,6 +58,7 @@ __all__ = [
     "WaveletEdge",
     "WaveletMethod",
     "WaveletParams",
+    "half_support",
     "log_power",
     "morlet_band",
     "morlet_log_amplitude",
@@ -343,6 +344,54 @@ def wavelet_spectra(
     return log_power(
         signal, _pywt_band_of(params, fps), params.wavelet, fps, params.log_floor
     )
+
+
+def half_support(params: WaveletParams, fps: float) -> int:
+    """Return the samples on each side of a row that its coefficients read.
+
+    A coefficient is blank where its wavelet support covers a missing frame, so
+    this is the farthest a missing frame blanks a row, at the lowest frequency,
+    whose wavelet is the longest. Under ``pywt`` it is the larger of the two
+    sides of the blank run that a missing frame leaves at the scale of
+    ``f_min``, found on the transform itself. Under ``motionmapper`` it is
+    ``ceil(8 * s * fps)``, where
+    ``s = (omega0 + sqrt(2 + omega0**2)) / (4 * pi * f_min)`` seconds, the reach
+    of the blanking in :func:`morlet_log_amplitude`.
+
+    Args:
+        params: The feature's wavelet params.
+        fps: The frame rate in frames per second.
+
+    Returns:
+        The half support at ``f_min``, in samples.
+    """
+    if params.method == "motionmapper":
+        scale = float(_morlet_band_of(params).scales.max())
+        return math.ceil(8.0 * scale * float(fps))
+    return _pywt_blank_reach(
+        params.wavelet, float(_pywt_band_of(params, fps).scales.max())
+    )
+
+
+@lru_cache(maxsize=32)
+def _pywt_blank_reach(wavelet: str, scale: float) -> int:
+    """Return the farthest a NaN blanks a coefficient of *wavelet* at *scale*.
+
+    The reach is measured on ``pywt.cwt`` itself, on a series of zeros with one
+    NaN in the middle, lengthened until the blank run lies inside the series.
+    """
+    continuous = pywt.ContinuousWavelet(wavelet)
+    scales = np.array([scale], dtype=np.float32)
+    length = 1024
+    while True:
+        middle = length // 2
+        probe = np.zeros(length, dtype=np.float64)
+        probe[middle] = np.nan
+        coeffs, _ = pywt.cwt(probe, scales, continuous)
+        blank = np.flatnonzero(np.isnan(coeffs[0]))
+        if blank[0] > 0 and blank[-1] < length - 1:
+            return int(max(middle - blank[0], blank[-1] - middle))
+        length *= 4
 
 
 def _pywt_band_of(params: WaveletParams, fps: float) -> WaveletBand:

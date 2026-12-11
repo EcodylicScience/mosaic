@@ -63,6 +63,8 @@
   "individual-wavelet/default": "0.2-be1b51767c",
   "individual-wavelet/method-motionmapper": "0.2-8dc0999708",
   "individual-wavelet/params-nfreq": "0.2-19c154574c",
+  "individual-wavelet/series-recording": "0.2-e0aea801b5",
+  "individual-wavelet/series-recording-method-motionmapper": "0.2-1cc53f8d78",
   "interaction-crop-pipeline/default": "0.3-33c0805241",
   "keypoint-kinematics/default": "0.3-4bfb0ea209",
   "keypoint-kinematics/heading": "0.3-a09845edd5",
