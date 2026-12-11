@@ -52,7 +52,8 @@ from .admission import (
 )
 from .arena_guard import entry_arena_count, indexed_arena_rows
 from .storage_names import derive_storage_name, feature_slug_of
-from .composition import blank_tracks_parts, cached_entry_disposition
+from .cache_disposition import cached_entry_disposition
+from .composition import blank_tracks_parts
 from .column_contract import check_input_columns, declared_provides
 from .definitions.fit_run import refuse_unpinned_model, refuse_unusable_fit_run
 from .definitions.loader import applied_definition, definition_ref_of
@@ -73,6 +74,7 @@ from .identity_scheme import (
 from .index import (
     OWN_STATE_PART,
     DriftReads,
+    SeriesNow,
     EntryCells,
     FeatureIndexRow,
     FitDrift,
@@ -1319,25 +1321,19 @@ def neighbor_compositions(
 ) -> dict[tuple[str, str], str]:
     """Per entry of *manifest*, the neighbors an overlapped run reads for it.
 
-    Each entry's cell names the entry key of the sequence before it and after it,
-    each with its tracks composition from *tracks_compositions_by_entry*, or
-    ``null`` for a side with no neighbor. The cell is JSON with sorted keys, and
-    one neighborhood has one spelling. The cell is always filled, and a row
-    written without it recomputes once.
+    Each entry's cell names the entry key of the sequence before it and after
+    it, each with its tracks composition from *tracks_compositions_by_entry*,
+    or ``null`` for a side with no neighbor
+    (:func:`~.series_cell.encode_overlap`). The cell is always filled, and a
+    row written without it recomputes once.
     """
     by_key = {
         make_entry_key(group, sequence): composition
         for (group, sequence), composition in tracks_compositions_by_entry.items()
     }
-
-    def side(key: str | None) -> dict[str, str] | None:
-        return None if key is None else {"entry": key, "tracks": by_key.get(key, "")}
-
     return {
-        (entry.group, entry.sequence): json.dumps(
-            {"next": side(entry.next_entry_key), "prev": side(entry.prev_entry_key)},
-            sort_keys=True,
-            separators=(",", ":"),
+        (entry.group, entry.sequence): series_cell.encode_overlap(
+            entry.prev_entry_key, entry.next_entry_key, by_key
         )
         for entry in manifest.values()
     }
@@ -1397,13 +1393,6 @@ def _model_state_blind_warning(
 
 _SUMMARY_JOIN_REASON: Final = "the summary keys its inputs join on changed"
 """Why a cached entry whose summary-join cell moved is recomputed."""
-
-
-def _neighbors_reason(recorded: str) -> str:
-    """Why a cached entry was refused for the neighbors it read."""
-    if recorded:
-        return "the neighbors it reads changed"
-    return "nothing records which neighbors it read"
 
 
 def _scan_kind(root: str) -> str:
@@ -4205,6 +4194,30 @@ def _run_feature_impl(
                 indexed_arena_rows(ds) if relates == "arena-blind" else None
             )
 
+            drift_reads = DriftReads(ds)
+            series_read: list[SeriesNow] = []
+
+            def _neighbors_refusal(
+                recorded: str, entry: Entry, overlap_now: str
+            ) -> str | None:
+                """Why the neighbors cell of a cached entry refuses it, if so.
+
+                A run that reads its series across a recording compares the
+                members its cell names with the recording now, read once for
+                the run. Any other run compares its overlap cell.
+                """
+                if resolved.series_layout is None:
+                    return series_cell.recompute_reason(
+                        recorded, entry, series=None, overlap=overlap_now
+                    )
+                if run_params_now is None:
+                    return "the members it read cannot be compared"
+                if not series_read:
+                    series_read.append(drift_reads.series_now(run_params_now))
+                return series_cell.recompute_reason(
+                    recorded, entry, series=series_read[0], overlap=""
+                )
+
             def _servable(meta: FeatureMeta, root: Path) -> _CachedOutput | None:
                 """The cells a cached output under *root* carries, if it may be served.
 
@@ -4260,10 +4273,11 @@ def _run_feature_impl(
                         inputs_was, inputs_now, moved="its upstream's source moved"
                     )
                 elif (
-                    cached_entry_disposition(neighbors_was, neighbors_now)
-                    == "recompute"
-                ):
-                    refusal = _neighbors_reason(neighbors_was)
+                    neighbors_refusal := _neighbors_refusal(
+                        neighbors_was, entry, neighbors_now
+                    )
+                ) is not None:
+                    refusal = neighbors_refusal
                 elif model_disposition == "recompute":
                     refusal = _model_state_reason(model_state_was, model_state_now)
                 elif summary_disposition == "recompute":
@@ -4504,7 +4518,6 @@ def _run_feature_impl(
             # The cells of each member that a series walk named, read from the indexes
             # once per member and run.
             member_cells: dict[str, EntryCells] = {}
-            series_reads = DriftReads(ds)
 
             def _member_cells(
                 reach: series_cell.SeriesReach,
@@ -4522,7 +4535,7 @@ def _run_feature_impl(
                     parse_entry_key(key) for key in sorted(named - set(member_cells))
                 ]
                 if wanted and run_params_now is not None:
-                    built, _ = current_entry_cells(series_reads, run_params_now, wanted)
+                    built, _ = current_entry_cells(drift_reads, run_params_now, wanted)
                     member_cells.update(
                         {
                             make_entry_key(*entry): cells

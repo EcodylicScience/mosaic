@@ -66,6 +66,9 @@ from tests.helpers import (
     run_in_mode,
     run_modes,
     add_tracks_table,
+    drifted_sequences,
+    output_mtimes,
+    reconvert_entry,
     track_table,
 )
 
@@ -614,3 +617,95 @@ def test_an_undeclared_entry_keeps_the_files_of_the_inputs_that_hold_its_neighbo
     following = manifest[_key("g", "s2")].next_file_specs
     assert following is not None
     assert [path.name for path, _ in following] == [f"{_key('g', 's3')}.parquet"]
+
+
+# --- the neighbors an entry read are compared as the run compares them ------
+
+
+def _sequences_computed_again(
+    before: dict[str, int], after: dict[str, int]
+) -> tuple[str, ...]:
+    return tuple(
+        sorted(stem.split("__", 1)[1] for stem in before if after[stem] != before[stem])
+    )
+
+
+def test_an_entry_beside_a_neighbor_converted_again_is_drifted_and_computed_again(
+    tmp_path: Path,
+) -> None:
+    ds = _dataset(tmp_path, variant=_VARIANT)
+    first = _run(ds, _MODES[0], overlap_frames=2)
+    before = output_mtimes(ds, first)
+    assert drifted_sequences(ds, first) == ()
+
+    reconvert_entry(ds, ("g", "s2"), composition="converted-again")
+
+    assert drifted_sequences(ds, first) == ("s1", "s2", "s3")
+    second = _run(ds, _MODES[0], overlap_frames=2)
+    assert second.run_id == first.run_id
+    assert _sequences_computed_again(before, output_mtimes(ds, second)) == (
+        "s1",
+        "s2",
+        "s3",
+    )
+    assert drifted_sequences(ds, second) == ()
+
+
+class _SeesItsWindowToo(_SeesItsWindow):
+    """A second tracks stub, so that two runs of it are two inputs."""
+
+    name = "test-sees-its-window-too"
+
+
+def test_an_entry_beside_a_member_input_zero_lacks_stays_clean_across_reruns(
+    tmp_path: Path,
+) -> None:
+    """Input 0 holds ``s1`` and ``s3``, so neighbors follow its own order."""
+    ds = _dataset(tmp_path, variant=_VARIANT)
+    first_input = run_feature(
+        ds, _SeesItsWindow(), scope=Scope(entries=[("g", "s1"), ("g", "s3")])
+    )
+    second_input = run_feature(ds, _SeesItsWindowToo())
+    consumer = FilteredEchoWithOverlap(
+        FilteredEchoWithOverlap.Inputs(
+            (
+                Result(feature=first_input.feature, run_id=first_input.run_id),
+                Result(feature=second_input.feature, run_id=second_input.run_id),
+            )
+        )
+    )
+
+    first = run_feature(ds, consumer, overlap_frames=2)
+
+    assert sorted(result_outputs(ds, first)) == [_key("g", "s1"), _key("g", "s3")]
+    assert drifted_sequences(ds, first) == ()
+    written = output_mtimes(ds, first)
+    for _ in range(2):
+        again = run_feature(ds, consumer, overlap_frames=2)
+        assert again.run_id == first.run_id
+        assert output_mtimes(ds, again) == written
+        assert drifted_sequences(ds, again) == ()
+
+
+class _SeesItsWindowAsASeries(_SeesItsWindow):
+    """An overlap reader whose params carry a ``series`` field it ignores."""
+
+    name = "test-sees-its-window-as-a-series"
+
+    class Params(_SeesItsWindow.Params):
+        series: str = "recording"
+
+
+def test_an_overlap_run_with_an_unrelated_series_param_is_compared_as_an_overlap_run(
+    tmp_path: Path,
+) -> None:
+    ds = _dataset(tmp_path, variant=_VARIANT)
+    first = _run(ds, _MODES[0], overlap_frames=2, feature=_SeesItsWindowAsASeries())
+    before = output_mtimes(ds, first)
+    assert drifted_sequences(ds, first) == ()
+
+    again = _run(ds, _MODES[0], overlap_frames=2, feature=_SeesItsWindowAsASeries())
+
+    assert output_mtimes(ds, again) == before
+    reconvert_entry(ds, ("g", "s2"), composition="converted-again")
+    assert drifted_sequences(ds, first) == ("s1", "s2", "s3")

@@ -6,12 +6,15 @@ from pathlib import Path
 
 import pandas as pd
 
+from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline.index import (
     DatasetRoots,
+    drifted_entries,
     feature_index,
     feature_index_path,
     feature_run_root,
 )
+from mosaic.core.pipeline.inventory.params import read_run_params
 from mosaic.core.pipeline.types import Result
 
 
@@ -41,4 +44,26 @@ def neighbor_cells(ds: DatasetRoots, result: Result) -> dict[str, str]:
     return {
         str(row["sequence"]): str(row["consumed_neighbors"])
         for _, row in rows.iterrows()
+    }
+
+
+def drifted_sequences(ds: Dataset, result: Result) -> tuple[str, ...]:
+    """Return the sequences ``drifted_entries`` reports for *result*."""
+    assert result.run_id is not None
+    params = read_run_params(result_run_root(ds, result)).params
+    return tuple(
+        sequence
+        for _, sequence in drifted_entries(ds, result.feature, result.run_id, params)
+    )
+
+
+def output_mtimes(ds: DatasetRoots, result: Result) -> dict[str, int]:
+    """Return the modification time of each output of *result*, by file stem.
+
+    An entry served from cache keeps its file, so a time that moved names an
+    entry a run computed again.
+    """
+    return {
+        path.stem: path.stat().st_mtime_ns
+        for path in result_run_root(ds, result).glob("*.parquet")
     }

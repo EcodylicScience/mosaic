@@ -95,8 +95,10 @@ from tests.helpers import (
     APPLYING_NAME,
     APPLYING_STORAGE,
     APPLYING_SOURCE,
+    RECORDING_GROUP,
     SPEED_RECIPE,
     TEMPLATES_RECIPE,
+    WidthReader,
     add_raw_track_files,
     calms21_dataset,
     FakeTrex,
@@ -110,6 +112,7 @@ from tests.helpers import (
     convert_tracks_from_raw,
     copy_of,
     defined_dataset,
+    divided_recording,
     drifted_templates,
     joined_summaries,
     definitions_forgotten,
@@ -117,9 +120,12 @@ from tests.helpers import (
     install_fake_trex,
     leave_unfinished_without_rows,
     make_dataset,
+    recompose,
+    record_compositions,
     record_ended_attempt,
     record_open_attempt,
     record_path_calls,
+    registered_features,
     write_trex_npz,
     run_speed,
     scope_over,
@@ -891,6 +897,39 @@ def test_drift_outside_the_target_leaves_the_step_complete(tmp_path: Path) -> No
     assert speed.is_complete
     assert plan.is_complete
     assert speed.spec.entries.is_unset
+
+
+def test_a_series_entry_whose_member_moved_is_drift_work_for_its_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The entries that read a member that moved are planned to recompute."""
+    recording = divided_recording(tmp_path / "ds", monkeypatch)
+    _ = record_compositions(recording)
+    recipe = Recipe.model_validate(
+        {
+            "steps": [
+                {
+                    "id": "reader",
+                    "type": "feature",
+                    "feature": WidthReader.name,
+                    "inputs": ["tracks"],
+                    "params": {"series": "recording", "width": 3},
+                }
+            ]
+        }
+    )
+    with registered_features(WidthReader):
+        _ = run_pipeline(recording.ds, recipe)
+        assert plan_pipeline(recording.ds, recipe).step("reader").status == "complete"
+
+        recompose(recording, 1)
+        reader = plan_pipeline(recording.ds, recipe).step("reader")
+
+    moved = tuple((RECORDING_GROUP, sequence) for sequence in ("s00", "s01", "s02"))
+    assert reader.status == "complete-but-drifted"
+    assert reader.drift == moved
+    assert reader.drift_work == moved
+    assert not reader.is_complete
 
 
 def test_a_row_recorded_as_an_earlier_merge_is_drift_work_for_its_step(

@@ -25,8 +25,10 @@ from mosaic.core.dataset import Dataset
 from mosaic.core.entry import Entry
 from mosaic.core.helpers import make_entry_key
 from mosaic.core.params import Params
-from mosaic.core.pipeline.index import feature_index_path
+from mosaic.core.pipeline.index import EntryCells, feature_index, feature_index_path
 from mosaic.core.pipeline.input_join import InputJoin
+from mosaic.core.pipeline.inventory import FeatureRunRef, inventory
+from mosaic.core.pipeline.pipeline import FeatureStep, Pipeline
 from mosaic.core.pipeline.job import Cancelled
 from mosaic.core.pipeline.loading import (
     ColumnProjection,
@@ -43,12 +45,19 @@ from mosaic.core.pipeline.run import AllEntriesFailed, fit_input_stream, run_fea
 from mosaic.core.pipeline.series_layout import (
     SeriesInput,
     SeriesLayout,
+    SeriesSide,
     SeriesUpstreamUnrecorded,
     recording_neighbors,
     series_layout,
     series_sides,
 )
-from mosaic.core.pipeline.series_cell import SeriesEnd, SeriesReach, SideReach
+from mosaic.core.pipeline import series_cell
+from mosaic.core.pipeline.series_cell import (
+    SeriesEnd,
+    SeriesReach,
+    SideReach,
+    recompute_reason,
+)
 from mosaic.core.pipeline.series_context import (
     MemberRows,
     SeriesLoad,
@@ -91,13 +100,17 @@ from tests.helpers import (
     TracksFeature,
     UntilBreakReader,
     WidthReader,
+    add_member,
     add_track_sequences,
     assert_ran_in_mode,
     blank_signal,
     divided_recording,
+    drifted_sequences,
     entry_error_lines,
     make_dataset,
     neighbor_cells,
+    output_mtimes,
+    recompose,
     record_compositions,
     result_outputs,
     result_run_root,
@@ -2235,15 +2248,6 @@ def test_a_run_that_starts_before_the_scope_is_decoded_whole_and_only_the_scope_
     assert sorted(loads.paths) == sorted(set(loads.paths))
 
 
-def _forget_cells(ds: Dataset, result: Result, positions: Collection[int]) -> None:
-    """Blank the context cell of the entries at *positions*, as a row written before it."""
-    path = feature_index_path(ds, result.feature)
-    index = pd.read_csv(path, dtype=str, keep_default_na=False)
-    named = {SEQUENCES[position] for position in positions}
-    index.loc[index["sequence"].isin(named), "consumed_neighbors"] = ""
-    index.to_csv(path, index=False)
-
-
 def test_an_entry_served_from_cache_is_read_as_context_and_keeps_its_row(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2251,7 +2255,6 @@ def test_an_entry_served_from_cache_is_read_as_context_and_keeps_its_row(
     first = run_feature(
         recording.ds, _breaks_over_tracks(), scope=_only(recording, 0, 1)
     )
-    _forget_cells(recording.ds, first, [0, 1])
     written = {
         position: (result_run_root(recording.ds, first) / f"{_key(position)}.parquet")
         .stat()
@@ -2277,10 +2280,7 @@ def test_a_run_that_touches_only_cached_entries_is_not_decoded_again(
 ) -> None:
     recording = divided_recording(tmp_path / "ds", monkeypatch, n_ids=2)
     blank_signal(recording, 0, range(10, 40))
-    first = run_feature(
-        recording.ds, _breaks_over_tracks(), scope=_only(recording, 0, 1)
-    )
-    _forget_cells(recording.ds, first, [0, 1])
+    _ = run_feature(recording.ds, _breaks_over_tracks(), scope=_only(recording, 0, 1))
     handed: list[pd.DataFrame] = []
     real = UntilBreakReader.apply_window
 
@@ -2653,3 +2653,489 @@ def test_serial_thread_and_process_mode_give_equal_outputs_and_cells(
                 check_exact=True,
             )
         assert cells[other] == cells[0]
+
+
+# --- The context cell and drift ---
+
+
+def _computed_again(
+    recording: DividedRecording,
+    make: Callable[[], WidthReader],
+    change: Callable[[], object],
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Run, change the dataset, and say what drifted and what a rerun redoes.
+
+    Returns:
+        The sequences ``drifted_entries`` reports after *change*, and the
+        sequences of the first run that a second run under the same run id
+        writes again. Nothing drifts before *change* and after the second run.
+    """
+    ds = recording.ds
+    first = run_feature(ds, make())
+    before = output_mtimes(ds, first)
+    assert drifted_sequences(ds, first) == ()
+    _ = change()
+    reported = drifted_sequences(ds, first)
+    second = run_feature(ds, make())
+    assert second.run_id == first.run_id
+    assert second.failed_entries == ()
+    after = output_mtimes(ds, second)
+    again = tuple(
+        sorted(stem.split("__", 1)[1] for stem in before if after[stem] != before[stem])
+    )
+    assert drifted_sequences(ds, second) == ()
+    return reported, again
+
+
+def _narrow() -> WidthReader:
+    return _reader(width=3)
+
+
+def test_an_entry_recomputes_after_a_member_it_read_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording = divided_recording(tmp_path / "ds", monkeypatch)
+    _ = record_compositions(recording)
+
+    reported, again = _computed_again(
+        recording, _narrow, lambda: recompose(recording, 1)
+    )
+
+    assert reported == again == ("s00", "s01", "s02")
+
+
+def test_an_entry_recomputes_after_a_member_is_appended_past_its_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording = divided_recording(tmp_path / "ds", monkeypatch, division_records=False)
+
+    reported, again = _computed_again(
+        recording, _narrow, lambda: add_member(recording, "s04", 40)
+    )
+
+    assert reported == again == ("s03",)
+
+
+def test_an_entry_recomputes_after_a_break_is_filled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording = divided_recording(
+        tmp_path / "ds", monkeypatch, breaks_before=(2,), division_records=False
+    )
+
+    reported, again = _computed_again(
+        recording, _narrow, lambda: add_member(recording, "s01b", 20)
+    )
+
+    assert reported == again == ("s01", "s02")
+
+
+def test_an_entry_recomputes_after_the_upstream_scope_widens_past_its_edge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording = divided_recording(tmp_path / "ds", monkeypatch)
+    run = write_upstream(recording, asked=[0, 1, 2])
+
+    reported, again = _computed_again(
+        recording,
+        lambda: _reader(Inputs((run,)), width=3),
+        lambda: write_upstream(recording, asked=[0, 1, 2, 3], not_held=(0, 1, 2)),
+    )
+
+    assert reported == again == ("s02",)
+
+
+def test_an_entry_recomputes_after_the_part_the_run_walk_read_gains_a_member(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording = divided_recording(tmp_path / "ds", monkeypatch, division_records=False)
+
+    reported, again = _computed_again(
+        recording, _breaks_over_tracks, lambda: add_member(recording, "s04", 40)
+    )
+
+    assert reported == again == ("s00", "s01", "s02", "s03")
+
+
+def test_an_unchanged_dataset_serves_every_entry_and_reports_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording = divided_recording(tmp_path / "ds", monkeypatch)
+    _ = record_compositions(recording)
+
+    reported, again = _computed_again(recording, _narrow, lambda: None)
+
+    assert reported == again == ()
+
+
+def test_a_row_written_without_the_cell_recomputes_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording = divided_recording(tmp_path / "ds", monkeypatch)
+    ds = recording.ds
+    first = run_feature(ds, _narrow())
+    before = output_mtimes(ds, first)
+    assert first.run_id is not None
+    _ = feature_index(feature_index_path(ds, first.feature)).update_cells(
+        first.run_id, {"consumed_neighbors": ""}
+    )
+
+    second = run_feature(ds, _narrow())
+    middle = output_mtimes(ds, second)
+    third = run_feature(ds, _narrow())
+
+    assert all(middle[stem] != before[stem] for stem in before)
+    assert output_mtimes(ds, third) == middle
+    assert all(neighbor_cells(ds, third).values())
+
+
+def test_an_entry_beside_an_edge_drifts_when_its_upstreams_asked_scope_is_lost(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording = divided_recording(tmp_path / "ds", monkeypatch)
+    ds = recording.ds
+    run = write_upstream(recording, asked=[0, 1, 2])
+    first = run_feature(ds, _reader(Inputs((run,)), width=3))
+    assert first.run_id is not None
+    ref = FeatureRunRef(name=first.feature, run_id=first.run_id)
+    assert drifted_sequences(ds, first) == ()
+
+    (ds.get_root("features") / UPSTREAM_FEATURE / UPSTREAM_RUN / "params.json").unlink()
+
+    assert drifted_sequences(ds, first) == ("s02",)
+    record = inventory(ds, kinds=["feature"]).record(ref)
+    assert record is not None
+    assert record.drift == ((RECORDING_GROUP, "s02"),)
+
+
+def test_the_inventory_reports_a_series_run_drifted_after_a_member_it_read_moves(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording = divided_recording(tmp_path / "ds", monkeypatch)
+    _ = record_compositions(recording)
+    first = run_feature(recording.ds, _narrow())
+    assert first.run_id is not None
+    ref = FeatureRunRef(name=first.feature, run_id=first.run_id)
+    before = inventory(recording.ds, kinds=["feature"]).record(ref)
+    assert before is not None and before.status == "complete"
+
+    recompose(recording, 1)
+
+    record = inventory(recording.ds, kinds=["feature"]).record(ref)
+    assert record is not None
+    assert record.status == "complete-but-drifted"
+    assert record.drift == (
+        (RECORDING_GROUP, "s00"),
+        (RECORDING_GROUP, "s01"),
+        (RECORDING_GROUP, "s02"),
+    )
+
+
+def test_pipeline_run_computes_the_entries_whose_context_changed_and_status_names_them(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    recording = divided_recording(tmp_path / "ds", monkeypatch)
+    _ = record_compositions(recording)
+    pipe = Pipeline()
+    _ = pipe.add(
+        FeatureStep("reader", WidthReader, {"series": "recording", "width": 3})
+    )
+    pipe.run(recording.ds)
+    recompose(recording, 1)
+    _ = capsys.readouterr()
+
+    assert list(pipe.status(recording.ds)["drift"]) == [3]
+    pipe.run(recording.ds)
+
+    captured = capsys.readouterr()
+    assert "(cached)" not in captured.out
+    for sequence in ("s00", "s01", "s02"):
+        assert f"cannot serve cached output for ({RECORDING_GROUP},{sequence})" in (
+            captured.err
+        )
+    assert f"({RECORDING_GROUP},s03)" not in captured.err
+
+
+# --- The comparison of a recorded cell with the recording now ---
+
+
+class _Now:
+    """The members now of one recording, as the comparison reads them."""
+
+    def __init__(
+        self,
+        layout: SeriesLayout,
+        cells: Mapping[str, EntryCells] | None = None,
+        unreadable: Collection[int] = (),
+    ) -> None:
+        self.layout: SeriesLayout = layout
+        self.known: Mapping[str, EntryCells] = {} if cells is None else cells
+        self.unreadable_inputs: frozenset[int] = frozenset(unreadable)
+
+    def sides(self, entry: Entry) -> tuple[SeriesSide, SeriesSide] | None:
+        return series_sides(self.layout, entry) if entry in self.layout else None
+
+    def cells(self, key: str) -> EntryCells:
+        return self.known.get(key, EntryCells(roots="", tracks="", inputs=""))
+
+    def unreadable(self, position: int) -> bool:
+        return position in self.unreadable_inputs
+
+
+def _now(
+    order: Sequence[str],
+    *,
+    gaps: Collection[str] = (),
+    inputs: Sequence[SeriesInput | None] = (None,),
+    cells: Mapping[str, EntryCells] | None = None,
+    unreadable: Collection[int] = (),
+) -> _Now:
+    members = [("g", name) for name in order]
+    facts = {
+        member: OrderFacts(
+            first_frame=10 * position,
+            frame_count=10,
+            follows_gap=member[1] in gaps,
+        )
+        for position, member in enumerate(members)
+    }
+    layout = series_layout(recordings(("g",), members, facts), facts, inputs)
+    return _Now(layout, cells, unreadable)
+
+
+def _known(**cells: tuple[str, str]) -> dict[str, EntryCells]:
+    """Each member's ``(tracks, inputs)`` cells, by sequence."""
+    return {
+        make_entry_key("g", name): EntryCells(roots="", tracks=tracks, inputs=inputs)
+        for name, (tracks, inputs) in cells.items()
+    }
+
+
+def _side(
+    *members: str, reason: series_cell.SeriesEndReason, end: str | None = None
+) -> SideReach:
+    return SideReach(
+        members=tuple(make_entry_key("g", name) for name in members),
+        end=SeriesEnd(reason, None if end is None else make_entry_key("g", end)),
+    )
+
+
+def _recorded_cell(
+    previous: SideReach, following: SideReach, cells: Mapping[str, EntryCells]
+) -> str:
+    return series_cell.encode(SeriesReach(previous, following), cells)
+
+
+_THEN: Final = _known(
+    a=("ta", "ia"), b=("tb", "ib"), c=("tc", "ic"), d=("td", "id"), e=("te", "ie")
+)
+_ORDER: Final = ("a", "b", "c", "d", "e")
+
+
+def _two_each_side() -> str:
+    """The cell of ``c`` that read ``b`` and ``d``, ending at ``a``, ``e``."""
+    return _recorded_cell(
+        _side("b", reason="stop", end="a"), _side("d", reason="stop", end="e"), _THEN
+    )
+
+
+def _reason(recorded: str, now: _Now, entry: str = "c") -> str | None:
+    return recompute_reason(recorded, ("g", entry), series=now, overlap="")
+
+
+def test_a_neighborhood_that_is_unchanged_is_served() -> None:
+    assert _reason(_two_each_side(), _now(_ORDER, cells=_THEN)) is None
+
+
+@pytest.mark.parametrize("member", ["a", "b", "d", "e"])
+@pytest.mark.parametrize("column", ["tracks", "inputs"])
+def test_a_recorded_members_cell_that_differs_recomputes(
+    member: str, column: str
+) -> None:
+    moved = {
+        key: cells
+        if key != make_entry_key("g", member)
+        else EntryCells(
+            roots="",
+            tracks="moved" if column == "tracks" else _THEN[key].tracks,
+            inputs="moved" if column == "inputs" else _THEN[key].inputs,
+        )
+        for key, cells in _THEN.items()
+    }
+
+    assert _reason(_two_each_side(), _now(_ORDER, cells=moved)) is not None
+
+
+def test_a_recorded_cell_that_was_blank_against_a_known_one_recomputes() -> None:
+    blank = {**_THEN, make_entry_key("g", "b"): EntryCells("", "", "")}
+    recorded = _recorded_cell(
+        _side("b", reason="stop", end="a"), _side("d", reason="stop", end="e"), blank
+    )
+
+    assert _reason(recorded, _now(_ORDER, cells=_THEN)) is not None
+    assert _reason(recorded, _now(_ORDER, cells=blank)) is None
+
+
+def test_the_cell_of_a_member_past_a_break_or_an_edge_is_not_compared() -> None:
+    recorded = _recorded_cell(
+        _side(reason="break", end="b"), _side("d", "e", reason="end"), _THEN
+    )
+    now = _now(
+        _ORDER,
+        gaps=("c",),
+        cells={**_THEN, make_entry_key("g", "b"): EntryCells("", "x", "y")},
+    )
+
+    assert _reason(recorded, now) is None
+
+
+def test_a_member_inserted_between_the_entry_and_a_recorded_member_recomputes() -> None:
+    assert (
+        _reason(_two_each_side(), _now(("a", "b", "x", "c", "d", "e"), cells=_THEN))
+        is not None
+    )
+    assert (
+        _reason(_two_each_side(), _now(("a", "b", "c", "x", "d", "e"), cells=_THEN))
+        is not None
+    )
+
+
+def test_a_recorded_member_that_is_gone_recomputes() -> None:
+    assert (
+        _reason(_two_each_side(), _now(("a", "c", "d", "e"), cells=_THEN)) is not None
+    )
+    assert (
+        _reason(_two_each_side(), _now(("a", "b", "c", "e"), cells=_THEN)) is not None
+    )
+
+
+def test_members_reordered_around_the_entry_recompute() -> None:
+    assert (
+        _reason(_two_each_side(), _now(("a", "c", "b", "d", "e"), cells=_THEN))
+        is not None
+    )
+
+
+def test_a_member_beyond_the_stopping_member_changes_nothing() -> None:
+    now = _now(("z", "a", "b", "c", "d", "e", "y"), cells=_THEN)
+
+    assert _reason(_two_each_side(), now) is None
+
+
+def test_a_break_that_is_filled_or_moved_recomputes() -> None:
+    recorded = _recorded_cell(
+        _side(reason="break", end="b"), _side("d", reason="stop", end="e"), _THEN
+    )
+
+    assert _reason(recorded, _now(_ORDER, gaps=("c",), cells=_THEN)) is None
+    assert _reason(recorded, _now(_ORDER, cells=_THEN)) is not None
+    assert _reason(recorded, _now(_ORDER, gaps=("b",), cells=_THEN)) is not None
+
+
+def test_a_member_that_now_follows_a_side_recorded_as_the_end_recomputes() -> None:
+    recorded = _recorded_cell(
+        _side("b", "a", reason="end"), _side(reason="end", end=None), _THEN
+    )
+
+    assert _reason(recorded, _now(("a", "b", "c"), cells=_THEN), "c") is None
+    assert _reason(recorded, _now(("a", "b", "c", "d"), cells=_THEN), "c") is not None
+    assert _reason(recorded, _now(("x", "a", "b", "c"), cells=_THEN), "c") is not None
+
+
+def test_a_member_now_read_past_a_recorded_edge_recomputes() -> None:
+    held = frozenset(("g", name) for name in ("a", "b", "c", "d"))
+    asked = frozenset(("g", name) for name in ("a", "b", "c", "d"))
+    narrow = [SeriesInput(held=held, asked=asked, asked_all=False)]
+    recorded = _recorded_cell(
+        _side("b", "a", reason="end"),
+        SideReach(
+            members=(make_entry_key("g", "d"),),
+            end=SeriesEnd("edge", make_entry_key("g", "e"), 0),
+        ),
+        _THEN,
+    )
+
+    assert _reason(recorded, _now(_ORDER, inputs=narrow, cells=_THEN)) is None
+    widened = [
+        SeriesInput(
+            held=held | {("g", "e")}, asked=asked | {("g", "e")}, asked_all=False
+        )
+    ]
+    assert _reason(recorded, _now(_ORDER, inputs=widened, cells=_THEN)) is not None
+
+
+def test_a_member_now_asked_of_an_upstream_and_not_held_is_not_the_recorded_edge() -> (
+    None
+):
+    held = frozenset(("g", name) for name in ("a", "b", "c", "d"))
+    recorded = _recorded_cell(
+        _side("b", "a", reason="end"),
+        SideReach(
+            members=(make_entry_key("g", "d"),),
+            end=SeriesEnd("edge", make_entry_key("g", "e"), 0),
+        ),
+        _THEN,
+    )
+    asked_not_held = [
+        SeriesInput(held=held, asked=held | {("g", "e")}, asked_all=False)
+    ]
+
+    assert (
+        _reason(recorded, _now(_ORDER, inputs=asked_not_held, cells=_THEN)) is not None
+    )
+
+
+def test_a_recorded_edge_recomputes_when_its_upstreams_asked_scope_cannot_be_read() -> (
+    None
+):
+    held = frozenset(("g", name) for name in ("a", "b", "c", "d"))
+    narrow = [SeriesInput(held=held, asked=frozenset(), asked_all=False)]
+    recorded = _recorded_cell(
+        _side("b", "a", reason="end"),
+        SideReach(
+            members=(make_entry_key("g", "d"),),
+            end=SeriesEnd("edge", make_entry_key("g", "e"), 0),
+        ),
+        _THEN,
+    )
+
+    assert _reason(recorded, _now(_ORDER, inputs=narrow, cells=_THEN)) is None
+    reason = _reason(
+        recorded, _now(_ORDER, inputs=narrow, cells=_THEN, unreadable=(0,))
+    )
+    assert reason is not None and "asked scope" in reason
+
+
+def test_an_unreadable_upstream_is_not_drift_for_a_cell_that_records_no_edge() -> None:
+    assert _reason(_two_each_side(), _now(_ORDER, cells=_THEN, unreadable=(0,))) is None
+
+
+def test_an_entry_that_is_no_longer_a_member_of_any_recording_recomputes() -> None:
+    assert (
+        _reason(_two_each_side(), _now(("a", "b", "d", "e"), cells=_THEN)) is not None
+    )
+
+
+def test_a_blank_series_cell_recomputes_and_says_nothing_records_the_members() -> None:
+    reason = _reason("", _now(_ORDER, cells=_THEN))
+
+    assert reason is not None and "nothing records" in reason
+
+
+def test_a_series_cell_of_an_unreadable_form_recomputes() -> None:
+    assert _reason("not a cell", _now(_ORDER, cells=_THEN)) is not None
+    assert _reason('{"prev":null,"next":null}', _now(_ORDER, cells=_THEN)) is not None
+
+
+def test_an_overlap_cell_is_compared_for_equality_under_the_one_comparison() -> None:
+    cell = '{"next":null,"prev":{"entry":"g__a","tracks":"t"}}'
+
+    assert recompute_reason(cell, ("g", "b"), series=None, overlap=cell) is None
+    assert (
+        recompute_reason(cell, ("g", "b"), series=None, overlap=cell + " ") is not None
+    )
+    assert recompute_reason(cell, ("g", "b"), series=None, overlap="") is not None
+    assert recompute_reason("", ("g", "b"), series=None, overlap=cell) is not None
+    assert recompute_reason("", ("g", "b"), series=None, overlap="") is None

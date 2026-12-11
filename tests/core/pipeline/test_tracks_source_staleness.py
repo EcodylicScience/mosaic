@@ -58,7 +58,7 @@ from mosaic.core.pipeline.index import (
     recorded_tracks_reads,
 )
 from mosaic.core.pipeline.manifest import build_manifest
-from mosaic.core.pipeline.composition import cached_entry_disposition
+from mosaic.core.pipeline.cache_disposition import cached_entry_disposition
 from mosaic.core.pipeline import parquet_reader, tag_reads
 from mosaic.core.pipeline.label_series import TAGS_SERIES, LabelRevisionRef
 from mosaic.core.pipeline.label_series_index import series_index_path

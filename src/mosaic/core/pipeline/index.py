@@ -1,18 +1,15 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, Protocol
 
 import pandas as pd
 
-from mosaic.core.entry import Entry, entry_token
-from mosaic.core.pipeline.composition import (
-    cached_entry_disposition,
-    input_part,
-    join_input_cells,
-)
+from mosaic.core.entry import Entry, entry_token, make_entry_key
+from mosaic.core.pipeline.cache_disposition import cached_entry_disposition
+from mosaic.core.pipeline.composition import input_part, join_input_cells
 from mosaic.core.pipeline.dataset_indexes import (
     feature_storages,
     register_reconcilable_index,
@@ -23,6 +20,20 @@ from mosaic.core.pipeline.index_csv import (
     filter_index_rows,
 )
 from mosaic.core.pipeline.linked_rows import merge_linked_rows
+from mosaic.core.pipeline.series_cell import (
+    MemberCells,
+    encode_overlap,
+    recompute_reason,
+)
+from mosaic.core.pipeline.series_layout import (
+    SeriesInput,
+    SeriesLayout,
+    SeriesRecording,
+    SeriesSide,
+    run_reads_recording_series,
+    series_sides,
+)
+from mosaic.core.recording import RecordingKey
 from mosaic.core.scope import Scope
 
 if TYPE_CHECKING:
@@ -655,6 +666,93 @@ def _consumption_of(rows: pd.DataFrame) -> dict[Entry, tuple[tuple[str, ...], st
     return recorded
 
 
+def _member_rows(
+    ds: Dataset,
+    universe: Iterable[Entry],
+    tracks_variants: Sequence[str],
+    upstream_runs: Sequence[tuple[str, str]],
+) -> pd.DataFrame | None:
+    """The tracks rows of the continuous groups holding *universe*, for a read.
+
+    Read as ``build_manifest`` reads them (:func:`~.manifest.continuous_rows`),
+    under the variants the inputs read. A member with two labeled variants that
+    the inputs do not choose between has no rows here: a read does not raise,
+    and the members that the inputs hold place themselves.
+    """
+    from .manifest import continuous_rows
+
+    try:
+        return continuous_rows(ds, universe, None, tracks_variants, upstream_runs)
+    except ValueError:
+        return None
+
+
+class SeriesNow:
+    """The recording as it is now, for the comparison of a series cell.
+
+    The layout of the run's inputs (:func:`~.series_layout.series_layout`) and
+    each member's cells, which ``consumed_neighbors`` records. The cells of a
+    recording's members are built by one :func:`current_entry_cells` call, the
+    first time any of them is asked for.
+    """
+
+    def __init__(
+        self,
+        reads: DriftReads,
+        run_params: RunParams,
+        layout: SeriesLayout,
+        unreadable: frozenset[int],
+    ) -> None:
+        self._reads: DriftReads = reads
+        self._run_params: RunParams = run_params
+        self._layout: SeriesLayout = layout
+        self._unreadable: frozenset[int] = unreadable
+        self._recording_of: dict[str, SeriesRecording] = {
+            make_entry_key(*member.entry): recording
+            for recording in layout.recordings
+            for member in recording.members
+        }
+        self._built: set[RecordingKey] = set()
+        self._cells: dict[str, EntryCells] = {}
+
+    @property
+    def layout(self) -> SeriesLayout:
+        """The layout of the run's inputs now."""
+        return self._layout
+
+    def sides(self, entry: Entry) -> tuple[SeriesSide, SeriesSide] | None:
+        """The members before and after *entry* that a walk may read now.
+
+        ``None`` for an entry that no recording of the layout holds.
+        """
+        if entry not in self._layout:
+            return None
+        return series_sides(self._layout, entry)
+
+    def unreadable(self, position: int) -> bool:
+        """Whether input *position*'s upstream run records no readable scope.
+
+        Such a run reads as asked for nothing, so a member it lacks reads as an
+        edge whatever its asked scope was.
+        """
+        return position in self._unreadable
+
+    def cells(self, key: str) -> MemberCells:
+        """The cells the member *key* would record now, blank if unknown."""
+        recording = self._recording_of.get(key)
+        if recording is not None and recording.key not in self._built:
+            self._built.add(recording.key)
+            built, _ = current_entry_cells(
+                self._reads,
+                self._run_params,
+                [member.entry for member in recording.members],
+            )
+            self._cells.update(
+                {make_entry_key(*entry): cells for entry, cells in built.items()}
+            )
+        return self._cells.get(key, EntryCells(roots="", tracks="", inputs=""))
+
+
 class DriftReads:
     """The index reads that several :func:`drifted_entries` calls share.
 
@@ -693,6 +791,7 @@ class DriftReads:
         self._arena_lookup: ArenaLookup | None = None
         self._recorded: dict[Entry, dict[str, str]] | None = None
         self._fit_states: dict[FitReference, str] = {}
+        self._upstream_params: dict[tuple[str, str], RunParams | None] = {}
 
     @property
     def dataset(self) -> Dataset:
@@ -818,6 +917,114 @@ class DriftReads:
             self._arena_lookup = cached_arena_lookup(self._ds)
         return self._arena_lookup
 
+    def upstream_params(self, storage: str, run_id: str) -> RunParams | None:
+        """An upstream run's ``params.json``, ``None`` when unreadable."""
+        from .inventory.params import read_linked_run_params
+
+        key = (storage, run_id)
+        if key not in self._upstream_params:
+            read = read_linked_run_params(self._ds, storage, run_id) if run_id else None
+            self._upstream_params[key] = None if read is None else read.params
+        return self._upstream_params[key]
+
+    def _input_universe(
+        self, run_params: RunParams
+    ) -> tuple[list[frozenset[Entry]], list[tuple[str, str]]]:
+        """Each input's entries now, and the runs of the feature inputs."""
+        variants, _ = run_params.variant_ids()
+        held: list[frozenset[Entry]] = []
+        runs: list[tuple[str, str]] = []
+        for source in run_params.input_sources():
+            if source == "tracks":
+                held.append(self.tracks_entries(variants))
+                continue
+            runs.append(source)
+            held.append(frozenset(self.tracks_reads(*source)))
+        return held, runs
+
+    def series_now(self, run_params: RunParams) -> SeriesNow:
+        """The recording now, for a run that reads its series across one.
+
+        Laid out as ``build_manifest`` lays it out: the tracks rows of the
+        continuous groups the inputs hold under the variants they read, and the
+        entries every input holds, through the dataset's recording rule
+        (:func:`~.manifest.series_layout_over`), with each feature input's
+        upstream run read once for the entries it was asked for.
+
+        Args:
+            run_params: The run's ``params.json``, which names its inputs.
+
+        Returns:
+            The layout, and each member's cells on demand.
+        """
+        from .manifest import series_layout_over
+
+        held, runs = self._input_universe(run_params)
+        variants, _ = run_params.variant_ids()
+        inputs: list[SeriesInput | None] = []
+        unreadable: set[int] = set()
+        feature_inputs = iter(runs)
+        for position, (source, entries) in enumerate(
+            zip(run_params.input_sources(), held, strict=True)
+        ):
+            if source == "tracks":
+                inputs.append(None)
+                continue
+            upstream = self.upstream_params(*next(feature_inputs))
+            if upstream is None:
+                unreadable.add(position)
+            inputs.append(SeriesInput.of_run(entries, upstream))
+        universe = frozenset[Entry]().union(*held)
+        return SeriesNow(
+            self,
+            run_params,
+            series_layout_over(
+                self._ds,
+                _member_rows(self._ds, universe, variants, runs),
+                universe,
+                inputs,
+            ),
+            frozenset(unreadable),
+        )
+
+    def neighbors_now(self, run_params: RunParams) -> dict[Entry, str]:
+        """The ``overlap_frames`` cell now of each entry of input 0's order.
+
+        The neighbors are those of ``build_manifest``: over the entries input 0
+        holds, or every input for a stacked run, before any scope narrows
+        them (:func:`~.manifest.neighbors_of_order`), each with its tracks cell
+        as :func:`~.run.neighbor_compositions` spells it.
+
+        Args:
+            run_params: The run's ``params.json``, which names its inputs.
+        """
+        from .manifest import neighbors_of_order
+        from .tracks_index import frame_extents_of
+
+        held, runs = self._input_universe(run_params)
+        if not held:
+            return {}
+        order = (
+            frozenset[Entry]().union(*held)
+            if run_params.scope.stacks_inputs is True
+            else held[0]
+        )
+        variants, _ = run_params.variant_ids()
+        rows = _member_rows(self._ds, order, variants, runs)
+        extents = {} if rows is None else frame_extents_of(rows)
+        neighbors = neighbors_of_order(self._ds, order, extents)
+        tracks, _, _ = _current_input_cells(self, run_params)
+        by_key = {make_entry_key(*entry): cell for entry, cell in tracks.items()}
+        cells: dict[Entry, str] = {}
+        for entry in order:
+            previous, following = neighbors.get(entry, (None, None))
+            cells[entry] = encode_overlap(
+                None if previous is None else make_entry_key(*previous),
+                None if following is None else make_entry_key(*following),
+                by_key,
+            )
+        return cells
+
     def tracks_entries(self, variants: Sequence[str]) -> frozenset[Entry]:
         """The entries the tracks index holds a row for under *variants*.
 
@@ -848,30 +1055,31 @@ def drifted_entries(
     reads: DriftReads | None = None,
     fit_drifted: bool | None = None,
 ) -> tuple[tuple[str, str], ...]:
-    """Entries whose sources have moved since this run recorded what it consumed.
+    """Entries whose sources moved since this run recorded what it consumed.
 
     Each entry's row is compared, channel by channel, with what the dataset
-    records now, under :func:`~.composition.cached_entry_disposition`, the rule
-    ``run_feature`` applies before it serves a cached entry. An entry is
-    drifted when any channel says ``recompute``. The entries reported are those
-    a run would recompute:
+    records now, under :func:`~.cache_disposition.cached_entry_disposition`,
+    the rule ``run_feature`` applies before it serves a cached entry. An entry
+    is drifted when any channel says ``recompute``. The entries reported are
+    those a run would recompute:
 
-    - its declared roots: the row's ``consumed_composition`` against the entry's
-      composition under those roots in ``<root>/sequences.csv``, and its layout
-      digest when a row or the run declares ``arenas``
+    - its declared roots: the row's ``consumed_composition`` against the
+      entry's composition under those roots in ``<root>/sequences.csv``, and
+      its layout digest when a row or the run declares ``arenas``
       (:func:`~.arena_index.entry_compositions`);
     - its tracks: the row's ``consumed_tracks_composition`` against the tracks
-      rows of the run's variants (:func:`~.tracks_index.tracks_compositions`) for
-      a run whose only input is ``tracks``, or against its inputs' cells joined
-      in input order (:func:`~.composition.join_input_cells`), a feature input's
-      cell being its upstream row's ``consumed_tracks_composition``;
+      rows of the run's variants
+      (:func:`~.tracks_index.tracks_compositions`) for a run whose only input
+      is ``tracks``, or against its inputs' cells joined in input order
+      (:func:`~.composition.join_input_cells`), a feature input's cell being
+      its upstream row's ``consumed_tracks_composition``;
     - its upstreams' roots and fit states: the row's
       ``consumed_input_composition`` against its feature inputs' parts
       (:func:`~.composition.input_part` of each upstream row's declared roots,
       inputs cell, ``consumed_model_state`` and ``consumed_summary_join``),
-      joined the same way, which recomputes an entry after a fit its upstream read
-      was fitted again, and after its upstream entry was merged under another
-      rule;
+      joined the same way, which recomputes an entry after a fit its upstream
+      read was fitted again, and after its upstream entry was merged under
+      another rule;
     - its merge: a row whose ``consumed_summary_join`` is
       :data:`LEGACY_SUMMARY_JOIN` followed by keys, which ``mosaic reconcile``
       writes on a row that an earlier rule merged differently. It differs from
@@ -884,20 +1092,26 @@ def drifted_entries(
       (:meth:`DriftReads.fit_record`). A fit under an unreachable link, or
       whose record cannot be read, reads as blank.
 
-    The neighbors cell is compared by ``run_feature`` alone. An entry the run's
-    inputs no longer resolve, dropped from the tracks index for instance, is
-    not reported: a run would recompute nothing for it. A run that intersects
-    its inputs resolves an entry every input holds, a stacked run one that any
-    input holds, and a run that declares its merge (``RunParams.join``) one that
-    input 0 holds. A ``params.json`` written before it recorded stacking
-    counts an entry any input holds: a false drift there lasts one run, which
-    records the stacking, while counting only the entries every input holds
-    misses the drift of a stacked run that nothing then recomputes.
+    The neighbors cell of a row that records one is compared through
+    :func:`~.series_cell.recompute_reason`, as ``run_feature`` compares it:
+    against the recording now for a run that reads its series across one
+    (:meth:`DriftReads.series_now`), and against the cell of the entry's
+    neighbors now for an overlapped run (:meth:`DriftReads.neighbors_now`). A
+    row that records none is not reported for it; ``run_feature`` computes it
+    once. An entry the run's inputs no longer resolve, dropped from the tracks
+    index for instance, is not reported: a run would recompute nothing for it.
+    A run that intersects its inputs resolves an entry every input holds, a
+    stacked run one that any input holds, and a run that declares its merge
+    (``RunParams.join``) one that input 0 holds. A ``params.json`` written
+    before it recorded stacking counts an entry any input holds: a false drift
+    there lasts one run, which records the stacking, while counting only the
+    entries every input holds misses the drift of a stacked run that nothing
+    then recomputes.
 
     **A drifted fit reports every entry its rows hold.** A run whose fit has
     drifted (:func:`fit_drift`) is fitted again, which recomputes every entry
-    it is asked for. The comparison above is skipped and each entry of its
-    rows is reported, whether or not its inputs still resolve it.
+    it is asked for. The comparison above is skipped and each entry of its rows
+    is reported, whether or not its inputs still resolve it.
 
     **Both sides are recorded values.** A value recomputed from the present
     would always agree with itself. Reading recorded values also keeps a status
@@ -913,8 +1127,8 @@ def drifted_entries(
         ds: The dataset holding the run.
         feature_name: The run's feature storage.
         run_id: The run.
-        run_params: The run's ``params.json``, which names its inputs and tracks
-            variants. ``None`` compares the declared roots alone.
+        run_params: The run's ``params.json``, which names its inputs and
+            tracks variants. ``None`` compares the declared roots alone.
         reads: The index reads shared with other calls, or ``None`` to read
             them for this call alone.
         fit_drifted: Whether the run's fit has drifted, for a caller that
@@ -943,6 +1157,7 @@ def drifted_entries(
         recorded_roots={entry: roots for entry, (roots, _) in recorded_roots.items()},
     )
 
+    neighbors_of = _neighbors_now(shared, run_params, recorded_reads, entries)
     drifted: list[tuple[str, str]] = []
     for entry in entries:
         if entry not in held:
@@ -951,18 +1166,63 @@ def drifted_entries(
         cells = cells_now[entry]
         channels = [(was, cells.roots) if roots else ("", "")]
         earlier_merge = False
+        moved_neighbors = False
         if run_params is not None:
             read = recorded_reads.get(entry, RecordedTracksReads())
             channels.append((read.composition, cells.tracks))
             channels.append((read.inputs, cells.inputs))
             channels.append((read.model_state, fits_now))
             earlier_merge = read.summary_join.startswith(LEGACY_SUMMARY_JOIN)
-        if earlier_merge or any(
-            cached_entry_disposition(recorded, current) == "recompute"
-            for recorded, current in channels
+            moved_neighbors = bool(read.neighbors) and (
+                recompute_reason(
+                    read.neighbors,
+                    entry,
+                    series=neighbors_of.series,
+                    overlap=neighbors_of.overlap.get(entry, ""),
+                )
+                is not None
+            )
+        if (
+            earlier_merge
+            or moved_neighbors
+            or any(
+                cached_entry_disposition(recorded, current) == "recompute"
+                for recorded, current in channels
+            )
         ):
             drifted.append(entry)
     return tuple(drifted)
+
+
+@dataclass(frozen=True, slots=True)
+class _NeighborsNow:
+    """What a recorded neighbors cell is compared with, for one run.
+
+    Attributes:
+        series: The recording now, for a run that reads its series across one.
+        overlap: Each entry's ``overlap_frames`` cell now, for an overlap run.
+    """
+
+    series: SeriesNow | None = None
+    overlap: Mapping[Entry, str] = field(default_factory=dict[Entry, str])
+
+
+def _neighbors_now(
+    reads: DriftReads,
+    run_params: RunParams | None,
+    recorded: Mapping[Entry, RecordedTracksReads],
+    entries: Sequence[Entry],
+) -> _NeighborsNow:
+    """The neighbors now of a run, read only if a row of it records a cell."""
+    if run_params is None or not any(
+        recorded[e].neighbors for e in entries if e in recorded
+    ):
+        return _NeighborsNow()
+    if run_params.overlap_frames > 0:
+        return _NeighborsNow(overlap=reads.neighbors_now(run_params))
+    if run_reads_recording_series(run_params):
+        return _NeighborsNow(series=reads.series_now(run_params))
+    return _NeighborsNow()
 
 
 def current_entry_cells(
@@ -1177,8 +1437,8 @@ def fit_drift(
     :func:`current_entry_cells` builds now, and each fit the run read has the
     digest it recorded compared with the one that fit records now
     (:meth:`DriftReads.fit_state`), each under
-    :func:`~.composition.cached_entry_disposition`: a side blank on both is
-    not drift, and one known side is.
+    :func:`~.cache_disposition.cached_entry_disposition`: a side blank on both
+    is not drift, and one known side is.
 
     A recorded entry the inputs no longer hold is dropped for a run whose entry
     set is not in its run id: a fit pinned to its training set, or a fit that

@@ -285,9 +285,10 @@ are in `graph/AGENTS.md`.
   compared, and `run_id` leaves it out.
 - `run_feature` compares each cached entry's `consumed_tracks_composition`
   (`recorded_tracks_reads`, `index.py`) with the tracks row's current composition
-  through `cached_entry_disposition` (`composition.py`). A difference, or one known side
-  beside a blank one, recomputes the entry. A re-conversion from changed sources
-  therefore recomputes (`tests/core/pipeline/test_tracks_source_staleness.py`).
+  through `cached_entry_disposition` (`cache_disposition.py`). A difference, or one
+  known side beside a blank one, recomputes the entry. A re-conversion from changed
+  sources therefore recomputes
+  (`tests/core/pipeline/test_tracks_source_staleness.py`).
   `tracks_compositions` adds a tracks row's `first_frame` past 0 to its composition, so
   a table published again at a moved first frame recomputes its features.
 - A run with a feature input compares instead
@@ -321,7 +322,19 @@ are in `graph/AGENTS.md`.
   division leaves none. Declaring a group, adding a sequence to it or converting a
   neighbor again recomputes the entries whose neighbors changed, and a row written
   without the cell recomputes once. It is empty at `overlap_frames=0`
-  (`tests/core/pipeline/test_run_feature.py`).
+  (`tests/core/pipeline/test_run_feature.py`). The neighbors are those of input 0's
+  full order (`neighbors_of_order`, `manifest.py`), so an entry beside a member that
+  input 0 lacks compares as it was written. A run with `series: "recording"` records
+  the members its series read instead (`series_cell.encode`).
+  `series_cell.recompute_reason` is the one comparison of either cell, for
+  `run_feature` and `drifted_entries`: a recorded member's cells differ, the members
+  from the entry outward are no longer the recording's members in order with the
+  recorded adjacency, a member now follows a side recorded as `end`, a member past an
+  `edge` is now asked of that input's upstream run (held or not), or a side ends at an
+  `edge` while that upstream run's `params.json` cannot be read. The cells of a member
+  past a break or an edge are not compared. Both read the recording now through
+  `DriftReads.series_now` and `neighbors_now`
+  (`tests/core/pipeline/test_series_context.py`, `test_overlap_load.py`).
 - A step whose inputs may both hold a summary key (`may_share_summary_key`,
   `graph/columns.py`: two inputs whose producers' declarations admit `bin_start`,
   `bin_end` or `arena`, and an undeclared producer admits any) records in
@@ -417,8 +430,9 @@ are in `graph/AGENTS.md`.
   entry, read from the row with no footer. A run whose fit drifted (`fit_drift`)
   reports every entry of its rows as drifted, because a refit recomputes every entry it
   is asked for. The inventory status, a plan's drift work and `Pipeline.run` then treat
-  the run as due without a second rule. The neighbors cell stays `run_feature`'s
-  (`TestDriftedEntries` in
+  the run as due without a second rule. A row that records a neighbors cell has it
+  compared too, through `recompute_reason` (above), and a row that records none is
+  left to `run_feature` (`TestDriftedEntries` in
   `tests/core/pipeline/test_tracks_source_staleness.py`). An entry the inputs no longer
   resolve, such as one dropped from the tracks index, is not drift: every input holds it
   for an intersecting run, any input for a stacked run (`_scope.stacks_inputs` in

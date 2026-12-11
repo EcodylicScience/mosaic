@@ -36,9 +36,11 @@ __all__ = [
     "UPSTREAM_FEATURE",
     "UPSTREAM_RUN",
     "DividedRecording",
+    "add_member",
     "divided_recording",
     "blank_signal",
     "record_compositions",
+    "recompose",
     "upstream_file",
     "write_signal_tracks",
     "write_upstream",
@@ -355,3 +357,42 @@ def record_compositions(recording: DividedRecording) -> dict[Entry, str]:
     ]
     index.to_csv(path, index=False)
     return made
+
+
+def recompose(
+    recording: DividedRecording, position: int, composition: str = "converted-again"
+) -> None:
+    """Record another source composition for the member at *position*.
+
+    Stands for a conversion of the member from changed sources: its tracks cell
+    then reads *composition*, as after :func:`record_compositions`.
+    """
+    path = recording.ds.get_root("tracks") / "index.csv"
+    index = pd.read_csv(path, dtype=str, keep_default_na=False)
+    group, sequence = recording.entry(position)
+    named = (index["group"] == group) & (index["sequence"] == sequence)
+    assert named.any()
+    index.loc[named, "consumed_composition"] = composition
+    index.to_csv(path, index=False)
+
+
+def add_member(recording: DividedRecording, sequence: str, first_frame: int) -> Entry:
+    """Write one more member of *recording*, starting at *first_frame*.
+
+    The member has the recording's rows per member and individuals, its tracks
+    index row records its frame extent, and it has no division record, so it is
+    placed by its frames. Use it on a recording made without division records.
+
+    Returns:
+        The new member's ``(group, sequence)``.
+    """
+    entry = (recording.group, sequence)
+    add_track_sequences(
+        recording.ds,
+        entry,
+        n_rows=recording.rows_per_member,
+        n_ids=recording.n_ids,
+        start_frame=first_frame,
+    )
+    _ = backfill_frame_extents(recording.ds)
+    return entry

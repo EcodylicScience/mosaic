@@ -532,21 +532,15 @@ def build_manifest(
     # A run that reads its series across a recording reads the tracks rows of
     # every input's continuous groups once, for the extents here and for the
     # members of the layout below.
-    continuous_rows = _continuous_rows(
+    member_rows = continuous_rows(
         ds,
         stacked_full_order if series else first_full_order,
         tracks_run_id,
         variants,
         upstream_runs,
     )
-    frame_extents = {} if continuous_rows is None else frame_extents_of(continuous_rows)
-    order_facts = {
-        **facts_from_frame_extents(frame_extents),
-        **ds.division_facts(first_full_order),
-    }
-    neighbors = recording_neighbors(
-        ds.recordings(first_full_order, order_facts=order_facts), order_facts
-    )
+    frame_extents = {} if member_rows is None else frame_extents_of(member_rows)
+    neighbors = neighbors_of_order(ds, first_full_order, frame_extents)
 
     manifest: Manifest = {}
     for group, sequence in sorted(shared_entries):
@@ -589,7 +583,7 @@ def build_manifest(
     if series:
         resolved.series_layout, resolved.series_files = _series_resolution(
             ds,
-            continuous_rows,
+            member_rows,
             per_input_sources,
             per_input_paths_all,
             stacked_full_order,
@@ -677,7 +671,7 @@ def _refuse_stacked_overlap(per_input_entries: list[set[tuple[str, str]]]) -> No
     raise StackedEntryOverlap(msg)
 
 
-def _continuous_rows(
+def continuous_rows(
     ds: Dataset,
     universe: Iterable[tuple[str, str]],
     tracks_run_id: str | None,
@@ -709,6 +703,69 @@ def _continuous_rows(
         return read_variant_rows(ds, tracks_run_id, groups=groups)
     read = tracks_variants_read(ds, tracks_variants, upstream_runs)
     return read_variant_rows(ds, None, groups=groups, variants=read)
+
+
+def neighbors_of_order(
+    ds: Dataset, full_order: Iterable[Entry], frame_extents: FrameExtents
+) -> dict[Entry, tuple[Entry | None, Entry | None]]:
+    """Return the entries before and after each member of *full_order*.
+
+    The one rule of ``overlap_frames`` neighbors, which :func:`build_manifest`
+    and the drift reader both read: the recordings of *full_order* through the
+    dataset's recording rule, ordered by the division facts and *frame_extents*
+    (:func:`~.series_layout.recording_neighbors`).
+
+    Args:
+        ds: The dataset, which says which groups are continuous.
+        full_order: The entries of the first input before any scope narrows
+            them, or of every input for a stacked run.
+        frame_extents: The recorded extent of each continuous member.
+    """
+    order = list(full_order)
+    order_facts = {
+        **facts_from_frame_extents(frame_extents),
+        **ds.division_facts(order),
+    }
+    return recording_neighbors(
+        ds.recordings(order, order_facts=order_facts), order_facts
+    )
+
+
+def series_layout_over(
+    ds: Dataset,
+    continuous: pd.DataFrame | None,
+    entries: Iterable[Entry],
+    inputs: Sequence[SeriesInput | None],
+) -> SeriesLayout:
+    """Lay out the recordings of *entries* and of the tracks rows *continuous*.
+
+    The members of a divided recording are the entries that the tracks index
+    holds for its group under the variants the inputs read (*continuous*), and
+    the entries the inputs hold, so the first input's universe does not decide
+    them (:func:`~.series_layout.series_layout`).
+
+    Args:
+        ds: The dataset, which says which groups are continuous.
+        continuous: The tracks rows of the continuous groups of *entries*
+            (:func:`continuous_rows`), ``None`` when it names none.
+        entries: The entries every input holds.
+        inputs: Per input in declared order, its upstream run's entries and
+            asked scope, ``None`` for a ``tracks`` input.
+    """
+    members = set(entries)
+    extents: FrameExtents = {}
+    if continuous is not None:
+        extents = frame_extents_of(continuous)
+        members.update(
+            (str(group), str(sequence))
+            for group, sequence in zip(
+                continuous["group"], continuous["sequence"], strict=True
+            )
+        )
+    order_facts = {**facts_from_frame_extents(extents), **ds.division_facts(members)}
+    return series_layout(
+        ds.recordings(members, order_facts=order_facts), order_facts, inputs
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -778,7 +835,7 @@ def _refuse_unrecorded_upstreams(
 
 def _series_resolution(
     ds: Dataset,
-    continuous_rows: pd.DataFrame | None,
+    continuous: pd.DataFrame | None,
     sources: Sequence[tuple[str, str] | None],
     paths_all: Sequence[Mapping[Entry, tuple[Path, LoadSpec]]],
     universe: Iterable[Entry],
@@ -795,8 +852,8 @@ def _series_resolution(
 
     Args:
         ds: The dataset whose run parameters to read.
-        continuous_rows: The tracks rows of the continuous groups of *universe*
-            (:func:`_continuous_rows`), ``None`` when it names none.
+        continuous: The tracks rows of the continuous groups of *universe*
+            (:func:`continuous_rows`), ``None`` when it names none.
         sources: Per input, its upstream ``(storage, run_id)``, ``None`` for a
             ``tracks`` input.
         paths_all: Per input, the file of every entry it holds.
@@ -816,17 +873,6 @@ def _series_resolution(
     """
     from .inventory.params import read_linked_run_params
 
-    entries = set(universe)
-    tracks_members: set[Entry] = set()
-    extents: FrameExtents = {}
-    if continuous_rows is not None:
-        extents = frame_extents_of(continuous_rows)
-        tracks_members = {
-            (str(group), str(sequence))
-            for group, sequence in zip(
-                continuous_rows["group"], continuous_rows["sequence"], strict=True
-            )
-        }
     inputs: list[SeriesInput | None] = []
     unrecorded: list[_UnrecordedUpstream] = []
     for position, (source, path_map_all) in enumerate(
@@ -843,20 +889,8 @@ def _series_resolution(
                     position, source, read.finding, frozenset(path_map_all)
                 )
             )
-        inputs.append(
-            SeriesInput(
-                held=frozenset(path_map_all),
-                asked=frozenset()
-                if params is None
-                else frozenset(params.asked_scope()),
-                asked_all=params is not None and params.scope.asked_all,
-            )
-        )
-    members = tracks_members | entries
-    order_facts = {**facts_from_frame_extents(extents), **ds.division_facts(members)}
-    layout = series_layout(
-        ds.recordings(members, order_facts=order_facts), order_facts, inputs
-    )
+        inputs.append(SeriesInput.of_run(path_map_all, params))
+    layout = series_layout_over(ds, continuous, universe, inputs)
     _refuse_unrecorded_upstreams(ds, layout, run_entries, unrecorded)
     files: dict[Entry, SeriesMemberFiles] = {}
     for recording in layout.recordings:

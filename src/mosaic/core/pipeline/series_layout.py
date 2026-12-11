@@ -19,7 +19,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import pairwise
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from mosaic.core.entry import Entry, make_entry_key
 from mosaic.core.pipeline.series_cell import SeriesEnd
@@ -32,6 +32,9 @@ from mosaic.core.recording import (
     recording_storage_name,
 )
 
+if TYPE_CHECKING:
+    from mosaic.core.pipeline.inventory.params import RunParams
+
 __all__ = [
     "MemberCase",
     "SeriesInput",
@@ -43,9 +46,19 @@ __all__ = [
     "SeriesSide",
     "SeriesUpstreamUnrecorded",
     "recording_neighbors",
+    "run_reads_recording_series",
     "series_layout",
     "series_sides",
 ]
+
+
+def run_reads_recording_series(params: RunParams) -> bool:
+    """Return whether the run that recorded *params* read series by recording.
+
+    The reading of ``reads_recording_series`` for a run already written, which
+    has no feature to ask: its ``params.series`` is ``"recording"``.
+    """
+    return params.params.get("series") == "recording"
 
 
 class SeriesUpstreamUnrecorded(ValueError):
@@ -78,6 +91,21 @@ class SeriesInput:
     held: frozenset[Entry]
     asked: frozenset[Entry]
     asked_all: bool
+
+    @classmethod
+    def of_run(cls, held: Iterable[Entry], params: RunParams | None) -> SeriesInput:
+        """Return what an upstream run holds and was asked for.
+
+        Args:
+            held: The entries the run holds a file for.
+            params: The run's recorded parameters. Without them the run reads
+                as asked for nothing.
+        """
+        return cls(
+            held=frozenset(held),
+            asked=frozenset() if params is None else frozenset(params.asked_scope()),
+            asked_all=params is not None and params.scope.asked_all,
+        )
 
     def case_of(self, entry: Entry) -> MemberCase:
         """Return what this input says about *entry*."""
