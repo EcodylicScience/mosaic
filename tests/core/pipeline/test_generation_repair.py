@@ -30,11 +30,12 @@ from mosaic.core.pipeline.generations import (
     verified_index_read,
 )
 from mosaic.core.pipeline.rows_file import (
-    DropEntries,
     FeatureParams,
+    Finish,
     IndexMutation,
     MediaRows,
     UpdateCells,
+    row_cells,
 )
 from mosaic.core.pipeline.visibility import (
     VISIBILITY_LIMIT_VARIABLE,
@@ -48,6 +49,7 @@ from tests.helpers import (
     WRITER,
     Appending,
     Killed,
+    KeyRow,
     RecordingView,
     SimulatedShare,
     SteppedClock,
@@ -324,16 +326,30 @@ def _unreplayable(tmp_path: Path, index: Path, *mutations: IndexMutation) -> Non
     )
 
 
-def test_a_replay_with_no_append_to_name_the_row_family_raises_and_writes_nothing(
+def test_a_replay_of_a_generation_holding_only_a_finish_applies_it(
     tmp_path: Path, index: Path
 ) -> None:
-    _unreplayable(tmp_path, index, DropEntries(INDEX_NAME, (("g", "s"),), None))
-    before = _tree(tmp_path)
+    stamp = "2026-12-12T09:00:00+00:00"
+    seeded = pd.DataFrame(
+        row_cells([KeyRow(abs_path=Path("a.parquet"), run_id="r", key="s")])
+    )
+    _ = commit_over(
+        OsView(),
+        tmp_path,
+        index,
+        lambda base: GenerationBuild(seeded.copy(), None),
+        SteppedClock(),
+    )
+    file = write_rows_file(
+        tmp_path, "1", [Finish(INDEX_NAME, "KeyRow", "r", None, stamp)]
+    )
+    _killed(tmp_path, index, rows_build(tmp_path, file, 1, 1, INDEX_NAME), index)
 
-    with pytest.raises(IndexGenerationStale, match="cannot be replayed"):
-        _ = commit_over(OsView(), tmp_path, index, Appending("c"), SteppedClock())
+    _ = _repair_with(OsView(), tmp_path, index, SteppedClock(), "c")
 
-    assert _tree(tmp_path) == before
+    frame = pd.read_csv(index, dtype=str, keep_default_na=False)
+    assert frame["key"].tolist() == ["s", "c"]
+    assert frame["finished_at"].tolist()[0] == stamp
 
 
 def test_a_replay_of_a_media_record_raises_and_writes_nothing(
@@ -809,7 +825,9 @@ def test_a_record_naming_five_hundred_sidecars_observes_in_at_most_five_hundred_
 def _three_generations(root: Path, index: Path) -> list[bytes]:
     """Append a, rename every row's key to m, append c; return the three files."""
     first = write_rows_file(root, "1", [key_append(INDEX_NAME, "a")])
-    second = write_rows_file(root, "2", [UpdateCells(INDEX_NAME, "r", {"key": "m"})])
+    second = write_rows_file(
+        root, "2", [UpdateCells(INDEX_NAME, "KeyRow", "r", {"key": "m"})]
+    )
     third = write_rows_file(root, "3", [key_append(INDEX_NAME, "c")])
     files: list[bytes] = []
     for file in (first, second, third):

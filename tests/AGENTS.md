@@ -130,8 +130,9 @@ CONTRIBUTING.md gives the conditions of `test_suite_layout.py` and
   `loadmat` or `whosmat`.
 - `test_index_writes_go_through_commit.py`: a call that can write or replace a file
   (`atomic_write`, `os.replace`, `.to_csv`, `.write_text` and the like) or take an
-  index lock, outside `core/pipeline/index_commit.py`, that its allow-list does not
-  list by module, function, callee and target with its count, or a listed call that is
-  gone or occurs a different number of times.
+  index lock, outside `core/pipeline/index_commit.py` and
+  `core/pipeline/generations.py`, that its allow-list does not list by module,
+  function, callee and target with its count, or a listed call that is gone or occurs
+  a different number of times.
 - `test_storage_name_marker.py`: a feature slug or a literal input name that contains
   `~`, the shortened storage-name marker.

@@ -57,6 +57,7 @@ from tests.helpers import (
     commit_over,
     frame_of,
     index_text,
+    key_append,
     link_record,
     records_of,
     replace_file,
@@ -427,6 +428,36 @@ def test_a_forked_child_names_itself_apart_from_its_parent() -> None:
     assert re.fullmatch(r"[0-9A-HJKMNP-TV-Z]{26}", reported)
     assert reported != parent
     assert index_commit.direct_writer().process == parent
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="the platform cannot fork")
+def test_a_forked_child_writes_its_own_rows_file_apart_from_its_parent(
+    tmp_path: Path,
+) -> None:
+    index_commit.end_direct_files()
+    parent = index_commit.record_direct(tmp_path, [key_append(INDEX_NAME, "a")])
+    read_end, write_end = os.pipe()
+    child = os.fork()
+    if child == 0:
+        status = 1
+        try:
+            os.close(read_end)
+            with os.fdopen(write_end, "w", encoding="utf-8") as pipe:
+                written = index_commit.record_direct(
+                    tmp_path, [key_append(INDEX_NAME, "b")]
+                )
+                _ = pipe.write(written.file)
+            status = 0
+        finally:
+            os._exit(status)
+    os.close(write_end)
+    with os.fdopen(read_end, encoding="utf-8") as pipe:
+        reported = pipe.read()
+    _ = os.waitpid(child, 0)
+    index_commit.end_direct_files()
+
+    assert reported.startswith(".mosaic/rows/direct/")
+    assert reported != parent.file
 
 
 def test_the_boot_clock_does_not_run_backwards() -> None:

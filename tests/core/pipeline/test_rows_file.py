@@ -363,21 +363,32 @@ class TestRecords:
             _append("a"),
             DropEntries(
                 index="features/speed/index.csv",
+                family="FeatureIndexRow",
                 entries=(("g", "s1"), ("g", "s2", "cam1")),
                 run_id="r1",
             ),
-            DropEntries(index="tracks/index.csv", entries=(("g", "s1"),), run_id=None),
+            DropEntries(
+                index="tracks/index.csv",
+                family="TracksIndexRow",
+                entries=(("g", "s1"),),
+                run_id=None,
+            ),
             UpdateCells(
-                index="features/speed/index.csv", run_id="r1", values={"note": "x"}
+                index="features/speed/index.csv",
+                family="FeatureIndexRow",
+                run_id="r1",
+                values={"note": "x"},
             ),
             Finish(
                 index="features/speed/index.csv",
+                family="FeatureIndexRow",
                 run_id="r1",
                 entries=(("g", "s1"),),
                 at="2026-12-11T10:00:00+00:00",
             ),
             Finish(
                 index="models/train-sleap/index.csv",
+                family="TrainedModelRow",
                 run_id="r1",
                 entries=None,
                 at="2026-12-11T10:00:00+00:00",
@@ -431,7 +442,7 @@ class TestRecords:
         path = _path(tmp_path)
         writer = _writer(path)
 
-        writer.append([Finish("i", "r1", None, "2026-12-11T10:00:00+00:00")])
+        writer.append([Finish("i", "F", "r1", None, "2026-12-11T10:00:00+00:00")])
         writer.end()
 
         finish = json.loads(path.read_bytes().splitlines()[1])
@@ -612,10 +623,32 @@ class TestParse:
             parse_rows_file(_lines(_header(), _record(1), unknown))
 
     def test_a_finish_without_its_entries_field_raises(self) -> None:
-        incomplete = {"seq": 1, "op": "finish", "index": "i", "run_id": "r", "at": "t"}
+        incomplete = {
+            "seq": 1,
+            "op": "finish",
+            "index": "i",
+            "family": "F",
+            "run_id": "r",
+            "at": "t",
+        }
 
         with pytest.raises(RowsFileCorrupt, match="entries"):
             parse_rows_file(_lines(_header(), incomplete))
+
+    @pytest.mark.parametrize(
+        "record",
+        [
+            {"op": "drop_entries", "index": "i", "entries": [], "run_id": None},
+            {"op": "update_cells", "index": "i", "run_id": "r", "values": {}},
+            {"op": "finish", "index": "i", "run_id": "r", "entries": None, "at": "t"},
+        ],
+        ids=lambda record: str(record["op"]),
+    )
+    def test_a_record_that_changes_rows_without_its_family_raises(
+        self, record: dict[str, object]
+    ) -> None:
+        with pytest.raises(RowsFileCorrupt, match="family"):
+            parse_rows_file(_lines(_header(), {"seq": 1, **record}))
 
     @pytest.mark.parametrize("missing", ["index", "video_uuid", "column", "cell"])
     def test_a_media_link_missing_a_field_raises(self, missing: str) -> None:
@@ -661,14 +694,58 @@ class TestParse:
     @pytest.mark.parametrize(
         "record",
         [
-            {"op": "drop_entries", "index": "i", "entries": [[1]], "run_id": None},
-            {"op": "drop_entries", "index": "i", "entries": ["x"], "run_id": None},
-            {"op": "drop_entries", "index": "i", "entries": [["g", "s"]], "run_id": 3},
-            {"op": "update_cells", "index": "i", "run_id": "r", "values": {"a": 1}},
-            {"op": "update_cells", "index": "i", "run_id": "r", "values": 5},
+            {
+                "op": "drop_entries",
+                "index": "i",
+                "family": "F",
+                "entries": [[1]],
+                "run_id": None,
+            },
+            {
+                "op": "drop_entries",
+                "index": "i",
+                "family": "F",
+                "entries": ["x"],
+                "run_id": None,
+            },
+            {
+                "op": "drop_entries",
+                "index": "i",
+                "family": "F",
+                "entries": [["g", "s"]],
+                "run_id": 3,
+            },
+            {
+                "op": "update_cells",
+                "index": "i",
+                "family": "F",
+                "run_id": "r",
+                "values": {"a": 1},
+            },
+            {
+                "op": "update_cells",
+                "index": "i",
+                "family": "F",
+                "run_id": "r",
+                "values": 5,
+            },
             {"op": "feature_params", "index": "i", "run_id": "r", "document": []},
-            {"op": "finish", "index": "i", "run_id": "r", "entries": [], "at": 5},
-            {"op": "finish", "index": "i", "run_id": "r", "entries": 5, "at": "t"},
+            {
+                "op": "finish",
+                "index": "i",
+                "family": "F",
+                "run_id": "r",
+                "entries": [],
+                "at": 5,
+            },
+            {
+                "op": "finish",
+                "index": "i",
+                "family": "F",
+                "run_id": "r",
+                "entries": 5,
+                "at": "t",
+            },
             {
                 "op": "media_link",
                 "index": "i",

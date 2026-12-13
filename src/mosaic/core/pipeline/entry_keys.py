@@ -120,11 +120,10 @@ def append_refusing_key_collision[RowT: SchemaRowBase](
     ds.refuse_entry_key_collision(
         entries, index_entries(index.path) | media_index_entries(ds)
     )
-    new_rows = pd.DataFrame(rows)
 
     def build(base: pd.DataFrame) -> IndexBuild[None]:
         existing = entries_of_rows(index_records(base))
         ds.refuse_entry_key_collision(entries, existing | media_index_entries(ds))
-        return IndexBuild(index.appended(base, new_rows), None)
+        return index.append_build(base, rows)
 
     write_index_file(index.path, build)

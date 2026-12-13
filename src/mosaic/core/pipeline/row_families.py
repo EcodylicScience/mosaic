@@ -5,7 +5,11 @@ its index: the columns, the keys that make a new row replace an old one
 (``dedup_keys``), and the ``adopt`` hook that brings an older file up to the
 current columns. A row module registers its families with
 :func:`register_row_family`, under the name of the row class, and a rows file
-names the family of each record it holds (:class:`~mosaic.core.pipeline.rows_file.Append`).
+names the family of each record that changes rows through one
+(:class:`~mosaic.core.pipeline.rows_file.Append`,
+:class:`~mosaic.core.pipeline.rows_file.DropEntries`,
+:class:`~mosaic.core.pipeline.rows_file.UpdateCells` and
+:class:`~mosaic.core.pipeline.rows_file.Finish`).
 
 The appliers in this module change a frame the way each kind of record asks:
 :func:`apply_append`, :func:`drop_entries`, :func:`apply_update_cells` and
@@ -34,6 +38,7 @@ from __future__ import annotations
 import dataclasses
 import io
 import typing
+from importlib import import_module
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -49,6 +54,7 @@ from .rows_file import (
     IndexMutation,
     MediaLink,
     MediaRows,
+    Replace,
     RowsFileCorrupt,
     UpdateCells,
     VariantParams,
@@ -286,13 +292,53 @@ def family_of[R](row_cls: type[R]) -> RowFamily[R]:
     )
 
 
+CORE_ROW_MODULES: Final = (
+    "mosaic.core.pipeline.arena_index",
+    "mosaic.core.pipeline.index",
+    "mosaic.core.pipeline.label_series_index",
+    "mosaic.core.pipeline.labels_index",
+    "mosaic.core.pipeline.preprocess_index",
+    "mosaic.core.pipeline.sequence_index",
+    "mosaic.core.pipeline.tracks_index",
+)
+"""The modules under ``core`` that register a row family when imported.
+
+A process that applies a rows file without having opened these indexes imports them
+on its first lookup of a family. The families of ``tracking`` register through
+``mosaic.tracking.register_ops``, which a command-line process calls first.
+"""
+
+
+def is_registered(family: RowFamily[object]) -> bool:
+    """Whether a replay of a record naming *family* builds the same rows.
+
+    A family that an index built for itself, without registering it, or that
+    differs from the registered one of its name in its keys or its ``adopt`` hook,
+    is not the family a replay finds under that name.
+    """
+    known = _FAMILIES.get(family.name)
+    return (
+        known is not None
+        and known.row_cls is family.row_cls
+        and known.dedup_keys == family.dedup_keys
+        and known.adopt is family.adopt
+    )
+
+
 def row_family(name: str) -> RowFamily[object]:
     """The registered family called *name*.
+
+    The modules of :data:`CORE_ROW_MODULES` are imported when the name is not
+    registered yet.
 
     Raises:
         RowsFileCorrupt: No family of that name is registered.
     """
     family = _FAMILIES.get(name)
+    if family is None:
+        for module in CORE_ROW_MODULES:
+            _ = import_module(module)
+        family = _FAMILIES.get(name)
     if family is None:
         msg = f"no row family is registered as {name!r}"
         raise RowsFileCorrupt(msg)
@@ -486,36 +532,41 @@ def apply_finish(
     return Applied(frame, True)
 
 
-def apply_records(
-    family: RowFamily[object], base: pd.DataFrame, records: Sequence[IndexMutation]
-) -> pd.DataFrame:
+def apply_records(base: pd.DataFrame, records: Sequence[IndexMutation]) -> pd.DataFrame:
     """The rows after *records* are applied to *base* in order.
 
     Each record is applied to the rows the one before it leaves, as if each had
-    been written to the index in turn. The records of one index are given, and the
-    ones that change a sidecar and not the rows leave the rows as they are. A
+    been written to the index in turn, through the row family the record names. The
+    records of one index are given, and the ones that change a sidecar and not the
+    rows leave the rows as they are. A
     :class:`~mosaic.core.pipeline.rows_file.MediaRows` record belongs to the media
     writer's merge, :func:`mosaic.core.pipeline.media_index.merge_media_rows`, and a
     :class:`~mosaic.core.pipeline.rows_file.MediaLink` record to its link of one
     cell, :func:`mosaic.core.pipeline.media_index.link_media_cell`.
 
+    A :class:`~mosaic.core.pipeline.rows_file.Replace` record gives the rows it holds
+    whatever came before it, and names no family.
+
     Raises:
         TypeError: A record is of a kind this function does not apply, which
             includes a media record.
+        RowsFileCorrupt: A record names a family that is not registered.
     """
     frame = base
     for record in records:
         match record:
-            case Append(cells=cells):
-                frame = apply_append(family, frame, cells)
-            case DropEntries(entries=entries, run_id=run_id):
-                applied = drop_entries(family, frame, entries, run_id)
+            case Replace():
+                frame = record.frame()
+            case Append(family=name, cells=cells):
+                frame = apply_append(row_family(name), frame, cells)
+            case DropEntries(family=name, entries=entries, run_id=run_id):
+                applied = drop_entries(row_family(name), frame, entries, run_id)
                 frame = frame if applied.frame is None else applied.frame
-            case UpdateCells(run_id=run_id, values=values):
-                updated = apply_update_cells(family, frame, run_id, values)
+            case UpdateCells(family=name, run_id=run_id, values=values):
+                updated = apply_update_cells(row_family(name), frame, run_id, values)
                 frame = frame if updated.frame is None else updated.frame
-            case Finish(run_id=run_id, entries=entries, at=at):
-                finished = apply_finish(family, frame, run_id, entries, at)
+            case Finish(family=name, run_id=run_id, entries=entries, at=at):
+                finished = apply_finish(row_family(name), frame, run_id, entries, at)
                 frame = frame if finished.frame is None else finished.frame
             case FeatureParams() | VariantParams():
                 pass

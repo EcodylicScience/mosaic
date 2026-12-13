@@ -31,7 +31,11 @@ from mosaic.core.arenas import ArenaKey, ArenaLayout, layout_lookup_order
 from mosaic.core.entry import Entry
 from mosaic.core.pipeline._utils import atomic_write
 from mosaic.core.pipeline.dataset_indexes import register_reconcilable_index
-from mosaic.core.pipeline.index_commit import IndexBuild, write_index_file
+from mosaic.core.pipeline.index_commit import (
+    IndexBuild,
+    read_committed_index,
+    write_index_file,
+)
 from mosaic.core.pipeline.index_csv import (
     family_index,
     IndexCSV,
@@ -265,10 +269,12 @@ def write_layout_file(
     """Write *text* to *target* if the index still records *digest* for *key*.
 
     The lock of *target* is held from the read of the index to the write, so a
-    writer that committed its row later writes its file later.
+    writer that committed its row later writes its file later. A tracked index is
+    read once it matches its latest generation record, so the writer finds its own
+    row whatever an earlier lookup of the file returned.
     """
     with index_lock(target):
-        records = index_records(index.read()) if index.path.exists() else []
+        records = index_records(read_committed_index(index.path))
         current = [record for record in records if _row_key(record) == key]
         if not current or current[-1].get("digest", "") != digest:
             return

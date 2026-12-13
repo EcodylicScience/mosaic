@@ -11,12 +11,12 @@ The check reads each module's syntax tree and matches the calls that can write o
 replace a file, and the calls that take an index lock. The tracks-table check of
 ``tests/core/pipeline/test_tracks_table_atomicity.py`` is its model. A two-argument
 ``rename`` or ``link`` on any receiver, such as the shared-file view's, counts too,
-with its second argument as the target. A matched call
-outside ``index_commit.py`` is allowed only when it is listed here, by module,
-enclosing function, callee and the text of its target, with the number of such
-calls and the kind of non-index file it writes. An index path is never listed as a
-write target. A new unlisted call fails, and so does a listed call that is gone or
-that occurs a different number of times.
+with its second argument as the target. A matched call outside ``index_commit.py``
+and ``generations.py`` is allowed only when it is listed here, by module, enclosing
+function, callee and the text of its target, with the number of such calls and the
+kind of non-index file it writes. An index path is never listed as a write target. A
+new unlisted call fails, and so does a listed call that is gone or that occurs a
+different number of times.
 
 A syntax tree cannot say what a target holds. The listing is the review: whoever
 adds a call lists it and names what it writes.

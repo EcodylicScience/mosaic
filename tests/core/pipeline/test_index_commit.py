@@ -217,7 +217,9 @@ def test_a_mutation_without_a_frame_leaves_the_index_as_it_was(
         lambda base: IndexBuild(
             None,
             None,
-            mutations=[UpdateCells(index="index.csv", run_id="r", values={})],
+            mutations=[
+                UpdateCells(index="index.csv", family="F", run_id="r", values={})
+            ],
         ),
     )
 

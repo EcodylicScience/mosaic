@@ -622,11 +622,13 @@ class TestApplyRecords:
 
         records: list[IndexMutation] = [
             Append("index.csv", "MeasuredRow", tuple(row_cells(added))),
-            DropEntries("index.csv", (("g", "c"),), "r1"),
-            UpdateCells("index.csv", "r1", {"label": "tagged"}),
-            Finish("index.csv", "r1", (("g", "a"), ("g", "b")), stamped_at),
+            DropEntries("index.csv", "MeasuredRow", (("g", "c"),), "r1"),
+            UpdateCells("index.csv", "MeasuredRow", "r1", {"label": "tagged"}),
+            Finish(
+                "index.csv", "MeasuredRow", "r1", (("g", "a"), ("g", "b")), stamped_at
+            ),
         ]
-        applied = apply_records(FAMILY, before, records)
+        applied = apply_records(before, records)
 
         assert _applied_text(applied) == expected
 
@@ -637,11 +639,10 @@ class TestApplyRecords:
         added = [_row("r1", "g", "b", label="new")]
 
         applied = apply_records(
-            FAMILY,
             _text(index),
             [
                 Append("index.csv", "MeasuredRow", tuple(row_cells(added))),
-                DropEntries("index.csv", (("g", "b"),), "r1"),
+                DropEntries("index.csv", "MeasuredRow", (("g", "b"),), "r1"),
             ],
         )
 
@@ -656,10 +657,9 @@ class TestApplyRecords:
         added = [_row("r1", "g", "a", label="new")]
 
         applied = apply_records(
-            FAMILY,
             _text(index),
             [
-                DropEntries("index.csv", (("g", "a"),), "r1"),
+                DropEntries("index.csv", "MeasuredRow", (("g", "a"),), "r1"),
                 Append("index.csv", "MeasuredRow", tuple(row_cells(added))),
             ],
         )
@@ -674,9 +674,7 @@ class TestApplyRecords:
         index = _index(tmp_path, [_row("r1", "g", "a")])
         before = _text(index)
 
-        applied = apply_records(
-            FAMILY, before, [FeatureParams("index.csv", "r1", {"k": "v"})]
-        )
+        applied = apply_records(before, [FeatureParams("index.csv", "r1", {"k": "v"})])
 
         assert _applied_text(applied) == index.path.read_text()
 
@@ -686,7 +684,7 @@ class TestApplyRecords:
         index = _index(tmp_path, [_row("r1", "g", "a")])
 
         with pytest.raises(TypeError, match="media"):
-            _ = apply_records(FAMILY, _text(index), [MediaRows("index.csv", ())])
+            _ = apply_records(_text(index), [MediaRows("index.csv", ())])
 
     def test_a_media_link_record_is_not_applied_to_a_typed_family(
         self, tmp_path: Path
@@ -695,18 +693,18 @@ class TestApplyRecords:
         link = MediaLink("index.csv", "uuid-a", "analysis_derivative_path", "d/a.mp4")
 
         with pytest.raises(TypeError, match="media"):
-            _ = apply_records(FAMILY, _text(index), [link])
+            _ = apply_records(_text(index), [link])
 
     def test_a_record_of_an_unknown_kind_is_refused(self, tmp_path: Path) -> None:
         index = _index(tmp_path, [_row("r1", "g", "a")])
 
         with pytest.raises(TypeError, match="IndexMutation"):
-            _ = apply_records(FAMILY, _text(index), [IndexMutation()])
+            _ = apply_records(_text(index), [IndexMutation()])
 
     def test_no_records_leave_the_rows_as_they_were_given(self) -> None:
         frame = pd.DataFrame({"a": ["1"]})
 
-        assert apply_records(FAMILY, frame, []) is frame
+        assert apply_records(frame, []) is frame
 
 
 class TestFamilyOfAnUnregisteredIndex:

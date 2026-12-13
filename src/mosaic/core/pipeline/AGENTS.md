@@ -940,8 +940,11 @@ are in `graph/AGENTS.md`.
   and the caller supplies bytes and an `origin` mapping. A payload whose digest
   matches the latest revision writes nothing. The payload must be deterministic
   (sorted, compact, without a timestamp).
-- Numbering happens inside the series index lock, takes the higher of the index and
-  the directories on disk, and creates the revision directory exclusively.
+- A save reserves its number before it writes the index, without the lock: one past
+  the higher of the index and the directories on disk, with the revision directory
+  created exclusively. The write's decision, under the lock, raises
+  `RevisionReservationStale` when a revision at or above the number was indexed
+  since, and the save removes its directory and reserves again above it.
 - While the dataset indexes no row of the key, the latest revision is the one that a
   reference without an origin resolves through the dataset's links
   (`label_series_rows`), so a copy's first save numbers past the source's latest.

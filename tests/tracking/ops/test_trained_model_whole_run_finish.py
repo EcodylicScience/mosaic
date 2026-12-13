@@ -47,9 +47,11 @@ def test_a_whole_run_finish_stamps_the_rows_of_that_run_and_no_other(
     tmp_path: Path,
 ) -> None:
     base = _index_of(tmp_path, ["r1", "r2"])
-    finish = Finish("models/train-sleap/index.csv", "r1", None, STAMP)
+    finish = Finish(
+        "models/train-sleap/index.csv", TRAINED_MODEL_FAMILY.name, "r1", None, STAMP
+    )
 
-    after = apply_records(TRAINED_MODEL_FAMILY, base, [finish])
+    after = apply_records(base, [finish])
 
     assert _stamps(after) == {"r1": STAMP, "r2": ""}
 
@@ -58,11 +60,17 @@ def test_a_whole_run_finish_keeps_the_time_of_a_row_already_finished(
     tmp_path: Path,
 ) -> None:
     base = _index_of(tmp_path, ["r1", "r2"])
-    first = Finish("models/train-sleap/index.csv", "r1", None, STAMP)
+    first = Finish(
+        "models/train-sleap/index.csv", TRAINED_MODEL_FAMILY.name, "r1", None, STAMP
+    )
     again = Finish(
-        "models/train-sleap/index.csv", "r1", None, "2026-12-13T08:00:00+00:00"
+        "models/train-sleap/index.csv",
+        TRAINED_MODEL_FAMILY.name,
+        "r1",
+        None,
+        "2026-12-13T08:00:00+00:00",
     )
 
-    after = apply_records(TRAINED_MODEL_FAMILY, base, [first, again])
+    after = apply_records(base, [first, again])
 
     assert _stamps(after) == {"r1": STAMP, "r2": ""}

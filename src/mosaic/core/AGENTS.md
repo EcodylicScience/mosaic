@@ -308,10 +308,11 @@ importing `mosaic.tracking` registers neither.
   interest cleared. It equals `digest()` for a layout without them.
   `pipeline/arena_index.py` stores one JSON file per `(RecordingKey, camera)` and a row
   of `arenas/index.csv` with its digest. `Dataset.set_arena_layout` is
-  `Dataset.set_arena_layouts` with one key. The batch checks every key, then writes
-  every file and row under one hold of the index lock, so a refused batch writes
-  nothing. Both refuse keys that name no recording. `arena_layout` and
-  `arena_layouts` write nothing (`tests/core/test_arenas.py`).
+  `Dataset.set_arena_layouts` with one key. The batch checks every key, then commits
+  every row in one write of the index, so a refused batch writes nothing. Each layout
+  file is written after that, under the lock of the file, and only while the key's
+  row still carries the layout's digest. Both refuse keys that name no recording.
+  `arena_layout` and `arena_layouts` write nothing (`tests/core/test_arenas.py`).
 - One lookup finds a layout in the index rows (`tests/core/pipeline/test_arena_index.py`).
   `read_arena_index_rows` reads the rows without opening a file, `entry_arena_row`
   finds the row that an entry's cameras look up (the order of `layout_lookup_order`,

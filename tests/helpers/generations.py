@@ -33,7 +33,6 @@ from mosaic.core.pipeline.generations import (
 from mosaic.core.pipeline.index_csv import RunIndexRowBase
 from mosaic.core.pipeline.row_families import (
     apply_records,
-    family_of,
     register_row_family,
 )
 from mosaic.core.pipeline.rows_file import (
@@ -327,7 +326,7 @@ def rows_build(
     ]
 
     def build(base: pd.DataFrame) -> GenerationBuild[None]:
-        frame = apply_records(family_of(KeyRow), base, chosen)
+        frame = apply_records(base, chosen)
         sidecars: dict[str, bytes] = {}
         for rule_type, rule in (rules or {}).items():
             named = [m for m in chosen if type(m) is rule_type]

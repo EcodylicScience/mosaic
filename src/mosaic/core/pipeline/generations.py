@@ -85,7 +85,7 @@ from mosaic.runlog import (
 from .index_lock import index_lock, mount_description
 from .markers import ATOMIC_TEMP_PREFIX, ATOMIC_TEMP_SUFFIX
 from .process_liveness import snapshot_liveness
-from .row_families import apply_records, row_family
+from .row_families import apply_records
 from .rows_file import (
     Append,
     DropEntries,
@@ -94,9 +94,11 @@ from .rows_file import (
     IndexMutation,
     MediaLink,
     MediaRows,
+    Replace,
     RowsFileCorrupt,
     UpdateCells,
     VariantParams,
+    changes_rows,
     count_field,
     csv_text,
     index_frame_from_bytes,
@@ -122,13 +124,17 @@ __all__ = [
     "SidecarRule",
     "SidecarRules",
     "boot_seconds",
+    "RecordRows",
     "commit_generation",
     "content_digest",
     "generation_directory",
+    "index_is_foreign",
     "is_tracked",
     "parse_generation_record",
     "record_number",
     "remove_empty_index",
+    "retained_mutations",
+    "tracked_dataset_dir",
     "EPISODES_PER_DAMAGE",
     "RETENTION_DAYS",
     "verified_index_read",
@@ -240,6 +246,10 @@ class GenerationBuild[V]:
         sidecars: The files the generation writes beside the index, by path
             relative to the dataset root, with their content.
         pending_finishes: The run finishes the generation leaves for later.
+        mutations: The records that turn the base into ``frame``, for a writer
+            whose changes are in no rows file yet. The commit hands them to its
+            ``record_rows`` once the base is settled, and the range it returns
+            follows ``applied`` in the record.
     """
 
     frame: pd.DataFrame | None
@@ -247,6 +257,11 @@ class GenerationBuild[V]:
     applied: Sequence[AppliedRange] = ()
     sidecars: Mapping[str, bytes] | None = None
     pending_finishes: Sequence[PendingFinish] = ()
+    mutations: Sequence[IndexMutation] = ()
+
+
+type RecordRows = Callable[[Sequence[IndexMutation]], AppliedRange]
+"""Writes records to a rows file, makes them durable and names the range they took."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -266,6 +281,8 @@ class GenerationRecord:
         sidecars: The digest of each file written beside the index.
         pending_finishes: The run finishes left for a later writer.
         at: The time of the write, ``YYYY-MM-DDTHH:MM:SSZ``.
+        foreign: Whether the record accepts a file that a writer outside the
+            fence wrote, so its ``base`` is that file's digest and no record's.
     """
 
     generation: int
@@ -279,6 +296,7 @@ class GenerationRecord:
     sidecars: Mapping[str, str]
     pending_finishes: tuple[PendingFinish, ...]
     at: str
+    foreign: bool = False
 
     def to_json(self) -> bytes:
         """The bytes of the record file."""
@@ -310,6 +328,8 @@ class GenerationRecord:
             ],
             "at": self.at,
         }
+        if self.foreign:
+            document["foreign"] = True
         return json.dumps(document, separators=(",", ":")).encode("ascii") + b"\n"
 
 
@@ -375,6 +395,28 @@ def is_tracked(view: SharedView, base_dir: Path, index: Path) -> bool:
     return any(record_number(name) is not None for name in names)
 
 
+def tracked_dataset_dir(
+    view: SharedView, index: Path, dataset_dir: Path | None
+) -> Path | None:
+    """The dataset root whose generation records cover *index*, or ``None``.
+
+    With *dataset_dir* the answer is that directory when it holds records of the
+    index. Without it, or when *index* is not under it, the nearest ancestor of
+    *index* with a generation directory for it is the root, so a writer that does
+    not know its dataset reaches the fence of a tracked index all the same.
+    """
+    if dataset_dir is not None and index.is_relative_to(dataset_dir):
+        return dataset_dir if is_tracked(view, dataset_dir, index) else None
+    for ancestor in index.parents:
+        try:
+            _ = view.stat(ancestor / ".mosaic" / "index-generations")
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        if is_tracked(view, ancestor, index):
+            return ancestor
+    return None
+
+
 def remove_empty_index(path: Path) -> None:
     """Remove *path* when it is the zero-byte file that taking its lock created."""
     try:
@@ -430,6 +472,7 @@ def parse_generation_record(data: bytes) -> GenerationRecord | None:
             sidecars=strings_field(parsed, "sidecars"),
             pending_finishes=tuple(finishes),
             at=text_field(parsed, "at"),
+            foreign=parsed.get("foreign") is True,
         )
     except RowsFileCorrupt:
         return None
@@ -456,6 +499,7 @@ class _Behind:
     digest: str
     latest: int
     readable: bool
+    data: bytes = b""
 
 
 @dataclass(frozen=True, slots=True)
@@ -571,6 +615,7 @@ def _mutation_index(mutation: IndexMutation) -> str | None:
             return f"{root}/index.csv"
         case (
             Append(index=index)
+            | Replace(index=index)
             | DropEntries(index=index)
             | UpdateCells(index=index)
             | Finish(index=index)
@@ -649,7 +694,7 @@ class _Observer:
         older = self._older_match(latest - 1, digest)
         if older is not None:
             return _Damaged("regressed", latest, record, older, data, digest, ())
-        return _Behind(digest, latest, readable=True)
+        return _Behind(digest, latest, readable=True, data=data)
 
     def _exists(self, number: int) -> bool:
         try:
@@ -683,6 +728,30 @@ class _Observer:
                 return record
         return None
 
+    def mutations_of(self, record: GenerationRecord) -> list[IndexMutation]:
+        """The records of *record*'s ranges that change this index, in file order.
+
+        Raises:
+            _NotYetVisible: A range is not completely readable on this host.
+        """
+        found: list[IndexMutation] = []
+        for applied in record.applied:
+            path = self.base_dir / applied.file
+            self.view.refresh_directory(path.parent)
+            try:
+                data = self.view.read_bytes(path)
+            except FileNotFoundError:
+                raise _NotYetVisible from None
+            read = parse_rows_file(data)
+            by_number = {item.seq: item.mutation for item in read.records_before_gap}
+            for number in range(applied.first, applied.last + 1):
+                mutation = by_number.get(number)
+                if mutation is None:
+                    raise _NotYetVisible
+                if _mutation_index(mutation) == record.index:
+                    found.append(mutation)
+        return found
+
     def folder_visible(self, folder: Path) -> bool:
         """Whether this host sees *folder*, a run root that may be removed or new."""
         try:
@@ -712,13 +781,19 @@ class _Observer:
         return tuple(found)
 
 
-def _describe(last: object, index: Path) -> str:
+def _describe(last: object, index: Path, relative: str) -> str:
     """The cause of a wait that ran out of its limit at the look *last*."""
     match last:
-        case _Behind(digest=digest, latest=latest, readable=True):
+        case _Behind(digest=digest, latest=latest, readable=True, data=data):
+            held = "is absent or empty" if not data else f"has the digest {digest}"
             detail = (
-                f"its content digest is {digest} and the latest generation "
-                f"record is {latest}, whose digest differs"
+                f"the file {held}, which no generation record has, and the "
+                f"latest record is {latest}. A writer outside the generation "
+                "fence may have written it: a writer of an older release, a "
+                "hand edit, or a call the generation records do not cover. "
+                "Every commit to the index stops until a person runs "
+                f"`mosaic runs commit -m dataset.yaml --accept-current {relative}`, "
+                "which restores the rows the retained records appended"
             )
         case _Behind(digest=digest, latest=latest):
             detail = (
@@ -777,9 +852,13 @@ class _Fence[V](_Observer):
         clock: Callable[[], float],
         rules: SidecarRules,
         wall_clock: Callable[[], datetime],
+        record_rows: RecordRows | None,
+        on_foreign: Callable[[pd.DataFrame], GenerationBuild[V]] | None,
     ) -> None:
         super().__init__(view, base_dir, index)
         self.build = build
+        self.record_rows = record_rows
+        self.on_foreign = on_foreign
         self.writer = writer
         self.clock = clock
         self.rules = rules
@@ -828,7 +907,14 @@ class _Fence[V](_Observer):
             return self._damaged(seen)
         self.since = None
         if isinstance(seen, _Behind):
-            return Observation(seen, False)
+            accepted = self._accepted(seen)
+            if accepted is None or self.on_foreign is None:
+                return Observation(seen, False)
+            return self._write(
+                accepted,
+                self.on_foreign(index_frame_from_bytes(accepted.data)),
+                foreign=True,
+            )
         if seen.record is not None:
             return self._write(seen, self.build(index_frame_from_bytes(seen.data)))
         built = self.build(index_frame_from_bytes(seen.data))
@@ -838,6 +924,19 @@ class _Fence[V](_Observer):
         if isinstance(made, Observation):
             return made
         return self._write(made, built)
+
+    def _accepted(self, seen: _Behind) -> _Observed | None:
+        """The foreign file as the base of a generation that accepts it.
+
+        Only a commit that was asked to accept a file written outside the fence
+        takes it, and only when the latest record reads.
+        """
+        if self.on_foreign is None or not seen.readable or seen.latest < 0:
+            return None
+        record = self.read_record(seen.latest)
+        if record is None:
+            return None
+        return _Observed(seen.latest, record, seen.data, seen.digest, self.clock())
 
     def _damaged(self, seen: _Damaged) -> Observation[_Look[V]]:
         """Wait on a damaged index, and repair it once a writer may.
@@ -914,7 +1013,7 @@ class _Fence[V](_Observer):
             if record is None:
                 return False
             try:
-                chain.append((record, self._mutations_of(record)))
+                chain.append((record, self.mutations_of(record)))
             except _NotYetVisible:
                 return False
         replayed = None if seen.kind == "sidecars" else self._replayed(seen, chain)
@@ -924,65 +1023,37 @@ class _Fence[V](_Observer):
             self._publish_index(replayed)
         return True
 
-    def _mutations_of(self, record: GenerationRecord) -> list[IndexMutation]:
-        """The records of *record*'s ranges that change this index, in file order.
-
-        Raises:
-            _NotYetVisible: A range is not completely readable on this host.
-        """
-        found: list[IndexMutation] = []
-        for applied in record.applied:
-            path = self.base_dir / applied.file
-            self.view.refresh_directory(path.parent)
-            try:
-                data = self.view.read_bytes(path)
-            except FileNotFoundError:
-                raise _NotYetVisible from None
-            read = parse_rows_file(data)
-            by_number = {item.seq: item.mutation for item in read.records_before_gap}
-            for number in range(applied.first, applied.last + 1):
-                mutation = by_number.get(number)
-                if mutation is None:
-                    raise _NotYetVisible
-                if _mutation_index(mutation) == record.index:
-                    found.append(mutation)
-        return found
-
     def _replayed(
         self,
         seen: _Damaged,
         chain: Sequence[tuple[GenerationRecord, list[IndexMutation]]],
     ) -> bytes:
-        """The bytes of the index after each record of *chain* is applied in order."""
-        family_name = next(
-            (
-                mutation.family
-                for _, mutations in chain
-                for mutation in mutations
-                if isinstance(mutation, Append)
-            ),
-            None,
-        )
+        """The bytes of the index after each record of *chain* is applied in order.
+
+        A record that holds a whole-file result is applied only over the bytes its
+        generation names as its base.
+        """
         frame = index_frame_from_bytes(seen.data)
+        current = seen.data
         for record, mutations in chain:
-            changes_rows = [
-                m for m in mutations if not isinstance(m, FeatureParams | VariantParams)
-            ]
-            if not changes_rows:
+            changed = [m for m in mutations if changes_rows(m)]
+            if not changed:
                 continue
-            if family_name is None:
-                msg = (
-                    f"the index {self.index} cannot be replayed for record "
-                    f"{record.generation}: no append in its ranges names the row "
-                    "family that applies the other changes"
-                )
-                raise IndexGenerationStale(msg)
+            if any(isinstance(m, Replace) for m in changed):
+                if content_digest(current) != record.base:
+                    msg = (
+                        f"record {record.generation} of {self.index} holds a whole "
+                        f"file computed over {record.base}, and the file here is "
+                        f"{content_digest(current)}. Nothing was written."
+                    )
+                    raise IndexGenerationStale(msg)
             try:
-                frame = apply_records(row_family(family_name), frame, mutations)
+                frame = apply_records(frame, mutations)
             except TypeError as error:
                 raise IndexGenerationStale(
                     f"the index {self.index} cannot be replayed: {error}"
                 ) from None
+            current = csv_text(frame).encode("utf-8")
         data = csv_text(frame).encode("utf-8")
         if content_digest(data) != seen.record.digest:
             msg = (
@@ -1143,12 +1214,24 @@ class _Fence[V](_Observer):
             raise
 
     def _write(
-        self, seen: _Observed, built: GenerationBuild[V]
+        self, seen: _Observed, built: GenerationBuild[V], *, foreign: bool = False
     ) -> Observation[_Look[V]]:
-        """Steps 2 and 3, and steps 4 and 5 when the link is this writer's."""
+        """Steps 2 and 3, and steps 4 and 5 when the link is this writer's.
+
+        The records of ``built.mutations`` reach their rows file before the record
+        is made, so a record that names them can be replayed whenever it exists.
+        """
         if built.frame is None:
             return Observation(_Committed(built.value), True)
         data = csv_text(built.frame).encode("utf-8")
+        applied = tuple(built.applied)
+        if built.mutations:
+            if self.record_rows is None:
+                msg = (
+                    "a build returned records and the commit has no rows file for them"
+                )
+                raise ValueError(msg)
+            applied = (*applied, self.record_rows(built.mutations))
         sidecars = dict(built.sidecars or {})
         token = secrets.token_hex(16)
         number = seen.latest + 1
@@ -1160,10 +1243,11 @@ class _Fence[V](_Observer):
             size=len(data),
             writer=self.writer,
             token=token,
-            applied=tuple(built.applied),
+            applied=applied,
             sidecars={name: content_digest(body) for name, body in sidecars.items()},
             pending_finishes=tuple(built.pending_finishes),
             at=_now(),
+            foreign=foreign,
         )
         self.directory.mkdir(parents=True, exist_ok=True)
         linked = _Linked(
@@ -1239,7 +1323,9 @@ class _Fence[V](_Observer):
         A rows file goes when its process ended, it reads without a gap, and every
         one of its records is covered by an expired record of the index that record
         changes. An expired record that names a rows file which a retained record
-        of any index still names is kept until that file can be deleted.
+        of any index still names is kept until that file can be deleted. A rows file
+        without a trailer is never deleted, because retention cannot tell an ended
+        writer from one still appending.
         """
         try:
             names = self.view.list_directory(self.directory)
@@ -1318,7 +1404,8 @@ class _Fence[V](_Observer):
         Returns:
             ``"wanted"`` when a retained record of an index it names lists the file
             or a record of such an index does not read on this host, ``"kept"`` when
-            the file stays for another reason, ``"deleted"`` when it is gone.
+            the file stays for another reason, ``"deleted"`` when it is gone. A file
+            without a trailer is always ``"kept"``.
         """
         path = self.base_dir / file
         self.view.refresh_directory(path.parent)
@@ -1368,7 +1455,7 @@ class _Fence[V](_Observer):
 
     def stale(self, last: _Look[V]) -> IndexGenerationStale:
         """The error for a commit that ran out of its limit at the look *last*."""
-        return IndexGenerationStale(_describe(last, self.index))
+        return IndexGenerationStale(_describe(last, self.index, self.relative))
 
 
 class _Reader(_Observer):
@@ -1450,6 +1537,8 @@ def commit_generation[V](
     sleep: Callable[[float], None] = time.sleep,
     rules: SidecarRules = NO_SIDECAR_RULES,
     wall_clock: Callable[[], datetime] = _utc_now,
+    record_rows: RecordRows | None = None,
+    on_foreign: Callable[[pd.DataFrame], GenerationBuild[V]] | None = None,
 ) -> V:
     """Rewrite *index* as one generation and return what *build* returned.
 
@@ -1483,6 +1572,15 @@ def commit_generation[V](
         rules: How the records of a rows file name and rebuild a sidecar, for a
             repair or a replay.
         wall_clock: The time that dates a record's age, for liveness and retention.
+        record_rows: Writes the ``mutations`` of a :class:`GenerationBuild` to a
+            rows file and names the range, after the last build and before the
+            link. Required when a build returns mutations.
+        on_foreign: Takes a file that matches no record as the base: it is called
+            with the file's rows in place of *build*, and its result is recorded
+            as a generation that accepts the file. *build* still runs over a base
+            that a record vouches for, so a file that turns out to match the
+            records is not taken as foreign. Without it such a file stops the
+            commit.
 
     Returns:
         The ``value`` of the :class:`GenerationBuild` of the generation that won,
@@ -1495,7 +1593,18 @@ def commit_generation[V](
         IndexFenceUnsupported: The mount refuses hard links.
         ValueError: *index* is outside *base_dir*.
     """
-    fence = _Fence(view, base_dir, index, build, writer, clock, rules, wall_clock)
+    fence = _Fence(
+        view,
+        base_dir,
+        index,
+        build,
+        writer,
+        clock,
+        rules,
+        wall_clock,
+        record_rows,
+        on_foreign,
+    )
     try:
         observed = wait_until(
             fence.look,
@@ -1512,6 +1621,61 @@ def commit_generation[V](
     if isinstance(last, _Committed):
         return last.value
     raise fence.stale(last)
+
+
+def index_is_foreign(view: SharedView, base_dir: Path, index: Path) -> bool:
+    """Whether *index* holds bytes that no generation record vouches for.
+
+    One look, with no wait: the file matches no record, the latest record reads,
+    and the file is not the base or an older result that a repair puts right.
+    A file that is absent or empty counts when the record's digest is not the
+    empty one. Writes nothing.
+
+    Raises:
+        ValueError: *index* is outside *base_dir*.
+    """
+    observer = _Observer(view, base_dir, index)
+    view.refresh_directory(observer.directory)
+    view.refresh_directory(index.parent)
+    seen = observer.observe(check_sidecars=False, clock=boot_seconds)
+    return isinstance(seen, _Behind) and seen.readable and seen.latest >= 0
+
+
+def retained_mutations(
+    view: SharedView, base_dir: Path, index: Path
+) -> list[IndexMutation]:
+    """The records of *index* that the retained generations applied, in order.
+
+    Each retained record's ranges are read from their rows files, and the records
+    that change this index are kept, in record order and file order.
+
+    Raises:
+        IndexGenerationStale: A record or a rows file it names does not read.
+        ValueError: *index* is outside *base_dir*.
+    """
+    observer = _Observer(view, base_dir, index)
+    view.refresh_directory(observer.directory)
+    try:
+        names = view.list_directory(observer.directory)
+    except FileNotFoundError:
+        return []
+    found: list[IndexMutation] = []
+    for number in sorted(
+        number for name in names if (number := record_number(name)) is not None
+    ):
+        record = observer.read_record(number)
+        if record is None:
+            msg = f"the record {number}.json of {index} does not read"
+            raise IndexGenerationStale(msg)
+        try:
+            found.extend(observer.mutations_of(record))
+        except _NotYetVisible:
+            msg = (
+                f"a rows file that record {number} of {index} names is not "
+                "readable. Nothing was written."
+            )
+            raise IndexGenerationStale(msg) from None
+    return found
 
 
 def verified_index_read(
@@ -1566,4 +1730,4 @@ def verified_index_read(
     last = observed.value
     if isinstance(last, _Read):
         return last.frame
-    raise IndexGenerationStale(_describe(last, index))
+    raise IndexGenerationStale(_describe(last, index, reader.relative))

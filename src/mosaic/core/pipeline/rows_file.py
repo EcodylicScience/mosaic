@@ -27,6 +27,7 @@ This module imports :mod:`mosaic.runlog` and no other module of the toolkit.
 from __future__ import annotations
 
 import csv
+import dataclasses
 import io
 import json
 import os
@@ -88,12 +89,15 @@ class DropEntries(IndexMutation):
 
     Attributes:
         index: The index path relative to the dataset root.
+        family: The name of the row class, which selects the rules that apply
+            the change.
         entries: Each entry as ``(group, sequence)`` or ``(group, sequence,
             camera)``.
         run_id: The one run whose rows drop, or ``None`` for every run.
     """
 
     index: str
+    family: str
     entries: tuple[tuple[str, ...], ...]
     run_id: str | None
 
@@ -104,11 +108,14 @@ class UpdateCells(IndexMutation):
 
     Attributes:
         index: The index path relative to the dataset root.
+        family: The name of the row class, which selects the rules that apply
+            the change.
         run_id: The run whose rows change.
         values: Column name to the new cell.
     """
 
     index: str
+    family: str
     run_id: str
     values: Mapping[str, str]
 
@@ -119,6 +126,8 @@ class Finish(IndexMutation):
 
     Attributes:
         index: The index path relative to the dataset root.
+        family: The name of the row class, which selects the rules that apply
+            the change.
         run_id: The run.
         entries: The entries whose rows the run must hold, each as ``(group,
             sequence)`` or ``(group, sequence, camera)``. ``None`` covers every
@@ -129,6 +138,7 @@ class Finish(IndexMutation):
     """
 
     index: str
+    family: str
     run_id: str
     entries: tuple[tuple[str, ...], ...] | None
     at: str
@@ -162,6 +172,41 @@ class MediaLink(IndexMutation):
     video_uuid: str
     column: str
     cell: str
+
+
+@dataclass(frozen=True, slots=True)
+class Replace(IndexMutation):
+    """The whole result of a write that no narrower record describes.
+
+    A shared-mode writer whose change is not an append, a drop, a cell update or a
+    finish records the rows its ``build`` computed over the verified base. A replay
+    applies it over the base its generation names and never over another, and
+    ``accept_current`` does not apply it again.
+
+    Attributes:
+        index: The index path relative to the dataset root.
+        columns: The header of the result, in order.
+        cells: Each row of the result as the text the CSV holds.
+    """
+
+    index: str
+    columns: tuple[str, ...]
+    cells: tuple[Mapping[str, str], ...]
+
+    @classmethod
+    def of_frame(cls, index: str, frame: pd.DataFrame) -> Replace:
+        """The record of *frame* as the whole content of *index*."""
+        return cls(
+            index=index,
+            columns=tuple(str(column) for column in frame.columns),
+            cells=tuple(frame_cells(frame)),
+        )
+
+    def frame(self) -> pd.DataFrame:
+        """The rows of the record as a frame of text cells."""
+        if not self.columns:
+            return pd.DataFrame()
+        return pd.DataFrame(list(self.cells), columns=list(self.columns), dtype=object)
 
 
 @dataclass(frozen=True, slots=True)
@@ -307,6 +352,57 @@ def rows_file_path(base_dir: Path, batch: str, execution_id: str, process: str) 
     return base_dir / ".mosaic" / "rows" / batch / f"{execution_id}.{process}.jsonl"
 
 
+def direct_rows_file_path(base_dir: Path, process: str) -> Path:
+    """The rows file of one process that writes outside any attempt.
+
+    Args:
+        base_dir: The dataset root.
+        process: The process, a ULID minted when it starts.
+
+    Returns:
+        ``<base_dir>/.mosaic/rows/direct/<process>.jsonl``.
+
+    Raises:
+        ValueError: *process* is not 1 to 100 characters from ``[A-Za-z0-9._-]``
+            that are not all dots.
+    """
+    _check_name("the process id", process)
+    return base_dir / ".mosaic" / "rows" / DIRECT_BATCH / f"{process}.jsonl"
+
+
+def with_index(mutation: IndexMutation, index: str) -> IndexMutation:
+    """*mutation* naming *index* as the index it changes.
+
+    A caller that does not know the dataset root builds a record with the path it
+    has, and the writer that does know it restamps the record with the index's path
+    relative to the root. A record that names no index (a tracks variant's
+    parameters) is returned as it is.
+    """
+    match mutation:
+        case (
+            Append()
+            | DropEntries()
+            | UpdateCells()
+            | Finish()
+            | MediaRows()
+            | MediaLink()
+            | Replace()
+            | FeatureParams()
+        ):
+            return dataclasses.replace(mutation, index=index)
+        case _:
+            return mutation
+
+
+def changes_rows(mutation: IndexMutation) -> bool:
+    """Whether *mutation* changes the rows of an index.
+
+    The parameters of a feature run or of a tracks variant are written to a
+    ``params.json`` and change no row.
+    """
+    return not isinstance(mutation, FeatureParams | VariantParams)
+
+
 def rows_frame(rows: Sequence[object]) -> pd.DataFrame:
     """Dataclass rows as a frame with a column per field.
 
@@ -385,24 +481,27 @@ def _encode(mutation: IndexMutation) -> dict[str, object]:
                 "family": family,
                 "cells": [dict(cell) for cell in cells],
             }
-        case DropEntries(index=index, entries=entries, run_id=run_id):
+        case DropEntries(index=index, family=family, entries=entries, run_id=run_id):
             return {
                 "op": "drop_entries",
                 "index": index,
+                "family": family,
                 "entries": [list(entry) for entry in entries],
                 "run_id": run_id,
             }
-        case UpdateCells(index=index, run_id=run_id, values=values):
+        case UpdateCells(index=index, family=family, run_id=run_id, values=values):
             return {
                 "op": "update_cells",
                 "index": index,
+                "family": family,
                 "run_id": run_id,
                 "values": dict(values),
             }
-        case Finish(index=index, run_id=run_id, entries=entries, at=at):
+        case Finish(index=index, family=family, run_id=run_id, entries=entries, at=at):
             return {
                 "op": "finish",
                 "index": index,
+                "family": family,
                 "run_id": run_id,
                 "entries": (
                     None if entries is None else [list(entry) for entry in entries]
@@ -422,6 +521,13 @@ def _encode(mutation: IndexMutation) -> dict[str, object]:
                 "video_uuid": video_uuid,
                 "column": column,
                 "cell": cell,
+            }
+        case Replace(index=index, columns=columns, cells=cells):
+            return {
+                "op": "replace",
+                "index": index,
+                "columns": list(columns),
+                "cells": [dict(cell) for cell in cells],
             }
         case FeatureParams(index=index, run_id=run_id, document=document):
             return {
@@ -528,6 +634,14 @@ def _cells(fields: Mapping[str, object], key: str) -> tuple[dict[str, str], ...]
     return tuple(rows)
 
 
+def _names_field(fields: Mapping[str, object], key: str) -> tuple[str, ...]:
+    """The array of strings at *key*."""
+    names = list_field(fields, key)
+    if not all(isinstance(name, str) for name in names):
+        raise _malformed(key)
+    return tuple(str(name) for name in names)
+
+
 def _entries_field(
     fields: Mapping[str, object], key: str
 ) -> tuple[tuple[str, ...], ...]:
@@ -561,18 +675,21 @@ def _decode(fields: Mapping[str, object]) -> IndexMutation:
         case "drop_entries":
             return DropEntries(
                 index=text_field(fields, "index"),
+                family=text_field(fields, "family"),
                 entries=_entries_field(fields, "entries"),
                 run_id=_optional_text(fields, "run_id"),
             )
         case "update_cells":
             return UpdateCells(
                 index=text_field(fields, "index"),
+                family=text_field(fields, "family"),
                 run_id=text_field(fields, "run_id"),
                 values=strings_field(fields, "values"),
             )
         case "finish":
             return Finish(
                 index=text_field(fields, "index"),
+                family=text_field(fields, "family"),
                 run_id=text_field(fields, "run_id"),
                 entries=optional_entries_field(fields, "entries"),
                 at=text_field(fields, "at"),
@@ -587,6 +704,12 @@ def _decode(fields: Mapping[str, object]) -> IndexMutation:
                 video_uuid=text_field(fields, "video_uuid"),
                 column=text_field(fields, "column"),
                 cell=text_field(fields, "cell"),
+            )
+        case "replace":
+            return Replace(
+                index=text_field(fields, "index"),
+                columns=_names_field(fields, "columns"),
+                cells=_cells(fields, "cells"),
             )
         case "feature_params":
             return FeatureParams(

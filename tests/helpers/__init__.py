@@ -100,6 +100,8 @@ What lives where:
   real GPU card.
 - ``index_locks`` probes from a child process whether an index's lock is held and
   writes the mountinfo line of an NFS mount.
+- ``dataset_writers`` sets up a dataset for each of its index writers: the call that
+  writes, the index files it changes and a check of what they hold.
 - ``index_rows`` replaces the rows of a raw-tracks index with a frame a test built.
 - ``encoders`` lists the encoders that a test says the ffmpeg build has.
 - ``overlapping_runs`` holds the first of two runs over one entry at a seam in its
@@ -982,6 +984,13 @@ from tests.helpers.tracks import (
 )
 from tests.helpers.identity import run_id_digest
 from tests.helpers.index_locks import index_locked_out, nfs_mountinfo_line
+from tests.helpers.dataset_writers import (
+    CONCURRENT,
+    TRACKED_WRITERS,
+    WRITERS,
+    Writer,
+    concurrent_row,
+)
 from tests.helpers.index_rows import write_tracks_raw_rows
 from tests.helpers.overlapping_runs import (
     GatedSeam,
@@ -1090,7 +1099,12 @@ __all__ = [
     "ASKED_RULES",
     "INDEX_NAME",
     "WRITER",
+    "CONCURRENT",
+    "TRACKED_WRITERS",
+    "WRITERS",
     "Appending",
+    "Writer",
+    "concurrent_row",
     "KeyRow",
     "Killed",
     "asked_bytes",

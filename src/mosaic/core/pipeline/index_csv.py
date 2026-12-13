@@ -20,9 +20,18 @@ from .row_families import (
     apply_update_cells,
     drop_entries,
     drop_where,
+    is_registered,
     rewrite_run_cells,
 )
-from .rows_file import rows_frame
+from .rows_file import (
+    Append,
+    DropEntries,
+    Finish,
+    IndexMutation,
+    UpdateCells,
+    row_cells,
+    rows_frame,
+)
 
 if TYPE_CHECKING:
     from ..dataset import Dataset
@@ -211,21 +220,18 @@ class IndexCSV(Generic[RowT]):
     def _read_frame(self) -> pd.DataFrame:
         """Read the CSV with this index's declared string columns kept as strings.
 
-        The single read path, because every one of the four callers either
-        rewrites the file afterwards or hands the frame to a caller that compares
-        cells against Python strings, and both break under inference:
+        :meth:`read` calls it. A caller of :meth:`read` compares cells against
+        Python strings, and that breaks under inference. A numeric ``group``,
+        ``sequence`` or ``camera`` of ``1`` reads as ``int64 1``, and ``1 == "1"``
+        is always False. Numeric sequence names are the CalMS21 and MABe
+        convention, so this is reachable, not theoretical. A feature row's
+        ``version`` of ``"0.10"`` reads as ``0.1`` and its ``params_hash`` of
+        ``"0123456789"`` as ``123456789``, while the ``run_id`` that contains both
+        keeps the original spelling.
 
-        - **On disk.** ``append``, ``prune_missing`` and ``mark_finished``
-          each read the whole file and write it back. Inferred, a feature row's
-          ``version`` ``"0.10"`` is rewritten as ``0.1`` and its ``params_hash``
-          ``"0123456789"`` as ``123456789`` -- while the ``run_id`` that contains
-          both keeps the original spelling. An index that contradicts its own
-          identifiers is exactly what this milestone exists to prevent.
-        - **In dedup.** :meth:`appended` compares ``df[key] == new_row[key]``.
-          With a numeric ``group``/``sequence``/``camera`` that is ``int64 1 ==
-          "1"`` -- always False -- so an identical re-run appends instead of
-          replacing and the index grows without bound. Numeric sequence names are
-          the CalMS21 and MABe convention, so this is reachable, not theoretical.
+        A write does not read through here. It reads the file as the text it holds
+        (:func:`~mosaic.core.pipeline.index_commit.read_index_frame`), so a row that
+        a pass leaves alone is written back as it was read.
 
         Only ``string`` columns are pinned. The Int64/float ones are already read
         correctly by inference, and a nullable cast would fail on the blank cell a
@@ -356,9 +362,30 @@ class IndexCSV(Generic[RowT]):
         returns the empty frame for a zero-byte file, and the write includes the
         header.
         """
-        new_rows = rows_frame(rows)
-        write_index_file(
-            self.path, lambda base: IndexBuild(self.appended(base, new_rows), None)
+        write_index_file(self.path, lambda base: self.append_build(base, rows))
+
+    def append_build(
+        self, base: pd.DataFrame, rows: Sequence[RowT]
+    ) -> IndexBuild[None]:
+        """What :meth:`append` writes for *rows* over *base*, with the record of it.
+
+        A caller whose decision depends on the rows returns this from its ``build``
+        after the decision. The record is an
+        :class:`~mosaic.core.pipeline.rows_file.Append` of the rows when the family
+        of this index is the one registered under its name, so a generation that
+        holds it is replayed with the registered family's rules. An index that
+        built its own family names no record, and a tracked write then records the
+        whole result.
+        """
+        merged = self.appended(base, rows_frame(rows))
+        if not is_registered(self.family):
+            return IndexBuild(merged, None)
+        name = self.family.name
+        path = str(self.path)
+        return IndexBuild(
+            merged,
+            None,
+            mutations=lambda: [Append(path, name, tuple(row_cells(rows)))],
         )
 
     def appended(self, base: pd.DataFrame, new_rows: pd.DataFrame) -> pd.DataFrame:
@@ -545,6 +572,12 @@ class IndexCSV(Generic[RowT]):
         return self._write_drop(
             lambda base: drop_entries(self.family, base, wanted, run_id),
             dry_run=dry_run,
+            record=DropEntries(
+                str(self.path),
+                self.family.name,
+                tuple(tuple(entry) for entry in wanted),
+                run_id,
+            ),
         )
 
     def _drop_where(
@@ -570,14 +603,21 @@ class IndexCSV(Generic[RowT]):
         apply: Callable[[pd.DataFrame], Applied[pd.DataFrame]],
         *,
         dry_run: bool,
+        record: IndexMutation | None = None,
     ) -> pd.DataFrame:
-        """Write the rows that *apply* leaves, if it drops any, and return the dropped."""
+        """Write the rows that *apply* leaves, if it drops any, and return the dropped.
+
+        *record* is the change a tracked index records for the write, where one
+        describes it.
+        """
         if not self.path.exists():
             return self.family.empty_frame()
 
         def build(base: pd.DataFrame) -> IndexBuild[pd.DataFrame]:
             applied = apply(base)
-            return IndexBuild(applied.frame, applied.value)
+            return IndexBuild(
+                applied.frame, applied.value, mutations=self._recorded(record)
+            )
 
         return write_index_file(self.path, build, dry_run=dry_run)
 
@@ -619,9 +659,11 @@ class IndexCSV(Generic[RowT]):
             return
         finished_at = now_iso()
 
+        finish = Finish(str(self.path), self.family.name, run_id, None, finished_at)
+
         def build(base: pd.DataFrame) -> IndexBuild[None]:
             applied = apply_finish(self.family, base, run_id, None, finished_at)
-            return IndexBuild(applied.frame, None)
+            return IndexBuild(applied.frame, None, mutations=self._recorded(finish))
 
         write_index_file(self.path, build)
 
@@ -706,7 +748,8 @@ class IndexCSV(Generic[RowT]):
         return self._rewrite_run_cells(
             lambda base: apply_update_cells(
                 self.family, base, run_id, values, label=str(self.path)
-            )
+            ),
+            record=UpdateCells(str(self.path), self.family.name, run_id, dict(values)),
         )
 
     def update_entry_cells(
@@ -753,11 +796,16 @@ class IndexCSV(Generic[RowT]):
             )
         )
 
-    def _rewrite_run_cells(self, apply: Callable[[pd.DataFrame], Applied[int]]) -> int:
+    def _rewrite_run_cells(
+        self,
+        apply: Callable[[pd.DataFrame], Applied[int]],
+        record: IndexMutation | None = None,
+    ) -> int:
         """Write the rows that *apply* edits, under the lock, and return how many.
 
         The shared body of :meth:`update_cells` and :meth:`update_entry_cells`. The
-        file is written only when *apply* rewrote a row.
+        file is written only when *apply* rewrote a row. *record* is the change a
+        tracked index records for the write, where one describes it.
 
         Raises:
             ValueError: *apply* names a column the index lacks.
@@ -768,9 +816,22 @@ class IndexCSV(Generic[RowT]):
 
         def build(base: pd.DataFrame) -> IndexBuild[int]:
             applied = apply(base)
-            return IndexBuild(applied.frame, applied.value)
+            return IndexBuild(
+                applied.frame, applied.value, mutations=self._recorded(record)
+            )
 
         return write_index_file(self.path, build)
+
+    def _recorded(self, record: IndexMutation | None) -> list[IndexMutation]:
+        """*record* as the change a tracked write records, or none.
+
+        An index that built its own family names no record, because a replay
+        applies a record through the registered family of its name. A tracked write
+        then records the whole result.
+        """
+        if record is None or not is_registered(self.family):
+            return []
+        return [record]
 
 
 def family_index[R: SchemaRowBase](path: Path, family: RowFamily[R]) -> IndexCSV[R]:

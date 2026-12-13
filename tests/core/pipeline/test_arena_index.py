@@ -17,6 +17,7 @@ from mosaic.core.arenas import (
 )
 from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline import arena_index as arena_index_module
+from mosaic.core.pipeline import index_commit
 from mosaic.core.pipeline.arena_index import (
     ArenaIndexError,
     ArenaLayoutRow,
@@ -29,12 +30,17 @@ from mosaic.core.pipeline.arena_index import (
     read_arena_layouts,
     write_arena_layouts,
 )
+from mosaic.core.pipeline.generations import GenerationBuild
 from mosaic.core.pipeline.index_csv import IndexCSV
+from mosaic.core.pipeline.visibility import OsView
 from mosaic.core.recording import RecordingKey
 from tests.helpers import (
     MediaClip,
+    SteppedClock,
     add_track_sequences,
+    commit_over,
     make_dataset,
+    replace_file,
     write_media_index,
 )
 
@@ -458,6 +464,69 @@ class TestTwoWritersOfOneKey:
         _ = write_arena_layouts(dataset, [self.KEY], _one_arena())
         replaced = read_arena_index_rows(dataset)[self.KEY]
         assert read_arena_layout(dataset, replaced) == _one_arena()
+
+
+class _CatchesUpAfterOneRead(OsView):
+    """A host whose lookup of *path* returns *stale* once, then what the file holds.
+
+    The file is *stale* on disk until the host's first read of it, as it is on a
+    mount whose client has not seen the newest rename.
+    """
+
+    def __init__(self, path: Path, stale: bytes) -> None:
+        self.path = path
+        self.latest = path.read_bytes()
+        self.stale: bytes | None = stale
+        replace_file(path, stale)
+
+    def read_bytes(self, path: Path) -> bytes:
+        data = super().read_bytes(path)
+        if path == self.path and self.stale is not None:
+            self.stale = None
+            replace_file(path, self.latest)
+        return data
+
+
+class TestWriterOfATrackedIndex:
+    KEY = ArenaKey("rec", "", "")
+
+    def test_a_stale_read_of_the_index_still_finds_the_writer_s_own_row(
+        self, dataset: Dataset, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        other = ArenaKey("ns", "a", "")
+        _ = write_arena_layouts(dataset, [other], _one_arena())
+        index_path = arena_index_path(dataset)
+        _ = commit_over(
+            OsView(),
+            dataset.base_dir,
+            index_path,
+            lambda base: GenerationBuild(base.copy(), None),
+            SteppedClock(),
+        )
+        before = index_path.read_bytes()
+        held: list[Callable[[], None]] = []
+        real = arena_index_module.write_layout_file
+
+        def hold(
+            index: IndexCSV[ArenaLayoutRow],
+            key: ArenaKey,
+            target: Path,
+            digest: str,
+            text: str,
+        ) -> None:
+            held.append(lambda: real(index, key, target, digest, text))
+
+        monkeypatch.setattr(arena_index_module, "write_layout_file", hold)
+        (target,) = write_arena_layouts(dataset, [self.KEY], _two_arenas())
+        monkeypatch.setattr(
+            index_commit, "OS_VIEW", _CatchesUpAfterOneRead(index_path, before)
+        )
+
+        held[0]()
+
+        assert target.stat().st_size > 0
+        row = read_arena_index_rows(dataset)[self.KEY]
+        assert read_arena_layout(dataset, row) == _two_arenas()
 
 
 def test_media_cameras_lists_each_entry_s_cameras(dataset: Dataset) -> None:
