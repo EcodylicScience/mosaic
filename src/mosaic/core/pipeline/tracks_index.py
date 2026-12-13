@@ -57,14 +57,14 @@ from mosaic.core.pipeline.composition import composition_drift
 from mosaic.core.pipeline.dataset_indexes import register_reconcilable_index
 from mosaic.core.pipeline.file_digest import MODEL_DIGEST_HEX
 from mosaic.core.narrowing import is_object_list, is_str_mapping
-from mosaic.core.pipeline._utils import atomic_write, hash_params
+from mosaic.core.pipeline._utils import hash_params
+from mosaic.core.pipeline.index_commit import IndexBuild, write_index_file
 from mosaic.core.pipeline.index_csv import (
     IndexCSV,
     RunIndexRowBase,
     index_records,
     project_to_schema,
 )
-from mosaic.core.pipeline.index_lock import index_lock_unless_dry_run
 from mosaic.core.pipeline.linked_rows import merge_linked_rows
 from mosaic.core.pipeline.op_identity import parse_op_run_id
 from mosaic.core.pipeline.tracking_roots import TRACKING_ROOTS
@@ -542,7 +542,7 @@ def adopt_legacy_columns(df: pd.DataFrame) -> pd.DataFrame:
     """Bring a frame read off disk up to the current schema, in memory.
 
     Wired in as ``IndexCSV``'s ``adopt`` hook, so it runs inside the write lock
-    and its result is written by the ``atomic_write`` that ends that block.
+    and its result is written by the ``write_index_file`` that ends that block.
     Idempotent: a frame already in schema is projected onto itself.
 
     Four things happen, and each is load-bearing:
@@ -1057,6 +1057,18 @@ def read_tracks_index(ds: Dataset) -> pd.DataFrame:
         return empty_tracks_frame()
     raw = pd.read_csv(path, keep_default_na=False, dtype=str)
     return adopt_legacy_columns(raw)
+
+
+def _tracks_frame_of_text(base: pd.DataFrame) -> pd.DataFrame:
+    """The frame :func:`read_tracks_index` reads from the file that *base* was read from.
+
+    :func:`~mosaic.core.pipeline.index_commit.write_index_file` hands a ``build``
+    callback the rows as text. A frame with no columns is the empty index, as an
+    absent or zero-byte file reads.
+    """
+    if base.columns.empty:
+        return empty_tracks_frame()
+    return adopt_legacy_columns(base)
 
 
 def tracks_rows(ds: Dataset) -> pd.DataFrame:
@@ -1950,19 +1962,21 @@ def backfill_frame_extents(ds: Dataset, *, dry_run: bool = False) -> pd.DataFram
     prunes rows and never opens a file, and ``reconcile`` re-addresses runs from
     their sidecars. This opens one column of each parquet.
 
-    Locked for the whole read-measure-write, and for the reason ``prune_missing``
-    is: an append landing between the read and the rewrite would be erased by a
-    frame computed before it existed. A dry run writes nothing and takes no lock.
+    The measurement runs as the decision of the write, over the rows the write is
+    handed, for the reason ``prune_missing`` does: an append landing between the
+    read and the rewrite would be erased by a frame computed before it existed. A
+    dry run writes nothing and takes no lock.
 
     Returns the rows it filled (or would fill), with the measured values.
     """
     path = tracks_index_path(ds)
     if not path.exists():
         return empty_tracks_frame()
-    with index_lock_unless_dry_run(path, dry_run=dry_run):
-        df = read_tracks_index(ds)
+
+    def build(base: pd.DataFrame) -> IndexBuild[pd.DataFrame]:
+        df = _tracks_frame_of_text(base)
         if df.empty:
-            return df.iloc[0:0]
+            return IndexBuild(None, df.iloc[0:0])
         filled: list[int] = []
         for position, row in df.iterrows():
             if read_frame_extent(row) is not None:
@@ -1974,9 +1988,9 @@ def backfill_frame_extents(ds: Dataset, *, dry_run: bool = False) -> pd.DataFram
             df.at[position, _FRAME_MAX] = str(extent[1])
             filled.append(cast("int", position))
         measured = df.loc[filled].reset_index(drop=True)
-        if filled and not dry_run:
-            atomic_write(path, lambda p: df.to_csv(p, index=False))
-        return measured
+        return IndexBuild(df if filled else None, measured)
+
+    return write_index_file(path, build, dry_run=dry_run)
 
 
 def backfill_pair_frames(ds: Dataset, *, dry_run: bool = False) -> pd.DataFrame:
@@ -1987,18 +2001,19 @@ def backfill_pair_frames(ds: Dataset, *, dry_run: bool = False) -> pd.DataFrame:
     :data:`NO_IDS` is not opened again, and a table that cannot be measured stays
     blank. Opens the ``frame`` and ``id`` columns of each such table.
 
-    Locked for the whole read-measure-write, as :func:`backfill_frame_extents`
-    is. A dry run writes nothing and takes no lock.
+    The measurement runs as the decision of the write, as in
+    :func:`backfill_frame_extents`. A dry run writes nothing and takes no lock.
 
     Returns the rows it filled (or would fill), with the measured values.
     """
     path = tracks_index_path(ds)
     if not path.exists():
         return empty_tracks_frame()
-    with index_lock_unless_dry_run(path, dry_run=dry_run):
-        df = read_tracks_index(ds)
+
+    def build(base: pd.DataFrame) -> IndexBuild[pd.DataFrame]:
+        df = _tracks_frame_of_text(base)
         if df.empty:
-            return df.iloc[0:0]
+            return IndexBuild(None, df.iloc[0:0])
         filled: list[int] = []
         for position, row in df.iterrows():
             if _recorded_cell(row.get(_PAIR_FRAMES)):
@@ -2010,9 +2025,9 @@ def backfill_pair_frames(ds: Dataset, *, dry_run: bool = False) -> pd.DataFrame:
             df.at[position, _IDS_PER_FRAME] = _ids_per_frame_cell(measures)
             filled.append(cast("int", position))
         measured = df.loc[filled].reset_index(drop=True)
-        if filled and not dry_run:
-            atomic_write(path, lambda p: df.to_csv(p, index=False))
-        return measured
+        return IndexBuild(df if filled else None, measured)
+
+    return write_index_file(path, build, dry_run=dry_run)
 
 
 def _pair_frames_cell(measures: FrameMeasures) -> str:
@@ -2074,12 +2089,12 @@ def _backfill_cell(
     rule for one row. A row that the rule leaves
     :data:`~mosaic.core.pipeline.tracks_axis.Unanswered` keeps its cell.
 
-    **The rule is asked outside the index lock.** It reads media, the files each
-    run left and their headers, which over a large index can take longer than a
-    producer publishing meanwhile waits for the lock. The lock is taken to write,
-    over the index as it is then, and a row that changed or was added since it
-    was judged keeps its cell: its producer wrote it after the rule was asked. A
-    dry run writes nothing and takes no lock.
+    **The rule is asked before the write.** It reads media, the files each run
+    left and their headers, which over a large index can take longer than a
+    producer publishing meanwhile waits for the lock. The answers are applied as
+    the decision of the write, over the rows it is handed, and a row that changed
+    or was added since it was judged keeps its cell: its producer wrote it after
+    the rule was asked. A dry run writes nothing and takes no lock.
     """
     path = tracks_index_path(ds)
     if not path.exists():
@@ -2093,8 +2108,9 @@ def _backfill_cell(
         _row_cells(judged, position): rule(judged.iloc[position])
         for position in range(len(judged))
     }
-    with index_lock_unless_dry_run(path, dry_run=dry_run):
-        df = read_tracks_index(ds)
+
+    def build(base: pd.DataFrame) -> IndexBuild[CellBackfill]:
+        df = _tracks_frame_of_text(base)
         before = df.copy()
         written: list[int] = []
         cleared: list[int] = []
@@ -2122,14 +2138,17 @@ def _backfill_cell(
                 continue
             written.append(position)
             df.at[position, column] = str(value.count)
-        if (written or cleared) and not dry_run:
-            atomic_write(path, lambda p: df.to_csv(p, index=False))
-        return CellBackfill(
-            written=df.loc[written].reset_index(drop=True),
-            cleared=before.loc[cleared].reset_index(drop=True),
-            not_established=df.loc[kept].reset_index(drop=True),
-            unregistered=df.loc[unread].reset_index(drop=True),
+        return IndexBuild(
+            df if written or cleared else None,
+            CellBackfill(
+                written=df.loc[written].reset_index(drop=True),
+                cleared=before.loc[cleared].reset_index(drop=True),
+                not_established=df.loc[kept].reset_index(drop=True),
+                unregistered=df.loc[unread].reset_index(drop=True),
+            ),
         )
+
+    return write_index_file(path, build, dry_run=dry_run)
 
 
 def _row_cells(frame: pd.DataFrame, position: int) -> tuple[str, ...]:

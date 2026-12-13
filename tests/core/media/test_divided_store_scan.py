@@ -20,7 +20,6 @@ from typer.testing import CliRunner
 
 import mosaic.core.dataset as dataset_module
 import mosaic.core.pipeline.inventory.scan as inventory_scan
-import mosaic.core.pipeline.media_index as media_index_module
 from mosaic.agent.mcp.local import LocalBackend
 from mosaic.agent.mcp.spec import DatasetChange, call_tool
 from mosaic.cli import app
@@ -30,6 +29,7 @@ from mosaic.core.manifest import MediaDivision, MediaScanSource, read_manifest
 from mosaic.core.media.facts_columns import row_division
 from mosaic.core.media.store_division import DivisionRefused, StoreWindow
 from mosaic.core.pipeline.artifact_kinds import ArtifactKind
+from mosaic.core.pipeline.index_commit import IndexBuild
 from mosaic.core.pipeline.media_index import MediaIndexScope
 from tests.helpers import (
     DIVISION_CREATED_UTC,
@@ -326,15 +326,8 @@ def test_a_division_scope_replaces_the_whole_store_in_one_index_write(
     dataset = make_media_dataset(tmp_path / "dataset")
     _ = dataset.index_media([store.parent])
     assert [row_division(row) for row in dataset.read_media_index()] == [None]
-    writes: list[Path] = []
-    write = media_index_module.write_media_index_rows
-
-    def counted(index_path: Path, frame: pd.DataFrame) -> None:
-        writes.append(index_path)
-        write(index_path, frame)
-
-    monkeypatch.setattr(media_index_module, "write_media_index_rows", counted)
-    monkeypatch.setattr("mosaic.core.dataset.write_media_index_rows", counted)
+    writes: list[None] = []
+    watch_media_index_writes(monkeypatch, lambda: writes.append(None))
 
     _ = dataset.write_media_index([division_scope(store)])
 
@@ -351,19 +344,41 @@ def test_a_division_scope_raises_the_manifest_to_4_before_it_writes_division_row
     store = make_store(tmp_path / "stores", ENDED)
     dataset = make_media_dataset(tmp_path / "dataset")
     seen: list[tuple[int, tuple[str, ...]]] = []
-    write = media_index_module.write_media_index_rows
 
-    def recorded(index_path: Path, frame: pd.DataFrame) -> None:
+    def recorded() -> None:
         manifest = read_manifest(dataset.manifest_path)
         seen.append((manifest.manifest_version, manifest.continuous_groups))
-        write(index_path, frame)
 
-    monkeypatch.setattr("mosaic.core.dataset.write_media_index_rows", recorded)
+    watch_media_index_writes(monkeypatch, recorded)
 
     _ = dataset.write_media_index([division_scope(store)])
 
     assert seen == [(4, ())]
     assert read_manifest(dataset.manifest_path).continuous_groups == (RECORDING,)
+
+
+def watch_media_index_writes(
+    monkeypatch: pytest.MonkeyPatch, observe: Callable[[], None]
+) -> None:
+    """Call *observe* just before the dataset writes the media index for real.
+
+    A dry run of the same write, which the dataset makes first to find its
+    refusals, is not a write.
+    """
+    write = dataset_module.write_index_file
+
+    def watched[V](
+        path: Path,
+        build: Callable[[pd.DataFrame], IndexBuild[V]],
+        *,
+        dataset_dir: Path | None = None,
+        dry_run: bool = False,
+    ) -> V:
+        if not dry_run and path.name == "index.csv" and path.parent.name == "media_raw":
+            observe()
+        return write(path, build, dataset_dir=dataset_dir, dry_run=dry_run)
+
+    monkeypatch.setattr(dataset_module, "write_index_file", watched)
 
 
 def refuse_every_entry_key(dataset: Dataset, written: object, existing: object) -> None:
@@ -847,27 +862,25 @@ def test_a_scan_refused_inside_the_lock_keeps_the_recording_declared(
 
 
 @pytest.mark.parametrize("path", ["source", "scope"])
-def test_the_recording_is_withdrawn_just_before_the_index_write(
+def test_the_recording_is_withdrawn_before_the_index_is_written(
     tmp_path: Path,
     make_media_dataset: Callable[[Path], Dataset],
     monkeypatch: pytest.MonkeyPatch,
     path: str,
 ) -> None:
-    """No refusal runs between the withdrawal and the index write it precedes."""
+    """The groups of the recording are withdrawn before the index is written."""
     store = make_store(tmp_path / "stores", ENDED)
     dataset = scanned_dataset(tmp_path, make_media_dataset, store.parent)
     _ = dataset.scan_media()
     undivided_source(dataset, store.parent)
     before = index_bytes(dataset)
     seen: list[tuple[tuple[str, ...], bytes]] = []
-    write_rows = dataset_module.write_media_index_rows
 
-    def observed(target: Path, frame: pd.DataFrame) -> None:
+    def observed() -> None:
         manifest = read_manifest(dataset.manifest_path)
         seen.append((manifest.continuous_groups, index_bytes(dataset)))
-        write_rows(target, frame)
 
-    monkeypatch.setattr(dataset_module, "write_media_index_rows", observed)
+    watch_media_index_writes(monkeypatch, observed)
     whole = MediaIndexScope(directory=store, group="", sequence="rec")
 
     if path == "source":
@@ -877,6 +890,132 @@ def test_the_recording_is_withdrawn_just_before_the_index_write(
 
     assert seen == [((), before)]
     assert whole_store_rows(dataset) == [("", "rec", "")]
+
+
+def land_a_write_during(
+    monkeypatch: pytest.MonkeyPatch, other: Callable[[], object], *, after: str
+) -> None:
+    """Run *other* once, as a second writer, while the media write is in flight.
+
+    *after* names the point: ``"dry run"`` lands it once the write has planned
+    itself over the rows as they were, and ``"manifest"`` once it has edited the
+    manifest from that plan, just before the rows go.
+    """
+    write = dataset_module.write_index_file
+    landed: list[None] = []
+
+    def land() -> None:
+        if not landed:
+            landed.append(None)
+            _ = other()
+
+    def wrapped[V](
+        path: Path,
+        build: Callable[[pd.DataFrame], IndexBuild[V]],
+        *,
+        dataset_dir: Path | None = None,
+        dry_run: bool = False,
+    ) -> V:
+        media = path.name == "index.csv" and path.parent.name == "media_raw"
+        if media and not dry_run and after == "manifest":
+            land()
+        value = write(path, build, dataset_dir=dataset_dir, dry_run=dry_run)
+        if media and dry_run and after == "dry run":
+            land()
+        return value
+
+    monkeypatch.setattr(dataset_module, "write_index_file", wrapped)
+
+
+def divided_groups(dataset: Dataset) -> tuple[str, ...]:
+    """The groups that hold a division row of the originals index, sorted."""
+    return tuple(
+        sorted(
+            {row["group"] for row in dataset.read_media_index() if row["division_rule"]}
+        )
+    )
+
+
+def declared_groups(dataset: Dataset) -> tuple[str, ...]:
+    """The continuous groups the manifest file declares."""
+    return read_manifest(dataset.manifest_path).continuous_groups
+
+
+@pytest.mark.parametrize("after", ["dry run", "manifest"])
+def test_a_recording_another_writer_divided_meanwhile_stays_declared(
+    tmp_path: Path,
+    make_media_dataset: Callable[[Path], Dataset],
+    monkeypatch: pytest.MonkeyPatch,
+    after: str,
+) -> None:
+    """The groups follow the rows the last write leaves, not the plan it started from."""
+    stores = tmp_path / "stores"
+    first = make_store(stores, ENDED, name="a")
+    second = make_store(stores, (5, 5, 2), name="b", created_utc="2021-02-19T20:22:53")
+    dataset = make_media_dataset(tmp_path / "dataset")
+    _ = dataset.write_media_index([division_scope(first, identity="camera")])
+    whole = MediaIndexScope(directory=first, group="", sequence="a")
+    land_a_write_during(
+        monkeypatch,
+        lambda: dataset.write_media_index([division_scope(second, identity="camera")]),
+        after=after,
+    )
+
+    _ = dataset.write_media_index([whole])
+
+    assert divided_groups(dataset) == (SERIAL,)
+    assert declared_groups(dataset) == (SERIAL,)
+
+
+@pytest.mark.parametrize("after", ["dry run", "manifest"])
+def test_a_recording_another_writer_divided_again_meanwhile_is_withdrawn_once_whole(
+    tmp_path: Path,
+    make_media_dataset: Callable[[Path], Dataset],
+    monkeypatch: pytest.MonkeyPatch,
+    after: str,
+) -> None:
+    store = make_store(tmp_path / "stores", ENDED)
+    dataset = make_media_dataset(tmp_path / "dataset")
+    _ = dataset.write_media_index([division_scope(store)])
+    whole = MediaIndexScope(directory=store, group="", sequence="rec")
+    land_a_write_during(
+        monkeypatch,
+        lambda: dataset.write_media_index([division_scope(store)]),
+        after=after,
+    )
+
+    _ = dataset.write_media_index([whole])
+
+    assert divided_groups(dataset) == ()
+    assert declared_groups(dataset) == ()
+
+
+@pytest.mark.parametrize("after", ["dry run", "manifest"])
+def test_a_write_refused_under_the_lock_leaves_the_groups_the_rows_say(
+    tmp_path: Path,
+    make_media_dataset: Callable[[Path], Dataset],
+    monkeypatch: pytest.MonkeyPatch,
+    after: str,
+) -> None:
+    """A collision with a row another writer added meanwhile refuses the write."""
+    stores = tmp_path / "stores"
+    store = make_store(stores, ENDED)
+    other = make_store(stores, (5, 2), name="other", serial="456")
+    dataset = make_media_dataset(tmp_path / "dataset")
+    _ = dataset.write_media_index([division_scope(store)])
+    before = divided_groups(dataset)
+    named = MediaIndexScope(directory=store, group="a", sequence="b")
+    colliding = MediaIndexScope(directory=other, group="", sequence="a__b")
+    land_a_write_during(
+        monkeypatch, lambda: dataset.write_media_index([colliding]), after=after
+    )
+
+    with pytest.raises(EntryKeyCollisionError):
+        _ = dataset.write_media_index([named])
+
+    assert before == (RECORDING,)
+    assert divided_groups(dataset) == (RECORDING,)
+    assert declared_groups(dataset) == (RECORDING,)
 
 
 def test_by_camera_a_store_indexed_whole_keeps_the_recording_of_its_divided_stores(

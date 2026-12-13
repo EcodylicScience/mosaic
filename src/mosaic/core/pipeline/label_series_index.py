@@ -19,7 +19,8 @@ import datetime
 import hashlib
 import json
 import os
-from collections.abc import Mapping, Sequence
+import shutil
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar, Final
@@ -31,13 +32,17 @@ from mosaic.core.entry import validate_entry_name
 from mosaic.core.json_value import JsonValue
 from mosaic.core.pipeline._utils import atomic_write
 from mosaic.core.pipeline.file_digest import MODEL_DIGEST_HEX, file_digest
+from mosaic.core.pipeline.index_commit import (
+    IndexBuild,
+    read_index_frame,
+    write_index_file,
+)
 from mosaic.core.pipeline.index_csv import (
     IndexCSV,
     IndexRowBase,
     index_records,
     project_to_schema,
 )
-from mosaic.core.pipeline.index_lock import index_lock
 from mosaic.core.pipeline.linked_rows import LINK_ID_COLUMN, merge_linked_rows
 from mosaic.core.pipeline.ops import IdentityDeferred
 from mosaic.core.strict_model import terse
@@ -61,6 +66,7 @@ __all__ = [
     "LabelSeriesTamperedError",
     "ResolvedRevision",
     "RevisionManifest",
+    "RevisionReservationStale",
     "SeriesRevision",
     "SeveralOrigins",
     "carried_series_digests",
@@ -77,7 +83,6 @@ __all__ = [
     "row_for_revision_file",
     "series_index_path",
     "series_root",
-    "write_label_series_rows",
     "write_series_revision",
 ]
 
@@ -125,6 +130,26 @@ class SeveralOrigins(KeyError):
         super().__init__(
             f"{series} key {key!r} is indexed from {len(self.origins)} "
             f"datasets ({', '.join(self.origins)}); name one with origin_uuid"
+        )
+
+
+class RevisionReservationStale(Exception):
+    """A reserved revision number is not above a revision that was indexed since.
+
+    Another save of the key committed a revision at or above the reserved number
+    after the reservation. The save that commits last is the key's latest
+    revision, so the reserved number cannot be indexed. The writer removes the
+    directory it reserved, reserves again above :attr:`highest` and writes again.
+
+    Attributes:
+        highest: The highest revision the index holds for the key.
+    """
+
+    def __init__(self, highest: int) -> None:
+        self.highest = highest
+        super().__init__(
+            f"a revision of the key was indexed since the number was reserved; "
+            f"the index holds up to revision {highest}"
         )
 
 
@@ -382,6 +407,96 @@ def _highest_on_disk(key_root: Path) -> int:
     return max((revision_of(child.name) for child in key_root.iterdir()), default=0)
 
 
+def _decisive_revision(
+    frame: pd.DataFrame,
+    *,
+    origin_uuid: str,
+    key: str,
+    linked: dict[str, str] | None,
+) -> dict[str, str] | None:
+    """The revision of *key* that a save in *frame* is compared with and numbered after.
+
+    The writer's own latest revision. While *frame* holds no row of *key* at all,
+    the latest revision of the datasets the writer links.
+    """
+    if not any(record.get("key", "") == key for record in index_records(frame)):
+        return linked
+    return latest_revision(frame, origin_uuid=origin_uuid, key=key)
+
+
+def _reserve_revision(key_root: Path, above: int) -> tuple[int, Path]:
+    """Create the directory of the next revision of a key, and name it.
+
+    The number is one past the highest of *above* and the directories on disk. The
+    directory is created exclusively: one that exists was reserved by another
+    save, and the next number is tried. Nothing is written into a directory that
+    this call did not create.
+    """
+    key_root.mkdir(parents=True, exist_ok=True)
+    candidate = max(above, _highest_on_disk(key_root)) + 1
+    while True:
+        revision_root = key_root / revision_dirname(candidate)
+        try:
+            revision_root.mkdir()
+        except FileExistsError:
+            candidate += 1
+            continue
+        return candidate, revision_root
+
+
+def _write_revision_files(
+    revision_root: Path,
+    *,
+    ds: Dataset,
+    spec: SeriesSpec,
+    key: str,
+    revision: int,
+    digest: str,
+    payload: bytes,
+    exports: Mapping[str, bytes],
+    n_records: int,
+    origin_ref: str,
+    origin: Mapping[str, JsonValue],
+) -> tuple[Path, str]:
+    """Write a revision's payload, exports and manifest into its reserved directory.
+
+    Returns:
+        The payload file, and the time the manifest records for the write.
+    """
+    target = revision_root / spec.payload_filename
+    _write_bytes(target, payload)
+    export_digests: dict[str, JsonValue] = {}
+    for name, content in sorted(exports.items()):
+        _write_bytes(revision_root / name, content)
+        export_digests[name] = payload_digest(content)
+    exported_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    document: dict[str, JsonValue] = {
+        "series": spec.name,
+        "key": key,
+        "revision": revision,
+        "digest": digest,
+        "format": spec.format,
+        "payload": spec.payload_filename,
+        "n_records": n_records,
+        "exported_at": exported_at,
+        "dataset_uuid": ds.uuid or "",
+        "dataset_name": ds.name,
+        "origin_ref": origin_ref,
+        # Relative to this file, so the revision still finds its images after
+        # the dataset moves, and a reader in another dataset can find them
+        # without being told where this one is.
+        "image_root": os.path.relpath(ds.base_dir, revision_root),
+        "origin": dict(origin),
+        "exports": export_digests,
+    }
+    manifest_text = json.dumps(document, indent=2, sort_keys=True) + "\n"
+    atomic_write(
+        revision_root / MANIFEST_FILENAME,
+        lambda tmp: tmp.write_text(manifest_text, encoding="utf-8"),
+    )
+    return target, exported_at
+
+
 def write_series_revision(
     ds: Dataset,
     *,
@@ -392,15 +507,24 @@ def write_series_revision(
     n_records: int,
     origin_ref: str = "",
     exports: Mapping[str, bytes] | None = None,
+    check: Callable[[], None] | None = None,
 ) -> SeriesRevision:
     """Save *payload* as the next revision of *key*, unless nothing changed.
 
     Safe to call every time an editor is closed. The digest of *payload* is
     compared with the latest revision's: a save that changed nothing writes
-    nothing and returns the revision already there. Otherwise the next number is
-    taken, the revision directory is created exclusively, and the index row is
-    appended -- all inside the series index lock, so two saves landing together
-    never share a number and neither loses its row.
+    nothing and returns the revision already there. Otherwise the revision
+    directory is reserved and filled, and the index row is appended under the
+    series index's lock. The save that commits last is the key's latest
+    revision.
+
+    The directory is reserved before the index is written: the number is one past
+    the highest of the index's rows and the directories on disk, and the
+    directory is created exclusively, so two saves never share one. A save whose
+    state matches the latest revision removes the directory it reserved. A save
+    that finds a revision of the key indexed at or above its reserved number,
+    because another save committed first, removes its directory and reserves a
+    higher number. A number whose row was never appended stays occupied.
 
     While *ds* indexes no revision of *key*, the latest revision is the one a
     reference without an origin resolves in the datasets *ds* links. A save that
@@ -425,6 +549,10 @@ def write_series_revision(
         exports: The bytes of each export the series declares, generated from
             *payload*. Written into the new revision and never compared: an
             unchanged payload is an unchanged state, whatever its exports hold.
+        check: Called with no argument at the start of the write's decision, under
+            the index's lock. It raises to refuse the save, which then writes no
+            row and leaves no directory. It writes nothing, because it runs again
+            whenever the decision does.
 
     Returns:
         The revision, and whether this call wrote it.
@@ -454,92 +582,98 @@ def write_series_revision(
     origin_uuid = ds.uuid or ""
     key_root = root / key
     linked = _linked_latest(ds, spec.name, key)
-
     index = label_series_index(series_index_path(ds, spec.name))
-    with index_lock(index.path):
-        committed = index.read_holding_lock()
-        latest = latest_revision(committed, origin_uuid=origin_uuid, key=key)
-        if not any(record.get("key", "") == key for record in index_records(committed)):
-            latest = linked
-        if latest is not None and latest.get("digest", "") == digest:
-            existing = ds.resolve_path(latest["abs_path"])
-            if existing.is_file():
-                return SeriesRevision(
-                    series=spec.name,
-                    key=key,
-                    revision=record_revision(latest),
-                    digest=digest,
-                    path=existing,
-                    written=False,
-                    origin_uuid=latest.get("origin_uuid", ""),
-                )
 
+    def attempt(floor: int) -> SeriesRevision:
+        """Reserve a revision above *floor*, fill it, and commit its row."""
+        latest = _decisive_revision(
+            read_index_frame(index.path),
+            origin_uuid=origin_uuid,
+            key=key,
+            linked=linked,
+        )
         indexed = record_revision(latest) if latest is not None else 0
-        revision = max(indexed, _highest_on_disk(key_root)) + 1
-        revision_root = key_root / revision_dirname(revision)
-        # Exclusive: an existing directory here means a number was handed out
-        # twice, and writing into it would replace a revision something may name.
-        revision_root.mkdir(parents=True, exist_ok=False)
+        revision, revision_root = _reserve_revision(key_root, max(indexed, floor))
+        kept = False
+        try:
+            target, exported_at = _write_revision_files(
+                revision_root,
+                ds=ds,
+                spec=spec,
+                key=key,
+                revision=revision,
+                digest=digest,
+                payload=payload,
+                exports=exported,
+                n_records=n_records,
+                origin_ref=origin_ref,
+                origin=origin,
+            )
+            stat = target.stat()
+            row = LabelSeriesIndexRow(
+                abs_path=Path(ds.relative_to_root(target)),
+                series=spec.name,
+                key=key,
+                revision=revision,
+                digest=digest,
+                size_bytes=int(stat.st_size),
+                mtime_iso=_mtime_iso(stat.st_mtime),
+                n_records=n_records,
+                exported_at=exported_at,
+                origin_uuid=origin_uuid,
+                origin_ref=origin_ref,
+            )
 
-        target = revision_root / spec.payload_filename
-        _write_bytes(target, payload)
-        export_digests: dict[str, JsonValue] = {}
-        for name, content in sorted(exported.items()):
-            _write_bytes(revision_root / name, content)
-            export_digests[name] = payload_digest(content)
-        exported_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
-        document: dict[str, JsonValue] = {
-            "series": spec.name,
-            "key": key,
-            "revision": revision,
-            "digest": digest,
-            "format": spec.format,
-            "payload": spec.payload_filename,
-            "n_records": n_records,
-            "exported_at": exported_at,
-            "dataset_uuid": origin_uuid,
-            "dataset_name": ds.name,
-            "origin_ref": origin_ref,
-            # Relative to this file, so the revision still finds its images after
-            # the dataset moves, and a reader in another dataset can find them
-            # without being told where this one is.
-            "image_root": os.path.relpath(ds.base_dir, revision_root),
-            "origin": dict(origin),
-            "exports": export_digests,
-        }
-        manifest_text = json.dumps(document, indent=2, sort_keys=True) + "\n"
-        atomic_write(
-            revision_root / MANIFEST_FILENAME,
-            lambda tmp: tmp.write_text(manifest_text, encoding="utf-8"),
-        )
-
-        stat = target.stat()
-        index.append_holding_lock(
-            [
-                LabelSeriesIndexRow(
-                    abs_path=Path(ds.relative_to_root(target)),
-                    series=spec.name,
-                    key=key,
-                    revision=revision,
-                    digest=digest,
-                    size_bytes=int(stat.st_size),
-                    mtime_iso=_mtime_iso(stat.st_mtime),
-                    n_records=n_records,
-                    exported_at=exported_at,
-                    origin_uuid=origin_uuid,
-                    origin_ref=origin_ref,
+            def build(base: pd.DataFrame) -> IndexBuild[SeriesRevision]:
+                if check is not None:
+                    check()
+                current = _decisive_revision(
+                    base, origin_uuid=origin_uuid, key=key, linked=linked
                 )
-            ]
-        )
-    return SeriesRevision(
-        series=spec.name,
-        key=key,
-        revision=revision,
-        digest=digest,
-        path=target,
-        written=True,
-        origin_uuid=origin_uuid,
-    )
+                if current is not None and current.get("digest", "") == digest:
+                    existing = ds.resolve_path(current["abs_path"])
+                    if existing.is_file():
+                        return IndexBuild(
+                            None,
+                            SeriesRevision(
+                                series=spec.name,
+                                key=key,
+                                revision=record_revision(current),
+                                digest=digest,
+                                path=existing,
+                                written=False,
+                                origin_uuid=current.get("origin_uuid", ""),
+                            ),
+                        )
+                highest = record_revision(current) if current is not None else 0
+                if revision <= highest:
+                    raise RevisionReservationStale(highest)
+                return IndexBuild(
+                    index.appended(base, pd.DataFrame([row])),
+                    SeriesRevision(
+                        series=spec.name,
+                        key=key,
+                        revision=revision,
+                        digest=digest,
+                        path=target,
+                        written=True,
+                        origin_uuid=origin_uuid,
+                    ),
+                )
+
+            saved = write_index_file(index.path, build)
+            kept = saved.written
+            return saved
+        finally:
+            if not kept:
+                shutil.rmtree(revision_root, ignore_errors=True)
+
+    floor = 0
+    while True:
+        try:
+            return attempt(floor)
+        except RevisionReservationStale as stale:
+            floor = stale.highest
 
 
 def _linked_latest(ds: Dataset, series: str, key: str) -> dict[str, str] | None:
@@ -691,16 +825,11 @@ def row_for_revision_file(
     )
 
 
-def write_label_series_rows(
-    index_path: Path, rows: Sequence[Mapping[str, object]]
-) -> None:
-    """Rewrite a series index to exactly *rows*, atomically.
+def label_series_frame(rows: Sequence[Mapping[str, object]]) -> pd.DataFrame:
+    """*rows* projected onto the series index schema and sorted.
 
-    The caller holds ``index_lock(index_path)``: a scan reads, decides what its
-    claim replaces, and writes, and a save landing between the read and the write
-    would otherwise lose its row. Projected onto the schema so column order is
-    fixed, and sorted so the file is order-stable whatever order the rows were
-    found in.
+    Projected so column order is fixed, and sorted so the file is order-stable
+    whatever order the rows were found in.
     """
     frame = project_to_schema(pd.DataFrame(list(rows)), LABEL_SERIES_INDEX_COLUMNS)
     if not frame.empty:
@@ -710,7 +839,7 @@ def write_label_series_rows(
             .drop(columns="_revision")
             .reset_index(drop=True)
         )
-    atomic_write(index_path, lambda tmp: frame.to_csv(tmp, index=False))
+    return frame
 
 
 def _as_int(value: object) -> int:

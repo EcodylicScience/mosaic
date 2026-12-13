@@ -6,9 +6,10 @@ own index or in the media index, or that takes a continuous group's name
 The two columns are read as text with the standard ``csv`` module, which keeps
 a zero-padded name as written and costs one pass over the file.
 
-:func:`append_refusing_key_collision` reads the target index under its lock,
-so two writers of one index cannot both pass. The media index is read without
-its lock, and a media write racing an index write can still pass both checks.
+:func:`append_refusing_key_collision` checks the target index as the decision of
+its write, which runs under the index's lock, so two writers of one index cannot
+both pass. The media index is read without its lock, and a media write racing an
+index write can still pass both checks.
 """
 
 from __future__ import annotations
@@ -18,10 +19,12 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import pandas as pd
+
 from mosaic.core.entry import Entry
 from mosaic.core.helpers import text_cell
+from mosaic.core.pipeline.index_commit import IndexBuild, write_index_file
 from mosaic.core.pipeline.index_csv import IndexCSV, SchemaRowBase, index_records
-from mosaic.core.pipeline.index_lock import index_lock
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
@@ -104,10 +107,10 @@ def append_refusing_key_collision[RowT: SchemaRowBase](
 ) -> None:
     """Append *rows* to *index*, refusing a new entry of *written* that collides.
 
-    The check runs once before the lock, because taking the lock creates an
+    The check runs once before the write, because taking the lock creates an
     absent index and a refused first write would leave it empty. It runs again
-    inside the lock that appends. A row that another writer appends first is
-    then part of the check.
+    as the decision of the write, over the rows the write is handed. A row that
+    another writer appends first is then part of the check.
 
     Raises:
         EntryKeyCollisionError: If a new entry shares its key with an entry of
@@ -117,7 +120,11 @@ def append_refusing_key_collision[RowT: SchemaRowBase](
     ds.refuse_entry_key_collision(
         entries, index_entries(index.path) | media_index_entries(ds)
     )
-    with index_lock(index.path):
-        existing = entries_of_rows(index_records(index.read_holding_lock()))
+    new_rows = pd.DataFrame(rows)
+
+    def build(base: pd.DataFrame) -> IndexBuild[None]:
+        existing = entries_of_rows(index_records(base))
         ds.refuse_entry_key_collision(entries, existing | media_index_entries(ds))
-        index.append_holding_lock(rows)
+        return IndexBuild(index.appended(base, new_rows), None)
+
+    write_index_file(index.path, build)

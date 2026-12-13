@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import dataclasses
+import io
 import typing
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
@@ -12,8 +13,8 @@ from ..entry import Entry
 from ..helpers import text_cell
 from ..scope import Scope
 from ..stored_paths import path_map_from_environment, remap_single_path
-from ._utils import atomic_write, now_iso
-from .index_lock import index_lock, index_lock_unless_dry_run
+from ._utils import now_iso
+from .index_commit import IndexBuild, write_index_file
 
 if TYPE_CHECKING:
     from ..dataset import Dataset
@@ -183,7 +184,7 @@ class IndexCSV(Generic[RowT]):
             before appending new rows.
         adopt: If set, called on the existing frame inside the write lock before rows
             are appended, to bring an older on-disk schema up to the current one.
-            See :meth:`_append_locked` for the contract it must satisfy.
+            See :meth:`appended` for the contract it must satisfy.
     """
 
     def __init__(
@@ -239,13 +240,13 @@ class IndexCSV(Generic[RowT]):
         rewrites the file afterwards or hands the frame to a caller that compares
         cells against Python strings, and both break under inference:
 
-        - **On disk.** ``_append_locked``, ``prune_missing`` and ``mark_finished``
+        - **On disk.** ``append``, ``prune_missing`` and ``mark_finished``
           each read the whole file and write it back. Inferred, a feature row's
           ``version`` ``"0.10"`` is rewritten as ``0.1`` and its ``params_hash``
           ``"0123456789"`` as ``123456789`` -- while the ``run_id`` that contains
           both keeps the original spelling. An index that contradicts its own
           identifiers is exactly what this milestone exists to prevent.
-        - **In dedup.** ``_append_locked`` compares ``df[key] == new_row[key]``.
+        - **In dedup.** :meth:`appended` compares ``df[key] == new_row[key]``.
           With a numeric ``group``/``sequence``/``camera`` that is ``int64 1 ==
           "1"`` -- always False -- so an identical re-run appends instead of
           replacing and the index grows without bound. Numeric sequence names are
@@ -282,22 +283,41 @@ class IndexCSV(Generic[RowT]):
         except FileNotFoundError:
             return False
 
+    def _typed(self, base: pd.DataFrame) -> pd.DataFrame:
+        """The frame :meth:`_read_frame` reads from the file that *base* was read from.
+
+        :func:`write_index_file` hands a ``build`` callback the rows as text. This
+        reads that text with this index's declared string columns pinned, as
+        :meth:`_read_frame` does, so a mutator decides over the same frame whether
+        it reads the file or is handed the rows. A frame with no columns is the
+        empty frame of the schema.
+        """
+        if base.columns.empty:
+            return self._empty_frame()
+        return pd.read_csv(
+            io.StringIO(base.to_csv(index=False)),
+            keep_default_na=False,
+            dtype=self._str_dtypes,
+        )
+
     def ensure(self) -> None:
         """Write the column header to an absent or zero-byte index.
 
-        An index with content is left untouched. The check and the write take
-        ``index_lock``, which serializes them with every other write to the
+        An index with content is left untouched. The check and the write run
+        under ``index_lock``, which serializes them with every other write to the
         index. The header therefore never replaces a row that another writer
         appended after the check. A zero-byte index is the file that
         ``index_lock`` creates when it locks an absent one.
         """
         if self._has_header():
             return
-        with index_lock(self.path):
-            if self._has_header():
-                return
-            df = self._empty_frame()
-            atomic_write(self.path, lambda p: df.to_csv(p, index=False))
+
+        def build(base: pd.DataFrame) -> IndexBuild[None]:
+            if not base.columns.empty:
+                return IndexBuild(None, None)
+            return IndexBuild(self._empty_frame(), None)
+
+        write_index_file(self.path, build)
 
     def read(
         self,
@@ -374,43 +394,28 @@ class IndexCSV(Generic[RowT]):
         returns the empty frame for a zero-byte file, and the write includes the
         header.
         """
-        with index_lock(self.path):
-            self._append_locked(rows)
+        new_rows = pd.DataFrame(rows)
+        write_index_file(
+            self.path, lambda base: IndexBuild(self.appended(base, new_rows), None)
+        )
 
-    def append_holding_lock(self, rows: list[RowT]) -> None:
-        """Append *rows* for a caller that already holds ``index_lock(self.path)``.
+    def appended(self, base: pd.DataFrame, new_rows: pd.DataFrame) -> pd.DataFrame:
+        """The rows that :meth:`append` writes for *new_rows* over *base*.
 
-        :meth:`append` is a read-merge-write under the lock, which is all most
-        writers need. A writer whose *decision* depends on what the index holds
-        -- "is this the next revision, or the one already there?" -- has to read,
-        decide, act and append inside one locked block, or a second writer's row
-        lands between its read and its append. Taking the lock twice is not an
-        option: it is not re-entrant.
-        """
-        self._append_locked(rows)
-
-    def read_holding_lock(self) -> pd.DataFrame:
-        """The whole index, for a caller that already holds the lock.
-
-        The read half of :meth:`append_holding_lock`. It is the same typed read
-        every other path uses, so an all-digit cell stays a string.
-        """
-        return self._read_frame()
-
-    def _append_locked(self, rows: list[RowT]) -> None:
-        """Body of :meth:`append`, with the index lock already held.
+        *base* is what :func:`~mosaic.core.pipeline.index_commit.write_index_file`
+        hands a ``build`` callback. A caller whose decision depends on the rows
+        builds the frame it writes from this, so the decision and the write are
+        made under one hold of the index's lock.
 
         An ``adopt`` callable, when configured, runs here: on the frame just
-        read, before the dedup backfill, and inside the same lock. That placement
-        is forced rather than tidy.
+        read, before the dedup backfill. That placement is forced rather than
+        tidy.
 
-        - **In memory, not a second write.** No longer a lock constraint --
-          ``index_lock`` holds a sidecar the atomic rename never touches, so a
-          locked block may write twice. It is an atomicity one: an adoption that
-          rewrote the file would publish the schema change as its own commit, so
-          a reader landing between the two sees a widened file carrying none of
-          this append's rows, and a crash between them leaves that state
-          permanently. One write publishes the adoption and the append together.
+        - **In memory, not a second write.** An adoption that rewrote the file
+          would publish the schema change as its own commit, so a reader landing
+          between the two sees a widened file carrying none of this append's
+          rows, and a crash between them leaves that state permanently. One
+          write publishes the adoption and the append together.
         - **Inside the lock**, because it decides what the merged frame contains;
           run before acquiring it, another writer's rows could land in between and
           be adopted away.
@@ -423,38 +428,32 @@ class IndexCSV(Generic[RowT]):
         column a caller cared about still leaves ``list_runs`` and
         ``latest_run_id`` raising ``KeyError`` on ``finished_at``.
         """
-        df = self._read_frame()
+        df = self._typed(base)
         if self.adopt is not None:
             df = self.adopt(df)
-        df_new = pd.DataFrame(rows)
 
         if self.dedup_keys:
-            # A dedup key added after some rows were written is absent from the
-            # existing CSV; treat those older rows as carrying its empty default
-            # so the comparison neither KeyErrors nor spuriously matches.
+            # A dedup key added after some rows were written is absent from
+            # the existing CSV; treat those older rows as carrying its empty
+            # default so the comparison neither KeyErrors nor spuriously
+            # matches.
             for key in self.dedup_keys:
                 if key not in df.columns:
                     df[key] = ""
-            for _, new_row in df_new.iterrows():
+            for _, new_row in new_rows.iterrows():
                 mask = pd.Series(True, index=df.index)
                 for key in self.dedup_keys:
                     mask &= df[key] == new_row[key]
                 df = df[~mask]
 
-        merged: pd.DataFrame = pd.concat([df, df_new], ignore_index=True)
-
-        def _write(p: Path) -> None:
-            merged.to_csv(p, index=False)
-
-        atomic_write(self.path, _write)
+        return pd.concat([df, new_rows], ignore_index=True)
 
     def replace(self, rows: list[RowT]) -> None:
         """Rewrite the index to exactly *rows*: one locked block, one atomic write.
 
-        The operation three of the toolkit's writers already perform by hand --
-        ``write_media_index_rows``, ``write_tracks_raw_index_rows`` and the
-        labels-index appender each rebuild a whole file -- expressed once, with
-        the lock the hand-rolled versions did not take.
+        The operation that the toolkit's whole-file writers perform by hand,
+        such as ``write_media_index_rows`` and the labels-index appender,
+        expressed once, with the lock the hand-rolled versions did not take.
 
         Wanted rather than expressible as :meth:`append` because a projection is
         not an accumulation: a per-sequence composition index says "these are the
@@ -482,10 +481,9 @@ class IndexCSV(Generic[RowT]):
         comparison, and the next write heals it. Anything needing a merge under
         contention wants ``append``.
         """
-        with index_lock(self.path):
-            frame = pd.DataFrame(rows) if rows else self._empty_frame()
-            projected = frame[list(self.schema)]
-            atomic_write(self.path, lambda p: projected.to_csv(p, index=False))
+        frame = pd.DataFrame(rows) if rows else self._empty_frame()
+        projected = frame[list(self.schema)]
+        write_index_file(self.path, lambda _base: IndexBuild(projected, None))
 
     def prune_missing(
         self,
@@ -513,20 +511,21 @@ class IndexCSV(Generic[RowT]):
         self._assert_path_index()
         if not self.path.exists():
             return pd.DataFrame()
-        # Locked for the whole read-decide-write, not just the write: this is a
-        # DELETE racing concurrent appends, so an append landing between the
-        # read and the rewrite would be erased by a keep-set computed before it
-        # existed. A dry run writes nothing and takes no lock.
-        with index_lock_unless_dry_run(self.path, dry_run=dry_run):
-            df = self._read_frame()
+
+        # The decision runs as the write's ``build``, under the lock, not just the
+        # write: this is a DELETE racing concurrent appends, so an append landing
+        # between the read and the rewrite would be erased by a keep-set computed
+        # before it existed. A dry run writes nothing and takes no lock.
+        def build(base: pd.DataFrame) -> IndexBuild[pd.DataFrame]:
+            df = self._typed(base)
             if df.empty or "abs_path" not in df.columns:
-                return df.iloc[0:0]
+                return IndexBuild(None, df.iloc[0:0])
             keep_mask = [resolver(str(p)).exists() for p in df["abs_path"]]
             keep = df[keep_mask].reset_index(drop=True)
             dropped = df[[not m for m in keep_mask]].reset_index(drop=True)
-            if len(dropped) > 0 and not dry_run:
-                atomic_write(self.path, lambda p: keep.to_csv(p, index=False))
-            return dropped
+            return IndexBuild(keep if len(dropped) > 0 else None, dropped)
+
+        return write_index_file(self.path, build, dry_run=dry_run)
 
     def drop_runs(
         self,
@@ -628,16 +627,17 @@ class IndexCSV(Generic[RowT]):
         """
         if not self.path.exists():
             return self._empty_frame()
-        with index_lock_unless_dry_run(self.path, dry_run=dry_run):
-            df = self._read_frame()
+
+        def build(base: pd.DataFrame) -> IndexBuild[pd.DataFrame]:
+            df = self._typed(base)
             if df.empty:
-                return df.iloc[0:0]
+                return IndexBuild(None, df.iloc[0:0])
             drop_mask = mask_of(df)
             keep = df[~drop_mask].reset_index(drop=True)
             dropped = df[drop_mask].reset_index(drop=True)
-            if len(dropped) > 0 and not dry_run:
-                atomic_write(self.path, lambda p: keep.to_csv(p, index=False))
-            return dropped
+            return IndexBuild(keep if len(dropped) > 0 else None, dropped)
+
+        return write_index_file(self.path, build, dry_run=dry_run)
 
     def ordered_entries(
         self,
@@ -675,12 +675,17 @@ class IndexCSV(Generic[RowT]):
         # for a run that recorded no rows.
         if not self.path.exists():
             return
-        with index_lock(self.path):
-            df = self._read_frame()
+        finished_at = now_iso()
+
+        def build(base: pd.DataFrame) -> IndexBuild[None]:
+            df = self._typed(base)
             sel = (df["run_id"] == run_id) & (df["finished_at"] == "")
-            if sel.any():
-                df.loc[sel, "finished_at"] = now_iso()
-                atomic_write(self.path, lambda p: df.to_csv(p, index=False))
+            if not sel.any():
+                return IndexBuild(None, None)
+            df.loc[sel, "finished_at"] = finished_at
+            return IndexBuild(df, None)
+
+        write_index_file(self.path, build)
 
     def remap_run_id(
         self,
@@ -715,14 +720,15 @@ class IndexCSV(Generic[RowT]):
         self._assert_run_index()
         if not self.path.exists():
             return 0
-        with index_lock_unless_dry_run(self.path, dry_run=dry_run):
-            df = self._read_frame()
+
+        def build(base: pd.DataFrame) -> IndexBuild[int]:
+            df = self._typed(base)
             if df.empty:
-                return 0
+                return IndexBuild(None, 0)
             mask = df["run_id"] == old_run_id
             matched = int(mask.sum())
-            if matched == 0 or dry_run:
-                return matched
+            if matched == 0:
+                return IndexBuild(None, 0)
             df.loc[mask, "run_id"] = new_run_id
             if path_rewrite is not None:
                 for column in path_columns:
@@ -731,8 +737,9 @@ class IndexCSV(Generic[RowT]):
                             path_rewrite(text_cell(cell))
                             for cell in df.loc[mask, column]
                         ]
-            atomic_write(self.path, lambda p: df.to_csv(p, index=False))
-            return matched
+            return IndexBuild(df, matched)
+
+        return write_index_file(self.path, build, dry_run=dry_run)
 
     def update_cells(self, run_id: str, values: Mapping[str, str]) -> int:
         """Set the named cells of every row of *run_id*, preserving all else.
@@ -824,10 +831,11 @@ class IndexCSV(Generic[RowT]):
         self._assert_run_index()
         if not self.path.exists():
             return 0
-        with index_lock(self.path):
-            df = self._read_frame()
+
+        def build(base: pd.DataFrame) -> IndexBuild[int]:
+            df = self._typed(base)
             if df.empty:
-                return 0
+                return IndexBuild(None, 0)
             if self.adopt is not None:
                 df = self.adopt(df)
             unknown = sorted(columns - {str(column) for column in df.columns})
@@ -836,9 +844,10 @@ class IndexCSV(Generic[RowT]):
                 raise ValueError(msg)
             matched = write(df, df["run_id"] == run_id)
             if matched == 0:
-                return 0
-            atomic_write(self.path, lambda p: df.to_csv(p, index=False))
-            return matched
+                return IndexBuild(None, 0)
+            return IndexBuild(df, matched)
+
+        return write_index_file(self.path, build)
 
 
 def index_records(frame: pd.DataFrame) -> list[dict[str, str]]:

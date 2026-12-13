@@ -49,7 +49,7 @@ shared ``assign_video_order`` ranker per ``(group, sequence, camera)`` (as
 carry none, so tracks-``camera`` must be *assigned* through the scope, never
 probed.
 These land as new ``TRACKS_RAW_INDEX_COLUMNS`` entries plus new keyword scope
-fields; ``write_tracks_raw_index_rows`` already drops any column outside the
+fields; ``tracks_raw_index_frame`` already drops any column outside the
 schema, so nothing here needs a redesign when they arrive.
 """
 
@@ -74,7 +74,6 @@ from mosaic.core.pipeline.composition import SourceMember
 from mosaic.core.entry import validate_entry_name, validate_group_name
 from mosaic.core.helpers import make_entry_key
 from mosaic.core.narrowing import is_object_list, is_str_mapping
-from mosaic.core.pipeline._utils import atomic_write
 from mosaic.core.pipeline.label_series import is_under_label_series
 from mosaic.core.pipeline.definitions.store import is_under_definitions_root
 from mosaic.core.pipeline.tracking_roots import TRACKING_ROOT, is_under_tracking_root
@@ -917,15 +916,12 @@ def entries_named_twice(
     ]
 
 
-def write_tracks_raw_index_rows(index_path: Path, df: pd.DataFrame) -> None:
-    """Atomically write *df* projected onto ``TRACKS_RAW_INDEX_COLUMNS``.
+def tracks_raw_index_frame(df: pd.DataFrame) -> pd.DataFrame:
+    """*df* projected onto ``TRACKS_RAW_INDEX_COLUMNS``.
 
-    The projection fixes column order and drops any column outside the schema;
-    the atomic write guarantees a concurrent reader never sees a partial file.
+    The projection fixes column order and drops any column outside the schema.
     """
-    atomic_write(
-        index_path, lambda p: df[TRACKS_RAW_INDEX_COLUMNS].to_csv(p, index=False)
-    )
+    return df[TRACKS_RAW_INDEX_COLUMNS]
 
 
 def build_tracks_raw_row(

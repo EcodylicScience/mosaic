@@ -51,6 +51,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Literal
 
+import pandas as pd
 from mosaic_media.transcode import Target
 
 from mosaic.core.media.facts_columns import (
@@ -59,11 +60,12 @@ from mosaic.core.media.facts_columns import (
     media_row_uuid,
     read_link_cell,
 )
-from mosaic.core.pipeline.index_lock import index_lock
+from mosaic.core.pipeline.index_commit import IndexBuild, write_index_file
+from mosaic.core.pipeline.index_csv import index_records
 from mosaic.core.pipeline.media_index import (
     frame_from_rows,
+    media_index_frame,
     read_media_index,
-    write_media_index_rows,
 )
 from mosaic.core.stored_paths import resolve_stored_path
 
@@ -581,6 +583,42 @@ def _project(rows: Sequence[Mapping[str, str]]) -> list[dict[str, object]]:
     ]
 
 
+def _row_identity(row: Mapping[str, str]) -> tuple[str, ...]:
+    """The cells of *row* in schema order, which say which row was judged."""
+    return tuple(row.get(column, "") for column in MEDIA_INDEX_COLUMNS)
+
+
+def _relinked_rows(
+    base: pd.DataFrame, entries: Sequence[PruneEntry], media_root: Path
+) -> IndexBuild[None]:
+    """The originals index with the cells `relink` fills and empties applied to *base*.
+
+    The decision is applied to the rows the write is handed, so a row that
+    another writer added or changed since the read is part of the rows it
+    starts from. ``None`` for the frame when no cell changes.
+    """
+    before = index_records(base)
+    rows = [dict(record) for record in before]
+    _ = _relink_originals(rows, entries, media_root)
+    if rows == before:
+        return IndexBuild(None, None)
+    return IndexBuild(media_index_frame(frame_from_rows(_project(rows))), None)
+
+
+def _rows_without(base: pd.DataFrame, judged: set[tuple[str, ...]]) -> IndexBuild[None]:
+    """The derivative index without the rows of *base* that were judged for dropping.
+
+    A row is the judged one when every cell equals the cell it had when the pass
+    read it, so a row that another writer added or changed since is kept for the
+    next pass to judge. ``None`` for the frame when none is left to drop.
+    """
+    records = index_records(base)
+    kept = [record for record in records if _row_identity(record) not in judged]
+    if len(kept) == len(records):
+        return IndexBuild(None, None)
+    return IndexBuild(media_index_frame(frame_from_rows(_project(kept))), None)
+
+
 def prune_media(
     originals_index_path: Path,
     *,
@@ -610,13 +648,13 @@ def prune_media(
     byte-identical.
 
     **Write order, and it is the safe one of the two.** Two sequential locked
-    blocks -- originals first, derivatives second -- never nested, for
-    lock-ordering hygiene rather than safety: ``index_lock``'s sidecar survives
-    the atomic rename, so a block that wrote twice would keep its grip. The
-    unlinks come after both. A crash between the row drop and the unlink leaves
-    files on disk that no row and no link describes, which the next run decides
-    identically and removes: the file predicate never consults the row. The
-    reverse order would leave rows addressing files that are already gone.
+    writes -- originals first, derivatives second -- never nested, each holding
+    its own index's lock and applying the pass's decision to the rows it is
+    handed. The backups come before each write and the unlinks after both. A
+    crash between the row drop and the unlink leaves files on disk that no row
+    and no link describes, which the next run decides identically and removes:
+    the file predicate never consults the row. The reverse order would leave
+    rows addressing files that are already gone.
 
     The originals index is written only when a cell actually changes, so the
     ordinary case -- a retuned recipe, whose links all still name live files --
@@ -678,25 +716,22 @@ def prune_media(
     if apply and changed:
         if (relinked or cleared) and originals_index_path.exists():
             backups.append(_backup_index(originals_index_path))
-            with index_lock(originals_index_path):
-                write_media_index_rows(
-                    originals_index_path, frame_from_rows(_project(originals))
-                )
+            write_index_file(
+                originals_index_path,
+                lambda base: _relinked_rows(base, entries, media_root),
+            )
             # Deliberately no sequences.csv re-projection. A media composition is
             # the ordered uids of a sequence's members; a forward-link cell is
             # not one of its terms, so clearing one cannot move the digest. The
             # repair path if that is ever wrong is rebuild_sequence_index.
         if drop_positions and derivative_index_path.exists():
             backups.append(_backup_index(derivative_index_path))
-            with index_lock(derivative_index_path):
-                kept = [
-                    row
-                    for position, row in enumerate(derivative_rows)
-                    if position not in drop_positions
-                ]
-                write_media_index_rows(
-                    derivative_index_path, frame_from_rows(_project(kept))
-                )
+            judged = {
+                _row_identity(derivative_rows[position]) for position in drop_positions
+            }
+            write_index_file(
+                derivative_index_path, lambda base: _rows_without(base, judged)
+            )
         for entry in delete_files:
             entry.path.unlink(missing_ok=True)
 

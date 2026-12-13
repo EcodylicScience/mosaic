@@ -28,14 +28,17 @@ import numpy as np
 import pandas as pd
 import pytest
 
+import mosaic.core.pipeline.tracks_index as tracks_index
 import mosaic.tracking.litpose.dataset_runs as litpose_runs
 import mosaic.tracking.sleap.dataset_runs as sleap_runs
 import mosaic.tracking.trex.dataset_runs as trex_runs
 import mosaic.tracking.ultralytics_track.dataset_runs as ultralytics_runs
 from mosaic.core.dataset import Dataset
+from mosaic.core.pipeline.index_commit import IndexBuild, write_index_file
 from mosaic.core.pipeline.index_lock import index_lock
 from mosaic.core.pipeline.ops import run_op
 from mosaic.core.pipeline.tracks_index import (
+    backfill_frame_extents,
     backfill_frames_read,
     backfill_known_tail_loss,
     backfill_media_frames,
@@ -787,3 +790,41 @@ def test_a_dry_run_of_pair_frames_writes_nothing_and_leaves_no_sidecar(
     assert read_pair_frames(would.iloc[0]) == 8
     assert index.read_bytes() == before
     assert not sidecar.exists()
+
+
+def _another_row_lands_before_the_write(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Add a row to the tracks index just before the next write begins."""
+    real = write_index_file
+    landed: list[str] = []
+
+    def write(
+        path: Path,
+        build: Callable[[pd.DataFrame], IndexBuild[pd.DataFrame]],
+        *,
+        dry_run: bool = False,
+    ) -> pd.DataFrame:
+        if not landed:
+            landed.append("late")
+            add_track_sequences(ds, ("g", "late"), n_rows=4, n_ids=2)
+        return real(path, build, dry_run=dry_run)
+
+    monkeypatch.setattr(tracks_index, "write_index_file", write)
+
+
+@pytest.mark.parametrize("backfill", [backfill_frame_extents, backfill_pair_frames])
+def test_a_backfill_measures_the_rows_the_write_is_handed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    backfill: Callable[[Dataset], pd.DataFrame],
+) -> None:
+    """A row added after the pass began is neither erased nor left unmeasured."""
+    ds = make_dataset(tmp_path)
+    add_track_sequences(ds, ("g", "s1"), n_rows=4, n_ids=2)
+    _another_row_lands_before_the_write(ds, monkeypatch)
+
+    filled = backfill(ds)
+
+    assert sorted(filled["sequence"]) == ["late", "s1"]
+    assert sorted(read_tracks_index(ds)["sequence"]) == ["late", "s1"]

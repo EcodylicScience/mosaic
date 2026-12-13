@@ -10,8 +10,7 @@ import multiprocessing
 import os
 import re
 import sys
-from collections.abc import Collection, Generator, Iterator, Sequence
-from contextlib import contextmanager
+from collections.abc import Collection, Iterator, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 import dataclasses
@@ -196,7 +195,6 @@ from .scope import Scope
 from .typed_attribute import TypedAttributeType, TypedAttributeValue
 from .pipeline._utils import (
     ResolvedScope,
-    atomic_write,
     now_iso as _now_iso,
 )
 from .pipeline.id_tags import read_id_tags
@@ -243,11 +241,11 @@ from .pipeline.media_index import (
     media_members_from_rows,
     densify_video_order,
     frame_from_rows,
+    media_index_frame,
     mtime_iso,
     read_media_index as _read_media_index,
     refuse_merged_store_recordings,
     unnamed_cameras_error,
-    write_media_index_rows,
 )
 from .pipeline.tracks_identity import (
     convert_variant_payload,
@@ -274,6 +272,7 @@ from .pipeline.composition import (
     media_composition,
     tracks_raw_composition,
 )
+from .pipeline.index_commit import IndexBuild, read_index_frame, write_index_file
 from .pipeline.index_csv import index_records
 from .pipeline.dataset_lock import shared_dataset_lock
 from .pipeline.index_lock import index_lock
@@ -281,10 +280,10 @@ from .pipeline.label_series import revision_of, series_spec
 from .pipeline.label_series_index import (
     carried_series_digests,
     ensure_series_root,
+    label_series_frame,
     read_label_series,
     row_for_revision_file,
     series_index_path,
-    write_label_series_rows,
 )
 from .pipeline.sequence_index import (
     SEQUENCE_LABEL_COLUMNS,
@@ -390,8 +389,8 @@ from .pipeline.tracks_raw_index import (
     source_file_filter,
     source_label,
     source_members_from_rows,
+    tracks_raw_index_frame,
     walked_files,
-    write_tracks_raw_index_rows,
 )
 from mosaic.core.pipeline._utils import atomic_savez
 from mosaic.user_paths import user_path
@@ -1027,6 +1026,26 @@ def _under_shared_dataset_lock[**P, R](
     return decorate
 
 
+def _rewrite_index_cells(
+    idx_path: Path,
+    build: Callable[[pd.DataFrame], IndexBuild[int]],
+    *,
+    dry_run: bool,
+) -> int:
+    """Run *build* over the index at *idx_path* and write what it changes.
+
+    *build* returns the number of cells it changed as its value. A pass that
+    changes nothing, and a dry run, take no lock, so they leave no sidecar beside
+    an index they do not write. An absent index changes nothing.
+    """
+    if not idx_path.exists():
+        return 0
+    changed = write_index_file(idx_path, build, dry_run=True)
+    if changed == 0 or dry_run:
+        return changed
+    return write_index_file(idx_path, build)
+
+
 def _dataset_base_dir(ds) -> Path:
     """
     Resolve the directory that holds dataset-level config (sibling to dataset manifest).
@@ -1056,14 +1075,39 @@ def _link_directory(base: Path, link_path: str) -> Path:
     return target if target.is_dir() else target.parent
 
 
-def _refuse_adopting_into(index_path: Path) -> None:
-    """Refuse to adopt raw rows into *index_path* when it already has a row."""
-    if _read_media_index(index_path):
+def _refuse_adopting_into(index_path: Path, base: pd.DataFrame | None = None) -> None:
+    """Refuse to adopt raw rows into *index_path* when it already has a row.
+
+    *base* is the rows a write of the index is handed. Without it the file is
+    read.
+    """
+    has_rows = bool(_read_media_index(index_path)) if base is None else len(base) > 0
+    if has_rows:
         msg = (
             f"{index_path} already has rows; raw rows are adopted only into a "
             "dataset that has none"
         )
         raise ValueError(msg)
+
+
+@dataclass(frozen=True, slots=True)
+class _KeptRows:
+    """The rows an index keeps after a drop, and how many rows it dropped."""
+
+    rows: list[dict[str, object]]
+    dropped: int
+
+
+def _adoption(
+    index_path: Path, frame: pd.DataFrame
+) -> Callable[[pd.DataFrame], IndexBuild[None]]:
+    """A ``build`` that writes *frame* into *index_path*'s index if it has no row."""
+
+    def build(base: pd.DataFrame) -> IndexBuild[None]:
+        _refuse_adopting_into(index_path, base)
+        return IndexBuild(frame, None)
+
+    return build
 
 
 def _unresolved_root_message(
@@ -1996,6 +2040,21 @@ class _ScannedMedia:
     divided: _DividedRows
 
 
+@dataclass(frozen=True, slots=True)
+class _MediaMerge:
+    """The media rows a scan or an assignment writes, as rows and as a frame.
+
+    Attributes:
+        rows: The merged rows, in file order.
+        frame: The rows as a frame.
+        undivided: Each recording whose stores the write indexes whole, with why.
+    """
+
+    rows: list[dict[str, object]]
+    frame: pd.DataFrame
+    undivided: list[tuple[str, str]]
+
+
 @dataclass(frozen=True)
 class _DividedRows:
     """The rows of the recordings a write divides.
@@ -2694,6 +2753,15 @@ def _withdraw_continuous_groups(
     )
 
 
+def _division_groups(rows: Iterable[Mapping[str, object]]) -> set[str]:
+    """Return the groups that hold a division row among *rows*."""
+    return {
+        read_link_cell(row, "group")
+        for row in rows
+        if media_row_key(row).window is not None
+    }
+
+
 def _report_redivisions(redivided: Iterable[tuple[str, str]]) -> None:
     """Report on stderr each recording divided again, with why."""
     for recording, why in redivided:
@@ -3073,8 +3141,8 @@ class Dataset:
 
         A divided recording is named by its continuous group with an empty
         *sequence*, and an undivided one by its entry. The layout applies to
-        *camera*, or to every camera when it is ``""``. The write takes the
-        arenas index's lock. It is :meth:`set_arena_layouts` with one key.
+        *camera*, or to every camera when it is ``""``. It is
+        :meth:`set_arena_layouts` with one key.
 
         Args:
             layout: The arenas.
@@ -3104,7 +3172,8 @@ class Dataset:
 
         Each key is as in :meth:`set_arena_layout`. Every key is checked before
         a file or an index row is written, so a refused batch writes nothing.
-        The write takes the arenas index's lock once.
+        The arenas index is written under one hold of its lock, and each layout
+        file under the lock of that file.
 
         Args:
             layout: The arenas, one copy of which is written for each key.
@@ -3397,11 +3466,7 @@ class Dataset:
 
     def _divided_groups(self) -> set[str]:
         """The groups of the originals index's division rows."""
-        return {
-            read_link_cell(row, "group")
-            for row in self.read_media_index()
-            if media_row_key(row).window is not None
-        }
+        return _division_groups(self.read_media_index())
 
     def _declare_continuous_groups(
         self, groups: tuple[str, ...], *, save: bool = True
@@ -3426,8 +3491,8 @@ class Dataset:
     def set_splits(self, role: SplitRole, groups: Iterable[str]) -> None:
         """Give each of *groups* the role *role*, replacing any role it had.
 
-        The manifest is re-read and written under the index lock, so two
-        operators changing roles at once both land.
+        The manifest is re-read and written under its lock, so two operators
+        changing roles at once both land.
 
         Raises:
             ValueError: If *role* is not ``train``, ``test`` or ``sealed``, or a
@@ -3553,16 +3618,19 @@ class Dataset:
         Whatever this dataset held is replaced by the result, so the in-memory
         copy and the file agree afterwards.
         """
-        with self._index_write_lock(self.manifest_path):
-            current = (
-                read_manifest(self.manifest_path)
-                if self.manifest_path.exists()
-                else self.manifest
-            )
-            change(current)
-            self.manifest = current
-            self._ensure_roots()
-            write_manifest(self.manifest_path, current)
+        with shared_dataset_lock(
+            self.base_dir, purpose=f"write of {self.manifest_path.name}"
+        ):
+            with index_lock(self.manifest_path):
+                current = (
+                    read_manifest(self.manifest_path)
+                    if self.manifest_path.exists()
+                    else self.manifest
+                )
+                change(current)
+                self.manifest = current
+                self._ensure_roots()
+                write_manifest(self.manifest_path, current)
 
     # ---- Linked datasets ----
 
@@ -3938,13 +4006,14 @@ class Dataset:
 
         Establishes a new dataset's raw state from a dataset it links. The rows
         of *source*'s ``media_raw``, ``tracks_raw`` and ``labels_raw`` indexes
-        are written into this dataset's, each index atomically under its lock and
-        followed by that root's ``sequences.csv`` with *source*'s recorded
-        compositions. The derivative rows of *source*'s ``media/index.csv`` that
-        an adopted ``analysis_derivative_path`` or ``playback_derivative_path``
-        cell names follow, so an analysis read finds the derivative's facts
-        here, and then the dataset-level ``sequences.csv`` with *source*'s
-        labels. Label series stay a linked kind and are not written.
+        are written into this dataset's, each index atomically under the dataset
+        lock held shared and the index's own lock, and followed by that root's
+        ``sequences.csv`` with *source*'s recorded compositions. The
+        derivative rows of *source*'s ``media/index.csv`` that an adopted
+        ``analysis_derivative_path`` or ``playback_derivative_path`` cell names
+        follow, so an analysis read finds the derivative's facts here, and then
+        the dataset-level ``sequences.csv`` with *source*'s labels. Label
+        series stay a linked kind and are not written.
 
         Each cell names *source*'s file in the form of this dataset's link to
         it. Under a relative link, a file inside the directory that the link's
@@ -4066,27 +4135,34 @@ class Dataset:
         for rows in raw_rows.values():
             refuse_malformed_companions(rows)
         if media_rows:
-            with self._index_write_lock(indexes["media_raw"]):
-                _refuse_adopting_into(indexes["media_raw"])
-                write_media_index_rows(
-                    indexes["media_raw"], frame_from_rows(media_rows)
-                )
+            write_index_file(
+                indexes["media_raw"],
+                _adoption(
+                    indexes["media_raw"], media_index_frame(frame_from_rows(media_rows))
+                ),
+                dataset_dir=self.base_dir,
+            )
             self._adopt_compositions(source, "media_raw", media_rows)
         for root, rows in raw_rows.items():
             if not rows:
                 continue
-            with self._index_write_lock(indexes[root]):
-                _refuse_adopting_into(indexes[root])
-                write_tracks_raw_index_rows(
-                    indexes[root], _tracks_frame_from_rows(rows)
-                )
+            write_index_file(
+                indexes[root],
+                _adoption(
+                    indexes[root], tracks_raw_index_frame(_tracks_frame_from_rows(rows))
+                ),
+                dataset_dir=self.base_dir,
+            )
             self._adopt_compositions(source, root, rows)
         if derivative_rows:
-            with self._index_write_lock(indexes["media"]):
-                _refuse_adopting_into(indexes["media"])
-                write_media_index_rows(
-                    indexes["media"], frame_from_rows(derivative_rows)
-                )
+            write_index_file(
+                indexes["media"],
+                _adoption(
+                    indexes["media"],
+                    media_index_frame(frame_from_rows(derivative_rows)),
+                ),
+                dataset_dir=self.base_dir,
+            )
         self._adopt_sequence_labels(source, adopted)
         return {
             "media_raw": len(media_rows),
@@ -4484,49 +4560,73 @@ class Dataset:
             index_path = series_index_path(self, series)
             if not index_path.exists():
                 return 0
-            with self._index_write_lock(index_path):
-                revisions = index_records(read_label_series(self, series))
+
+            def drop_revisions(base: pd.DataFrame) -> IndexBuild[int]:
+                revisions = index_records(base)
                 remaining = [
                     row
                     for row in revisions
                     if not self._row_claimed(row, claim, spared)
                 ]
                 if len(remaining) == len(revisions):
-                    return 0
-                write_label_series_rows(index_path, remaining)
-            return len(revisions) - len(remaining)
+                    return IndexBuild(None, 0)
+                return IndexBuild(
+                    label_series_frame(remaining), len(revisions) - len(remaining)
+                )
+
+            return write_index_file(
+                index_path, drop_revisions, dataset_dir=self.base_dir
+            )
         if kind == "media":
             index_path = self.get_root(self.resolve_media_root()) / "index.csv"
-            with self._index_write_lock(index_path):
-                committed = _read_media_index(index_path)
+
+            def drop_media(base: pd.DataFrame) -> IndexBuild[_KeptRows | None]:
+                committed = index_records(base)
                 kept: list[dict[str, object]] = [
                     dict(row)
                     for row in committed
                     if not self._row_claimed(row, claim, spared)
                 ]
                 if len(kept) == len(committed):
-                    return 0
-                write_media_index_rows(index_path, frame_from_rows(kept))
-            self._write_media_compositions(kept)
-            return len(committed) - len(kept)
+                    return IndexBuild(None, None)
+                return IndexBuild(
+                    media_index_frame(frame_from_rows(kept)),
+                    _KeptRows(kept, len(committed) - len(kept)),
+                )
+
+            kept_media = write_index_file(
+                index_path, drop_media, dataset_dir=self.base_dir
+            )
+            if kept_media is None:
+                return 0
+            self._write_media_compositions(kept_media.rows)
+            return kept_media.dropped
 
         index_path = self.get_root(_RAW_ROOT_FOR_KIND[kind]) / "index.csv"
-        with self._index_write_lock(index_path):
-            committed = _read_tracks_raw_index(index_path)
+
+        def drop_raw(base: pd.DataFrame) -> IndexBuild[_KeptRows | None]:
+            committed = index_records(base)
             raw_kept: list[dict[str, object]] = [
                 dict(row)
                 for row in committed
                 if not self._row_claimed(row, claim, spared)
             ]
             if len(raw_kept) == len(committed):
-                return 0
+                return IndexBuild(None, None)
             refuse_malformed_companions(raw_kept)
-            write_tracks_raw_index_rows(index_path, _tracks_frame_from_rows(raw_kept))
+            return IndexBuild(
+                tracks_raw_index_frame(_tracks_frame_from_rows(raw_kept)),
+                _KeptRows(raw_kept, len(committed) - len(raw_kept)),
+            )
+
+        kept_raw = write_index_file(index_path, drop_raw, dataset_dir=self.base_dir)
+        if kept_raw is None:
+            return 0
         if kind == "labels":
-            self._write_labels_raw_compositions(raw_kept)
+            self._write_labels_raw_compositions(kept_raw.rows)
         else:
-            self._write_tracks_raw_compositions(raw_kept)
-        return len(committed) - len(raw_kept)
+            self._write_tracks_raw_compositions(kept_raw.rows)
+        return kept_raw.dropped
 
     def _edit_source_files(
         self, kind: SourceKind, source_id: str, files: Sequence[str], *, adding: bool
@@ -4680,7 +4780,7 @@ class Dataset:
             prune_unsourced=prune_unsourced,
             divided=divided,
         )
-        self._declare_divided_recordings(divided)
+        self._label_divided_recordings(divided)
         return MediaScanResult(
             path=path, divisions=divided.plans, findings=merged_findings(logs)
         )
@@ -5084,19 +5184,6 @@ class Dataset:
         write_manifest(self.manifest_path, self.manifest)
 
     # ---- Helpers ----
-    @contextmanager
-    def _index_write_lock(self, path: Path) -> Generator[None]:
-        """Hold the dataset lock shared, then :func:`index_lock` on *path*.
-
-        A write of an index that no job wraps takes the shared dataset lock as a
-        job does, so ``reconcile(apply=True)`` excludes it. It raises
-        :class:`~mosaic.core.pipeline.dataset_lock.DatasetLockHeld` while a pass
-        holds the lock, before it writes.
-        """
-        with shared_dataset_lock(self.base_dir, purpose=f"write of {path.name}"):
-            with index_lock(path):
-                yield
-
     @property
     def base_dir(self) -> Path:
         """Directory holding the dataset manifest (``dataset.yaml``'s parent).
@@ -5349,35 +5436,29 @@ class Dataset:
             rather than in the row class, because this is a raw CSV pass with
             no row type to consult.
             """
-            if not idx_path.exists():
-                return 0
-            df = self._read_index_frame_or_none(idx_path)
-            if df is None:
-                return 0
-            columns = [c for c in ("abs_path", *extra_columns) if c in df.columns]
-            if not columns:
-                return 0
-            changed = 0
-            for col in columns:
-                col_changed = 0
-                new_paths = []
-                for p in df[col]:
-                    if pd.isna(p) or not str(p):
-                        new_paths.append(p)
-                        continue
-                    remapped = _remap_single_path(user_path(str(p)), normalized)
-                    if remapped is not None and str(remapped) != p:
-                        new_paths.append(str(remapped))
-                        col_changed += 1
-                    else:
-                        new_paths.append(p)
-                if col_changed > 0:
-                    changed += col_changed
-                    if not dry_run:
-                        df[col] = new_paths
-            if changed > 0 and not dry_run:
-                df.to_csv(idx_path, index=False)
-            return changed
+
+            def build(base: pd.DataFrame) -> IndexBuild[int]:
+                columns = [c for c in ("abs_path", *extra_columns) if c in base.columns]
+                if not columns:
+                    return IndexBuild(None, 0)
+                df = base.copy()
+                changed = 0
+                for col in columns:
+                    new_paths = []
+                    for p in df[col]:
+                        if not str(p):
+                            new_paths.append(p)
+                            continue
+                        remapped = _remap_single_path(user_path(str(p)), normalized)
+                        if remapped is not None and str(remapped) != p:
+                            new_paths.append(str(remapped))
+                            changed += 1
+                        else:
+                            new_paths.append(p)
+                    df[col] = new_paths
+                return IndexBuild(df if changed > 0 else None, changed)
+
+            return _rewrite_index_cells(idx_path, build, dry_run=dry_run)
 
         # Which files are indexes is one question, answered in one place
         # (``dataset_indexes``). This pass and ``make_portable`` both read it,
@@ -5438,32 +5519,26 @@ class Dataset:
         # --- 8b. Index CSVs: convert abs_path column ---
         def _convert_index(idx_path: Path, extra_columns: Sequence[str] = ()) -> int:
             """Convert abs_path, plus any *extra_columns* holding a path, to relative."""
-            if not idx_path.exists():
-                return 0
-            df = self._read_index_frame_or_none(idx_path)
-            if df is None:
-                return 0
-            total_changed = 0
-            for col in ("abs_path", *extra_columns):
-                if col not in df.columns:
-                    continue
-                col_changed = 0
-                new_vals = []
-                for val in df[col]:
-                    if pd.isna(val) or not str(val):
-                        new_vals.append(val)
+
+            def build(base: pd.DataFrame) -> IndexBuild[int]:
+                df = base.copy()
+                total_changed = 0
+                for col in ("abs_path", *extra_columns):
+                    if col not in df.columns:
                         continue
-                    new_val, changed = _make_rel(str(val))
-                    new_vals.append(new_val)
-                    if changed:
-                        col_changed += 1
-                if col_changed > 0:
-                    total_changed += col_changed
-                    if not dry_run:
-                        df[col] = new_vals
-            if total_changed > 0 and not dry_run:
-                df.to_csv(idx_path, index=False)
-            return total_changed
+                    new_vals = []
+                    for val in df[col]:
+                        if not str(val):
+                            new_vals.append(val)
+                            continue
+                        new_val, changed = _make_rel(str(val))
+                        new_vals.append(new_val)
+                        if changed:
+                            total_changed += 1
+                    df[col] = new_vals
+                return IndexBuild(df if total_changed > 0 else None, total_changed)
+
+            return _rewrite_index_cells(idx_path, build, dry_run=dry_run)
 
         # One enumeration, shared with ``rewrite_index_paths``. No pass visits
         # ``labels`` and ``features`` in bespoke blocks, appends each tracker
@@ -5564,10 +5639,8 @@ class Dataset:
         a ``follows_gap`` of ``false`` stays ``false``, and a blank cell beside a
         ``chunk_first`` of ``0`` leaves it ``0`` rather than ``0.0``.
         """
-        try:
-            return pd.read_csv(path, dtype=str, keep_default_na=False)
-        except pd.errors.EmptyDataError:
-            return None
+        frame = read_index_frame(path)
+        return None if frame.columns.empty else frame
 
     def _located_table(
         self, run_id: str, entry: Entry, facts: ConversionFacts | None = None
@@ -5709,8 +5782,8 @@ class Dataset:
                 narrows to the ``(group, sequence)`` pairs it names, since a
                 tracks row is keyed without a camera.
             delete_files: Also unlink each row's parquet and its appearance
-                table. Off by default -- an orphaned table is recoverable, a
-                deleted one is not.
+                table, after the rows are dropped. Off by default -- an
+                orphaned table is recoverable, a deleted one is not.
             run_id: Drop only this variant's rows for those entries. ``None``,
                 the default, drops every variant -- which is what a rename
                 cleanup wants, and what this did when an entry could only have
@@ -5736,27 +5809,27 @@ class Dataset:
         path = tracks_index_path(self)
         if not path.exists():
             return 0
-        with self._index_write_lock(path):
-            frame = adopt_legacy_columns(pd.read_csv(path, keep_default_na=False))
+
+        def drop(base: pd.DataFrame) -> IndexBuild[pd.DataFrame]:
+            frame = adopt_legacy_columns(base)
             keep_mask = [
                 (str(row["group"]), str(row["sequence"])) not in wanted
                 or (run_id is not None and str(row["run_id"]) != run_id)
                 for _, row in frame.iterrows()
             ]
             if all(keep_mask):
-                return 0
-            if delete_files:
-                for keep, (_, row) in zip(keep_mask, frame.iterrows()):
-                    if keep:
-                        continue
-                    target = self.resolve_path(str(row["abs_path"]))
-                    target.unlink(missing_ok=True)
-                    appearance = recorded_appearance_path(self, row)
-                    if appearance is not None:
-                        appearance.unlink(missing_ok=True)
-            kept = frame[keep_mask]
-            atomic_write(path, lambda p: kept.to_csv(p, index=False))
-            return len(frame) - len(kept)
+                return IndexBuild(None, frame.iloc[0:0])
+            dropped = frame[[not keep for keep in keep_mask]]
+            return IndexBuild(frame[keep_mask], dropped)
+
+        dropped = write_index_file(path, drop, dataset_dir=self.base_dir)
+        if delete_files:
+            for _, row in dropped.iterrows():
+                self.resolve_path(str(row["abs_path"])).unlink(missing_ok=True)
+                appearance = recorded_appearance_path(self, row)
+                if appearance is not None:
+                    appearance.unlink(missing_ok=True)
+        return len(dropped)
 
     def reindex_features(
         self,
@@ -6749,36 +6822,36 @@ class Dataset:
         # directory claim does not cover, so without this the scan preserves its
         # own rows and appends a duplicate set on every pass.
         claim = claim | self.walked_claim(dedup)
-        with self._index_write_lock(out_csv):
-            committed = _read_media_index(out_csv)
+
+        def merge(base: pd.DataFrame) -> IndexBuild[_MediaMerge]:
+            committed = index_records(base)
             prior_order = build_prior_order(committed)
             preserved: list[dict[str, object]] = [
                 dict(row) for row in committed if not self._row_claimed(row, claim)
             ]
+            # The steps below edit rows in place, so each call starts from copies.
+            fresh = [dict(row) for row in dedup]
             if not reassign:
-                self._keep_assigned_identity(dedup, committed)
-                dedup = self._keep_assigned_divisions(dedup, committed)
+                self._keep_assigned_identity(fresh, committed)
+                fresh = self._keep_assigned_divisions(fresh, committed)
             # Unconditional, and deliberately outside the ``reassign`` guard: a
             # calibration is not identity. ``reassign`` says the scan may
             # re-derive which sequence a file belongs to, which no more licenses
             # discarding how many centimetres its pixels are than it licenses
             # discarding the file.
-            self._keep_calibration(dedup, committed)
+            self._keep_calibration(fresh, committed)
             if prune_unsourced:
                 preserved = []
-            refuse_merged_store_recordings(dedup, beside=preserved)
-            self._carry_forward_derivative_links(dedup, out_csv)
+            refuse_merged_store_recordings(fresh, beside=preserved)
+            self._carry_forward_derivative_links(fresh, committed)
             # Checked on the entries the rows are written under: a filename's
             # guess that an assigned identity replaced above writes nothing.
-            written = entries_of_rows(dedup)
+            written = entries_of_rows(fresh)
             self.refuse_entry_key_collision(
                 written, self._entries_beside_media_write(written, committed, preserved)
             )
-            undivided = self._undivided_recordings(committed, dedup)
-            if divided is not None:
-                self._prepare_divided_manifest(divided)
-            merged: list[dict[str, object]] = [*preserved, *dedup]
-            self._withdraw_undivided(undivided, merged)
+            undivided = self._undivided_recordings(committed, fresh)
+            merged: list[dict[str, object]] = [*preserved, *fresh]
             # Densified over the sequences this scan touched, not over the whole
             # file: ``densify_video_order`` renumbers every row it is handed, so
             # passing all of them re-numbers untouched sequences and moves their
@@ -6789,9 +6862,15 @@ class Dataset:
                 if (str(row.get("group", "")), str(row.get("sequence", ""))) in touched
             ]
             densify_video_order(in_scope, session_positions={}, prior_order=prior_order)
-            df_out = frame_from_rows(merged)
-            write_media_index_rows(out_csv, df_out)
-        _report_redivisions(undivided)
+            frame = frame_from_rows(merged)
+            return IndexBuild(
+                media_index_frame(frame), _MediaMerge(merged, frame, undivided)
+            )
+
+        written_media = self._write_media_rows(out_csv, merge, divided)
+        merged = written_media.rows
+        df_out = written_media.frame
+        _report_redivisions(written_media.undivided)
         # ``merged``, not ``dedup``: ``write_sequence_compositions`` *replaces*
         # the per-sequence index, so projecting only the scanned rows would
         # delete the composition row of every sequence this pass preserved.
@@ -7262,13 +7341,81 @@ class Dataset:
             root_index_entries(self, "tracks_raw") | self._tracks_and_labels_entries()
         )
 
+    def _write_media_rows(
+        self,
+        index_path: Path,
+        merge: Callable[[pd.DataFrame], IndexBuild[_MediaMerge]],
+        divided: _DividedRows | None,
+    ) -> _MediaMerge:
+        """Write the media index through *merge*, the manifest agreeing with its rows.
+
+        An index of division rows is written only under a version-4 manifest, and
+        the continuous groups of a recording follow its division rows. Neither
+        belongs in *merge*, which runs again over other rows when the index
+        changed under it. A first pass over the rows as they are makes every
+        refusal of *merge* it can before the manifest is touched.
+
+        A recording that no division row remains for is withdrawn before its rows
+        go, so a write that stops after the withdrawal leaves a recording a
+        rerun withdraws again, and one that stops after the rows would leave a
+        group no rerun finds. Once the write ends, whether it returned or
+        raised, the groups of every recording the write touched are set again
+        from the index as it then is. Whichever writer finishes last therefore
+        leaves the groups matching the division rows, whatever the plan it
+        started from, and a write its own decision refuses restores them. A
+        write refused because a reconcile holds the dataset lock leaves the
+        withdrawal in place; rerunning the write repairs it.
+
+        Raises:
+            ValueError: If the manifest refuses the recordings as continuous
+                groups. Nothing is written.
+        """
+        planned = write_index_file(index_path, merge, dry_run=True)
+        if divided is not None:
+            self._prepare_divided_manifest(divided)
+        self._withdraw_undivided(planned.undivided, planned.rows)
+        touched = {recording for recording, _ in planned.undivided}
+        if divided is not None:
+            touched.update(divided.recordings)
+        try:
+            return write_index_file(index_path, merge, dataset_dir=self.base_dir)
+        finally:
+            self._follow_division_rows(index_path, sorted(touched))
+
+    def _follow_division_rows(
+        self, index_path: Path, recordings: Sequence[str]
+    ) -> None:
+        """Declare each of *recordings* continuous when its index divides it.
+
+        *index_path* is the media index. A recording it holds no division row of
+        is withdrawn. The index is read inside the manifest's lock, so the last
+        of several writers to finish leaves the groups matching the rows. A
+        version-4 manifest stays at 4.
+
+        Raises:
+            ValueError: If the manifest refuses a recording as a continuous group.
+        """
+        if not recordings:
+            return
+
+        def follow(manifest: DatasetManifest) -> None:
+            indexed = _division_groups(_read_media_index(index_path))
+            _withdraw_continuous_groups(
+                manifest, [name for name in recordings if name not in indexed]
+            )
+            held = [name for name in recordings if name in indexed]
+            if held:
+                _declare_divided_groups(manifest, held)
+
+        self.mutate_manifest(follow)
+
     def _prepare_divided_manifest(self, divided: _DividedRows) -> None:
         """Raise the manifest to 4 before *divided*'s rows are written.
 
-        Called under the media index lock once the write's refusals pass, so a
-        refused write leaves the manifest as it was. The groups that
-        :meth:`_declare_divided_recordings` adds after the write are checked
-        here, so the declaration does not refuse once the rows are written.
+        Called once the write's refusals pass, so a write refused beforehand
+        leaves the manifest as it was. The groups that
+        :meth:`_follow_division_rows` declares after the write are checked here,
+        so the declaration does not refuse once the rows are written.
 
         Raises:
             ValueError: If the manifest refuses the recordings as continuous
@@ -7280,18 +7427,13 @@ class Dataset:
                 lambda manifest: _prepare_divided_manifest(manifest, names)
             )
 
-    def _declare_divided_recordings(self, divided: _DividedRows) -> None:
-        """Declare each recording of *divided* continuous once its rows are written.
+    def _label_divided_recordings(self, divided: _DividedRows) -> None:
+        """Label each division of *divided* written, and report each re-division.
 
         Each division without a sequence label is labeled by its wall-clock
         start. A later write labels the divisions written before it. Each
         recording divided again is reported on stderr, with why.
         """
-        names = divided.recordings
-        if names:
-            self.mutate_manifest(
-                lambda manifest: _declare_divided_groups(manifest, names)
-            )
         self._label_divisions(divided.display_names)
         _report_redivisions(divided.redivided)
 
@@ -7337,15 +7479,11 @@ class Dataset:
     ) -> None:
         """Withdraw each recording of *undivided* that *merged* divides no store of.
 
-        Called under the media index lock, before *merged* is written, so the
-        groups of :meth:`set_continuous_groups` and the division rows agree once
-        the index is written.
+        Called before *merged* is written, so the groups of
+        :meth:`set_continuous_groups` and the division rows agree once the index
+        is written.
         """
-        divided = {
-            read_link_cell(row, "group")
-            for row in merged
-            if media_row_key(row).window is not None
-        }
+        divided = _division_groups(merged)
         names = [recording for recording, _ in undivided if recording not in divided]
         if names:
             self.mutate_manifest(
@@ -7714,8 +7852,7 @@ class Dataset:
         # silently collapsed, because nothing else tells the caller its scopes
         # overlap. Note this is not the same thing as two byte-identical files in
         # one sequence, which legitimately share one video_uuid and are two rows.
-        fresh = self._dedupe_scope_rows(fresh)
-        fresh.extend(divided.rows)
+        scanned = self._dedupe_scope_rows(fresh)
 
         # --- Commit phase: cheap, and locked. ---
         #
@@ -7726,18 +7863,15 @@ class Dataset:
         # ``atomic_write``. Not because ``index_lock`` requires it any more -- it
         # holds a sidecar no rename touches -- but because the probe phase above
         # is unbounded I/O and the lock's timeout is tuned for a CSV rewrite.
-        #
-        # ``_read_media_index`` uses ``csv.DictReader`` and yields ``[]`` for the
-        # zero-byte file the lock leaves on a first write. A pandas reader moved
-        # inside this block would raise ``EmptyDataError`` there.
         index_path.parent.mkdir(parents=True, exist_ok=True)
         touched = {
             (scope.group, scope.sequence)
             for scope in scope_list
             if scope.division is None
         } | entries_of_rows(divided.rows)
-        with self._index_write_lock(index_path):
-            committed = _read_media_index(index_path)
+
+        def merge(base: pd.DataFrame) -> IndexBuild[_MediaMerge]:
+            committed = index_records(base)
             prior_order = build_prior_order(committed)
             preserved = [
                 row
@@ -7745,14 +7879,17 @@ class Dataset:
                 if not self._row_under_dirs(row, scope_dirs)
                 and not self._row_on_paths(row, divided.paths)
             ]
+            # The steps below edit rows in place, so each call starts from copies.
+            fresh = [dict(row) for row in scanned]
+            divisions = [dict(row) for row in divided.rows]
+            # A store's scale is a fact about its pixels, which a division keeps.
+            self._keep_calibration(divisions, committed)
+            fresh.extend(divisions)
             written = entries_of_rows(fresh)
             self.refuse_entry_key_collision(
                 written, self._entries_beside_media_write(written, committed, preserved)
             )
             undivided = self._undivided_recordings(committed, fresh)
-            self._prepare_divided_manifest(divided)
-            # A store's scale is a fact about its pixels, which a division keeps.
-            self._keep_calibration(divided.rows, committed)
 
             # Carry transcode derivative links onto the fresh rows (a re-finalize
             # of a transcoded sequence must not drop its routing links), merge
@@ -7778,10 +7915,9 @@ class Dataset:
             # no longer globally re-densified as a side effect of an unrelated
             # write. That cleanup was doing damage; offering it deliberately is a
             # repair command, not a byproduct of an upload.
-            self._carry_forward_derivative_links(fresh, index_path)
+            self._carry_forward_derivative_links(fresh, committed)
             merged: list[dict[str, object]] = [dict(row) for row in preserved]
             merged.extend(fresh)
-            self._withdraw_undivided(undivided, merged)
             in_scope = [
                 row
                 for row in merged
@@ -7792,9 +7928,15 @@ class Dataset:
                 session_positions=session_positions,
                 prior_order=prior_order,
             )
-            write_media_index_rows(index_path, frame_from_rows(merged))
-        self._declare_divided_recordings(divided)
-        _report_redivisions(undivided)
+            frame = frame_from_rows(merged)
+            return IndexBuild(
+                media_index_frame(frame), _MediaMerge(merged, frame, undivided)
+            )
+
+        written_media = self._write_media_rows(index_path, merge, divided)
+        merged = written_media.rows
+        self._label_divided_recordings(divided)
+        _report_redivisions(written_media.undivided)
         self._write_media_compositions(merged)
         for moved in drift:
             print(
@@ -8798,9 +8940,10 @@ class Dataset:
         cell = "" if cm_per_pixel is None else repr(float(cm_per_pixel))
 
         out_csv = self.get_root(self.resolve_media_root()) / index_filename
-        updated = 0
-        with self._index_write_lock(out_csv):
-            rows = [dict(row) for row in _read_media_index(out_csv)]
+
+        def calibrate(base: pd.DataFrame) -> IndexBuild[int]:
+            updated = 0
+            rows = [dict(row) for row in index_records(base)]
             for row in rows:
                 row_group = read_link_cell(row, "group")
                 row_sequence = read_link_cell(row, "sequence")
@@ -8816,8 +8959,9 @@ class Dataset:
                     continue
                 row["cm_per_pixel"] = cell
                 updated += 1
-            write_media_index_rows(out_csv, frame_from_rows(rows))
-        return updated
+            return IndexBuild(media_index_frame(frame_from_rows(rows)), updated)
+
+        return write_index_file(out_csv, calibrate, dataset_dir=self.base_dir)
 
     def media_calibration(
         self, group: str, sequence: str, camera: str | None = None
@@ -9192,7 +9336,7 @@ class Dataset:
         return self.source_claim(source)
 
     def _carry_forward_derivative_links(
-        self, rows: list[dict[str, object]], index_path: Path
+        self, rows: list[dict[str, object]], prior: Sequence[Mapping[str, str]]
     ) -> None:
         """Preserve per-target derivative links across a media reindex.
 
@@ -9200,10 +9344,9 @@ class Dataset:
         transcode-written ``analysis_derivative_path`` /
         ``playback_derivative_path`` links to empty. Those links record a
         transcode decision, not a measurement, so carry them forward: for each
-        rebuilt row matching a row in the prior index (*index_path*, read
-        before it is overwritten), copy the two link cells over. A link whose
-        derivative file no longer exists is dropped rather than carried as a
-        dangling reference.
+        rebuilt row matching a row in the *prior* rows of the index, copy the two
+        link cells over. A link whose derivative file no longer exists is dropped
+        rather than carried as a dangling reference.
 
         A row is matched by ``video_uuid``, on both sides. There is no path
         fallback: the two-leaf key that stood in for one while a corpus was
@@ -9214,10 +9357,7 @@ class Dataset:
         index is what makes every row carry an identity; a row carrying none
         carries no link either.
         """
-        if not index_path.exists() or not self.has_root("media"):
-            return
-        prior = _read_media_index(index_path)
-        if not prior:
+        if not prior or not self.has_root("media"):
             return
         link_columns = ["analysis_derivative_path", "playback_derivative_path"]
         media_root = self.get_root("media")
@@ -10873,8 +11013,8 @@ class Dataset:
             )
 
         # iter_track_files already deduped by resolved path and sorted. The walk
-        # above is the read-only phase. _commit_raw_rows takes the lock for the
-        # write alone, which makes the rewrite safe against a concurrent one.
+        # above is the read-only phase. _commit_raw_rows decides inside the one
+        # locked write, which makes the rewrite safe against a concurrent one.
         #
         # **A replace over what the scan claims, not over the file**, the same
         # rule the media scan follows and for the same reasons. It lets one dataset
@@ -10948,8 +11088,9 @@ class Dataset:
         )
         claim = plan.claim
         out_csv.parent.mkdir(parents=True, exist_ok=True)
-        with self._index_write_lock(out_csv):
-            committed = _read_tracks_raw_index(out_csv)
+
+        def merge(base: pd.DataFrame) -> IndexBuild[pd.DataFrame]:
+            committed = index_records(base)
             preserved: list[dict[str, object]] = (
                 []
                 if prune_unsourced
@@ -10972,8 +11113,10 @@ class Dataset:
             # this pass built typed rows; the frame builder takes either.
             merged: list[dict[str, object] | TracksRawIndexRow] = [*preserved, *rows]
             refuse_malformed_companions(merged)
-            df = _tracks_frame_from_rows(merged)
-            write_tracks_raw_index_rows(out_csv, df)
+            frame = _tracks_frame_from_rows(merged)
+            return IndexBuild(tracks_raw_index_frame(frame), frame)
+
+        df = write_index_file(out_csv, merge, dataset_dir=self.base_dir)
         # The merged rows, not the scanned ones: the composition writer replaces
         # the per-sequence index, so projecting only what this pass walked would
         # delete the composition row of every sequence it preserved.
@@ -11271,14 +11414,17 @@ class Dataset:
         ]
 
         claim = self.scan_claim(source)
-        with self._index_write_lock(index_path):
-            committed = index_records(read_label_series(self, spec.name))
+
+        def merge(base: pd.DataFrame) -> IndexBuild[list[dict[str, object]]]:
+            committed = index_records(base)
             preserved = [row for row in committed if not self._row_claimed(row, claim)]
             merged: list[dict[str, object]] = [
                 *[dict(row) for row in preserved],
                 *[dataclasses.asdict(row) for row in rows],
             ]
-            write_label_series_rows(index_path, merged)
+            return IndexBuild(label_series_frame(merged), merged)
+
+        merged = write_index_file(index_path, merge, dataset_dir=self.base_dir)
         print(f"[index_label_series:{spec.name}] {len(merged)} -> {index_path}")
         return index_path
 
@@ -11445,8 +11591,9 @@ class Dataset:
         # writer that landed rows while this one scanned wrote exactly the rows
         # this one must preserve.
         out_csv.parent.mkdir(parents=True, exist_ok=True)
-        with self._index_write_lock(out_csv):
-            existing = _read_tracks_raw_index(out_csv)
+
+        def merge(base: pd.DataFrame) -> IndexBuild[pd.DataFrame]:
+            existing = index_records(base)
             preserved = [
                 row for row in existing if not self._row_under_dirs(row, scope_dirs)
             ]
@@ -11462,7 +11609,9 @@ class Dataset:
             merged = [*preserved, *fresh]
             refuse_malformed_companions(merged)
             frame = _tracks_frame_from_rows(merged).drop_duplicates(subset=["abs_path"])
-            write_tracks_raw_index_rows(out_csv, frame)
+            return IndexBuild(tracks_raw_index_frame(frame), frame)
+
+        frame = write_index_file(out_csv, merge, dataset_dir=self.base_dir)
         self._write_tracks_raw_compositions(frame.to_dict("records"))
         return out_csv
 

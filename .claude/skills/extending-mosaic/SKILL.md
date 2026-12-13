@@ -117,7 +117,7 @@ work in before you start. This skill lists what a change must also touch.
 - A Typer command under `src/mosaic/cli/`. A read-only verb opens its dataset with
   `load_dataset(..., read_only=True)` (`cli/_context.py`) and joins the cases of
   `tests/cli/test_cli_read_only.py`. A dry run reads without the lock
-  (`index_lock_unless_dry_run`).
+  (`write_index_file(..., dry_run=True)`).
 - A verb with `--json` prints the same wire model its MCP tool returns.
 - Regenerate `docs/reference/` (step 4 above).
 

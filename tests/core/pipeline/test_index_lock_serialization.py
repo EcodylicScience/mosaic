@@ -23,12 +23,13 @@ import pytest
 
 from mosaic.core.pipeline import index_lock as lock_module
 from mosaic.core.pipeline._utils import atomic_write
+from mosaic.core.pipeline.index_commit import IndexBuild, write_index_file
 from mosaic.core.pipeline.index_csv import IndexCSV, IndexRowBase
 from mosaic.core.pipeline.index_lock import (
     IndexLockTimeout,
     IndexLockUnsupported,
     index_lock,
-    index_lock_unless_dry_run,
+    index_lock_held_by_this_thread,
     lock_path_for,
 )
 from tests.helpers import index_locked_out, read_line, run_child, run_fresh, wait_for
@@ -198,7 +199,7 @@ def test_a_first_write_cannot_erase_a_racing_writers_row(
         atomic_write(final_path, write_fn)
 
     monkeypatch.setattr(
-        "mosaic.core.pipeline.index_csv.atomic_write", write_after_a_rival
+        "mosaic.core.pipeline.index_commit.atomic_write", write_after_a_rival
     )
     if ensure_first:
         index.ensure()
@@ -372,13 +373,13 @@ def test_a_dry_run_takes_no_lock(tmp_path: Path) -> None:
     """A dry run leaves neither the index nor its sidecar behind."""
     index_path = tmp_path / "nested" / "index.csv"
 
-    with index_lock_unless_dry_run(index_path, dry_run=True):
-        pass
+    _ = write_index_file(index_path, lambda _base: IndexBuild(None, None), dry_run=True)
 
     assert not index_path.parent.exists()
 
-    with index_lock_unless_dry_run(index_path, dry_run=False):
-        assert lock_path_for(index_path.resolve()).exists()
+    _ = write_index_file(index_path, lambda _base: IndexBuild(None, None))
+
+    assert lock_path_for(index_path.resolve()).exists()
 
 
 def test_two_routes_to_one_index_take_one_lock(tmp_path: Path) -> None:
@@ -650,3 +651,79 @@ def test_the_lock_covers_the_whole_file(tmp_path: Path) -> None:
         assert run_child(argv).returncode == 0
 
     assert run_child(argv).returncode == 3, "the probe cannot tell a free file"
+
+
+# --- A thread can ask whether it holds a lock -----------------------------------
+
+
+def test_a_thread_is_told_it_holds_the_lock_of_an_index_for_the_length_of_the_hold(
+    tmp_path: Path,
+) -> None:
+    index = tmp_path / "index.csv"
+    assert not index_lock_held_by_this_thread(index)
+
+    with index_lock(index):
+        assert index_lock_held_by_this_thread(index)
+        with index_lock(index):
+            assert index_lock_held_by_this_thread(index)
+        assert index_lock_held_by_this_thread(index)
+
+    assert not index_lock_held_by_this_thread(index)
+
+
+def test_asking_creates_neither_the_index_nor_its_sidecar(tmp_path: Path) -> None:
+    index = tmp_path / "features" / "speed" / "index.csv"
+
+    assert not index_lock_held_by_this_thread(index)
+
+    assert not index.parent.exists()
+
+
+def test_another_thread_is_not_the_holder_and_neither_is_another_index(
+    tmp_path: Path,
+) -> None:
+    index, other = tmp_path / "index.csv", tmp_path / "other.csv"
+    answers: list[bool] = []
+
+    with index_lock(index):
+        worker = threading.Thread(
+            target=lambda: answers.append(index_lock_held_by_this_thread(index))
+        )
+        worker.start()
+        worker.join()
+        assert not index_lock_held_by_this_thread(other)
+
+    assert answers == [False]
+
+
+def test_a_hold_is_found_through_another_route_to_the_index(tmp_path: Path) -> None:
+    real = tmp_path / "real"
+    real.mkdir()
+    route = tmp_path / "route"
+    route.symlink_to(real, target_is_directory=True)
+
+    with index_lock(real / "index.csv"):
+        assert index_lock_held_by_this_thread(route / "index.csv")
+
+
+def test_a_hold_is_found_through_a_link_to_the_index_file(tmp_path: Path) -> None:
+    real = tmp_path / "real.csv"
+    _ = real.write_text("a\n")
+    link = tmp_path / "link.csv"
+    link.symlink_to(real)
+
+    with index_lock(real):
+        assert index_lock_held_by_this_thread(link)
+
+    with index_lock(link):
+        assert index_lock_held_by_this_thread(real)
+
+
+def test_the_answer_is_no_after_the_block_raised(tmp_path: Path) -> None:
+    index = tmp_path / "index.csv"
+
+    with pytest.raises(RuntimeError, match="boom"):
+        with index_lock(index):
+            raise RuntimeError("boom")
+
+    assert not index_lock_held_by_this_thread(index)

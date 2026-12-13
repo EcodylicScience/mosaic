@@ -22,7 +22,7 @@ for the rule a series follows and why it is not the rule the rest of
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
@@ -162,6 +162,7 @@ def write_tag_table_revision(
     table: TagTable,
     origin: Mapping[str, JsonValue],
     origin_ref: str = "",
+    check: Callable[[], None] | None = None,
 ) -> SeriesRevision:
     """Save *table* as the next tag table revision, unless nothing changed.
 
@@ -177,6 +178,8 @@ def write_tag_table_revision(
             part of the revision's identity, so a new origin alone writes
             nothing.
         origin_ref: A short pointer into *origin* for the index row.
+        check: Called with no argument inside the write's decision, under the
+            series index's lock. It raises to refuse the save.
 
     Returns:
         The revision, and whether this call wrote it.
@@ -189,4 +192,5 @@ def write_tag_table_revision(
         origin=origin,
         n_records=len(table.sequences),
         origin_ref=origin_ref,
+        check=check,
     )

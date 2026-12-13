@@ -83,7 +83,6 @@ from mosaic.core.pipeline.tracks_identity import tracks_variant_root
 from mosaic.core.pipeline.tracks_index import read_tracks_index, write_tracks_row
 from mosaic.core.pipeline.tracks_raw_index import (
     load_tracks_raw_index_frame,
-    write_tracks_raw_index_rows,
 )
 from mosaic.core.track_converter import TRACK_CONVERTER_GROUP
 from mosaic.core.recording import RecordingKey
@@ -99,6 +98,7 @@ from mosaic.tracking.frame_predictions.read import (
     read_score_summary,
 )
 from tests.helpers import (
+    write_tracks_raw_rows,
     CANARY_NAME,
     AcmeEntryPoint,
     installed_track_converters,
@@ -1340,7 +1340,7 @@ def test_planning_a_recipe_of_an_installed_format_writes_nothing(
     index_path = raw / "index.csv"
     frame = load_tracks_raw_index_frame(index_path)
     frame["src_format"] = INSTALLED_FORMAT
-    write_tracks_raw_index_rows(index_path, frame)
+    write_tracks_raw_rows(index_path, frame)
     recipe = tmp_path / "installed.json"
     recipe.write_text(
         json.dumps(

@@ -33,7 +33,8 @@ from mosaic.core.pipeline.dataset_lock import (
     exclusive_dataset_lock,
     shared_dataset_lock,
 )
-from mosaic.core.pipeline.index_lock import IndexLockUnsupported
+from mosaic.core.pipeline.index_commit import IndexBuild, write_index_file
+from mosaic.core.pipeline.index_lock import IndexLockUnsupported, lock_path_for
 from mosaic.core.pipeline.pipeline import Pipeline
 from tests.helpers import nfs_mountinfo_line, read_line, run_child, run_fresh
 
@@ -369,6 +370,92 @@ def test_a_dataset_index_write_is_refused_while_a_pass_holds_the_lock(
 
     assert len(refused) == 1
     scenario_dataset.mutate_manifest(lambda manifest: None)
+
+
+def _rows(*keys: str) -> pd.DataFrame:
+    return pd.DataFrame({"key": list(keys)})
+
+
+def test_an_index_write_that_names_a_dataset_holds_the_lock_shared_through_build(
+    tmp_path: Path,
+) -> None:
+    index = tmp_path / "features" / "speed" / "index.csv"
+
+    def build(base: pd.DataFrame) -> IndexBuild[None]:
+        with pytest.raises(DatasetLockHeld):
+            with exclusive_dataset_lock(tmp_path, purpose="reconcile"):
+                pass
+        return IndexBuild(_rows("a"), None)
+
+    write_index_file(index, build, dataset_dir=tmp_path)
+
+    assert index.read_text() == "key\na\n"
+    with exclusive_dataset_lock(tmp_path, purpose="reconcile"):
+        pass
+
+
+def test_an_index_write_that_names_a_dataset_is_refused_before_it_creates_anything(
+    tmp_path: Path,
+) -> None:
+    index = tmp_path / "features" / "speed" / "index.csv"
+    built: list[None] = []
+    refused: list[DatasetLockHeld] = []
+
+    def build(base: pd.DataFrame) -> IndexBuild[None]:
+        built.append(None)
+        return IndexBuild(_rows("a"), None)
+
+    def attempt() -> None:
+        try:
+            write_index_file(index, build, dataset_dir=tmp_path)
+        except DatasetLockHeld as error:
+            refused.append(error)
+
+    with exclusive_dataset_lock(tmp_path, purpose="reconcile"):
+        worker = threading.Thread(target=attempt)
+        worker.start()
+        worker.join()
+
+    assert len(refused) == 1
+    assert "reconcile" in str(refused[0])
+    assert built == []
+    assert not index.parent.exists()
+    assert not lock_path_for(index).exists()
+
+
+def test_an_index_write_that_names_no_dataset_takes_no_dataset_lock(
+    tmp_path: Path,
+) -> None:
+    index = tmp_path / "index.csv"
+    errors: list[BaseException] = []
+
+    def attempt() -> None:
+        try:
+            write_index_file(index, lambda base: IndexBuild(_rows("a"), None))
+        except DatasetLockHeld as error:
+            errors.append(error)
+
+    with exclusive_dataset_lock(tmp_path, purpose="reconcile"):
+        worker = threading.Thread(target=attempt)
+        worker.start()
+        worker.join()
+
+    assert errors == []
+    assert index.read_text() == "key\na\n"
+
+
+def test_an_index_write_nests_its_shared_hold_under_a_jobs(tmp_path: Path) -> None:
+    index = tmp_path / "features" / "speed" / "index.csv"
+
+    with shared_dataset_lock(tmp_path, purpose="feature run"):
+        write_index_file(
+            index, lambda base: IndexBuild(_rows("a"), None), dataset_dir=tmp_path
+        )
+        assert _shared_from_another_thread(tmp_path, "second job") is None
+
+    assert index.read_text() == "key\na\n"
+    with exclusive_dataset_lock(tmp_path, purpose="reconcile"):
+        pass
 
 
 CONVERSIONS: dict[str, Callable[[Dataset], object]] = {

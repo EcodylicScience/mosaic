@@ -36,6 +36,7 @@ from mosaic.core.annotations.tag_table import (
 from mosaic.core.dataset import Dataset
 from mosaic.core.scan_findings import FindingLog
 from mosaic.core.typed_attribute import TypedAttributeType
+from mosaic.core.pipeline.label_series import TAG_TABLE_KEY, TAGS_SERIES
 from mosaic.core.pipeline.label_series_index import (
     read_label_series,
     read_revision_manifest,
@@ -377,6 +378,8 @@ class TestARevisionWrittenMeanwhile:
 
         assert len(read_label_series(ds, "tags")) == 2
         assert list_sequence_tags(ds).revision == 2
+        tag_key = ds.get_root("labels_raw") / TAGS_SERIES / TAG_TABLE_KEY
+        assert sorted(child.name for child in tag_key.iterdir()) == ["rev1", "rev2"]
 
 
 class TestARevisionOfAnotherOrigin:

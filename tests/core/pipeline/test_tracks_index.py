@@ -2236,13 +2236,15 @@ def test_a_batch_writes_the_index_once(
     ds = _dataset(tmp_path)
     drafts = [_draft(ds, f"s{i}") for i in range(12)]
     appended: list[int] = []
-    original = IndexCSV[TracksIndexRow].append_holding_lock
+    original = IndexCSV[TracksIndexRow].appended
 
-    def counting(self: IndexCSV[TracksIndexRow], rows: list[TracksIndexRow]) -> None:
-        appended.append(len(rows))
-        original(self, rows)
+    def counting(
+        self: IndexCSV[TracksIndexRow], base: pd.DataFrame, new_rows: pd.DataFrame
+    ) -> pd.DataFrame:
+        appended.append(len(new_rows))
+        return original(self, base, new_rows)
 
-    monkeypatch.setattr(IndexCSV, "append_holding_lock", counting)
+    monkeypatch.setattr(IndexCSV, "appended", counting)
 
     write_tracks_rows(ds, drafts)
 

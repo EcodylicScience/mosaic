@@ -3,7 +3,7 @@
 ``arenas/index.csv`` has one row per layout key, naming the layout's file and
 the digest of its content. A file is named
 ``<recording_storage_name>[.<camera>].json``. :func:`write_arena_layouts` writes
-the files and the rows of a batch of keys under one hold of the index lock.
+the rows of a batch of keys in one write of the index and then each key's file.
 :func:`read_arena_index_rows` reads the rows, :func:`entry_arena_row` finds the
 row that one entry and its cameras look up, and :func:`read_arena_layout` reads
 that row's file. None of them takes the lock or writes.
@@ -25,10 +25,13 @@ from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
+import pandas as pd
+
 from mosaic.core.arenas import ArenaKey, ArenaLayout, layout_lookup_order
 from mosaic.core.entry import Entry
 from mosaic.core.pipeline._utils import atomic_write
 from mosaic.core.pipeline.dataset_indexes import register_reconcilable_index
+from mosaic.core.pipeline.index_commit import IndexBuild, write_index_file
 from mosaic.core.pipeline.index_csv import (
     IndexCSV,
     IndexRowBase,
@@ -189,11 +192,16 @@ def write_arena_layouts(
 ) -> tuple[Path, ...]:
     """Write *layout* under each of *keys*, replacing the layout each key had.
 
-    The index lock is taken once. Every key is checked against the index's rows
-    and the other keys of the batch before any file is written, so a refused
-    batch writes no file and no row. Then each file is written atomically and
-    every row is appended in one write. The caller checks the keys against the
-    dataset first (``Dataset.set_arena_layouts``).
+    Every key is checked against the index's rows and the other keys of the batch
+    before anything is written, so a refused batch writes no file and no row.
+    Then every row is appended in one write. Each layout file is written after
+    that write, under the lock of the file, and only while the key's row still
+    carries this layout's digest: two writers of one key end with the file of the
+    row committed last, whatever order their file writes take. A writer that
+    loses the check leaves the file as it finds it, which is a zero-byte file for
+    a key that had none. :func:`read_arena_layout` reports such a file as
+    unreadable, and the next write of the key replaces it. The caller checks the
+    keys against the dataset first (``Dataset.set_arena_layouts``).
 
     Returns:
         Each key's layout file, in the order of *keys*.
@@ -207,10 +215,26 @@ def write_arena_layouts(
     root = ds.get_root(ARENAS_ROOT)
     targets = [root / arena_layout_file_name(key) for key in keys]
     relatives = [Path(ds.relative_to_root(target)) for target in targets]
-    with index_lock(index.path):
+    digest = layout.digest()
+    rows = pd.DataFrame(
+        [
+            {
+                "abs_path": relative,
+                "group": key.group,
+                "sequence": key.sequence,
+                "camera": key.camera,
+                "digest": digest,
+                "n_arenas": len(layout.arenas),
+            }
+            for key, relative in zip(keys, relatives, strict=True)
+        ],
+        columns=list(_COLUMNS),
+    )
+
+    def build(base: pd.DataFrame) -> IndexBuild[None]:
         holders = {
             Path(record.get("abs_path", "")): _row_key(record)
-            for record in index_records(index.read_holding_lock())
+            for record in index_records(base)
         }
         for key, relative in zip(keys, relatives, strict=True):
             other = holders.get(relative)
@@ -222,23 +246,29 @@ def write_arena_layouts(
                 )
                 raise ArenaIndexError(message)
             holders[relative] = key
-        text = layout.model_dump_json(indent=2) + "\n"
-        for target in targets:
-            atomic_write(target, lambda path: path.write_text(text, encoding="utf-8"))
-        index.append_holding_lock(
-            [
-                ArenaLayoutRow(
-                    abs_path=relative,
-                    group=key.group,
-                    sequence=key.sequence,
-                    camera=key.camera,
-                    digest=layout.digest(),
-                    n_arenas=len(layout.arenas),
-                )
-                for key, relative in zip(keys, relatives, strict=True)
-            ]
-        )
+        return IndexBuild(index.appended(base, rows), None)
+
+    write_index_file(index.path, build)
+    text = layout.model_dump_json(indent=2) + "\n"
+    for key, target in zip(keys, targets, strict=True):
+        write_layout_file(index, key, target, digest, text)
     return tuple(targets)
+
+
+def write_layout_file(
+    index: IndexCSV[ArenaLayoutRow], key: ArenaKey, target: Path, digest: str, text: str
+) -> None:
+    """Write *text* to *target* if the index still records *digest* for *key*.
+
+    The lock of *target* is held from the read of the index to the write, so a
+    writer that committed its row later writes its file later.
+    """
+    with index_lock(target):
+        records = index_records(index.read()) if index.path.exists() else []
+        current = [record for record in records if _row_key(record) == key]
+        if not current or current[-1].get("digest", "") != digest:
+            return
+        atomic_write(target, lambda path: path.write_text(text, encoding="utf-8"))
 
 
 def read_arena_index_rows(ds: Dataset) -> dict[ArenaKey, IndexedLayout]:

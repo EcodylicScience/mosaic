@@ -166,9 +166,27 @@ are in `graph/AGENTS.md`.
 
 ## Index files and locks
 
-- Every index is written atomically under `index_lock` (`index_lock.py`). Most are
-  typed `IndexCSV`s (`index_csv.py`). The media index is written by
-  `write_media_index_rows` (`media_index.py`).
+- Every index file is replaced by `write_index_file` (`index_commit.py`), which takes
+  `index_lock` (`index_lock.py`), reads the rows as text, calls the caller's `build`
+  callback and writes its frame atomically. `build` is pure: it returns the new frame
+  (or `None` for no write) and a value for the caller. An index absent before the call
+  stays absent when `build` raises or writes nothing. Most indexes are typed
+  `IndexCSV`s (`index_csv.py`), whose mutators call it. The media index is written by
+  `write_media_index_rows` (`media_index.py`), which writes `media_index_frame`. Another
+  call that writes or replaces a file, or takes an index lock, fails
+  `tests/meta/test_index_writes_go_through_commit.py` until it is listed there, and
+  none of the listed locks guards an index. A caller never holds an index's lock
+  around the call: `write_index_file` raises `RuntimeError` for a thread that already
+  holds it (`index_lock_held_by_this_thread`), because the lock nests within a thread.
+  The `dataset_dir` argument takes the dataset lock shared before the index's lock.
+- A caller whose decision reads the index makes it inside `build`, over the rows it is
+  handed (`IndexCSV.appended` merges new rows into them). `build` creates and writes
+  nothing beside the index. A directory or file beside it is reserved by an exclusive
+  create before the call and reused when `build` runs again (`write_series_revision`
+  reserves its revision directory and renumbers when `build` raises
+  `RevisionReservationStale`), or is written after the call under its own lock
+  (`write_arena_layouts` checks each layout file against the committed row, and the
+  select-frames params are rebuilt from the index there).
 - The lock lives on a `<index>.lock` sidecar that is created once and stays, and a
   locked block may `atomic_write` any number of times. Code that enumerates a root
   expects the sidecars (`tests/core/pipeline/test_index_lock_serialization.py`).
@@ -183,8 +201,8 @@ are in `graph/AGENTS.md`.
   within the second leaves the polling as it was, and an `IndexLockTimeout` that follows
   names it in place of a competing writer
   (`tests/core/pipeline/test_index_lock_capability.py`).
-- A dry run reads without the lock, through `index_lock_unless_dry_run`, and leaves no
-  index or sidecar behind. It still sees one whole version, because every writer
+- A dry run reads without the lock, through `write_index_file(dry_run=True)`, and leaves
+  no index or sidecar behind. It still sees one whole version, because every writer
   replaces the file by rename.
 - Taking `index_lock` leaves an existing index's modification time unchanged, which
   `InventoryCache.revalidate` relies on
@@ -198,7 +216,8 @@ are in `graph/AGENTS.md`.
   holders from the records in `dataset.lock.holders/`, and never wait. Only the thread
   that holds it exclusive writes through the shared lock. A dry run takes none. A new
   writer that moves a run root or rewrites a run id takes `shared_dataset_lock`. The
-  index writers of `Dataset` take it through `Dataset._index_write_lock`, and the
+  index writers of `Dataset` pass `dataset_dir=self.base_dir` to `write_index_file`,
+  and `Dataset.mutate_manifest` holds it beside the manifest's lock. The
   conversions that run outside a job (`convert_all_tracks`, `convert_one_track`,
   `convert_all_labels`, `convert_labels_custom`, `convert_id_tags_from_csv`) hold it
   for the whole call through `_under_shared_dataset_lock`. The writers that delete run

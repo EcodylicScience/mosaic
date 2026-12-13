@@ -224,6 +224,7 @@ def test_h1_derived_media_is_organized_by_kind(
     assert derivative.parent == media / "transcode"
     assert {path.name for path in media.iterdir()} <= {
         "index.csv",
+        "index.csv.lock",
         "transcode",
         "frames",
     }

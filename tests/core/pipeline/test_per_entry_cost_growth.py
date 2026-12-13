@@ -122,10 +122,12 @@ def _count_writes(
     writes: list[int] = []
     original = getattr(IndexCSV[TracksIndexRow], method)
 
-    def counting(self: IndexCSV[TracksIndexRow], rows: list[TracksIndexRow]) -> None:
+    def counting(
+        self: IndexCSV[TracksIndexRow], base: pd.DataFrame, new_rows: pd.DataFrame
+    ) -> pd.DataFrame:
         if self.path.is_relative_to(within):
-            writes.append(len(rows))
-        original(self, rows)
+            writes.append(len(new_rows))
+        return original(self, base, new_rows)
 
     monkeypatch.setattr(IndexCSV, method, counting)
     return writes
@@ -137,9 +139,7 @@ def test_converting_many_entries_writes_the_tracks_index_a_few_times(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     dataset = _tracktor_dataset(tmp_path, ENTRIES)
-    writes = _count_writes(
-        monkeypatch, "append_holding_lock", tracks_index_path(dataset).parent
-    )
+    writes = _count_writes(monkeypatch, "appended", tracks_index_path(dataset).parent)
 
     _convert(dataset)
 
@@ -153,7 +153,7 @@ def test_a_feature_run_over_many_entries_writes_its_index_a_few_times(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     dataset = _bulk_dataset(tmp_path, ENTRIES)
-    writes = _count_writes(monkeypatch, "append", dataset.get_root("features"))
+    writes = _count_writes(monkeypatch, "appended", dataset.get_root("features"))
 
     _speed(dataset)
 

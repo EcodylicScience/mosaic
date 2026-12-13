@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from contextlib import AbstractContextManager
 from pathlib import Path
 
@@ -28,6 +29,7 @@ from mosaic.core.pipeline.arena_index import (
     read_arena_layouts,
     write_arena_layouts,
 )
+from mosaic.core.pipeline.index_csv import IndexCSV
 from mosaic.core.recording import RecordingKey
 from tests.helpers import (
     MediaClip,
@@ -316,7 +318,7 @@ class TestWriteArenaLayouts:
 
         assert arena_index_path(ds).read_text() == before
         assert sorted(path.name for path in ds.get_root("arenas").iterdir()) == sorted(
-            ["a.b.json", "index.csv", "index.csv.lock"]
+            ["a.b.json", "a.b.json.lock", "index.csv", "index.csv.lock"]
         )
         found = read_arena_layouts(ds)[ArenaKey("", "a.b", "")]
         assert found.layout == _two_arenas()
@@ -340,7 +342,7 @@ class TestWriteArenaLayouts:
         assert read_arena_index_rows(ds) == {}
         assert not list(ds.get_root("arenas").glob("*.json"))
 
-    def test_the_index_lock_is_taken_once(
+    def test_each_layout_file_is_locked_once_after_the_index_is_written(
         self, dataset: Dataset, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         taken: list[Path] = []
@@ -352,7 +354,7 @@ class TestWriteArenaLayouts:
 
         monkeypatch.setattr(arena_index_module, "index_lock", spy)
 
-        _ = write_arena_layouts(
+        paths = write_arena_layouts(
             dataset,
             [
                 ArenaKey("rec", "", ""),
@@ -362,7 +364,100 @@ class TestWriteArenaLayouts:
             _two_arenas(),
         )
 
-        assert taken == [arena_index_path(dataset)]
+        assert taken == list(paths)
+
+    def test_a_refused_write_leaves_another_keys_layout_file_as_it_was(
+        self, tmp_path: Path
+    ) -> None:
+        ds = self._colliding_dataset(tmp_path)
+        _ = write_arena_layouts(ds, [ArenaKey("", "a.b", "")], _two_arenas())
+        file = ds.get_root("arenas") / "a.b.json"
+        before = file.read_bytes()
+
+        with pytest.raises(ArenaIndexError, match="holds the layout of"):
+            _ = write_arena_layouts(ds, [ArenaKey("", "a", "b")], _one_arena())
+
+        assert file.read_bytes() == before
+
+    def test_a_new_key_whose_layout_path_is_absolute_is_written(
+        self, tmp_path: Path
+    ) -> None:
+        ds = make_dataset(tmp_path / "ds")
+        outside = tmp_path / "elsewhere"
+        outside.mkdir()
+        ds.roots["arenas"] = str(outside)
+        key = ArenaKey("", "solo", "")
+
+        (path,) = write_arena_layouts(ds, [key], _two_arenas())
+
+        assert path == outside / "solo.json"
+        row = read_arena_index_rows(ds)[key]
+        assert row.stored_path == str(path)
+        assert read_arena_layout(ds, row) == _two_arenas()
+
+
+class TestTwoWritersOfOneKey:
+    """Each writer's file write runs after both rows are committed."""
+
+    KEY = ArenaKey("rec", "", "")
+
+    @pytest.fixture
+    def deferred(self, monkeypatch: pytest.MonkeyPatch) -> list[Callable[[], None]]:
+        """The file writes of ``write_arena_layouts``, held back until a test runs them."""
+        held: list[Callable[[], None]] = []
+        real = arena_index_module.write_layout_file
+
+        def hold(
+            index: IndexCSV[ArenaLayoutRow],
+            key: ArenaKey,
+            target: Path,
+            digest: str,
+            text: str,
+        ) -> None:
+            held.append(lambda: real(index, key, target, digest, text))
+
+        monkeypatch.setattr(arena_index_module, "write_layout_file", hold)
+        return held
+
+    @pytest.mark.parametrize("order", [(0, 1), (1, 0)])
+    def test_the_file_is_the_layout_of_the_row_committed_last(
+        self,
+        dataset: Dataset,
+        deferred: list[Callable[[], None]],
+        order: tuple[int, int],
+    ) -> None:
+        _ = write_arena_layouts(dataset, [self.KEY], _two_arenas())
+        _ = write_arena_layouts(dataset, [self.KEY], _one_arena())
+        assert len(deferred) == 2
+
+        for position in order:
+            deferred[position]()
+
+        row = read_arena_index_rows(dataset)[self.KEY]
+        assert row.digest == _one_arena().digest()
+        assert read_arena_layout(dataset, row) == _one_arena()
+
+    def test_a_writer_that_loses_the_check_on_a_new_key_leaves_an_unreadable_file(
+        self,
+        dataset: Dataset,
+        deferred: list[Callable[[], None]],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        _ = write_arena_layouts(dataset, [self.KEY], _two_arenas())
+        _ = write_arena_layouts(dataset, [self.KEY], _one_arena())
+
+        deferred[0]()
+
+        file = dataset.get_root("arenas") / "rec.json"
+        assert file.stat().st_size == 0
+        row = read_arena_index_rows(dataset)[self.KEY]
+        with pytest.raises(ArenaIndexError, match="Set the layout again"):
+            _ = read_arena_layout(dataset, row)
+
+        monkeypatch.undo()
+        _ = write_arena_layouts(dataset, [self.KEY], _one_arena())
+        replaced = read_arena_index_rows(dataset)[self.KEY]
+        assert read_arena_layout(dataset, replaced) == _one_arena()
 
 
 def test_media_cameras_lists_each_entry_s_cameras(dataset: Dataset) -> None:

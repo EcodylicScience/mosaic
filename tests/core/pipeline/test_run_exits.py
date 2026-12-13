@@ -1881,7 +1881,7 @@ def _record_writer_threads(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[st
     """
     threads: dict[str, list[str]] = {}
     for owner, name in (
-        (IndexCSV, "_append_locked"),
+        (IndexCSV, "appended"),
         (IndexCSV, "mark_finished"),
         (JsonlRunLog, "_append"),
     ):

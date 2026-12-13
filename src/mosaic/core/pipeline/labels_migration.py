@@ -25,9 +25,10 @@ from __future__ import annotations
 import shutil
 from typing import TYPE_CHECKING
 
-from ._utils import atomic_write
+import pandas as pd
+
 from .dataset_indexes import label_kinds
-from .index_lock import index_lock
+from .index_commit import IndexBuild, write_index_file
 from .labels_index import (
     legacy_labels_view,
     read_labels_index,
@@ -37,7 +38,7 @@ from .tracks_raw_index import (
     frame_from_rows,
     read_tracks_raw_index,
     refuse_malformed_companions,
-    write_tracks_raw_index_rows,
+    tracks_raw_index_frame,
 )
 
 if TYPE_CHECKING:
@@ -86,9 +87,12 @@ def migrate_labels_raw(ds: Dataset) -> dict[str, int]:
     out = ds.get_root("labels_raw") / "index.csv"
     out.parent.mkdir(parents=True, exist_ok=True)
     frame = frame_from_rows(rows)
-    with index_lock(out):
+
+    def build(_base: pd.DataFrame) -> IndexBuild[None]:
         refuse_malformed_companions(rows)
-        write_tracks_raw_index_rows(out, frame)
+        return IndexBuild(tracks_raw_index_frame(frame), None)
+
+    write_index_file(out, build)
     # Same projection the live writer uses, so the migrated composition is
     # byte-identical to one produced by index_labels_raw.
     ds._write_labels_raw_compositions(frame.to_dict("records"))
@@ -100,8 +104,6 @@ def revert_labels(ds: Dataset) -> dict[str, int]:
 
     Returns ``{"kinds": k, "labels_raw_removed": 0 or 1}``.
     """
-    import pandas as pd
-
     labels_root = ds.get_root("labels")
     kinds = label_kinds(ds)
     for kind in kinds:
@@ -142,12 +144,7 @@ def revert_labels(ds: Dataset) -> dict[str, int]:
                 shutil.rmtree(child)
         idx_path = kind_root / "index.csv"
         frame = pd.DataFrame(legacy_rows, columns=_LEGACY_LABEL_COLUMNS)
-        # atomic_write rather than a bare to_csv: this was the one locked block
-        # in the toolkit writing its index in place. It was safe only because it
-        # wrote the inode the lock was on; now that the lock is a sidecar, an
-        # in-place write is just a torn file waiting for a kill mid-migration.
-        with index_lock(idx_path):
-            atomic_write(idx_path, lambda p: frame.to_csv(p, index=False))
+        write_index_file(idx_path, lambda _base: IndexBuild(frame, None))
 
     removed = 0
     try:

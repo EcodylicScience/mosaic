@@ -25,7 +25,7 @@ from mosaic.core.dataset import Dataset
 from mosaic.core.entry import Entry, make_entry_key
 from mosaic.core.helpers import text_cell
 from mosaic.core.pipeline.graph.resolve import describe_step_type
-from mosaic.core.pipeline.index_csv import index_records
+from mosaic.core.pipeline.index_csv import IndexCSV, index_records
 from mosaic.core.pipeline.index_lock import lock_path_for
 from mosaic.core.pipeline.markers import (
     INFLIGHT_MARKER_NAME,
@@ -61,6 +61,7 @@ from mosaic.tracking.frame_extraction.selection import (
 from mosaic.tracking.frame_extraction.selection_index import (
     EXTRACT_PARAMS_FILE_NAME,
     SELECTION_FILE_NAME,
+    FrameSelectionRow,
     frame_selection_index,
     selected_frames,
     selection_index_path,
@@ -1058,23 +1059,51 @@ def test_a_finished_row_without_its_file_is_left_out_of_the_params(
     assert _extract_params(ds, run_id)["frames"] == [_listed(S2, 60)]
 
 
-def test_the_params_are_written_under_the_selections_index_lock(
+def test_the_params_are_written_under_their_own_lock_and_not_the_selections_index_lock(
     ds: Dataset, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    held: list[bool] = []
+    held: list[tuple[bool, bool]] = []
     original = selection.atomic_write
 
     def probing(final_path: Path, write_fn: Callable[[Path], object]) -> None:
         if final_path.name == EXTRACT_PARAMS_FILE_NAME:
-            held.append(index_locked_out(selection_index_path(ds)))
+            held.append(
+                (
+                    index_locked_out(final_path),
+                    index_locked_out(selection_index_path(ds)),
+                )
+            )
         original(final_path, write_fn)
 
     monkeypatch.setattr(selection, "atomic_write", probing)
 
-    _ = _run(ds, entries=[S1])
+    run_id = _run(ds, entries=[S1])
 
-    assert held == [True]
-    assert not index_locked_out(selection_index_path(ds))
+    assert held == [(True, False)]
+    assert not index_locked_out(_run_root(ds, run_id) / EXTRACT_PARAMS_FILE_NAME)
+
+
+def test_the_params_a_deferred_rebuild_writes_hold_the_entries_of_every_execution(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    deferred: list[Callable[[], None]] = []
+    real = selection.rebuild_extract_params
+
+    def defer(
+        dataset: Dataset,
+        index: IndexCSV[FrameSelectionRow],
+        facts: selection.RunFacts,
+    ) -> None:
+        deferred.append(lambda: real(dataset, index, facts))
+
+    monkeypatch.setattr(selection, "rebuild_extract_params", defer)
+    first = _run(ds, entries=[S1])
+    _ = _run(ds, entries=[S2])
+    assert deferred, "the executions rebuild the params after their index writes"
+
+    deferred[0]()
+
+    assert _extract_params(ds, first)["frames"] == [_listed(S1, 40), _listed(S2, 60)]
 
 
 def test_a_rerun_rebuilds_the_params_when_their_file_is_gone(
@@ -1091,6 +1120,20 @@ def test_a_rerun_rebuilds_the_params_when_their_file_is_gone(
     assert _extract_params(ds, run_id)["frames"] == [_listed(S1, 40), _listed(S2, 60)]
     assert "is empty" not in capsys.readouterr().out
     assert not index_locked_out(selection_index_path(ds))
+
+
+def test_a_rerun_rebuilds_the_params_when_their_file_is_empty(
+    ds: Dataset, selected: list[str]
+) -> None:
+    """A crash while the params lock was held leaves the file the lock created."""
+    run_id = _run(ds)
+    params = _run_root(ds, run_id) / EXTRACT_PARAMS_FILE_NAME
+    _ = params.write_bytes(b"")
+
+    _ = _run(ds, execution_id="exec-empty")
+
+    assert selected == ["s1", "s2"]
+    assert _extract_params(ds, run_id)["frames"] == [_listed(S1, 40), _listed(S2, 60)]
 
 
 def test_an_empty_selection_writes_no_params_and_says_so(

@@ -16,8 +16,10 @@ from __future__ import annotations
 
 import json
 import threading
+from collections.abc import Callable
 from pathlib import Path
 
+import pandas as pd
 import pytest
 
 from mosaic.core.annotations.pose_annotations import (
@@ -36,8 +38,10 @@ from mosaic.core.annotations.sequence_tags import resolve_sequence_tag_revision
 from mosaic.core.annotations.tag_table import TagTable, tag_table_payload
 from mosaic.core.dataset import Dataset
 from mosaic.core.manifest import LabelsScanSource, read_manifest
+from mosaic.core.pipeline import label_series_index as label_series_module
 from mosaic.core.pipeline.dataset_indexes import iter_dataset_indexes
 from mosaic.core.pipeline.file_digest import file_digest
+from mosaic.core.pipeline.index_commit import IndexBuild, read_index_frame
 from mosaic.core.pipeline.inventory import inventory
 from mosaic.core.pipeline.label_series import (
     SERIES_MARKER,
@@ -52,6 +56,7 @@ from mosaic.core.pipeline.label_series_index import (
     LabelSeriesTamperedError,
     ResolvedRevision,
     SeveralOrigins,
+    latest_revision,
     read_label_series,
     read_revision_manifest,
     resolve_series_refs,
@@ -93,6 +98,12 @@ def _save(ds: Dataset, *xs: float, key: str = "17-mice") -> int:
     ).revision
 
 
+def _revision_directories(ds: Dataset, key: str = "17-mice") -> list[str]:
+    """The revision directories under a keypoint set's key, by name."""
+    root = ds.get_root("labels_raw") / "keypoints" / key
+    return sorted(child.name for child in root.iterdir() if child.is_dir())
+
+
 # ------------------------------------------------------------------ the writer
 
 
@@ -115,6 +126,7 @@ def test_a_save_that_changed_nothing_writes_nothing(tmp_path: Path) -> None:
     assert (first.revision, first.written) == (1, True)
     assert (again.revision, again.written) == (1, False), "a new origin is not a change"
     assert len(read_label_series(ds, "keypoints")) == 1
+    assert _revision_directories(ds) == ["rev1"], "no directory is left for the save"
 
 
 def test_a_changed_save_is_a_new_revision_and_the_old_one_is_untouched(
@@ -300,11 +312,93 @@ def test_two_saves_landing_together_never_share_a_number(tmp_path: Path) -> None
         thread.join()
 
     assert errors == []
-    assert sorted(results) == list(range(1, 9)), "eight states, eight numbers"
+    assert len(set(results)) == 8, "eight states, eight numbers"
     rows = read_label_series(ds, "keypoints")
-    assert sorted(int(r) for r in rows["revision"]) == list(range(1, 9)), (
+    assert sorted(int(r) for r in rows["revision"]) == sorted(results), (
         "and no lost row"
     )
+    assert set(_revision_directories(ds)) == {f"rev{number}" for number in results}, (
+        "and no directory of a save that was renumbered"
+    )
+
+
+def test_a_build_that_runs_twice_creates_one_revision_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = make_dataset(tmp_path / "52", name="project")
+    calls: list[Path] = []
+    real = label_series_module.write_index_file
+
+    def build_twice[V](path: Path, build: Callable[[pd.DataFrame], IndexBuild[V]]) -> V:
+        calls.append(path)
+        _ = build(read_index_frame(path))
+        return real(path, build)
+
+    monkeypatch.setattr(label_series_module, "write_index_file", build_twice)
+
+    assert _save(ds, 1.0) == 1
+
+    assert len(calls) == 1
+    assert _revision_directories(ds) == ["rev1"]
+
+
+def test_two_saves_whose_reservations_commit_in_reverse_order_end_with_the_later_commit_latest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = make_dataset(tmp_path / "52", name="project")
+    real = label_series_module.write_index_file
+    entered: list[bool] = []
+    committed_first: list[int] = []
+
+    def let_another_save_commit_first[V](
+        path: Path, build: Callable[[pd.DataFrame], IndexBuild[V]]
+    ) -> V:
+        if not entered:
+            entered.append(True)
+            committed_first.append(_save(ds, 2.0))
+        return real(path, build)
+
+    monkeypatch.setattr(
+        label_series_module, "write_index_file", let_another_save_commit_first
+    )
+
+    later = _save(ds, 1.0)
+
+    assert committed_first == [2]
+    assert later == 3, "reserved as 1, then renumbered above the revision indexed since"
+    rows = read_label_series(ds, "keypoints")
+    assert sorted(int(r) for r in rows["revision"]) == [2, 3]
+    latest = latest_revision(rows, origin_uuid=ds.uuid or "", key="17-mice")
+    assert latest is not None
+    reference = make_dataset(tmp_path / "reference", name="project")
+    _ = _save(reference, 1.0)
+    saved_later = read_label_series(reference, "keypoints")["digest"].iloc[0]
+    assert latest["digest"] == saved_later
+    assert _revision_directories(ds) == ["rev2", "rev3"]
+
+
+def test_a_directory_another_save_reserved_first_moves_the_number_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = make_dataset(tmp_path / "52", name="project")
+    key_root = ds.get_root("labels_raw") / "keypoints" / "17-mice"
+    real = label_series_module.revision_dirname
+    reserved: list[Path] = []
+
+    def reserve_the_first_number_elsewhere(revision: int) -> str:
+        name = real(revision)
+        if not reserved:
+            reserved.append(key_root / name)
+            reserved[0].mkdir()
+        return name
+
+    monkeypatch.setattr(
+        label_series_module, "revision_dirname", reserve_the_first_number_elsewhere
+    )
+
+    assert _save(ds, 1.0) == 2
+    assert list(reserved[0].iterdir()) == [], "the other save's directory is left alone"
+    assert _revision_directories(ds) == ["rev1", "rev2"]
 
 
 def test_a_number_is_never_reused_after_a_lost_row(tmp_path: Path) -> None:

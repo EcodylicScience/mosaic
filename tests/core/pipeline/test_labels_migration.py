@@ -69,8 +69,7 @@ def test_forward_migration_refuses_a_malformed_companions_cell_without_writing(
     with pytest.raises(ValueError, match="f1.npy"):
         _ = migrate_labels_raw(ds)
 
-    # The lock leaves an empty index file behind; no row reaches it.
-    assert (labels_raw / "index.csv").read_bytes() == b""
+    assert not (labels_raw / "index.csv").exists()
     assert not (labels_raw / "sequences.csv").exists()
 
 

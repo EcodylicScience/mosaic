@@ -18,6 +18,7 @@ resolver callable :meth:`IndexCSV.prune_missing` takes.
 from __future__ import annotations
 
 import csv
+import io
 import os
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -35,7 +36,7 @@ from mosaic.core.media.facts_columns import (
     media_row_uuid,
 )
 from mosaic.core.pipeline.composition import MediaMember
-from mosaic.core.pipeline._utils import atomic_write
+from mosaic.core.pipeline.index_commit import IndexBuild, write_index_file
 
 # Numeric media-index columns; every other column is a text cell that must round
 # trip through CSV as an empty string rather than a float NaN.
@@ -217,6 +218,21 @@ def read_media_index(index_path: Path) -> list[dict[str, str]]:
         return list(csv.DictReader(handle))
 
 
+_TEXT_DTYPES: dict[str, type[str]] = {
+    column: str for column in MEDIA_INDEX_COLUMNS if column not in MEDIA_NUMERIC_COLUMNS
+}
+
+
+def _widened(df: pd.DataFrame) -> pd.DataFrame:
+    """*df* with every schema column, and each text column as object ``""`` for NaN."""
+    for column in MEDIA_INDEX_COLUMNS:
+        if column not in df.columns:
+            df[column] = ""
+        if column not in MEDIA_NUMERIC_COLUMNS:
+            df[column] = df[column].astype("object").where(df[column].notna(), "")
+    return df
+
+
 def load_media_index_frame(index_path: Path) -> pd.DataFrame:
     """Read a media index CSV into the full schema, text cells as object ``""``.
 
@@ -234,22 +250,25 @@ def load_media_index_frame(index_path: Path) -> pd.DataFrame:
     index is always a freshly-locked absent one rather than a truncated one.
     """
     if index_path.exists() and index_path.stat().st_size > 0:
-        df = pd.read_csv(
-            index_path,
-            dtype={
-                column: str
-                for column in MEDIA_INDEX_COLUMNS
-                if column not in MEDIA_NUMERIC_COLUMNS
-            },
-        )
+        df = pd.read_csv(index_path, dtype=_TEXT_DTYPES)
     else:
         df = pd.DataFrame(columns=MEDIA_INDEX_COLUMNS)
-    for column in MEDIA_INDEX_COLUMNS:
-        if column not in df.columns:
-            df[column] = ""
-        if column not in MEDIA_NUMERIC_COLUMNS:
-            df[column] = df[column].astype("object").where(df[column].notna(), "")
-    return df
+    return _widened(df)
+
+
+def media_frame_from_text(base: pd.DataFrame) -> pd.DataFrame:
+    """The frame :func:`load_media_index_frame` reads from the file *base* was read from.
+
+    :func:`~mosaic.core.pipeline.index_commit.write_index_file` hands a ``build``
+    callback the rows as text. This reads that text as the loader reads the file,
+    so a ``build`` decides over the same frame whether it reads the file or is
+    handed the rows. A frame with no columns is the empty frame of the schema.
+    """
+    if base.columns.empty:
+        return _widened(pd.DataFrame(columns=MEDIA_INDEX_COLUMNS))
+    return _widened(
+        pd.read_csv(io.StringIO(base.to_csv(index=False)), dtype=_TEXT_DTYPES)
+    )
 
 
 def frame_from_rows(rows: list[dict[str, object]]) -> pd.DataFrame:
@@ -257,13 +276,22 @@ def frame_from_rows(rows: list[dict[str, object]]) -> pd.DataFrame:
     return pd.DataFrame(rows, columns=MEDIA_INDEX_COLUMNS)
 
 
+def media_index_frame(df: pd.DataFrame) -> pd.DataFrame:
+    """*df* projected onto ``MEDIA_INDEX_COLUMNS``.
+
+    The projection drops any column outside the schema and fixes column order.
+    """
+    return df[MEDIA_INDEX_COLUMNS]
+
+
 def write_media_index_rows(index_path: Path, df: pd.DataFrame) -> None:
     """Atomically write *df* projected onto ``MEDIA_INDEX_COLUMNS``.
 
-    The projection drops any column outside the schema and fixes column order;
-    the atomic write guarantees a concurrent reader never sees a partial file.
+    The write goes through :func:`write_index_file`, so it holds the index's lock
+    and a concurrent reader never sees a partial file.
     """
-    atomic_write(index_path, lambda p: df[MEDIA_INDEX_COLUMNS].to_csv(p, index=False))
+    frame = media_index_frame(df)
+    write_index_file(index_path, lambda _base: IndexBuild(frame, None))
 
 
 def build_media_index_row(

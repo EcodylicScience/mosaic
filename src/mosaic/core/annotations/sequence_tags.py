@@ -48,7 +48,6 @@ from mosaic.core.annotations.tag_table import (
 from mosaic.core.entry import Entry, entry_token, parse_entry_tokens
 from mosaic.core.pipeline.error_kind import ClassifiedError, ErrorKind
 from mosaic.core.pipeline.index_csv import index_records
-from mosaic.core.pipeline.index_lock import index_lock_unless_dry_run
 from mosaic.core.pipeline.label_series import (
     TAG_TABLE_KEY,
     TAGS_SERIES,
@@ -62,7 +61,6 @@ from mosaic.core.pipeline.label_series_index import (
     read_revision_manifest,
     record_revision,
     resolve_series_refs,
-    series_index_path,
 )
 from mosaic.core.pipeline.ops import IdentityDeferred
 from mosaic.core.pipeline.summary_arguments import read_bool, readings
@@ -717,8 +715,9 @@ def import_sequence_tags(
     started_position = _position(started)
     revision = None if started is None else started.revision
     written = False
-    with index_lock_unless_dry_run(series_index_path(ds, TAGS_SERIES), dry_run=dry_run):
-        if not dry_run:
+    if not dry_run:
+
+        def refuse_if_moved() -> None:
             found = _position(
                 resolve_sequence_tag_revision(ds, kind="sequence-tags import")
             )
@@ -729,18 +728,20 @@ def import_sequence_tags(
                     "again"
                 )
                 raise SequenceTagsMoved(msg)
-            saved = write_tag_table_revision(
-                ds,
-                table=table,
-                origin={
-                    "system": "mosaic-csv",
-                    "file": csv_tags.file_name,
-                    "sha256": csv_tags.sha256,
-                },
-                origin_ref=f"csv:{csv_tags.sha256[:10]}",
-            )
-            revision = saved.revision
-            written = saved.written
+
+        saved = write_tag_table_revision(
+            ds,
+            table=table,
+            origin={
+                "system": "mosaic-csv",
+                "file": csv_tags.file_name,
+                "sha256": csv_tags.sha256,
+            },
+            origin_ref=f"csv:{csv_tags.sha256[:10]}",
+            check=refuse_if_moved,
+        )
+        revision = saved.revision
+        written = saved.written
     return SequenceTagImport(
         revision=revision,
         written=written,

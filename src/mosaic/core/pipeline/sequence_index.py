@@ -55,8 +55,8 @@ from mosaic.core.pipeline.composition import (
     TRACKS_RAW_COMPOSITION_SCHEME,
     SequenceComposition,
 )
+from mosaic.core.pipeline.index_commit import IndexBuild, write_index_file
 from mosaic.core.pipeline.index_csv import IndexCSV, SchemaRowBase
-from mosaic.core.pipeline.index_lock import index_lock
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
@@ -375,16 +375,17 @@ def amend_sequence_labels(
     The one writer of ``sequences.csv``. *amend* receives an entry's current
     row, or an empty one, and returns the row to record, or ``None`` to leave
     the entry as it is. A cell *amend* does not change keeps its value, so a
-    writer of one cell does not clear another's: the read, the amendment and
-    the append hold one lock.
+    writer of one cell does not clear another's: *amend* runs over the rows the
+    write is handed, under the file's lock, so it may run again over other rows.
     """
     keys = list(entries)
     if not keys:
         return
     path = sequence_label_path(ds)
     labels = sequence_labels(path)
-    with index_lock(path):
-        frame = adopt_label_columns(labels.read_holding_lock())
+
+    def build(base: pd.DataFrame) -> IndexBuild[None]:
+        frame = adopt_label_columns(base)
         cells = frame[SEQUENCE_LABEL_COLUMNS].astype(str).to_numpy().tolist()
         rows = (
             SequenceLabelRow(**dict(zip(SEQUENCE_LABEL_COLUMNS, row, strict=True)))
@@ -397,8 +398,11 @@ def amend_sequence_labels(
             row = amend(prior or SequenceLabelRow(group=group, sequence=sequence))
             if row is not None:
                 amended.append(row)
-        if amended:
-            labels.append_holding_lock(amended)
+        if not amended:
+            return IndexBuild(None, None)
+        return IndexBuild(labels.appended(base, pd.DataFrame(amended)), None)
+
+    write_index_file(path, build)
 
 
 def decode_consumed_roots(cell: str) -> tuple[str, ...]:

@@ -9,7 +9,7 @@ import pandas as pd
 import pytest
 
 from mosaic.core.dataset import Dataset
-from mosaic.core.pipeline import index_csv as index_csv_module
+from mosaic.core.pipeline import index_commit as index_commit_module
 from mosaic.core.pipeline.index import FeatureIndexRow, feature_index
 from mosaic.core.pipeline.index_csv import (
     IndexCSV,
@@ -559,7 +559,7 @@ class TestStringColumnsStayStrings:
         """A padded name must not be renumbered by a round trip through pandas.
 
         ``mark_finished`` is included deliberately: it rewrites the file too, so
-        fixing only ``read``/``_append_locked`` would leave the corruption to a
+        fixing only ``read``/``appended`` would leave the corruption to a
         later call rather than removing it.
         """
         idx = feature_index(tmp_path / "index.csv")
@@ -1016,13 +1016,13 @@ class TestUpdateCells:
     ) -> None:
         idx = self._two_runs(tmp_path)
         held: list[bool] = []
-        real_write = index_csv_module.atomic_write
+        real_write = index_commit_module.atomic_write
 
         def probing_write(path: Path, writer: Callable[[Path], None]) -> None:
             held.append(index_locked_out(idx.path))
             real_write(path, writer)
 
-        monkeypatch.setattr(index_csv_module, "atomic_write", probing_write)
+        monkeypatch.setattr(index_commit_module, "atomic_write", probing_write)
 
         _ = idx.update_cells("r1", {"status": "finished"})
 
@@ -1109,13 +1109,13 @@ class TestUpdateEntryCells:
     ) -> None:
         idx = self._entries(tmp_path)
         held: list[bool] = []
-        real_write = index_csv_module.atomic_write
+        real_write = index_commit_module.atomic_write
 
         def probing_write(path: Path, writer: Callable[[Path], None]) -> None:
             held.append(index_locked_out(idx.path))
             real_write(path, writer)
 
-        monkeypatch.setattr(index_csv_module, "atomic_write", probing_write)
+        monkeypatch.setattr(index_commit_module, "atomic_write", probing_write)
 
         _ = idx.update_entry_cells(
             "0.1-r1",

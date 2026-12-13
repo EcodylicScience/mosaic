@@ -51,10 +51,10 @@ from mosaic.core.pipeline.tracks_raw_index import (
     sequence_rule,
     source_file_filter,
     source_members_from_rows,
-    write_tracks_raw_index_rows,
 )
 
 from tests.helpers import (
+    write_tracks_raw_rows,
     TRACKTOR_STEM,
     make_dataset,
     raw_index_files,
@@ -146,7 +146,7 @@ def test_write_read_round_trip_keeps_columns_and_cells(tmp_path: Path) -> None:
         for p in (a, b)
     ]
     index_path = tmp_path / "index.csv"
-    write_tracks_raw_index_rows(index_path, frame_from_rows(rows))
+    write_tracks_raw_rows(index_path, frame_from_rows(rows))
 
     # Header order is exactly the canonical schema.
     assert list(pd.read_csv(index_path, nrows=0).columns) == TRACKS_RAW_INDEX_COLUMNS
@@ -217,18 +217,18 @@ def test_write_is_atomic_leaves_no_temp_orphans_and_overwrites(tmp_path: Path) -
         sequence="a",
         src_format="calms21_npy",
     )
-    write_tracks_raw_index_rows(index_path, frame_from_rows([row]))
+    write_tracks_raw_rows(index_path, frame_from_rows([row]))
     # "No leftover '.<stem>-*.tmp' orphan" is what this pins -- not the exact
     # directory contents. ``index_lock`` legitimately puts an ``index.csv.lock``
-    # sidecar beside an index; this writer takes no lock (its callers do), so
-    # none appears here, and pinning the temp's absence is what stays true
+    # sidecar beside an index, and this write takes the index's lock, so the
+    # sidecar is left here; pinning the temp's absence is what stays true
     # either way.
     assert [p.name for p in index_path.parent.iterdir() if p.suffix == ".tmp"] == []
     assert len(read_tracks_raw_index(index_path)) == 1
 
     # A second write fully replaces the file (and still leaves no orphan).
     row2 = {**row, "sequence": "b", "abs_path": "raw/b.npy"}
-    write_tracks_raw_index_rows(index_path, frame_from_rows([row2]))
+    write_tracks_raw_rows(index_path, frame_from_rows([row2]))
     assert [p.name for p in index_path.parent.iterdir() if p.suffix == ".tmp"] == []
     records = read_tracks_raw_index(index_path)
     assert [r["sequence"] for r in records] == ["b"]
@@ -819,7 +819,7 @@ def test_write_tracks_raw_index_preserves_other_and_external_rows(
         "src_format": "calms21_npy",
         "size_bytes": 9,
     }
-    write_tracks_raw_index_rows(index_path, frame_from_rows([other, external]))
+    write_tracks_raw_rows(index_path, frame_from_rows([other, external]))
 
     seq_dir = base / "tracks_raw" / "seqA"
     seq_dir.mkdir(parents=True)
@@ -958,7 +958,7 @@ def test_write_tracks_raw_index_empty_scopes_rewrites_existing_verbatim(
         "src_format": "calms21_npy",
         "size_bytes": 3,
     }
-    write_tracks_raw_index_rows(index_path, frame_from_rows([row]))
+    write_tracks_raw_rows(index_path, frame_from_rows([row]))
 
     ds.write_tracks_raw_index([], patterns=["*.npy"])  # no scopes -> idempotent
 
@@ -1360,7 +1360,7 @@ def test_a_companions_cell_round_trips_through_a_written_index(tmp_path: Path) -
     )
     index_path = tmp_path / "index.csv"
 
-    write_tracks_raw_index_rows(index_path, frame_from_rows([row]))
+    write_tracks_raw_rows(index_path, frame_from_rows([row]))
 
     assert row["companions"] == companions_cell(records)
     (record,) = read_tracks_raw_index(index_path)

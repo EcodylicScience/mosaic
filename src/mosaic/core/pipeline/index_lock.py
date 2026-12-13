@@ -473,19 +473,22 @@ def index_lock(path: Path, timeout: float = DEFAULT_TIMEOUT_S) -> Generator[None
             os.close(fd)
 
 
-@contextmanager
-def index_lock_unless_dry_run(path: Path, *, dry_run: bool) -> Generator[None]:
-    """Take :func:`index_lock` on *path* for a pass that writes, and none for a dry run.
+def index_lock_held_by_this_thread(path: Path) -> bool:
+    """Whether the calling thread holds :func:`index_lock` of the index at *path*.
 
-    A dry run writes nothing, so it leaves no index or ``.lock`` sidecar behind.
-    It reads one whole version of the index, because every writer replaces the
-    file by rename, and its report describes that version.
+    Asks and takes nothing: an index with no sidecar yet has no holder, and the
+    sidecar is not created here. The answer is the same for every route to the
+    index, because the hold is keyed by the sidecar's inode. Another thread's
+    hold is not this thread's, and a nested hold counts until the outermost one
+    ends.
     """
-    if dry_run:
-        yield
-        return
-    with index_lock(path):
-        yield
+    resolved = path.resolve() if path.exists() else _resolved_parent(path)
+    try:
+        status = os.stat(lock_path_for(resolved))
+    except FileNotFoundError:
+        return False
+    key = ((status.st_dev, status.st_ino), threading.get_ident())
+    return _depth.get(key, 0) > 0
 
 
 class CachingMountWarning(UserWarning):

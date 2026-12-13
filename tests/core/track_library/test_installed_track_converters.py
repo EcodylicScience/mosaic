@@ -37,7 +37,6 @@ from mosaic.core.pipeline.tracks_identity import (
 from mosaic.core.pipeline.tracks_index import read_tracks_index
 from mosaic.core.pipeline.tracks_raw_index import (
     load_tracks_raw_index_frame,
-    write_tracks_raw_index_rows,
 )
 from mosaic.core.track_converter import (
     INSTALLED_STATE,
@@ -53,6 +52,7 @@ from mosaic.core.track_converter import (
 from mosaic.core.track_library.trex import TrexNpzConverter
 from mosaic.entry_points import InstalledOrigin
 from tests.helpers import (
+    write_tracks_raw_rows,
     AcmeEntryPoint,
     CountingEntryPoint,
     installed_track_converters,
@@ -726,7 +726,7 @@ def _indexed_with_a_ghost_row(tmp_path: Path) -> Dataset:
     ghost["abs_path"] = str(raw / "ghost.bin")
     ghost["md5"] = ""
     combined = pd.concat([frame, ghost], ignore_index=True)
-    write_tracks_raw_index_rows(index_path, combined)
+    write_tracks_raw_rows(index_path, combined)
     return dataset
 
 

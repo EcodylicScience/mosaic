@@ -660,7 +660,7 @@ class _ScopedRows:
 
 
 @dataclass(frozen=True, slots=True)
-class _RunFacts:
+class RunFacts:
     """Records the cells that every index row of one run shares, and its directory."""
 
     run_id: str
@@ -722,29 +722,40 @@ def _extract_frames_params(
     return params.model_dump(mode="json", include={"method", "frames"})
 
 
-def _rebuild_extract_params(
-    ds: Dataset, index: IndexCSV[FrameSelectionRow], facts: _RunFacts
+def _params_absent(path: Path) -> bool:
+    """Whether the params file at *path* is missing or empty.
+
+    The lock of the file creates it empty, so a crash while the lock was held
+    leaves an empty file that no rebuild has written.
+    """
+    return not path.is_file() or path.stat().st_size == 0
+
+
+def rebuild_extract_params(
+    ds: Dataset, index: IndexCSV[FrameSelectionRow], facts: RunFacts
 ) -> None:
     """Rewrite the run's extract-frames params from its finished rows.
 
-    The caller holds the lock of *index*. A finished row whose file is gone is
-    left out. Without a frame to list, the params file is removed.
+    The index is read under the lock of the params file, after the write that
+    calls this. Two executions over one run each rebuild the params, and the one
+    that takes the lock last reads after both writes, so both remain. A finished
+    row whose file is gone is left out. Without a frame to list, the params file
+    is removed.
     """
-    frames = run_selected_frames(
-        ds, index.read_holding_lock(), facts.run_id, skip_missing=True
-    )
     path = facts.run_root / EXTRACT_PARAMS_FILE_NAME
-    if not frames:
-        path.unlink(missing_ok=True)
-        return
-    text = json.dumps(_extract_frames_params(frames), indent=2) + "\n"
-    atomic_write(path, lambda target: target.write_text(text))
+    with index_lock(path):
+        frames = run_selected_frames(ds, index.read(), facts.run_id, skip_missing=True)
+        if not frames:
+            path.unlink(missing_ok=True)
+            return
+        text = json.dumps(_extract_frames_params(frames), indent=2) + "\n"
+        atomic_write(path, lambda target: target.write_text(text))
 
 
 def _write_entry(
     ds: Dataset,
     params: SelectFramesParams,
-    facts: _RunFacts,
+    facts: RunFacts,
     index: IndexCSV[FrameSelectionRow],
     row: Mapping[str, str],
     seq_dir: Path,
@@ -752,9 +763,8 @@ def _write_entry(
     """Select one entry's frames, and record its selection and finished row.
 
     The row is appended to *index* and finished, and the run's extract-frames
-    params are rebuilt from every finished row of the run, under one lock of
-    *index*. Two executions over different entries of one run therefore both
-    remain in the params.
+    params are rebuilt from every finished row of the run. Two executions over
+    different entries of one run therefore both remain in the params.
 
     Raises:
         ValueError: The entry fails, for a reason that
@@ -779,17 +789,16 @@ def _write_entry(
         body_length_px="" if scale is None else repr(float(scale)),
         params_hash=facts.params_hash,
     )
-    with index_lock(index.path):
-        index.append_holding_lock([record])
-        index.mark_finished(facts.run_id)
-        _rebuild_extract_params(ds, index, facts)
+    index.append([record])
+    index.mark_finished(facts.run_id)
+    rebuild_extract_params(ds, index, facts)
     return chosen
 
 
 def _forget_entry(
     ds: Dataset,
     index: IndexCSV[FrameSelectionRow],
-    facts: _RunFacts,
+    facts: RunFacts,
     entry: Entry,
     seq_dir: Path,
 ) -> None:
@@ -804,8 +813,7 @@ def _forget_entry(
         return
     _ = index.drop_entries(scope=Scope(entries=[entry]), run_id=facts.run_id)
     (seq_dir / SELECTION_FILE_NAME).unlink(missing_ok=True)
-    with index_lock(index.path):
-        _rebuild_extract_params(ds, index, facts)
+    rebuild_extract_params(ds, index, facts)
 
 
 @register_op
@@ -878,7 +886,7 @@ class SelectFramesOp(Op[SelectFramesParams]):
 
         run_root = selections_kind_root(ds) / run_id
         write_identity_scheme(run_root, OP_IDENTITY_SCHEME)
-        facts = _RunFacts(
+        facts = RunFacts(
             run_id=run_id,
             run_root=run_root,
             params_hash=hash_params(_identity_payload(params)),
@@ -946,18 +954,17 @@ class SelectFramesOp(Op[SelectFramesParams]):
             )
             raise AllEntriesFailed(message)
         params_path = run_root / EXTRACT_PARAMS_FILE_NAME
-        if not params_path.is_file() and index.path.exists():
-            with index_lock(index.path):
-                _rebuild_extract_params(ds, index, facts)
+        if _params_absent(params_path) and index.path.exists():
+            rebuild_extract_params(ds, index, facts)
         held = total - len(attempted)
-        if not params_path.is_file() and held:
+        if _params_absent(params_path) and held:
             noun = "entry" if held == 1 else "entries"
             print(
                 f"[{SELECT_FRAMES_KIND}] the selection of run_id={run_id} has no frame "
                 f"to extract yet: another execution holds {held} scoped {noun}, "
                 f"and {EXTRACT_PARAMS_FILE_NAME} is not written."
             )
-        elif not params_path.is_file():
+        elif _params_absent(params_path):
             print(
                 f"[{SELECT_FRAMES_KIND}] the selection of run_id={run_id} is empty: no "
                 f"entry has a frame to extract, and {EXTRACT_PARAMS_FILE_NAME} "

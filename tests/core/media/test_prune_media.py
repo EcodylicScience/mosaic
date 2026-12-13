@@ -14,15 +14,18 @@ from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import pandas as pd
 import pytest
 from typer.testing import CliRunner
 
 from mosaic_media.transcode import Target
 
+import mosaic.core.media.prune as prune_module
 from mosaic.cli import app
 from mosaic.core.dataset import Dataset
 from mosaic.core.media.facts_columns import MEDIA_INDEX_COLUMNS
 from mosaic.core.media.prune import PruneClass, parse_derivative_name
+from mosaic.core.pipeline.index_commit import IndexBuild, write_index_file
 from mosaic.core.pipeline.media_index import (
     frame_from_rows,
     read_media_index,
@@ -280,6 +283,88 @@ def test_a_dry_run_writes_nothing_but_names_the_file(pruned_dataset: Dataset) ->
     assert stale.exists()
     assert [path.read_bytes() for path in paths] == before
     assert stale in report.files_deleted, "a dry run must still name what it would do"
+
+
+def _before_the_write_to(
+    index_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    interleave: Callable[[], None],
+) -> None:
+    """Run *interleave* once, just before the write that replaces *index_path*."""
+    real = write_index_file
+    done: list[bool] = []
+
+    def write(
+        path: Path,
+        build: Callable[[pd.DataFrame], IndexBuild[None]],
+        *,
+        dry_run: bool = False,
+    ) -> None:
+        if path == index_path and not done:
+            done.append(True)
+            interleave()
+        real(path, build, dry_run=dry_run)
+
+    monkeypatch.setattr(prune_module, "write_index_file", write)
+
+
+def test_a_derivative_row_added_while_prune_runs_survives_its_drop(
+    pruned_dataset: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The drop is chosen over the rows the write is handed, by what each row is.
+
+    Another writer adds a row and the rows change places after prune read the
+    index. Dropping the judged row's position, or writing the list read earlier,
+    would erase the added row or the wrong one.
+    """
+    stale = _add_derivative(pruned_dataset, uuid=UUID_A, recipe="deadbeef01")
+    index_path = pruned_dataset.get_root("media") / "index.csv"
+    added: list[Path] = []
+
+    def another_derivative_first() -> None:
+        added.append(_add_derivative(pruned_dataset, uuid=UUID_B, recipe="cafebabe02"))
+        rows = [_row(**dict(existing)) for existing in read_media_index(index_path)]
+        _write(index_path, rows[::-1])
+
+    _before_the_write_to(index_path, monkeypatch, another_derivative_first)
+
+    report = pruned_dataset.prune_media(apply=True, min_age_hours=0.0)
+
+    assert report.rows_dropped == 1
+    assert not stale.exists()
+    names = {row["name"] for row in read_media_index(index_path)}
+    assert stale.name not in names
+    assert added[0].name in names, "a row added during the pass was erased"
+
+
+def test_an_original_added_while_prune_relinks_keeps_its_row(
+    pruned_dataset: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The relink is applied to the rows the write is handed, not to a stale read."""
+    orphan = _add_derivative(
+        pruned_dataset,
+        uuid=UUID_A,
+        recipe=_live_recipe(pruned_dataset, "playback"),
+        target="playback",
+    )
+    index_path = pruned_dataset.get_root("media_raw") / "index.csv"
+
+    def another_original() -> None:
+        rows = [_row(**dict(existing)) for existing in read_media_index(index_path)]
+        rows.append(_row(name="c.mp4", group="g", sequence="c", video_uuid="late"))
+        _write(index_path, rows)
+
+    _before_the_write_to(index_path, monkeypatch, another_original)
+
+    report = pruned_dataset.prune_media(apply=True, min_age_hours=0.0, relink=True)
+
+    assert report.links_relinked
+    linked = {
+        row["video_uuid"]: row["playback_derivative_path"]
+        for row in read_media_index(index_path)
+    }
+    assert linked[UUID_A] == f"transcode/{orphan.name}"
+    assert "late" in linked, "a row added during the pass was erased"
 
 
 # --- the classes that are never deleted ---------------------------------------

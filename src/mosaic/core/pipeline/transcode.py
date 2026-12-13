@@ -64,12 +64,12 @@ from mosaic.core.media.facts_columns import (
     series_facts_or_none,
 )
 from mosaic.core.pipeline._utils import ResolvedScope, hash_params
-from mosaic.core.pipeline.index_lock import index_lock
+from mosaic.core.pipeline.index_commit import IndexBuild, write_index_file
 from mosaic.core.pipeline.job import Cancelled
 from mosaic.core.pipeline.media_index import (
     build_media_index_row,
-    load_media_index_frame,
-    write_media_index_rows,
+    media_frame_from_text,
+    media_index_frame,
 )
 from mosaic.core.pipeline.ops import Op, OpIdentity, register_op
 from mosaic.core.params import (
@@ -274,8 +274,9 @@ def set_forward_link(
     """
     raw_root = ds.get_root(ds.resolve_media_root())
     index_path = raw_root / "index.csv"
-    with index_lock(index_path):
-        df = load_media_index_frame(index_path)
+
+    def build(base: pd.DataFrame) -> IndexBuild[None]:
+        df = media_frame_from_text(base)
         matches = df["video_uuid"].fillna("").astype(str) == source_video_uuid
         if not bool(matches.any()):
             message = (
@@ -284,7 +285,9 @@ def set_forward_link(
             )
             raise TranscodeError(message)
         df.loc[matches, derivative_column_for_target(target)] = derivative_rel
-        write_media_index_rows(index_path, df)
+        return IndexBuild(media_index_frame(df), None)
+
+    write_index_file(index_path, build)
 
 
 def _derivative_row(
@@ -358,8 +361,9 @@ def set_back_link(
     describe the same state the write commits.
     """
     index_path = ds.get_root("media") / "index.csv"
-    with index_lock(index_path):
-        df = load_media_index_frame(index_path)
+
+    def build(base: pd.DataFrame) -> IndexBuild[None]:
+        df = media_frame_from_text(base)
         row = _derivative_row(
             ds,
             group,
@@ -378,7 +382,9 @@ def set_back_link(
             df = df[df["abs_path"].astype(str) != abs_value]
         new_row = pd.DataFrame([row], columns=MEDIA_INDEX_COLUMNS)
         combined = new_row if df.empty else pd.concat([df, new_row], ignore_index=True)
-        write_media_index_rows(index_path, combined)
+        return IndexBuild(media_index_frame(combined), None)
+
+    write_index_file(index_path, build)
 
 
 def _refuse_without_media_raw(

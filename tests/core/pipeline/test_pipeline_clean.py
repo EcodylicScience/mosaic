@@ -467,14 +467,16 @@ class TestCleanWritesTheIndexThroughIndexCSV:
         )
 
         locked: list[str] = []
-        index_lock_module = importlib.import_module("mosaic.core.pipeline.index_lock")
-        real_lock = index_lock_module.index_lock
+        index_commit_module = importlib.import_module(
+            "mosaic.core.pipeline.index_commit"
+        )
+        real_lock = index_commit_module.index_lock
 
         def recording_lock(path):
             locked.append(str(path))
             return real_lock(path)
 
-        monkeypatch.setattr(index_lock_module, "index_lock", recording_lock)
+        monkeypatch.setattr(index_commit_module, "index_lock", recording_lock)
 
         pipe = Pipeline()
         monkeypatch.setattr(

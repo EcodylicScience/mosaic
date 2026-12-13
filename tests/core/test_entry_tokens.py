@@ -11,6 +11,7 @@ was the common case, and a user had to type a colon to say nothing.
 from __future__ import annotations
 
 import threading
+from collections.abc import Iterable
 from pathlib import Path
 
 import pytest
@@ -28,8 +29,7 @@ from mosaic.core.entry import (
 )
 from mosaic.core.helpers import is_nameless_entry, make_entry_key, parse_entry_key
 from mosaic.core.pipeline import entry_keys
-from mosaic.core.pipeline.index_lock import index_lock
-from mosaic.core.pipeline.tracks_index import read_tracks_index, tracks_index_path
+from mosaic.core.pipeline.tracks_index import read_tracks_index
 from tests.helpers import (
     MediaClip,
     add_tracks_table,
@@ -201,10 +201,10 @@ def test_the_tracks_check_reads_the_index_under_its_lock(
 ) -> None:
     """A row appended while a writer waits for the lock is seen by its check.
 
-    The main thread holds the tracks index lock and appends ``("R", "0900")``
-    while a second thread is writing ``("", "R__0900")``. The check before the
-    lock reads an empty index here. Only the check inside the lock can refuse
-    the second row.
+    A second thread starts writing ``("", "R__0900")`` while the main thread holds
+    the tracks index lock inside its own write of ``("R", "0900")``. The check
+    before the lock reads an empty index here. Only the check inside the lock can
+    refuse the second row.
     """
     monkeypatch.setattr(entry_keys, "index_entries", _no_entries)
     dataset = make_dataset(tmp_path / "ds")
@@ -218,11 +218,27 @@ def test_the_tracks_check_reads_the_index_under_its_lock(
             raised.append(error)
 
     writer = threading.Thread(target=write_flat)
-    with index_lock(tracks_index_path(dataset)):
-        writer.start()
-        add_tracks_table(dataset, "convert.a", track_table("R", "0900"))
+    main = threading.get_ident()
+    checks: list[int] = []
+    refuse = dataset.refuse_entry_key_collision
+
+    def refuse_and_start_the_writer(
+        written: Iterable[Entry], existing: Iterable[Entry]
+    ) -> None:
+        if threading.get_ident() == main:
+            checks.append(1)
+            if len(checks) == 2:
+                writer.start()
+        refuse(written, existing)
+
+    monkeypatch.setattr(
+        dataset, "refuse_entry_key_collision", refuse_and_start_the_writer
+    )
+
+    add_tracks_table(dataset, "convert.a", track_table("R", "0900"))
     writer.join()
 
+    assert len(checks) == 2
     assert len(raised) == 1
     assert list(read_tracks_index(dataset)["sequence"]) == ["0900"]
 
