@@ -16,6 +16,7 @@ import pytest
 from tests.helpers import (
     UNPARSABLE_READ,
     HostFaults,
+    RecordingView,
     SimulatedShare,
     SteppedClock,
 )
@@ -404,3 +405,101 @@ def test_drawn_faults_repeat_from_the_seed_and_stay_in_range() -> None:
     assert all(0 <= d.file_lag <= 3 and 0 <= d.listing_lag <= 3 for d in draws)
     assert all(0 <= d.link_reports_exists <= 2 for d in draws)
     assert all(0.0 <= d.stall_probability <= 1.0 for d in draws)
+
+
+def test_a_directory_made_through_a_host_is_seen_by_a_lagging_host_after_its_lag(
+    tmp_path: Path,
+) -> None:
+    share = _share(tmp_path)
+    writer, reader = share.host("writer"), share.host("reader")
+    reader.faults.file_lag = 2
+    folder = tmp_path / "features" / "run"
+
+    writer.make_directory(folder)
+    with pytest.raises(FileNotFoundError):
+        reader.stat(folder)
+    writer.write_bytes(tmp_path / "features" / "one", b"1")
+    writer.write_bytes(tmp_path / "features" / "two", b"2")
+
+    assert reader.stat(folder).size >= 0
+    assert writer.stat(folder).size >= 0
+
+
+def test_a_directory_made_through_a_host_is_seen_at_once_after_a_refresh(
+    tmp_path: Path,
+) -> None:
+    share = _share(tmp_path)
+    writer, reader = share.host("writer"), share.host("reader")
+    reader.faults.file_lag = 5
+    folder = tmp_path / "features" / "run"
+
+    writer.make_directory(folder)
+    reader.refresh_directory(tmp_path / "features")
+
+    assert reader.stat(folder).size >= 0
+
+
+def test_a_directory_that_was_not_made_through_a_host_stats_from_the_disk(
+    tmp_path: Path,
+) -> None:
+    reader = _share(tmp_path).host("reader")
+    reader.faults.file_lag = 3
+    (tmp_path / "plain").mkdir()
+
+    assert reader.stat(tmp_path / "plain").size >= 0
+    with pytest.raises(FileNotFoundError):
+        reader.stat(tmp_path / "missing")
+
+
+def test_a_recording_view_notes_each_call_and_runs_its_hook_before_the_call(
+    tmp_path: Path,
+) -> None:
+    host = _share(tmp_path).host("host")
+    view = RecordingView(host)
+    target = tmp_path / "a"
+    seen: list[tuple[str, Path]] = []
+    view.hook = lambda operation, path: seen.append((operation, path))
+
+    host.write_bytes(target, b"x")
+    view.read_bytes(target)
+    view.stat(target)
+
+    assert [name for name, _ in view.calls] == ["read_bytes", "stat"]
+    assert seen == view.calls
+    assert view.count("read_bytes", under=tmp_path) == 1
+    assert view.count("read_bytes", under=tmp_path / "elsewhere") == 0
+
+
+def test_a_recording_view_hides_a_path_and_everything_below_it(tmp_path: Path) -> None:
+    host = _share(tmp_path).host("host")
+    folder = tmp_path / "run"
+    folder.mkdir()
+    host.write_bytes(folder / "params.json", b"{}")
+    host.write_bytes(tmp_path / "kept", b"x")
+    view = RecordingView(host)
+    view.invisible.add(folder)
+
+    with pytest.raises(FileNotFoundError):
+        view.read_bytes(folder / "params.json")
+    with pytest.raises(FileNotFoundError):
+        view.stat(folder)
+
+    assert view.list_directory(tmp_path) == ("kept",)
+    assert view.read_bytes(tmp_path / "kept") == b"x"
+
+
+def test_a_recording_view_lists_the_paths_a_stat_or_a_read_found_nothing_for(
+    tmp_path: Path,
+) -> None:
+    host = _share(tmp_path).host("host")
+    view = RecordingView(host)
+    present, absent = tmp_path / "present", tmp_path / "absent"
+    host.write_bytes(present, b"x")
+
+    _ = view.stat(present)
+    with pytest.raises(FileNotFoundError):
+        _ = view.stat(absent)
+    with pytest.raises(FileNotFoundError):
+        _ = view.read_bytes(absent)
+
+    assert view.misses == [absent, absent]

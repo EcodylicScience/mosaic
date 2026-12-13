@@ -31,42 +31,84 @@ the writer releases for every wait and every backoff.
 An index with no record is *untracked*. Its first commit creates record 0, whose
 base and digest are both the digest of the file as it is (an absent file digests as
 an empty one), through the same link, and continues with generation 1.
+
+A generation is *incomplete* when its record exists and the file still holds its
+base, which a writer that died between the link and the rename leaves, or when the
+file holds the record's digest and a sidecar the record names does not, and
+*regressed* when the file holds an older generation's digest, which a late rename
+leaves. A writer that sees either waits the visibility limit by its own boot clock
+and, unless the file regressed, until the record's writer is no longer live. It then
+repairs the index: it replays the record's ranges over the rows files they name,
+writes each sidecar through the rule given for it, and publishes the file the
+record's digest names. A repair checks that digest, writes nothing when it does not
+reproduce, and creates no run folder that is absent. Only a writer repairs. A
+reader waits.
+
+A commit that publishes a generation then deletes the records older than 14 days,
+except the latest two, and each rows file whose process ended and whose every line
+an expired record of the index that line names covers. An expired record that names
+a rows file which a retained record of any index still names is kept until that file
+can be deleted.
+
+:func:`verified_index_read` reads an index for a reader. It returns the rows of the
+index at a generation no older than the one asked for, and checks the sidecars the
+caller names against the records. It raises :class:`IndexGenerationStale` after the
+visibility limit and writes nothing.
 """
 
 from __future__ import annotations
 
 import errno
 import json
+import logging
 import os
 import secrets
 import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Final
+from types import MappingProxyType
+from typing import Final, Literal
 
 import pandas as pd
 
-from mosaic.runlog import is_record
+from mosaic.runlog import (
+    LIVENESS_INTERVAL_SECONDS,
+    is_record,
+    parse_instant,
+    read_run,
+    run_log_dir,
+)
 
-from ._utils import atomic_write
 from .index_lock import index_lock, mount_description
 from .markers import ATOMIC_TEMP_PREFIX, ATOMIC_TEMP_SUFFIX
+from .process_liveness import snapshot_liveness
+from .row_families import apply_records, row_family
 from .rows_file import (
+    Append,
+    DropEntries,
+    FeatureParams,
+    Finish,
+    IndexMutation,
+    MediaLink,
+    MediaRows,
     RowsFileCorrupt,
+    UpdateCells,
+    VariantParams,
     count_field,
     csv_text,
     index_frame_from_bytes,
     list_field,
     object_field,
     optional_entries_field,
+    parse_rows_file,
     strings_field,
     text_field,
 )
 from .storage_names import path_component
-from .visibility import Observation, SharedView, wait_until
+from .visibility import Observation, SharedView, visibility_limit_seconds, wait_until
 
 __all__ = [
     "AppliedRange",
@@ -75,7 +117,10 @@ __all__ = [
     "GenerationWriter",
     "IndexFenceUnsupported",
     "IndexGenerationStale",
+    "NO_SIDECAR_RULES",
     "PendingFinish",
+    "SidecarRule",
+    "SidecarRules",
     "boot_seconds",
     "commit_generation",
     "content_digest",
@@ -84,10 +129,21 @@ __all__ = [
     "parse_generation_record",
     "record_number",
     "remove_empty_index",
+    "EPISODES_PER_DAMAGE",
+    "RETENTION_DAYS",
+    "verified_index_read",
 ]
 
 RENEWAL_SECONDS: Final = 600.0
 """How old an observation may be, by the boot clock, when the writer links."""
+
+RETENTION_DAYS: Final = 14
+"""How long a record stays, unless it is one of the latest two of its index."""
+
+EPISODES_PER_DAMAGE: Final = 5
+"""How often one damaged state may restart the wait, however it came back."""
+
+_LOGGER: Final = logging.getLogger(__name__)
 
 _UNSUPPORTED_LINK: Final = frozenset({errno.EPERM, errno.EOPNOTSUPP})
 
@@ -133,6 +189,31 @@ class PendingFinish:
     run_id: str
     entries: tuple[tuple[str, ...], ...] | None
     at: str
+
+
+@dataclass(frozen=True, slots=True)
+class SidecarRule:
+    """How one kind of rows-file record names and rebuilds a sidecar.
+
+    A generation records the digest of each sidecar it wrote, and its rows file
+    holds the records the sidecar was made from. A writer that repairs or replays
+    the generation rebuilds each sidecar from them.
+
+    Attributes:
+        path_of: The sidecar a record changes, relative to the dataset root.
+        merge: The bytes of the sidecar after the records are merged over its
+            current bytes, ``None`` for a sidecar that does not exist. Merging a
+            record again over its own result changes nothing.
+    """
+
+    path_of: Callable[[IndexMutation], str]
+    merge: Callable[[bytes | None, Sequence[IndexMutation]], bytes]
+
+
+type SidecarRules = Mapping[type[IndexMutation], SidecarRule]
+
+NO_SIDECAR_RULES: Final[SidecarRules] = MappingProxyType({})
+"""The rules of a writer whose generations name no sidecar."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -378,6 +459,36 @@ class _Behind:
 
 
 @dataclass(frozen=True, slots=True)
+class _Lifetimes:
+    """The records of one index that retention may delete and those it keeps."""
+
+    expired: tuple[GenerationRecord, ...]
+    retained: tuple[GenerationRecord, ...]
+
+
+type _Kind = Literal["incomplete", "regressed", "sidecars"]
+
+
+@dataclass(frozen=True, slots=True)
+class _Damaged:
+    """The index or a sidecar lags the latest record, in a way a writer can repair.
+
+    ``incomplete`` is a file that holds the latest record's base, ``regressed`` one
+    that holds the digest of an older record, and ``sidecars`` a file that holds the
+    latest record's digest beside sidecars that do not match theirs. ``matched`` is
+    the older record whose digest the file holds, when there is one.
+    """
+
+    kind: _Kind
+    latest: int
+    record: GenerationRecord
+    matched: GenerationRecord | None
+    data: bytes
+    digest: str
+    sidecars: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class _Lost:
     """Another writer took *number*."""
 
@@ -396,7 +507,33 @@ class _Committed[V]:
     value: V
 
 
-type _Look[V] = _Committed[V] | _Behind | _Lost | _Pending
+type _Look[V] = _Committed[V] | _Behind | _Damaged | _Lost | _Pending
+
+
+@dataclass(frozen=True, slots=True)
+class _Read:
+    """A verified read: the rows of the index."""
+
+    frame: pd.DataFrame
+
+
+@dataclass(frozen=True, slots=True)
+class _TooOld:
+    """The newest record visible is older than the generation asked for."""
+
+    latest: int
+    wanted: int
+
+
+@dataclass(frozen=True, slots=True)
+class _SidecarBehind:
+    """A sidecar does not match the newest record that names it."""
+
+    name: str
+    number: int
+
+
+type _Reading = _Read | _Behind | _Damaged | _TooOld | _SidecarBehind
 
 
 @dataclass(slots=True)
@@ -411,6 +548,10 @@ class _Linked[V]:
     value: V
 
 
+class _NotYetVisible(Exception):
+    """The rows a replay needs are not all readable on this host yet."""
+
+
 def _write_synced(path: Path, data: bytes) -> None:
     descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
     with os.fdopen(descriptor, "wb") as handle:
@@ -423,14 +564,207 @@ def _remove(path: Path) -> None:
     path.unlink(missing_ok=True)
 
 
-def _bytes_writer(data: bytes) -> Callable[[Path], object]:
-    def write(path: Path) -> object:
-        return path.write_bytes(data)
+def _mutation_index(mutation: IndexMutation) -> str | None:
+    """The index a rows-file record changes, relative to the dataset root."""
+    match mutation:
+        case VariantParams(tracks_root=root):
+            return f"{root}/index.csv"
+        case (
+            Append(index=index)
+            | DropEntries(index=index)
+            | UpdateCells(index=index)
+            | Finish(index=index)
+            | MediaRows(index=index)
+            | MediaLink(index=index)
+            | FeatureParams(index=index)
+        ):
+            return index
+        case _:
+            return None
 
-    return write
+
+def _covers(ranges: Sequence[tuple[int, int]], number: int) -> bool:
+    return any(first <= number <= last for first, last in ranges)
 
 
-class _Fence[V]:
+class _Observer:
+    """The looks at an index and its records that a writer and a reader share."""
+
+    def __init__(self, view: SharedView, base_dir: Path, index: Path) -> None:
+        self.view = view
+        self.base_dir = base_dir
+        self.index = index
+        self.directory = generation_directory(base_dir, index)
+        self.relative = index.relative_to(base_dir).as_posix()
+        self.seen = -1
+        self.lowest = 0
+        self._records: dict[int, GenerationRecord] = {}
+
+    def observe(
+        self, *, check_sidecars: bool, clock: Callable[[], float]
+    ) -> _Observed | _Behind | _Damaged:
+        """Step 1: the latest record, the file's digest, and how they relate.
+
+        Args:
+            check_sidecars: Whether a sidecar that the latest record names and
+                that does not match makes the look damaged. A writer checks each
+                sidecar of the latest record once; a reader checks the sidecars
+                it reads on its own.
+            clock: The boot clock, which stamps the look.
+        """
+        try:
+            names = self.view.list_directory(self.directory)
+        except FileNotFoundError:
+            names = ()
+        listed = sorted(
+            number for name in names if (number := record_number(name)) is not None
+        )
+        self.lowest = listed[0] if listed else 0
+        latest = max(listed[-1] if listed else -1, self.seen)
+        while self._exists(latest + 1):
+            latest += 1
+        self.seen = latest
+        try:
+            data = self.view.read_bytes(self.index)
+        except FileNotFoundError:
+            data = b""
+        digest = content_digest(data)
+        at = clock()
+        if latest < 0:
+            return _Observed(-1, None, data, digest, at)
+        record = self.read_record(latest)
+        if record is None:
+            return _Behind(digest, latest, readable=False)
+        if digest == record.digest:
+            if check_sidecars:
+                unwritten = self._unwritten_sidecars(record)
+                if unwritten:
+                    return _Damaged(
+                        "sidecars", latest, record, None, data, digest, unwritten
+                    )
+            return _Observed(latest, record, data, digest, at)
+        if digest == record.base:
+            matched = self._older_match(latest - 1, digest)
+            return _Damaged("incomplete", latest, record, matched, data, digest, ())
+        older = self._older_match(latest - 1, digest)
+        if older is not None:
+            return _Damaged("regressed", latest, record, older, data, digest, ())
+        return _Behind(digest, latest, readable=True)
+
+    def _exists(self, number: int) -> bool:
+        try:
+            _ = self.view.stat(self.directory / f"{number}.json")
+        except FileNotFoundError:
+            return False
+        return True
+
+    def read_record(self, number: int) -> GenerationRecord | None:
+        """Record *number*, or ``None`` while it is absent, empty or cut short.
+
+        A record is written once, so a record that read is kept.
+        """
+        known = self._records.get(number)
+        if known is not None:
+            return known
+        try:
+            data = self.view.read_bytes(self.directory / f"{number}.json")
+        except FileNotFoundError:
+            return None
+        record = parse_generation_record(data)
+        if record is not None:
+            self._records[number] = record
+        return record
+
+    def _older_match(self, below: int, digest: str) -> GenerationRecord | None:
+        """The newest record numbered *below* or less whose digest is *digest*."""
+        for number in range(below, self.lowest - 1, -1):
+            record = self.read_record(number)
+            if record is not None and record.digest == digest:
+                return record
+        return None
+
+    def folder_visible(self, folder: Path) -> bool:
+        """Whether this host sees *folder*, a run root that may be removed or new."""
+        try:
+            _ = self.view.stat(folder)
+        except (FileNotFoundError, NotADirectoryError):
+            return False
+        return True
+
+    def _unwritten_sidecars(self, record: GenerationRecord) -> tuple[str, ...]:
+        """The sidecars of *record* whose bytes do not match, one read of each.
+
+        A sidecar that does not exist in a folder that does not exist is skipped:
+        a cleanup or a relocation removed or moved its run root outside the fence,
+        or this host does not see the folder yet, and waiting could not change it.
+        """
+        found: list[str] = []
+        for name, expected in sorted(record.sidecars.items()):
+            path = self.base_dir / name
+            try:
+                data = self.view.read_bytes(path)
+            except FileNotFoundError:
+                if self.folder_visible(path.parent):
+                    found.append(name)
+                continue
+            if content_digest(data) != expected:
+                found.append(name)
+        return tuple(found)
+
+
+def _describe(last: object, index: Path) -> str:
+    """The cause of a wait that ran out of its limit at the look *last*."""
+    match last:
+        case _Behind(digest=digest, latest=latest, readable=True):
+            detail = (
+                f"its content digest is {digest} and the latest generation "
+                f"record is {latest}, whose digest differs"
+            )
+        case _Behind(digest=digest, latest=latest):
+            detail = (
+                f"its content digest is {digest} and the latest generation "
+                f"record, {latest}.json, could not be read"
+            )
+        case _Pending(number=number):
+            detail = (
+                f"the record {number}.json, which another writer created, "
+                "could not be read"
+            )
+        case _Damaged(kind="incomplete", latest=latest):
+            detail = (
+                f"generation {latest} was recorded for it and its rename over "
+                "the index has not reached this host"
+            )
+        case _Damaged(kind="regressed", latest=latest, matched=matched):
+            held = (
+                "an earlier generation" if matched is None else str(matched.generation)
+            )
+            detail = f"it holds generation {held} while {latest} is the latest"
+        case _Damaged(sidecars=names, latest=latest):
+            detail = (
+                f"the sidecar {', '.join(names)} does not match the digest that "
+                f"generation {latest} records"
+            )
+        case _TooOld(latest=latest, wanted=wanted):
+            detail = (
+                f"the newest generation record visible is {latest}, older than "
+                f"the generation {wanted} that was asked for"
+            )
+        case _SidecarBehind(name=name, number=number):
+            detail = (
+                f"the sidecar {name} does not match the digest that generation "
+                f"{number} records"
+            )
+        case _:
+            detail = "other writers kept taking the next generation number"
+    msg = (
+        f"the index {index} did not match a generation record within "
+        f"the visibility limit: {detail}. Nothing was written."
+    )
+    return msg
+
+
+class _Fence[V](_Observer):
     """One commit: the looks of :func:`wait_until` and the state they share."""
 
     def __init__(
@@ -441,20 +775,30 @@ class _Fence[V]:
         build: Callable[[pd.DataFrame], GenerationBuild[V]],
         writer: GenerationWriter,
         clock: Callable[[], float],
+        rules: SidecarRules,
+        wall_clock: Callable[[], datetime],
     ) -> None:
-        self.view = view
-        self.base_dir = base_dir
-        self.index = index
-        self.directory = generation_directory(base_dir, index)
-        self.relative = index.relative_to(base_dir).as_posix()
+        super().__init__(view, base_dir, index)
         self.build = build
         self.writer = writer
         self.clock = clock
-        self.seen = -1
+        self.rules = rules
+        self.wall_clock = wall_clock
         self.linked: _Linked[V] | None = None
+        self.since: tuple[tuple[object, ...], float] | None = None
+        self.episodes = 0
+        self.restarts: dict[tuple[object, ...], int] = {}
+        self.rows_wait_extended = False
 
     def progress(self) -> int:
-        return self.seen
+        """The newest record seen, and each new damaged state this commit met.
+
+        A commit that finds the index damaged waits the whole limit from that
+        look before it repairs, so the limit of the wait restarts there. A
+        repair that cannot read the rows yet gets one more limit, and a damage
+        that came back :data:`EPISODES_PER_DAMAGE` times restarts it no more.
+        """
+        return self.seen + self.episodes
 
     def look(self) -> Observation[_Look[V]]:
         """One pass of steps 1 to 5 under the lock, or the read of a pending link."""
@@ -479,7 +823,10 @@ class _Fence[V]:
         self.linked = None
 
     def _pass(self) -> Observation[_Look[V]]:
-        seen = self._observe()
+        seen = self.observe(check_sidecars=True, clock=self.clock)
+        if isinstance(seen, _Damaged):
+            return self._damaged(seen)
+        self.since = None
         if isinstance(seen, _Behind):
             return Observation(seen, False)
         if seen.record is not None:
@@ -492,47 +839,247 @@ class _Fence[V]:
             return made
         return self._write(made, built)
 
-    def _observe(self) -> _Observed | _Behind:
-        try:
-            names = self.view.list_directory(self.directory)
-        except FileNotFoundError:
-            names = ()
-        listed = max(
-            (number for name in names if (number := record_number(name)) is not None),
-            default=-1,
-        )
-        latest = max(listed, self.seen)
-        while self._exists(latest + 1):
-            latest += 1
-        self.seen = latest
-        try:
-            data = self.view.read_bytes(self.index)
-        except FileNotFoundError:
-            data = b""
-        digest = content_digest(data)
-        at = self.clock()
-        if latest < 0:
-            return _Observed(-1, None, data, digest, at)
-        record = self._read_record(latest)
-        if record is None:
-            return _Behind(digest, latest, readable=False)
-        if record.digest != digest:
-            return _Behind(digest, latest, readable=True)
-        return _Observed(latest, record, data, digest, at)
+    def _damaged(self, seen: _Damaged) -> Observation[_Look[V]]:
+        """Wait on a damaged index, and repair it once a writer may.
 
-    def _exists(self, number: int) -> bool:
-        try:
-            _ = self.view.stat(self.directory / f"{number}.json")
-        except FileNotFoundError:
+        A writer repairs after it has seen the same damage for the visibility
+        limit by its own boot clock, and, unless the file holds an older
+        generation, when the record's writer is not live. A replay of an older
+        generation has no writer to wait for: whoever renamed it late is done.
+        """
+        now = self.clock()
+        signature = (seen.kind, seen.latest, seen.digest, seen.sidecars)
+        if self.since is None or self.since[0] != signature:
+            self.since = (signature, now)
+            met = self.restarts.get(signature, 0)
+            self.restarts[signature] = met + 1
+            if met < EPISODES_PER_DAMAGE:
+                self.episodes += 1
+        if now - self.since[1] < visibility_limit_seconds():
+            return Observation(seen, False)
+        if seen.kind != "regressed" and self._writer_is_live(seen.record):
+            return Observation(seen, False)
+        if not self._repair(seen):
+            if not self.rows_wait_extended:
+                self.rows_wait_extended = True
+                self.episodes += 1
+            return Observation(seen, False)
+        self.since = None
+        return self._pass()
+
+    def _writer_is_live(self, record: GenerationRecord) -> bool:
+        """Whether the writer of *record* may still be publishing it.
+
+        A writer is not live when its run-log is terminal or dead, or when it has
+        written no line for twice :data:`~mosaic.runlog.LIVENESS_INTERVAL_SECONDS`.
+        A writer without a run-log is judged by the age of its record.
+        """
+        now = self.wall_clock()
+        limit = timedelta(seconds=2 * LIVENESS_INTERVAL_SECONDS)
+        snapshot = (
+            read_run(run_log_dir(self.base_dir), record.writer.execution_id)
+            if record.writer.execution_id
+            else None
+        )
+        if snapshot is None:
+            written = parse_instant(record.at)
+            return written is not None and now - written <= limit
+        if snapshot_liveness(snapshot, now=now) in ("ended", "dead"):
             return False
+        last = parse_instant(snapshot["heartbeat_at"]) or parse_instant(
+            snapshot["started_at"]
+        )
+        return last is not None and now - last <= limit
+
+    def _repair(self, seen: _Damaged) -> bool:
+        """Replay the records the damage needs, check them and write the result.
+
+        Returns:
+            ``False`` when the rows of a record are not readable on this host yet.
+
+        Raises:
+            IndexGenerationStale: The replay does not give the digest that the
+                latest record holds, or a sidecar cannot be rebuilt to its
+                recorded digest.
+        """
+        first = 0 if seen.matched is None else seen.matched.generation + 1
+        numbers = (
+            range(first, seen.latest + 1)
+            if seen.kind == "regressed"
+            else range(seen.latest, seen.latest + 1)
+        )
+        chain: list[tuple[GenerationRecord, list[IndexMutation]]] = []
+        for number in numbers:
+            record = self.read_record(number)
+            if record is None:
+                return False
+            try:
+                chain.append((record, self._mutations_of(record)))
+            except _NotYetVisible:
+                return False
+        replayed = None if seen.kind == "sidecars" else self._replayed(seen, chain)
+        for name, body in self._rebuilt_sidecars(seen, chain):
+            _ = self._write_sidecar(name, body)
+        if replayed is not None:
+            self._publish_index(replayed)
         return True
 
-    def _read_record(self, number: int) -> GenerationRecord | None:
+    def _mutations_of(self, record: GenerationRecord) -> list[IndexMutation]:
+        """The records of *record*'s ranges that change this index, in file order.
+
+        Raises:
+            _NotYetVisible: A range is not completely readable on this host.
+        """
+        found: list[IndexMutation] = []
+        for applied in record.applied:
+            path = self.base_dir / applied.file
+            self.view.refresh_directory(path.parent)
+            try:
+                data = self.view.read_bytes(path)
+            except FileNotFoundError:
+                raise _NotYetVisible from None
+            read = parse_rows_file(data)
+            by_number = {item.seq: item.mutation for item in read.records_before_gap}
+            for number in range(applied.first, applied.last + 1):
+                mutation = by_number.get(number)
+                if mutation is None:
+                    raise _NotYetVisible
+                if _mutation_index(mutation) == record.index:
+                    found.append(mutation)
+        return found
+
+    def _replayed(
+        self,
+        seen: _Damaged,
+        chain: Sequence[tuple[GenerationRecord, list[IndexMutation]]],
+    ) -> bytes:
+        """The bytes of the index after each record of *chain* is applied in order."""
+        family_name = next(
+            (
+                mutation.family
+                for _, mutations in chain
+                for mutation in mutations
+                if isinstance(mutation, Append)
+            ),
+            None,
+        )
+        frame = index_frame_from_bytes(seen.data)
+        for record, mutations in chain:
+            changes_rows = [
+                m for m in mutations if not isinstance(m, FeatureParams | VariantParams)
+            ]
+            if not changes_rows:
+                continue
+            if family_name is None:
+                msg = (
+                    f"the index {self.index} cannot be replayed for record "
+                    f"{record.generation}: no append in its ranges names the row "
+                    "family that applies the other changes"
+                )
+                raise IndexGenerationStale(msg)
+            try:
+                frame = apply_records(row_family(family_name), frame, mutations)
+            except TypeError as error:
+                raise IndexGenerationStale(
+                    f"the index {self.index} cannot be replayed: {error}"
+                ) from None
+        data = csv_text(frame).encode("utf-8")
+        if content_digest(data) != seen.record.digest:
+            msg = (
+                f"replaying record {seen.record.generation} of {self.index} does "
+                f"not reproduce the digest the record holds: it gives "
+                f"{content_digest(data)}, the record {seen.record.digest}. "
+                "Nothing was written."
+            )
+            raise IndexGenerationStale(msg)
+        return data
+
+    def _rebuilt_sidecars(
+        self,
+        seen: _Damaged,
+        chain: Sequence[tuple[GenerationRecord, list[IndexMutation]]],
+    ) -> list[tuple[str, bytes]]:
+        """The sidecars to write, each merged over its current bytes and verified.
+
+        Each sidecar is rebuilt from the records of *chain* that name it and
+        checked against the digest of the newest of them. A sidecar whose folder
+        this host does not see is skipped.
+        """
+        newest: dict[str, GenerationRecord] = {}
+        for record, _ in chain:
+            for name in record.sidecars:
+                newest[name] = record
+        if seen.kind == "sidecars":
+            newest = {name: newest[name] for name in seen.sidecars}
+        rebuilt: list[tuple[str, bytes]] = []
+        for name in sorted(newest):
+            path = self.base_dir / name
+            if not self.folder_visible(path.parent):
+                continue
+            rule: SidecarRule | None = None
+            chosen: list[IndexMutation] = []
+            for _, mutations in chain:
+                for mutation in mutations:
+                    candidate = self.rules.get(type(mutation))
+                    if candidate is not None and candidate.path_of(mutation) == name:
+                        rule = rule or candidate
+                        chosen.append(mutation)
+            if rule is None:
+                msg = (
+                    f"the sidecar {name} of {self.index} cannot be rebuilt: no rule "
+                    "of this writer and no record in the rows files of generation "
+                    f"{newest[name].generation} names it. Nothing was written."
+                )
+                raise IndexGenerationStale(msg)
+            try:
+                current: bytes | None = self.view.read_bytes(path)
+            except FileNotFoundError:
+                current = None
+            merged = rule.merge(current, chosen)
+            if content_digest(merged) != newest[name].sidecars[name]:
+                msg = (
+                    f"merging the records over {name} does not give the digest "
+                    f"that generation {newest[name].generation} of {self.index} "
+                    "holds. Nothing was written."
+                )
+                raise IndexGenerationStale(msg)
+            rebuilt.append((name, merged))
+        return rebuilt
+
+    def _write_sidecar(self, name: str, body: bytes) -> bool:
+        """Write the sidecar *name* through the view, replacing it in one step.
+
+        A commit or a repair never creates the folder, which a cleanup may have
+        removed: it returns ``False`` for a folder that is gone.
+        """
+        path = self.base_dir / name
+        temporary = path.parent / (
+            f"{ATOMIC_TEMP_PREFIX}{path.stem}-{secrets.token_hex(8)}{ATOMIC_TEMP_SUFFIX}"
+        )
         try:
-            data = self.view.read_bytes(self.directory / f"{number}.json")
+            _write_synced(temporary, body)
+            self.view.rename(temporary, path)
         except FileNotFoundError:
-            return None
-        return parse_generation_record(data)
+            _remove(temporary)
+            return False
+        except BaseException:
+            _remove(temporary)
+            raise
+        return True
+
+    def _publish_index(self, data: bytes) -> None:
+        """Rename *data* over the index and sync its directory."""
+        temporary = self.index.parent / (
+            f"{ATOMIC_TEMP_PREFIX}{self.index.stem}-repair-{secrets.token_hex(8)}"
+            f"{ATOMIC_TEMP_SUFFIX}"
+        )
+        try:
+            _write_synced(temporary, data)
+            self.view.rename(temporary, self.index)
+        except BaseException:
+            _remove(temporary)
+            raise
+        self.view.fsync_directory(self.index.parent)
 
     def _record_zero(self, seen: _Observed) -> _Observed | Observation[_Look[V]]:
         """Create record 0 over the file as it is, or report that another did.
@@ -561,7 +1108,7 @@ class _Fence[V]:
             try:
                 self._link(staged, 0)
             except FileExistsError:
-                found = self._read_record(0)
+                found = self.read_record(0)
                 self.seen = max(self.seen, 0)
                 if found is None or found.token != token:
                     return Observation(_Lost(0), False)
@@ -633,9 +1180,9 @@ class _Fence[V]:
             _write_synced(linked.index_temporary, data)
             _write_synced(linked.record_temporary, record.to_json())
             if self.clock() - seen.at > RENEWAL_SECONDS:
-                again = self._observe()
+                again = self.observe(check_sidecars=False, clock=self.clock)
                 if (
-                    isinstance(again, _Behind)
+                    not isinstance(again, _Observed)
                     or again.latest != seen.latest
                     or again.digest != seen.digest
                 ):
@@ -644,6 +1191,7 @@ class _Fence[V]:
             try:
                 self._link(linked.record_temporary, number)
             except FileExistsError:
+                self.seen = max(self.seen, number)
                 self.linked = linked
                 return self._read_winner(linked)
             self.seen = max(self.seen, number)
@@ -656,7 +1204,7 @@ class _Fence[V]:
     def _read_winner(self, linked: _Linked[V]) -> Observation[_Look[V]]:
         """Read the record at the number this writer's link found taken."""
         try:
-            found = self._read_record(linked.number)
+            found = self.read_record(linked.number)
             if found is None:
                 return Observation(_Pending(linked.number), False)
             self.seen = max(self.seen, linked.number)
@@ -670,43 +1218,225 @@ class _Fence[V]:
             raise
 
     def _publish(self, linked: _Linked[V]) -> None:
-        """Steps 4 and 5: the sidecars, the rename over the index, the directory."""
+        """Steps 4 and 5: the sidecars, the rename over the index, the directory.
+
+        Retention follows, in the writer that committed.
+        """
         for name, body in sorted(linked.sidecars.items()):
-            atomic_write(self.base_dir / name, _bytes_writer(body))
+            _ = self._write_sidecar(name, body)
         self.view.rename(linked.index_temporary, self.index)
         self.view.fsync_directory(self.index.parent)
         _remove(linked.record_temporary)
         self.linked = None
+        try:
+            self._retain()
+        except OSError as error:
+            _LOGGER.warning("retention of %s did not finish: %s", self.directory, error)
+
+    def _retain(self) -> None:
+        """Delete the records older than 14 days but the latest two, and their rows.
+
+        A rows file goes when its process ended, it reads without a gap, and every
+        one of its records is covered by an expired record of the index that record
+        changes. An expired record that names a rows file which a retained record
+        of any index still names is kept until that file can be deleted.
+        """
+        try:
+            names = self.view.list_directory(self.directory)
+        except FileNotFoundError:
+            return
+        numbers = sorted(
+            number for name in names if (number := record_number(name)) is not None
+        )
+        cutoff = self.wall_clock() - timedelta(days=RETENTION_DAYS)
+        expired: list[GenerationRecord] = []
+        for number in numbers[:-2]:
+            record = self.read_record(number)
+            written = None if record is None else parse_instant(record.at)
+            if record is None or written is None or written >= cutoff:
+                break
+            expired.append(record)
+        if not expired:
+            return
+        histories: dict[str, _Lifetimes | None] = {}
+        wanted: set[str] = set()
+        for file in sorted({applied.file for r in expired for applied in r.applied}):
+            if self._delete_rows_file(file, histories, cutoff) == "wanted":
+                wanted.add(file)
+        for record in expired:
+            if any(applied.file in wanted for applied in record.applied):
+                continue
+            try:
+                self.view.unlink(self.directory / f"{record.generation}.json")
+            except FileNotFoundError:
+                pass
+
+    def _lifetimes(self, relative: str, cutoff: datetime) -> _Lifetimes | None:
+        """The records of the index *relative* split into expired and retained.
+
+        Returns:
+            ``None`` when a record of the index does not read on this host.
+        """
+        directory = generation_directory(self.base_dir, self.base_dir / relative)
+        self.view.refresh_directory(directory)
+        try:
+            names = self.view.list_directory(directory)
+        except FileNotFoundError:
+            return _Lifetimes((), ())
+        records: list[GenerationRecord] = []
+        for number in sorted(
+            number for name in names if (number := record_number(name)) is not None
+        ):
+            if relative == self.relative:
+                found = self.read_record(number)
+            else:
+                try:
+                    found = parse_generation_record(
+                        self.view.read_bytes(directory / f"{number}.json")
+                    )
+                except FileNotFoundError:
+                    found = None
+            if found is None:
+                return None
+            records.append(found)
+        expired = 0
+        for record in records[:-2]:
+            written = parse_instant(record.at)
+            if written is None or written >= cutoff:
+                break
+            expired += 1
+        return _Lifetimes(tuple(records[:expired]), tuple(records[expired:]))
+
+    def _delete_rows_file(
+        self,
+        file: str,
+        histories: dict[str, _Lifetimes | None],
+        cutoff: datetime,
+    ) -> Literal["deleted", "kept", "wanted"]:
+        """Delete the rows file *file* when no index still needs a record of it.
+
+        Returns:
+            ``"wanted"`` when a retained record of an index it names lists the file
+            or a record of such an index does not read on this host, ``"kept"`` when
+            the file stays for another reason, ``"deleted"`` when it is gone.
+        """
+        path = self.base_dir / file
+        self.view.refresh_directory(path.parent)
+        try:
+            read = parse_rows_file(self.view.read_bytes(path))
+        except FileNotFoundError:
+            return "deleted"
+        except RowsFileCorrupt:
+            return "kept"
+        if read.trailer is None or read.first_gap is not None or read.torn_tail:
+            return "kept"
+        lines = [(_mutation_index(item.mutation), item.seq) for item in read.records]
+        named = {relative for relative, _ in lines}
+        if None in named:
+            return "kept"
+        covered: dict[str, list[tuple[int, int]]] = {}
+        # This index first: its own records are already read, and a retained
+        # record of this index that names the file settles it without reading
+        # the record directory of another index.
+        indexes = {relative for relative in named if relative is not None}
+        for relative in [self.relative, *sorted(indexes - {self.relative})]:
+            if relative not in histories:
+                histories[relative] = self._lifetimes(relative, cutoff)
+            history = histories[relative]
+            if history is None:
+                return "wanted"
+            if any(
+                applied.file == file for r in history.retained for applied in r.applied
+            ):
+                return "wanted"
+            covered[relative] = [
+                (applied.first, applied.last)
+                for r in history.expired
+                for applied in r.applied
+                if applied.file == file
+            ]
+        if not all(
+            relative is not None and _covers(covered[relative], seq)
+            for relative, seq in lines
+        ):
+            return "kept"
+        try:
+            self.view.unlink(path)
+        except FileNotFoundError:
+            pass
+        return "deleted"
 
     def stale(self, last: _Look[V]) -> IndexGenerationStale:
         """The error for a commit that ran out of its limit at the look *last*."""
-        match last:
-            case _Behind(digest=digest, latest=latest, readable=True):
-                detail = (
-                    f"its content digest is {digest} and the latest generation "
-                    f"record is {latest}, whose digest differs"
-                )
-            case _Behind(digest=digest, latest=latest):
-                detail = (
-                    f"its content digest is {digest} and the latest generation "
-                    f"record, {latest}.json, could not be read"
-                )
-            case _Pending(number=number):
-                detail = (
-                    f"the record {number}.json, which another writer created, "
-                    "could not be read"
-                )
-            case _:
-                detail = "other writers kept taking the next generation number"
-        msg = (
-            f"the index {self.index} did not match a generation record within "
-            f"the visibility limit: {detail}. Nothing was written."
+        return IndexGenerationStale(_describe(last, self.index))
+
+
+class _Reader(_Observer):
+    """One verified read: the looks of :func:`wait_until` over an index."""
+
+    def __init__(
+        self,
+        view: SharedView,
+        base_dir: Path,
+        index: Path,
+        at_least: int | None,
+        sidecars: Sequence[Path],
+        clock: Callable[[], float],
+    ) -> None:
+        super().__init__(view, base_dir, index)
+        self.at_least = at_least
+        self.sidecars = tuple(
+            path.relative_to(base_dir).as_posix() for path in sidecars
         )
-        return IndexGenerationStale(msg)
+        self.clock = clock
+
+    def progress(self) -> int:
+        return self.seen
+
+    def look(self) -> Observation[_Reading]:
+        seen = self.observe(check_sidecars=False, clock=self.clock)
+        if isinstance(seen, _Behind):
+            return Observation(seen, False)
+        wanted = self.at_least
+        if isinstance(seen, _Damaged):
+            held = seen.matched
+            if wanted is None or held is None or held.generation < wanted:
+                return Observation(seen, False)
+        else:
+            need = 0 if wanted is None else wanted
+            if seen.latest < need and not (seen.latest < 0 and need == 0):
+                return Observation(_TooOld(seen.latest, need), False)
+        for name in self.sidecars:
+            behind = self._sidecar_behind(name, seen.latest)
+            if behind is not None:
+                return Observation(behind, False)
+        return Observation(_Read(index_frame_from_bytes(seen.data)), True)
+
+    def _sidecar_behind(self, name: str, latest: int) -> _SidecarBehind | None:
+        """The check of a sidecar against the newest retained record that names it."""
+        for number in range(latest, self.lowest - 1, -1):
+            record = self.read_record(number)
+            if record is None or name not in record.sidecars:
+                continue
+            path = self.base_dir / name
+            if not self.folder_visible(path.parent):
+                return None
+            try:
+                data = self.view.read_bytes(path)
+            except FileNotFoundError:
+                return _SidecarBehind(name, number)
+            if content_digest(data) != record.sidecars[name]:
+                return _SidecarBehind(name, number)
+            return None
+        return None
+
+
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
 
 
 def _now() -> str:
-    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return _utc_now().strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def commit_generation[V](
@@ -718,6 +1448,8 @@ def commit_generation[V](
     *,
     clock: Callable[[], float] = boot_seconds,
     sleep: Callable[[float], None] = time.sleep,
+    rules: SidecarRules = NO_SIDECAR_RULES,
+    wall_clock: Callable[[], datetime] = _utc_now,
 ) -> V:
     """Rewrite *index* as one generation and return what *build* returned.
 
@@ -725,6 +1457,19 @@ def commit_generation[V](
     index's lock, and again over the newer base after every lost link, so it is
     pure: it writes no file and has no other effect. It returns the new rows, or
     ``None`` to write nothing.
+
+    A generation that another writer left incomplete is waited on, and repaired
+    once this writer has seen it for the visibility limit and the record's writer
+    is not live. The repair replays the record's ranges over its base, checks the
+    digest and writes the sidecars that exist. A file that holds an older
+    generation is replayed forward the same way. A repair never creates a
+    sidecar's folder.
+
+    A committing writer then deletes the records older than 14 days except the
+    latest two, and the rows files whose every line an expired record of the index
+    that line names covers. An expired record that names a rows file which a
+    retained record of any index still names is kept until that file can be
+    deleted.
 
     Args:
         view: The file operations of this host's view of the mount.
@@ -735,6 +1480,9 @@ def commit_generation[V](
         clock: The boot clock, in seconds. An observation older than 600 s is made
             again before the link.
         sleep: The pause between looks, in seconds.
+        rules: How the records of a rows file name and rebuild a sidecar, for a
+            repair or a replay.
+        wall_clock: The time that dates a record's age, for liveness and retention.
 
     Returns:
         The ``value`` of the :class:`GenerationBuild` of the generation that won,
@@ -742,11 +1490,12 @@ def commit_generation[V](
 
     Raises:
         IndexGenerationStale: The index matched no record, or a record did not
-            read, or the link kept being lost, within the visibility limit.
+            read, or the link kept being lost, within the visibility limit; or a
+            repair or replay did not give the digest its record holds.
         IndexFenceUnsupported: The mount refuses hard links.
         ValueError: *index* is outside *base_dir*.
     """
-    fence = _Fence(view, base_dir, index, build, writer, clock)
+    fence = _Fence(view, base_dir, index, build, writer, clock, rules, wall_clock)
     try:
         observed = wait_until(
             fence.look,
@@ -763,3 +1512,58 @@ def commit_generation[V](
     if isinstance(last, _Committed):
         return last.value
     raise fence.stale(last)
+
+
+def verified_index_read(
+    view: SharedView,
+    base_dir: Path,
+    index: Path,
+    *,
+    at_least: int | None = None,
+    sidecars: Sequence[Path] = (),
+    clock: Callable[[], float] = boot_seconds,
+    sleep: Callable[[float], None] = time.sleep,
+) -> pd.DataFrame:
+    """Read *index* once it matches a generation record, and write nothing.
+
+    The read waits, with the backoff of :func:`commit_generation`, until the file
+    holds the digest of a record numbered at least *at_least*, or of the latest
+    record when *at_least* is ``None``. It never repairs, whoever the writer is.
+    An index with no record is read as it is.
+
+    Each of *sidecars* is checked against the newest retained record that names it
+    and waited on the same way. A sidecar that no retained record names is read
+    unchecked, and so is one whose folder this host does not see: its absence is
+    for the caller's own read to report.
+
+    Args:
+        view: The file operations of this host's view of the mount.
+        base_dir: The dataset root.
+        index: The index file, under *base_dir*.
+        at_least: The oldest generation that will do, or ``None`` for the latest.
+        sidecars: The sidecars the caller will read, under *base_dir*.
+        clock: The boot clock, in seconds.
+        sleep: The pause between looks, in seconds.
+
+    Returns:
+        The rows of the index as text cells.
+
+    Raises:
+        IndexGenerationStale: The index or a sidecar matched no acceptable record
+            within the visibility limit.
+        ValueError: *index* or a sidecar is outside *base_dir*.
+    """
+    reader = _Reader(view, base_dir, index, at_least, sidecars, clock)
+    observed = wait_until(
+        reader.look,
+        what=f"a verified read of {index}",
+        progress=reader.progress,
+        directories=(reader.directory, index.parent),
+        view=view,
+        clock=clock,
+        sleep=sleep,
+    )
+    last = observed.value
+    if isinstance(last, _Read):
+        return last.frame
+    raise IndexGenerationStale(_describe(last, index))

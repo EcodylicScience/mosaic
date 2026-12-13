@@ -1,0 +1,343 @@
+"""Builders for the tests of the generation fence: indexes, records and commits.
+
+An index here is a CSV with one ``key`` column. :func:`commit_over` runs
+:func:`~mosaic.core.pipeline.generations.commit_generation` with a stepped clock,
+:func:`link_record` creates another writer's record, and :func:`records_of` reads
+the records of an index back as the JSON the fence wrote.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Final
+
+import pandas as pd
+
+from mosaic.core.pipeline.generations import (
+    AppliedRange,
+    GenerationBuild,
+    GenerationRecord,
+    NO_SIDECAR_RULES,
+    GenerationWriter,
+    PendingFinish,
+    SidecarRule,
+    SidecarRules,
+    commit_generation,
+    generation_directory,
+)
+from mosaic.core.pipeline.index_csv import RunIndexRowBase
+from mosaic.core.pipeline.row_families import (
+    apply_records,
+    family_of,
+    register_row_family,
+)
+from mosaic.core.pipeline.rows_file import (
+    Append,
+    FeatureParams,
+    IndexMutation,
+    RowsWriter,
+    csv_text,
+    list_field,
+    parse_rows_file,
+    row_cells,
+    rows_file_path,
+)
+from mosaic.core.pipeline.visibility import SharedView
+from mosaic.runlog import is_record
+from tests.helpers.shared_fs import SteppedClock
+
+__all__ = [
+    "ASKED_RULES",
+    "INDEX_NAME",
+    "WRITER",
+    "Appending",
+    "Killed",
+    "KeyRow",
+    "asked_bytes",
+    "commit_over",
+    "frame_of",
+    "index_text",
+    "key_append",
+    "link_record",
+    "params_record",
+    "records_of",
+    "replace_file",
+    "rows_build",
+    "wall_clock_of",
+    "write_rows_file",
+]
+
+WRITER: Final = GenerationWriter(execution_id="01EXECUTION", process="01PROCESS")
+INDEX_NAME: Final = "features/speed/index.csv"
+
+
+def frame_of(*keys: str) -> pd.DataFrame:
+    """A frame with a ``key`` column holding *keys*."""
+    return pd.DataFrame({"key": list(keys)})
+
+
+def index_text(*keys: str) -> bytes:
+    """The bytes of an index file holding *keys*."""
+    return csv_text(frame_of(*keys)).encode("utf-8")
+
+
+class Appending:
+    """A ``build`` that appends keys to the base and counts its calls."""
+
+    def __init__(
+        self,
+        *keys: str,
+        applied: tuple[AppliedRange, ...] = (),
+        sidecars: Mapping[str, bytes] | None = None,
+        pending_finishes: tuple[PendingFinish, ...] = (),
+    ) -> None:
+        self.keys = keys
+        self.applied = applied
+        self.sidecars = sidecars
+        self.pending_finishes = pending_finishes
+        self.bases: list[pd.DataFrame] = []
+
+    def __call__(self, base: pd.DataFrame) -> GenerationBuild[int]:
+        self.bases.append(base)
+        frame = pd.concat([base, frame_of(*self.keys)], ignore_index=True)
+        return GenerationBuild(
+            frame,
+            len(self.bases),
+            applied=self.applied,
+            sidecars=self.sidecars,
+            pending_finishes=self.pending_finishes,
+        )
+
+
+def _real_now() -> datetime:
+    return datetime.now(UTC)
+
+
+def wall_clock_of(clock: SteppedClock) -> Callable[[], datetime]:
+    """The wall clock that runs ahead of the real one by the seconds *clock* slept."""
+    return lambda: datetime.now(UTC) + timedelta(seconds=clock.now)
+
+
+def commit_over[V](
+    view: SharedView,
+    base_dir: Path,
+    index: Path,
+    build: Callable[[pd.DataFrame], GenerationBuild[V]],
+    clock: SteppedClock,
+    *,
+    writer: GenerationWriter = WRITER,
+    rules: SidecarRules | None = None,
+    wall_clock: Callable[[], datetime] | None = None,
+) -> V:
+    """Commit one generation of *index* on the stepped *clock*.
+
+    The wall clock that dates a record's age is the real one unless *wall_clock*
+    is given, so a record the test just wrote is young.
+    """
+    return commit_generation(
+        view,
+        base_dir,
+        index,
+        build,
+        writer,
+        clock=clock,
+        sleep=clock.sleep,
+        rules=NO_SIDECAR_RULES if rules is None else rules,
+        wall_clock=_real_now if wall_clock is None else wall_clock,
+    )
+
+
+def records_of(base_dir: Path, index: Path) -> list[dict[str, object]]:
+    """The records of *index* as JSON, in number order."""
+    directory = generation_directory(base_dir, index)
+    if not directory.is_dir():
+        return []
+    names = sorted(
+        (path for path in directory.iterdir() if path.name.endswith(".json")),
+        key=lambda path: int(path.stem),
+    )
+    return [json.loads(path.read_text(encoding="utf-8")) for path in names]
+
+
+def link_record(
+    base_dir: Path,
+    index: Path,
+    number: int,
+    *,
+    base: str,
+    digest: str,
+    token: str = "another-token",
+    writer: GenerationWriter | None = None,
+    applied: tuple[AppliedRange, ...] = (),
+    sidecars: Mapping[str, str] | None = None,
+    at: str = "2026-12-10T14:03:11Z",
+) -> None:
+    """Create ``<number>.json`` as another writer's complete record."""
+    directory = generation_directory(base_dir, index)
+    directory.mkdir(parents=True, exist_ok=True)
+    record = GenerationRecord(
+        generation=number,
+        index=index.relative_to(base_dir).as_posix(),
+        base=base,
+        digest=digest,
+        size=0,
+        writer=writer or GenerationWriter(execution_id="other", process="other"),
+        token=token,
+        applied=applied,
+        sidecars=sidecars or {},
+        pending_finishes=(),
+        at=at,
+    )
+    staged = directory / f".other-{number}.tmp"
+    _ = staged.write_bytes(record.to_json())
+    os.link(staged, directory / f"{number}.json")
+    staged.unlink()
+
+
+def replace_file(path: Path, data: bytes) -> None:
+    """Replace *path* with *data* by rename, creating its directory."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    staged = path.with_name(".replacement.tmp")
+    _ = staged.write_bytes(data)
+    staged.replace(path)
+
+
+@dataclass(frozen=True, slots=True)
+class KeyRow(RunIndexRowBase):
+    """A row of the index the repair tests write: a run and a key."""
+
+    key: str = ""
+
+
+_ = register_row_family(KeyRow, dedup_keys=["key"])
+
+
+class Killed(BaseException):
+    """A writer that died at one operation."""
+
+
+def key_append(index: str, *keys: str, run_id: str = "r") -> Append:
+    """An append of one :class:`KeyRow` per key to *index*."""
+    cells = row_cells(
+        [KeyRow(abs_path=Path("a.parquet"), run_id=run_id, key=key) for key in keys]
+    )
+    return Append(index=index, family="KeyRow", cells=tuple(cells))
+
+
+def params_record(index: str, run_id: str, *asked: str) -> FeatureParams:
+    """A feature ``params.json`` record asking for *asked*."""
+    return FeatureParams(index, run_id, {"asked": list(asked), "last": asked[-1]})
+
+
+def asked_bytes(*asked: str, last: str | None = None) -> bytes:
+    """The bytes of a ``params.json`` that asked for *asked*."""
+    document = {"asked": sorted(asked), "last": asked[-1] if last is None else last}
+    return json.dumps(document, sort_keys=True).encode("ascii")
+
+
+def _asked_path(mutation: IndexMutation) -> str:
+    assert isinstance(mutation, FeatureParams)
+    return f"{mutation.index.rsplit('/', 1)[0]}/{mutation.run_id}/params.json"
+
+
+def _texts(value: object) -> set[str]:
+    if value is None:
+        return set()
+    return {
+        item for item in list_field({"asked": value}, "asked") if isinstance(item, str)
+    }
+
+
+def _asked_merge(current: bytes | None, mutations: Sequence[IndexMutation]) -> bytes:
+    document: dict[str, object] = {}
+    if current is not None:
+        loaded: object = json.loads(current)
+        assert is_record(loaded)
+        document = dict(loaded)
+    asked = _texts(document.get("asked"))
+    for mutation in mutations:
+        assert isinstance(mutation, FeatureParams)
+        asked |= _texts(mutation.document["asked"])
+        document["last"] = mutation.document["last"]
+    document["asked"] = sorted(asked)
+    return json.dumps(document, sort_keys=True).encode("ascii")
+
+
+ASKED_RULES: Final[SidecarRules] = {
+    FeatureParams: SidecarRule(path_of=_asked_path, merge=_asked_merge)
+}
+"""Feature ``params.json`` as a test merges it: ``asked`` a union, ``last`` the last."""
+
+
+def write_rows_file(
+    base_dir: Path, name: str, mutations: Sequence[IndexMutation], *, end: bool = True
+) -> str:
+    """Write a rows file of one record per mutation and return its path from the root.
+
+    Args:
+        base_dir: The dataset root.
+        name: Names the attempt and the process.
+        mutations: The records, numbered from 1.
+        end: Whether the process ended, which writes the trailer.
+    """
+    path = rows_file_path(base_dir, "batch", f"E{name}", f"P{name}")
+    writer = RowsWriter(
+        path,
+        batch="batch",
+        execution_id=f"E{name}",
+        process=f"P{name}",
+        host="host",
+        boot_id="linux:test",
+        pid=1,
+        mosaic_version="0",
+        acknowledge=lambda count: None,
+    )
+    for mutation in mutations:
+        _ = writer.append([mutation])
+    if end:
+        writer.end()
+    writer.close()
+    return path.relative_to(base_dir).as_posix()
+
+
+def rows_build(
+    base_dir: Path,
+    file: str,
+    first: int,
+    last: int,
+    index: str,
+    *,
+    rules: SidecarRules | None = None,
+) -> Callable[[pd.DataFrame], GenerationBuild[None]]:
+    """A ``build`` that applies records *first* to *last* of a rows file to *index*.
+
+    The sidecars are those the *rules* name, merged over the files as they are.
+    """
+    read = parse_rows_file((base_dir / file).read_bytes())
+    chosen = [
+        record.mutation
+        for record in read.records
+        if first <= record.seq <= last
+        and getattr(record.mutation, "index", None) == index
+    ]
+
+    def build(base: pd.DataFrame) -> GenerationBuild[None]:
+        frame = apply_records(family_of(KeyRow), base, chosen)
+        sidecars: dict[str, bytes] = {}
+        for rule_type, rule in (rules or {}).items():
+            named = [m for m in chosen if type(m) is rule_type]
+            for path in sorted({rule.path_of(m) for m in named}):
+                here = [m for m in named if rule.path_of(m) == path]
+                target = base_dir / path
+                current = target.read_bytes() if target.exists() else None
+                sidecars[path] = rule.merge(current, here)
+        return GenerationBuild(
+            frame, None, applied=(AppliedRange(file, first, last),), sidecars=sidecars
+        )
+
+    return build

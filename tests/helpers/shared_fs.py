@@ -13,6 +13,8 @@ directory, as an NFS or CIFS client does:
   return different earlier versions from one call to the next.
   ``refresh_directory`` and ``list_directory`` clear the lookup lag of that
   directory, as opening or listing a directory does on a real mount.
+- A directory made through :meth:`HostView.make_directory` is a change of its
+  parent and lags like a file. Any other directory stats from the disk at once.
 - ``holes`` zero-fills a range of a file for one read, below its full length.
 - ``link_reports_exists`` makes a link that succeeded report ``EEXIST``.
 - ``read_after_exists`` makes the next reads of a file whose link just reported
@@ -38,13 +40,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final, Literal
 
-from mosaic.core.pipeline.visibility import FileStat
+from mosaic.core.pipeline.visibility import FileStat, SharedView
 
 __all__ = [
     "UNPARSABLE_READ",
     "HostFaults",
     "HostView",
     "ReadOutcome",
+    "RecordingView",
     "SimulatedShare",
     "SteppedClock",
 ]
@@ -56,6 +59,9 @@ _OUTCOMES: Final[tuple[ReadOutcome, ...]] = ("enoent", "empty", "unparsable")
 
 UNPARSABLE_READ: Final = b'{"digest": "'
 """The content of an ``unparsable`` read: a JSON record cut short."""
+
+DIRECTORY_MARKER: Final = b"\0directory"
+"""What the log of a directory holds for a directory made through a host."""
 
 
 class SteppedClock:
@@ -265,6 +271,13 @@ class HostView:
         self._stall()
         self._share.checked(path)
         with self._share.lock:
+            if path.is_dir() and path.name not in self._share.state(path.parent).before:
+                real = path.stat()
+                return FileStat(
+                    size=real.st_size,
+                    link_count=real.st_nlink,
+                    modified_ns=real.st_mtime_ns,
+                )
             tick = self._visible(
                 path.parent, self.faults.file_lag, self._lookups_refreshed
             )
@@ -340,6 +353,25 @@ class HostView:
             self._lookups_refreshed[path] = tick
             self._listings_refreshed[path] = tick
 
+    def make_directory(self, path: Path) -> None:
+        """Create *path* and the directories above it that are missing.
+
+        Each directory is a change this host made to its parent, so a lagging
+        host stats it as absent until its lag has passed.
+        """
+        self._stall()
+        self._share.checked(path)
+        with self._share.lock:
+            missing: list[Path] = []
+            for candidate in (path, *path.parents):
+                if candidate.exists():
+                    break
+                missing.append(candidate)
+            for directory in reversed(missing):
+                self._share.note_before(directory)
+                directory.mkdir()
+                self._log(directory.parent, {directory.name: DIRECTORY_MARKER})
+
     def write_bytes(self, path: Path, data: bytes) -> None:
         """Create or replace *path* with *data* as a change this host made."""
         self._stall()
@@ -390,6 +422,94 @@ class HostView:
         with self._share.lock:
             self._share.stalls.append((self.name, seconds))
         self._share.pause(seconds)
+
+
+class RecordingView:
+    """A view that records every call, hides paths, and runs a hook before each call.
+
+    It wraps another :class:`SharedView`. A test sets :attr:`hook` to pause, count
+    or kill a writer at one operation, and :attr:`invisible` to make a file or a
+    whole directory read as absent to this view alone.
+
+    Attributes:
+        calls: The operation name and path of each call, in order.
+        hook: Called with the operation name and the path before each call.
+        invisible: Paths this view cannot see, and every path under one of them.
+        misses: The paths of a ``stat`` or a read that found nothing, in order.
+    """
+
+    def __init__(self, inner: SharedView) -> None:
+        self.inner = inner
+        self.calls: list[tuple[str, Path]] = []
+        self.hook: Callable[[str, Path], None] | None = None
+        self.invisible: set[Path] = set()
+        self.misses: list[Path] = []
+
+    def count(self, operation: str, under: Path | None = None) -> int:
+        """The calls of *operation*, optionally only those of paths below *under*."""
+        return sum(
+            1
+            for name, path in self.calls
+            if name == operation and (under is None or path.is_relative_to(under))
+        )
+
+    def _before(self, operation: str, path: Path) -> None:
+        self.calls.append((operation, path))
+        if self.hook is not None:
+            self.hook(operation, path)
+
+    def _seen(self, path: Path) -> None:
+        if any(path.is_relative_to(hidden) for hidden in self.invisible):
+            raise _absent(path)
+
+    def read_bytes(self, path: Path) -> bytes:
+        self._before("read_bytes", path)
+        try:
+            self._seen(path)
+            return self.inner.read_bytes(path)
+        except FileNotFoundError:
+            self.misses.append(path)
+            raise
+
+    def list_directory(self, path: Path) -> tuple[str, ...]:
+        self._before("list_directory", path)
+        self._seen(path)
+        return tuple(
+            name
+            for name in self.inner.list_directory(path)
+            if not any(
+                (path / name).is_relative_to(hidden) for hidden in self.invisible
+            )
+        )
+
+    def stat(self, path: Path) -> FileStat:
+        self._before("stat", path)
+        try:
+            self._seen(path)
+            return self.inner.stat(path)
+        except FileNotFoundError:
+            self.misses.append(path)
+            raise
+
+    def link(self, source: Path, target: Path) -> None:
+        self._before("link", target)
+        self.inner.link(source, target)
+
+    def rename(self, source: Path, target: Path) -> None:
+        self._before("rename", target)
+        self.inner.rename(source, target)
+
+    def unlink(self, path: Path) -> None:
+        self._before("unlink", path)
+        self.inner.unlink(path)
+
+    def fsync_directory(self, path: Path) -> None:
+        self._before("fsync_directory", path)
+        self.inner.fsync_directory(path)
+
+    def refresh_directory(self, path: Path) -> None:
+        self._before("refresh_directory", path)
+        self.inner.refresh_directory(path)
 
 
 def _absent(path: Path) -> FileNotFoundError:

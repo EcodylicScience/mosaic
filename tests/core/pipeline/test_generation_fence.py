@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import errno
 import hashlib
-import json
 import os
 import re
 import time
@@ -26,7 +25,6 @@ from mosaic.core.entry import to_safe_name
 from mosaic.core.pipeline.generations import (
     GenerationBuild,
     GenerationRecord,
-    GenerationWriter,
     IndexFenceUnsupported,
     IndexGenerationStale,
     PendingFinish,
@@ -41,7 +39,6 @@ from mosaic.core.pipeline.generations import (
 from mosaic.core.pipeline import index_commit
 from mosaic.core.pipeline.index_commit import IndexBuild, write_index_file
 from mosaic.core.pipeline.index_lock import index_lock_held_by_this_thread
-from mosaic.core.pipeline.rows_file import csv_text
 from mosaic.core.pipeline.visibility import (
     VISIBILITY_LIMIT_VARIABLE,
     FileStat,
@@ -49,10 +46,21 @@ from mosaic.core.pipeline.visibility import (
     SharedView,
     visibility_limit,
 )
-from tests.helpers import HostFaults, SimulatedShare, SteppedClock
-
-WRITER = GenerationWriter(execution_id="01EXECUTION", process="01PROCESS")
-INDEX_NAME = "features/speed/index.csv"
+from tests.helpers import (
+    INDEX_NAME,
+    WRITER,
+    Appending,
+    HostFaults,
+    RecordingView,
+    SimulatedShare,
+    SteppedClock,
+    commit_over,
+    frame_of,
+    index_text,
+    link_record,
+    records_of,
+    replace_file,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -63,91 +71,6 @@ def _no_limit_in_environment(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture
 def index(tmp_path: Path) -> Path:
     return tmp_path / INDEX_NAME
-
-
-def _frame(*keys: str) -> pd.DataFrame:
-    return pd.DataFrame({"key": list(keys)})
-
-
-def _text(*keys: str) -> bytes:
-    return csv_text(_frame(*keys)).encode("utf-8")
-
-
-class Appending:
-    """A ``build`` that appends keys to the base and counts its calls."""
-
-    def __init__(self, *keys: str, applied: tuple[AppliedRange, ...] = ()) -> None:
-        self.keys = keys
-        self.applied = applied
-        self.bases: list[pd.DataFrame] = []
-
-    def __call__(self, base: pd.DataFrame) -> GenerationBuild[int]:
-        self.bases.append(base)
-        frame = pd.concat([base, _frame(*self.keys)], ignore_index=True)
-        return GenerationBuild(frame, len(self.bases), applied=self.applied)
-
-
-def _commit[V](
-    view: SharedView,
-    tmp_path: Path,
-    index: Path,
-    build: Callable[[pd.DataFrame], GenerationBuild[V]],
-    clock: SteppedClock,
-    *,
-    writer: GenerationWriter = WRITER,
-) -> V:
-    return commit_generation(
-        view, tmp_path, index, build, writer, clock=clock, sleep=clock.sleep
-    )
-
-
-def _records(tmp_path: Path, index: Path) -> list[dict[str, object]]:
-    directory = generation_directory(tmp_path, index)
-    if not directory.is_dir():
-        return []
-    names = sorted(
-        (path for path in directory.iterdir() if path.name.endswith(".json")),
-        key=lambda path: int(path.stem),
-    )
-    return [json.loads(path.read_text(encoding="utf-8")) for path in names]
-
-
-def _link_record(
-    tmp_path: Path,
-    index: Path,
-    number: int,
-    *,
-    base: str,
-    digest: str,
-    token: str = "another-token",
-) -> None:
-    """Create ``<number>.json`` as another writer's complete record."""
-    directory = generation_directory(tmp_path, index)
-    directory.mkdir(parents=True, exist_ok=True)
-    record = GenerationRecord(
-        generation=number,
-        index=index.relative_to(tmp_path).as_posix(),
-        base=base,
-        digest=digest,
-        size=0,
-        writer=GenerationWriter(execution_id="other", process="other"),
-        token=token,
-        applied=(),
-        sidecars={},
-        pending_finishes=(),
-        at="2026-12-10T14:03:11Z",
-    )
-    staged = directory / f".other-{number}.tmp"
-    staged.write_bytes(record.to_json())
-    os.link(staged, directory / f"{number}.json")
-    staged.unlink()
-
-
-def _replace(index: Path, data: bytes) -> None:
-    index.parent.mkdir(parents=True, exist_ok=True)
-    staged = index.with_name(".replacement.tmp")
-    staged.write_bytes(data)
-    staged.replace(index)
 
 
 class SpyView:
@@ -258,11 +181,11 @@ def test_the_first_commit_creates_record_zero_from_the_digest_of_the_file_and_th
     clock = SteppedClock()
     build = Appending("a", applied=(AppliedRange("rows/b/e.p.jsonl", 1, 4),))
 
-    value = _commit(OsView(), tmp_path, index, build, clock)
+    value = commit_over(OsView(), tmp_path, index, build, clock)
 
     empty = "sha256:" + hashlib.sha256(b"").hexdigest()
-    result = _text("a")
-    zero, one = _records(tmp_path, index)
+    result = index_text("a")
+    zero, one = records_of(tmp_path, index)
     assert value == 1
     assert zero["generation"] == 0
     assert zero["index"] == INDEX_NAME
@@ -282,16 +205,16 @@ def test_the_first_commit_creates_record_zero_from_the_digest_of_the_file_and_th
 def test_record_zero_of_an_existing_file_holds_the_digest_of_that_file(
     tmp_path: Path, index: Path
 ) -> None:
-    existing = _text("x", "y")
-    _replace(index, existing)
+    existing = index_text("x", "y")
+    replace_file(index, existing)
 
-    _ = _commit(OsView(), tmp_path, index, Appending("z"), SteppedClock())
+    _ = commit_over(OsView(), tmp_path, index, Appending("z"), SteppedClock())
 
-    zero, one = _records(tmp_path, index)
+    zero, one = records_of(tmp_path, index)
     assert zero["base"] == zero["digest"] == content_digest(existing)
     assert zero["size"] == len(existing)
     assert one["base"] == content_digest(existing)
-    assert index.read_bytes() == _text("x", "y", "z")
+    assert index.read_bytes() == index_text("x", "y", "z")
 
 
 def test_a_record_names_its_writer_with_a_token_of_this_write_and_the_time(
@@ -300,13 +223,13 @@ def test_a_record_names_its_writer_with_a_token_of_this_write_and_the_time(
     finishes = (PendingFinish("run-1", (("g", "s"),), "2026-12-10T14:03:11Z"),)
 
     def build(base: pd.DataFrame) -> GenerationBuild[None]:
-        frame = pd.concat([base, _frame("a")], ignore_index=True)
+        frame = pd.concat([base, frame_of("a")], ignore_index=True)
         return GenerationBuild(frame, None, pending_finishes=finishes)
 
-    _ = _commit(OsView(), tmp_path, index, build, SteppedClock())
-    _ = _commit(OsView(), tmp_path, index, Appending("b"), SteppedClock())
+    _ = commit_over(OsView(), tmp_path, index, build, SteppedClock())
+    _ = commit_over(OsView(), tmp_path, index, Appending("b"), SteppedClock())
 
-    _, one, two = _records(tmp_path, index)
+    _, one, two = records_of(tmp_path, index)
     writer = one["writer"]
     assert isinstance(writer, dict)
     assert writer["execution_id"] == "01EXECUTION"
@@ -325,13 +248,13 @@ def test_build_is_handed_the_base_and_each_commit_builds_over_the_one_before(
 ) -> None:
     first, second = Appending("a"), Appending("b")
 
-    _ = _commit(OsView(), tmp_path, index, first, SteppedClock())
-    _ = _commit(OsView(), tmp_path, index, second, SteppedClock())
+    _ = commit_over(OsView(), tmp_path, index, first, SteppedClock())
+    _ = commit_over(OsView(), tmp_path, index, second, SteppedClock())
 
     assert first.bases[0].empty
     assert second.bases[0]["key"].tolist() == ["a"]
-    assert index.read_bytes() == _text("a", "b")
-    assert [record["generation"] for record in _records(tmp_path, index)] == [0, 1, 2]
+    assert index.read_bytes() == index_text("a", "b")
+    assert [record["generation"] for record in records_of(tmp_path, index)] == [0, 1, 2]
 
 
 def test_a_build_with_no_frame_writes_no_record_and_no_file(
@@ -340,9 +263,9 @@ def test_a_build_with_no_frame_writes_no_record_and_no_file(
     def build(base: pd.DataFrame) -> GenerationBuild[str]:
         return GenerationBuild(None, "nothing")
 
-    assert _commit(OsView(), tmp_path, index, build, SteppedClock()) == "nothing"
+    assert commit_over(OsView(), tmp_path, index, build, SteppedClock()) == "nothing"
 
-    assert _records(tmp_path, index) == []
+    assert records_of(tmp_path, index) == []
     assert not index.exists()
 
 
@@ -350,20 +273,23 @@ def test_sidecars_are_written_after_the_link_and_before_the_rename_with_their_di
     tmp_path: Path, index: Path
 ) -> None:
     sidecar = "features/speed/run-1/params.json"
+    (tmp_path / sidecar).parent.mkdir(parents=True)
 
     def build(base: pd.DataFrame) -> GenerationBuild[None]:
-        frame = pd.concat([base, _frame("a")], ignore_index=True)
+        frame = pd.concat([base, frame_of("a")], ignore_index=True)
         return GenerationBuild(frame, None, sidecars={sidecar: b'{"a": 1}'})
 
     spy = SpyView(OsView())
     at_link: list[bool] = []
     at_rename: list[bool] = []
     spy.before_link = lambda target: at_link.append((tmp_path / sidecar).exists())
-    spy.before_rename = lambda target: at_rename.append((tmp_path / sidecar).exists())
+    spy.before_rename = lambda target: (
+        at_rename.append((tmp_path / sidecar).exists()) if target == index else None
+    )
 
-    _ = _commit(spy, tmp_path, index, build, SteppedClock())
+    _ = commit_over(spy, tmp_path, index, build, SteppedClock())
 
-    _, one = _records(tmp_path, index)
+    _, one = records_of(tmp_path, index)
     assert one["sidecars"] == {sidecar: content_digest(b'{"a": 1}')}
     assert (tmp_path / sidecar).read_bytes() == b'{"a": 1}'
     assert at_link == [False, False]
@@ -375,7 +301,7 @@ def test_the_directory_is_synced_right_after_the_rename_over_the_index(
 ) -> None:
     spy = SpyView(OsView())
 
-    _ = _commit(spy, tmp_path, index, Appending("a"), SteppedClock())
+    _ = commit_over(spy, tmp_path, index, Appending("a"), SteppedClock())
 
     position = spy.calls.index(("rename", index))
     assert spy.calls[position + 1] == ("fsync_directory", index.parent)
@@ -384,7 +310,7 @@ def test_the_directory_is_synced_right_after_the_rename_over_the_index(
 def test_a_commit_leaves_no_temporary_file_in_either_directory(
     tmp_path: Path, index: Path
 ) -> None:
-    _ = _commit(OsView(), tmp_path, index, Appending("a"), SteppedClock())
+    _ = commit_over(OsView(), tmp_path, index, Appending("a"), SteppedClock())
 
     leftovers = [
         path
@@ -398,24 +324,24 @@ def test_a_commit_leaves_no_temporary_file_in_either_directory(
 def test_write_index_file_on_a_tracked_index_is_one_generation_over_the_verified_base(
     tmp_path: Path, index: Path
 ) -> None:
-    _ = _commit(OsView(), tmp_path, index, Appending("a"), SteppedClock())
+    _ = commit_over(OsView(), tmp_path, index, Appending("a"), SteppedClock())
 
     def build(base: pd.DataFrame) -> IndexBuild[list[str]]:
-        frame = pd.concat([base, _frame("b")], ignore_index=True)
+        frame = pd.concat([base, frame_of("b")], ignore_index=True)
         return IndexBuild(frame, base["key"].tolist())
 
     seen = write_index_file(index, build, dataset_dir=tmp_path)
 
     assert seen == ["a"]
-    assert index.read_bytes() == _text("a", "b")
-    records = _records(tmp_path, index)
+    assert index.read_bytes() == index_text("a", "b")
+    records = records_of(tmp_path, index)
     assert [record["generation"] for record in records] == [0, 1, 2]
     assert records[2]["base"] == records[1]["digest"]
 
 
 def _tracking_write(index: Path, key: str, tmp_path: Path) -> None:
     def build(base: pd.DataFrame) -> IndexBuild[None]:
-        return IndexBuild(pd.concat([base, _frame(key)], ignore_index=True), None)
+        return IndexBuild(pd.concat([base, frame_of(key)], ignore_index=True), None)
 
     write_index_file(index, build, dataset_dir=tmp_path)
 
@@ -430,7 +356,7 @@ def test_a_writer_decides_again_inside_the_lock_when_the_index_became_tracked_be
     def lock_after_another_commit(path: Path) -> Generator[None]:
         if not fired:
             fired.append(True)
-            _ = _commit(OsView(), tmp_path, index, Appending("c"), SteppedClock())
+            _ = commit_over(OsView(), tmp_path, index, Appending("c"), SteppedClock())
         with real(path):
             yield
 
@@ -439,10 +365,10 @@ def test_a_writer_decides_again_inside_the_lock_when_the_index_became_tracked_be
     _tracking_write(index, "w", tmp_path)
 
     assert fired == [True]
-    records = _records(tmp_path, index)
+    records = records_of(tmp_path, index)
     assert [record["generation"] for record in records] == [0, 1, 2]
     assert records[2]["base"] == records[1]["digest"]
-    assert index.read_bytes() == _text("c", "w")
+    assert index.read_bytes() == index_text("c", "w")
 
 
 def test_a_write_refreshes_the_generation_directory_before_it_decides_whether_the_index_is_tracked(
@@ -462,7 +388,7 @@ def test_a_write_refreshes_the_generation_directory_before_it_decides_whether_th
 def test_two_direct_writes_of_one_process_name_the_same_ulid_as_their_process(
     tmp_path: Path, index: Path
 ) -> None:
-    _ = _commit(OsView(), tmp_path, index, Appending("a"), SteppedClock())
+    _ = commit_over(OsView(), tmp_path, index, Appending("a"), SteppedClock())
 
     _tracking_write(index, "b", tmp_path)
     _tracking_write(index, "c", tmp_path)
@@ -514,12 +440,12 @@ def test_write_index_file_on_an_untracked_index_writes_no_record(
     tmp_path: Path, index: Path
 ) -> None:
     def build(base: pd.DataFrame) -> IndexBuild[None]:
-        return IndexBuild(pd.concat([base, _frame("b")], ignore_index=True), None)
+        return IndexBuild(pd.concat([base, frame_of("b")], ignore_index=True), None)
 
     write_index_file(index, build, dataset_dir=tmp_path)
 
-    assert index.read_bytes() == _text("b")
-    assert _records(tmp_path, index) == []
+    assert index.read_bytes() == index_text("b")
+    assert records_of(tmp_path, index) == []
 
 
 def test_a_record_reads_back_as_written_and_a_cut_or_foreign_file_reads_as_none() -> (
@@ -555,7 +481,7 @@ def test_an_index_is_tracked_once_its_directory_lists_a_record(
     generation_directory(tmp_path, index).mkdir(parents=True)
     assert not is_tracked(OsView(), tmp_path, index)
 
-    _ = _commit(OsView(), tmp_path, index, Appending("a"), SteppedClock())
+    _ = commit_over(OsView(), tmp_path, index, Appending("a"), SteppedClock())
 
     assert is_tracked(OsView(), tmp_path, index)
 
@@ -566,54 +492,54 @@ def test_an_index_is_tracked_once_its_directory_lists_a_record(
 def test_a_record_the_listing_misses_is_found_by_name_without_waiting(
     tmp_path: Path, index: Path
 ) -> None:
-    _ = _commit(OsView(), tmp_path, index, Appending("a"), SteppedClock())
+    _ = commit_over(OsView(), tmp_path, index, Appending("a"), SteppedClock())
     spy = SpyView(OsView())
     spy.unlisted = {"1.json"}
     clock = SteppedClock()
     build = Appending("b")
 
-    _ = _commit(spy, tmp_path, index, build, clock)
+    _ = commit_over(spy, tmp_path, index, build, clock)
 
     assert clock.sleeps == []
     assert [base["key"].tolist() for base in build.bases] == [["a"]]
-    assert [record["generation"] for record in _records(tmp_path, index)] == [0, 1, 2]
+    assert [record["generation"] for record in records_of(tmp_path, index)] == [0, 1, 2]
 
 
 def test_a_file_that_matches_no_record_is_waited_on_with_backoff_and_then_refused(
     tmp_path: Path, index: Path
 ) -> None:
-    _ = _commit(OsView(), tmp_path, index, Appending("a"), SteppedClock())
-    _replace(index, _text("written", "elsewhere"))
+    _ = commit_over(OsView(), tmp_path, index, Appending("a"), SteppedClock())
+    replace_file(index, index_text("written", "elsewhere"))
     clock = SteppedClock()
     build = Appending("b")
 
     with visibility_limit(30), pytest.raises(IndexGenerationStale) as raised:
-        _ = _commit(OsView(), tmp_path, index, build, clock)
+        _ = commit_over(OsView(), tmp_path, index, build, clock)
 
     message = str(raised.value)
     assert str(index) in message
-    assert content_digest(_text("written", "elsewhere")) in message
+    assert content_digest(index_text("written", "elsewhere")) in message
     assert "1" in message
     assert clock.sleeps[:5] == [1.0, 2.0, 4.0, 8.0, 15.0]
     assert sum(clock.sleeps) == 30.0
     assert build.bases == []
-    assert index.read_bytes() == _text("written", "elsewhere")
-    assert len(_records(tmp_path, index)) == 2
+    assert index.read_bytes() == index_text("written", "elsewhere")
+    assert len(records_of(tmp_path, index)) == 2
 
 
 def test_the_wait_counts_from_the_first_look_and_restarts_when_a_newer_record_appears(
     tmp_path: Path, index: Path
 ) -> None:
-    _ = _commit(OsView(), tmp_path, index, Appending("a"), SteppedClock())
-    latest = content_digest(_text("a"))
-    _replace(index, _text("foreign"))
+    _ = commit_over(OsView(), tmp_path, index, Appending("a"), SteppedClock())
+    latest = content_digest(index_text("a"))
+    replace_file(index, index_text("foreign"))
     clock = SteppedClock()
     appeared: list[float] = []
 
     def sleep(seconds: float) -> None:
         clock.sleep(seconds)
         if len(clock.sleeps) == 3:
-            _link_record(
+            link_record(
                 tmp_path, index, 2, base=latest, digest=content_digest(b"other")
             )
             appeared.append(clock.now)
@@ -630,14 +556,14 @@ def test_the_wait_counts_from_the_first_look_and_restarts_when_a_newer_record_ap
 def test_a_write_waits_for_the_file_to_reach_the_latest_record_and_then_builds(
     tmp_path: Path, index: Path
 ) -> None:
-    _ = _commit(OsView(), tmp_path, index, Appending("a"), SteppedClock())
+    _ = commit_over(OsView(), tmp_path, index, Appending("a"), SteppedClock())
     old = index.read_bytes()
-    _replace(index, _text("stale"))
+    replace_file(index, index_text("stale"))
     clock = SteppedClock()
 
     def sleep(seconds: float) -> None:
         clock.sleep(seconds)
-        _replace(index, old)
+        replace_file(index, old)
 
     build = Appending("b")
     _ = commit_generation(
@@ -655,37 +581,37 @@ def test_a_write_waits_for_the_file_to_reach_the_latest_record_and_then_builds(
 def test_a_lost_link_backs_off_builds_again_on_the_newer_base_and_keeps_the_winners_record(
     tmp_path: Path, index: Path
 ) -> None:
-    _ = _commit(OsView(), tmp_path, index, Appending("a"), SteppedClock())
+    _ = commit_over(OsView(), tmp_path, index, Appending("a"), SteppedClock())
     clock = SteppedClock()
     spy = SpyView(OsView())
     build = Appending("b")
-    taken = _text("a", "x")
+    taken = index_text("a", "x")
 
     def other_takes_the_number(target: Path) -> None:
         if target.name == "2.json" and not (target.parent / "2.json").exists():
-            _link_record(
+            link_record(
                 tmp_path,
                 index,
                 2,
-                base=content_digest(_text("a")),
+                base=content_digest(index_text("a")),
                 digest=content_digest(taken),
             )
-            _replace(index, taken)
+            replace_file(index, taken)
 
     spy.before_link = other_takes_the_number
 
-    _ = _commit(spy, tmp_path, index, build, clock)
+    _ = commit_over(spy, tmp_path, index, build, clock)
 
     assert spy.links() == ["2.json", "3.json"]
     assert clock.sleeps == [1.0]
     assert [base["key"].tolist() for base in build.bases] == [["a"], ["a", "x"]]
-    records = _records(tmp_path, index)
+    records = records_of(tmp_path, index)
     assert [record["generation"] for record in records] == [0, 1, 2, 3]
     other = records[2]["writer"]
     assert isinstance(other, dict)
     assert other["token"] == "another-token"
     assert records[3]["base"] == content_digest(taken)
-    assert index.read_bytes() == _text("a", "x", "b")
+    assert index.read_bytes() == index_text("a", "x", "b")
     leftovers = [
         path.name
         for path in generation_directory(tmp_path, index).iterdir()
@@ -697,11 +623,11 @@ def test_a_lost_link_backs_off_builds_again_on_the_newer_base_and_keeps_the_winn
 def test_the_highest_number_seen_is_carried_past_a_listing_and_lookup_that_hide_it(
     tmp_path: Path, index: Path
 ) -> None:
-    _ = _commit(OsView(), tmp_path, index, Appending("a"), SteppedClock())
+    _ = commit_over(OsView(), tmp_path, index, Appending("a"), SteppedClock())
     clock = SteppedClock()
     spy = SpyView(OsView())
     build = Appending("b")
-    taken = _text("a", "x")
+    taken = index_text("a", "x")
     directory = generation_directory(tmp_path, index)
     armed = False
     looks_hidden = 0
@@ -709,11 +635,11 @@ def test_the_highest_number_seen_is_carried_past_a_listing_and_lookup_that_hide_
     def other_takes_the_number(target: Path) -> None:
         nonlocal armed
         if target.name == "2.json" and not (directory / "2.json").exists():
-            _link_record(
+            link_record(
                 tmp_path,
                 index,
                 2,
-                base=content_digest(_text("a")),
+                base=content_digest(index_text("a")),
                 digest=content_digest(taken),
             )
             armed = True
@@ -727,16 +653,16 @@ def test_the_highest_number_seen_is_carried_past_a_listing_and_lookup_that_hide_
             spy.hidden.add("2.json")
         elif looks_hidden == 5:
             spy.hidden.discard("2.json")
-            _replace(index, taken)
+            replace_file(index, taken)
 
     spy.before_link = other_takes_the_number
     spy.on_refresh = on_refresh
 
-    _ = _commit(spy, tmp_path, index, build, clock)
+    _ = commit_over(spy, tmp_path, index, build, clock)
 
     assert spy.links() == ["2.json", "3.json"]
     assert [base["key"].tolist() for base in build.bases] == [["a"], ["a", "x"]]
-    assert index.read_bytes() == _text("a", "x", "b")
+    assert index.read_bytes() == index_text("a", "x", "b")
 
 
 def test_a_lost_link_to_record_zero_builds_again_over_the_tracked_index(
@@ -748,23 +674,23 @@ def test_a_lost_link_to_record_zero_builds_again_over_the_tracked_index(
 
     def other_creates_record_zero(target: Path) -> None:
         if target.name == "0.json" and not (target.parent / "0.json").exists():
-            _link_record(tmp_path, index, 0, base=empty, digest=empty)
+            link_record(tmp_path, index, 0, base=empty, digest=empty)
 
     spy.before_link = other_creates_record_zero
     clock = SteppedClock()
 
-    _ = _commit(spy, tmp_path, index, build, clock)
+    _ = commit_over(spy, tmp_path, index, build, clock)
 
     assert spy.links() == ["0.json", "1.json"]
     assert len(build.bases) == 2
     assert clock.sleeps == [1.0]
-    records = _records(tmp_path, index)
+    records = records_of(tmp_path, index)
     assert [record["generation"] for record in records] == [0, 1]
     zero = records[0]["writer"]
     assert isinstance(zero, dict)
     assert zero["token"] == "another-token"
     assert records[1]["base"] == empty
-    assert index.read_bytes() == _text("a")
+    assert index.read_bytes() == index_text("a")
 
 
 def test_a_link_that_succeeded_and_reported_exists_is_the_writers_own_win(
@@ -776,18 +702,18 @@ def test_a_link_that_succeeded_and_reported_exists_is_the_writers_own_win(
     clock = SteppedClock()
     build = Appending("a")
 
-    _ = _commit(host, tmp_path, index, build, clock)
+    _ = commit_over(host, tmp_path, index, build, clock)
 
     assert len(build.bases) == 1
-    assert [record["generation"] for record in _records(tmp_path, index)] == [0, 1]
-    assert index.read_bytes() == _text("a")
+    assert [record["generation"] for record in records_of(tmp_path, index)] == [0, 1]
+    assert index.read_bytes() == index_text("a")
     assert clock.sleeps == []
 
 
 def test_a_record_read_after_exists_that_is_absent_empty_or_cut_short_is_read_again_with_backoff(
     tmp_path: Path, index: Path
 ) -> None:
-    _ = _commit(OsView(), tmp_path, index, Appending("a"), SteppedClock())
+    _ = commit_over(OsView(), tmp_path, index, Appending("a"), SteppedClock())
     share = SimulatedShare(tmp_path)
     host = share.host("a")
     host.faults = HostFaults(
@@ -796,30 +722,59 @@ def test_a_record_read_after_exists_that_is_absent_empty_or_cut_short_is_read_ag
     clock = SteppedClock()
     build = Appending("b")
 
-    _ = _commit(host, tmp_path, index, build, clock)
+    _ = commit_over(host, tmp_path, index, build, clock)
 
     assert len(build.bases) == 1
     assert clock.sleeps == [1.0, 2.0, 4.0]
-    assert [record["generation"] for record in _records(tmp_path, index)] == [0, 1, 2]
-    assert index.read_bytes() == _text("a", "b")
+    assert [record["generation"] for record in records_of(tmp_path, index)] == [0, 1, 2]
+    assert index.read_bytes() == index_text("a", "b")
+
+
+def test_a_lost_link_restarts_the_wait_for_the_record_it_found_taken(
+    tmp_path: Path, index: Path
+) -> None:
+    _ = commit_over(OsView(), tmp_path, index, Appending("a"), SteppedClock())
+    replace_file(index, index_text("foreign"))
+    share = SimulatedShare(tmp_path)
+    host = share.host("a")
+    host.faults = HostFaults(link_reports_exists=1, read_after_exists=("unparsable",))
+    clock = SteppedClock()
+    view = RecordingView(host)
+    refreshes: list[Path] = []
+
+    def pass_the_limit(operation: str, path: Path) -> None:
+        if operation == "refresh_directory" and path == index.parent:
+            refreshes.append(path)
+            if len(refreshes) == 2:
+                replace_file(index, index_text("a"))
+        if operation == "link" and path.name == "2.json":
+            clock.sleep(25.0)
+
+    view.hook = pass_the_limit
+
+    with visibility_limit(20):
+        _ = commit_over(view, tmp_path, index, Appending("b"), clock)
+
+    assert [record["generation"] for record in records_of(tmp_path, index)] == [0, 1, 2]
+    assert index.read_bytes() == index_text("a", "b")
 
 
 def test_a_record_that_never_reads_is_refused_past_the_limit(
     tmp_path: Path, index: Path
 ) -> None:
-    _ = _commit(OsView(), tmp_path, index, Appending("a"), SteppedClock())
+    _ = commit_over(OsView(), tmp_path, index, Appending("a"), SteppedClock())
     spy = SpyView(OsView())
     clock = SteppedClock()
 
     def hidden_winner(target: Path) -> None:
         if target.name == "2.json" and not (target.parent / "2.json").exists():
-            _link_record(tmp_path, index, 2, base="x", digest="y")
+            link_record(tmp_path, index, 2, base="x", digest="y")
             spy.hidden.add("2.json")
 
     spy.before_link = hidden_winner
 
     with visibility_limit(20), pytest.raises(IndexGenerationStale, match=r"2\.json"):
-        _ = _commit(spy, tmp_path, index, Appending("b"), clock)
+        _ = commit_over(spy, tmp_path, index, Appending("b"), clock)
 
     assert spy.links() == ["2.json"]
     assert clock.now == pytest.approx(20.0)
@@ -828,19 +783,19 @@ def test_a_record_that_never_reads_is_refused_past_the_limit(
 def test_index_lock_is_not_held_while_the_writer_sleeps(
     tmp_path: Path, index: Path
 ) -> None:
-    _ = _commit(OsView(), tmp_path, index, Appending("a"), SteppedClock())
+    _ = commit_over(OsView(), tmp_path, index, Appending("a"), SteppedClock())
     held_during_sleep: list[bool] = []
     clock = SteppedClock()
     spy = SpyView(OsView())
-    taken = _text("a", "x")
+    taken = index_text("a", "x")
 
     def other_takes_the_number(target: Path) -> None:
         if target.name == "2.json" and not (target.parent / "2.json").exists():
-            _link_record(
+            link_record(
                 tmp_path,
                 index,
                 2,
-                base=content_digest(_text("a")),
+                base=content_digest(index_text("a")),
                 digest=content_digest(taken),
             )
 
@@ -850,7 +805,7 @@ def test_index_lock_is_not_held_while_the_writer_sleeps(
         held_during_sleep.append(index_lock_held_by_this_thread(index))
         clock.sleep(seconds)
         if len(clock.sleeps) == 2:
-            _replace(index, taken)
+            replace_file(index, taken)
 
     _ = commit_generation(
         spy, tmp_path, index, Appending("b"), WRITER, clock=clock, sleep=sleep
@@ -867,12 +822,14 @@ def test_index_lock_is_held_from_the_look_to_the_publish(
 
     def build(base: pd.DataFrame) -> GenerationBuild[None]:
         held.append(index_lock_held_by_this_thread(index))
-        return GenerationBuild(pd.concat([base, _frame("a")], ignore_index=True), None)
+        return GenerationBuild(
+            pd.concat([base, frame_of("a")], ignore_index=True), None
+        )
 
     spy = SpyView(OsView())
     spy.before_link = lambda target: held.append(index_lock_held_by_this_thread(index))
 
-    _ = _commit(spy, tmp_path, index, build, SteppedClock())
+    _ = commit_over(spy, tmp_path, index, build, SteppedClock())
 
     assert held == [True, True, True]
     assert not index_lock_held_by_this_thread(index)
@@ -886,12 +843,12 @@ def test_a_mount_that_refuses_hard_links_is_unsupported_and_leaves_nothing_behin
     spy.refuse_link = OSError(code, os.strerror(code))
 
     with pytest.raises(IndexFenceUnsupported) as raised:
-        _ = _commit(spy, tmp_path, index, Appending("a"), SteppedClock())
+        _ = commit_over(spy, tmp_path, index, Appending("a"), SteppedClock())
 
     message = str(raised.value)
     assert str(tmp_path.resolve()) in message
     assert "hard link" in message
-    assert _records(tmp_path, index) == []
+    assert records_of(tmp_path, index) == []
     assert [
         path.name for path in index.parent.iterdir() if path.name.endswith(".tmp")
     ] == []
@@ -910,16 +867,18 @@ def test_a_mount_that_refuses_hard_links_is_unsupported_and_leaves_nothing_behin
 def test_a_look_older_than_600_seconds_is_renewed_before_the_link(
     tmp_path: Path, index: Path, jump: float, relooked: bool
 ) -> None:
-    _ = _commit(OsView(), tmp_path, index, Appending("a"), SteppedClock())
+    _ = commit_over(OsView(), tmp_path, index, Appending("a"), SteppedClock())
     clock = SteppedClock()
     spy = SpyView(OsView())
 
     def build(base: pd.DataFrame) -> GenerationBuild[None]:
         spy.calls.append(("build", index))
         clock.now += jump
-        return GenerationBuild(pd.concat([base, _frame("b")], ignore_index=True), None)
+        return GenerationBuild(
+            pd.concat([base, frame_of("b")], ignore_index=True), None
+        )
 
-    _ = _commit(spy, tmp_path, index, build, clock)
+    _ = commit_over(spy, tmp_path, index, build, clock)
 
     names = [call for call, _ in spy.calls]
     after_build = spy.calls[names.index("build") :]
@@ -933,10 +892,10 @@ def test_a_look_older_than_600_seconds_is_renewed_before_the_link(
 def test_a_renewal_that_finds_a_newer_record_builds_again_without_linking_the_old_number(
     tmp_path: Path, index: Path
 ) -> None:
-    _ = _commit(OsView(), tmp_path, index, Appending("a"), SteppedClock())
+    _ = commit_over(OsView(), tmp_path, index, Appending("a"), SteppedClock())
     clock = SteppedClock()
     spy = SpyView(OsView())
-    taken = _text("a", "x")
+    taken = index_text("a", "x")
     calls = 0
 
     def build(base: pd.DataFrame) -> GenerationBuild[None]:
@@ -944,18 +903,20 @@ def test_a_renewal_that_finds_a_newer_record_builds_again_without_linking_the_ol
         calls += 1
         if calls == 1:
             clock.now += 700.0
-            _link_record(
+            link_record(
                 tmp_path,
                 index,
                 2,
-                base=content_digest(_text("a")),
+                base=content_digest(index_text("a")),
                 digest=content_digest(taken),
             )
-            _replace(index, taken)
-        return GenerationBuild(pd.concat([base, _frame("b")], ignore_index=True), None)
+            replace_file(index, taken)
+        return GenerationBuild(
+            pd.concat([base, frame_of("b")], ignore_index=True), None
+        )
 
-    _ = _commit(spy, tmp_path, index, build, clock)
+    _ = commit_over(spy, tmp_path, index, build, clock)
 
     assert calls == 2
     assert spy.links() == ["3.json"]
-    assert index.read_bytes() == _text("a", "x", "b")
+    assert index.read_bytes() == index_text("a", "x", "b")
