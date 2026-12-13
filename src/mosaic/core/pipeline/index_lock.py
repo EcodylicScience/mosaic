@@ -250,7 +250,7 @@ def _errno_name(code: int | None) -> str:
     return errno.errorcode.get(code or 0, str(code))
 
 
-def _mount_description(directory: Path) -> str:
+def mount_description(directory: Path) -> str:
     """The mount point and filesystem type holding *directory*, where mountinfo says."""
     mountinfo = _read_mountinfo()
     mount = None if mountinfo is None else _mount_holding(directory, mountinfo)
@@ -323,7 +323,7 @@ def _unsupported_message(path: Path, code: int | None, *, took_s: float | None) 
     else:
         reason = f"does not support locking ({name})"
     return (
-        f"the filesystem holding {directory}{_mount_description(directory)} "
+        f"the filesystem holding {directory}{mount_description(directory)} "
         f"{reason}. Concurrent writers cannot be serialized there, and mosaic "
         f"refuses to write unlocked: they would silently drop each other's rows. "
         f"Move the dataset to a mount with working advisory locks."

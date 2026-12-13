@@ -327,6 +327,19 @@ def csv_text(frame: pd.DataFrame) -> str:
     return frame.to_csv(index=False)
 
 
+def index_frame_from_bytes(data: bytes) -> pd.DataFrame:
+    """The rows of an index file's *data* as a frame of text cells.
+
+    An empty cell is ``""`` and no cell is inferred as a number, so a row that a
+    pass leaves alone is written back as it was read. Bytes that are empty or hold
+    no header read as the empty frame, which has no columns.
+    """
+    try:
+        return pd.read_csv(io.BytesIO(data), dtype=str, keep_default_na=False)
+    except pd.errors.EmptyDataError:
+        return pd.DataFrame()
+
+
 def frame_cells(frame: pd.DataFrame) -> list[dict[str, str]]:
     """Each row of *frame* as the strings its CSV line holds.
 
@@ -443,14 +456,21 @@ def _malformed(key: str) -> RowsFileCorrupt:
     return RowsFileCorrupt(f"the field {key!r} is missing or has the wrong type")
 
 
-def _text(fields: Mapping[str, object], key: str) -> str:
+def text_field(fields: Mapping[str, object], key: str) -> str:
+    """The string at *key* of a parsed JSON object.
+
+    Raises:
+        RowsFileCorrupt: The field is missing or not a string. The other field
+            readers of this module raise it too.
+    """
     value = fields.get(key)
     if not isinstance(value, str):
         raise _malformed(key)
     return value
 
 
-def _count(fields: Mapping[str, object], key: str) -> int:
+def count_field(fields: Mapping[str, object], key: str) -> int:
+    """The integer at *key* of a parsed JSON object, a boolean excluded."""
     value = fields.get(key)
     if not isinstance(value, int) or isinstance(value, bool):
         raise _malformed(key)
@@ -460,18 +480,20 @@ def _count(fields: Mapping[str, object], key: str) -> int:
 def _optional_text(fields: Mapping[str, object], key: str) -> str | None:
     if fields.get(key) is None:
         return None
-    return _text(fields, key)
+    return text_field(fields, key)
 
 
-def _object(fields: Mapping[str, object], key: str) -> dict[str, object]:
+def object_field(fields: Mapping[str, object], key: str) -> dict[str, object]:
+    """The JSON object at *key* of a parsed JSON object."""
     value = fields.get(key)
     if not is_record(value):
         raise _malformed(key)
     return value
 
 
-def _strings(fields: Mapping[str, object], key: str) -> dict[str, str]:
-    value = _object(fields, key)
+def strings_field(fields: Mapping[str, object], key: str) -> dict[str, str]:
+    """The JSON object at *key* whose values are all strings."""
+    value = object_field(fields, key)
     if not all(isinstance(cell, str) for cell in value.values()):
         raise _malformed(key)
     return {name: str(cell) for name, cell in value.items()}
@@ -480,14 +502,15 @@ def _strings(fields: Mapping[str, object], key: str) -> dict[str, str]:
 def _optional_strings(fields: Mapping[str, object], key: str) -> dict[str, str] | None:
     if fields.get(key) is None:
         return None
-    return _strings(fields, key)
+    return strings_field(fields, key)
 
 
 def _is_list(value: object) -> TypeIs[list[object]]:
     return isinstance(value, list)
 
 
-def _list(fields: Mapping[str, object], key: str) -> list[object]:
+def list_field(fields: Mapping[str, object], key: str) -> list[object]:
+    """The JSON array at *key* of a parsed JSON object."""
     value = fields.get(key)
     if not _is_list(value):
         raise _malformed(key)
@@ -496,7 +519,7 @@ def _list(fields: Mapping[str, object], key: str) -> list[object]:
 
 def _cells(fields: Mapping[str, object], key: str) -> tuple[dict[str, str], ...]:
     rows: list[dict[str, str]] = []
-    for item in _list(fields, key):
+    for item in list_field(fields, key):
         if not is_record(item) or not all(
             isinstance(cell, str) for cell in item.values()
         ):
@@ -505,75 +528,79 @@ def _cells(fields: Mapping[str, object], key: str) -> tuple[dict[str, str], ...]
     return tuple(rows)
 
 
-def _entries(fields: Mapping[str, object], key: str) -> tuple[tuple[str, ...], ...]:
+def _entries_field(
+    fields: Mapping[str, object], key: str
+) -> tuple[tuple[str, ...], ...]:
+    """The entries at *key*: an array of arrays of strings."""
     entries: list[tuple[str, ...]] = []
-    for item in _list(fields, key):
+    for item in list_field(fields, key):
         if not _is_list(item) or not all(isinstance(part, str) for part in item):
             raise _malformed(key)
         entries.append(tuple(str(part) for part in item))
     return tuple(entries)
 
 
-def _optional_entries(
+def optional_entries_field(
     fields: Mapping[str, object], key: str
 ) -> tuple[tuple[str, ...], ...] | None:
+    """The entries at *key*, or ``None`` when the field is ``null``."""
     if key in fields and fields[key] is None:
         return None
-    return _entries(fields, key)
+    return _entries_field(fields, key)
 
 
 def _decode(fields: Mapping[str, object]) -> IndexMutation:
-    op = _text(fields, "op")
+    op = text_field(fields, "op")
     match op:
         case "append":
             return Append(
-                index=_text(fields, "index"),
-                family=_text(fields, "family"),
+                index=text_field(fields, "index"),
+                family=text_field(fields, "family"),
                 cells=_cells(fields, "cells"),
             )
         case "drop_entries":
             return DropEntries(
-                index=_text(fields, "index"),
-                entries=_entries(fields, "entries"),
+                index=text_field(fields, "index"),
+                entries=_entries_field(fields, "entries"),
                 run_id=_optional_text(fields, "run_id"),
             )
         case "update_cells":
             return UpdateCells(
-                index=_text(fields, "index"),
-                run_id=_text(fields, "run_id"),
-                values=_strings(fields, "values"),
+                index=text_field(fields, "index"),
+                run_id=text_field(fields, "run_id"),
+                values=strings_field(fields, "values"),
             )
         case "finish":
             return Finish(
-                index=_text(fields, "index"),
-                run_id=_text(fields, "run_id"),
-                entries=_optional_entries(fields, "entries"),
-                at=_text(fields, "at"),
+                index=text_field(fields, "index"),
+                run_id=text_field(fields, "run_id"),
+                entries=optional_entries_field(fields, "entries"),
+                at=text_field(fields, "at"),
             )
         case "media_rows":
             return MediaRows(
-                index=_text(fields, "index"), cells=_cells(fields, "cells")
+                index=text_field(fields, "index"), cells=_cells(fields, "cells")
             )
         case "media_link":
             return MediaLink(
-                index=_text(fields, "index"),
-                video_uuid=_text(fields, "video_uuid"),
-                column=_text(fields, "column"),
-                cell=_text(fields, "cell"),
+                index=text_field(fields, "index"),
+                video_uuid=text_field(fields, "video_uuid"),
+                column=text_field(fields, "column"),
+                cell=text_field(fields, "cell"),
             )
         case "feature_params":
             return FeatureParams(
-                index=_text(fields, "index"),
-                run_id=_text(fields, "run_id"),
-                document=_object(fields, "document"),
+                index=text_field(fields, "index"),
+                run_id=text_field(fields, "run_id"),
+                document=object_field(fields, "document"),
             )
         case "variant_params":
             return VariantParams(
-                tracks_root=_text(fields, "tracks_root"),
-                run_id=_text(fields, "run_id"),
-                operation=_text(fields, "operation"),
-                version=_text(fields, "version"),
-                params_identity=_object(fields, "params_identity"),
+                tracks_root=text_field(fields, "tracks_root"),
+                run_id=text_field(fields, "run_id"),
+                operation=text_field(fields, "operation"),
+                version=text_field(fields, "version"),
+                params_identity=object_field(fields, "params_identity"),
                 observed=_optional_strings(fields, "observed"),
             )
         case _:
@@ -582,7 +609,7 @@ def _decode(fields: Mapping[str, object]) -> IndexMutation:
 
 
 def _decode_header(fields: Mapping[str, object]) -> RowsHeader:
-    rows_format = _count(fields, "rows_format")
+    rows_format = count_field(fields, "rows_format")
     if rows_format != ROWS_FORMAT:
         msg = (
             f"rows_format {rows_format} is not the format this release reads "
@@ -591,14 +618,14 @@ def _decode_header(fields: Mapping[str, object]) -> RowsHeader:
         raise RowsFileCorrupt(msg)
     return RowsHeader(
         rows_format=rows_format,
-        batch=_text(fields, "batch"),
-        execution_id=_text(fields, "execution_id"),
-        process=_text(fields, "process"),
-        task=_text(fields, "task"),
-        host=_text(fields, "host"),
-        boot_id=_text(fields, "boot_id"),
-        pid=_count(fields, "pid"),
-        mosaic_version=_text(fields, "mosaic_version"),
+        batch=text_field(fields, "batch"),
+        execution_id=text_field(fields, "execution_id"),
+        process=text_field(fields, "process"),
+        task=text_field(fields, "task"),
+        host=text_field(fields, "host"),
+        boot_id=text_field(fields, "boot_id"),
+        pid=count_field(fields, "pid"),
+        mosaic_version=text_field(fields, "mosaic_version"),
     )
 
 
@@ -665,11 +692,11 @@ def parse_rows_file(data: bytes) -> RowsRead:
         seen_line = True
         if fields.get("op") == "end":
             trailer = RowsTrailer(
-                seq=_count(fields, "seq"), count=_count(fields, "count")
+                seq=count_field(fields, "seq"), count=count_field(fields, "count")
             )
             continue
         mutation = _decode(fields)
-        seq = _count(fields, "seq")
+        seq = count_field(fields, "seq")
         if seq < expected:
             msg = f"the sequence number {seq} does not advance past {expected - 1}"
             raise RowsFileCorrupt(msg)
@@ -801,7 +828,15 @@ class RowsWriter:
         self._require_open()
         try:
             self._write_synced(
-                [_line({"seq": self._count + 1, "op": "end", "count": self._count})]
+                [
+                    _line(
+                        {
+                            "seq": self._count + 1,
+                            "op": "end",
+                            "count": self._count,
+                        }
+                    )
+                ]
             )
         finally:
             self._file.close()

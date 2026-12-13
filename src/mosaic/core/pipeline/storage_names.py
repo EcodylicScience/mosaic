@@ -2,9 +2,11 @@
 
 A storage name is ``<slug>`` or ``<slug>__from__<suffix>``, and a name too long
 for one path component is abbreviated to a head and a digest. The claims store
-abbreviates its own path components by the same rule. This module imports only
-the standard library, because the status reads reach it through the claims
-store and load neither numpy nor pandas.
+abbreviates its own path components by the same rule, :func:`path_component`,
+and so do the generation records of an index. This module imports only the
+standard library and :mod:`mosaic.core.entry`, which imports the standard library
+only, because the status reads reach it through the claims store and load neither
+numpy nor pandas.
 """
 
 from __future__ import annotations
@@ -14,6 +16,8 @@ import json
 from collections.abc import Callable
 from typing import Final
 
+from mosaic.core.entry import to_safe_name
+
 __all__ = [
     "NAME_MAX_BYTES",
     "SHORTENED_MARKER",
@@ -21,6 +25,7 @@ __all__ = [
     "abbreviate",
     "derive_storage_name",
     "feature_slug_of",
+    "path_component",
     "text_digest",
 ]
 
@@ -79,6 +84,23 @@ def abbreviate(text: str, fits: Callable[[str], bool]) -> str:
         if fits(text[:cut] + marked):
             return text[:cut] + marked
     return marked
+
+
+def path_component(text: str) -> str:
+    """The path component that names *text*.
+
+    It is ``to_safe_name(text)`` when that fits in one component.
+    Percent-encoding lengthens a name by at least 2 bytes for every ``+``, ``@``
+    or other character it escapes, so a name that fits on disk can encode past
+    the limit. It is then abbreviated to a head and a digest of the whole name
+    (:func:`abbreviate`), which fit once encoded.
+    """
+    safe = to_safe_name(text)
+    if len(safe) <= NAME_MAX_BYTES:
+        return safe
+    return to_safe_name(
+        abbreviate(text, lambda short: len(to_safe_name(short)) <= NAME_MAX_BYTES)
+    )
 
 
 def derive_storage_name(feature_name: str, inputs_suffix: str | None) -> str:

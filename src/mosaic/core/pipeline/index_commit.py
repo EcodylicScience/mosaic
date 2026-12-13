@@ -13,6 +13,10 @@ releases.
 
 An index of a dataset is written with ``dataset_dir``, which takes the dataset
 lock (:mod:`~mosaic.core.pipeline.dataset_lock`) shared before the index's lock.
+When that index is *tracked*, that is, has generation records
+(:mod:`~mosaic.core.pipeline.generations`), the write is one generation: the fence
+takes the index's lock itself, releases it for every wait, and hands ``build`` the
+base that the latest record vouches for.
 
 ``tests/meta/test_index_writes_go_through_commit.py`` fails on a call that
 replaces an index file anywhere else.
@@ -20,6 +24,7 @@ replaces an index file anywhere else.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable, Sequence
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
@@ -27,10 +32,20 @@ from pathlib import Path
 
 import pandas as pd
 
+from mosaic.runlog import new_execution_id
+
 from ._utils import atomic_write
 from .dataset_lock import shared_dataset_lock
+from .generations import (
+    GenerationBuild,
+    GenerationWriter,
+    commit_generation,
+    is_tracked,
+    remove_empty_index,
+)
 from .index_lock import index_lock, index_lock_held_by_this_thread
-from .rows_file import IndexMutation, csv_text
+from .rows_file import IndexMutation, csv_text, index_frame_from_bytes
+from .visibility import OS_VIEW
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,8 +78,8 @@ def read_index_frame(path: Path) -> pd.DataFrame:
     file with no header, so the three say the same thing.
     """
     try:
-        return pd.read_csv(path, dtype=str, keep_default_na=False)
-    except (FileNotFoundError, pd.errors.EmptyDataError):
+        return index_frame_from_bytes(path.read_bytes())
+    except FileNotFoundError:
         return pd.DataFrame()
 
 
@@ -125,21 +140,60 @@ def write_index_file[V](
         )
         raise RuntimeError(msg)
     absent = not path.exists()
-    with _dataset_hold(dataset_dir, path), index_lock(path):
-        try:
-            built = build(read_index_frame(path))
-            frame = built.frame
-            if frame is not None:
-                atomic_write(
-                    path,
-                    lambda temporary: temporary.write_bytes(
-                        csv_text(frame).encode("utf-8")
-                    ),
-                )
-        finally:
+    with _dataset_hold(dataset_dir, path):
+        with index_lock(path):
+            tracked_in = (
+                dataset_dir
+                if dataset_dir is not None and is_tracked(OS_VIEW, dataset_dir, path)
+                else None
+            )
+            if tracked_in is None:
+                try:
+                    built = build(read_index_frame(path))
+                    frame = built.frame
+                    if frame is not None:
+                        atomic_write(
+                            path,
+                            lambda temporary: temporary.write_bytes(
+                                csv_text(frame).encode("utf-8")
+                            ),
+                        )
+                finally:
+                    if absent:
+                        remove_empty_index(path)
+                return built.value
             if absent:
-                _remove_if_empty(path)
-        return built.value
+                remove_empty_index(path)
+        return commit_generation(
+            OS_VIEW,
+            tracked_in,
+            path,
+            lambda base: _as_generation(build(base)),
+            direct_writer(),
+        )
+
+
+def _as_generation[V](built: IndexBuild[V]) -> GenerationBuild[V]:
+    """The part of *built* that a generation records."""
+    return GenerationBuild(built.frame, built.value)
+
+
+_process_name = new_execution_id()
+
+
+def _rename_process_after_fork() -> None:
+    """Give a forked child its own process name, apart from its parent's."""
+    global _process_name
+    _process_name = new_execution_id()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_rename_process_after_fork)
+
+
+def direct_writer() -> GenerationWriter:
+    """The writer of a generation that no attempt makes: this process."""
+    return GenerationWriter(execution_id="", process=_process_name)
 
 
 def _dataset_hold(dataset_dir: Path | None, path: Path) -> AbstractContextManager[None]:
@@ -147,12 +201,3 @@ def _dataset_hold(dataset_dir: Path | None, path: Path) -> AbstractContextManage
     if dataset_dir is None:
         return nullcontext()
     return shared_dataset_lock(dataset_dir, purpose=f"write of {path.name}")
-
-
-def _remove_if_empty(path: Path) -> None:
-    """Remove *path* when it is the zero-byte file that taking its lock created."""
-    try:
-        if path.stat().st_size == 0:
-            path.unlink()
-    except FileNotFoundError:
-        pass

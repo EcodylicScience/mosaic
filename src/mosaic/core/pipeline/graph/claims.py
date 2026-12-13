@@ -38,7 +38,7 @@ from pydantic import BaseModel, ValidationError
 from mosaic.core.entry import make_entry_key, to_safe_name
 from mosaic.runlog import ERROR_MESSAGE_LIMIT
 
-from ..storage_names import NAME_MAX_BYTES, abbreviate
+from ..storage_names import path_component
 from .failures import (
     QUARANTINE_AFTER,
     EntryFailureKey,
@@ -86,7 +86,7 @@ def entry_record_path(base_dir: Path | str, key: EntryFailureKey) -> Path:
     return (
         claims_root(base_dir)
         / _ENTRIES_DIR
-        / _storage_component(storage_name)
+        / path_component(storage_name)
         / to_safe_name(run_id)
         / f"{make_entry_key(group, sequence)}.json"
     )
@@ -98,27 +98,8 @@ def step_record_path(base_dir: Path | str, key: StepFailureKey) -> Path:
     return (
         claims_root(base_dir)
         / _STEPS_DIR
-        / _storage_component(storage_name)
+        / path_component(storage_name)
         / f"{to_safe_name(run_id)}.json"
-    )
-
-
-def _storage_component(storage_name: str) -> str:
-    """The path component that names *storage_name*'s records.
-
-    It is ``to_safe_name(storage_name)`` when that fits in one component.
-    Percent-encoding lengthens a name by at least 2 bytes for every ``+``, ``@``
-    or other character it escapes. A storage name that fits on disk can encode
-    past the limit, and is then abbreviated to a head and a digest of the whole
-    name, which fit once encoded.
-    """
-    safe = to_safe_name(storage_name)
-    if len(safe) <= NAME_MAX_BYTES:
-        return safe
-    return to_safe_name(
-        abbreviate(
-            storage_name, lambda short: len(to_safe_name(short)) <= NAME_MAX_BYTES
-        )
     )
 
 
