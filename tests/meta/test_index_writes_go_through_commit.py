@@ -9,7 +9,9 @@ records what a write changed.
 
 The check reads each module's syntax tree and matches the calls that can write or
 replace a file, and the calls that take an index lock. The tracks-table check of
-``tests/core/pipeline/test_tracks_table_atomicity.py`` is its model. A matched call
+``tests/core/pipeline/test_tracks_table_atomicity.py`` is its model. A two-argument
+``rename`` or ``link`` on any receiver, such as the shared-file view's, counts too,
+with its second argument as the target. A matched call
 outside ``index_commit.py`` is allowed only when it is listed here, by module,
 enclosing function, callee and the text of its target, with the number of such
 calls and the kind of non-index file it writes. An index path is never listed as a
@@ -131,6 +133,8 @@ def _match(node: ast.Call) -> tuple[str, ast.expr | None] | None:
         return f".{attribute}", receiver
     if attribute in ("replace", "rename") and len(node.args) == 1 and not node.keywords:
         return f".{attribute}", receiver
+    if attribute in ("rename", "link") and len(node.args) == 2 and not node.keywords:
+        return f".{attribute}", node.args[1]
     if attribute == "open" and not (
         isinstance(receiver, ast.Name) and receiver.id == "os"
     ):
@@ -322,6 +326,7 @@ _FILE_SITES: Final = _listing(
     core/pipeline/labels_identity.py | write_labels_variant | atomic_write | path | a variant's params.json or its empty-sources record
     core/pipeline/labels_migration.py | revert_labels | shutil.move | str(flat) | a label file moved out of its variant directory
     core/pipeline/markers.py | _store | atomic_write | path | a run marker
+    core/pipeline/markers.py | create_exclusive | .link | path | a run marker or a driver lease created exclusively
     core/pipeline/preprocess.py | _record_recipe | atomic_write | path | a variant's recipe record
     core/pipeline/preprocess.py | _write_variant | .replace | partial | a media variant published from its partial name
     core/pipeline/pretrained.py | _link_one | os.replace | link | a pretrained weights link
@@ -341,6 +346,7 @@ _FILE_SITES: Final = _listing(
     core/pipeline/tracks_identity.py | write_tracks_variant | atomic_write | path | a variant's params.json
     core/pipeline/tracks_identity.py | write_tracks_variant | index_lock | path | a lock that guards a variant's params.json
     core/pipeline/verify.py | _scratch_directory | .write_text | root / SCRATCH_MARKER | a verification scratch directory's marker
+    core/pipeline/visibility.py | OsView.rename | .replace | source | the shared-file view's rename, which publishes an index when index_commit.py or generations.py calls it under the index lock; an exception to rw-safe-concurrency, because the view cannot take that lock, and a view call from any other module fails the check
     core/pipeline/writers.py | write_parquet_atomic | atomic_write | path | the table that write_parquet_atomic publishes
     core/selections.py | delete_selection | index_lock | directory / _GUARD | a lock on a selections directory
     core/selections.py | save_selection | atomic_write | directory / f'{name}{_SUFFIX}' | a saved selection
@@ -400,6 +406,8 @@ _FILE_SITES: Final = _listing(
     tracking/sleap/exports.py | write_export_sidecar | .write_text | path | an export sidecar
     tracking/sleap/run.py | publish_from_snippet | os.replace | out | a published SLEAP output
     tracking/sleap/training.py | train_sleap | .write_text | config_path | a training config
+    tracking/trex/conversion_cache.py | adopt_by_link | .link | staging / f'{CONVERSION_STEM}.pv' | a converted .pv or its settings, linked into the cache's staging directory
+    tracking/trex/conversion_cache.py | adopt_by_link | .link | staging / f'{CONVERSION_STEM}.settings' | a converted .pv or its settings, linked into the cache's staging directory
     tracking/trex/conversion_cache.py | mint_conversion_run | .write_text | run_root / 'run_params.json' | a conversion run's params file or published slot
     tracking/trex/conversion_cache.py | publish_conversion | os.replace | slot / name | a conversion run's params file or published slot
     tracking/trex/dataset_runs.py | _keep_unshareable_conversion | os.replace | job.work_dir / name | a kept conversion output
@@ -463,6 +471,8 @@ def _found(body: str) -> list[tuple[str, str]]:
         ("frame.to_csv(path, index=False)", [(".to_csv", "path")]),
         ("temporary.replace(path)", [(".replace", "temporary")]),
         ("temporary.rename(path)", [(".rename", "temporary")]),
+        ("view.rename(staged, index_path)", [(".rename", "index_path")]),
+        ("self._view.link(staged, record)", [(".link", "record")]),
         ("path.write_text('x')", [(".write_text", "path")]),
         ("path.write_bytes(b'x')", [(".write_bytes", "path")]),
         ("open(path, 'w')", [("open", "path")]),
@@ -503,12 +513,36 @@ def test_the_check_matches_each_way_to_write_or_lock(
         "archive.open('member.csv')",
         "archive.open('member.csv', 'r')",
         "os.open(path, flags)",
+        "node.link(other)",
+        "frame.rename(mapper, axis=1)",
         "path.read_text()",
         "webbrowser.open('https://example.org/watch')",
     ],
 )
 def test_the_check_leaves_a_read_alone(body: str) -> None:
     assert _found(body) == []
+
+
+@pytest.mark.parametrize(
+    ("call", "callee"),
+    [
+        ("view.rename(staged, index_path)", ".rename"),
+        ("view.link(a, index_path)", ".link"),
+    ],
+)
+def test_a_view_call_onto_a_path_outside_the_exempt_modules_is_not_listed(
+    call: str, callee: str
+) -> None:
+    found = Counter(sites_in(_SNIPPET.format(body=call), "core/pipeline/other.py"))
+
+    unlisted = [
+        problem
+        for problem in violations(found, ALLOWED)
+        if problem.startswith("not listed")
+    ]
+    assert unlisted == [
+        f"not listed: core/pipeline/other.py: f: {callee}(index_path) x1"
+    ]
 
 
 def test_a_call_in_the_arguments_of_an_atomic_write_is_covered_by_it() -> None:

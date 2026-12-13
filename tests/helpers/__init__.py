@@ -140,6 +140,9 @@ What lives where:
   installed track converters of one test with the plugin module that an entry point
   names, and a child process that sees an installed distribution declaring some.
 - ``entry_writes`` -- the write of an entry task, wrapped to fault it or hold it.
+- ``shared_fs``: a simulated shared mount whose hosts lag behind one another, list
+  late, read holes and missing or empty files, report ``EEXIST`` for a link that
+  succeeded and stall from a seed, and a clock that only a sleep moves.
 - ``shards`` -- the ``--shard=K/N`` option, the shard a node id belongs to, and the
   selection of one shard's tests.
 - ``scope`` -- a resolved scope over named entries, for the ops and drivers
@@ -743,6 +746,14 @@ from tests.helpers.pair_inputs import (
     run_in_mode,
 )
 from tests.helpers.scope import resolved_scope, scope_over
+from tests.helpers.shared_fs import (
+    UNPARSABLE_READ,
+    HostFaults,
+    HostView,
+    ReadOutcome,
+    SimulatedShare,
+    SteppedClock,
+)
 from tests.helpers.shards import (
     Shard,
     add_shard_option,
@@ -1055,6 +1066,12 @@ from tests.helpers.variants import (
 )
 
 __all__ = [
+    "UNPARSABLE_READ",
+    "HostFaults",
+    "HostView",
+    "ReadOutcome",
+    "SimulatedShare",
+    "SteppedClock",
     "copy_dataset",
     "tracks_index_rows",
     "tree_bytes",
