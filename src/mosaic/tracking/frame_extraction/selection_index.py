@@ -29,6 +29,7 @@ from mosaic.core.pipeline.dataset_indexes import (
     root_subdirectories,
 )
 from mosaic.core.pipeline.index_csv import (
+    family_index,
     IndexCSV,
     RunIndexRowBase,
     finished_row_file,
@@ -37,6 +38,7 @@ from mosaic.core.pipeline.index_csv import (
     project_to_schema,
     row_file_exists,
 )
+from mosaic.core.pipeline.row_families import register_row_family
 from mosaic.core.pipeline.inventory._runs import keyed_run_records
 from mosaic.core.pipeline.inventory.model import ArtifactRecord, FrameSelectionRef
 
@@ -128,6 +130,13 @@ def selection_index_path(ds: Dataset) -> Path:
     return selections_kind_root(ds) / "index.csv"
 
 
+SELECTION_FAMILY = register_row_family(
+    FrameSelectionRow,
+    dedup_keys=["run_id", *SELECTION_KEY_COLUMNS],
+    adopt=partial(project_to_schema, columns=FRAME_SELECTION_COLUMNS),
+)
+
+
 def frame_selection_index(path: Path) -> IndexCSV[FrameSelectionRow]:
     """Open a select-frames index, one row per run and entry.
 
@@ -144,12 +153,7 @@ def frame_selection_index(path: Path) -> IndexCSV[FrameSelectionRow]:
             "directory."
         )
         raise ValueError(msg)
-    return IndexCSV(
-        path,
-        FrameSelectionRow,
-        dedup_keys=["run_id", *SELECTION_KEY_COLUMNS],
-        adopt=partial(project_to_schema, columns=FRAME_SELECTION_COLUMNS),
-    )
+    return family_index(path, SELECTION_FAMILY)
 
 
 def frame_selection_records(

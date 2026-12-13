@@ -312,8 +312,7 @@ _FILE_SITES: Final = _listing(
     examples/fetch.py | _Transfer.attempt | .open | self._part | a fetched example's partial download
     examples/fetch.py | _extract | .open | tarfile | a read of a fetched archive, which opens no file for writing
     examples/fetch.py | _open | .open | opener | a read of an HTTP response, which opens no file for writing
-    core/pipeline/index_csv.py | IndexCSV._typed | .to_csv |  | a CSV text held in memory
-    core/pipeline/media_index.py | media_frame_from_text | .to_csv |  | a CSV text held in memory
+    core/pipeline/rows_file.py | csv_text | .to_csv |  | a CSV text held in memory
     core/pipeline/job.py | _keep_tool_output | .write_text | path | a tool's kept output
     core/pipeline/joined_export.py | write_joined_export | .replace | partial | an export published from its partial name
     core/pipeline/label_series_index.py | _write_bytes | atomic_write | path | a label series revision's payload

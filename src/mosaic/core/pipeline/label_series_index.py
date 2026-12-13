@@ -38,11 +38,13 @@ from mosaic.core.pipeline.index_commit import (
     write_index_file,
 )
 from mosaic.core.pipeline.index_csv import (
+    family_index,
     IndexCSV,
     IndexRowBase,
     index_records,
     project_to_schema,
 )
+from mosaic.core.pipeline.row_families import register_row_family
 from mosaic.core.pipeline.linked_rows import LINK_ID_COLUMN, merge_linked_rows
 from mosaic.core.pipeline.ops import IdentityDeferred
 from mosaic.core.strict_model import terse
@@ -223,13 +225,15 @@ LABEL_SERIES_INDEX_COLUMNS: Final[tuple[str, ...]] = (
 )
 
 
+LABEL_SERIES_FAMILY = register_row_family(
+    LabelSeriesIndexRow,
+    dedup_keys=["origin_uuid", "key", "revision"],
+)
+
+
 def label_series_index(path: Path) -> IndexCSV[LabelSeriesIndexRow]:
     """The typed index at *path*. One row per ``(origin_uuid, key, revision)``."""
-    return IndexCSV(
-        path,
-        LabelSeriesIndexRow,
-        dedup_keys=["origin_uuid", "key", "revision"],
-    )
+    return family_index(path, LABEL_SERIES_FAMILY)
 
 
 def series_root(ds: Dataset, series: str) -> Path:

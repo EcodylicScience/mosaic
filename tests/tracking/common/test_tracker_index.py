@@ -9,15 +9,18 @@ that a caller sees the current columns whatever the file still spells them.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 
 import pandas as pd
 import pytest
 
 from mosaic.core.dataset import Dataset, new_dataset_manifest
+from mosaic.core.pipeline.row_families import register_post_commit, row_family
 from mosaic.tracking.common.index import (
     TrackerRunRowBase,
     list_tracker_runs,
+    register_tracker_family,
     tracker_index,
     tracker_index_path,
 )
@@ -184,3 +187,35 @@ def test_a_row_written_before_the_unmatched_vector_count_reads_blank(
     listed = list_tracker_runs(ds, "sleap", SleapIndexRow)
 
     assert listed.iloc[0]["n_vectors_unmatched"] == ""
+
+
+@dataclass(frozen=True, slots=True)
+class OpenedTwiceRow(TrackerRunRowBase):
+    pass
+
+
+@dataclass(frozen=True, slots=True)
+class NeverRegisteredRow(TrackerRunRowBase):
+    pass
+
+
+def test_opening_an_index_keeps_the_hook_of_its_registered_family(
+    tmp_path: Path,
+) -> None:
+    _ = register_tracker_family(OpenedTwiceRow)
+    calls: list[str] = []
+
+    def hook(dataset_dir: Path, index_path: Path, run_id: str) -> None:
+        calls.append(run_id)
+
+    register_post_commit(OpenedTwiceRow, hook)
+
+    index = tracker_index(tmp_path / "index.csv", OpenedTwiceRow)
+
+    assert index.family.post_commit is hook
+    assert row_family("OpenedTwiceRow").post_commit is hook
+
+
+def test_a_row_class_that_registered_no_family_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="NeverRegisteredRow"):
+        _ = tracker_index(tmp_path / "index.csv", NeverRegisteredRow)

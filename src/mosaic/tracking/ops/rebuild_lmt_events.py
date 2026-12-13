@@ -78,7 +78,8 @@ from mosaic.core.pipeline.entry_claim import (
     release_entry,
 )
 from mosaic.core.pipeline.identity_scheme import write_identity_scheme
-from mosaic.core.pipeline.index_csv import IndexCSV, RunIndexRowBase
+from mosaic.core.pipeline.index_csv import IndexCSV, RunIndexRowBase, family_index
+from mosaic.core.pipeline.row_families import register_row_family
 from mosaic.core.pipeline.job import JobContext
 from mosaic.core.pipeline.markers import (
     InflightMarker,
@@ -229,11 +230,14 @@ class LmtRebuildIndexRow(RunIndexRowBase):
     source_md5: str
 
 
+REBUILD_FAMILY = register_row_family(
+    LmtRebuildIndexRow, dedup_keys=["run_id", "group", "sequence"]
+)
+
+
 def rebuild_index(path: Path) -> IndexCSV[LmtRebuildIndexRow]:
     """The index of the rebuilt copies, one row per ``(run_id, entry)``."""
-    return IndexCSV(
-        path, LmtRebuildIndexRow, dedup_keys=["run_id", "group", "sequence"]
-    )
+    return family_index(path, REBUILD_FAMILY)
 
 
 register_reconcilable_index(REBUILD_KIND, rebuild_index)

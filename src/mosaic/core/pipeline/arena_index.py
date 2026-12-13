@@ -33,11 +33,13 @@ from mosaic.core.pipeline._utils import atomic_write
 from mosaic.core.pipeline.dataset_indexes import register_reconcilable_index
 from mosaic.core.pipeline.index_commit import IndexBuild, write_index_file
 from mosaic.core.pipeline.index_csv import (
+    family_index,
     IndexCSV,
     IndexRowBase,
     index_records,
     project_to_schema,
 )
+from mosaic.core.pipeline.row_families import register_row_family
 from mosaic.core.pipeline.index_lock import index_lock
 from mosaic.core.pipeline.index_stamp import FileStamp, file_stamp
 from mosaic.core.pipeline.sequence_index import (
@@ -161,14 +163,16 @@ def arena_index_path(ds: Dataset) -> Path:
     return ds.get_root(ARENAS_ROOT) / "index.csv"
 
 
+ARENA_FAMILY = register_row_family(
+    ArenaLayoutRow,
+    dedup_keys=list(_KEY_COLUMNS),
+    adopt=partial(project_to_schema, columns=_COLUMNS),
+)
+
+
 def arena_index(path: Path) -> IndexCSV[ArenaLayoutRow]:
     """Open the arenas index at *path*, one row per layout key."""
-    return IndexCSV(
-        path,
-        ArenaLayoutRow,
-        dedup_keys=list(_KEY_COLUMNS),
-        adopt=partial(project_to_schema, columns=_COLUMNS),
-    )
+    return family_index(path, ARENA_FAMILY)
 
 
 register_reconcilable_index(ARENAS_ROOT, arena_index)

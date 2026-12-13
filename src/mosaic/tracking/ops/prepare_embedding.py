@@ -38,12 +38,14 @@ from mosaic.core.pipeline.entry_claim import (
 from mosaic.core.pipeline.error_kind import ClassifiedError, ErrorKind
 from mosaic.core.pipeline.file_digest import file_digest
 from mosaic.core.pipeline.index_csv import (
+    family_index,
     IndexCSV,
     RunIndexRowBase,
     finished_rows,
     index_records,
     project_to_schema,
 )
+from mosaic.core.pipeline.row_families import register_row_family
 from mosaic.core.pipeline.job import JobContext
 from mosaic.core.pipeline.markers import clear_inflight
 from mosaic.core.pipeline.models import (
@@ -290,14 +292,16 @@ def _adopt_embedding_data_columns(df: pd.DataFrame) -> pd.DataFrame:
     return project_to_schema(df, _EMBEDDING_DATA_INDEX_COLUMNS)
 
 
+EMBEDDING_DATA_FAMILY = register_row_family(
+    EmbeddingDataIndexRow,
+    dedup_keys=["run_id"],
+    adopt=_adopt_embedding_data_columns,
+)
+
+
 def embedding_data_index(path: Path) -> IndexCSV[EmbeddingDataIndexRow]:
     """The embedding preparation index at *path*, one row per run."""
-    return IndexCSV(
-        path,
-        EmbeddingDataIndexRow,
-        dedup_keys=["run_id"],
-        adopt=_adopt_embedding_data_columns,
-    )
+    return family_index(path, EMBEDDING_DATA_FAMILY)
 
 
 def prepare_embedding_data_run_id(params: PrepareEmbeddingDataParams) -> str:

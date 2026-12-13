@@ -21,7 +21,13 @@ import pandas as pd
 
 from mosaic.core.annotations.split import VideoFrame
 from mosaic.core.pipeline.dataset_indexes import root_subdirectories
-from mosaic.core.pipeline.index_csv import IndexCSV, RunIndexRowBase, index_records
+from mosaic.core.pipeline.index_csv import (
+    IndexCSV,
+    RunIndexRowBase,
+    index_records,
+    family_index,
+)
+from mosaic.core.pipeline.row_families import register_row_family
 from mosaic.core.pipeline.inventory._runs import keyed_run_records
 from mosaic.core.pipeline.inventory.model import (
     ArtifactRecord,
@@ -132,16 +138,15 @@ def adopt_frames_columns(df: pd.DataFrame) -> pd.DataFrame:
     return out.reset_index(drop=True)
 
 
+FRAMES_FAMILY = register_row_family(
+    FramesIndexRow,
+    dedup_keys=["run_id", "group", "sequence", "camera"],
+    adopt=adopt_frames_columns,
+)
+
+
 def frames_index(path: Path) -> IndexCSV[FramesIndexRow]:
-    return IndexCSV(
-        path,
-        FramesIndexRow,
-        # camera is part of the identity: the cameras of one recording share a
-        # (run_id, group, sequence), so without it a partial re-run of one camera
-        # would dedup away the other camera's row.
-        dedup_keys=["run_id", "group", "sequence", "camera"],
-        adopt=adopt_frames_columns,
-    )
+    return family_index(path, FRAMES_FAMILY)
 
 
 def list_frame_runs(ds: Dataset, method: str | None = None) -> pd.DataFrame:

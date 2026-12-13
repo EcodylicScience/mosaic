@@ -60,11 +60,13 @@ from mosaic.core.narrowing import is_object_list, is_str_mapping
 from mosaic.core.pipeline._utils import hash_params
 from mosaic.core.pipeline.index_commit import IndexBuild, write_index_file
 from mosaic.core.pipeline.index_csv import (
+    family_index,
     IndexCSV,
     RunIndexRowBase,
     index_records,
     project_to_schema,
 )
+from mosaic.core.pipeline.row_families import register_row_family
 from mosaic.core.pipeline.linked_rows import merge_linked_rows
 from mosaic.core.pipeline.op_identity import parse_op_run_id
 from mosaic.core.pipeline.tracking_roots import TRACKING_ROOTS
@@ -489,12 +491,7 @@ def tracks_index(path: Path) -> IndexCSV[TracksIndexRow]:
     Which row an entry *resolves* to is a separate question, and not one the
     writer can answer -- see :func:`select_variant_rows`.
     """
-    return IndexCSV(
-        path,
-        TracksIndexRow,
-        dedup_keys=["run_id", "group", "sequence"],
-        adopt=adopt_legacy_columns,
-    )
+    return family_index(path, TRACKS_FAMILY)
 
 
 def encode_source_roots(roots: Iterable[str]) -> str:
@@ -572,6 +569,13 @@ def adopt_legacy_columns(df: pd.DataFrame) -> pd.DataFrame:
     :func:`project_to_schema`, shared with the other typed indexes.
     """
     return project_to_schema(df, TRACKS_INDEX_COLUMNS)
+
+
+TRACKS_FAMILY = register_row_family(
+    TracksIndexRow,
+    dedup_keys=["run_id", "group", "sequence"],
+    adopt=adopt_legacy_columns,
+)
 
 
 class AmbiguousTracksVariant(ValueError):

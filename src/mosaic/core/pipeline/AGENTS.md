@@ -179,6 +179,15 @@ are in `graph/AGENTS.md`.
   around the call: `write_index_file` raises `RuntimeError` for a thread that already
   holds it (`index_lock_held_by_this_thread`), because the lock nests within a thread.
   The `dataset_dir` argument takes the dataset lock shared before the index's lock.
+- A row class registers its family with `register_row_family` (`row_families.py`),
+  keyed by the class name, with its `dedup_keys`, its `adopt` hook and, through
+  `register_post_commit`, the work that follows a commit of its rows. A row module
+  registers each family it indexes when it is imported, and its factory opens the
+  index with `family_index`. The appliers of `row_families.py` (`apply_append`,
+  `drop_entries`, `apply_update_cells`, `apply_finish`, `apply_records`) and
+  `merge_media_rows` (`media_index.py`) are the one implementation of each change:
+  the mutators of `IndexCSV` call them, and they build rows from text cells and
+  construct no row class (`tests/core/pipeline/test_row_families.py`).
 - A caller whose decision reads the index makes it inside `build`, over the rows it is
   handed (`IndexCSV.appended` merges new rows into them). `build` creates and writes
   nothing beside the index. A directory or file beside it is reserved by an exclusive

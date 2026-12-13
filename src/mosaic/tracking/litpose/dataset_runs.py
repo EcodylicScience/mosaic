@@ -69,6 +69,7 @@ from mosaic.tracking.common.entry import (
 from mosaic.tracking.common.index import (
     TrackerRunRowBase,
     list_tracker_runs,
+    register_tracker_family,
     tracker_index,
     tracker_index_path,
 )
@@ -116,6 +117,9 @@ class LitposeIndexRow(TrackerRunRowBase):
     model_id: str = ""
     model_type: str = ""
     csv_path: str = ""
+
+
+_ = register_tracker_family(LitposeIndexRow)
 
 
 def litpose_index(path: Path) -> IndexCSV[LitposeIndexRow]:

@@ -27,11 +27,13 @@ from mosaic.core.pipeline.dataset_indexes import (
     root_subdirectories,
 )
 from mosaic.core.pipeline.index_csv import (
+    family_index,
     IndexCSV,
     RunIndexRowBase,
     index_records,
     project_to_schema,
 )
+from mosaic.core.pipeline.row_families import register_row_family
 from mosaic.core.pipeline.inventory._runs import keyed_run_records, run_keyed_record
 from mosaic.core.pipeline.inventory.model import (
     ArtifactRecord,
@@ -197,28 +199,32 @@ def write_run_params(run_root: Path, payload: Mapping[str, object]) -> None:
     atomic_write(run_root / RUN_PARAMS_NAME, lambda target: target.write_text(text))
 
 
+PREDICT_FRAMES_FAMILY = register_row_family(
+    FramePredictionsRow,
+    dedup_keys=["run_id", *PREDICTION_KEY_COLUMNS],
+    adopt=partial(project_to_schema, columns=FRAME_PREDICTIONS_COLUMNS),
+)
+
+
 def predict_frames_index(path: Path) -> IndexCSV[FramePredictionsRow]:
     """Open a predict-frames index, one row per run and entry camera.
 
     The camera is part of the key, as in the frames index. The cameras of one
     recording share a run, group and sequence.
     """
-    return IndexCSV(
-        path,
-        FramePredictionsRow,
-        dedup_keys=["run_id", *PREDICTION_KEY_COLUMNS],
-        adopt=partial(project_to_schema, columns=FRAME_PREDICTIONS_COLUMNS),
-    )
+    return family_index(path, PREDICT_FRAMES_FAMILY)
+
+
+SCORE_PREDICTIONS_FAMILY = register_row_family(
+    ScoreRunRow,
+    dedup_keys=["run_id"],
+    adopt=partial(project_to_schema, columns=SCORE_RUN_COLUMNS),
+)
 
 
 def score_predictions_index(path: Path) -> IndexCSV[ScoreRunRow]:
     """Open a score-predictions index, one row per run."""
-    return IndexCSV(
-        path,
-        ScoreRunRow,
-        dedup_keys=["run_id"],
-        adopt=partial(project_to_schema, columns=SCORE_RUN_COLUMNS),
-    )
+    return family_index(path, SCORE_PREDICTIONS_FAMILY)
 
 
 def frame_predictions_index(

@@ -62,10 +62,12 @@ from mosaic.core.params import HASH_EXCLUDE, Declared, Params, has_fields
 from mosaic.core.pipeline._utils import atomic_write
 from mosaic.core.pipeline.entry_claim import claim_run_root, empty_claimed_run_root
 from mosaic.core.pipeline.index_csv import (
+    family_index,
     IndexCSV,
     RunIndexRowBase,
     project_to_schema,
 )
+from mosaic.core.pipeline.row_families import register_row_family
 from mosaic.core.pipeline.job import JobContext
 from mosaic.core.pipeline.label_series_index import ResolvedRevision
 from mosaic.core.pipeline.models import (
@@ -330,13 +332,15 @@ def _adopt_prepared_dataset_columns(df: pd.DataFrame) -> pd.DataFrame:
     return project_to_schema(df, _PREPARED_DATASET_INDEX_COLUMNS)
 
 
+PREPARED_DATASET_FAMILY = register_row_family(
+    PreparedDatasetIndexRow,
+    dedup_keys=["run_id"],
+    adopt=_adopt_prepared_dataset_columns,
+)
+
+
 def prepared_dataset_index(path: Path) -> IndexCSV[PreparedDatasetIndexRow]:
-    return IndexCSV(
-        path,
-        PreparedDatasetIndexRow,
-        dedup_keys=["run_id"],
-        adopt=_adopt_prepared_dataset_columns,
-    )
+    return family_index(path, PREPARED_DATASET_FAMILY)
 
 
 def prepare_training_data_run_id(

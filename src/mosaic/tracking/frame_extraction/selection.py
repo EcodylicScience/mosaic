@@ -48,6 +48,7 @@ from mosaic.core.pipeline.index_lock import index_lock
 from mosaic.core.pipeline.job import Cancelled
 from mosaic.core.pipeline.op_identity import OP_IDENTITY_SCHEME, op_run_id
 from mosaic.core.pipeline.ops import Op, OpIdentity, register_op
+from mosaic.core.pipeline.row_families import register_post_commit
 from mosaic.core.pipeline.run import AllEntriesFailed
 from mosaic.core.pipeline.tracks_index import (
     CellRow,
@@ -732,7 +733,7 @@ def _params_absent(path: Path) -> bool:
 
 
 def rebuild_extract_params(
-    ds: Dataset, index: IndexCSV[FrameSelectionRow], facts: RunFacts
+    ds: Dataset, index: IndexCSV[FrameSelectionRow], run_root: Path, run_id: str
 ) -> None:
     """Rewrite the run's extract-frames params from its finished rows.
 
@@ -742,14 +743,33 @@ def rebuild_extract_params(
     row whose file is gone is left out. Without a frame to list, the params file
     is removed.
     """
-    path = facts.run_root / EXTRACT_PARAMS_FILE_NAME
+    path = run_root / EXTRACT_PARAMS_FILE_NAME
     with index_lock(path):
-        frames = run_selected_frames(ds, index.read(), facts.run_id, skip_missing=True)
+        frames = run_selected_frames(ds, index.read(), run_id, skip_missing=True)
         if not frames:
             path.unlink(missing_ok=True)
             return
         text = json.dumps(_extract_frames_params(frames), indent=2) + "\n"
         atomic_write(path, lambda target: target.write_text(text))
+
+
+def rebuild_extract_params_of_committed_run(
+    dataset_dir: Path, index_path: Path, run_id: str
+) -> None:
+    """Rewrite a run's extract-frames params after its rows are committed.
+
+    A selection run that records its rows in a rows file leaves the rebuild to
+    the pass that applies them. That pass calls this for each run it touched.
+    """
+    from mosaic.core.dataset import open_dataset
+
+    ds = open_dataset(dataset_dir, ensure_roots=False)
+    rebuild_extract_params(
+        ds, frame_selection_index(index_path), index_path.parent / run_id, run_id
+    )
+
+
+register_post_commit(FrameSelectionRow, rebuild_extract_params_of_committed_run)
 
 
 def _write_entry(
@@ -791,7 +811,7 @@ def _write_entry(
     )
     index.append([record])
     index.mark_finished(facts.run_id)
-    rebuild_extract_params(ds, index, facts)
+    rebuild_extract_params(ds, index, facts.run_root, facts.run_id)
     return chosen
 
 
@@ -813,7 +833,7 @@ def _forget_entry(
         return
     _ = index.drop_entries(scope=Scope(entries=[entry]), run_id=facts.run_id)
     (seq_dir / SELECTION_FILE_NAME).unlink(missing_ok=True)
-    rebuild_extract_params(ds, index, facts)
+    rebuild_extract_params(ds, index, facts.run_root, facts.run_id)
 
 
 @register_op
@@ -955,7 +975,7 @@ class SelectFramesOp(Op[SelectFramesParams]):
             raise AllEntriesFailed(message)
         params_path = run_root / EXTRACT_PARAMS_FILE_NAME
         if _params_absent(params_path) and index.path.exists():
-            rebuild_extract_params(ds, index, facts)
+            rebuild_extract_params(ds, index, facts.run_root, facts.run_id)
         held = total - len(attempted)
         if _params_absent(params_path) and held:
             noun = "entry" if held == 1 else "entries"

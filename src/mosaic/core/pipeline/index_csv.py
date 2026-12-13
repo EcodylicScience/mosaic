@@ -1,8 +1,6 @@
 from __future__ import annotations
 
 import dataclasses
-import io
-import typing
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Generic, TypeVar
@@ -15,6 +13,16 @@ from ..scope import Scope
 from ..stored_paths import path_map_from_environment, remap_single_path
 from ._utils import now_iso
 from .index_commit import IndexBuild, write_index_file
+from .row_families import (
+    Applied,
+    RowFamily,
+    apply_finish,
+    apply_update_cells,
+    drop_entries,
+    drop_where,
+    rewrite_run_cells,
+)
+from .rows_file import rows_frame
 
 if TYPE_CHECKING:
     from ..dataset import Dataset
@@ -88,15 +96,6 @@ class RunIndexRowBase(IndexRowBase):
     finished_at: str = dataclasses.field(init=False, default="")
 
 
-_TYPE_TO_DTYPE: dict[type, str] = {
-    str: "string",
-    int: "Int64",
-    float: "float64",
-    bool: "boolean",
-    Path: "string",
-}
-
-
 def project_to_schema(df: pd.DataFrame, columns: Sequence[str]) -> pd.DataFrame:
     """Rebuild *df* as exactly *columns*: missing added empty, NaN as ``""``.
 
@@ -122,22 +121,6 @@ def project_to_schema(df: pd.DataFrame, columns: Sequence[str]) -> pd.DataFrame:
             cells = [""] * len(df)
         out[column] = pd.Series(cells, index=df.index, dtype="object")
     return out.reset_index(drop=True)
-
-
-def _infer_schema(row_cls: type) -> dict[str, str]:
-    """Infer a {column: pandas_dtype} schema from a dataclass's type hints."""
-    hints = typing.get_type_hints(row_cls)
-    schema: dict[str, str] = {}
-    for field in dataclasses.fields(row_cls):
-        py_type = hints[field.name]
-        dtype = _TYPE_TO_DTYPE.get(py_type)
-        if dtype is None:
-            raise TypeError(
-                f"No pandas dtype mapping for type {py_type!r} "
-                f"on field {row_cls.__name__}.{field.name}"
-            )
-        schema[field.name] = dtype
-    return schema
 
 
 def filter_index_rows(
@@ -196,17 +179,15 @@ class IndexCSV(Generic[RowT]):
     ):
         self.path: Path = path
         self.row_cls: type[RowT] = row_cls
-        self.schema: dict[str, str] = _infer_schema(row_cls)
+        self.family: RowFamily[RowT] = RowFamily(
+            name=row_cls.__name__,
+            row_cls=row_cls,
+            dedup_keys=None if dedup_keys is None else tuple(dedup_keys),
+            adopt=adopt,
+        )
+        self.schema: dict[str, str] = dict(self.family.schema)
         self.dedup_keys: list[str] | None = dedup_keys
         self.adopt: Callable[[pd.DataFrame], pd.DataFrame] | None = adopt
-        # Read every column the row class declares a string as a string. Left to
-        # inference, pandas reads an all-digit cell as int64 and a dotted one as
-        # float64 -- and because every write path here round-trips the whole file
-        # (read, concat, rewrite), the re-inferred value is what lands back on
-        # disk. See _read_frame for what that corrupts.
-        self._str_dtypes: dict[str, type[str]] = {
-            column: str for column, dtype in self.schema.items() if dtype == "string"
-        }
 
     def _assert_run_index(self) -> None:
         if not issubclass(self.row_cls, RunIndexRowBase):
@@ -226,12 +207,6 @@ class IndexCSV(Generic[RowT]):
                 f"filter or validate by path"
             )
             raise TypeError(msg)
-
-    def _empty_frame(self) -> pd.DataFrame:
-        """A zero-row frame carrying exactly this index's schema and dtypes."""
-        return pd.DataFrame(
-            {col: pd.Series(dtype=dtype) for col, dtype in self.schema.items()}
-        )
 
     def _read_frame(self) -> pd.DataFrame:
         """Read the CSV with this index's declared string columns kept as strings.
@@ -269,9 +244,13 @@ class IndexCSV(Generic[RowT]):
         message that named no path.
         """
         try:
-            return pd.read_csv(self.path, keep_default_na=False, dtype=self._str_dtypes)
+            return pd.read_csv(
+                self.path,
+                keep_default_na=False,
+                dtype=self.family.string_dtypes,
+            )
         except pd.errors.EmptyDataError:
-            return self._empty_frame()
+            return self.family.empty_frame()
 
     def _has_header(self) -> bool:
         """Whether the index file has content: a header, and possibly rows.
@@ -282,23 +261,6 @@ class IndexCSV(Generic[RowT]):
             return self.path.stat().st_size > 0
         except FileNotFoundError:
             return False
-
-    def _typed(self, base: pd.DataFrame) -> pd.DataFrame:
-        """The frame :meth:`_read_frame` reads from the file that *base* was read from.
-
-        :func:`write_index_file` hands a ``build`` callback the rows as text. This
-        reads that text with this index's declared string columns pinned, as
-        :meth:`_read_frame` does, so a mutator decides over the same frame whether
-        it reads the file or is handed the rows. A frame with no columns is the
-        empty frame of the schema.
-        """
-        if base.columns.empty:
-            return self._empty_frame()
-        return pd.read_csv(
-            io.StringIO(base.to_csv(index=False)),
-            keep_default_na=False,
-            dtype=self._str_dtypes,
-        )
 
     def ensure(self) -> None:
         """Write the column header to an absent or zero-byte index.
@@ -315,7 +277,7 @@ class IndexCSV(Generic[RowT]):
         def build(base: pd.DataFrame) -> IndexBuild[None]:
             if not base.columns.empty:
                 return IndexBuild(None, None)
-            return IndexBuild(self._empty_frame(), None)
+            return IndexBuild(self.family.empty_frame(), None)
 
         write_index_file(self.path, build)
 
@@ -394,7 +356,7 @@ class IndexCSV(Generic[RowT]):
         returns the empty frame for a zero-byte file, and the write includes the
         header.
         """
-        new_rows = pd.DataFrame(rows)
+        new_rows = rows_frame(rows)
         write_index_file(
             self.path, lambda base: IndexBuild(self.appended(base, new_rows), None)
         )
@@ -428,25 +390,7 @@ class IndexCSV(Generic[RowT]):
         column a caller cared about still leaves ``list_runs`` and
         ``latest_run_id`` raising ``KeyError`` on ``finished_at``.
         """
-        df = self._typed(base)
-        if self.adopt is not None:
-            df = self.adopt(df)
-
-        if self.dedup_keys:
-            # A dedup key added after some rows were written is absent from
-            # the existing CSV; treat those older rows as carrying its empty
-            # default so the comparison neither KeyErrors nor spuriously
-            # matches.
-            for key in self.dedup_keys:
-                if key not in df.columns:
-                    df[key] = ""
-            for _, new_row in new_rows.iterrows():
-                mask = pd.Series(True, index=df.index)
-                for key in self.dedup_keys:
-                    mask &= df[key] == new_row[key]
-                df = df[~mask]
-
-        return pd.concat([df, new_rows], ignore_index=True)
+        return self.family.merged(base, new_rows)
 
     def replace(self, rows: list[RowT]) -> None:
         """Rewrite the index to exactly *rows*: one locked block, one atomic write.
@@ -481,7 +425,7 @@ class IndexCSV(Generic[RowT]):
         comparison, and the next write heals it. Anything needing a merge under
         contention wants ``append``.
         """
-        frame = pd.DataFrame(rows) if rows else self._empty_frame()
+        frame = rows_frame(rows) if rows else self.family.empty_frame()
         projected = frame[list(self.schema)]
         write_index_file(self.path, lambda _base: IndexBuild(projected, None))
 
@@ -517,7 +461,7 @@ class IndexCSV(Generic[RowT]):
         # between the read and the rewrite would be erased by a keep-set computed
         # before it existed. A dry run writes nothing and takes no lock.
         def build(base: pd.DataFrame) -> IndexBuild[pd.DataFrame]:
-            df = self._typed(base)
+            df = self.family.typed(base)
             if df.empty or "abs_path" not in df.columns:
                 return IndexBuild(None, df.iloc[0:0])
             keep_mask = [resolver(str(p)).exists() for p in df["abs_path"]]
@@ -558,7 +502,7 @@ class IndexCSV(Generic[RowT]):
         # order makes a dropped-row report read the same way twice.
         wanted = sorted({str(run_id) for run_id in run_ids})
         if not wanted:
-            return self._empty_frame()
+            return self.family.empty_frame()
         return self._drop_where(lambda df: df["run_id"].isin(wanted), dry_run=dry_run)
 
     def drop_entries(
@@ -593,23 +537,15 @@ class IndexCSV(Generic[RowT]):
                 f"an index to enumerate them, and {scope!r} names groups or "
                 f"sequences. Enumerate them first and pass Scope(entries=[...])."
             )
-        wanted = scope.entry_pairs or set()
+        wanted = sorted(scope.entry_pairs or set())
         if not wanted:
-            return self._empty_frame()
+            return self.family.empty_frame()
         if run_id is not None:
             self._assert_run_index()
-
-        def mask_of(df: pd.DataFrame) -> "pd.Series[bool]":
-            paired = [
-                (str(group), str(sequence)) in wanted
-                for group, sequence in zip(df["group"], df["sequence"], strict=True)
-            ]
-            selected = pd.Series(paired, index=df.index)
-            if run_id is None:
-                return selected
-            return selected & (df["run_id"] == run_id)
-
-        return self._drop_where(mask_of, dry_run=dry_run)
+        return self._write_drop(
+            lambda base: drop_entries(self.family, base, wanted, run_id),
+            dry_run=dry_run,
+        )
 
     def _drop_where(
         self,
@@ -625,17 +561,23 @@ class IndexCSV(Generic[RowT]):
         rewrite would be erased by a keep set computed before it existed. A dry
         run writes nothing and takes no lock.
         """
+        return self._write_drop(
+            lambda base: drop_where(self.family, base, mask_of), dry_run=dry_run
+        )
+
+    def _write_drop(
+        self,
+        apply: Callable[[pd.DataFrame], Applied[pd.DataFrame]],
+        *,
+        dry_run: bool,
+    ) -> pd.DataFrame:
+        """Write the rows that *apply* leaves, if it drops any, and return the dropped."""
         if not self.path.exists():
-            return self._empty_frame()
+            return self.family.empty_frame()
 
         def build(base: pd.DataFrame) -> IndexBuild[pd.DataFrame]:
-            df = self._typed(base)
-            if df.empty:
-                return IndexBuild(None, df.iloc[0:0])
-            drop_mask = mask_of(df)
-            keep = df[~drop_mask].reset_index(drop=True)
-            dropped = df[drop_mask].reset_index(drop=True)
-            return IndexBuild(keep if len(dropped) > 0 else None, dropped)
+            applied = apply(base)
+            return IndexBuild(applied.frame, applied.value)
 
         return write_index_file(self.path, build, dry_run=dry_run)
 
@@ -678,12 +620,8 @@ class IndexCSV(Generic[RowT]):
         finished_at = now_iso()
 
         def build(base: pd.DataFrame) -> IndexBuild[None]:
-            df = self._typed(base)
-            sel = (df["run_id"] == run_id) & (df["finished_at"] == "")
-            if not sel.any():
-                return IndexBuild(None, None)
-            df.loc[sel, "finished_at"] = finished_at
-            return IndexBuild(df, None)
+            applied = apply_finish(self.family, base, run_id, None, finished_at)
+            return IndexBuild(applied.frame, None)
 
         write_index_file(self.path, build)
 
@@ -722,7 +660,7 @@ class IndexCSV(Generic[RowT]):
             return 0
 
         def build(base: pd.DataFrame) -> IndexBuild[int]:
-            df = self._typed(base)
+            df = self.family.typed(base)
             if df.empty:
                 return IndexBuild(None, 0)
             mask = df["run_id"] == old_run_id
@@ -765,13 +703,11 @@ class IndexCSV(Generic[RowT]):
         Raises:
             ValueError: A name in *values* is not a column of the index.
         """
-
-        def write(df: pd.DataFrame, in_run: "pd.Series[bool]") -> int:
-            for column, cell in values.items():
-                df.loc[in_run, column] = cell
-            return int(in_run.sum())
-
-        return self._rewrite_run_cells(run_id, set(values), write)
+        return self._rewrite_run_cells(
+            lambda base: apply_update_cells(
+                self.family, base, run_id, values, label=str(self.path)
+            )
+        )
 
     def update_entry_cells(
         self, run_id: str, values_by_entry: Mapping[Entry, Mapping[str, str]]
@@ -811,43 +747,42 @@ class IndexCSV(Generic[RowT]):
                 written += int(rows.sum())
             return written
 
-        return self._rewrite_run_cells(run_id, columns, write)
+        return self._rewrite_run_cells(
+            lambda base: rewrite_run_cells(
+                self.family, base, run_id, columns, write, label=str(self.path)
+            )
+        )
 
-    def _rewrite_run_cells(
-        self,
-        run_id: str,
-        columns: set[str],
-        write: Callable[[pd.DataFrame, "pd.Series[bool]"], int],
-    ) -> int:
-        """Run *write* over the rows of *run_id*, under the lock, and save the file.
+    def _rewrite_run_cells(self, apply: Callable[[pd.DataFrame], Applied[int]]) -> int:
+        """Write the rows that *apply* edits, under the lock, and return how many.
 
-        The shared body of :meth:`update_cells` and :meth:`update_entry_cells`.
-        *write* edits the frame in place for the rows its mask selects and returns
-        how many rows it rewrote. The file is written only when that is not zero.
+        The shared body of :meth:`update_cells` and :meth:`update_entry_cells`. The
+        file is written only when *apply* rewrote a row.
 
         Raises:
-            ValueError: A name in *columns* is not a column of the index.
+            ValueError: *apply* names a column the index lacks.
         """
         self._assert_run_index()
         if not self.path.exists():
             return 0
 
         def build(base: pd.DataFrame) -> IndexBuild[int]:
-            df = self._typed(base)
-            if df.empty:
-                return IndexBuild(None, 0)
-            if self.adopt is not None:
-                df = self.adopt(df)
-            unknown = sorted(columns - {str(column) for column in df.columns})
-            if unknown:
-                msg = f"{self.path} has no column {', '.join(unknown)}"
-                raise ValueError(msg)
-            matched = write(df, df["run_id"] == run_id)
-            if matched == 0:
-                return IndexBuild(None, 0)
-            return IndexBuild(df, matched)
+            applied = apply(base)
+            return IndexBuild(applied.frame, applied.value)
 
         return write_index_file(self.path, build)
+
+
+def family_index[R: SchemaRowBase](path: Path, family: RowFamily[R]) -> IndexCSV[R]:
+    """The index at *path* for a registered *family*, with its rules and hook."""
+    index = IndexCSV(
+        path,
+        family.row_cls,
+        dedup_keys=None if family.dedup_keys is None else list(family.dedup_keys),
+        adopt=family.adopt,
+    )
+    index.family = family
+    return index
 
 
 def index_records(frame: pd.DataFrame) -> list[dict[str, str]]:

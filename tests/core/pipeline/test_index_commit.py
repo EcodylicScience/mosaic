@@ -26,11 +26,7 @@ from mosaic.core.pipeline.index import (
     feature_index,
     feature_index_path,
 )
-from mosaic.core.pipeline.index_commit import (
-    IndexBuild,
-    IndexMutation,
-    write_index_file,
-)
+from mosaic.core.pipeline.index_commit import IndexBuild, write_index_file
 from mosaic.core.pipeline.index_lock import index_lock, lock_path_for
 from mosaic.core.pipeline.label_series_index import (
     LABEL_SERIES_INDEX_COLUMNS,
@@ -42,6 +38,7 @@ from mosaic.core.pipeline.media_index import (
     media_index_frame,
     write_media_index_rows,
 )
+from mosaic.core.pipeline.rows_file import UpdateCells
 from mosaic.core.pipeline.tracks_raw_index import (
     TRACKS_RAW_INDEX_COLUMNS,
     tracks_raw_index_frame,
@@ -153,12 +150,12 @@ def test_a_failed_write_leaves_the_old_index_and_no_temporary_file(
     _write(index, _rows("old"))
     before = index.read_bytes()
 
-    def half_written(self: pd.DataFrame, target: Path, **options: object) -> None:
-        _ = Path(target).write_text("key\nhal")
+    def half_written(self: Path, data: bytes) -> int:
+        _ = self.write_text("key\nhal")
         msg = "disk full"
         raise OSError(msg)
 
-    monkeypatch.setattr(pd.DataFrame, "to_csv", half_written)
+    monkeypatch.setattr(Path, "write_bytes", half_written)
 
     with pytest.raises(OSError, match="disk full"):
         write_index_file(index, _append("new"))
@@ -216,7 +213,12 @@ def test_a_mutation_without_a_frame_leaves_the_index_as_it_was(
         before = (index.read_bytes(), index.stat().st_mtime_ns)
 
     write_index_file(
-        index, lambda base: IndexBuild(None, None, mutations=[IndexMutation()])
+        index,
+        lambda base: IndexBuild(
+            None,
+            None,
+            mutations=[UpdateCells(index="index.csv", run_id="r", values={})],
+        ),
     )
 
     assert index.exists() is existing
@@ -471,13 +473,13 @@ def _absolute_feature_row(tmp_path: Path, prefix: str) -> tuple[Path, Path]:
     return dataset.base_dir, index_path
 
 
-def _break_to_csv(monkeypatch: pytest.MonkeyPatch) -> None:
-    def half_written(self: pd.DataFrame, target: Path, **options: object) -> None:
-        _ = Path(target).write_text("run_id,fea")
+def _break_the_index_write(monkeypatch: pytest.MonkeyPatch) -> None:
+    def half_written(self: Path, data: bytes) -> int:
+        _ = self.write_text("run_id,fea")
         msg = "disk full"
         raise OSError(msg)
 
-    monkeypatch.setattr(pd.DataFrame, "to_csv", half_written)
+    monkeypatch.setattr(Path, "write_bytes", half_written)
 
 
 def test_rewrite_index_paths_with_a_failing_write_leaves_the_old_index(
@@ -488,7 +490,7 @@ def test_rewrite_index_paths_with_a_failing_write_leaves_the_old_index(
     base, index_path = _absolute_feature_row(tmp_path, "/old/machine")
     before = index_path.read_bytes()
     dataset = Dataset(manifest_path=base / "dataset.yaml").load()
-    _break_to_csv(monkeypatch)
+    _break_the_index_write(monkeypatch)
 
     with pytest.raises(OSError, match="disk full"):
         _ = dataset.rewrite_index_paths({"/old/machine": str(base)})
@@ -508,7 +510,7 @@ def test_make_portable_with_a_failing_write_leaves_the_old_index(
     base, index_path = _absolute_feature_row(tmp_path, str((tmp_path / "ds").resolve()))
     before = index_path.read_bytes()
     dataset = Dataset(manifest_path=base / "dataset.yaml").load()
-    _break_to_csv(monkeypatch)
+    _break_the_index_write(monkeypatch)
 
     with pytest.raises(OSError, match="disk full"):
         _ = dataset.make_portable()

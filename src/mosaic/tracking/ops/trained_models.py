@@ -15,7 +15,13 @@ from typing import TYPE_CHECKING
 import pandas as pd
 
 from mosaic.core.pipeline.dataset_indexes import root_subdirectories
-from mosaic.core.pipeline.index_csv import IndexCSV, RunIndexRowBase, index_records
+from mosaic.core.pipeline.index_csv import (
+    IndexCSV,
+    RunIndexRowBase,
+    index_records,
+    family_index,
+)
+from mosaic.core.pipeline.row_families import register_row_family
 from mosaic.core.pipeline.inventory._runs import run_keyed_record
 from mosaic.core.pipeline.inventory.model import (
     ArtifactRecord,
@@ -122,13 +128,15 @@ def adopt_trained_model_columns(df: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
+TRAINED_MODEL_FAMILY = register_row_family(
+    TrainedModelIndexRow,
+    dedup_keys=["run_id"],
+    adopt=adopt_trained_model_columns,
+)
+
+
 def trained_model_index(path: Path) -> IndexCSV[TrainedModelIndexRow]:
-    return IndexCSV(
-        path,
-        TrainedModelIndexRow,
-        dedup_keys=["run_id"],
-        adopt=adopt_trained_model_columns,
-    )
+    return family_index(path, TRAINED_MODEL_FAMILY)
 
 
 def training_is_complete(ds: Dataset, kind: str, run_id: str) -> bool:

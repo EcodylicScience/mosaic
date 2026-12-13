@@ -92,6 +92,7 @@ from mosaic.tracking.common.entry import (
 from mosaic.tracking.common.index import (
     TrackerRunRowBase,
     list_tracker_runs,
+    register_tracker_family,
     tracker_index,
     tracker_index_path,
 )
@@ -206,6 +207,9 @@ class TRexIndexRow(TrackerRunRowBase):
     video_uuids: str = ""
     media_composition: str = ""
     n_source_videos: int = 0
+
+
+_ = register_tracker_family(TRexIndexRow)
 
 
 def trex_index(path: Path) -> IndexCSV[TRexIndexRow]:

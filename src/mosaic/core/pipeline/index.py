@@ -15,10 +15,12 @@ from mosaic.core.pipeline.dataset_indexes import (
     register_reconcilable_index,
 )
 from mosaic.core.pipeline.index_csv import (
+    family_index,
     IndexCSV,
     RunIndexRowBase,
     filter_index_rows,
 )
+from mosaic.core.pipeline.row_families import register_row_family
 from mosaic.core.pipeline.linked_rows import merge_linked_rows
 from mosaic.core.pipeline.series_cell import (
     MemberCells,
@@ -267,14 +269,16 @@ FEATURE_INDEX_COLUMNS: list[str] = [field.name for field in fields(FeatureIndexR
 """The schema, in CSV order. Derived from the row so the two cannot drift."""
 
 
+FEATURE_FAMILY = register_row_family(
+    FeatureIndexRow,
+    dedup_keys=["run_id", "group", "sequence"],
+    adopt=adopt_feature_columns,
+)
+
+
 def feature_index(path: Path) -> IndexCSV[FeatureIndexRow]:
     """Factory: return an IndexCSV configured for the feature index schema."""
-    return IndexCSV(
-        path,
-        FeatureIndexRow,
-        dedup_keys=["run_id", "group", "sequence"],
-        adopt=adopt_feature_columns,
-    )
+    return family_index(path, FEATURE_FAMILY)
 
 
 def list_feature_runs(ds: Dataset, feature_name: str) -> pd.DataFrame:

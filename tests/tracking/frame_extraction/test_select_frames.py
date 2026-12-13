@@ -35,6 +35,7 @@ from mosaic.core.pipeline.markers import (
 )
 from mosaic.core.pipeline.op_identity import op_run_id
 from mosaic.core.pipeline.ops import OPS, OpIdentity, op_resource_class, run_op
+from mosaic.core.pipeline.row_families import row_family
 from mosaic.core.pipeline.run import AllEntriesFailed
 from mosaic.core.pipeline.tracks_index import CellRow, read_tracks_index
 from mosaic.core.scope import Scope
@@ -1092,9 +1093,10 @@ def test_the_params_a_deferred_rebuild_writes_hold_the_entries_of_every_executio
     def defer(
         dataset: Dataset,
         index: IndexCSV[FrameSelectionRow],
-        facts: selection.RunFacts,
+        run_root: Path,
+        run_id: str,
     ) -> None:
-        deferred.append(lambda: real(dataset, index, facts))
+        deferred.append(lambda: real(dataset, index, run_root, run_id))
 
     monkeypatch.setattr(selection, "rebuild_extract_params", defer)
     first = _run(ds, entries=[S1])
@@ -1104,6 +1106,20 @@ def test_the_params_a_deferred_rebuild_writes_hold_the_entries_of_every_executio
     deferred[0]()
 
     assert _extract_params(ds, first)["frames"] == [_listed(S1, 40), _listed(S2, 60)]
+
+
+def test_the_commit_hook_of_the_selection_family_rebuilds_the_params(
+    ds: Dataset, selected: list[str]
+) -> None:
+    run_id = _run(ds)
+    written = _extract_params(ds, run_id)
+    (_run_root(ds, run_id) / EXTRACT_PARAMS_FILE_NAME).unlink()
+    hook = row_family("FrameSelectionRow").post_commit
+    assert hook is not None
+
+    hook(ds.base_dir, selection_index_path(ds), run_id)
+
+    assert _extract_params(ds, run_id) == written
 
 
 def test_a_rerun_rebuilds_the_params_when_their_file_is_gone(

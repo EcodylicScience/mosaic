@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import ast
+from importlib import import_module
 from pathlib import Path
 
 import pytest
 
+from mosaic.core.pipeline.row_families import row_family
 from mosaic.tracking.registration import REGISTERING_MODULES
 from tests.helpers import REPO_ROOT, run_fresh
 
@@ -77,3 +79,41 @@ def test_register_ops_registers_the_index_of_a_derived_root(root_key: str) -> No
     )
 
     assert run_fresh(code) == "True"
+
+
+_TRACKING_FAMILIES = [
+    ("mosaic.tracking.common.index", "TrackerRunRowBase"),
+    ("mosaic.tracking.frame_extraction.frame_runs", "FramesIndexRow"),
+    ("mosaic.tracking.frame_extraction.selection_index", "FrameSelectionRow"),
+    ("mosaic.tracking.frame_predictions.index", "FramePredictionsRow"),
+    ("mosaic.tracking.frame_predictions.index", "ScoreRunRow"),
+    ("mosaic.tracking.ops.convert", "ConvertedDatasetIndexRow"),
+    ("mosaic.tracking.ops.prepare", "PreparedDatasetIndexRow"),
+    ("mosaic.tracking.ops.prepare_embedding", "EmbeddingDataIndexRow"),
+    ("mosaic.tracking.ops.rebuild_lmt_events", "LmtRebuildIndexRow"),
+    ("mosaic.tracking.ops.trained_models", "TrainedModelIndexRow"),
+    ("mosaic.tracking.trex.dataset_runs", "TRexIndexRow"),
+    ("mosaic.tracking.trex.conversion_cache", "ConversionIndexRow"),
+    ("mosaic.tracking.sleap.dataset_runs", "SleapIndexRow"),
+    ("mosaic.tracking.litpose.dataset_runs", "LitposeIndexRow"),
+    ("mosaic.tracking.ultralytics_track.dataset_runs", "UltralyticsIndexRow"),
+]
+
+
+@pytest.mark.parametrize(("module", "name"), _TRACKING_FAMILIES)
+def test_a_tracking_module_registers_the_family_of_each_row_class_it_indexes(
+    module: str, name: str
+) -> None:
+    _ = import_module(module)
+
+    family = row_family(name)
+
+    assert family.name == name
+    assert family.dedup_keys
+    assert module in REGISTERING_MODULES
+
+
+def test_the_selection_family_registers_its_rebuild_as_the_hook() -> None:
+    _ = import_module("mosaic.tracking.frame_extraction.selection")
+
+    assert row_family("FrameSelectionRow").post_commit is not None

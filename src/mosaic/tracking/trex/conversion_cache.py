@@ -64,6 +64,7 @@ from mosaic.core.pipeline.tracking_roots import tracking_root_default
 from mosaic.tracking.common.entry import reusable_output
 from mosaic.tracking.common.index import (
     TrackerRunRowBase,
+    register_tracker_family,
     tracker_index,
     tracker_index_path,
 )
@@ -167,6 +168,9 @@ def conversion_run_id(convert_settings: Mapping[str, object]) -> str:
 def conversion_index_path(ds: Dataset) -> Path:
     """Where the conversion cache keeps its index."""
     return tracker_index_path(ds, CONVERT_KIND)
+
+
+_ = register_tracker_family(ConversionIndexRow)
 
 
 def conversion_index(path: Path) -> IndexCSV[ConversionIndexRow]:

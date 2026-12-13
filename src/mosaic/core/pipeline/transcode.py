@@ -55,7 +55,6 @@ from mosaic_media.transcode import (
 
 from mosaic.core.helpers import make_entry_key, to_safe_name
 from mosaic.core.media.facts_columns import (
-    MEDIA_INDEX_COLUMNS,
     derivative_cell,
     derivative_column_for_target,
     facts_to_row,
@@ -68,8 +67,9 @@ from mosaic.core.pipeline.index_commit import IndexBuild, write_index_file
 from mosaic.core.pipeline.job import Cancelled
 from mosaic.core.pipeline.media_index import (
     build_media_index_row,
-    media_frame_from_text,
-    media_index_frame,
+    link_media_cell,
+    media_row_cells,
+    merge_media_rows,
 )
 from mosaic.core.pipeline.ops import Op, OpIdentity, register_op
 from mosaic.core.params import (
@@ -276,16 +276,19 @@ def set_forward_link(
     index_path = raw_root / "index.csv"
 
     def build(base: pd.DataFrame) -> IndexBuild[None]:
-        df = media_frame_from_text(base)
-        matches = df["video_uuid"].fillna("").astype(str) == source_video_uuid
-        if not bool(matches.any()):
+        linked = link_media_cell(
+            base,
+            source_video_uuid,
+            derivative_column_for_target(target),
+            derivative_rel,
+        )
+        if linked is None:
             message = (
                 f"no media_raw row carries video_uuid {source_video_uuid} for "
                 f"{source}; re-probe the index before transcoding"
             )
             raise TranscodeError(message)
-        df.loc[matches, derivative_column_for_target(target)] = derivative_rel
-        return IndexBuild(media_index_frame(df), None)
+        return IndexBuild(linked, None)
 
     write_index_file(index_path, build)
 
@@ -363,7 +366,6 @@ def set_back_link(
     index_path = ds.get_root("media") / "index.csv"
 
     def build(base: pd.DataFrame) -> IndexBuild[None]:
-        df = media_frame_from_text(base)
         row = _derivative_row(
             ds,
             group,
@@ -377,12 +379,7 @@ def set_back_link(
             recipe_hash,
             encoder,
         )
-        abs_value = str(row["abs_path"])
-        if not df.empty:
-            df = df[df["abs_path"].astype(str) != abs_value]
-        new_row = pd.DataFrame([row], columns=MEDIA_INDEX_COLUMNS)
-        combined = new_row if df.empty else pd.concat([df, new_row], ignore_index=True)
-        return IndexBuild(media_index_frame(combined), None)
+        return IndexBuild(merge_media_rows(base, media_row_cells([row])), None)
 
     write_index_file(index_path, build)
 

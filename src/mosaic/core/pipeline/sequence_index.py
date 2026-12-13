@@ -56,7 +56,8 @@ from mosaic.core.pipeline.composition import (
     SequenceComposition,
 )
 from mosaic.core.pipeline.index_commit import IndexBuild, write_index_file
-from mosaic.core.pipeline.index_csv import IndexCSV, SchemaRowBase
+from mosaic.core.pipeline.index_csv import IndexCSV, SchemaRowBase, family_index
+from mosaic.core.pipeline.row_families import register_row_family
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
@@ -177,12 +178,7 @@ def sequence_index(path: Path) -> IndexCSV[SequenceIndexRow]:
     sequence per root is the whole invariant, and unlike the tracks index there
     is no variant axis that could ever make a second row legal.
     """
-    return IndexCSV(
-        path,
-        SequenceIndexRow,
-        dedup_keys=["group", "sequence"],
-        adopt=adopt_sequence_columns,
-    )
+    return family_index(path, SEQUENCE_FAMILY)
 
 
 def empty_sequence_frame() -> pd.DataFrame:
@@ -218,6 +214,13 @@ def adopt_sequence_columns(df: pd.DataFrame) -> pd.DataFrame:
         out[column] = pd.Series(cells, index=df.index, dtype="object")
     deduped = out.drop_duplicates(subset=["group", "sequence"], keep="last")
     return deduped.reset_index(drop=True)
+
+
+SEQUENCE_FAMILY = register_row_family(
+    SequenceIndexRow,
+    dedup_keys=["group", "sequence"],
+    adopt=adopt_sequence_columns,
+)
 
 
 def read_sequence_index(ds: Dataset, root: SourceRoot) -> pd.DataFrame:
@@ -324,12 +327,7 @@ def sequence_label_path(ds: Dataset) -> Path:
 
 def sequence_labels(path: Path) -> IndexCSV[SequenceLabelRow]:
     """Factory: an ``IndexCSV`` configured for the label schema."""
-    return IndexCSV(
-        path,
-        SequenceLabelRow,
-        dedup_keys=["group", "sequence"],
-        adopt=adopt_label_columns,
-    )
+    return family_index(path, SEQUENCE_LABEL_FAMILY)
 
 
 def empty_label_frame() -> pd.DataFrame:
@@ -350,6 +348,13 @@ def adopt_label_columns(df: pd.DataFrame) -> pd.DataFrame:
         out[column] = pd.Series(cells, index=df.index, dtype="object")
     deduped = out.drop_duplicates(subset=["group", "sequence"], keep="last")
     return deduped.reset_index(drop=True)
+
+
+SEQUENCE_LABEL_FAMILY = register_row_family(
+    SequenceLabelRow,
+    dedup_keys=["group", "sequence"],
+    adopt=adopt_label_columns,
+)
 
 
 def read_sequence_labels(ds: Dataset) -> pd.DataFrame:

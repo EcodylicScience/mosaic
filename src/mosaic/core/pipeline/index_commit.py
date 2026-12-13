@@ -30,15 +30,7 @@ import pandas as pd
 from ._utils import atomic_write
 from .dataset_lock import shared_dataset_lock
 from .index_lock import index_lock, index_lock_held_by_this_thread
-
-
-@dataclass(frozen=True, slots=True)
-class IndexMutation:
-    """A change that a ``build`` callback reports beside the frame it returns.
-
-    The base of the kinds of change an index or one of its sidecars undergoes.
-    A write to an index that keeps no record of its changes needs none of them.
-    """
+from .rows_file import IndexMutation, csv_text
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,7 +131,10 @@ def write_index_file[V](
             frame = built.frame
             if frame is not None:
                 atomic_write(
-                    path, lambda temporary: frame.to_csv(temporary, index=False)
+                    path,
+                    lambda temporary: temporary.write_bytes(
+                        csv_text(frame).encode("utf-8")
+                    ),
                 )
         finally:
             if absent:

@@ -1,0 +1,847 @@
+"""The row families and the appliers that apply one record kind to a frame."""
+
+from __future__ import annotations
+
+import io
+from dataclasses import dataclass
+from importlib import import_module
+from pathlib import Path
+
+import pandas as pd
+import pytest
+
+from mosaic.core.media.facts_columns import MEDIA_INDEX_COLUMNS
+from mosaic.core.pipeline.index_commit import read_index_frame
+from mosaic.core.pipeline.index_csv import IndexCSV, RunIndexRowBase, family_index
+from mosaic.core.pipeline.media_index import (
+    link_media_cell,
+    media_row_cells,
+    merge_media_rows,
+)
+from mosaic.core.pipeline.row_families import (
+    RowFamily,
+    apply_append,
+    apply_finish,
+    apply_records,
+    apply_update_cells,
+    drop_entries,
+    family_of,
+    register_post_commit,
+    register_row_family,
+    row_family,
+)
+from mosaic.core.pipeline.rows_file import (
+    Append,
+    DropEntries,
+    FeatureParams,
+    Finish,
+    IndexMutation,
+    MediaLink,
+    MediaRows,
+    RowsFileCorrupt,
+    UpdateCells,
+    csv_text,
+    row_cells,
+)
+from mosaic.core.scope import Scope
+
+
+@dataclass(frozen=True, slots=True)
+class MeasuredRow(RunIndexRowBase):
+    group: str = ""
+    sequence: str = ""
+    camera: str = ""
+    label: str = ""
+    count: int = 0
+    ratio: float = 0.0
+
+
+FAMILY = register_row_family(
+    MeasuredRow, dedup_keys=["run_id", "group", "sequence", "camera"]
+)
+
+
+def _row(
+    run_id: str,
+    group: str,
+    sequence: str,
+    *,
+    camera: str = "",
+    label: str = "",
+    count: int = 0,
+    ratio: float = 0.0,
+) -> MeasuredRow:
+    return MeasuredRow(
+        abs_path=Path(f"{group}_{sequence}.parquet"),
+        run_id=run_id,
+        group=group,
+        sequence=sequence,
+        camera=camera,
+        label=label,
+        count=count,
+        ratio=ratio,
+    )
+
+
+def _index(tmp_path: Path, rows: list[MeasuredRow]) -> IndexCSV[MeasuredRow]:
+    index = family_index(tmp_path / "index.csv", FAMILY)
+    if rows:
+        index.append(rows)
+    return index
+
+
+def _text(index: IndexCSV[MeasuredRow]) -> pd.DataFrame:
+    return read_index_frame(index.path)
+
+
+def _applied_text(frame: pd.DataFrame) -> str:
+    return csv_text(frame)
+
+
+class TestRegistry:
+    def test_a_family_is_found_by_the_name_of_its_row_class(self) -> None:
+        assert row_family("MeasuredRow") is FAMILY
+        assert FAMILY.dedup_keys == ("run_id", "group", "sequence", "camera")
+
+    def test_an_unknown_family_is_a_corrupt_record(self) -> None:
+        with pytest.raises(RowsFileCorrupt, match="NoSuchRow"):
+            _ = row_family("NoSuchRow")
+
+    def test_another_class_of_the_same_name_is_refused(self) -> None:
+        @dataclass(frozen=True, slots=True)
+        class MeasuredRow(RunIndexRowBase):
+            extra: str = ""
+
+        with pytest.raises(ValueError, match="MeasuredRow"):
+            _ = register_row_family(MeasuredRow)
+        assert row_family("MeasuredRow") is FAMILY
+
+    def test_the_same_class_registered_again_replaces_its_family(self) -> None:
+        again = register_row_family(MeasuredRow, dedup_keys=["run_id"])
+        try:
+            assert row_family("MeasuredRow") is again
+        finally:
+            _ = register_row_family(
+                MeasuredRow, dedup_keys=["run_id", "group", "sequence", "camera"]
+            )
+
+    def test_a_hook_is_kept_on_the_registered_family(self) -> None:
+        calls: list[tuple[Path, Path, str]] = []
+
+        def hook(dataset_dir: Path, index_path: Path, run_id: str) -> None:
+            calls.append((dataset_dir, index_path, run_id))
+
+        @dataclass(frozen=True, slots=True)
+        class HookedRow(RunIndexRowBase):
+            pass
+
+        _ = register_row_family(HookedRow)
+        register_post_commit(HookedRow, hook)
+
+        found = row_family("HookedRow")
+        assert found.post_commit is hook
+        hook(Path("d"), Path("i"), "r")
+        assert calls == [(Path("d"), Path("i"), "r")]
+
+    def test_a_hook_for_an_unregistered_class_is_refused(self) -> None:
+        @dataclass(frozen=True, slots=True)
+        class LooseRow(RunIndexRowBase):
+            pass
+
+        def hook(dataset_dir: Path, index_path: Path, run_id: str) -> None:
+            pass
+
+        with pytest.raises(ValueError, match="LooseRow"):
+            register_post_commit(LooseRow, hook)
+
+    def test_a_hook_for_another_class_of_a_registered_name_is_refused(self) -> None:
+        @dataclass(frozen=True, slots=True)
+        class MeasuredRow(RunIndexRowBase):
+            extra: str = ""
+
+        def hook(dataset_dir: Path, index_path: Path, run_id: str) -> None:
+            pass
+
+        with pytest.raises(ValueError, match="MeasuredRow"):
+            register_post_commit(MeasuredRow, hook)
+        assert row_family("MeasuredRow").post_commit is None
+
+    def test_the_family_of_a_class_is_typed_by_the_class(self) -> None:
+        found = family_of(MeasuredRow)
+
+        assert found.row_cls is MeasuredRow
+        assert found.dedup_keys == FAMILY.dedup_keys
+
+    def test_the_family_of_another_class_of_a_registered_name_is_refused(self) -> None:
+        @dataclass(frozen=True, slots=True)
+        class MeasuredRow(RunIndexRowBase):
+            extra: str = ""
+
+        with pytest.raises(ValueError, match="MeasuredRow"):
+            _ = family_of(MeasuredRow)
+
+
+_MODULES_AND_FAMILIES = [
+    ("mosaic.core.pipeline.index", "FeatureIndexRow"),
+    ("mosaic.core.pipeline.tracks_index", "TracksIndexRow"),
+    ("mosaic.core.pipeline.labels_index", "LabelsIndexRow"),
+    ("mosaic.core.pipeline.label_series_index", "LabelSeriesIndexRow"),
+    ("mosaic.core.pipeline.preprocess_index", "MediaVariantRow"),
+    ("mosaic.core.pipeline.sequence_index", "SequenceIndexRow"),
+    ("mosaic.core.pipeline.sequence_index", "SequenceLabelRow"),
+    ("mosaic.core.pipeline.arena_index", "ArenaLayoutRow"),
+]
+
+
+@pytest.mark.parametrize(("module", "name"), _MODULES_AND_FAMILIES)
+def test_a_row_module_registers_the_family_of_each_row_class_it_indexes(
+    module: str, name: str
+) -> None:
+    _ = import_module(module)
+
+    family = row_family(name)
+
+    assert family.name == name
+    assert family.dedup_keys
+
+
+class TestAppend:
+    def _both(
+        self, tmp_path: Path, base: list[MeasuredRow], new: list[MeasuredRow]
+    ) -> tuple[str, str]:
+        """The bytes written in place, and the bytes the applier gives for its cells.
+
+        The base file holds the cells of *base* as text, so a column the cells
+        type as integers is an integer column when the file is read, as it is in
+        an index written by an earlier process.
+        """
+        path = tmp_path / "index.csv"
+        path.write_text(csv_text(pd.DataFrame(row_cells(base), dtype=object)))
+        before = read_index_frame(path)
+        family_index(path, FAMILY).append(new)
+        in_place = path.read_text()
+        applied = apply_append(FAMILY, before, row_cells(new))
+        return in_place, _applied_text(applied)
+
+    def test_it_equals_the_append_of_the_index(self, tmp_path: Path) -> None:
+        in_place, applied = self._both(
+            tmp_path,
+            [_row("r1", "g", "a", count=1, ratio=0.5)],
+            [_row("r1", "g", "b", count=2, ratio=0.25)],
+        )
+
+        assert applied == in_place
+
+    def test_it_replaces_the_row_of_a_dedup_key(self, tmp_path: Path) -> None:
+        in_place, applied = self._both(
+            tmp_path,
+            [_row("r1", "g", "a", count=1), _row("r1", "g", "b", count=2)],
+            [_row("r1", "g", "a", count=9, label="again")],
+        )
+
+        assert applied == in_place
+        assert applied.count("g_a.parquet") == 1
+        assert ",again," in applied
+
+    def test_it_keeps_a_row_whose_key_differs(self, tmp_path: Path) -> None:
+        _, applied = self._both(
+            tmp_path,
+            [_row("r1", "g", "a"), _row("r2", "g", "a")],
+            [_row("r1", "g", "a", label="new")],
+        )
+
+        assert applied.count("g,a") == 2
+
+    def test_it_keeps_a_string_cell_that_looks_like_a_number(
+        self, tmp_path: Path
+    ) -> None:
+        in_place, applied = self._both(
+            tmp_path,
+            [_row("r1", "007", "001", label="0.10")],
+            [_row("r1", "007", "002", label="0123456789")],
+        )
+
+        assert applied == in_place
+        assert "007,001" in applied
+        assert ",0.10," in applied
+        assert ",0123456789," in applied
+
+    def test_an_integer_cell_over_a_float_column_is_written_as_a_float(
+        self, tmp_path: Path
+    ) -> None:
+        base = [_row("r1", "g", "a", ratio=1.5)]
+        new = [_row("r1", "g", "b", ratio=3)]
+        assert row_cells(new)[0]["ratio"] == "3"
+
+        in_place, applied = self._both(tmp_path, base, new)
+
+        assert applied == in_place
+        assert ",3.0\n" in applied
+        assert ",1.5\n" in applied
+
+    def test_a_float_cell_over_an_integer_column_widens_the_integers(
+        self, tmp_path: Path
+    ) -> None:
+        base = [_row("r1", "g", "a", ratio=3)]
+        new = [_row("r1", "g", "b", ratio=1.5)]
+
+        in_place, applied = self._both(tmp_path, base, new)
+
+        assert applied == in_place
+        assert ",3.0\n" in applied
+        assert ",1.5\n" in applied
+
+    def test_an_integer_cell_over_an_integer_column_stays_an_integer(
+        self, tmp_path: Path
+    ) -> None:
+        base = [_row("r1", "g", "a", ratio=3)]
+        new = [_row("r1", "g", "b", ratio=4)]
+
+        in_place, applied = self._both(tmp_path, base, new)
+
+        assert applied == in_place
+        assert ",3\n" in applied
+        assert ",4\n" in applied
+
+    def test_a_row_of_an_index_that_is_absent_applies_without_error(
+        self, tmp_path: Path
+    ) -> None:
+        new = [_row("r1", "g", "a", count=1, ratio=0.5)]
+        absent = family_index(tmp_path / "absent.csv", FAMILY)
+        assert not absent.path.exists()
+
+        applied = apply_append(FAMILY, pd.DataFrame(), row_cells(new))
+        absent.append(new)
+
+        assert _applied_text(applied) == absent.path.read_text()
+
+    def test_no_cells_leave_the_rows(self, tmp_path: Path) -> None:
+        index = _index(tmp_path, [_row("r1", "g", "a")])
+        before = _text(index)
+
+        applied = apply_append(FAMILY, before, [])
+
+        assert _applied_text(applied) == index.path.read_text()
+
+    def test_a_column_added_since_the_file_was_written_is_adopted(
+        self, tmp_path: Path
+    ) -> None:
+        @dataclass(frozen=True, slots=True)
+        class GrownRow(RunIndexRowBase):
+            group: str = ""
+            sequence: str = ""
+            added: str = ""
+
+        def adopt(frame: pd.DataFrame) -> pd.DataFrame:
+            frame = frame.copy()
+            if "added" not in frame.columns:
+                frame["added"] = "legacy"
+            return frame
+
+        family = register_row_family(
+            GrownRow, dedup_keys=["run_id", "group", "sequence"], adopt=adopt
+        )
+        narrow = pd.DataFrame(
+            {
+                "abs_path": ["a.parquet"],
+                "run_id": ["r1"],
+                "started_at": ["t0"],
+                "finished_at": [""],
+                "group": ["g"],
+                "sequence": ["a"],
+            }
+        )
+        new = [
+            GrownRow(abs_path=Path("b.parquet"), run_id="r1", group="g", sequence="b")
+        ]
+        path = tmp_path / "grown.csv"
+        path.write_text(csv_text(narrow))
+        index = family_index(path, family)
+
+        applied = apply_append(family, read_index_frame(path), row_cells(new))
+        index.append(new)
+
+        assert _applied_text(applied) == path.read_text()
+        assert "legacy" in path.read_text()
+
+
+class TestDropEntries:
+    def _four(self, tmp_path: Path) -> IndexCSV[MeasuredRow]:
+        return _index(
+            tmp_path,
+            [
+                _row("r1", "g", "a", label="keep"),
+                _row("r1", "g", "b", label="gone"),
+                _row("r2", "g", "b", label="other-run"),
+                _row("r1", "h", "a", camera="c1", label="cam"),
+            ],
+        )
+
+    def test_it_drops_the_entries_of_one_run(self, tmp_path: Path) -> None:
+        index = self._four(tmp_path)
+
+        applied = drop_entries(FAMILY, _text(index), [("g", "b")], "r1")
+
+        assert applied.frame is not None
+        kept = _applied_text(applied.frame)
+        assert "gone" not in kept
+        assert "other-run" in kept
+        assert list(applied.value["label"]) == ["gone"]
+
+    def test_it_drops_the_entries_of_every_run_without_a_run_id(
+        self, tmp_path: Path
+    ) -> None:
+        index = self._four(tmp_path)
+
+        applied = drop_entries(FAMILY, _text(index), [("g", "b")], None)
+
+        assert applied.frame is not None
+        kept = _applied_text(applied.frame)
+        assert "gone" not in kept
+        assert "other-run" not in kept
+        assert "keep" in kept
+
+    def test_an_entry_with_a_camera_drops_that_camera_alone(
+        self, tmp_path: Path
+    ) -> None:
+        index = _index(
+            tmp_path,
+            [
+                _row("r1", "g", "a", camera="c1", label="one"),
+                _row("r1", "g", "a", camera="c2", label="two"),
+            ],
+        )
+
+        applied = drop_entries(FAMILY, _text(index), [("g", "a", "c1")], "r1")
+
+        assert applied.frame is not None
+        kept = _applied_text(applied.frame)
+        assert "one" not in kept
+        assert "two" in kept
+
+    def test_nothing_to_drop_leaves_the_rows(self, tmp_path: Path) -> None:
+        index = self._four(tmp_path)
+
+        applied = drop_entries(FAMILY, _text(index), [("nope", "x")], "r1")
+
+        assert applied.frame is None
+        assert applied.value.empty
+
+    def test_it_equals_the_drop_of_the_index(self, tmp_path: Path) -> None:
+        index = self._four(tmp_path)
+        before = _text(index)
+
+        _ = index.drop_entries(scope=Scope(entries=[("g", "b")]), run_id="r1")
+
+        applied = drop_entries(FAMILY, before, [("g", "b")], "r1")
+        assert applied.frame is not None
+        assert _applied_text(applied.frame) == index.path.read_text()
+
+    def test_the_bytes_that_remain_are_the_rows_that_were_not_dropped(
+        self, tmp_path: Path
+    ) -> None:
+        index = _index(
+            tmp_path,
+            [_row("r1", "g", "a", label="0.10"), _row("r1", "g", "b")],
+        )
+        before = index.path.read_text().splitlines()
+
+        applied = drop_entries(FAMILY, _text(index), [("g", "b")], "r1")
+
+        assert applied.frame is not None
+        assert _applied_text(applied.frame).splitlines() == before[:2]
+
+
+class TestUpdateCells:
+    def test_it_sets_the_cells_of_one_run(self, tmp_path: Path) -> None:
+        index = _index(
+            tmp_path,
+            [_row("r1", "g", "a", label="x"), _row("r2", "g", "a", label="y")],
+        )
+
+        applied = apply_update_cells(FAMILY, _text(index), "r1", {"label": "set"})
+
+        assert applied.value == 1
+        assert applied.frame is not None
+        lines = _applied_text(applied.frame).splitlines()
+        assert ",set," in lines[1]
+        assert lines[2] == index.path.read_text().splitlines()[2]
+
+    def test_it_equals_the_update_of_the_index(self, tmp_path: Path) -> None:
+        index = _index(tmp_path, [_row("r1", "g", "a"), _row("r2", "g", "a")])
+        before = _text(index)
+
+        _ = index.update_cells("r1", {"label": "set"})
+
+        applied = apply_update_cells(FAMILY, before, "r1", {"label": "set"})
+        assert applied.frame is not None
+        assert _applied_text(applied.frame) == index.path.read_text()
+
+    def test_an_unknown_column_is_refused(self, tmp_path: Path) -> None:
+        index = _index(tmp_path, [_row("r1", "g", "a")])
+
+        with pytest.raises(ValueError, match="no_such_column"):
+            _ = apply_update_cells(FAMILY, _text(index), "r1", {"no_such_column": "x"})
+
+    def test_an_unknown_column_of_an_index_names_its_file(self, tmp_path: Path) -> None:
+        index = _index(tmp_path, [_row("r1", "g", "a")])
+
+        with pytest.raises(ValueError, match="no_such_column") as raised:
+            _ = index.update_cells("r1", {"no_such_column": "x"})
+
+        assert str(index.path) in str(raised.value)
+
+    def test_an_unknown_column_of_an_entry_update_names_its_file(
+        self, tmp_path: Path
+    ) -> None:
+        index = _index(tmp_path, [_row("r1", "g", "a")])
+
+        with pytest.raises(ValueError, match="no_such_column") as raised:
+            _ = index.update_entry_cells("r1", {("g", "a"): {"no_such_column": "x"}})
+
+        assert str(index.path) in str(raised.value)
+
+    def test_a_run_with_no_rows_changes_nothing(self, tmp_path: Path) -> None:
+        index = _index(tmp_path, [_row("r1", "g", "a")])
+
+        applied = apply_update_cells(FAMILY, _text(index), "r9", {"label": "set"})
+
+        assert applied.frame is None
+        assert applied.value == 0
+
+
+class TestFinish:
+    def _two_entries(self, tmp_path: Path) -> IndexCSV[MeasuredRow]:
+        return _index(
+            tmp_path, [_row("r1", "g", "a"), _row("r1", "g", "b"), _row("r2", "g", "a")]
+        )
+
+    def test_it_stamps_the_given_time_on_the_rows_of_the_entries(
+        self, tmp_path: Path
+    ) -> None:
+        index = self._two_entries(tmp_path)
+
+        applied = apply_finish(
+            FAMILY,
+            _text(index),
+            "r1",
+            [("g", "a"), ("g", "b")],
+            "2026-01-02T03:04:05+00:00",
+        )
+
+        assert applied.value is True
+        assert applied.frame is not None
+        stamped = _applied_text(applied.frame).splitlines()
+        assert stamped[1].endswith("2026-01-02T03:04:05+00:00,g,a,,,0,0.0")
+        assert stamped[2].endswith("2026-01-02T03:04:05+00:00,g,b,,,0,0.0")
+        assert "2026-01-02" not in stamped[3]
+
+    def test_it_waits_while_an_entry_has_no_row(self, tmp_path: Path) -> None:
+        index = self._two_entries(tmp_path)
+
+        applied = apply_finish(
+            FAMILY, _text(index), "r1", [("g", "a"), ("g", "c")], "2026-01-02"
+        )
+
+        assert applied.value is False
+        assert applied.frame is None
+
+    def test_it_stamps_every_unfinished_row_of_a_run_without_entries(
+        self, tmp_path: Path
+    ) -> None:
+        index = self._two_entries(tmp_path)
+        before = _text(index)
+
+        _ = index.mark_finished("r1")
+        stamped_at = pd.read_csv(index.path, dtype=str)["finished_at"].iloc[0]
+
+        applied = apply_finish(FAMILY, before, "r1", None, str(stamped_at))
+        assert applied.frame is not None
+        assert _applied_text(applied.frame) == index.path.read_text()
+
+    def test_a_row_already_finished_keeps_its_time(self, tmp_path: Path) -> None:
+        index = self._two_entries(tmp_path)
+        first = apply_finish(
+            FAMILY, _text(index), "r1", [("g", "a")], "2026-01-01T00:00:00+00:00"
+        )
+        assert first.frame is not None
+
+        second = apply_finish(
+            FAMILY,
+            first.frame,
+            "r1",
+            [("g", "a"), ("g", "b")],
+            "2026-02-02T00:00:00+00:00",
+        )
+
+        assert second.frame is not None
+        lines = _applied_text(second.frame).splitlines()
+        assert "2026-01-01T00:00:00+00:00" in lines[1]
+        assert "2026-02-02T00:00:00+00:00" in lines[2]
+
+    def test_the_time_is_the_one_given_not_the_current_time(
+        self, tmp_path: Path
+    ) -> None:
+        index = self._two_entries(tmp_path)
+
+        applied = apply_finish(
+            FAMILY, _text(index), "r1", [("g", "a")], "1999-12-31T23:59:59+00:00"
+        )
+
+        assert applied.frame is not None
+        assert "1999-12-31T23:59:59+00:00" in _applied_text(applied.frame)
+
+    def test_an_entry_of_an_index_with_no_rows_is_not_covered(self) -> None:
+        applied = apply_finish(FAMILY, pd.DataFrame(), "r1", [("g", "a")], "t")
+
+        assert applied.frame is None
+        assert applied.value is False
+
+
+class TestApplyRecords:
+    def test_records_in_order_equal_the_mutators_called_in_that_order(
+        self, tmp_path: Path
+    ) -> None:
+        base = [_row("r1", "g", "a", count=1), _row("r2", "g", "a", count=2)]
+        added = [
+            _row("r1", "g", "b", count=3, ratio=2),
+            _row("r1", "g", "c", count=4, ratio=0.5),
+        ]
+        index = _index(tmp_path, base)
+        before = _text(index)
+
+        index.append(added)
+        _ = index.drop_entries(scope=Scope(entries=[("g", "c")]), run_id="r1")
+        _ = index.update_cells("r1", {"label": "tagged"})
+        stamped_at = "2026-03-04T05:06:07+00:00"
+        mutated = apply_finish(
+            FAMILY, _text(index), "r1", [("g", "a"), ("g", "b")], stamped_at
+        ).frame
+        assert mutated is not None
+        expected = _applied_text(mutated)
+
+        records: list[IndexMutation] = [
+            Append("index.csv", "MeasuredRow", tuple(row_cells(added))),
+            DropEntries("index.csv", (("g", "c"),), "r1"),
+            UpdateCells("index.csv", "r1", {"label": "tagged"}),
+            Finish("index.csv", "r1", (("g", "a"), ("g", "b")), stamped_at),
+        ]
+        applied = apply_records(FAMILY, before, records)
+
+        assert _applied_text(applied) == expected
+
+    def test_a_drop_after_an_append_removes_the_appended_row(
+        self, tmp_path: Path
+    ) -> None:
+        index = _index(tmp_path, [_row("r1", "g", "a", label="old")])
+        added = [_row("r1", "g", "b", label="new")]
+
+        applied = apply_records(
+            FAMILY,
+            _text(index),
+            [
+                Append("index.csv", "MeasuredRow", tuple(row_cells(added))),
+                DropEntries("index.csv", (("g", "b"),), "r1"),
+            ],
+        )
+
+        text = _applied_text(applied)
+        assert "old" in text
+        assert "new" not in text
+
+    def test_an_append_after_a_drop_keeps_the_appended_row(
+        self, tmp_path: Path
+    ) -> None:
+        index = _index(tmp_path, [_row("r1", "g", "a", label="old")])
+        added = [_row("r1", "g", "a", label="new")]
+
+        applied = apply_records(
+            FAMILY,
+            _text(index),
+            [
+                DropEntries("index.csv", (("g", "a"),), "r1"),
+                Append("index.csv", "MeasuredRow", tuple(row_cells(added))),
+            ],
+        )
+
+        text = _applied_text(applied)
+        assert "new" in text
+        assert "old" not in text
+
+    def test_a_record_that_changes_a_sidecar_leaves_the_rows(
+        self, tmp_path: Path
+    ) -> None:
+        index = _index(tmp_path, [_row("r1", "g", "a")])
+        before = _text(index)
+
+        applied = apply_records(
+            FAMILY, before, [FeatureParams("index.csv", "r1", {"k": "v"})]
+        )
+
+        assert _applied_text(applied) == index.path.read_text()
+
+    def test_a_media_record_is_not_applied_to_a_typed_family(
+        self, tmp_path: Path
+    ) -> None:
+        index = _index(tmp_path, [_row("r1", "g", "a")])
+
+        with pytest.raises(TypeError, match="media"):
+            _ = apply_records(FAMILY, _text(index), [MediaRows("index.csv", ())])
+
+    def test_a_media_link_record_is_not_applied_to_a_typed_family(
+        self, tmp_path: Path
+    ) -> None:
+        index = _index(tmp_path, [_row("r1", "g", "a")])
+        link = MediaLink("index.csv", "uuid-a", "analysis_derivative_path", "d/a.mp4")
+
+        with pytest.raises(TypeError, match="media"):
+            _ = apply_records(FAMILY, _text(index), [link])
+
+    def test_a_record_of_an_unknown_kind_is_refused(self, tmp_path: Path) -> None:
+        index = _index(tmp_path, [_row("r1", "g", "a")])
+
+        with pytest.raises(TypeError, match="IndexMutation"):
+            _ = apply_records(FAMILY, _text(index), [IndexMutation()])
+
+    def test_no_records_leave_the_rows_as_they_were_given(self) -> None:
+        frame = pd.DataFrame({"a": ["1"]})
+
+        assert apply_records(FAMILY, frame, []) is frame
+
+
+class TestFamilyOfAnUnregisteredIndex:
+    def test_an_index_builds_its_own_family_from_its_arguments(
+        self, tmp_path: Path
+    ) -> None:
+        index = IndexCSV(tmp_path / "i.csv", MeasuredRow, dedup_keys=["run_id"])
+
+        assert isinstance(index.family, RowFamily)
+        assert index.family.name == "MeasuredRow"
+        assert index.family.dedup_keys == ("run_id",)
+        assert list(index.schema) == list(index.family.schema)
+
+
+def _media_row(path: str, **cells: object) -> dict[str, object]:
+    row: dict[str, object] = {column: "" for column in MEDIA_INDEX_COLUMNS}
+    row.update(
+        {
+            "name": Path(path).name,
+            "group": "g",
+            "sequence": "s",
+            "abs_path": path,
+            "size_bytes": 100,
+            "width": 640,
+            "height": 480,
+            "fps": 30.0,
+            "frame_count": 90,
+            "video_order": 0,
+            "video_uuid": f"uuid-{path}",
+        }
+    )
+    row.update(cells)
+    return row
+
+
+def _media_base_text(rows: list[dict[str, object]]) -> pd.DataFrame:
+    frame = pd.DataFrame(rows, columns=MEDIA_INDEX_COLUMNS)
+    return pd.read_csv(io.StringIO(csv_text(frame)), dtype=str, keep_default_na=False)
+
+
+def _transcode_back_link_oracle(
+    base: pd.DataFrame, row: dict[str, object]
+) -> pd.DataFrame:
+    """The merge `set_back_link` wrote before it shared one with the finalizer."""
+    from mosaic.core.pipeline.media_index import media_frame_from_text
+
+    df = media_frame_from_text(base)
+    if not df.empty:
+        df = df[df["abs_path"].astype(str) != str(row["abs_path"])]
+    new_row = pd.DataFrame([row], columns=MEDIA_INDEX_COLUMNS)
+    combined = new_row if df.empty else pd.concat([df, new_row], ignore_index=True)
+    return combined[MEDIA_INDEX_COLUMNS]
+
+
+class TestMediaMerge:
+    def test_a_row_replaces_the_row_of_its_file_and_joins_the_end(self) -> None:
+        base = _media_base_text(
+            [
+                _media_row("media/a.mp4", fps=25.0),
+                _media_row("media/b.mp4"),
+            ]
+        )
+        row = _media_row("media/a.mp4", fps=24.0, encoder="x264")
+
+        merged = merge_media_rows(base, media_row_cells([row]))
+
+        assert list(merged["abs_path"]) == ["media/b.mp4", "media/a.mp4"]
+        assert list(merged["encoder"]) == ["", "x264"]
+        assert csv_text(merged) == csv_text(_transcode_back_link_oracle(base, row))
+
+    def test_it_equals_the_merge_the_transcode_writer_made_with_an_integer_over_floats(
+        self,
+    ) -> None:
+        base = _media_base_text([_media_row("media/a.mp4", fps=29.97)])
+        row = _media_row("media/b.mp4", fps=30)
+
+        merged = merge_media_rows(base, media_row_cells([row]))
+
+        assert csv_text(merged) == csv_text(_transcode_back_link_oracle(base, row))
+        assert ",30.0," in csv_text(merged)
+
+    def test_it_equals_the_merge_with_floats_over_an_integer_column(self) -> None:
+        base = _media_base_text([_media_row("media/a.mp4", fps=30)])
+        row = _media_row("media/b.mp4", fps=29.97)
+
+        merged = merge_media_rows(base, media_row_cells([row]))
+
+        assert csv_text(merged) == csv_text(_transcode_back_link_oracle(base, row))
+        assert ",30.0," in csv_text(merged)
+
+    def test_into_an_absent_index_it_writes_the_row_alone(self) -> None:
+        row = _media_row("media/a.mp4")
+
+        merged = merge_media_rows(pd.DataFrame(), media_row_cells([row]))
+
+        assert csv_text(merged) == csv_text(
+            _transcode_back_link_oracle(pd.DataFrame(), row)
+        )
+
+    def test_a_text_cell_that_looks_like_a_number_is_kept(self) -> None:
+        base = _media_base_text([_media_row("media/a.mp4", chunk_first="0")])
+        row = _media_row("media/b.mp4", chunk_first="00")
+
+        merged = merge_media_rows(base, media_row_cells([row]))
+
+        assert list(merged["chunk_first"]) == ["0", "00"]
+
+    def test_a_forward_link_sets_one_cell_of_the_source_row(self) -> None:
+        base = _media_base_text([_media_row("media/a.mp4"), _media_row("media/b.mp4")])
+
+        linked = link_media_cell(
+            base, "uuid-media/b.mp4", "analysis_derivative_path", "d/b.mp4"
+        )
+
+        assert linked is not None
+        assert list(linked["analysis_derivative_path"]) == ["", "d/b.mp4"]
+
+    def test_a_recorded_link_sets_the_cell_its_fields_name(self) -> None:
+        base = _media_base_text([_media_row("media/a.mp4"), _media_row("media/b.mp4")])
+        record = MediaLink(
+            "media/index.csv",
+            "uuid-media/a.mp4",
+            "analysis_derivative_path",
+            "d/a.mp4",
+        )
+
+        linked = link_media_cell(base, record.video_uuid, record.column, record.cell)
+
+        assert linked is not None
+        assert list(linked["analysis_derivative_path"]) == ["d/a.mp4", ""]
+
+    def test_a_forward_link_names_no_row_that_lacks_the_identity(self) -> None:
+        base = _media_base_text([_media_row("media/a.mp4")])
+
+        assert (
+            link_media_cell(base, "uuid-missing", "analysis_derivative_path", "d/x.mp4")
+            is None
+        )

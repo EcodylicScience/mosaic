@@ -21,7 +21,8 @@ from typing import TYPE_CHECKING, Annotated, Literal
 from pydantic import Field
 
 from mosaic.core.pipeline.entry_claim import claim_run_root, empty_claimed_run_root
-from mosaic.core.pipeline.index_csv import IndexCSV, RunIndexRowBase
+from mosaic.core.pipeline.index_csv import IndexCSV, RunIndexRowBase, family_index
+from mosaic.core.pipeline.row_families import register_row_family
 from mosaic.core.pipeline.job import JobContext
 from mosaic.core.pipeline.models import (
     PREPARED_ARTIFACT_COLUMNS,
@@ -93,8 +94,13 @@ class ConvertedDatasetIndexRow(RunIndexRowBase):
     status: str
 
 
+CONVERTED_DATASET_FAMILY = register_row_family(
+    ConvertedDatasetIndexRow, dedup_keys=["run_id"]
+)
+
+
 def converted_dataset_index(path: Path) -> IndexCSV[ConvertedDatasetIndexRow]:
-    return IndexCSV(path, ConvertedDatasetIndexRow, dedup_keys=["run_id"])
+    return family_index(path, CONVERTED_DATASET_FAMILY)
 
 
 # --- Params --------------------------------------------------------------

@@ -52,10 +52,12 @@ from mosaic.core.pipeline.dataset_indexes import (
     register_reconcilable_index,
 )
 from mosaic.core.pipeline.index_csv import (
+    family_index,
     IndexCSV,
     RunIndexRowBase,
     project_to_schema,
 )
+from mosaic.core.pipeline.row_families import register_row_family
 from mosaic.core.pipeline.labels_identity import (
     labels_variant_root,
     read_empty_label_sources,
@@ -225,12 +227,7 @@ def labels_index(path: Path) -> IndexCSV[LabelsIndexRow]:
     :func:`select_label_variant_rows`. Registered with the shared reconciler under
     the ``labels`` root key (below), so ``reindex`` and the sweep cover it too.
     """
-    return IndexCSV(
-        path,
-        LabelsIndexRow,
-        dedup_keys=["run_id", "group", "sequence"],
-        adopt=adopt_legacy_label_columns,
-    )
+    return family_index(path, LABELS_FAMILY)
 
 
 def adopt_legacy_label_columns(df: pd.DataFrame) -> pd.DataFrame:
@@ -244,6 +241,13 @@ def adopt_legacy_label_columns(df: pd.DataFrame) -> pd.DataFrame:
     :func:`select_label_variant_rows` then supersedes on the first re-conversion.
     """
     return project_to_schema(df, LABELS_INDEX_COLUMNS)
+
+
+LABELS_FAMILY = register_row_family(
+    LabelsIndexRow,
+    dedup_keys=["run_id", "group", "sequence"],
+    adopt=adopt_legacy_label_columns,
+)
 
 
 def empty_labels_frame() -> pd.DataFrame:

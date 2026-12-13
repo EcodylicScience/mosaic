@@ -96,6 +96,7 @@ from mosaic.tracking.common.entry import (
 from mosaic.tracking.common.index import (
     TrackerRunRowBase,
     list_tracker_runs,
+    register_tracker_family,
     tracker_index,
     tracker_index_path,
 )
@@ -201,6 +202,9 @@ class SleapIndexRow(TrackerRunRowBase):
     engine_key: str = ""
     tensorrt_version: str = ""
     gpu_name: str = ""
+
+
+_ = register_tracker_family(SleapIndexRow)
 
 
 def sleap_index(path: Path) -> IndexCSV[SleapIndexRow]:

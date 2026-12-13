@@ -28,7 +28,13 @@ import pandas as pd
 
 from mosaic.core.entry import Entry
 from mosaic.core.pipeline.composition import composition_drift
+from mosaic.core.pipeline.row_families import (
+    RowFamily,
+    family_of,
+    register_row_family,
+)
 from mosaic.core.pipeline.index_csv import (
+    family_index,
     IndexCSV,
     RunIndexRowBase,
     index_records,
@@ -140,6 +146,23 @@ def _adopt_for(row_cls: type[RowT]) -> Callable[[pd.DataFrame], pd.DataFrame]:
     return adopt
 
 
+def register_tracker_family(row_cls: type[RowT]) -> RowFamily[RowT]:
+    """Register the row family of a tracker's run index and return it.
+
+    A tracker module calls this for its row class when it is imported, so the
+    family is known wherever the tracker is. A row class registered again
+    replaces its family.
+    """
+    return register_row_family(
+        row_cls,
+        dedup_keys=["run_id", "group", "sequence"],
+        adopt=_adopt_for(row_cls),
+    )
+
+
+_ = register_tracker_family(TrackerRunRowBase)
+
+
 def tracker_index(path: Path, row_cls: type[RowT]) -> IndexCSV[RowT]:
     """The run index for one tracker root, keyed one row per (run, entry).
 
@@ -147,13 +170,12 @@ def tracker_index(path: Path, row_cls: type[RowT]) -> IndexCSV[RowT]:
     renamed: ``n_tracks`` or ``n_individuals`` becomes ``n_ids`` in memory inside
     the write lock, so the counts a user already has survive rather than reading
     back as zero.
+
+    Raises:
+        ValueError: *row_cls* registered no family with
+            :func:`register_tracker_family`.
     """
-    return IndexCSV(
-        path,
-        row_cls,
-        dedup_keys=["run_id", "group", "sequence"],
-        adopt=_adopt_for(row_cls),
-    )
+    return family_index(path, family_of(row_cls))
 
 
 def list_tracker_runs(ds: Dataset, kind: str, row_cls: type[RowT]) -> pd.DataFrame:

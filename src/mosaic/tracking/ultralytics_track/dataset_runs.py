@@ -66,6 +66,7 @@ from mosaic.tracking.common.entry import (
 from mosaic.tracking.common.index import (
     TrackerRunRowBase,
     list_tracker_runs,
+    register_tracker_family,
     tracker_index,
     tracker_index_path,
 )
@@ -166,6 +167,9 @@ class UltralyticsIndexRow(TrackerRunRowBase):
     n_frames: int = 0
     n_keypoints: int = 0
     predictions_path: str = ""
+
+
+_ = register_tracker_family(UltralyticsIndexRow)
 
 
 def ultralytics_index(path: Path) -> IndexCSV[UltralyticsIndexRow]:

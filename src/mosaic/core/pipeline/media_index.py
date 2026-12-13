@@ -37,6 +37,7 @@ from mosaic.core.media.facts_columns import (
 )
 from mosaic.core.pipeline.composition import MediaMember
 from mosaic.core.pipeline.index_commit import IndexBuild, write_index_file
+from mosaic.core.pipeline.rows_file import csv_text, frame_cells
 
 # Numeric media-index columns; every other column is a text cell that must round
 # trip through CSV as an empty string rather than a float NaN.
@@ -266,9 +267,7 @@ def media_frame_from_text(base: pd.DataFrame) -> pd.DataFrame:
     """
     if base.columns.empty:
         return _widened(pd.DataFrame(columns=MEDIA_INDEX_COLUMNS))
-    return _widened(
-        pd.read_csv(io.StringIO(base.to_csv(index=False)), dtype=_TEXT_DTYPES)
-    )
+    return _widened(pd.read_csv(io.StringIO(csv_text(base)), dtype=_TEXT_DTYPES))
 
 
 def frame_from_rows(rows: list[dict[str, object]]) -> pd.DataFrame:
@@ -282,6 +281,65 @@ def media_index_frame(df: pd.DataFrame) -> pd.DataFrame:
     The projection drops any column outside the schema and fixes column order.
     """
     return df[MEDIA_INDEX_COLUMNS]
+
+
+def media_row_cells(rows: Sequence[Mapping[str, object]]) -> list[dict[str, str]]:
+    """Each media row as the strings its CSV line holds, one cell per schema column.
+
+    The rows are built as :func:`frame_from_rows` builds them and rendered as an
+    index file is, so a cell reads back as the text the index would hold.
+    """
+    return frame_cells(pd.DataFrame(list(rows), columns=MEDIA_INDEX_COLUMNS))
+
+
+def merge_media_rows(
+    base: pd.DataFrame, cells: Sequence[Mapping[str, str]]
+) -> pd.DataFrame:
+    """The media index after *cells* are merged into the rows *base* holds.
+
+    A row replaces the rows that name the same ``abs_path`` and joins the end of
+    the index: re-registering a derivative leaves one row for its file. The cells
+    are read as the loader reads the file, so a numeric cell widens a column as
+    the same row built in place would.
+
+    Args:
+        base: The rows as text, as :func:`write_index_file` hands a ``build``
+            callback.
+        cells: The rows to merge, one mapping of column to text each, as
+            :func:`media_row_cells` gives them.
+    """
+    existing = media_frame_from_text(base)
+    added = media_frame_from_text(pd.DataFrame(list(cells), dtype=object))
+    if not existing.empty:
+        replaced = set(added["abs_path"].astype(str))
+        existing = existing[~existing["abs_path"].astype(str).isin(replaced)]
+    combined = (
+        added if existing.empty else pd.concat([existing, added], ignore_index=True)
+    )
+    return media_index_frame(combined)
+
+
+def link_media_cell(
+    base: pd.DataFrame, source_video_uuid: str, column: str, cell: str
+) -> pd.DataFrame | None:
+    """The media index with *cell* set in *column* of the row of *source_video_uuid*.
+
+    Args:
+        base: The rows as text.
+        source_video_uuid: The ``video_uuid`` of the row to change. A row that
+            does not carry it is not changed.
+        column: The column to set.
+        cell: The new text.
+
+    Returns:
+        The rows, or ``None`` when no row carries *source_video_uuid*.
+    """
+    frame = media_frame_from_text(base)
+    matches = frame["video_uuid"].fillna("").astype(str) == source_video_uuid
+    if not bool(matches.any()):
+        return None
+    frame.loc[matches, column] = cell
+    return media_index_frame(frame)
 
 
 def write_media_index_rows(index_path: Path, df: pd.DataFrame) -> None:

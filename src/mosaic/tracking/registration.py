@@ -16,7 +16,9 @@ from typing import Final
 __all__ = ["REGISTERING_MODULES", "register_ops"]
 
 REGISTERING_MODULES: Final = (
+    "mosaic.tracking.common.index",
     "mosaic.tracking.frame_extraction.dataset_runs",
+    "mosaic.tracking.frame_extraction.frame_runs",
     "mosaic.tracking.frame_extraction.selection",
     "mosaic.tracking.frame_extraction.selection_index",
     "mosaic.tracking.frame_predictions.index",
@@ -37,6 +39,7 @@ REGISTERING_MODULES: Final = (
     "mosaic.tracking.ops.train",
     "mosaic.tracking.ops.train_litpose",
     "mosaic.tracking.ops.train_sleap",
+    "mosaic.tracking.ops.trained_models",
     "mosaic.tracking.ops.trex",
     "mosaic.tracking.ops.ultralytics",
     "mosaic.tracking.sleap.dataset_runs",

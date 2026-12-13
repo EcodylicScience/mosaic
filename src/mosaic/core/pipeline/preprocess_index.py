@@ -34,11 +34,13 @@ from mosaic.core.media.preprocess.geometry import Placement
 from mosaic.core.media.probe_row import row_from_facts
 from mosaic.core.pipeline.dataset_indexes import register_reconcilable_index
 from mosaic.core.pipeline.index_csv import (
+    family_index,
     IndexCSV,
     RunIndexRowBase,
     index_records,
     project_to_schema,
 )
+from mosaic.core.pipeline.row_families import register_row_family
 from mosaic.core.pipeline.preprocess_layout import (
     PREPROCESS_KIND,
     media_variant_index_path,
@@ -145,14 +147,16 @@ def _adopt(frame: pd.DataFrame) -> pd.DataFrame:
     return project_to_schema(frame, _COLUMNS)
 
 
+MEDIA_VARIANT_FAMILY = register_row_family(
+    MediaVariantRow,
+    dedup_keys=["run_id", "group", "sequence", "camera"],
+    adopt=_adopt,
+)
+
+
 def media_variant_index(path: Path) -> IndexCSV[MediaVariantRow]:
     """Return the variant index at *path*, one row per variant, entry and camera."""
-    return IndexCSV(
-        path,
-        MediaVariantRow,
-        dedup_keys=["run_id", "group", "sequence", "camera"],
-        adopt=_adopt,
-    )
+    return family_index(path, MEDIA_VARIANT_FAMILY)
 
 
 def build_media_variant_row(
