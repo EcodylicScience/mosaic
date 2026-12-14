@@ -203,7 +203,7 @@ def run_tracker(
                 )
                 if opened is None:
                     skipped.append(item.key)
-                    job.progress.on_entry_end(i + 1, len(items), item.key)
+                    job.entry_ended(i + 1, len(items), item.key, None)
                     job.heartbeat(i + 1)
                     continue
                 work_dir, _held = opened
@@ -250,7 +250,9 @@ def run_tracker(
 
                 if row is not None:
                     rows.append(row)
-                job.progress.on_entry_end(i + 1, len(items), item.key)
+                job.entry_ended(
+                    i + 1, len(items), item.key, None, rowed=row is not None
+                )
                 job.heartbeat(i + 1)
         except ProcessCancelled as exc:
             # A killed subprocess is a cancelled attempt, not a failed one.
@@ -258,7 +260,10 @@ def run_tracker(
         finally:
             if rows:
                 index.append(rows)
-                index.mark_finished(minted.run_id)
+                index.mark_finished(
+                    minted.run_id,
+                    entries=[(row.group, row.sequence) for row in rows],
+                )
             # Counted against this run's own entries rather than `failed_keys`
             # wholesale: the op path may hand in a JobContext that already carries
             # failures from an earlier stage of the same attempt.

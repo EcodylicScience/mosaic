@@ -87,22 +87,15 @@ from .markers import ATOMIC_TEMP_PREFIX, ATOMIC_TEMP_SUFFIX
 from .process_liveness import snapshot_liveness
 from .row_families import apply_records
 from .rows_file import (
-    Append,
-    DropEntries,
-    FeatureParams,
-    Finish,
     IndexMutation,
-    MediaLink,
-    MediaRows,
     Replace,
     RowsFileCorrupt,
-    UpdateCells,
-    VariantParams,
     changes_rows,
     count_field,
     csv_text,
     index_frame_from_bytes,
     list_field,
+    mutation_index,
     object_field,
     optional_entries_field,
     parse_rows_file,
@@ -608,26 +601,6 @@ def _remove(path: Path) -> None:
     path.unlink(missing_ok=True)
 
 
-def _mutation_index(mutation: IndexMutation) -> str | None:
-    """The index a rows-file record changes, relative to the dataset root."""
-    match mutation:
-        case VariantParams(tracks_root=root):
-            return f"{root}/index.csv"
-        case (
-            Append(index=index)
-            | Replace(index=index)
-            | DropEntries(index=index)
-            | UpdateCells(index=index)
-            | Finish(index=index)
-            | MediaRows(index=index)
-            | MediaLink(index=index)
-            | FeatureParams(index=index)
-        ):
-            return index
-        case _:
-            return None
-
-
 def _covers(ranges: Sequence[tuple[int, int]], number: int) -> bool:
     return any(first <= number <= last for first, last in ranges)
 
@@ -748,7 +721,7 @@ class _Observer:
                 mutation = by_number.get(number)
                 if mutation is None:
                     raise _NotYetVisible
-                if _mutation_index(mutation) == record.index:
+                if mutation_index(mutation) == record.index:
                     found.append(mutation)
         return found
 
@@ -1417,7 +1390,7 @@ class _Fence[V](_Observer):
             return "kept"
         if read.trailer is None or read.first_gap is not None or read.torn_tail:
             return "kept"
-        lines = [(_mutation_index(item.mutation), item.seq) for item in read.records]
+        lines = [(mutation_index(item.mutation), item.seq) for item in read.records]
         named = {relative for relative, _ in lines}
         if None in named:
             return "kept"

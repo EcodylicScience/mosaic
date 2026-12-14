@@ -370,6 +370,30 @@ def direct_rows_file_path(base_dir: Path, process: str) -> Path:
     return base_dir / ".mosaic" / "rows" / DIRECT_BATCH / f"{process}.jsonl"
 
 
+def mutation_index(mutation: IndexMutation) -> str | None:
+    """The index that *mutation* changes, relative to the dataset root.
+
+    ``None`` for a record that names no index. A tracks variant's parameters name
+    the variant's tracks root, whose index it belongs to.
+    """
+    match mutation:
+        case VariantParams(tracks_root=root):
+            return f"{root}/index.csv"
+        case (
+            Append(index=index)
+            | Replace(index=index)
+            | DropEntries(index=index)
+            | UpdateCells(index=index)
+            | Finish(index=index)
+            | MediaRows(index=index)
+            | MediaLink(index=index)
+            | FeatureParams(index=index)
+        ):
+            return index
+        case _:
+            return None
+
+
 def with_index(mutation: IndexMutation, index: str) -> IndexMutation:
     """*mutation* naming *index* as the index it changes.
 
@@ -378,20 +402,9 @@ def with_index(mutation: IndexMutation, index: str) -> IndexMutation:
     relative to the root. A record that names no index (a tracks variant's
     parameters) is returned as it is.
     """
-    match mutation:
-        case (
-            Append()
-            | DropEntries()
-            | UpdateCells()
-            | Finish()
-            | MediaRows()
-            | MediaLink()
-            | Replace()
-            | FeatureParams()
-        ):
-            return dataclasses.replace(mutation, index=index)
-        case _:
-            return mutation
+    if isinstance(mutation, VariantParams) or mutation_index(mutation) is None:
+        return mutation
+    return dataclasses.replace(mutation, index=index)
 
 
 def changes_rows(mutation: IndexMutation) -> bool:

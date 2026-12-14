@@ -1223,6 +1223,11 @@ def _run_extract_frames(
         # is removed when the run ends.
         indexed: set[Path] = {spec.seq_dir for spec in specs if spec.indexed}
         written = 0
+        # The cameras the index names, which the run's finish covers: those it held
+        # when the run started and each one this run appends.
+        covered: list[tuple[str, str, str]] = [
+            (spec.group, spec.sequence, spec.camera) for spec in specs if spec.indexed
+        ]
         # By entry key: an entry is attempted when a camera of it was not skipped,
         # and lost when an attempted camera failed.
         attempted: set[str] = set()
@@ -1272,6 +1277,7 @@ def _run_extract_frames(
                 ]
             )
             indexed.add(spec.seq_dir)
+            covered.append((spec.group, spec.sequence, spec.camera))
             written += 1
 
         max_workers = _resolve_max_workers(p.parallel_workers)
@@ -1296,7 +1302,13 @@ def _run_extract_frames(
                         outcome = future.result()
                         done += 1
                         spec = futures[future]
-                        ctx.progress.on_entry_end(done, len(specs), _spec_label(spec))
+                        ctx.entry_ended(
+                            done,
+                            len(specs),
+                            _spec_label(spec),
+                            None,
+                            rowed=isinstance(outcome, _Extracted),
+                        )
                         ctx.heartbeat(done)
                         _collect(spec, outcome)
             else:
@@ -1304,8 +1316,15 @@ def _run_extract_frames(
                     ctx.check_cancel()
                     key = _spec_label(spec)
                     ctx.progress.on_entry_start(i, len(specs), key)
-                    _collect(spec, _extract_one(spec))
-                    ctx.progress.on_entry_end(i + 1, len(specs), key)
+                    outcome = _extract_one(spec)
+                    _collect(spec, outcome)
+                    ctx.entry_ended(
+                        i + 1,
+                        len(specs),
+                        key,
+                        None,
+                        rowed=isinstance(outcome, _Extracted),
+                    )
                     ctx.heartbeat(i + 1)
         finally:
             # Every worker has ended by now, so a camera still writing is not
@@ -1314,7 +1333,7 @@ def _run_extract_frames(
             # off.
             _remove_unindexed_output(specs, indexed)
             if indexed:
-                idx.mark_finished(run_id)
+                idx.mark_finished(run_id, entries=covered)
             # Raised and caught so that the run-log record of each lost entry
             # includes a traceback, which only an exception being handled has.
             for key in sorted(failures):

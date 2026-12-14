@@ -12,7 +12,12 @@ from ..helpers import text_cell
 from ..scope import Scope
 from ..stored_paths import path_map_from_environment, remap_single_path
 from ._utils import now_iso
-from .index_commit import IndexBuild, write_index_file
+from .index_commit import (
+    IndexBuild,
+    attempt_mode_active,
+    overlaid_index,
+    write_index_file,
+)
 from .row_families import (
     Applied,
     RowFamily,
@@ -276,8 +281,11 @@ class IndexCSV(Generic[RowT]):
         index. The header therefore never replaces a row that another writer
         appended after the check. A zero-byte index is the file that
         ``index_lock`` creates when it locks an absent one.
+
+        In attempt mode it writes nothing: the first append that a commit applies
+        creates the index.
         """
-        if self._has_header():
+        if attempt_mode_active() or self._has_header():
             return
 
         def build(base: pd.DataFrame) -> IndexBuild[None]:
@@ -295,6 +303,10 @@ class IndexCSV(Generic[RowT]):
         validate_paths: bool = False,
     ) -> pd.DataFrame:
         """Read the CSV with optional filtering and validation.
+
+        A process in attempt mode reads the rows with its own uncommitted changes
+        applied (:func:`~mosaic.core.pipeline.index_commit.overlaid_index`), and an
+        index that only those changes have created reads as present.
 
         Args:
             run_id: If set, only rows matching this run_id are returned.
@@ -318,9 +330,13 @@ class IndexCSV(Generic[RowT]):
                 that relative/relocated paths on a moved or synced dataset resolve
                 correctly instead of false-failing here.
         """
-        if not self.path.exists():
-            raise FileNotFoundError(f"Index not found: {self.path}")
-        df = self._read_frame()
+        overlaid = overlaid_index(self.path)
+        if overlaid is None:
+            if not self.path.exists():
+                raise FileNotFoundError(f"Index not found: {self.path}")
+            df = self._read_frame()
+        else:
+            df = self.family.typed(overlaid)
         if run_id is not None:
             self._assert_run_index()
             df = df[df["run_id"] == run_id].reset_index(drop=True)
@@ -610,7 +626,7 @@ class IndexCSV(Generic[RowT]):
         *record* is the change a tracked index records for the write, where one
         describes it.
         """
-        if not self.path.exists():
+        if not self.path.exists() and not attempt_mode_active():
             return self.family.empty_frame()
 
         def build(base: pd.DataFrame) -> IndexBuild[pd.DataFrame]:
@@ -650,16 +666,39 @@ class IndexCSV(Generic[RowT]):
             raise ValueError(f"No runs found in {self.path}")
         return str(df.iloc[0]["run_id"])
 
-    def mark_finished(self, run_id: str) -> None:
-        """Set finished_at to now on all rows matching run_id where it is empty."""
+    def mark_finished(
+        self, run_id: str, entries: Iterable[tuple[str, ...]] | None = None
+    ) -> None:
+        """Set finished_at to now on all rows matching run_id where it is empty.
+
+        Args:
+            run_id: The run to finish.
+            entries: The entries this process finishes, which an attempt that
+                records its rows in a rows file names in its ``finish`` record: the
+                commit stamps a run's rows only once the index holds a row for each
+                of them, sorted and without a repeat. ``None`` finishes the whole
+                run, and an empty collection finishes nothing and records nothing.
+                Outside such an attempt the argument is ignored and every unfinished
+                row of the run is stamped.
+        """
         self._assert_run_index()
+        recording = attempt_mode_active()
+        named = (
+            None
+            if entries is None
+            else tuple(sorted({tuple(entry) for entry in entries}))
+        )
+        if recording and named is not None and not named:
+            return
         # Checked before the lock, which would otherwise create an empty index
-        # for a run that recorded no rows.
-        if not self.path.exists():
+        # for a run that recorded no rows. Attempt mode takes no lock and records
+        # the change for a commit to apply over the rows the attempt appended.
+        if not self.path.exists() and not recording:
             return
         finished_at = now_iso()
+        recorded = named if recording else None
 
-        finish = Finish(str(self.path), self.family.name, run_id, None, finished_at)
+        finish = Finish(str(self.path), self.family.name, run_id, recorded, finished_at)
 
         def build(base: pd.DataFrame) -> IndexBuild[None]:
             applied = apply_finish(self.family, base, run_id, None, finished_at)
@@ -811,7 +850,7 @@ class IndexCSV(Generic[RowT]):
             ValueError: *apply* names a column the index lacks.
         """
         self._assert_run_index()
-        if not self.path.exists():
+        if not self.path.exists() and not attempt_mode_active():
             return 0
 
         def build(base: pd.DataFrame) -> IndexBuild[int]:

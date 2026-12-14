@@ -1479,3 +1479,131 @@ def test_the_levels_ascend_though_a_higher_one_is_reached_first() -> None:
 
 def test_a_sweep_of_no_flights_is_empty() -> None:
     assert sweep_levels([], _no_cpu) == ()
+
+
+# --- The events and fields of attempt mode -----------------------------------------
+
+_STAMP = "2026-01-01T00:00:{second:02d}+00:00"
+
+
+def _attempt_records(*, in_a_batch: bool) -> list[dict[str, object]]:
+    """The records of one attempt, with or without what attempt mode adds."""
+    started: dict[str, object] = {
+        "t": _STAMP.format(second=0),
+        "ev": "started",
+        "kind": "feature",
+        "target": "speed",
+        "host": "h",
+        "pid": 7,
+    }
+    entry: dict[str, object] = {
+        "t": _STAMP.format(second=2),
+        "ev": "entry_end",
+        "index": 1,
+        "total": 3,
+        "key": "g__a",
+    }
+    terminal: dict[str, object] = {"t": _STAMP.format(second=6), "ev": "finished"}
+    middle: list[dict[str, object]] = []
+    if in_a_batch:
+        started |= {"rows_batch": "array-77", "rows_file": "E1.p.jsonl"}
+        entry |= {"rowed": True}
+        terminal |= {"rows_final": {"E1.p.jsonl": 9}}
+        middle = [
+            {
+                "t": _STAMP.format(second=3),
+                "ev": "rows",
+                "file": "E1.p.jsonl",
+                "count": 9,
+            },
+            {
+                "t": _STAMP.format(second=4),
+                "ev": "committed",
+                "file": "E1.p.jsonl",
+                "count": 9,
+            },
+        ]
+    return [
+        started,
+        {"t": _STAMP.format(second=1), "ev": "total", "total": 3},
+        entry,
+        *middle,
+        {"t": _STAMP.format(second=5), "ev": "entry_error", "key": "g__b"},
+        terminal,
+    ]
+
+
+def test_the_fold_gives_the_status_counts_and_outcome_it_gives_without_the_new_events() -> (
+    None
+):
+    plain = runlog.fold_run_records("E1", _attempt_records(in_a_batch=False))
+    batched = runlog.fold_run_records("E1", _attempt_records(in_a_batch=True))
+
+    assert plain is not None and batched is not None
+    assert plain["rows_batch"] == "" and batched["rows_batch"] == "array-77"
+    assert {**batched, "rows_batch": "", "heartbeat_at": ""} == {
+        **plain,
+        "heartbeat_at": "",
+    }
+    assert plain["status"] == "finished"
+    assert (plain["progress_done"], plain["progress_total"]) == (1, 3)
+    assert plain["entries_failed"] == 1
+    assert attempt_outcome(batched["status"], batched["entries_failed"]) == "partial"
+
+
+def test_the_snapshot_takes_the_batch_of_its_last_started(tmp_path: Path) -> None:
+    path = _write_lines(
+        tmp_path,
+        "E1",
+        {"t": _STAMP.format(second=0), "ev": "started", "rows_batch": "a"},
+        {"t": _STAMP.format(second=5), "ev": "started", "rows_batch": "b"},
+    )
+    resumed_outside = _write_lines(
+        tmp_path,
+        "E2",
+        {"t": _STAMP.format(second=0), "ev": "started", "rows_batch": "a"},
+        {"t": _STAMP.format(second=5), "ev": "started", "host": "h"},
+    )
+
+    snap = runlog.reduce_run_log(path)
+    cleared = runlog.reduce_run_log(resumed_outside)
+
+    assert snap is not None and cleared is not None
+    assert (snap["rows_batch"], cleared["rows_batch"]) == ("b", "")
+
+
+def test_the_writer_adds_the_batch_the_acknowledgement_and_the_final_counts(
+    tmp_path: Path,
+) -> None:
+    with _log(tmp_path, "E1") as log:
+        log.started(
+            kind="feature", target="speed", rows_batch="a", rows_file="E1.p.jsonl"
+        )
+        log.on_entry_end(1, 2, "g__a", rowed=True)
+        log.on_entry_end(2, 2, "g__b")
+        log.rows("E1.p.jsonl", 4)
+        log.finished(rows_final={"E1.p.jsonl": 4})
+
+    lines = [
+        json.loads(line)
+        for line in run_log_path(tmp_path, "E1").read_text().splitlines()
+    ]
+    assert lines[0]["rows_batch"] == "a" and lines[0]["rows_file"] == "E1.p.jsonl"
+    assert [line.get("rowed") for line in lines if line["ev"] == "entry_end"] == [
+        True,
+        None,
+    ]
+    (acknowledged,) = [line for line in lines if line["ev"] == "rows"]
+    assert (acknowledged["file"], acknowledged["count"]) == ("E1.p.jsonl", 4)
+    assert lines[-1]["rows_final"] == {"E1.p.jsonl": 4}
+
+
+def test_the_writer_names_nothing_it_was_not_given(tmp_path: Path) -> None:
+    with _log(tmp_path, "E1") as log:
+        log.started(kind="feature", target="speed")
+        log.on_entry_end(1, 1, "g__a")
+        log.finished()
+
+    text = run_log_path(tmp_path, "E1").read_text()
+    for name in ("rows_batch", "rows_file", "rowed", "rows_final"):
+        assert name not in text

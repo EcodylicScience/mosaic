@@ -20,6 +20,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from mosaic.core.pipeline.index_commit import stamp_with_overlay
 from mosaic.core.pipeline.index_stamp import IndexStamp
 from mosaic.core.pipeline.parquet_reader import ParquetFooterMemo
 from mosaic.core.pipeline.process_liveness import snapshot_liveness
@@ -54,6 +55,10 @@ class IndexReader:
         as a float NaN. Making the caller name its reader is what stops this
         becoming the place that reintroduces that.
 
+        The stamp of *path* counts the uncommitted changes that this process holds for
+        it, which its reader merges over the file in attempt mode, so a view built
+        before such a change reads as moved after it.
+
         Args:
             path: The index CSV, stamped whether or not the read succeeds.
             reader: Produces the frame. Expected to answer an absent file with an
@@ -68,7 +73,7 @@ class IndexReader:
         cached = self._frames.get(key)
         if cached is not None:
             return cached
-        self._stamps[key] = IndexStamp.of(path)
+        self._stamps[key] = stamp_with_overlay(path)
         try:
             frame = reader()
         except (OSError, ValueError, KeyError):
@@ -111,7 +116,7 @@ class IndexReader:
         """
         key = self._key(path)
         if key not in self._stamps:
-            self._stamps[key] = IndexStamp.of(path)
+            self._stamps[key] = stamp_with_overlay(path)
 
     @staticmethod
     def _key(path: Path) -> Path:

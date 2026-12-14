@@ -29,8 +29,12 @@ index reads its file, so an integer cell over a float column widens to a float a
 the same row would have, and the text written is the text the row would have
 written in place.
 
-This module imports :mod:`mosaic.core.pipeline.rows_file` and no other module of
-the toolkit.
+A media index has no row class. Its two records, a merge of rows and the link of
+one cell, apply through the functions of :mod:`mosaic.core.pipeline.media_frame`
+that the media index's writers call.
+
+This module imports :mod:`mosaic.core.pipeline.rows_file` and
+:mod:`mosaic.core.pipeline.media_frame`, and no other module of the toolkit.
 """
 
 from __future__ import annotations
@@ -46,6 +50,7 @@ from typing import Final, Generic, TypeVar
 
 import pandas as pd
 
+from .media_frame import link_media_cell, merge_media_rows
 from .rows_file import (
     Append,
     DropEntries,
@@ -539,17 +544,17 @@ def apply_records(base: pd.DataFrame, records: Sequence[IndexMutation]) -> pd.Da
     been written to the index in turn, through the row family the record names. The
     records of one index are given, and the ones that change a sidecar and not the
     rows leave the rows as they are. A
-    :class:`~mosaic.core.pipeline.rows_file.MediaRows` record belongs to the media
-    writer's merge, :func:`mosaic.core.pipeline.media_index.merge_media_rows`, and a
-    :class:`~mosaic.core.pipeline.rows_file.MediaLink` record to its link of one
-    cell, :func:`mosaic.core.pipeline.media_index.link_media_cell`.
+    :class:`~mosaic.core.pipeline.rows_file.MediaRows` record merges its rows as the
+    media writer does (:func:`~mosaic.core.pipeline.media_frame.merge_media_rows`),
+    and a :class:`~mosaic.core.pipeline.rows_file.MediaLink` record sets its one
+    cell (:func:`~mosaic.core.pipeline.media_frame.link_media_cell`) and leaves the
+    rows as they are when no row carries its ``video_uuid``.
 
     A :class:`~mosaic.core.pipeline.rows_file.Replace` record gives the rows it holds
     whatever came before it, and names no family.
 
     Raises:
-        TypeError: A record is of a kind this function does not apply, which
-            includes a media record.
+        TypeError: A record is of a kind this function does not apply.
         RowsFileCorrupt: A record names a family that is not registered.
     """
     frame = base
@@ -570,9 +575,11 @@ def apply_records(base: pd.DataFrame, records: Sequence[IndexMutation]) -> pd.Da
                 frame = frame if finished.frame is None else finished.frame
             case FeatureParams() | VariantParams():
                 pass
-            case MediaRows() | MediaLink():
-                msg = "a media record is applied by the media index's writer"
-                raise TypeError(msg)
+            case MediaRows(cells=cells):
+                frame = merge_media_rows(frame, cells)
+            case MediaLink(video_uuid=video_uuid, column=column, cell=cell):
+                linked = link_media_cell(frame, video_uuid, column, cell)
+                frame = frame if linked is None else linked
             case _:
                 msg = f"{type(record).__name__} is not a record this function applies"
                 raise TypeError(msg)

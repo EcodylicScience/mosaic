@@ -58,7 +58,11 @@ from mosaic.core.pipeline.dataset_indexes import register_reconcilable_index
 from mosaic.core.pipeline.file_digest import MODEL_DIGEST_HEX
 from mosaic.core.narrowing import is_object_list, is_str_mapping
 from mosaic.core.pipeline._utils import hash_params
-from mosaic.core.pipeline.index_commit import IndexBuild, write_index_file
+from mosaic.core.pipeline.index_commit import (
+    IndexBuild,
+    overlaid_index,
+    write_index_file,
+)
 from mosaic.core.pipeline.index_csv import (
     family_index,
     IndexCSV,
@@ -1048,6 +1052,9 @@ def read_tracks_index(ds: Dataset) -> pd.DataFrame:
     want to tell a human to run a conversion check for zero rows; that check is the
     same for both spellings.
 
+    A process in attempt mode reads the rows with its own uncommitted changes applied
+    (:func:`~mosaic.core.pipeline.index_commit.overlaid_index`).
+
     Never writes. Adoption on disk happens only when something appends, so
     reading a legacy dataset from a read-only mount works and merely listing its
     sequences does not rewrite it.
@@ -1057,6 +1064,9 @@ def read_tracks_index(ds: Dataset) -> pd.DataFrame:
     ``get_root``: that is a misconfigured dataset, not an absent file.
     """
     path = tracks_index_path(ds)
+    overlaid = overlaid_index(path)
+    if overlaid is not None:
+        return _tracks_frame_of_text(overlaid)
     if not path.exists() or path.stat().st_size == 0:
         return empty_tracks_frame()
     raw = pd.read_csv(path, keep_default_na=False, dtype=str)

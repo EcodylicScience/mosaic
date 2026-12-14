@@ -28,6 +28,20 @@ the ``mutations`` of the caller's :class:`IndexBuild`, and the whole result as o
 change to the rows. :func:`accept_current` takes up an index that a writer outside
 the fence changed.
 
+In **attempt mode** (``MOSAIC_ROWS_BATCH`` names a batch) the function applies
+nothing. The attempt's :class:`AttemptRecorder`, which the process that opened
+the attempt registers, writes the caller's mutations to the attempt's rows file,
+and a later commit applies them. The write takes no lock, because taking one
+creates an absent index. A write that names no mutation, and a call from any
+other process, raise :class:`DirectIndexWriteRefused`.
+
+The indexes of an attempt-mode process do not change until a commit, so its own reads
+would miss what it wrote. The recorder therefore keeps each record it writes in
+memory, and the reads of the indexes that the process writes merge those records over
+the committed file (:func:`overlaid_index`). The records are the process's own: they
+outlive the attempt that wrote them, so the next step of one process reads the rows of
+the one before, and no rows file is read.
+
 ``tests/meta/test_index_writes_go_through_commit.py`` fails on a call that
 replaces an index file anywhere else.
 """
@@ -39,14 +53,16 @@ import dataclasses
 import os
 import socket
 import threading
+import warnings
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Final
 
 import pandas as pd
 
-from mosaic.runlog import new_execution_id
+from mosaic.runlog import JsonlRunLog, new_execution_id
 from mosaic.version import installed_version
 
 from ._utils import atomic_write
@@ -62,7 +78,8 @@ from .generations import (
     tracked_dataset_dir,
     verified_index_read,
 )
-from .index_lock import index_lock, index_lock_held_by_this_thread
+from .index_lock import index_lock, index_lock_held_by_this_thread, mount_of
+from .index_stamp import FileStamp, IndexStamp, file_stamp
 from .markers import current_boot_id
 from .row_families import ENTRY_COLUMNS, apply_records, row_family
 from .rows_file import (
@@ -77,9 +94,96 @@ from .rows_file import (
     direct_rows_file_path,
     frame_cells,
     index_frame_from_bytes,
+    mutation_index,
+    rows_file_path,
     with_index,
 )
 from .visibility import OS_VIEW
+
+ROWS_BATCH_VARIABLE: Final = "MOSAIC_ROWS_BATCH"
+"""The environment variable that puts a process in attempt mode, naming its batch."""
+
+
+class DirectIndexWriteRefused(RuntimeError):
+    """An index write that attempt mode does not apply.
+
+    In attempt mode a process records its index changes in a rows file and writes
+    no index. A write refuses when it names no change to record, such as one that
+    replaces the whole file, and when it is made in a process other than the one
+    that records the attempt.
+    """
+
+
+class UnprobedMountWarning(UserWarning):
+    """A dataset lies on a mount that attempt mode has not been probed on.
+
+    Attempt mode relies on what the mount shows other hosts of a new file, a
+    replaced file and an appended one. NFS and GPFS are probed, and a local disk
+    is one host. Any other mount may show a stale file for longer than the
+    visibility limit allows, so a run there may stall or lose rows.
+    """
+
+
+SILENT_FILESYSTEMS: Final = frozenset(
+    {
+        "nfs",
+        "nfs4",
+        "gpfs",
+        "ext2",
+        "ext3",
+        "ext4",
+        "xfs",
+        "btrfs",
+        "zfs",
+        "f2fs",
+        "jfs",
+        "reiserfs",
+        "tmpfs",
+        "ramfs",
+        "overlay",
+        "vfat",
+        "exfat",
+        "ntfs",
+        "ntfs3",
+    }
+)
+"""The filesystem types that attempt mode runs on without a warning.
+
+NFS and GPFS are the probed network filesystems. The others are local disks, which
+one host reads and writes.
+"""
+
+
+def rows_batch_from_environment() -> str | None:
+    """The batch that ``MOSAIC_ROWS_BATCH`` names, ``None`` when it is unset or empty."""
+    return os.environ.get(ROWS_BATCH_VARIABLE) or None
+
+
+def warn_if_unprobed_mount(directory: Path) -> None:
+    """Warn with :class:`UnprobedMountWarning` when *directory* is on an unprobed mount.
+
+    The mount is read as :class:`~mosaic.core.pipeline.index_lock.CachingMountWarning`
+    reads it. A filesystem type outside :data:`SILENT_FILESYSTEMS` warns, and so
+    does one that this module has not heard of. Nothing warns where the mount is
+    not known, as off Linux.
+
+    Args:
+        directory: A directory of the dataset.
+    """
+    mount = mount_of(directory)
+    if mount is None:
+        return
+    mount_point, filesystem = mount
+    if filesystem in SILENT_FILESYSTEMS:
+        return
+    warnings.warn(
+        f"{directory} is on the {filesystem} mount {mount_point}, which attempt mode "
+        "has not been probed on. A host may see an index or a rows file for longer "
+        "than the visibility limit, and a commit may then wait or fail. Probed "
+        "mounts are NFS, GPFS and a local disk.",
+        UnprobedMountWarning,
+        stacklevel=2,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,6 +214,145 @@ class IndexBuild[V]:
     frame: pd.DataFrame | None
     value: V
     mutations: Sequence[IndexMutation] | Callable[[], Sequence[IndexMutation]] = ()
+
+
+class AttemptRecorder:
+    """The recorder of one attempt: its rows file, and who may write to it.
+
+    The process that opens an attempt's ``job_context`` creates the recorder, which
+    creates the rows file at
+    ``.mosaic/rows/<batch>/<execution_id>.<process>.jsonl`` and ``fsync``s its
+    header, and registers it (:func:`register_recorder`). :meth:`record` appends
+    records and, after each ``fsync``, writes a ``rows`` event to the run-log.
+    :meth:`finish` writes the trailer. The file belongs to the process of the
+    recorder: a process forked or started from it, even one in the same attempt,
+    is refused by :func:`write_index_file`.
+
+    Each recorder names its own process, so a resumed attempt writes a new file.
+    """
+
+    def __init__(
+        self, base_dir: Path, batch: str, execution_id: str, run_log: JsonlRunLog
+    ) -> None:
+        """Create the rows file of the attempt and write its header.
+
+        Args:
+            base_dir: The dataset root.
+            batch: The batch the attempt belongs to.
+            execution_id: The attempt.
+            run_log: The attempt's run-log, which receives a ``rows`` event after
+                each ``fsync``.
+
+        Raises:
+            ValueError: *batch* is not a batch name, or is ``direct``.
+        """
+        process = new_execution_id()
+        try:
+            path = rows_file_path(base_dir, batch, execution_id, process)
+        except ValueError as error:
+            msg = f"{ROWS_BATCH_VARIABLE} does not name a batch: {error}"
+            raise ValueError(msg) from error
+        self.base_dir: Path = base_dir
+        self.batch: str = batch
+        self.file_name: str = path.name
+        self.pid: int = os.getpid()
+        self._lock = threading.Lock()
+        self._final: dict[str, int] | None = None
+        self._ended = False
+        self._writer = RowsWriter(
+            path,
+            batch=batch,
+            execution_id=execution_id,
+            process=process,
+            host=socket.gethostname(),
+            boot_id=current_boot_id(),
+            pid=self.pid,
+            mosaic_version=installed_version(),
+            acknowledge=lambda count: run_log.rows(self.file_name, count),
+        )
+
+    def record(self, mutations: Sequence[IndexMutation]) -> None:
+        """Append *mutations* to the rows file, ``fsync`` it and acknowledge them.
+
+        Raises:
+            ValueError: The recorder has ended or an earlier write failed.
+            OSError: The write failed. The recorder is then closed.
+
+        The records are held for this process's reads once they are durable.
+        """
+        with self._lock:
+            _ = self._writer.append(mutations)
+            hold_pending(self.base_dir, mutations)
+
+    def finish(self) -> dict[str, int] | None:
+        """Write the trailer and return the records of the file by its name.
+
+        A second call returns the first call's answer.
+
+        Returns:
+            ``{file name: records}``, which the attempt's terminal event carries as
+            ``rows_final``. ``None`` when the file cannot end, as after a failed
+            write, and the terminal event then carries no ``rows_final``.
+        """
+        with self._lock:
+            if self._ended:
+                return self._final
+            self._ended = True
+            try:
+                self._writer.end()
+            except (OSError, ValueError):
+                return None
+            self._final = {self.file_name: self._writer.count}
+            return self._final
+
+    def release(self) -> None:
+        """Close the rows file without a trailer, if :meth:`finish` has not closed it."""
+        with self._lock:
+            self._ended = True
+            self._writer.close()
+
+
+_recorders: list[AttemptRecorder] = []
+_recorders_lock = threading.Lock()
+
+
+def register_recorder(recorder: AttemptRecorder) -> None:
+    """Make *recorder* the one that index writes of this process record to.
+
+    A job started inside another registers its own on top, and the writes inside it
+    go there.
+    """
+    with _recorders_lock:
+        _recorders.append(recorder)
+
+
+def unregister_recorder(recorder: AttemptRecorder) -> None:
+    """Take *recorder* out, as the attempt ends. An unknown recorder is ignored."""
+    with _recorders_lock:
+        if recorder in _recorders:
+            _recorders.remove(recorder)
+
+
+def attempt_mode_active() -> bool:
+    """Whether this process writes its index changes to a rows file.
+
+    True when ``MOSAIC_ROWS_BATCH`` names a batch or a recorder is registered. A
+    process that inherits the variable but registered no recorder is in attempt
+    mode, and :func:`write_index_file` refuses its writes.
+    """
+    return bool(_recorders) or rows_batch_from_environment() is not None
+
+
+def _own_recorder() -> AttemptRecorder | None:
+    """The innermost recorder of this process, ``None`` if it has none.
+
+    A recorder belongs to the pid that created it, so a forked child has none.
+    """
+    with _recorders_lock:
+        recorder = _recorders[-1] if _recorders else None
+    if recorder is None or recorder.pid != os.getpid():
+        return None
+    return recorder
 
 
 def read_index_frame(path: Path) -> pd.DataFrame:
@@ -143,6 +386,142 @@ def read_committed_index(path: Path) -> pd.DataFrame:
     if base_dir is None:
         return read_index_frame(path)
     return verified_index_read(OS_VIEW, base_dir, path)
+
+
+_pending: dict[Path, list[IndexMutation]] = {}
+"""The records this process has written, by the index they change, in order."""
+
+
+@dataclass(frozen=True, slots=True)
+class _Merged:
+    """An index's rows with the first ``applied`` pending records applied.
+
+    A merge over a plain read is kept with the ``stamp`` of the file it was made
+    over, and is reused while the file is as it was. A merge over a verified read
+    is kept with that ``committed`` frame, and is reused only for a verified read of
+    the same rows. A record written since is applied to the kept rows alone, so a
+    process that records many changes applies each of them once.
+    """
+
+    stamp: FileStamp
+    committed: pd.DataFrame | None
+    applied: int
+    frame: pd.DataFrame
+
+
+_merged: dict[tuple[Path, bool], _Merged] = {}
+
+
+def _resolved(path: Path) -> Path:
+    """*path* resolved, so two spellings of one index share their records."""
+    try:
+        return path.resolve()
+    except OSError:
+        return path
+
+
+def hold_pending(base_dir: Path, mutations: Sequence[IndexMutation]) -> None:
+    """Keep *mutations* as the process's own changes to the indexes they name.
+
+    The recorder calls it once its rows file holds them. An index is named from
+    *base_dir*. A record that changes no rows is not kept.
+    """
+    for mutation in mutations:
+        index = mutation_index(mutation) if changes_rows(mutation) else None
+        if index is not None:
+            _pending.setdefault(_resolved(base_dir / index), []).append(mutation)
+
+
+def pending_records(path: Path) -> list[IndexMutation]:
+    """The records this process holds for the index at *path*, in the order written.
+
+    Empty outside attempt mode: a process in shared mode reads the committed file
+    alone, whatever an earlier attempt of the process recorded.
+    """
+    if not _pending or not attempt_mode_active():
+        return []
+    return list(_pending.get(_resolved(path), ()))
+
+
+def forget_pending(path: Path | None = None) -> None:
+    """Drop the records this process holds, for the index at *path* or for every index.
+
+    The records of an index that a commit has applied must go, or a read applies them
+    a second time. A test that ends with records held calls it too.
+    """
+    if path is None:
+        _pending.clear()
+        _merged.clear()
+        return
+    key = _resolved(path)
+    _ = _pending.pop(key, None)
+    for held in [held for held in _merged if held[0] == key]:
+        del _merged[held]
+
+
+def pending_count(path: Path) -> int:
+    """How many records :func:`pending_records` gives for *path*."""
+    return len(pending_records(path))
+
+
+def stamp_with_overlay(path: Path) -> IndexStamp:
+    """The stamp of the index at *path*, which also moves when a pending record is added."""
+    return IndexStamp.of(path, pending=pending_count(path))
+
+
+def _as_text(frame: pd.DataFrame) -> pd.DataFrame:
+    """*frame* as the text cells an index file of its rows would read as."""
+    return index_frame_from_bytes(csv_text(frame).encode("utf-8"))
+
+
+def overlaid_index(path: Path, *, verified: bool = False) -> pd.DataFrame | None:
+    """The index at *path* with this process's pending records applied, as text cells.
+
+    The committed file is read as :func:`read_index_frame` reads it, or as
+    :func:`read_committed_index` reads it when *verified*, and the records are applied
+    in the order they were written through :func:`apply_records`, which is the order
+    and the function of a commit. The result is the rows a commit of only this
+    process's records would leave, and is a new frame.
+
+    Args:
+        path: The index file.
+        verified: Read the committed rows as a generation record vouches for them.
+            The read, and its wait, happens on every call. Rows merged earlier are
+            reused only when the read returns the rows they were merged over, so a
+            file that another batch replaced is never decided over from a stale
+            merge, whatever its stat reports.
+
+    Returns:
+        ``None`` when the process holds no record for the index, and in shared
+        mode, so the caller reads the file as it always did. A file that is absent
+        is read as no rows.
+    """
+    records = pending_records(path)
+    if not records:
+        return None
+    key = (_resolved(path), verified)
+    stamp = None if verified else file_stamp(path)
+    committed = read_committed_index(path) if verified else None
+    held = _merged.get(key)
+    reusable = (
+        held is not None
+        and held.applied <= len(records)
+        and (
+            held.stamp == stamp
+            if committed is None
+            else held.committed is not None and held.committed.equals(committed)
+        )
+    )
+    if held is not None and reusable:
+        if held.applied == len(records):
+            return held.frame.copy()
+        base, start = held.frame, held.applied
+    else:
+        base = read_index_frame(path) if committed is None else committed
+        start = 0
+    merged = _as_text(apply_records(base, records[start:]))
+    _merged[key] = _Merged(stamp, committed, len(records), merged)
+    return merged.copy()
 
 
 def write_index_file[V](
@@ -200,6 +579,8 @@ def write_index_file[V](
             "lock itself, keeps the write from nesting within a hold"
         )
         raise RuntimeError(msg)
+    if attempt_mode_active():
+        return _record_attempt_write(path, build, mutation)
     absent = not path.exists()
     with _dataset_hold(dataset_dir, path):
         with index_lock(path):
@@ -229,6 +610,75 @@ def write_index_file[V](
             direct_writer(),
             record_rows=lambda mutations: record_direct(tracked_in, mutations),
         )
+
+
+def _record_attempt_write[V](
+    path: Path,
+    build: Callable[[pd.DataFrame], IndexBuild[V]],
+    mutation: IndexMutation | None,
+) -> V:
+    """Record the changes of a write in the attempt's rows file instead of applying them.
+
+    *build* runs over the committed index, read without a lock, with this process's
+    own pending records applied over it. Its changes are written to the rows file of
+    the attempt, named from the dataset root. The index is not written, and no lock
+    is taken, because taking one creates an absent index. The changes are those of
+    the :class:`IndexBuild` or else *mutation*. They are recorded when they name a
+    change, whether or not the frame they produce differs from the committed one:
+    they apply at the commit, over rows that this attempt's earlier records may add.
+    A build that returns no frame and names none leaves nothing to record.
+
+    Raises:
+        DirectIndexWriteRefused: This process is not the one that records the
+            attempt, the index lies outside the dataset, or *build* returns a
+            frame without a change that a rows file can hold. A whole-file
+            :class:`~mosaic.core.pipeline.rows_file.Replace` is not one.
+    """
+    recorder = _own_recorder()
+    if recorder is None:
+        msg = (
+            f"{path} is an index and this process does not record the rows of an "
+            f"attempt, though {ROWS_BATCH_VARIABLE} puts it in attempt mode. Only "
+            "the process that opened the attempt writes index changes, and its "
+            "pool workers return their rows to it"
+        )
+        raise DirectIndexWriteRefused(msg)
+    overlaid = overlaid_index(path, verified=True)
+    built = build(read_committed_index(path) if overlaid is None else overlaid)
+    made = built.mutations() if callable(built.mutations) else built.mutations
+    named = made or (() if mutation is None else (mutation,))
+    if not named and built.frame is None:
+        return built.value
+    if not named or any(isinstance(record, Replace) for record in named):
+        msg = (
+            f"the write of {path} replaces the whole index and names no change to "
+            "record. In attempt mode an index is changed by appending, dropping, "
+            "updating or finishing rows, and the rest is written outside an attempt"
+        )
+        raise DirectIndexWriteRefused(msg)
+    relative = _relative_to(recorder.base_dir, path)
+    recorder.record([with_index(record, relative) for record in named])
+    return built.value
+
+
+def _relative_to(base_dir: Path, path: Path) -> str:
+    """*path* named from *base_dir* as a POSIX path.
+
+    Raises:
+        DirectIndexWriteRefused: *path* is not under *base_dir*, resolved or not.
+    """
+    try:
+        return path.relative_to(base_dir).as_posix()
+    except ValueError:
+        pass
+    try:
+        return path.resolve().relative_to(base_dir.resolve()).as_posix()
+    except ValueError:
+        msg = (
+            f"the index {path} lies outside the dataset {base_dir}, whose attempt "
+            "records the rows it writes"
+        )
+        raise DirectIndexWriteRefused(msg) from None
 
 
 def _as_generation[V](

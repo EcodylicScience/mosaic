@@ -26,8 +26,14 @@ from mosaic.core.helpers import entry_camera_path
 from mosaic.core.pipeline.cancel import cancel_attempt
 from mosaic.core.pipeline.index_csv import index_records
 from mosaic.core.pipeline.job import CancelToken, Cancelled
+from mosaic.core.pipeline.rows_file import Append, Finish
 from mosaic.core.pipeline.run import AllEntriesFailed
-from mosaic.core.pipeline.run_log import read_run_progress, read_runs, run_log_dir
+from mosaic.core.pipeline.run_log import (
+    read_run_progress,
+    read_runs,
+    run_log_dir,
+    run_log_path,
+)
 from mosaic.core.dataset import Dataset
 from mosaic.core.entry import make_entry_key
 from mosaic.core.manifest import DatasetLink
@@ -56,8 +62,10 @@ from mosaic.tracking.frame_extraction.sampling import Exclusion
 from tests.helpers import (
     CHILD_TIMEOUT_SECONDS,
     MediaClip,
+    enter_attempt_mode,
     extract_entry_camera,
     make_dataset,
+    recorded_mutations,
     run_child_to_files,
     stub_media_dataset,
     write_h264_mp4,
@@ -1276,3 +1284,36 @@ def test_a_linked_rows_images_are_named_from_the_copy(tmp_path: Path) -> None:
     assert [file.image for file in files["s2"]] == [
         (_entry_directory(source, _LINKED_RUN, "s2") / "frame_000001.png").as_posix()
     ]
+
+
+def test_an_attempt_records_the_cameras_it_extracted_and_a_finish_naming_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dataset = _rig_dataset(tmp_path)
+    _fail_extracting(monkeypatch, "rig_right")
+    _ = enter_attempt_mode(monkeypatch, "array-31")
+
+    run_id = extract_frames(
+        dataset,
+        ExtractFramesParams(n_frames=2, method="uniform", parallel_workers=1),
+        execution_id="ATTEMPT",
+    )
+
+    records = recorded_mutations(dataset.base_dir, "array-31")
+    appended = [
+        (row["sequence"], row["camera"])
+        for record in records
+        if isinstance(record, Append)
+        for row in record.cells
+    ]
+    finishes = [record for record in records if isinstance(record, Finish)]
+    assert appended == [("rig", "left"), ("solo", "")]
+    assert [(finish.run_id, finish.entries) for finish in finishes] == [
+        (run_id, (("", "rig", "left"), ("", "solo", "")))
+    ]
+    events = [
+        json.loads(line)
+        for line in run_log_path(dataset.base_dir, "ATTEMPT").read_text().splitlines()
+    ]
+    ends = [event for event in events if event["ev"] == "entry_end"]
+    assert [bool(event.get("rowed")) for event in ends] == [True, False, True]

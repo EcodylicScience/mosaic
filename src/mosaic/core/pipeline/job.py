@@ -45,6 +45,14 @@ from mosaic.version import installed_version
 from ._utils import new_execution_id
 from .dataset_lock import shared_dataset_lock
 from .gpu_lease import leased_card
+from .index_commit import (
+    ROWS_BATCH_VARIABLE,
+    AttemptRecorder,
+    register_recorder,
+    rows_batch_from_environment,
+    unregister_recorder,
+    warn_if_unprobed_mount,
+)
 from .machine import current_machine
 from .markers import current_boot_id, current_pid_namespace
 from .parallelism import ParallelSettings
@@ -489,7 +497,13 @@ class JobContext:
         return progress
 
     def entry_ended(
-        self, done: int, total: int, key: str, measure: EntryMeasure | None
+        self,
+        done: int,
+        total: int,
+        key: str,
+        measure: EntryMeasure | None,
+        *,
+        rowed: bool = False,
     ) -> None:
         """Record that one entry ended, with its cost, and tell the progress callback.
 
@@ -497,9 +511,18 @@ class JobContext:
         injected callback then receives ``on_entry_end`` with three arguments. When
         that callback is the run-log, or a composite that holds it, the run-log is
         left out of the call, so the event is never written twice.
+
+        Args:
+            done: Entries done so far.
+            total: Entries in the attempt.
+            key: The entry.
+            measure: What the entry cost, or ``None`` when it was not measured.
+            rowed: Whether the attempt owes an index row for the entry, which a
+                batch's commit looks for. An entry served without a row of its
+                own, and a producer that writes one row per run, leave it unset.
         """
         if self.run_log is not None:
-            self.run_log.on_entry_end(done, total, key, measure=measure)
+            self.run_log.on_entry_end(done, total, key, measure=measure, rowed=rowed)
         progress = self._injected_progress()
         if progress is not None:
             progress.on_entry_end(done, total, key)
@@ -520,6 +543,16 @@ class JobContext:
     def check_cancel(self) -> None:
         """Raise :class:`Cancelled` if a cancel has been requested."""
         self.cancel_token.raise_if_cancelled()
+
+
+def _rows_final(recorder: AttemptRecorder | None) -> dict[str, int] | None:
+    """End the rows file of *recorder* and return its counts for the terminal event.
+
+    The trailer is written and ``fsync``ed before the terminal event, which names
+    the counts. ``None`` for an attempt that records no rows, and for a file that
+    cannot end.
+    """
+    return None if recorder is None else recorder.finish()
 
 
 def _flush_progress(ctx: JobContext) -> None:
@@ -615,7 +648,12 @@ def _tracked_attempt(
     """Run a block as a tracked job attempt, without the dataset lock."""
     execution_id = execution_id or new_execution_id()
 
+    rows_batch = rows_batch_from_environment()
+    if rows_batch is not None:
+        warn_if_unprobed_mount(ds.base_dir)
+
     run_log: JsonlRunLog | None = None
+    open_error: Exception | None = None
     if track:
         try:
             run_log = JsonlRunLog(run_log_path(ds.base_dir, execution_id), execution_id)
@@ -625,6 +663,25 @@ def _tracked_attempt(
                 file=sys.stderr,
             )
             run_log = None
+            open_error = exc
+
+    if rows_batch is not None and run_log is None:
+        if open_error is None:
+            reason = "the attempt is untracked, so it keeps no run-log"
+        else:
+            reason = f"its run-log could not be opened: {open_error}"
+        raise RuntimeError(
+            f"{ROWS_BATCH_VARIABLE} names the batch {rows_batch!r}, but {reason}. "
+            "An attempt in a batch acknowledges each recorded row in its run-log."
+        )
+
+    recorder: AttemptRecorder | None = None
+    if run_log is not None and rows_batch is not None:
+        try:
+            recorder = AttemptRecorder(ds.base_dir, rows_batch, execution_id, run_log)
+        except BaseException:
+            run_log.close()
+            raise
 
     progress: ProgressCallback
     if progress_callback is not None:
@@ -666,17 +723,21 @@ def _tracked_attempt(
             gpu_card=leased_card(),
             machine=current_machine(),
             mosaic_version=installed_version(),
+            rows_batch=rows_batch or "",
+            rows_file="" if recorder is None else recorder.file_name,
         )
         if total:
             run_log.set_total(total)
         run_log.start_liveness(interval)
 
+    if recorder is not None:
+        register_recorder(recorder)
     try:
         yield ctx
     except (Cancelled, KeyboardInterrupt):
         if run_log is not None:
             _flush_progress(ctx)
-            run_log.cancelled()
+            run_log.cancelled(rows_final=_rows_final(recorder))
         raise
     except Exception as exc:
         if run_log is not None:
@@ -684,13 +745,17 @@ def _tracked_attempt(
             run_log.failed(
                 _capture_error(exc, step_id),
                 tool_log=_keep_tool_output(ds.base_dir, execution_id, exc),
+                rows_final=_rows_final(recorder),
             )
         raise
     else:
         if run_log is not None:
             _flush_progress(ctx)
-            run_log.finished()
+            run_log.finished(rows_final=_rows_final(recorder))
     finally:
+        if recorder is not None:
+            unregister_recorder(recorder)
+            recorder.release()
         if run_log is not None:
             try:
                 run_log.close()

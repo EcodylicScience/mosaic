@@ -62,11 +62,8 @@ from mosaic.core.media.facts_columns import (
 )
 from mosaic.core.pipeline.index_commit import IndexBuild, write_index_file
 from mosaic.core.pipeline.index_csv import index_records
-from mosaic.core.pipeline.media_index import (
-    frame_from_rows,
-    media_index_frame,
-    read_media_index,
-)
+from mosaic.core.pipeline.media_frame import media_index_frame
+from mosaic.core.pipeline.media_index import frame_from_rows, read_media_index
 from mosaic.core.stored_paths import resolve_stored_path
 
 # Every target, spelled out rather than read back from `get_args(Target)`: the

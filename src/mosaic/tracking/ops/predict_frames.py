@@ -1039,9 +1039,14 @@ def _is_written(
     )
 
 
-def _entry_done(ctx: JobContext, done: int, total: int, key: str) -> None:
-    """Report that *done* of the run's *total* entries have ended, *key* last."""
-    ctx.progress.on_entry_end(done, total, key)
+def _entry_done(
+    ctx: JobContext, done: int, total: int, key: str, *, rowed: bool = False
+) -> None:
+    """Report that *done* of the run's *total* entries have ended, *key* last.
+
+    *rowed* is whether this run appended the entry's rows.
+    """
+    ctx.entry_ended(done, total, key, None, rowed=rowed)
     ctx.heartbeat(done)
 
 
@@ -1188,6 +1193,7 @@ class PredictFramesOp(Op[PredictFramesParams]):
             position = 0
             for entry in held:
                 count = len(entry.frames.files)
+                rowed = False
                 if prediction is not None:
                     found = prediction.objects[position : position + count]
                     try:
@@ -1195,7 +1201,11 @@ class PredictFramesOp(Op[PredictFramesParams]):
                             ds, run_root, facts, entry.frames, prediction.pose, found
                         )
                         index.append(rows)
-                        index.mark_finished(run_id)
+                        rowed = True
+                        index.mark_finished(
+                            run_id,
+                            entries=[(r.group, r.sequence, r.camera) for r in rows],
+                        )
                     except Cancelled:
                         raise
                     except Exception as exc:
@@ -1203,7 +1213,7 @@ class PredictFramesOp(Op[PredictFramesParams]):
                         lost.add(entry.frames.key)
                 position += count
                 done += 1
-                _entry_done(ctx, done, total, entry.frames.key)
+                _entry_done(ctx, done, total, entry.frames.key, rowed=rowed)
         finally:
             for entry in held:
                 release_entry(entry.seq_dir, ctx.execution_id)

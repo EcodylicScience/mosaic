@@ -23,7 +23,7 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from fractions import Fraction
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Final, Literal, Protocol, Self
@@ -988,14 +988,23 @@ def _write_variant(
     )
 
 
+def _no_camera_entries() -> list[CameraEntry]:
+    return []
+
+
 @dataclass
 class _Tally:
-    """What a run has settled so far: the variant rows it read and its counts."""
+    """What a run has settled so far: the variant rows it read, its counts and entries.
+
+    ``covered`` lists each camera entry that is settled without failure, whether
+    its row was written by this run or was already there.
+    """
 
     rows: dict[CameraEntry, dict[str, str]]
     written: int = 0
     reused: int = 0
     failed: int = 0
+    covered: list[CameraEntry] = field(default_factory=_no_camera_entries)
 
 
 def _settle_entry(
@@ -1007,7 +1016,7 @@ def _settle_entry(
     opened: tuple[Path, InflightMarker],
     overwrite: bool,
     tally: _Tally,
-) -> None:
+) -> bool:
     """Reuse or encode one entry whose claim is held, and release the claim.
 
     Args:
@@ -1020,10 +1029,15 @@ def _settle_entry(
         overwrite: Whether to encode the entry even when its file is current.
         tally: The run's counts, which this updates.
 
+    Returns:
+        Whether this call wrote the entry's row, which a reused or a failed entry
+        does not.
+
     Raises:
         Cancelled: A cancel was requested.
     """
     work_dir, marker = opened
+    rowed = False
     try:
         dest = media_variant_path(ds, run_id, plan.group, plan.sequence, plan.camera)
         reusable = False
@@ -1040,7 +1054,9 @@ def _settle_entry(
             ctx.progress.on_phase(PREPROCESS_KIND, f"{plan.key}: reused")
         else:
             _write_variant(ds, ctx, params, run_id, plan, work_dir, marker)
+            rowed = True
         tally.written += 1
+        tally.covered.append(plan.camera_entry)
     except Cancelled:
         raise
     except Exception as exc:
@@ -1051,6 +1067,7 @@ def _settle_entry(
     # The count includes cache hits. A resumed run and a fresh one report the
     # same coverage.
     ctx.entries_written(tally.written)
+    return rowed
 
 
 def _record_recipe(ds: Dataset, params: PreprocessParams, run_id: str) -> None:
@@ -1198,9 +1215,11 @@ class PreprocessOp(Op[PreprocessParams]):
                 deferred.append((position, plan))
                 continue
             ctx.progress.on_entry_start(position, len(plans), plan.key)
-            _settle_entry(ds, ctx, params, run_id, plan, opened, overwrite, tally)
+            rowed = _settle_entry(
+                ds, ctx, params, run_id, plan, opened, overwrite, tally
+            )
             settled += 1
-            ctx.progress.on_entry_end(position + 1, len(plans), plan.key)
+            ctx.entry_ended(position + 1, len(plans), plan.key, None, rowed=rowed)
             ctx.heartbeat(done=settled)
         for position, plan in deferred:
             ctx.progress.on_entry_start(position, len(plans), plan.key)
@@ -1213,12 +1232,16 @@ class PreprocessOp(Op[PreprocessParams]):
                 overwrite=overwrite,
                 idle_seconds=_ENCODE_IDLE_SECONDS,
             )
-            _settle_entry(ds, ctx, params, run_id, plan, opened, overwrite, tally)
+            rowed = _settle_entry(
+                ds, ctx, params, run_id, plan, opened, overwrite, tally
+            )
             settled += 1
-            ctx.progress.on_entry_end(position + 1, len(plans), plan.key)
+            ctx.entry_ended(position + 1, len(plans), plan.key, None, rowed=rowed)
             ctx.heartbeat(done=settled)
 
-        media_variant_index(media_variant_index_path(ds)).mark_finished(run_id)
+        media_variant_index(media_variant_index_path(ds)).mark_finished(
+            run_id, entries=tally.covered
+        )
         ctx.entries_written(tally.written)
         if entries and tally.reused == len(entries):
             ctx.cache_hit()

@@ -543,30 +543,33 @@ class RebuildLmtEventsOp(Op[RebuildLmtEventsParams]):
                     idle_seconds=REBUILD_IDLE_SECONDS,
                 )
                 if opened is None:
-                    ctx.progress.on_entry_end(position + 1, len(sources), key)
+                    ctx.entry_ended(position + 1, len(sources), key, None)
                     ctx.heartbeat(position + 1)
                     continue
                 entry_dir, claim = opened
                 attempted.add(key)
+                rowed = False
                 try:
                     if _is_current(
                         entry_dir, source, params.lmt_analysis_commit, resolved
                     ):
                         if not _has_index_row(ds, run_id, source):
                             _append_index_row(ds, run_id, source, entry_dir)
+                            rowed = True
                         current += 1
                     else:
                         self._rebuild_entry(
                             ds, ctx, params, run_id, source, entry_dir, claim
                         )
                         rebuilt += 1
+                        rowed = True
                 except (_EntryRefused, LmtRebuildError, OSError) as failure:
                     lost.add(key)
                     ctx.entry_failed_unless_cancelled(key, failure)
                 finally:
                     release_entry(entry_dir, ctx.execution_id)
                     discard_if_empty(entry_dir)
-                ctx.progress.on_entry_end(position + 1, len(sources), key)
+                ctx.entry_ended(position + 1, len(sources), key, None, rowed=rowed)
                 ctx.heartbeat(position + 1)
         finally:
             ctx.entries_written(rebuilt + current)

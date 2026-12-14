@@ -198,7 +198,7 @@ class FailedEntryWire(GraphModel):
 class RunStatusWire(GraphModel):
     """One attempt, as its run-log reports it.
 
-    The fields from ``execution_id`` to ``probe`` are those of
+    The fields from ``execution_id`` to ``rows_batch`` are those of
     :class:`~mosaic.runlog.RunLogSnapshot`, which documents them. The rest are
     derived from the same run-log.
 
@@ -262,6 +262,7 @@ class RunStatusWire(GraphModel):
     total_memory_bytes: int
     epoch_metrics: dict[str, float]
     probe: bool
+    rows_batch: str = ""
     outcome: AttemptOutcome
     terminal: bool
     progress_fraction: float | None

@@ -67,6 +67,7 @@ from mosaic.core.pipeline.preprocess_layout import (
     media_variant_work_root,
     media_variants_root,
 )
+from mosaic.core.pipeline.rows_file import Append, Finish
 from mosaic.core.pipeline.run import AllEntriesFailed
 from mosaic.core.pipeline.tracks_index import media_composition_for
 from mosaic.core.pipeline.variant_source import VariantLookup
@@ -79,6 +80,7 @@ from tests.helpers import (
     MediaClip,
     add_media_variant,
     assert_tree_unchanged,
+    enter_attempt_mode,
     count_index_reads,
     encoders_listed,
     entry_error_lines,
@@ -87,6 +89,7 @@ from tests.helpers import (
     make_dataset,
     paint_frame_code,
     printed_command_words,
+    recorded_mutations,
     read_frame_code,
     run_overlapping,
     tree_snapshot,
@@ -1686,3 +1689,26 @@ def test_the_identity_is_the_parameters_identity(
 
     assert identity == preprocess_identity(params)
     assert identity.tracks_variant == ""
+
+
+@pytest.mark.media
+def test_an_attempt_records_the_variant_row_and_a_finish_naming_the_camera_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    _entry(ds, "s", [(6, 10.0)])
+    _ = enter_attempt_mode(monkeypatch, "array-12")
+
+    run_id = _run(ds, [_GRAYSCALE], execution_id="exec-attempt")
+
+    records = recorded_mutations(ds.base_dir, "array-12")
+    assert [type(record) for record in records] == [Append, Finish]
+    finish = records[1]
+    assert isinstance(finish, Finish)
+    assert (finish.run_id, finish.entries) == (run_id, (("", "s", ""),))
+    events = [
+        json.loads(line)
+        for line in run_log_path(ds.base_dir, "exec-attempt").read_text().splitlines()
+    ]
+    (ended,) = [event for event in events if event["ev"] == "entry_end"]
+    assert ended["rowed"] is True

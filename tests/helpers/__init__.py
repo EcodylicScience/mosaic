@@ -103,6 +103,8 @@ What lives where:
 - ``dataset_writers`` sets up a dataset for each of its index writers: the call that
   writes, the index files it changes and a check of what they hold.
 - ``index_rows`` replaces the rows of a raw-tracks index with a frame a test built.
+- ``rows_files`` puts a test in attempt mode and reads back the records and the
+  ``rowed`` marks that the attempt wrote.
 - ``encoders`` lists the encoders that a test says the ffmpeg build has.
 - ``overlapping_runs`` holds the first of two runs over one entry at a seam in its
   write while the second starts, and reports how each ended.
@@ -672,6 +674,11 @@ from tests.helpers.paths import (
 )
 from tests.helpers.path_map import count_stats, map_prefix
 from tests.helpers.modes import RunMode, RunModeKwargs, assert_ran_in_mode, run_modes
+from tests.helpers.rows_files import (
+    enter_attempt_mode,
+    recorded_mutations,
+    rowed_entries,
+)
 from tests.helpers.runlog import (
     all_logged_events,
     entry_error_lines,
@@ -1598,6 +1605,9 @@ __all__ = [
     "read_frame_code",
     "record_entry_predictions",
     "record_entry_selection",
+    "recorded_mutations",
+    "enter_attempt_mode",
+    "rowed_entries",
     "record_score_run",
     "record_frames_row",
     "record_slp_writes",

@@ -23,7 +23,11 @@ import pandas as pd
 
 from mosaic.core.entry import Entry
 from mosaic.core.helpers import text_cell
-from mosaic.core.pipeline.index_commit import IndexBuild, write_index_file
+from mosaic.core.pipeline.index_commit import (
+    IndexBuild,
+    overlaid_index,
+    write_index_file,
+)
 from mosaic.core.pipeline.index_csv import IndexCSV, SchemaRowBase, index_records
 
 if TYPE_CHECKING:
@@ -68,7 +72,16 @@ def entries_kept_beside(
 
 
 def index_entries(path: Path) -> set[Entry]:
-    """Return every entry the ``index.csv`` at *path* names, empty when absent."""
+    """Return every entry the ``index.csv`` at *path* names, empty when absent.
+
+    A process in attempt mode also reads the entries of its own uncommitted rows, and
+    none that its own uncommitted drops remove.
+    """
+    overlaid = overlaid_index(path)
+    if overlaid is not None:
+        if "sequence" not in overlaid.columns:
+            return set()
+        return entries_of_rows(index_records(overlaid))
     if not path.is_file():
         return set()
     with path.open(newline="", encoding="utf-8") as handle:

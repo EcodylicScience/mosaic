@@ -172,22 +172,62 @@ are in `graph/AGENTS.md`.
   (or `None` for no write) and a value for the caller. An index absent before the call
   stays absent when `build` raises or writes nothing. Most indexes are typed
   `IndexCSV`s (`index_csv.py`), whose mutators call it. The media index is written by
-  `write_media_index_rows` (`media_index.py`), which writes `media_index_frame`. Another
-  call that writes or replaces a file, or takes an index lock, fails
-  `tests/meta/test_index_writes_go_through_commit.py` until it is listed there, and
-  none of the listed locks guards an index. A caller never holds an index's lock
-  around the call: `write_index_file` raises `RuntimeError` for a thread that already
-  holds it (`index_lock_held_by_this_thread`), because the lock nests within a thread.
-  The `dataset_dir` argument takes the dataset lock shared before the index's lock.
+  `write_media_index_rows` (`media_index.py`), which writes `media_index_frame`
+  (`media_frame.py`). Another call that writes or replaces a file, or takes an index
+  lock, fails `tests/meta/test_index_writes_go_through_commit.py` until it is listed
+  there, and none of the listed locks guards an index. A caller never holds an
+  index's lock around the call: `write_index_file` raises `RuntimeError` for a thread
+  that already holds it (`index_lock_held_by_this_thread`), because the lock nests
+  within a thread. The `dataset_dir` argument takes the dataset lock shared before
+  the index's lock.
+- A process in attempt mode (`MOSAIC_ROWS_BATCH` names a batch) applies no index write.
+  `job_context` creates the attempt's `AttemptRecorder` (`index_commit.py`) before the
+  `started` event, which names the batch and the rows file (`rows_batch`, `rows_file`);
+  the recorder writes each mutation that `write_index_file` is given to the rows file,
+  `fsync`s it, and then logs a `rows` event, and the attempt's terminal event carries
+  `rows_final` after the trailer. A write that names no mutation, or that a process
+  other than the recorder's makes, raises `DirectIndexWriteRefused`, and `ensure` and an
+  attempt-mode write take no `index_lock`, which would create an absent index. A
+  dataset on a mount outside NFS, GPFS and a local disk warns `UnprobedMountWarning`
+  at the start (`tests/core/pipeline/test_attempt_mode.py`).
+- **Every worker-side index write records one kind of change.** The appends of tracks,
+  labels and media variants record `append`, and transcode's back link and forward link
+  record `media_rows` and `media_link`. `mark_finished(run_id, entries=...)` records
+  `finish` with the entries it names, and `entries=None` finishes the whole run. In
+  attempt mode `run_feature` records a finish naming every entry of its scope that
+  writes a row, whether or not it sees them complete, and does not apply the
+  last-finisher rule: the commit stamps the rows once the index holds each entry. A
+  shard that owes no entry records no finish, and only a feature without inputs
+  that has no manifest, which writes one row for the run, finishes the whole run.
+  A finish lists its entries sorted and once each.
+  Outside attempt mode `entries` is ignored. A producer that writes one row per entry
+  reports it as `rowed` on the entry's `entry_end` (`JobContext.entry_ended`), and one
+  that writes a row per run marks none. A write that replaces a whole index is not
+  recordable (`drop_runs`, `prune_missing`, `remap_run_id`, `IndexCSV.replace`,
+  `write_media_index_rows` and the scan writers of `Dataset`). A worker that calls
+  one raises `DirectIndexWriteRefused` from `write_index_file`
+  (`tests/core/pipeline/test_attempt_mode.py`).
+- **A process in attempt mode reads its own pending records.** The recorder keeps each
+  record it has written in memory (`hold_pending`), and the process holds them after
+  the attempt ends, so a later step of one `mosaic pipeline run` reads the rows of the
+  one before. `overlaid_index` (`index_commit.py`) applies them over the committed file
+  through `apply_records`, once per record, and gives `None` in shared mode. The reads of
+  the indexes a process writes call it: `IndexCSV.read`, `read_tracks_index`,
+  `read_labels_index` and `index_entries`, and the `build` callback of an attempt-mode
+  write is handed the same rows. `IndexStamp.pending` counts a path's records, which
+  `stamp_with_overlay` fills for `IndexReader.frame` and `InventoryCache`, so a held view
+  reads as moved after a record. An earlier attempt's rows file is never read
+  (`tests/core/pipeline/test_process_overlay.py`).
 - A row class registers its family with `register_row_family` (`row_families.py`),
   keyed by the class name, with its `dedup_keys`, its `adopt` hook and, through
   `register_post_commit`, the work that follows a commit of its rows. A row module
   registers each family it indexes when it is imported, and its factory opens the
   index with `family_index`. The appliers of `row_families.py` (`apply_append`,
   `drop_entries`, `apply_update_cells`, `apply_finish`, `apply_records`) and
-  `merge_media_rows` (`media_index.py`) are the one implementation of each change:
-  the mutators of `IndexCSV` call them, and they build rows from text cells and
-  construct no row class (`tests/core/pipeline/test_row_families.py`).
+  `merge_media_rows` and `link_media_cell` (`media_frame.py`, which `apply_records`
+  calls for the two media records) are the one implementation of each change: the
+  mutators of `IndexCSV` and the media writers call them, and they build rows from text
+  cells and construct no row class (`tests/core/pipeline/test_row_families.py`).
 - A caller whose decision reads the index makes it inside `build`, over the rows it is
   handed (`IndexCSV.appended` merges new rows into them). `build` creates and writes
   nothing beside the index. A directory or file beside it is reserved by an exclusive

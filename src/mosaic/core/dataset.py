@@ -231,8 +231,8 @@ from .pipeline.staged_tables import (
     sweep_staged,
 )
 from .pipeline.models import MODEL_INDEX_PATH_COLUMNS
+from .pipeline.media_frame import MEDIA_NUMERIC_COLUMNS, media_index_frame
 from .pipeline.media_index import (
-    MEDIA_NUMERIC_COLUMNS,
     MediaIndexScope as MediaIndexScope,  # re-exported for API/tests
     RowStat,
     StoreGroupingError,
@@ -241,7 +241,6 @@ from .pipeline.media_index import (
     media_members_from_rows,
     densify_video_order,
     frame_from_rows,
-    media_index_frame,
     mtime_iso,
     read_media_index as _read_media_index,
     refuse_merged_store_recordings,
@@ -272,7 +271,12 @@ from .pipeline.composition import (
     media_composition,
     tracks_raw_composition,
 )
-from .pipeline.index_commit import IndexBuild, read_index_frame, write_index_file
+from .pipeline.index_commit import (
+    IndexBuild,
+    read_committed_index,
+    read_index_frame,
+    write_index_file,
+)
 from .pipeline.index_csv import index_records
 from .pipeline.dataset_lock import shared_dataset_lock
 from .pipeline.index_lock import index_lock
@@ -7377,13 +7381,16 @@ class Dataset:
         touched = {recording for recording, _ in planned.undivided}
         if divided is not None:
             touched.update(divided.recordings)
+        written = False
         try:
-            return write_index_file(index_path, merge, dataset_dir=self.base_dir)
+            result = write_index_file(index_path, merge, dataset_dir=self.base_dir)
+            written = True
+            return result
         finally:
-            self._follow_division_rows(index_path, sorted(touched))
+            self._follow_division_rows(index_path, sorted(touched), committed=written)
 
     def _follow_division_rows(
-        self, index_path: Path, recordings: Sequence[str]
+        self, index_path: Path, recordings: Sequence[str], *, committed: bool
     ) -> None:
         """Declare each of *recordings* continuous when its index divides it.
 
@@ -7392,6 +7399,15 @@ class Dataset:
         of several writers to finish leaves the groups matching the rows. A
         version-4 manifest stays at 4.
 
+        Args:
+            index_path: The media index.
+            recordings: The recordings the write touched.
+            committed: Whether the write returned. The index is then read as a
+                generation record vouches for it, so the read finds the rows of
+                the write. After a write that raised the index is read as the
+                file holds it, so a write that ended because a generation never
+                became visible does not wait a second visibility limit here.
+
         Raises:
             ValueError: If the manifest refuses a recording as a continuous group.
         """
@@ -7399,7 +7415,12 @@ class Dataset:
             return
 
         def follow(manifest: DatasetManifest) -> None:
-            indexed = _division_groups(_read_media_index(index_path))
+            rows = (
+                index_records(read_committed_index(index_path))
+                if committed
+                else _read_media_index(index_path)
+            )
+            indexed = _division_groups(rows)
             _withdraw_continuous_groups(
                 manifest, [name for name in recordings if name not in indexed]
             )

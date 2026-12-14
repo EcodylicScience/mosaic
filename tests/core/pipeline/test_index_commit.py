@@ -33,9 +33,9 @@ from mosaic.core.pipeline.label_series_index import (
     label_series_frame,
 )
 from mosaic.core.pipeline.markers import ATOMIC_TEMP_SUFFIX
+from mosaic.core.pipeline.media_frame import media_index_frame
 from mosaic.core.pipeline.media_index import (
     MEDIA_INDEX_COLUMNS,
-    media_index_frame,
     write_media_index_rows,
 )
 from mosaic.core.pipeline.rows_file import UpdateCells

@@ -36,6 +36,7 @@ from mosaic.core.pipeline.markers import (
 from mosaic.core.pipeline.op_identity import op_run_id
 from mosaic.core.pipeline.ops import OPS, OpIdentity, op_resource_class, run_op
 from mosaic.core.pipeline.row_families import row_family
+from mosaic.core.pipeline.rows_file import Append, DropEntries, Finish
 from mosaic.core.pipeline.run import AllEntriesFailed
 from mosaic.core.pipeline.tracks_index import CellRow, read_tracks_index
 from mosaic.core.scope import Scope
@@ -70,10 +71,13 @@ from mosaic.tracking.frame_extraction.selection_index import (
 )
 from tests.helpers import (
     add_tracks_table,
+    enter_attempt_mode,
     entry_error_lines,
     index_locked_out,
     make_dataset,
     record_entry_selection,
+    recorded_mutations,
+    rowed_entries,
 )
 
 register_ops()
@@ -1233,3 +1237,95 @@ def test_the_selected_frames_name_one_list_extraction_run(
     from_file = ExtractFramesParams.model_validate(_extract_params(ds, run_id))
     assert first == second == frames_run_id("list", from_file)
     assert selected_frames(ds, run_id) == {S1: (40,), S2: (60,)}
+
+
+# --- an attempt that records its rows ------------------------------------------
+
+BATCH: Final = "array-77"
+
+
+@pytest.fixture
+def attempt(monkeypatch: pytest.MonkeyPatch) -> str:
+    """Attempt mode, entered once the test's dataset is built."""
+    return enter_attempt_mode(monkeypatch, BATCH)
+
+
+def test_an_attempt_records_each_selection_row_and_a_finish_naming_its_entry(
+    ds: Dataset, attempt: str
+) -> None:
+    run_id = _run(ds)
+
+    records = recorded_mutations(ds.base_dir, attempt)
+    appended = [record for record in records if isinstance(record, Append)]
+    finishes = [record for record in records if isinstance(record, Finish)]
+    assert [row["sequence"] for record in appended for row in record.cells] == [
+        "s1",
+        "s2",
+    ]
+    assert [(finish.run_id, finish.entries) for finish in finishes] == [
+        (run_id, (S1,)),
+        (run_id, (S2,)),
+    ]
+    assert not selection_index_path(ds).exists()
+
+
+def test_an_attempt_writes_no_extract_frames_params(ds: Dataset, attempt: str) -> None:
+    run_id = _run(ds)
+
+    assert not (_run_root(ds, run_id) / EXTRACT_PARAMS_FILE_NAME).exists()
+    assert (_selection_file(ds, run_id, S1)).exists()
+
+
+def test_a_shared_run_writes_the_extract_frames_params(ds: Dataset) -> None:
+    run_id = _run(ds)
+
+    assert (_run_root(ds, run_id) / EXTRACT_PARAMS_FILE_NAME).exists()
+
+
+def test_an_attempt_marks_the_entries_whose_row_it_wrote_as_rowed(
+    ds: Dataset, attempt: str
+) -> None:
+    _ = _run(ds, execution_id="exec-rowed")
+
+    assert rowed_entries(ds.base_dir, "exec-rowed") == {
+        make_entry_key(*S1): True,
+        make_entry_key(*S2): True,
+    }
+
+
+def test_an_entry_held_elsewhere_is_not_marked_as_rowed(
+    ds: Dataset, attempt: str
+) -> None:
+    claimed = _run_root(ds, _planned_run_id(ds)) / make_entry_key(*S2)
+    claimed.mkdir(parents=True)
+    write_inflight(
+        claimed,
+        new_inflight(
+            execution_id=PEER, host="h", pid=1, phase="track", idle_seconds=600.0
+        ),
+    )
+
+    _ = _run(ds, execution_id="exec-held")
+
+    assert rowed_entries(ds.base_dir, "exec-held") == {
+        make_entry_key(*S1): True,
+        make_entry_key(*S2): False,
+    }
+
+
+def test_a_failed_entry_of_an_attempt_records_a_drop_and_is_not_marked_as_rowed(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _publish(ds, S2, onset=60, media_frames=None)
+    attempt = enter_attempt_mode(monkeypatch, BATCH)
+
+    run_id = _run(ds, execution_id="exec-lost")
+
+    records = recorded_mutations(ds.base_dir, attempt)
+    (drop,) = [record for record in records if isinstance(record, DropEntries)]
+    assert drop.run_id == run_id
+    assert drop.entries == (S2,)
+    assert rowed_entries(ds.base_dir, "exec-lost") == {
+        make_entry_key(*S1): True,
+        make_entry_key(*S2): False,
+    }

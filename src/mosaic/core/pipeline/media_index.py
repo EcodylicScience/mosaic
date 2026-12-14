@@ -18,7 +18,6 @@ resolver callable :meth:`IndexCSV.prune_missing` takes.
 from __future__ import annotations
 
 import csv
-import io
 import os
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -37,13 +36,12 @@ from mosaic.core.media.facts_columns import (
 )
 from mosaic.core.pipeline.composition import MediaMember
 from mosaic.core.pipeline.index_commit import IndexBuild, write_index_file
-from mosaic.core.pipeline.rows_file import csv_text, frame_cells
-
-# Numeric media-index columns; every other column is a text cell that must round
-# trip through CSV as an empty string rather than a float NaN.
-MEDIA_NUMERIC_COLUMNS = frozenset(
-    {"size_bytes", "width", "height", "fps", "frame_count", "video_order"}
+from mosaic.core.pipeline.media_frame import (
+    MEDIA_TEXT_DTYPES,
+    media_index_frame,
+    widened_media_frame,
 )
+from mosaic.core.pipeline.rows_file import frame_cells
 
 # Sort rank for a pre-existing row whose prior ``video_order`` is unknown: it
 # sorts after every recorded prior order, then falls back to name.
@@ -219,21 +217,6 @@ def read_media_index(index_path: Path) -> list[dict[str, str]]:
         return list(csv.DictReader(handle))
 
 
-_TEXT_DTYPES: dict[str, type[str]] = {
-    column: str for column in MEDIA_INDEX_COLUMNS if column not in MEDIA_NUMERIC_COLUMNS
-}
-
-
-def _widened(df: pd.DataFrame) -> pd.DataFrame:
-    """*df* with every schema column, and each text column as object ``""`` for NaN."""
-    for column in MEDIA_INDEX_COLUMNS:
-        if column not in df.columns:
-            df[column] = ""
-        if column not in MEDIA_NUMERIC_COLUMNS:
-            df[column] = df[column].astype("object").where(df[column].notna(), "")
-    return df
-
-
 def load_media_index_frame(index_path: Path) -> pd.DataFrame:
     """Read a media index CSV into the full schema, text cells as object ``""``.
 
@@ -251,36 +234,15 @@ def load_media_index_frame(index_path: Path) -> pd.DataFrame:
     index is always a freshly-locked absent one rather than a truncated one.
     """
     if index_path.exists() and index_path.stat().st_size > 0:
-        df = pd.read_csv(index_path, dtype=_TEXT_DTYPES)
+        df = pd.read_csv(index_path, dtype=MEDIA_TEXT_DTYPES)
     else:
         df = pd.DataFrame(columns=MEDIA_INDEX_COLUMNS)
-    return _widened(df)
-
-
-def media_frame_from_text(base: pd.DataFrame) -> pd.DataFrame:
-    """The frame :func:`load_media_index_frame` reads from the file *base* was read from.
-
-    :func:`~mosaic.core.pipeline.index_commit.write_index_file` hands a ``build``
-    callback the rows as text. This reads that text as the loader reads the file,
-    so a ``build`` decides over the same frame whether it reads the file or is
-    handed the rows. A frame with no columns is the empty frame of the schema.
-    """
-    if base.columns.empty:
-        return _widened(pd.DataFrame(columns=MEDIA_INDEX_COLUMNS))
-    return _widened(pd.read_csv(io.StringIO(csv_text(base)), dtype=_TEXT_DTYPES))
+    return widened_media_frame(df)
 
 
 def frame_from_rows(rows: list[dict[str, object]]) -> pd.DataFrame:
     """Build a media-index DataFrame with exactly ``MEDIA_INDEX_COLUMNS``."""
     return pd.DataFrame(rows, columns=MEDIA_INDEX_COLUMNS)
-
-
-def media_index_frame(df: pd.DataFrame) -> pd.DataFrame:
-    """*df* projected onto ``MEDIA_INDEX_COLUMNS``.
-
-    The projection drops any column outside the schema and fixes column order.
-    """
-    return df[MEDIA_INDEX_COLUMNS]
 
 
 def media_row_cells(rows: Sequence[Mapping[str, object]]) -> list[dict[str, str]]:
@@ -290,56 +252,6 @@ def media_row_cells(rows: Sequence[Mapping[str, object]]) -> list[dict[str, str]
     index file is, so a cell reads back as the text the index would hold.
     """
     return frame_cells(pd.DataFrame(list(rows), columns=MEDIA_INDEX_COLUMNS))
-
-
-def merge_media_rows(
-    base: pd.DataFrame, cells: Sequence[Mapping[str, str]]
-) -> pd.DataFrame:
-    """The media index after *cells* are merged into the rows *base* holds.
-
-    A row replaces the rows that name the same ``abs_path`` and joins the end of
-    the index: re-registering a derivative leaves one row for its file. The cells
-    are read as the loader reads the file, so a numeric cell widens a column as
-    the same row built in place would.
-
-    Args:
-        base: The rows as text, as :func:`write_index_file` hands a ``build``
-            callback.
-        cells: The rows to merge, one mapping of column to text each, as
-            :func:`media_row_cells` gives them.
-    """
-    existing = media_frame_from_text(base)
-    added = media_frame_from_text(pd.DataFrame(list(cells), dtype=object))
-    if not existing.empty:
-        replaced = set(added["abs_path"].astype(str))
-        existing = existing[~existing["abs_path"].astype(str).isin(replaced)]
-    combined = (
-        added if existing.empty else pd.concat([existing, added], ignore_index=True)
-    )
-    return media_index_frame(combined)
-
-
-def link_media_cell(
-    base: pd.DataFrame, source_video_uuid: str, column: str, cell: str
-) -> pd.DataFrame | None:
-    """The media index with *cell* set in *column* of the row of *source_video_uuid*.
-
-    Args:
-        base: The rows as text.
-        source_video_uuid: The ``video_uuid`` of the row to change. A row that
-            does not carry it is not changed.
-        column: The column to set.
-        cell: The new text.
-
-    Returns:
-        The rows, or ``None`` when no row carries *source_video_uuid*.
-    """
-    frame = media_frame_from_text(base)
-    matches = frame["video_uuid"].fillna("").astype(str) == source_video_uuid
-    if not bool(matches.any()):
-        return None
-    frame.loc[matches, column] = cell
-    return media_index_frame(frame)
 
 
 def write_media_index_rows(index_path: Path, df: pd.DataFrame) -> None:

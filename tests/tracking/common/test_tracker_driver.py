@@ -12,6 +12,7 @@ from mosaic.core.dataset import Dataset
 from mosaic.core.entry import make_entry_key
 from mosaic.core.pipeline.job import Cancelled, CancelToken
 from mosaic.core.pipeline.markers import new_inflight, write_inflight
+from mosaic.core.pipeline.rows_file import Append, Finish
 from mosaic.core.pipeline.run_log import read_runs, run_log_dir, run_log_path
 from mosaic.runlog import read_entry_error_keys
 from mosaic.tracking.common.driver import EntryJob, run_tracker
@@ -19,7 +20,12 @@ from mosaic.tracking.common.index import tracker_index, tracker_index_path
 from mosaic.tracking.common.mint import MintedRun
 from mosaic.tracking.common.scope import TrackerWorkItem, WorkItems
 from mosaic.tracking.trex.dataset_runs import TRexIndexRow
-from tests.helpers import make_dataset
+from tests.helpers import (
+    enter_attempt_mode,
+    make_dataset,
+    recorded_mutations,
+    rowed_entries,
+)
 
 
 def _never_run(job: EntryJob) -> TRexIndexRow | None:
@@ -185,3 +191,57 @@ def test_an_interrupted_entry_is_neither_written_nor_lost(tmp_path: Path) -> Non
     (snap,) = read_runs(run_log_dir(ds.base_dir))
     assert snap["entries_written"] == 1
     assert snap["entries_failed"] == 0
+
+
+BATCH = "array-9"
+FIRST_KEY = make_entry_key("g", "s1")
+
+
+def _row_of(job: EntryJob) -> TRexIndexRow:
+    return TRexIndexRow(
+        run_id=job.minted.run_id,
+        group=job.item.group,
+        sequence=job.item.sequence,
+        abs_path=Path(job.ds.relative_to_root(job.work_dir)),
+        video_abs_path="",
+        params_hash=job.minted.params_hash,
+    )
+
+
+@pytest.fixture
+def attempt(monkeypatch: pytest.MonkeyPatch) -> str:
+    """Put this process in attempt mode, on a disk with no mount rule to warn for."""
+    return enter_attempt_mode(monkeypatch, BATCH)
+
+
+def test_an_attempt_marks_the_entry_that_has_a_row_and_finishes_those_entries(
+    tmp_path: Path, attempt: str
+) -> None:
+    """One entry returns a row and the other none, as a republish returns none."""
+
+    def row_for_the_first(job: EntryJob) -> TRexIndexRow | None:
+        return _row_of(job) if job.item.key == FIRST_KEY else None
+
+    ds = make_dataset(tmp_path)
+    _run_two_entries(ds, row_for_the_first)
+
+    (snap,) = read_runs(run_log_dir(ds.base_dir))
+    assert rowed_entries(ds.base_dir, snap["execution_id"]) == {
+        FIRST_KEY: True,
+        _SECOND_KEY: False,
+    }
+    records = recorded_mutations(ds.base_dir, attempt)
+    assert [type(record) for record in records] == [Append, Finish]
+    finish = records[1]
+    assert isinstance(finish, Finish)
+    assert finish.entries == (("g", "s1"),)
+
+
+def test_an_attempt_that_wrote_no_row_records_no_finish(
+    tmp_path: Path, attempt: str
+) -> None:
+    ds = make_dataset(tmp_path)
+
+    _run_two_entries(ds, lambda job: None)
+
+    assert recorded_mutations(ds.base_dir, attempt) == []

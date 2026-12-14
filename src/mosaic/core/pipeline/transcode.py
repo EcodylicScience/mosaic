@@ -65,12 +65,9 @@ from mosaic.core.media.facts_columns import (
 from mosaic.core.pipeline._utils import ResolvedScope, hash_params
 from mosaic.core.pipeline.index_commit import IndexBuild, write_index_file
 from mosaic.core.pipeline.job import Cancelled
-from mosaic.core.pipeline.media_index import (
-    build_media_index_row,
-    link_media_cell,
-    media_row_cells,
-    merge_media_rows,
-)
+from mosaic.core.pipeline.media_frame import link_media_cell, merge_media_rows
+from mosaic.core.pipeline.media_index import build_media_index_row, media_row_cells
+from mosaic.core.pipeline.rows_file import MediaLink, MediaRows
 from mosaic.core.pipeline.ops import Op, OpIdentity, register_op
 from mosaic.core.params import (
     HASH_EXCLUDE,
@@ -288,7 +285,13 @@ def set_forward_link(
                 f"{source}; re-probe the index before transcoding"
             )
             raise TranscodeError(message)
-        return IndexBuild(linked, None)
+        link = MediaLink(
+            str(index_path),
+            source_video_uuid,
+            derivative_column_for_target(target),
+            derivative_rel,
+        )
+        return IndexBuild(linked, None, mutations=[link])
 
     write_index_file(index_path, build)
 
@@ -379,7 +382,12 @@ def set_back_link(
             recipe_hash,
             encoder,
         )
-        return IndexBuild(merge_media_rows(base, media_row_cells([row])), None)
+        cells = media_row_cells([row])
+        return IndexBuild(
+            merge_media_rows(base, cells),
+            None,
+            mutations=[MediaRows(str(index_path), tuple(cells))],
+        )
 
     write_index_file(index_path, build)
 

@@ -34,20 +34,34 @@ class IndexStamp:
     keeps the file's size is missed when the file system records the same
     modification time for it. A file that was absent stamps as absent, and its
     appearing is then a change.
+
+    A process in attempt mode reads an index merged with the changes it has
+    recorded and not yet committed, which leave the file as it is. ``pending`` counts
+    those changes, so a view built before one reads as moved after it.
     """
 
     path: Path
     exists: bool
     mtime_ns: int = 0
     size: int = 0
+    pending: int = 0
 
     @classmethod
-    def of(cls, path: Path) -> IndexStamp:
-        """Stat *path* now. Return an absent stamp for a missing file."""
+    def of(cls, path: Path, *, pending: int = 0) -> IndexStamp:
+        """Stat *path* now. Return an absent stamp for a missing file.
+
+        Args:
+            path: The index file.
+            pending: How many uncommitted changes the reading process holds for it.
+        """
         try:
             status = path.stat()
         except OSError:
-            return cls(path=path, exists=False)
+            return cls(path=path, exists=False, pending=pending)
         return cls(
-            path=path, exists=True, mtime_ns=status.st_mtime_ns, size=status.st_size
+            path=path,
+            exists=True,
+            mtime_ns=status.st_mtime_ns,
+            size=status.st_size,
+            pending=pending,
         )

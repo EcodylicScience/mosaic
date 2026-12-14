@@ -252,11 +252,28 @@ def _errno_name(code: int | None) -> str:
 
 def mount_description(directory: Path) -> str:
     """The mount point and filesystem type holding *directory*, where mountinfo says."""
-    mountinfo = _read_mountinfo()
-    mount = None if mountinfo is None else _mount_holding(directory, mountinfo)
-    if mount is None:
+    held = mount_of(directory)
+    if held is None:
         return ""
-    return f" ({mount.fs_type} mount {mount.mount_point})"
+    mount_point, fs_type = held
+    return f" ({fs_type} mount {mount_point})"
+
+
+def mount_of(directory: Path) -> tuple[str, str] | None:
+    """The mount point and filesystem type holding *directory*, where mountinfo says.
+
+    The reading that :class:`CachingMountWarning` and :func:`mount_description`
+    use. ``None`` off Linux, where ``/proc/self/mountinfo`` is unreadable, and for a
+    directory that no listed mount holds.
+
+    Args:
+        directory: A directory of the dataset. It is resolved before the lookup.
+    """
+    mountinfo = _read_mountinfo()
+    if mountinfo is None:
+        return None
+    mount = _mount_holding(directory.resolve(), mountinfo)
+    return None if mount is None else (mount.mount_point, mount.fs_type)
 
 
 def attempt_lock(

@@ -6,15 +6,17 @@ annotations that match no image.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
 
 from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline.ops import OPS, describe_op, run_op
-from mosaic.core.pipeline.run_log import read_runs, run_log_dir
+from mosaic.core.pipeline.rows_file import Append, Finish
+from mosaic.core.pipeline.run_log import read_runs, run_log_dir, run_log_path
 
-from tests.helpers import stub_media_dataset
+from tests.helpers import enter_attempt_mode, recorded_mutations, stub_media_dataset
 
 
 def _write_cvat_points_fixture(root: Path, n_groups: int = 5, per_group: int = 2):
@@ -194,3 +196,28 @@ def test_convert_points_no_matching_images_raises(tmp_path):
                 "radii": {"UnmarkedBee": 100.0},
             },
         )
+
+
+def test_an_attempt_records_a_whole_run_finish_and_marks_no_entry_as_rowed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A producer of one row per run names no entry in its finish or its events."""
+    ds = stub_media_dataset(tmp_path, ["vid1", "vid2"])
+    xml, images_dir = _write_cvat_points_fixture(ds.base_dir)
+    _ = enter_attempt_mode(monkeypatch, "array-5")
+
+    _ = run_op(ds, "convert-points", _converted_params(ds, xml, images_dir))
+
+    records = recorded_mutations(ds.base_dir, "array-5")
+    assert [type(record) for record in records] == [Append, Finish]
+    finish = records[1]
+    assert isinstance(finish, Finish)
+    assert finish.entries is None
+    (run,) = read_runs(run_log_dir(ds.base_dir), kind="convert-points")
+    events = [
+        json.loads(line)
+        for line in run_log_path(ds.base_dir, run["execution_id"])
+        .read_text()
+        .splitlines()
+    ]
+    assert [event for event in events if event.get("rowed")] == []

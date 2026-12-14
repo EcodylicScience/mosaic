@@ -13,11 +13,8 @@ import pytest
 from mosaic.core.media.facts_columns import MEDIA_INDEX_COLUMNS
 from mosaic.core.pipeline.index_commit import read_index_frame
 from mosaic.core.pipeline.index_csv import IndexCSV, RunIndexRowBase, family_index
-from mosaic.core.pipeline.media_index import (
-    link_media_cell,
-    media_row_cells,
-    merge_media_rows,
-)
+from mosaic.core.pipeline.media_frame import link_media_cell, merge_media_rows
+from mosaic.core.pipeline.media_index import media_row_cells
 from mosaic.core.pipeline.row_families import (
     RowFamily,
     apply_append,
@@ -678,23 +675,6 @@ class TestApplyRecords:
 
         assert _applied_text(applied) == index.path.read_text()
 
-    def test_a_media_record_is_not_applied_to_a_typed_family(
-        self, tmp_path: Path
-    ) -> None:
-        index = _index(tmp_path, [_row("r1", "g", "a")])
-
-        with pytest.raises(TypeError, match="media"):
-            _ = apply_records(_text(index), [MediaRows("index.csv", ())])
-
-    def test_a_media_link_record_is_not_applied_to_a_typed_family(
-        self, tmp_path: Path
-    ) -> None:
-        index = _index(tmp_path, [_row("r1", "g", "a")])
-        link = MediaLink("index.csv", "uuid-a", "analysis_derivative_path", "d/a.mp4")
-
-        with pytest.raises(TypeError, match="media"):
-            _ = apply_records(_text(index), [link])
-
     def test_a_record_of_an_unknown_kind_is_refused(self, tmp_path: Path) -> None:
         index = _index(tmp_path, [_row("r1", "g", "a")])
 
@@ -749,7 +729,7 @@ def _transcode_back_link_oracle(
     base: pd.DataFrame, row: dict[str, object]
 ) -> pd.DataFrame:
     """The merge `set_back_link` wrote before it shared one with the finalizer."""
-    from mosaic.core.pipeline.media_index import media_frame_from_text
+    from mosaic.core.pipeline.media_frame import media_frame_from_text
 
     df = media_frame_from_text(base)
     if not df.empty:
@@ -843,3 +823,49 @@ class TestMediaMerge:
             link_media_cell(base, "uuid-missing", "analysis_derivative_path", "d/x.mp4")
             is None
         )
+
+    def test_a_media_rows_record_applies_as_the_media_merge_does(self) -> None:
+        base = _media_base_text([_media_row("media/a.mp4", fps=25.0)])
+        cells = tuple(media_row_cells([_media_row("media/b.mp4")]))
+
+        applied = apply_records(base, [MediaRows("media/index.csv", cells)])
+
+        assert csv_text(applied) == csv_text(merge_media_rows(base, cells))
+        assert list(applied["abs_path"]) == ["media/a.mp4", "media/b.mp4"]
+
+    def test_a_media_link_record_applies_as_the_media_link_does(self) -> None:
+        base = _media_base_text([_media_row("media/a.mp4"), _media_row("media/b.mp4")])
+        link = MediaLink(
+            "media/index.csv", "uuid-media/b.mp4", "analysis_derivative_path", "d/b.mp4"
+        )
+
+        applied = apply_records(base, [link])
+
+        assert list(applied["analysis_derivative_path"]) == ["", "d/b.mp4"]
+
+    def test_a_media_link_record_for_a_row_that_is_not_there_leaves_the_rows(
+        self,
+    ) -> None:
+        base = _media_base_text([_media_row("media/a.mp4")])
+        link = MediaLink(
+            "media/index.csv", "uuid-missing", "analysis_derivative_path", "d/x.mp4"
+        )
+
+        assert csv_text(apply_records(base, [link])) == csv_text(base)
+
+    def test_media_records_apply_in_the_order_they_were_written(self) -> None:
+        cells = tuple(media_row_cells([_media_row("media/a.mp4")]))
+        records = [
+            MediaRows("media/index.csv", cells),
+            MediaLink(
+                "media/index.csv",
+                "uuid-media/a.mp4",
+                "playback_derivative_path",
+                "p.mp4",
+            ),
+        ]
+
+        applied = apply_records(pd.DataFrame(), records)
+
+        assert list(applied["playback_derivative_path"]) == ["p.mp4"]
+        assert apply_records(pd.DataFrame(), records[:1]).shape[0] == 1

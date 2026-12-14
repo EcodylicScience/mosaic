@@ -38,6 +38,7 @@ from mosaic.core.pipeline._utils import atomic_write, hash_params
 from mosaic.core.pipeline.entry_claim import discard_if_empty, open_entry, release_entry
 from mosaic.core.pipeline.error_kind import ClassifiedError, ErrorKind
 from mosaic.core.pipeline.identity_scheme import write_identity_scheme
+from mosaic.core.pipeline.index_commit import attempt_mode_active
 from mosaic.core.pipeline.index_csv import (
     IndexCSV,
     finished_rows,
@@ -784,7 +785,9 @@ def _write_entry(
 
     The row is appended to *index* and finished, and the run's extract-frames
     params are rebuilt from every finished row of the run. Two executions over
-    different entries of one run therefore both remain in the params.
+    different entries of one run therefore both remain in the params. An attempt
+    that records its rows in a rows file leaves the rebuild to the pass that
+    applies them, because the rows it would read are not in the index yet.
 
     Raises:
         ValueError: The entry fails, for a reason that
@@ -810,8 +813,9 @@ def _write_entry(
         params_hash=facts.params_hash,
     )
     index.append([record])
-    index.mark_finished(facts.run_id)
-    rebuild_extract_params(ds, index, facts.run_root, facts.run_id)
+    index.mark_finished(facts.run_id, entries=[(record.group, record.sequence)])
+    if not attempt_mode_active():
+        rebuild_extract_params(ds, index, facts.run_root, facts.run_id)
     return chosen
 
 
@@ -827,13 +831,18 @@ def _forget_entry(
     The entry's rows of the run are dropped, then its ``selection.parquet``. An
     overwrite removes the entry's directory before it selects again. A failed
     entry would otherwise keep a finished row naming a file that is gone, which
-    ``selected_frames`` raises on while the params still list its old frames.
+    ``selected_frames`` raises on while the params still list its old frames. An
+    attempt that records its rows in a rows file records the drop, because the
+    index it would find is not the one the rows join, and leaves the rebuild to the
+    pass that applies them.
     """
-    if not index.path.exists():
+    recording = attempt_mode_active()
+    if not index.path.exists() and not recording:
         return
     _ = index.drop_entries(scope=Scope(entries=[entry]), run_id=facts.run_id)
     (seq_dir / SELECTION_FILE_NAME).unlink(missing_ok=True)
-    rebuild_extract_params(ds, index, facts.run_root, facts.run_id)
+    if not recording:
+        rebuild_extract_params(ds, index, facts.run_root, facts.run_id)
 
 
 @register_op
@@ -923,6 +932,7 @@ class SelectFramesOp(Op[SelectFramesParams]):
         attempted: set[str] = set()
         lost: set[str] = set()
         reused: set[str] = set()
+        written: set[str] = set()
         try:
             for done, row in enumerate(scoped.rows, start=1):
                 ctx.check_cancel()
@@ -941,6 +951,7 @@ class SelectFramesOp(Op[SelectFramesParams]):
                             chosen = _write_entry(
                                 ds, params, facts, index, row, seq_dir
                             )
+                            written.add(key)
                             for criterion in chosen.skipped_criteria:
                                 reason = _SKIP_REASONS.get(criterion, "")
                                 print(
@@ -956,7 +967,7 @@ class SelectFramesOp(Op[SelectFramesParams]):
                     finally:
                         release_entry(seq_dir, ctx.execution_id)
                         discard_if_empty(seq_dir)
-                ctx.progress.on_entry_end(done, total, key)
+                ctx.entry_ended(done, total, key, None, rowed=key in written)
                 ctx.heartbeat(done)
         finally:
             # Reused entries count. A rerun and a first run over one scope then
@@ -974,7 +985,11 @@ class SelectFramesOp(Op[SelectFramesParams]):
             )
             raise AllEntriesFailed(message)
         params_path = run_root / EXTRACT_PARAMS_FILE_NAME
-        if _params_absent(params_path) and index.path.exists():
+        if (
+            _params_absent(params_path)
+            and index.path.exists()
+            and not attempt_mode_active()
+        ):
             rebuild_extract_params(ds, index, facts.run_root, facts.run_id)
         held = total - len(attempted)
         if _params_absent(params_path) and held:

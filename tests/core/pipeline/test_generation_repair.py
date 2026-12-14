@@ -311,21 +311,6 @@ def test_a_replay_that_does_not_reproduce_the_digest_raises_and_writes_nothing(
     assert _tree(tmp_path) == before
 
 
-def _unreplayable(tmp_path: Path, index: Path, *mutations: IndexMutation) -> None:
-    """Seed one generation and link record 2 over *mutations*, as a dead writer left it."""
-    _seed(tmp_path, index, "s")
-    file = write_rows_file(tmp_path, "1", list(mutations))
-    link_record(
-        tmp_path,
-        index,
-        2,
-        base=str(records_of(tmp_path, index)[1]["digest"]),
-        digest="sha256:" + "0" * 64,
-        applied=(AppliedRange(file, 1, len(mutations)),),
-        at=LONG_AGO,
-    )
-
-
 def test_a_replay_of_a_generation_holding_only_a_finish_applies_it(
     tmp_path: Path, index: Path
 ) -> None:
@@ -352,21 +337,17 @@ def test_a_replay_of_a_generation_holding_only_a_finish_applies_it(
     assert frame["finished_at"].tolist()[0] == stamp
 
 
-def test_a_replay_of_a_media_record_raises_and_writes_nothing(
-    tmp_path: Path, index: Path
-) -> None:
-    _unreplayable(
-        tmp_path,
-        index,
-        key_append(INDEX_NAME, "a"),
-        MediaRows(INDEX_NAME, ({"video_uuid": "v"},)),
-    )
-    before = _tree(tmp_path)
+def test_a_replay_of_a_media_record_applies_it(tmp_path: Path, index: Path) -> None:
+    _seed(tmp_path, index, "s")
+    record = MediaRows(INDEX_NAME, ({"abs_path": "media/a.mp4", "video_uuid": "v"},))
+    file = write_rows_file(tmp_path, "1", [record])
+    _killed(tmp_path, index, rows_build(tmp_path, file, 1, 1, INDEX_NAME), index)
 
-    with pytest.raises(IndexGenerationStale, match="cannot be replayed"):
-        _ = commit_over(OsView(), tmp_path, index, Appending("c"), SteppedClock())
+    _ = _repair_with(OsView(), tmp_path, index, SteppedClock(), "c")
 
-    assert _tree(tmp_path) == before
+    frame = pd.read_csv(index, dtype=str, keep_default_na=False)
+    assert frame["abs_path"].tolist() == ["", "media/a.mp4", ""]
+    assert frame["video_uuid"].tolist() == ["", "v", ""]
 
 
 def test_repair_waits_for_the_rows_of_its_ranges_to_be_visible(

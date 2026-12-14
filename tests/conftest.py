@@ -343,6 +343,19 @@ _CARD_LEASE_DIRECTORIES = itertools.count()
 
 
 @pytest.fixture(autouse=True)
+def no_pending_index_records() -> Iterator[None]:
+    """End each test with no uncommitted index record held by the process.
+
+    A process in attempt mode keeps the records it wrote for its own reads, which
+    outlive the attempt. A later test in the same worker must not read them.
+    """
+    yield
+    from mosaic.core.pipeline.index_commit import forget_pending
+
+    forget_pending()
+
+
+@pytest.fixture(autouse=True)
 def isolated_card_leases(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
     """Keep every test off the real GPU cards of the machine that runs the suite.
 

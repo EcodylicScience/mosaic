@@ -253,6 +253,12 @@ class RunLogSnapshot(TypedDict):
     and ``tracks_variant`` then report the events after the last ``started``, and
     the entries that the dead process lost are not counted twice.
 
+    ``rows_batch`` is the batch that the last ``started`` event named, ``""`` for an
+    attempt that records its index rows itself. The ``rows`` and ``committed``
+    events and the ``rows_final`` and ``rowed`` fields that an attempt in a batch
+    writes are not folded, and a reader that predates them folds the log as
+    before.
+
     ``boot_id``, ``pid_ns`` and ``liveness_interval`` are what the last
     ``started`` event recorded of the process's host: its boot, its pid namespace
     and the seconds between the ``alive`` events it promises (0 for a writer that
@@ -308,6 +314,7 @@ class RunLogSnapshot(TypedDict):
     total_memory_bytes: int
     epoch_metrics: dict[str, float]
     probe: bool
+    rows_batch: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -1113,6 +1120,8 @@ class JsonlRunLog:
         gpu_card: str = "",
         machine: MachineFacts | None = None,
         mosaic_version: str = "",
+        rows_batch: str = "",
+        rows_file: str = "",
     ) -> None:
         """Bracket the start of the attempt (kind/target/owner/host/pid).
 
@@ -1123,7 +1132,9 @@ class JsonlRunLog:
         before. *machine* is written as a nested ``machine`` object, and only by the
         process that runs the job. *mosaic_version* is the toolkit version of that
         process, written as ``mosaic_version`` only when known, so a sizing reader
-        can separate the records of different engines by it.
+        can separate the records of different engines by it. *rows_batch* and
+        *rows_file* name the batch of an attempt that records its index rows in a
+        rows file and the file of this process, written only when set.
         """
         process: dict[str, Any] = {}
         if boot_id:
@@ -1138,6 +1149,10 @@ class JsonlRunLog:
             process["machine"] = dataclasses.asdict(machine)
         if mosaic_version:
             process["mosaic_version"] = mosaic_version
+        if rows_batch:
+            process["rows_batch"] = rows_batch
+        if rows_file:
+            process["rows_file"] = rows_file
         self._emit(
             "started",
             kind=kind,
@@ -1163,11 +1178,34 @@ class JsonlRunLog:
             "heartbeat", {"done": done, "total": total}, progress=(done, total)
         )
 
-    def finished(self) -> None:
-        """Terminal: the attempt completed successfully."""
-        _ = self._write("finished", {}, end=True)
+    def rows(self, file: str, count: int) -> None:
+        """Acknowledge the records of a rows file that are on disk.
 
-    def failed(self, error_json: str = "", *, tool_log: str = "") -> None:
+        Written after the file was ``fsync``ed. The event is neither a status nor
+        terminal, and a reader that predates it folds the log as before.
+
+        Args:
+            file: The name of the rows file, as ``started`` gave it.
+            count: The records the file holds so far.
+        """
+        self._emit("rows", file=file, count=count)
+
+    def finished(self, *, rows_final: Mapping[str, int] | None = None) -> None:
+        """Terminal: the attempt completed successfully.
+
+        Args:
+            rows_final: The records of each rows file the attempt wrote, by name,
+                written as ``rows_final`` only when given.
+        """
+        _ = self._write("finished", _final_fields(rows_final), end=True)
+
+    def failed(
+        self,
+        error_json: str = "",
+        *,
+        tool_log: str = "",
+        rows_final: Mapping[str, int] | None = None,
+    ) -> None:
         """Terminal: the attempt raised (``error_json`` is a captured-error blob).
 
         Args:
@@ -1175,15 +1213,22 @@ class JsonlRunLog:
             tool_log: The name of the file beside this run-log that keeps a
                 failed tool's whole output, written as ``tool_log`` only when
                 set.
+            rows_final: The records of each rows file the attempt wrote, by name,
+                written as ``rows_final`` only when given.
         """
-        fields: dict[str, Any] = {"error": error_json}
+        fields: dict[str, Any] = {"error": error_json, **_final_fields(rows_final)}
         if tool_log:
             fields["tool_log"] = tool_log
         _ = self._write("failed", fields, end=True)
 
-    def cancelled(self) -> None:
-        """Terminal: the attempt was cooperatively cancelled."""
-        _ = self._write("cancelled", {}, end=True)
+    def cancelled(self, *, rows_final: Mapping[str, int] | None = None) -> None:
+        """Terminal: the attempt was cooperatively cancelled.
+
+        Args:
+            rows_final: The records of each rows file the attempt wrote, by name,
+                written as ``rows_final`` only when given.
+        """
+        _ = self._write("cancelled", _final_fields(rows_final), end=True)
 
     def entry_failed(
         self, key: str, error_json: str = "", *, tool_log: str = ""
@@ -1544,9 +1589,17 @@ class JsonlRunLog:
         key: str,
         *,
         measure: EntryMeasure | None = None,
+        rowed: bool = False,
     ) -> None:
-        """Record an entry that ended, with its cost when the writer measured it."""
+        """Record an entry that ended, with its cost when the writer measured it.
+
+        *rowed* marks an entry whose index row the attempt owes, written as
+        ``rowed`` only when set. A batch's commit counts a rowed entry whose row it
+        does not find as lost.
+        """
         fields: dict[str, Any] = {"index": index, "total": total, "key": key}
+        if rowed:
+            fields["rowed"] = True
         if measure is not None:
             fields.update(
                 {
@@ -1606,6 +1659,13 @@ class JsonlRunLog:
 
     def __exit__(self, *exc: object) -> None:
         self.close()
+
+
+def _final_fields(
+    rows_final: Mapping[str, int] | None,
+) -> dict[str, dict[str, int]]:
+    """The ``rows_final`` field of a terminal event, empty for none."""
+    return {} if rows_final is None else {"rows_final": dict(rows_final)}
 
 
 def _ends_mid_line(path: Path) -> bool:
@@ -1849,6 +1909,7 @@ def fold_run_records(
         "total_memory_bytes": 0,
         "epoch_metrics": {},
         "probe": False,
+        "rows_batch": "",
     }
     if not records:
         return None
@@ -1874,6 +1935,7 @@ def fold_run_records(
             snap["pid_ns"] = record_text(rec, "pid_ns")
             snap["liveness_interval"] = record_seconds(rec, "liveness_interval")
             snap["gpu_card"] = record_text(rec, "gpu_card")
+            snap["rows_batch"] = record_text(rec, "rows_batch")
         elif ev == "phase":
             snap["phase"] = record_text(rec, "phase")
         elif ev == "run_id":

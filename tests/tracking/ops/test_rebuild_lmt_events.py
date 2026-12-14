@@ -62,12 +62,14 @@ from tests.helpers import (
     LmtRecording,
     alter_lmt_sqlite,
     default_lmt_recording,
+    enter_attempt_mode,
     entry_error_lines,
     fail_lmt_rebuilds,
     latest_events,
     latest_snapshot,
     lmt_dataset,
     lmt_source_state,
+    rowed_entries,
 )
 
 register_ops()
@@ -850,6 +852,41 @@ def test_a_finished_entry_without_an_index_row_is_rowed_and_not_rebuilt(
     assert snapshot["entries_written"] == 2
     assert first_row["source_md5"] == _md5(ds.base_dir / "raw" / "first.sqlite")
     assert lmt_source_state(ds) == before
+
+
+def test_an_attempt_marks_only_the_entry_it_appended_a_row_for(
+    tmp_path: Path, install_lmt: LmtAnalysisInstaller, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A current copy with an index row has nothing to append, and one without has."""
+    checkout = install_lmt()
+    ds = _two_entries(tmp_path)
+    _ = run_op(ds, REBUILD_KIND, _params(checkout.commit))
+    _ = rebuild_index(ds.get_root(REBUILD_KIND) / "index.csv").drop_entries(
+        scope=Scope(entries=[("", "first")])
+    )
+    _ = enter_attempt_mode(monkeypatch, "array-41")
+
+    _ = run_op(ds, REBUILD_KIND, _params(checkout.commit))
+
+    attempt = str(latest_snapshot(ds)["execution_id"])
+    assert rowed_entries(ds.base_dir, attempt) == {"first": True, "second": False}
+
+
+def test_an_attempt_marks_an_entry_it_rebuilt_as_rowed(
+    tmp_path: Path, install_lmt: LmtAnalysisInstaller, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    checkout = install_lmt()
+    ds = _two_entries(tmp_path)
+    run_id = run_op(ds, REBUILD_KIND, _params(checkout.commit))
+    grown = _run_root(ds, run_id) / "first" / "first.sqlite"
+    with grown.open("ab") as appending:
+        _ = appending.write(b"\0")
+    _ = enter_attempt_mode(monkeypatch, "array-42")
+
+    _ = run_op(ds, REBUILD_KIND, _params(checkout.commit))
+
+    attempt = str(latest_snapshot(ds)["execution_id"])
+    assert rowed_entries(ds.base_dir, attempt) == {"first": True, "second": False}
 
 
 @pytest.mark.parametrize(

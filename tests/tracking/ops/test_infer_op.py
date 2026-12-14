@@ -13,6 +13,7 @@ from typing import TypeAlias
 import pandas as pd
 import pytest
 
+from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline.ops import run_op
 from mosaic.core.pipeline.run import AllEntriesFailed
 from mosaic.tracking.external.runner.ultralytics_protocol import InferPointsRequest
@@ -27,9 +28,11 @@ from mosaic.core.pipeline.run_log import read_runs, run_log_dir
 from mosaic.tracking import resolve_model
 
 from tests.helpers import (
+    enter_attempt_mode,
     install_fake_point_inference,
     install_fake_pose_inference,
     logged_events,
+    rowed_entries,
     stub_media_dataset,
 )
 
@@ -254,6 +257,59 @@ def test_a_failed_inference_bridge_loses_only_its_entry(
     assert (run_root / "vid1" / "predictions.parquet").exists()
     assert read_phase_marker(run_root / "vid1", "infer") is None
     assert read_phase_marker(run_root / "vid2", "infer") is not None
+
+
+def _attempt_of(ds: Dataset, kind: str) -> str:
+    """The execution that the only run of *kind* ran under."""
+    (run,) = read_runs(run_log_dir(ds.base_dir), kind=kind)
+    return str(run["execution_id"])
+
+
+def test_an_attempt_marks_each_entry_the_bridge_published_as_rowed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = stub_media_dataset(tmp_path, ["vid1", "vid2"])
+    model = _fake_pose_model(monkeypatch, tmp_path)
+    _ = enter_attempt_mode(monkeypatch, "array-51")
+
+    _ = run_op(ds, "infer-pose", {"model": str(model), "convert_to_tracks": True})
+
+    assert rowed_entries(ds.base_dir, _attempt_of(ds, "infer-pose")) == {
+        "vid1": True,
+        "vid2": True,
+    }
+
+
+def test_an_attempt_that_writes_no_tracks_marks_no_entry_as_rowed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = stub_media_dataset(tmp_path, ["vid1", "vid2"])
+    model = _fake_pose_model(monkeypatch, tmp_path)
+    _ = enter_attempt_mode(monkeypatch, "array-52")
+
+    _ = run_op(ds, "infer-pose", {"model": str(model), "convert_to_tracks": False})
+
+    assert rowed_entries(ds.base_dir, _attempt_of(ds, "infer-pose")) == {
+        "vid1": False,
+        "vid2": False,
+    }
+
+
+def test_an_attempt_does_not_mark_an_entry_whose_bridge_failed_as_rowed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = stub_media_dataset(tmp_path, ["vid1", "vid2"])
+    _positionless_predictions_for(monkeypatch, {"vid1"})
+    model = tmp_path / "polo.pt"
+    model.write_bytes(b"w")
+    _ = enter_attempt_mode(monkeypatch, "array-53")
+
+    _ = run_op(ds, "infer-points", {"model": str(model)})
+
+    assert rowed_entries(ds.base_dir, _attempt_of(ds, "infer-points")) == {
+        "vid1": False,
+        "vid2": True,
+    }
 
 
 def test_an_inference_run_that_publishes_nothing_fails(

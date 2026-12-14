@@ -99,6 +99,7 @@ from .index import (
     resolve_artifact_file,
 )
 from .arena_index import entry_compositions
+from .index_commit import attempt_mode_active
 from .index_lock import index_lock
 from .input_join import InputJoin
 from .input_size import (
@@ -4282,17 +4283,22 @@ def _run_feature_impl(
             # entry whose task built the feature has one.
             worker_builds: dict[str, float] = {}
 
-            def _report_done(key: str, measure: EntryMeasure | None) -> None:
-                """Report *key* done and refresh the liveness heartbeat."""
+            def _report_done(
+                key: str, measure: EntryMeasure | None, *, rowed: bool
+            ) -> None:
+                """Report *key* done and refresh the liveness heartbeat.
+
+                *rowed* is whether the run owes an index row for the entry.
+                """
                 done = _total_written + len(_pending_idx_rows)
-                ctx.entry_ended(done, ctx.total, key, measure)
+                ctx.entry_ended(done, ctx.total, key, measure, rowed=rowed)
                 ctx.heartbeat(done)
 
             def _record_served(entry: Entry) -> None:
                 """Count *entry* done, served by a linked output that writes no row."""
                 nonlocal _total_written
                 _total_written += 1
-                _report_done(make_entry_key(*entry), None)
+                _report_done(make_entry_key(*entry), None, rowed=False)
 
             def _record_row(row: FeatureIndexRow) -> None:
                 _pending_idx_rows.append(row)
@@ -4331,7 +4337,7 @@ def _run_feature_impl(
                         fps=covariates.fps,
                         build_seconds=worker_builds.pop(key, None),
                     )
-                _report_done(key, measure)
+                _report_done(key, measure, rowed=True)
                 if index_pacer.due():
                     _flush_idx()
 
@@ -5453,12 +5459,23 @@ def _run_feature_impl(
     all_entries = {
         resolve_sequence_identity(entry_key, entry_map) for entry_key in manifest
     }
-    complete = all(
+    if attempt_mode_active():
+        # An attempt that records its rows decides nothing from the disk it sees:
+        # its entries may be completed by another attempt of the batch, and the
+        # commit stamps the run once the index holds a row for each entry named.
+        # Only a run of one row for the whole run names none, and finishes every
+        # row of the run. A shard that owes no entry, because its scope resolved to
+        # nothing or a linked dataset served all of it, finishes nothing: a finish
+        # of the whole run would stamp the rows of the other attempts.
+        owed = sorted(all_entries - served_linked)
+        idx.mark_finished(
+            run_id, entries=None if feature.inputs.is_empty and not manifest else owed
+        )
+    elif all(
         (group, sequence) in served_linked
         or build_output_path(group, sequence, run_root).exists()
         for group, sequence in all_entries
-    )
-    if complete:
+    ):
         idx.mark_finished(run_id)
     failed_entries = tuple(ctx.failed_keys)
     if every_entry_failed:

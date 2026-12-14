@@ -35,6 +35,7 @@ from typing import TYPE_CHECKING, Final
 from mosaic.core.pipeline.artifact_kinds import LINKED_KINDS, LinkedKind
 from mosaic.core.pipeline.dataset_indexes import DatasetIndex, iter_dataset_indexes
 from mosaic.core.pipeline.identity_scheme import FEATURE_IDENTITY_SCHEME
+from mosaic.core.pipeline.index_commit import stamp_with_overlay
 from mosaic.core.pipeline.index_stamp import IndexStamp
 from mosaic.core.pipeline.op_identity import OP_IDENTITY_SCHEME
 from mosaic.core.pipeline.parquet_reader import ParquetFooterMemo
@@ -221,7 +222,7 @@ class InventoryCache:
         stamps: dict[Path, IndexStamp] = {}
         keys: dict[Path, set[str]] = {}
         for index in (*iter_dataset_indexes(self.ds), *self._linked_indexes()):
-            stamps[index.path] = IndexStamp.of(index.path)
+            stamps[index.path] = stamp_with_overlay(index.path)
             keys.setdefault(index.path, set()).add(index.root_key)
         return stamps, {path: frozenset(found) for path, found in keys.items()}
 

@@ -11,6 +11,7 @@ import csv
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
+import pandas as pd
 import pytest
 
 import mosaic.core.dataset as dataset_module
@@ -32,6 +33,8 @@ from mosaic.core.media.store_division import (
     RowDivision,
     StoreWindow,
 )
+from mosaic.core.pipeline.generations import IndexGenerationStale
+from mosaic.core.pipeline.index_commit import IndexBuild
 from mosaic.core.pipeline.media_index import (
     frame_from_rows,
     load_media_index_frame,
@@ -381,3 +384,67 @@ def test_prune_keeps_the_derivative_of_each_division(divided: Dataset) -> None:
     assert [row["analysis_derivative_path"] for row in divided.read_media_index()] == [
         f"transcode/{path.name}" for path in derivatives
     ]
+
+
+def _undivided_store_dataset(
+    tmp_path: Path, make_media_dataset: Callable[[Path], Dataset]
+) -> Dataset:
+    return store_dataset(
+        tmp_path,
+        make_media_dataset,
+        video_store_maker(STORE_CHUNKS, fps=RATE, created_utc=DIVISION_CREATED_UTC),
+    )
+
+
+def test_a_division_write_that_returned_reads_the_index_as_a_record_vouches_for_it(
+    tmp_path: Path,
+    make_media_dataset: Callable[[Path], Dataset],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    dataset = _undivided_store_dataset(tmp_path, make_media_dataset)
+    real_read = dataset_module.read_committed_index
+    reads: list[Path] = []
+
+    def spied(path: Path) -> pd.DataFrame:
+        reads.append(path)
+        return real_read(path)
+
+    monkeypatch.setattr(dataset_module, "read_committed_index", spied)
+
+    _ = write_division_rows(dataset, divided_store(dataset), DIVISION)
+
+    assert reads == [index_path(dataset)]
+    assert dataset.continuous_groups == ("rec",)
+
+
+def test_a_division_write_that_raised_reads_the_index_plainly_and_re_raises(
+    tmp_path: Path,
+    make_media_dataset: Callable[[Path], Dataset],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    dataset = _undivided_store_dataset(tmp_path, make_media_dataset)
+    real_write = dataset_module.write_index_file
+    reads: list[Path] = []
+
+    def stale_write[V](
+        path: Path,
+        build: Callable[[pd.DataFrame], IndexBuild[V]],
+        *,
+        dataset_dir: Path | None = None,
+        dry_run: bool = False,
+    ) -> V:
+        if dry_run:
+            return real_write(path, build, dry_run=True)
+        raise IndexGenerationStale(f"{path} never matched a record")
+
+    def spied(path: Path) -> pd.DataFrame:
+        reads.append(path)
+        raise AssertionError("a write that raised waits for no record")
+
+    monkeypatch.setattr(dataset_module, "write_index_file", stale_write)
+    monkeypatch.setattr(dataset_module, "read_committed_index", spied)
+
+    with pytest.raises(IndexGenerationStale):
+        _ = write_division_rows(dataset, divided_store(dataset), DIVISION)
+
+    assert reads == []

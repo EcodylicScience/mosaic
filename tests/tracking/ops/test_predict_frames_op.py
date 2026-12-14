@@ -47,6 +47,7 @@ from mosaic.core.pipeline.models import model_index_path, model_run_root
 from mosaic.core.pipeline.op_identity import OP_IDENTITY_SCHEME
 from mosaic.core.pipeline.ops import OPS, ModelReference, op_resource_class, run_op
 from mosaic.core.pipeline.progress import NullProgressCallback
+from mosaic.core.pipeline.rows_file import Finish
 from mosaic.core.pipeline.run import AllEntriesFailed
 from mosaic.core.pipeline.subprocess_util import ProcessCancelled
 from mosaic.core.scope import Scope
@@ -81,6 +82,7 @@ from tests.helpers import (
     FakeSleapFrames,
     LitposeSnippetRun,
     SleapTrackCall,
+    enter_attempt_mode,
     entry_error_lines,
     fake_tool_probe,
     install_fake_litpose_frames,
@@ -89,8 +91,10 @@ from tests.helpers import (
     install_fake_sleap_frames,
     make_dataset,
     record_frames_row,
+    recorded_mutations,
     register_sleap_model,
     register_trained_model,
+    rowed_entries,
     sleap_instance,
     ultralytics_probe_response,
     write_frames_run,
@@ -1049,6 +1053,34 @@ def test_a_failed_write_loses_that_entry_alone(
     assert snapshot["entries_failed"] == 1
     assert [row["sequence"] for row in _rows(ds, run_id)] == ["s2"]
     assert _claims(ds) == []
+
+
+def test_an_attempt_marks_the_entry_it_wrote_and_finishes_only_that_entry(
+    ds: Dataset, fake_pose: FakeAdapter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_pose.short_in = frozenset({"s1"})
+    _ = enter_attempt_mode(monkeypatch, "array-61")
+
+    _ = _run(ds, execution_id="exec-attempt")
+
+    assert rowed_entries(ds.base_dir, "exec-attempt") == {"s1": False, "s2": True}
+    finishes = [
+        record
+        for record in recorded_mutations(ds.base_dir, "array-61")
+        if isinstance(record, Finish)
+    ]
+    assert [finish.entries for finish in finishes] == [(("", "s2", ""),)]
+
+
+def test_an_attempt_marks_no_entry_that_an_earlier_run_wrote(
+    ds: Dataset, fake_pose: FakeAdapter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _ = _run(ds, execution_id="exec-first")
+    _ = enter_attempt_mode(monkeypatch, "array-62")
+
+    _ = _run(ds, execution_id="exec-again")
+
+    assert rowed_entries(ds.base_dir, "exec-again") == {"s1": False, "s2": False}
 
 
 def test_a_run_that_loses_every_entry_raises(

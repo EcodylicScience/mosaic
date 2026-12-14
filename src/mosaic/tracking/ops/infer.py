@@ -995,7 +995,7 @@ def _run_inference_op(
                 idle_seconds=PREDICT_IDLE_SECONDS,
             )
             if opened is None:
-                ctx.progress.on_entry_end(i + 1, len(work), key)
+                ctx.entry_ended(i + 1, len(work), key, None)
                 ctx.heartbeat(i + 1)
                 continue
             seq_dir, held = opened
@@ -1086,7 +1086,13 @@ def _run_inference_op(
                 # busy, and only its expiry would ever free it.
                 release_entry(seq_dir, ctx.execution_id)
 
-            ctx.progress.on_entry_end(i + 1, len(work), key)
+            ctx.entry_ended(
+                i + 1,
+                len(work),
+                key,
+                None,
+                rowed=params.convert_to_tracks and key not in lost,
+            )
             ctx.heartbeat(i + 1)
 
     finally:

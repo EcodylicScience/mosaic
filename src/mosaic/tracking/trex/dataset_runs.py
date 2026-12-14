@@ -759,7 +759,7 @@ def _record_conversion_row(
     try:
         index = conversion_index(conversion_index_path(job.ds))
         index.append([row])
-        index.mark_finished(slot.parent.name)
+        index.mark_finished(slot.parent.name, entries=[(row.group, row.sequence)])
     except OSError as exc:
         print(
             f"[{CONVERT_KIND}] failed to record {slot} in the index: {exc}",
