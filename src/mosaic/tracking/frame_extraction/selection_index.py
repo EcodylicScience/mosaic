@@ -134,6 +134,7 @@ SELECTION_FAMILY = register_row_family(
     FrameSelectionRow,
     dedup_keys=["run_id", *SELECTION_KEY_COLUMNS],
     adopt=partial(project_to_schema, columns=FRAME_SELECTION_COLUMNS),
+    post_commit_module="mosaic.tracking.frame_extraction.selection",
 )
 
 

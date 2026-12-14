@@ -103,6 +103,14 @@ What lives where:
 - ``dataset_writers`` sets up a dataset for each of its index writers: the call that
   writes, the index files it changes and a check of what they hold.
 - ``index_rows`` replaces the rows of a raw-tracks index with a frame a test built.
+- ``batch_attempts`` writes the attempts of a batch as a commit finds them (a rows
+  file and a run-log, ended by the attempt itself, by a launcher or by nothing) and
+  leaves the zero-filled gap of a network mount in one of their lines.
+- ``commits`` runs the commit of a batch on a stepped clock and kills it at one
+  operation of its view.
+- ``entry_rows`` holds the row families of an index that names entries (by group and
+  sequence, by camera too, and with a key-collision check) and the records that
+  append, finish and drop them.
 - ``rows_files`` puts a test in attempt mode and reads back the records and the
   ``rowed`` marks that the attempt wrote.
 - ``encoders`` lists the encoders that a test says the ffmpeg build has.
@@ -674,6 +682,32 @@ from tests.helpers.paths import (
 )
 from tests.helpers.path_map import count_stats, map_prefix
 from tests.helpers.modes import RunMode, RunModeKwargs, assert_ran_in_mode, run_modes
+from tests.helpers.batch_attempts import (
+    LONG_AGO,
+    WrittenAttempt,
+    WrittenProcess,
+    started_line,
+    write_attempt,
+    write_process,
+    write_run_log,
+    zero_fill_line,
+)
+from tests.helpers.commits import BATCH, Ran, commit, execution_id, kill_at
+from tests.helpers.entry_rows import (
+    CAMERA_INDEX,
+    CHECKED_INDEX,
+    ENTRY_FAMILY,
+    ENTRY_INDEX,
+    FINISHED_AT,
+    CameraRow,
+    CheckedRow,
+    EntryRow,
+    camera_append,
+    checked_append,
+    entry_append,
+    entry_drop,
+    entry_finish,
+)
 from tests.helpers.rows_files import (
     enter_attempt_mode,
     recorded_mutations,
@@ -1103,6 +1137,32 @@ from tests.helpers.variants import (
 )
 
 __all__ = [
+    "BATCH",
+    "Ran",
+    "commit",
+    "execution_id",
+    "kill_at",
+    "CAMERA_INDEX",
+    "CHECKED_INDEX",
+    "ENTRY_FAMILY",
+    "ENTRY_INDEX",
+    "FINISHED_AT",
+    "CameraRow",
+    "CheckedRow",
+    "EntryRow",
+    "camera_append",
+    "checked_append",
+    "entry_append",
+    "entry_drop",
+    "entry_finish",
+    "LONG_AGO",
+    "WrittenAttempt",
+    "WrittenProcess",
+    "started_line",
+    "write_attempt",
+    "write_process",
+    "write_run_log",
+    "zero_fill_line",
     "ASKED_RULES",
     "INDEX_NAME",
     "WRITER",

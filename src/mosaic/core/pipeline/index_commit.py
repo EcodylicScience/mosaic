@@ -54,7 +54,7 @@ import os
 import socket
 import threading
 import warnings
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
@@ -74,19 +74,30 @@ from .generations import (
     commit_generation,
     index_is_foreign,
     remove_empty_index,
-    retained_mutations,
+    retained_generations,
     tracked_dataset_dir,
     verified_index_read,
 )
 from .index_lock import index_lock, index_lock_held_by_this_thread, mount_of
 from .index_stamp import FileStamp, IndexStamp, file_stamp
 from .markers import current_boot_id
-from .row_families import ENTRY_COLUMNS, apply_records, row_family
+from .row_families import (
+    ENTRY_COLUMNS,
+    PendingFinish,
+    apply_records,
+    apply_records_finishing,
+    checked_entries,
+    held_entries,
+    row_family,
+    without_collisions,
+)
 from .rows_file import (
     Append,
     DropEntries,
     Finish,
     IndexMutation,
+    MediaLink,
+    MediaRows,
     Replace,
     RowsWriter,
     changes_rows,
@@ -255,6 +266,7 @@ class AttemptRecorder:
         self.base_dir: Path = base_dir
         self.batch: str = batch
         self.file_name: str = path.name
+        self.path: Path = path
         self.pid: int = os.getpid()
         self._lock = threading.Lock()
         self._final: dict[str, int] | None = None
@@ -282,7 +294,7 @@ class AttemptRecorder:
         """
         with self._lock:
             _ = self._writer.append(mutations)
-            hold_pending(self.base_dir, mutations)
+            hold_pending(self.base_dir, mutations, file=self.path)
 
     def finish(self) -> dict[str, int] | None:
         """Write the trailer and return the records of the file by its name.
@@ -388,7 +400,20 @@ def read_committed_index(path: Path) -> pd.DataFrame:
     return verified_index_read(OS_VIEW, base_dir, path)
 
 
-_pending: dict[Path, list[IndexMutation]] = {}
+@dataclass(frozen=True, slots=True)
+class _Held:
+    """A record this process holds, and the rows file it was written to.
+
+    Attributes:
+        mutation: The record.
+        file: The rows file, resolved, or ``None`` for a record held with none.
+    """
+
+    mutation: IndexMutation
+    file: Path | None
+
+
+_pending: dict[Path, list[_Held]] = {}
 """The records this process has written, by the index they change, in order."""
 
 
@@ -420,16 +445,28 @@ def _resolved(path: Path) -> Path:
         return path
 
 
-def hold_pending(base_dir: Path, mutations: Sequence[IndexMutation]) -> None:
+def hold_pending(
+    base_dir: Path, mutations: Sequence[IndexMutation], *, file: Path | None = None
+) -> None:
     """Keep *mutations* as the process's own changes to the indexes they name.
 
     The recorder calls it once its rows file holds them. An index is named from
     *base_dir*. A record that changes no rows is not kept.
+
+    Args:
+        base_dir: The dataset root.
+        mutations: The records, in the order written.
+        file: The rows file that holds them, which :func:`forget_applied_pending`
+            matches. A record held with no file is dropped only by
+            :func:`forget_pending`.
     """
+    held_file = None if file is None else _resolved(file)
     for mutation in mutations:
         index = mutation_index(mutation) if changes_rows(mutation) else None
         if index is not None:
-            _pending.setdefault(_resolved(base_dir / index), []).append(mutation)
+            _pending.setdefault(_resolved(base_dir / index), []).append(
+                _Held(mutation, held_file)
+            )
 
 
 def pending_records(path: Path) -> list[IndexMutation]:
@@ -440,7 +477,7 @@ def pending_records(path: Path) -> list[IndexMutation]:
     """
     if not _pending or not attempt_mode_active():
         return []
-    return list(_pending.get(_resolved(path), ()))
+    return [held.mutation for held in _pending.get(_resolved(path), ())]
 
 
 def forget_pending(path: Path | None = None) -> None:
@@ -457,6 +494,34 @@ def forget_pending(path: Path | None = None) -> None:
     _ = _pending.pop(key, None)
     for held in [held for held in _merged if held[0] == key]:
         del _merged[held]
+
+
+def forget_applied_pending(path: Path, files: Iterable[Path]) -> None:
+    """Drop the records of the index at *path* that came from any of *files*.
+
+    A commit calls it with the rows files its index now holds, whether it wrote the
+    generation or another commit did: the records of those files are in the file,
+    and a read that applied them again would count them twice. A record of a file
+    that is not in the index stays, and so does one held with no file.
+
+    Args:
+        path: The index file.
+        files: Rows files that the index holds.
+    """
+    key = _resolved(path)
+    held = _pending.get(key)
+    if not held:
+        return
+    applied = {_resolved(file) for file in files}
+    kept = [record for record in held if record.file not in applied]
+    if len(kept) == len(held):
+        return
+    if kept:
+        _pending[key] = kept
+    else:
+        del _pending[key]
+    for stale in [stale for stale in _merged if stale[0] == key]:
+        del _merged[stale]
 
 
 def pending_count(path: Path) -> int:
@@ -811,18 +876,24 @@ def accept_current(base_dir: Path, index: Path) -> int | None:
 
     A file that matches no generation record was written outside the fence, and
     every commit to it stops. This reads the file as it is, applies over it the
-    ``Append`` and ``Finish`` records of the retained generations that its rows
-    lack, and records the result as a generation with ``"foreign": true``, so
-    commits go on. A row an append names is added only where the file does not hold
-    it: a family with dedup keys holds a row when the file has a row with its keys,
-    whatever a later change gave that row, and a family without keys holds a row
-    that the file has as written, so no family holds a row twice. A row that a
-    later retained record removed is not added: a ``DropEntries`` that names it, or
-    a ``Replace`` that does not hold it, the row held as the family holds it.
-    Whole-file records are not applied again: they hold results computed over bases
-    that the file is not. A file that is absent or empty is rebuilt from the
-    appends alone. The records applied are written to this process's rows file, so
-    the new generation replays like any other.
+    ``Append``, ``Finish``, ``MediaRows`` and ``MediaLink`` records of the retained
+    generations that its rows lack, in record order, and records the result as a
+    generation with ``"foreign": true``, so commits go on. A row an append names is
+    added only where the file does not hold it: a family with dedup keys holds a row
+    when the file has a row with its keys, whatever a later change gave that row, and
+    a family without keys holds a row that the file has as written, so no family
+    holds a row twice. A media row is held by its ``abs_path``. A row that a commit
+    left out because its key another entry shares is not added. A row that a later
+    retained record removed is not added: a ``DropEntries`` that names it, or a
+    ``Replace`` that does not hold it, the row held as the family holds it. A
+    ``MediaLink`` sets its cell again unless the row it names is not in the rows, a
+    later ``DropEntries`` removed that row, or the last ``Replace`` after the link
+    lacks the row or gives its cell another value than the link's. Whole-file
+    records are not applied
+    again: they hold results computed over bases that the file is not. A file that is
+    absent or empty is rebuilt from the appends and the media rows alone. The records
+    applied are written to this process's rows file, so the new generation replays
+    like any other.
 
     The caller imports the row modules of the families it expects:
     ``mosaic.tracking.register_ops`` for the tracking indexes. A command-line
@@ -844,18 +915,29 @@ def accept_current(base_dir: Path, index: Path) -> int | None:
     with _dataset_hold(base_dir, index):
         if not index_is_foreign(OS_VIEW, base_dir, index):
             return None
-        retained = [
-            record
-            for record in retained_mutations(OS_VIEW, base_dir, index)
-            if isinstance(record, Append | Finish | DropEntries | Replace)
+        generations = [
+            [
+                record
+                for record in generation
+                if isinstance(
+                    record,
+                    Append | Finish | DropEntries | Replace | MediaRows | MediaLink,
+                )
+            ]
+            for generation in retained_generations(OS_VIEW, base_dir, index)
         ]
         relative = index.relative_to(base_dir).as_posix()
 
-        def restore(base: pd.DataFrame) -> GenerationBuild[int | None]:
-            applied, frame, restored = _restored(base, retained)
+        def restore(
+            base: pd.DataFrame, pending: tuple[PendingFinish, ...]
+        ) -> GenerationBuild[int | None]:
+            applied, _, restored = _restored(base, _without_left_out(base, generations))
+            finished = apply_records_finishing(base, applied, pending)
             return GenerationBuild(
-                frame,
+                finished.frame,
                 restored,
+                pending_finishes=finished.pending,
+                left_out=finished.left_out,
                 mutations=[with_index(record, relative) for record in applied],
             )
 
@@ -870,6 +952,30 @@ def accept_current(base_dir: Path, index: Path) -> int | None:
         )
 
 
+MEDIA_KEYS: Final = ("abs_path",)
+"""The columns that make a media row present in the media index."""
+
+
+def _without_left_out(
+    base: pd.DataFrame, generations: Sequence[Sequence[IndexMutation]]
+) -> list[IndexMutation]:
+    """The records of *generations* with the rows a commit left out left out again.
+
+    A generation that its commit applied with an append of a family that refuses key
+    collisions left out the rows of the entries whose key another entry shared. Each
+    generation is decided over the entries that *base* and the generations before it
+    hold, by the function that decided it the first time, so a row that the commit
+    refused is not restored.
+    """
+    held = set(held_entries(base))
+    kept: list[IndexMutation] = []
+    for generation in generations:
+        records, _ = without_collisions(held, generation)
+        held |= checked_entries(records)
+        kept.extend(records)
+    return kept
+
+
 def _restored(
     base: pd.DataFrame, retained: Sequence[IndexMutation]
 ) -> tuple[list[IndexMutation], pd.DataFrame, int]:
@@ -878,17 +984,41 @@ def _restored(
     A row of a family with ``dedup_keys`` is held when *base* has a row with its
     keys, whatever else that row holds, so a row that a later change finished or
     updated keeps what that change gave it. A row of a family without keys is held
-    when *base* has it as written. A row that a later record of *retained* removed
-    is not added. The count is the rows added.
+    when *base* has it as written, and a media row when *base* has its ``abs_path``.
+    A row that a later record of *retained* removed is not added, and a link to such
+    a row, or to a row that the rows do not hold, is not applied, and neither is a
+    link that the last later ``Replace`` contradicts: one that lacks the row or holds
+    another value in the link's cell. The count is the rows added.
     """
     frame = base
     held_keys: dict[str, set[tuple[str, ...]]] = {}
     held_by_replace: dict[int, set[tuple[str, ...] | frozenset[tuple[str, str]]]] = {}
     applied: list[IndexMutation] = []
     restored: set[tuple[str, ...]] = set()
+    media_held: set[tuple[str, ...]] | None = None
     unkeyed = 0
     for position, record in enumerate(retained):
-        if isinstance(record, Append):
+        if isinstance(record, MediaRows):
+            if media_held is None:
+                media_held = {_key_of(row, MEDIA_KEYS) for row in frame_cells(base)}
+            later = retained[position + 1 :]
+            missing = tuple(
+                cell
+                for cell in record.cells
+                if _key_of(cell, MEDIA_KEYS) not in media_held
+                and not _removed_later(
+                    cell, MEDIA_KEYS, later, position, held_by_replace
+                )
+            )
+            if not missing:
+                continue
+            record = dataclasses.replace(record, cells=missing)
+            restored.update(_key_of(cell, MEDIA_KEYS) for cell in missing)
+        elif isinstance(record, MediaLink):
+            later = retained[position + 1 :]
+            if not _link_applies(record, frame, later):
+                continue
+        elif isinstance(record, Append):
             family = row_family(record.family)
             keys = family.dedup_keys
             later = retained[position + 1 :]
@@ -925,6 +1055,48 @@ def _restored(
         frame = apply_records(frame, [record])
         applied.append(record)
     return applied, frame, len(restored) + unkeyed
+
+
+def _link_applies(
+    record: MediaLink,
+    frame: pd.DataFrame,
+    later: Sequence[IndexMutation],
+) -> bool:
+    """Whether *record* sets a cell of a row that *frame* holds and nothing later settled.
+
+    The cell ends with the value that the last write gave it, so each row of *frame*
+    that carries the video identity the link names is judged by *later*, the records
+    that follow the link:
+
+    - A ``DropEntries`` that names the row removes it, and the link is not applied.
+    - With no ``Replace`` in *later* the link is applied.
+    - The last ``Replace`` decides otherwise. One that holds no row of the row's
+      ``abs_path`` removed it. One that holds it gives the cell the link sets a value,
+      an empty one when it lacks the column, and the link is applied only where that
+      value is the link's.
+
+    A later ``MediaLink`` is judged from its own position, so it wins by record order.
+    """
+    if "video_uuid" not in frame.columns or "abs_path" not in frame.columns:
+        return False
+    named = frame[frame["video_uuid"].fillna("").astype(str) == record.video_uuid]
+    last = next(
+        (replace for replace in reversed(later) if isinstance(replace, Replace)),
+        None,
+    )
+    for row in frame_cells(named):
+        if any(isinstance(item, DropEntries) and _drops(item, row) for item in later):
+            continue
+        if last is None:
+            return True
+        held = [
+            cell
+            for cell in last.cells
+            if _key_of(cell, MEDIA_KEYS) == _key_of(row, MEDIA_KEYS)
+        ]
+        if any(cell.get(record.column, "") == record.cell for cell in held):
+            return True
+    return False
 
 
 def _removed_later(

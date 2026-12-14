@@ -24,6 +24,8 @@ import mosaic.tracking.frame_extraction.selection as selection
 from mosaic.core.dataset import Dataset
 from mosaic.core.entry import Entry, make_entry_key
 from mosaic.core.helpers import text_cell
+from mosaic.core.pipeline.commit import commit_batch
+from mosaic.core.pipeline.generations import IndexGenerationStale
 from mosaic.core.pipeline.graph.resolve import describe_step_type
 from mosaic.core.pipeline.index_csv import IndexCSV, index_records
 from mosaic.core.pipeline.index_lock import lock_path_for
@@ -36,6 +38,7 @@ from mosaic.core.pipeline.markers import (
 from mosaic.core.pipeline.op_identity import op_run_id
 from mosaic.core.pipeline.ops import OPS, OpIdentity, op_resource_class, run_op
 from mosaic.core.pipeline.row_families import row_family
+from mosaic.core.pipeline.visibility import VISIBILITY_LIMIT_VARIABLE
 from mosaic.core.pipeline.rows_file import Append, DropEntries, Finish
 from mosaic.core.pipeline.run import AllEntriesFailed
 from mosaic.core.pipeline.tracks_index import CellRow, read_tracks_index
@@ -1126,6 +1129,21 @@ def test_the_commit_hook_of_the_selection_family_rebuilds_the_params(
     assert _extract_params(ds, run_id) == written
 
 
+def test_the_commit_hook_of_the_selection_family_is_idempotent(
+    ds: Dataset, selected: list[str]
+) -> None:
+    run_id = _run(ds)
+    path = _run_root(ds, run_id) / EXTRACT_PARAMS_FILE_NAME
+    hook = row_family("FrameSelectionRow").post_commit
+    assert hook is not None
+
+    hook(ds.base_dir, selection_index_path(ds), run_id)
+    once = path.read_bytes()
+    hook(ds.base_dir, selection_index_path(ds), run_id)
+
+    assert path.read_bytes() == once
+
+
 def test_a_rerun_rebuilds_the_params_when_their_file_is_gone(
     ds: Dataset, selected: list[str], capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1329,3 +1347,61 @@ def test_a_failed_entry_of_an_attempt_records_a_drop_and_is_not_marked_as_rowed(
         make_entry_key(*S1): True,
         make_entry_key(*S2): False,
     }
+
+
+# --- the commit of an attempt ----------------------------------------------------
+
+
+def test_the_commit_of_an_attempt_writes_the_params_a_shared_run_writes(
+    ds: Dataset, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shared = make_dataset(tmp_path / "shared")
+    _publish(shared, S1, onset=40)
+    _publish(shared, S2, onset=60)
+    shared_run = _run(shared)
+    _ = enter_attempt_mode(monkeypatch, BATCH)
+    run_id = _run(ds, execution_id="exec-commit")
+    params = _run_root(ds, run_id) / EXTRACT_PARAMS_FILE_NAME
+    assert not params.exists()
+
+    outcome = commit_batch(ds, BATCH, ["exec-commit"])
+
+    assert outcome.status == "finished"
+    assert run_id == shared_run
+    assert (
+        params.read_bytes()
+        == (_run_root(shared, shared_run) / EXTRACT_PARAMS_FILE_NAME).read_bytes()
+    )
+
+
+def test_the_commit_of_an_attempt_that_dropped_a_failed_entry_lists_only_the_rest(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _publish(ds, S2, onset=60, media_frames=None)
+    _ = enter_attempt_mode(monkeypatch, BATCH)
+    run_id = _run(ds, execution_id="exec-failed")
+
+    outcome = commit_batch(ds, BATCH, ["exec-failed"])
+
+    assert outcome.status == "finished"
+    assert _extract_params(ds, run_id)["frames"] == [_listed(S1, 40)]
+
+
+def test_the_rebuild_reads_the_committed_index_and_refuses_a_stale_view(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _ = enter_attempt_mode(monkeypatch, BATCH)
+    run_id = _run(ds, execution_id="exec-stale")
+    _ = commit_batch(ds, BATCH, ["exec-stale"])
+    index = selection_index_path(ds)
+    index.write_bytes(b"run_id\n")
+    params = _run_root(ds, run_id) / EXTRACT_PARAMS_FILE_NAME
+    before = params.read_bytes()
+    monkeypatch.setenv(VISIBILITY_LIMIT_VARIABLE, "0")
+
+    with pytest.raises(IndexGenerationStale):
+        selection.rebuild_extract_params(
+            ds, frame_selection_index(index), _run_root(ds, run_id), run_id
+        )
+
+    assert params.read_bytes() == before

@@ -63,6 +63,13 @@ attempt by its silence uses a time-to-live of at least twice
 (``mosaic.core.pipeline.process_liveness``) waits :data:`LIVENESS_STALE_INTERVALS`
 intervals.
 
+**A batch's commit.** The run-log of the commit of a batch is named by
+:func:`commit_execution_id`. It reports the passes of the commit as ``committed``
+events, and a gate that will place it no more records ``commit_given_up``. Neither
+is a status, and :func:`fold_run_records` folds neither. :func:`batch_commit_state`
+is the one reader of that log and :func:`attempt_commit_state` the one for an attempt
+that records its rows in a batch.
+
 The reader helpers reduce a log back to the same dict shape the SQLite ``runs`` row exposed,
 so the ``mosaic status`` / ``runs`` / ``cancel`` CLI contract is unchanged.
 """
@@ -91,6 +98,9 @@ __all__ = [
     "MTIME_TOLERANCE_SECONDS",
     "AttemptLiveness",
     "AttemptOutcome",
+    "BatchCommitState",
+    "CommitStatus",
+    "DroppedEntry",
     "EntryMeasure",
     "EntryErrorPage",
     "EntryErrorRecord",
@@ -112,8 +122,12 @@ __all__ = [
     "TimeIrregularPage",
     "TimeIrregularRecord",
     "TERMINAL_STATUSES",
+    "attempt_commit_state",
     "attempt_outcome",
+    "batch_commit_state",
     "changed_at_or_after",
+    "commit_execution_id",
+    "derived_execution_id",
     "error_fields",
     "error_summary",
     "excerpt",
@@ -132,6 +146,7 @@ __all__ = [
     "read_run_records",
     "read_run_progress",
     "read_time_irregular",
+    "record_commit_given_up",
     "record_count",
     "time_irregular_sentence",
     "record_exited_attempt",
@@ -907,6 +922,47 @@ def new_execution_id() -> str:
     return "".join(chars)
 
 
+_ULID_TIME_CHARACTERS = 10
+_DERIVED_TAIL_CHARACTERS = 16
+_ULID_TIME_FIRST_CHARACTERS = "01234567"
+
+
+def derived_execution_id(base: str, purpose: str, number: int) -> str:
+    """Return the id of the *number*-th *purpose* attempt that *base* names.
+
+    The same arguments give the same id in any process, which is how a process that
+    places an attempt again finds the run-log of the first. The id is a ULID by shape:
+    ten time characters and sixteen Crockford characters of a SHA-256 of
+    ``"<base>:<purpose>:<number>"``. The time characters are the first ten of *base*
+    when they are a ULID's (``<execution id>`` and ``<execution id>.w1`` keep their
+    time), and ``0000000000`` for any other base, such as a Slurm array job id, a name
+    or a base shorter than ten characters.
+
+    Args:
+        base: The attempt, array job or batch the id derives from.
+        purpose: Why the attempt exists, such as ``commit``.
+        number: Its place among the attempts of that purpose, from 1.
+    """
+    digest = hashlib.sha256(f"{base}:{purpose}:{number}".encode()).digest()
+    value = int.from_bytes(digest, "big")
+    tail = ""
+    for _ in range(_DERIVED_TAIL_CHARACTERS):
+        tail = _CROCKFORD_B32[value & 0x1F] + tail
+        value >>= 5
+    head = base[:_ULID_TIME_CHARACTERS]
+    is_time = (
+        len(head) == _ULID_TIME_CHARACTERS
+        and head[0] in _ULID_TIME_FIRST_CHARACTERS
+        and all(character in _CROCKFORD_B32 for character in head)
+    )
+    return (head if is_time else "0" * _ULID_TIME_CHARACTERS) + tail
+
+
+def commit_execution_id(batch: str) -> str:
+    """Return the execution id of the commit run-log of *batch*."""
+    return derived_execution_id(batch, "commit", 1)
+
+
 # ---------------------------------------------------------------------------
 # Path helpers (plain Path in, no Dataset dependency)
 # ---------------------------------------------------------------------------
@@ -1190,14 +1246,61 @@ class JsonlRunLog:
         """
         self._emit("rows", file=file, count=count)
 
-    def finished(self, *, rows_final: Mapping[str, int] | None = None) -> None:
+    def committed(
+        self,
+        attempts: Sequence[str],
+        generations: Mapping[str, int],
+        entries_dropped: Sequence[DroppedEntry],
+    ) -> None:
+        """Report one pass of a batch's commit.
+
+        The event is neither a status nor terminal, and :func:`fold_run_records`
+        does not fold it.
+
+        Args:
+            attempts: The attempts the pass committed.
+            generations: The generation of each index that the batch's records
+                reached, by index path from the dataset root.
+            entries_dropped: The entries that an attempt owed a row for and no
+                committed record rows.
+        """
+        self._emit(
+            "committed",
+            attempts=list(attempts),
+            generations=dict(generations),
+            entries_dropped=_dropped_fields(entries_dropped),
+        )
+
+    def commit_given_up(self, reason: str) -> None:
+        """Record that the gate will place the commit of this batch no more.
+
+        The event is not a status: the run's status stays what its terminal event
+        says, and a later ``started`` supersedes the give-up.
+
+        Args:
+            reason: Why the commit failed, as the gate read it.
+        """
+        self._emit("commit_given_up", reason=reason)
+
+    def finished(
+        self,
+        *,
+        rows_final: Mapping[str, int] | None = None,
+        entries_dropped: Sequence[DroppedEntry] = (),
+    ) -> None:
         """Terminal: the attempt completed successfully.
 
         Args:
             rows_final: The records of each rows file the attempt wrote, by name,
                 written as ``rows_final`` only when given.
+            entries_dropped: The entries that a batch's commit could not row, each
+                as :meth:`committed` reports it, written as ``entries_dropped`` only
+                when there are some.
         """
-        _ = self._write("finished", _final_fields(rows_final), end=True)
+        fields: dict[str, object] = {**_final_fields(rows_final)}
+        if entries_dropped:
+            fields["entries_dropped"] = _dropped_fields(entries_dropped)
+        _ = self._write("finished", fields, end=True)
 
     def failed(
         self,
@@ -1661,6 +1764,16 @@ class JsonlRunLog:
         self.close()
 
 
+def _dropped_fields(
+    entries_dropped: Sequence[DroppedEntry],
+) -> list[dict[str, object]]:
+    """The ``entries_dropped`` field of an event: one object per entry."""
+    return [
+        {"index": item.index, "run_id": item.run_id, "entry": list(item.entry)}
+        for item in entries_dropped
+    ]
+
+
 def _final_fields(
     rows_final: Mapping[str, int] | None,
 ) -> dict[str, dict[str, int]]:
@@ -2037,6 +2150,159 @@ def _reset_for_start(snap: RunLogSnapshot) -> None:
 def read_run(run_dir: Path | str, execution_id: str) -> RunLogSnapshot | None:
     """Read one attempt snapshot by ``execution_id`` (or ``None`` if absent)."""
     return reduce_run_log(Path(run_dir) / f"{execution_id}.jsonl")
+
+
+type CommitStatus = Literal["pending", "committed", "failed", "given_up"]
+"""How the commit of a batch stands.
+
+``pending`` is a commit that has not ended or been given up, or none yet.
+``committed`` is a commit that finished, ``failed`` one that ended without finishing
+and is to be placed again, and ``given_up`` one that the gate will place no more.
+"""
+
+
+@dataclass(frozen=True, slots=True)
+class DroppedEntry:
+    """An entry that an attempt owed a row for and no committed record rows.
+
+    Attributes:
+        index: The index path from the dataset root.
+        run_id: The run the row belonged to.
+        entry: The entry as ``(group, sequence)`` or ``(group, sequence, camera)``.
+    """
+
+    index: str
+    run_id: str
+    entry: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class BatchCommitState:
+    """The commit of a batch as its run-log reports it.
+
+    Attributes:
+        status: How the commit stands.
+        generations: The highest generation of each index that the ``committed``
+            events of the latest run reached, by index path from the dataset root.
+        entries_dropped: The entries those events report as dropped, each once.
+    """
+
+    status: CommitStatus
+    generations: dict[str, int]
+    entries_dropped: tuple[DroppedEntry, ...]
+
+
+def batch_commit_state(base_dir: Path | str, batch: str) -> BatchCommitState:
+    """Read the commit run-log of *batch*: the one reader of it.
+
+    Only the events after the log's last ``started`` count, so a commit that
+    resumed an earlier one reports what it did itself, and a ``commit_given_up``
+    before that ``started`` no longer holds. The status is ``committed`` once a
+    ``finished`` event follows, else ``given_up`` after a ``commit_given_up`` event,
+    else ``failed`` after a ``failed`` or ``cancelled`` event, else ``pending``.
+    A batch with no commit run-log is ``pending``.
+
+    Args:
+        base_dir: The dataset root.
+        batch: The batch.
+    """
+    records = read_run_records(run_log_dir(base_dir), commit_execution_id(batch))
+    last_start = max(
+        (number for number, rec in enumerate(records) if rec.get("ev") == "started"),
+        default=-1,
+    )
+    events = records[last_start + 1 :]
+    names = [record_text(rec, "ev") for rec in events]
+    generations: dict[str, int] = {}
+    dropped: list[DroppedEntry] = []
+    for rec in events:
+        if rec.get("ev") != "committed":
+            continue
+        reached = rec.get("generations")
+        if is_record(reached):
+            for index, number in reached.items():
+                if isinstance(number, int) and not isinstance(number, bool):
+                    generations[index] = max(generations.get(index, number), number)
+        lost = rec.get("entries_dropped")
+        if _is_list(lost):
+            for item in lost:
+                entry = _dropped_entry(item)
+                if entry is not None and entry not in dropped:
+                    dropped.append(entry)
+    terminals = [name for name in names if name in TERMINAL_STATUSES]
+    status: CommitStatus
+    if terminals and terminals[-1] == "finished":
+        status = "committed"
+    elif "commit_given_up" in names:
+        status = "given_up"
+    elif terminals:
+        status = "failed"
+    else:
+        status = "pending"
+    return BatchCommitState(status, generations, tuple(dropped))
+
+
+def _is_list(value: object) -> TypeIs[list[object]]:
+    return isinstance(value, list)
+
+
+def _dropped_entry(value: object) -> DroppedEntry | None:
+    """The entry that one element of an ``entries_dropped`` field names."""
+    if not is_record(value):
+        return None
+    index = value.get("index")
+    run_id = value.get("run_id")
+    entry = value.get("entry")
+    if not (isinstance(index, str) and isinstance(run_id, str)):
+        return None
+    if not _is_list(entry):
+        return None
+    names = [name for name in entry if isinstance(name, str)]
+    if len(names) != len(entry):
+        return None
+    return DroppedEntry(index, run_id, tuple(names))
+
+
+def attempt_commit_state(
+    base_dir: Path | str, execution_id: str
+) -> BatchCommitState | Literal["shared", "unknown"]:
+    """Read how the commit stands for the batch that an attempt recorded its rows in.
+
+    Args:
+        base_dir: The dataset root.
+        execution_id: The attempt.
+
+    Returns:
+        ``shared`` for an attempt whose visible ``started`` event names no batch, which
+        wrote its rows into the indexes itself. ``unknown`` for an attempt with no
+        run-log or none that shows a ``started`` event, because a host that lags
+        behind the share cannot tell a shared attempt from one in a batch and must not
+        read its rows as committed. Otherwise :func:`batch_commit_state` of the batch
+        that the last ``started`` event names.
+    """
+    records = read_run_records(run_log_dir(base_dir), execution_id)
+    if not any(record.get("ev") == "started" for record in records):
+        return "unknown"
+    snapshot = fold_run_records(execution_id, records)
+    if snapshot is None or not snapshot["rows_batch"]:
+        return "shared"
+    return batch_commit_state(base_dir, snapshot["rows_batch"])
+
+
+def record_commit_given_up(base_dir: Path | str, batch: str, reason: str) -> None:
+    """Append a ``commit_given_up`` event to the commit run-log of *batch*.
+
+    Call it only when no commit of the batch is running, as with
+    :func:`record_exited_attempt`.
+
+    Args:
+        base_dir: The dataset root.
+        batch: The batch.
+        reason: Why the commit failed, as the caller read it.
+    """
+    execution_id = commit_execution_id(batch)
+    with JsonlRunLog(run_log_path(base_dir, execution_id), execution_id) as log:
+        log.commit_given_up(reason)
 
 
 def read_runs(

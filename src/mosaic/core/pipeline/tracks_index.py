@@ -579,6 +579,7 @@ TRACKS_FAMILY = register_row_family(
     TracksIndexRow,
     dedup_keys=["run_id", "group", "sequence"],
     adopt=adopt_legacy_columns,
+    refuses_key_collision=True,
 )
 
 

@@ -248,6 +248,7 @@ LABELS_FAMILY = register_row_family(
     LabelsIndexRow,
     dedup_keys=["run_id", "group", "sequence"],
     adopt=adopt_legacy_label_columns,
+    refuses_key_collision=True,
 )
 
 

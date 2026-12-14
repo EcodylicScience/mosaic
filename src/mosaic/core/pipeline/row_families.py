@@ -29,12 +29,16 @@ index reads its file, so an integer cell over a float column widens to a float a
 the same row would have, and the text written is the text the row would have
 written in place.
 
+A run finish whose entries are not all rowed yet is a :class:`PendingFinish`, which
+:func:`apply_records_finishing` carries from one commit of an index to the next and
+stamps once the index rows every entry it names.
+
 A media index has no row class. Its two records, a merge of rows and the link of
 one cell, apply through the functions of :mod:`mosaic.core.pipeline.media_frame`
 that the media index's writers call.
 
-This module imports :mod:`mosaic.core.pipeline.rows_file` and
-:mod:`mosaic.core.pipeline.media_frame`, and no other module of the toolkit.
+This module imports :mod:`mosaic.core.entry`, :mod:`mosaic.core.pipeline.rows_file`
+and :mod:`mosaic.core.pipeline.media_frame`, and no other module of the toolkit.
 """
 
 from __future__ import annotations
@@ -42,13 +46,15 @@ from __future__ import annotations
 import dataclasses
 import io
 import typing
-from importlib import import_module
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
+from importlib import import_module
 from pathlib import Path
-from typing import Final, Generic, TypeVar
+from typing import Final, Generic, TypeVar, TypeIs
 
 import pandas as pd
+
+from mosaic.core.entry import make_entry_key
 
 from .media_frame import link_media_cell, merge_media_rows
 from .rows_file import (
@@ -121,6 +127,52 @@ class Applied[V]:
     value: V
 
 
+@dataclass(frozen=True, slots=True, order=True)
+class LeftOut:
+    """An entry whose rows an append did not apply, because its key is another entry's.
+
+    Attributes:
+        run_id: The run the rows belonged to.
+        entry: The entry as ``(group, sequence)`` or ``(group, sequence, camera)``.
+    """
+
+    run_id: str
+    entry: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class PendingFinish:
+    """A run finish that an index does not row every entry of yet.
+
+    Attributes:
+        run_id: The run.
+        entries: The entries to finish, each as ``(group, sequence)`` or
+            ``(group, sequence, camera)``, or ``None`` for every unfinished row.
+        at: The finish time.
+    """
+
+    run_id: str
+    entries: tuple[tuple[str, ...], ...] | None
+    at: str
+
+
+@dataclass(frozen=True, slots=True)
+class FinishedRows:
+    """The rows after records are applied, and the finishes that still wait.
+
+    Attributes:
+        frame: The rows to write.
+        pending: The finishes whose entries the rows do not all hold yet, in the
+            order they were recorded, each once.
+        left_out: The entries whose rows the records did not apply, because their
+            key another entry shares (:func:`without_collisions`).
+    """
+
+    frame: pd.DataFrame
+    pending: tuple[PendingFinish, ...]
+    left_out: tuple[LeftOut, ...] = ()
+
+
 @dataclass(frozen=True, slots=True, eq=False)
 class RowFamily(Generic[R_co]):
     """The rules that decide how the rows of one row class join an index.
@@ -134,6 +186,11 @@ class RowFamily(Generic[R_co]):
             before a new row joins them. It returns a frame with every column of
             :attr:`schema`.
         post_commit: Work that follows a commit of the family's rows, or ``None``.
+        post_commit_module: The module that registers :attr:`post_commit` when it is
+            imported, or ``None``. A commit that finds the family without its hook
+            imports this module (:func:`post_commit_hook`).
+        refuses_key_collision: Whether two entries whose keys name one file may not
+            both row the index. A commit applies neither row of such a collision.
         schema: The ``{column: pandas dtype}`` of the row class.
     """
 
@@ -142,6 +199,8 @@ class RowFamily(Generic[R_co]):
     dedup_keys: tuple[str, ...] | None = None
     adopt: Callable[[pd.DataFrame], pd.DataFrame] | None = None
     post_commit: PostCommitHook | None = None
+    post_commit_module: str | None = None
+    refuses_key_collision: bool = False
     schema: Mapping[str, str] = field(init=False)
     string_dtypes: Mapping[str, type[str]] = field(init=False)
 
@@ -227,8 +286,15 @@ def register_row_family[R](
     *,
     dedup_keys: Sequence[str] | None = None,
     adopt: Callable[[pd.DataFrame], pd.DataFrame] | None = None,
+    post_commit_module: str | None = None,
+    refuses_key_collision: bool = False,
 ) -> RowFamily[R]:
     """Register the family of *row_cls* under the class's name and return it.
+
+    *post_commit_module* names the module that calls :func:`register_post_commit`
+    for the family when it is imported. A family whose hook lives in a module that
+    imports the row module registers the name here, so a process that imported the
+    row module and not the hook's still runs the hook at a commit.
 
     A class registered again by the same module under the same qualified name
     replaces its family, so a module imported twice or a cell run again keeps
@@ -253,6 +319,8 @@ def register_row_family[R](
         row_cls=row_cls,
         dedup_keys=None if dedup_keys is None else tuple(dedup_keys),
         adopt=adopt,
+        post_commit_module=post_commit_module,
+        refuses_key_collision=refuses_key_collision,
     )
     _FAMILIES[family.name] = family
     return family
@@ -294,6 +362,8 @@ def family_of[R](row_cls: type[R]) -> RowFamily[R]:
         dedup_keys=known.dedup_keys,
         adopt=known.adopt,
         post_commit=known.post_commit,
+        post_commit_module=known.post_commit_module,
+        refuses_key_collision=known.refuses_key_collision,
     )
 
 
@@ -348,6 +418,31 @@ def row_family(name: str) -> RowFamily[object]:
         msg = f"no row family is registered as {name!r}"
         raise RowsFileCorrupt(msg)
     return family
+
+
+def post_commit_hook(name: str) -> PostCommitHook | None:
+    """The hook that follows a commit of the rows of the family called *name*.
+
+    A family that names the module holding its hook gets that module imported when
+    the hook is not registered yet, so a process that never imported it runs the
+    hook all the same. A family with no hook gives ``None``.
+
+    Raises:
+        RowsFileCorrupt: No family of that name is registered.
+        ImportError: The module the family names does not import.
+        RuntimeError: The module imports and registers no hook for the family.
+    """
+    family = row_family(name)
+    if family.post_commit is None and family.post_commit_module is not None:
+        _ = import_module(family.post_commit_module)
+        family = row_family(name)
+        if family.post_commit is None:
+            msg = (
+                f"the row family {name!r} names {family.post_commit_module} as the "
+                "module of its post-commit hook, and that module registered none"
+            )
+            raise RuntimeError(msg)
+    return family.post_commit
 
 
 def apply_append(
@@ -492,21 +587,23 @@ def apply_update_cells(
     return rewrite_run_cells(family, base, run_id, set(values), write, label=label)
 
 
-def apply_finish(
-    family: RowFamily[object],
-    base: pd.DataFrame,
+def stamp_finish(
+    frame: pd.DataFrame,
     run_id: str,
     entries: Sequence[tuple[str, ...]] | None,
     at: str,
 ) -> Applied[bool]:
-    """Stamp ``finished_at`` with *at* on the unfinished rows of *run_id*.
+    """Stamp ``finished_at`` with *at* on the unfinished rows of *run_id* in *frame*.
+
+    The rows of *frame* are read for their ``run_id``, ``finished_at`` and entry
+    columns alone, so a frame typed by any family, or the rows as text, serves.
+    *frame* is not changed.
 
     Args:
-        family: The family of the index.
-        base: The rows as text.
+        frame: The rows.
         run_id: The run.
         entries: The entries the run must cover. The rows are stamped only when
-            the index holds a row of the run for every one of them, and the rows
+            *frame* holds a row of the run for every one of them, and the rows
             stamped are those of the entries. ``None`` stamps every unfinished row
             of the run.
         at: The time to stamp.
@@ -515,7 +612,6 @@ def apply_finish(
         The stamped rows as ``frame``, or ``None`` when nothing was stamped, and
         whether the run covers its entries as ``value``.
     """
-    frame = family.typed(base)
     if frame.empty:
         return Applied(None, not entries)
     in_run = frame["run_id"] == run_id
@@ -533,8 +629,33 @@ def apply_finish(
         selected = unfinished & _entry_mask(frame, entries)
     if not selected.any():
         return Applied(None, True)
-    frame.loc[selected, "finished_at"] = at
-    return Applied(frame, True)
+    stamped = frame.copy()
+    stamped.loc[selected, "finished_at"] = at
+    return Applied(stamped, True)
+
+
+def apply_finish(
+    family: RowFamily[object],
+    base: pd.DataFrame,
+    run_id: str,
+    entries: Sequence[tuple[str, ...]] | None,
+    at: str,
+) -> Applied[bool]:
+    """Stamp ``finished_at`` with *at* on the unfinished rows of *run_id*.
+
+    Args:
+        family: The family of the index.
+        base: The rows as text.
+        run_id: The run.
+        entries: The entries the run must cover, or ``None`` for every unfinished
+            row of the run (see :func:`stamp_finish`).
+        at: The time to stamp.
+
+    Returns:
+        The stamped rows as ``frame``, or ``None`` when nothing was stamped, and
+        whether the run covers its entries as ``value``.
+    """
+    return stamp_finish(family.typed(base), run_id, entries, at)
 
 
 def apply_records(base: pd.DataFrame, records: Sequence[IndexMutation]) -> pd.DataFrame:
@@ -584,3 +705,225 @@ def apply_records(base: pd.DataFrame, records: Sequence[IndexMutation]) -> pd.Da
                 msg = f"{type(record).__name__} is not a record this function applies"
                 raise TypeError(msg)
     return frame
+
+
+def cell_entry(cells: Mapping[str, str]) -> tuple[str, ...]:
+    """The entry that a record's cells name, at the width the cells give it."""
+    entry = (cells.get("group", ""), cells.get("sequence", ""))
+    camera = cells.get("camera", "")
+    return (*entry, camera) if camera else entry
+
+
+def _checks_keys(record: IndexMutation) -> TypeIs[Append]:
+    """Whether *record* appends rows of a family that refuses key collisions."""
+    return (
+        isinstance(record, Append) and row_family(record.family).refuses_key_collision
+    )
+
+
+def colliding_entries(
+    held: Collection[tuple[str, str]], appended: Collection[tuple[str, str]]
+) -> set[tuple[str, str]]:
+    """The entries of *appended* that the rows of a family may not hold.
+
+    An entry is new when *held* lacks it, and a new entry collides when another
+    entry, held or new, has the same key (:func:`~mosaic.core.entry.make_entry_key`).
+
+    **Which entry loses is undecided.** A new entry whose key a held entry names loses
+    and the held row stays, as a row that other runs read stays where it is. Two new
+    entries that share a key both lose. A commit that dropped the held row as well,
+    so that neither of two colliding entries rows the index, would change this
+    function only: every caller that decides a collision (the commit, the replay of
+    a generation and ``accept_current``) goes through it.
+
+    Returns:
+        The new entries that lose, each as ``(group, sequence)``.
+    """
+    held_entries = set(held)
+    new = set(appended) - held_entries
+    by_key: dict[str, set[tuple[str, str]]] = {}
+    for entry in held_entries | set(appended):
+        by_key.setdefault(make_entry_key(*entry), set()).add(entry)
+    return {entry for entry in new if len(by_key[make_entry_key(*entry)]) > 1}
+
+
+def checked_entries(records: Sequence[IndexMutation]) -> set[tuple[str, str]]:
+    """The ``(group, sequence)`` that *records* append to a family that checks keys."""
+    return {
+        (row.get("group", ""), row.get("sequence", ""))
+        for record in records
+        if _checks_keys(record)
+        for row in record.cells
+    }
+
+
+def without_collisions(
+    held: Collection[tuple[str, str]], records: Sequence[IndexMutation]
+) -> tuple[list[IndexMutation], tuple[LeftOut, ...]]:
+    """*records* without the rows of entries whose key another entry shares.
+
+    Only appends of a family that refuses key collisions are checked, against the
+    entries the index *held* and each other (:func:`colliding_entries`). An entry
+    that the index holds is not new and keeps its row. The rows are checked by group
+    and sequence, which name a file, and by no other index: a worker checked the
+    media index when it wrote its rows, and a decision that read another file would
+    change with that file where a replay of the generation reads this one alone.
+
+    Returns:
+        The records to apply, and the entries left out, sorted.
+    """
+    appended = checked_entries(records)
+    colliding: set[tuple[str, str]] = (
+        colliding_entries(held, appended) if appended else set()
+    )
+    if not colliding:
+        return list(records), ()
+    kept: list[IndexMutation] = []
+    left_out: set[LeftOut] = set()
+    for record in records:
+        if not _checks_keys(record):
+            kept.append(record)
+            continue
+        remaining: list[Mapping[str, str]] = []
+        for row in record.cells:
+            if (row.get("group", ""), row.get("sequence", "")) in colliding:
+                left_out.add(LeftOut(row.get("run_id", ""), cell_entry(row)))
+            else:
+                remaining.append(row)
+        if remaining:
+            kept.append(dataclasses.replace(record, cells=tuple(remaining)))
+    return kept, tuple(sorted(left_out))
+
+
+def held_entries(frame: pd.DataFrame) -> frozenset[tuple[str, str]]:
+    """The ``(group, sequence)`` of each row of *frame*, as text."""
+    if frame.empty:
+        return frozenset()
+    columns = [
+        [str(cell) for cell in frame[name]]
+        if name in frame.columns
+        else [""] * len(frame)
+        for name in ENTRY_COLUMNS[:2]
+    ]
+    return frozenset(zip(*columns, strict=True))
+
+
+def _holds_run(frame: pd.DataFrame, run_id: str) -> bool:
+    """Whether *frame* holds a row of *run_id*."""
+    return "run_id" in frame.columns and bool((frame["run_id"] == run_id).any())
+
+
+def _run_emptied(
+    base: pd.DataFrame,
+    frame: pd.DataFrame,
+    records: Sequence[IndexMutation],
+    run_id: str,
+) -> bool:
+    """Whether *records* removed the last rows of *run_id* from the rows they gave.
+
+    The run had rows before, in *base* or in an append of *records*, and *frame* has
+    none. Only a record that drops or replaces rows can remove them, so a run that
+    never had a row is not emptied by an unrelated whole-file write.
+    """
+    removing = any(
+        isinstance(record, Replace)
+        or (isinstance(record, DropEntries) and record.run_id in (None, run_id))
+        for record in records
+    )
+    appended = any(
+        isinstance(record, Append)
+        and any(cells.get("run_id", "") == run_id for cells in record.cells)
+        for record in records
+    )
+    held = appended or _holds_run(base, run_id)
+    return removing and held and not _holds_run(frame, run_id)
+
+
+def decide_finishes(
+    base: pd.DataFrame,
+    frame: pd.DataFrame,
+    records: Sequence[IndexMutation],
+    pending: Sequence[PendingFinish],
+) -> FinishedRows:
+    """Decide the finishes of *pending* over *frame*, the rows of *base* after *records*.
+
+    A finish stamps the unfinished rows of its run once *frame* holds a row of the
+    run for every entry it names, and stays pending until then. It is kept until its
+    entries are rowed or the run's rows are dropped: when *records* drop or replace
+    rows of its run and *frame* holds none of them, the finish is discarded, because
+    the run it finished has no rows left to stamp. A drop that leaves rows of the run
+    keeps the finish, whichever entry it names, so the entries of the run that stay
+    and those that return are stamped when the run is whole. A write that removes no
+    row of the run, because it had none, keeps the finish.
+
+    Every writer of a tracked index decides its finishes through this function over
+    the rows it writes, and a replay of the writer's record decides them through it
+    again, so the two agree.
+
+    Args:
+        base: The rows before *records*, as text.
+        frame: The rows after *records*, as text.
+        records: The records that gave *frame*.
+        pending: The finishes that wait.
+
+    Returns:
+        The rows with the finishes that now stamp applied, and those that still wait.
+    """
+    remaining: list[PendingFinish] = []
+    for item in dict.fromkeys(pending):
+        if _run_emptied(base, frame, records, item.run_id):
+            continue
+        stamped = stamp_finish(frame, item.run_id, item.entries, item.at)
+        if stamped.frame is not None:
+            frame = stamped.frame
+        if not stamped.value:
+            remaining.append(item)
+    return FinishedRows(frame, tuple(remaining))
+
+
+def apply_records_finishing(
+    base: pd.DataFrame,
+    records: Sequence[IndexMutation],
+    pending: Sequence[PendingFinish] = (),
+) -> FinishedRows:
+    """The rows after *records* are applied in order, with each run finish decided.
+
+    A :class:`~mosaic.core.pipeline.rows_file.Finish` that the rows it meets cover
+    stamps them at once. One whose entries are not all rowed yet, and every finish in
+    *pending*, is decided again once the records are applied
+    (:func:`decide_finishes`). A finish never stamps a row before every entry it names
+    has a row.
+
+    The appends of a family that refuses key collisions are applied without the
+    entries whose key another entry shares (:func:`without_collisions`).
+
+    Args:
+        base: The rows as text.
+        records: The records of one index, in order.
+        pending: The finishes that earlier commits of the index kept.
+
+    Returns:
+        The rows, the finishes that wait in the order they were recorded, and the
+        entries left out of a key collision.
+
+    Raises:
+        TypeError: A record is of a kind :func:`apply_records` does not apply.
+        RowsFileCorrupt: A record names a family that is not registered.
+    """
+    frame = base
+    waiting = list(pending)
+    left_out: tuple[LeftOut, ...] = ()
+    if checked_entries(records):
+        records, left_out = without_collisions(held_entries(base), records)
+    for record in records:
+        match record:
+            case Finish(family=name, run_id=run_id, entries=entries, at=at):
+                finished = apply_finish(row_family(name), frame, run_id, entries, at)
+                if finished.frame is not None:
+                    frame = finished.frame
+                if not finished.value:
+                    waiting.append(PendingFinish(run_id, entries, at))
+            case _:
+                frame = apply_records(frame, [record])
+    decided = decide_finishes(base, frame, records, waiting)
+    return FinishedRows(decided.frame, decided.pending, left_out)

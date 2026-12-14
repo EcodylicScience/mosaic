@@ -117,3 +117,17 @@ def test_the_selection_family_registers_its_rebuild_as_the_hook() -> None:
     _ = import_module("mosaic.tracking.frame_extraction.selection")
 
     assert row_family("FrameSelectionRow").post_commit is not None
+
+
+def test_a_process_that_imported_only_the_selection_row_still_runs_the_selection_hook() -> (
+    None
+):
+    code = (
+        "from mosaic.tracking.frame_extraction.selection_index import "
+        "frame_selection_index\n"
+        "from mosaic.core.pipeline.row_families import post_commit_hook\n"
+        "hook = post_commit_hook('FrameSelectionRow')\n"
+        "print('none' if hook is None else hook.__module__)"
+    )
+
+    assert run_fresh(code) == "mosaic.tracking.frame_extraction.selection"

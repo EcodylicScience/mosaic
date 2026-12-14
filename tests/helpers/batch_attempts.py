@@ -1,0 +1,255 @@
+"""Attempts of a batch as a commit finds them: a run-log and rows files.
+
+:func:`write_attempt` writes one attempt of a batch the way an attempt-mode process
+leaves it: a rows file with its header, its records and its trailer, and a run-log
+with ``started``, the ``rows`` events and an ending. The ending is the attempt's own
+terminal event with ``rows_final``, a terminal that another process wrote (the
+launcher of a pod), or none for a process that was killed. A test damages what it
+wrote with :func:`zero_fill_line`, which leaves the zero-filled gap that a network
+mount can show, and :func:`write_run_log` writes the lines of a run-log it builds
+event by event.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Final, Literal
+
+from mosaic.core.pipeline.rows_file import IndexMutation, RowsWriter, rows_file_path
+
+__all__ = [
+    "LONG_AGO",
+    "WrittenAttempt",
+    "WrittenProcess",
+    "started_line",
+    "write_attempt",
+    "write_process",
+    "write_run_log",
+    "zero_fill_line",
+]
+
+LONG_AGO: Final = "2026-01-01T00:00:00+00:00"
+"""When an attempt that a test wants dead by heartbeat last wrote a line."""
+
+type Ending = Literal["own", "launcher", "killed"]
+"""How a process ended: its own terminal event, a terminal another process wrote, none."""
+
+
+@dataclass(frozen=True, slots=True)
+class WrittenProcess:
+    """One process of an attempt as :func:`write_process` wrote it.
+
+    Attributes:
+        name: The rows file's name, which ``started`` and ``rows_final`` name.
+        path: The rows file.
+        relative: The path from the dataset root, as a generation record names it.
+        count: The records the file holds.
+        lines: The run-log lines of the process, in order.
+    """
+
+    name: str
+    path: Path
+    relative: str
+    count: int
+    lines: tuple[dict[str, object], ...]
+
+
+@dataclass(frozen=True, slots=True)
+class WrittenAttempt:
+    """An attempt of one process as :func:`write_attempt` wrote it."""
+
+    execution_id: str
+    process: WrittenProcess
+
+    @property
+    def relative(self) -> str:
+        """The rows file's path from the dataset root."""
+        return self.process.relative
+
+    @property
+    def path(self) -> Path:
+        """The rows file."""
+        return self.process.path
+
+
+def started_line(
+    *,
+    batch: str,
+    rows_file: str,
+    at: str,
+    host: str = "worker-host",
+    pid: int = 4242,
+) -> dict[str, object]:
+    """A ``started`` event of a process on another host that declares its liveness."""
+    return {
+        "t": at,
+        "ev": "started",
+        "kind": "feature",
+        "target": "speed",
+        "owner": "",
+        "host": host,
+        "pid": pid,
+        "created_at": at,
+        "boot_id": "linux:worker-boot",
+        "liveness_interval": 60.0,
+        "rows_batch": batch,
+        "rows_file": rows_file,
+    }
+
+
+def write_process(
+    base_dir: Path,
+    batch: str,
+    execution_id: str,
+    process: str,
+    mutations: Sequence[IndexMutation],
+    *,
+    ending: Ending = "own",
+    at: str = LONG_AGO,
+    trailer: bool | None = None,
+    announce: bool = True,
+    entries: Sequence[tuple[str, bool]] = (),
+    run_id: str = "",
+) -> WrittenProcess:
+    """Write the rows file of one process and the run-log lines that describe it.
+
+    Args:
+        base_dir: The dataset root.
+        batch: The batch.
+        execution_id: The attempt.
+        process: The process name, which names the file.
+        mutations: The records, numbered from 1.
+        ending: ``own`` writes the trailer and a ``finished`` event with
+            ``rows_final``, ``launcher`` a ``failed`` event without it, and
+            ``killed`` no terminal event.
+        at: The time of every line.
+        trailer: Whether the file ends with its trailer. By default only a process
+            with its own ending has one.
+        announce: Whether the run-log carries a ``rows`` event after each record.
+        entries: The entries the process ended, each with its key and whether it is
+            marked ``rowed``, as ``entry_end`` events.
+        run_id: The run the process names in a ``run_id`` event, none when empty.
+    """
+    path = rows_file_path(base_dir, batch, execution_id, process)
+    writer = RowsWriter(
+        path,
+        batch=batch,
+        execution_id=execution_id,
+        process=process,
+        host="worker-host",
+        boot_id="linux:worker-boot",
+        pid=4242,
+        mosaic_version="0",
+        acknowledge=lambda count: None,
+    )
+    lines: list[dict[str, object]] = [
+        started_line(batch=batch, rows_file=path.name, at=at)
+    ]
+    if run_id:
+        lines.append({"t": at, "ev": "run_id", "run_id": run_id})
+    for position, (key, rowed) in enumerate(entries, start=1):
+        line: dict[str, object] = {
+            "t": at,
+            "ev": "entry_end",
+            "index": position,
+            "total": len(entries),
+            "key": key,
+        }
+        if rowed:
+            line["rowed"] = True
+        lines.append(line)
+    for number, mutation in enumerate(mutations, start=1):
+        _ = writer.append([mutation])
+        if announce:
+            lines.append({"t": at, "ev": "rows", "file": path.name, "count": number})
+    if trailer if trailer is not None else ending == "own":
+        writer.end()
+    writer.close()
+    if ending == "own":
+        lines.append(
+            {
+                "t": at,
+                "ev": "finished",
+                "rows_final": {path.name: len(mutations)},
+            }
+        )
+    elif ending == "launcher":
+        lines.append({"t": at, "ev": "failed", "error": "the pod was killed"})
+    return WrittenProcess(
+        name=path.name,
+        path=path,
+        relative=path.relative_to(base_dir).as_posix(),
+        count=len(mutations),
+        lines=tuple(lines),
+    )
+
+
+def write_run_log(
+    base_dir: Path, execution_id: str, lines: Sequence[Mapping[str, object]]
+) -> Path:
+    """Write the run-log of *execution_id* from *lines*, appending to one that exists."""
+    path = base_dir / ".mosaic" / "runs" / f"{execution_id}.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as handle:
+        for line in lines:
+            _ = handle.write(json.dumps(line) + "\n")
+    return path
+
+
+def write_attempt(
+    base_dir: Path,
+    batch: str,
+    execution_id: str,
+    mutations: Sequence[IndexMutation],
+    *,
+    ending: Ending = "own",
+    at: str = LONG_AGO,
+    announce: bool = True,
+    trailer: bool | None = None,
+    entries: Sequence[tuple[str, bool]] = (),
+    run_id: str = "",
+) -> WrittenAttempt:
+    """Write an attempt of one process: its rows file and its run-log.
+
+    The process is named from the execution id, so one attempt always writes the
+    same file. See :func:`write_process` for the arguments.
+    """
+    process = write_process(
+        base_dir,
+        batch,
+        execution_id,
+        f"P{execution_id[-6:]}",
+        mutations,
+        ending=ending,
+        at=at,
+        trailer=trailer,
+        announce=announce,
+        entries=entries,
+        run_id=run_id,
+    )
+    _ = write_run_log(base_dir, execution_id, process.lines)
+    return WrittenAttempt(execution_id=execution_id, process=process)
+
+
+def zero_fill_line(path: Path, needle: str, *, occurrence: int = 0) -> None:
+    """Replace the *occurrence*-th line holding *needle* by zero bytes of its length.
+
+    The newline stays, so the gap is the one a network mount shows: a hole where a
+    line was, with the lines after it readable.
+    """
+    data = path.read_bytes()
+    found = -1
+    start = 0
+    for line in data.split(b"\n"):
+        if needle.encode("utf-8") in line:
+            found += 1
+            if found == occurrence:
+                data = data[:start] + bytes(len(line)) + data[start + len(line) :]
+                path.write_bytes(data)
+                return
+        start += len(line) + 1
+    msg = f"{path} has no line {occurrence} holding {needle!r}"
+    raise AssertionError(msg)

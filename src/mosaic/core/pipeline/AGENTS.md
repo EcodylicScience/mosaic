@@ -207,6 +207,29 @@ are in `graph/AGENTS.md`.
   `write_media_index_rows` and the scan writers of `Dataset`). A worker that calls
   one raises `DirectIndexWriteRefused` from `write_index_file`
   (`tests/core/pipeline/test_attempt_mode.py`).
+- **A commit reports what it cannot apply and stamps finished runs** (`commit.py`).
+  Once every attempt of the batch is committed, a rowed entry of an attempt that the
+  final index holds no row of, per `(index, run)` the attempt's records name (a
+  `feature_params` or `variant_params` record names one too), is lost. The last
+  `committed` event and the terminal event report the losses, with the entries of a key
+  collision between new rows, as `entries_dropped`, and the commit ends `finished` with
+  one `entry_error` event per entry label, which reads `partial`. A commit that fails
+  with `rows_not_visible` reports only the collisions its passes found. A rowed key is
+  matched at the producer's own width: the key, which any camera's row holds
+  (`preprocess`, `predict_frames`), or the key and `/camera` (frame extraction). An
+  attempt that marks entries rowed and names no index is not decided yet: it reports
+  nothing lost and says so on standard error (`_rowed_without_an_index`). A key
+  collision between a new entry and a held row of an earlier commit is decided in one
+  place, `colliding_entries` (`row_families.py`): the held row stays and the new entry
+  is dropped. The entries a commit left out are kept in its generation record
+  (`left_out`), so a replay, `accept_current` and a resumed commit leave them out too.
+  A `finish` stamps its rows once the index rows every entry it names, and is otherwise
+  kept in the generation record's `pending_finishes`, decided again by every later
+  write to the index, a shared one included (`apply_records_finishing`, which a replay
+  of a generation also calls). A kept finish is discarded only when a later `drop` or
+  whole-file record leaves its run no row. After a pass, each family's hook runs for
+  each run the committed attempts touched, and a commit placed again runs it again, so
+  a hook is idempotent (`tests/core/pipeline/test_commit_losses.py`).
 - **A process in attempt mode reads its own pending records.** The recorder keeps each
   record it has written in memory (`hold_pending`), and the process holds them after
   the attempt ends, so a later step of one `mosaic pipeline run` reads the rows of the
@@ -220,7 +243,11 @@ are in `graph/AGENTS.md`.
   (`tests/core/pipeline/test_process_overlay.py`).
 - A row class registers its family with `register_row_family` (`row_families.py`),
   keyed by the class name, with its `dedup_keys`, its `adopt` hook and, through
-  `register_post_commit`, the work that follows a commit of its rows. A row module
+  `register_post_commit`, the work that follows a commit of its rows. A family whose
+  hook lives in a module that imports the row module names it as `post_commit_module`,
+  so a commit process that never imported it still runs the hook (`post_commit_hook`
+  imports the module, and a module that registers none raises `RuntimeError`). A family
+  that refuses key collisions sets `refuses_key_collision`. A row module
   registers each family it indexes when it is imported, and its factory opens the
   index with `family_index`. The appliers of `row_families.py` (`apply_append`,
   `drop_entries`, `apply_update_cells`, `apply_finish`, `apply_records`) and

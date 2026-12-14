@@ -66,7 +66,7 @@ import secrets
 import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import MappingProxyType
@@ -85,7 +85,12 @@ from mosaic.runlog import (
 from .index_lock import index_lock, mount_description
 from .markers import ATOMIC_TEMP_PREFIX, ATOMIC_TEMP_SUFFIX
 from .process_liveness import snapshot_liveness
-from .row_families import apply_records
+from .row_families import (
+    LeftOut,
+    PendingFinish,
+    apply_records_finishing,
+    decide_finishes,
+)
 from .rows_file import (
     IndexMutation,
     Replace,
@@ -108,12 +113,13 @@ from .visibility import Observation, SharedView, visibility_limit_seconds, wait_
 __all__ = [
     "AppliedRange",
     "GenerationBuild",
+    "GenerationHistory",
+    "GenerationLedger",
     "GenerationRecord",
     "GenerationWriter",
     "IndexFenceUnsupported",
     "IndexGenerationStale",
     "NO_SIDECAR_RULES",
-    "PendingFinish",
     "SidecarRule",
     "SidecarRules",
     "boot_seconds",
@@ -126,7 +132,7 @@ __all__ = [
     "parse_generation_record",
     "record_number",
     "remove_empty_index",
-    "retained_mutations",
+    "retained_generations",
     "tracked_dataset_dir",
     "EPISODES_PER_DAMAGE",
     "RETENTION_DAYS",
@@ -173,21 +179,6 @@ class AppliedRange:
     file: str
     first: int
     last: int
-
-
-@dataclass(frozen=True, slots=True)
-class PendingFinish:
-    """A run finish that a generation leaves for a later writer.
-
-    Attributes:
-        run_id: The run.
-        entries: The entries to finish, or ``None`` for every unfinished row.
-        at: The finish time.
-    """
-
-    run_id: str
-    entries: tuple[tuple[str, ...], ...] | None
-    at: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -238,7 +229,13 @@ class GenerationBuild[V]:
         applied: The rows-file ranges that turn the base into ``frame``.
         sidecars: The files the generation writes beside the index, by path
             relative to the dataset root, with their content.
-        pending_finishes: The run finishes the generation leaves for later.
+        pending_finishes: The run finishes the generation leaves for later. A build
+            that leaves it ``None`` has decided none: the fence carries the finishes
+            of the latest record over the rows the build wrote
+            (:func:`~mosaic.core.pipeline.row_families.decide_finishes`), so a writer
+            that knows nothing of finishes keeps those of the commits before it.
+        left_out: The entries the generation did not row, because their key another
+            entry shares, which the record keeps for a later report.
         mutations: The records that turn the base into ``frame``, for a writer
             whose changes are in no rows file yet. The commit hands them to its
             ``record_rows`` once the base is settled, and the range it returns
@@ -249,7 +246,8 @@ class GenerationBuild[V]:
     value: V
     applied: Sequence[AppliedRange] = ()
     sidecars: Mapping[str, bytes] | None = None
-    pending_finishes: Sequence[PendingFinish] = ()
+    pending_finishes: Sequence[PendingFinish] | None = None
+    left_out: Sequence[LeftOut] = ()
     mutations: Sequence[IndexMutation] = ()
 
 
@@ -276,6 +274,8 @@ class GenerationRecord:
         at: The time of the write, ``YYYY-MM-DDTHH:MM:SSZ``.
         foreign: Whether the record accepts a file that a writer outside the
             fence wrote, so its ``base`` is that file's digest and no record's.
+        left_out: The entries its rows left out because their key another entry
+            shares.
     """
 
     generation: int
@@ -290,6 +290,7 @@ class GenerationRecord:
     pending_finishes: tuple[PendingFinish, ...]
     at: str
     foreign: bool = False
+    left_out: tuple[LeftOut, ...] = ()
 
     def to_json(self) -> bytes:
         """The bytes of the record file."""
@@ -323,7 +324,40 @@ class GenerationRecord:
         }
         if self.foreign:
             document["foreign"] = True
+        if self.left_out:
+            document["left_out"] = [
+                {"run_id": item.run_id, "entry": list(item.entry)}
+                for item in self.left_out
+            ]
         return json.dumps(document, separators=(",", ":")).encode("ascii") + b"\n"
+
+
+@dataclass(frozen=True, slots=True)
+class GenerationHistory:
+    """The rows files that the records of one index up to a generation applied.
+
+    Attributes:
+        latest: The newest generation the history reads to, -1 for an index with
+            no record.
+        applied: The generation that applied each rows file, by the file's path
+            from the dataset root. A file that two records name keeps the first.
+        complete: Whether every record from the oldest the directory lists to
+            *latest* read. A history that is not complete may lack a file that an
+            unread record applied.
+        pending_finishes: The run finishes the newest record leaves for a later
+            writer, empty for an index with no record and for a history that is not
+            complete.
+        left_out: The entries that the record of each generation left out of its
+            rows, by generation number.
+    """
+
+    latest: int
+    applied: Mapping[str, int]
+    complete: bool
+    pending_finishes: tuple[PendingFinish, ...] = ()
+    left_out: Mapping[int, tuple[LeftOut, ...]] = field(
+        default_factory=dict[int, tuple[LeftOut, ...]]
+    )
 
 
 def content_digest(data: bytes) -> str:
@@ -451,6 +485,20 @@ def parse_generation_record(data: bytes) -> GenerationRecord | None:
                     text_field(item, "at"),
                 )
             )
+        left_out: list[LeftOut] = []
+        if "left_out" in parsed:
+            for item in list_field(parsed, "left_out"):
+                if not is_record(item):
+                    return None
+                names = list_field(item, "entry")
+                if not all(isinstance(name, str) for name in names):
+                    return None
+                left_out.append(
+                    LeftOut(
+                        text_field(item, "run_id"),
+                        tuple(name for name in names if isinstance(name, str)),
+                    )
+                )
         return GenerationRecord(
             generation=count_field(parsed, "generation"),
             index=text_field(parsed, "index"),
@@ -466,6 +514,7 @@ def parse_generation_record(data: bytes) -> GenerationRecord | None:
             pending_finishes=tuple(finishes),
             at=text_field(parsed, "at"),
             foreign=parsed.get("foreign") is True,
+            left_out=tuple(left_out),
         )
     except RowsFileCorrupt:
         return None
@@ -754,6 +803,57 @@ class _Observer:
         return tuple(found)
 
 
+class GenerationLedger:
+    """The records of one index, read once and kept, for a writer that asks what was applied.
+
+    A record is written once, so a ledger keeps each that it read. A commit asks
+    for the history at the generation its fence just observed, again after every
+    lost link.
+    """
+
+    def __init__(self, view: SharedView, base_dir: Path, index: Path) -> None:
+        self._observer = _Observer(view, base_dir, index)
+
+    def history(self, latest: int) -> GenerationHistory:
+        """The rows files that the records numbered up to *latest* applied.
+
+        Args:
+            latest: The newest generation to read, -1 for an index with no record.
+        """
+        observer = self._observer
+        observer.view.refresh_directory(observer.directory)
+        try:
+            names = observer.view.list_directory(observer.directory)
+        except FileNotFoundError:
+            names = ()
+        listed = sorted(
+            number
+            for name in names
+            if (number := record_number(name)) is not None and number <= latest
+        )
+        applied: dict[str, int] = {}
+        finishes: tuple[PendingFinish, ...] = ()
+        left_out: dict[int, tuple[LeftOut, ...]] = {}
+        if latest >= 0 and not listed:
+            return GenerationHistory(latest, applied, complete=False)
+        for number in range(listed[0] if listed else latest + 1, latest + 1):
+            record = observer.read_record(number)
+            if record is None:
+                return GenerationHistory(latest, applied, complete=False)
+            for item in record.applied:
+                _ = applied.setdefault(item.file, number)
+            finishes = record.pending_finishes
+            if record.left_out:
+                left_out[number] = record.left_out
+        return GenerationHistory(
+            latest,
+            applied,
+            complete=True,
+            pending_finishes=finishes,
+            left_out=left_out,
+        )
+
+
 def _describe(last: object, index: Path, relative: str) -> str:
     """The cause of a wait that ran out of its limit at the look *last*."""
     match last:
@@ -826,10 +926,15 @@ class _Fence[V](_Observer):
         rules: SidecarRules,
         wall_clock: Callable[[], datetime],
         record_rows: RecordRows | None,
-        on_foreign: Callable[[pd.DataFrame], GenerationBuild[V]] | None,
+        on_foreign: Callable[
+            [pd.DataFrame, tuple[PendingFinish, ...]], GenerationBuild[V]
+        ]
+        | None,
+        on_base: Callable[[int], None] | None,
     ) -> None:
         super().__init__(view, base_dir, index)
         self.build = build
+        self.on_base = on_base
         self.record_rows = record_rows
         self.on_foreign = on_foreign
         self.writer = writer
@@ -883,13 +988,19 @@ class _Fence[V](_Observer):
             accepted = self._accepted(seen)
             if accepted is None or self.on_foreign is None:
                 return Observation(seen, False)
+            self._announce(accepted.latest)
             return self._write(
                 accepted,
-                self.on_foreign(index_frame_from_bytes(accepted.data)),
+                self.on_foreign(
+                    index_frame_from_bytes(accepted.data),
+                    accepted.record.pending_finishes if accepted.record else (),
+                ),
                 foreign=True,
             )
         if seen.record is not None:
+            self._announce(seen.latest)
             return self._write(seen, self.build(index_frame_from_bytes(seen.data)))
+        self._announce(seen.latest)
         built = self.build(index_frame_from_bytes(seen.data))
         if built.frame is None:
             return Observation(_Committed(built.value), True)
@@ -897,6 +1008,11 @@ class _Fence[V](_Observer):
         if isinstance(made, Observation):
             return made
         return self._write(made, built)
+
+    def _announce(self, latest: int) -> None:
+        """Tell the caller which generation the next call of ``build`` reads from."""
+        if self.on_base is not None:
+            self.on_base(latest)
 
     def _accepted(self, seen: _Behind) -> _Observed | None:
         """The foreign file as the base of a generation that accepts it.
@@ -944,8 +1060,18 @@ class _Fence[V](_Observer):
 
         A writer is not live when its run-log is terminal or dead, or when it has
         written no line for twice :data:`~mosaic.runlog.LIVENESS_INTERVAL_SECONDS`.
-        A writer without a run-log is judged by the age of its record.
+        A writer without a run-log is judged by the age of its record. The same
+        attempt in another process is not live: an attempt resumed under its own
+        execution id writes its run-log again, so the run-log cannot tell the
+        resumed process from the one that died.
         """
+        mine = self.writer
+        if (
+            mine.execution_id
+            and record.writer.execution_id == mine.execution_id
+            and record.writer.process != mine.process
+        ):
+            return False
         now = self.wall_clock()
         limit = timedelta(seconds=2 * LIVENESS_INTERVAL_SECONDS)
         snapshot = (
@@ -1008,9 +1134,12 @@ class _Fence[V](_Observer):
         """
         frame = index_frame_from_bytes(seen.data)
         current = seen.data
+        before = self.read_record(chain[0][0].generation - 1) if chain else None
+        pending = () if before is None else before.pending_finishes
         for record, mutations in chain:
             changed = [m for m in mutations if changes_rows(m)]
             if not changed:
+                pending = record.pending_finishes
                 continue
             if any(isinstance(m, Replace) for m in changed):
                 if content_digest(current) != record.base:
@@ -1021,11 +1150,13 @@ class _Fence[V](_Observer):
                     )
                     raise IndexGenerationStale(msg)
             try:
-                frame = apply_records(frame, mutations)
+                finished = apply_records_finishing(frame, changed, pending)
             except TypeError as error:
                 raise IndexGenerationStale(
                     f"the index {self.index} cannot be replayed: {error}"
                 ) from None
+            frame = finished.frame
+            pending = record.pending_finishes
             current = csv_text(frame).encode("utf-8")
         data = csv_text(frame).encode("utf-8")
         if content_digest(data) != seen.record.digest:
@@ -1196,7 +1327,17 @@ class _Fence[V](_Observer):
         """
         if built.frame is None:
             return Observation(_Committed(built.value), True)
-        data = csv_text(built.frame).encode("utf-8")
+        frame = built.frame
+        finishes = built.pending_finishes
+        if finishes is None:
+            kept = seen.record.pending_finishes if seen.record is not None else ()
+            finishes = kept
+            if kept:
+                carried = decide_finishes(
+                    index_frame_from_bytes(seen.data), frame, built.mutations, kept
+                )
+                frame, finishes = carried.frame, carried.pending
+        data = csv_text(frame).encode("utf-8")
         applied = tuple(built.applied)
         if built.mutations:
             if self.record_rows is None:
@@ -1218,9 +1359,10 @@ class _Fence[V](_Observer):
             token=token,
             applied=applied,
             sidecars={name: content_digest(body) for name, body in sidecars.items()},
-            pending_finishes=tuple(built.pending_finishes),
+            pending_finishes=tuple(finishes),
             at=_now(),
             foreign=foreign,
+            left_out=tuple(built.left_out),
         )
         self.directory.mkdir(parents=True, exist_ok=True)
         linked = _Linked(
@@ -1511,7 +1653,9 @@ def commit_generation[V](
     rules: SidecarRules = NO_SIDECAR_RULES,
     wall_clock: Callable[[], datetime] = _utc_now,
     record_rows: RecordRows | None = None,
-    on_foreign: Callable[[pd.DataFrame], GenerationBuild[V]] | None = None,
+    on_foreign: Callable[[pd.DataFrame, tuple[PendingFinish, ...]], GenerationBuild[V]]
+    | None = None,
+    on_base: Callable[[int], None] | None = None,
 ) -> V:
     """Rewrite *index* as one generation and return what *build* returned.
 
@@ -1549,11 +1693,16 @@ def commit_generation[V](
             rows file and names the range, after the last build and before the
             link. Required when a build returns mutations.
         on_foreign: Takes a file that matches no record as the base: it is called
-            with the file's rows in place of *build*, and its result is recorded
+            with the file's rows and the finishes the latest record keeps, in place
+            of *build*, and its result is recorded
             as a generation that accepts the file. *build* still runs over a base
             that a record vouches for, so a file that turns out to match the
             records is not taken as foreign. Without it such a file stops the
             commit.
+        on_base: Called with the generation of the base, -1 for an untracked
+            index, before every call of *build* or *on_foreign*. A caller that
+            decides from the records what to apply reads them to that
+            generation, so a rebuild after a lost link reads the newer ones.
 
     Returns:
         The ``value`` of the :class:`GenerationBuild` of the generation that won,
@@ -1577,6 +1726,7 @@ def commit_generation[V](
         wall_clock,
         record_rows,
         on_foreign,
+        on_base,
     )
     try:
         observed = wait_until(
@@ -1614,13 +1764,15 @@ def index_is_foreign(view: SharedView, base_dir: Path, index: Path) -> bool:
     return isinstance(seen, _Behind) and seen.readable and seen.latest >= 0
 
 
-def retained_mutations(
+def retained_generations(
     view: SharedView, base_dir: Path, index: Path
-) -> list[IndexMutation]:
-    """The records of *index* that the retained generations applied, in order.
+) -> list[list[IndexMutation]]:
+    """The records of *index* that each retained generation applied, in order.
 
     Each retained record's ranges are read from their rows files, and the records
-    that change this index are kept, in record order and file order.
+    that change this index are kept, in file order, one list for each generation. A
+    decision that depends on what a generation applied together, such as a key
+    collision, reads the lists and not the flat sequence.
 
     Raises:
         IndexGenerationStale: A record or a rows file it names does not read.
@@ -1632,7 +1784,7 @@ def retained_mutations(
         names = view.list_directory(observer.directory)
     except FileNotFoundError:
         return []
-    found: list[IndexMutation] = []
+    found: list[list[IndexMutation]] = []
     for number in sorted(
         number for name in names if (number := record_number(name)) is not None
     ):
@@ -1641,7 +1793,7 @@ def retained_mutations(
             msg = f"the record {number}.json of {index} does not read"
             raise IndexGenerationStale(msg)
         try:
-            found.extend(observer.mutations_of(record))
+            found.append(observer.mutations_of(record))
         except _NotYetVisible:
             msg = (
                 f"a rows file that record {number} of {index} names is not "

@@ -1,0 +1,155 @@
+"""Rows that name an entry, for the tests of what a commit reports of them.
+
+An index here holds one row per entry of a run: :class:`EntryRow` by group and
+sequence, :class:`CameraRow` by group, sequence and camera, and :class:`CheckedRow`
+by group and sequence with a key-collision check at its commit. Each is a registered
+row family, so a rows file that names it applies as a worker's does.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Final
+
+from mosaic.core.pipeline.index_csv import RunIndexRowBase
+from mosaic.core.pipeline.row_families import register_row_family
+from mosaic.core.pipeline.rows_file import Append, DropEntries, Finish, row_cells
+
+__all__ = [
+    "CAMERA_INDEX",
+    "CHECKED_INDEX",
+    "ENTRY_FAMILY",
+    "ENTRY_INDEX",
+    "FINISHED_AT",
+    "CameraRow",
+    "CheckedRow",
+    "EntryRow",
+    "camera_append",
+    "checked_append",
+    "entry_append",
+    "entry_drop",
+    "entry_finish",
+]
+
+ENTRY_INDEX: Final = "features/speed/index.csv"
+CAMERA_INDEX: Final = "frames/index.csv"
+CHECKED_INDEX: Final = "tracks/index.csv"
+FINISHED_AT: Final = "2026-12-10T14:03:11Z"
+"""The time a finish record of a test stamps."""
+
+
+@dataclass(frozen=True, slots=True)
+class EntryRow(RunIndexRowBase):
+    """A row of a run's entry, as a feature index holds it."""
+
+    group: str = ""
+    sequence: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class CameraRow(RunIndexRowBase):
+    """A row of a run's entry and camera, as a frames index holds it."""
+
+    group: str = ""
+    sequence: str = ""
+    camera: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class CheckedRow(RunIndexRowBase):
+    """A row of an entry whose key may not name another entry, as a tracks index holds it."""
+
+    group: str = ""
+    sequence: str = ""
+
+
+ENTRY_FAMILY: Final = register_row_family(
+    EntryRow, dedup_keys=["run_id", "group", "sequence"]
+)
+_ = register_row_family(CameraRow, dedup_keys=["run_id", "group", "sequence", "camera"])
+_ = register_row_family(
+    CheckedRow,
+    dedup_keys=["run_id", "group", "sequence"],
+    refuses_key_collision=True,
+)
+
+
+def entry_append(
+    entries: Sequence[tuple[str, str]],
+    *,
+    run_id: str = "r",
+    index: str = ENTRY_INDEX,
+) -> Append:
+    """An append of one :class:`EntryRow` per ``(group, sequence)`` of *entries*."""
+    rows = [
+        EntryRow(abs_path=Path("a.parquet"), run_id=run_id, group=group, sequence=seq)
+        for group, seq in entries
+    ]
+    return Append(index=index, family="EntryRow", cells=tuple(row_cells(rows)))
+
+
+def checked_append(
+    entries: Sequence[tuple[str, str]],
+    *,
+    run_id: str = "r",
+    index: str = CHECKED_INDEX,
+) -> Append:
+    """An append of one :class:`CheckedRow` per ``(group, sequence)`` of *entries*."""
+    rows = [
+        CheckedRow(abs_path=Path("a.parquet"), run_id=run_id, group=group, sequence=seq)
+        for group, seq in entries
+    ]
+    return Append(index=index, family="CheckedRow", cells=tuple(row_cells(rows)))
+
+
+def camera_append(
+    entries: Sequence[tuple[str, str, str]],
+    *,
+    run_id: str = "r",
+    index: str = CAMERA_INDEX,
+) -> Append:
+    """An append of one :class:`CameraRow` per ``(group, sequence, camera)``."""
+    rows = [
+        CameraRow(
+            abs_path=Path("a.parquet"),
+            run_id=run_id,
+            group=group,
+            sequence=seq,
+            camera=camera,
+        )
+        for group, seq, camera in entries
+    ]
+    return Append(index=index, family="CameraRow", cells=tuple(row_cells(rows)))
+
+
+def entry_finish(
+    entries: Sequence[tuple[str, ...]] | None,
+    *,
+    run_id: str = "r",
+    index: str = ENTRY_INDEX,
+    family: str = "EntryRow",
+    at: str = FINISHED_AT,
+) -> Finish:
+    """A finish of *run_id* over *entries*, or over every unfinished row for ``None``."""
+    return Finish(
+        index=index,
+        family=family,
+        run_id=run_id,
+        entries=None if entries is None else tuple(entries),
+        at=at,
+    )
+
+
+def entry_drop(
+    entries: Sequence[tuple[str, ...]],
+    *,
+    run_id: str | None = "r",
+    index: str = ENTRY_INDEX,
+    family: str = "EntryRow",
+) -> DropEntries:
+    """A drop of *entries* from *run_id*, or from every run for ``None``."""
+    return DropEntries(
+        index=index, family=family, entries=tuple(entries), run_id=run_id
+    )

@@ -16,16 +16,22 @@ from mosaic.core.pipeline.index_csv import IndexCSV, RunIndexRowBase, family_ind
 from mosaic.core.pipeline.media_frame import link_media_cell, merge_media_rows
 from mosaic.core.pipeline.media_index import media_row_cells
 from mosaic.core.pipeline.row_families import (
+    LeftOut,
     RowFamily,
     apply_append,
     apply_finish,
+    PendingFinish,
     apply_records,
+    apply_records_finishing,
     apply_update_cells,
+    colliding_entries,
     drop_entries,
     family_of,
+    post_commit_hook,
     register_post_commit,
     register_row_family,
     row_family,
+    without_collisions,
 )
 from mosaic.core.pipeline.rows_file import (
     Append,
@@ -35,12 +41,14 @@ from mosaic.core.pipeline.rows_file import (
     IndexMutation,
     MediaLink,
     MediaRows,
+    Replace,
     RowsFileCorrupt,
     UpdateCells,
     csv_text,
     row_cells,
 )
 from mosaic.core.scope import Scope
+from tests.helpers import checked_append, entry_append
 
 
 @dataclass(frozen=True, slots=True)
@@ -593,6 +601,255 @@ class TestFinish:
 
         assert applied.frame is None
         assert applied.value is False
+
+
+class TestApplyRecordsFinishing:
+    def _finish(self, entries: list[tuple[str, ...]] | None) -> Finish:
+        return Finish(
+            "index.csv",
+            "MeasuredRow",
+            "r1",
+            None if entries is None else tuple(entries),
+            "T",
+        )
+
+    def _append(self, *sequences: str) -> Append:
+        rows = [_row("r1", "g", sequence) for sequence in sequences]
+        return Append("index.csv", "MeasuredRow", tuple(row_cells(rows)))
+
+    def test_a_finish_that_the_rows_cover_stamps_them_and_waits_for_nothing(
+        self,
+    ) -> None:
+        done = apply_records_finishing(
+            pd.DataFrame(),
+            [self._append("a", "b"), self._finish([("g", "a"), ("g", "b")])],
+        )
+
+        assert done.pending == ()
+        assert list(done.frame["finished_at"]) == ["T", "T"]
+
+    def test_a_finish_before_the_rows_of_its_entries_stamps_them_at_the_end(
+        self,
+    ) -> None:
+        done = apply_records_finishing(
+            pd.DataFrame(),
+            [
+                self._append("a"),
+                self._finish([("g", "a"), ("g", "b")]),
+                self._append("b"),
+            ],
+        )
+
+        assert done.pending == ()
+        assert list(done.frame["finished_at"]) == ["T", "T"]
+
+    def test_a_finish_with_an_entry_unrowed_stamps_nothing_and_is_pending(self) -> None:
+        done = apply_records_finishing(
+            pd.DataFrame(), [self._append("a"), self._finish([("g", "a"), ("g", "b")])]
+        )
+
+        assert list(done.frame["finished_at"]) == [""]
+        assert done.pending == (PendingFinish("r1", (("g", "a"), ("g", "b")), "T"),)
+
+    def test_a_pending_finish_stamps_the_rows_that_arrive_and_is_dropped(self) -> None:
+        waiting = PendingFinish("r1", (("g", "a"), ("g", "b")), "T")
+        first = apply_records_finishing(pd.DataFrame(), [self._append("a")])
+
+        done = apply_records_finishing(first.frame, [self._append("b")], [waiting])
+
+        assert done.pending == ()
+        assert list(done.frame["finished_at"]) == ["T", "T"]
+
+    def test_the_same_finish_recorded_twice_waits_once(self) -> None:
+        done = apply_records_finishing(
+            pd.DataFrame(),
+            [self._finish([("g", "a")]), self._finish([("g", "a")])],
+        )
+
+        assert done.pending == (PendingFinish("r1", (("g", "a"),), "T"),)
+
+    def test_a_drop_of_the_last_row_of_the_run_removes_the_finish(self) -> None:
+        waiting = PendingFinish("r1", (("g", "a"), ("g", "b")), "T")
+        base = apply_records_finishing(pd.DataFrame(), [self._append("a")]).frame
+
+        done = apply_records_finishing(
+            base,
+            [DropEntries("index.csv", "MeasuredRow", (("g", "a"),), "r1")],
+            [waiting],
+        )
+
+        assert done.pending == ()
+
+    def test_a_drop_from_a_frame_with_no_row_of_the_run_leaves_the_finish(self) -> None:
+        waiting = PendingFinish("r1", (("g", "a"), ("g", "b")), "T")
+
+        done = apply_records_finishing(
+            pd.DataFrame(),
+            [DropEntries("index.csv", "MeasuredRow", (("g", "a"),), "r1")],
+            [waiting],
+        )
+
+        assert done.pending == (waiting,)
+
+    def test_a_drop_of_another_runs_rows_leaves_a_finish_whose_run_has_no_rows(
+        self,
+    ) -> None:
+        waiting = PendingFinish("r1", (("g", "a"),), "T")
+        base = apply_records_finishing(pd.DataFrame(), [self._other_run_append()]).frame
+
+        done = apply_records_finishing(
+            base,
+            [DropEntries("index.csv", "MeasuredRow", (("g", "a"),), None)],
+            [waiting],
+        )
+
+        assert done.pending == (waiting,)
+
+    def test_a_whole_file_write_over_other_runs_leaves_a_finish_whose_run_has_no_rows(
+        self,
+    ) -> None:
+        waiting = PendingFinish("r1", (("g", "a"),), "T")
+        base = apply_records_finishing(pd.DataFrame(), [self._other_run_append()]).frame
+
+        done = apply_records_finishing(
+            base, [Replace.of_frame("index.csv", base)], [waiting]
+        )
+
+        assert done.pending == (waiting,)
+
+    def test_a_whole_file_write_that_removes_the_last_row_of_the_run_discards_the_finish(
+        self,
+    ) -> None:
+        waiting = PendingFinish("r1", (("g", "a"), ("g", "b")), "T")
+        base = apply_records_finishing(pd.DataFrame(), [self._append("a")]).frame
+
+        done = apply_records_finishing(
+            base, [Replace.of_frame("index.csv", base.iloc[0:0])], [waiting]
+        )
+
+        assert done.pending == ()
+
+    def test_a_drop_of_rows_that_the_same_records_appended_discards_the_finish(
+        self,
+    ) -> None:
+        waiting = PendingFinish("r1", (("g", "a"), ("g", "b")), "T")
+
+        done = apply_records_finishing(
+            pd.DataFrame(),
+            [
+                self._append("a"),
+                DropEntries("index.csv", "MeasuredRow", (("g", "a"),), "r1"),
+            ],
+            [waiting],
+        )
+
+        assert done.pending == ()
+
+    def _other_run_append(self) -> Append:
+        rows = [_row("r2", "g", "a")]
+        return Append("index.csv", "MeasuredRow", tuple(row_cells(rows)))
+
+    def test_a_drop_that_leaves_rows_of_the_run_keeps_the_finish(self) -> None:
+        waiting = PendingFinish("r1", (("g", "a"), ("g", "c")), "T")
+        base = apply_records_finishing(pd.DataFrame(), [self._append("a", "b")]).frame
+
+        done = apply_records_finishing(
+            base,
+            [DropEntries("index.csv", "MeasuredRow", (("g", "a"),), "r1")],
+            [waiting],
+        )
+
+        assert done.pending == (waiting,)
+
+    def test_a_drop_of_every_row_of_the_run_discards_the_finish(self) -> None:
+        waiting = PendingFinish("r1", (("g", "a"), ("g", "c")), "T")
+        base = apply_records_finishing(pd.DataFrame(), [self._append("a")]).frame
+
+        done = apply_records_finishing(
+            base,
+            [DropEntries("index.csv", "MeasuredRow", (("g", "a"),), "r1")],
+            [waiting],
+        )
+
+        assert done.pending == ()
+
+    def test_a_drop_from_another_run_leaves_the_finish(self) -> None:
+        waiting = PendingFinish("r1", (("g", "a"),), "T")
+
+        done = apply_records_finishing(
+            pd.DataFrame(),
+            [DropEntries("index.csv", "MeasuredRow", (("g", "a"),), "r2")],
+            [waiting],
+        )
+
+        assert done.pending == (waiting,)
+
+    def test_the_rows_it_is_given_are_not_changed(self, tmp_path: Path) -> None:
+        index = _index(tmp_path, [_row("r1", "g", "a")])
+        base = _text(index)
+        before = base.copy()
+
+        _ = apply_records_finishing(base, [self._finish(None)])
+
+        pd.testing.assert_frame_equal(base, before)
+
+
+class TestKeyCollisions:
+    def test_a_new_entry_whose_key_a_held_entry_names_loses(self) -> None:
+        assert colliding_entries({("", "a__b")}, {("a", "b")}) == {("a", "b")}
+
+    def test_two_new_entries_that_share_a_key_both_lose(self) -> None:
+        assert colliding_entries(set(), {("", "a__b"), ("a", "b")}) == {
+            ("", "a__b"),
+            ("a", "b"),
+        }
+
+    def test_a_held_entry_appended_again_is_not_new(self) -> None:
+        assert colliding_entries({("a", "b")}, {("a", "b")}) == set()
+
+    def test_the_rows_of_a_losing_entry_are_left_out_of_the_records(self) -> None:
+        records = [
+            checked_append([("", "a__b")]),
+            checked_append([("a", "b"), ("z", "y")]),
+        ]
+
+        kept, left_out = without_collisions(set(), records)
+
+        assert left_out == (LeftOut("r", ("", "a__b")), LeftOut("r", ("a", "b")))
+        assert [
+            [row["sequence"] for row in record.cells]
+            for record in kept
+            if isinstance(record, Append)
+        ] == [["y"]]
+
+    def test_an_append_of_a_family_that_does_not_check_keys_is_kept_whole(self) -> None:
+        records = [entry_append([("", "a__b")]), entry_append([("a", "b")])]
+
+        kept, left_out = without_collisions(set(), records)
+
+        assert kept == records
+        assert left_out == ()
+
+    def test_applying_records_reports_the_entries_it_left_out(self) -> None:
+        done = apply_records_finishing(
+            pd.DataFrame(),
+            [checked_append([("", "a__b")]), checked_append([("a", "b")])],
+        )
+
+        assert len(done.frame) == 0
+        assert done.left_out == (
+            LeftOut("r", ("", "a__b")),
+            LeftOut("r", ("a", "b")),
+        )
+
+
+class TestPostCommitHook:
+    def test_a_family_without_a_hook_gives_none(self) -> None:
+        assert post_commit_hook("MeasuredRow") is None
+
+    def test_an_unregistered_family_is_refused(self) -> None:
+        with pytest.raises(RowsFileCorrupt, match="NoSuchRow"):
+            _ = post_commit_hook("NoSuchRow")
 
 
 class TestApplyRecords:

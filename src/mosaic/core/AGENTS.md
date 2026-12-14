@@ -47,6 +47,10 @@ import is a layering break.
   feature in a worker process. For a `mosaic_definitions.` module it first opens the
   manifest read-only and registers the dataset's definitions directory with the
   definition finder (`register_definitions_root`).
+- `core/pipeline/row_families.py` `post_commit_hook` imports the module that a row
+  family names as `post_commit_module`, to register the hook of a family whose hook
+  lives in a module that imports the row module (the selection index names
+  `tracking.frame_extraction.selection`).
 
 `tracking` adds its runs to `core`'s views through `register_inventory_contributor`
 (`tests/core/pipeline/inventory/test_inventory_contributors.py`) and

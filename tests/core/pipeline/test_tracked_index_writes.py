@@ -69,7 +69,7 @@ from mosaic.core.pipeline.rows_file import (
     rows_frame,
 )
 from mosaic.core.pipeline.index import FeatureIndexRow, feature_index
-from mosaic.core.pipeline.row_families import register_row_family
+from mosaic.core.pipeline.row_families import PendingFinish, register_row_family
 from mosaic.core.pipeline.sequence_index import sequence_label_path
 from mosaic.core.scope import Scope
 from mosaic.core.pipeline.visibility import (
@@ -139,7 +139,10 @@ class Fence:
             writer: GenerationWriter,
             *,
             record_rows: RecordRows | None = None,
-            on_foreign: Callable[[pd.DataFrame], GenerationBuild[V]] | None = None,
+            on_foreign: Callable[
+                [pd.DataFrame, tuple[PendingFinish, ...]], GenerationBuild[V]
+            ]
+            | None = None,
         ) -> V:
             while self.before:
                 self.before.pop(0)()

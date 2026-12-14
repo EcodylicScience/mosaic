@@ -27,7 +27,6 @@ from mosaic.core.pipeline.generations import (
     GenerationRecord,
     IndexFenceUnsupported,
     IndexGenerationStale,
-    PendingFinish,
     AppliedRange,
     boot_seconds,
     commit_generation,
@@ -39,6 +38,7 @@ from mosaic.core.pipeline.generations import (
 from mosaic.core.pipeline import index_commit
 from mosaic.core.pipeline.index_commit import IndexBuild, write_index_file
 from mosaic.core.pipeline.index_lock import index_lock_held_by_this_thread
+from mosaic.core.pipeline.row_families import PendingFinish
 from mosaic.core.pipeline.visibility import (
     VISIBILITY_LIMIT_VARIABLE,
     FileStat,

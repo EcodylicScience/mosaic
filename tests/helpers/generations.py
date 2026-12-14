@@ -24,7 +24,6 @@ from mosaic.core.pipeline.generations import (
     GenerationRecord,
     NO_SIDECAR_RULES,
     GenerationWriter,
-    PendingFinish,
     SidecarRule,
     SidecarRules,
     commit_generation,
@@ -32,6 +31,7 @@ from mosaic.core.pipeline.generations import (
 )
 from mosaic.core.pipeline.index_csv import RunIndexRowBase
 from mosaic.core.pipeline.row_families import (
+    PendingFinish,
     apply_records,
     register_row_family,
 )

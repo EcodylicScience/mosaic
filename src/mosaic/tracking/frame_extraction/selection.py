@@ -38,7 +38,7 @@ from mosaic.core.pipeline._utils import atomic_write, hash_params
 from mosaic.core.pipeline.entry_claim import discard_if_empty, open_entry, release_entry
 from mosaic.core.pipeline.error_kind import ClassifiedError, ErrorKind
 from mosaic.core.pipeline.identity_scheme import write_identity_scheme
-from mosaic.core.pipeline.index_commit import attempt_mode_active
+from mosaic.core.pipeline.index_commit import attempt_mode_active, read_committed_index
 from mosaic.core.pipeline.index_csv import (
     IndexCSV,
     finished_rows,
@@ -85,6 +85,7 @@ from .dataset_runs import (
     without_empty_items,
 )
 from .selection_index import (
+    SELECTION_FAMILY,
     EXTRACT_PARAMS_FILE_NAME,
     SELECTION_FILE_NAME,
     SELECTION_KEY_COLUMNS,
@@ -738,15 +739,20 @@ def rebuild_extract_params(
 ) -> None:
     """Rewrite the run's extract-frames params from its finished rows.
 
-    The index is read under the lock of the params file, after the write that
-    calls this. Two executions over one run each rebuild the params, and the one
-    that takes the lock last reads after both writes, so both remain. A finished
-    row whose file is gone is left out. Without a frame to list, the params file
-    is removed.
+    The index is read as the generation record of its latest write vouches for it
+    (:func:`~mosaic.core.pipeline.index_commit.read_committed_index`), under the
+    lock of the params file, after the write that calls this. A read that finds an
+    older file than the record names waits and raises
+    :class:`~mosaic.core.pipeline.generations.IndexGenerationStale`, so no params are
+    built from rows that a lagging mount hides. Two executions over one run each
+    rebuild the params, and the one that takes the lock last reads after both
+    writes, so both remain. A finished row whose file is gone is left out. Without
+    a frame to list, the params file is removed.
     """
     path = run_root / EXTRACT_PARAMS_FILE_NAME
     with index_lock(path):
-        frames = run_selected_frames(ds, index.read(), run_id, skip_missing=True)
+        rows = SELECTION_FAMILY.typed(read_committed_index(index.path))
+        frames = run_selected_frames(ds, rows, run_id, skip_missing=True)
         if not frames:
             path.unlink(missing_ok=True)
             return

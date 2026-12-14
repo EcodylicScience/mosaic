@@ -76,6 +76,7 @@ type RefusalReason = Literal[
     "subset_refused",
     "link_unreachable",
     "linked_fit_drifted",
+    "rows_not_visible",
 ]
 """The reasons a :class:`Refusal` can name. A closed set on purpose.
 
@@ -125,7 +126,10 @@ attempt may be retried once the link opens, and no training output was written f
 it. ``linked_fit_drifted`` is a run of a fit that a linked dataset holds, whose
 inputs have changed in the reading dataset; its detail names the ``link_id``,
 counts the ``moved`` and ``dropped`` entries and lists the ``refitted`` fields.
-Nothing is written under either dataset.
+Nothing is written under either dataset. ``rows_not_visible`` is the commit of a
+batch whose attempts did not show everything their commit needs within the
+visibility limit: its ``attempts`` detail names the attempts still pending. The
+commit that applied the rest stands, and a commit placed again continues.
 
 Not every error that declines work is a :class:`Refusal`. The rest exit 1 and
 name no reason: among them a tracker's refusal of an entry's media before its

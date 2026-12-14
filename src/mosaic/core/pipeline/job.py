@@ -232,6 +232,8 @@ class JobContext:
     failure_causes: dict[str, BaseException] = field(default_factory=dict)
     """What lost each entry of ``failed_keys``, by key, for a caller that words its
     closing message by cause. A key recorded twice keeps its latest cause."""
+    entries_dropped: list[runlog.DroppedEntry] = field(default_factory=list)
+    """The entries a batch's commit could not row, which the terminal event lists."""
     _total: int = 0
     _done: int = 0
     _hb_count: int = 0
@@ -334,6 +336,21 @@ class JobContext:
             self.run_log.entry_failed(
                 key, _capture_error(exc, self.step_id), tool_log=tool_log
             )
+
+    def entry_dropped(
+        self, items: Sequence[runlog.DroppedEntry], key: str, reason: str
+    ) -> None:
+        """Record an entry that a commit could not row, as a failed entry of the run.
+
+        *items* are the places the entry lost its row, each listed in the terminal
+        event's ``entries_dropped``. One ``entry_error`` event names *key* with
+        *reason*, so an entry lost from several indexes counts once, and a reader
+        that counts failed entries reads the commit as ``partial``.
+        """
+        self.entries_dropped.extend(items)
+        if self.run_log is not None:
+            error = json.dumps({"type": "EntryDropped", "message": reason})
+            self.run_log.entry_failed(key, error)
 
     def entry_failed_unless_cancelled(self, key: str, exc: Exception) -> None:
         """Record that one entity failed, or raise :class:`Cancelled` from *exc*.
@@ -580,6 +597,7 @@ def job_context(
     total: int = 0,
     step_id: str = "",
     parallel: ParallelSettings | None = None,
+    records_rows: bool = True,
 ) -> Generator[JobContext]:
     """Run a block as a tracked job attempt, holding the dataset lock shared.
 
@@ -605,6 +623,10 @@ def job_context(
             refusal recorded for the attempt names it.
         parallel: How many entries the job may compute at once, read from
             :attr:`JobContext.parallel`. ``None`` is one at a time.
+        records_rows: Whether the attempt records its index changes in a rows file
+            when ``MOSAIC_ROWS_BATCH`` names a batch. ``False`` for an attempt
+            that applies rows, such as the commit of a batch: it opens no rows
+            file, names no batch in ``started`` and warns of no mount.
 
     The ``started`` event records the host's boot, the pid namespace and
     :data:`~mosaic.runlog.LIVENESS_INTERVAL_SECONDS`, and a thread appends
@@ -626,6 +648,7 @@ def job_context(
             total=total,
             step_id=step_id,
             parallel=parallel,
+            records_rows=records_rows,
         ) as ctx:
             yield ctx
 
@@ -644,11 +667,12 @@ def _tracked_attempt(
     total: int = 0,
     step_id: str = "",
     parallel: ParallelSettings | None = None,
+    records_rows: bool = True,
 ) -> Generator[JobContext]:
     """Run a block as a tracked job attempt, without the dataset lock."""
     execution_id = execution_id or new_execution_id()
 
-    rows_batch = rows_batch_from_environment()
+    rows_batch = rows_batch_from_environment() if records_rows else None
     if rows_batch is not None:
         warn_if_unprobed_mount(ds.base_dir)
 
@@ -751,7 +775,10 @@ def _tracked_attempt(
     else:
         if run_log is not None:
             _flush_progress(ctx)
-            run_log.finished(rows_final=_rows_final(recorder))
+            run_log.finished(
+                rows_final=_rows_final(recorder),
+                entries_dropped=tuple(ctx.entries_dropped),
+            )
     finally:
         if recorder is not None:
             unregister_recorder(recorder)
