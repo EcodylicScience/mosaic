@@ -54,6 +54,7 @@ from ..convert_ops import ConvertTracksOp
 from ..inventory.model import ArtifactRef, FeatureRunRef
 from ..job import Cancelled
 from ..ops import run_op
+from ..parent_commits import after_batches_from_environment, await_parent_batches
 from ..parallelism import (
     DEFAULT_ADMISSION_MARGIN,
     ParallelSettings,
@@ -62,7 +63,7 @@ from ..parallelism import (
 )
 from ..definitions.scope import definition_scope
 from ..definitions.store import is_definition_slug
-from ..refusal import Refusal, RefusalReason
+from ..refusal import Refusal, RefusalReason, StepRefused
 from ..run import ApplyPhase, run_feature
 from .claims import FileFailureStore
 from ..gpu_lease import leased_card
@@ -80,7 +81,6 @@ from .plan import (
 )
 from .step_preflight import (
     RecipeRefusedAtStep,
-    StepRefused,
     labels_variant_refusal,
     preflight,
     refuse_mixed_reads,
@@ -576,6 +576,11 @@ def _before_run(
     is answered, so a refused subset is never recorded as a bound or cached
     attempt under its own execution id.
 
+    The step first waits for the commits of the batches that ``MOSAIC_AFTER_BATCHES``
+    names and verifies the generations they reached, so it plans over its parents'
+    committed rows. The entries those commits dropped reach the preflight as its
+    parents' failed entries.
+
     A settle-only attempt skips the tool check, since no tool runs for a bound or
     cached answer, and answers only those two. It checks *cancel_token* right
     before the record, and raises :class:`SettleDeclined` for a plan that reads
@@ -589,7 +594,12 @@ def _before_run(
         SettleDeclined: A settle-only attempt on a step that is neither bound nor
             complete.
         Cancelled: A settle-only attempt with a cancelled *cancel_token*.
+        StepRefused: ``parent_uncommitted``, for a parent's commit that did not
+            finish or whose generation is not visible here.
     """
+    parents_failed = await_parent_batches(
+        ds, after_batches_from_environment(), step_id=step_id
+    )
     recipe = load_recipe_for_request(ds.base_dir, request)
     if not settle_only:
         _refuse_unavailable_tool(recipe.step(step_id), catalog)
@@ -649,7 +659,13 @@ def _before_run(
     if settle_only:
         raise SettleDeclined(step_id, "would_compute")
 
-    preflight(ds, plan, step_id, allow_partial=request.allow_partial)
+    preflight(
+        ds,
+        plan,
+        step_id,
+        allow_partial=request.allow_partial,
+        parents_failed=parents_failed,
+    )
 
     def exclude_and_plan(quarantined: frozenset[Entry]) -> Plan:
         # Recorded before re-planning, because an exclusion narrows the scope and

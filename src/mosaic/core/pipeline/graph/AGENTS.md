@@ -507,14 +507,29 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   its attempt's run-log recorded. Preflight checks an op parent by the tracks variant it
   produced (`variant_for_producer_run`). An ancestor with no run-log is a cache hit
   (`test_two_requests_on_one_dataset_each_bind_to_their_own_upstream`).
+  In attempt mode a log that is not visible is waited for up to the visibility limit
+  first (`wait_until`), and a log that still shows none is read as a cache hit
+  (`tests/core/pipeline/test_attempt_mode_reads.py`).
 - `mosaic run` finds the request from `--manifest`'s parent (`cli/run.py`). A second path
   flag would name a path that a queue cannot rewrite for another mount.
-- A step declines by raising `StepRefused` (`step_preflight.py`), a `Refusal` naming a
-  `RefusalReason` from `core/pipeline/refusal.py`. A new reason is a wire addition. The
-  attempt exits `REFUSED_EXIT_CODE` (65) with status `failed`
-  (`test_the_cli_exits_with_the_reserved_code_on_a_refusal`).
+- A step declines by raising `StepRefused` (`core/pipeline/refusal.py`, published as
+  `graph.StepRefused`), a `Refusal` naming a `RefusalReason` from the same module. A
+  new reason is a wire addition. The attempt exits `REFUSED_EXIT_CODE` (65) with status
+  `failed` (`test_the_cli_exits_with_the_reserved_code_on_a_refusal`).
 - `allow_partial` answers only a coverage shortfall, from a short upstream of a
   `scope_dependent` step or from quarantined entries (`test_pipeline_partial_failure.py`).
+- A step that runs after a batch's commit (`MOSAIC_AFTER_BATCHES`, `mosaic run
+  --after-batch`) waits for it first (`await_parent_batches`, `parent_commits.py`):
+  `_before_run`, `step_input_size` and so `settle_step` call it before they plan or
+  measure. It reads the commit run-logs until each is visible and ended, gives a commit
+  that read `failed` the visibility limit to show a newer `started`, verifies the highest
+  generation of each index the commits reached and returns their `entries_dropped`. A
+  commit that did not finish, or a generation not visible within the limit, refuses
+  `parent_uncommitted` under `allow_partial` too, since that flag answers a shortfall the
+  parents reported. `preflight` reads the returned entries of a parent's own index and
+  run as that parent's failed entries in `refuse_shortfall`, so a `scope_dependent` step
+  refuses them unless it allows partial input
+  (`tests/core/pipeline/graph/test_parent_commits.py`).
 - An entry inside its backoff only narrows this attempt. An entry with `QUARANTINE_AFTER`
   failed attempts (`failures.py`) is quarantined and keeps the step back until
   `allow_partial` excludes it. Waiting does not exclude an entry

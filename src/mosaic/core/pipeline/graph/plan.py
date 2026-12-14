@@ -1311,8 +1311,8 @@ def plan_pipeline(
             )
 
         # Imported here, because step_preflight imports this module.
+        from ..refusal import StepRefused
         from .step_preflight import (
-            StepRefused,
             labels_variant_refusal,
             refuse_mixed_reads,
             track_space_refusals,

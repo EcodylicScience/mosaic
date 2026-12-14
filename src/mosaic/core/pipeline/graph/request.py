@@ -49,7 +49,7 @@ from .model import (
 )
 from .plan import Plan, plan_pipeline, takes_no_entries
 from .serialize import plan_fingerprint
-from .step_preflight import StepRefused
+from ..refusal import StepRefused
 from .resolve import declaration_catalog, declared_version
 from .recipe_store import read_recipe_document, recipe_path
 from .retirement import validate_retirement

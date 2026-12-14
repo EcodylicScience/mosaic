@@ -103,6 +103,15 @@ is judged as before. A failure of that commit, whatever it was, ends the commit 
 instead of raising: the attempt's outcome is the one its computation ended with. A
 commit run-log that already ended ``finished`` is not resumed by any commit of its
 batch, and the call returns what that commit recorded.
+
+**Rows that no commit has taken.** :func:`refuse_uncommitted_rows` lists the rows files
+under ``.mosaic/rows/<batch>/`` that some index they change rows in does not hold, by
+the same records that the commit reads (:func:`~mosaic.core.pipeline.generations.named_rows_files`)
+and the same reading of a file's records (:func:`_files_of`). A file the commit can never
+take is not listed: one that holds no record that changes rows, and one that the
+batch's commit reported in ``files_left_out``. The directory ``.mosaic/rows/direct/``
+holds the rows files of shared-mode writers, and its ranges that no record names are
+superseded copies, so it is not read.
 """
 
 from __future__ import annotations
@@ -114,7 +123,7 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Final, Literal
+from typing import TYPE_CHECKING, ClassVar, Final, Literal
 
 from mosaic.core.entry import make_entry_key, parse_entry_key
 from mosaic.runlog import (
@@ -130,6 +139,7 @@ from mosaic.runlog import (
 )
 
 from .entry_claim import RunRootHeld, claim_run_root, kept_claimed
+from .error_kind import ClassifiedError, ErrorKind
 from .generations import (
     AppliedRange,
     GenerationBuild,
@@ -138,6 +148,7 @@ from .generations import (
     GenerationWriter,
     boot_seconds,
     commit_generation,
+    named_rows_files,
     verified_index_read,
 )
 from .index_commit import forget_applied_pending
@@ -153,6 +164,7 @@ from .row_families import (
     post_commit_hook,
 )
 from .rows_file import (
+    DIRECT_BATCH,
     Append,
     DropEntries,
     FeatureParams,
@@ -182,11 +194,13 @@ __all__ = [
     "RowsUncommitted",
     "TaskOutOfRange",
     "TasksMissing",
+    "UncommittedRows",
     "commit_batch",
     "commit_claim_directory",
     "commit_own_attempt",
     "commit_tasks",
     "entry_label",
+    "refuse_uncommitted_rows",
 ]
 
 CLAIM_NAME: Final = ".commit-claim"
@@ -287,6 +301,37 @@ class RowsUncommitted(Refusal, RuntimeError):
         )
         self.attempt: str = attempt
         self.cause: Exception = cause
+
+
+class UncommittedRows(ClassifiedError):
+    """Rows files exist that no generation record names, so a rewrite of ids must wait.
+
+    ``Dataset.reconcile(apply=True)`` renames run roots and remaps run ids, and the
+    commit of these rows would later write rows that name the old ones.
+
+    Attributes:
+        batches: The batches that hold such files, sorted.
+        commands: The ``mosaic runs commit`` command of each batch, in the same order.
+    """
+
+    error_kind: ClassVar[ErrorKind] = "conflict"
+
+    def __init__(self, pending: Sequence[_PendingBatch]) -> None:
+        self.batches: tuple[str, ...] = tuple(item.batch for item in pending)
+        self.commands: tuple[str, ...] = tuple(item.command() for item in pending)
+        lines = "\n".join(f"  {command}" for command in self.commands)
+        super().__init__(
+            "reconcile --apply renames run roots and remaps run ids, and the rows "
+            f"files of {len(self.batches)} "
+            f"batch{'' if len(self.batches) == 1 else 'es'} that no generation "
+            "record names would later commit rows that name the old ones. Commit "
+            f"them first:\n{lines}"
+        )
+
+    def error_detail(self) -> dict[str, JsonValue] | None:
+        batches: list[JsonValue] = [*self.batches]
+        commands: list[JsonValue] = [*self.commands]
+        return {"batches": batches, "commands": commands}
 
 
 class TaskOutOfRange(ValueError):
@@ -887,6 +932,124 @@ def _files_of(path: str, taken: Sequence[RowsRecord]) -> _File:
         taken[-1].seq,
         {index: tuple(found) for index, found in by_index.items()},
         {index: tuple(runs) for index, runs in named.items()},
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _PendingBatch:
+    """The rows files of one batch that some index does not hold.
+
+    Attributes:
+        batch: The batch.
+        attempts: The attempts that wrote them, sorted.
+        tasks: The number of tasks of an array whose headers name tasks, the highest
+            index over every file of the batch that parses, plus one, ``None`` for a
+            batch whose files name none.
+    """
+
+    batch: str
+    attempts: tuple[str, ...]
+    tasks: int | None
+
+    def command(self) -> str:
+        """The ``mosaic runs commit`` command that commits the batch."""
+        head = f"mosaic runs commit -m dataset.yaml --batch {self.batch}"
+        if self.tasks is not None:
+            return f"{head} --expect-tasks {self.tasks}"
+        return head + "".join(f" --attempt {name}" for name in self.attempts)
+
+
+def refuse_uncommitted_rows(base_dir: Path, *, view: SharedView = OS_VIEW) -> None:
+    """Refuse while a rows file belongs to an attempt that no generation record names.
+
+    A rows file is uncommitted when an index it changes rows in does not list it among
+    the files that its records applied, or when it does not parse. A file that holds
+    no record that changes rows, one that the commit of its batch reported as left
+    out, and everything under ``.mosaic/rows/direct/`` are never uncommitted. A record
+    that does not read on this host leaves its index's files unnamed. Reads only.
+
+    Args:
+        base_dir: The dataset root.
+        view: The file operations of this host's view of the mount.
+
+    Raises:
+        UncommittedRows: Naming each batch with files that no record names, and the
+            command that commits it.
+    """
+    rows = base_dir / ".mosaic" / "rows"
+    view.refresh_directory(rows)
+    try:
+        batches = view.list_directory(rows)
+    except FileNotFoundError:
+        return
+    named: dict[str, frozenset[str] | None] = {}
+
+    def holds(index: str, relative: str) -> bool:
+        if index not in named:
+            try:
+                named[index] = named_rows_files(view, base_dir, base_dir / index)
+            except ValueError:
+                named[index] = None
+        files = named[index]
+        return files is not None and relative in files
+
+    pending: list[_PendingBatch] = []
+    for batch in batches:
+        if batch.lower() == DIRECT_BATCH or not is_valid_name(batch):
+            continue
+        found = _uncommitted_in(view, base_dir, batch, holds)
+        if found is not None:
+            pending.append(found)
+    if pending:
+        raise UncommittedRows(pending)
+
+
+def _uncommitted_in(
+    view: SharedView,
+    base_dir: Path,
+    batch: str,
+    holds: Callable[[str, str], bool],
+) -> _PendingBatch | None:
+    """The files of *batch* that an index does not hold, or ``None`` when all are held."""
+    directory = base_dir / ".mosaic" / "rows" / batch
+    view.refresh_directory(directory)
+    try:
+        listing = view.list_directory(directory)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    left_out: frozenset[str] | None = None
+    attempts: set[str] = set()
+    tasks: list[int] = []
+    for name in listing:
+        if not name.endswith(".jsonl") or name.startswith("."):
+            continue
+        relative = f".mosaic/rows/{batch}/{name}"
+        try:
+            read = parse_rows_file(view.read_bytes(directory / name))
+        except FileNotFoundError:
+            continue
+        except RowsFileCorrupt:
+            indexes: tuple[str, ...] | None = None
+            task = ""
+        else:
+            records = read.records_before_gap
+            indexes = (
+                tuple(sorted(_files_of(relative, records).mutations)) if records else ()
+            )
+            task = "" if read.header is None else read.header.task
+        if task.isdecimal():
+            tasks.append(int(task))
+        if indexes is not None and all(holds(index, relative) for index in indexes):
+            continue
+        if left_out is None:
+            left_out = frozenset(batch_commit_state(base_dir, batch).files_left_out)
+        if relative in left_out:
+            continue
+        attempts.add(name.partition(".")[0])
+    if not attempts:
+        return None
+    return _PendingBatch(
+        batch, tuple(sorted(attempts)), max(tasks) + 1 if tasks else None
     )
 
 
@@ -1529,7 +1692,9 @@ class _Commit:
         path = self.base_dir / index
         ledger = self.ledgers.get(index)
         if ledger is None:
-            ledger = GenerationLedger(self.view, self.base_dir, path)
+            ledger = GenerationLedger(
+                self.view, self.base_dir, path, wall_clock=self.wall_clock
+            )
             self.ledgers[index] = ledger
         base = _Base()
 

@@ -6,12 +6,18 @@ Shared by the step that runs (``step.py``) and the report of a step's input size
 
 from __future__ import annotations
 
+import time
+from collections.abc import Callable
+from pathlib import Path
 from typing import TYPE_CHECKING
 
-from mosaic.runlog import read_run, run_log_dir
+from mosaic.runlog import RunLogSnapshot, read_run, run_log_dir
 
 from .model import FeatureStepSpec
-from .step_preflight import StepRefused
+from ..generations import boot_seconds
+from ..index_commit import attempt_mode_active
+from ..refusal import StepRefused
+from ..visibility import OS_VIEW, Observation, SharedView, wait_until
 from .topo import ancestors_of
 
 if TYPE_CHECKING:
@@ -23,7 +29,14 @@ __all__ = ["pinned_parents"]
 
 
 def pinned_parents(
-    ds: Dataset, recipe: Recipe, request: Request, step_id: str
+    ds: Dataset,
+    recipe: Recipe,
+    request: Request,
+    step_id: str,
+    *,
+    view: SharedView = OS_VIEW,
+    clock: Callable[[], float] = boot_seconds,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> dict[str, str]:
     """What each feature ancestor's attempt recorded producing.
 
@@ -38,7 +51,20 @@ def pinned_parents(
 
     An ancestor with no run-log contributes nothing and is resolved normally --
     that is a step served from an earlier request's cache, which is the ordinary
-    state of a partly built graph, not a fault.
+    state of a partly built graph, not a fault. A process in attempt mode first
+    waits for the log, up to the visibility limit, because a host that lags behind
+    the share cannot tell a log that is not visible yet from one that does not exist,
+    and would resolve another run than its parent recorded. The wait reads and
+    writes nothing else.
+
+    Args:
+        ds: The dataset.
+        recipe: The recipe of the request.
+        request: The request, which names each step's attempt.
+        step_id: The step whose ancestors are pinned.
+        view: The file operations of this host's view of the mount.
+        clock: The clock of the wait, in seconds.
+        sleep: The pause between looks, in seconds.
     """
     if step_id in request.stand_ins:
         return {}
@@ -52,7 +78,7 @@ def pinned_parents(
         attempt = request.step_executions.get(ancestor, "")
         if not attempt:
             continue
-        snapshot = read_run(logs, attempt)
+        snapshot = _parent_log(logs, attempt, view, clock, sleep)
         if snapshot is None:
             continue
         if snapshot["run_id"]:
@@ -67,3 +93,30 @@ def pinned_parents(
             {"parent": ancestor, "parent_execution_id": attempt},
         )
     return pinned
+
+
+def _parent_log(
+    logs: Path,
+    attempt: str,
+    view: SharedView,
+    clock: Callable[[], float],
+    sleep: Callable[[float], None],
+) -> RunLogSnapshot | None:
+    """The run-log of *attempt*, waited for in attempt mode, or ``None`` if none shows."""
+    snapshot = read_run(logs, attempt)
+    if snapshot is not None or not attempt_mode_active():
+        return snapshot
+
+    def look() -> Observation[RunLogSnapshot | None]:
+        seen = read_run(logs, attempt)
+        return Observation(seen, seen is not None)
+
+    return wait_until(
+        look,
+        what=f"the run-log of parent attempt {attempt}",
+        progress=None,
+        directories=(logs,),
+        view=view,
+        clock=clock,
+        sleep=sleep,
+    ).value

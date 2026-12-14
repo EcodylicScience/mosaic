@@ -4,7 +4,10 @@
 that has nothing to compute to read as finished without a job. Its contract:
 
 * It measures the step as :func:`~.input_size.step_input_size` does, so the report
-  it returns holds every field of that one.
+  it returns holds every field of that one, and only after that call has waited for
+  the commits of the batches ``MOSAIC_AFTER_BATCHES`` names and verified their
+  generations: a settle over an index that lacks a commit's rows would record a step
+  finished over a subset.
 * It records under the step's own execution id, which is where the readers of a step
   look: the children's pinned parents, the request's rollup and its status.
 * It never computes. A step with entries to compute, or one that only quarantine
@@ -116,7 +119,8 @@ def settle_step(
     Raises:
         KeyError: The recipe has no step *step_id*.
         StepRefused: The size read refuses the step, as a parent step whose
-            run-log records no run does. Nothing is written.
+            run-log records no run does, or a parent's commit that did not finish
+            (``parent_uncommitted``). Nothing is written.
         Cancelled: *cancel_token* is cancelled before the settle returns or
             records. Nothing is written.
     """

@@ -69,7 +69,16 @@ from mosaic.core.pipeline.graph import (
     run_pipeline,
     run_status_wire,
 )
-from mosaic.core.pipeline.index import DriftReads, drifted_entries, fit_drift
+from mosaic.core.pipeline.generations import (
+    content_digest,
+    generation_directory,
+)
+from mosaic.core.pipeline.index import (
+    DriftReads,
+    drifted_entries,
+    feature_index_path,
+    fit_drift,
+)
 from mosaic.core.pipeline.inventory import FeatureRunRef, inventory
 from mosaic.core.pipeline.inventory.params import read_linked_run_params
 from mosaic.core.pipeline.models import model_run_root
@@ -80,7 +89,12 @@ from mosaic.core.pipeline.run_tables import load_run_table
 from mosaic.core.pipeline.types import Result
 from mosaic.runlog import JsonlRunLog, list_runs, run_log_path
 from mosaic.core.pipeline.tracks_identity import tracks_variant_root
-from mosaic.core.pipeline.tracks_index import read_tracks_index, write_tracks_row
+from mosaic.core.pipeline.tracks_index import (
+    read_tracks_index,
+    tracks_index_path,
+    write_tracks_row,
+)
+from mosaic.core.pipeline.visibility import OsView
 from mosaic.core.pipeline.tracks_raw_index import (
     load_tracks_raw_index_frame,
 )
@@ -98,6 +112,12 @@ from mosaic.tracking.frame_predictions.read import (
     read_score_summary,
 )
 from tests.helpers import (
+    Appending,
+    Killed,
+    RecordingView,
+    SteppedClock,
+    commit_over,
+    records_of,
     write_tracks_raw_rows,
     CANARY_NAME,
     AcmeEntryPoint,
@@ -1696,3 +1716,51 @@ def test_verifying_a_definition_imports_only_its_pinned_version_and_writes_nothi
     assert_tree_unchanged(dataset.base_dir, before)
     assert json.loads(result.stdout)["ok"] is True
     assert imported_definitions() == [definition_module_name(GLOBAL_NAME, digest)]
+
+
+def _leave_incomplete(root: Path, index: Path) -> None:
+    """Kill a writer after it linked a generation record and before it renamed *index*."""
+    view = RecordingView(OsView())
+
+    def hook(operation: str, path: Path) -> None:
+        if operation == "rename" and path == index:
+            raise Killed
+
+    view.hook = hook
+    with pytest.raises(Killed):
+        _ = commit_over(view, root, index, Appending("late"), SteppedClock())
+    newest = records_of(root, index)[-1]
+    assert newest["base"] == content_digest(index.read_bytes())
+    assert newest["digest"] != newest["base"]
+    assert generation_directory(root, index).is_dir()
+
+
+@pytest.fixture
+def incomplete(populated: ReadDataset) -> ReadDataset:
+    """``populated``, with a feature index and the tracks index in an incomplete generation."""
+    dataset = populated.dataset
+    _leave_incomplete(populated.root, feature_index_path(dataset, SPEED_STORAGE))
+    _leave_incomplete(populated.root, tracks_index_path(dataset))
+    return populated
+
+
+@pytest.mark.parametrize("verb", sorted(CLI_READS))
+def test_a_cli_read_over_an_incomplete_generation_writes_nothing(
+    incomplete: ReadDataset, verb: str
+) -> None:
+    before = tree_snapshot(incomplete.root)
+
+    _invoke_read(incomplete, verb)
+
+    assert_tree_unchanged(incomplete.root, before)
+
+
+@pytest.mark.parametrize("read", sorted(LIBRARY_READS))
+def test_a_library_read_over_an_incomplete_generation_writes_nothing(
+    incomplete: ReadDataset, read: str
+) -> None:
+    before = tree_snapshot(incomplete.root)
+
+    LIBRARY_READS[read](incomplete)
+
+    assert_tree_unchanged(incomplete.root, before)

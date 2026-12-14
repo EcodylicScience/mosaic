@@ -10,7 +10,11 @@ record's writer is not live, and a folder that is gone is never created or waite
 from __future__ import annotations
 
 import json
+import os
 import shutil
+import socket
+import subprocess
+import sys
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -18,6 +22,8 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
+from mosaic.core.pipeline.commit import refuse_uncommitted_rows
+from mosaic.core.pipeline import generations
 from mosaic.core.pipeline.generations import (
     AppliedRange,
     GenerationBuild,
@@ -27,14 +33,19 @@ from mosaic.core.pipeline.generations import (
     commit_generation,
     content_digest,
     generation_directory,
+    named_rows_files,
     verified_index_read,
 )
+from mosaic.core.pipeline.markers import current_boot_id
 from mosaic.core.pipeline.rows_file import (
     FeatureParams,
     Finish,
     IndexMutation,
     MediaRows,
+    RowsRead,
+    RowsWriter,
     UpdateCells,
+    direct_rows_file_path,
     row_cells,
 )
 from mosaic.core.pipeline.visibility import (
@@ -53,12 +64,14 @@ from tests.helpers import (
     RecordingView,
     SimulatedShare,
     SteppedClock,
+    age_records,
     asked_bytes,
     commit_over,
     index_text,
     key_append,
     link_record,
     params_record,
+    record_numbers,
     records_of,
     replace_file,
     rows_build,
@@ -923,31 +936,16 @@ def test_replay_creates_no_folder_for_a_sidecar_whose_folder_is_gone(
 # --- Retention ------------------------------------------------------------------
 
 
-def _age(root: Path, index: Path, *numbers: int) -> None:
-    directory = generation_directory(root, index)
-    for number in numbers:
-        path = directory / f"{number}.json"
-        record = json.loads(path.read_text(encoding="utf-8"))
-        record["at"] = LONG_AGO
-        staged = directory / f".aged-{number}.tmp"
-        _ = staged.write_text(json.dumps(record), encoding="utf-8")
-        staged.replace(path)
-
-
-def _numbers(root: Path, index: Path) -> list[int]:
-    return [int(str(record["generation"])) for record in records_of(root, index)]
-
-
 def test_retention_keeps_the_latest_two_records_and_those_younger_than_fourteen_days(
     tmp_path: Path, index: Path
 ) -> None:
     for key in "abcde":
         _seed(tmp_path, index, key)
-    _age(tmp_path, index, 0, 1, 2)
+    age_records(tmp_path, index, 0, 1, 2)
 
     _seed(tmp_path, index, "z")
 
-    assert _numbers(tmp_path, index) == [3, 4, 5, 6]
+    assert record_numbers(tmp_path, index) == [3, 4, 5, 6]
 
 
 def test_retention_keeps_the_latest_two_records_however_old(
@@ -955,14 +953,14 @@ def test_retention_keeps_the_latest_two_records_however_old(
 ) -> None:
     for key in "abcd":
         _seed(tmp_path, index, key)
-    _age(tmp_path, index, 0, 1, 2, 3, 4)
+    age_records(tmp_path, index, 0, 1, 2, 3, 4)
 
     _seed(tmp_path, index, "z")
 
-    assert _numbers(tmp_path, index) == [4, 5]
+    assert record_numbers(tmp_path, index) == [4, 5]
 
 
-def test_retention_deletes_the_rows_files_every_record_of_which_a_deleted_record_names(
+def test_retention_deletes_the_rows_files_every_record_of_which_an_expired_record_names_and_keeps_the_records_of_the_rest(
     tmp_path: Path, index: Path
 ) -> None:
     def rows(name: str, count: int, *, end: bool = True) -> str:
@@ -988,11 +986,11 @@ def test_retention_deletes_the_rows_files_every_record_of_which_a_deleted_record
             rows_build(tmp_path, file, first, last, INDEX_NAME),
             SteppedClock(),
         )
-    _age(tmp_path, index, *range(0, 7))
+    age_records(tmp_path, index, *range(0, 7))
 
     _seed(tmp_path, index, "z")
 
-    assert _numbers(tmp_path, index) == [6, 7, 8]
+    assert record_numbers(tmp_path, index) == [4, 5, 6, 7, 8]
     assert not (tmp_path / whole).exists()
     assert not (tmp_path / split).exists()
     for kept in (partial, open_ended, held, unnamed):
@@ -1025,7 +1023,7 @@ def _commit_range(
 
 def _expire(root: Path, index: Path) -> None:
     """Age every record of *index* and commit twice, so each is past the latest two."""
-    _age(root, index, *_numbers(root, index))
+    age_records(root, index, *record_numbers(root, index))
     _seed(root, index, "x")
     _seed(root, index, "y")
 
@@ -1056,7 +1054,7 @@ def test_retention_keeps_a_rows_file_that_a_retained_record_of_another_index_nam
     _expire(tmp_path, index)
 
     assert (tmp_path / file).exists()
-    assert 1 in _numbers(tmp_path, index)
+    assert 1 in record_numbers(tmp_path, index)
 
 
 def _lists_the_records_of(view: RecordingView, root: Path, index: Path) -> bool:
@@ -1089,13 +1087,13 @@ def test_retention_holds_an_expired_record_of_a_file_it_cannot_delete_while_anot
     file = _two_index_file(tmp_path, "m", 2, 2)
     _commit_range(tmp_path, index, file, 1, 1, "m")
     _commit_range(tmp_path, other, file, 1, 4, "m")
-    _age(tmp_path, index, *_numbers(tmp_path, index))
+    age_records(tmp_path, index, *record_numbers(tmp_path, index))
     _seed(tmp_path, index, "x")
 
     _seed(tmp_path, index, "y")
 
     assert (tmp_path / file).exists()
-    assert 1 in _numbers(tmp_path, index)
+    assert 1 in record_numbers(tmp_path, index)
 
 
 def test_retention_reads_no_other_index_while_a_retained_record_of_this_index_names_the_file(
@@ -1106,13 +1104,13 @@ def test_retention_reads_no_other_index_while_a_retained_record_of_this_index_na
     _commit_range(tmp_path, index, file, 1, 1, "m")
     _commit_range(tmp_path, index, file, 2, 4, "m")
     _commit_range(tmp_path, other, file, 1, 4, "m")
-    _age(tmp_path, index, 0, 1)
+    age_records(tmp_path, index, 0, 1)
     view = RecordingView(OsView())
 
     _ = commit_over(view, tmp_path, index, Appending("y"), SteppedClock())
 
     assert not _lists_the_records_of(view, tmp_path, other)
-    assert 1 in _numbers(tmp_path, index)
+    assert 1 in record_numbers(tmp_path, index)
 
 
 def test_retention_reads_another_index_while_no_retained_record_of_this_index_names_the_file(
@@ -1122,7 +1120,7 @@ def test_retention_reads_another_index_while_no_retained_record_of_this_index_na
     file = _two_index_file(tmp_path, "m", 2, 2)
     _commit_range(tmp_path, index, file, 1, 2, "m")
     _commit_range(tmp_path, other, file, 1, 4, "m")
-    _age(tmp_path, index, *_numbers(tmp_path, index))
+    age_records(tmp_path, index, *record_numbers(tmp_path, index))
     _seed(tmp_path, index, "x")
     view = RecordingView(OsView())
 
@@ -1140,7 +1138,7 @@ def test_retention_deletes_a_rows_file_once_every_index_it_names_has_expired_its
     _commit_range(tmp_path, other, file, 1, 4, "m")
     _seed(tmp_path, other, "p")
     _seed(tmp_path, other, "q")
-    _age(tmp_path, other, *_numbers(tmp_path, other))
+    age_records(tmp_path, other, *record_numbers(tmp_path, other))
     _seed(tmp_path, index, "p")
     _seed(tmp_path, index, "q")
 
@@ -1163,7 +1161,7 @@ def test_retention_keeps_the_records_that_name_a_file_while_another_index_does_n
     _expire(tmp_path, index)
 
     assert (tmp_path / file).exists()
-    assert 1 in _numbers(tmp_path, index)
+    assert 1 in record_numbers(tmp_path, index)
 
 
 def test_retention_by_a_host_that_does_not_see_the_rows_file_yet_deletes_it_once_seen(
@@ -1177,7 +1175,7 @@ def test_retention_by_a_host_that_does_not_see_the_rows_file_yet_deletes_it_once
     )
     _commit_range(tmp_path, index, file, 1, 2, "m")
     _seed(tmp_path, index, "p")
-    _age(tmp_path, index, 0, 1)
+    age_records(tmp_path, index, 0, 1)
     data = (tmp_path / file).read_bytes()
     (tmp_path / file).unlink()
     writer.write_bytes(tmp_path / file, data)
@@ -1185,7 +1183,7 @@ def test_retention_by_a_host_that_does_not_see_the_rows_file_yet_deletes_it_once
     _ = commit_over(reader, tmp_path, index, Appending("z"), SteppedClock())
 
     assert not (tmp_path / file).exists()
-    assert _numbers(tmp_path, index) == [2, 3]
+    assert record_numbers(tmp_path, index) == [2, 3]
 
 
 def test_a_range_covered_by_two_passes_is_deleted_on_the_second(
@@ -1198,18 +1196,18 @@ def test_a_range_covered_by_two_passes_is_deleted_on_the_second(
     _commit_range(tmp_path, index, file, 3, 4, "m")
     _seed(tmp_path, index, "p")
     _seed(tmp_path, index, "q")
-    _age(tmp_path, index, 0, 1)
+    age_records(tmp_path, index, 0, 1)
 
     _seed(tmp_path, index, "r")
 
     assert (tmp_path / file).exists()
-    assert 1 in _numbers(tmp_path, index)
+    assert 1 in record_numbers(tmp_path, index)
 
-    _age(tmp_path, index, *_numbers(tmp_path, index))
+    age_records(tmp_path, index, *record_numbers(tmp_path, index))
     _seed(tmp_path, index, "s")
 
     assert not (tmp_path / file).exists()
-    assert _numbers(tmp_path, index) == [5, 6]
+    assert record_numbers(tmp_path, index) == [5, 6]
 
 
 # --- Verified reads -------------------------------------------------------------
@@ -1351,3 +1349,339 @@ def test_a_generation_build_may_name_no_rows_and_no_sidecar(
 
     records = records_of(tmp_path, index)
     assert records[2]["base"] == records[2]["digest"]
+
+
+# --- direct rows files ----------------------------------------------------------------
+
+
+def _dead_process() -> int:
+    """The pid of a process that has ended."""
+    child = subprocess.Popen([sys.executable, "-c", "pass"])
+    _ = child.wait()
+    return child.pid
+
+
+def _direct_file(
+    root: Path,
+    name: str,
+    count: int,
+    *,
+    pid: int,
+    host: str | None = None,
+    end: bool = False,
+) -> str:
+    """Write ``.mosaic/rows/direct/<name>.jsonl`` of *count* records, as process *pid* of *host*."""
+    path = direct_rows_file_path(root, name)
+    writer = RowsWriter(
+        path,
+        batch="direct",
+        execution_id="",
+        process=name,
+        host=socket.gethostname() if host is None else host,
+        boot_id=current_boot_id(),
+        pid=pid,
+        mosaic_version="0",
+        acknowledge=lambda count: None,
+    )
+    for number in range(count):
+        _ = writer.append([key_append(INDEX_NAME, f"{name}{number}")])
+    if end:
+        writer.end()
+    writer.close()
+    return path.relative_to(root).as_posix()
+
+
+def test_retention_deletes_a_direct_rows_file_without_a_trailer_once_its_process_is_dead(
+    tmp_path: Path, index: Path
+) -> None:
+    file = _direct_file(tmp_path, "d", 4, pid=_dead_process())
+    _commit_range(tmp_path, index, file, 1, 2, "d")
+
+    _expire(tmp_path, index)
+
+    assert not (tmp_path / file).exists()
+
+
+def test_retention_keeps_a_direct_rows_file_while_its_process_lives(
+    tmp_path: Path, index: Path
+) -> None:
+    file = _direct_file(tmp_path, "d", 4, pid=os.getpid())
+    _commit_range(tmp_path, index, file, 1, 2, "d")
+
+    _expire(tmp_path, index)
+
+    assert (tmp_path / file).exists()
+
+
+def test_retention_keeps_a_direct_rows_file_of_another_host_without_a_trailer(
+    tmp_path: Path, index: Path
+) -> None:
+    file = _direct_file(tmp_path, "d", 2, pid=_dead_process(), host=OTHER_HOST)
+    _commit_range(tmp_path, index, file, 1, 2, "d")
+
+    _expire(tmp_path, index)
+
+    assert (tmp_path / file).exists()
+
+
+def test_retention_deletes_a_direct_rows_file_with_a_trailer_whatever_its_pid_says(
+    tmp_path: Path, index: Path
+) -> None:
+    file = _direct_file(tmp_path, "d", 2, pid=os.getpid(), end=True)
+    _commit_range(tmp_path, index, file, 1, 2, "d")
+
+    _expire(tmp_path, index)
+
+    assert not (tmp_path / file).exists()
+
+
+def test_retention_keeps_a_direct_rows_file_that_a_retained_record_names(
+    tmp_path: Path, index: Path
+) -> None:
+    file = _direct_file(tmp_path, "d", 4, pid=_dead_process())
+    _commit_range(tmp_path, index, file, 1, 2, "d")
+    age_records(tmp_path, index, *record_numbers(tmp_path, index))
+    _commit_range(tmp_path, index, file, 3, 4, "d")
+    _seed(tmp_path, index, "x")
+
+    _seed(tmp_path, index, "y")
+
+    assert (tmp_path / file).exists()
+
+
+def test_retention_keeps_a_rows_file_of_a_batch_without_a_trailer_though_its_process_is_dead(
+    tmp_path: Path, index: Path
+) -> None:
+    file = write_rows_file(tmp_path, "o", [key_append(INDEX_NAME, "o0")], end=False)
+    _commit_range(tmp_path, index, file, 1, 1, "o")
+
+    _expire(tmp_path, index)
+
+    assert (tmp_path / file).exists()
+
+
+# --- records of a file that retention keeps -------------------------------------------
+
+
+def _killed_batch_file(root: Path, index: Path) -> str:
+    """A rows file of a killed process, no trailer, that one record applied."""
+    file = write_rows_file(
+        root,
+        "k",
+        [key_append(INDEX_NAME, "k0"), key_append(INDEX_NAME, "k1")],
+        end=False,
+    )
+    _commit_range(root, index, file, 1, 2, "k")
+    return file
+
+
+def test_retention_keeps_the_record_that_names_a_batch_file_it_keeps(
+    tmp_path: Path, index: Path
+) -> None:
+    file = _killed_batch_file(tmp_path, index)
+    _seed(tmp_path, index, "p")
+    _seed(tmp_path, index, "q")
+
+    _expire(tmp_path, index)
+
+    assert (tmp_path / file).exists()
+    assert 1 in record_numbers(tmp_path, index)
+    assert named_rows_files(OsView(), tmp_path, index) == {file}
+
+
+def test_retention_deletes_the_records_between_a_kept_record_and_the_newest_expired_one(
+    tmp_path: Path, index: Path
+) -> None:
+    _ = _killed_batch_file(tmp_path, index)
+    for key in "pqr":
+        _seed(tmp_path, index, key)
+
+    _expire(tmp_path, index)
+
+    assert record_numbers(tmp_path, index) == [1, 4, 5, 6]
+
+
+def test_retention_deletes_every_expired_record_when_none_is_kept(
+    tmp_path: Path, index: Path
+) -> None:
+    for key in "pqr":
+        _seed(tmp_path, index, key)
+
+    _expire(tmp_path, index)
+
+    assert record_numbers(tmp_path, index) == [4, 5]
+
+
+def _a_live_process() -> subprocess.Popen[bytes]:
+    return subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+
+
+def test_a_direct_file_kept_for_a_live_process_keeps_its_record_and_goes_with_it_later(
+    tmp_path: Path, index: Path
+) -> None:
+    process = _a_live_process()
+    try:
+        file = _direct_file(tmp_path, "d", 4, pid=process.pid)
+        _commit_range(tmp_path, index, file, 1, 2, "d")
+        for key in "pq":
+            _seed(tmp_path, index, key)
+
+        _expire(tmp_path, index)
+
+        assert (tmp_path / file).exists()
+        assert 1 in record_numbers(tmp_path, index)
+    finally:
+        process.kill()
+        _ = process.wait()
+
+    age_records(tmp_path, index, *record_numbers(tmp_path, index))
+    _seed(tmp_path, index, "z")
+
+    assert not (tmp_path / file).exists()
+    assert record_numbers(tmp_path, index) == [5, 6]
+
+
+# --- holes in the record numbers ------------------------------------------------------
+
+
+def _hole_below(tmp_path: Path, index: Path, *, aged: tuple[int, ...]) -> str:
+    """Five records, the first naming a file, record 2 deleted, those of *aged* old."""
+    file = write_rows_file(
+        tmp_path, "m", [key_append(INDEX_NAME, f"m{n}") for n in range(2)]
+    )
+    _commit_range(tmp_path, index, file, 1, 2, "m")
+    for key in "abcd":
+        _seed(tmp_path, index, key)
+    age_records(tmp_path, index, *aged)
+    (generation_directory(tmp_path, index) / "2.json").unlink()
+    return file
+
+
+def test_a_record_that_retention_deleted_below_an_expired_record_is_not_a_gap(
+    tmp_path: Path, index: Path
+) -> None:
+    file = _hole_below(tmp_path, index, aged=(1, 3))
+
+    assert named_rows_files(OsView(), tmp_path, index) == {file}
+
+
+def test_an_absent_record_below_a_fresh_record_is_a_gap(
+    tmp_path: Path, index: Path
+) -> None:
+    _ = _hole_below(tmp_path, index, aged=(1,))
+
+    assert named_rows_files(OsView(), tmp_path, index) is None
+
+
+def test_a_retention_that_keeps_one_record_leaves_the_history_complete(
+    tmp_path: Path, index: Path
+) -> None:
+    file = _killed_batch_file(tmp_path, index)
+    for key in "pq":
+        _seed(tmp_path, index, key)
+
+    _expire(tmp_path, index)
+
+    assert named_rows_files(OsView(), tmp_path, index) == {file}
+    assert record_numbers(tmp_path, index) == [1, 3, 4, 5]
+
+
+def test_a_dataset_does_not_wait_on_the_file_of_a_killed_attempt_after_its_records_expired(
+    tmp_path: Path, index: Path
+) -> None:
+    _ = _killed_batch_file(tmp_path, index)
+    for key in "pq":
+        _seed(tmp_path, index, key)
+
+    _expire(tmp_path, index)
+
+    assert refuse_uncommitted_rows(tmp_path) is None
+
+
+def test_a_dataset_does_not_wait_on_a_file_that_another_index_still_names_after_expiry(
+    tmp_path: Path, index: Path
+) -> None:
+    other = tmp_path / OTHER_NAME
+    file = _two_index_file(tmp_path, "m", 2, 2)
+    _commit_range(tmp_path, index, file, 1, 4, "m")
+    _commit_range(tmp_path, other, file, 1, 4, "m")
+    for key in "pq":
+        _seed(tmp_path, index, key)
+
+    _expire(tmp_path, index)
+
+    assert refuse_uncommitted_rows(tmp_path) is None
+
+
+def test_a_gap_below_an_expired_record_is_not_probed_number_by_number(
+    tmp_path: Path, index: Path
+) -> None:
+    file = _killed_batch_file(tmp_path, index)
+    for key in "pqrstu":
+        _seed(tmp_path, index, key)
+    _expire(tmp_path, index)
+    present = set(record_numbers(tmp_path, index))
+    assert len(present) < max(present) - 1
+    view = RecordingView(OsView())
+
+    assert named_rows_files(view, tmp_path, index) == {file}
+
+    directory = generation_directory(tmp_path, index)
+    assert [path for path in view.misses if path.is_relative_to(directory)] == []
+
+
+def test_a_gap_below_a_young_record_is_probed_and_reads_incomplete(
+    tmp_path: Path, index: Path
+) -> None:
+    _ = _hole_below(tmp_path, index, aged=(1,))
+    view = RecordingView(OsView())
+
+    assert named_rows_files(view, tmp_path, index) is None
+
+    directory = generation_directory(tmp_path, index)
+    assert view.misses == [directory / "2.json"]
+
+
+def test_retention_does_not_parse_a_batch_file_without_a_trailer_that_it_keeps(
+    tmp_path: Path, index: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    file = _killed_batch_file(tmp_path, index)
+    for key in "pq":
+        _seed(tmp_path, index, key)
+    _expire(tmp_path, index)
+    parsed: list[int] = []
+    real = generations.parse_rows_file
+
+    def counted(data: bytes) -> RowsRead:
+        parsed.append(len(data))
+        return real(data)
+
+    monkeypatch.setattr(generations, "parse_rows_file", counted)
+
+    _seed(tmp_path, index, "z")
+
+    assert (tmp_path / file).exists()
+    assert parsed == []
+
+
+def test_retention_does_not_parse_a_direct_file_whose_process_lives(
+    tmp_path: Path, index: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    file = _direct_file(tmp_path, "d", 4, pid=os.getpid())
+    _commit_range(tmp_path, index, file, 1, 2, "d")
+    for key in "pq":
+        _seed(tmp_path, index, key)
+    _expire(tmp_path, index)
+    parsed: list[int] = []
+    real = generations.parse_rows_file
+
+    def counted(data: bytes) -> RowsRead:
+        parsed.append(len(data))
+        return real(data)
+
+    monkeypatch.setattr(generations, "parse_rows_file", counted)
+
+    _seed(tmp_path, index, "z")
+
+    assert (tmp_path / file).exists()
+    assert parsed == []

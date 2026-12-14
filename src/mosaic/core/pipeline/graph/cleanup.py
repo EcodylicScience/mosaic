@@ -1086,7 +1086,7 @@ class RemovalWatch:
     def _request_holding(self, key: tuple[str, str]) -> tuple[str, str] | None:
         from .request import load_recipe_for_request
         from .rollup import request_rollup
-        from .step_preflight import StepRefused
+        from ..refusal import StepRefused
         from .store import RequestUnreadable, load_request
 
         slug = feature_slug_of(key[0])
@@ -1305,7 +1305,7 @@ def _request_holds(
     from .retirement import exclusively_written, retired_digest_of, written_runs
     from .rollup import request_rollup
     from .status import request_verdict_of
-    from .step_preflight import StepRefused
+    from ..refusal import StepRefused
     from .store import RequestUnreadable, load_request, requests_root
 
     holds = _Holds()

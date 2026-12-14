@@ -28,7 +28,12 @@ from typing import TYPE_CHECKING, Annotated, cast
 import typer
 from pydantic import ValidationError
 
-from mosaic.cli._context import attempt_facts, load_dataset, run_log_dir_for
+from mosaic.cli._context import (
+    after_batches_or_exit,
+    attempt_facts,
+    load_dataset,
+    run_log_dir_for,
+)
 from mosaic.cli._features import build_feature
 from mosaic.cli._io import (
     RUN_SCOPE_FLAGS_REMEDY,
@@ -211,6 +216,22 @@ def run_command(
             ),
         ),
     ] = None,
+    after_batch: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--after-batch",
+            help=(
+                "Run after the commit of this batch of attempts (repeatable): before "
+                "it plans, the run waits for the batch's commit to finish and for "
+                "this host to see the generations it reached, and refuses with "
+                "parent_uncommitted when the commit failed or the generations stay "
+                "invisible for the visibility limit. The names add to "
+                "MOSAIC_AFTER_BATCHES, which a queue sets for each step after a "
+                "batched parent. Name every batch whose rows the run reads. The "
+                "run's identity and outputs are the same without it."
+            ),
+        ),
+    ] = None,
     workers: WorkersOption = None,
     parallel_mode: ParallelModeOption = None,
     min_free_memory_fraction: MinFreeMemoryOption = 0.0,
@@ -229,6 +250,7 @@ def run_command(
     other definition is.
     """
     _name_rows_batch(rows_batch)
+    _name_after_batches(after_batch)
     named = [feature is not None, kind is not None, graph_request is not None]
     if sum(named) != 1:
         fail("Provide exactly one of --feature, --kind or --graph-request.")
@@ -297,6 +319,10 @@ def run_command(
     from mosaic.core.pipeline.error_kind import ClassifiedError
     from mosaic.core.pipeline.ops import ScopeRefused
     from mosaic.core.pipeline.job import CancelToken, Cancelled, install_signal_handler
+    from mosaic.core.pipeline.parent_commits import (
+        after_batches_from_environment,
+        await_parent_batches,
+    )
     from mosaic.core.pipeline.refusal import Refusal
 
     ds = load_dataset(manifest)
@@ -315,6 +341,10 @@ def run_command(
 
     payload: dict[str, object]
     try:
+        if graph_request is None:
+            # A step waits for its parents' commits where it plans. A feature or
+            # an op run reads the indexes the batches wrote, so it waits first.
+            _ = await_parent_batches(ds, after_batches_from_environment())
         if graph_request is not None:
             from mosaic.core.entry import entry_token
             from mosaic.core.pipeline.graph import (
@@ -458,11 +488,14 @@ def run_command(
             log(f"[mosaic] cancelled {exec_id}")
         raise typer.Exit(code=130) from None
     except Refusal as refusal:
-        # A step declining to run, or a tracker refusing a file's codec. A
-        # reserved exit code rather than a new terminal status: that set is read
-        # by three repositories and mosaic-api's sweeper reaps it, so the ledger
-        # row stays ``failed`` and the reason is recorded in ``error_json``, which
-        # this attempt's run-log already contains.
+        # A step declining to run, a tracker refusing a file's codec, or the wait
+        # for a parent's commit. A reserved exit code rather than a new terminal
+        # status: that set is read by three repositories and mosaic-api's sweeper
+        # reaps it, so the ledger row stays ``failed`` and the reason is recorded in
+        # ``error_json``. The run-log of a step or a tracker holds it. The wait for
+        # a parent's commit of a --feature or --kind run ends before the run-log
+        # opens, as a scope refusal does, so the exit code and the --json report
+        # carry the reason and the attempt has no run-log.
         exit_refused(exec_id, refusal, step_id=step or "", as_json=as_json)
     except ScopeRefused as refusal:
         # The checker owns the sentence; this command owns the flags that answer it.
@@ -517,6 +550,30 @@ def _name_rows_batch(rows_batch: str | None) -> None:
     except ValueError as exc:
         fail(f"--rows-batch: {exc}", code=2)
     os.environ[ROWS_BATCH_VARIABLE] = rows_batch
+
+
+def _name_after_batches(after_batch: list[str] | None) -> None:
+    """Add the batches *after_batch* names to those ``MOSAIC_AFTER_BATCHES`` names.
+
+    The variable is checked whether or not the flag is given, and each flag value is
+    checked as the variable is. The command exits 2 on a name that is no batch, before
+    it opens the dataset.
+
+    Args:
+        after_batch: The ``--after-batch`` values, ``None`` when the flag is absent.
+    """
+    held = after_batches_or_exit()
+    if not after_batch:
+        return
+    from mosaic.core.pipeline.parent_commits import AFTER_BATCHES_VARIABLE
+    from mosaic.core.pipeline.rows_file import check_batch_name
+
+    try:
+        for name in after_batch:
+            check_batch_name(name)
+    except ValueError as exc:
+        fail(f"--after-batch: {exc}", code=2)
+    os.environ[AFTER_BATCHES_VARIABLE] = ",".join(dict.fromkeys([*held, *after_batch]))
 
 
 def _unmatched_counts(ds: Dataset, execution_id: str) -> dict[str, int]:

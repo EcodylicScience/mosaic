@@ -143,6 +143,7 @@ if TYPE_CHECKING:
         attempt_liveness as attempt_liveness,
         snapshot_liveness as snapshot_liveness,
     )
+    from ..refusal import StepRefused as StepRefused
     from .liveness import (
         may_still_run as may_still_run,
         step_liveness as step_liveness,
@@ -199,7 +200,6 @@ if TYPE_CHECKING:
     from .step_preflight import (
         CoverageShortfall as CoverageShortfall,
         RecipeRefusedAtStep as RecipeRefusedAtStep,
-        StepRefused as StepRefused,
         preflight as preflight,
         refuse_mixed_schemas as refuse_mixed_schemas,
     )
@@ -586,7 +586,7 @@ _MODULE_OF: Final[dict[str, str]] = {
     "read_json_file": ".recipe_file",
     "CoverageShortfall": ".step_preflight",
     "RecipeRefusedAtStep": ".step_preflight",
-    "StepRefused": ".step_preflight",
+    "StepRefused": "..refusal",
     "preflight": ".step_preflight",
     "refuse_mixed_schemas": ".step_preflight",
     "DuplicateRequest": ".request",

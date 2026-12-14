@@ -1,8 +1,10 @@
-"""``mosaic run --rows-batch``: the switch of attempt mode, set from the command line.
+"""``mosaic run --rows-batch`` and ``--after-batch``: attempt mode, set from the command line.
 
-The flag sets ``MOSAIC_ROWS_BATCH`` for the attempt, after it checks the name the way
-the variable is checked. A run whose batch is its own execution id commits its rows at
-its end. The flag changes neither a run's identity nor its output.
+``--rows-batch`` sets ``MOSAIC_ROWS_BATCH`` for the attempt, after it checks the name
+the way the variable is checked. A run whose batch is its own execution id commits its
+rows at its end. ``--after-batch`` (repeatable) adds to ``MOSAIC_AFTER_BATCHES`` the
+batches whose commits the run waits for before it plans. Neither flag changes a run's
+identity or its output.
 """
 
 from __future__ import annotations
@@ -24,9 +26,16 @@ from mosaic.core.pipeline.index_commit import (
     forget_pending,
     read_index_frame,
 )
+from mosaic.core.pipeline.parent_commits import AFTER_BATCHES_VARIABLE
+from mosaic.core.pipeline.refusal import REFUSED_EXIT_CODE
 from mosaic.core.pipeline.visibility import VISIBILITY_LIMIT_VARIABLE
 from mosaic.runlog import batch_commit_state
-from tests.helpers import add_track_sequences, all_logged_events, make_dataset
+from tests.helpers import (
+    add_track_sequences,
+    all_logged_events,
+    make_dataset,
+    write_commit_log,
+)
 
 RUNNER: Final = CliRunner()
 PAYLOAD: Final = TypeAdapter(dict[str, object])
@@ -40,6 +49,8 @@ def a_clean_attempt_mode(monkeypatch: pytest.MonkeyPatch) -> Generator[None]:
     """Leave the variable and the held records as the test found them."""
     monkeypatch.setenv(ROWS_BATCH_VARIABLE, "placeholder")
     monkeypatch.delenv(ROWS_BATCH_VARIABLE)
+    monkeypatch.setenv(AFTER_BATCHES_VARIABLE, "placeholder")
+    monkeypatch.delenv(AFTER_BATCHES_VARIABLE)
     monkeypatch.setenv(VISIBILITY_LIMIT_VARIABLE, "0.3")
     monkeypatch.setattr(lock_module, "_read_mountinfo", lambda: None)
     forget_pending()
@@ -208,3 +219,108 @@ def test_the_payload_of_a_run_is_unchanged_by_the_flag(
     _, batched, _ = run_feature(manifest, "--rows-batch", "array-5")
 
     assert set(PAYLOAD.validate_json(plain)) == set(PAYLOAD.validate_json(batched))
+
+
+# --- --after-batch -----------------------------------------------------------------------
+
+
+def test_a_run_after_a_finished_commit_runs_and_keeps_its_run_id(
+    dataset: tuple[Path, Dataset],
+) -> None:
+    manifest, ds = dataset
+    _ = write_commit_log(ds.base_dir, "array-1", "started", "committed", "finished")
+
+    _, plain, _ = run_feature(manifest)
+    code, after, _ = run_feature(manifest, "--after-batch", "array-1")
+
+    assert code == 0
+    assert (
+        PAYLOAD.validate_json(after)["run_id"] == PAYLOAD.validate_json(plain)["run_id"]
+    )
+
+
+def test_a_run_after_a_failed_commit_exits_refused_before_it_computes(
+    dataset: tuple[Path, Dataset],
+) -> None:
+    manifest, ds = dataset
+    _ = write_commit_log(ds.base_dir, "array-1", "started", "failed")
+
+    code, out, _ = run_feature(manifest, "--after-batch", "array-1")
+
+    assert code == REFUSED_EXIT_CODE
+    assert "parent_uncommitted" in out
+    assert not (ds.base_dir / FEATURE_INDEX).exists()
+
+
+def test_a_run_whose_variable_names_a_failed_commit_exits_refused_without_the_flag(
+    dataset: tuple[Path, Dataset], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A launcher sets only the variable and passes no flag."""
+    manifest, ds = dataset
+    _ = write_commit_log(ds.base_dir, "array-1", "started", "failed")
+    monkeypatch.setenv(AFTER_BATCHES_VARIABLE, "array-1")
+
+    code, out, _ = run_feature(manifest)
+
+    assert code == REFUSED_EXIT_CODE
+    assert PAYLOAD.validate_json(out)["status"] == "refused"
+    assert "parent_uncommitted" in out
+    assert not (ds.base_dir / FEATURE_INDEX).exists()
+
+
+def test_the_flag_repeats_and_adds_to_the_variable(
+    dataset: tuple[Path, Dataset], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manifest, ds = dataset
+    for batch in ("array-1", "array-2"):
+        _ = write_commit_log(ds.base_dir, batch, "started", "committed", "finished")
+    _ = write_commit_log(ds.base_dir, "array-3", "started", "failed")
+    monkeypatch.setenv(AFTER_BATCHES_VARIABLE, "array-3")
+
+    ran, _, _ = run_feature(
+        manifest, "--after-batch", "array-1", "--after-batch", "array-2"
+    )
+    monkeypatch.delenv(AFTER_BATCHES_VARIABLE)
+    still, _, _ = run_feature(
+        manifest, "--after-batch", "array-1", "--after-batch", "array-3"
+    )
+
+    assert ran == REFUSED_EXIT_CODE
+    assert still == REFUSED_EXIT_CODE
+
+
+@pytest.mark.parametrize("name", ["direct", "has space", "a/b", "."])
+def test_an_after_batch_name_that_is_no_batch_exits_two_before_anything_runs(
+    dataset: tuple[Path, Dataset], name: str
+) -> None:
+    manifest, ds = dataset
+
+    code, _, stderr = run_feature(manifest, "--after-batch", name)
+
+    assert code == 2
+    assert "--after-batch" in stderr
+    assert not list((ds.base_dir / ".mosaic" / "runs").glob("*.jsonl"))
+
+
+@pytest.mark.parametrize("name", ["direct", "has space", "a/b"])
+def test_a_variable_that_names_no_batch_exits_two_before_anything_runs(
+    dataset: tuple[Path, Dataset], monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    manifest, ds = dataset
+    monkeypatch.setenv(AFTER_BATCHES_VARIABLE, f"array-1,{name}")
+
+    code, _, stderr = run_feature(manifest)
+
+    assert code == 2
+    assert AFTER_BATCHES_VARIABLE in stderr
+    assert "Traceback" not in stderr
+    assert not list((ds.base_dir / ".mosaic" / "runs").glob("*.jsonl"))
+    assert not (ds.base_dir / FEATURE_INDEX).exists()
+
+
+def test_the_help_of_the_flag_names_the_variable() -> None:
+    result = RUNNER.invoke(app, ["run", "--help"])
+
+    assert result.exit_code == 0
+    assert "--after-batch" in result.output
+    assert "MOSAIC_AFTER_BATCHES" in result.output

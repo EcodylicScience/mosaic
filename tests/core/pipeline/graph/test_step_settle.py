@@ -38,9 +38,8 @@ from mosaic.core.pipeline.graph.settle import (
     settle_step,
 )
 from mosaic.core.pipeline.graph.step import SettleDeclined, StepOutcome
-from mosaic.core.pipeline.graph.step_preflight import StepRefused
 from mosaic.core.pipeline.job import Cancelled, CancelToken
-from mosaic.core.pipeline.refusal import Refusal, ToolUnavailable
+from mosaic.core.pipeline.refusal import Refusal, StepRefused, ToolUnavailable
 from mosaic.runlog import read_run, read_run_records, run_log_dir, run_log_path
 from tests.helpers import (
     SPEED_OF_CONVERTED_STEP,

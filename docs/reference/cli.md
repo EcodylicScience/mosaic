@@ -96,6 +96,7 @@ $ mosaic run [OPTIONS]
 * `--owner <str>`: Free-form attribution recorded on the attempt.
 * `--execution-id <str>`: Reuse an externally minted ULID (executor unit-of-work). With --probe or --step-entries, an id other than the one the request assigned the step.
 * `--rows-batch <str>`: Run in attempt mode, in the batch of this name: the attempt records its index changes in a rows file under .mosaic/rows/NAME and applies none, and mosaic runs commit applies them. Sets MOSAIC_ROWS_BATCH for the attempt. A name that equals the attempt's own --execution-id makes the attempt a batch of one, which commits its rows itself when it ends. A task of a job array that runs again under the same batch also sets MOSAIC_ROWS_TASK to its index. The name is 1 to 100 characters of A-Z, a-z, 0-9, '.', '_' and '-', and not 'direct'. The run's identity and outputs are the same without it.
+* `--after-batch <str>`: Run after the commit of this batch of attempts (repeatable): before it plans, the run waits for the batch's commit to finish and for this host to see the generations it reached, and refuses with parent_uncommitted when the commit failed or the generations stay invisible for the visibility limit. The names add to MOSAIC_AFTER_BATCHES, which a queue sets for each step after a batched parent. Name every batch whose rows the run reads. The run's identity and outputs are the same without it.
 * `--workers <int range>`: Compute this many entries of a parallelizable step at once: a feature, convert-tracks or resample-tracks. Without it a run computes them in turn, unless --parallel-mode, --min-free-memory-fraction or --admission-margin is given, which takes one worker per physical core. More workers use more memory.  [1<=x<=32]
 * `--parallel-mode <thread|process>`: With more than one worker, 'thread' (the default) shares one copy of the feature. 'process' uses every core but spawns an interpreter per worker, each holding an entry's table, so it uses far more memory.
 * `--min-free-memory-fraction <float range>`: With more than one worker, the share of the memory limit that applies, a container's or else the host's, that must stay available. The run waits for its in-flight entries while the share is lower, and fails when it is still lower with none in flight. 0 turns the check off.  [default: 0.0; 0.0<=x<=0.99]
@@ -1600,6 +1601,11 @@ false, and why. ``run_id`` is the run the plan names, null where an op of the
 recipe has not written what the step reads, and the step plans it again when
 it starts.
 
+When ``MOSAIC_AFTER_BATCHES`` names batches, the command first waits, up to the
+visibility limit, for each batch's commit to finish and for this host to see
+its rows, and refuses with ``parent_uncommitted`` when the commit failed or
+stays invisible. A name in it that is no batch exits 2.
+
 **Usage**:
 
 ```console
@@ -1632,8 +1638,14 @@ The command records under the step's own execution id and treats the step as
 one that does not overwrite. Do not call it for an overwrite step. It opens
 the dataset without creating the declared root directories.
 
+When ``MOSAIC_AFTER_BATCHES`` names batches, the command first waits, up to the
+visibility limit, for each batch's commit to finish and for this host to see
+its rows, and refuses with ``parent_uncommitted`` when the commit failed or
+stays invisible. A name in it that is no batch exits 2.
+
 Exit status is 0 whenever the report is printed, 65 when the size read
-refuses, 130 when a signal cancels it and 1 for an unknown request or step.
+refuses, 130 when a signal cancels it, 2 for a name in ``MOSAIC_AFTER_BATCHES``
+that is no batch and 1 for an unknown request or step.
 
 **Usage**:
 

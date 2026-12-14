@@ -1,0 +1,787 @@
+"""A child waits for its parents' commits, verifies them, and reads what they dropped.
+
+A child that a batch's commit precedes is handed the batch names. Before it plans, it
+reads each batch's commit run-log until the log is visible and terminal, verifies the
+highest generation of each index the commits reached, and reads the entries they
+dropped as its parents' failed entries. A commit that ended ``failed`` makes the child
+refuse with ``parent_uncommitted``, once a newer ``started`` has had the visibility
+limit to appear. A child never shrinks its scope because a generation is not visible
+yet, ``allow_partial`` included, and ``input-size`` and ``settle`` measure only after
+the same wait.
+
+The library tests run on a stepped clock, so a wait of the visibility limit costs no
+time. The step tests run on the real clock with a limit of zero, which turns every wait
+into one look, or with a timer that makes a file visible while the wait runs.
+"""
+
+from __future__ import annotations
+
+import threading
+from collections.abc import Callable, Iterator
+from pathlib import Path
+from typing import Final
+
+import pytest
+from typer.testing import CliRunner
+
+from mosaic.cli import app
+from mosaic.core.dataset import Dataset
+from mosaic.core.pipeline import index_lock as lock_module
+from mosaic.core.pipeline.graph import (
+    CoverageShortfall,
+    Request,
+    execute_step,
+    submit_request,
+)
+from mosaic.core.pipeline.graph import input_size as input_size_module
+from mosaic.core.pipeline.graph.input_size import step_input_size
+from mosaic.core.pipeline.graph.settle import settle_step
+from mosaic.core.pipeline.index_commit import forget_pending
+from mosaic.core.pipeline.parent_commits import (
+    AFTER_BATCHES_VARIABLE,
+    after_batches_from_environment,
+    await_parent_batches,
+)
+from mosaic.core.pipeline.refusal import REFUSED_EXIT_CODE, StepRefused
+from mosaic.core.pipeline.visibility import (
+    VISIBILITY_LIMIT_VARIABLE,
+    visibility_limit,
+)
+from mosaic.runlog import (
+    DroppedEntry,
+    commit_execution_id,
+    read_run,
+    run_log_dir,
+    run_log_path,
+)
+from tests.helpers import (
+    ENTRY_INDEX,
+    SteppedClock,
+    add_tracks_variant,
+    assert_tree_unchanged,
+    chain_recipe,
+    commit,
+    entry_append,
+    execution_id,
+    make_dataset,
+    tree_snapshot,
+    write_attempt,
+    write_commit_log,
+)
+
+LIMIT: Final = 30.0
+BATCH_ONE: Final = "array-7001"
+BATCH_TWO: Final = "array-7002"
+VARIANT: Final = "convert-trex.0.2-1111111111"
+SEQUENCES: Final = ("seq_a", "seq_b", "seq_c", "seq_d")
+SPEED_INDEX: Final = "features/speed-angvel__from__tracks/index.csv"
+RUNNER: Final = CliRunner()
+
+type Entry = tuple[str, str]
+
+S1: Final[Entry] = ("g", "s1")
+S2: Final[Entry] = ("g", "s2")
+S3: Final[Entry] = ("g", "s3")
+S4: Final[Entry] = ("g", "s4")
+
+
+@pytest.fixture(autouse=True)
+def on_a_local_disk(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Read every mount as unknown, and leave no held record or variable behind."""
+    monkeypatch.setattr(lock_module, "_read_mountinfo", lambda: None)
+    monkeypatch.setenv(VISIBILITY_LIMIT_VARIABLE, str(LIMIT))
+    monkeypatch.setenv(AFTER_BATCHES_VARIABLE, "placeholder")
+    monkeypatch.delenv(AFTER_BATCHES_VARIABLE)
+    forget_pending()
+    yield
+    forget_pending()
+
+
+@pytest.fixture
+def ds(tmp_path: Path) -> Dataset:
+    return make_dataset(tmp_path / "library")
+
+
+@pytest.fixture
+def tracked(tmp_path: Path) -> Dataset:
+    """Four tables of tracks, and nothing computed."""
+    dataset = make_dataset(tmp_path / "tracked")
+    for sequence in SEQUENCES:
+        add_tracks_variant(
+            dataset, VARIANT, sequence, n_rows=12, std_format="mosaic_v1"
+        )
+    return dataset
+
+
+def key_of(entry: Entry) -> str:
+    group, sequence = entry
+    return f"{group}__{sequence}"
+
+
+def committed_batch(
+    ds: Dataset,
+    batch: str,
+    number: int,
+    appended: list[Entry],
+    *,
+    rowed: list[Entry] | None = None,
+    run_id: str = "r",
+) -> None:
+    """Commit *batch*: one attempt that appends *appended* and owes the *rowed* rows."""
+    owed = appended if rowed is None else rowed
+    written = write_attempt(
+        ds.base_dir,
+        batch,
+        execution_id(number),
+        [entry_append(appended, run_id=run_id)],
+        entries=[(key_of(entry), True) for entry in owed],
+        run_id=run_id,
+    )
+    ran = commit(ds, [written], batch=batch)
+    assert ran.outcome.status == "finished"
+
+
+def commit_log(ds: Dataset, batch: str) -> Path:
+    return run_log_path(ds.base_dir, commit_execution_id(batch))
+
+
+def await_on(
+    ds: Dataset, clock: SteppedClock, *batches: str, step_id: str = ""
+) -> tuple[DroppedEntry, ...]:
+    """Wait for *batches* on *clock*, which only a sleep moves."""
+    return await_parent_batches(
+        ds, batches, step_id=step_id, clock=clock, sleep=clock.sleep
+    )
+
+
+def refused(
+    ds: Dataset, clock: SteppedClock, *batches: str, step_id: str = ""
+) -> StepRefused:
+    """The refusal of waiting for *batches*, with the tree left as it was."""
+    before = tree_snapshot(ds.base_dir)
+    with pytest.raises(StepRefused) as raised:
+        _ = await_on(ds, clock, *batches, step_id=step_id)
+    assert_tree_unchanged(ds.base_dir, before)
+    return raised.value
+
+
+# --- The wait for a commit run-log --------------------------------------------------------
+
+
+def test_a_child_of_no_batch_waits_for_nothing(ds: Dataset) -> None:
+    clock = SteppedClock()
+
+    assert await_on(ds, clock) == ()
+    assert clock.sleeps == []
+
+
+def test_a_child_waits_for_a_commit_run_log_that_appears_late(ds: Dataset) -> None:
+    committed_batch(ds, BATCH_ONE, 1, [S1, S2])
+    log = commit_log(ds, BATCH_ONE)
+    text = log.read_bytes()
+    log.unlink()
+    clock = SteppedClock()
+
+    def sleep(seconds: float) -> None:
+        clock.sleep(seconds)
+        if len(clock.sleeps) == 3:
+            log.write_bytes(text)
+
+    dropped = await_parent_batches(ds, [BATCH_ONE], clock=clock, sleep=sleep)
+
+    assert dropped == ()
+    assert len(clock.sleeps) == 3
+    assert clock.now < LIMIT
+
+
+def test_a_child_waits_for_a_commit_that_has_started_and_not_ended(
+    ds: Dataset,
+) -> None:
+    committed_batch(ds, BATCH_ONE, 1, [S1])
+    log = commit_log(ds, BATCH_ONE)
+    text = log.read_bytes()
+    log.write_bytes(b"")
+    _ = write_commit_log(ds.base_dir, BATCH_ONE, "started")
+    clock = SteppedClock()
+
+    def sleep(seconds: float) -> None:
+        clock.sleep(seconds)
+        if len(clock.sleeps) == 2:
+            log.write_bytes(text)
+
+    _ = await_parent_batches(ds, [BATCH_ONE], clock=clock, sleep=sleep)
+
+    assert len(clock.sleeps) == 2
+
+
+def test_a_commit_that_never_becomes_visible_is_refused_after_the_limit(
+    ds: Dataset,
+) -> None:
+    clock = SteppedClock()
+
+    refusal = refused(ds, clock, BATCH_ONE, step_id="child")
+
+    assert refusal.reason == "parent_uncommitted"
+    assert refusal.step_id == "child"
+    assert refusal.detail["batch"] == BATCH_ONE
+    assert refusal.detail["state"] == "pending"
+    assert clock.now >= LIMIT
+
+
+def test_a_commit_that_started_and_never_ended_is_refused_after_the_limit(
+    ds: Dataset,
+) -> None:
+    _ = write_commit_log(ds.base_dir, BATCH_ONE, "started")
+    clock = SteppedClock()
+
+    refusal = refused(ds, clock, BATCH_ONE)
+
+    assert refusal.reason == "parent_uncommitted"
+    assert refusal.detail["state"] == "pending"
+    assert clock.now >= LIMIT
+
+
+# --- A commit that failed -----------------------------------------------------------------
+
+
+def test_a_commit_that_ended_failed_is_refused_once_a_newer_start_has_had_the_limit(
+    ds: Dataset,
+) -> None:
+    _ = write_commit_log(ds.base_dir, BATCH_ONE, "started", "failed")
+    clock = SteppedClock()
+
+    refusal = refused(ds, clock, BATCH_ONE, step_id="child")
+
+    assert refusal.reason == "parent_uncommitted"
+    assert refusal.detail["batch"] == BATCH_ONE
+    assert refusal.detail["state"] == "failed"
+    assert clock.now >= LIMIT
+    assert "resubmit" in str(refusal)
+
+
+def test_a_failed_commit_that_a_newer_start_supersedes_is_waited_for(
+    ds: Dataset,
+) -> None:
+    committed_batch(ds, BATCH_ONE, 1, [S1])
+    log = commit_log(ds, BATCH_ONE)
+    resumed = log.read_bytes()
+    log.unlink()
+    _ = write_commit_log(ds.base_dir, BATCH_ONE, "started", "failed")
+    superseded = log.read_bytes()
+    clock = SteppedClock()
+
+    def sleep(seconds: float) -> None:
+        clock.sleep(seconds)
+        if len(clock.sleeps) == 3:
+            log.write_bytes(superseded + resumed)
+
+    dropped = await_parent_batches(ds, [BATCH_ONE], clock=clock, sleep=sleep)
+
+    assert dropped == ()
+    assert len(clock.sleeps) == 3
+
+
+def test_a_commit_that_is_still_running_is_waited_for_past_the_limit(
+    ds: Dataset,
+) -> None:
+    """Each record the commit writes counts as progress, so a live commit is not refused."""
+    _ = write_commit_log(ds.base_dir, BATCH_ONE, "started")
+    clock = SteppedClock()
+
+    def sleep(seconds: float) -> None:
+        clock.sleep(seconds)
+        if clock.now < 2 * LIMIT:
+            _ = write_commit_log(ds.base_dir, BATCH_ONE, "committed")
+        else:
+            _ = write_commit_log(ds.base_dir, BATCH_ONE, "finished")
+
+    _ = await_parent_batches(ds, [BATCH_ONE], clock=clock, sleep=sleep)
+
+    assert clock.now >= 2 * LIMIT
+
+
+def test_a_commit_the_gate_gave_up_is_refused_at_once(ds: Dataset) -> None:
+    _ = write_commit_log(ds.base_dir, BATCH_ONE, "started", "failed", "commit_given_up")
+    clock = SteppedClock()
+
+    refusal = refused(ds, clock, BATCH_ONE)
+
+    assert refusal.reason == "parent_uncommitted"
+    assert refusal.detail["state"] == "given_up"
+    assert clock.sleeps == []
+
+
+def test_one_failed_commit_among_finished_ones_refuses_the_child(ds: Dataset) -> None:
+    committed_batch(ds, BATCH_ONE, 1, [S1])
+    _ = write_commit_log(ds.base_dir, BATCH_TWO, "started", "failed")
+    clock = SteppedClock()
+
+    refusal = refused(ds, clock, BATCH_ONE, BATCH_TWO)
+
+    assert refusal.detail["batch"] == BATCH_TWO
+
+
+# --- What the parents dropped -------------------------------------------------------------
+
+
+def test_the_parents_dropped_entries_are_returned_sorted_and_once_each(
+    ds: Dataset,
+) -> None:
+    committed_batch(ds, BATCH_ONE, 1, [S1], rowed=[S1, S2], run_id="r1")
+    committed_batch(ds, BATCH_TWO, 2, [S3], rowed=[S3, S4, S2], run_id="r0")
+    clock = SteppedClock()
+
+    dropped = await_on(ds, clock, BATCH_TWO, BATCH_ONE, BATCH_ONE)
+
+    assert dropped == (
+        DroppedEntry(ENTRY_INDEX, "r0", S2),
+        DroppedEntry(ENTRY_INDEX, "r0", S4),
+        DroppedEntry(ENTRY_INDEX, "r1", S2),
+    )
+    assert clock.sleeps == []
+
+
+def test_a_finished_commit_with_nothing_dropped_returns_nothing(ds: Dataset) -> None:
+    committed_batch(ds, BATCH_ONE, 1, [S1, S2])
+
+    assert await_on(ds, SteppedClock(), BATCH_ONE) == ()
+
+
+def test_the_entries_of_a_failed_commit_are_not_read_as_dropped(ds: Dataset) -> None:
+    _ = write_commit_log(
+        ds.base_dir,
+        BATCH_ONE,
+        "started",
+        "committed",
+        "failed",
+        dropped=[DroppedEntry(ENTRY_INDEX, "r", S1)],
+    )
+
+    refusal = refused(ds, SteppedClock(), BATCH_ONE)
+
+    assert refusal.reason == "parent_uncommitted"
+
+
+# --- The verified generation --------------------------------------------------------------
+
+
+def a_host_reading_generation_one(ds: Dataset) -> tuple[Path, bytes, bytes]:
+    """Commit two batches to one index, and put back the bytes of the first.
+
+    Returns:
+        The index, its bytes at generation 2, and its bytes at generation 1, which
+        the file holds on return: what a host that lags one write behind reads.
+    """
+    index = ds.base_dir / ENTRY_INDEX
+    committed_batch(ds, BATCH_ONE, 1, [S1])
+    first = index.read_bytes()
+    committed_batch(ds, BATCH_TWO, 2, [S2])
+    second = index.read_bytes()
+    assert first != second
+    index.write_bytes(first)
+    return index, second, first
+
+
+def test_a_child_whose_host_reads_the_older_generation_waits_for_the_newer(
+    ds: Dataset,
+) -> None:
+    index, second, _ = a_host_reading_generation_one(ds)
+    clock = SteppedClock()
+
+    def sleep(seconds: float) -> None:
+        clock.sleep(seconds)
+        if len(clock.sleeps) == 3:
+            index.write_bytes(second)
+
+    dropped = await_parent_batches(ds, [BATCH_TWO], clock=clock, sleep=sleep)
+
+    assert dropped == ()
+    assert len(clock.sleeps) == 3
+
+
+def test_the_highest_generation_of_all_the_batches_decides_the_wait(
+    ds: Dataset,
+) -> None:
+    index, second, _ = a_host_reading_generation_one(ds)
+    clock = SteppedClock()
+
+    def sleep(seconds: float) -> None:
+        clock.sleep(seconds)
+        if len(clock.sleeps) == 2:
+            index.write_bytes(second)
+
+    _ = await_parent_batches(ds, [BATCH_ONE, BATCH_TWO], clock=clock, sleep=sleep)
+
+    assert len(clock.sleeps) == 2
+
+
+def test_a_generation_that_stays_invisible_is_refused_and_never_repaired(
+    ds: Dataset,
+) -> None:
+    index, _, first = a_host_reading_generation_one(ds)
+    clock = SteppedClock()
+
+    refusal = refused(ds, clock, BATCH_TWO, step_id="child")
+
+    assert refusal.reason == "parent_uncommitted"
+    assert refusal.detail["batch"] == BATCH_TWO
+    assert refusal.detail["index"] == ENTRY_INDEX
+    assert refusal.detail["generation"] == 2
+    assert refusal.detail["state"] == "not_visible"
+    assert clock.now >= LIMIT
+    assert index.read_bytes() == first
+
+
+def test_a_commit_with_no_generation_verifies_nothing(ds: Dataset) -> None:
+    _ = write_commit_log(ds.base_dir, BATCH_ONE, "started", "committed", "finished")
+
+    assert await_on(ds, SteppedClock(), BATCH_ONE) == ()
+
+
+# --- The variable and the flag ------------------------------------------------------------
+
+
+def test_the_variable_names_batches_separated_by_commas(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(AFTER_BATCHES_VARIABLE, f" {BATCH_ONE},{BATCH_TWO},, ")
+
+    assert after_batches_from_environment() == (BATCH_ONE, BATCH_TWO)
+
+
+def test_an_unset_or_empty_variable_names_no_batch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert after_batches_from_environment() == ()
+    monkeypatch.setenv(AFTER_BATCHES_VARIABLE, "")
+    assert after_batches_from_environment() == ()
+
+
+@pytest.mark.parametrize("name", ["direct", "has space", "a/b", "."])
+def test_a_name_that_is_no_batch_raises_a_value_error(
+    monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    monkeypatch.setenv(AFTER_BATCHES_VARIABLE, f"{BATCH_ONE},{name}")
+
+    with pytest.raises(ValueError, match=AFTER_BATCHES_VARIABLE):
+        _ = after_batches_from_environment()
+
+
+# --- A step ------------------------------------------------------------------------------
+
+
+def a_step_after(monkeypatch: pytest.MonkeyPatch, *batches: str) -> None:
+    monkeypatch.setenv(AFTER_BATCHES_VARIABLE, ",".join(batches))
+
+
+def test_a_child_whose_parents_commit_failed_records_a_refused_attempt(
+    tracked: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    request = submit_request(tracked, chain_recipe()).request
+    _ = write_commit_log(tracked.base_dir, BATCH_ONE, "started", "failed")
+    a_step_after(monkeypatch, BATCH_ONE)
+
+    with visibility_limit(0), pytest.raises(StepRefused) as raised:
+        _ = execute_step(tracked, request, "speed")
+
+    assert raised.value.reason == "parent_uncommitted"
+    assert raised.value.step_id == "speed"
+    snapshot = read_run(run_log_dir(tracked.base_dir), request.execution_of("speed"))
+    assert snapshot is not None
+    assert snapshot["status"] == "failed"
+    assert "parent_uncommitted" in snapshot["error_json"]
+    assert not (tracked.base_dir / "features" / "speed-angvel__from__tracks").exists()
+
+
+def test_a_child_proceeds_once_its_parents_commits_finished(
+    tracked: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    request = submit_request(tracked, chain_recipe()).request
+    _ = write_commit_log(
+        tracked.base_dir, BATCH_ONE, "started", "committed", "finished"
+    )
+    a_step_after(monkeypatch, BATCH_ONE)
+
+    with visibility_limit(0):
+        outcome = execute_step(tracked, request, "speed")
+
+    assert outcome.state == "ran"
+
+
+def test_a_child_that_cannot_see_its_parents_generation_is_refused_under_allow_partial(
+    tracked: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It never computes over the rows its host sees, which a lagging read shrinks."""
+    request = submit_request(tracked, chain_recipe(), allow_partial=True).request
+    _ = a_host_reading_generation_one(tracked)
+    a_step_after(monkeypatch, BATCH_TWO)
+
+    with visibility_limit(0), pytest.raises(StepRefused) as raised:
+        _ = execute_step(tracked, request, "speed")
+
+    assert raised.value.reason == "parent_uncommitted"
+    assert raised.value.detail["state"] == "not_visible"
+    assert not (tracked.base_dir / "features" / "speed-angvel__from__tracks").exists()
+
+
+def a_parent_that_lost_an_entry(
+    dataset: Dataset,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    allow_partial: bool = False,
+    index: str = SPEED_INDEX,
+    run_id: str | None = None,
+) -> Request:
+    """Run ``speed`` over every entry, then name one as a commit's dropped row.
+
+    The index holds a row for the entry, so only the commit's report tells the child
+    that its parent lost it. *index* and *run_id* name another index or run than the
+    parent's, for the commit of a stranger.
+
+    Returns:
+        The request, whose ``speed`` step has run.
+    """
+    request = submit_request(
+        dataset, chain_recipe(), allow_partial=allow_partial
+    ).request
+    parent = execute_step(dataset, request, "speed")
+    assert parent.run_id is not None
+    _ = write_commit_log(
+        dataset.base_dir,
+        BATCH_ONE,
+        "started",
+        "committed",
+        "finished",
+        dropped=[DroppedEntry(index, run_id or parent.run_id, ("", "seq_b"))],
+    )
+    a_step_after(monkeypatch, BATCH_ONE)
+    return request
+
+
+def test_a_scope_dependent_child_refuses_the_entries_its_parents_commit_dropped(
+    tracked: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    request = a_parent_that_lost_an_entry(tracked, monkeypatch)
+
+    with visibility_limit(0), pytest.raises(CoverageShortfall) as raised:
+        _ = execute_step(tracked, request, "templates")
+
+    assert raised.value.reason == "coverage_shortfall"
+    assert (raised.value.covered, raised.value.target) == (3, 4)
+    assert "seq_b" in str(raised.value)
+    assert "allow_partial" in str(raised.value)
+
+
+def test_a_scope_dependent_child_proceeds_over_dropped_entries_under_allow_partial(
+    tracked: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    request = a_parent_that_lost_an_entry(tracked, monkeypatch, allow_partial=True)
+
+    with visibility_limit(0):
+        outcome = execute_step(tracked, request, "templates")
+
+    assert outcome.state == "ran"
+
+
+def test_a_scope_dependent_child_ignores_entries_dropped_from_another_run(
+    tracked: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    request = a_parent_that_lost_an_entry(tracked, monkeypatch, run_id="0.1-0000000000")
+
+    with visibility_limit(0):
+        outcome = execute_step(tracked, request, "templates")
+
+    assert outcome.state == "ran"
+
+
+def test_a_scope_dependent_child_ignores_entries_dropped_from_another_index(
+    tracked: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    request = a_parent_that_lost_an_entry(tracked, monkeypatch, index=ENTRY_INDEX)
+
+    with visibility_limit(0):
+        outcome = execute_step(tracked, request, "templates")
+
+    assert outcome.state == "ran"
+
+
+# --- input-size and settle ----------------------------------------------------------------
+
+
+def lagging_generation_that_returns(
+    dataset: Dataset, restored: threading.Event
+) -> threading.Timer:
+    """A host that reads generation 1 until a timer puts generation 2 back."""
+    index, second, _ = a_host_reading_generation_one(dataset)
+
+    def restore() -> None:
+        index.write_bytes(second)
+        restored.set()
+
+    timer = threading.Timer(0.3, restore)
+    timer.start()
+    return timer
+
+
+def watching[**P, R](
+    function: Callable[P, R], restored: threading.Event, seen: list[bool]
+) -> Callable[P, R]:
+    """*function*, noting at each call whether the generation is visible."""
+
+    def watched(*args: P.args, **kwargs: P.kwargs) -> R:
+        seen.append(restored.is_set())
+        return function(*args, **kwargs)
+
+    return watched
+
+
+def measured_after_the_wait(
+    monkeypatch: pytest.MonkeyPatch, restored: threading.Event
+) -> list[bool]:
+    """Record, at each planning of a measure, whether the generation was visible."""
+    seen: list[bool] = []
+    monkeypatch.setattr(
+        input_size_module,
+        "plan_pipeline",
+        watching(input_size_module.plan_pipeline, restored, seen),
+    )
+    return seen
+
+
+def test_the_recount_waits_for_the_generation_before_it_measures(
+    tracked: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    request = submit_request(tracked, chain_recipe()).request
+    restored = threading.Event()
+    timer = lagging_generation_that_returns(tracked, restored)
+    seen = measured_after_the_wait(monkeypatch, restored)
+    a_step_after(monkeypatch, BATCH_TWO)
+
+    with visibility_limit(10):
+        report = step_input_size(tracked, request, "speed")
+    timer.join()
+
+    assert report.entries_to_compute == len(SEQUENCES)
+    assert seen
+    assert all(seen)
+
+
+def test_a_settle_waits_for_the_generation_before_it_measures(
+    tracked: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    request = submit_request(tracked, chain_recipe()).request
+    restored = threading.Event()
+    timer = lagging_generation_that_returns(tracked, restored)
+    seen = measured_after_the_wait(monkeypatch, restored)
+    a_step_after(monkeypatch, BATCH_TWO)
+
+    with visibility_limit(10):
+        report = settle_step(tracked, request, "speed", owner="test")
+    timer.join()
+
+    assert report.settle.outcome == "not_attempted"
+    assert seen
+    assert all(seen)
+
+
+def test_the_recount_and_a_settle_refuse_a_parent_that_did_not_commit(
+    tracked: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    request = submit_request(tracked, chain_recipe()).request
+    _ = write_commit_log(tracked.base_dir, BATCH_ONE, "started", "failed")
+    a_step_after(monkeypatch, BATCH_ONE)
+    before = tree_snapshot(tracked.base_dir)
+
+    with visibility_limit(0):
+        with pytest.raises(StepRefused) as sizing:
+            _ = step_input_size(tracked, request, "speed")
+        with pytest.raises(StepRefused) as settling:
+            _ = settle_step(tracked, request, "speed", owner="test")
+
+    assert sizing.value.reason == settling.value.reason == "parent_uncommitted"
+    assert_tree_unchanged(tracked.base_dir, before)
+
+
+def test_the_input_size_verb_exits_with_the_refusal_and_writes_nothing(
+    tracked: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    request = submit_request(tracked, chain_recipe()).request
+    _ = write_commit_log(tracked.base_dir, BATCH_ONE, "started", "failed")
+    a_step_after(monkeypatch, BATCH_ONE)
+    monkeypatch.setenv(VISIBILITY_LIMIT_VARIABLE, "0")
+    before = tree_snapshot(tracked.base_dir)
+
+    result = RUNNER.invoke(
+        app,
+        [
+            "pipeline",
+            "input-size",
+            "-m",
+            str(tracked.manifest_path),
+            "--request",
+            request.request_id,
+            "--step",
+            "speed",
+            "--json",
+        ],
+    )
+
+    assert result.exit_code == REFUSED_EXIT_CODE
+    assert "parent_uncommitted" in result.output
+    assert_tree_unchanged(tracked.base_dir, before)
+
+
+def test_the_input_size_verb_after_a_finished_commit_writes_nothing(
+    tracked: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    request = submit_request(tracked, chain_recipe()).request
+    committed_batch(tracked, BATCH_ONE, 1, [S1])
+    a_step_after(monkeypatch, BATCH_ONE)
+    before = tree_snapshot(tracked.base_dir)
+
+    result = RUNNER.invoke(
+        app,
+        [
+            "pipeline",
+            "input-size",
+            "-m",
+            str(tracked.manifest_path),
+            "--request",
+            request.request_id,
+            "--step",
+            "speed",
+            "--json",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert_tree_unchanged(tracked.base_dir, before)
+
+
+@pytest.mark.parametrize("verb", ["input-size", "settle"])
+def test_a_variable_that_names_no_batch_exits_two_and_writes_nothing(
+    tracked: Dataset, monkeypatch: pytest.MonkeyPatch, verb: str
+) -> None:
+    request = submit_request(tracked, chain_recipe()).request
+    monkeypatch.setenv(AFTER_BATCHES_VARIABLE, "array-1,has space")
+    before = tree_snapshot(tracked.base_dir)
+
+    result = RUNNER.invoke(
+        app,
+        [
+            "pipeline",
+            verb,
+            "-m",
+            str(tracked.manifest_path),
+            "--request",
+            request.request_id,
+            "--step",
+            "speed",
+            "--json",
+        ],
+    )
+
+    assert result.exit_code == 2
+    assert AFTER_BATCHES_VARIABLE in result.output
+    assert result.exception is None or isinstance(result.exception, SystemExit)
+    assert_tree_unchanged(tracked.base_dir, before)

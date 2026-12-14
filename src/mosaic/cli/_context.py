@@ -53,6 +53,21 @@ def load_dataset(
         fail(f"Failed to load dataset from {manifest}: {exc}")
 
 
+def after_batches_or_exit() -> tuple[str, ...]:
+    """The batches ``MOSAIC_AFTER_BATCHES`` names, or exit 2 on a name that is no batch.
+
+    A verb that plans a child of a batched parent reads the variable here before it
+    opens the dataset, so that a bad name is a usage error rather than a traceback or
+    an attempt with no terminal event.
+    """
+    from mosaic.core.pipeline.parent_commits import after_batches_from_environment
+
+    try:
+        return after_batches_from_environment()
+    except ValueError as exc:
+        fail(str(exc), code=2)
+
+
 @contextmanager
 def definitions_of(manifest: Path | None) -> Generator[None]:
     """Hold the definition scope of the dataset at *manifest* for the block.

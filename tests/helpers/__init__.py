@@ -107,8 +107,8 @@ What lives where:
   file and a run-log, ended by the attempt itself, by a launcher or by nothing) and
   leaves the zero-filled gap of a network mount in one of their lines.
 - ``commits`` runs the commit of a batch, over named attempts or over its tasks, on a
-  stepped clock, kills it at one operation of its view, and holds the claim on a
-  batch's commit as another host's process.
+  stepped clock, kills it at one operation of its view, holds the claim on a batch's
+  commit as another host's process, and writes a commit run-log event by event.
 - ``entry_rows`` holds the row families of an index that names entries (by group and
   sequence, by camera too, and with a key-collision check) and the records that
   append, finish and drop them.
@@ -702,6 +702,7 @@ from tests.helpers.commits import (
     execution_id,
     hold_commit_claim,
     kill_at,
+    write_commit_log,
 )
 from tests.helpers.entry_rows import (
     CAMERA_INDEX,
@@ -805,6 +806,7 @@ from tests.helpers.generations import (
     Appending,
     KeyRow,
     Killed,
+    age_records,
     asked_bytes,
     commit_over,
     foreign_write,
@@ -814,6 +816,7 @@ from tests.helpers.generations import (
     key_row_frame,
     link_record,
     params_record,
+    record_numbers,
     records_of,
     replace_file,
     rows_build,
@@ -1156,6 +1159,7 @@ __all__ = [
     "execution_id",
     "hold_commit_claim",
     "kill_at",
+    "write_commit_log",
     "CAMERA_INDEX",
     "CHECKED_INDEX",
     "ENTRY_FAMILY",
@@ -1189,6 +1193,7 @@ __all__ = [
     "concurrent_row",
     "KeyRow",
     "Killed",
+    "age_records",
     "asked_bytes",
     "commit_over",
     "foreign_write",
@@ -1198,6 +1203,7 @@ __all__ = [
     "key_row_frame",
     "link_record",
     "params_record",
+    "record_numbers",
     "records_of",
     "replace_file",
     "rows_build",

@@ -47,7 +47,11 @@ import typer
 from typer.models import OptionInfo
 
 from mosaic.byte_sizes import format_size
-from mosaic.cli._context import definitions_of, load_dataset
+from mosaic.cli._context import (
+    after_batches_or_exit,
+    definitions_of,
+    load_dataset,
+)
 from mosaic.cli._io import (
     EntriesOption,
     GroupOption,
@@ -1570,10 +1574,16 @@ def input_size_command(
     false, and why. ``run_id`` is the run the plan names, null where an op of the
     recipe has not written what the step reads, and the step plans it again when
     it starts.
+
+    When ``MOSAIC_AFTER_BATCHES`` names batches, the command first waits, up to the
+    visibility limit, for each batch's commit to finish and for this host to see
+    its rows, and refuses with ``parent_uncommitted`` when the commit failed or
+    stays invisible. A name in it that is no batch exits 2.
     """
     from mosaic.core.pipeline.graph import load_recipe_for_request, load_request
     from mosaic.core.pipeline.graph.input_size import step_input_size
 
+    _ = after_batches_or_exit()
     ds = load_dataset(manifest, read_only=True)
     try:
         request = load_request(ds.base_dir, request_id)
@@ -1619,13 +1629,20 @@ def settle_command(
     one that does not overwrite. Do not call it for an overwrite step. It opens
     the dataset without creating the declared root directories.
 
+    When ``MOSAIC_AFTER_BATCHES`` names batches, the command first waits, up to the
+    visibility limit, for each batch's commit to finish and for this host to see
+    its rows, and refuses with ``parent_uncommitted`` when the commit failed or
+    stays invisible. A name in it that is no batch exits 2.
+
     Exit status is 0 whenever the report is printed, 65 when the size read
-    refuses, 130 when a signal cancels it and 1 for an unknown request or step.
+    refuses, 130 when a signal cancels it, 2 for a name in ``MOSAIC_AFTER_BATCHES``
+    that is no batch and 1 for an unknown request or step.
     """
     from mosaic.core.pipeline.graph import load_recipe_for_request, load_request
     from mosaic.core.pipeline.graph.settle import settle_step
     from mosaic.core.pipeline.job import Cancelled, CancelToken, install_signal_handler
 
+    _ = after_batches_or_exit()
     ds = load_dataset(manifest, ensure_roots=False)
     try:
         request = load_request(ds.base_dir, request_id)

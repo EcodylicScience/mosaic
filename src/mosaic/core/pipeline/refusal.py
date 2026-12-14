@@ -34,6 +34,7 @@ __all__ = [
     "REFUSED_EXIT_CODE",
     "Refusal",
     "RefusalReason",
+    "StepRefused",
     "ToolUnavailable",
 ]
 
@@ -79,6 +80,7 @@ type RefusalReason = Literal[
     "rows_not_visible",
     "tasks_missing",
     "rows_uncommitted",
+    "parent_uncommitted",
 ]
 """The reasons a :class:`Refusal` can name. A closed set on purpose.
 
@@ -140,7 +142,12 @@ command run again, after the missing tasks were run under the batch, continues.
 and that failed: its ``cause`` detail names the error and its ``attempt`` detail the
 attempt whose rows stayed in their rows file. The attempt itself ended as its
 computation ended, and ``mosaic runs commit`` of the same batch and attempt commits
-the rows.
+the rows. ``parent_uncommitted`` is a step that runs after a batch of attempts
+(``MOSAIC_AFTER_BATCHES``, ``mosaic run --after-batch``) whose commit did not finish or
+whose generation of an index this host does not see within the visibility limit: its
+``batch`` detail names the batch and its ``state`` detail is ``pending``, ``failed``,
+``given_up`` or ``not_visible``, the last with the ``index`` and the ``generation``. The
+step computed nothing, and runs again once the commit has finished.
 
 Not every error that declines work is a :class:`Refusal`. The rest exit 1 and
 name no reason: among them a tracker's refusal of an entry's media before its
@@ -206,6 +213,22 @@ class Refusal(ClassifiedError):
             **self.detail,
         }
         return json.dumps(payload)
+
+
+class StepRefused(Refusal, RuntimeError):
+    """A step declined to run, and said why.
+
+    Always names its step, unlike a :class:`Refusal` raised below one.
+    """
+
+    def __init__(
+        self,
+        reason: RefusalReason,
+        step_id: str,
+        message: str,
+        detail: dict[str, JsonValue] | None = None,
+    ) -> None:
+        super().__init__(message, reason=reason, step_id=step_id, detail=detail)
 
 
 class ToolUnavailable(Refusal):

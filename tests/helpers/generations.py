@@ -59,6 +59,7 @@ __all__ = [
     "Appending",
     "Killed",
     "KeyRow",
+    "age_records",
     "asked_bytes",
     "commit_over",
     "foreign_write",
@@ -68,6 +69,7 @@ __all__ = [
     "key_row_frame",
     "link_record",
     "params_record",
+    "record_numbers",
     "records_of",
     "replace_file",
     "rows_build",
@@ -77,6 +79,8 @@ __all__ = [
 
 WRITER: Final = GenerationWriter(execution_id="01EXECUTION", process="01PROCESS")
 INDEX_NAME: Final = "features/speed/index.csv"
+AGED_AT: Final = "2026-01-01T00:00:00Z"
+"""The time of a record that retention counts as expired."""
 
 
 def frame_of(*keys: str) -> pd.DataFrame:
@@ -165,6 +169,23 @@ def records_of(base_dir: Path, index: Path) -> list[dict[str, object]]:
         key=lambda path: int(path.stem),
     )
     return [json.loads(path.read_text(encoding="utf-8")) for path in names]
+
+
+def record_numbers(base_dir: Path, index: Path) -> list[int]:
+    """The generation numbers of the records of *index*, in order."""
+    return [int(str(record["generation"])) for record in records_of(base_dir, index)]
+
+
+def age_records(base_dir: Path, index: Path, *numbers: int, at: str = AGED_AT) -> None:
+    """Rewrite the ``at`` of each record of *index* numbered *numbers* to *at*."""
+    directory = generation_directory(base_dir, index)
+    for number in numbers:
+        path = directory / f"{number}.json"
+        record = json.loads(path.read_text(encoding="utf-8"))
+        record["at"] = at
+        staged = directory / f".aged-{number}.tmp"
+        _ = staged.write_text(json.dumps(record), encoding="utf-8")
+        staged.replace(path)
 
 
 def link_record(

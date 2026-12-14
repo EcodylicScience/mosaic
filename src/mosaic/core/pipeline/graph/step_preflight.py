@@ -25,13 +25,15 @@ leased are not questions about how much, and no flag here unlocks them.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from mosaic.core.scope import Scope
 
 from ..manifest import MixedTrackSchemas, refuse_mixed_track_schemas
-from ..refusal import Refusal, RefusalReason
+from ..refusal import StepRefused
 from ..gpu_lease import leased_card, names_another_card
+from ..index import feature_index_path
 from ..track_space import (
     TablesRead,
     TrackSpaceRefused,
@@ -65,6 +67,7 @@ if TYPE_CHECKING:
     from mosaic.core.entry import Entry
     from mosaic.core.json_value import JsonValue
     from mosaic.core.spaces import TrackSpace
+    from mosaic.runlog import DroppedEntry
 
     from ..labels_index import AmbiguousLabelsVariant
     from .compatibility import DeclarationCatalog
@@ -74,29 +77,12 @@ if TYPE_CHECKING:
 __all__ = [
     "CoverageShortfall",
     "RecipeRefusedAtStep",
-    "StepRefused",
     "labels_variant_refusal",
     "preflight",
     "refuse_mixed_reads",
     "refuse_mixed_schemas",
     "track_space_refusals",
 ]
-
-
-class StepRefused(Refusal, RuntimeError):
-    """A step declined to run, and said why.
-
-    Always names its step, unlike a :class:`Refusal` raised below one.
-    """
-
-    def __init__(
-        self,
-        reason: RefusalReason,
-        step_id: str,
-        message: str,
-        detail: dict[str, JsonValue] | None = None,
-    ) -> None:
-        super().__init__(message, reason=reason, step_id=step_id, detail=detail)
 
 
 class CoverageShortfall(StepRefused):
@@ -148,7 +134,12 @@ class RecipeRefusedAtStep(StepRefused):
 
 
 def preflight(
-    ds: Dataset, plan: Plan, step_id: str, *, allow_partial: bool = False
+    ds: Dataset,
+    plan: Plan,
+    step_id: str,
+    *,
+    allow_partial: bool = False,
+    parents_failed: Collection[DroppedEntry] = (),
 ) -> None:
     """Refuse *step_id* if what it is about to read is not what was intended.
 
@@ -157,6 +148,9 @@ def preflight(
         plan: This step's graph, resolved against *ds* moments ago.
         step_id: The step about to run.
         allow_partial: Whether a shortfall has been answered.
+        parents_failed: The entries that the commits of the parents' batches report
+            as dropped. Those of a parent's own index and run count as entries that
+            parent failed, whatever the index holds of them.
 
     Raises:
         StepRefused: Carrying the reason and the numbers behind it.
@@ -166,7 +160,9 @@ def preflight(
     _refuse_empty_upstream(plan, planned)
     _refuse_variant_disagreement(ds, plan, planned)
     if not allow_partial:
-        refuse_shortfall(plan, planned)
+        refuse_shortfall(
+            plan, planned, failed=_failed_by_parent(ds, plan, planned, parents_failed)
+        )
 
 
 def refuse_mixed_schemas(
@@ -523,7 +519,12 @@ def labels_variant_refusal(
     )
 
 
-def refuse_shortfall(plan: Plan, planned: PlannedStep) -> None:
+def refuse_shortfall(
+    plan: Plan,
+    planned: PlannedStep,
+    *,
+    failed: Mapping[str, frozenset[Entry]] | None = None,
+) -> None:
     """Refuse a step whose inputs do not cover what it was planned over.
 
     Only for a ``scope_dependent`` step, and the asymmetry is the point: a
@@ -539,6 +540,11 @@ def refuse_shortfall(plan: Plan, planned: PlannedStep) -> None:
     -- answers for the whole of what it was planned over, and must only be
     complete: a test-scoped step reads a model fitted on the training entries.
 
+    *failed* names, by parent, the entries that parent reports as failed. They lack
+    whatever the parent's coverage says of them: a parent whose commit dropped an entry
+    may still read as holding it. For a parent read entry by entry only those in the
+    step's target count.
+
     The entries lacking are the union over the parents, each named once. A parent
     read entry by entry lacks only entries of the target. A parent read otherwise
     and incomplete refuses the step whichever entries it lost, and names them
@@ -552,17 +558,25 @@ def refuse_shortfall(plan: Plan, planned: PlannedStep) -> None:
     target = step_target(planned, plan)
     by_status = frozenset(planned.status_parents)
     stacked = planned.stacked_parents
+    reported = failed or {}
     lacking: dict[str, frozenset[Entry]] = {}
     if stacked:
         found = _lacking_stack(plan, stacked, target)
-        if found is not None:
-            lacking[" and ".join(stacked)] = found
+        lost = target & frozenset(
+            entry for parent in stacked for entry in reported.get(parent, ())
+        )
+        if found is not None or lost:
+            lacking[" and ".join(stacked)] = (found or frozenset()) | lost
     for parent in planned.parents:
         if parent in stacked:
             continue
-        found = _lacking(plan, parent, target, entry_by_entry=parent not in by_status)
-        if found is not None:
-            lacking[parent] = found
+        entry_by_entry = parent not in by_status
+        found = _lacking(plan, parent, target, entry_by_entry=entry_by_entry)
+        lost = reported.get(parent, frozenset())
+        if entry_by_entry:
+            lost &= target
+        if found is not None or lost:
+            lacking[parent] = (found or frozenset()) | lost
     if not lacking:
         return
     missing = frozenset(entry for entries in lacking.values() for entry in entries)
@@ -575,6 +589,54 @@ def refuse_shortfall(plan: Plan, planned: PlannedStep) -> None:
         else f"missing {_sampled(missing)}"
     )
     raise CoverageShortfall(planned.step_id, len(target - missing), len(target), detail)
+
+
+def _failed_by_parent(
+    ds: Dataset,
+    plan: Plan,
+    planned: PlannedStep,
+    dropped: Collection[DroppedEntry],
+) -> dict[str, frozenset[Entry]]:
+    """The entries of *dropped* that each parent of *planned* wrote its rows for.
+
+    A dropped entry belongs to a parent when it names the parent's own run, in the
+    parent's own index where the parent's rows live in one the plan can name (a feature
+    run), and by the run alone for a tracks variant.
+    """
+    if not dropped:
+        return {}
+    failed: dict[str, frozenset[Entry]] = {}
+    for parent in planned.parents:
+        step = plan.step(parent)
+        wanted: set[tuple[str | None, str]] = set()
+        if step.storage_name and step.run_id:
+            index = _relative_posix(
+                ds.base_dir, feature_index_path(ds, step.storage_name)
+            )
+            wanted.add((index, step.run_id))
+        if step.tracks_variant:
+            wanted.add((None, step.tracks_variant))
+        entries = frozenset(
+            (item.entry[0], item.entry[1])
+            for item in dropped
+            if any(
+                item.run_id == run and index in (None, item.index)
+                for index, run in wanted
+            )
+        )
+        if entries:
+            failed[parent] = entries
+    return failed
+
+
+def _relative_posix(base_dir: Path, path: Path) -> str | None:
+    """*path* named from *base_dir* as a POSIX path, ``None`` when it lies outside."""
+    for root, target in ((base_dir, path), (base_dir.resolve(), path.resolve())):
+        try:
+            return target.relative_to(root).as_posix()
+        except ValueError:
+            continue
+    return None
 
 
 def _sampled(entries: Iterable[Entry]) -> str:

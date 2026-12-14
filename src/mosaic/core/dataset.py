@@ -5980,14 +5980,20 @@ class Dataset:
             DatasetLockHeld: ``apply`` was asked while a run, or another pass,
                 holds the dataset lock. Nothing was changed. An apply holds the
                 lock exclusive for the whole pass and a run holds it shared.
+            UncommittedRows: ``apply`` was asked while a rows file under
+                ``.mosaic/rows/`` belongs to an attempt that no generation record
+                names. Nothing was changed. The error names each batch and the
+                ``mosaic runs commit`` command that commits it.
             ReconcileStopped: ``stop_on_error`` met an error. It names the
                 findings applied before it.
         """
+        from .pipeline.commit import refuse_uncommitted_rows
         from .pipeline.dataset_lock import exclusive_dataset_lock
 
         if not apply:
             return self._reconcile_pass(force, only, stop_on_error, apply=False)
         with exclusive_dataset_lock(self.base_dir, purpose="reconcile --apply"):
+            refuse_uncommitted_rows(self.base_dir)
             return self._reconcile_pass(force, only, stop_on_error, apply=True)
 
     def _reconcile_pass(

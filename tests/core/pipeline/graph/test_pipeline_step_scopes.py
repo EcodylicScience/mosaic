@@ -37,11 +37,12 @@ from mosaic.core.pipeline.graph import (
     submit_request,
 )
 from mosaic.core.pipeline.graph.plan import MAX_SCOPE_SUGGESTION_CHARS, PlannedStep
-from mosaic.core.pipeline.graph.step_preflight import refuse_shortfall
+from mosaic.core.pipeline.graph.step_preflight import preflight, refuse_shortfall
 from mosaic.core.pipeline.index import feature_index_path
 from mosaic.core.pipeline.inventory import FeatureRunRef, inventory
 from mosaic.core.pipeline.inventory.model import Coverage
 from mosaic.core.scope import Scope
+from mosaic.runlog import DroppedEntry
 from tests.helpers import calms21_dataset
 
 TRAIN = Scope(groups=["train"])
@@ -842,3 +843,82 @@ def test_an_after_parent_is_asked_only_to_be_complete(split: Dataset) -> None:
     templates = plan.step("templates")
     assert templates.status_parents == ("speed",)
     refuse_shortfall(plan, templates)
+
+
+# --- entries a parent's commit reports as dropped ----------------------------
+
+
+def _full_parents_of_templates(split: Dataset) -> tuple[Plan, PlannedStep]:
+    """Plan templates over everything, reading two complete speed steps."""
+    other = {**SPEED, "id": "other"}
+    _ = run_pipeline(split, _recipe(SPEED, other))
+    plan = plan_pipeline(split, _recipe(SPEED, other, TEMPLATES), refuse=False)
+    assert plan.step("speed").is_complete
+    assert plan.step("other").is_complete
+    return plan, replace(plan.step("templates"), parents=("speed", "other"))
+
+
+def test_a_stack_refuses_an_entry_one_of_its_parents_reports_failed(
+    split: Dataset,
+) -> None:
+    """Both parents read complete, and only the commit's report says one lost s1."""
+    plan, templates = _full_parents_of_templates(split)
+    stacked = replace(templates, stacked_parents=("speed", "other"))
+    refuse_shortfall(plan, stacked)
+
+    with pytest.raises(CoverageShortfall) as raised:
+        refuse_shortfall(plan, stacked, failed={"other": frozenset({("train", "s1")})})
+
+    assert (raised.value.covered, raised.value.target) == (2, 3)
+    assert "missing ('train', 's1')" in str(raised.value)
+
+
+def test_a_stack_ignores_a_failed_entry_outside_its_target(split: Dataset) -> None:
+    plan, templates = _full_parents_of_templates(split)
+    stacked = replace(templates, stacked_parents=("speed", "other"))
+
+    refuse_shortfall(plan, stacked, failed={"other": frozenset({("elsewhere", "s9")})})
+
+
+def test_a_status_parent_refuses_a_failed_entry_outside_the_step_target(
+    split: Dataset,
+) -> None:
+    """A test-scoped step reads a model fitted on train, so a lost train entry counts."""
+    scopes = {"templates": TEST}
+    _ = run_pipeline(split, _recipe(SPEED))
+    plan = plan_pipeline(
+        split, _recipe(SPEED, TEMPLATES), step_scopes=scopes, refuse=False
+    )
+    templates = replace(plan.step("templates"), status_parents=("speed",))
+    refuse_shortfall(plan, templates)
+
+    with pytest.raises(CoverageShortfall) as raised:
+        refuse_shortfall(
+            plan, templates, failed={"speed": frozenset({("train", "s1")})}
+        )
+
+    assert (raised.value.covered, raised.value.target) == (1, 1)
+    assert "parent 'speed' is incomplete: missing ('train', 's1')" in str(raised.value)
+
+
+def test_an_entry_dropped_from_an_op_parents_tracks_variant_is_failed_for_the_child(
+    split: Dataset,
+) -> None:
+    """A tracks variant is named by its run alone, wherever the commit's index lies."""
+    _ = run_pipeline(split, _recipe(SPEED))
+    plan = plan_pipeline(split, _recipe(SPEED, TEMPLATES), refuse=False)
+    speed = replace(plan.step("speed"), tracks_variant="convert-trex.0.2-1111111111")
+    plan = replace(
+        plan,
+        steps=tuple(speed if step.step_id == "speed" else step for step in plan.steps),
+    )
+    dropped = DroppedEntry(
+        "tracks/index.csv", "convert-trex.0.2-1111111111", ("train", "s1")
+    )
+    preflight(split, plan, "templates")
+
+    with pytest.raises(CoverageShortfall) as raised:
+        preflight(split, plan, "templates", parents_failed=[dropped])
+
+    assert (raised.value.covered, raised.value.target) == (2, 3)
+    assert "missing ('train', 's1')" in str(raised.value)

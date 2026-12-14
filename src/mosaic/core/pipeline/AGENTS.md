@@ -301,6 +301,30 @@ are in `graph/AGENTS.md`.
   caller of `remove_feature_run` and `finish_feature_run_removal`, refused as a
   `failed` outcome) and `Pipeline.clean` with `dry_run=False`. An `IndexCSV` written
   outside all of these does not (`tests/core/pipeline/test_dataset_lock.py`).
+- `reconcile(apply=True)` also refuses with `UncommittedRows` (`commit.py`,
+  `refuse_uncommitted_rows`) while a rows file under `.mosaic/rows/<batch>/` is named by
+  no generation record of an index it changes rows in. The error names each batch and
+  its `mosaic runs commit` command. A file with no record that changes rows, a file in
+  the batch's `files_left_out`, and `.mosaic/rows/direct/` are never listed. The
+  command's `--expect-tasks` counts the highest task over every file of the batch that
+  parses (`tests/core/pipeline/test_reconcile.py`).
+- Retention deletes an expired record only when every rows file it names is deleted or
+  gone. A rows file it keeps, such as a killed attempt's, keeps the records that name it,
+  so a rows file that no record names holds rows that are not in the index. When a record stays below one that goes,
+  the newest expired record stays too: `GenerationLedger.history` reads a number that no
+  file has below a record older than the retention cutoff as deleted by retention, and
+  below a younger record as not visible yet, so `named_rows_files` and the commit
+  defer on it. An expired gap is skipped as a whole, with no read per number (`tests/core/pipeline/test_generation_repair.py`).
+- `IndexReader.run_ended` reads an attempt that named a rows batch as ended once its
+  batch's commit is `committed`, `failed` or given up, or once its own terminal event
+  says `commit: failed` and no later `started` resumed the commit run-log. An attempt
+  with no visible `started` has not ended. A kept finish leaves `finished_at` blank, so a
+  run with one stays unfinished until every attempt's commit has ended
+  (`tests/core/pipeline/test_attempt_mode_reads.py`).
+- Retention deletes a file under `.mosaic/rows/direct/` once its trailer is written or
+  `attempt_liveness` of its header's host, boot and pid reads `dead`, and no retained
+  record names it. A line no record names does not keep it
+  (`tests/core/pipeline/test_generation_repair.py`).
 - Windows has no POSIX record locks, so neither side takes the dataset lock there: both
   `shared_dataset_lock` and `exclusive_dataset_lock` run their block unlocked, and
   `mosaic reconcile --apply` runs as it did before the lock existed, with no refusal.

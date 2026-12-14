@@ -794,6 +794,41 @@ def _json_object(text: str) -> dict[str, object] | None:
     return value if is_record(value) else None
 
 
+_TRAILER_MARK: Final = b'"end"'
+"""The text that the line of a trailer holds, as :class:`RowsWriter` writes it."""
+
+
+def may_hold_trailer(data: bytes) -> bool:
+    """Whether the bytes of a rows file can hold a trailer, without parsing them.
+
+    A file whose writer wrote its trailer holds the text ``"end"``. A file without
+    it has no trailer, so :func:`parse_rows_file` need not run to find that out.
+    A record may hold the text too, and then only the parse decides.
+    """
+    return _TRAILER_MARK in data
+
+
+def read_rows_header(data: bytes) -> RowsHeader | None:
+    """The header on the first line of a rows file, without parsing the records.
+
+    Returns:
+        The header, ``None`` when the first line is not a complete header.
+
+    Raises:
+        RowsFileCorrupt: The header names a ``rows_format`` other than 1.
+    """
+    first = data.split(b"\n", 1)
+    if len(first) < 2:
+        return None
+    try:
+        fields = _json_object(first[0].lstrip(b"\x00").decode("utf-8"))
+    except UnicodeDecodeError:
+        return None
+    if fields is None or "rows_format" not in fields:
+        return None
+    return _decode_header(fields)
+
+
 def parse_rows_file(data: bytes) -> RowsRead:
     """Read the bytes of one rows file.
 

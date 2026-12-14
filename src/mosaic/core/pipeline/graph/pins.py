@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING
 from ..index import feature_run_rows
 from ..inventory.model import FeatureRunRef
 from .model import COMPLETE_STATUSES, FeatureStepSpec
-from .step_preflight import StepRefused
+from ..refusal import StepRefused
 
 if TYPE_CHECKING:
     from collections.abc import Mapping

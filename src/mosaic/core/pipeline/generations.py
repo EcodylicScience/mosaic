@@ -47,8 +47,13 @@ reader waits.
 A commit that publishes a generation then deletes the records older than 14 days,
 except the latest two, and each rows file whose process ended and whose every line
 an expired record of the index that line names covers. An expired record that names
-a rows file which a retained record of any index still names is kept until that file
-can be deleted.
+a rows file that stays, whether a retained record of any index names it or it is
+kept for another reason, is kept until that file can be deleted. A record that stays
+below one that goes keeps the newest expired record with it, so a number that no
+file has below an expired record is one that retention deleted. A rows file of a
+shared-mode writer under ``.mosaic/rows/direct/`` goes once its process has ended,
+by its trailer or by its host, boot and pid, and no retained record names it. A line
+there that no record names is a superseded copy and does not keep the file.
 
 :func:`verified_index_read` reads an index for a reader. It returns the rows of the
 index at a generation no older than the one asked for, and checks the sidecars the
@@ -84,7 +89,7 @@ from mosaic.runlog import (
 
 from .index_lock import index_lock, mount_description
 from .markers import ATOMIC_TEMP_PREFIX, ATOMIC_TEMP_SUFFIX
-from .process_liveness import snapshot_liveness
+from .process_liveness import attempt_liveness, snapshot_liveness
 from .row_families import (
     LeftOut,
     PendingFinish,
@@ -92,18 +97,22 @@ from .row_families import (
     decide_finishes,
 )
 from .rows_file import (
+    DIRECT_BATCH,
     IndexMutation,
     Replace,
     RowsFileCorrupt,
+    RowsHeader,
     changes_rows,
     count_field,
     csv_text,
     index_frame_from_bytes,
     list_field,
+    may_hold_trailer,
     mutation_index,
     object_field,
     optional_entries_field,
     parse_rows_file,
+    read_rows_header,
     strings_field,
     text_field,
 )
@@ -129,6 +138,7 @@ __all__ = [
     "generation_directory",
     "index_is_foreign",
     "is_tracked",
+    "named_rows_files",
     "parse_generation_record",
     "record_number",
     "remove_empty_index",
@@ -149,6 +159,16 @@ EPISODES_PER_DAMAGE: Final = 5
 """How often one damaged state may restart the wait, however it came back."""
 
 _LOGGER: Final = logging.getLogger(__name__)
+
+
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+def retention_cutoff(now: datetime) -> datetime:
+    """The instant before which a record counts as expired when the time is *now*."""
+    return now - timedelta(days=RETENTION_DAYS)
+
 
 _UNSUPPORTED_LINK: Final = frozenset({errno.EPERM, errno.EOPNOTSUPP})
 
@@ -342,8 +362,9 @@ class GenerationHistory:
         applied: The generation that applied each rows file, by the file's path
             from the dataset root. A file that two records name keeps the first.
         complete: Whether every record from the oldest the directory lists to
-            *latest* read. A history that is not complete may lack a file that an
-            unread record applied.
+            *latest* read, a number that no file has below a record older than the
+            retention cutoff excepted, as retention deleted it. A history that is
+            not complete may lack a file that an unread record applied.
         pending_finishes: The run finishes the newest record leaves for a later
             writer, empty for an index with no record and for a history that is not
             complete.
@@ -811,11 +832,27 @@ class GenerationLedger:
     lost link.
     """
 
-    def __init__(self, view: SharedView, base_dir: Path, index: Path) -> None:
+    def __init__(
+        self,
+        view: SharedView,
+        base_dir: Path,
+        index: Path,
+        *,
+        wall_clock: Callable[[], datetime] = _utc_now,
+    ) -> None:
         self._observer = _Observer(view, base_dir, index)
+        self._wall_clock = wall_clock
 
     def history(self, latest: int) -> GenerationHistory:
         """The rows files that the records numbered up to *latest* applied.
+
+        A run of numbers that no file has, below a record older than the retention
+        cutoff, is records that retention deleted: a record is created after the
+        one below it, so each was older than the record above and cannot be one that
+        this host does not see yet. Retention deleted it once every rows file it
+        named was gone, so the history lacks nothing by it, and the run is skipped
+        without a read per number. A run below a younger record is read number by
+        number, and leaves the history incomplete at the first that does not read.
 
         Args:
             latest: The newest generation to read, -1 for an index with no record.
@@ -836,15 +873,32 @@ class GenerationLedger:
         left_out: dict[int, tuple[LeftOut, ...]] = {}
         if latest >= 0 and not listed:
             return GenerationHistory(latest, applied, complete=False)
-        for number in range(listed[0] if listed else latest + 1, latest + 1):
-            record = observer.read_record(number)
-            if record is None:
-                return GenerationHistory(latest, applied, complete=False)
+        cutoff = retention_cutoff(self._wall_clock())
+
+        def take(number: int, record: GenerationRecord) -> None:
+            nonlocal finishes
             for item in record.applied:
                 _ = applied.setdefault(item.file, number)
             finishes = record.pending_finishes
             if record.left_out:
                 left_out[number] = record.left_out
+
+        previous = listed[0] - 1 if listed else latest
+        for above in (*listed, None):
+            gap = range(previous + 1, latest + 1 if above is None else above)
+            if gap and (above is None or not self._expired(above, cutoff)):
+                for number in gap:
+                    missing = observer.read_record(number)
+                    if missing is None:
+                        return GenerationHistory(latest, applied, complete=False)
+                    take(number, missing)
+            if above is None:
+                break
+            record = observer.read_record(above)
+            if record is None:
+                return GenerationHistory(latest, applied, complete=False)
+            take(above, record)
+            previous = above
         return GenerationHistory(
             latest,
             applied,
@@ -852,6 +906,12 @@ class GenerationLedger:
             pending_finishes=finishes,
             left_out=left_out,
         )
+
+    def _expired(self, number: int, cutoff: datetime) -> bool:
+        """Whether record *number* reads and is older than *cutoff*."""
+        record = self._observer.read_record(number)
+        written = None if record is None else parse_instant(record.at)
+        return written is not None and written < cutoff
 
 
 def _describe(last: object, index: Path, relative: str) -> str:
@@ -1435,12 +1495,23 @@ class _Fence[V](_Observer):
     def _retain(self) -> None:
         """Delete the records older than 14 days but the latest two, and their rows.
 
+        An expired record goes when every rows file it names is deleted, or was
+        already gone. A rows file that stays, whether a retained record names it or
+        it is kept for another reason, keeps the records that name it, so a rows file
+        that no record names holds rows that are not in the index. When a record stays
+        below one that goes, the newest expired record stays too: a number missing
+        below an expired record is one that retention deleted, and
+        :meth:`GenerationLedger.history` reads it so.
+
         A rows file goes when its process ended, it reads without a gap, and every
         one of its records is covered by an expired record of the index that record
-        changes. An expired record that names a rows file which a retained record
-        of any index still names is kept until that file can be deleted. A rows file
-        without a trailer is never deleted, because retention cannot tell an ended
-        writer from one still appending.
+        changes. A rows file without a trailer is never deleted, because retention
+        cannot tell an ended writer from one still appending. The exception is a
+        file under ``.mosaic/rows/direct/``: it goes once its process ended, by its trailer or
+        by :func:`~mosaic.core.pipeline.process_liveness.attempt_liveness` of the
+        host, boot and pid in its header, and no retained record of an index it
+        names lists it. A record of it that no generation names is a superseded
+        copy, and a gap or a torn tail does not keep it.
         """
         try:
             names = self.view.list_directory(self.directory)
@@ -1449,7 +1520,7 @@ class _Fence[V](_Observer):
         numbers = sorted(
             number for name in names if (number := record_number(name)) is not None
         )
-        cutoff = self.wall_clock() - timedelta(days=RETENTION_DAYS)
+        cutoff = retention_cutoff(self.wall_clock())
         expired: list[GenerationRecord] = []
         for number in numbers[:-2]:
             record = self.read_record(number)
@@ -1460,13 +1531,20 @@ class _Fence[V](_Observer):
         if not expired:
             return
         histories: dict[str, _Lifetimes | None] = {}
-        wanted: set[str] = set()
+        held: set[str] = set()
         for file in sorted({applied.file for r in expired for applied in r.applied}):
-            if self._delete_rows_file(file, histories, cutoff) == "wanted":
-                wanted.add(file)
+            if self._delete_rows_file(file, histories, cutoff) != "deleted":
+                held.add(file)
+        deletable: list[GenerationRecord] = []
+        kept: list[GenerationRecord] = []
         for record in expired:
-            if any(applied.file in wanted for applied in record.applied):
-                continue
+            names_held = any(applied.file in held for applied in record.applied)
+            (kept if names_held else deletable).append(record)
+        # The newest expired record stays above a kept one, so that a number
+        # missing below it reads as deleted by retention and not as unseen.
+        if kept and deletable and deletable[-1].generation > kept[-1].generation:
+            _ = deletable.pop()
+        for record in deletable:
             try:
                 self.view.unlink(self.directory / f"{record.generation}.json")
             except FileNotFoundError:
@@ -1520,21 +1598,35 @@ class _Fence[V](_Observer):
             ``"wanted"`` when a retained record of an index it names lists the file
             or a record of such an index does not read on this host, ``"kept"`` when
             the file stays for another reason, ``"deleted"`` when it is gone. A file
-            without a trailer is always ``"kept"``.
+            without a trailer is ``"kept"``, unless it is a direct rows file whose
+            process ended. The view reads a file whole, so the bytes are read, but a
+            file that cannot be deleted is not parsed.
         """
         path = self.base_dir / file
+        direct = path.parent == self.base_dir / ".mosaic" / "rows" / DIRECT_BATCH
         self.view.refresh_directory(path.parent)
         try:
-            read = parse_rows_file(self.view.read_bytes(path))
+            data = self.view.read_bytes(path)
         except FileNotFoundError:
             return "deleted"
+        try:
+            if not may_hold_trailer(data):
+                if not direct:
+                    return "kept"
+                header = read_rows_header(data)
+                if header is not None and not _direct_writer_ended(header):
+                    return "kept"
+            read = parse_rows_file(data)
         except RowsFileCorrupt:
             return "kept"
-        if read.trailer is None or read.first_gap is not None or read.torn_tail:
+        if direct:
+            if read.trailer is None and not _direct_writer_ended(read.header):
+                return "kept"
+        elif read.trailer is None or read.first_gap is not None or read.torn_tail:
             return "kept"
         lines = [(mutation_index(item.mutation), item.seq) for item in read.records]
         named = {relative for relative, _ in lines}
-        if None in named:
+        if None in named and not direct:
             return "kept"
         covered: dict[str, list[tuple[int, int]]] = {}
         # This index first: its own records are already read, and a retained
@@ -1557,7 +1649,7 @@ class _Fence[V](_Observer):
                 for applied in r.applied
                 if applied.file == file
             ]
-        if not all(
+        if not direct and not all(
             relative is not None and _covers(covered[relative], seq)
             for relative, seq in lines
         ):
@@ -1631,10 +1723,6 @@ class _Reader(_Observer):
                 return _SidecarBehind(name, number)
             return None
         return None
-
-
-def _utc_now() -> datetime:
-    return datetime.now(UTC)
 
 
 def _now() -> str:
@@ -1744,6 +1832,68 @@ def commit_generation[V](
     if isinstance(last, _Committed):
         return last.value
     raise fence.stale(last)
+
+
+def _direct_writer_ended(header: RowsHeader | None) -> bool:
+    """Whether the process that wrote a direct rows file is gone, by its header.
+
+    The rule is :func:`~mosaic.core.pipeline.process_liveness.attempt_liveness` over
+    the host, boot and pid the file recorded. A process of another host cannot be
+    judged and reads as not ended.
+    """
+    if header is None:
+        return False
+    return (
+        attempt_liveness(
+            status="",
+            host=header.host,
+            pid=header.pid,
+            started_at="",
+            heartbeat_at="",
+            boot_id=header.boot_id,
+        )
+        == "dead"
+    )
+
+
+def named_rows_files(
+    view: SharedView,
+    base_dir: Path,
+    index: Path,
+    *,
+    wall_clock: Callable[[], datetime] = _utc_now,
+) -> frozenset[str] | None:
+    """The rows files that the retained records of *index* apply, as the commit reads them.
+
+    The files are named from the dataset root, as :class:`AppliedRange` names them.
+    Writes nothing and takes no lock.
+
+    Args:
+        view: The file operations of this host's view of the mount.
+        base_dir: The dataset root.
+        index: The index.
+        wall_clock: The time that dates a record's age, as retention reads it.
+
+    Returns:
+        The files, empty for an index with no record. ``None`` when a record that
+        the directory lists does not read on this host, or a number is missing
+        below a record younger than 14 days, so the answer is not known.
+
+    Raises:
+        ValueError: *index* is outside *base_dir*.
+    """
+    directory = generation_directory(base_dir, index)
+    view.refresh_directory(directory)
+    try:
+        names = view.list_directory(directory)
+    except FileNotFoundError:
+        return frozenset()
+    numbers = [number for name in names if (number := record_number(name)) is not None]
+    if not numbers:
+        return frozenset()
+    ledger = GenerationLedger(view, base_dir, index, wall_clock=wall_clock)
+    history = ledger.history(max(numbers))
+    return frozenset(history.applied) if history.complete else None
 
 
 def index_is_foreign(view: SharedView, base_dir: Path, index: Path) -> bool:

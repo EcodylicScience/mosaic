@@ -24,7 +24,17 @@ from mosaic.core.pipeline.index_commit import stamp_with_overlay
 from mosaic.core.pipeline.index_stamp import IndexStamp
 from mosaic.core.pipeline.parquet_reader import ParquetFooterMemo
 from mosaic.core.pipeline.process_liveness import snapshot_liveness
-from mosaic.runlog import read_runs, run_log_dir
+from mosaic.runlog import (
+    TERMINAL_STATUSES,
+    RunLogSnapshot,
+    batch_commit_state,
+    commit_execution_id,
+    parse_instant,
+    read_run_records,
+    read_runs,
+    record_text,
+    run_log_dir,
+)
 
 
 __all__ = ["IndexReader"]
@@ -87,7 +97,15 @@ class IndexReader:
         An attempt has ended when its log records a terminal event, or when
         :func:`~mosaic.core.pipeline.process_liveness.snapshot_liveness` finds its
         process gone. One that may still run, or that cannot be judged, has not.
-        A run that no log names has no attempt to have ended, and reads ``False``.
+        An attempt that recorded its index rows in a batch has also not ended until
+        its batch's commit has: its rows reach the index only through the commit, so
+        output files that run ahead of the rows are not damage while the commit is
+        pending, and are once the commit ended without rowing them. A commit that
+        ended is ``committed``, ``failed`` or given up, and a failed commit that the
+        gate places again reads as pending from the start of the new one. An attempt
+        whose ``started`` event is not visible has not ended either, since a host
+        that lags behind the share cannot tell it from one in a batch. A run that no
+        log names has no attempt to have ended, and reads ``False``.
 
         The logs of a dataset are read once per instance, at the first call. The
         run-log files are not stamped, so a held inventory does not notice an
@@ -99,7 +117,10 @@ class IndexReader:
             ended = dict[str, bool]()
             for snapshot in read_runs(key):
                 name = snapshot["run_id"]
-                settled = snapshot_liveness(snapshot) in ("ended", "dead")
+                settled = snapshot_liveness(snapshot) in (
+                    "ended",
+                    "dead",
+                ) and _batch_commit_ended(base_dir, snapshot)
                 ended[name] = ended.get(name, True) and settled
             self._attempts[key] = ended
         return ended.get(run_id, False)
@@ -124,3 +145,53 @@ class IndexReader:
             return path.resolve()
         except OSError:
             return path
+
+
+def _batch_commit_ended(base_dir: Path, snapshot: RunLogSnapshot) -> bool:
+    """Whether the commit of the batch that *snapshot*'s attempt wrote its rows in ended.
+
+    An attempt of no batch has nothing to commit. An attempt whose ``started`` event
+    is not visible reads as not ended: its snapshot has no start, and a host that
+    lags behind the share cannot tell it from one in a batch.
+    """
+    if not snapshot["started_at"]:
+        return False
+    batch = snapshot["rows_batch"]
+    if not batch:
+        return True
+    if batch_commit_state(base_dir, batch).status != "pending":
+        return True
+    return _inline_commit_failed(base_dir, snapshot)
+
+
+def _inline_commit_failed(base_dir: Path, snapshot: RunLogSnapshot) -> bool:
+    """Whether an attempt that committed its own rows ended with that commit failed.
+
+    The attempt's terminal event carries ``commit: failed`` when its commit could
+    not take the claim or was interrupted, and the commit run-log may then be absent
+    or not terminal. The commit is placed again by writing a ``started`` event to
+    that run-log, after the attempt's terminal event, and reads as pending from then.
+    """
+    name = snapshot["execution_id"]
+    if snapshot["rows_batch"] != name:
+        return False
+    records = read_run_records(run_log_dir(base_dir), name)
+    last_start = max(
+        (number for number, rec in enumerate(records) if rec.get("ev") == "started"),
+        default=-1,
+    )
+    terminals = [
+        rec for rec in records[last_start + 1 :] if rec.get("ev") in TERMINAL_STATUSES
+    ]
+    if not terminals or terminals[-1].get("commit") != "failed":
+        return False
+    ended_at = parse_instant(record_text(terminals[-1], "t"))
+    if ended_at is None:
+        return True
+    for rec in read_run_records(run_log_dir(base_dir), commit_execution_id(name)):
+        if rec.get("ev") != "started":
+            continue
+        resumed_at = parse_instant(record_text(rec, "t"))
+        if resumed_at is not None and resumed_at > ended_at:
+            return False
+    return True

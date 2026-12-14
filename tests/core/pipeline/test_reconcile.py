@@ -50,7 +50,14 @@ from mosaic.core.pipeline.inventory import FeatureRunRef, inventory
 from mosaic.core.pipeline.inventory.params import read_run_params
 from mosaic.core.pipeline.ops import run_op
 from mosaic.core.pipeline import reconcile as reconcile_module
+from mosaic.core.pipeline.commit import UncommittedRows, refuse_uncommitted_rows
+from mosaic.core.pipeline.generations import (
+    generation_directory,
+    parse_generation_record,
+)
 from mosaic.core.pipeline.dataset_lock import DatasetLockHeld, dataset_lock_path
+from mosaic.core.pipeline.index_commit import end_direct_files, record_direct
+from mosaic.core.pipeline.visibility import OsView
 from mosaic.core.pipeline.index_csv import IndexCSV
 from mosaic.core.pipeline.job import job_context
 from mosaic.core.pipeline.reconcile import (
@@ -94,6 +101,19 @@ from mosaic.core.scope import Scope
 from tests.helpers import (
     CONVERTED_ENTRIES,
     BinnedRows,
+    SteppedClock,
+    WrittenAttempt,
+    age_records,
+    commit,
+    commit_expecting,
+    commit_over,
+    execution_id,
+    key_append,
+    params_record,
+    record_numbers,
+    rows_build,
+    write_attempt,
+    write_process,
     EchoFeature,
     JOIN_STEPS,
     JoinConsumer,
@@ -2125,3 +2145,253 @@ def test_the_drift_check_of_a_declared_run_holds_an_entry_only_input_0_holds(
 
     assert held(declared) == {("g", "s1"), ("g", "s2")}
     assert held(undeclared) == {("g", "s1")}
+
+
+# --- rows files that no generation names ------------------------------------------
+
+ROWS_INDEX = "extras/keys/index.csv"
+SECOND_ROWS_INDEX = "extras/others/index.csv"
+ROWS_BATCH = "array-9001"
+OTHER_ROWS_BATCH = "array-9002"
+
+
+def _rows_file_of(ds: Dataset, batch: str, number: int, *keys: str) -> str:
+    """Write an ended attempt of *batch* that appends *keys*, and return its id."""
+    return write_attempt(
+        ds.base_dir,
+        batch,
+        execution_id(number),
+        [key_append(ROWS_INDEX, *keys)],
+    ).execution_id
+
+
+def test_an_apply_refuses_while_a_rows_file_belongs_to_an_attempt_no_record_names(
+    scenario_dataset: Dataset,
+) -> None:
+    ds = scenario_dataset
+    first = _rows_file_of(ds, ROWS_BATCH, 1, "a")
+    second = _rows_file_of(ds, ROWS_BATCH, 2, "b")
+    other = _rows_file_of(ds, OTHER_ROWS_BATCH, 3, "c")
+
+    with pytest.raises(UncommittedRows) as refused:
+        _ = ds.reconcile(apply=True)
+
+    message = str(refused.value)
+    assert (
+        f"mosaic runs commit -m dataset.yaml --batch {ROWS_BATCH} --attempt {first} --attempt {second}"
+        in message
+    )
+    assert (
+        f"mosaic runs commit -m dataset.yaml --batch {OTHER_ROWS_BATCH} --attempt {other}"
+        in message
+    )
+    assert message.index(ROWS_BATCH) < message.index(OTHER_ROWS_BATCH)
+    detail = refused.value.error_detail()
+    assert detail is not None
+    assert detail["batches"] == [ROWS_BATCH, OTHER_ROWS_BATCH]
+    assert pending_moves(ds.base_dir) == []
+
+
+def test_a_dry_run_reports_while_a_rows_file_is_uncommitted(
+    scenario_dataset: Dataset,
+) -> None:
+    ds = scenario_dataset
+    _ = _rows_file_of(ds, ROWS_BATCH, 1, "a")
+
+    report = ds.reconcile()
+
+    assert not report.applied
+
+
+def test_an_apply_goes_on_once_the_batch_is_committed(
+    scenario_dataset: Dataset,
+) -> None:
+    ds = scenario_dataset
+    attempt = _rows_file_of(ds, ROWS_BATCH, 1, "a")
+    with pytest.raises(UncommittedRows):
+        _ = ds.reconcile(apply=True)
+
+    ran = commit(ds, [attempt], batch=ROWS_BATCH)
+
+    assert ran.outcome.status == "finished"
+    assert ds.reconcile(apply=True).applied
+
+
+def test_an_apply_refuses_while_one_of_the_indexes_a_rows_file_names_lacks_it(
+    scenario_dataset: Dataset,
+) -> None:
+    ds = scenario_dataset
+    written = write_attempt(
+        ds.base_dir,
+        ROWS_BATCH,
+        execution_id(1),
+        [key_append(ROWS_INDEX, "a"), key_append(SECOND_ROWS_INDEX, "b")],
+    )
+    _ = commit_over(
+        OsView(),
+        ds.base_dir,
+        ds.base_dir / ROWS_INDEX,
+        rows_build(ds.base_dir, written.relative, 1, 2, ROWS_INDEX),
+        SteppedClock(),
+    )
+    with pytest.raises(UncommittedRows):
+        _ = ds.reconcile(apply=True)
+
+    _ = commit_over(
+        OsView(),
+        ds.base_dir,
+        ds.base_dir / SECOND_ROWS_INDEX,
+        rows_build(ds.base_dir, written.relative, 1, 2, SECOND_ROWS_INDEX),
+        SteppedClock(),
+    )
+
+    assert ds.reconcile(apply=True).applied
+
+
+def test_an_apply_does_not_wait_on_a_rows_file_the_commit_left_out(
+    scenario_dataset: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mosaic.core.pipeline.visibility import VISIBILITY_LIMIT_VARIABLE
+
+    monkeypatch.setenv(VISIBILITY_LIMIT_VARIABLE, "30")
+    ds = scenario_dataset
+    lost = write_process(
+        ds.base_dir,
+        ROWS_BATCH,
+        execution_id(1),
+        "PROCESS001",
+        [key_append(ROWS_INDEX, "lost")],
+        ending="killed",
+        task="0",
+    )
+    _ = write_attempt(
+        ds.base_dir,
+        ROWS_BATCH,
+        execution_id(2),
+        [key_append(ROWS_INDEX, "a")],
+        task="0",
+    )
+    ran = commit_expecting(ds, 1, batch=ROWS_BATCH)
+    assert ran.outcome.files_left_out == (lost.relative,)
+
+    assert ds.reconcile(apply=True).applied
+
+
+def test_an_apply_does_not_wait_on_a_rows_file_that_holds_no_row_to_commit(
+    scenario_dataset: Dataset,
+) -> None:
+    ds = scenario_dataset
+    _ = write_attempt(
+        ds.base_dir,
+        ROWS_BATCH,
+        execution_id(1),
+        [params_record(ROWS_INDEX, "r", "a")],
+    )
+
+    assert ds.reconcile(apply=True).applied
+
+
+def test_an_apply_ignores_a_range_in_the_direct_directory_that_no_record_names(
+    scenario_dataset: Dataset,
+) -> None:
+    ds = scenario_dataset
+    _ = record_direct(ds.base_dir, [key_append(ROWS_INDEX, "a")])
+    end_direct_files()
+    assert list((ds.base_dir / ".mosaic" / "rows" / "direct").glob("*.jsonl"))
+
+    assert ds.reconcile(apply=True).applied
+
+
+def test_an_apply_goes_on_over_a_record_that_retention_deleted(
+    scenario_dataset: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mosaic.core.pipeline.visibility import VISIBILITY_LIMIT_VARIABLE
+
+    monkeypatch.setenv(VISIBILITY_LIMIT_VARIABLE, "30")
+    ds = scenario_dataset
+    index = ds.base_dir / ROWS_INDEX
+    attempts: list[WrittenAttempt] = []
+    for number in (1, 2, 3, 4):
+        batch = f"array-{9000 + number}"
+        attempts.append(
+            write_attempt(
+                ds.base_dir,
+                batch,
+                execution_id(number),
+                [key_append(ROWS_INDEX, f"k{number}")],
+            )
+        )
+        _ = commit(ds, [attempts[-1]], batch=batch)
+    held = record_numbers(ds.base_dir, index)
+    age_records(ds.base_dir, index, *held[:-1])
+    directory = generation_directory(ds.base_dir, index)
+    naming: list[int] = []
+    for number in held:
+        record = parse_generation_record((directory / f"{number}.json").read_bytes())
+        assert record is not None
+        if any(item.file == attempts[1].relative for item in record.applied):
+            naming.append(number)
+    assert len(naming) == 1
+    (directory / f"{naming[0]}.json").unlink()
+    attempts[1].path.unlink()
+    later = _rows_file_of(ds, "array-9009", 9, "late")
+
+    ran = commit(ds, [later], batch="array-9009")
+
+    assert ran.outcome.status == "finished"
+    assert ds.reconcile(apply=True).applied
+
+
+def test_an_apply_ignores_the_committed_file_of_a_killed_attempt_after_its_records_expired(
+    scenario_dataset: Dataset,
+) -> None:
+    ds = scenario_dataset
+    index = ds.base_dir / ROWS_INDEX
+    killed = write_attempt(
+        ds.base_dir,
+        ROWS_BATCH,
+        execution_id(1),
+        [key_append(ROWS_INDEX, "a")],
+        ending="launcher",
+    )
+    _ = commit(ds, [killed], batch=ROWS_BATCH)
+    for number in (2, 3, 4):
+        batch = f"array-{9000 + number}"
+        attempt = _rows_file_of(ds, batch, number, f"k{number}")
+        _ = commit(ds, [attempt], batch=batch)
+    age_records(ds.base_dir, index, *record_numbers(ds.base_dir, index))
+    for number in (5, 6):
+        batch = f"array-{9000 + number}"
+        attempt = _rows_file_of(ds, batch, number, f"k{number}")
+        _ = commit(ds, [attempt], batch=batch)
+
+    assert killed.path.exists()
+    assert refuse_uncommitted_rows(ds.base_dir) is None
+    assert ds.reconcile(apply=True).applied
+
+
+def test_the_command_counts_the_tasks_of_every_file_of_the_batch(
+    scenario_dataset: Dataset,
+) -> None:
+    ds = scenario_dataset
+    for task in range(3):
+        _ = write_attempt(
+            ds.base_dir,
+            ROWS_BATCH,
+            execution_id(task + 1),
+            [key_append(ROWS_INDEX, f"t{task}")],
+            task=str(task),
+        )
+    _ = commit_expecting(ds, 3, batch=ROWS_BATCH)
+    _ = write_attempt(
+        ds.base_dir,
+        ROWS_BATCH,
+        execution_id(4),
+        [key_append(ROWS_INDEX, "again")],
+        task="0",
+    )
+
+    with pytest.raises(UncommittedRows) as refused:
+        refuse_uncommitted_rows(ds.base_dir)
+
+    assert f"--batch {ROWS_BATCH} --expect-tasks 3" in str(refused.value)

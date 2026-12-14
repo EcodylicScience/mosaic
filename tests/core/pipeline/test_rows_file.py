@@ -31,7 +31,9 @@ from mosaic.core.pipeline.rows_file import (
     RowsWriter,
     UpdateCells,
     VariantParams,
+    may_hold_trailer,
     parse_rows_file,
+    read_rows_header,
     frame_cells,
     row_cells,
     rows_file_path,
@@ -874,3 +876,35 @@ class TestFrameCells:
 
     def test_a_frame_without_rows_has_no_cells(self) -> None:
         assert frame_cells(pd.DataFrame({"a": []})) == []
+
+
+def test_a_file_holds_a_trailer_only_once_its_writer_ended(tmp_path: Path) -> None:
+    path = _path(tmp_path)
+    writer = _writer(path)
+    _ = writer.append([_append("a")])
+    assert not may_hold_trailer(path.read_bytes())
+
+    writer.end()
+
+    assert may_hold_trailer(path.read_bytes())
+    assert parse_rows_file(path.read_bytes()).trailer is not None
+
+
+def test_the_header_reads_from_the_first_line_alone() -> None:
+    data = _lines(_header()) + b"not a record"
+
+    header = read_rows_header(data)
+
+    assert header is not None
+    assert (header.host, header.pid) == ("node-1", 4242)
+
+
+def test_a_first_line_that_is_not_a_complete_header_reads_as_none() -> None:
+    assert read_rows_header(b"") is None
+    assert read_rows_header(json.dumps(_header()).encode()) is None
+    assert read_rows_header(_lines(_record(1))) is None
+
+
+def test_a_header_of_a_newer_format_raises() -> None:
+    with pytest.raises(RowsFileCorrupt, match="rows_format"):
+        _ = read_rows_header(_lines({**_header(), "rows_format": 2}))

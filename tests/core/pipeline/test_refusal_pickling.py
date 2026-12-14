@@ -19,7 +19,8 @@ from mosaic.core.manifest import DatasetLink
 from mosaic.core.pipeline.entry_claim import RunRootHeld
 from mosaic.core.pipeline.error_kind import ClassifiedError
 from mosaic.core.pipeline.fit_scope import LinkedFitDrifted
-from mosaic.core.pipeline.graph.step_preflight import CoverageShortfall, StepRefused
+from mosaic.core.pipeline.graph.step_preflight import CoverageShortfall
+from mosaic.core.pipeline.refusal import StepRefused
 from mosaic.core.pipeline.markers import InflightMarker
 from mosaic.core.pipeline.preview import PreviewInvalid, PreviewNotFound
 from mosaic.core.pipeline.pretrained import PretrainedWeightsMissing

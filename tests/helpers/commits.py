@@ -5,12 +5,13 @@ attempts that :func:`~tests.helpers.batch_attempts.write_attempt` wrote, and
 :func:`commit_expecting` runs :func:`~mosaic.core.pipeline.commit.commit_tasks` over a
 batch's tasks, so a wait of the visibility limit costs no time. :func:`kill_at` kills
 the commit at one operation of its view. :func:`hold_commit_claim` takes the claim on a
-batch's commit as a live process of another host.
+batch's commit as a live process of another host, and :func:`write_commit_log` writes
+the commit run-log that a commit of another process left, event by event.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
@@ -24,7 +25,8 @@ from mosaic.core.pipeline.commit import (
 )
 from mosaic.core.pipeline.markers import new_inflight, write_inflight
 from mosaic.core.pipeline.visibility import OS_VIEW
-from tests.helpers.batch_attempts import WrittenAttempt
+from mosaic.runlog import DroppedEntry, commit_execution_id
+from tests.helpers.batch_attempts import LONG_AGO, WrittenAttempt, write_run_log
 from tests.helpers.generations import Killed, wall_clock_of
 from tests.helpers.shared_fs import RecordingView, SteppedClock
 
@@ -36,6 +38,7 @@ __all__ = [
     "execution_id",
     "hold_commit_claim",
     "kill_at",
+    "write_commit_log",
 ]
 
 BATCH: Final = "array-9001"
@@ -191,3 +194,32 @@ def kill_at(
             raise Killed
 
     return hook
+
+
+def write_commit_log(
+    base_dir: Path,
+    batch: str,
+    *events: str,
+    generations: Mapping[str, int] | None = None,
+    dropped: Sequence[DroppedEntry] = (),
+) -> Path:
+    """Append the named events to the commit run-log of *batch*, and return its path.
+
+    Each name is an event: ``started``, ``committed``, ``finished``, ``failed`` or
+    ``commit_given_up``. A ``committed`` event reports *generations* and *dropped*.
+    The lines append to a log that exists, as a commit placed again does.
+    """
+    lines: list[dict[str, object]] = []
+    for name in events:
+        line: dict[str, object] = {"t": LONG_AGO, "ev": name}
+        if name == "committed":
+            line["attempts"] = []
+            line["generations"] = dict(generations or {})
+            line["entries_dropped"] = [
+                {"index": item.index, "run_id": item.run_id, "entry": list(item.entry)}
+                for item in dropped
+            ]
+        elif name == "commit_given_up":
+            line["reason"] = "placed again too often"
+        lines.append(line)
+    return write_run_log(base_dir, commit_execution_id(batch), lines)

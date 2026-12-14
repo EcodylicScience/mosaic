@@ -99,13 +99,14 @@ from ..gpu_lease import (
     try_lease,
 )
 from ..definitions.scope import definition_scope
+from ..refusal import StepRefused
 from .lanes import DEFAULT_LANE, GPU_LANES, lane_for_step
 from .model import OpStepSpec
 from .plan import plan_pipeline
 from .request import load_recipe_for_request, step_argv, submit_request
 from .rollup import blocked_by, request_rollup
 from .step import StepOutcome, execute_step, record_step_ended
-from .step_preflight import CoverageShortfall, StepRefused
+from .step_preflight import CoverageShortfall
 from .store import load_computes
 from .topo import ancestors_of, topological_order
 

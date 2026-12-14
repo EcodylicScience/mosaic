@@ -15,10 +15,10 @@ from typing import TYPE_CHECKING
 
 from mosaic.runlog import read_run, run_log_dir
 
+from ..refusal import StepRefused
 from .request import load_recipe_for_request
 from .resolve import fitting_steps
 from .rollup import request_rollup, request_verdict
-from .step_preflight import StepRefused
 from .store import RequestUnreadable, load_request
 from .topo import ancestors_of, topological_order
 

@@ -41,6 +41,7 @@ from ..input_size import (
 )
 from ..loading import resolve_sequence_identity, stacks_inputs
 from ..manifest import UnrunFeatureInput, build_manifest
+from ..parent_commits import after_batches_from_environment, await_parent_batches
 from ..params_facts import params_equal_defaults, params_identity_digest
 from ..resolve import resolve_references
 from .claims import FileFailureStore
@@ -200,6 +201,11 @@ def step_input_size(ds: Dataset, request: Request, step_id: str) -> StepInputSiz
     definition, so a ``def:`` step is sized by its parquets alone. A caller's
     disabled scope stays disabled.
 
+    Before it measures, the call waits for the commits of the batches that
+    ``MOSAIC_AFTER_BATCHES`` names and verifies the generations they reached, so a
+    recount after a round of attempts sees the rows they committed. The wait writes
+    nothing and takes no lock.
+
     Args:
         ds: The dataset, which may be opened read-only.
         request: The submission the step belongs to.
@@ -211,10 +217,13 @@ def step_input_size(ds: Dataset, request: Request, step_id: str) -> StepInputSiz
 
     Raises:
         KeyError: The recipe has no step *step_id*.
-        StepRefused: A parent step's run-log records no run.
+        StepRefused: A parent step's run-log records no run, or
+            ``parent_uncommitted`` for a commit that did not finish or a generation
+            that is not visible here.
         FeatureDefinitionsNotAllowed: The definition scope in force is disabled
             and the request names a feature definition.
     """
+    _ = await_parent_batches(ds, after_batches_from_environment(), step_id=step_id)
     with definition_scope(ds, load=False, pins=request.definitions):
         return _step_input_size(ds, request, step_id)
 
