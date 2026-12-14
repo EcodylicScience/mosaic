@@ -3,8 +3,9 @@
 The lock excludes the other machines, yet a client that caches attributes reads
 an index another machine replaced as the old version, and one that keeps closed
 handles open fails the open with EINVAL. A shared-mode index write on such a mount
-raises ``IndexLockUnsupported`` and names the remount. A process in attempt mode
-writes no index, so it is not refused.
+raises ``IndexLockUnsupported`` and names the remount, and so does every other write under
+the index lock (``test_caching_mount_writers.py``). A process in attempt mode writes no
+index, so it is not refused.
 """
 
 from __future__ import annotations
@@ -23,23 +24,25 @@ from mosaic.core.pipeline.index_commit import (
     write_index_file,
 )
 from mosaic.core.pipeline.index_lock import (
+    CachingMount,
     IndexLockUnsupported,
     cifs_caching_options,
     index_lock,
     lock_path_for,
 )
 from mosaic.core.pipeline.visibility import OS_VIEW
-from tests.helpers import INDEX_NAME, Appending, SteppedClock, commit_over, index_text
+from tests.helpers import (
+    INDEX_NAME,
+    LOCAL_ROOT_MOUNT_LINE,
+    Appending,
+    SteppedClock,
+    cifs_mountinfo_line,
+    commit_over,
+    index_text,
+)
 
-_ROOT = "22 1 259:2 / / rw,relatime shared:1 - ext4 /dev/nvme0n1p2 rw"
-_SHARE_OPTIONS = "rw,vers=3.0,cache=strict,soft,nounix,serverino"
-
-
-def _share(mount_point: str, options: str) -> str:
-    return (
-        f"512 22 0:61 / {mount_point} rw,relatime shared:300 - cifs "
-        f"//server/share {_SHARE_OPTIONS},{options}"
-    )
+_ROOT = LOCAL_ROOT_MOUNT_LINE
+_share = cifs_mountinfo_line
 
 
 def test_a_caching_cifs_mount_names_both_options() -> None:
@@ -47,7 +50,7 @@ def test_a_caching_cifs_mount_names_both_options() -> None:
 
     found = cifs_caching_options(Path("/mnt/share/data/features/x"), mountinfo)
 
-    assert found == ("/mnt/share", ["actimeo=1", "closetimeo=1"])
+    assert found == CachingMount("/mnt/share", ["actimeo=1", "closetimeo=1"], True)
 
 
 def test_a_cifs_mount_without_caching_is_not_named() -> None:
@@ -68,7 +71,7 @@ def test_a_kernel_without_closetimeo_is_judged_on_actimeo() -> None:
 
     found = cifs_caching_options(Path("/mnt/share"), mountinfo)
 
-    assert found == ("/mnt/share", ["actimeo=1"])
+    assert found == CachingMount("/mnt/share", ["actimeo=1"], False)
 
 
 def test_the_longest_mount_point_holds_the_directory() -> None:
@@ -90,7 +93,7 @@ def test_an_escaped_mount_point_is_matched() -> None:
 
     found = cifs_caching_options(Path("/mnt/my share/data"), mountinfo)
 
-    assert found == ("/mnt/my share", ["actimeo=1"])
+    assert found == CachingMount("/mnt/my share", ["actimeo=1"], True)
 
 
 def test_a_local_disk_is_not_named() -> None:
@@ -98,22 +101,24 @@ def test_a_local_disk_is_not_named() -> None:
 
 
 @pytest.mark.parametrize(
-    ("options", "named"),
+    ("options", "named", "shows_closetimeo"),
     [
-        ("actimeo=1,closetimeo=0", ["actimeo=1"]),
-        ("actimeo=0,closetimeo=1", ["closetimeo=1"]),
-        ("actimeo=60,closetimeo=30", ["actimeo=60", "closetimeo=30"]),
-        ("acdirmax=0,acregmax=5,closetimeo=0", ["acregmax=5"]),
-        ("closetimeo=0", ["actimeo=default"]),
-        ("rw", ["actimeo=default"]),
+        ("actimeo=1,closetimeo=0", ["actimeo=1"], True),
+        ("actimeo=0,closetimeo=1", ["closetimeo=1"], True),
+        ("actimeo=60,closetimeo=30", ["actimeo=60", "closetimeo=30"], True),
+        ("acdirmax=0,acregmax=5,closetimeo=0", ["acregmax=5"], True),
+        ("closetimeo=0", ["actimeo=default"], True),
+        ("rw", ["actimeo=default"], False),
     ],
 )
-def test_the_options_that_make_a_mount_cache(options: str, named: list[str]) -> None:
+def test_the_options_that_make_a_mount_cache(
+    options: str, named: list[str], shows_closetimeo: bool
+) -> None:
     mountinfo = _share("/mnt/share", options)
 
     found = cifs_caching_options(Path("/mnt/share/data"), mountinfo)
 
-    assert found == ("/mnt/share", named)
+    assert found == CachingMount("/mnt/share", named, shows_closetimeo)
 
 
 @pytest.fixture
@@ -255,10 +260,18 @@ def test_a_process_in_attempt_mode_is_not_refused_by_the_mount_check(
         _append(caching_share / "index.csv")
 
 
-def test_the_index_lock_alone_neither_refuses_nor_warns_on_a_caching_mount(
+def test_the_index_lock_alone_refuses_on_a_caching_mount(caching_share: Path) -> None:
+    with pytest.raises(IndexLockUnsupported, match="actimeo=0,closetimeo=0"):
+        with index_lock(caching_share / "a" / "index.csv"):
+            pass
+
+    assert not (caching_share / "a").exists()
+
+
+def test_the_lock_of_the_generation_fence_neither_refuses_nor_warns_on_a_caching_mount(
     caching_share: Path,
 ) -> None:
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        with index_lock(caching_share / "a" / "index.csv"):
+        with index_lock(caching_share / "a" / "index.csv", fenced=True):
             pass

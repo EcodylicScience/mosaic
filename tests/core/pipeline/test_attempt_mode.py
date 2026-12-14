@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import threading
 import warnings
 from pathlib import Path
 
@@ -550,6 +551,30 @@ def test_an_arena_layout_is_refused_and_writes_no_layout_file(
             _ = ds.set_arena_layout(layout, group="", sequence="solo")
 
     assert not list(ds.get_root("arenas").glob("*.json"))
+
+
+def test_a_write_outside_the_job_context_is_refused_and_says_who_writes(
+    tmp_path: Path, batch: str
+) -> None:
+    ds = make_dataset(tmp_path)
+    index = feature_index(_feature_index_path(ds))
+    refused: list[str] = []
+
+    def write() -> None:
+        try:
+            index.append([_row(tmp_path)])
+        except DirectIndexWriteRefused as error:
+            refused.append(str(error))
+
+    with job_context(ds, kind="feature", target="speed"):
+        worker = threading.Thread(target=write)
+        worker.start()
+        worker.join()
+
+    (message,) = refused
+    assert "the thread of the job writes index changes" in message
+    assert "its pool workers, threads or processes, return their rows to it" in message
+    assert "process that opened" not in message
 
 
 def test_a_media_index_write_is_refused(tmp_path: Path, batch: str) -> None:

@@ -99,7 +99,7 @@ What lives where:
 - ``gpu_cards`` stands in for ``nvidia-smi``, and keeps a test from leasing a
   real GPU card.
 - ``index_locks`` probes from a child process whether an index's lock is held and
-  writes the mountinfo line of an NFS mount.
+  writes the mountinfo line of an NFS mount or a CIFS share.
 - ``dataset_writers`` sets up a dataset for each of its index writers: the call that
   writes, the index files it changes and a check of what they hold.
 - ``index_rows`` replaces the rows of a raw-tracks index with a frame a test built.
@@ -1068,7 +1068,12 @@ from tests.helpers.tracks import (
     registered_world_points,
 )
 from tests.helpers.identity import run_id_digest
-from tests.helpers.index_locks import index_locked_out, nfs_mountinfo_line
+from tests.helpers.index_locks import (
+    LOCAL_ROOT_MOUNT_LINE,
+    cifs_mountinfo_line,
+    index_locked_out,
+    nfs_mountinfo_line,
+)
 from tests.helpers.dataset_writers import (
     CONCURRENT,
     TRACKED_WRITERS,
@@ -1631,6 +1636,8 @@ __all__ = [
     "finish_media_variant",
     "image_mark",
     "index_a_second_origin",
+    "LOCAL_ROOT_MOUNT_LINE",
+    "cifs_mountinfo_line",
     "index_locked_out",
     "nfs_mountinfo_line",
     "write_tracks_raw_rows",

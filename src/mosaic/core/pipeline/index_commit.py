@@ -32,10 +32,11 @@ In **attempt mode** (``MOSAIC_ROWS_BATCH`` names a batch) the function applies n
 The attempt's :class:`AttemptRecorder`, which the job registers in the context it runs
 in, writes the caller's mutations to the attempt's rows file, and a later commit applies
 them. The write takes no lock, because taking one creates an absent index. A write that
-names no mutation raises :class:`DirectIndexWriteRefused`, and so does a call from a
-context that has no recorder: a forked or started process, or a thread that the job
-starts. A caller that names a record before it opens its job collects it with
-:func:`records_before_job` and hands it to that job.
+changes the index without naming a change it can record raises
+:class:`DirectIndexWriteRefused`, and so does a call from a context that has no
+recorder: a forked or started process, or a thread that the job starts. A caller that
+names a record before it opens its job collects it with :func:`records_before_job` and
+hands it to that job.
 
 The indexes of an attempt-mode process do not change until a commit, so its own reads
 would miss what it wrote. The recorder therefore keeps each record it writes in
@@ -775,10 +776,10 @@ def _hold_for_job[V](
     block = _before_job.get()
     if block is None:
         msg = (
-            f"{path} is an index and this process does not record the rows of an "
+            f"{path} is an index and this context does not record the rows of an "
             f"attempt, though {ROWS_BATCH_VARIABLE} puts it in attempt mode. Only "
-            "the process that opened the attempt writes index changes, and its "
-            "pool workers return their rows to it"
+            "the thread of the job writes index changes, and its pool workers, "
+            "threads or processes, return their rows to it"
         )
         raise DirectIndexWriteRefused(msg)
     base_dir, held = block

@@ -1188,7 +1188,7 @@ class _Fence[V](_Observer):
     def look(self) -> Observation[_Look[V]]:
         """One pass of steps 1 to 5 under the lock, or the read of a pending link."""
         absent = not self.index.exists()
-        with index_lock(self.index):
+        with index_lock(self.index, fenced=True):
             try:
                 if self.linked is not None:
                     return self._read_winner(self.linked)

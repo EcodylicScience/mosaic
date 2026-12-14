@@ -47,6 +47,7 @@ from .visibility import OS_VIEW, Observation, SharedView, wait_until
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
+    from mosaic.core.scope import Scope
     from mosaic.core.json_value import JsonValue
     from mosaic.runlog import BatchCommitState
 
@@ -55,6 +56,7 @@ __all__ = [
     "AFTER_BATCHES_VARIABLE",
     "after_batches_from_environment",
     "await_parent_batches",
+    "dropped_in_scope",
 ]
 
 AFTER_BATCHES_VARIABLE: Final = "MOSAIC_AFTER_BATCHES"
@@ -80,6 +82,23 @@ def after_batches_from_environment() -> tuple[str, ...]:
             msg = f"{AFTER_BATCHES_VARIABLE}: {error}"
             raise ValueError(msg) from error
     return names
+
+
+def dropped_in_scope(
+    dropped: Iterable[DroppedEntry], scope: Scope
+) -> tuple[DroppedEntry, ...]:
+    """The entries of *dropped* that *scope* selects, in the order given.
+
+    A plain run does not know which of the parents' indexes and runs it reads, so
+    an entry counts by its group and sequence alone, whatever index and run it
+    names. An entry with no index is kept like any other.
+
+    Args:
+        dropped: The entries that the commits of the parents' batches report.
+        scope: What the run covers. An unset one selects every entry.
+    """
+    selected = scope.selecting()
+    return tuple(item for item in dropped if selected((item.entry[0], item.entry[1])))
 
 
 def await_parent_batches(

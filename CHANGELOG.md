@@ -65,11 +65,14 @@ records, the staged tables and the caching CIFS mount below.
   collision between new entries, a row a killed attempt never recorded, and an entry of
   an attempt whose records name no index (an empty `index`). It ends `finished` with
   failed entries and reads `partial`. A pipeline step after it reads them as its
-  parents' failed entries and refuses the shortfall unless it allows partial input, and
-  a `mosaic run` after `--after-batch` does not, so read `entries_dropped`
-  (`mosaic runs commit --json`) before the next job. `files_left_out` lists the rows
-  files a commit does not apply. A new entry whose key a committed row of the same run
-  already holds removes that row and drops both entries, and a row of another run stays.
+  parents' failed entries and refuses the shortfall unless it allows partial input. A
+  `mosaic run --feature` or `--kind` after `--after-batch` does not refuse: it prints
+  the dropped entries in its scope on standard error, one line each, records them in a
+  `parents_dropped` event of its run-log, and goes on with its outcome unchanged. Read
+  `entries_dropped` (`mosaic runs commit --json`) for all of them. `files_left_out`
+  lists the rows files a commit does not apply. A new entry whose key a committed row of
+  the same run already holds removes that row and drops both entries, and a row of
+  another run stays.
 - Added: `mosaic reconcile --apply` and `Dataset.reconcile(apply=True)` raise
   `UncommittedRows` while a rows file of a batch is not committed. It lists the batches
   with their `mosaic runs commit` commands, and the batches whose finished commit left a
@@ -84,11 +87,12 @@ records, the staged tables and the caching CIFS mount below.
   event of the gate, the fields `rows_batch` and `rows_file` on `started`, `rows_final`
   and `commit` on an attempt's own terminal event, `rowed` on `entry_end`, and
   `entries_dropped` on a commit's terminal event and `files_left_out` on a `committed`
-  event. Each commit has its own run-log,
-  `mosaic.runlog.derived_execution_id(batch, "commit", 1)`. `RunLogSnapshot` folds none of
-  them, a reader that predates them skips them, and `runlog.TERMINAL_STATUSES` is
-  unchanged. `batch_commit_state`, `attempt_commit_state`, `commit_execution_id` and
-  `record_commit_given_up` read and write them, for the queue and the API.
+  event. A plain run after a batch writes a `parents_dropped` event. Each commit has its
+  own run-log, `mosaic.runlog.derived_execution_id(batch, "commit", 1)`.
+  `RunLogSnapshot` folds none of them, a reader that predates them skips them, and
+  `runlog.TERMINAL_STATUSES` is unchanged. `batch_commit_state`, `attempt_commit_state`,
+  `commit_execution_id` and `record_commit_given_up` read and write them, for the queue
+  and the API.
 - Added: every producer that writes a row for each entry marks the entry as `rowed`
   once it owes the row, `convert-tracks`, `resample-tracks`, `assign-arenas`,
   `assign-identities` and `convert-labels` included, so a commit reports the entries
@@ -117,12 +121,24 @@ records, the staged tables and the caching CIFS mount below.
   included. An attempt that started again is judged by its last start. A conversion
   outside an attempt names its staged tables `.stage-<uuid>.staged`, and the sweep
   removes the files under that name as before.
-- Breaking: a shared-mode index write on a Linux CIFS mount whose `actimeo` or
+- Breaking: every write under the index lock on a Linux CIFS mount whose `actimeo` or
   `closetimeo` is above 0, or whose `actimeo` is not set, raises `IndexLockUnsupported`
-  naming the remount with `actimeo=0,closetimeo=0`, where `index_lock` warned. The
-  warning class `CachingMountWarning` is removed. A process in attempt mode writes no
-  index and is not refused. The fence and the verified readers retry an open that fails
-  with `EINVAL` within the visibility limit, as they retry an absent file.
+  naming the remount with `actimeo=0,closetimeo=0` (`actimeo=0` where the mount shows no
+  `closetimeo`), where `index_lock` warned. That is an index write and the writes of the
+  manifest, of saved selections and of definitions, a pipeline submission, a driver
+  takeover, the params of `select-frames` and an arena layout file. A refusal creates
+  nothing, and reads and dry runs are not refused. A process in attempt mode, the commit
+  and `--accept-current` are not refused, since the fence checks what it reads by
+  digest, except an attempt-mode job that updates the manifest (`convert-labels` or a
+  write that divides a recording), which refuses before it converts a file or records
+  a row. The fence and the verified readers retry an open that fails with `EINVAL`
+  within the visibility limit, as they retry an absent file.
+- Added: `MOSAIC_ALLOW_CACHING_MOUNT=1` in the environment of a process lets those
+  writes go ahead on a caching CIFS mount. Each mount then warns once per process with
+  `CachingMountWarning`, which names the mount, its options and the risk. Set it only
+  where one machine alone writes the dataset, never for jobs on several machines. Any
+  other value refuses, the variable is read per process, and a dataset stores nothing
+  about it.
 - Breaking: an index with a generation record stops every commit when a writer outside
   the scheme replaces it, such as an earlier release or an edit by hand, until
   `mosaic runs commit -m dataset.yaml --accept-current INDEX`. Do not mix releases among

@@ -1812,9 +1812,16 @@ project directory, or `mosaic agent install --desktop` for Claude Desktop
 ## Pitfalls
 
 - **`IndexLockUnsupported`**: the filesystem refuses file locks, or a lock keeps failing
-  with an unexpected errno such as `EIO`, or a write is on a CIFS mount whose client
-  caches. Keep the dataset on a disk that locks and declare the share as a source, or
-  remount the CIFS share with `actimeo=0,closetimeo=0` on every machine that writes it.
+  with an unexpected errno such as `EIO`, or a write that takes an index lock (an index,
+  the manifest, a selection and the like) is on a CIFS mount whose client caches. Keep
+  the dataset on a disk that locks and declare the share as a source, or remount the
+  CIFS share with `actimeo=0,closetimeo=0` on every machine that writes it. Where one
+  machine alone writes the dataset and the mount cannot change,
+  `MOSAIC_ALLOW_CACHING_MOUNT=1` in that machine's environment lets the write go ahead
+  with a `CachingMountWarning`. Never set it for jobs on several machines. A job in
+  attempt mode and a commit run on such a mount, except a job that updates the manifest
+  (`convert-labels` or a write that divides a recording), which refuses before it does
+  any work.
 - **Several machines on one dataset**: a lock excludes other machines only when the
   filesystem enforces it across them, as GPFS does. A synced folder or an NFS volume
   mounted with `nolock` does not. On NFS with locking a machine can still read an older
@@ -1828,7 +1835,8 @@ project directory, or `mosaic agent install --desktop` for Claude Desktop
   `--after-batch NAME`. The rows wait in `.mosaic/rows/` until the commit, so an index
   appears with its first committed rows. Read the commit's refusals (`tasks_missing`,
   `rows_not_visible`), the following job's `parent_uncommitted`, and the commit's
-  dropped entries before the next step
+  dropped entries before the next step (a plain `mosaic run` after `--after-batch`
+  prints those in its scope on standard error and goes on)
   (https://ecodylicscience.github.io/mosaic/dataset/#writers-on-several-machines).
 - **Mosaic is 0.x.** Interfaces, feature names and on-disk layouts may change. Record
   the `mosaic-behavior` version with every result, read the changelog

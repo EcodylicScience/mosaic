@@ -10,10 +10,23 @@ from __future__ import annotations
 import subprocess
 import sys
 from pathlib import Path
+from typing import Final
 
 from tests.helpers.processes import CHILD_TIMEOUT_SECONDS
 
-__all__ = ["index_locked_out", "nfs_mountinfo_line"]
+__all__ = [
+    "LOCAL_ROOT_MOUNT_LINE",
+    "cifs_mountinfo_line",
+    "index_locked_out",
+    "nfs_mountinfo_line",
+]
+
+LOCAL_ROOT_MOUNT_LINE: Final = (
+    "22 1 259:2 / / rw,relatime shared:1 - ext4 /dev/nvme0n1p2 rw"
+)
+"""The ``/proc/self/mountinfo`` line of a local root disk."""
+
+_CIFS_OPTIONS: Final = "rw,vers=3.0,cache=strict,soft,nounix,serverino"
 
 
 def nfs_mountinfo_line(mount_point: Path | str) -> str:
@@ -21,6 +34,20 @@ def nfs_mountinfo_line(mount_point: Path | str) -> str:
     return (
         f"700 22 0:70 / {mount_point} rw,relatime shared:400 - nfs4 "
         f"server:/export rw,vers=4.2,hard"
+    )
+
+
+def cifs_mountinfo_line(
+    mount_point: Path | str, options: str, number: int = 512
+) -> str:
+    """One mountinfo line for a CIFS share at *mount_point* whose options end in *options*.
+
+    *mount_point* is written as given, so a caller names the resolved path of a
+    directory it wants the share to hold.
+    """
+    return (
+        f"{number} 22 0:61 / {mount_point} rw,relatime shared:300 - cifs "
+        f"//server/share {_CIFS_OPTIONS},{options}"
     )
 
 

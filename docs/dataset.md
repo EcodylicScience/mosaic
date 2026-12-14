@@ -238,14 +238,29 @@ and on GPFS, the `flock` of an earlier release and the record lock do not exclud
 other, so a writer of each can lose the other's rows. On NFS they do.
 
 A CIFS (SMB) share sends locks to its server, but its client caches by default. A
-machine then reads an index another machine replaced as the old version, and writes it
-back without that machine's rows, or fails to open it with `Invalid argument`. On Linux,
-mosaic therefore refuses to write an index on a CIFS mount whose `actimeo` or
-`closetimeo` is above 0, or whose `actimeo` is not set, and raises
-`IndexLockUnsupported` naming the mount. Remount the share with `actimeo=0,closetimeo=0`
-on every machine that writes the dataset. A job in attempt mode writes no index and is
-not refused. A reader of a committed index retries an open that fails with `Invalid
-argument` for up to the visibility limit.
+machine then reads a file another machine replaced as the old version, and writes it
+back without that machine's change, or fails to open it with `Invalid argument`. On
+Linux, mosaic therefore refuses every write that takes an index lock on a CIFS mount
+whose `actimeo` or `closetimeo` is above 0, or whose `actimeo` is not set, and raises
+`IndexLockUnsupported` naming the mount. That covers an index write and the writes of
+the manifest, of saved selections and of definitions, a pipeline submission, a driver
+takeover, the params of `select-frames` and an arena layout file. Reads and dry runs
+are not refused. Remount the share with `actimeo=0,closetimeo=0` on every machine that
+writes the dataset (`actimeo=0` alone where the mount shows no `closetimeo`, as on
+kernels before 6.0). A job in attempt mode, the commit and `--accept-current` run on a
+mount that caches, because every read they make is checked against a generation
+record. An attempt-mode job that updates the manifest, `convert-labels` or a write that
+divides a recording, refuses there too, before it converts a file or records a row. A
+reader of a committed index retries an open that fails with `Invalid argument` for up
+to the visibility limit.
+
+Where one machine alone writes the dataset and you cannot remount, set
+`MOSAIC_ALLOW_CACHING_MOUNT=1` in the environment of its processes. A write then goes
+ahead and warns with `CachingMountWarning`, once for each mount in a process, naming the
+mount, its options and the risk. Any other value of the variable refuses. Set it only
+where one machine alone writes the dataset, and never for jobs on several machines: a
+caching client there loses rows without an error. The variable is read per process and
+is stored nowhere in the dataset.
 
 ### Writers on several machines
 
@@ -303,10 +318,12 @@ What a commit reports:
   removes the held row too. An entry with an empty `index` was rowed by an attempt whose
   records name no index. The commit finishes, reads `partial`, and lists them as failed
   entries. A pipeline step that follows reads them as its parent's failed entries and
-  refuses the shortfall unless it allows partial input. A `mosaic run` after
-  `--after-batch` does not, so read the commit's `entries_dropped`
-  (`mosaic runs commit --json`) before the next job. Run the work of those entries
-  again.
+  refuses the shortfall unless it allows partial input. A `mosaic run --feature` or
+  `--kind` after `--after-batch` does not refuse. It prints the entries in its scope on
+  standard error, one line each, records them in a `parents_dropped` event of its
+  run-log, and goes on over what the commit applied, with its outcome unchanged. Read
+  the commit's `entries_dropped` (`mosaic runs commit --json`) for all of them, and run
+  the work of those entries again.
 - `files_left_out` lists a rows file that a commit does not apply: one whose attempt
   never showed a `started` record within the visibility limit, in a task that another
   attempt ended, and one that `--leave-out` recorded. The file stays on disk.

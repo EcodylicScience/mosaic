@@ -72,15 +72,34 @@ are in `graph/AGENTS.md`.
   does not make an NFS client read the latest index: a client can read an index another
   host replaced as its older version and drop that host's rows without an error, so
   concurrent shared-mode writers on several NFS clients are not safe (attempt mode,
-  below, is the path for several hosts). A CIFS client that caches loses rows written by
-  other machines in the same way, so a shared-mode `write_index_file` on a Linux CIFS
-  mount without `actimeo=0,closetimeo=0` raises `IndexLockUnsupported`
-  (`refuse_caching_mount`, `tests/core/pipeline/test_index_lock_caching_mount.py`). A
-  CIFS client that caches also fails the open of a replaced file with `EINVAL`, which
-  the fence and the verified readers read as an absent file (`read_visible` and
-  `stat_visible` in `visibility.py`) and retry within the visibility limit. A
-  shared-mode writer of an untracked index reads it without a digest to check against
-  and does not retry it (`tests/core/pipeline/test_refused_open_retry.py`).
+  below, is the path for several hosts). A CIFS client that caches loses what other
+  machines wrote in the same way, so every write under `index_lock` on a Linux CIFS
+  mount without `actimeo=0,closetimeo=0` raises `IndexLockUnsupported`. The check is
+  `refuse_caching_mount`, called at the top of `index_lock`, so the manifest, the
+  selections, the definitions store, graph submit, the driver-lease takeover, the
+  select-frames params and the arena layout files refuse as an index write does, and a
+  refusal creates no lock file and no directory (a writer that makes a directory or
+  takes another lock first leaves that to `index_lock` or calls the check before, as
+  `Dataset.mutate_manifest` does before the dataset lock). The one exemption is
+  `index_lock(..., fenced=True)`, which the generation fence and the select-frames
+  params rebuild of a commit pass, because every read under those is checked by a
+  generation digest: attempt mode, the commit and `--accept-current` run on such a
+  mount, except a producer that updates the manifest after its work, which calls
+  `refuse_caching_mount` before the work (`convert_all_labels` does, and a division
+  write refuses at its first manifest update, which precedes its rows;
+  `test_caching_mount_producers.py`). A new writer that takes `index_lock` and reads
+  without a digest passes no exemption. `MOSAIC_ALLOW_CACHING_MOUNT=1`
+  (`ALLOW_CACHING_MOUNT_VARIABLE`), read at each write and stored nowhere, turns the
+  refusal into a `CachingMountWarning` once for each mount in a process, for a dataset
+  that one machine alone writes; any other value refuses. The message
+  names `closetimeo` in the remount only when the mount shows that option
+  (`tests/core/pipeline/test_index_lock_caching_mount.py`,
+  `test_caching_mount_writers.py`). A CIFS client that caches also fails the open of a
+  replaced file with `EINVAL`, which the fence and the verified readers read as an
+  absent file (`read_visible` and `stat_visible` in `visibility.py`) and retry within
+  the visibility limit. A shared-mode writer of an untracked index reads it without a
+  digest to check against and does not retry it
+  (`tests/core/pipeline/test_refused_open_retry.py`).
 - **A record lock belongs to the process.** Closing any descriptor of a lock file drops
   the process's lock, so code never opens a `*.lock` file of an index or of the dataset
   lock, and `sidecar_inode_key` reads a sidecar's `(st_dev, st_ino)` by `os.stat`. The
@@ -198,11 +217,12 @@ are in `graph/AGENTS.md`.
   `started` event, which names the batch and the rows file (`rows_batch`, `rows_file`);
   the recorder writes each mutation that `write_index_file` is given to the rows file,
   `fsync`s it, and then logs a `rows` event, and the attempt's terminal event carries
-  `rows_final` after the trailer. A write that names no mutation, or that a context
-  other than the recorder's makes, raises `DirectIndexWriteRefused`, and `ensure` and an
-  attempt-mode write take no `index_lock`, which would create an absent index. A
-  dataset on a mount outside NFS, GPFS and a local disk warns `UnprobedMountWarning`
-  at the start (`tests/core/pipeline/test_attempt_mode.py`). The recorder is registered
+  `rows_final` after the trailer. A write that changes the index without naming a
+  change it can record, or that a context other than the recorder's makes, raises
+  `DirectIndexWriteRefused`, and `ensure` and an attempt-mode write take no
+  `index_lock`, which would create an absent index. A dataset on a mount outside NFS,
+  GPFS and a local disk warns `UnprobedMountWarning` at the start
+  (`tests/core/pipeline/test_attempt_mode.py`). The recorder is registered
   in the context of the thread that opened the attempt (a `ContextVar`), so two jobs in
   two threads of one process record into their own files, and an index write from a
   thread a job starts is refused as one from a process with no recorder is. A producer

@@ -62,10 +62,14 @@ server grants later would leave a lock no one releases until the process exits.
 on CIFS. A client that caches attributes (``actimeo``) reads the index another
 machine replaced as the old version and writes back without that machine's
 rows. A client that keeps closed handles open (``closetimeo``) fails the open
-with ``EINVAL``. Both happen under a lock that is held correctly. A shared-mode
-index write on a Linux CIFS mount without ``actimeo=0,closetimeo=0`` therefore
-raises :class:`IndexLockUnsupported` (:func:`refuse_caching_mount`), and the
-mount needs those options on every client that writes the dataset.
+with ``EINVAL``. Both happen under a lock that is held correctly. Every write
+under this lock on a Linux CIFS mount without ``actimeo=0,closetimeo=0`` therefore
+raises :class:`IndexLockUnsupported` (:func:`refuse_caching_mount`), an index write,
+the manifest and a selection among them, and the mount needs those options on every
+client that writes the dataset. The lock of the generation fence is exempt, since
+every read it makes is checked by a digest. A dataset that one machine alone writes
+may set ``MOSAIC_ALLOW_CACHING_MOUNT=1`` in the environment of its processes, which
+turns the refusal into a :class:`CachingMountWarning`, once for each mount.
 
 **Why a sidecar and not the index file itself.** The lock is held on an inode,
 and ``atomic_write`` renames a **new** inode over the index path on every write.
@@ -126,6 +130,7 @@ import re
 import sys
 import threading
 import time
+import warnings
 from collections.abc import Callable, Generator
 from contextlib import contextmanager, suppress
 from pathlib import Path
@@ -399,6 +404,7 @@ def _forget_after_fork() -> None:
     _registry_guard = threading.Lock()
     _thread_locks.clear()
     _depth.clear()
+    _warned_mounts.clear()
 
 
 if hasattr(os, "register_at_fork"):
@@ -435,8 +441,13 @@ def _thread_lock_for(resolved: Path) -> tuple[InodeKey, threading.RLock]:
 
 
 @contextmanager
-def index_lock(path: Path, timeout: float = DEFAULT_TIMEOUT_S) -> Generator[None]:
+def index_lock(
+    path: Path, timeout: float = DEFAULT_TIMEOUT_S, *, fenced: bool = False
+) -> Generator[None]:
     """Serialize a read-modify-write of the index at *path*.
+
+    A write under the lock on a CIFS mount whose client caches is refused before the
+    lock, its sidecar or a directory is created (:func:`refuse_caching_mount`).
 
     Re-entrant within a thread, so a locked method may call another. The lock is
     released on the way out even if the body raises, and by the OS if the
@@ -460,10 +471,17 @@ def index_lock(path: Path, timeout: float = DEFAULT_TIMEOUT_S) -> Generator[None
             ``IndexCSV.ensure`` writes its header under the lock. A plain
             ``pd.read_csv`` of the zero-byte file raises ``EmptyDataError``.
         timeout: Seconds to wait before giving up.
+        fenced: Whether every read the holder makes under the lock is checked
+            against a generation record's digest, as the generation fence's are. A
+            fenced lock is not refused on a caching mount.
 
     Raises:
         IndexLockTimeout: if the lock is not acquired within *timeout*.
+        IndexLockUnsupported: *path* is on a CIFS mount whose client caches, and
+            *fenced* is ``False``, and ``MOSAIC_ALLOW_CACHING_MOUNT`` is not ``1``.
     """
+    if not fenced:
+        refuse_caching_mount(path.parent)
     resolved = path.resolve() if path.exists() else _resolved_parent(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     inode, thread_lock = _thread_lock_for(resolved)
@@ -514,9 +532,30 @@ def index_lock_held_by_this_thread(path: Path) -> bool:
 _MOUNTINFO: Final = Path("/proc/self/mountinfo")
 _CIFS_TYPES: Final = frozenset({"cifs", "smb3"})
 
+ALLOW_CACHING_MOUNT_VARIABLE: Final = "MOSAIC_ALLOW_CACHING_MOUNT"
+"""The environment variable that lets a write go ahead on a caching CIFS mount.
+
+Only the value ``1`` does. The process reads it at each write, and nothing about it
+is stored in a dataset.
+"""
+
 # The directories found on no caching mount, in this process. A refused directory is
 # read again at the next write, so a remount takes effect without a restart.
 _cleared_directories: set[Path] = set()
+
+# The mount points this process has warned about under the variable.
+_warned_mounts: set[str] = set()
+
+
+class CachingMountWarning(UserWarning):
+    """A write under the index lock goes ahead on a CIFS mount whose client caches.
+
+    ``MOSAIC_ALLOW_CACHING_MOUNT=1`` allowed it. The lock still excludes the other
+    machines, but a caching client reads a file another machine replaced as the old
+    version and writes back without that machine's change, or fails the open with
+    ``EINVAL``. Writing on such a mount is safe where one machine alone writes the
+    dataset. The warning comes once for each mount in a process.
+    """
 
 
 def _unescape_mount_field(field: str) -> str:
@@ -560,9 +599,22 @@ def _mount_holding(directory: Path, mountinfo: str) -> _Mount | None:
     return best
 
 
-def cifs_caching_options(
-    directory: Path, mountinfo: str
-) -> tuple[str, list[str]] | None:
+class CachingMount(NamedTuple):
+    """A CIFS mount whose client caches, and the options that make it cache.
+
+    Attributes:
+        mount_point: The mount point.
+        caching: Each caching option as ``name=value``.
+        shows_closetimeo: Whether the mount's options list ``closetimeo``. Kernels
+            before Linux 6.0 lack the option.
+    """
+
+    mount_point: str
+    caching: list[str]
+    shows_closetimeo: bool
+
+
+def cifs_caching_options(directory: Path, mountinfo: str) -> CachingMount | None:
     """The CIFS mount holding *directory* and the options that make it cache.
 
     Reads the format of ``/proc/self/mountinfo``. The mount is the one whose
@@ -574,9 +626,6 @@ def cifs_caching_options(
     Args:
         directory: A resolved directory.
         mountinfo: The text of ``/proc/self/mountinfo``.
-
-    Returns:
-        The mount point and each caching option as ``name=value``, or ``None``.
     """
     mount = _mount_holding(directory, mountinfo)
     if mount is None or mount.fs_type not in _CIFS_TYPES:
@@ -593,7 +642,9 @@ def cifs_caching_options(
     close_timeout = options.get("closetimeo")
     if close_timeout is not None and close_timeout != "0":
         caching.append(f"closetimeo={close_timeout}")
-    return (mount.mount_point, caching) if caching else None
+    if not caching:
+        return None
+    return CachingMount(mount.mount_point, caching, "closetimeo" in options)
 
 
 def _read_mountinfo() -> str | None:
@@ -610,19 +661,24 @@ def refuse_caching_mount(directory: Path) -> None:
     """Raise when *directory* is on a CIFS mount whose client caches.
 
     The lock excludes the other machines, but a client that caches attributes
-    reads an index another machine replaced as the old version and writes it back
-    without that machine's rows, and one that keeps closed handles open fails the
+    reads a file another machine replaced as the old version and writes it back
+    without that machine's change, and one that keeps closed handles open fails the
     open with ``EINVAL``. A write on such a mount is refused every time, and the
     mount table is read again after a refusal. Off Linux, where the mount table is
     unreadable, nothing is refused.
 
+    ``MOSAIC_ALLOW_CACHING_MOUNT=1`` in the environment turns the refusal into a
+    :class:`CachingMountWarning`, once for each mount in this process. Any other
+    value refuses.
+
     Args:
-        directory: The directory of the index a shared-mode write is about to
-            replace.
+        directory: The directory of the file a write under the index lock is about
+            to replace.
 
     Raises:
         IndexLockUnsupported: The mount holding *directory* is CIFS and its
-            ``actimeo`` or ``closetimeo`` is above 0, or ``actimeo`` is not set.
+            ``actimeo`` or ``closetimeo`` is above 0, or ``actimeo`` is not set,
+            and the variable is not ``1``.
     """
     with _registry_guard:
         if directory in _cleared_directories:
@@ -637,13 +693,30 @@ def refuse_caching_mount(directory: Path) -> None:
         with _registry_guard:
             _cleared_directories.add(directory)
         return
-    mount_point, caching = found
+    options = ", ".join(found.caching)
+    if os.environ.get(ALLOW_CACHING_MOUNT_VARIABLE) == "1":
+        with _registry_guard:
+            first = found.mount_point not in _warned_mounts
+            _warned_mounts.add(found.mount_point)
+        if first:
+            warnings.warn(
+                f"{directory} is on the CIFS mount {found.mount_point}, whose "
+                f"client caches ({options}), and {ALLOW_CACHING_MOUNT_VARIABLE}=1 "
+                f"lets writes go ahead there. A write can lose what another "
+                f"machine wrote, or fail with EINVAL, unless this machine alone "
+                f"writes the dataset.",
+                CachingMountWarning,
+                stacklevel=3,
+            )
+        return
+    remount = "actimeo=0,closetimeo=0" if found.shows_closetimeo else "actimeo=0"
     raise IndexLockUnsupported(
-        f"{directory} is on the CIFS mount {mount_point}, whose client caches "
-        f"({', '.join(caching)}). An index write there can lose rows that another "
-        f"machine wrote, or fail with EINVAL, and mosaic refuses it. Remount the "
-        f"share with actimeo=0,closetimeo=0 on every machine that writes the "
-        f"dataset."
+        f"{directory} is on the CIFS mount {found.mount_point}, whose client "
+        f"caches ({options}). A write there can lose what another machine wrote, "
+        f"or fail with EINVAL, and mosaic refuses it. Remount the share with "
+        f"{remount} on every machine that writes the dataset. For a dataset that "
+        f"one machine alone writes, set {ALLOW_CACHING_MOUNT_VARIABLE}=1 in the "
+        f"environment of its processes to write anyway."
     )
 
 

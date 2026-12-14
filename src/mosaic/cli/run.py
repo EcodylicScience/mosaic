@@ -23,7 +23,8 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, cast
+from collections.abc import Sequence
+from typing import TYPE_CHECKING, Annotated, Final, cast
 
 import typer
 from pydantic import ValidationError
@@ -72,6 +73,7 @@ from mosaic.runlog import attempt_outcome, read_run
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
     from mosaic.core.pipeline.graph.subset import StepSubset
+    from mosaic.runlog import DroppedEntry
 
 
 def run_command(
@@ -318,10 +320,16 @@ def run_command(
     from mosaic.core.pipeline._utils import new_execution_id
     from mosaic.core.pipeline.error_kind import ClassifiedError
     from mosaic.core.pipeline.ops import ScopeRefused
-    from mosaic.core.pipeline.job import CancelToken, Cancelled, install_signal_handler
+    from mosaic.core.pipeline.job import (
+        CancelToken,
+        Cancelled,
+        install_signal_handler,
+        parents_dropped_for_job,
+    )
     from mosaic.core.pipeline.parent_commits import (
         after_batches_from_environment,
         await_parent_batches,
+        dropped_in_scope,
     )
     from mosaic.core.pipeline.refusal import Refusal
 
@@ -340,11 +348,17 @@ def run_command(
     install_signal_handler(token)
 
     payload: dict[str, object]
+    parents_dropped: tuple[DroppedEntry, ...] = ()
     try:
         if graph_request is None:
-            # A step waits for its parents' commits where it plans. A feature or
-            # an op run reads the indexes the batches wrote, so it waits first.
-            _ = await_parent_batches(ds, after_batches_from_environment())
+            # A step waits for its parents' commits where it plans, and refuses
+            # their dropped entries unless its request allows partial input. A
+            # feature or an op run reads the indexes the batches wrote, so it
+            # waits first, reports the dropped entries of its scope and goes on.
+            parents_dropped = dropped_in_scope(
+                await_parent_batches(ds, after_batches_from_environment()), scope
+            )
+            _report_parents_dropped(parents_dropped)
         if graph_request is not None:
             from mosaic.core.entry import entry_token
             from mosaic.core.pipeline.graph import (
@@ -406,7 +420,7 @@ def run_command(
             from mosaic.core.pipeline.run import run_feature
 
             log(f"[mosaic] execution_id={exec_id} running {feature}")
-            with stdout_to_stderr():
+            with stdout_to_stderr(), parents_dropped_for_job(parents_dropped):
                 result = run_feature(
                     ds,
                     feat,
@@ -462,7 +476,7 @@ def run_command(
 
             register_ops()
             log(f"[mosaic] execution_id={exec_id} running {op_kind}")
-            with stdout_to_stderr():
+            with stdout_to_stderr(), parents_dropped_for_job(parents_dropped):
                 run_id = run_op(
                     ds,
                     op_kind,
@@ -574,6 +588,34 @@ def _name_after_batches(after_batch: list[str] | None) -> None:
     except ValueError as exc:
         fail(f"--after-batch: {exc}", code=2)
     os.environ[AFTER_BATCHES_VARIABLE] = ",".join(dict.fromkeys([*held, *after_batch]))
+
+
+_DROPPED_LISTED: Final = 20
+"""How many dropped entries the report names. The run-log of the run lists them all."""
+
+
+def _report_parents_dropped(dropped: Sequence[DroppedEntry]) -> None:
+    """Print the entries that the parents' commits dropped from the run's scope.
+
+    A count and one line per entry, naming its run and, when it has one, its index.
+    Nothing prints for none. The run goes on whatever is reported: a plain run does
+    not refuse a shortfall, as a pipeline step does.
+    """
+    if not dropped:
+        return
+    from mosaic.core.pipeline.commit import entry_label
+
+    count = len(dropped)
+    noun = "entry" if count == 1 else "entries"
+    log(
+        f"[mosaic] parent commits dropped {count} {noun} in this run's scope. "
+        f"The commit's entries_dropped lists them:"
+    )
+    for item in dropped[:_DROPPED_LISTED]:
+        where = f" in {item.index}" if item.index else ""
+        log(f"[mosaic]   {entry_label(item.entry)}: run {item.run_id}{where}")
+    if count > _DROPPED_LISTED:
+        log(f"[mosaic]   and {count - _DROPPED_LISTED} more, listed in the run-log")
 
 
 def _unmatched_counts(ds: Dataset, execution_id: str) -> dict[str, int]:

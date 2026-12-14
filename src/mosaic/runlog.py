@@ -1532,6 +1532,21 @@ class JsonlRunLog:
             ],
         )
 
+    def parents_dropped(self, entries_dropped: Sequence[DroppedEntry]) -> None:
+        """Record the entries of this run's scope that its parents' commits dropped.
+
+        A plain run after a batch names the batch with ``--after-batch`` and goes on
+        over what the commit rowed. The entries that the commit owed a row for and
+        no committed record rows are the loss the run reports here, as
+        :meth:`committed` reports them for a commit. The run neither refuses nor
+        counts them as its own failed entries. An ordinary event kind, for the
+        reason :meth:`entry_failed` gives, and never a status.
+
+        Args:
+            entries_dropped: The entries, each as :meth:`committed` reports it.
+        """
+        self._emit("parents_dropped", entries_dropped=_dropped_fields(entries_dropped))
+
     def entries_written(self, count: int) -> None:
         """How many entries this attempt leaves holding a valid output row.
 

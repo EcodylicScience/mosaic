@@ -279,7 +279,7 @@ from .pipeline.index_commit import (
 )
 from .pipeline.index_csv import index_records
 from .pipeline.dataset_lock import shared_dataset_lock
-from .pipeline.index_lock import index_lock
+from .pipeline.index_lock import index_lock, refuse_caching_mount
 from .pipeline.label_series import revision_of, series_spec
 from .pipeline.label_series_index import (
     carried_series_digests,
@@ -3673,7 +3673,13 @@ class Dataset:
         *change* is handed the freshly read manifest and mutates it in place.
         Whatever this dataset held is replaced by the result, so the in-memory
         copy and the file agree afterwards.
+
+        Raises:
+            IndexLockUnsupported: The manifest is on a CIFS mount whose client
+                caches. The refusal comes before the dataset lock, so nothing is
+                created.
         """
+        refuse_caching_mount(self.manifest_path.parent)
         with shared_dataset_lock(
             self.base_dir, purpose=f"write of {self.manifest_path.name}"
         ):
@@ -7431,6 +7437,10 @@ class Dataset:
         Raises:
             ValueError: If the manifest refuses the recordings as continuous
                 groups. Nothing is written.
+            IndexLockUnsupported: If the write touches a recording's groups and
+                the dataset is on a mount whose client caches. The first manifest
+                update refuses, before any row or file is written, in attempt
+                mode as in shared mode.
         """
         planned = write_index_file(index_path, merge, dry_run=True)
         if divided is not None:
@@ -12926,6 +12936,9 @@ class Dataset:
             TracksPlacementRefused: If a converter of second-based events has no one
                 tracks variant to place its labels on.
             FileNotFoundError: If labels_raw/index.csv is missing
+            IndexLockUnsupported: If the dataset is on a mount whose client
+                caches, before any file is converted. The conversion ends by
+                writing the manifest, which that mount refuses.
 
         Examples:
             Convert CalMS21 labels:
@@ -12942,6 +12955,7 @@ class Dataset:
             ...     fps=30.0
             ... )
         """
+        refuse_caching_mount(self.manifest_path.parent)
         params = params or {}
         kind = str(kind or "").lower()
         src_format = str(source_format or params.get("source_format", "calms21_npy"))

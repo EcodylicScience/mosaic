@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from collections.abc import Generator
 from pathlib import Path
-from typing import Final
+from typing import Final, TypedDict
 
 import pandas as pd
 import pytest
@@ -28,7 +28,7 @@ from mosaic.core.pipeline.index_commit import (
 from mosaic.core.pipeline.parent_commits import AFTER_BATCHES_VARIABLE
 from mosaic.core.pipeline.refusal import REFUSED_EXIT_CODE
 from mosaic.core.pipeline.visibility import VISIBILITY_LIMIT_VARIABLE
-from mosaic.runlog import batch_commit_state
+from mosaic.runlog import DroppedEntry, batch_commit_state
 from tests.helpers import (
     add_track_sequences,
     all_logged_events,
@@ -324,3 +324,192 @@ def test_the_help_of_the_flag_names_the_variable() -> None:
     assert result.exit_code == 0
     assert "--after-batch" in result.output
     assert "MOSAIC_AFTER_BATCHES" in result.output
+
+
+# --- The entries that the parents' commits dropped ---------------------------------------
+
+
+class DroppedRecord(TypedDict):
+    """One element of the ``entries_dropped`` field of an event."""
+
+    index: str
+    run_id: str
+    entry: list[str]
+
+
+DROPPED_RECORDS: Final = TypeAdapter(list[DroppedRecord])
+RUN: Final = "0.1-1111111111"
+FIRST: Final = DroppedEntry(FEATURE_INDEX, RUN, ("g", "s1"))
+SECOND: Final = DroppedEntry(FEATURE_INDEX, RUN, ("g", "s2"))
+
+
+def record_of(item: DroppedEntry) -> DroppedRecord:
+    return {"index": item.index, "run_id": item.run_id, "entry": list(item.entry)}
+
+
+def after_a_commit_that_dropped(
+    ds: Dataset, *dropped: DroppedEntry, batch: str = "array-1"
+) -> None:
+    """Write the finished commit of *batch*, which reports *dropped* entries."""
+    _ = write_commit_log(
+        ds.base_dir, batch, "started", "committed", "finished", dropped=dropped
+    )
+
+
+def reported_in(ds: Dataset, stdout: str) -> list[list[DroppedRecord]]:
+    """The entries of each ``parents_dropped`` event of the attempt that *stdout* reports."""
+    name = str(PAYLOAD.validate_json(stdout)["execution_id"])
+    return [
+        DROPPED_RECORDS.validate_python(event["entries_dropped"])
+        for event in all_logged_events(ds.base_dir, name)
+        if event["ev"] == "parents_dropped"
+    ]
+
+
+def test_a_run_prints_the_dropped_entry_in_its_scope_and_records_it(
+    dataset: tuple[Path, Dataset],
+) -> None:
+    manifest, ds = dataset
+    after_a_commit_that_dropped(ds, FIRST, SECOND)
+
+    code, out, output = run_feature(
+        manifest, "--after-batch", "array-1", "--entries", "g:s1"
+    )
+
+    assert code == 0
+    assert "parent commits dropped 1 entry in this run's scope" in output
+    assert "g__s1" in output
+    assert "g__s2" not in output
+    assert RUN in output
+    assert FEATURE_INDEX in output
+    assert reported_in(ds, out) == [[record_of(FIRST)]]
+
+
+def test_a_run_over_every_entry_reports_every_dropped_entry_in_order(
+    dataset: tuple[Path, Dataset],
+) -> None:
+    manifest, ds = dataset
+    after_a_commit_that_dropped(ds, SECOND, FIRST)
+
+    code, out, output = run_feature(manifest, "--after-batch", "array-1")
+
+    assert code == 0
+    assert "parent commits dropped 2 entries in this run's scope" in output
+    assert output.index("g__s1") < output.index("g__s2")
+    assert reported_in(ds, out) == [[record_of(FIRST), record_of(SECOND)]]
+
+
+def test_a_dropped_entry_outside_the_scope_is_neither_printed_nor_recorded(
+    dataset: tuple[Path, Dataset],
+) -> None:
+    manifest, ds = dataset
+    after_a_commit_that_dropped(ds, SECOND)
+
+    code, out, output = run_feature(
+        manifest, "--after-batch", "array-1", "--entries", "g:s1"
+    )
+
+    assert code == 0
+    assert "g__s2" not in output
+    assert "parent commits dropped" not in output
+    assert reported_in(ds, out) == []
+
+
+def test_a_commit_that_dropped_nothing_leaves_the_run_silent(
+    dataset: tuple[Path, Dataset],
+) -> None:
+    manifest, ds = dataset
+    after_a_commit_that_dropped(ds)
+
+    code, out, output = run_feature(manifest, "--after-batch", "array-1")
+
+    assert code == 0
+    assert "parent commits dropped" not in output
+    assert reported_in(ds, out) == []
+
+
+def test_an_entry_dropped_with_no_index_is_reported_by_the_run_it_names(
+    dataset: tuple[Path, Dataset],
+) -> None:
+    manifest, ds = dataset
+    nameless = DroppedEntry("", RUN, ("g", "s1"))
+    after_a_commit_that_dropped(ds, nameless)
+
+    code, out, output = run_feature(manifest, "--after-batch", "array-1")
+
+    assert code == 0
+    assert "g__s1" in output
+    assert RUN in output
+    assert reported_in(ds, out) == [[record_of(nameless)]]
+
+
+def test_the_report_follows_the_start_of_the_attempt_and_precedes_its_end(
+    dataset: tuple[Path, Dataset],
+) -> None:
+    manifest, ds = dataset
+    after_a_commit_that_dropped(ds, FIRST)
+
+    _, out, _ = run_feature(manifest, "--after-batch", "array-1")
+
+    name = str(PAYLOAD.validate_json(out)["execution_id"])
+    kinds = [event["ev"] for event in all_logged_events(ds.base_dir, name)]
+    assert kinds.index("started") < kinds.index("parents_dropped")
+    assert kinds.index("parents_dropped") < kinds.index("finished")
+
+
+def test_a_run_over_dropped_entries_ends_as_a_run_over_none(
+    dataset: tuple[Path, Dataset],
+) -> None:
+    """The report changes neither the run's id, its status, nor its failed entries."""
+    manifest, ds = dataset
+    _, plain, _ = run_feature(manifest)
+    after_a_commit_that_dropped(ds, FIRST, SECOND)
+
+    code, after, _ = run_feature(manifest, "--after-batch", "array-1")
+
+    assert code == 0
+    ran, reported = PAYLOAD.validate_json(plain), PAYLOAD.validate_json(after)
+    for field in ("run_id", "status", "failed_entries"):
+        assert reported[field] == ran[field]
+    assert reported["status"] == "finished"
+
+
+def test_an_entry_that_two_commits_dropped_is_reported_once(
+    dataset: tuple[Path, Dataset],
+) -> None:
+    manifest, ds = dataset
+    after_a_commit_that_dropped(ds, FIRST)
+    after_a_commit_that_dropped(ds, FIRST, SECOND, batch="array-2")
+
+    code, out, _ = run_feature(
+        manifest, "--after-batch", "array-1", "--after-batch", "array-2"
+    )
+
+    assert code == 0
+    assert reported_in(ds, out) == [[record_of(FIRST), record_of(SECOND)]]
+
+
+def test_an_op_run_prints_the_dropped_entries_in_its_scope(
+    dataset: tuple[Path, Dataset],
+) -> None:
+    """The report comes from the wait, so a run of an op makes it as a feature's does."""
+    manifest, ds = dataset
+    after_a_commit_that_dropped(ds, FIRST, SECOND)
+
+    result = RUNNER.invoke(
+        app,
+        [
+            "run",
+            "-m",
+            str(manifest),
+            "--kind",
+            "no-such-op",
+            "--entries",
+            "g:s2",
+            "--after-batch",
+            "array-1",
+        ],
+    )
+
+    assert "g__s2" in result.output
+    assert "g__s1" not in result.output

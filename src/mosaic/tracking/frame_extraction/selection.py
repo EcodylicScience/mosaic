@@ -735,7 +735,12 @@ def _params_absent(path: Path) -> bool:
 
 
 def rebuild_extract_params(
-    ds: Dataset, index: IndexCSV[FrameSelectionRow], run_root: Path, run_id: str
+    ds: Dataset,
+    index: IndexCSV[FrameSelectionRow],
+    run_root: Path,
+    run_id: str,
+    *,
+    fenced: bool = False,
 ) -> None:
     """Rewrite the run's extract-frames params from its finished rows.
 
@@ -748,9 +753,14 @@ def rebuild_extract_params(
     rebuild the params, and the one that takes the lock last reads after both
     writes, so both remain. A finished row whose file is gone is left out. Without
     a frame to list, the params file is removed.
+
+    The lock of the params file refuses on a CIFS mount whose client caches, as
+    every write under an index lock does. The pass that applies a commit's rows
+    passes *fenced*: it builds the file from the committed index alone, which its
+    reads check by digest, so it runs on such a mount as the commit does.
     """
     path = run_root / EXTRACT_PARAMS_FILE_NAME
-    with index_lock(path):
+    with index_lock(path, fenced=fenced):
         rows = SELECTION_FAMILY.typed(read_committed_index(index.path))
         frames = run_selected_frames(ds, rows, run_id, skip_missing=True)
         if not frames:
@@ -772,7 +782,11 @@ def rebuild_extract_params_of_committed_run(
 
     ds = open_dataset(dataset_dir, ensure_roots=False)
     rebuild_extract_params(
-        ds, frame_selection_index(index_path), index_path.parent / run_id, run_id
+        ds,
+        frame_selection_index(index_path),
+        index_path.parent / run_id,
+        run_id,
+        fenced=True,
     )
 
 

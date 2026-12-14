@@ -529,7 +529,10 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   parents reported. `preflight` reads the returned entries of a parent's own index and
   run as that parent's failed entries in `refuse_shortfall`, so a `scope_dependent` step
   refuses them unless it allows partial input
-  (`tests/core/pipeline/graph/test_parent_commits.py`).
+  (`tests/core/pipeline/graph/test_parent_commits.py`). A plain `mosaic run --feature` or
+  `--kind` makes the same wait in `cli/run.py` and does not refuse: it prints the entries
+  its scope selects (`dropped_in_scope`) and records them in a `parents_dropped` event
+  through `parents_dropped_for_job` (`tests/cli/test_cli_run_rows_batch.py`).
 - An entry inside its backoff only narrows this attempt. An entry with `QUARANTINE_AFTER`
   failed attempts (`failures.py`) is quarantined and keeps the step back until
   `allow_partial` excludes it. Waiting does not exclude an entry

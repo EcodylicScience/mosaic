@@ -35,6 +35,7 @@ import time
 import traceback
 from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, TypeAlias
@@ -740,6 +741,34 @@ def _flush_progress(ctx: JobContext) -> None:
         pass
 
 
+_parents_dropped: ContextVar[list[runlog.DroppedEntry] | None] = ContextVar(
+    "parents_dropped_for_job", default=None
+)
+"""The entries that the :func:`parents_dropped_for_job` block of this context holds."""
+
+
+@contextmanager
+def parents_dropped_for_job(
+    entries: Sequence[runlog.DroppedEntry],
+) -> Generator[None]:
+    """Hand the entries that a run's parents' commits dropped to the attempt it opens.
+
+    A plain run waits for its parents' commits before its run-log is open. Inside
+    the block, the first attempt that :func:`job_context` opens records *entries* in
+    a ``parents_dropped`` event right after ``started``, and later attempts record
+    nothing. An attempt that keeps no run-log drops them. They are a report, so the
+    attempt's outcome and its failed entries are what they would be without them.
+
+    Args:
+        entries: The entries to record. None records nothing.
+    """
+    token = _parents_dropped.set(list(entries))
+    try:
+        yield
+    finally:
+        _parents_dropped.reset(token)
+
+
 @contextmanager
 def job_context(
     ds: "Dataset",
@@ -938,6 +967,10 @@ def _tracked_attempt(
         )
         if total:
             run_log.set_total(total)
+        handed = _parents_dropped.get()
+        if handed:
+            run_log.parents_dropped(tuple(handed))
+            handed.clear()
         run_log.start_liveness(interval)
 
     if recorder is not None:

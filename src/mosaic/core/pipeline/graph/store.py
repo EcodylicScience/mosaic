@@ -738,7 +738,6 @@ def submission_lock(base_dir: Path | str) -> Generator[None]:
     to one synced folder are not serialized.
     """
     root = requests_root(base_dir)
-    root.mkdir(parents=True, exist_ok=True)
     with index_lock(root / ".submit"):
         yield
 

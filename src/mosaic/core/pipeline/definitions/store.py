@@ -717,7 +717,6 @@ def write_definition(
             f"describe this source of {name!r}, whose digest is {digest}"
         )
     directory = root / name
-    directory.mkdir(parents=True, exist_ok=True)
     with index_lock(directory / _CURRENT):
         try:
             previous = read_current(directory)
