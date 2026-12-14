@@ -29,6 +29,7 @@ from mosaic.core.pipeline.generations import (
     SidecarRules,
     commit_generation,
     generation_directory,
+    sidecars_over,
 )
 from mosaic.core.pipeline.index_commit import read_index_frame
 from mosaic.core.pipeline.index_csv import RunIndexRowBase
@@ -372,14 +373,7 @@ def rows_build(
 
     def build(base: pd.DataFrame) -> GenerationBuild[None]:
         frame = apply_records(base, chosen)
-        sidecars: dict[str, bytes] = {}
-        for rule_type, rule in (rules or {}).items():
-            named = [m for m in chosen if type(m) is rule_type]
-            for path in sorted({rule.path_of(m) for m in named}):
-                here = [m for m in named if rule.path_of(m) == path]
-                target = base_dir / path
-                current = target.read_bytes() if target.exists() else None
-                sidecars[path] = rule.merge(current, here)
+        sidecars = sidecars_over(base_dir, chosen, rules or NO_SIDECAR_RULES)
         return GenerationBuild(
             frame, None, applied=(AppliedRange(file, first, last),), sidecars=sidecars
         )

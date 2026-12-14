@@ -671,7 +671,7 @@ def _before_run(
         # Recorded before re-planning, because an exclusion narrows the scope and
         # a ``scope_dependent`` step's identity *is* its scope: a fit over what is
         # left has to be named for what is left.
-        store.exclude(request.request_id, step_id, quarantined)
+        store.exclude(request.request_id, step_id, quarantined, execution_id=attempt)
         excluded.update(quarantined)
         return _plan(ds, recipe, request, step_id, recorded, excluded, held, catalog)
 

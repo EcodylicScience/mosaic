@@ -297,7 +297,6 @@ _FILE_SITES: Final = _listing(
     core/pipeline/definitions/store.py | write_definition | atomic_write | source_path | a definition's pointer, record or source
     core/pipeline/definitions/store.py | write_definition | index_lock | directory / _CURRENT | a lock on a definition's current pointer
     core/pipeline/fit_scope.py | write_fit_scope | atomic_write | run_root / FIT_SCOPE_NAME | a run marker
-    core/pipeline/graph/claims.py | _store | atomic_write | path | a failure or exclusion record
     core/pipeline/graph/driver_lease.py | LeaseKeeper._rewrite | atomic_write | path | a driver lease record
     core/pipeline/graph/driver_lease.py | _takeover_lock | index_lock | drivers_root(base_dir) / '.takeover' | a lock on the driver takeover
     core/pipeline/graph/run.py | run_request | .open | log_path | a driver's log
@@ -326,25 +325,20 @@ _FILE_SITES: Final = _listing(
     core/pipeline/labels_identity.py | write_labels_variant | atomic_write | path | a variant's params.json or its empty-sources record
     core/pipeline/labels_migration.py | revert_labels | shutil.move | str(flat) | a label file moved out of its variant directory
     core/pipeline/markers.py | _store | atomic_write | path | a run marker
-    core/pipeline/markers.py | create_exclusive | .link | path | a run marker or a driver lease created exclusively
+    core/pipeline/markers.py | create_exclusive | .link | path | a run marker, a driver lease, or a failure or exclusion file created exclusively
     core/pipeline/preprocess.py | _record_recipe | atomic_write | path | a variant's recipe record
     core/pipeline/preprocess.py | _write_variant | .replace | partial | a media variant published from its partial name
     core/pipeline/pretrained.py | _link_one | os.replace | link | a pretrained weights link
     core/pipeline/progress.py | CSVProgressCallback.on_epoch_end | open | self.path | a training progress log
-    core/pipeline/reconcile_features.py | FeatureReconciler._finish_move | atomic_write | new_root / 'params.json' | a moved run's params.json
     core/pipeline/reconcile_features.py | FeatureReconciler._finish_move | shutil.move | str(new_root) | a run directory moved to its new address
     core/pipeline/reconcile_moves.py | write_move_record | atomic_write | _record_path(ds.base_dir, record) | a move record
     core/pipeline/reconcile_variants.py | _VariantReconciler._finish_move | shutil.move | str(new_root) | a run directory moved to its new address
-    core/pipeline/run.py | _run_feature_impl | atomic_write | params_path | a run's params.json
-    core/pipeline/run.py | _run_feature_impl | index_lock | feature_index_path(ds, storage_feature_name) | a lock that guards a run's params.json
     core/pipeline/sequence_index.py | write_sequence_compositions | .replace | sequence_index(path) | a call of IndexCSV.replace, which writes through the one index writer
     core/pipeline/staged_tables.py | TableCommitter._publish | os.replace | table.row.out_path | a staged table published at its output path
     core/pipeline/store_export.py | copy_export | .replace | partial | an export published from its partial name
     core/pipeline/store_export.py | write_export | .replace | partial | an export published from its partial name
     core/pipeline/stream_copy.py | write_concat_listing | .write_text | listing | a concat listing for ffmpeg
     core/pipeline/subprocess_util.py | LineChild.__init__ | .open | log_path | a child process's log
-    core/pipeline/tracks_identity.py | write_tracks_variant | atomic_write | path | a variant's params.json
-    core/pipeline/tracks_identity.py | write_tracks_variant | index_lock | path | a lock that guards a variant's params.json
     core/pipeline/verify.py | _scratch_directory | .write_text | root / SCRATCH_MARKER | a verification scratch directory's marker
     core/pipeline/visibility.py | OsView.rename | .replace | source | the shared-file view's rename, which publishes an index when index_commit.py or generations.py calls it under the index lock; an exception to rw-safe-concurrency, because the view cannot take that lock, and a view call from any other module fails the check
     core/pipeline/writers.py | write_parquet_atomic | atomic_write | path | the table that write_parquet_atomic publishes
@@ -443,9 +437,10 @@ def test_every_call_that_writes_a_file_or_takes_an_index_lock_is_listed() -> Non
     assert violations(found, ALLOWED) == []
 
 
-def test_the_exempt_module_writes_the_index() -> None:
+def test_the_exempt_module_writes_an_index_and_its_sidecars() -> None:
     source = (ROOT / "core/pipeline/index_commit.py").read_text(encoding="utf-8")
-    assert [site.callee for site in sites_in(source, "x.py")].count("atomic_write") == 1
+    callees = [site.callee for site in sites_in(source, "x.py")]
+    assert callees.count("atomic_write") == 2
 
 
 # --- The check refuses what it must --------------------------------------------

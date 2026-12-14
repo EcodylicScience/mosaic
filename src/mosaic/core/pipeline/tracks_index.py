@@ -86,9 +86,9 @@ from mosaic.core.pipeline.tracks_identity import (
     names_model_by_path,
     read_tracks_variant,
     recorded_model_id,
-    recorded_models,
     tracks_variant_root,
 )
+from mosaic.core.pipeline.variant_sidecar import recorded_models
 from mosaic.core.pipeline.variant_rows import (
     check_variant_sidecar,
     keep_last_of_each_key,

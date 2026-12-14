@@ -105,11 +105,12 @@ commit run-log that already ended ``finished`` is not resumed by any commit of i
 batch, and the call returns what that commit recorded.
 
 **Rows that no commit has taken.** :func:`refuse_uncommitted_rows` lists the rows files
-under ``.mosaic/rows/<batch>/`` that some index they change rows in does not hold, by
-the same records that the commit reads (:func:`~mosaic.core.pipeline.generations.named_rows_files`)
-and the same reading of a file's records (:func:`_files_of`). A file the commit can never
-take is not listed: one that holds no record that changes rows, and one that the
-batch's commit reported in ``files_left_out``. The directory ``.mosaic/rows/direct/``
+under ``.mosaic/rows/<batch>/`` that some index they name a record of does not hold,
+by the same records that the commit reads (:func:`~mosaic.core.pipeline.generations.named_rows_files`)
+and the same reading of a file's records (:func:`_files_of`). A record of a run's or a
+variant's parameters names its index although it changes no row, because the
+generation that commits it writes the file. A file the commit can never take is not
+listed: one that the batch's commit reported in ``files_left_out``. The directory ``.mosaic/rows/direct/``
 holds the rows files of shared-mode writers, and its ranges that no record names are
 superseded copies, so it is not read.
 """
@@ -149,6 +150,7 @@ from .generations import (
     boot_seconds,
     commit_generation,
     named_rows_files,
+    sidecars_over,
     verified_index_read,
 )
 from .index_commit import forget_applied_pending
@@ -179,6 +181,7 @@ from .rows_file import (
     mutation_index,
     parse_rows_file,
 )
+from .sidecar_rules import SIDECAR_RULES
 from .visibility import OS_VIEW, SharedView, backoff_seconds, visibility_limit_seconds
 
 if TYPE_CHECKING:
@@ -695,15 +698,14 @@ class _File:
     Attributes:
         path: The file's path from the dataset root.
         last: The sequence number of the last record taken.
-        mutations: The records that change rows, by the index they name.
-        named: The runs that a record of parameters names, by the index it
-            belongs to. Such a record changes no rows.
+        mutations: The records, by the index they name. A record of parameters
+            (a run's or a variant's) changes no rows, and its index is the one whose
+            generation writes its file.
     """
 
     path: str
     last: int
     mutations: Mapping[str, tuple[IndexMutation, ...]]
-    named: Mapping[str, tuple[str, ...]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -916,22 +918,14 @@ def _read_attempt(
 
 def _files_of(path: str, taken: Sequence[RowsRecord]) -> _File:
     by_index: dict[str, list[IndexMutation]] = {}
-    named: dict[str, list[str]] = {}
     for record in taken:
         index = mutation_index(record.mutation)
-        if index is None:
-            continue
-        if changes_rows(record.mutation):
+        if index is not None:
             by_index.setdefault(index, []).append(record.mutation)
-        elif isinstance(record.mutation, FeatureParams | VariantParams):
-            runs = named.setdefault(index, [])
-            if record.mutation.run_id not in runs:
-                runs.append(record.mutation.run_id)
     return _File(
         path,
         taken[-1].seq,
         {index: tuple(found) for index, found in by_index.items()},
-        {index: tuple(runs) for index, runs in named.items()},
     )
 
 
@@ -962,10 +956,11 @@ class _PendingBatch:
 def refuse_uncommitted_rows(base_dir: Path, *, view: SharedView = OS_VIEW) -> None:
     """Refuse while a rows file belongs to an attempt that no generation record names.
 
-    A rows file is uncommitted when an index it changes rows in does not list it among
-    the files that its records applied, or when it does not parse. A file that holds
-    no record that changes rows, one that the commit of its batch reported as left
-    out, and everything under ``.mosaic/rows/direct/`` are never uncommitted. A record
+    A rows file is uncommitted when an index it names a record of (a record of a run's
+    or a variant's parameters counts) does not list it among the files that its
+    records applied, or when it does not parse. A file that the commit of its batch
+    reported as left out, and everything under ``.mosaic/rows/direct/``, are never
+    uncommitted. A record
     that does not read on this host leaves its index's files unnamed. Reads only.
 
     Args:
@@ -1103,6 +1098,8 @@ def _widths_of(mutations: Sequence[IndexMutation]) -> dict[str, int]:
                 note(run_id, max((len(entry) for entry in entries), default=2))
             case UpdateCells(run_id=run_id):
                 note(run_id, 2)
+            case FeatureParams(run_id=run_id) | VariantParams(run_id=run_id):
+                note(run_id, 2)
             case _:
                 pass
     return widths
@@ -1119,9 +1116,6 @@ def _pairs_of(item: _Ready) -> dict[tuple[str, str], int]:
             for run_id, width in _widths_of(mutations).items():
                 pair = (index, run_id)
                 pairs[pair] = max(pairs.get(pair, 2), width)
-        for index, runs in file.named.items():
-            for run_id in runs:
-                pairs.setdefault((index, run_id), 2)
     return pairs
 
 
@@ -1498,7 +1492,7 @@ class _Commit:
             for file in item.files:
                 for index, mutations in file.mutations.items():
                     by_index.setdefault(index, []).append(
-                        _File(file.path, file.last, {index: mutations}, {})
+                        _File(file.path, file.last, {index: mutations})
                     )
         results: dict[str, _IndexResult] = {}
         changed = False
@@ -1730,9 +1724,24 @@ class _Commit:
             number = max(history.latest, 0) + 1
             for file in todo:
                 present[file.path] = number
+            records = [mutation for file in todo for mutation in file.mutations[index]]
+            sidecars = sidecars_over(self.base_dir, records, SIDECAR_RULES)
+            applied = tuple(AppliedRange(file.path, 1, file.last) for file in todo)
+            if not any(changes_rows(record) for record in records):
+                return GenerationBuild(
+                    None,
+                    _IndexResult(
+                        present,
+                        True,
+                        number,
+                        collided=_dropped(index, earlier),
+                    ),
+                    applied=applied,
+                    sidecars=sidecars,
+                )
             finished = apply_records_finishing(
                 frame,
-                [mutation for file in todo for mutation in file.mutations[index]],
+                [record for record in records if changes_rows(record)],
                 history.pending_finishes,
             )
             return GenerationBuild(
@@ -1743,7 +1752,8 @@ class _Commit:
                     number,
                     collided=_dropped(index, (*earlier, *finished.left_out)),
                 ),
-                applied=tuple(AppliedRange(file.path, 1, file.last) for file in todo),
+                applied=applied,
+                sidecars=sidecars or None,
                 pending_finishes=finished.pending,
                 left_out=finished.left_out,
             )
@@ -1755,6 +1765,7 @@ class _Commit:
             path,
             build,
             self.writer,
+            rules=SIDECAR_RULES,
             clock=self.clock,
             sleep=self.sleep,
             wall_clock=self.wall_clock,

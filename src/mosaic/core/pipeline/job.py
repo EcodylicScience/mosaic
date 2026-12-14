@@ -50,6 +50,7 @@ from .index_commit import (
     AttemptRecorder,
     register_recorder,
     rows_batch_from_environment,
+    require_sidecar_records,
     unregister_recorder,
     warn_if_unprobed_mount,
 )
@@ -63,6 +64,7 @@ from .progress import (
     ProgressCallback,
 )
 from .refusal import Refusal
+from .rows_file import IndexMutation
 from .run_log import JsonlRunLog, run_log_path
 from .toolenv import failed_tool_streams
 
@@ -687,6 +689,7 @@ def job_context(
     step_id: str = "",
     parallel: ParallelSettings | None = None,
     records_rows: bool = True,
+    records_before: Sequence[IndexMutation] = (),
 ) -> Generator[JobContext]:
     """Run a block as a tracked job attempt, holding the dataset lock shared.
 
@@ -716,6 +719,15 @@ def job_context(
             when ``MOSAIC_ROWS_BATCH`` names a batch. ``False`` for an attempt
             that applies rows, such as the commit of a batch: it opens no rows
             file, names no batch in ``started`` and warns of no mount.
+        records_before: Sidecar records of the caller, written before it opened this
+            attempt (:func:`~mosaic.core.pipeline.index_commit.records_before_job`).
+            The attempt records them first, after ``started``, so the commit
+            applies them with its own. Only a run's or a variant's params record
+            is accepted, and a batch must name this attempt's rows file.
+
+    Raises:
+        DirectIndexWriteRefused: *records_before* holds a record that changes rows.
+        ValueError: *records_before* is not empty and the attempt records no rows.
 
     The ``started`` event records the host's boot, the pid namespace and
     :data:`~mosaic.runlog.LIVENESS_INTERVAL_SECONDS`, and a thread appends
@@ -738,6 +750,7 @@ def job_context(
             step_id=step_id,
             parallel=parallel,
             records_rows=records_rows,
+            records_before=records_before,
         ) as ctx:
             yield ctx
 
@@ -757,11 +770,21 @@ def _tracked_attempt(
     step_id: str = "",
     parallel: ParallelSettings | None = None,
     records_rows: bool = True,
+    records_before: Sequence[IndexMutation] = (),
 ) -> Generator[JobContext]:
     """Run a block as a tracked job attempt, without the dataset lock."""
     execution_id = execution_id or new_execution_id()
 
     rows_batch = rows_batch_from_environment() if records_rows else None
+    if records_before:
+        require_sidecar_records(records_before, where="the record handed to the job")
+        if rows_batch is None:
+            msg = (
+                "records were handed to a job that records no rows: "
+                f"{ROWS_BATCH_VARIABLE} names no batch, so the records belong to "
+                "a writer that applies them itself"
+            )
+            raise ValueError(msg)
     if rows_batch is not None:
         warn_if_unprobed_mount(ds.base_dir)
 
@@ -846,6 +869,9 @@ def _tracked_attempt(
     if recorder is not None:
         register_recorder(recorder)
     try:
+        if recorder is not None:
+            if records_before:
+                recorder.record(records_before)
         yield ctx
     except (Cancelled, KeyboardInterrupt):
         if run_log is not None:

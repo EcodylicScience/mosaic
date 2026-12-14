@@ -205,6 +205,7 @@ class ConvertTracksOp(Op[ConvertTracksParams]):
             on_failure=ctx.entry_failed,
             parallel=ctx.parallel,
             on_resources=ctx.resources,
+            execution_id=ctx.execution_id,
         )
         # No ``tracks_variant`` event: it records the variants an attempt read,
         # and a conversion reads raw files. The variant it wrote is its run id.

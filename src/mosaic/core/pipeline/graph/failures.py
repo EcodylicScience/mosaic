@@ -52,7 +52,9 @@ __all__ = [
     "BACKOFF_SECONDS",
     "QUARANTINE_AFTER",
     "EntryFailureKey",
+    "ExclusionFact",
     "Exclusions",
+    "FailureFact",
     "FailureRecord",
     "FailureStore",
     "StepFailureKey",
@@ -142,6 +144,43 @@ class FailureRecord(BaseModel):
         if moment.tzinfo is None:
             moment = moment.replace(tzinfo=datetime.timezone.utc)
         return moment >= deadline
+
+
+class FailureFact(BaseModel):
+    """One failure, as the file that records it holds it.
+
+    A failure is a file of its own, created once and never rewritten, so that
+    writers on several hosts never share a file. A :class:`FailureRecord` is
+    derived from the facts of one thing.
+
+    Attributes:
+        error: A short description of the failure, for a human.
+        failed_at: When the writer recorded it, by the writer's clock. A naive
+            time reads as UTC.
+        execution_id: The attempt that recorded it, or blank when none was named.
+    """
+
+    model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True, extra="ignore")
+
+    error: str = ""
+    failed_at: datetime.datetime
+    execution_id: str = ""
+
+
+class ExclusionFact(BaseModel):
+    """What one attempt of one step excluded, as the file that records it holds it.
+
+    Attributes:
+        step_id: The step that recorded the exclusion.
+        entries: The entries it excluded, sorted.
+        execution_id: The attempt that recorded it, or blank when none was named.
+    """
+
+    model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True, extra="ignore")
+
+    step_id: str
+    entries: list[tuple[str, str]]
+    execution_id: str = ""
 
 
 class Exclusions(BaseModel):
@@ -238,6 +277,13 @@ class FailureStore(Protocol):
         """What this request has decided to proceed without."""
         ...
 
-    def exclude(self, request_id: str, step_id: str, entries: Iterable[Entry]) -> None:
+    def exclude(
+        self,
+        request_id: str,
+        step_id: str,
+        entries: Iterable[Entry],
+        *,
+        execution_id: str = "",
+    ) -> None:
         """Record that this request proceeds without *entries*."""
         ...

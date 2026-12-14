@@ -536,6 +536,17 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   (`test_pipeline_partial_failure.py`).
 - Failure attempts per `(storage_name, run_id, group, sequence)` accumulate across
   resubmits, and exclusions belong to one request (`test_pipeline_failure_record.py`).
+  Each failure and each exclusion is a file created once with an exclusive create and
+  never rewritten: `claims/entries/<storage>/<run_id>/<entry key>.facts/<execution_id>.<n>.json`
+  (and `steps/<storage>/<run_id>.facts/` for a step; the folder is the record file's name
+  with `.json` replaced by `.facts`, so it never equals any record file), and
+  `claims/exclusions/<request_id>/<step_id>.<execution_id>[.<n>].json`. A record is
+  derived from its files: `attempts` counts the whole ones, and `not_before` is the
+  backoff of that count from the failure with the latest recorded time. A clear removes
+  the files it listed, so a failure recorded during it survives. The single files of
+  earlier releases are read beside the new ones and a read never migrates them.
+  A file that does not parse counts for nothing
+  (`tests/core/pipeline/graph/test_failure_facts.py`).
 - A subset run (`execute_step(subset=...)`, `subset.py`; `mosaic run --probe N` or
   `--step-entries`) computes some of a step's entries under an execution id other than
   the step's own. That id is a `ValueError`, and a usage error in the CLI, before

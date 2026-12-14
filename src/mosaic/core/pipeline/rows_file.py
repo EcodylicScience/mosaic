@@ -420,10 +420,12 @@ def with_index(mutation: IndexMutation, index: str) -> IndexMutation:
 
     A caller that does not know the dataset root builds a record with the path it
     has, and the writer that does know it restamps the record with the index's path
-    relative to the root. A record that names no index (a tracks variant's
-    parameters) is returned as it is.
+    relative to the root. A tracks variant's parameters name the index through the
+    tracks root, which is the directory of the index.
     """
-    if isinstance(mutation, VariantParams) or mutation_index(mutation) is None:
+    if isinstance(mutation, VariantParams):
+        return dataclasses.replace(mutation, tracks_root=index.rpartition("/")[0])
+    if mutation_index(mutation) is None:
         return mutation
     return dataclasses.replace(mutation, index=index)
 

@@ -8,8 +8,10 @@ both are what a run with one worker gives:
 
 * A table on disk has its row, apart from the moment between the move and the write
   of its batch. A run killed earlier leaves staged files, which :func:`sweep_staged`
-  removes at the start of the next run of the variant, and a table without a row is
-  made again.
+  removes at the start of a later run of the variant, and a table without a row is
+  made again. A file's name carries the attempt that staged it, so a run sweeps its
+  own files and those of an attempt that has ended or died, and leaves the files of
+  another shard of the variant that is still running.
 * Two files that name one entry are settled by the order of the raw index, not by
   which worker finished last. The first keeps the entry unless the run overwrites, and
   then the last replaces it.
@@ -18,6 +20,7 @@ both are what a run with one worker gives:
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -27,9 +30,11 @@ from uuid import uuid4
 import pandas as pd
 
 from mosaic.core.helpers import make_entry_key, text_cell
+from mosaic.runlog import read_run, run_log_dir
 
 from .entry_pool import EntryFailure
 from .pacing import Pacer
+from .process_liveness import snapshot_liveness
 from .tracks_index import TracksRowDraft, refuse_colliding_drafts, write_tracks_rows
 from .writers import write_parquet_atomic
 
@@ -49,6 +54,12 @@ STAGED_SUFFIX = ".staged"
 """The ending of a staged file's name. It is not ``.parquet``."""
 
 _STAGED_PREFIX = ".stage-"
+
+_STAGED_NAME = re.compile(
+    rf"^{re.escape(_STAGED_PREFIX)}(?:(?P<attempt>.+)-)?[0-9a-f]{{32}}"
+    rf"{re.escape(STAGED_SUFFIX)}$"
+)
+"""A staged file's name: the attempt that staged it, when it names one, and a token."""
 
 _FLUSH_COST_FACTOR = 4.0
 """How many times the cost of a flush a batch waits before the next one."""
@@ -71,27 +82,71 @@ class StagedTrackTable:
     row: TracksRowDraft
 
 
-def stage_table(df: pd.DataFrame, final: Path) -> Path:
-    """Write *df* beside *final* under a staging name, and return that name."""
-    staged = final.with_name(f"{_STAGED_PREFIX}{uuid4().hex}{STAGED_SUFFIX}")
+def stage_table(df: pd.DataFrame, final: Path, execution_id: str | None = None) -> Path:
+    """Write *df* beside *final* under a staging name, and return that name.
+
+    Args:
+        df: The table.
+        final: Where the table belongs.
+        execution_id: The attempt that publishes the table. Its name carries the
+            attempt, so that the sweep of another attempt leaves the file. A
+            table staged outside an attempt carries none.
+    """
+    token = uuid4().hex
+    name = (
+        f"{_STAGED_PREFIX}{execution_id}-{token}{STAGED_SUFFIX}"
+        if execution_id
+        else f"{_STAGED_PREFIX}{token}{STAGED_SUFFIX}"
+    )
+    staged = final.with_name(name)
     _ = write_parquet_atomic(df, staged)
     return staged
 
 
-def sweep_staged(variant_root: Path) -> int:
-    """Remove the staged files in *variant_root*, and return how many there were.
+def sweep_staged(
+    variant_root: Path, base_dir: Path, execution_id: str | None = None
+) -> int:
+    """Remove the staged files in *variant_root* that no running attempt owns.
 
-    Called at the start of a run of the variant, when the files of an earlier run
-    that was killed are the only ones there. A variant directory that does not
-    exist has none.
+    Called at the start of a run of the variant. A file goes when it carries
+    *execution_id*, when the attempt it names has ended or its process is dead
+    (:func:`~mosaic.core.pipeline.process_liveness.snapshot_liveness`), and when
+    it names no attempt. The files of another shard of the variant that is
+    running stay, and so do those of an attempt whose run-log is not visible
+    here: it is not known to be dead. A variant directory that does not exist
+    has none.
+
+    Args:
+        variant_root: The variant's directory.
+        base_dir: The dataset's base directory, whose run-logs say which attempts
+            are over.
+        execution_id: The attempt that sweeps, ``None`` outside an attempt.
+
+    Returns:
+        How many files were removed.
     """
     removed = 0
     if not variant_root.is_dir():
         return removed
-    for path in variant_root.glob(f"{_STAGED_PREFIX}*{STAGED_SUFFIX}"):
+    over: dict[str, bool] = {}
+    for path in sorted(variant_root.glob(f"{_STAGED_PREFIX}*{STAGED_SUFFIX}")):
+        named = _STAGED_NAME.match(path.name)
+        attempt = named["attempt"] if named is not None else None
+        if (
+            attempt is not None
+            and attempt != execution_id
+            and not over.setdefault(attempt, _attempt_is_over(base_dir, attempt))
+        ):
+            continue
         path.unlink(missing_ok=True)
         removed += 1
     return removed
+
+
+def _attempt_is_over(base_dir: Path, execution_id: str) -> bool:
+    """Whether the run-log of *execution_id* reads ended, or its process dead."""
+    snapshot = read_run(run_log_dir(base_dir), execution_id)
+    return snapshot is not None and snapshot_liveness(snapshot) in ("ended", "dead")
 
 
 class TableCommitter:
@@ -109,6 +164,9 @@ class TableCommitter:
 
     A run killed between flushes leaves the batch's tables staged or in place
     without their rows, and a table without a row is made again by the next run.
+
+    In attempt mode the flush records one ``append`` of the batch's rows in the
+    attempt's rows file, after the tables are in place, and changes no index.
 
     Stretching the wait with the duration of the last flush keeps writing the index
     to at most a fifth of a long run however large the index grows. A batch that

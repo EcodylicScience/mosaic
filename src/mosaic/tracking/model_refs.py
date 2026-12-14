@@ -48,7 +48,7 @@ from mosaic.tracking.common.sleap_export_files import (
     TRAINING_CONFIG_FILENAMES,
 )
 from mosaic.tracking.registration import register_ops
-from mosaic.core.pipeline.tracks_identity import observed_models
+from mosaic.core.pipeline.variant_sidecar import observed_models
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset

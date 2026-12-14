@@ -26,6 +26,7 @@ from mosaic.core.pipeline.generations import (
     GenerationBuild,
     GenerationRecord,
     IndexFenceUnsupported,
+    NO_SIDECAR_RULES,
     IndexGenerationStale,
     AppliedRange,
     boot_seconds,
@@ -577,7 +578,14 @@ def test_the_wait_counts_from_the_first_look_and_restarts_when_a_newer_record_ap
 
     with visibility_limit(20), pytest.raises(IndexGenerationStale):
         _ = commit_generation(
-            OsView(), tmp_path, index, Appending("b"), WRITER, clock=clock, sleep=sleep
+            OsView(),
+            tmp_path,
+            index,
+            Appending("b"),
+            WRITER,
+            rules=NO_SIDECAR_RULES,
+            clock=clock,
+            sleep=sleep,
         )
 
     assert appeared == [7.0]
@@ -598,7 +606,14 @@ def test_a_write_waits_for_the_file_to_reach_the_latest_record_and_then_builds(
 
     build = Appending("b")
     _ = commit_generation(
-        OsView(), tmp_path, index, build, WRITER, clock=clock, sleep=sleep
+        OsView(),
+        tmp_path,
+        index,
+        build,
+        WRITER,
+        rules=NO_SIDECAR_RULES,
+        clock=clock,
+        sleep=sleep,
     )
 
     assert clock.sleeps == [1.0]
@@ -839,7 +854,14 @@ def test_index_lock_is_not_held_while_the_writer_sleeps(
             replace_file(index, taken)
 
     _ = commit_generation(
-        spy, tmp_path, index, Appending("b"), WRITER, clock=clock, sleep=sleep
+        spy,
+        tmp_path,
+        index,
+        Appending("b"),
+        WRITER,
+        rules=NO_SIDECAR_RULES,
+        clock=clock,
+        sleep=sleep,
     )
 
     assert len(held_during_sleep) >= 2

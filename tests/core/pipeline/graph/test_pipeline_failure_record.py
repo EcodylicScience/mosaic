@@ -25,7 +25,12 @@ from mosaic.core.pipeline.graph import (
     FileFailureStore,
     claims_root,
 )
-from mosaic.core.pipeline.graph.claims import entry_record_path, exclusions_path
+from mosaic.core.pipeline.graph.claims import (
+    entry_fact_directory,
+    entry_record_path,
+    exclusion_directory,
+    exclusions_path,
+)
 from mosaic.core.pipeline.graph.failures import backoff_until
 
 ENTRY = ("speed-angvel__from__tracks", "0.2-abcdef0123", "g1", "seq_a")
@@ -143,8 +148,9 @@ def test_a_record_that_cannot_be_read_gates_nothing(tmp_path: Path) -> None:
     """
     store = FileFailureStore(tmp_path)
     _ = store.note_entry_failure(ENTRY, error="boom")
-    path = entry_record_path(tmp_path, ENTRY)
-    _ = path.write_text("{ not json at all")
+    for path in entry_fact_directory(tmp_path, ENTRY).iterdir():
+        _ = path.write_text("{ not json at all")
+    _ = entry_record_path(tmp_path, ENTRY).write_text("{ not json at all")
 
     assert store.entry_record(ENTRY) == FailureRecord()
 
@@ -192,6 +198,7 @@ def test_excluding_nothing_writes_nothing(tmp_path: Path) -> None:
     store.exclude("req-a", "templates", [])
 
     assert not exclusions_path(tmp_path, "req-a").exists()
+    assert not exclusion_directory(tmp_path, "req-a").exists()
 
 
 # --- where it all lives -------------------------------------------------------
@@ -207,7 +214,11 @@ def test_records_live_beside_the_run_logs_and_not_inside_them(
 
     assert claims_root(tmp_path) == tmp_path / ".mosaic" / "claims"
     assert entry_record_path(tmp_path, ENTRY).is_relative_to(claims_root(tmp_path))
+    assert entry_fact_directory(tmp_path, ENTRY).is_relative_to(claims_root(tmp_path))
     assert exclusions_path(tmp_path, "req-a").is_relative_to(claims_root(tmp_path))
+    assert exclusion_directory(tmp_path, "req-a").is_relative_to(claims_root(tmp_path))
+    assert any(entry_fact_directory(tmp_path, ENTRY).iterdir())
+    assert any(exclusion_directory(tmp_path, "req-a").iterdir())
 
 
 def test_an_entry_name_a_filesystem_would_reject_is_encoded(tmp_path: Path) -> None:
@@ -218,6 +229,7 @@ def test_an_entry_name_a_filesystem_would_reject_is_encoded(tmp_path: Path) -> N
     record = store.note_entry_failure(awkward, error="boom")
 
     assert record.attempts == 1
-    path = entry_record_path(tmp_path, awkward)
-    assert "/" not in path.name
-    assert json.loads(path.read_text())["attempts"] == 1
+    directory = entry_fact_directory(tmp_path, awkward)
+    assert "/" not in directory.name
+    (fact,) = directory.iterdir()
+    assert json.loads(fact.read_text())["error"] == "boom"

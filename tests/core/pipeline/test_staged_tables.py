@@ -8,6 +8,7 @@ files that name one entry are settled by the order of the raw index.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -16,13 +17,11 @@ import pytest
 
 from mosaic.core.dataset import Dataset
 from mosaic.core.entry import EntryKeyCollisionError
-from mosaic.core.helpers import make_entry_key
 from mosaic.core.pipeline import staged_tables
 from mosaic.core.pipeline.entry_pool import EntryFailure
 from mosaic.core.pipeline.staged_tables import (
     StagedTrackTable,
     TableCommitter,
-    stage_table,
     sweep_staged,
 )
 from mosaic.core.pipeline.tracks_index import (
@@ -30,32 +29,14 @@ from mosaic.core.pipeline.tracks_index import (
     read_tracks_index,
     tracks_index_path,
 )
-from tests.helpers import make_dataset
-
-VARIANT = "convert-trex_npz.0.2-aaaaaaaaaa"
-
-
-def _staged(
-    ds: Dataset, sequence: str, value: int, group: str = ""
-) -> StagedTrackTable:
-    final = (
-        ds.get_root("tracks") / VARIANT / f"{make_entry_key(group, sequence)}.parquet"
-    )
-    staged = stage_table(pd.DataFrame({"frame": [0, 1, 2], "X": [value] * 3}), final)
-    return StagedTrackTable(
-        staged=staged,
-        row=TracksRowDraft(
-            run_id=VARIANT,
-            group=group,
-            sequence=sequence,
-            out_path=final,
-            producer="convert-trex_npz",
-            std_format="trex_v2",
-            n_rows=3,
-            carries_tracklets=None,
-            source_md5=str(value),
-        ),
-    )
+from mosaic.runlog import now_iso
+from tests.helpers import (
+    LONG_AGO,
+    make_dataset,
+    staged_track_table,
+    started_line,
+    write_run_log,
+)
 
 
 def _commit(
@@ -68,7 +49,7 @@ def _commit(
 def test_a_staged_table_is_hidden_and_is_not_a_parquet_file(tmp_path: Path) -> None:
     ds = make_dataset(tmp_path / "ds")
 
-    table = _staged(ds, "s1", 1)
+    table = staged_track_table(ds, "s1", 1)
 
     assert table.staged.parent == table.row.out_path.parent
     assert table.staged.name.startswith(".")
@@ -80,7 +61,7 @@ def test_committing_moves_the_table_into_place_and_writes_its_row(
     tmp_path: Path,
 ) -> None:
     ds = make_dataset(tmp_path / "ds")
-    table = _staged(ds, "s1", 1)
+    table = staged_track_table(ds, "s1", 1)
 
     _commit(TableCommitter(ds, overwrite=False), [table])
 
@@ -93,7 +74,7 @@ def test_the_first_table_of_an_entry_wins_and_the_later_one_is_discarded(
     tmp_path: Path,
 ) -> None:
     ds = make_dataset(tmp_path / "ds")
-    first, second = _staged(ds, "s1", 1), _staged(ds, "s1", 2)
+    first, second = staged_track_table(ds, "s1", 1), staged_track_table(ds, "s1", 2)
     committer = TableCommitter(ds, overwrite=False)
 
     _ = _commit(committer, [first])
@@ -107,7 +88,7 @@ def test_the_first_table_of_an_entry_wins_and_the_later_one_is_discarded(
 
 def test_the_later_table_of_an_entry_wins_when_overwriting(tmp_path: Path) -> None:
     ds = make_dataset(tmp_path / "ds")
-    first, second = _staged(ds, "s1", 1), _staged(ds, "s1", 2)
+    first, second = staged_track_table(ds, "s1", 1), staged_track_table(ds, "s1", 2)
     committer = TableCommitter(ds, overwrite=True)
 
     _ = _commit(committer, [first])
@@ -121,15 +102,15 @@ def test_sweeping_removes_the_staged_files_of_a_variant_and_nothing_else(
     tmp_path: Path,
 ) -> None:
     ds = make_dataset(tmp_path / "ds")
-    left = _staged(ds, "s1", 1)
-    _commit(TableCommitter(ds, overwrite=False), [_staged(ds, "s2", 2)])
-    other = _staged(ds, "s3", 3)
+    left = staged_track_table(ds, "s1", 1)
+    _commit(TableCommitter(ds, overwrite=False), [staged_track_table(ds, "s2", 2)])
+    other = staged_track_table(ds, "s3", 3)
     elsewhere = left.staged.parent.parent / "other-variant"
     elsewhere.mkdir()
     kept = elsewhere / left.staged.name
     kept.write_bytes(left.staged.read_bytes())
 
-    removed = sweep_staged(left.staged.parent)
+    removed = sweep_staged(left.staged.parent, ds.base_dir)
 
     assert removed == 2
     assert not left.staged.exists() and not other.staged.exists()
@@ -138,14 +119,14 @@ def test_sweeping_removes_the_staged_files_of_a_variant_and_nothing_else(
 
 
 def test_sweeping_a_variant_that_does_not_exist_does_nothing(tmp_path: Path) -> None:
-    assert sweep_staged(tmp_path / "absent") == 0
+    assert sweep_staged(tmp_path / "absent", tmp_path) == 0
 
 
 def test_a_staged_table_that_is_gone_is_a_failure_and_the_others_are_published(
     tmp_path: Path,
 ) -> None:
     ds = make_dataset(tmp_path / "ds")
-    gone, kept = _staged(ds, "s1", 1), _staged(ds, "s2", 2)
+    gone, kept = staged_track_table(ds, "s1", 1), staged_track_table(ds, "s2", 2)
     gone.staged.unlink()
 
     failures = _commit(TableCommitter(ds, overwrite=False), [gone, kept])
@@ -175,7 +156,7 @@ def test_added_tables_wait_for_a_flush_and_are_then_published_together(
     tmp_path: Path,
 ) -> None:
     ds = make_dataset(tmp_path / "ds")
-    tables = [_staged(ds, f"s{i}", i) for i in range(3)]
+    tables = [staged_track_table(ds, f"s{i}", i) for i in range(3)]
     committer = TableCommitter(ds, overwrite=False)
 
     assert committer.add(tables) == []
@@ -202,7 +183,7 @@ def test_a_flush_of_a_batch_writes_the_index_once(
     monkeypatch.setattr(staged_tables, "write_tracks_rows", counting)
     committer = TableCommitter(ds, overwrite=False)
 
-    _ = committer.add([_staged(ds, f"s{i}", i) for i in range(5)])
+    _ = committer.add([staged_track_table(ds, f"s{i}", i) for i in range(5)])
     _ = committer.flush()
     _ = committer.flush()
 
@@ -213,9 +194,11 @@ def test_a_batch_is_flushed_when_it_reaches_its_size(tmp_path: Path) -> None:
     ds = make_dataset(tmp_path / "ds")
     committer = TableCommitter(ds, overwrite=False, max_batch=3)
 
-    _ = committer.add([_staged(ds, "s0", 0), _staged(ds, "s1", 1)])
+    _ = committer.add(
+        [staged_track_table(ds, "s0", 0), staged_track_table(ds, "s1", 1)]
+    )
     assert not tracks_index_path(ds).exists()
-    _ = committer.add([_staged(ds, "s2", 2)])
+    _ = committer.add([staged_track_table(ds, "s2", 2)])
 
     assert _sequences(ds) == ["s0", "s1", "s2"]
 
@@ -227,12 +210,12 @@ def test_a_batch_is_flushed_when_its_oldest_table_has_waited_the_interval(
     clock = _Clock()
     committer = TableCommitter(ds, overwrite=False, interval=10.0, clock=clock)
 
-    _ = committer.add([_staged(ds, "s0", 0)])
+    _ = committer.add([staged_track_table(ds, "s0", 0)])
     clock.now += 9.0
-    _ = committer.add([_staged(ds, "s1", 1)])
+    _ = committer.add([staged_track_table(ds, "s1", 1)])
     assert not tracks_index_path(ds).exists()
     clock.now += 1.0
-    _ = committer.add([_staged(ds, "s2", 2)])
+    _ = committer.add([staged_track_table(ds, "s2", 2)])
 
     assert _sequences(ds) == ["s0", "s1", "s2"]
 
@@ -250,15 +233,15 @@ def test_the_interval_stretches_with_what_the_last_write_cost(
 
     monkeypatch.setattr(staged_tables, "write_tracks_rows", slow)
     committer = TableCommitter(ds, overwrite=False, interval=10.0, clock=clock)
-    _ = committer.add([_staged(ds, "s0", 0)])
+    _ = committer.add([staged_track_table(ds, "s0", 0)])
     _ = committer.flush()
 
-    _ = committer.add([_staged(ds, "s1", 1)])
+    _ = committer.add([staged_track_table(ds, "s1", 1)])
     clock.now += 31.0
-    _ = committer.add([_staged(ds, "s2", 2)])
+    _ = committer.add([staged_track_table(ds, "s2", 2)])
     assert _sequences(ds) == ["s0"]
     clock.now += 1.0
-    _ = committer.add([_staged(ds, "s3", 3)])
+    _ = committer.add([staged_track_table(ds, "s3", 3)])
 
     assert _sequences(ds) == ["s0", "s1", "s2", "s3"]
 
@@ -268,8 +251,11 @@ def test_the_first_table_of_an_entry_wins_inside_a_batch_and_across_batches(
 ) -> None:
     ds = make_dataset(tmp_path / "ds")
     committer = TableCommitter(ds, overwrite=False)
-    inside_first, inside_second = _staged(ds, "s1", 1), _staged(ds, "s1", 2)
-    later = _staged(ds, "s1", 3)
+    inside_first, inside_second = (
+        staged_track_table(ds, "s1", 1),
+        staged_track_table(ds, "s1", 2),
+    )
+    later = staged_track_table(ds, "s1", 3)
 
     _ = committer.add([inside_first, inside_second])
     _ = committer.flush()
@@ -287,9 +273,9 @@ def test_the_last_table_of_an_entry_wins_inside_a_batch_and_across_batches_when_
     ds = make_dataset(tmp_path / "ds")
     committer = TableCommitter(ds, overwrite=True)
     first, second, later = (
-        _staged(ds, "s1", 1),
-        _staged(ds, "s1", 2),
-        _staged(ds, "s1", 3),
+        staged_track_table(ds, "s1", 1),
+        staged_track_table(ds, "s1", 2),
+        staged_track_table(ds, "s1", 3),
     )
 
     _ = committer.add([first, second])
@@ -306,7 +292,11 @@ def test_a_batch_publishes_the_tables_that_remain_when_one_is_gone(
     tmp_path: Path,
 ) -> None:
     ds = make_dataset(tmp_path / "ds")
-    first, gone, last = _staged(ds, "s1", 1), _staged(ds, "s2", 2), _staged(ds, "s3", 3)
+    first, gone, last = (
+        staged_track_table(ds, "s1", 1),
+        staged_track_table(ds, "s2", 2),
+        staged_track_table(ds, "s3", 3),
+    )
     gone.staged.unlink()
     committer = TableCommitter(ds, overwrite=False)
 
@@ -319,7 +309,7 @@ def test_a_batch_publishes_the_tables_that_remain_when_one_is_gone(
 
 def test_a_table_that_is_gone_does_not_claim_its_entry(tmp_path: Path) -> None:
     ds = make_dataset(tmp_path / "ds")
-    gone, replacement = _staged(ds, "s1", 1), _staged(ds, "s1", 2)
+    gone, replacement = staged_track_table(ds, "s1", 1), staged_track_table(ds, "s1", 2)
     gone.staged.unlink()
     committer = TableCommitter(ds, overwrite=False)
 
@@ -333,10 +323,15 @@ def test_a_batch_naming_a_colliding_entry_is_refused_before_any_table_moves(
     tmp_path: Path,
 ) -> None:
     ds = make_dataset(tmp_path / "ds")
-    _ = _commit(TableCommitter(ds, overwrite=False), [_staged(ds, "a__x", 0)])
-    fresh, repeated = _staged(ds, "fresh", 1), _staged(ds, "fresh", 3)
+    _ = _commit(
+        TableCommitter(ds, overwrite=False), [staged_track_table(ds, "a__x", 0)]
+    )
+    fresh, repeated = (
+        staged_track_table(ds, "fresh", 1),
+        staged_track_table(ds, "fresh", 3),
+    )
     # Joined with its group, this entry names the key of ("", "a__x").
-    colliding = _staged(ds, "x", 2, "a")
+    colliding = staged_track_table(ds, "x", 2, "a")
     committer = TableCommitter(ds, overwrite=False)
     _ = committer.add([fresh, repeated])
     _ = committer.add([colliding])
@@ -348,3 +343,157 @@ def test_a_batch_naming_a_colliding_entry_is_refused_before_any_table_moves(
     assert all(path.exists() for path in held)
     assert not fresh.row.out_path.exists()
     assert _sequences(ds) == ["a__x"]
+
+
+# --- Staged names carry the attempt that wrote them ------------------------------------
+
+_SHARD_A = "01J0000000000000000000AAAA"
+_SHARD_B = "01J0000000000000000000BBBB"
+_STAGED_NAME = re.compile(
+    r"^\.stage-(?P<attempt>[0-9A-Z]{26})-(?P<token>[0-9a-f]{32})\.staged$"
+)
+
+
+def _logged(ds: Dataset, attempt: str, *, last_line_at: str, ended: bool) -> None:
+    """Write the run-log of *attempt*, a process on another host."""
+    lines = [started_line(batch="array-1", rows_file="x.jsonl", at=last_line_at)]
+    if ended:
+        lines.append({"t": last_line_at, "ev": "finished"})
+    _ = write_run_log(ds.base_dir, attempt, lines)
+
+
+def test_a_staged_name_carries_the_attempt_and_a_token(tmp_path: Path) -> None:
+    ds = make_dataset(tmp_path / "ds")
+
+    table = staged_track_table(ds, "s1", 1, attempt=_SHARD_A)
+
+    match = _STAGED_NAME.match(table.staged.name)
+    assert match is not None
+    assert match["attempt"] == _SHARD_A
+    assert table.staged.suffix != ".parquet"
+
+
+def test_two_attempts_stage_one_name_apart(tmp_path: Path) -> None:
+    ds = make_dataset(tmp_path / "ds")
+
+    first = staged_track_table(ds, "s1", 1, attempt=_SHARD_A)
+    second = staged_track_table(ds, "s1", 2, attempt=_SHARD_A)
+
+    assert first.staged != second.staged
+
+
+def test_two_shards_of_one_variant_keep_each_others_staged_tables(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    _logged(ds, _SHARD_A, last_line_at=now_iso(), ended=False)
+    _logged(ds, _SHARD_B, last_line_at=now_iso(), ended=False)
+    theirs = staged_track_table(ds, "s1", 1, attempt=_SHARD_A)
+    earlier = staged_track_table(ds, "s9", 9, attempt=_SHARD_B)
+    variant_root = theirs.staged.parent
+
+    removed = sweep_staged(variant_root, ds.base_dir, _SHARD_B)
+
+    assert removed == 1
+    assert theirs.staged.exists()
+    assert not earlier.staged.exists()
+    assert _commit(TableCommitter(ds, overwrite=False), [theirs]) == []
+    assert _sequences(ds) == ["s1"]
+
+
+def test_sweeping_removes_the_staged_tables_of_an_attempt_that_ended(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    _logged(ds, _SHARD_A, last_line_at=now_iso(), ended=True)
+    left = staged_track_table(ds, "s1", 1, attempt=_SHARD_A)
+
+    removed = sweep_staged(left.staged.parent, ds.base_dir, _SHARD_B)
+
+    assert removed == 1
+    assert not left.staged.exists()
+
+
+DASHED = "shard-a-1"
+
+
+def test_an_attempt_id_that_holds_a_dash_is_read_whole_from_a_staged_name(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    _logged(ds, DASHED, last_line_at=now_iso(), ended=True)
+    left = staged_track_table(ds, "s1", 1, attempt=DASHED)
+
+    removed = sweep_staged(left.staged.parent, ds.base_dir, _SHARD_B)
+
+    assert removed == 1
+    assert not left.staged.exists()
+
+
+def test_an_attempt_that_holds_a_dash_sweeps_its_own_staged_tables(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    _logged(ds, DASHED, last_line_at=now_iso(), ended=False)
+    own = staged_track_table(ds, "s1", 1, attempt=DASHED)
+    other = staged_track_table(ds, "s2", 2, attempt="shard-a")
+    _logged(ds, "shard-a", last_line_at=now_iso(), ended=False)
+
+    removed = sweep_staged(own.staged.parent, ds.base_dir, DASHED)
+
+    assert removed == 1
+    assert not own.staged.exists()
+    assert other.staged.exists()
+
+
+def test_sweeping_removes_the_staged_tables_of_an_attempt_whose_process_is_dead(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    _logged(ds, _SHARD_A, last_line_at=LONG_AGO, ended=False)
+    left = staged_track_table(ds, "s1", 1, attempt=_SHARD_A)
+
+    removed = sweep_staged(left.staged.parent, ds.base_dir, _SHARD_B)
+
+    assert removed == 1
+    assert not left.staged.exists()
+
+
+def test_sweeping_keeps_the_staged_tables_of_an_attempt_whose_run_log_is_not_visible(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    unseen = staged_track_table(ds, "s1", 1, attempt=_SHARD_A)
+
+    removed = sweep_staged(unseen.staged.parent, ds.base_dir, _SHARD_B)
+
+    assert removed == 0
+    assert unseen.staged.exists()
+
+
+def test_sweeping_removes_the_tables_of_the_attempt_that_sweeps(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    _logged(ds, _SHARD_A, last_line_at=now_iso(), ended=False)
+    own = staged_track_table(ds, "s1", 1, attempt=_SHARD_A)
+
+    removed = sweep_staged(own.staged.parent, ds.base_dir, _SHARD_A)
+
+    assert removed == 1
+    assert not own.staged.exists()
+
+
+def test_sweeping_by_an_attempt_still_removes_the_files_of_the_old_name(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    _logged(ds, _SHARD_A, last_line_at=now_iso(), ended=False)
+    theirs = staged_track_table(ds, "s1", 1, attempt=_SHARD_A)
+    old = staged_track_table(ds, "s2", 2)
+
+    removed = sweep_staged(theirs.staged.parent, ds.base_dir, _SHARD_B)
+
+    assert removed == 1
+    assert theirs.staged.exists()
+    assert not old.staged.exists()

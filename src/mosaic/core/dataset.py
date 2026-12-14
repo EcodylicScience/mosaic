@@ -2342,9 +2342,10 @@ def _convert_track_file_in_worker(
     overwrite: bool,
     facts: ConversionFacts,
     scope: Scope | None,
+    execution_id: str | None,
 ) -> TrackFileOutcome:
     return worker_dataset(ref).convert_track_file(
-        raw_row, params, overwrite, facts, scope
+        raw_row, params, overwrite, facts, scope, execution_id=execution_id
     )
 
 
@@ -2354,8 +2355,11 @@ def _convert_track_merge_in_worker(
     params: dict[str, object] | None,
     overwrite: bool,
     facts: ConversionFacts,
+    execution_id: str | None,
 ) -> TrackFileOutcome:
-    return worker_dataset(ref).convert_track_merge(job, params, overwrite, facts)
+    return worker_dataset(ref).convert_track_merge(
+        job, params, overwrite, facts, execution_id=execution_id
+    )
 
 
 def raw_row_cells(row: pd.Series) -> tuple[str, str]:
@@ -11700,6 +11704,7 @@ class Dataset:
         overwrite: bool,
         facts: ConversionFacts | None = None,
         scope: Scope | None = None,
+        execution_id: str | None = None,
     ) -> TrackFileOutcome:
         """Convert one raw file and return what it produced, writing no index row.
 
@@ -11711,12 +11716,14 @@ class Dataset:
         file: the outcome's ``entry_failures`` records it and the file's other
         sequences convert. A schema refusal (``TrackSchemaError``) raises, because it
         is the answer the caller asked for. *scope*, when given, narrows a file that
-        holds several sequences to those it selects.
+        holds several sequences to those it selects. The tables are staged under
+        names that carry *execution_id*, the attempt that publishes them, so that
+        another attempt's sweep leaves them; a call outside an attempt names none.
         """
         outcome = TrackFileOutcome()
         try:
             self._convert_track_file_into(
-                raw_row, params, overwrite, outcome, facts, scope
+                raw_row, params, overwrite, outcome, facts, scope, execution_id
             )
         except TrackSchemaError:
             raise
@@ -11766,6 +11773,7 @@ class Dataset:
         outcome: TrackFileOutcome,
         facts: ConversionFacts | None = None,
         scope: Scope | None = None,
+        execution_id: str | None = None,
     ) -> None:
         """Convert one raw file, filling *outcome* as it goes.
 
@@ -11906,7 +11914,7 @@ class Dataset:
                         strict=conv_params.strict_schema,
                         source=f"{src_path}::{canon_seq}",
                     )
-                    staged = stage_table(df_std, out_path)
+                    staged = stage_table(df_std, out_path, execution_id)
                     if not frames_asked:
                         file_frames_read, note = _frames_read_and_note(
                             converter, src_path
@@ -12002,7 +12010,7 @@ class Dataset:
             df_std, std_fmt, strict=conv_params.strict_schema, source=str(src_path)
         )
 
-        staged = stage_table(df_std, out_path)
+        staged = stage_table(df_std, out_path, execution_id)
         frames_read, note = _frames_read_and_note(converter, src_path)
         if note:
             outcome.notes.append(note)
@@ -12166,6 +12174,7 @@ class Dataset:
         on_failure: Callable[[str, BaseException], None] | None = None,
         parallel: ParallelSettings | None = None,
         on_resources: ResourceReporter | None = None,
+        execution_id: str | None = None,
     ) -> ConversionOutcome:
         """
         Convert all raw track files (from tracks_raw/index.csv) to standard T-Rex-like parquet files.
@@ -12228,6 +12237,11 @@ class Dataset:
                 *cancel_check*, all in the order of the raw index, so the tables, the
                 index and the outcome do not depend on the worker count.
             on_resources: Where the workers and the memory they used are recorded.
+            execution_id: The attempt that runs the conversion. Its workers stage
+                their tables under names that carry it, and the sweep at the start
+                leaves the staged tables of another attempt that is still running.
+                A conversion outside an attempt names none, and its sweep removes
+                every staged table that no attempt owns.
         """
         raw_idx = self.get_root("tracks_raw") / "index.csv"
         if not raw_idx.exists():
@@ -12328,7 +12342,11 @@ class Dataset:
         # row, and a worker of this run stages under names of its own.
         variant_ids = self._conversion_variant_ids(df, params)
         for variant_id in variant_ids:
-            _ = sweep_staged(tracks_variant_root(self.get_root("tracks"), variant_id))
+            _ = sweep_staged(
+                tracks_variant_root(self.get_root("tracks"), variant_id),
+                self.base_dir,
+                execution_id,
+            )
         facts = self.conversion_facts(variant_ids)
 
         def report_lost(lost: EntryFailure) -> None:
@@ -12399,7 +12417,15 @@ class Dataset:
         try:
             for index, work in enumerate(
                 self._track_conversion_work(
-                    df, merging, params, group_from, overwrite, ref, facts, scope
+                    df,
+                    merging,
+                    params,
+                    group_from,
+                    overwrite,
+                    ref,
+                    facts,
+                    scope,
+                    execution_id,
                 )
             ):
                 if cancel_check is not None:
@@ -12562,6 +12588,7 @@ class Dataset:
         ref: Dataset | str,
         facts: ConversionFacts,
         scope: Scope | None,
+        execution_id: str | None,
     ) -> Iterator[_TrackWork]:
         """Yield the calls that convert the raw rows of *df*, in the order they run.
 
@@ -12588,6 +12615,7 @@ class Dataset:
                     overwrite,
                     facts if not sequence else facts.restricted_to([(group, sequence)]),
                     scope,
+                    execution_id,
                 ),
             )
 
@@ -12640,6 +12668,7 @@ class Dataset:
                     params,
                     overwrite,
                     facts.restricted_to([(text_cell(group), text_cell(sequence))]),
+                    execution_id,
                 ),
             )
 
@@ -12649,6 +12678,7 @@ class Dataset:
         params: dict[str, object] | None,
         overwrite: bool,
         facts: ConversionFacts | None = None,
+        execution_id: str | None = None,
     ) -> TrackFileOutcome:
         """Merge one sequence's files into one table, writing no index row.
 
@@ -12750,7 +12780,7 @@ class Dataset:
             source=f"{group}/{sequence} (merged)",
         )
 
-        staged = stage_table(merged_df, out_path)
+        staged = stage_table(merged_df, out_path, execution_id)
         first_source = self.resolve_path(first_row["abs_path"])
         frames_read, note = _frames_read_and_note(converter, first_source)
         if note:

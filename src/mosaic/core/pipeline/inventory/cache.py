@@ -39,7 +39,7 @@ from mosaic.core.pipeline.index_commit import stamp_with_overlay
 from mosaic.core.pipeline.index_stamp import IndexStamp
 from mosaic.core.pipeline.op_identity import OP_IDENTITY_SCHEME
 from mosaic.core.pipeline.parquet_reader import ParquetFooterMemo
-from mosaic.core.pipeline.tracks_identity import TRACKS_IDENTITY_SCHEME
+from mosaic.core.pipeline.variant_sidecar import TRACKS_IDENTITY_SCHEME
 from mosaic.core.scope import Scope
 
 from .contributors import registered_inventory_kinds

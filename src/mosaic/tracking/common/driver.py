@@ -16,6 +16,11 @@ rather than as a set of callbacks scattered across a class.
 **The index rows are appended in a ``finally``.** A run killed halfway has still
 done the entries it finished, and their rows are what a later run reads to know
 that. Losing them would mean the work happened and nothing recorded it.
+
+**In attempt mode each entry's row is recorded as the entry completes.** The rows
+file of an attempt then holds the rows of every entry a killed process finished,
+which a ``finally`` does not survive. The ``finally`` still records the finish, which
+names the entries that have a row.
 """
 
 from __future__ import annotations
@@ -31,6 +36,7 @@ from mosaic.core.pipeline.entry_claim import (
     open_entry,
     release_entry,
 )
+from mosaic.core.pipeline.index_commit import attempt_mode_active
 from mosaic.core.pipeline.index_csv import IndexCSV
 from mosaic.core.pipeline.job import Cancelled, CancelToken, JobContext, job_context
 from mosaic.core.pipeline.run import AllEntriesFailed
@@ -136,7 +142,9 @@ def run_tracker(
             records ``<kind>-republish`` instead.
         minted: What :func:`~mosaic.tracking.common.mint.mint_tracker_run`
             returned. Minted by the caller, because an unresolvable model must
-            abort before any of it is written.
+            abort before any of it is written. Its ``records_before`` go to the
+            attempt this function opens, so a run that never reaches it records
+            none of them.
         work_items: The return value of
             :func:`~mosaic.tracking.common.scope.resolve_work_items`: one item
             per entry, and the entries whose media could not be routed, whose
@@ -158,6 +166,13 @@ def run_tracker(
             standard runner without double-wrapping the contract; the standalone
             path leaves it ``None`` and one is opened from the arguments above.
     """
+    if ctx is not None and minted.records_before:
+        msg = (
+            "the run was minted before the attempt it runs in was open, so its "
+            "variant record has no attempt to go to: mint after the attempt opens "
+            "or leave the attempt to run_tracker"
+        )
+        raise ValueError(msg)
     index.ensure()
     items = work_items.items
     rows: list[RowT] = []
@@ -168,6 +183,7 @@ def run_tracker(
     # contended run declare itself a total failure.
     attempted: set[str] = {failure.key for failure in work_items.failures}
 
+    recording = attempt_mode_active()
     managed: AbstractContextManager[JobContext] = (
         nullcontext(ctx)
         if ctx is not None
@@ -180,6 +196,7 @@ def run_tracker(
             track=track,
             progress_callback=progress_callback,
             cancel_token=cancel_token,
+            records_before=minted.records_before,
         )
     )
     with managed as job:
@@ -250,6 +267,8 @@ def run_tracker(
 
                 if row is not None:
                     rows.append(row)
+                    if recording:
+                        index.append([row])
                 job.entry_ended(
                     i + 1, len(items), item.key, None, rowed=row is not None
                 )
@@ -259,7 +278,8 @@ def run_tracker(
             raise Cancelled() from exc
         finally:
             if rows:
-                index.append(rows)
+                if not recording:
+                    index.append(rows)
                 index.mark_finished(
                     minted.run_id,
                     entries=[(row.group, row.sequence) for row in rows],

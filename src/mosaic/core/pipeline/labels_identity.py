@@ -40,7 +40,7 @@ from ._utils import atomic_write, json_ready
 from .op_identity import op_run_id
 
 if TYPE_CHECKING:
-    from .tracks_identity import VariantSidecar
+    from .variant_sidecar import VariantSidecar
 
 __all__ = [
     "LABELS_IDENTITY_SCHEME",

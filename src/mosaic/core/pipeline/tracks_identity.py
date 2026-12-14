@@ -27,57 +27,39 @@ identifier of one that does not.
 
 from __future__ import annotations
 
-import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Final
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import ValidationError
 
 from mosaic.core.narrowing import is_str_mapping
 
-from ._utils import atomic_write, json_ready
-from .index_lock import index_lock
+from ._utils import json_ready
+from .index_commit import IndexBuild, write_index_file
 from .op_identity import op_run_id, parse_op_run_id
+from .rows_file import VariantParams
+from .variant_sidecar import VariantSidecar
 
 __all__ = [
-    "TRACKS_IDENTITY_SCHEME",
-    "VariantSidecar",
     "convert_variant_payload",
     "converted_format",
     "converter_op",
     "infer_variant_payload",
     "names_model_by_path",
-    "observed_models",
     "read_tracks_variant",
     "read_variant_sidecar",
     "recorded_media",
     "recorded_model_id",
-    "recorded_models",
     "recorded_op_params",
     "chained_variant_payload",
     "tracker_variant_payload",
+    "variant_params_record",
     "tracks_run_id",
     "tracks_variant_media",
     "tracks_variant_root",
     "write_tracks_variant",
 ]
-
-TRACKS_IDENTITY_SCHEME: Final = "2"
-"""The contract this module implements today.
-
-Per family, like ``FEATURE_IDENTITY_SCHEME`` and ``OP_IDENTITY_SCHEME``: one
-number cannot honestly cover several independent hash functions, and a marker
-that lies is worse than none. Tracks variants are born marked -- they did not
-exist before scheme 1 -- so nothing has to be retrofitted.
-
-Scheme 2: an inference variant's ``model`` term *names* the model -- its
-training run, or the weights' content digest when it was handed in as a bare
-path -- where scheme 1 digested the path string. Under scheme 1 two detectors
-sitting at one path shared one variant, and moving unchanged weights minted a
-new one. Only ``infer_variant_payload`` is affected; a converted or tracked
-variant's payload is untouched, and scheme-1 sidecars stay on disk saying so.
-"""
 
 
 def tracks_run_id(
@@ -236,6 +218,31 @@ def tracks_variant_root(tracks_root: Path, run_id: str) -> Path:
     return tracks_root / run_id
 
 
+def variant_params_record(
+    tracks_root: Path,
+    run_id: str,
+    op: str,
+    version: str,
+    params_identity: Mapping[str, object],
+    observed: Mapping[str, str] | None = None,
+) -> VariantParams:
+    """The record of a write of a tracks variant's ``params.json``.
+
+    It carries the arguments of :func:`write_tracks_variant`, with the params made
+    JSON-ready. Its ``tracks_root`` is the path the caller has, and the writer of
+    the index restamps it relative to the dataset.
+    """
+    ready = json_ready(dict(params_identity))
+    return VariantParams(
+        tracks_root=tracks_root.as_posix(),
+        run_id=run_id,
+        operation=op,
+        version=version,
+        params_identity=dict(ready) if is_str_mapping(ready) else {},
+        observed=None if observed is None else dict(observed),
+    )
+
+
 def write_tracks_variant(
     tracks_root: Path,
     run_id: str,
@@ -257,11 +264,13 @@ def write_tracks_variant(
     run ids that :func:`~mosaic.core.pipeline.tracks_index.tracks_made_with`
     reads.
 
-    The read, the merge and the write happen under the record's own
-    :func:`~mosaic.core.pipeline.index_lock.index_lock`, so two runs minting one
-    variant at once keep the models of both. The lock creates the record empty
-    when it is absent, and an empty record reads as an absent one until the
-    write replaces it.
+    The write is one :func:`~mosaic.core.pipeline.index_commit.write_index_file` of
+    the tracks index that returns no frame, so the index is neither read for its
+    rows nor created. Under the index's lock the record is merged over the file, and
+    for a tracked index the file is a sidecar of a generation. Two runs minting one
+    variant at once keep the models of both. The variant's folder is made in both
+    modes, so the commit finds it. In attempt mode the arguments are recorded in
+    the attempt's rows file, and the commit writes the file.
 
     Args:
         tracks_root: The dataset's ``tracks`` root.
@@ -281,42 +290,14 @@ def write_tracks_variant(
     """
     root = tracks_variant_root(tracks_root, run_id)
     root.mkdir(parents=True, exist_ok=True)
-    path = root / "params.json"
-    kept = dict(observed or {})
-    with index_lock(path):
-        recorded = read_variant_sidecar(path)
-        before = recorded_models(recorded) if recorded is not None else None
-        if before is not None:
-            given = _split_models(kept.get(_MODELS, ""))
-            merged = [*before, *(model for model in given if model not in before)]
-            kept.update(observed_models(merged))
-        record: dict[str, object] = {
-            "identity_scheme": TRACKS_IDENTITY_SCHEME,
-            "op": op,
-            "version": version,
-            "params": json_ready(dict(params_identity)),
-            "observed": kept,
-        }
-        atomic_write(path, lambda p: p.write_text(json.dumps(record, indent=2)))
-    return path
-
-
-class VariantSidecar(BaseModel):
-    """A variant's ``params.json``, typed.
-
-    :func:`write_tracks_variant` and the label writer in
-    :mod:`mosaic.core.pipeline.labels_identity` record the same keys, and
-    ``kind`` is populated for labels only. ``params`` is the hashed payload.
-    """
-
-    model_config = ConfigDict(extra="ignore")
-
-    identity_scheme: str = ""
-    op: str = ""
-    version: str = ""
-    kind: str = ""
-    params: dict[str, object] = Field(default_factory=dict)
-    observed: dict[str, str] = Field(default_factory=dict)
+    record = variant_params_record(
+        tracks_root, run_id, op, version, params_identity, observed
+    )
+    write_index_file(
+        tracks_root / "index.csv",
+        lambda _base: IndexBuild(None, None, mutations=[record]),
+    )
+    return root / "params.json"
 
 
 def read_variant_sidecar(path: Path) -> VariantSidecar | None:
@@ -327,39 +308,6 @@ def read_variant_sidecar(path: Path) -> VariantSidecar | None:
         return VariantSidecar.model_validate_json(path.read_text())
     except (OSError, ValidationError):
         return None
-
-
-_MODELS: Final = "models"
-"""The ``observed`` key that records every model a variant was made with.
-
-Each model is named by its training run id, or, when it was handed in by path, by
-the content digest that model resolution reports for it alone. The names are
-comma-joined in the order the run gave the models: each member of a SLEAP model
-set, the one model of any other tracker or inference op, and TREx's detection
-model before its identification model. A set of several references has no one
-run to name it, and its payload names it by a digest over all its artifacts,
-which equals no member's.
-
-A record without the key comes from a producer that runs no model (a conversion,
-``resample-tracks`` or ``upgrade-tracks``), or from a run of a model that predates
-the key. ``mosaic reconcile`` keeps the ``observed`` of the record that it
-re-addresses, with or without the key. A search judges such a record by its
-payload, which names no model when its producer runs none.
-"""
-
-
-def observed_models(models: Sequence[str]) -> dict[str, str]:
-    """Return the ``observed`` entry that records the *models* a run used.
-
-    Provenance and never identity, so recording the models moves no identifier.
-    A run that used no model records the key empty, which a search reads as
-    made with no model without consulting the payload.
-
-    Args:
-        models: Each model's training run id or content digest, in the order
-            the run gave them.
-    """
-    return {_MODELS: ",".join(models)}
 
 
 def names_model_by_path(sidecar: VariantSidecar) -> bool:
@@ -378,21 +326,6 @@ def names_model_by_path(sidecar: VariantSidecar) -> bool:
         and isinstance(model, str)
         and parse_op_run_id(model) is None
     )
-
-
-def recorded_models(sidecar: VariantSidecar) -> tuple[str, ...] | None:
-    """Return the models that :func:`observed_models` recorded in *sidecar*.
-
-    ``None`` when the record has no such entry: its producer runs no model, or
-    it was written before the entry was.
-    """
-    joined = sidecar.observed.get(_MODELS)
-    return None if joined is None else _split_models(joined)
-
-
-def _split_models(joined: str) -> tuple[str, ...]:
-    """The models in one ``observed`` value that :func:`observed_models` joined."""
-    return tuple(model for model in joined.split(",") if model)
 
 
 _MODEL_ID: Final = "model_id"

@@ -245,8 +245,9 @@ class ResampleTracksOp(Op[ResampleTracksParams]):
         )
         variant_root = tracks_variant_root(tracks_root, variant)
         # Files that a run killed before this one left staged are no table of any
-        # row, and a worker of this run stages under names of its own.
-        _ = sweep_staged(variant_root)
+        # row, and a worker of this run stages under names of its own. A shard of
+        # the same variant that is still running keeps its staged files.
+        _ = sweep_staged(variant_root, ds.base_dir, ctx.execution_id)
         written = written_tables(ds, variant)
         committer = TableCommitter(ds, overwrite=overwrite)
 
@@ -302,6 +303,7 @@ class ResampleTracksOp(Op[ResampleTracksParams]):
                     self.kind,
                     overwrite,
                     written.get(make_entry_key(*entry)),
+                    ctx.execution_id,
                 )
             pool.finish()
             for lost in committer.flush():
@@ -349,6 +351,7 @@ def resample_one_entry(
     kind: str,
     overwrite: bool,
     recorded: WrittenTable | None,
+    execution_id: str,
 ) -> ResampledEntry:
     """Re-grid one source table and stage it, leaving its publication to the caller.
 
@@ -357,7 +360,8 @@ def resample_one_entry(
     row. A table that exists and records the source table it is built from is
     kept. A table with no row, or one built from another source table, is made
     again. A table that cannot be read, re-gridded or validated comes back as the
-    outcome's ``failure``.
+    outcome's ``failure``. The table is staged under a name that carries
+    *execution_id*, the attempt that publishes it.
     """
     from mosaic.core.pipeline.resample_tracks import resample_entry_table
     from mosaic.core.pipeline.writers import read_parquet_table
@@ -397,7 +401,7 @@ def resample_one_entry(
             strict=False,
             source=f"{group}/{sequence} (resampled)",
         )
-        staged = stage_table(resampled, out_path)
+        staged = stage_table(resampled, out_path, execution_id)
         outcome.table = StagedTrackTable(
             staged=staged,
             row=TracksRowDraft(

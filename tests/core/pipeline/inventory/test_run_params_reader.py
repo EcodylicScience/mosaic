@@ -575,11 +575,11 @@ def _modules_naming_the_file() -> dict[str, list[int]]:
 def test_nothing_else_opens_params_json() -> None:
     """The test that keeps this a consolidation rather than a fourth reader."""
     allowed = {
-        # The reader.
-        "core/pipeline/inventory/params.py",
-        # The writers: run_feature saves the document, reconcile restamps it.
+        # The reader's name for the file and its tolerant parse.
+        "core/pipeline/run_params_document.py",
+        # run_feature builds the document and hands it to the index write, which
+        # merges it through the reader's parser. Reconcile restamps it the same way.
         "core/pipeline/run.py",
-        "core/pipeline/reconcile_features.py",
         # A *different* document that happens to share the name: the tracks and
         # labels variant sidecar, whose schema has nothing in common with this
         # one. Named here so the exemption is a decision rather than an omission.
@@ -610,7 +610,7 @@ def test_no_module_parses_a_params_document_itself() -> None:
 
     source_root = Path(mosaic.__file__).parent
     exempt = {
-        "core/pipeline/inventory/params.py",
+        "core/pipeline/run_params_document.py",
         "core/pipeline/reconcile_variants.py",
         "core/pipeline/tracks_identity.py",
         "core/pipeline/labels_identity.py",
@@ -619,7 +619,7 @@ def test_no_module_parses_a_params_document_itself() -> None:
     # The walk proves it happened before its verdict is believed: an exclusion
     # one predicate too broad would find no module naming the file at all, and
     # this test would report a clean result having read nothing.
-    assert "core/pipeline/inventory/params.py" in named, (
+    assert "core/pipeline/run_params_document.py" in named, (
         "the walk did not find the reader itself naming params.json, so it read "
         f"none of the modules this rule is about; it found {sorted(named)}"
     )

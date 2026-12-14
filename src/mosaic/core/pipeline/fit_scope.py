@@ -54,7 +54,7 @@ from .file_digest import MODEL_DIGEST_HEX, file_digest
 from .identity_scheme import FEATURE_IDENTITY_SCHEME
 from .identity_scheme import MARKER_NAME as IDENTITY_SCHEME_NAME
 from .index import EntryCells, FitDrift, FitReference, refit_summary
-from .inventory.params import RUN_PARAMS_NAME
+from .run_params_document import RUN_PARAMS_NAME
 from .markers import MARKER_PREFIX, is_atomic_temp
 from .refusal import Refusal
 from .types import ArtifactSpec, DefinitionModel, Feature

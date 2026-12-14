@@ -14,6 +14,7 @@ from mosaic.core.pipeline.dataset_indexes import (
     feature_storages,
     register_reconcilable_index,
 )
+from mosaic.core.pipeline.index_commit import pending_count
 from mosaic.core.pipeline.index_csv import (
     family_index,
     IndexCSV,
@@ -286,8 +287,17 @@ def list_feature_runs(ds: Dataset, feature_name: str) -> pd.DataFrame:
 
 
 def _read_feature_frame(path: Path) -> pd.DataFrame:
-    """The whole index at *path*, which exists."""
+    """The whole index at *path*, which exists or is held by this process's records."""
     return feature_index(path).read()
+
+
+def _index_is_present(path: Path) -> bool:
+    """Whether the index at *path* is a file, or has records this process holds.
+
+    An attempt writes no file until its rows are committed, and a later step of the
+    process reads the records it holds.
+    """
+    return path.exists() or pending_count(path) > 0
 
 
 _FEATURE_ROW_KEYS: Final = ("run_id", "group", "sequence")
@@ -301,15 +311,19 @@ def _read_index_if_present(
     path: Path, read_frame: Callable[[Path], pd.DataFrame]
 ) -> pd.DataFrame:
     """The index at *path*, or the schema's empty frame when there is none."""
-    if not path.exists():
+    if not _index_is_present(path):
         return pd.DataFrame(columns=FEATURE_INDEX_COLUMNS)
     return read_frame(path)
 
 
 def has_feature_index(ds: Dataset, storage: str) -> bool:
-    """Whether *ds* or a dataset it links has an index for the feature *storage*."""
+    """Whether *ds* or a dataset it links has an index for the feature *storage*.
+
+    An index that this process has records for counts although its file is absent
+    (:func:`_index_is_present`).
+    """
     return any(
-        feature_index_path(linked.dataset, storage).exists()
+        _index_is_present(feature_index_path(linked.dataset, storage))
         for linked in ds.lookup_order("features")
     )
 

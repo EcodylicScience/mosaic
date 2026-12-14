@@ -24,8 +24,10 @@ from typing import TYPE_CHECKING
 
 from mosaic.core.pipeline._utils import hash_params, json_ready
 from mosaic.core.pipeline.identity_scheme import write_identity_scheme
+from mosaic.core.pipeline.index_commit import records_before_job
 from mosaic.core.pipeline.op_identity import OP_IDENTITY_SCHEME, op_run_id
 from mosaic.core.pipeline.ops import IdentityDeferred, OpIdentity
+from mosaic.core.pipeline.rows_file import IndexMutation
 from mosaic.core.pipeline.tracking_roots import tracking_root_default
 from mosaic.core.pipeline.tracks_identity import (
     read_tracks_variant,
@@ -93,12 +95,20 @@ class MintedRun:
             Byte-identical to ``run_id``, and separate because they answer
             different questions -- one names the run, the other names the recipe
             its tables belong to.
+        records_before: The sidecar records that naming the variant made in
+            attempt mode, before any attempt was open to record them. The run's
+            attempt records them first
+            (:func:`~mosaic.tracking.common.driver.run_tracker` hands them to its
+            ``job_context``), so a run that opens none drops them with this value.
+            Empty outside attempt mode, and when the caller opened the attempt
+            before it minted.
     """
 
     run_id: str
     run_root: Path
     params_hash: str
     tracks_variant: str
+    records_before: tuple[IndexMutation, ...] = ()
 
 
 def mint_tracker_run(
@@ -130,6 +140,16 @@ def mint_tracker_run(
             tracked. Writing a variant replaces what it observed, and a
             republish saw none of what the tracking saw: the tool's release, for
             one. So what the variant already records stands over *observed*.
+
+    In attempt mode with no attempt open, the variant's record is returned on the
+    result as ``records_before``, and nothing else holds it. The run's attempt
+    receives it from :func:`~mosaic.tracking.common.driver.run_tracker`, records it
+    first, and the commit writes ``params.json``. The variant's folder is made
+    here. A run that opens no attempt, because no entry matched its scope or
+    something raised first, drops the record with the result and writes no
+    ``params.json``, where a run outside attempt mode wrote the file at once. When
+    the caller's attempt is open, the record goes to it at once and
+    ``records_before`` is empty.
     """
     if not ds.has_root(kind):
         ds.set_root(kind, tracking_root_default(kind))
@@ -145,14 +165,15 @@ def mint_tracker_run(
         recorded = read_tracks_variant(ds.get_root("tracks"), tracks_variant)
         if recorded is not None:
             observed = {**(observed or {}), **recorded.observed}
-    _ = write_tracks_variant(
-        ds.get_root("tracks"),
-        tracks_variant,
-        kind,
-        version,
-        settings,
-        observed=observed,
-    )
+    with records_before_job(ds.base_dir) as records_before:
+        _ = write_tracks_variant(
+            ds.get_root("tracks"),
+            tracks_variant,
+            kind,
+            version,
+            settings,
+            observed=observed,
+        )
 
     # Best-effort: the settings are already recoverable from the identifier plus
     # the variant sidecar, so failing to write this readable copy must not lose a
@@ -168,6 +189,7 @@ def mint_tracker_run(
         run_root=run_root,
         params_hash=hash_params(settings),
         tracks_variant=tracks_variant,
+        records_before=tuple(records_before),
     )
 
 

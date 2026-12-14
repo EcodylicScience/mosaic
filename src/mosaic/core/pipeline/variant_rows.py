@@ -22,7 +22,7 @@ from mosaic.core.entry import (
 )
 from mosaic.core.helpers import text_cell
 from mosaic.core.pipeline.op_identity import OpRunId, parse_op_run_id
-from mosaic.core.pipeline.tracks_identity import VariantSidecar
+from mosaic.core.pipeline.variant_sidecar import VariantSidecar
 
 if TYPE_CHECKING:
     import pandas as pd

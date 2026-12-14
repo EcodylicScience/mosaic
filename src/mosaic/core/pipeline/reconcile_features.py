@@ -16,7 +16,6 @@ an upstream lands before the downstream that reads it.
 
 from __future__ import annotations
 
-import json
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
@@ -30,7 +29,6 @@ from mosaic.core.helpers import text_cell
 from mosaic.core.pipeline._utils import (
     LabelRevisionTerm,
     ResolvedScope,
-    atomic_write,
 )
 from mosaic.core.pipeline.definitions.scope import definition_scope
 from mosaic.core.pipeline.definitions.sidecar import DefinitionRef
@@ -84,6 +82,7 @@ from mosaic.core.pipeline.run import (
     compute_run_id,
     input_manifest,
 )
+from mosaic.core.pipeline.rows_file import FeatureParams, IndexMutation
 from mosaic.core.pipeline.types import Result
 from mosaic.core.scope import Scope
 
@@ -747,18 +746,24 @@ class FeatureReconciler:
         if old_root.exists() and not new_root.exists():
             _ = shutil.move(str(old_root), str(new_root))
         write_identity_scheme(new_root, FEATURE_IDENTITY_SCHEME)
+        sidecars: list[IndexMutation] = []
         if record.params_payload is not None:
-            payload = record.params_payload
-            atomic_write(
-                new_root / "params.json",
-                lambda p: p.write_text(json.dumps(payload, indent=2)),
+            sidecars.append(
+                FeatureParams(
+                    index=record.index_path,
+                    run_id=record.new_address,
+                    document=record.params_payload,
+                )
             )
 
         def _rewrite(stored: str) -> str:
             return ds.relative_to_root(new_root / Path(stored).name)
 
         _ = feature_index(Path(record.index_path)).remap_run_id(
-            record.old_address, record.new_address, path_rewrite=_rewrite
+            record.old_address,
+            record.new_address,
+            path_rewrite=_rewrite,
+            sidecars=sidecars,
         )
 
     def _provenance_payload(self, read: _RunRead) -> dict[str, object] | None:

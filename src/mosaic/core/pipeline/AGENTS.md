@@ -84,7 +84,8 @@ are in `graph/AGENTS.md`.
 - **Entries computed at once go through `EntryPool`** (`entry_pool.py`): `run_feature`
   and each op that sets `parallelizable` (`convert-tracks`, `resample-tracks`), which
   reads its workers from `ctx.parallel`. A worker stages a tracks table under a hidden
-  `.stage-*.staged` name beside its final one (`staged_tables.py`) and returns it with
+  `.stage-<execution_id>-<uuid>.staged` name beside its final one (`staged_tables.py`;
+  a conversion outside an attempt names no attempt) and returns it with
   its index row (`TracksRowDraft`). The calling process, through `OrderedResults`, in
   submission order, publishes the tables in batches (`TableCommitter`: the tables of a
   batch move into place, then one write of the index records their rows, so a run is not
@@ -93,8 +94,10 @@ are in `graph/AGENTS.md`.
   refused before any table moves), reports the failures and the progress, so the outputs
   do not depend on the worker count. The caller flushes the committer at the end of the
   run and when it stops early. Of two files naming one entry the first keeps it, or the
-  last when overwriting. The op removes the staged files of an earlier run at its start,
-  and a table with no row is made again, not skipped. A process worker reopens the
+  last when overwriting. At its start the op removes the staged files of its own attempt,
+  of an attempt whose run-log reads ended or whose process is dead (`snapshot_liveness`),
+  and of no attempt, and leaves those of a shard that runs or whose run-log is not
+  visible. A table with no row is made again, not skipped. A process worker reopens the
   dataset from its manifest path (`dataset_ref`, `worker_dataset`). An op that ends on
   an exception settles the pool first and publishes what its workers finished
   (`tests/core/pipeline/test_op_parallelism.py`). A cancel signals the run's process
@@ -199,7 +202,10 @@ are in `graph/AGENTS.md`.
   last-finisher rule: the commit stamps the rows once the index holds each entry. A
   shard that owes no entry records no finish, and only a feature without inputs
   that has no manifest, which writes one row for the run, finishes the whole run.
-  A finish lists its entries sorted and once each.
+  A finish lists its entries sorted and once each. `TableCommitter` records one `append`
+  for each batch it publishes, after the tables are in place, and `run_tracker` records
+  one for each entry as the entry completes, with one `finish` in its `finally` that names
+  the entries that have a row.
   Outside attempt mode `entries` is ignored. A producer that writes one row per entry
   reports it as `rowed` on the entry's `entry_end` (`JobContext.entry_ended`), and one
   that writes a row per run marks none. A write that replaces a whole index is not
@@ -266,9 +272,34 @@ are in `graph/AGENTS.md`.
 - The lock lives on a `<index>.lock` sidecar that is created once and stays, and a
   locked block may `atomic_write` any number of times. Code that enumerates a root
   expects the sidecars (`tests/core/pipeline/test_index_lock_serialization.py`).
-- `index_lock` creates the guarded file empty when it is absent. A tracks variant's
-  `params.json`, merged under the same lock by `write_tracks_variant`, reads as absent
-  while it is empty.
+- `index_lock` creates the guarded file empty when it is absent.
+- **A run's and a variant's `params.json` are sidecars of their index.** A feature
+  run's document (`run.py`) and a tracks variant's (`write_tracks_variant`) go
+  through `write_index_file` as a `feature_params` or `variant_params` record whose
+  `build` returns no frame. The index is not rewritten and an absent one is not
+  created. On an untracked index the record is merged over the file under the index's
+  lock. On a tracked index it is a generation whose `base` equals its `digest`, with
+  the file under `sidecars` and the record in the process's `direct` rows file. In
+  attempt mode the worker records the arguments, and the commit merges the records of
+  a run: `_scope.asked` as a union, `asked_all` as a disjunction, every other field
+  from the last record, and a variant's models as a union in commit order
+  (`run_params_sidecar.py`, `variant_sidecar.py`). Both rules sit below
+  `generations.py`, and `sidecar_rules.SIDECAR_RULES` lists them. Every caller of
+  `commit_generation` passes `rules=`, and `sidecars_over` takes them, so a repair or a
+  replay rebuilds the file (`tests/core/pipeline/test_commit_sidecars.py`). A process
+  with no recorder writes no index in attempt mode. A tracker names its variant before
+  it opens its attempt, inside `records_before_job` (`mint_tracker_run`), which
+  yields the record it would have recorded and applies nothing. The record rides on
+  `MintedRun.records_before`, `run_tracker` passes it to its own `job_context`
+  (`records_before=`), and that attempt writes it to its rows file before any other
+  record. Only a sidecar record is accepted there (`require_sidecar_records`). A
+  tracker that opens no attempt writes nothing and leaves nothing behind: the
+  record is dropped with the `MintedRun`, where shared mode wrote the file at once,
+  and no later job, thread or forked process can take it
+  (`tests/tracking/common/test_tracker_conformance.py`). The variant's folder is made
+  in both modes. A relocation writes the new file and remaps the rows in one
+  `remap_run_id` call (`sidecars=`), and `Pipeline.clean` drops the rows of a run
+  before it removes the folder.
 - `attempt_lock` (`index_lock.py`) is the one reader of a lock refusal, for the index
   locks and the dataset lock. An errno that is neither contention nor unsupported is
   retried every 0.1 s, and attempts failing for 1 s raise `IndexLockUnsupported` naming
@@ -303,9 +334,10 @@ are in `graph/AGENTS.md`.
   outside all of these does not (`tests/core/pipeline/test_dataset_lock.py`).
 - `reconcile(apply=True)` also refuses with `UncommittedRows` (`commit.py`,
   `refuse_uncommitted_rows`) while a rows file under `.mosaic/rows/<batch>/` is named by
-  no generation record of an index it changes rows in. The error names each batch and
-  its `mosaic runs commit` command. A file with no record that changes rows, a file in
-  the batch's `files_left_out`, and `.mosaic/rows/direct/` are never listed. The
+  no generation record of an index it names a record of, a `feature_params` or
+  `variant_params` record included. The error names each batch and its
+  `mosaic runs commit` command. A file in the batch's `files_left_out` and
+  `.mosaic/rows/direct/` are never listed. The
   command's `--expect-tasks` counts the highest task over every file of the batch that
   parses (`tests/core/pipeline/test_reconcile.py`).
 - Retention deletes an expired record only when every rows file it names is deleted or

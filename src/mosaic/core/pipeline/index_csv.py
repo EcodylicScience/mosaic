@@ -713,6 +713,7 @@ class IndexCSV(Generic[RowT]):
         *,
         path_rewrite: Callable[[str], str] | None = None,
         path_columns: Sequence[str] = ("abs_path",),
+        sidecars: Sequence[IndexMutation] = (),
         dry_run: bool = False,
     ) -> int:
         """Restamp every row of *old_run_id* to *new_run_id*, preserving all else.
@@ -735,19 +736,25 @@ class IndexCSV(Generic[RowT]):
         between the read and the rewrite would be lost. Idempotent -- a second run
         finds no rows under the old id and returns 0. Returns the number of rows
         restamped; the file is rewritten only when at least one matches.
+
+        *sidecars* are the records of the files that belong beside the new address
+        (a run's or a variant's ``params.json``). They are written by the same call,
+        so a tracked index commits one generation that names the new file and the
+        restamped rows, and the old address's file is not waited on. With records
+        the call also writes them when the index is absent or no row matches.
         """
         self._assert_run_index()
-        if not self.path.exists():
+        if not self.path.exists() and not sidecars:
             return 0
 
         def build(base: pd.DataFrame) -> IndexBuild[int]:
             df = self.family.typed(base)
             if df.empty:
-                return IndexBuild(None, 0)
+                return IndexBuild(None, 0, mutations=sidecars)
             mask = df["run_id"] == old_run_id
             matched = int(mask.sum())
             if matched == 0:
-                return IndexBuild(None, 0)
+                return IndexBuild(None, 0, mutations=sidecars)
             df.loc[mask, "run_id"] = new_run_id
             if path_rewrite is not None:
                 for column in path_columns:
@@ -756,7 +763,7 @@ class IndexCSV(Generic[RowT]):
                             path_rewrite(text_cell(cell))
                             for cell in df.loc[mask, column]
                         ]
-            return IndexBuild(df, matched)
+            return IndexBuild(df, matched, mutations=sidecars)
 
         return write_index_file(self.path, build, dry_run=dry_run)
 

@@ -33,7 +33,9 @@ nothing. The attempt's :class:`AttemptRecorder`, which the process that opened
 the attempt registers, writes the caller's mutations to the attempt's rows file,
 and a later commit applies them. The write takes no lock, because taking one
 creates an absent index. A write that names no mutation, and a call from any
-other process, raise :class:`DirectIndexWriteRefused`.
+other process, raise :class:`DirectIndexWriteRefused`. A process that names a
+record before it opens its job collects it with :func:`records_before_job` and hands
+it to that job.
 
 The indexes of an attempt-mode process do not change until a commit, so its own reads
 would miss what it wrote. The recorder therefore keeps each record it writes in
@@ -54,9 +56,11 @@ import os
 import socket
 import threading
 import warnings
-from collections.abc import Callable, Iterable, Mapping, Sequence
-from contextlib import AbstractContextManager, nullcontext
+from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
+from contextlib import AbstractContextManager, contextmanager, nullcontext
+from contextvars import ContextVar
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Final
 
@@ -75,6 +79,7 @@ from .generations import (
     index_is_foreign,
     remove_empty_index,
     retained_generations,
+    sidecars_over,
     tracked_dataset_dir,
     verified_index_read,
 )
@@ -109,6 +114,7 @@ from .rows_file import (
     rows_file_path,
     with_index,
 )
+from .sidecar_rules import SIDECAR_RULES
 from .visibility import OS_VIEW
 
 ROWS_BATCH_VARIABLE: Final = "MOSAIC_ROWS_BATCH"
@@ -204,12 +210,16 @@ class IndexBuild[V]:
     Attributes:
         frame: The rows to write, or ``None`` to leave the index as it is. An
             index that was absent stays absent, and an existing one keeps its
-            bytes and its modification time.
+            bytes and its modification time. A build that returns no frame and
+            lists a record that names a sidecar still writes the sidecar: under
+            the lock for an untracked index, and as a generation whose base equals
+            its digest for a tracked one.
         value: What the caller gets back from :func:`write_index_file`.
         mutations: The changes that turn the frame handed to ``build`` into
             ``frame``, and any changes to the index's sidecars. Empty when the
             caller reports none. A callable gives them only where a generation
-            records them, so an index without one pays nothing to build them. A
+            records them, so an index without one pays nothing to build them, and
+            a build with no frame lists its sidecar records as a sequence. A
             record names its index by the path the caller
             has, and a write to a tracked index restamps it with the path
             relative to the dataset root. A tracked write that gets none that
@@ -484,7 +494,7 @@ def forget_pending(path: Path | None = None) -> None:
     """Drop the records this process holds, for the index at *path* or for every index.
 
     The records of an index that a commit has applied must go, or a read applies them
-    a second time. A test that ends with records held calls it too.
+    a second time. A test that ends with records held calls it too. For every index
     """
     if path is None:
         _pending.clear()
@@ -654,6 +664,7 @@ def write_index_file[V](
                 try:
                     built = build(read_index_frame(path))
                     frame = built.frame
+                    _write_sidecars(built, path, mutation)
                     if frame is not None:
                         atomic_write(
                             path,
@@ -673,8 +684,100 @@ def write_index_file[V](
             path,
             lambda base: _as_generation(build(base), tracked_in, path, mutation),
             direct_writer(),
+            rules=SIDECAR_RULES,
             record_rows=lambda mutations: record_direct(tracked_in, mutations),
         )
+
+
+_before_job: ContextVar[tuple[Path, list[IndexMutation]] | None] = ContextVar(
+    "records_before_job", default=None
+)
+"""The dataset root and the list of the :func:`records_before_job` block this context is in."""
+
+
+@contextmanager
+def records_before_job(base_dir: Path) -> Generator[list[IndexMutation]]:
+    """Collect the sidecar records of the writes in the block, to hand to a job.
+
+    A tracker names its variant before it opens its attempt, so the process has no
+    recorder when it writes the variant's ``params.json``. Inside the block, a
+    :func:`write_index_file` in attempt mode that has no recorder to write to and
+    changes no row, only a ``feature_params`` or ``variant_params`` record, is
+    appended to the list the block yields instead of being refused. Nothing is
+    written or applied. The caller keeps the list and passes it as ``records_before``
+    to the :func:`~mosaic.core.pipeline.job.job_context` that opens its attempt, which
+    records it first, so the commit applies it with that attempt's records. A list
+    that no job receives is dropped with its owner and is never written. The list
+    belongs to the block of one thread, so no other job, thread or forked process
+    can take it. A write inside the block that names a row change, and any write
+    outside it, raises :class:`DirectIndexWriteRefused`.
+
+    Args:
+        base_dir: The dataset root, which names each index of a held record.
+
+    Yields:
+        The records, in the order written, stamped with their index.
+    """
+    held: list[IndexMutation] = []
+    token = _before_job.set((base_dir, held))
+    try:
+        yield held
+    finally:
+        _before_job.reset(token)
+
+
+def require_sidecar_records(records: Sequence[IndexMutation], *, where: str) -> None:
+    """Refuse *records* unless every one is of a kind that has a sidecar merge rule.
+
+    Only the records of a run's or a variant's params file may wait for a job: they
+    change no row, so a job may record them out of order.
+
+    Raises:
+        DirectIndexWriteRefused: *records* is empty or holds another kind. *where*
+            names the writer.
+    """
+    if not records or any(type(record) not in SIDECAR_RULES for record in records):
+        msg = (
+            f"{where} comes before the job of this process opens, and only "
+            "records of a run's or a variant's params file can wait for it"
+        )
+        raise DirectIndexWriteRefused(msg)
+
+
+def _hold_for_job[V](
+    path: Path,
+    build: Callable[[pd.DataFrame], IndexBuild[V]],
+    mutation: IndexMutation | None,
+) -> V:
+    """Keep the sidecar records of a write that has no recorder for the caller's job.
+
+    Raises:
+        DirectIndexWriteRefused: The process is outside a :func:`records_before_job`
+            block, *build* returns rows or no record, or a record names a change
+            other than a sidecar.
+    """
+    block = _before_job.get()
+    if block is None:
+        msg = (
+            f"{path} is an index and this process does not record the rows of an "
+            f"attempt, though {ROWS_BATCH_VARIABLE} puts it in attempt mode. Only "
+            "the process that opened the attempt writes index changes, and its "
+            "pool workers return their rows to it"
+        )
+        raise DirectIndexWriteRefused(msg)
+    base_dir, held = block
+    built = build(read_committed_index(path))
+    listed = _listed_records(built, mutation)
+    if built.frame is not None:
+        msg = (
+            f"the write of {path} comes before the job of this process opens, and "
+            "only records that change no row can wait for it"
+        )
+        raise DirectIndexWriteRefused(msg)
+    require_sidecar_records(listed, where=f"the write of {path}")
+    relative = _relative_to(base_dir, path)
+    held.extend(with_index(record, relative) for record in listed)
+    return built.value
 
 
 def _record_attempt_write[V](
@@ -691,30 +794,30 @@ def _record_attempt_write[V](
     the :class:`IndexBuild` or else *mutation*. They are recorded when they name a
     change, whether or not the frame they produce differs from the committed one:
     they apply at the commit, over rows that this attempt's earlier records may add.
-    A build that returns no frame and names none leaves nothing to record.
+    A build that returns no frame and names none leaves nothing to record, and one
+    that names only a record of parameters records it. A frame needs a record that
+    changes rows.
 
     Raises:
         DirectIndexWriteRefused: This process is not the one that records the
-            attempt, the index lies outside the dataset, or *build* returns a
-            frame without a change that a rows file can hold. A whole-file
-            :class:`~mosaic.core.pipeline.rows_file.Replace` is not one.
+            attempt and holds no record before its job, the index lies outside the
+            dataset, or *build* returns a frame without a change that a rows file
+            can hold. A whole-file :class:`~mosaic.core.pipeline.rows_file.Replace`
+            is not one.
     """
     recorder = _own_recorder()
     if recorder is None:
-        msg = (
-            f"{path} is an index and this process does not record the rows of an "
-            f"attempt, though {ROWS_BATCH_VARIABLE} puts it in attempt mode. Only "
-            "the process that opened the attempt writes index changes, and its "
-            "pool workers return their rows to it"
-        )
-        raise DirectIndexWriteRefused(msg)
+        return _hold_for_job(path, build, mutation)
     overlaid = overlaid_index(path, verified=True)
     built = build(read_committed_index(path) if overlaid is None else overlaid)
     made = built.mutations() if callable(built.mutations) else built.mutations
     named = made or (() if mutation is None else (mutation,))
     if not named and built.frame is None:
         return built.value
-    if not named or any(isinstance(record, Replace) for record in named):
+    unrecordable_frame = built.frame is not None and not any(
+        changes_rows(record) for record in named
+    )
+    if unrecordable_frame or any(isinstance(record, Replace) for record in named):
         msg = (
             f"the write of {path} replaces the whole index and names no change to "
             "record. In attempt mode an index is changed by appending, dropping, "
@@ -753,17 +856,71 @@ def _as_generation[V](
 
     The records are those *built* names, else *mutation*. Without one that changes
     rows, the whole frame is the record, so a replay applies the decision that the
-    build took over the base this generation names.
+    build took over the base this generation names. The records that name a sidecar
+    (a run's or a variant's ``params.json``) are merged over the files as they are,
+    and the generation writes the result. A build that returns no frame and names
+    such a record gives a generation that leaves the index as it is and writes the
+    sidecars alone.
     """
-    if built.frame is None:
-        return GenerationBuild(None, built.value)
     relative = path.relative_to(base_dir).as_posix()
+    if built.frame is None:
+        records = [
+            with_index(record, relative)
+            for record in _listed_records(built, mutation)
+            if type(record) in SIDECAR_RULES
+        ]
+        if not records:
+            return GenerationBuild(None, built.value)
+        return GenerationBuild(
+            None,
+            built.value,
+            sidecars=sidecars_over(base_dir, records, SIDECAR_RULES),
+            mutations=records,
+        )
     made = built.mutations() if callable(built.mutations) else built.mutations
     named = made or (() if mutation is None else (mutation,))
     records = [with_index(record, relative) for record in named]
+    sidecars = sidecars_over(base_dir, records, SIDECAR_RULES)
     if not any(changes_rows(record) for record in records):
         records.insert(0, Replace.of_frame(relative, built.frame))
-    return GenerationBuild(built.frame, built.value, mutations=records)
+    return GenerationBuild(
+        built.frame, built.value, sidecars=sidecars or None, mutations=records
+    )
+
+
+def _listed_records[V](
+    built: IndexBuild[V], mutation: IndexMutation | None
+) -> Sequence[IndexMutation]:
+    """The records *built* lists, else *mutation*, without building a callable's.
+
+    A build that returns no frame has no rows to record, so a callable, which gives
+    the changes of a frame, is not called. A sequence is what names a sidecar.
+    """
+    if not callable(built.mutations) and built.mutations:
+        return built.mutations
+    return () if mutation is None else (mutation,)
+
+
+def _write_sidecars[V](
+    built: IndexBuild[V], path: Path, mutation: IndexMutation | None
+) -> None:
+    """Write the sidecars that the records of an untracked write name, before its index.
+
+    The records are merged over the files as they are and each file is replaced in
+    one step. A record is stamped with the index's own path, so a sidecar is named
+    from the index and needs no dataset root.
+    """
+    records = [
+        with_index(record, path.as_posix())
+        for record in _listed_records(built, mutation)
+        if type(record) in SIDECAR_RULES
+    ]
+    for name, body in sidecars_over(Path(), records, SIDECAR_RULES).items():
+        atomic_write(Path(name), partial(_write_body, body))
+
+
+def _write_body(body: bytes, temporary: Path) -> None:
+    _ = temporary.write_bytes(body)
 
 
 _process_name = new_execution_id()
@@ -947,6 +1104,7 @@ def accept_current(base_dir: Path, index: Path) -> int | None:
             index,
             lambda _base: GenerationBuild(None, None),
             direct_writer(),
+            rules=SIDECAR_RULES,
             record_rows=lambda mutations: record_direct(base_dir, mutations),
             on_foreign=restore,
         )

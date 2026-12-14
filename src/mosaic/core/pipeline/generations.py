@@ -138,11 +138,13 @@ __all__ = [
     "generation_directory",
     "index_is_foreign",
     "is_tracked",
+    "merged_sidecars",
     "named_rows_files",
     "parse_generation_record",
     "record_number",
     "remove_empty_index",
     "retained_generations",
+    "sidecars_over",
     "tracked_dataset_dir",
     "EPISODES_PER_DAMAGE",
     "RETENTION_DAYS",
@@ -226,6 +228,62 @@ NO_SIDECAR_RULES: Final[SidecarRules] = MappingProxyType({})
 """The rules of a writer whose generations name no sidecar."""
 
 
+def merged_sidecars(
+    records: Sequence[IndexMutation],
+    rules: SidecarRules,
+    read: Callable[[str], bytes | None],
+) -> dict[str, bytes]:
+    """The content of each sidecar that *records* change, merged over what *read* finds.
+
+    The records that a rule names are grouped by the sidecar they change, in the order
+    given, and each group is merged through its rule over the current bytes of the
+    file. A record that no rule names changes no sidecar.
+
+    Args:
+        records: The records of one generation, in order.
+        rules: How each kind of record names and merges its sidecar.
+        read: The current bytes of a sidecar by its path from the dataset root,
+            ``None`` for a file that does not exist.
+
+    Returns:
+        The new content of each sidecar, by path from the dataset root.
+    """
+    grouped: dict[str, tuple[SidecarRule, list[IndexMutation]]] = {}
+    for record in records:
+        rule = rules.get(type(record))
+        if rule is None:
+            continue
+        name = rule.path_of(record)
+        grouped.setdefault(name, (rule, []))[1].append(record)
+    return {
+        name: rule.merge(read(name), group)
+        for name, (rule, group) in sorted(grouped.items())
+    }
+
+
+def sidecars_over(
+    base_dir: Path, records: Sequence[IndexMutation], rules: SidecarRules
+) -> dict[str, bytes]:
+    """:func:`merged_sidecars` over the files under *base_dir*, read as they are.
+
+    A name that is absolute is read where it is. A file that does not exist reads as
+    absent.
+
+    Args:
+        base_dir: The dataset root that the records name their sidecars from.
+        records: The records of one generation, in order.
+        rules: How each kind of record names and merges its sidecar.
+    """
+
+    def read(name: str) -> bytes | None:
+        try:
+            return (base_dir / name).read_bytes()
+        except FileNotFoundError:
+            return None
+
+    return merged_sidecars(records, rules, read)
+
+
 @dataclass(frozen=True, slots=True)
 class GenerationWriter:
     """Who writes a generation.
@@ -244,7 +302,10 @@ class GenerationBuild[V]:
     """What a ``build`` callback gives :func:`commit_generation`.
 
     Attributes:
-        frame: The rows to write, or ``None`` to write nothing and record nothing.
+        frame: The rows to write, or ``None`` to leave the index as it is. With no
+            ``sidecars`` nothing is recorded either. With some, the generation is
+            *sidecar-only*: its ``base`` equals its ``digest``, the index file is not
+            written (an absent one stays absent), and only the sidecars are.
         value: What :func:`commit_generation` returns to the caller.
         applied: The rows-file ranges that turn the base into ``frame``.
         sidecars: The files the generation writes beside the index, by path
@@ -649,7 +710,7 @@ class _Linked[V]:
 
     number: int
     record: GenerationRecord
-    index_temporary: Path
+    index_temporary: Path | None
     record_temporary: Path
     sidecars: Mapping[str, bytes]
     value: V
@@ -1035,7 +1096,8 @@ class _Fence[V](_Observer):
             self._drop(self.linked)
 
     def _drop(self, linked: _Linked[V]) -> None:
-        _remove(linked.index_temporary)
+        if linked.index_temporary is not None:
+            _remove(linked.index_temporary)
         _remove(linked.record_temporary)
         self.linked = None
 
@@ -1062,7 +1124,7 @@ class _Fence[V](_Observer):
             return self._write(seen, self.build(index_frame_from_bytes(seen.data)))
         self._announce(seen.latest)
         built = self.build(index_frame_from_bytes(seen.data))
-        if built.frame is None:
+        if built.frame is None and not built.sidecars:
             return Observation(_Committed(built.value), True)
         made = self._record_zero(seen)
         if isinstance(made, Observation):
@@ -1385,19 +1447,24 @@ class _Fence[V](_Observer):
         The records of ``built.mutations`` reach their rows file before the record
         is made, so a record that names them can be replayed whenever it exists.
         """
-        if built.frame is None:
+        sidecars = dict(built.sidecars or {})
+        if built.frame is None and not sidecars:
             return Observation(_Committed(built.value), True)
-        frame = built.frame
         finishes = built.pending_finishes
-        if finishes is None:
-            kept = seen.record.pending_finishes if seen.record is not None else ()
-            finishes = kept
-            if kept:
-                carried = decide_finishes(
-                    index_frame_from_bytes(seen.data), frame, built.mutations, kept
-                )
-                frame, finishes = carried.frame, carried.pending
-        data = csv_text(frame).encode("utf-8")
+        kept = seen.record.pending_finishes if seen.record is not None else ()
+        if built.frame is None:
+            data = seen.data
+            finishes = kept if finishes is None else finishes
+        else:
+            frame = built.frame
+            if finishes is None:
+                finishes = kept
+                if kept:
+                    carried = decide_finishes(
+                        index_frame_from_bytes(seen.data), frame, built.mutations, kept
+                    )
+                    frame, finishes = carried.frame, carried.pending
+            data = csv_text(frame).encode("utf-8")
         applied = tuple(built.applied)
         if built.mutations:
             if self.record_rows is None:
@@ -1406,7 +1473,6 @@ class _Fence[V](_Observer):
                 )
                 raise ValueError(msg)
             applied = (*applied, self.record_rows(built.mutations))
-        sidecars = dict(built.sidecars or {})
         token = secrets.token_hex(16)
         number = seen.latest + 1
         record = GenerationRecord(
@@ -1428,7 +1494,9 @@ class _Fence[V](_Observer):
         linked = _Linked(
             number=number,
             record=record,
-            index_temporary=self.index.parent
+            index_temporary=None
+            if built.frame is None
+            else self.index.parent
             / f"{ATOMIC_TEMP_PREFIX}{self.index.stem}-{token}{ATOMIC_TEMP_SUFFIX}",
             record_temporary=self.directory
             / f"{ATOMIC_TEMP_PREFIX}{number}-{token}{ATOMIC_TEMP_SUFFIX}",
@@ -1436,7 +1504,8 @@ class _Fence[V](_Observer):
             value=built.value,
         )
         try:
-            _write_synced(linked.index_temporary, data)
+            if linked.index_temporary is not None:
+                _write_synced(linked.index_temporary, data)
             _write_synced(linked.record_temporary, record.to_json())
             if self.clock() - seen.at > RENEWAL_SECONDS:
                 again = self.observe(check_sidecars=False, clock=self.clock)
@@ -1483,8 +1552,9 @@ class _Fence[V](_Observer):
         """
         for name, body in sorted(linked.sidecars.items()):
             _ = self._write_sidecar(name, body)
-        self.view.rename(linked.index_temporary, self.index)
-        self.view.fsync_directory(self.index.parent)
+        if linked.index_temporary is not None:
+            self.view.rename(linked.index_temporary, self.index)
+            self.view.fsync_directory(self.index.parent)
         _remove(linked.record_temporary)
         self.linked = None
         try:
@@ -1736,9 +1806,9 @@ def commit_generation[V](
     build: Callable[[pd.DataFrame], GenerationBuild[V]],
     writer: GenerationWriter,
     *,
+    rules: SidecarRules,
     clock: Callable[[], float] = boot_seconds,
     sleep: Callable[[float], None] = time.sleep,
-    rules: SidecarRules = NO_SIDECAR_RULES,
     wall_clock: Callable[[], datetime] = _utc_now,
     record_rows: RecordRows | None = None,
     on_foreign: Callable[[pd.DataFrame, tuple[PendingFinish, ...]], GenerationBuild[V]]
@@ -1771,11 +1841,13 @@ def commit_generation[V](
         index: The index file, under *base_dir*.
         build: Maps the verified base to a :class:`GenerationBuild`.
         writer: The attempt and process the record names.
+        rules: How the records of a rows file name and rebuild a sidecar, for a
+            repair or a replay. A writer that names none passes
+            :data:`NO_SIDECAR_RULES`, so a replay never skips a sidecar by
+            default.
         clock: The boot clock, in seconds. An observation older than 600 s is made
             again before the link.
         sleep: The pause between looks, in seconds.
-        rules: How the records of a rows file name and rebuild a sidecar, for a
-            repair or a replay.
         wall_clock: The time that dates a record's age, for liveness and retention.
         record_rows: Writes the ``mutations`` of a :class:`GenerationBuild` to a
             rows file and names the range, after the last build and before the

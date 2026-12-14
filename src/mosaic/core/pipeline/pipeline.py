@@ -900,6 +900,7 @@ class Pipeline:
             keep_set = keep_by_storage.get(storage, set())
             step_label = ", ".join(step_names)
 
+            measured: list[tuple[str, Path, int, int, float, bool]] = []
             for rid in all_rids:
                 run_dir = feature_run_root(dataset, storage, rid)
                 if run_dir.exists():
@@ -919,7 +920,7 @@ class Pipeline:
                 # unreachable; it fires only when the keep-set build was
                 # bypassed (stale kernel, non-editable install, refactor
                 # regression). Hard-raise even in dry_run — the row is
-                # already wrong.
+                # already wrong, and nothing has been dropped or removed.
                 if not is_current and (storage, rid) in global_keepers:
                     owners = [n for n, r in step_to_rid.items() if r == rid]
                     raise RuntimeError(
@@ -932,6 +933,29 @@ class Pipeline:
                         f"kernel and verify `mosaic.core.pipeline.pipeline."
                         f"__file__` points at the current source tree."
                     )
+                measured.append(
+                    (rid, run_dir, n_files, size_bytes, newest_mtime, is_current)
+                )
+
+            # Drop the rows of the runs about to be removed, before their
+            # directories go: a crash between the two leaves directories with no
+            # rows, which the next clean removes, and never rows with no
+            # directory. A run on disk but not in the keep set is exactly what
+            # is removed below; a run the index knows and disk does not is left
+            # alone, which is what the old expression's second clause said and
+            # this says by omission.
+            #
+            # Through IndexCSV rather than a bare read-modify-write: that took no
+            # lock, so a worker appending between its read and its write lost the
+            # row, and it re-parsed every surviving cell, which rewrites a
+            # `version` of "0.10" as 0.1 and a params_hash of "0123456789" as
+            # 123456789 -- an index contradicting the identifiers it holds.
+            if not dry_run:
+                _ = feature_index(feature_index_path(dataset, storage)).drop_runs(
+                    set(all_rids) - keep_set
+                )
+
+            for rid, run_dir, n_files, size_bytes, newest_mtime, is_current in measured:
                 if is_current:
                     status = "current"
                 elif dry_run:
@@ -958,21 +982,6 @@ class Pipeline:
                             else None
                         ),
                     }
-                )
-
-            # Drop the rows that named the directories just removed. A run on
-            # disk but not in the keep set is exactly what was deleted above; a
-            # run the index knows and disk does not is left alone, which is what
-            # the old expression's second clause said and this says by omission.
-            #
-            # Through IndexCSV rather than a bare read-modify-write: that took no
-            # lock, so a worker appending between its read and its write lost the
-            # row, and it re-parsed every surviving cell, which rewrites a
-            # `version` of "0.10" as 0.1 and a params_hash of "0123456789" as
-            # 123456789 -- an index contradicting the identifiers it holds.
-            if not dry_run:
-                _ = feature_index(feature_index_path(dataset, storage)).drop_runs(
-                    set(all_rids) - keep_set
                 )
 
         # Safeguard #3: last line of defense. If any keeper directory that

@@ -175,10 +175,11 @@ decides what happens to that entry next:
   covered.
 
 A success clears an entry's record. To retry a quarantined entry once its input is
-fixed, delete its record,
-`.mosaic/claims/entries/<name>/<run_id>/<group>__<sequence>.json` (just
-`<sequence>.json` when the group is empty), which also holds the entry's last error.
-`<name>` is the step's directory under `features/`. Keep the rest of
+fixed, delete its record: the files in
+`.mosaic/claims/entries/<name>/<run_id>/<group>__<sequence>.facts/` (`<sequence>.facts`
+when the group is empty), one per failure, each holding its error. A dataset first run
+by an earlier release may also hold `<group>__<sequence>.json` beside that folder, which is
+part of the record. `<name>` is the step's directory under `features/`. Keep the rest of
 `.mosaic/claims/`, since it is the only record of which entries are known to fail.
 
 ---

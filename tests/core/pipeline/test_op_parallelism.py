@@ -14,6 +14,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar
+from uuid import uuid4
 
 import numpy as np
 import pandas as pd
@@ -39,16 +40,20 @@ from mosaic.core.pipeline.tracks_identity import tracks_variant_root
 from mosaic.core.pipeline.tracks_index import read_tracks_index, write_tracks_row
 from mosaic.core.pipeline.writers import write_parquet_atomic
 from mosaic.core.scope import Scope
+from mosaic.runlog import now_iso
 import mosaic.tracking.ops.resample as resample_module
 from mosaic.tracking import register_ops
 from tests.helpers import (
     copy_dataset,
     calms21_dataset,
     entry_error_lines,
+    LONG_AGO,
     latest_snapshot,
     make_dataset,
+    started_line,
     tracks_index_rows,
     tree_bytes,
+    write_run_log,
     write_trex_npz,
 )
 
@@ -300,11 +305,14 @@ def test_index_rows_follow_the_raw_index_whichever_file_finishes_first(
         overwrite: bool,
         facts: ConversionFacts | None = None,
         scope: Scope | None = None,
+        execution_id: str | None = None,
     ) -> TrackFileOutcome:
         # g0 finishes last and g5 first.
         position = int(str(raw_row["group"]).removeprefix("g") or 0)
         time.sleep(0.05 * (5 - position))
-        return convert(self, raw_row, params, overwrite, facts, scope)
+        return convert(
+            self, raw_row, params, overwrite, facts, scope, execution_id=execution_id
+        )
 
     monkeypatch.setattr(Dataset, "convert_track_file", slower_when_earlier)
 
@@ -611,10 +619,13 @@ def test_the_file_that_finishes_last_does_not_replace_the_entry_of_the_first(
         overwrite: bool,
         facts: ConversionFacts | None = None,
         scope: Scope | None = None,
+        execution_id: str | None = None,
     ) -> TrackFileOutcome:
         if str(raw_row["abs_path"]).endswith("g3.npy"):
             time.sleep(0.5)
-        return convert(self, raw_row, params, overwrite, facts, scope)
+        return convert(
+            self, raw_row, params, overwrite, facts, scope, execution_id=execution_id
+        )
 
     monkeypatch.setattr(Dataset, "convert_track_file", slow_fourth_file)
 
@@ -647,8 +658,8 @@ def test_a_staged_table_removed_before_it_is_published_is_one_failed_entry(
     sources = len(read_tracks_index(ds))
 
     def removed_by_a_concurrent_run(staged: Callable[..., Path]) -> Callable[..., Path]:
-        def stage(df: pd.DataFrame, final: Path) -> Path:
-            path = staged(df, final)
+        def stage(df: pd.DataFrame, final: Path, execution_id: str | None) -> Path:
+            path = staged(df, final, execution_id)
             if final.name.startswith(scenario.stem):
                 path.unlink()
             return path
@@ -676,3 +687,58 @@ def test_a_staged_table_removed_before_it_is_published_is_one_failed_entry(
     assert lines
     assert all(scenario.stem in line and "concurrent run" in line for line in lines)
     assert len(read_tracks_index(ds)) - sources == scenario.survivors
+
+
+ATTEMPT = "01J0000000000000000000T180"
+RUNNING_SHARD = "01J0000000000000000000T181"
+DEAD_SHARD = "01J0000000000000000000T182"
+SECOND_RUN = "01J0000000000000000000T183"
+
+
+@pytest.mark.parametrize("scenario", SCENARIOS)
+def test_a_run_stages_under_its_own_attempt_and_sweeps_only_what_no_shard_owns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scenario: Scenario
+) -> None:
+    ds = scenario.build(tmp_path / "ds")
+    staged_for: list[str | None] = []
+
+    def spying(staged: Callable[..., Path]) -> Callable[..., Path]:
+        def stage(df: pd.DataFrame, final: Path, execution_id: str | None) -> Path:
+            staged_for.append(execution_id)
+            return staged(df, final, execution_id)
+
+        return stage
+
+    monkeypatch.setattr(
+        dataset_module, "stage_table", spying(dataset_module.stage_table)
+    )
+    monkeypatch.setattr(
+        resample_module, "stage_table", spying(resample_module.stage_table)
+    )
+    _ = run_op(ds, scenario.kind, scenario.params, execution_id=ATTEMPT)
+    assert staged_for == [ATTEMPT] * len(staged_for)
+    assert staged_for
+    _ = write_run_log(
+        ds.base_dir,
+        RUNNING_SHARD,
+        [started_line(batch="b", rows_file="r", at=now_iso())],
+    )
+    _ = write_run_log(
+        ds.base_dir, DEAD_SHARD, [started_line(batch="b", rows_file="r", at=LONG_AGO)]
+    )
+    left: dict[str, Path] = {}
+    written = {table.parent for table in ds.get_root("tracks").rglob("*.parquet")}
+    for directory in sorted(
+        written - {tracks_variant_root(ds.get_root("tracks"), SOURCE_VARIANT)}
+    ):
+        for owner in (SECOND_RUN, RUNNING_SHARD, DEAD_SHARD):
+            path = directory / f".stage-{owner}-{uuid4().hex}.staged"
+            _ = path.write_bytes(b"staged")
+            left[f"{directory.name}/{owner}"] = path
+
+    _ = run_op(
+        ds, scenario.kind, scenario.params, overwrite=True, execution_id=SECOND_RUN
+    )
+
+    survivors = {name.split("/")[1] for name, path in left.items() if path.exists()}
+    assert survivors == {RUNNING_SHARD}

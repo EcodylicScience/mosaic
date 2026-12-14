@@ -226,7 +226,8 @@ def declared_tables_of_run(ds: Dataset, storage: str, run_id: str) -> tuple[str,
     from .definitions.scope import definition_scope
     from .definitions.store import is_definition_slug
     from .graph.resolve import feature_class_for_slug
-    from .inventory.params import RUN_PARAMS_NAME, linked_run_root, read_run_params
+    from .inventory.params import linked_run_root, read_run_params
+    from .run_params_document import RUN_PARAMS_NAME
     from .run_matrix import RunNotFound, RunReadInvalid
     from .storage_names import feature_slug_of
 

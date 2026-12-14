@@ -58,12 +58,12 @@ from mosaic.core.pipeline.reconcile import (
     backup_index,
     register_identity_reconciler,
 )
+from mosaic.core.pipeline.rows_file import IndexMutation
 from mosaic.core.pipeline.tracks_identity import (
-    TRACKS_IDENTITY_SCHEME,
-    VariantSidecar,
     convert_variant_payload,
     converted_format,
     read_variant_sidecar,
+    variant_params_record,
     write_tracks_variant,
 )
 from mosaic.core.pipeline.tracks_index import (
@@ -72,6 +72,7 @@ from mosaic.core.pipeline.tracks_index import (
     tracks_index,
     tracks_index_path,
 )
+from mosaic.core.pipeline.variant_sidecar import TRACKS_IDENTITY_SCHEME, VariantSidecar
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
@@ -87,6 +88,7 @@ class _Remappable(Protocol):
         *,
         path_rewrite: Callable[[str], str] | None = None,
         path_columns: Sequence[str] = ("abs_path",),
+        sidecars: Sequence[IndexMutation] = (),
         dry_run: bool = False,
     ) -> int: ...
 
@@ -198,6 +200,18 @@ class _VariantReconciler:
         self, site: _VariantSite, target_run_id: str, sidecar: VariantSidecar
     ) -> None:
         raise NotImplementedError
+
+    def _relocated_sidecars(
+        self, site: _VariantSite, target_run_id: str, sidecar: VariantSidecar
+    ) -> tuple[IndexMutation, ...]:
+        """The records of the variant's sidecar that its index write carries.
+
+        A reconciler whose sidecar is a file of its own writes it here and gives no
+        record. One whose index commits its sidecar gives the record, and the write
+        that remaps the rows writes the file.
+        """
+        self._write_variant(site, target_run_id, sidecar)
+        return ()
 
     # -- shared flow -------------------------------------------------------
 
@@ -379,7 +393,7 @@ class _VariantReconciler:
             new_root.parent,
             record.variant_kind,
         )
-        self._write_variant(moved, record.new_address, sidecar)
+        sidecars = self._relocated_sidecars(moved, record.new_address, sidecar)
 
         def _rewrite(stored: str) -> str:
             return relocated_cell(ds, stored, old_root, new_root)
@@ -389,6 +403,7 @@ class _VariantReconciler:
             record.new_address,
             path_rewrite=_rewrite,
             path_columns=self.path_columns,
+            sidecars=sidecars,
         )
 
 
@@ -449,6 +464,20 @@ class TracksReconciler(_VariantReconciler):
             sidecar.version,
             sidecar.params,
             sidecar.observed,
+        )
+
+    def _relocated_sidecars(
+        self, site: _VariantSite, target_run_id: str, sidecar: VariantSidecar
+    ) -> tuple[IndexMutation, ...]:
+        return (
+            variant_params_record(
+                site.parent,
+                target_run_id,
+                sidecar.op,
+                sidecar.version,
+                sidecar.params,
+                sidecar.observed,
+            ),
         )
 
 

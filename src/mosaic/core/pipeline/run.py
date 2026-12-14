@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import importlib
-import json
 import multiprocessing as mp
 import sys
 import tempfile
@@ -36,7 +35,6 @@ from mosaic.core.stored_paths import stored_form
 from ._utils import (
     FeatureMeta,
     ResolvedScope,
-    atomic_write,
     hash_params,
     json_ready,
 )
@@ -99,8 +97,7 @@ from .index import (
     resolve_artifact_file,
 )
 from .arena_index import entry_compositions
-from .index_commit import attempt_mode_active
-from .index_lock import index_lock
+from .index_commit import IndexBuild, attempt_mode_active, write_index_file
 from .input_join import InputJoin
 from .input_size import (
     NO_COVARIATES,
@@ -185,6 +182,7 @@ from .fit_scope import (
 from .labels_content import authored_labels_digest
 from .labels_index import labels_rows, select_label_variant_rows
 from .resolve import resolution_payload, resolve_references
+from .rows_file import FeatureParams
 from .run_tables import RunTablesMissing, check_run_tables, remove_run_tables
 from .sequence_index import SourceRoot, encode_entry_composition
 from .track_space import feature_track_spaces, refuse_unsupported_track_space
@@ -3682,44 +3680,55 @@ def _run_feature_impl(
     # from. ``None`` when building it failed.
     run_params_now: RunParams | None = None
     try:
-        # The feature's index lock serializes the invocations of one run, each of
-        # which merges its asked scope with the previous document. A lock on
-        # params.json itself would create it empty before the write. The index
-        # is created below in any case.
-        with index_lock(feature_index_path(ds, storage_feature_name)):
-            asked, asked_all = _asked_by_now(
-                _prior_run_params(ds, storage_feature_name, run_id),
-                feature,
-                resolved,
-                asks_every_entry=(
-                    resolved.selector.is_unset
-                    if asks_every_entry is None
-                    else asks_every_entry
-                ),
-            )
-            # Built by the one payload site (build_run_params_payload). The
-            # identity payload follows the same single-site rule. The document is
-            # provenance and is not hashed.
-            save_payload = build_run_params_payload(
-                feature,
-                frame_start,
-                frame_end,
-                resolved,
-                resolution_payload(resolutions),
-                overlap_frames=overlap_frames,
-                time_window=time_window,
-                join=join,
-                execution_id=ctx.execution_id,
-                mosaic_version=installed_version(),
-                asked=asked,
-                asked_all=asked_all,
-                tag_read=tag_record,
-            )
-            run_params_now = RunParams.model_validate(save_payload)
-            atomic_write(
-                params_path,
-                lambda p: p.write_text(json.dumps(save_payload, indent=2)),
-            )
+        asked, asked_all = _asked_by_now(
+            _prior_run_params(ds, storage_feature_name, run_id),
+            feature,
+            resolved,
+            asks_every_entry=(
+                resolved.selector.is_unset
+                if asks_every_entry is None
+                else asks_every_entry
+            ),
+        )
+        # Built by the one payload site (build_run_params_payload). The
+        # identity payload follows the same single-site rule. The document is
+        # provenance and is not hashed.
+        save_payload = build_run_params_payload(
+            feature,
+            frame_start,
+            frame_end,
+            resolved,
+            resolution_payload(resolutions),
+            overlap_frames=overlap_frames,
+            time_window=time_window,
+            join=join,
+            execution_id=ctx.execution_id,
+            mosaic_version=installed_version(),
+            asked=asked,
+            asked_all=asked_all,
+            tag_read=tag_record,
+        )
+        run_params_now = RunParams.model_validate(save_payload)
+        # One write of the feature's index that changes no row. Under the index's
+        # lock, or in a generation for a tracked index, the document is merged
+        # with the file as it is, so invocations of one run keep each other's
+        # asked scope, and the index is neither created nor rewritten.
+        index_path = feature_index_path(ds, storage_feature_name)
+        write_index_file(
+            index_path,
+            lambda _base: IndexBuild(
+                None,
+                None,
+                mutations=[
+                    FeatureParams(
+                        index=index_path.as_posix(),
+                        run_id=run_id,
+                        document=save_payload,
+                    )
+                ],
+            ),
+            dataset_dir=ds.base_dir,
+        )
     except Exception as exc:
         print(
             f"[feature:{feature.name}] failed to save params.json: {exc}",

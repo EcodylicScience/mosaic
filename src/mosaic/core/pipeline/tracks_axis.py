@@ -60,12 +60,12 @@ from mosaic.core.pipeline.preprocess_index import (
 from mosaic.core.pipeline.sequence_index import media_compositions_for
 from mosaic.core.pipeline.tracking_roots import TRACKING_ROOTS
 from mosaic.core.pipeline.tracks_identity import (
-    VariantSidecar,
     converted_format,
     read_tracks_variant,
     recorded_media,
     recorded_op_params,
 )
+from mosaic.core.pipeline.variant_sidecar import VariantSidecar
 from mosaic.core.pipeline.variant_source import VariantLookup
 from mosaic.core.track_converter import (
     TRACK_CONVERTERS,

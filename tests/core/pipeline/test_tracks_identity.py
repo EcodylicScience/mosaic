@@ -23,18 +23,20 @@ import pytest
 from mosaic.core.pipeline.index_lock import index_lock
 from mosaic.core.pipeline.op_identity import parse_op_run_id
 from mosaic.core.pipeline.tracks_identity import (
-    TRACKS_IDENTITY_SCHEME,
     convert_variant_payload,
     converted_format,
     converter_op,
     infer_variant_payload,
-    observed_models,
     read_tracks_variant,
-    recorded_models,
     tracks_run_id,
     tracks_variant_root,
     tracker_variant_payload,
     write_tracks_variant,
+)
+from mosaic.core.pipeline.variant_sidecar import (
+    TRACKS_IDENTITY_SCHEME,
+    observed_models,
+    recorded_models,
 )
 from mosaic.core.track_converter import TRACK_CONVERTERS, TrackConvertParams
 from mosaic.core.track_library.idtracker import (
@@ -216,34 +218,44 @@ def test_a_rewrite_keeps_the_models_recorded_before_it(tmp_path: Path) -> None:
 
 
 def test_a_rewrite_waits_for_one_in_progress(tmp_path: Path) -> None:
-    """A record is read, merged and written under its own lock.
+    """A record is read, merged and written under the lock of the tracks index.
 
     A second writer that read the record while the first was between its read
     and its write would write back what it read, and lose the first's models.
     """
     run_id = tracks_run_id("sleap", "1.6", {"model": "0e1d0e190f"})
     payload = {"model": "0e1d0e190f"}
-    path = write_tracks_variant(
+    _ = write_tracks_variant(
         tmp_path, run_id, "sleap", "1.6", payload, observed_models(["a"])
     )
+    holding = threading.Event()
+    release = threading.Event()
+
+    def hold() -> None:
+        with index_lock(tmp_path / "index.csv"):
+            holding.set()
+            _ = release.wait(timeout=10)
 
     def rewrite(model: str) -> None:
         _ = write_tracks_variant(
             tmp_path, run_id, "sleap", "1.6", payload, observed_models([model])
         )
 
-    with index_lock(path):
-        second = threading.Thread(target=rewrite, args=("c",))
-        second.start()
-        second.join(timeout=0.5)
-        waited = second.is_alive()
-        rewrite("b")
+    holder = threading.Thread(target=hold)
+    holder.start()
+    assert holding.wait(timeout=10)
+    second = threading.Thread(target=rewrite, args=("c",))
+    second.start()
+    second.join(timeout=0.5)
+    waited = second.is_alive()
+    release.set()
+    holder.join()
     second.join()
 
     sidecar = read_tracks_variant(tmp_path, run_id)
     assert waited, "the second writer did not wait for the lock"
     assert sidecar is not None
-    assert recorded_models(sidecar) == ("a", "b", "c")
+    assert recorded_models(sidecar) == ("a", "c")
 
 
 def test_a_record_without_the_models_says_so(tmp_path: Path) -> None:

@@ -44,8 +44,6 @@ from pydantic import (
     ConfigDict,
     Field,
     JsonValue,
-    TypeAdapter,
-    ValidationError,
 )
 
 from mosaic.core.filter_bounds import TimeWindow
@@ -55,6 +53,12 @@ from mosaic.core.pipeline._utils import LabelRevisionTerm
 from mosaic.core.pipeline.definitions.sidecar import DefinitionRef
 from mosaic.core.pipeline.definitions.store import MODEL_FIELD
 from mosaic.core.pipeline.input_join import InputJoin
+from mosaic.core.pipeline.run_params_document import (
+    JSON_DOCUMENT,
+    RUN_PARAMS_NAME,
+    ScopeCells,
+    read_document_tolerantly,
+)
 from mosaic.core.pipeline.index import (
     DatasetRoots,
     FitReference,
@@ -67,7 +71,6 @@ if TYPE_CHECKING:
     from mosaic.core.pipeline.tag_reads import TagCompositionRead
 
 __all__ = [
-    "RUN_PARAMS_NAME",
     "InputSource",
     "ParamsState",
     "ResolvedRef",
@@ -84,6 +87,7 @@ __all__ = [
     "linked_run_params",
     "linked_run_root",
     "named_references",
+    "parse_run_params",
     "read_linked_run_params",
     "read_linked_run_report",
     "read_run_params",
@@ -92,9 +96,6 @@ __all__ = [
     "run_tracks_variants",
     "upstream_runs",
 ]
-
-RUN_PARAMS_NAME: Final = "params.json"
-"""The provenance document ``run_feature`` writes in each feature run root."""
 
 ParamsState = Literal["present", "absent", "unreadable"]
 """Whether a run's sidecar was read, was never written, or could not be parsed."""
@@ -156,7 +157,7 @@ class TagReadRecord(BaseModel):
     revision: int | None = None
 
 
-class ScopeBlock(BaseModel):
+class ScopeBlock(ScopeCells):
     """The ``_scope`` block: the invocation's resolved scope and compositions.
 
     ``entries`` is the scope of the latest invocation. ``asked`` is the union of
@@ -173,22 +174,12 @@ class ScopeBlock(BaseModel):
     read, and is empty for a run that read none.
     """
 
-    model_config = ConfigDict(extra="ignore")
-
     scope_dependent: bool = False
     consumed_roots: list[str] = Field(default_factory=list)
-    entries: list[list[str]] = Field(default_factory=list)
-    asked: list[list[str]] | None = None
-    asked_all: bool = False
     stacks_inputs: bool | None = None
     compositions: dict[str, dict[str, str]] = Field(default_factory=dict)
     tag_read: TagReadRecord | None = None
     labels_content: list[str] = Field(default_factory=list)
-
-
-def _pairs(entries: list[list[str]]) -> set[tuple[str, str]]:
-    """Return the ``(group, sequence)`` pairs of *entries*, skipping malformed ones."""
-    return {(pair[0], pair[1]) for pair in entries if len(pair) == 2}
 
 
 class RunParams(BaseModel):
@@ -266,7 +257,7 @@ class RunParams(BaseModel):
 
     def entry_scope(self) -> set[tuple[str, str]]:
         """The ``(group, sequence)`` pairs this invocation's scope covered."""
-        return _pairs(self.scope.entries)
+        return self.scope.entry_scope()
 
     def asked_scope(self) -> set[tuple[str, str]]:
         """The ``(group, sequence)`` pairs every invocation of this run asked for.
@@ -274,9 +265,7 @@ class RunParams(BaseModel):
         A file written before ``asked`` existed returns :meth:`entry_scope`, the
         latest invocation's scope.
         """
-        if self.scope.asked is None:
-            return self.entry_scope()
-        return _pairs(self.scope.asked)
+        return self.scope.asked_scope()
 
     def entry_compositions(
         self, entries: set[tuple[str, str]]
@@ -549,76 +538,6 @@ class RunParamsRead:
         return ""
 
 
-_DOCUMENT: Final[TypeAdapter[JsonValue]] = TypeAdapter(JsonValue)
-"""Parses the sidecar into a fully-typed JSON tree.
-
-``json.loads`` returns ``Any``, and narrowing that with ``isinstance`` yields a
-container whose members stay unknown however it is annotated afterwards -- so
-every read off it spreads the unknown outward. Typing the document once at the
-boundary is what makes the walk below ordinary typed code.
-"""
-
-
-def _without(
-    value: JsonValue, location: tuple[int | str, ...]
-) -> tuple[JsonValue, bool]:
-    """*value* with the deepest element *location* addresses removed.
-
-    Pure rather than a mutating walk: the caller re-validates the result, and a
-    rebuilt tree is easier to reason about than a document edited underneath a
-    model that already rejected it.
-
-    **Deepest, not outermost.** A location of ``("_scope", "compositions")``
-    costs that one key and leaves the entries beside it readable; a location of
-    ``("_resolved", 3, ...)`` costs entry 3, where dropping ``_resolved`` whole
-    would make the run look dependency-free -- the reading that moves an artifact
-    under a lineage it never had. A step the document does not have stops the
-    descent, and the last step that resolved is the one removed.
-
-    Returns:
-        ``(rebuilt, changed)``. ``changed`` is ``False`` when the location
-        addresses nothing, which is how the caller knows to stop rather than loop.
-    """
-    if not location:
-        return value, False
-    key, rest = location[0], location[1:]
-    if isinstance(value, dict):
-        if not isinstance(key, str) or key not in value:
-            return value, False
-        if rest:
-            inner, changed = _without(value[key], rest)
-            if changed:
-                return {**value, key: inner}, True
-        return {k: v for k, v in value.items() if k != key}, True
-    if isinstance(value, list):
-        if not isinstance(key, int) or not 0 <= key < len(value):
-            return value, False
-        if rest:
-            inner, changed = _without(value[key], rest)
-            if changed:
-                return [*value[:key], inner, *value[key + 1 :]], True
-        return [item for position, item in enumerate(value) if position != key], True
-    return value, False
-
-
-def _without_unreadable(
-    document: JsonValue, error: ValidationError
-) -> tuple[JsonValue, bool]:
-    """*document* with every block the errors blame removed.
-
-    Driven by pydantic's own error locations rather than a hand-written table of
-    which key should hold what. A table is a second statement of the schema and
-    drifts from the fields silently: a field renamed later would keep passing the
-    table check and quietly stop being protected.
-    """
-    current: JsonValue = document
-    dropped = False
-    for entry in error.errors():
-        current, changed = _without(current, entry["loc"])
-        dropped = dropped or changed
-    return current, dropped
-
-
 REPORT_MAX_CHARS: Final = 40_000
 """The longest report :func:`read_run_report` returns, in bytes on disk.
 
@@ -671,7 +590,7 @@ def read_run_report(run_root: Path, file_name: str) -> JsonValue | None:
         return None
     if size > REPORT_MAX_CHARS:
         raise ReportTooLarge(path, size)
-    report: JsonValue = _DOCUMENT.validate_json(path.read_text())
+    report: JsonValue = JSON_DOCUMENT.validate_json(path.read_text())
     return report
 
 
@@ -698,21 +617,19 @@ def read_run_params(run_root: Path) -> RunParamsRead:
         return RunParamsRead("absent", None)
     except OSError as exc:
         return RunParamsRead("unreadable", None, str(exc))
-    try:
-        document: JsonValue = _DOCUMENT.validate_json(text)
-    except ValidationError as exc:
-        return RunParamsRead("unreadable", None, str(exc))
-    if not isinstance(document, dict):
-        return RunParamsRead("unreadable", None, "document is not a JSON object")
-    # Bounded by the work done per pass: every iteration removes at least one
-    # piece or stops, so this cannot spin on a document that keeps failing.
-    while True:
-        try:
-            return RunParamsRead("present", RunParams.model_validate(document))
-        except ValidationError as exc:
-            document, dropped = _without_unreadable(document, exc)
-            if not dropped:
-                return RunParamsRead("unreadable", None, str(exc))
+    return parse_run_params(text)
+
+
+def parse_run_params(text: str) -> RunParamsRead:
+    """Read the text of a run's ``params.json``. Never raises.
+
+    The body of :func:`read_run_params` over text already in hand, so a writer that
+    merges a document over the file it replaces reads it the way every reader does.
+    """
+    params, reason = read_document_tolerantly(RunParams, text)
+    if params is None:
+        return RunParamsRead("unreadable", None, reason)
+    return RunParamsRead("present", params)
 
 
 def linked_run_root(ds: Dataset, storage: str, run_id: str) -> Path:

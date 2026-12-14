@@ -30,6 +30,7 @@ from mosaic.core.pipeline.generations import (
     IndexGenerationStale,
     AppliedRange,
     RecordRows,
+    SidecarRules,
     content_digest,
     tracked_dataset_dir,
     verified_index_read,
@@ -140,6 +141,7 @@ class Fence:
             build: Callable[[pd.DataFrame], GenerationBuild[V]],
             writer: GenerationWriter,
             *,
+            rules: SidecarRules,
             record_rows: RecordRows | None = None,
             on_foreign: Callable[
                 [pd.DataFrame, tuple[PendingFinish, ...]], GenerationBuild[V]
@@ -154,6 +156,7 @@ class Fence:
                 index,
                 build,
                 writer,
+                rules=rules,
                 clock=self.clock,
                 sleep=self.clock.sleep,
                 record_rows=record_rows,

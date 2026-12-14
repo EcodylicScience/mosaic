@@ -127,10 +127,8 @@ def test_infer_points_runs_and_bridges(
     # The variant records the model it was made with, by the digest of the
     # weights handed in by path, which a search for a model's tracks reads.
     from mosaic.core.pipeline.index_csv import index_records
-    from mosaic.core.pipeline.tracks_identity import (
-        read_tracks_variant,
-        recorded_models,
-    )
+    from mosaic.core.pipeline.tracks_identity import read_tracks_variant
+    from mosaic.core.pipeline.variant_sidecar import recorded_models
 
     (variant,) = {record["run_id"] for record in index_records(rows)}
     sidecar = read_tracks_variant(ds.get_root("tracks"), variant)

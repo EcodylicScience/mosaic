@@ -49,7 +49,7 @@ What lives where:
   label converters that the conversion tests register. It also writes raw predictions
   tables and scans them as a labels source.
 - ``failures`` -- failure records written into a dataset, a quarantined entry of
-  a step.
+  a step, and the per-fact and single files the store reads, written by hand.
 - ``extracted_frames`` writes an entry camera of a frames run: its PNGs, its
   ``run_info.json`` records and its frames-index row, and reads back the files
   of a dataset's one frames row.
@@ -114,6 +114,8 @@ What lives where:
   append, finish and drop them.
 - ``rows_files`` puts a test in attempt mode and reads back the records and the
   ``rowed`` marks that the attempt wrote.
+- ``staged_tracks`` stages a track table beside its final name, with the draft of the
+  row that publishes it.
 - ``encoders`` lists the encoders that a test says the ffmpeg build has.
 - ``overlapping_runs`` holds the first of two runs over one entry at a seam in its
   write while the second starts, and reports how each ended.
@@ -357,7 +359,12 @@ from tests.helpers.example_downloads import (
     tar_gz,
     tar_gz_with,
 )
-from tests.helpers.failures import quarantine_entry
+from tests.helpers.failures import (
+    quarantine_entry,
+    write_failure_fact,
+    write_legacy_exclusions,
+    write_legacy_failure,
+)
 from tests.helpers.extracted_frames import (
     extract_entry_camera,
     record_frames_row,
@@ -724,6 +731,7 @@ from tests.helpers.rows_files import (
     recorded_mutations,
     rowed_entries,
 )
+from tests.helpers.staged_tracks import STAGED_VARIANT, staged_track_table
 from tests.helpers.runlog import (
     all_logged_events,
     entry_error_lines,
@@ -1685,12 +1693,17 @@ __all__ = [
     "pose_set",
     "published_table",
     "quarantine_entry",
+    "write_failure_fact",
+    "write_legacy_exclusions",
+    "write_legacy_failure",
     "read_frame_code",
     "record_entry_predictions",
     "record_entry_selection",
     "recorded_mutations",
     "enter_attempt_mode",
     "rowed_entries",
+    "STAGED_VARIANT",
+    "staged_track_table",
     "record_score_run",
     "record_frames_row",
     "record_slp_writes",

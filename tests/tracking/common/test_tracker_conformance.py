@@ -36,6 +36,7 @@ from mosaic.core.pipeline.markers import PhaseName, read_phase_marker
 from mosaic.core.pipeline.media_input import MediaInputParams
 from mosaic.core.pipeline.ops import OPS, run_op
 from mosaic.core.params import Params
+from mosaic.core.pipeline.rows_file import VariantParams
 from mosaic.core.pipeline.run import AllEntriesFailed
 from mosaic.core.pipeline.run_log import read_run, run_log_dir
 from mosaic.core.pipeline.tracking_roots import (
@@ -59,11 +60,13 @@ from mosaic.tracking.trex.dataset_runs import TRexIndexRow
 from mosaic.tracking.ultralytics_track.dataset_runs import UltralyticsIndexRow
 
 from tests.helpers import (
+    enter_attempt_mode,
     install_fake_litpose,
     install_fake_sleap,
     install_fake_trex,
     install_fake_ultralytics,
     read_string_golden,
+    recorded_mutations,
     stub_media_dataset,
     write_litpose_model,
     write_sleap_model,
@@ -560,6 +563,23 @@ def finished(kind: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Fini
 
 def test_every_tracker_has_a_finished_run_here() -> None:
     assert sorted(_FINISHED) == TRACKERS
+
+
+@pytest.mark.parametrize("kind", TRACKERS)
+def test_a_run_in_attempt_mode_records_the_params_of_its_variant(
+    kind: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The variant is named before the attempt opens, and the attempt records it."""
+    batch = enter_attempt_mode(monkeypatch, "array-conformance")
+    run = _FINISHED[kind](tmp_path, monkeypatch)
+
+    named = [
+        record
+        for record in recorded_mutations(run.ds.base_dir, batch)
+        if isinstance(record, VariantParams)
+    ]
+
+    assert [record.run_id for record in named] == [run.run_id]
 
 
 def _the_table(run: FinishedRun) -> Path:

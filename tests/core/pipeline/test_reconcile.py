@@ -75,7 +75,6 @@ from mosaic.core.pipeline.reconcile_moves import (
 from mosaic.core.pipeline.reconcile_variants import TracksReconciler, relocated_cell
 from mosaic.core.pipeline.run import compute_run_id, run_feature
 from mosaic.core.pipeline.tracks_identity import (
-    TRACKS_IDENTITY_SCHEME,
     convert_variant_payload,
     tracks_run_id,
     write_tracks_variant,
@@ -85,6 +84,7 @@ from mosaic.core.pipeline.tracks_index import (
     tracks_index,
     tracks_index_path,
 )
+from mosaic.core.pipeline.variant_sidecar import TRACKS_IDENTITY_SCHEME
 from mosaic.core.pipeline.types import (
     Feature,
     GroundTruthLabelsSource,
@@ -2277,15 +2277,25 @@ def test_an_apply_does_not_wait_on_a_rows_file_the_commit_left_out(
     assert ds.reconcile(apply=True).applied
 
 
-def test_an_apply_does_not_wait_on_a_rows_file_that_holds_no_row_to_commit(
+def test_an_apply_waits_on_a_rows_file_of_parameters_alone_until_a_generation_names_it(
     scenario_dataset: Dataset,
 ) -> None:
     ds = scenario_dataset
-    _ = write_attempt(
+    written = write_attempt(
         ds.base_dir,
         ROWS_BATCH,
         execution_id(1),
         [params_record(ROWS_INDEX, "r", "a")],
+    )
+    with pytest.raises(UncommittedRows):
+        _ = ds.reconcile(apply=True)
+
+    _ = commit_over(
+        OsView(),
+        ds.base_dir,
+        ds.base_dir / ROWS_INDEX,
+        rows_build(ds.base_dir, written.relative, 1, 1, ROWS_INDEX),
+        SteppedClock(),
     )
 
     assert ds.reconcile(apply=True).applied
