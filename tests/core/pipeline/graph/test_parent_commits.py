@@ -583,6 +583,31 @@ def test_a_scope_dependent_child_proceeds_over_dropped_entries_under_allow_parti
     assert outcome.state == "ran"
 
 
+def test_a_scope_dependent_child_refuses_an_entry_dropped_with_no_index_from_its_parents_run(
+    tracked: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    request = a_parent_that_lost_an_entry(tracked, monkeypatch, index="")
+
+    with visibility_limit(0), pytest.raises(CoverageShortfall) as raised:
+        _ = execute_step(tracked, request, "templates")
+
+    assert raised.value.reason == "coverage_shortfall"
+    assert "seq_b" in str(raised.value)
+
+
+def test_a_scope_dependent_child_ignores_an_entry_dropped_with_no_index_from_another_run(
+    tracked: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    request = a_parent_that_lost_an_entry(
+        tracked, monkeypatch, index="", run_id="0.1-0000000000"
+    )
+
+    with visibility_limit(0):
+        outcome = execute_step(tracked, request, "templates")
+
+    assert outcome.state == "ran"
+
+
 def test_a_scope_dependent_child_ignores_entries_dropped_from_another_run(
     tracked: Dataset, monkeypatch: pytest.MonkeyPatch
 ) -> None:

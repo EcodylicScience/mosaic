@@ -2,16 +2,16 @@
 
 An attempt in attempt mode records its index changes in rows files and applies none.
 :func:`commit_batch` reads the run-log and the rows files of each expected attempt
-through a shared-file view, and applies the attempts that are ready to each index
-they name as one generation per index
+through a shared-file view, and applies the attempts that are ready to each index they
+name as one generation per index
 (:func:`~mosaic.core.pipeline.generations.commit_generation`), in passes, until every
 attempt is committed.
 
 **One commit at a time.** The commit claims ``.mosaic/rows/<batch>/.commit-claim``
-before it opens its run-log. A live holder makes it return ``held`` and write
-nothing. The claim saves duplicate work and is not what makes a commit correct: two
-commits that both run apply each attempt once, because every commit decides from the
-generation records, under the fence, which rows files an index already holds.
+before it opens its run-log. A live holder makes it return ``held`` and write nothing.
+The claim saves duplicate work and is not what makes a commit correct: two commits that
+both run apply each attempt once, because every commit decides from the generation
+records, under the fence, which rows files an index already holds.
 
 **Ready.** An attempt has ended when its last process wrote a terminal event or is dead
 by its heartbeat. Its rows files then satisfy one of two rules, by how each process
@@ -42,56 +42,56 @@ commit that took the claim, and a build that runs again after a lost link all sk
 
 **Losses.** An attempt marks each entry whose row it owes as ``rowed`` in its run-log.
 Once every attempt of the batch is committed, a rowed entry that the committed index
-holds no row of, in a run the attempt's records name, is a lost row: a flush that a
-kill discarded, or a record past a torn write. The rows are those the index holds then,
+holds no row of, in a run the attempt's records name, is a lost row: a flush that a kill
+discarded, or a record past a torn write. The rows are those the index holds then,
 whoever applied each of them, so an attempt that a later one made good for loses
 nothing, and the last ``committed`` event and the terminal event list the losses. A
-commit that ends ``failed`` judged no attempt and lists none. An attempt that lost
-every record names its runs through the other attempts of the batch that name the same
-run. A key that two entries of a family that refuses key collisions share commits
-neither row (an entry whose key a committed row holds does not commit its own), and
-both entries are lost: that is decided as the rows apply and listed by the ``committed``
-event of the pass. A loss is decided from the marks and the committed rows, never from
-the content of an output. The terminal event lists every one the commit found, each as
-a failed entry, so the commit ends ``finished`` and reads ``partial`` through
-``attempt_outcome``. An entry lost from several indexes is one failed entry.
+commit that ends ``failed`` judged no attempt and lists none. An attempt that lost every
+record names its runs through the other attempts of the batch that name the same run. An
+attempt that marks entries rowed and names no run's index lists each of them with an
+empty index. A key that two entries of a family that refuses key collisions share
+commits neither row. An entry whose key a committed row of another run holds does not
+commit its own, and one whose key a committed row of its own run holds is lost with that
+row, which the commit removes: that is decided as the rows apply and listed by the
+``committed`` event of the pass. A loss is decided from the marks and the committed
+rows, never from the content of an output. The terminal event lists every one the commit
+found, each as a failed entry, so the commit ends ``finished`` and reads ``partial``
+through ``attempt_outcome``. An entry lost from several indexes is one failed entry.
 
-**Finishing.** A ``finish`` record stamps ``finished_at`` once the committed index
-rows every entry it names, and is kept in the generation record's
-``pending_finishes`` until then. Each later commit to the index decides the kept
-finishes again over the rows it leaves
-(:func:`~mosaic.core.pipeline.row_families.apply_records_finishing`).
+**Finishing.** A ``finish`` record stamps ``finished_at`` once the committed index rows
+every entry it names, and is kept in the generation record's ``pending_finishes`` until
+then. Each later commit to the index decides the kept finishes again over the rows it
+leaves (:func:`~mosaic.core.pipeline.row_families.apply_records_finishing`).
 
 **Hooks.** After a pass applies an attempt, the post-commit hook of each family the
 attempt's records name runs once for each run it touched, over the committed index
-(:func:`~mosaic.core.pipeline.row_families.post_commit_hook`). A family whose hook
-lives in a module this process never imported gets that module imported, and a module
-that registers no hook fails the commit.
+(:func:`~mosaic.core.pipeline.row_families.post_commit_hook`). A family whose hook lives
+in a module this process never imported gets that module imported, and a module that
+registers no hook fails the commit.
 
 The commit ends ``finished`` when every attempt is committed. When no attempt turned
 ready and no newer generation appeared for the visibility limit it ends ``failed`` with
 the reason ``rows_not_visible``, and a commit placed again continues.
 
 **Tasks.** A bare array has no list of attempts. :func:`commit_tasks` reads the rows
-files that the batch's directory holds and groups them by the task their header
-names, then takes the attempts of every task in the array's range. A task is resolved
-once one of its attempts wrote a terminal event of its own, the one that carries
-``rows_final``. A task whose only attempts died stays pending, because the scheduler
-may requeue it. An attempt whose ``started`` event is not visible has no place in the
-order, so its task waits for it for the visibility limit, counted from the commit's
-first look at its rows file. Past the limit the attempt is left out of a task that
-another attempt resolved: its records can be neither ordered nor judged ended, and
-the attempt that resolved the task computed its entries again. Its files stay where
-they are and are named by ``files_left_out`` in the outcome, in a ``committed`` event
-and in the commit's reader. A task with no other attempt stays missing, and the
-refusal names the file. Nothing is applied until every task is resolved. The attempts
-of all tasks then apply in the order of their first ``started`` event and then their
-execution id, so the requeued attempts of a task apply in the order they started. A
-task still unresolved once the visibility limit has passed without another task
-resolving ends the commit ``failed`` with the reason ``tasks_missing``, which names
-the tasks, and nothing is committed. A task that never ends on its own is run again
-under the same batch, and the same call continues. A rows file whose task is not in
-the array's range is :class:`TaskOutOfRange`.
+files that the batch's directory holds and groups them by the task their header names,
+then takes the attempts of every task in the array's range. A task is resolved once one
+of its attempts wrote a terminal event of its own, the one that carries ``rows_final``.
+A task whose only attempts died stays pending, because the scheduler may requeue it. An
+attempt whose ``started`` event is not visible has no place in the order, so its task
+waits for it for the visibility limit, counted from the commit's first look at its rows
+file. Past the limit the attempt is left out of a task that another attempt resolved:
+its records can be neither ordered nor judged ended, and the attempt that resolved the
+task computed its entries again. Its files stay where they are and are named by
+``files_left_out`` in the outcome, in a ``committed`` event and in the commit's reader.
+A task with no other attempt stays missing, and the refusal names the file. Nothing is
+applied until every task is resolved. The attempts of all tasks then apply in the order
+of their first ``started`` event and then their execution id, so the requeued attempts
+of a task apply in the order they started. A task still unresolved once the visibility
+limit has passed without another task resolving ends the commit ``failed`` with the
+reason ``tasks_missing``, which names the tasks, and nothing is committed. A task that
+never ends on its own is run again under the same batch, and the same call continues. A
+rows file whose task is not in the array's range is :class:`TaskOutOfRange`.
 
 **Inline.** An attempt whose batch is its own execution id commits its rows itself, at
 its end, through :func:`commit_own_attempt`. Its terminal event is not written yet, so
@@ -99,20 +99,36 @@ its run-log reads as running. The caller hands the commit what only the attempt'
 process knows: the records of each rows file it wrote, which it ``fsync``ed before. The
 attempt is then ready, and every record up to those counts is applied. Another attempt
 is judged as before. A failure of that commit, whatever it was, ends the commit run-log
-``failed`` with the reason ``rows_uncommitted`` and returns a ``failed`` outcome
-instead of raising: the attempt's outcome is the one its computation ended with. A
-commit run-log that already ended ``finished`` is not resumed by any commit of its
-batch, and the call returns what that commit recorded.
+``failed`` with the reason ``rows_uncommitted`` and returns a ``failed`` outcome instead
+of raising: the attempt's outcome is the one its computation ended with. A commit
+run-log that already ended ``finished`` is not resumed by any commit of its batch. The
+call returns what that commit recorded when every attempt it is asked for, or with none
+asked for every rows file of the batch, is named by a generation record.
+Otherwise it refuses with :class:`BatchCommitted`, naming the attempts, and writes
+nothing: the commit is final, so their work is run again under a new batch. A rows file
+of an attempt asked for is waited for as the commit waits, and ends in
+``rows_not_visible``, when this host cannot read the attempt's run-log, does not list a
+file the run-log names, or reads a file with fewer records than the run-log's terminal
+event reports. An attempt that reports no record, or no count, needs no wait. A file
+that is not listed is not waited for when a retained generation record of an index the
+commit wrote names it, so its rows are applied, or when the attempt ended before the
+retention cutoff, because retention deletes a rows file only once every record naming it
+has expired. A call that names no attempt reads the listing alone and does not wait.
+:func:`leave_out_files` records a file that the finished commit did not apply as left
+out, which ends the refusal for it and the wait of ``reconcile``.
 
 **Rows that no commit has taken.** :func:`refuse_uncommitted_rows` lists the rows files
-under ``.mosaic/rows/<batch>/`` that some index they name a record of does not hold,
-by the same records that the commit reads (:func:`~mosaic.core.pipeline.generations.named_rows_files`)
-and the same reading of a file's records (:func:`_files_of`). A record of a run's or a
-variant's parameters names its index although it changes no row, because the
-generation that commits it writes the file. A file the commit can never take is not
-listed: one that the batch's commit reported in ``files_left_out``. The directory ``.mosaic/rows/direct/``
-holds the rows files of shared-mode writers, and its ranges that no record names are
-superseded copies, so it is not read.
+under ``.mosaic/rows/<batch>/`` that some index they name a record of does not hold, by
+the same records that the commit reads
+(:func:`~mosaic.core.pipeline.generations.named_rows_files`) and the same reading of a
+file's records (:func:`_files_of`). A record of a run's or a variant's parameters names
+its index although it changes no row, because the generation that commits it writes the
+file. A file the commit can never take is not listed: one that the batch's commit
+reported in ``files_left_out``. A file of a batch whose commit finished is listed apart,
+with the command that leaves it out, because no commit takes it
+(:class:`BatchCommitted`). The directory ``.mosaic/rows/direct/`` holds the rows files
+of shared-mode writers, and its ranges that no record names are superseded copies, so it
+is not read.
 """
 
 from __future__ import annotations
@@ -120,7 +136,8 @@ from __future__ import annotations
 import json
 import sys
 import time
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Generator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -130,11 +147,14 @@ from mosaic.core.entry import make_entry_key, parse_entry_key
 from mosaic.runlog import (
     TERMINAL_STATUSES,
     DroppedEntry,
+    JsonlRunLog,
+    BatchCommitState,
     batch_commit_state,
     commit_execution_id,
     fold_run_records,
     is_record,
     new_execution_id,
+    parse_instant,
     run_log_dir,
     run_log_path,
 )
@@ -150,6 +170,7 @@ from .generations import (
     boot_seconds,
     commit_generation,
     named_rows_files,
+    retention_cutoff,
     sidecars_over,
     verified_index_read,
 )
@@ -182,7 +203,14 @@ from .rows_file import (
     parse_rows_file,
 )
 from .sidecar_rules import SIDECAR_RULES
-from .visibility import OS_VIEW, SharedView, backoff_seconds, visibility_limit_seconds
+from .visibility import (
+    OS_VIEW,
+    Observation,
+    SharedView,
+    backoff_seconds,
+    visibility_limit_seconds,
+    wait_until,
+)
 
 if TYPE_CHECKING:
     import pandas as pd
@@ -191,7 +219,10 @@ if TYPE_CHECKING:
     from mosaic.core.json_value import JsonValue
 
 __all__ = [
+    "BatchCommitted",
     "CommitOutcome",
+    "LeaveOutOutcome",
+    "LeaveOutRefused",
     "OwnAttempt",
     "RowsNotVisible",
     "RowsUncommitted",
@@ -203,6 +234,8 @@ __all__ = [
     "commit_own_attempt",
     "commit_tasks",
     "entry_label",
+    "leave_out_command",
+    "leave_out_files",
     "refuse_uncommitted_rows",
 ]
 
@@ -306,35 +339,123 @@ class RowsUncommitted(Refusal, RuntimeError):
         self.cause: Exception = cause
 
 
+def leave_out_command(batch: str, files: Sequence[str]) -> str:
+    """The ``mosaic runs commit`` command that leaves *files* of *batch* out."""
+    return f"mosaic runs commit -m dataset.yaml --batch {batch}" + "".join(
+        f" --leave-out {name}" for name in files
+    )
+
+
+class BatchCommitted(Refusal, RuntimeError):
+    """A batch whose commit finished has rows files that commit did not apply.
+
+    A commit run-log that ended ``finished`` is final for everything that read it, so
+    the records of a rows file that appeared afterwards are never applied to it. The
+    commit that was asked for them refuses instead of reporting a success that lost
+    them. Nothing is written. The work of those attempts is run again under a new
+    batch, and :func:`leave_out_files` records the files as left out.
+
+    Attributes:
+        batch: The batch.
+        attempts: The attempts whose rows files no generation record names, sorted.
+        files: Those rows files, by path from the dataset root, sorted.
+    """
+
+    def __init__(
+        self, batch: str, attempts: Sequence[str], files: Sequence[str]
+    ) -> None:
+        names: list[JsonValue] = [*attempts]
+        paths: list[JsonValue] = [*files]
+        super().__init__(
+            f"the commit of batch {batch} already finished without the rows of "
+            f"{', '.join(attempts)}: {', '.join(files)}. A finished commit is final, "
+            "so no commit applies them. Run that work again under a new batch, and "
+            f"record the files as left out with: {leave_out_command(batch, files)}",
+            reason="batch_committed",
+            detail={"batch": batch, "attempts": names, "files": paths},
+        )
+        self.batch: str = batch
+        self.attempts: tuple[str, ...] = tuple(attempts)
+        self.files: tuple[str, ...] = tuple(files)
+
+
 class UncommittedRows(ClassifiedError):
     """Rows files exist that no generation record names, so a rewrite of ids must wait.
 
     ``Dataset.reconcile(apply=True)`` renames run roots and remaps run ids, and the
     commit of these rows would later write rows that name the old ones.
 
+    A batch whose commit already finished is final, so a rows file of it that no
+    generation record names is not committed by any command. Such a batch is listed
+    apart, with the command that records its files as left out
+    (:func:`leave_out_command`), after its work is run again under a new batch.
+
     Attributes:
-        batches: The batches that hold such files, sorted.
-        commands: The ``mosaic runs commit`` command of each batch, in the same order.
+        batches: The batches whose commit has not finished and that hold such files,
+            sorted.
+        commands: The ``mosaic runs commit`` command of each of ``batches``, in the
+            same order.
+        finished_batches: The batches whose commit finished without some of their
+            rows files, sorted.
+        finished_files: The files of each of ``finished_batches``, by path from the
+            dataset root, in the same order.
+        finished_commands: The ``--leave-out`` command of each of
+            ``finished_batches``, in the same order.
     """
 
     error_kind: ClassVar[ErrorKind] = "conflict"
 
     def __init__(self, pending: Sequence[_PendingBatch]) -> None:
-        self.batches: tuple[str, ...] = tuple(item.batch for item in pending)
-        self.commands: tuple[str, ...] = tuple(item.command() for item in pending)
-        lines = "\n".join(f"  {command}" for command in self.commands)
-        super().__init__(
-            "reconcile --apply renames run roots and remaps run ids, and the rows "
-            f"files of {len(self.batches)} "
-            f"batch{'' if len(self.batches) == 1 else 'es'} that no generation "
-            "record names would later commit rows that name the old ones. Commit "
-            f"them first:\n{lines}"
+        open_batches = [item for item in pending if not item.finished]
+        finished = [item for item in pending if item.finished]
+        self.batches: tuple[str, ...] = tuple(item.batch for item in open_batches)
+        self.commands: tuple[str, ...] = tuple(item.command() for item in open_batches)
+        self.finished_batches: tuple[str, ...] = tuple(item.batch for item in finished)
+        self.finished_files: tuple[tuple[str, ...], ...] = tuple(
+            item.files for item in finished
         )
+        self.finished_commands: tuple[str, ...] = tuple(
+            leave_out_command(item.batch, item.files) for item in finished
+        )
+        parts: list[str] = []
+        if open_batches:
+            lines = "\n".join(f"  {command}" for command in self.commands)
+            parts.append(
+                "reconcile --apply renames run roots and remaps run ids, and the rows "
+                f"files of {len(open_batches)} "
+                f"batch{'' if len(open_batches) == 1 else 'es'} that no generation "
+                "record names would later commit rows that name the old ones. Commit "
+                f"them first:\n{lines}"
+            )
+        if finished:
+            lines = "\n".join(f"  {command}" for command in self.finished_commands)
+            parts.append(
+                "reconcile --apply renames run roots and remaps run ids, and the rows "
+                f"files of {len(finished)} "
+                f"batch{'' if len(finished) == 1 else 'es'} whose commit already "
+                "finished were not applied by it, and no commit applies them. Run "
+                "that work again under a new batch, then leave the files out:\n"
+                f"{lines}"
+            )
+        super().__init__("\n".join(parts))
 
     def error_detail(self) -> dict[str, JsonValue] | None:
         batches: list[JsonValue] = [*self.batches]
         commands: list[JsonValue] = [*self.commands]
-        return {"batches": batches, "commands": commands}
+        finished: list[JsonValue] = [
+            {"batch": batch, "files": [*files], "command": command}
+            for batch, files, command in zip(
+                self.finished_batches,
+                self.finished_files,
+                self.finished_commands,
+                strict=True,
+            )
+        ]
+        return {
+            "batches": batches,
+            "commands": commands,
+            "finished_batches": finished,
+        }
 
 
 class TaskOutOfRange(ValueError):
@@ -356,7 +477,8 @@ class CommitOutcome:
             by index path from the dataset root.
         pending: The attempts that are not committed.
         reason: ``commit_held`` for ``held``, ``rows_not_visible``, ``tasks_missing``
-            or ``rows_uncommitted`` for a ``failed`` commit, else ``None``.
+            ``rows_uncommitted`` or ``batch_committed`` for a ``failed`` commit, else
+            ``None``.
         entries_dropped: The entries that an attempt owed a row for and no committed
             record rows, sorted, for a ``finished`` commit. A ``failed`` commit
             judged no attempt, and its run-log's ``committed`` events list only the
@@ -379,7 +501,13 @@ class CommitOutcome:
     generations: Mapping[str, int]
     pending: tuple[str, ...]
     reason: (
-        Literal["commit_held", "rows_not_visible", "tasks_missing", "rows_uncommitted"]
+        Literal[
+            "commit_held",
+            "rows_not_visible",
+            "tasks_missing",
+            "rows_uncommitted",
+            "batch_committed",
+        ]
         | None
     )
     entries_dropped: tuple[DroppedEntry, ...] = ()
@@ -558,6 +686,309 @@ def commit_tasks(
     return _commit(ds, batch, (), tasks, view, clock, sleep, wall_clock, None)
 
 
+class LeaveOutRefused(ValueError):
+    """A rows file cannot be recorded as left out, and nothing was recorded."""
+
+
+@dataclass(frozen=True, slots=True)
+class LeaveOutOutcome:
+    """How a call of :func:`leave_out_files` ended.
+
+    Attributes:
+        batch: The batch.
+        execution_id: The id of the commit run-log, ``commit_execution_id(batch)``.
+        status: ``finished``, the status of the batch's commit, which the call leaves
+            as it was, or ``held`` when another commit of the batch holds the claim
+            and this call wrote nothing.
+        left_out: The files this call recorded, in the order given.
+        already_left_out: The files the batch's commit already reported as left out.
+        files_left_out: Every file the commit reports as left out afterwards, by path
+            from the dataset root.
+    """
+
+    batch: str
+    execution_id: str
+    status: Literal["finished", "held"]
+    left_out: tuple[str, ...]
+    already_left_out: tuple[str, ...]
+    files_left_out: tuple[str, ...]
+
+
+def leave_out_files(
+    ds: Dataset,
+    batch: str,
+    files: Sequence[str],
+    *,
+    view: SharedView = OS_VIEW,
+) -> LeaveOutOutcome:
+    """Record rows files that a finished commit of *batch* did not apply as left out.
+
+    After the commit of a batch finished, no commit applies a rows file that appeared
+    later (:class:`BatchCommitted`), and ``reconcile --apply`` waits on it. The call
+    adds each file to the batch's ``files_left_out`` and does nothing else: it applies
+    no record, writes no index, leaves the file on disk, and leaves the commit
+    ``finished``. The record is one ``committed`` event with no attempt, generation or
+    entry, appended to the commit run-log, so a reader that knows no other change
+    still reads the same status, generations and dropped entries. It takes the
+    commit's claim for the write.
+
+    Every file is checked before any is recorded, so a refusal records none. A file
+    that is already left out is reported and not recorded again.
+
+    Args:
+        ds: The dataset.
+        batch: The batch.
+        files: The files, by path from the dataset root or absolute under it.
+        view: The shared-file view that the rows files and generation records are
+            read through.
+
+    Returns:
+        How the call ended.
+
+    Raises:
+        LeaveOutRefused: The commit of the batch has not finished, a name is no rows
+            file of the batch that this host lists, or a generation record names a
+            file, so a commit applied it.
+    """
+    commit_id = commit_execution_id(batch)
+    with _commit_claim(ds, batch) as claimed:
+        if not claimed:
+            return LeaveOutOutcome(batch, commit_id, "held", (), (), ())
+        ended = batch_commit_state(ds.base_dir, batch)
+        if ended.status != "committed":
+            raise LeaveOutRefused(
+                f"the commit of batch {batch} has not finished, so it may still apply "
+                "the file. Commit the batch first"
+            )
+        names = list(dict.fromkeys(_rows_file_of(ds.base_dir, batch, f) for f in files))
+        found = _batch_files(view, ds.base_dir, batch, _holder(view, ds.base_dir))
+        unapplied = {relative for _, relative in found.unnamed}
+        already: list[str] = []
+        recorded: list[str] = []
+        for relative in names:
+            if relative in ended.files_left_out:
+                already.append(relative)
+            elif relative not in found.listed:
+                raise LeaveOutRefused(
+                    f"{relative} is not a rows file that this host sees in batch "
+                    f"{batch}"
+                )
+            elif relative not in unapplied:
+                raise LeaveOutRefused(
+                    f"{relative} was applied by a generation record, so it is not "
+                    "left out"
+                )
+            else:
+                recorded.append(relative)
+        if recorded:
+            with JsonlRunLog(run_log_path(ds.base_dir, commit_id), commit_id) as log:
+                log.committed((), {}, (), recorded)
+        return LeaveOutOutcome(
+            batch,
+            commit_id,
+            "finished",
+            tuple(recorded),
+            tuple(already),
+            (*ended.files_left_out, *recorded),
+        )
+
+
+def _rows_file_of(base_dir: Path, batch: str, text: str) -> str:
+    """The path from the dataset root of the rows file that *text* names in *batch*.
+
+    Raises:
+        LeaveOutRefused: *text* is no ``.jsonl`` file directly in the batch's folder.
+    """
+    path = Path(text)
+    if path.is_absolute():
+        try:
+            path = path.relative_to(base_dir)
+        except ValueError:
+            raise LeaveOutRefused(f"{text} is not under the dataset root") from None
+    parts = path.parts
+    if (
+        len(parts) != 4
+        or parts[:3] != (".mosaic", "rows", batch)
+        or not parts[3].endswith(".jsonl")
+        or parts[3].startswith(".")
+    ):
+        raise LeaveOutRefused(
+            f"{text} is not a rows file of batch {batch}: name a .jsonl file under "
+            f".mosaic/rows/{batch}/"
+        )
+    return path.as_posix()
+
+
+@contextmanager
+def _commit_claim(ds: Dataset, batch: str) -> Generator[bool]:
+    """Hold the claim on the commit of *batch* for the block.
+
+    Yields:
+        ``True`` while this call holds the claim, ``False`` at once when another
+        live commit of the batch holds it.
+    """
+    directory = commit_claim_directory(ds.base_dir, batch)
+    claimant = new_execution_id()
+    directory.mkdir(parents=True, exist_ok=True)
+    try:
+        marker = claim_run_root(
+            ds, claimant, directory, "commit", CLAIM_IDLE_SECONDS, doing="committing"
+        )
+    except RunRootHeld:
+        yield False
+        return
+    try:
+        with kept_claimed(directory, marker, CLAIM_IDLE_SECONDS):
+            yield True
+    finally:
+        clear_inflight(directory, execution_id=claimant)
+
+
+def _finished_outcome(
+    ds: Dataset,
+    batch: str,
+    names: tuple[str, ...],
+    ended: BatchCommitState,
+    view: SharedView,
+    clock: Callable[[], float],
+    sleep: Callable[[float], None],
+    wall_clock: Callable[[], datetime],
+) -> CommitOutcome:
+    """What a commit of *batch* answers once its commit run-log ended ``finished``.
+
+    A commit that finished is never run again. It answers what it recorded when every
+    attempt asked for is applied, or, with none asked for, every rows file of the
+    batch. A rows file that no generation record names is not applied, and the answer
+    is ``batch_committed``. Before it answers, the call waits for the visibility
+    limit as the commit does while an attempt asked for cannot be judged: this host
+    cannot read its run-log, does not list a file the run-log names, or reads a file
+    with fewer records than the run-log's terminal event reports. A file not listed
+    is accounted for when a retained record of an index the commit wrote names it, or
+    when the attempt ended before the retention cutoff, as retention removes a file
+    only after every record naming it has expired. An attempt that
+    never shows is answered ``rows_not_visible``, so an unknown attempt is refused as
+    the commit of an open batch refuses it. An attempt that reports no record, or no
+    count, needs no wait, and neither does a file the commit reported as left out. A
+    call that names no attempt has no run-log to read, so it judges the files its
+    listing shows, and a file not listed yet is not waited for.
+    """
+    commit_id = commit_execution_id(batch)
+    left_out = frozenset(ended.files_left_out)
+    unapplied: list[tuple[str, str]] = []
+    indexes = tuple(ended.generations)
+    unseen: list[str] = []
+
+    def look() -> Observation[None]:
+        holds = _holder(view, ds.base_dir)
+        found = _batch_files(view, ds.base_dir, batch, holds)
+        unapplied[:] = [
+            item
+            for item in found.unnamed
+            if item[1] not in left_out and (not names or item[0] in names)
+        ]
+        unseen[:] = []
+        for name in names:
+            now = wall_clock()
+            read = _declared_attempt(view, ds.base_dir, batch, name, now)
+            if read is None:
+                unseen.append(name)
+                continue
+            removable = read.finished_at is not None and read.finished_at < (
+                retention_cutoff(now)
+            )
+            if any(
+                _not_shown(process, batch, found, left_out, holds, indexes, removable)
+                for process in read.processes
+            ):
+                unseen.append(name)
+        return Observation(None, not unseen)
+
+    _ = wait_until(
+        look,
+        what=f"the rows files of batch {batch}",
+        progress=None,
+        directories=(
+            ds.base_dir / ".mosaic" / "rows" / batch,
+            run_log_dir(ds.base_dir),
+        ),
+        view=view,
+        clock=clock,
+        sleep=sleep,
+    )
+    if unseen:
+        refusal = RowsNotVisible(
+            sorted(unseen),
+            ended.generations,
+            visibility_limit_seconds(),
+            ended.files_left_out,
+        )
+        return CommitOutcome(
+            batch,
+            commit_id,
+            "failed",
+            ended.generations,
+            refusal.pending,
+            "rows_not_visible",
+            files_left_out=ended.files_left_out,
+            refusal=refusal,
+        )
+    if unapplied:
+        committed = BatchCommitted(
+            batch,
+            sorted({attempt for attempt, _ in unapplied}),
+            sorted(relative for _, relative in unapplied),
+        )
+        return CommitOutcome(
+            batch,
+            commit_id,
+            "failed",
+            ended.generations,
+            committed.attempts,
+            "batch_committed",
+            files_left_out=ended.files_left_out,
+            refusal=committed,
+        )
+    return CommitOutcome(
+        batch,
+        commit_id,
+        "finished",
+        ended.generations,
+        (),
+        None,
+        ended.entries_dropped,
+        names,
+        files_left_out=ended.files_left_out,
+    )
+
+
+def _not_shown(
+    process: _Process,
+    batch: str,
+    found: _BatchFiles,
+    left_out: frozenset[str],
+    holds: Callable[[str, str], bool],
+    indexes: Sequence[str],
+    removable: bool,
+) -> bool:
+    """Whether this host does not yet show the records that *process* reported.
+
+    A file that the batch's commit left out is not waited for. A file that is not
+    listed is accounted for, and not waited for, when a retained record of an index
+    the commit wrote names it, or when *removable* says retention can have deleted it.
+    Retention deletes a rows file only once every record naming it has expired, and
+    a record is written after its attempt ended, so a file whose attempt ended before
+    the retention cutoff may be gone with every record that named it. A listed file
+    needs as many records as the terminal event reports, none for a process whose
+    terminal event gives no count.
+    """
+    relative = f".mosaic/rows/{batch}/{process.file}"
+    if relative in left_out:
+        return False
+    if relative not in found.listed:
+        return not (removable or any(holds(index, relative) for index in indexes))
+    return found.records.get(relative, 0) < (process.reported or 0)
+
+
 def _commit(
     ds: Dataset,
     batch: str,
@@ -571,89 +1002,71 @@ def _commit(
 ) -> CommitOutcome:
     """Claim the commit of *batch* and run it, as :func:`commit_batch` describes."""
     commit_id = commit_execution_id(batch)
-    directory = commit_claim_directory(ds.base_dir, batch)
-    claimant = new_execution_id()
-    directory.mkdir(parents=True, exist_ok=True)
-    try:
-        marker = claim_run_root(
-            ds, claimant, directory, "commit", CLAIM_IDLE_SECONDS, doing="committing"
-        )
-    except RunRootHeld:
-        return CommitOutcome(batch, commit_id, "held", {}, (), "commit_held")
-    try:
-        with kept_claimed(directory, marker, CLAIM_IDLE_SECONDS):
-            ended = batch_commit_state(ds.base_dir, batch)
-            if ended.status == "committed":
-                return CommitOutcome(
-                    batch,
-                    commit_id,
-                    "finished",
-                    ended.generations,
-                    (),
-                    None,
-                    ended.entries_dropped,
-                    names,
-                    files_left_out=ended.files_left_out,
-                )
-            try:
-                with job_context(
-                    ds,
-                    kind="commit",
-                    target=batch,
-                    execution_id=commit_id,
-                    records_rows=False,
-                ) as context:
-                    try:
-                        return _Commit(
-                            ds.base_dir,
-                            batch,
-                            names,
-                            tasks,
-                            view,
-                            clock,
-                            sleep,
-                            wall_clock,
-                            context,
-                            own,
-                        ).run()
-                    except Exception as error:
-                        if own is None:
-                            raise
-                        raise RowsUncommitted(own.execution_id, error) from error
-            except RowsNotVisible as refusal:
-                return CommitOutcome(
-                    batch,
-                    commit_id,
-                    "failed",
-                    refusal.generations,
-                    refusal.pending,
-                    "rows_not_visible",
-                    files_left_out=refusal.files_left_out,
-                    refusal=refusal,
-                )
-            except TasksMissing as refusal:
-                return CommitOutcome(
-                    batch,
-                    commit_id,
-                    "failed",
-                    {},
-                    (),
-                    "tasks_missing",
-                    missing_tasks=refusal.tasks,
-                    refusal=refusal,
-                )
-            except RowsUncommitted as refusal:
-                return CommitOutcome(
-                    batch,
-                    commit_id,
-                    "failed",
-                    {},
-                    (refusal.attempt,),
-                    "rows_uncommitted",
-                    refusal=refusal,
-                )
-    finally:
-        clear_inflight(directory, execution_id=claimant)
+    with _commit_claim(ds, batch) as claimed:
+        if not claimed:
+            return CommitOutcome(batch, commit_id, "held", {}, (), "commit_held")
+        ended = batch_commit_state(ds.base_dir, batch)
+        if ended.status == "committed":
+            return _finished_outcome(
+                ds, batch, names, ended, view, clock, sleep, wall_clock
+            )
+        try:
+            with job_context(
+                ds,
+                kind="commit",
+                target=batch,
+                execution_id=commit_id,
+                records_rows=False,
+            ) as context:
+                try:
+                    return _Commit(
+                        ds.base_dir,
+                        batch,
+                        names,
+                        tasks,
+                        view,
+                        clock,
+                        sleep,
+                        wall_clock,
+                        context,
+                        own,
+                    ).run()
+                except Exception as error:
+                    if own is None:
+                        raise
+                    raise RowsUncommitted(own.execution_id, error) from error
+        except RowsNotVisible as refusal:
+            return CommitOutcome(
+                batch,
+                commit_id,
+                "failed",
+                refusal.generations,
+                refusal.pending,
+                "rows_not_visible",
+                files_left_out=refusal.files_left_out,
+                refusal=refusal,
+            )
+        except TasksMissing as refusal:
+            return CommitOutcome(
+                batch,
+                commit_id,
+                "failed",
+                {},
+                (),
+                "tasks_missing",
+                missing_tasks=refusal.tasks,
+                refusal=refusal,
+            )
+        except RowsUncommitted as refusal:
+            return CommitOutcome(
+                batch,
+                commit_id,
+                "failed",
+                {},
+                (refusal.attempt,),
+                "rows_uncommitted",
+                refusal=refusal,
+            )
 
 
 @dataclass(frozen=True, slots=True)
@@ -682,13 +1095,24 @@ class _Process:
 
 @dataclass(frozen=True, slots=True)
 class _AttemptRead:
-    """What one attempt's run-log says: its processes, whether it ended, its gaps."""
+    """What one attempt's run-log says: its processes, whether it ended, its gaps.
+
+    Attributes:
+        processes: The processes the run-log names, in the order it names them.
+        ended: Whether the attempt's last process has ended.
+        skipped: The run-log lines that did not read.
+        run_id: The run the attempt named, empty when it named none.
+        rowed: The entries it ended that wrote rows.
+        finished_at: When its last terminal event was written, ``None`` for an
+            attempt that wrote none or wrote an unreadable time.
+    """
 
     processes: tuple[_Process, ...]
     ended: bool
     skipped: int
     run_id: str
     rowed: tuple[str, ...]
+    finished_at: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -873,6 +1297,7 @@ def _read_attempt(
     named: list[str] = []
     run_id = ""
     rowed: dict[str, None] = {}
+    finished_at: datetime | None = None
     for record in log.records:
         event = record.get("ev")
         if event == "run_id":
@@ -889,6 +1314,7 @@ def _read_attempt(
             if is_valid_name(name) and name not in named:
                 named.append(name)
         elif event in TERMINAL_STATUSES:
+            finished_at = parse_instant(_text(record, "t"))
             final = record.get("rows_final")
             if not is_record(final):
                 continue
@@ -913,7 +1339,9 @@ def _read_attempt(
             "ended",
             "dead",
         }
-    return _AttemptRead(processes, ended, log.skipped, run_id, tuple(rowed))
+    return _AttemptRead(
+        processes, ended, log.skipped, run_id, tuple(rowed), finished_at
+    )
 
 
 def _files_of(path: str, taken: Sequence[RowsRecord]) -> _File:
@@ -939,11 +1367,16 @@ class _PendingBatch:
         tasks: The number of tasks of an array whose headers name tasks, the highest
             index over every file of the batch that parses, plus one, ``None`` for a
             batch whose files name none.
+        files: Those rows files, by path from the dataset root, sorted.
+        finished: Whether the batch's commit already ended ``finished``, so that no
+            commit takes the files.
     """
 
     batch: str
     attempts: tuple[str, ...]
     tasks: int | None
+    files: tuple[str, ...] = ()
+    finished: bool = False
 
     def command(self) -> str:
         """The ``mosaic runs commit`` command that commits the batch."""
@@ -957,11 +1390,10 @@ def refuse_uncommitted_rows(base_dir: Path, *, view: SharedView = OS_VIEW) -> No
     """Refuse while a rows file belongs to an attempt that no generation record names.
 
     A rows file is uncommitted when an index it names a record of (a record of a run's
-    or a variant's parameters counts) does not list it among the files that its
-    records applied, or when it does not parse. A file that the commit of its batch
-    reported as left out, and everything under ``.mosaic/rows/direct/``, are never
-    uncommitted. A record
-    that does not read on this host leaves its index's files unnamed. Reads only.
+    or a variant's parameters counts) does not list it among the files that its records
+    applied, or when it does not parse. A file that the commit of its batch reported as
+    left out, and everything under ``.mosaic/rows/direct/``, are never uncommitted. A
+    record that does not read on this host leaves its index's files unnamed. Reads only.
 
     Args:
         base_dir: The dataset root.
@@ -977,17 +1409,7 @@ def refuse_uncommitted_rows(base_dir: Path, *, view: SharedView = OS_VIEW) -> No
         batches = view.list_directory(rows)
     except FileNotFoundError:
         return
-    named: dict[str, frozenset[str] | None] = {}
-
-    def holds(index: str, relative: str) -> bool:
-        if index not in named:
-            try:
-                named[index] = named_rows_files(view, base_dir, base_dir / index)
-            except ValueError:
-                named[index] = None
-        files = named[index]
-        return files is not None and relative in files
-
+    holds = _holder(view, base_dir)
     pending: list[_PendingBatch] = []
     for batch in batches:
         if batch.lower() == DIRECT_BATCH or not is_valid_name(batch):
@@ -999,26 +1421,81 @@ def refuse_uncommitted_rows(base_dir: Path, *, view: SharedView = OS_VIEW) -> No
         raise UncommittedRows(pending)
 
 
-def _uncommitted_in(
+def _holder(view: SharedView, base_dir: Path) -> Callable[[str, str], bool]:
+    """A function telling whether an index's records apply a rows file.
+
+    The answer reads each index's generation records once.
+    """
+    named: dict[str, frozenset[str] | None] = {}
+
+    def holds(index: str, relative: str) -> bool:
+        if index not in named:
+            try:
+                named[index] = named_rows_files(view, base_dir, base_dir / index)
+            except ValueError:
+                named[index] = None
+        files = named[index]
+        return files is not None and relative in files
+
+    return holds
+
+
+@dataclass(frozen=True, slots=True)
+class _BatchFiles:
+    """The rows files that the listing of a batch's folder shows.
+
+    Attributes:
+        unnamed: The files that an index they name a record of does not hold and that
+            the batch's commit did not report as left out, as
+            ``(attempt, path from the dataset root)``, in directory order.
+        tasks: The task that each file that parses names.
+        listed: Every rows file the listing shows, by path from the dataset root.
+        records: The records each listed file shows before a gap, by path from the
+            dataset root. A file that does not read shows none.
+    """
+
+    unnamed: tuple[tuple[str, str], ...]
+    tasks: tuple[int, ...]
+    listed: frozenset[str]
+    records: Mapping[str, int]
+
+
+def _batch_files(
     view: SharedView,
     base_dir: Path,
     batch: str,
     holds: Callable[[str, str], bool],
-) -> _PendingBatch | None:
-    """The files of *batch* that an index does not hold, or ``None`` when all are held."""
+    left_out: Callable[[], frozenset[str]] | None = None,
+) -> _BatchFiles:
+    """The rows files of *batch* that an index they name a record of does not hold.
+
+    Args:
+        view: The file operations of this host's view of the mount.
+        base_dir: The dataset root.
+        batch: The batch.
+        holds: Whether an index's records apply a file, as :func:`_holder` gives it.
+        left_out: The files the commit of the batch reported as left out, read only
+            when a file is not held. ``None`` leaves nothing out.
+
+    Returns:
+        The files, as :class:`_BatchFiles` describes them.
+    """
     directory = base_dir / ".mosaic" / "rows" / batch
     view.refresh_directory(directory)
     try:
         listing = view.list_directory(directory)
     except (FileNotFoundError, NotADirectoryError):
-        return None
-    left_out: frozenset[str] | None = None
-    attempts: set[str] = set()
+        return _BatchFiles((), (), frozenset(), {})
+    skipped: frozenset[str] | None = None
+    unnamed: list[tuple[str, str]] = []
     tasks: list[int] = []
+    listed: set[str] = set()
+    shown: dict[str, int] = {}
     for name in listing:
         if not name.endswith(".jsonl") or name.startswith("."):
             continue
         relative = f".mosaic/rows/{batch}/{name}"
+        listed.add(relative)
         try:
             read = parse_rows_file(view.read_bytes(directory / name))
         except FileNotFoundError:
@@ -1028,6 +1505,7 @@ def _uncommitted_in(
             task = ""
         else:
             records = read.records_before_gap
+            shown[relative] = len(records)
             indexes = (
                 tuple(sorted(_files_of(relative, records).mutations)) if records else ()
             )
@@ -1036,15 +1514,53 @@ def _uncommitted_in(
             tasks.append(int(task))
         if indexes is not None and all(holds(index, relative) for index in indexes):
             continue
-        if left_out is None:
-            left_out = frozenset(batch_commit_state(base_dir, batch).files_left_out)
-        if relative in left_out:
+        if skipped is None:
+            skipped = frozenset() if left_out is None else left_out()
+        if relative in skipped:
             continue
-        attempts.add(name.partition(".")[0])
-    if not attempts:
+        unnamed.append((name.partition(".")[0], relative))
+    return _BatchFiles(tuple(unnamed), tuple(tasks), frozenset(listed), shown)
+
+
+def _declared_attempt(
+    view: SharedView, base_dir: Path, batch: str, attempt: str, now: datetime
+) -> _AttemptRead | None:
+    """What *attempt*'s run-log says of *batch*, ``None`` while it is not visible."""
+    log = _read_run_log(view, base_dir, attempt)
+    if log is None:
+        return None
+    return _read_attempt(log, attempt, batch, now)
+
+
+def _uncommitted_in(
+    view: SharedView,
+    base_dir: Path,
+    batch: str,
+    holds: Callable[[str, str], bool],
+) -> _PendingBatch | None:
+    """The files of *batch* that an index does not hold, or ``None`` when all are held."""
+    state: list[BatchCommitState] = []
+
+    def commit_state() -> BatchCommitState:
+        if not state:
+            state.append(batch_commit_state(base_dir, batch))
+        return state[0]
+
+    found = _batch_files(
+        view,
+        base_dir,
+        batch,
+        holds,
+        lambda: frozenset(commit_state().files_left_out),
+    )
+    if not found.unnamed:
         return None
     return _PendingBatch(
-        batch, tuple(sorted(attempts)), max(tasks) + 1 if tasks else None
+        batch,
+        tuple(sorted({attempt for attempt, _ in found.unnamed})),
+        max(found.tasks) + 1 if found.tasks else None,
+        tuple(sorted(relative for _, relative in found.unnamed)),
+        commit_state().status == "committed",
     )
 
 
@@ -1119,13 +1635,13 @@ def _pairs_of(item: _Ready) -> dict[tuple[str, str], int]:
     return pairs
 
 
-def _rowed_without_an_index(batch: str, item: _Ready) -> None:
-    """Handle an attempt that marked entries rowed and names no index to look in.
+def _rowed_without_an_index(batch: str, item: _Ready) -> set[DroppedEntry]:
+    """The entries of an attempt that marked entries rowed and names no index to look in.
 
-    **The outcome is undecided.** Nothing says which index its rows went to, so no
-    entry can be reported lost. The commit could report each entry with an empty
-    index, add the index to the attempt's run-log, or fail the commit. Until one is
-    chosen it reports nothing lost and says so on standard error.
+    Nothing says which index its rows went to, so each rowed entry is reported as
+    dropped with an empty index and the run the attempt names, or an empty run when it
+    names none. A commit that drops an entry reads ``partial``. The commit also says
+    on standard error that it could not check the rows.
     """
     print(
         f"[commit] batch {batch}: attempt {item.execution_id} marked "
@@ -1133,6 +1649,10 @@ def _rowed_without_an_index(batch: str, item: _Ready) -> None:
         "could not check that their rows are in an index.",
         file=sys.stderr,
     )
+    return {
+        DroppedEntry("", item.run_id, _entry_of_key(key, 3 if "/" in key else 2))
+        for key in item.rowed
+    }
 
 
 def entry_label(entry: Sequence[str]) -> str:
@@ -1206,8 +1726,10 @@ def _left_out_earlier(
     """The entries that earlier generations left out of the rows of *applied*.
 
     A generation that applied the files of *applied* recorded the entries it left
-    out. Those that these files append are theirs, so a commit that finds its files
-    already applied reports them as the commit that applied them did.
+    out. Those that these files append are theirs, and so is a held row that a
+    generation removed because an entry of these files shared its key and run. A
+    commit that finds its files already applied reports them as the commit that
+    applied them did.
     """
     if not history.left_out or not applied:
         return ()
@@ -1219,12 +1741,21 @@ def _left_out_earlier(
         for row in mutation.cells
     }
     numbers = {history.applied[file.path] for file in applied}
-    return tuple(
-        item
-        for number in sorted(numbers)
-        for item in history.left_out.get(number, ())
-        if (item.run_id, item.entry) in named
-    )
+    found: list[LeftOut] = []
+    for number in sorted(numbers):
+        recorded = history.left_out.get(number, ())
+        sharing = {
+            (item.run_id, make_entry_key(item.entry[0], item.entry[1]))
+            for item in recorded
+            if (item.run_id, item.entry) in named
+        }
+        found.extend(
+            item
+            for item in recorded
+            if (item.run_id, item.entry) in named
+            or (item.run_id, make_entry_key(item.entry[0], item.entry[1])) in sharing
+        )
+    return tuple(found)
 
 
 class _Commit:
@@ -1299,7 +1830,8 @@ class _Commit:
                 for item in lost:
                     by_label.setdefault(entry_label(item.entry), []).append(item)
                 for label, items in by_label.items():
-                    where = ", ".join(sorted({item.index for item in items}))
+                    named = sorted({item.index for item in items if item.index})
+                    where = ", ".join(named) or "an index its records do not name"
                     self.context.entry_dropped(
                         items, label, f"no committed row of {label} in {where}"
                     )
@@ -1560,13 +2092,14 @@ class _Commit:
         nothing. An entry is decided for each ``(index, run)`` that the attempt's own
         records name, a record of parameters included. An attempt with no record of
         its own is decided for each one that another attempt of the batch named for
-        its run, and one that none names is left to :func:`_rowed_without_an_index`.
+        its run, and one that none names is reported by :func:`_rowed_without_an_index`.
         A rowed key is matched by the labels of the committed rows of the run at the
         producer's own width, so a key that carries a camera needs that camera's row
         and one that does not is met by any camera of the entry.
         """
         wanted: dict[str, set[str]] = {}
         planned: list[tuple[_Ready, dict[tuple[str, str], int]]] = []
+        lost: set[DroppedEntry] = set()
         for name in self.attempts:
             item = self.items[name]
             if not item.rowed:
@@ -1580,7 +2113,7 @@ class _Commit:
                 if pair[1] == item.run_id
             }
             if not pairs:
-                _rowed_without_an_index(self.batch, item)
+                lost.update(_rowed_without_an_index(self.batch, item))
                 continue
             planned.append((item, pairs))
             for index, run_id in pairs:
@@ -1589,7 +2122,6 @@ class _Commit:
             index: _rows_by_run(self._committed_rows(index), runs)
             for index, runs in sorted(wanted.items())
         }
-        lost: set[DroppedEntry] = set()
         for item, pairs in planned:
             for (index, run_id), width in sorted(pairs.items()):
                 labels = _labels(held[index][run_id])

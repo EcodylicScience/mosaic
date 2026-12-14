@@ -223,19 +223,47 @@ are in `graph/AGENTS.md`.
   with `rows_not_visible` reports only the collisions its passes found. A rowed key is
   matched at the producer's own width: the key, which any camera's row holds
   (`preprocess`, `predict_frames`), or the key and `/camera` (frame extraction). An
-  attempt that marks entries rowed and names no index is not decided yet: it reports
-  nothing lost and says so on standard error (`_rowed_without_an_index`). A key
-  collision between a new entry and a held row of an earlier commit is decided in one
-  place, `colliding_entries` (`row_families.py`): the held row stays and the new entry
-  is dropped. The entries a commit left out are kept in its generation record
-  (`left_out`), so a replay, `accept_current` and a resumed commit leave them out too.
+  attempt that marks entries rowed and names no index reports each of them as dropped
+  with an empty `index` and the run its run-log names (empty when none), and says so on
+  standard error (`_rowed_without_an_index`). The commit then reads `partial`, and the
+  step preflight counts such an entry against each parent whose run it names. A key
+  collision between a new entry and a held row is decided in one place,
+  `colliding_entries` (`row_families.py`): when the held row and the new entry belong
+  to the same run both lose, and the held row is removed from the index by a drop that
+  leads the records `without_collisions` returns, so a replay over the same base,
+  which settles the same collisions, removes it without a record of its own. When they
+  belong to different runs the held row stays and only the new entry loses. Two new
+  entries that share a key both lose. The entries a commit left out, the removed held
+  ones included, are kept in its generation record (`left_out`), so a replay,
+  `accept_current` and a resumed commit leave them out too.
   A `finish` stamps its rows once the index rows every entry it names, and is otherwise
   kept in the generation record's `pending_finishes`, decided again by every later
   write to the index, a shared one included (`apply_records_finishing`, which a replay
   of a generation also calls). A kept finish is discarded only when a later `drop` or
   whole-file record leaves its run no row. After a pass, each family's hook runs for
   each run the committed attempts touched, and a commit placed again runs it again, so
-  a hook is idempotent (`tests/core/pipeline/test_commit_losses.py`).
+  a hook is idempotent (`tests/core/pipeline/test_commit_losses.py`). A commit run-log
+  that ended `finished` is final: a later commit of the batch returns what it recorded
+  when every attempt asked for, or every rows file of the batch for `--expect-tasks`, is
+  named by a generation record, and otherwise refuses with `batch_committed` naming the
+  attempts and writing nothing, whose work is run again under a new batch. An attempt
+  asked for is waited for as the commit waits, and ends in `rows_not_visible`, while
+  this host cannot read its run-log (so a mistyped id is refused as an open batch
+  refuses it), does not list a file the run-log names, or reads a file with fewer
+  records than the terminal event's `rows_final` reports; an attempt that reports none
+  needs no wait. A file not listed does not count as unseen when a retained generation
+  record of an index the commit wrote names it, or when the attempt's terminal event is
+  older than `retention_cutoff`, because retention deletes a rows file only after every
+  record naming it expired. `--expect-tasks` reads the listing alone. A file the commit
+  reported in `files_left_out` never counts.
+  `mosaic runs commit --batch B --leave-out FILE` (`leave_out_files`) adds such a late
+  file to `files_left_out` through one `committed` event with no attempt, generation or
+  entry, under the commit's claim, and changes neither the commit's status nor any
+  index. It takes only a listed file of a finished batch that no generation names, and
+  refuses with exit 2 otherwise. `refuse_uncommitted_rows` lists a late file of a
+  finished batch apart with that command, and `UncommittedRows.batches` and `commands`
+  hold the open batches only (`tests/core/pipeline/test_commit_late_attempts.py`,
+  `test_commit_left_out.py`).
 - **A process in attempt mode reads its own pending records.** The recorder keeps each
   record it has written in memory (`hold_pending`), and the process holds them after
   the attempt ends, so a later step of one `mosaic pipeline run` reads the rows of the
@@ -286,7 +314,23 @@ are in `graph/AGENTS.md`.
   (`run_params_sidecar.py`, `variant_sidecar.py`). Both rules sit below
   `generations.py`, and `sidecar_rules.SIDECAR_RULES` lists them. Every caller of
   `commit_generation` passes `rules=`, and `sidecars_over` takes them, so a repair or a
-  replay rebuilds the file (`tests/core/pipeline/test_commit_sidecars.py`). A process
+  replay rebuilds the file (`tests/core/pipeline/test_commit_sidecars.py`). A sidecar
+  that a repair does not reproduce, edited by hand or written by an older release,
+  stops its index's writers with an `IndexGenerationStale` that names the file and
+  `mosaic runs commit -m dataset.yaml --accept-current INDEX`. `accept_current` then
+  records the file's current digest in a `foreign` generation, whether or not the
+  index matches (`GenerationRecord.adopted_sidecars`) without writing the file again,
+  rebuilds a missing file from the retained records (and writes it), and leaves alone
+  a file that a repair reproduces. A repair or replay merges only the records after
+  the newest generation that adopted the file. A generation that rebuilt a file and
+  died before writing it is put right by the same merge over the retained records
+  before it, in a writer's repair and in `accept_current`, which returns
+  `Accepted(restored, sidecars)` and the CLI prints as `restored` and `sidecars`.
+  Only a committing writer applies retention, after it publishes, so on a host
+  that sees the folder the records that a generation merged are still there when it
+  died before writing the file (`tests/core/pipeline/test_accept_sidecar.py`). A
+  file that is present is never put back: one that differs from an adopted digest
+  stops the writers, and `accept_current` takes it as it is. A process
   with no recorder writes no index in attempt mode. A tracker names its variant before
   it opens its attempt, inside `records_before_job` (`mint_tracker_run`), which
   yields the record it would have recorded and applies nothing. The record rides on

@@ -21,9 +21,12 @@ through the commit. It exits 0 when the commit finished, with or without dropped
 entries, and when another commit of the batch holds the claim. It exits with the
 refusal code when the commit ended ``failed``, and names the reason. A batch whose
 commit run-log already ended ``finished`` is not committed again: the verb reports it
-finished and writes nothing. It resumes the commit of an attempt that committed its own
-rows when it ended (``mosaic run --rows-batch`` with the attempt's own execution id)
-and failed.
+finished and writes nothing when every rows file it is asked for is applied, and
+refuses with ``batch_committed``, naming the attempts, when one is not.
+``--leave-out`` then records such a file as left out of the finished commit, which
+``reconcile`` skips. It resumes the commit of an attempt that committed its own rows
+when it ended (``mosaic run --rows-batch`` with the attempt's own execution id) and
+failed.
 """
 
 from __future__ import annotations
@@ -271,6 +274,18 @@ def commit_rows(
             "and run the same command again.",
         ),
     ] = None,
+    leave_out: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--leave-out",
+            help="A rows file of the batch, by path from the dataset root "
+            "(repeatable), that the batch's finished commit did not apply and no "
+            "generation record names. It is added to the commit's files left out, "
+            "so that reconcile skips it. Nothing is applied, no index changes, and "
+            "the file stays where it is. Run the work of its attempt again under a "
+            "new batch first. It takes no other option but --batch.",
+        ),
+    ] = None,
     accept_current: Annotated[
         str | None,
         typer.Option(
@@ -279,7 +294,11 @@ def commit_rows(
             "that names this option prints it, as it is now. A writer outside the "
             "generation fence replaced it, and every commit to it stops until a "
             "person accepts it. The rows that write dropped come back from the "
-            "retained records, except those a later record removed.",
+            "retained records, except those a later record removed. A "
+            "params.json of a run or a variant that was edited by hand, or "
+            "written by an older release, and no longer matches its record "
+            "stops every writer in the same way, and is accepted as it is. The "
+            "sidecars taken up are listed as sidecars.",
         ),
     ] = None,
     as_json: JsonOption = False,
@@ -292,9 +311,26 @@ def commit_rows(
     as failed entries and read ``partial``, or that another commit of the batch
     holds the claim and this call did nothing. A commit that could not finish
     exits 65 with its reason, ``rows_not_visible`` or ``tasks_missing``, and the same
-    command run again continues. A commit that already finished is not run again.
+    command run again continues. A commit that already finished is not run again: it
+    exits 0 when every rows file asked for is applied, and exits 65 with
+    ``batch_committed`` naming the attempts whose rows file it did not apply, whose
+    work is run again under a new batch. ``--leave-out`` records such a rows file as
+    left out of the finished commit, and exits 2 for a file that it cannot leave out.
     """
     manifest = _manifest_of(ctx, manifest)
+    if leave_out is not None:
+        given = {
+            "--attempt": attempts,
+            "--expect-tasks": expect_tasks,
+            "--accept-current": accept_current,
+        }
+        named = [name for name, value in given.items() if value is not None]
+        if named:
+            fail(f"--leave-out takes no {', '.join(named)}.", code=2)
+        if batch is None:
+            fail("Name the batch with --batch.", code=2)
+        _leave_out(manifest, batch, leave_out, as_json=as_json)
+        return
     if accept_current is not None:
         given = {
             "--batch": batch,
@@ -320,6 +356,47 @@ def commit_rows(
         if not is_valid_name(name):
             fail(f"{name!r} is not an execution id.", code=2)
     _commit_batch(manifest, batch, attempts, expect_tasks, as_json=as_json)
+
+
+def _leave_out(manifest: Path, batch: str, files: list[str], *, as_json: bool) -> None:
+    """Record *files* of *batch* as left out of its finished commit, and report it."""
+    from mosaic.core.pipeline.commit import LeaveOutRefused, leave_out_files
+    from mosaic.core.pipeline.rows_file import check_batch_name
+    from mosaic.tracking import register_ops
+
+    try:
+        check_batch_name(batch)
+    except ValueError as exc:
+        fail(str(exc), code=2)
+    ds = load_dataset(manifest, ensure_roots=False)
+    register_ops()
+    try:
+        with stdout_to_stderr():
+            outcome = leave_out_files(ds, batch, files)
+    except LeaveOutRefused as exc:
+        fail(str(exc), code=2)
+    head: dict[str, object] = {
+        "batch": outcome.batch,
+        "execution_id": outcome.execution_id,
+    }
+    if outcome.status == "held":
+        payload: dict[str, object] = {
+            "status": "held",
+            "reason": "commit_held",
+            **head,
+        }
+    else:
+        payload = {
+            "status": outcome.status,
+            **head,
+            "left_out": list(outcome.left_out),
+            "already_left_out": list(outcome.already_left_out),
+            "files_left_out": list(outcome.files_left_out),
+        }
+    if as_json:
+        emit_json(payload)
+    else:
+        render_kv(payload)
 
 
 def _commit_batch(
@@ -425,13 +502,14 @@ def _accept_current(manifest: Path, index: str, *, as_json: bool) -> None:
         )
     try:
         with stdout_to_stderr():
-            restored = accept_current(ds.base_dir, path)
+            accepted = accept_current(ds.base_dir, path)
     except (RowsFileCorrupt, IndexGenerationStale, IndexFenceUnsupported) as exc:
         fail(f"accepting {index} failed: {exc}")
     payload: dict[str, object] = {
-        "status": "current" if restored is None else "accepted",
+        "status": "current" if accepted is None else "accepted",
         "index": path.relative_to(ds.base_dir).as_posix(),
-        "restored": restored or 0,
+        "restored": 0 if accepted is None else accepted.restored,
+        "sidecars": [] if accepted is None else list(accepted.sidecars),
     }
     if as_json:
         emit_json(payload)

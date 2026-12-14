@@ -31,7 +31,7 @@ from mosaic.core.pipeline.generations import (
     generation_directory,
     sidecars_over,
 )
-from mosaic.core.pipeline.index_commit import read_index_frame
+from mosaic.core.pipeline.index_commit import Accepted, read_index_frame
 from mosaic.core.pipeline.index_csv import RunIndexRowBase
 from mosaic.core.pipeline.row_families import (
     PendingFinish,
@@ -63,6 +63,7 @@ __all__ = [
     "age_records",
     "asked_bytes",
     "commit_over",
+    "accepted_rows",
     "foreign_write",
     "frame_of",
     "index_text",
@@ -272,6 +273,11 @@ def foreign_write(index: Path, keep: list[str], added: pd.DataFrame) -> bytes:
     data = csv_text(pd.concat([stale, added], ignore_index=True)).encode("utf-8")
     atomic_write(index, lambda temporary: temporary.write_bytes(data))
     return data
+
+
+def accepted_rows(accepted: Accepted | None) -> int | None:
+    """The rows that an ``accept_current`` restored, ``None`` when it accepted nothing."""
+    return None if accepted is None else accepted.restored
 
 
 def params_record(index: str, run_id: str, *asked: str) -> FeatureParams:

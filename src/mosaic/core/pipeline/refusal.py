@@ -80,6 +80,7 @@ type RefusalReason = Literal[
     "rows_not_visible",
     "tasks_missing",
     "rows_uncommitted",
+    "batch_committed",
     "parent_uncommitted",
 ]
 """The reasons a :class:`Refusal` can name. A closed set on purpose.
@@ -142,12 +143,18 @@ command run again, after the missing tasks were run under the batch, continues.
 and that failed: its ``cause`` detail names the error and its ``attempt`` detail the
 attempt whose rows stayed in their rows file. The attempt itself ended as its
 computation ended, and ``mosaic runs commit`` of the same batch and attempt commits
-the rows. ``parent_uncommitted`` is a step that runs after a batch of attempts
-(``MOSAIC_AFTER_BATCHES``, ``mosaic run --after-batch``) whose commit did not finish or
-whose generation of an index this host does not see within the visibility limit: its
-``batch`` detail names the batch and its ``state`` detail is ``pending``, ``failed``,
-``given_up`` or ``not_visible``, the last with the ``index`` and the ``generation``. The
-step computed nothing, and runs again once the commit has finished.
+the rows. ``batch_committed`` is a commit of a batch whose commit already finished,
+asked for an attempt, or for an array's tasks, whose rows file no generation record
+names: its ``batch`` detail names the batch, its ``attempts`` detail the attempts and
+its ``files`` detail their rows files. A finished commit is final and nothing was
+written. The work of those attempts is run again under a new batch, and ``mosaic runs
+commit --leave-out`` records their files as left out. ``parent_uncommitted`` is a step
+that runs after a batch of attempts (``MOSAIC_AFTER_BATCHES``, ``mosaic run
+--after-batch``) whose commit did not finish or whose generation of an index this host
+does not see within the visibility limit: its ``batch`` detail names the batch and its
+``state`` detail is ``pending``, ``failed``, ``given_up`` or ``not_visible``, the last
+with the ``index`` and the ``generation``. The step computed nothing, and runs again
+once the commit has finished.
 
 Not every error that declines work is a :class:`Refusal`. The rest exit 1 and
 name no reason: among them a tracker's refusal of an entry's media before its

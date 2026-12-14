@@ -77,6 +77,7 @@ from .generations import (
     GenerationWriter,
     commit_generation,
     index_is_foreign,
+    sidecars_differ,
     remove_empty_index,
     retained_generations,
     sidecars_over,
@@ -91,8 +92,8 @@ from .row_families import (
     PendingFinish,
     apply_records,
     apply_records_finishing,
-    checked_entries,
-    held_entries,
+    checked_rows,
+    held_rows,
     row_family,
     without_collisions,
 )
@@ -1028,14 +1029,34 @@ def _dataset_hold(dataset_dir: Path | None, path: Path) -> AbstractContextManage
     return shared_dataset_lock(dataset_dir, purpose=f"write of {path.name}")
 
 
-def accept_current(base_dir: Path, index: Path) -> int | None:
+@dataclass(frozen=True, slots=True)
+class Accepted:
+    """What :func:`accept_current` took up.
+
+    Attributes:
+        restored: The rows it restored, 0 for a commit that took up sidecars alone.
+        sidecars: The sidecars it recorded as they are, rebuilt or put back, each
+            by its path from the dataset root, sorted.
+    """
+
+    restored: int
+    sidecars: tuple[str, ...] = ()
+
+
+def accept_current(base_dir: Path, index: Path) -> Accepted | None:
     """Accept the rows of *index* as a writer outside the fence left them.
 
     A file that matches no generation record was written outside the fence, and
     every commit to it stops. This reads the file as it is, applies over it the
     ``Append``, ``Finish``, ``MediaRows`` and ``MediaLink`` records of the retained
     generations that its rows lack, in record order, and records the result as a
-    generation with ``"foreign": true``, so commits go on. A row an append names is
+    generation with ``"foreign": true``, so commits go on. A sidecar that no longer
+    matches the newest record naming it, and that merging the record's own changes
+    over it does not give back (a ``params.json`` edited by hand, or written by an
+    older release), is taken up in the same way: the generation records the digest of
+    the file as it is, whether or not the index matches. A sidecar that is gone is
+    rebuilt from the retained records, and one that a repair reproduces is left to
+    it. A row an append names is
     added only where the file does not hold it: a family with dedup keys holds a row
     when the file has a row with its keys, whatever a later change gave that row, and
     a family without keys holds a row that the file has as written, so no family
@@ -1061,16 +1082,20 @@ def accept_current(base_dir: Path, index: Path) -> int | None:
         index: The index file, under *base_dir*.
 
     Returns:
-        The number of rows restored, or ``None`` when the file matches the records
-        and there was nothing to accept.
+        What it restored and took up, or ``None`` when the file and its sidecars
+        match the records and there was nothing to accept.
 
     Raises:
         DatasetLockHeld: A pass holds the dataset lock exclusive.
-        IndexGenerationStale: A record or a rows file it names does not read.
+        IndexGenerationStale: A record or a rows file it names does not read, or a
+            sidecar is gone and the retained records cannot rebuild it.
         ValueError: *index* is outside *base_dir*.
     """
     with _dataset_hold(base_dir, index):
-        if not index_is_foreign(OS_VIEW, base_dir, index):
+        if not (
+            index_is_foreign(OS_VIEW, base_dir, index)
+            or sidecars_differ(OS_VIEW, base_dir, index)
+        ):
             return None
         generations = [
             [
@@ -1098,16 +1123,32 @@ def accept_current(base_dir: Path, index: Path) -> int | None:
                 mutations=[with_index(record, relative) for record in applied],
             )
 
-        return commit_generation(
+        taken: list[str] = []
+
+        def note(names: tuple[str, ...]) -> None:
+            taken[:] = names
+
+        def unchanged(_base: pd.DataFrame) -> GenerationBuild[int | None]:
+            return GenerationBuild(None, None)
+
+        def sidecars_alone() -> int | None:
+            return 0
+
+        restored = commit_generation(
             OS_VIEW,
             base_dir,
             index,
-            lambda _base: GenerationBuild(None, None),
+            unchanged,
             direct_writer(),
             rules=SIDECAR_RULES,
             record_rows=lambda mutations: record_direct(base_dir, mutations),
             on_foreign=restore,
+            on_sidecars=sidecars_alone,
+            on_adopted=note,
         )
+        if restored is None and not taken:
+            return None
+        return Accepted(restored or 0, tuple(taken))
 
 
 MEDIA_KEYS: Final = ("abs_path",)
@@ -1125,12 +1166,13 @@ def _without_left_out(
     hold, by the function that decided it the first time, so a row that the commit
     refused is not restored.
     """
-    held = set(held_entries(base))
+    in_file = held_rows(base)
+    held = set(in_file)
     kept: list[IndexMutation] = []
     for generation in generations:
-        records, _ = without_collisions(held, generation)
-        held |= checked_entries(records)
-        kept.extend(records)
+        decided = without_collisions(held, generation)
+        held = (held - (decided.removed - in_file)) | checked_rows(decided.records)
+        kept.extend(decided.records)
     return kept
 
 

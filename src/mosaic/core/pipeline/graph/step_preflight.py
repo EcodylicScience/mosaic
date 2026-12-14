@@ -601,7 +601,9 @@ def _failed_by_parent(
 
     A dropped entry belongs to a parent when it names the parent's own run, in the
     parent's own index where the parent's rows live in one the plan can name (a feature
-    run), and by the run alone for a tracks variant.
+    run), and by the run alone for a tracks variant. An entry that names no index (an
+    attempt that marked it rowed and recorded no index) belongs by its run alone to
+    every parent whose run it names.
     """
     if not dropped:
         return {}
@@ -620,7 +622,7 @@ def _failed_by_parent(
             (item.entry[0], item.entry[1])
             for item in dropped
             if any(
-                item.run_id == run and index in (None, item.index)
+                item.run_id == run and (index is None or item.index in ("", index))
                 for index, run in wanted
             )
         )

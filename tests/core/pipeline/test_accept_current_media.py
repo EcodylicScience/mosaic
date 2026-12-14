@@ -39,7 +39,7 @@ from mosaic.core.pipeline.rows_file import (
 )
 from mosaic.core.pipeline.visibility import OsView
 from mosaic.runlog import is_record
-from tests.helpers import SteppedClock, commit_over, records_of
+from tests.helpers import SteppedClock, accepted_rows, commit_over, records_of
 
 INDEX_PATH: Final = "media/index.csv"
 LINK_COLUMN: Final = "analysis_derivative_path"
@@ -157,7 +157,7 @@ def test_a_foreign_write_gets_a_derivative_row_and_its_link_back(
     link(tmp_path, index, "uuid-media/src.mp4", "media/d.mp4")
     foreign_write(index, stale, media_row("media/m.mp4"))
 
-    restored = accept_current(tmp_path, index)
+    restored = accepted_rows(accept_current(tmp_path, index))
 
     assert restored == 1
     assert paths_of(index) == ["media/src.mp4", "media/m.mp4", "media/d.mp4"]
@@ -193,7 +193,7 @@ def test_a_row_the_file_holds_is_not_replaced_by_the_record_of_its_file(
     held = media_row("media/d.mp4", fps=25.0)
     foreign_write(index, stale, held)
 
-    restored = accept_current(tmp_path, index)
+    restored = accepted_rows(accept_current(tmp_path, index))
 
     assert restored == 0
     assert column_of(index, "fps")["media/d.mp4"] == "25.0"
@@ -207,7 +207,7 @@ def test_a_derivative_row_removed_on_purpose_stays_removed(tmp_path: Path) -> No
     remove(tmp_path, index, "media/d.mp4")
     foreign_write(index, stale, media_row("media/m.mp4"))
 
-    restored = accept_current(tmp_path, index)
+    restored = accepted_rows(accept_current(tmp_path, index))
 
     assert restored == 0
     assert paths_of(index) == ["media/src.mp4", "media/m.mp4"]
@@ -223,7 +223,7 @@ def test_a_derivative_row_registered_after_the_removal_comes_back(
     register(tmp_path, index, media_row("media/e.mp4"))
     foreign_write(index, stale, media_row("media/m.mp4"))
 
-    restored = accept_current(tmp_path, index)
+    restored = accepted_rows(accept_current(tmp_path, index))
 
     assert restored == 1
     assert paths_of(index) == ["media/src.mp4", "media/m.mp4", "media/e.mp4"]
@@ -241,7 +241,7 @@ def test_a_link_to_a_row_that_was_removed_is_not_applied_and_one_that_was_kept_i
     remove(tmp_path, index, "media/two.mp4")
     foreign_write(index, stale, media_row("media/m.mp4"))
 
-    restored = accept_current(tmp_path, index)
+    restored = accepted_rows(accept_current(tmp_path, index))
 
     assert restored == 0
     assert column_of(index, LINK_COLUMN) == {
@@ -331,7 +331,7 @@ def test_a_link_to_a_row_the_file_lacks_adds_no_row(tmp_path: Path) -> None:
     link(tmp_path, index, "uuid-media/two.mp4", "media/d2.mp4")
     foreign_write(index, stale[stale["abs_path"] == "media/one.mp4"])
 
-    restored = accept_current(tmp_path, index)
+    restored = accepted_rows(accept_current(tmp_path, index))
 
     assert restored == 0
     assert paths_of(index) == ["media/one.mp4"]

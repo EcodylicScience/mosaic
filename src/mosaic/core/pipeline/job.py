@@ -617,10 +617,15 @@ def _commit_inline(
         return "failed"
     if outcome.status != "finished":
         reason = outcome.reason or outcome.status
+        if outcome.refusal is not None:
+            remedy = str(outcome.refusal)
+        else:
+            remedy = (
+                f"mosaic runs commit --batch {execution_id} --attempt {execution_id} "
+                "commits them"
+            )
         print(
-            f"[job] the rows of {execution_id} are not committed ({reason}). "
-            f"mosaic runs commit --batch {execution_id} --attempt {execution_id} "
-            "commits them",
+            f"[job] the rows of {execution_id} are not committed ({reason}). {remedy}",
             file=sys.stderr,
         )
         return "failed"

@@ -440,6 +440,24 @@ def test_a_finished_commit_run_log_is_never_resumed(ds: Dataset) -> None:
     assert (ds.base_dir / ENTRY_INDEX).read_bytes() == index_before
 
 
+def test_an_attempt_run_again_under_its_batch_commits_nothing_and_says_why(
+    ds: Dataset, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _ = work(ds, [(ENTRY_INDEX, entry_append([("g", "a")]))])
+    _ = capsys.readouterr()
+
+    _ = work(ds, [(ENTRY_INDEX, entry_append([("g", "b")]))])
+
+    terminal = terminal_of(ds)
+    assert (terminal["ev"], terminal["commit"]) == ("finished", "failed")
+    stderr = capsys.readouterr().err
+    assert "batch_committed" in stderr
+    assert "new batch" in stderr
+    assert "--attempt" not in stderr
+    assert "--leave-out" in stderr
+    assert sequences_of(ds) == ["a"]
+
+
 def test_the_command_does_not_resume_a_finished_commit_either(ds: Dataset) -> None:
     _ = work(ds, [(ENTRY_INDEX, entry_append([("g", "a")]))])
     log = run_log_dir(ds.base_dir) / f"{COMMIT}.jsonl"

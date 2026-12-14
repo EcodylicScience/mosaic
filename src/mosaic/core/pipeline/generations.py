@@ -44,6 +44,12 @@ record's digest names. A repair checks that digest, writes nothing when it does 
 reproduce, and creates no run folder that is absent. Only a writer repairs. A
 reader waits.
 
+A sidecar that a repair does not reproduce, such as a ``params.json`` edited by hand
+or written by an older release, stops every writer of the index. The commit that
+:func:`~mosaic.core.pipeline.index_commit.accept_current` makes records the digest of
+the file as it is (``foreign``), so the sidecar matches its newest record again, and
+a repair or replay that reaches that record leaves the file as it is.
+
 A commit that publishes a generation then deletes the records older than 14 days,
 except the latest two, and each rows file whose process ended and whose every line
 an expired record of the index that line names covers. An expired record that names
@@ -71,7 +77,7 @@ import secrets
 import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import MappingProxyType
@@ -137,6 +143,7 @@ __all__ = [
     "content_digest",
     "generation_directory",
     "index_is_foreign",
+    "sidecars_differ",
     "is_tracked",
     "merged_sidecars",
     "named_rows_files",
@@ -310,13 +317,18 @@ class GenerationBuild[V]:
         applied: The rows-file ranges that turn the base into ``frame``.
         sidecars: The files the generation writes beside the index, by path
             relative to the dataset root, with their content.
+        taken: The digest of each file beside the index that the generation
+            records as the file is, by path relative to the dataset root. The
+            generation does not write these files. It is the way a commit that
+            accepts a file edited outside the fence names it.
         pending_finishes: The run finishes the generation leaves for later. A build
             that leaves it ``None`` has decided none: the fence carries the finishes
             of the latest record over the rows the build wrote
             (:func:`~mosaic.core.pipeline.row_families.decide_finishes`), so a writer
             that knows nothing of finishes keeps those of the commits before it.
-        left_out: The entries the generation did not row, because their key another
-            entry shares, which the record keeps for a later report.
+        left_out: The entries the generation did not row, or removed from the index,
+            because their key another entry shares, which the record keeps for a later
+            report.
         mutations: The records that turn the base into ``frame``, for a writer
             whose changes are in no rows file yet. The commit hands them to its
             ``record_rows`` once the base is settled, and the range it returns
@@ -330,6 +342,7 @@ class GenerationBuild[V]:
     pending_finishes: Sequence[PendingFinish] | None = None
     left_out: Sequence[LeftOut] = ()
     mutations: Sequence[IndexMutation] = ()
+    taken: Mapping[str, str] | None = None
 
 
 type RecordRows = Callable[[Sequence[IndexMutation]], AppliedRange]
@@ -353,10 +366,12 @@ class GenerationRecord:
         sidecars: The digest of each file written beside the index.
         pending_finishes: The run finishes left for a later writer.
         at: The time of the write, ``YYYY-MM-DDTHH:MM:SSZ``.
-        foreign: Whether the record accepts a file that a writer outside the
-            fence wrote, so its ``base`` is that file's digest and no record's.
-        left_out: The entries its rows left out because their key another entry
-            shares.
+        foreign: Whether the record accepts files that a writer outside the
+            fence wrote. Its ``base`` is the index's digest as found, which may be
+            no record's, and each sidecar it names holds the digest of the file as
+            found, not of a merge of records.
+        left_out: The entries its rows left out, or removed from the index, because
+            their key another entry shares.
     """
 
     generation: int
@@ -372,6 +387,11 @@ class GenerationRecord:
     at: str
     foreign: bool = False
     left_out: tuple[LeftOut, ...] = ()
+
+    @property
+    def adopted_sidecars(self) -> frozenset[str]:
+        """The sidecars whose digest this record took from the file as it found it."""
+        return frozenset(self.sidecars) if self.foreign else frozenset()
 
     def to_json(self) -> bytes:
         """The bytes of the record file."""
@@ -864,6 +884,35 @@ class _Observer:
             return False
         return True
 
+    def sidecar_differences(
+        self, latest: int
+    ) -> dict[str, tuple[GenerationRecord, bytes | None]]:
+        """The sidecars that differ from the newest retained record naming them.
+
+        One read of each. A sidecar of a folder this host does not see is left out,
+        as :meth:`_unwritten_sidecars` leaves it. The bytes are ``None`` for a file
+        that is gone from a folder that exists.
+        """
+        newest: dict[str, GenerationRecord] = {}
+        for number in range(latest, self.lowest - 1, -1):
+            record = self.read_record(number)
+            if record is not None:
+                for name in record.sidecars:
+                    _ = newest.setdefault(name, record)
+        found: dict[str, tuple[GenerationRecord, bytes | None]] = {}
+        for name in sorted(newest):
+            path = self.base_dir / name
+            if not self.folder_visible(path.parent):
+                continue
+            record = newest[name]
+            try:
+                data: bytes | None = self.view.read_bytes(path)
+            except FileNotFoundError:
+                data = None
+            if data is None or content_digest(data) != record.sidecars[name]:
+                found[name] = (record, data)
+        return found
+
     def _unwritten_sidecars(self, record: GenerationRecord) -> tuple[str, ...]:
         """The sidecars of *record* whose bytes do not match, one read of each.
 
@@ -1022,7 +1071,9 @@ def _describe(last: object, index: Path, relative: str) -> str:
         case _SidecarBehind(name=name, number=number):
             detail = (
                 f"the sidecar {name} does not match the digest that generation "
-                f"{number} records"
+                f"{number} records. A hand edit, or a writer of an older release, "
+                "leaves it so, and `mosaic runs commit -m dataset.yaml "
+                f"--accept-current {relative}` records its current digest"
             )
         case _:
             detail = "other writers kept taking the next generation number"
@@ -1031,6 +1082,51 @@ def _describe(last: object, index: Path, relative: str) -> str:
         f"the visibility limit: {detail}. Nothing was written."
     )
     return msg
+
+
+@dataclass(frozen=True, slots=True)
+class _TakenUp:
+    """What an accepting commit does with the sidecars that differ from their records.
+
+    ``taken`` holds the digest of each file recorded as it is, ``rebuilt`` the
+    content of each file rebuilt from the records, which the generation writes, and
+    ``restored`` the files put back that a record already names, which only need
+    writing.
+    """
+
+    taken: Mapping[str, str]
+    rebuilt: Mapping[str, bytes]
+    restored: Mapping[str, bytes]
+
+    @property
+    def names(self) -> tuple[str, ...]:
+        """Every sidecar the commit took up, by path from the dataset root."""
+        return tuple(sorted({*self.taken, *self.rebuilt, *self.restored}))
+
+
+def _chosen_for(
+    name: str,
+    chain: Sequence[tuple[GenerationRecord, list[IndexMutation]]],
+    rules: SidecarRules,
+) -> tuple[SidecarRule | None, list[IndexMutation]]:
+    """The rule of the sidecar *name* and the records of *chain* that change it.
+
+    A record that adopted the file as it found it ends the history before it: the
+    records of the generations that came earlier were merged into a file that was
+    then replaced, so only those after it merge over the file that is there.
+    """
+    rule: SidecarRule | None = None
+    chosen: list[IndexMutation] = []
+    for record, mutations in chain:
+        if name in record.adopted_sidecars:
+            chosen = []
+            continue
+        for mutation in mutations:
+            candidate = rules.get(type(mutation))
+            if candidate is not None and candidate.path_of(mutation) == name:
+                rule = rule or candidate
+                chosen.append(mutation)
+    return rule, chosen
 
 
 class _Fence[V](_Observer):
@@ -1052,10 +1148,14 @@ class _Fence[V](_Observer):
         ]
         | None,
         on_base: Callable[[int], None] | None,
+        on_sidecars: Callable[[], V] | None,
+        on_adopted: Callable[[tuple[str, ...]], None] | None,
     ) -> None:
         super().__init__(view, base_dir, index)
         self.build = build
         self.on_base = on_base
+        self.on_sidecars = on_sidecars
+        self.on_adopted = on_adopted
         self.record_rows = record_rows
         self.on_foreign = on_foreign
         self.writer = writer
@@ -1102,7 +1202,8 @@ class _Fence[V](_Observer):
         self.linked = None
 
     def _pass(self) -> Observation[_Look[V]]:
-        seen = self.observe(check_sidecars=True, clock=self.clock)
+        accepting = self.on_foreign is not None
+        seen = self.observe(check_sidecars=not accepting, clock=self.clock)
         if isinstance(seen, _Damaged):
             return self._damaged(seen)
         self.since = None
@@ -1111,16 +1212,32 @@ class _Fence[V](_Observer):
             if accepted is None or self.on_foreign is None:
                 return Observation(seen, False)
             self._announce(accepted.latest)
-            return self._write(
-                accepted,
-                self.on_foreign(
-                    index_frame_from_bytes(accepted.data),
-                    accepted.record.pending_finishes if accepted.record else (),
-                ),
-                foreign=True,
+            built = self.on_foreign(
+                index_frame_from_bytes(accepted.data),
+                accepted.record.pending_finishes if accepted.record else (),
             )
+            taking = self._take_up(accepted.latest)
+            if taking.taken or taking.rebuilt:
+                built = replace(
+                    built,
+                    sidecars={**(built.sidecars or {}), **taking.rebuilt},
+                    taken={**(built.taken or {}), **taking.taken},
+                )
+            return self._write(accepted, built, foreign=True)
         if seen.record is not None:
             self._announce(seen.latest)
+            if accepting and self.on_sidecars is not None:
+                taking = self._take_up(seen.latest)
+                if taking.taken or taking.rebuilt:
+                    built = GenerationBuild(
+                        None,
+                        self.on_sidecars(),
+                        sidecars=taking.rebuilt,
+                        taken=taking.taken,
+                    )
+                    return self._write(seen, built, foreign=True)
+                if taking.restored:
+                    return Observation(_Committed(self.on_sidecars()), True)
             return self._write(seen, self.build(index_frame_from_bytes(seen.data)))
         self._announce(seen.latest)
         built = self.build(index_frame_from_bytes(seen.data))
@@ -1148,6 +1265,123 @@ class _Fence[V](_Observer):
         if record is None:
             return None
         return _Observed(seen.latest, record, seen.data, seen.digest, self.clock())
+
+    def _take_up(self, latest: int) -> _TakenUp:
+        """Decide each sidecar an accepting commit takes up, and put back the gone ones.
+
+        A sidecar that differs from the newest record naming it is left to a repair
+        when merging that record's own changes over the file gives the recorded
+        digest back. A record that took the file up as it found it and a file that
+        is gone are put back when the retained records before that record give the
+        recorded digest. Otherwise a file that exists is taken as it is, and one
+        that is gone is rebuilt from the retained records that name it, merged in
+        record order. The files put back are written here, the others are
+        returned for the generation to record.
+
+        Raises:
+            IndexGenerationStale: A rows file that a record names is not readable, or
+                a sidecar is gone and the retained records cannot rebuild it.
+        """
+        taken: dict[str, str] = {}
+        rebuilt: dict[str, bytes] = {}
+        restored: dict[str, bytes] = {}
+        for name, (record, current) in self.sidecar_differences(latest).items():
+            decided = self._take_up_one(name, record, current, latest)
+            if decided is None:
+                continue
+            how, body = decided
+            if how == "taken":
+                taken[name] = content_digest(body)
+            elif how == "rebuilt":
+                rebuilt[name] = body
+            else:
+                restored[name] = body
+        for name, body in restored.items():
+            _ = self._write_sidecar(name, body)
+        found = _TakenUp(taken, rebuilt, restored)
+        if self.on_adopted is not None:
+            self.on_adopted(found.names)
+        return found
+
+    def _take_up_one(
+        self,
+        name: str,
+        record: GenerationRecord,
+        current: bytes | None,
+        latest: int,
+    ) -> tuple[Literal["taken", "rebuilt", "restored"], bytes] | None:
+        """How an accepting commit takes up *name*, ``None`` to leave it to a repair."""
+        try:
+            if name in record.adopted_sidecars:
+                if current is None:
+                    again = self._readopted(name, record)
+                    if again is not None:
+                        return "restored", again
+            else:
+                rule, own = _chosen_for(
+                    name, [(record, self.mutations_of(record))], self.rules
+                )
+                if (
+                    rule is not None
+                    and own
+                    and content_digest(rule.merge(current, own))
+                    == record.sidecars[name]
+                ):
+                    return None
+            if current is not None:
+                return "taken", current
+            chain = self._retained_chain(latest + 1)
+        except _NotYetVisible:
+            msg = (
+                f"a rows file that a record of {self.index} names is not readable, "
+                f"so the sidecar {name} cannot be taken up. Nothing was written."
+            )
+            raise IndexGenerationStale(msg) from None
+        rule, chosen = _chosen_for(name, chain, self.rules)
+        if rule is None or not chosen:
+            msg = (
+                f"the sidecar {name} of {self.index} is gone and no retained record "
+                "can rebuild it. Restore the file, then accept it again. Nothing was "
+                "written."
+            )
+            raise IndexGenerationStale(msg)
+        return "rebuilt", rule.merge(None, chosen)
+
+    def _retained_chain(
+        self, below: int
+    ) -> list[tuple[GenerationRecord, list[IndexMutation]]]:
+        """The retained records numbered under *below* with the changes of this index.
+
+        Retention deletes a record only when every rows file it names is gone or
+        deletable, so a record that is still listed has its rows files.
+
+        Raises:
+            _NotYetVisible: A rows file is not completely readable on this host.
+        """
+        return [
+            (kept, self.mutations_of(kept))
+            for number in range(self.lowest, below)
+            if (kept := self.read_record(number)) is not None
+        ]
+
+    def _readopted(self, name: str, record: GenerationRecord) -> bytes | None:
+        """The file that *record* took up, rebuilt from the records before it.
+
+        A commit that rebuilds a gone sidecar records the digest of the rebuilt file
+        and may die before it writes it. The same merge, over the retained records
+        before *record* from the newest generation that took the file up earlier,
+        gives the file back when its digest is the recorded one.
+
+        Raises:
+            _NotYetVisible: A rows file is not completely readable on this host.
+        """
+        rule, chosen = _chosen_for(
+            name, self._retained_chain(record.generation), self.rules
+        )
+        if rule is None or not chosen:
+            return None
+        body = rule.merge(None, chosen)
+        return body if content_digest(body) == record.sidecars[name] else None
 
     def _damaged(self, seen: _Damaged) -> Observation[_Look[V]]:
         """Wait on a damaged index, and repair it once a writer may.
@@ -1238,7 +1472,11 @@ class _Fence[V](_Observer):
             except _NotYetVisible:
                 return False
         replayed = None if seen.kind == "sidecars" else self._replayed(seen, chain)
-        for name, body in self._rebuilt_sidecars(seen, chain):
+        try:
+            rebuilt = self._rebuilt_sidecars(seen, chain)
+        except _NotYetVisible:
+            return False
+        for name, body in rebuilt:
             _ = self._write_sidecar(name, body)
         if replayed is not None:
             self._publish_index(replayed)
@@ -1300,7 +1538,13 @@ class _Fence[V](_Observer):
 
         Each sidecar is rebuilt from the records of *chain* that name it and
         checked against the digest of the newest of them. A sidecar whose folder
-        this host does not see is skipped.
+        this host does not see is skipped. The newest record of a sidecar may have
+        taken the file up: the file is then left as it is when it matches, and
+        rebuilt from the retained records before that record when the digest it
+        holds is theirs.
+
+        Raises:
+            _NotYetVisible: A rows file that the rebuild reads is not readable yet.
         """
         newest: dict[str, GenerationRecord] = {}
         for record, _ in chain:
@@ -1313,35 +1557,59 @@ class _Fence[V](_Observer):
             path = self.base_dir / name
             if not self.folder_visible(path.parent):
                 continue
-            rule: SidecarRule | None = None
-            chosen: list[IndexMutation] = []
-            for _, mutations in chain:
-                for mutation in mutations:
-                    candidate = self.rules.get(type(mutation))
-                    if candidate is not None and candidate.path_of(mutation) == name:
-                        rule = rule or candidate
-                        chosen.append(mutation)
-            if rule is None:
-                msg = (
-                    f"the sidecar {name} of {self.index} cannot be rebuilt: no rule "
-                    "of this writer and no record in the rows files of generation "
-                    f"{newest[name].generation} names it. Nothing was written."
-                )
-                raise IndexGenerationStale(msg)
             try:
                 current: bytes | None = self.view.read_bytes(path)
             except FileNotFoundError:
                 current = None
+            if name in newest[name].adopted_sidecars:
+                if (
+                    current is not None
+                    and content_digest(current) == newest[name].sidecars[name]
+                ):
+                    continue
+                if current is not None:
+                    raise self._unreproduced(
+                        name,
+                        f"the sidecar {name} differs from the digest that generation "
+                        f"{newest[name].generation} of {self.index} took up",
+                    )
+                again = self._readopted(name, newest[name])
+                if again is None:
+                    raise self._unreproduced(
+                        name,
+                        f"the sidecar {name} is gone, and the retained records "
+                        f"before generation {newest[name].generation} of "
+                        f"{self.index} do not rebuild what it took up. Restore the "
+                        f"file by putting a params.json at {name}, then accept it",
+                    )
+                rebuilt.append((name, again))
+                continue
+            rule, chosen = _chosen_for(name, chain, self.rules)
+            if rule is None:
+                raise self._unreproduced(
+                    name,
+                    f"the sidecar {name} of {self.index} cannot be rebuilt: no rule "
+                    "of this writer and no record in the rows files of generation "
+                    f"{newest[name].generation} names it",
+                )
             merged = rule.merge(current, chosen)
             if content_digest(merged) != newest[name].sidecars[name]:
-                msg = (
+                raise self._unreproduced(
+                    name,
                     f"merging the records over {name} does not give the digest "
                     f"that generation {newest[name].generation} of {self.index} "
-                    "holds. Nothing was written."
+                    "holds",
                 )
-                raise IndexGenerationStale(msg)
             rebuilt.append((name, merged))
         return rebuilt
+
+    def _unreproduced(self, name: str, detail: str) -> IndexGenerationStale:
+        """The refusal of a writer whose repair cannot give *name* its recorded digest."""
+        return IndexGenerationStale(
+            f"{detail}. Nothing was written. A hand edit, or a writer of an older "
+            f"release, leaves {name} so, and `mosaic runs commit -m dataset.yaml "
+            f"--accept-current {self.relative}` records its current digest"
+        )
 
     def _write_sidecar(self, name: str, body: bytes) -> bool:
         """Write the sidecar *name* through the view, replacing it in one step.
@@ -1448,7 +1716,8 @@ class _Fence[V](_Observer):
         is made, so a record that names them can be replayed whenever it exists.
         """
         sidecars = dict(built.sidecars or {})
-        if built.frame is None and not sidecars:
+        taken = dict(built.taken or {})
+        if built.frame is None and not sidecars and not taken:
             return Observation(_Committed(built.value), True)
         finishes = built.pending_finishes
         kept = seen.record.pending_finishes if seen.record is not None else ()
@@ -1484,7 +1753,10 @@ class _Fence[V](_Observer):
             writer=self.writer,
             token=token,
             applied=applied,
-            sidecars={name: content_digest(body) for name, body in sidecars.items()},
+            sidecars={
+                **{name: content_digest(body) for name, body in sidecars.items()},
+                **taken,
+            },
             pending_finishes=tuple(finishes),
             at=_now(),
             foreign=foreign,
@@ -1814,6 +2086,8 @@ def commit_generation[V](
     on_foreign: Callable[[pd.DataFrame, tuple[PendingFinish, ...]], GenerationBuild[V]]
     | None = None,
     on_base: Callable[[int], None] | None = None,
+    on_sidecars: Callable[[], V] | None = None,
+    on_adopted: Callable[[tuple[str, ...]], None] | None = None,
 ) -> V:
     """Rewrite *index* as one generation and return what *build* returned.
 
@@ -1858,7 +2132,15 @@ def commit_generation[V](
             as a generation that accepts the file. *build* still runs over a base
             that a record vouches for, so a file that turns out to match the
             records is not taken as foreign. Without it such a file stops the
-            commit.
+            commit. A commit that has it also takes up each sidecar that differs
+            from the newest record naming it and that a repair does not
+            reproduce: the record gets the digest of the file as it is, and a file
+            that is gone is rebuilt from the retained records.
+        on_sidecars: Gives the value of a generation that takes up sidecars alone,
+            over an index that matches its records, which *on_foreign* is then not
+            called for. Without it such a commit writes nothing.
+        on_adopted: Called, in an accepting commit, with the sidecars it takes up,
+            each by its path from the dataset root, on every pass over the look.
         on_base: Called with the generation of the base, -1 for an untracked
             index, before every call of *build* or *on_foreign*. A caller that
             decides from the records what to apply reads them to that
@@ -1887,6 +2169,8 @@ def commit_generation[V](
         record_rows,
         on_foreign,
         on_base,
+        on_sidecars,
+        on_adopted,
     )
     try:
         observed = wait_until(
@@ -1984,6 +2268,23 @@ def index_is_foreign(view: SharedView, base_dir: Path, index: Path) -> bool:
     view.refresh_directory(index.parent)
     seen = observer.observe(check_sidecars=False, clock=boot_seconds)
     return isinstance(seen, _Behind) and seen.readable and seen.latest >= 0
+
+
+def sidecars_differ(view: SharedView, base_dir: Path, index: Path) -> tuple[str, ...]:
+    """The sidecars of *index* that differ from the newest record that names them.
+
+    One look, with no wait, over the retained records. A sidecar that a repair
+    would put right is included, which ``accept_current`` leaves to the repair.
+    Writes nothing.
+
+    Raises:
+        ValueError: *index* is outside *base_dir*.
+    """
+    observer = _Observer(view, base_dir, index)
+    view.refresh_directory(observer.directory)
+    view.refresh_directory(index.parent)
+    seen = observer.observe(check_sidecars=False, clock=boot_seconds)
+    return tuple(observer.sidecar_differences(seen.latest))
 
 
 def retained_generations(

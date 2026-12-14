@@ -61,6 +61,7 @@ from mosaic.runlog import (
 )
 from mosaic.core.pipeline.tracks_index import TracksIndexRow
 from tests.helpers import (
+    accepted_rows,
     BATCH,
     CAMERA_INDEX,
     CHECKED_INDEX,
@@ -390,22 +391,54 @@ def test_an_attempt_whose_only_records_are_a_variants_params_reports_its_losses(
     assert dropped_of(ds) == (DroppedEntry(f"{root}/index.csv", "r", S1),)
 
 
-def test_rowed_entries_of_an_attempt_that_names_no_index_are_not_reported_as_lost(
+def test_an_attempt_that_marked_entries_rowed_and_recorded_nothing_reports_them_with_no_index(
     ds: Dataset, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Pins the outcome that is still open: such an attempt reports nothing lost.
-
-    Whether the commit should report the entries with no index, add the index to
-    the run-log, or fail is undecided. The commit says on standard error that it
-    could not check the rows.
-    """
     written = attempt(ds, 1, [], rowed=[key_of(S1), key_of(S2)], run_id="r")
 
     ran = commit(ds, [written])
 
     assert ran.outcome.status == "finished"
-    assert dropped_of(ds) == ()
+    listed = (DroppedEntry("", "r", S1), DroppedEntry("", "r", S2))
+    assert ran.outcome.entries_dropped == listed
+    assert dropped_of(ds) == listed
+    snapshot = read_run(run_log_dir(ds.base_dir), COMMIT)
+    assert snapshot is not None
+    assert snapshot["entries_failed"] == 2
+    assert attempt_outcome(snapshot["status"], snapshot["entries_failed"]) == "partial"
     assert "names no index" in capsys.readouterr().err
+
+
+def test_an_entry_with_a_camera_is_reported_with_no_index_at_its_own_width(
+    ds: Dataset,
+) -> None:
+    written = attempt(ds, 1, [], rowed=["g__s1/front"], run_id="r")
+
+    _ = commit(ds, [written])
+
+    assert dropped_of(ds) == (DroppedEntry("", "r", ("g", "s1", "front")),)
+
+
+def test_an_attempt_that_names_no_run_reports_its_entries_with_no_run(
+    ds: Dataset,
+) -> None:
+    written = attempt(ds, 1, [], rowed=[key_of(S1)])
+
+    _ = commit(ds, [written])
+
+    assert dropped_of(ds) == (DroppedEntry("", "", S1),)
+
+
+def test_an_attempt_that_rowed_nothing_and_names_no_index_reports_nothing(
+    ds: Dataset, capsys: pytest.CaptureFixture[str]
+) -> None:
+    written = attempt(ds, 1, [], skipped=[key_of(S1)], run_id="r")
+
+    ran = commit(ds, [written])
+
+    assert ran.outcome.status == "finished"
+    assert dropped_of(ds) == ()
+    assert "names no index" not in capsys.readouterr().err
 
 
 def test_an_attempt_that_lost_every_record_reports_its_entries_through_its_run(
@@ -599,7 +632,7 @@ def test_an_index_that_does_not_check_keys_commits_both_rows(ds: Dataset) -> Non
     assert len(read_index_frame(ds.base_dir / ENTRY_INDEX)) == 2
 
 
-def test_an_entry_whose_key_a_committed_row_holds_is_dropped_and_the_row_stays(
+def test_an_entry_whose_key_a_committed_row_of_the_same_run_holds_drops_both(
     ds: Dataset,
 ) -> None:
     earlier = attempt(ds, 1, [checked_append([FLAT])], run_id="r")
@@ -609,8 +642,77 @@ def test_an_entry_whose_key_a_committed_row_holds_is_dropped_and_the_row_stays(
     ran = commit(ds, [later], batch=OTHER_BATCH)
 
     assert ran.outcome.status == "finished"
+    assert len(read_index_frame(ds.base_dir / CHECKED_INDEX)) == 0
+    assert dropped_of(ds, OTHER_BATCH) == (
+        DroppedEntry(CHECKED_INDEX, "r", FLAT),
+        DroppedEntry(CHECKED_INDEX, "r", NESTED),
+    )
+    snapshot = read_run(
+        run_log_dir(ds.base_dir), derived_execution_id(OTHER_BATCH, "commit", 1)
+    )
+    assert snapshot is not None
+    assert attempt_outcome(snapshot["status"], snapshot["entries_failed"]) == "partial"
+
+
+def test_an_entry_whose_key_a_committed_row_of_another_run_holds_is_dropped_alone(
+    ds: Dataset,
+) -> None:
+    earlier = attempt(ds, 1, [checked_append([FLAT])], run_id="r")
+    later = attempt(
+        ds,
+        2,
+        [checked_append([NESTED], run_id="s")],
+        run_id="s",
+        batch=OTHER_BATCH,
+    )
+
+    _ = commit(ds, [earlier])
+    ran = commit(ds, [later], batch=OTHER_BATCH)
+
+    assert ran.outcome.status == "finished"
     assert list(read_index_frame(ds.base_dir / CHECKED_INDEX)["group"]) == [""]
-    assert dropped_of(ds, OTHER_BATCH) == (DroppedEntry(CHECKED_INDEX, "r", NESTED),)
+    assert dropped_of(ds, OTHER_BATCH) == (DroppedEntry(CHECKED_INDEX, "s", NESTED),)
+
+
+def test_a_commit_that_removed_a_held_row_replays_to_the_same_index(
+    ds: Dataset,
+) -> None:
+    earlier = attempt(ds, 1, [checked_append([FLAT, ("z", "y")])], run_id="r")
+    later = attempt(ds, 2, [checked_append([NESTED])], run_id="r", batch=OTHER_BATCH)
+    index = ds.base_dir / CHECKED_INDEX
+    _ = commit(ds, [earlier])
+
+    with pytest.raises(Killed):
+        _ = commit(ds, [later], batch=OTHER_BATCH, hook=kill_at("rename", index.name))
+    assert list(read_index_frame(index)["group"]) == ["", "z"]
+    resumed = commit(ds, [later], batch=OTHER_BATCH)
+
+    assert resumed.outcome.status == "finished"
+    assert list(read_index_frame(index)["sequence"]) == ["y"]
+    assert dropped_of(ds, OTHER_BATCH) == (
+        DroppedEntry(CHECKED_INDEX, "r", FLAT),
+        DroppedEntry(CHECKED_INDEX, "r", NESTED),
+    )
+
+
+def test_a_resumed_commit_reports_the_held_row_a_generation_it_finds_applied_removed(
+    ds: Dataset,
+) -> None:
+    earlier = attempt(ds, 1, [checked_append([FLAT, ("z", "y")])], run_id="r")
+    later = attempt(ds, 2, [checked_append([NESTED])], run_id="r", batch=OTHER_BATCH)
+    absent = execution_id(3)
+    _ = commit(ds, [earlier])
+
+    stopped = commit(ds, [later, absent], batch=OTHER_BATCH)
+    assert stopped.outcome.status == "failed"
+    _ = attempt(ds, 3, [], skipped=[key_of(S1)], batch=OTHER_BATCH)
+    resumed = commit(ds, [later, absent], batch=OTHER_BATCH)
+
+    assert resumed.outcome.status == "finished"
+    assert resumed.outcome.entries_dropped == (
+        DroppedEntry(CHECKED_INDEX, "r", FLAT),
+        DroppedEntry(CHECKED_INDEX, "r", NESTED),
+    )
 
 
 def test_a_generation_that_left_out_colliding_rows_replays_to_the_same_digest(
@@ -665,10 +767,48 @@ def test_accept_current_does_not_restore_a_row_a_commit_left_out(ds: Dataset) ->
     header = index.read_text(encoding="utf-8").splitlines()[0]
     _ = index.write_text(header + "\n", encoding="utf-8")
 
-    restored = accept_current(ds.base_dir, index)
+    restored = accepted_rows(accept_current(ds.base_dir, index))
 
     assert restored == 1
     assert list(read_index_frame(index)["sequence"]) == ["y"]
+
+
+def test_accept_current_does_not_restore_a_row_a_commit_removed(ds: Dataset) -> None:
+    earlier = attempt(ds, 1, [checked_append([FLAT, ("z", "y")])], run_id="r")
+    later = attempt(ds, 2, [checked_append([NESTED])], run_id="r", batch=OTHER_BATCH)
+    _ = commit(ds, [earlier])
+    _ = commit(ds, [later], batch=OTHER_BATCH)
+    index = ds.base_dir / CHECKED_INDEX
+    header = index.read_text(encoding="utf-8").splitlines()[0]
+    _ = index.write_text(header + "\n", encoding="utf-8")
+
+    restored = accepted_rows(accept_current(ds.base_dir, index))
+
+    assert restored == 1
+    assert list(read_index_frame(index)["sequence"]) == ["y"]
+
+
+def test_accept_current_restores_a_row_that_a_colliding_entry_of_another_run_left_alone(
+    ds: Dataset,
+) -> None:
+    earlier = attempt(ds, 1, [checked_append([FLAT])], run_id="r")
+    later = attempt(
+        ds,
+        2,
+        [checked_append([NESTED], run_id="s")],
+        run_id="s",
+        batch=OTHER_BATCH,
+    )
+    _ = commit(ds, [earlier])
+    _ = commit(ds, [later], batch=OTHER_BATCH)
+    index = ds.base_dir / CHECKED_INDEX
+    header = index.read_text(encoding="utf-8").splitlines()[0]
+    _ = index.write_text(header + "\n", encoding="utf-8")
+
+    restored = accepted_rows(accept_current(ds.base_dir, index))
+
+    assert restored == 1
+    assert list(read_index_frame(index)["group"]) == [""]
 
 
 @pytest.mark.parametrize(

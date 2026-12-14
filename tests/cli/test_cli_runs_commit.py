@@ -33,7 +33,7 @@ from mosaic.core.pipeline.index_commit import (
     read_index_frame,
 )
 from mosaic.core.pipeline.refusal import REFUSED_EXIT_CODE
-from mosaic.core.pipeline.rows_file import UpdateCells
+from mosaic.core.pipeline.rows_file import FeatureParams, UpdateCells
 from mosaic.core.pipeline.visibility import (
     OS_VIEW,
     VISIBILITY_LIMIT_VARIABLE,
@@ -205,6 +205,29 @@ def test_a_commit_that_drops_entries_exits_zero_and_reads_partial(ds: Dataset) -
     errors = logged_events(ds.base_dir, COMMIT, "entry_error")
     assert [event["key"] for event in errors] == ["g__s2"]
     assert len(logged_events(ds.base_dir, COMMIT, "finished")) == 1
+
+
+def test_a_commit_prints_an_entry_dropped_with_no_index_with_an_empty_index(
+    ds: Dataset,
+) -> None:
+    written = write_attempt(
+        ds.base_dir,
+        BATCH,
+        execution_id(1),
+        [],
+        entries=[("g__s1", True)],
+        run_id="r",
+    )
+
+    result = run_commit(ds, "--batch", BATCH, *attempts_of(written.execution_id))
+
+    assert result.exit_code == 0, result.stderr
+    payload = payload_of(result)
+    assert payload["status"] == "partial"
+    assert payload["failed_entries"] == ["g__s1"]
+    assert payload["entries_dropped"] == [
+        {"index": "", "run_id": "r", "entry": ["g", "s1"]}
+    ]
 
 
 def test_a_commit_that_another_process_holds_exits_zero_and_writes_nothing(
@@ -415,6 +438,7 @@ def test_accept_current_restores_the_rows_a_foreign_write_dropped(ds: Dataset) -
         "status": "accepted",
         "index": INDEX_NAME,
         "restored": 2,
+        "sidecars": [],
     }
     assert keys_of(ds) == ["a", "m", "b", "c"]
 
@@ -440,6 +464,46 @@ def test_the_command_a_stale_index_names_works_as_printed_from_another_directory
     assert keys_of(ds) == ["a", "m", "b", "c"]
 
 
+def test_the_command_a_stale_sidecar_names_takes_up_the_file_as_printed(
+    ds: Dataset,
+) -> None:
+    run = "r1"
+    sidecar = ds.base_dir / f"features/speed/{run}/params.json"
+    sidecar.parent.mkdir(parents=True)
+    document: dict[str, object] = {
+        "_params": {},
+        "_execution_id": "e1",
+        "_scope": {"entries": [["g", "a"]], "asked": [["g", "a"]], "asked_all": False},
+    }
+    written = write_attempt(
+        ds.base_dir,
+        BATCH,
+        execution_id(1),
+        [key_append(INDEX_NAME, "a"), FeatureParams(INDEX_NAME, run, document)],
+    )
+    assert commit(ds, [written]).outcome.status == "finished"
+    _ = sidecar.write_text('{"edited": "by hand", "_scope": {"asked": [["g", "z"]]}}')
+    index = ds.base_dir / INDEX_NAME
+    with visibility_limit(0), pytest.raises(IndexGenerationStale) as raised:
+        _ = verified_index_read(OS_VIEW, ds.base_dir, index, sidecars=[sidecar])
+    named = re.search(
+        r"mosaic runs commit -m dataset\.yaml --accept-current ([^`\s]+)",
+        str(raised.value),
+    )
+    assert named is not None
+
+    result = run_commit(ds, "--accept-current", named.group(1))
+
+    assert result.exit_code == 0, result.stderr
+    assert payload_of(result) == {
+        "status": "accepted",
+        "index": INDEX_NAME,
+        "restored": 0,
+        "sidecars": [f"features/speed/{run}/params.json"],
+    }
+    _ = verified_index_read(OS_VIEW, ds.base_dir, index, sidecars=[sidecar])
+
+
 def test_accept_current_of_an_index_that_matches_its_records_has_nothing_to_accept(
     ds: Dataset,
 ) -> None:
@@ -455,6 +519,7 @@ def test_accept_current_of_an_index_that_matches_its_records_has_nothing_to_acce
         "status": "current",
         "index": INDEX_NAME,
         "restored": 0,
+        "sidecars": [],
     }
 
 

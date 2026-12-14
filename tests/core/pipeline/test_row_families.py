@@ -48,7 +48,7 @@ from mosaic.core.pipeline.rows_file import (
     row_cells,
 )
 from mosaic.core.scope import Scope
-from tests.helpers import checked_append, entry_append
+from tests.helpers import CHECKED_INDEX, checked_append, entry_append
 
 
 @dataclass(frozen=True, slots=True)
@@ -795,17 +795,45 @@ class TestApplyRecordsFinishing:
 
 
 class TestKeyCollisions:
-    def test_a_new_entry_whose_key_a_held_entry_names_loses(self) -> None:
-        assert colliding_entries({("", "a__b")}, {("a", "b")}) == {("a", "b")}
+    def test_a_new_entry_whose_key_a_held_entry_of_another_run_names_loses_alone(
+        self,
+    ) -> None:
+        found = colliding_entries({("r", ("", "a__b"))}, {("s", ("a", "b"))})
 
-    def test_two_new_entries_that_share_a_key_both_lose(self) -> None:
-        assert colliding_entries(set(), {("", "a__b"), ("a", "b")}) == {
-            ("", "a__b"),
-            ("a", "b"),
-        }
+        assert found.lost == {("s", ("a", "b"))}
+        assert found.removed == frozenset()
+
+    def test_a_new_entry_whose_key_a_held_entry_of_its_run_names_loses_with_it(
+        self,
+    ) -> None:
+        found = colliding_entries({("r", ("", "a__b"))}, {("r", ("a", "b"))})
+
+        assert found.lost == {("r", ("a", "b"))}
+        assert found.removed == {("r", ("", "a__b"))}
+
+    def test_a_held_entry_of_another_run_stays_while_one_of_the_same_run_goes(
+        self,
+    ) -> None:
+        held = {("r", ("", "a__b")), ("s", ("", "a__b"))}
+
+        found = colliding_entries(held, {("r", ("a", "b"))})
+
+        assert found.lost == {("r", ("a", "b"))}
+        assert found.removed == {("r", ("", "a__b"))}
+
+    def test_two_new_entries_that_share_a_key_both_lose_and_remove_nothing(
+        self,
+    ) -> None:
+        found = colliding_entries(set(), {("r", ("", "a__b")), ("r", ("a", "b"))})
+
+        assert found.lost == {("r", ("", "a__b")), ("r", ("a", "b"))}
+        assert found.removed == frozenset()
 
     def test_a_held_entry_appended_again_is_not_new(self) -> None:
-        assert colliding_entries({("a", "b")}, {("a", "b")}) == set()
+        found = colliding_entries({("r", ("a", "b"))}, {("s", ("a", "b"))})
+
+        assert found.lost == frozenset()
+        assert found.removed == frozenset()
 
     def test_the_rows_of_a_losing_entry_are_left_out_of_the_records(self) -> None:
         records = [
@@ -813,22 +841,47 @@ class TestKeyCollisions:
             checked_append([("a", "b"), ("z", "y")]),
         ]
 
-        kept, left_out = without_collisions(set(), records)
+        decided = without_collisions(set(), records)
 
-        assert left_out == (LeftOut("r", ("", "a__b")), LeftOut("r", ("a", "b")))
+        assert decided.left_out == (
+            LeftOut("r", ("", "a__b")),
+            LeftOut("r", ("a", "b")),
+        )
+        assert decided.removed == frozenset()
         assert [
             [row["sequence"] for row in record.cells]
-            for record in kept
+            for record in decided.records
+            if isinstance(record, Append)
+        ] == [["y"]]
+
+    def test_a_held_row_of_the_same_run_is_dropped_by_a_record_before_the_appends(
+        self,
+    ) -> None:
+        decided = without_collisions(
+            {("r", ("", "a__b"))}, [checked_append([("a", "b"), ("z", "y")])]
+        )
+
+        assert decided.left_out == (
+            LeftOut("r", ("", "a__b")),
+            LeftOut("r", ("a", "b")),
+        )
+        assert decided.removed == {("r", ("", "a__b"))}
+        assert decided.records[0] == DropEntries(
+            CHECKED_INDEX, "CheckedRow", (("", "a__b"),), "r"
+        )
+        assert [
+            [row["sequence"] for row in record.cells]
+            for record in decided.records
             if isinstance(record, Append)
         ] == [["y"]]
 
     def test_an_append_of_a_family_that_does_not_check_keys_is_kept_whole(self) -> None:
         records = [entry_append([("", "a__b")]), entry_append([("a", "b")])]
 
-        kept, left_out = without_collisions(set(), records)
+        decided = without_collisions(set(), records)
 
-        assert kept == records
-        assert left_out == ()
+        assert decided.records == records
+        assert decided.left_out == ()
 
     def test_applying_records_reports_the_entries_it_left_out(self) -> None:
         done = apply_records_finishing(
@@ -841,6 +894,29 @@ class TestKeyCollisions:
             LeftOut("r", ("", "a__b")),
             LeftOut("r", ("a", "b")),
         )
+
+    def test_applying_records_removes_the_held_row_of_the_same_run(self) -> None:
+        base = apply_records_finishing(
+            pd.DataFrame(), [checked_append([("", "a__b"), ("z", "y")])]
+        ).frame
+
+        done = apply_records_finishing(base, [checked_append([("a", "b")])])
+
+        assert list(done.frame["sequence"]) == ["y"]
+        assert done.left_out == (
+            LeftOut("r", ("", "a__b")),
+            LeftOut("r", ("a", "b")),
+        )
+
+    def test_applying_records_keeps_the_held_row_of_another_run(self) -> None:
+        base = apply_records_finishing(
+            pd.DataFrame(), [checked_append([("", "a__b")])]
+        ).frame
+
+        done = apply_records_finishing(base, [checked_append([("a", "b")], run_id="s")])
+
+        assert list(done.frame["group"]) == [""]
+        assert done.left_out == (LeftOut("s", ("a", "b")),)
 
 
 class TestPostCommitHook:

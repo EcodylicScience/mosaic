@@ -80,6 +80,7 @@ from mosaic.core.pipeline.visibility import (
     visibility_limit,
 )
 from tests.helpers import (
+    accepted_rows,
     INDEX_NAME,
     CONCURRENT,
     TRACKED_WRITERS,
@@ -147,6 +148,8 @@ class Fence:
                 [pd.DataFrame, tuple[PendingFinish, ...]], GenerationBuild[V]
             ]
             | None = None,
+            on_sidecars: Callable[[], V] | None = None,
+            on_adopted: Callable[[tuple[str, ...]], None] | None = None,
         ) -> V:
             while self.before:
                 self.before.pop(0)()
@@ -161,6 +164,8 @@ class Fence:
                 sleep=self.clock.sleep,
                 record_rows=record_rows,
                 on_foreign=on_foreign,
+                on_sidecars=on_sidecars,
+                on_adopted=on_adopted,
             )
 
         monkeypatch.setattr(index_commit, "commit_generation", commit)
@@ -1072,7 +1077,7 @@ def test_accept_current_restores_the_appends_a_foreign_write_dropped(
     rows = _tracked_rows(tmp_path, index, "a", "b", "c")
     foreign = foreign_write(index, ["a"], key_row_frame("m"))
 
-    restored = accept_current(tmp_path, index)
+    restored = accepted_rows(accept_current(tmp_path, index))
 
     assert restored == 2
     assert _keys(index) == ["a", "m", "b", "c"]
@@ -1134,7 +1139,7 @@ def test_accept_current_applies_the_finish_records_of_the_retained_generations(
     held = csv_text(pd.concat([unfinished, key_row_frame("m")], ignore_index=True))
     atomic_write(index, lambda temporary: temporary.write_text(held, encoding="utf-8"))
 
-    restored = accept_current(tmp_path, index)
+    restored = accepted_rows(accept_current(tmp_path, index))
 
     assert restored == 0
     frame = read_index_frame(index)
@@ -1162,7 +1167,7 @@ def test_accept_current_does_not_hold_twice_a_row_a_family_without_keys_already_
     plain.append([_Plain("b")])
     _ = foreign_write(index, ["x", "a"], pd.DataFrame({"key": ["m"]}))
 
-    restored = accept_current(tmp_path, index)
+    restored = accepted_rows(accept_current(tmp_path, index))
 
     assert restored == 1
     assert read_index_frame(index)["key"].tolist() == ["x", "a", "m", "b"]
@@ -1193,7 +1198,7 @@ def test_accept_current_rebuilds_an_absent_tracked_index_from_the_retained_appen
     _ = _tracked_rows(tmp_path, index, "a", "b", "c")
     index.unlink()
 
-    restored = accept_current(tmp_path, index)
+    restored = accepted_rows(accept_current(tmp_path, index))
 
     assert restored == 2
     assert _keys(index) == ["b", "c"]
@@ -1230,7 +1235,7 @@ def test_accept_current_leaves_a_finished_row_finished_and_counts_only_the_rows_
         lambda temporary: temporary.write_text(csv_text(stale), encoding="utf-8"),
     )
 
-    restored = accept_current(tmp_path, path)
+    restored = accepted_rows(accept_current(tmp_path, path))
 
     after = read_index_frame(path).set_index("sequence")["finished_at"]
     held = finished.set_index("sequence")["finished_at"]
@@ -1250,7 +1255,7 @@ def test_accept_current_restores_a_finished_at_a_foreign_write_dropped(
     held = csv_text(pd.concat([unfinished, key_row_frame("m")], ignore_index=True))
     atomic_write(index, lambda temporary: temporary.write_text(held, encoding="utf-8"))
 
-    restored = accept_current(tmp_path, index)
+    restored = accepted_rows(accept_current(tmp_path, index))
 
     assert restored == 0
     frame = read_index_frame(index)
@@ -1286,7 +1291,7 @@ def test_accept_current_keeps_dropped_a_row_a_later_drop_entries_names(
     _dropped_by_a_record(index, tmp_path, "s2")
     _foreign_entry_write(index, ["s1"], "m")
 
-    restored = accept_current(tmp_path, index)
+    restored = accepted_rows(accept_current(tmp_path, index))
 
     assert restored == 0
     assert read_index_frame(index)["sequence"].tolist() == ["s1", "m"]
@@ -1299,7 +1304,7 @@ def test_accept_current_restores_a_row_a_drop_of_another_entry_leaves(
     _dropped_by_a_record(index, tmp_path, "s2")
     _foreign_entry_write(index, ["s1"], "m")
 
-    restored = accept_current(tmp_path, index)
+    restored = accepted_rows(accept_current(tmp_path, index))
 
     assert restored == 1
     assert read_index_frame(index)["sequence"].tolist() == ["s1", "m", "s3"]
@@ -1312,7 +1317,7 @@ def test_accept_current_restores_a_row_of_a_run_a_later_drop_entries_does_not_na
     _dropped_by_a_record(index, tmp_path, "s2", run_id="other")
     _foreign_entry_write(index, ["s1"], "m")
 
-    restored = accept_current(tmp_path, index)
+    restored = accepted_rows(accept_current(tmp_path, index))
 
     assert restored == 1
     assert read_index_frame(index)["sequence"].tolist() == ["s1", "m", "s2"]
@@ -1329,7 +1334,7 @@ def test_accept_current_keeps_dropped_a_row_a_later_replace_does_not_hold(
     )
     _ = foreign_write(index, [], key_row_frame("z"))
 
-    restored = accept_current(tmp_path, index)
+    restored = accepted_rows(accept_current(tmp_path, index))
 
     assert restored == 0
     assert _keys(index) == ["z"]
@@ -1347,7 +1352,7 @@ def test_accept_current_restores_a_row_appended_after_the_last_replace(
     rows.append([_row("c")])
     _ = foreign_write(index, ["a"], key_row_frame("m"))
 
-    restored = accept_current(tmp_path, index)
+    restored = accepted_rows(accept_current(tmp_path, index))
 
     assert restored == 1
     assert _keys(index) == ["a", "m", "c"]
@@ -1364,7 +1369,7 @@ def test_accept_current_makes_no_generation_for_an_index_that_is_healthy_inside_
     )
     before = records_of(tmp_path, index)
 
-    restored = accept_current(tmp_path, index)
+    restored = accepted_rows(accept_current(tmp_path, index))
 
     assert restored is None
     assert index.read_bytes() == healthy

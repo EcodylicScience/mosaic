@@ -67,6 +67,12 @@ from mosaic.core.pipeline.reconcile import (
     ReconcileStopped,
     backup_index,
 )
+from mosaic.runlog import (
+    batch_commit_state,
+    commit_execution_id,
+    now_iso,
+    run_log_path,
+)
 from mosaic.core.pipeline.reconcile_moves import (
     MoveRecord,
     pending_moves,
@@ -2392,7 +2398,13 @@ def test_the_command_counts_the_tasks_of_every_file_of_the_batch(
             [key_append(ROWS_INDEX, f"t{task}")],
             task=str(task),
         )
-    _ = commit_expecting(ds, 3, batch=ROWS_BATCH)
+    ran = commit_expecting(ds, 3, batch=ROWS_BATCH)
+    assert ran.outcome.status == "finished"
+    commit_log = run_log_path(ds.base_dir, commit_execution_id(ROWS_BATCH))
+    with commit_log.open("a", encoding="utf-8") as stream:
+        for event in ("started", "failed"):
+            stream.write(json.dumps({"t": now_iso(), "ev": event}) + "\n")
+    assert batch_commit_state(ds.base_dir, ROWS_BATCH).status == "failed"
     _ = write_attempt(
         ds.base_dir,
         ROWS_BATCH,

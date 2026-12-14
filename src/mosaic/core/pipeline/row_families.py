@@ -721,36 +721,93 @@ def _checks_keys(record: IndexMutation) -> TypeIs[Append]:
     )
 
 
+type HeldRow = tuple[str, tuple[str, ...]]
+"""A row's ``(run_id, entry)``, the entry as ``(group, sequence)`` or with its camera."""
+
+
+@dataclass(frozen=True, slots=True)
+class Collisions:
+    """The rows that lose where entries of a family share a key.
+
+    Attributes:
+        lost: The appended rows that are not applied.
+        removed: The held rows that are removed from the index.
+    """
+
+    lost: frozenset[HeldRow]
+    removed: frozenset[HeldRow]
+
+
+@dataclass(frozen=True, slots=True)
+class Decided:
+    """The records of an index after the key collisions between its entries are settled.
+
+    Attributes:
+        records: The records to apply: a drop of each removed held row, then the
+            given records without the rows of the entries that lost.
+        left_out: The entries that lost, the removed held ones included, sorted.
+        removed: The held rows that the records drop.
+    """
+
+    records: list[IndexMutation]
+    left_out: tuple[LeftOut, ...]
+    removed: frozenset[HeldRow]
+
+
+def _entry_key(entry: Sequence[str]) -> str:
+    """The key of the ``(group, sequence)`` that *entry* starts with."""
+    return make_entry_key(entry[0], entry[1])
+
+
 def colliding_entries(
-    held: Collection[tuple[str, str]], appended: Collection[tuple[str, str]]
-) -> set[tuple[str, str]]:
-    """The entries of *appended* that the rows of a family may not hold.
+    held: Collection[HeldRow], appended: Collection[HeldRow]
+) -> Collisions:
+    """The rows of a family that may not stay because two entries share a key.
 
-    An entry is new when *held* lacks it, and a new entry collides when another
-    entry, held or new, has the same key (:func:`~mosaic.core.entry.make_entry_key`).
+    An appended row is new when no row of *held* names its entry, in any run, and a
+    new row collides when another entry, held or appended, has the same key
+    (:func:`~mosaic.core.entry.make_entry_key`). Which rows lose:
 
-    **Which entry loses is undecided.** A new entry whose key a held entry names loses
-    and the held row stays, as a row that other runs read stays where it is. Two new
-    entries that share a key both lose. A commit that dropped the held row as well,
-    so that neither of two colliding entries rows the index, would change this
-    function only: every caller that decides a collision (the commit, the replay of
-    a generation and ``accept_current``) goes through it.
+    - A new entry loses.
+    - A held row of the same run as a losing entry loses with it, and is removed from
+      the index, so neither entry of a run rows a key they share. A row of the
+      removed entry that is appended again loses too.
+    - A held row of another run stays, as a row that other runs read stays where it
+      is.
+    - Two new entries that share a key both lose, whatever their runs.
+
+    Every caller that settles a collision (the commit, the replay of a generation and
+    ``accept_current``) goes through this function, over the rows the index held
+    before the records and the rows the records append.
+
+    Args:
+        held: The rows the index holds.
+        appended: The rows the records append.
 
     Returns:
-        The new entries that lose, each as ``(group, sequence)``.
+        The appended rows that lose, and the held rows that are removed.
     """
-    held_entries = set(held)
-    new = set(appended) - held_entries
-    by_key: dict[str, set[tuple[str, str]]] = {}
-    for entry in held_entries | set(appended):
-        by_key.setdefault(make_entry_key(*entry), set()).add(entry)
-    return {entry for entry in new if len(by_key[make_entry_key(*entry)]) > 1}
+    named = {(entry[0], entry[1]) for _, entry in held}
+    new = {row for row in appended if (row[1][0], row[1][1]) not in named}
+    names_by_key: dict[str, set[tuple[str, str]]] = {}
+    for _, entry in (*held, *appended):
+        names_by_key.setdefault(_entry_key(entry), set()).add((entry[0], entry[1]))
+    lost = frozenset(row for row in new if len(names_by_key[_entry_key(row[1])]) > 1)
+    keys_lost = {(run_id, _entry_key(entry)) for run_id, entry in lost}
+    removed = frozenset(
+        row for row in held if (row[0], _entry_key(row[1])) in keys_lost
+    )
+    removed_names = {(run_id, entry[0], entry[1]) for run_id, entry in removed}
+    again = frozenset(
+        row for row in appended if (row[0], row[1][0], row[1][1]) in removed_names
+    )
+    return Collisions(lost | again, removed)
 
 
-def checked_entries(records: Sequence[IndexMutation]) -> set[tuple[str, str]]:
-    """The ``(group, sequence)`` that *records* append to a family that checks keys."""
+def checked_rows(records: Sequence[IndexMutation]) -> set[HeldRow]:
+    """The rows that *records* append to a family that checks keys."""
     return {
-        (row.get("group", ""), row.get("sequence", ""))
+        (row.get("run_id", ""), cell_entry(row))
         for record in records
         if _checks_keys(record)
         for row in record.cells
@@ -758,54 +815,78 @@ def checked_entries(records: Sequence[IndexMutation]) -> set[tuple[str, str]]:
 
 
 def without_collisions(
-    held: Collection[tuple[str, str]], records: Sequence[IndexMutation]
-) -> tuple[list[IndexMutation], tuple[LeftOut, ...]]:
-    """*records* without the rows of entries whose key another entry shares.
+    held: Collection[HeldRow], records: Sequence[IndexMutation]
+) -> Decided:
+    """*records* with the key collisions between their entries settled.
 
     Only appends of a family that refuses key collisions are checked, against the
-    entries the index *held* and each other (:func:`colliding_entries`). An entry
-    that the index holds is not new and keeps its row. The rows are checked by group
-    and sequence, which name a file, and by no other index: a worker checked the
-    media index when it wrote its rows, and a decision that read another file would
-    change with that file where a replay of the generation reads this one alone.
+    rows the index *held* and each other (:func:`colliding_entries`). An entry that the
+    index holds is not new and keeps its row. The rows are checked by group and
+    sequence, which name a file, and by no other index: a worker checked the media
+    index when it wrote its rows, and a decision that read another file would change
+    with that file where a replay of the generation reads this one alone.
 
-    Returns:
-        The records to apply, and the entries left out, sorted.
+    A held row that loses is removed by a ``DropEntries`` that leads the records, so
+    a replay over the same base, which settles the same collisions, gives the same
+    rows without any record of its own for the removal. One index holds one family.
     """
-    appended = checked_entries(records)
-    colliding: set[tuple[str, str]] = (
-        colliding_entries(held, appended) if appended else set()
+    appended = checked_rows(records)
+    found = (
+        colliding_entries(held, appended)
+        if appended
+        else Collisions(frozenset(), frozenset())
     )
-    if not colliding:
-        return list(records), ()
-    kept: list[IndexMutation] = []
-    left_out: set[LeftOut] = set()
+    if not found.lost:
+        return Decided(list(records), (), frozenset())
+    first = next(record for record in records if _checks_keys(record))
+    kept: list[IndexMutation] = [
+        DropEntries(
+            index=first.index,
+            family=first.family,
+            entries=tuple(
+                sorted(
+                    {
+                        (entry[0], entry[1])
+                        for run_id, entry in found.removed
+                        if run_id == run
+                    }
+                )
+            ),
+            run_id=run,
+        )
+        for run in sorted({run_id for run_id, _ in found.removed})
+    ]
     for record in records:
         if not _checks_keys(record):
             kept.append(record)
             continue
-        remaining: list[Mapping[str, str]] = []
-        for row in record.cells:
-            if (row.get("group", ""), row.get("sequence", "")) in colliding:
-                left_out.add(LeftOut(row.get("run_id", ""), cell_entry(row)))
-            else:
-                remaining.append(row)
+        remaining = tuple(
+            row
+            for row in record.cells
+            if (row.get("run_id", ""), cell_entry(row)) not in found.lost
+        )
         if remaining:
-            kept.append(dataclasses.replace(record, cells=tuple(remaining)))
-    return kept, tuple(sorted(left_out))
+            kept.append(dataclasses.replace(record, cells=remaining))
+    left_out = tuple(
+        sorted(LeftOut(run_id, entry) for run_id, entry in found.lost | found.removed)
+    )
+    return Decided(kept, left_out, found.removed)
 
 
-def held_entries(frame: pd.DataFrame) -> frozenset[tuple[str, str]]:
-    """The ``(group, sequence)`` of each row of *frame*, as text."""
+def held_rows(frame: pd.DataFrame) -> frozenset[HeldRow]:
+    """The ``(run_id, entry)`` of each row of *frame*, as text."""
     if frame.empty:
         return frozenset()
     columns = [
         [str(cell) for cell in frame[name]]
         if name in frame.columns
         else [""] * len(frame)
-        for name in ENTRY_COLUMNS[:2]
+        for name in ("run_id", *ENTRY_COLUMNS)
     ]
-    return frozenset(zip(*columns, strict=True))
+    rows: set[HeldRow] = set()
+    for run_id, group, sequence, camera in zip(*columns, strict=True):
+        rows.add((run_id, (group, sequence, camera) if camera else (group, sequence)))
+    return frozenset(rows)
 
 
 def _holds_run(frame: pd.DataFrame, run_id: str) -> bool:
@@ -913,8 +994,9 @@ def apply_records_finishing(
     frame = base
     waiting = list(pending)
     left_out: tuple[LeftOut, ...] = ()
-    if checked_entries(records):
-        records, left_out = without_collisions(held_entries(base), records)
+    if checked_rows(records):
+        decided = without_collisions(held_rows(base), records)
+        records, left_out = decided.records, decided.left_out
     for record in records:
         match record:
             case Finish(family=name, run_id=run_id, entries=entries, at=at):
