@@ -2,8 +2,9 @@
 
 The lock excludes the other machines, yet a client that caches attributes reads
 an index another machine replaced as the old version, and one that keeps closed
-handles open fails the open with EINVAL. ``index_lock`` warns once per such
-mount.
+handles open fails the open with EINVAL. A shared-mode index write on such a mount
+raises ``IndexLockUnsupported`` and names the remount. A process in attempt mode
+writes no index, so it is not refused.
 """
 
 from __future__ import annotations
@@ -11,14 +12,24 @@ from __future__ import annotations
 import warnings
 from pathlib import Path
 
+import pandas as pd
 import pytest
 
 from mosaic.core.pipeline import index_lock as lock_module
+from mosaic.core.pipeline.index_commit import (
+    ROWS_BATCH_VARIABLE,
+    DirectIndexWriteRefused,
+    IndexBuild,
+    write_index_file,
+)
 from mosaic.core.pipeline.index_lock import (
-    CachingMountWarning,
+    IndexLockUnsupported,
     cifs_caching_options,
     index_lock,
+    lock_path_for,
 )
+from mosaic.core.pipeline.visibility import OS_VIEW
+from tests.helpers import INDEX_NAME, Appending, SteppedClock, commit_over, index_text
 
 _ROOT = "22 1 259:2 / / rw,relatime shared:1 - ext4 /dev/nvme0n1p2 rw"
 _SHARE_OPTIONS = "rw,vers=3.0,cache=strict,soft,nounix,serverino"
@@ -86,43 +97,168 @@ def test_a_local_disk_is_not_named() -> None:
     assert cifs_caching_options(Path("/home/data"), _ROOT) is None
 
 
+@pytest.mark.parametrize(
+    ("options", "named"),
+    [
+        ("actimeo=1,closetimeo=0", ["actimeo=1"]),
+        ("actimeo=0,closetimeo=1", ["closetimeo=1"]),
+        ("actimeo=60,closetimeo=30", ["actimeo=60", "closetimeo=30"]),
+        ("acdirmax=0,acregmax=5,closetimeo=0", ["acregmax=5"]),
+        ("closetimeo=0", ["actimeo=default"]),
+        ("rw", ["actimeo=default"]),
+    ],
+)
+def test_the_options_that_make_a_mount_cache(options: str, named: list[str]) -> None:
+    mountinfo = _share("/mnt/share", options)
+
+    found = cifs_caching_options(Path("/mnt/share/data"), mountinfo)
+
+    assert found == ("/mnt/share", named)
+
+
 @pytest.fixture
 def caching_share(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Report *tmp_path* as a CIFS mount that caches."""
-    mountinfo = "\n".join(
-        [_ROOT, _share(str(tmp_path.resolve()), "actimeo=1,closetimeo=1")]
-    )
+    return _mounted_with(tmp_path, monkeypatch, "actimeo=1,closetimeo=1")
+
+
+def _mounted_with(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, options: str
+) -> Path:
+    mountinfo = "\n".join([_ROOT, _share(str(tmp_path.resolve()), options)])
     monkeypatch.setattr(lock_module, "_read_mountinfo", lambda: mountinfo)
-    checked: set[Path] = set()
-    warned: set[str] = set()
-    monkeypatch.setattr(lock_module, "_checked_dirs", checked)
-    monkeypatch.setattr(lock_module, "_warned_mounts", warned)
+    monkeypatch.setattr(lock_module, "_cleared_directories", set[Path]())
     return tmp_path
 
 
-def test_index_lock_warns_once_per_caching_mount(caching_share: Path) -> None:
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        with index_lock(caching_share / "a" / "index.csv"):
-            pass
-        with index_lock(caching_share / "a" / "index.csv"):
-            pass
-        with index_lock(caching_share / "b" / "index.csv"):
-            pass
-
-    found = [w for w in caught if issubclass(w.category, CachingMountWarning)]
-    assert len(found) == 1
-    assert "actimeo=0,closetimeo=0" in str(found[0].message)
+def _append(path: Path, key: str = "a") -> None:
+    _ = write_index_file(
+        path,
+        lambda base: IndexBuild(pd.concat([base, pd.DataFrame({"key": [key]})]), None),
+    )
 
 
-def test_index_lock_is_silent_where_mountinfo_is_unreadable(
+def test_a_shared_mode_write_on_a_caching_mount_is_refused_and_names_the_remount(
+    caching_share: Path,
+) -> None:
+    index = caching_share / "a" / "index.csv"
+
+    with pytest.raises(IndexLockUnsupported) as refused:
+        _append(index)
+
+    message = str(refused.value)
+    assert "actimeo=0,closetimeo=0" in message
+    assert "actimeo=1" in message and "closetimeo=1" in message
+    assert str(caching_share.resolve()) in message
+
+
+def test_the_refusal_writes_and_creates_nothing(caching_share: Path) -> None:
+    index = caching_share / "a" / "index.csv"
+
+    with pytest.raises(IndexLockUnsupported):
+        _append(index)
+
+    assert not index.exists()
+    assert not lock_path_for(index).exists()
+
+
+def test_every_write_on_a_caching_mount_is_refused_and_not_the_first_only(
+    caching_share: Path,
+) -> None:
+    with pytest.raises(IndexLockUnsupported):
+        _append(caching_share / "a" / "index.csv")
+    with pytest.raises(IndexLockUnsupported):
+        _append(caching_share / "a" / "index.csv")
+    with pytest.raises(IndexLockUnsupported):
+        _append(caching_share / "b" / "index.csv")
+
+
+def test_a_shared_mode_write_of_a_tracked_index_on_a_caching_mount_is_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    checked: set[Path] = set()
-    monkeypatch.setattr(lock_module, "_read_mountinfo", lambda: None)
-    monkeypatch.setattr(lock_module, "_checked_dirs", checked)
+    index = tmp_path / INDEX_NAME
+    _ = commit_over(OS_VIEW, tmp_path, index, Appending("a"), SteppedClock())
+    before = index.read_bytes()
+    _ = _mounted_with(tmp_path, monkeypatch, "actimeo=1,closetimeo=1")
 
+    with pytest.raises(IndexLockUnsupported, match="actimeo=0,closetimeo=0"):
+        _append(index, "b")
+
+    assert index.read_bytes() == before == index_text("a")
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        "actimeo=0,closetimeo=0",
+        "acdirmax=30,acregmax=0,closetimeo=0",
+        "actimeo=0",
+    ],
+)
+def test_a_shared_mode_write_on_a_mount_that_does_not_cache_is_not_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, options: str
+) -> None:
+    _ = _mounted_with(tmp_path, monkeypatch, options)
+    index = tmp_path / "index.csv"
+
+    _append(index)
+
+    assert index.read_bytes() == index_text("a")
+
+
+def test_a_write_after_the_remount_is_not_refused(
+    caching_share: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    index = caching_share / "index.csv"
+    with pytest.raises(IndexLockUnsupported):
+        _append(index)
+    remounted = "\n".join(
+        [_ROOT, _share(str(caching_share.resolve()), "actimeo=0,closetimeo=0")]
+    )
+    monkeypatch.setattr(lock_module, "_read_mountinfo", lambda: remounted)
+
+    _append(index)
+
+    assert index.read_bytes() == index_text("a")
+
+
+def test_a_shared_mode_write_is_not_refused_where_mountinfo_is_unreadable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(lock_module, "_read_mountinfo", lambda: None)
+    monkeypatch.setattr(lock_module, "_cleared_directories", set[Path]())
+    index = tmp_path / "index.csv"
+
+    _append(index)
+
+    assert index.read_bytes() == index_text("a")
+
+
+def test_a_dry_run_on_a_caching_mount_is_not_refused(caching_share: Path) -> None:
+    seen: list[int] = []
+
+    _ = write_index_file(
+        caching_share / "index.csv",
+        lambda base: IndexBuild(None, seen.append(len(base))),
+        dry_run=True,
+    )
+
+    assert seen == [0]
+
+
+def test_a_process_in_attempt_mode_is_not_refused_by_the_mount_check(
+    caching_share: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(ROWS_BATCH_VARIABLE, "array-1")
+
+    with pytest.raises(DirectIndexWriteRefused):
+        _append(caching_share / "index.csv")
+
+
+def test_the_index_lock_alone_neither_refuses_nor_warns_on_a_caching_mount(
+    caching_share: Path,
+) -> None:
     with warnings.catch_warnings():
-        warnings.simplefilter("error", CachingMountWarning)
-        with index_lock(tmp_path / "index.csv"):
+        warnings.simplefilter("error")
+        with index_lock(caching_share / "a" / "index.csv"):
             pass

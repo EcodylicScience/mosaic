@@ -73,9 +73,14 @@ are in `graph/AGENTS.md`.
   host replaced as its older version and drop that host's rows without an error, so
   concurrent shared-mode writers on several NFS clients are not safe (attempt mode,
   below, is the path for several hosts). A CIFS client that caches loses rows written by
-  other machines in the same way, so `index_lock` warns with `CachingMountWarning` on a
-  Linux CIFS mount without `actimeo=0,closetimeo=0`
-  (`tests/core/pipeline/test_index_lock_caching_mount.py`).
+  other machines in the same way, so a shared-mode `write_index_file` on a Linux CIFS
+  mount without `actimeo=0,closetimeo=0` raises `IndexLockUnsupported`
+  (`refuse_caching_mount`, `tests/core/pipeline/test_index_lock_caching_mount.py`). A
+  CIFS client that caches also fails the open of a replaced file with `EINVAL`, which
+  the fence and the verified readers read as an absent file (`read_visible` and
+  `stat_visible` in `visibility.py`) and retry within the visibility limit. A
+  shared-mode writer of an untracked index reads it without a digest to check against
+  and does not retry it (`tests/core/pipeline/test_refused_open_retry.py`).
 - **A record lock belongs to the process.** Closing any descriptor of a lock file drops
   the process's lock, so code never opens a `*.lock` file of an index or of the dataset
   lock, and `sidecar_inode_key` reads a sidecar's `(st_dev, st_ino)` by `os.stat`. The

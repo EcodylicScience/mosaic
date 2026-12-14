@@ -19,7 +19,9 @@ directory, as an NFS or CIFS client does:
 - ``link_reports_exists`` makes a link that succeeded report ``EEXIST``.
 - ``read_after_exists`` makes the next reads of a file whose link just reported
   ``EEXIST`` return missing, empty or cut-short content before they heal, and
-  ``read_outcomes`` scripts the same for any file.
+  ``read_outcomes`` scripts the same for any file, or an open that fails with
+  ``EINVAL``, as a caching CIFS client does for a file another host replaced.
+  ``refused_stats`` makes the next lookups of a path fail the same way.
 - ``stall_probability`` pauses a host before an operation, for a time drawn from a
   seed that belongs to the host alone, so that one host's schedule does not change
   with what the others do.
@@ -52,8 +54,8 @@ __all__ = [
     "SteppedClock",
 ]
 
-ReadOutcome = Literal["enoent", "empty", "unparsable"]
-"""What a read returns instead of a file's content: absent, empty or cut short."""
+ReadOutcome = Literal["enoent", "empty", "unparsable", "einval"]
+"""What a read gives instead of a file's content: absent, empty, cut short or refused."""
 
 _OUTCOMES: Final[tuple[ReadOutcome, ...]] = ("enoent", "empty", "unparsable")
 
@@ -96,6 +98,8 @@ class HostFaults:
     """Outcomes of the reads that follow a link that raised ``FileExistsError``."""
     read_outcomes: dict[Path, list[ReadOutcome]] = field(default_factory=dict)
     """Outcomes of the next reads of a path, taken in order."""
+    refused_stats: dict[Path, int] = field(default_factory=dict)
+    """Lookups of a path that fail with ``EINVAL`` before it is found again."""
     holes: dict[Path, list[tuple[int, int]]] = field(default_factory=dict)
     """Byte ranges zeroed in the next reads of a path, taken in order."""
     stall_probability: float = 0.0
@@ -239,6 +243,8 @@ class HostView:
             outcome = self._next_outcome(path)
             if outcome == "enoent":
                 raise _absent(path)
+            if outcome == "einval":
+                raise _refused(path)
             if outcome == "empty":
                 return b""
             if outcome == "unparsable":
@@ -271,6 +277,9 @@ class HostView:
         self._stall()
         self._share.checked(path)
         with self._share.lock:
+            if self.faults.refused_stats.get(path, 0) > 0:
+                self.faults.refused_stats[path] -= 1
+                raise _refused(path)
             if path.is_dir() and path.name not in self._share.state(path.parent).before:
                 real = path.stat()
                 return FileStat(
@@ -514,3 +523,7 @@ class RecordingView:
 
 def _absent(path: Path) -> FileNotFoundError:
     return FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), str(path))
+
+
+def _refused(path: Path) -> OSError:
+    return OSError(errno.EINVAL, os.strerror(errno.EINVAL), str(path))

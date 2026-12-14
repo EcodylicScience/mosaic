@@ -703,6 +703,24 @@ def test_an_attempt_on_an_unprobed_mount_warns_and_names_it(
     assert str(tmp_path.resolve()) in str(caught[0].message)
 
 
+def test_an_attempt_on_a_caching_cifs_mount_records_its_rows_and_is_not_refused(
+    tmp_path: Path, batch: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = make_dataset(tmp_path)
+    _mounted(monkeypatch, tmp_path, "cifs")
+    index = feature_index(_feature_index_path(ds))
+
+    with pytest.warns(UnprobedMountWarning, match="cifs"):
+        with job_context(ds, kind="feature", target="speed"):
+            index.append([_row(tmp_path)])
+
+    (file,) = _rows_files(ds)
+    assert [type(record.mutation) for record in _read(file).records_before_gap] == [
+        Append
+    ]
+    assert not index.path.exists()
+
+
 @pytest.mark.parametrize("filesystem", ["nfs", "nfs4", "gpfs", "ext4", "xfs", "tmpfs"])
 def test_an_attempt_on_a_probed_mount_or_a_local_disk_does_not_warn(
     tmp_path: Path, batch: str, monkeypatch: pytest.MonkeyPatch, filesystem: str

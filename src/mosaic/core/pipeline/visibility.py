@@ -9,7 +9,10 @@ reports it as not visible only once the *visibility limit* has passed.
 
 :func:`visibility_limit_seconds` gives the limit, :func:`wait_until` is the one
 wait, and :class:`SharedView` is the set of file operations that the modules
-reading another host's files make. :class:`OsView` is the view of this host's
+reading another host's files make. A CIFS client that caches can also refuse the
+open of a file another host replaced with ``EINVAL`` for about a second.
+:func:`read_visible` and :func:`stat_visible` report that as the absent file the
+waits already retry. :class:`OsView` is the view of this host's
 operating system, and a test substitutes another view to inject lag and faults.
 
 This module imports nothing from the toolkit.
@@ -17,6 +20,7 @@ This module imports nothing from the toolkit.
 
 from __future__ import annotations
 
+import errno
 import logging
 import math
 import os
@@ -217,6 +221,56 @@ class OsView:
 
 OS_VIEW: Final = OsView()
 """The view that reads and writes through this host's operating system."""
+
+
+def _refused_as_absent(path: Path, error: OSError) -> OSError:
+    """The error that a file absent from this host's view raises, for ``EINVAL``.
+
+    Any other error is returned as it is.
+    """
+    if error.errno != errno.EINVAL:
+        return error
+    return FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), str(path))
+
+
+def read_visible(view: SharedView, path: Path) -> bytes:
+    """Return the content of *path* through *view*, reading a refused open as absent.
+
+    A CIFS client that caches fails the open of a file another host replaced with
+    ``EINVAL`` until its cache expires. The caller of this function reads by a
+    digest it can check, and waits for the file as it waits for one that is not
+    there yet, so the refusal is raised as :class:`FileNotFoundError`. A shared-mode
+    writer of an untracked index reads it without a digest to check against and
+    calls ``read_bytes`` instead, where the refusal stays an error.
+
+    Raises:
+        FileNotFoundError: *path* is absent or its open was refused with ``EINVAL``.
+    """
+    try:
+        return view.read_bytes(path)
+    except OSError as error:
+        refused = _refused_as_absent(path, error)
+        if refused is error:
+            raise
+        raise refused from error
+
+
+def stat_visible(view: SharedView, path: Path) -> FileStat:
+    """Return the size, link count and modification time of *path* through *view*.
+
+    A lookup that fails with ``EINVAL`` is raised as :class:`FileNotFoundError`, as
+    :func:`read_visible` raises a refused open.
+
+    Raises:
+        FileNotFoundError: *path* is absent or its lookup was refused with ``EINVAL``.
+    """
+    try:
+        return view.stat(path)
+    except OSError as error:
+        refused = _refused_as_absent(path, error)
+        if refused is error:
+            raise
+        raise refused from error
 
 
 @dataclass(frozen=True, slots=True)

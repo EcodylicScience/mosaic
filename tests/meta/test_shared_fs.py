@@ -8,6 +8,7 @@ other hosts and the disk are untouched.
 
 from __future__ import annotations
 
+import errno
 import random
 from pathlib import Path
 
@@ -322,6 +323,27 @@ def test_a_scripted_read_outcome_applies_to_the_next_read_of_that_path_only(
     assert host.read_bytes(other) == b"{}"
     assert host.read_bytes(target) == b""
     assert host.read_bytes(target) == b"{}"
+
+
+def test_a_refused_open_raises_einval_for_the_scripted_reads_and_lookups_only(
+    tmp_path: Path,
+) -> None:
+    share = _share(tmp_path)
+    host = share.host("host")
+    target = tmp_path / "index.csv"
+    host.write_bytes(target, b"v1")
+    host.faults.read_outcomes[target] = ["einval"]
+    host.faults.refused_stats[target] = 1
+
+    with pytest.raises(OSError) as read_refused:
+        _ = host.read_bytes(target)
+    with pytest.raises(OSError) as stat_refused:
+        _ = host.stat(target)
+
+    assert read_refused.value.errno == errno.EINVAL
+    assert stat_refused.value.errno == errno.EINVAL
+    assert host.read_bytes(target) == b"v1"
+    assert host.stat(target).size == 2
 
 
 def _stalls_for(share: SimulatedShare, host_name: str, directory: Path) -> list[float]:

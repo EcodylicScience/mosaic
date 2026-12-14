@@ -238,9 +238,13 @@ other, so a writer of each can lose the other's rows. On NFS they do.
 
 A CIFS (SMB) share sends locks to its server, but its client caches by default. A
 machine then reads an index another machine replaced as the old version, and writes it
-back without that machine's rows, or fails to open it with `Invalid argument`. Mount the
-share with `actimeo=0,closetimeo=0` on every machine that writes the dataset. On Linux,
-mosaic warns with `CachingMountWarning` when a dataset's CIFS mount lacks them.
+back without that machine's rows, or fails to open it with `Invalid argument`. On Linux,
+mosaic therefore refuses to write an index on a CIFS mount whose `actimeo` or
+`closetimeo` is above 0, or whose `actimeo` is not set, and raises
+`IndexLockUnsupported` naming the mount. Remount the share with `actimeo=0,closetimeo=0`
+on every machine that writes the dataset. A job in attempt mode writes no index and is
+not refused. A reader of a committed index retries an open that fails with `Invalid
+argument` for up to the visibility limit.
 
 ### Writers on several machines
 

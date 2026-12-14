@@ -84,7 +84,12 @@ from .generations import (
     tracked_dataset_dir,
     verified_index_read,
 )
-from .index_lock import index_lock, index_lock_held_by_this_thread, mount_of
+from .index_lock import (
+    index_lock,
+    index_lock_held_by_this_thread,
+    mount_of,
+    refuse_caching_mount,
+)
 from .index_stamp import FileStamp, IndexStamp, file_stamp
 from .markers import current_boot_id
 from .row_families import (
@@ -180,10 +185,9 @@ def rows_batch_from_environment() -> str | None:
 def warn_if_unprobed_mount(directory: Path) -> None:
     """Warn with :class:`UnprobedMountWarning` when *directory* is on an unprobed mount.
 
-    The mount is read as :class:`~mosaic.core.pipeline.index_lock.CachingMountWarning`
-    reads it. A filesystem type outside :data:`SILENT_FILESYSTEMS` warns, and so
-    does one that this module has not heard of. Nothing warns where the mount is
-    not known, as off Linux.
+    A filesystem type outside :data:`SILENT_FILESYSTEMS` warns, and so does one
+    that this module has not heard of. Nothing warns where the mount is not
+    known, as off Linux.
 
     Args:
         directory: A directory of the dataset.
@@ -657,6 +661,7 @@ def write_index_file[V](
         raise RuntimeError(msg)
     if attempt_mode_active():
         return _record_attempt_write(path, build, mutation)
+    refuse_caching_mount(path.parent)
     absent = not path.exists()
     with _dataset_hold(dataset_dir, path):
         with index_lock(path):

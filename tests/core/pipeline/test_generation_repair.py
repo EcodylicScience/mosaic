@@ -9,6 +9,7 @@ record's writer is not live, and a folder that is gone is never created or waite
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import shutil
@@ -426,6 +427,23 @@ def test_a_half_merged_params_file_is_repaired_to_the_merged_document_the_record
     assert records_of(tmp_path, index)[2]["sidecars"] == {
         SIDECAR: content_digest(merged)
     }
+
+
+def test_a_refused_open_at_the_repair_read_of_a_sidecar_rebuilds_nothing(
+    tmp_path: Path, index: Path
+) -> None:
+    (tmp_path / SIDECAR).parent.mkdir(parents=True)
+    _ = (tmp_path / SIDECAR).write_bytes(asked_bytes("w"))
+    _ = _sidecar_only(tmp_path, index, "x")
+    before = _tree(tmp_path)
+    host = SimulatedShare(tmp_path).host("writer")
+    host.faults.read_outcomes[tmp_path / SIDECAR] = ["einval"] * 500
+
+    with pytest.raises(OSError) as refused:
+        _ = _repair_with(host, tmp_path, index, SteppedClock(), "b")
+
+    assert refused.value.errno == errno.EINVAL
+    assert _tree(tmp_path) == before
 
 
 def test_a_merge_that_misses_the_recorded_digest_raises_and_leaves_the_sidecar_alone(

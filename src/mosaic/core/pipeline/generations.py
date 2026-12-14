@@ -123,7 +123,14 @@ from .rows_file import (
     text_field,
 )
 from .storage_names import path_component
-from .visibility import Observation, SharedView, visibility_limit_seconds, wait_until
+from .visibility import (
+    Observation,
+    SharedView,
+    read_visible,
+    stat_visible,
+    visibility_limit_seconds,
+    wait_until,
+)
 
 __all__ = [
     "AppliedRange",
@@ -794,7 +801,7 @@ class _Observer:
             latest += 1
         self.seen = latest
         try:
-            data = self.view.read_bytes(self.index)
+            data = read_visible(self.view, self.index)
         except FileNotFoundError:
             data = b""
         digest = content_digest(data)
@@ -822,7 +829,7 @@ class _Observer:
 
     def _exists(self, number: int) -> bool:
         try:
-            _ = self.view.stat(self.directory / f"{number}.json")
+            _ = stat_visible(self.view, self.directory / f"{number}.json")
         except FileNotFoundError:
             return False
         return True
@@ -836,7 +843,7 @@ class _Observer:
         if known is not None:
             return known
         try:
-            data = self.view.read_bytes(self.directory / f"{number}.json")
+            data = read_visible(self.view, self.directory / f"{number}.json")
         except FileNotFoundError:
             return None
         record = parse_generation_record(data)
@@ -924,7 +931,7 @@ class _Observer:
         for name, expected in sorted(record.sidecars.items()):
             path = self.base_dir / name
             try:
-                data = self.view.read_bytes(path)
+                data = read_visible(self.view, path)
             except FileNotFoundError:
                 if self.folder_visible(path.parent):
                     found.append(name)
@@ -2058,7 +2065,7 @@ class _Reader(_Observer):
             if not self.folder_visible(path.parent):
                 return None
             try:
-                data = self.view.read_bytes(path)
+                data = read_visible(self.view, path)
             except FileNotFoundError:
                 return _SidecarBehind(name, number)
             if content_digest(data) != record.sidecars[name]:

@@ -104,6 +104,12 @@ records and the staged tables below.
   process is dead, where it removed every staged file of the variant, a running shard's
   included. A conversion outside an attempt keeps the old name, and files under it are
   removed as before.
+- Breaking: a shared-mode index write on a Linux CIFS mount whose `actimeo` or
+  `closetimeo` is above 0, or whose `actimeo` is not set, raises `IndexLockUnsupported`
+  naming the remount with `actimeo=0,closetimeo=0`, where `index_lock` warned. The
+  warning class `CachingMountWarning` is removed. A process in attempt mode writes no
+  index and is not refused. The fence and the verified readers retry an open that fails
+  with `EINVAL` within the visibility limit, as they retry an absent file.
 - Breaking: an index with a generation record stops every commit when a writer outside
   the scheme replaces it, such as an earlier release or an edit by hand, until
   `mosaic runs commit -m dataset.yaml --accept-current INDEX`. Do not mix releases among

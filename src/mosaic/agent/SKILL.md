@@ -1812,8 +1812,9 @@ project directory, or `mosaic agent install --desktop` for Claude Desktop
 ## Pitfalls
 
 - **`IndexLockUnsupported`**: the filesystem refuses file locks, or a lock keeps failing
-  with an unexpected errno such as `EIO`. Keep the dataset on a disk that locks and
-  declare the share as a source.
+  with an unexpected errno such as `EIO`, or a write is on a CIFS mount whose client
+  caches. Keep the dataset on a disk that locks and declare the share as a source, or
+  remount the CIFS share with `actimeo=0,closetimeo=0` on every machine that writes it.
 - **Several machines on one dataset**: a lock excludes other machines only when the
   filesystem enforces it across them, as GPFS does. A synced folder or an NFS volume
   mounted with `nolock` does not. On NFS with locking a machine can still read an older
