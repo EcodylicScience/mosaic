@@ -16,7 +16,12 @@ from mosaic.core.pipeline.ops import OPS, describe_op, run_op
 from mosaic.core.pipeline.rows_file import Append, Finish
 from mosaic.core.pipeline.run_log import read_runs, run_log_dir, run_log_path
 
-from tests.helpers import enter_attempt_mode, recorded_mutations, stub_media_dataset
+from tests.helpers import (
+    assert_attempt_matches_shared,
+    enter_attempt_mode,
+    recorded_mutations,
+    stub_media_dataset,
+)
 
 
 def _write_cvat_points_fixture(root: Path, n_groups: int = 5, per_group: int = 2):
@@ -221,3 +226,20 @@ def test_an_attempt_records_a_whole_run_finish_and_marks_no_entry_as_rowed(
         .splitlines()
     ]
     assert [event for event in events if event.get("rowed")] == []
+
+
+def test_a_committed_attempt_leaves_the_files_and_rows_of_a_shared_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base = stub_media_dataset(tmp_path / "base", ["vid1", "vid2"])
+    xml, images_dir = _write_cvat_points_fixture(base.base_dir)
+    params = _converted_params(base, xml, images_dir)
+
+    expected = assert_attempt_matches_shared(
+        tmp_path,
+        monkeypatch,
+        base,
+        lambda ds: run_op(ds, "convert-points", dict(params)),
+    )
+
+    assert any("convert-points" in name for name in expected)

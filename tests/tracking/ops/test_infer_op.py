@@ -28,6 +28,7 @@ from mosaic.core.pipeline.run_log import read_runs, run_log_dir
 from mosaic.tracking import resolve_model
 
 from tests.helpers import (
+    assert_attempt_matches_shared,
     enter_attempt_mode,
     install_fake_point_inference,
     install_fake_pose_inference,
@@ -276,6 +277,42 @@ def test_an_attempt_marks_each_entry_the_bridge_published_as_rowed(
         "vid1": True,
         "vid2": True,
     }
+
+
+def test_a_committed_inference_attempt_leaves_the_files_and_rows_of_a_shared_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base = stub_media_dataset(tmp_path / "base", ["vid1", "vid2"])
+    model = _fake_pose_model(monkeypatch, tmp_path)
+
+    expected = assert_attempt_matches_shared(
+        tmp_path,
+        monkeypatch,
+        base,
+        lambda ds: run_op(
+            ds, "infer-pose", {"model": str(model), "convert_to_tracks": True}
+        ),
+    )
+
+    assert sorted(expected["tracks/index.csv"]["sequence"]) == ["vid1", "vid2"]
+
+
+def test_a_committed_point_inference_attempt_leaves_the_files_and_rows_of_a_shared_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base = stub_media_dataset(tmp_path / "base", ["vid1", "vid2"])
+    _ = install_fake_point_inference(monkeypatch)
+    model = tmp_path / "polo.pt"
+    _ = model.write_bytes(b"w")
+
+    expected = assert_attempt_matches_shared(
+        tmp_path,
+        monkeypatch,
+        base,
+        lambda ds: run_op(ds, "infer-points", {"model": str(model)}),
+    )
+
+    assert sorted(expected["tracks/index.csv"]["sequence"]) == ["vid1", "vid2"]
 
 
 def test_an_attempt_that_writes_no_tracks_marks_no_entry_as_rowed(

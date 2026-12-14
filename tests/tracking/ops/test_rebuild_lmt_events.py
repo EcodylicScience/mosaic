@@ -58,6 +58,7 @@ from mosaic.tracking.ops.rebuild_lmt_events import (
     rebuild_lmt_events_run_id,
 )
 from tests.helpers import (
+    assert_attempt_matches_shared,
     LmtAnalysisInstaller,
     LmtRecording,
     alter_lmt_sqlite,
@@ -870,6 +871,28 @@ def test_an_attempt_marks_only_the_entry_it_appended_a_row_for(
 
     attempt = str(latest_snapshot(ds)["execution_id"])
     assert rowed_entries(ds.base_dir, attempt) == {"first": True, "second": False}
+
+
+def test_a_committed_attempt_leaves_the_files_and_rows_of_a_shared_run(
+    tmp_path: Path, install_lmt: LmtAnalysisInstaller, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The rebuilt copies hold the time of their rebuild, so two shared runs differ in bytes too.
+
+    The files must have the same names and the indexes agree in every cell.
+    """
+    checkout = install_lmt()
+    base = _two_entries(tmp_path)
+
+    expected = assert_attempt_matches_shared(
+        tmp_path,
+        monkeypatch,
+        base,
+        lambda ds: run_op(ds, REBUILD_KIND, _params(checkout.commit)),
+        byte_exact=False,
+    )
+
+    name = (base.get_root(REBUILD_KIND) / "index.csv").relative_to(base.base_dir)
+    assert sorted(expected[name.as_posix()]["sequence"]) == ["first", "second"]
 
 
 def test_an_attempt_marks_an_entry_it_rebuilt_as_rowed(

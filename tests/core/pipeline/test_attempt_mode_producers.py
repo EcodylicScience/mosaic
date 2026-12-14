@@ -5,16 +5,17 @@ batch's commit, no index file differs from what the process found. The commit th
 applies the records, and every index holds the rows that the same producer writes
 in shared mode, apart from the times a run stamps.
 
-One test names each producer of the table of producers: a feature, ``convert-tracks``,
-a tracker over a fake tool, frame extraction, a frame selection, ``preprocess``,
-``score-predictions`` and a producer that writes one row at the end of a run. Tests of
+One test names each producer of the table of producers that no other module runs: frame
+extraction, a frame selection, ``preprocess``, ``score-predictions`` and a producer that
+writes one row at the end of a run. Each goes through ``assert_attempt_matches_shared``,
+as do the producers of ``tests.helpers.PRODUCERS``. Tests of
 ``TableCommitter`` and of the key collision between attempts that publish into one
 variant follow.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar, Final
@@ -35,7 +36,6 @@ from mosaic.core.annotations.pose_predictions import (
 from mosaic.core.annotations.projection import write_keypoint_set_revision
 from mosaic.core.dataset import Dataset
 from mosaic.core.helpers import entry_camera_path
-from mosaic.core.pipeline import index_lock as lock_module
 from mosaic.core.pipeline.index_commit import (
     ROWS_BATCH_VARIABLE,
     forget_pending,
@@ -68,15 +68,14 @@ from mosaic.tracking.frame_predictions.index import prediction_index_path
 from mosaic.tracking.trex.params import TrexParams
 from mosaic.tracking.trex.run import TRexTrackResult
 from tests.helpers import (
+    assert_attempt_matches_shared,
     MOUSE,
     STAGED_VARIANT,
     MediaClip,
     PlainFeature,
     add_track_sequences,
     add_tracks_table,
-    calms21_dataset,
     commit,
-    copy_dataset,
     FakeTrex,
     install_fake_trex,
     make_dataset,
@@ -97,99 +96,7 @@ register_ops()
 BATCH: Final = "array-171"
 
 
-@pytest.fixture(autouse=True)
-def on_a_local_disk(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Read every mount as unknown, which no mount rule warns for."""
-    monkeypatch.setattr(lock_module, "_read_mountinfo", lambda: None)
-
-
-@pytest.fixture(autouse=True)
-def no_records_held() -> None:
-    """Start each test without the records an earlier one held."""
-    forget_pending()
-
-
-def _index_files(ds: Dataset) -> dict[str, bytes]:
-    """The bytes of every index file under the dataset."""
-    return {
-        path.relative_to(ds.base_dir).as_posix(): path.read_bytes()
-        for path in sorted(ds.base_dir.rglob("index.csv"))
-    }
-
-
-def _attempt_ids(ds: Dataset) -> list[str]:
-    """The attempts that logged a run, by the time they started."""
-    return sorted(
-        path.stem for path in (ds.base_dir / ".mosaic" / "runs").glob("*.jsonl")
-    )
-
-
-def _stamped(frame: pd.DataFrame) -> pd.DataFrame:
-    """*frame* without the times a run stamps, but whether it is finished."""
-    out = frame.astype(str)
-    if "finished_at" in out.columns:
-        out["finished_at"] = out["finished_at"].ne("").map({True: "done", False: ""})
-    return out.drop(columns=[c for c in ("started_at",) if c in out.columns])
-
-
-def _indexes(ds: Dataset) -> dict[str, pd.DataFrame]:
-    """Every index of the dataset, as text and without the stamped times."""
-    base = str(ds.base_dir)
-    found: dict[str, pd.DataFrame] = {}
-    for path in sorted(ds.base_dir.rglob("index.csv")):
-        frame = _stamped(read_index_frame(path)).replace(base, "<base>", regex=False)
-        found[path.relative_to(ds.base_dir).as_posix()] = frame.reset_index(drop=True)
-    return found
-
-
-def _agree(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    base: Dataset,
-    produce: Callable[[Dataset], object],
-) -> dict[str, pd.DataFrame]:
-    """Run *produce* in shared mode and in attempt mode, and compare the indexes.
-
-    Returns:
-        The indexes of the shared run, which are nonempty.
-    """
-    shared = copy_dataset(base, tmp_path / "shared")
-    attempt = copy_dataset(base, tmp_path / "attempt")
-    _ = produce(shared)
-    expected = _indexes(shared)
-    before = _index_files(attempt)
-
-    forget_pending()
-    monkeypatch.setenv(ROWS_BATCH_VARIABLE, BATCH)
-    _ = produce(attempt)
-
-    after = _index_files(attempt)
-    assert {name: held for name, held in after.items() if name in before} == before
-    assert [name for name in after if name not in before] == []
-    assert recorded_mutations(attempt.base_dir, BATCH)
-    monkeypatch.delenv(ROWS_BATCH_VARIABLE)
-    forget_pending()
-    ran = commit(attempt, _attempt_ids(attempt), batch=BATCH)
-    assert ran.outcome.status == "finished"
-    assert ran.outcome.entries_dropped == ()
-    committed = _indexes(attempt)
-    assert committed.keys() == expected.keys()
-    for name, frame in expected.items():
-        pd.testing.assert_frame_equal(committed[name], frame, obj=name)
-    assert any(len(frame) for frame in expected.values())
-    return expected
-
-
-# --- A feature -------------------------------------------------------------------------
-
-
-def test_a_feature_run_commits_the_rows_a_shared_run_writes(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    base = make_dataset(tmp_path / "base")
-    add_track_sequences(base, ("g", "a"), ("g", "b"))
-
-    _ = _agree(tmp_path, monkeypatch, base, lambda ds: ds.run_feature(PlainFeature()))
+pytestmark = pytest.mark.usefixtures("on_a_local_disk")
 
 
 # --- A producer that writes one row at the end of its run -------------------------------
@@ -215,7 +122,7 @@ def test_a_run_with_one_row_at_its_end_commits_the_row_a_shared_run_writes(
     base = make_dataset(tmp_path / "base")
     add_track_sequences(base, ("g", "a"))
 
-    _ = _agree(
+    _ = assert_attempt_matches_shared(
         tmp_path, monkeypatch, base, lambda ds: ds.run_feature(_OneRowAtTheEndFeature())
     )
 
@@ -277,7 +184,7 @@ def test_score_predictions_commits_the_row_a_shared_run_writes(
 ) -> None:
     base = _predicted_and_annotated(tmp_path / "base")
 
-    expected = _agree(
+    expected = assert_attempt_matches_shared(
         tmp_path,
         monkeypatch,
         base,
@@ -294,41 +201,13 @@ def test_score_predictions_commits_the_row_a_shared_run_writes(
         .as_posix()
     ]
     assert len(scores) == 1
-    assert scores["finished_at"].tolist() == ["done"]
+    assert scores["finished_at"].ne("").tolist() == [True]
 
 
 # --- convert-tracks ---------------------------------------------------------------------
 
 
-def test_convert_tracks_commits_the_rows_a_shared_run_writes(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    base = calms21_dataset(tmp_path / "base", {"g0": {"a": {"s1": 4, "s2": 3}}})
-
-    expected = _agree(
-        tmp_path,
-        monkeypatch,
-        base,
-        lambda ds: run_op(ds, "convert-tracks", {"source_format": "calms21_npy"}),
-    )
-
-    assert len(expected["tracks/index.csv"]) == 2
-
-
 # --- A tracker over a fake tool ---------------------------------------------------------
-
-
-def test_a_tracker_commits_the_rows_a_shared_run_writes(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    base = stub_media_dataset(tmp_path / "base", ["vid1", "vid2"])
-    _ = install_fake_trex(monkeypatch)
-
-    expected = _agree(
-        tmp_path, monkeypatch, base, lambda ds: trex_runs.run_trex(ds, TrexParams())
-    )
-
-    assert len(expected["tracks/index.csv"]) == 2
 
 
 ATTEMPT: Final = "01J0000000000000000000T170"
@@ -407,7 +286,7 @@ def test_frame_extraction_commits_the_rows_a_shared_run_writes(
     )
     monkeypatch.setattr(frame_runs_module, "_extract_frames", _placeholder_frames)
 
-    expected = _agree(
+    expected = assert_attempt_matches_shared(
         tmp_path,
         monkeypatch,
         base,
@@ -455,7 +334,7 @@ def test_a_frame_selection_commits_the_rows_and_params_a_shared_run_writes(
             media_frames=SPAN,
         )
 
-    expected = _agree(
+    expected = assert_attempt_matches_shared(
         tmp_path,
         monkeypatch,
         base,
@@ -486,7 +365,7 @@ def test_preprocess_commits_the_rows_a_shared_run_writes(
 
     _ = write_painted_entry(base, "s", [(6, 10.0)], paint, size=(64, 48))
 
-    _ = _agree(
+    _ = assert_attempt_matches_shared(
         tmp_path,
         monkeypatch,
         base,

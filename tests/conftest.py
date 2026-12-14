@@ -78,6 +78,7 @@ from tests.helpers import (
     add_shard_option,
     add_track_sequences,
     import_runner_program,
+    read_mounts_as_local,
     isolate_card_leases,
     keep_shard,
     lmt_analysis_installer,
@@ -353,6 +354,12 @@ def no_pending_index_records() -> Iterator[None]:
     from mosaic.core.pipeline.index_commit import forget_pending
 
     forget_pending()
+
+
+@pytest.fixture
+def on_a_local_disk(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Read every mount as unknown, which no mount rule warns for."""
+    read_mounts_as_local(monkeypatch)
 
 
 @pytest.fixture(autouse=True)

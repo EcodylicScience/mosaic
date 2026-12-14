@@ -187,7 +187,9 @@ than that without asking the user.
   convert nothing and refuse a variant that a conversion or another producer indexed
   (https://ecodylicscience.github.io/mosaic/dataset/#index-tables-already-in-the-dataset).
 - Do not hand-edit an `index.csv`, delete a `*.lock` file, or edit `.mosaic/`. Keep
-  `.mosaic/claims/`, the only record of which entries are known to fail, and
+  `.mosaic/claims/`, the only record of which entries are known to fail,
+  `.mosaic/rows/` and `.mosaic/index-generations/`, which hold the index rows of
+  attempts not yet committed and the record of each commit, and
   `.mosaic/selections/`, the user's saved entry sets (see Bringing data in). Never
   delete a selection: it is the user's record of which entries an analysis used.
 - Change `dataset.yaml` with `mosaic sources`, `mosaic tags`, `mosaic notes` and
@@ -1816,7 +1818,17 @@ project directory, or `mosaic agent install --desktop` for Claude Desktop
   filesystem enforces it across them, as GPFS does. A synced folder or an NFS volume
   mounted with `nolock` does not. On NFS with locking a machine can still read an older
   index than another machine wrote and drop that machine's rows without an error. Write
-  such a dataset from one machine at a time.
+  such a dataset from one machine at a time, or run an array or any set of jobs on
+  several machines in attempt mode: give every job of the set one `MOSAIC_ROWS_BATCH`
+  name (`mosaic run --rows-batch NAME`, or `$SLURM_ARRAY_JOB_ID`), then run
+  `mosaic runs commit -m dataset.yaml --batch NAME --expect-tasks N` after the last task
+  of an array, or `--attempt EXECUTION_ID` once for each job of a set that is not an
+  array, giving each job `--execution-id`. Give a job that reads their results
+  `--after-batch NAME`. The rows wait in `.mosaic/rows/` until the commit, so an index
+  appears with its first committed rows. Read the commit's refusals (`tasks_missing`,
+  `rows_not_visible`), the following job's `parent_uncommitted`, and the commit's
+  dropped entries before the next step
+  (https://ecodylicscience.github.io/mosaic/dataset/#writers-on-several-machines).
 - **Mosaic is 0.x.** Interfaces, feature names and on-disk layouts may change. Record
   the `mosaic-behavior` version with every result, read the changelog
   (https://github.com/EcodylicScience/mosaic/blob/main/CHANGELOG.md) after an update,

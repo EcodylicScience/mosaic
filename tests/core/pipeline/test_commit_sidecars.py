@@ -80,6 +80,7 @@ from tests.helpers import (
     make_dataset,
     recorded_mutations,
     records_of,
+    track_index,
     write_attempt,
 )
 
@@ -161,17 +162,6 @@ def _sidecars(record: dict[str, object]) -> dict[str, str]:
     named = record["sidecars"]
     assert is_str_mapping(named)
     return {name: str(digest) for name, digest in named.items()}
-
-
-def _track(base_dir: Path, index: Path) -> None:
-    """Make *index* tracked with a generation that leaves its rows as they are."""
-    _ = commit_over(
-        OsView(),
-        base_dir,
-        index,
-        lambda base: GenerationBuild(base.copy(), None),
-        SteppedClock(),
-    )
 
 
 def _variant_oracle(path: Path, *models: tuple[str, str]) -> bytes:
@@ -494,7 +484,7 @@ def test_a_params_write_on_a_tracked_index_commits_a_generation_that_names_the_f
     index = ds.base_dir / INDEX
     index.parent.mkdir(parents=True, exist_ok=True)
     _ = index.write_bytes(b"key\na\n")
-    _track(ds.base_dir, index)
+    track_index(ds.base_dir, index)
     before = (index.read_bytes(), index.stat().st_mtime_ns)
     numbers = len(_generations(ds))
     time.sleep(0.01)
@@ -544,7 +534,7 @@ def test_the_params_write_of_a_tracked_index_is_recorded_in_the_direct_rows_file
     index = ds.base_dir / INDEX
     index.parent.mkdir(parents=True, exist_ok=True)
     _ = index.write_bytes(b"key\na\n")
-    _track(ds.base_dir, index)
+    track_index(ds.base_dir, index)
 
     _write_params(ds, _document("e1", ("g", "a")))
 
@@ -633,7 +623,7 @@ def test_a_shared_feature_run_on_a_tracked_index_commits_a_generation_naming_its
     add_track_sequences(ds, ("g", "a"), ("g", "b"))
     ds.run_feature(PlainFeature(), scope=Scope(entries=[("g", "a")]))
     (index,) = sorted((ds.base_dir / "features").rglob("index.csv"))
-    _track(ds.base_dir, index)
+    track_index(ds.base_dir, index)
     name = index.relative_to(ds.base_dir).as_posix()
 
     ds.run_feature(PlainFeature(), scope=Scope(entries=[("g", "b")]))
@@ -697,7 +687,7 @@ def test_a_variant_write_on_a_tracked_index_commits_a_generation_naming_the_file
 ) -> None:
     index = ds.base_dir / TRACKS_INDEX
     _ = index.write_bytes(b"key\na\n")
-    _track(ds.base_dir, index)
+    track_index(ds.base_dir, index)
 
     path = write_tracks_variant(
         ds.base_dir / "tracks", VARIANT, "trex", "1", {"a": 1}, {"models": "m1"}
@@ -751,7 +741,7 @@ def test_a_variant_write_in_attempt_mode_makes_its_folder_and_writes_no_file(
 def _tracked_tracks_index(ds: Dataset) -> Path:
     index = ds.base_dir / TRACKS_INDEX
     _ = index.write_bytes(b"key\na\n")
-    _track(ds.base_dir, index)
+    track_index(ds.base_dir, index)
     return index
 
 
@@ -998,7 +988,7 @@ def test_a_replay_of_a_shared_runs_generation_keeps_what_every_run_asked(
     index = ds.base_dir / INDEX
     index.parent.mkdir(parents=True, exist_ok=True)
     _ = index.write_bytes(b"key\na\n")
-    _track(ds.base_dir, index)
+    track_index(ds.base_dir, index)
     _write_params(ds, _document("e1", ("g", "a")))
     dying = RecordingView(OS_VIEW)
     dying.hook = kill_at("rename", "params.json")
@@ -1041,7 +1031,7 @@ def test_a_shared_write_repairs_the_generation_of_a_killed_shared_run_with_its_r
     index = ds.base_dir / INDEX
     index.parent.mkdir(parents=True, exist_ok=True)
     _ = index.write_bytes(b"key\na\n")
-    _track(ds.base_dir, index)
+    track_index(ds.base_dir, index)
     _write_params(ds, _document("e1", ("g", "a")))
     dying = RecordingView(OS_VIEW)
     dying.hook = kill_at("rename", "params.json")
@@ -1154,7 +1144,7 @@ def test_a_clean_of_a_run_that_the_latest_record_names_waits_for_nothing_and_lea
     _seeded_index(
         index, list(FeatureIndexRow.__dataclass_fields__), _feature_rows(old, kept)
     )
-    _track(ds.base_dir, index)
+    track_index(ds.base_dir, index)
     relative = index.relative_to(ds.base_dir).as_posix()
     write_index_file(
         index,
@@ -1193,7 +1183,7 @@ def test_a_feature_relocation_on_a_tracked_index_is_one_generation_that_names_th
         list(FeatureIndexRow.__dataclass_fields__),
         [{"run_id": old, "abs_path": f"features/speed/{old}/a.parquet"}],
     )
-    _track(ds.base_dir, index)
+    track_index(ds.base_dir, index)
     numbers = len(_generations(ds))
     sleeps: list[float] = []
     monkeypatch.setattr(time, "sleep", sleeps.append)
@@ -1236,7 +1226,7 @@ def test_a_variant_relocation_on_a_tracked_index_is_one_generation_that_names_th
         list(TracksIndexRow.__dataclass_fields__),
         [{"run_id": VARIANT, "abs_path": f"tracks/{VARIANT}/a.parquet"}],
     )
-    _track(ds.base_dir, index)
+    track_index(ds.base_dir, index)
     numbers = len(_generations(ds, TRACKS_INDEX))
     sleeps: list[float] = []
     monkeypatch.setattr(time, "sleep", sleeps.append)

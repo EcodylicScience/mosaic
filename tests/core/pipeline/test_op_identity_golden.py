@@ -132,6 +132,7 @@ from tests.helpers import (
     converted_variant,
     read_string_golden,
     regenerate_command,
+    set_attempt_mode_variables,
     updating_golden,
     write_golden,
 )
@@ -1678,6 +1679,34 @@ def test_function_digest_matches_golden(case_id: str) -> None:
     assert FUNCTION_CASES[case_id]() == golden[case_id], (
         f"Digest for '{case_id}' changed."
     )
+
+
+@pytest.mark.parametrize("case", OP_CASES, ids=lambda c: c.case_id)
+def test_op_params_digest_is_the_golden_one_in_attempt_mode(
+    case: OpCase, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every variable of attempt mode set, the digest is the one without them."""
+    if updating_golden():
+        pytest.skip(f"{UPDATE_GOLDEN_ENV}=1: regenerating")
+    shared = _op_digest(case)
+
+    set_attempt_mode_variables(monkeypatch)
+
+    assert _op_digest(case) == shared == read_string_golden(GOLDEN)[case.case_id]
+
+
+@pytest.mark.parametrize("case_id", sorted(FUNCTION_CASES), ids=lambda c: str(c))
+def test_function_digest_is_the_golden_one_in_attempt_mode(
+    case_id: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every variable of attempt mode set, the minted digest is the one without them."""
+    if updating_golden():
+        pytest.skip(f"{UPDATE_GOLDEN_ENV}=1: regenerating")
+    shared = FUNCTION_CASES[case_id]()
+
+    set_attempt_mode_variables(monkeypatch)
+
+    assert FUNCTION_CASES[case_id]() == shared == read_string_golden(GOLDEN)[case_id]
 
 
 def test_regenerate_golden() -> None:

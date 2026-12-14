@@ -39,6 +39,7 @@ from tests.helpers import (
     defined_dataset,
     read_string_golden,
     regenerate_command,
+    set_attempt_mode_variables,
     updating_golden,
     write_golden,
 )
@@ -1961,6 +1962,20 @@ def test_identifier_matches_golden(case: Case) -> None:
         f"`{regenerate_command(__name__)}` and explain every "
         f"moved line in the commit message."
     )
+
+
+@pytest.mark.parametrize("case", CASES, ids=lambda c: c.case_id)
+def test_identifier_is_the_golden_one_in_attempt_mode(
+    case: Case, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every variable of attempt mode set, the identifier is the one without them."""
+    if updating_golden():
+        pytest.skip(f"{UPDATE_GOLDEN_ENV}=1: regenerating")
+    shared = _identifier(case)
+
+    set_attempt_mode_variables(monkeypatch)
+
+    assert _identifier(case) == shared == read_string_golden(GOLDEN)[case.case_id]
 
 
 @pytest.mark.parametrize("load", [False, True])

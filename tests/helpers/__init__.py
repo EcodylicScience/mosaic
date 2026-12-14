@@ -112,6 +112,9 @@ What lives where:
 - ``entry_rows`` holds the row families of an index that names entries (by group and
   sequence, by camera too, and with a key-collision check) and the records that
   append, finish and drop them.
+- ``attempt_runs`` holds the producers that a test runs in attempt mode and in shared
+  mode, with the dataset each starts from, runs any producer in both modes and compares
+  the datasets strictly, and sets every variable of attempt mode.
 - ``rows_files`` puts a test in attempt mode and reads back the records and the
   ``rowed`` marks that the attempt wrote.
 - ``staged_tracks`` stages a track table beside its final name, with the draft of the
@@ -251,6 +254,18 @@ from __future__ import annotations
 
 from tests.helpers.agents import RecordingStarter
 from tests.helpers.arenas import Counted, refuse_index
+from tests.helpers.attempt_runs import (
+    ATTEMPT_MODE_VARIABLES,
+    PRODUCERS,
+    Producer,
+    assert_attempt_matches_shared,
+    assert_same_indexes,
+    assert_same_outputs,
+    dataset_indexes,
+    dataset_outputs,
+    read_mounts_as_local,
+    set_attempt_mode_variables,
+)
 from tests.helpers.annotations import (
     KEYPOINTS_PAYLOAD,
     MOUSE,
@@ -829,6 +844,7 @@ from tests.helpers.generations import (
     records_of,
     replace_file,
     rows_build,
+    track_index,
     wall_clock_of,
     write_rows_file,
 )
@@ -1161,6 +1177,16 @@ from tests.helpers.variants import (
 )
 
 __all__ = [
+    "ATTEMPT_MODE_VARIABLES",
+    "PRODUCERS",
+    "Producer",
+    "assert_attempt_matches_shared",
+    "assert_same_indexes",
+    "assert_same_outputs",
+    "dataset_indexes",
+    "dataset_outputs",
+    "read_mounts_as_local",
+    "set_attempt_mode_variables",
     "BATCH",
     "Ran",
     "commit",
@@ -1217,6 +1243,7 @@ __all__ = [
     "records_of",
     "replace_file",
     "rows_build",
+    "track_index",
     "wall_clock_of",
     "write_rows_file",
     "UNPARSABLE_READ",

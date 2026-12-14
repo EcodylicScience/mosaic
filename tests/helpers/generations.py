@@ -49,7 +49,7 @@ from mosaic.core.pipeline.rows_file import (
     row_cells,
     rows_file_path,
 )
-from mosaic.core.pipeline.visibility import SharedView
+from mosaic.core.pipeline.visibility import OS_VIEW, SharedView
 from mosaic.runlog import is_record
 from tests.helpers.shared_fs import SteppedClock
 
@@ -75,6 +75,7 @@ __all__ = [
     "records_of",
     "replace_file",
     "rows_build",
+    "track_index",
     "wall_clock_of",
     "write_rows_file",
 ]
@@ -158,6 +159,17 @@ def commit_over[V](
         sleep=clock.sleep,
         rules=NO_SIDECAR_RULES if rules is None else rules,
         wall_clock=_real_now if wall_clock is None else wall_clock,
+    )
+
+
+def track_index(base_dir: Path, index: Path) -> None:
+    """Make *index* tracked with a generation that leaves its rows as they are."""
+    _ = commit_over(
+        OS_VIEW,
+        base_dir,
+        index,
+        lambda base: GenerationBuild(base.copy(), None),
+        SteppedClock(),
     )
 
 

@@ -909,9 +909,13 @@ def parse_rows_file(data: bytes) -> RowsRead:
     )
 
 
+ROWS_TASK_VARIABLE: Final = "MOSAIC_ROWS_TASK"
+"""The environment variable that names the task of an attempt, over its array index."""
+
+
 def _task_from_environment() -> str:
     return (
-        os.environ.get("MOSAIC_ROWS_TASK")
+        os.environ.get(ROWS_TASK_VARIABLE)
         or os.environ.get("SLURM_ARRAY_TASK_ID")
         or ""
     )

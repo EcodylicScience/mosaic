@@ -78,6 +78,7 @@ from mosaic.tracking.ops.predict_frames import pose_after_return
 from mosaic.tracking.sleap.frames import SleapInstanceReadback
 from mosaic.tracking.sleap.run import SleapNotFoundError
 from tests.helpers import (
+    assert_attempt_matches_shared,
     FakeLitposeFrames,
     FakeSleapFrames,
     LitposeSnippetRun,
@@ -1070,6 +1071,15 @@ def test_an_attempt_marks_the_entry_it_wrote_and_finishes_only_that_entry(
         if isinstance(record, Finish)
     ]
     assert [finish.entries for finish in finishes] == [(("", "s2", ""),)]
+
+
+def test_a_committed_attempt_leaves_the_files_and_rows_of_a_shared_run(
+    tmp_path: Path, ds: Dataset, fake_pose: FakeAdapter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    expected = assert_attempt_matches_shared(tmp_path, monkeypatch, ds, _run)
+
+    assert len(fake_pose.calls) == 2
+    assert any("predict-frames" in name for name in expected)
 
 
 def test_an_attempt_marks_no_entry_that_an_earlier_run_wrote(

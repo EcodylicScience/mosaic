@@ -104,6 +104,7 @@ from tests.helpers import (
     rows_build,
     run_fresh,
     tag_table,
+    track_index,
     wall_clock_of,
     write_rows_file,
     write_tags,
@@ -180,11 +181,6 @@ def _unchanged(base: pd.DataFrame) -> GenerationBuild[None]:
     return GenerationBuild(base.copy(), None)
 
 
-def _track(base_dir: Path, index: Path) -> None:
-    """Make *index* tracked with a generation that holds its rows as they are."""
-    _ = commit_over(OsView(), base_dir, index, _unchanged, SteppedClock())
-
-
 def _row(key: str) -> KeyRow:
     return KeyRow(abs_path=Path("a.parquet"), run_id="r", key=key)
 
@@ -201,7 +197,7 @@ def _tracked_rows(tmp_path: Path, index: Path, *keys: str) -> IndexCSV[KeyRow]:
     """An index of *keys* that is tracked, with one generation per key after the first."""
     rows = _rows_index(index)
     rows.append([_row(keys[0])])
-    _track(tmp_path, index)
+    track_index(tmp_path, index)
     for key in keys[1:]:
         rows.append([_row(key)])
     return rows
@@ -343,7 +339,7 @@ def test_an_index_with_a_family_of_its_own_is_recorded_as_a_whole_result(
 
     own = IndexCSV(index, Unregistered)
     own.append([Unregistered("a")])
-    _track(tmp_path, index)
+    track_index(tmp_path, index)
 
     own.append([Unregistered("b")])
 
@@ -412,7 +408,7 @@ def _tracked_entry_rows(
 ) -> IndexCSV[EntryRunRow]:
     rows = family_index(index, ENTRY_RUN_FAMILY)
     rows.append([_entry_row(sequences[0])])
-    _track(tmp_path, index)
+    track_index(tmp_path, index)
     for sequence in sequences[1:]:
         rows.append([_entry_row(sequence)])
     return rows
@@ -740,7 +736,7 @@ def test_a_reindex_on_a_host_whose_read_is_stale_loses_no_row_another_host_appen
             KeyRow(abs_path=Path("gone.parquet"), run_id="r", key="gone"),
         ]
     )
-    _track(tmp_path, index)
+    track_index(tmp_path, index)
     share = SimulatedShare(tmp_path)
     stale = share.host("login")
     stale.faults = HostFaults(file_lag=3, listing_lag=3)
@@ -792,7 +788,7 @@ def test_a_key_collision_is_decided_over_the_rows_a_concurrent_generation_added(
     (dataset.base_dir / "entries").mkdir()
     entries = IndexCSV(dataset.base_dir / "entries" / "index.csv", _EntryRow)
     entries.append([_EntryRow("other", "x")])
-    _track(dataset.base_dir, entries.path)
+    track_index(dataset.base_dir, entries.path)
     monkeypatch.setattr(entry_keys, "index_entries", _no_entries)
     fence.before.append(
         lambda: _commit_rows(
@@ -816,7 +812,7 @@ def test_a_series_save_numbers_past_a_revision_a_concurrent_save_committed(
     ds = make_dataset(tmp_path / "ds", name="project")
     _ = write_tags(ds, tag_table({("g", "s"): {"site": "a"}}, {"site": "text"}))
     path = series_index_path(ds, TAGS_SERIES)
-    _track(ds.base_dir, path)
+    track_index(ds.base_dir, path)
     fence.before.append(
         lambda: write_tags(ds, tag_table({("g", "s"): {"site": "b"}}, {"site": "text"}))
     )
@@ -837,7 +833,7 @@ def test_a_series_save_whose_build_runs_again_after_a_lost_link_leaves_one_direc
     ds = make_dataset(tmp_path / "ds", name="project")
     _ = write_tags(ds, tag_table({("g", "s"): {"site": "a"}}, {"site": "text"}))
     path = series_index_path(ds, TAGS_SERIES)
-    _track(ds.base_dir, path)
+    track_index(ds.base_dir, path)
     _lose_the_next_link(monkeypatch, ds.base_dir, path)
 
     saved = write_tags(ds, tag_table({("g", "s"): {"site": "b"}}, {"site": "text"}))
@@ -879,7 +875,7 @@ def test_a_series_save_whose_reservation_goes_stale_after_a_lost_link_ends_with_
     ds = make_dataset(tmp_path / "ds", name="project")
     _ = write_tags(ds, tag_table({("g", "s"): {"site": "a"}}, {"site": "text"}))
     path = series_index_path(ds, TAGS_SERIES)
-    _track(ds.base_dir, path)
+    track_index(ds.base_dir, path)
     view = RecordingView(OsView())
     fired: list[bool] = []
 
@@ -914,7 +910,7 @@ def test_a_sequence_label_is_amended_over_the_labels_a_concurrent_generation_add
     ds = make_dataset(tmp_path / "ds")
     ds.set_display_name("g", "s", "First")
     path = sequence_label_path(ds)
-    _track(ds.base_dir, path)
+    track_index(ds.base_dir, path)
     fence.before.append(lambda: ds.set_display_name("g", "t", "Second"))
 
     ds.set_display_name("g", "u", "Third")
@@ -938,7 +934,7 @@ def test_an_arena_layout_is_refused_or_written_over_the_rows_a_concurrent_genera
     )
     _ = ds.set_arena_layout(layout, group="", sequence="solo")
     path = arena_index_path(ds)
-    _track(ds.base_dir, path)
+    track_index(ds.base_dir, path)
     fence.before.append(lambda: ds.set_arena_layout(layout, group="", sequence="other"))
 
     _ = ds.set_arena_layout(layout, group="", sequence="third")
@@ -962,7 +958,7 @@ def _tracked_writer(tmp_path: Path, name: str) -> tuple[Writer, list[Path]]:
         _ = writer.write()
     tracked = [path for path in writer.indexes if path.is_file()]
     for path in tracked:
-        _track(writer.dataset.base_dir, path)
+        track_index(writer.dataset.base_dir, path)
     return writer, tracked
 
 
@@ -1162,7 +1158,7 @@ def test_accept_current_does_not_hold_twice_a_row_a_family_without_keys_already_
 ) -> None:
     plain = IndexCSV(index, _Plain)
     plain.append([_Plain("x")])
-    _track(tmp_path, index)
+    track_index(tmp_path, index)
     plain.append([_Plain("a")])
     plain.append([_Plain("b")])
     _ = foreign_write(index, ["x", "a"], pd.DataFrame({"key": ["m"]}))
@@ -1224,7 +1220,7 @@ def test_accept_current_leaves_a_finished_row_finished_and_counts_only_the_rows_
     path.parent.mkdir(parents=True)
     runs = feature_index(path)
     runs.append([_feature_row("s0")])
-    _track(tmp_path, path)
+    track_index(tmp_path, path)
     runs.append([_feature_row("s1")])
     runs.append([_feature_row("s2")])
     runs.mark_finished("r1")
