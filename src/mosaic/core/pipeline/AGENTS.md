@@ -101,8 +101,8 @@ are in `graph/AGENTS.md`.
   do not depend on the worker count. The caller flushes the committer at the end of the
   run and when it stops early. Of two files naming one entry the first keeps it, or the
   last when overwriting. At its start the op removes the staged files of its own attempt,
-  of an attempt whose run-log reads ended or whose process is dead (`snapshot_liveness`),
-  and of no attempt, and leaves those of a shard that runs or whose run-log is not
+  of an attempt whose last process, read from the last `started` of its run-log, has
+  ended or is dead (`last_process_liveness`), and of no attempt, and leaves those of a shard that runs or whose run-log is not
   visible. A table with no row is made again, not skipped. A process worker reopens the
   dataset from its manifest path (`dataset_ref`, `worker_dataset`). An op that ends on
   an exception settles the pool first and publishes what its workers finished
@@ -198,11 +198,25 @@ are in `graph/AGENTS.md`.
   `started` event, which names the batch and the rows file (`rows_batch`, `rows_file`);
   the recorder writes each mutation that `write_index_file` is given to the rows file,
   `fsync`s it, and then logs a `rows` event, and the attempt's terminal event carries
-  `rows_final` after the trailer. A write that names no mutation, or that a process
+  `rows_final` after the trailer. A write that names no mutation, or that a context
   other than the recorder's makes, raises `DirectIndexWriteRefused`, and `ensure` and an
   attempt-mode write take no `index_lock`, which would create an absent index. A
   dataset on a mount outside NFS, GPFS and a local disk warns `UnprobedMountWarning`
-  at the start (`tests/core/pipeline/test_attempt_mode.py`).
+  at the start (`tests/core/pipeline/test_attempt_mode.py`). The recorder is registered
+  in the context of the thread that opened the attempt (a `ContextVar`), so two jobs in
+  two threads of one process record into their own files, and an index write from a
+  thread a job starts is refused as one from a process with no recorder is. A producer
+  writes every index record and every sidecar of an index from the thread of its job. A
+  pool worker, a thread or a process, writes none: it computes, and it returns what the
+  job's thread writes from the pool's result callback, as a conversion worker returns its
+  variant's record on `TrackFileOutcome.variant_record` and the job's thread calls
+  `Dataset.record_tracks_variant`. The same holds for `entry_ended` and `entry_rowed`
+  (`tests/core/pipeline/test_attempt_mode_producers.py` runs each producer with two
+  workers in both modes). `job_context` runs the commit of an attempt that is its own
+  batch through its `commit_own` argument, which `run_feature`, `run_op` and the tracker
+  driver pass as `commit_own_attempt`: `commit.py` runs its own attempt through
+  `job_context`, so `job.py` imports no commit module
+  (`tests/meta/test_job_commit_layering.py`).
 - **A rows file is one process's record of its index changes** (`rows_file.py`, a leaf
   over `mosaic.runlog`). It is `.mosaic/rows/<batch>/<execution_id>.<process>.jsonl`,
   where `<process>` is a ULID that `job_context` mints once for the attempt, and a
@@ -241,7 +255,10 @@ are in `graph/AGENTS.md`.
   files, observes again and builds again, so `build` runs once per lost link. Every wait
   releases `index_lock` and counts against the visibility limit (`visibility.py`, 1800 s
   or `MOSAIC_VISIBILITY_LIMIT_SECONDS`), which restarts when a newer record becomes
-  visible. Past it a writer raises `IndexGenerationStale` and writes nothing. A mount
+  visible and starts the backoff again. `wait_until` is the one wait: the commit's
+  passes and its wait for the tasks of an array use it too, with `not_before` for the
+  time an attempt that just ended or showed its `started` has still to be given. Past
+  it a writer raises `IndexGenerationStale` and writes nothing. A mount
   that refuses hard links raises `IndexFenceUnsupported`. An index with no record is
   untracked, and its first commit makes record 0 with `base` equal to `digest`, so a
   dataset that has seen one attempt-mode commit has tracked indexes and every writer of
@@ -265,7 +282,7 @@ are in `graph/AGENTS.md`.
   (a `drop_entries` that names it, or a `replace` that does not hold it), and records
   the result as a generation with `foreign: true`. A commit never recreates an absent
   index empty (`tests/core/pipeline/test_generation_repair.py`).
-- **Every worker-side index write records one kind of change.** The appends of tracks,
+- **Every index write of an attempt records one kind of change.** The appends of tracks,
   labels and media variants record `append`, and transcode's back link and forward link
   record `media_rows` and `media_link`. `mark_finished(run_id, entries=...)` records
   `finish` with the entries it names, and `entries=None` finishes the whole run. In
@@ -280,7 +297,15 @@ are in `graph/AGENTS.md`.
   the entries that have a row.
   Outside attempt mode `entries` is ignored. A producer that writes one row per entry
   reports it as `rowed` on the entry's `entry_end` (`JobContext.entry_ended`), and one
-  that writes a row per run marks none. A write that replaces a whole index is not
+  that writes a row per run marks none. The mark follows `set_run_id`: `entry_ended`
+  raises `RuntimeError` for `rowed` in attempt mode while the attempt names no run. A
+  producer marks an entry once it owes the row, not when the row is written, so a row
+  that a kill or a hole in the rows file loses is reported: `run_feature`, the
+  trackers, frame extraction and selection, `preprocess`, `predict-frames`,
+  `infer-pose`, `rebuild-lmt-events`, and `convert-tracks`, `resample-tracks`,
+  `assign-arenas`, `assign-identities` and `convert-labels` through
+  `JobContext.entry_rowed` (`TableCommitter(on_entry_rowed=...)` marks a table as it
+  is added). The producers that write one row per run need none. A write that replaces a whole index is not
   recordable (`drop_runs`, `prune_missing`, `remap_run_id`, `IndexCSV.replace`,
   `write_media_index_rows` and the scan writers of `Dataset`). A worker that calls
   one raises `DirectIndexWriteRefused` from `write_index_file`

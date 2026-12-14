@@ -151,7 +151,6 @@ from mosaic.runlog import (
     BatchCommitState,
     batch_commit_state,
     commit_execution_id,
-    fold_run_records,
     is_record,
     new_execution_id,
     parse_instant,
@@ -177,7 +176,7 @@ from .generations import (
 from .index_commit import forget_applied_pending
 from .job import JobContext, job_context
 from .markers import clear_inflight
-from .process_liveness import snapshot_liveness
+from .process_liveness import last_process_liveness
 from .refusal import Refusal
 from .row_families import (
     ENTRY_COLUMNS,
@@ -207,7 +206,6 @@ from .visibility import (
     OS_VIEW,
     Observation,
     SharedView,
-    backoff_seconds,
     visibility_limit_seconds,
     wait_until,
 )
@@ -1332,13 +1330,9 @@ def _read_attempt(
     processes = tuple(
         _Process(name, reported.get(name), hidden=name not in started) for name in named
     )
-    ended = own is not None
-    if starts and own is None:
-        snapshot = fold_run_records(execution_id, log.records[starts[-1] :])
-        ended = snapshot is not None and snapshot_liveness(snapshot, now=now) in {
-            "ended",
-            "dead",
-        }
+    ended = own is not None or last_process_liveness(
+        execution_id, log.records, now=now
+    ) in {"ended", "dead"}
     return _AttemptRead(
         processes, ended, log.skipped, run_id, tuple(rowed), finished_at
     )
@@ -1815,46 +1809,63 @@ class _Commit:
             self.attempts, self.left_out = self._attempts_of_tasks(self.tasks)
             if self.left_out and self.context.run_log is not None:
                 self.context.run_log.committed((), {}, (), self.left_out)
-        last_progress = self.clock()
-        retries = 0
-        while True:
-            now = self.clock()
-            limit = visibility_limit_seconds()
-            progressed = self._pass(now, limit)
-            pending = tuple(
-                name for name in self.attempts if name not in self.committed
+        passes = 0
+
+        def look() -> Observation[None]:
+            nonlocal passes
+            if self._pass(self.clock(), visibility_limit_seconds()):
+                passes += 1
+            return Observation(None, not self._pending_attempts())
+
+        def ended_attempts_wait_until() -> float | None:
+            """When the limit, counted from the end of the last attempt, passes."""
+            waiting = [
+                self.ended_at[name]
+                for name in self._pending_attempts()
+                if name in self.ended_at
+            ]
+            return max(waiting) + visibility_limit_seconds() if waiting else None
+
+        _ = wait_until(
+            look,
+            what=f"the attempts of batch {self.batch}",
+            progress=lambda: passes,
+            directories=(),
+            not_before=ended_attempts_wait_until,
+            view=self.view,
+            clock=self.clock,
+            sleep=self.sleep,
+        )
+        pending = self._pending_attempts()
+        if pending:
+            raise RowsNotVisible(
+                pending, self.reported, visibility_limit_seconds(), self.left_out
             )
-            if not pending:
-                lost = tuple(sorted(self.dropped, key=_dropped_order))
-                by_label: dict[str, list[DroppedEntry]] = {}
-                for item in lost:
-                    by_label.setdefault(entry_label(item.entry), []).append(item)
-                for label, items in by_label.items():
-                    named = sorted({item.index for item in items if item.index})
-                    where = ", ".join(named) or "an index its records do not name"
-                    self.context.entry_dropped(
-                        items, label, f"no committed row of {label} in {where}"
-                    )
-                return CommitOutcome(
-                    self.batch,
-                    self.writer.execution_id,
-                    "finished",
-                    dict(self.reported),
-                    (),
-                    None,
-                    lost,
-                    self.attempts,
-                    files_left_out=self.left_out,
-                )
-            if progressed:
-                last_progress = now
-                retries = 0
-            waiting = [self.ended_at[name] for name in pending if name in self.ended_at]
-            deadline = max([last_progress, *waiting]) + limit
-            if now >= deadline:
-                raise RowsNotVisible(pending, self.reported, limit, self.left_out)
-            self.sleep(min(backoff_seconds(retries), deadline - now))
-            retries += 1
+        lost = tuple(sorted(self.dropped, key=_dropped_order))
+        by_label: dict[str, list[DroppedEntry]] = {}
+        for item in lost:
+            by_label.setdefault(entry_label(item.entry), []).append(item)
+        for label, items in by_label.items():
+            named = sorted({item.index for item in items if item.index})
+            where = ", ".join(named) or "an index its records do not name"
+            self.context.entry_dropped(
+                items, label, f"no committed row of {label} in {where}"
+            )
+        return CommitOutcome(
+            self.batch,
+            self.writer.execution_id,
+            "finished",
+            dict(self.reported),
+            (),
+            None,
+            lost,
+            self.attempts,
+            files_left_out=self.left_out,
+        )
+
+    def _pending_attempts(self) -> tuple[str, ...]:
+        """The attempts that are not committed, in the order of the commit."""
+        return tuple(name for name in self.attempts if name not in self.committed)
 
     def _attempts_of_tasks(self, count: int) -> tuple[tuple[str, ...], tuple[str, ...]]:
         """The attempts of the *count* tasks, and the files left out, once all resolve.
@@ -1865,25 +1876,34 @@ class _Commit:
                 or from the first look at an attempt that is yet to show a ``started``.
             TaskOutOfRange: A rows file names a task outside the array.
         """
-        last_progress = self.clock()
         resolved_before: frozenset[int] = frozenset()
-        retries = 0
-        while True:
-            now = self.clock()
-            limit = visibility_limit_seconds()
-            scan = self._scan_tasks(count, now, limit)
-            if len(scan.resolved) == count:
-                return scan.attempts, scan.left_out
+        changes = 0
+        latest: _TaskScan | None = None
+
+        def look() -> Observation[_TaskScan]:
+            nonlocal resolved_before, changes, latest
+            scan = self._scan_tasks(count, self.clock(), visibility_limit_seconds())
+            latest = scan
             if scan.resolved != resolved_before:
                 resolved_before = scan.resolved
-                last_progress = now
-                retries = 0
-            deadline = max(last_progress + limit, scan.blocked_until)
-            if now >= deadline:
-                missing = [task for task in range(count) if task not in scan.resolved]
-                raise TasksMissing(missing, count, limit, scan.unstarted)
-            self.sleep(min(backoff_seconds(retries), deadline - now))
-            retries += 1
+                changes += 1
+            return Observation(scan, len(scan.resolved) == count)
+
+        observed = wait_until(
+            look,
+            what=f"the tasks of batch {self.batch}",
+            progress=lambda: changes,
+            directories=(),
+            not_before=lambda: None if latest is None else latest.blocked_until,
+            view=self.view,
+            clock=self.clock,
+            sleep=self.sleep,
+        )
+        scan = observed.value
+        if observed.done:
+            return scan.attempts, scan.left_out
+        missing = [task for task in range(count) if task not in scan.resolved]
+        raise TasksMissing(missing, count, visibility_limit_seconds(), scan.unstarted)
 
     def _scan_tasks(self, count: int, now: float, limit: float) -> _TaskScan:
         """Which tasks are resolved, and what their commit takes and leaves out.

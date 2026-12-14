@@ -21,7 +21,6 @@ import pytest
 from mosaic_media import MediaFacts
 
 from mosaic.core.dataset import Dataset
-from mosaic.core.pipeline import index_lock as lock_module
 from mosaic.core.pipeline.entry_keys import index_entries, media_index_entries
 from mosaic.core.pipeline.index import FeatureIndexRow, feature_index
 from mosaic.core.pipeline.index_commit import (
@@ -61,14 +60,10 @@ from tests.helpers import (
     track_table,
 )
 
+pytestmark = pytest.mark.usefixtures("on_a_local_disk")
+
 BATCH = "array-103"
 FEATURE_RUN = "0.1-aaaaaaaaaa"
-
-
-@pytest.fixture(autouse=True)
-def on_a_local_disk(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Read every mount as unknown, which no mount rule warns for."""
-    monkeypatch.setattr(lock_module, "_read_mountinfo", lambda: None)
 
 
 @pytest.fixture(autouse=True)

@@ -48,6 +48,7 @@ from tests.helpers import (
     dropped_frame_times,
     dropped_frame_tracks,
     make_dataset,
+    run_killed_after_rowing,
 )
 
 SOURCE_VARIANT = "convert-trex_npz.0.2-aaaaaaaaaa"
@@ -630,6 +631,23 @@ def test_the_op_writes_a_second_variant_and_leaves_the_first_alone(
         assert _rate(pd.read_parquet(ds.resolve_path(str(path)))) == (
             pytest.approx(30.0)
         )
+
+
+def test_a_killed_attempt_whose_rows_are_lost_reports_each_entry_it_rowed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    _seed_variant(ds, ("s1", "s2"), 34.679)
+
+    ran = run_killed_after_rowing(
+        monkeypatch,
+        ds,
+        lambda made: run_op(made, "resample-tracks", {"target_fps": 30.0}),
+    )
+
+    assert ran.rowed == {"s1": True, "s2": True}
+    assert ran.status == "finished"
+    assert sorted(lost.entry for lost in ran.dropped) == [("", "s1"), ("", "s2")]
 
 
 @pytest.mark.parametrize(

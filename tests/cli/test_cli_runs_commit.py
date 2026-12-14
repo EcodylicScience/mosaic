@@ -25,7 +25,6 @@ from typer.testing import CliRunner, Result
 
 from mosaic.cli import app
 from mosaic.core.dataset import Dataset
-from mosaic.core.pipeline import index_lock as lock_module
 from mosaic.core.pipeline.generations import IndexGenerationStale, verified_index_read
 from mosaic.core.pipeline.index_commit import (
     ROWS_BATCH_VARIABLE,
@@ -59,18 +58,14 @@ from tests.helpers import (
     write_process,
 )
 
+pytestmark = pytest.mark.usefixtures("on_a_local_disk")
+
 PAYLOAD: Final = TypeAdapter(dict[str, object])
 COMMIT: Final = derived_execution_id(BATCH, "commit", 1)
 OTHER_BATCH: Final = "array-9002"
 DAY_1: Final = "2026-01-01T00:00:00+00:00"
 DAY_2: Final = "2026-01-02T00:00:00+00:00"
 DAY_3: Final = "2026-01-03T00:00:00+00:00"
-
-
-@pytest.fixture(autouse=True)
-def on_a_local_disk(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Read every mount as unknown, which no mount rule warns for."""
-    monkeypatch.setattr(lock_module, "_read_mountinfo", lambda: None)
 
 
 @pytest.fixture(autouse=True)

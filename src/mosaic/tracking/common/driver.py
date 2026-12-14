@@ -31,6 +31,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, TypeVar
 
+from mosaic.core.pipeline.commit import commit_own_attempt
 from mosaic.core.pipeline.entry_claim import (
     discard_if_empty,
     open_entry,
@@ -197,6 +198,7 @@ def run_tracker(
             progress_callback=progress_callback,
             cancel_token=cancel_token,
             records_before=minted.records_before,
+            commit_own=commit_own_attempt,
         )
     )
     with managed as job:

@@ -352,6 +352,7 @@ class AssignArenasOp(Op[AssignArenasParams]):
                     table, std_format, strict=False, source=f"{group}/{sequence}"
                 )
                 _ = write_parquet_atomic(table, out_path)
+                ctx.entry_rowed(key)
                 write_tracks_row(
                     ds,
                     run_id=variant,

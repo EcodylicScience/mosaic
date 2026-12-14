@@ -36,6 +36,7 @@ from tests.helpers import (
     add_tracks_variant,
     copy_of,
     make_dataset,
+    run_killed_after_rowing,
 )
 
 KIND = "assign-identities"
@@ -247,6 +248,19 @@ def _snapshot(ds: Dataset, execution_id: str) -> dict[str, object]:
 def _prototype(*vectors: tuple[Vector, int]) -> Vector:
     total = sum((vector * count for vector, count in vectors), np.zeros(DIM))
     return total / np.linalg.norm(total)
+
+
+def test_a_killed_attempt_whose_rows_are_lost_reports_each_entry_it_rowed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    _seed_standard(ds)
+
+    ran = run_killed_after_rowing(monkeypatch, ds, lambda made: _run(made, _params()))
+
+    assert ran.rowed == {"s1": True, "s2": True}
+    assert ran.status == "finished"
+    assert sorted(lost.entry for lost in ran.dropped) == [("", "s1"), ("", "s2")]
 
 
 # --- the run's record --------------------------------------------------------------

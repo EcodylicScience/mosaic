@@ -19,7 +19,6 @@ import pytest
 
 from mosaic.cli._features import build_feature
 from mosaic.core.dataset import Dataset
-from mosaic.core.pipeline import index_lock as lock_module
 from mosaic.core.pipeline.graph import load_recipe_for_request, submit_request
 from mosaic.core.pipeline.graph.parents import pinned_parents
 from mosaic.core.pipeline.index_commit import forget_pending
@@ -47,6 +46,8 @@ from tests.helpers import (
     write_run_log,
 )
 
+pytestmark = pytest.mark.usefixtures("on_a_local_disk")
+
 STORAGE: Final = "speed-angvel__from__tracks"
 VARIANT: Final = "convert-trex.0.2-1111111111"
 BATCH: Final = "array-9001"
@@ -59,7 +60,6 @@ LATER: Final = "2026-01-02T00:00:00+00:00"
 def a_short_limit(monkeypatch: pytest.MonkeyPatch) -> None:
     """Set a visibility limit that a stepped clock passes in a few sleeps."""
     monkeypatch.setenv(VISIBILITY_LIMIT_VARIABLE, str(LIMIT))
-    monkeypatch.setattr(lock_module, "_read_mountinfo", lambda: None)
     forget_pending()
 
 

@@ -37,7 +37,7 @@ from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, TypeAlias
+from typing import TYPE_CHECKING, Protocol, TypeAlias
 
 from mosaic import runlog
 from mosaic.version import installed_version
@@ -48,6 +48,7 @@ from .gpu_lease import leased_card
 from .index_commit import (
     ROWS_BATCH_VARIABLE,
     AttemptRecorder,
+    attempt_mode_active,
     register_recorder,
     rows_batch_from_environment,
     require_sidecar_records,
@@ -539,12 +540,36 @@ class JobContext:
             rowed: Whether the attempt owes an index row for the entry, which a
                 batch's commit looks for. An entry served without a row of its
                 own, and a producer that writes one row per run, leave it unset.
+
+        Raises:
+            RuntimeError: *rowed* is set in attempt mode before the attempt names
+                its run (:meth:`set_run_id`). The commit looks for the entry's row
+                in the run, and an entry that names none is reported as dropped
+                from no run.
         """
+        if rowed and not self.run_id and attempt_mode_active():
+            msg = (
+                f"entry {key} is marked rowed before the attempt names its run: "
+                "call set_run_id first"
+            )
+            raise RuntimeError(msg)
         if self.run_log is not None:
             self.run_log.on_entry_end(done, total, key, measure=measure, rowed=rowed)
         progress = self._injected_progress()
         if progress is not None:
             progress.on_entry_end(done, total, key)
+
+    def entry_rowed(self, key: str) -> None:
+        """Record that the attempt owes an index row for *key*.
+
+        For a producer whose progress counts something other than its entries, such
+        as the raw files of a conversion or the tables of a batch. The entry ends as
+        :meth:`entry_ended` records it, with the progress count left where it is.
+
+        Args:
+            key: The entry whose row the attempt owes.
+        """
+        self.entry_ended(self._done, self._total, key, None, rowed=True)
 
     def phase(self, name: str, message: str = "") -> None:
         """Declare the phase the attempt has entered, such as ``fit`` or ``apply``.
@@ -574,11 +599,46 @@ def _rows_final(recorder: AttemptRecorder | None) -> dict[str, int] | None:
     return None if recorder is None else recorder.finish()
 
 
+class OwnAttemptCommitted(Protocol):
+    """What the commit of an attempt's own rows reports, as the attempt reads it."""
+
+    @property
+    def status(self) -> str:
+        """``finished`` when the rows are committed."""
+        ...
+
+    @property
+    def reason(self) -> str | None:
+        """Why a commit that did not finish stopped, if it says."""
+        ...
+
+    @property
+    def refusal(self) -> Refusal | None:
+        """The refusal that stopped it, if it was one."""
+        ...
+
+    @property
+    def entries_dropped(self) -> Sequence[runlog.DroppedEntry]:
+        """The entries the attempt owed a row for and no committed record rows."""
+        ...
+
+
+class CommitOwnAttempt(Protocol):
+    """Commits the rows of an attempt that is its own batch."""
+
+    def __call__(
+        self, ds: "Dataset", execution_id: str, rows_final: dict[str, int], /
+    ) -> OwnAttemptCommitted:
+        """Commit the records that *rows_final* counts, and report how it ended."""
+        ...
+
+
 def _commit_inline(
     ds: "Dataset",
     execution_id: str,
     rows_batch: str | None,
     final: dict[str, int] | None,
+    commit_own: CommitOwnAttempt | None,
 ) -> runlog.InlineCommit | None:
     """Commit the rows of an attempt that is its own batch, before its terminal event.
 
@@ -596,18 +656,18 @@ def _commit_inline(
         rows_batch: The batch the attempt recorded its rows in, ``None`` for none.
         final: The records of each rows file that the attempt ended, ``None`` when
             it recorded no rows or its file could not end.
+        commit_own: The commit of an attempt's own rows, which the caller above
+            this module passes. ``None`` for a caller that commits none.
 
     Returns:
         ``finished`` or ``failed``, or ``None`` when the attempt is not its own
-        batch, so its terminal event carries no ``commit`` field.
+        batch or has no commit to run, so its terminal event carries no ``commit``
+        field.
     """
-    if final is None or rows_batch != execution_id:
+    if final is None or rows_batch != execution_id or commit_own is None:
         return None
-    # The commit module imports this one for its own job context.
-    from .commit import commit_own_attempt
-
     try:
-        outcome = commit_own_attempt(ds, execution_id, final)
+        outcome = commit_own(ds, execution_id, final)
     except Exception as error:
         print(
             f"[job] the rows of {execution_id} are not committed: "
@@ -643,6 +703,7 @@ def _commit_before_terminal(
     execution_id: str,
     rows_batch: str | None,
     final: dict[str, int] | None,
+    commit_own: CommitOwnAttempt | None,
 ) -> tuple[runlog.InlineCommit | None, KeyboardInterrupt | SystemExit | None]:
     """Run :func:`_commit_inline`, holding back an interrupt of the commit.
 
@@ -657,7 +718,7 @@ def _commit_before_terminal(
         commit ended without one.
     """
     try:
-        return _commit_inline(ds, execution_id, rows_batch, final), None
+        return _commit_inline(ds, execution_id, rows_batch, final, commit_own), None
     except (KeyboardInterrupt, SystemExit) as interrupt:
         print(
             f"[job] the commit of the rows of {execution_id} was interrupted. "
@@ -695,6 +756,7 @@ def job_context(
     parallel: ParallelSettings | None = None,
     records_rows: bool = True,
     records_before: Sequence[IndexMutation] = (),
+    commit_own: CommitOwnAttempt | None = None,
 ) -> Generator[JobContext]:
     """Run a block as a tracked job attempt, holding the dataset lock shared.
 
@@ -729,6 +791,11 @@ def job_context(
             The attempt records them first, after ``started``, so the commit
             applies them with its own. Only a run's or a variant's params record
             is accepted, and a batch must name this attempt's rows file.
+        commit_own: Commits the rows of an attempt that is its own batch, before its
+            terminal event. The caller passes
+            :func:`~mosaic.core.pipeline.commit.commit_own_attempt`, because the
+            commit module runs its own attempt through this function. ``None``
+            commits nothing: the rows wait for ``mosaic runs commit``.
 
     Raises:
         DirectIndexWriteRefused: *records_before* holds a record that changes rows.
@@ -756,6 +823,7 @@ def job_context(
             parallel=parallel,
             records_rows=records_rows,
             records_before=records_before,
+            commit_own=commit_own,
         ) as ctx:
             yield ctx
 
@@ -776,6 +844,7 @@ def _tracked_attempt(
     parallel: ParallelSettings | None = None,
     records_rows: bool = True,
     records_before: Sequence[IndexMutation] = (),
+    commit_own: CommitOwnAttempt | None = None,
 ) -> Generator[JobContext]:
     """Run a block as a tracked job attempt, without the dataset lock."""
     execution_id = execution_id or new_execution_id()
@@ -883,7 +952,7 @@ def _tracked_attempt(
             _flush_progress(ctx)
             final = _rows_final(recorder)
             commit, interrupt = _commit_before_terminal(
-                ds, execution_id, rows_batch, final
+                ds, execution_id, rows_batch, final, commit_own
             )
             run_log.cancelled(rows_final=final, commit=commit)
             if interrupt is not None:
@@ -894,7 +963,7 @@ def _tracked_attempt(
             _flush_progress(ctx)
             final = _rows_final(recorder)
             commit, interrupt = _commit_before_terminal(
-                ds, execution_id, rows_batch, final
+                ds, execution_id, rows_batch, final, commit_own
             )
             run_log.failed(
                 _capture_error(exc, step_id),
@@ -910,7 +979,7 @@ def _tracked_attempt(
             _flush_progress(ctx)
             final = _rows_final(recorder)
             commit, interrupt = _commit_before_terminal(
-                ds, execution_id, rows_batch, final
+                ds, execution_id, rows_batch, final, commit_own
             )
             run_log.finished(
                 rows_final=final,

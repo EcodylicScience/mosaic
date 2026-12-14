@@ -292,6 +292,7 @@ def wait_until[T](
     what: str,
     progress: Callable[[], int] | None,
     directories: Sequence[Path],
+    not_before: Callable[[], float | None] | None = None,
     view: SharedView = OS_VIEW,
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
@@ -300,9 +301,10 @@ def wait_until[T](
 
     The directories are refreshed through *view* before every look, the first
     included, so that a file another host just created is not missed by its path.
-    Each retry follows a pause that backs off from 1 s to 30 s. The
-    limit is read once, counts from the call, and restarts whenever *progress*
-    reports a record newer than any it has reported. Past the limit the last
+    Each retry follows a pause that backs off from 1 s to 30 s, and the backoff
+    starts again whenever *progress* reports a record newer than any it has
+    reported. The limit is read once, counts from the call, and restarts at each such
+    record. Past the limit, and past the time *not_before* names, the last
     observation is returned, and the caller raises its own error.
 
     Args:
@@ -312,6 +314,10 @@ def wait_until[T](
             no records to count.
         directories: The directories that hold the files *observe* opens by path,
             refreshed before every look.
+        not_before: The time on *clock* before which the wait does not end, read
+            after every look, or ``None`` for no such time. A caller whose look
+            finds that something it waits for has only just appeared gives the
+            limit's worth of time from then.
         view: The view the directories are refreshed through.
         clock: A monotonic clock, in seconds.
         sleep: The pause, in seconds.
@@ -335,9 +341,12 @@ def wait_until[T](
             if newest is None or current > newest:
                 newest = current
                 deadline = now + limit
-        if now >= deadline:
+                retries = 0
+        floor = not_before() if not_before is not None else None
+        ends = deadline if floor is None else max(deadline, floor)
+        if now >= ends:
             return observation
-        pause = min(backoff_seconds(retries), deadline - now)
+        pause = min(backoff_seconds(retries), ends - now)
         _LOGGER.debug("waiting %.1f s for %s", pause, what)
         sleep(pause)
         retries += 1

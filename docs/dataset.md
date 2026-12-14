@@ -182,13 +182,14 @@ are retried. Keep `.mosaic/rows/` and `.mosaic/index-generations/` too, as
 how to retry one entry instead.
 
 Each file mosaic writes under a lock keeps a zero-byte `<name>.lock` beside it:
-`index.csv.lock`, a tracks variant's `params.json.lock`, and `dataset.yaml.lock`. They
-are not data, and mosaic never removes them. Leave them in place. Deleting one while a
-process writes the index lets two writers erase each other's rows. A script that lists a
-dataset folder should expect them and skip them. Code that runs in a process that also
-writes through mosaic, such as a notebook, should not open one: closing any handle on a
-lock file drops that process's lock. The dataset's own lock, `.mosaic/dataset.lock` and
-the records beside it, is the same.
+`index.csv.lock`, which also guards the `params.json` of a run or a variant that the
+index names, and `dataset.yaml.lock`. They are not data, and mosaic never removes them.
+Leave them in place. Deleting one while a process writes the index lets two writers
+erase each other's rows. A script that lists a dataset folder should expect them and
+skip them. Code that runs in a process that also writes through mosaic, such as a
+notebook, should not open one: closing any handle on a lock file drops that process's
+lock. The dataset's own lock, `.mosaic/dataset.lock` and the records beside it, is the
+same.
 
 **`labels_raw/keypoints/` and `labels_raw/tags/` are versioned, and the rest of
 `labels_raw/` is not.** An uploaded label file is the current truth about its sequence:
@@ -205,13 +206,13 @@ one table per `rev<N>` folder.
 
 ## Where a dataset can live
 
-A dataset needs a filesystem that supports file locks, because every index write takes
-one. A local disk does. On a mount that refuses locks, the first index write raises
-`IndexLockUnsupported`, and mosaic does not fall back to writing unlocked. A lock that
-fails with `EIO` or another unexpected errno for a second raises the same error. Its
-message names the mount, the errno and how long the attempts took. Keep the dataset on a
-disk that locks, and declare the recordings on the share as a
-[source](#add-sources-and-scan).
+A dataset needs a filesystem that supports file locks, because a shared-mode index write
+takes one and a job takes the dataset lock. A local disk does. On a mount that refuses
+locks, the first write raises `IndexLockUnsupported`, and mosaic does not fall back to
+writing unlocked. A lock that fails with `EIO` or another unexpected errno for a second
+raises the same error. Its message names the mount, the errno and how long the attempts
+took. Keep the dataset on a disk that locks, and declare the recordings on the share as
+a [source](#add-sources-and-scan).
 
 The locks are POSIX record locks over the whole lock file. They exclude the processes of
 one machine. They exclude other machines only when the filesystem enforces locks across

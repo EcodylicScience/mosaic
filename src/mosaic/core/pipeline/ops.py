@@ -39,6 +39,7 @@ from typing import (
     get_args,
 )
 
+from mosaic.core.pipeline.commit import commit_own_attempt
 from mosaic.core.pipeline.error_kind import ClassifiedError, ErrorKind
 from mosaic.core.pipeline.job import Cancelled, CancelToken, JobContext, job_context
 from mosaic.core.pipeline.parallelism import ParallelSettings, effective_parallel
@@ -750,6 +751,7 @@ def run_op(
         cancel_token=cancel_token,
         step_id=step_id,
         parallel=effective_parallel(parallel, parallelizable=op_cls.parallelizable),
+        commit_own=commit_own_attempt,
     ) as ctx:
         try:
             if republish:

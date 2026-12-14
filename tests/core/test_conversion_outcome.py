@@ -13,6 +13,7 @@ import pytest
 
 from mosaic.core.dataset import ConversionOutcome, Dataset
 from mosaic.core.entry import make_entry_key
+from mosaic.core.pipeline.tracks_identity import read_tracks_variant
 from mosaic.core.pipeline.tracks_index import read_tracks_index
 from mosaic.core.schema import TrackSchemaError
 from mosaic.core.track_converter import EntryHints
@@ -193,6 +194,28 @@ def test_a_file_failing_on_its_second_pair_converts_the_first_and_the_third(
         path.name for path in ds.get_root("tracks").rglob("*.parquet")
     ) == sorted(f"{make_entry_key('train', name)}.parquet" for name in ("s1", "s3"))
     assert not list(ds.get_root("tracks").rglob(".stage-*"))
+
+
+def test_a_worker_names_the_variant_it_converts_under_and_records_none(
+    tmp_path: Path,
+) -> None:
+    ds = calms21_dataset(tmp_path / "ds", _THREE_PAIRS)
+    (row,) = ds.read_tracks_raw_index()
+
+    outcome = ds.convert_track_file(pd.Series(row), {}, False)
+
+    assert outcome.variant_record is not None
+    assert outcome.variant_record.run_id == outcome.variant
+    assert read_tracks_variant(ds.get_root("tracks"), outcome.variant) is None
+
+
+def test_the_conversion_records_the_variant_its_workers_name(tmp_path: Path) -> None:
+    ds = calms21_dataset(tmp_path / "ds", _THREE_PAIRS)
+
+    outcome = ds.convert_all_tracks()
+
+    (variant,) = outcome.variants
+    assert read_tracks_variant(ds.get_root("tracks"), variant) is not None
 
 
 def test_the_failed_entry_of_a_file_is_the_pair_that_failed(

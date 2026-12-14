@@ -11,6 +11,7 @@ shows a value computed in the process does not depend on them.
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -21,7 +22,6 @@ import pandas as pd
 import pytest
 
 from mosaic.core.dataset import Dataset
-from mosaic.core.pipeline import index_lock as lock_module
 from mosaic.core.pipeline.index_commit import (
     ROWS_BATCH_VARIABLE,
     forget_pending,
@@ -31,17 +31,25 @@ from mosaic.core.pipeline.parent_commits import AFTER_BATCHES_VARIABLE
 from mosaic.core.pipeline.rows_file import ROWS_TASK_VARIABLE
 from mosaic.core.pipeline.tracks_index import tracks_index_path
 from mosaic.core.pipeline.visibility import VISIBILITY_LIMIT_VARIABLE
+from mosaic.runlog import TERMINAL_STATUSES, DroppedEntry
+from tests.helpers.batch_attempts import LONG_AGO
 from tests.helpers.commits import commit
 from tests.helpers.datasets import copy_dataset, make_dataset
+from tests.helpers.dropped_frames import dropped_frame_tracks
 from tests.helpers.generations import track_index
 from tests.helpers.media import stub_media_dataset, write_media_index
 from tests.helpers.litpose import install_fake_litpose, write_litpose_model
-from tests.helpers.rows_files import enter_attempt_mode, recorded_mutations
+from tests.helpers.rows_files import (
+    enter_attempt_mode,
+    read_mounts_as_local,
+    recorded_mutations,
+    rowed_entries,
+)
 from tests.helpers.sleap import install_fake_sleap, write_sleap_model
 from tests.helpers.stand_in_features import PlainFeature
 from tests.helpers.trex import install_fake_trex
 from tests.helpers.ultralytics import install_fake_ultralytics
-from tests.helpers.tracks import add_track_sequences, calms21_dataset
+from tests.helpers.tracks import add_track_sequences, add_tracks_table, calms21_dataset
 
 __all__ = [
     "ATTEMPT_MODE_VARIABLES",
@@ -52,7 +60,9 @@ __all__ = [
     "assert_same_outputs",
     "dataset_indexes",
     "dataset_outputs",
-    "read_mounts_as_local",
+    "KilledRun",
+    "kill_after_rowing",
+    "run_killed_after_rowing",
     "set_attempt_mode_variables",
 ]
 
@@ -78,9 +88,74 @@ ATTEMPT_MODE_VARIABLES: Final = {
 """Every variable of attempt mode, set to a value that names a batch or a task."""
 
 
-def read_mounts_as_local(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Read every mount as unknown, which no mount rule warns for."""
-    monkeypatch.setattr(lock_module, "_read_mountinfo", lambda: None)
+def kill_after_rowing(base_dir: Path, execution_id: str) -> None:
+    """Make a finished attempt read as one killed after it rowed, its appends lost.
+
+    The terminal event of the run-log becomes a launcher's ``failed``, which names
+    no rows. Each append of the attempt's rows files is replaced by zero bytes, a
+    hole as a network mount leaves, and the trailer goes. The entries the run-log
+    marks ``rowed`` stay marked.
+
+    Args:
+        base_dir: The dataset root.
+        execution_id: The attempt, which ran in attempt mode.
+    """
+    log = base_dir / ".mosaic" / "runs" / f"{execution_id}.jsonl"
+    events = [json.loads(line) for line in log.read_text().splitlines()]
+    named = {
+        (event["rows_batch"], event["rows_file"])
+        for event in events
+        if event.get("ev") == "started" and event.get("rows_batch")
+    }
+    kept = [event for event in events if event.get("ev") not in TERMINAL_STATUSES]
+    kept.append({"t": LONG_AGO, "ev": "failed", "error": "the pod was killed"})
+    _ = log.write_text("".join(json.dumps(event) + "\n" for event in kept))
+    for batch, name in sorted(named):
+        path = base_dir / ".mosaic" / "rows" / batch / name
+        lines = path.read_bytes().split(b"\n")
+        rewritten = [
+            bytes(len(line)) if b'"op":"append"' in line else line
+            for line in lines
+            if b'"op":"end"' not in line
+        ]
+        _ = path.write_bytes(b"\n".join(rewritten))
+
+
+@dataclass(frozen=True)
+class KilledRun:
+    """What a commit makes of an attempt killed after it rowed, its appends lost.
+
+    Attributes:
+        rowed: The entries the attempt marked, each with whether it marked it rowed.
+        dropped: The entries the commit reports as dropped.
+        status: How the commit ended.
+    """
+
+    rowed: dict[str, bool]
+    dropped: tuple[DroppedEntry, ...]
+    status: str
+
+
+def run_killed_after_rowing(
+    monkeypatch: pytest.MonkeyPatch, ds: Dataset, produce: Callable[[Dataset], object]
+) -> KilledRun:
+    """Run *produce* in attempt mode, lose its appends as a kill would, and commit.
+
+    Args:
+        monkeypatch: The test's, which puts the process in attempt mode and out of it.
+        ds: The dataset, built before the run.
+        produce: Runs the producer in *ds*, as one attempt.
+    """
+    held = _attempt_names(ds)
+    _ = enter_attempt_mode(monkeypatch, BATCH)
+    _ = produce(ds)
+    monkeypatch.delenv(ROWS_BATCH_VARIABLE)
+    forget_pending()
+    [name] = sorted(_attempt_names(ds) - held)
+    rowed = rowed_entries(ds.base_dir, name)
+    kill_after_rowing(ds.base_dir, name)
+    ran = commit(ds, [name], batch=BATCH)
+    return KilledRun(rowed, ran.outcome.entries_dropped, ran.outcome.status)
 
 
 def set_attempt_mode_variables(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -153,6 +228,27 @@ def _convert_tracks(ds: Dataset) -> object:
     return run_op(ds, "convert-tracks", {"source_format": "calms21_npy"})
 
 
+def _dropped_frame_tracks(path: Path, monkeypatch: pytest.MonkeyPatch) -> Dataset:
+    """Two tables of one tracks variant, each of which dropped frames."""
+    del monkeypatch
+    ds = make_dataset(path)
+    for sequence in ("s1", "s2"):
+        add_tracks_table(
+            ds,
+            "convert-trex_npz.0.2-aaaaaaaaaa",
+            dropped_frame_tracks(sequence=sequence),
+        )
+    return ds
+
+
+def _resample_tracks(ds: Dataset) -> object:
+    from mosaic.core.pipeline.ops import run_op
+    from mosaic.tracking import register_ops
+
+    register_ops()
+    return run_op(ds, "resample-tracks", {"target_fps": 30.0})
+
+
 def _run_tracker(ds: Dataset) -> object:
     from mosaic.tracking.trex.dataset_runs import run_trex
     from mosaic.tracking.trex.params import TrexParams
@@ -210,6 +306,7 @@ PRODUCERS: Final = {
     "speed-angvel": Producer(_speed_dataset, _run_library_feature("speed-angvel")),
     "track-coverage": Producer(_speed_dataset, _run_library_feature("track-coverage")),
     "convert-tracks": Producer(_calms21, _convert_tracks),
+    "resample-tracks": Producer(_dropped_frame_tracks, _resample_tracks),
     "a tracker": Producer(_stub_media, _run_tracker),
     "a SLEAP tracker": Producer(_sleap_media, _run_sleap),
     "a Lightning Pose tracker": Producer(_litpose_media, _run_litpose),
@@ -288,14 +385,25 @@ def dataset_indexes(ds: Dataset) -> dict[str, pd.DataFrame]:
     }
 
 
+def _in_row_order_free_form(frame: pd.DataFrame) -> pd.DataFrame:
+    """*frame* with its rows sorted by every cell but the stamped times."""
+    keys = [column for column in frame.columns if column not in STAMPED]
+    return frame.sort_values(keys, kind="stable").reset_index(drop=True)
+
+
 def assert_same_indexes(
-    expected: Mapping[str, pd.DataFrame], actual: Mapping[str, pd.DataFrame]
+    expected: Mapping[str, pd.DataFrame],
+    actual: Mapping[str, pd.DataFrame],
+    *,
+    ignore_row_order: bool = False,
 ) -> None:
     """Assert that two sets of indexes agree in every cell but the two stamped times.
 
     Each stamped column must exist in both. A run that ended in one and not in the
     other differs in whether ``finished_at`` is filled, and that fails too, so a row
-    a commit left unfinished is not taken for a finished one.
+    a commit left unfinished is not taken for a finished one. With *ignore_row_order*
+    the rows of each index are compared as a set, which a run of several workers
+    needs because its entries finish in no fixed order.
 
     Raises:
         AssertionError: An index is missing or extra, a row is missing or extra, or
@@ -305,6 +413,9 @@ def assert_same_indexes(
     for name, frame in expected.items():
         other = actual[name]
         assert list(other.columns) == list(frame.columns), name
+        if ignore_row_order:
+            frame = _in_row_order_free_form(frame)
+            other = _in_row_order_free_form(other)
         assert len(other) == len(frame), name
         for column in STAMPED:
             if column in frame.columns:
@@ -339,6 +450,7 @@ def assert_attempt_matches_shared(
     produce: Callable[[Dataset], object],
     *,
     byte_exact: bool = True,
+    ignore_row_order: bool = False,
 ) -> dict[str, pd.DataFrame]:
     """Run *produce* in shared mode and in attempt mode, commit, and compare strictly.
 
@@ -356,6 +468,8 @@ def assert_attempt_matches_shared(
             producer whose own tool stamps the wall clock into its files, so that two
             shared runs differ too. The files must still have the same names, and the
             indexes are compared in full.
+        ignore_row_order: Whether the rows of an index may come in another order than
+            the shared run's, as the rows of a run with several workers do.
 
     Returns:
         The indexes of the shared run, which are nonempty.
@@ -379,7 +493,9 @@ def assert_attempt_matches_shared(
     assert ran.outcome.entries_dropped == ()
     expected = dataset_indexes(shared)
     assert any(len(frame) for frame in expected.values())
-    assert_same_indexes(expected, dataset_indexes(attempt))
+    assert_same_indexes(
+        expected, dataset_indexes(attempt), ignore_row_order=ignore_row_order
+    )
     shared_outputs = dataset_outputs(shared)
     assert shared_outputs
     if byte_exact:

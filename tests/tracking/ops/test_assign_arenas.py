@@ -39,6 +39,7 @@ from tests.helpers import (
     drop_table_terms,
     logged_events,
     make_dataset,
+    run_killed_after_rowing,
     write_media_index,
 )
 
@@ -254,6 +255,22 @@ def _assigned_rows(ds: Dataset) -> pd.DataFrame:
 
 
 class TestAssignArenasOp:
+    def test_a_killed_attempt_whose_rows_are_lost_reports_each_entry_it_rowed(
+        self, dataset: Dataset, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        ran = run_killed_after_rowing(
+            monkeypatch,
+            dataset,
+            lambda ds: run_op(ds, "assign-arenas", {}),
+        )
+
+        assert ran.rowed == {"rec__s1": True, "rec__s2": True}
+        assert ran.status == "finished"
+        assert sorted(make_entry_key(*lost.entry) for lost in ran.dropped) == [
+            "rec__s1",
+            "rec__s2",
+        ]
+
     def test_ids_name_one_tank_in_both_sequences(self, dataset: Dataset) -> None:
         _ = run_op(dataset, "assign-arenas", {}, track=False)
 

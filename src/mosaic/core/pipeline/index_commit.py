@@ -28,14 +28,14 @@ the ``mutations`` of the caller's :class:`IndexBuild`, and the whole result as o
 change to the rows. :func:`accept_current` takes up an index that a writer outside
 the fence changed.
 
-In **attempt mode** (``MOSAIC_ROWS_BATCH`` names a batch) the function applies
-nothing. The attempt's :class:`AttemptRecorder`, which the process that opened
-the attempt registers, writes the caller's mutations to the attempt's rows file,
-and a later commit applies them. The write takes no lock, because taking one
-creates an absent index. A write that names no mutation, and a call from any
-other process, raise :class:`DirectIndexWriteRefused`. A process that names a
-record before it opens its job collects it with :func:`records_before_job` and hands
-it to that job.
+In **attempt mode** (``MOSAIC_ROWS_BATCH`` names a batch) the function applies nothing.
+The attempt's :class:`AttemptRecorder`, which the job registers in the context it runs
+in, writes the caller's mutations to the attempt's rows file, and a later commit applies
+them. The write takes no lock, because taking one creates an absent index. A write that
+names no mutation raises :class:`DirectIndexWriteRefused`, and so does a call from a
+context that has no recorder: a forked or started process, or a thread that the job
+starts. A caller that names a record before it opens its job collects it with
+:func:`records_before_job` and hands it to that job.
 
 The indexes of an attempt-mode process do not change until a commit, so its own reads
 would miss what it wrote. The recorder therefore keeps each record it writes in
@@ -130,10 +130,10 @@ ROWS_BATCH_VARIABLE: Final = "MOSAIC_ROWS_BATCH"
 class DirectIndexWriteRefused(RuntimeError):
     """An index write that attempt mode does not apply.
 
-    In attempt mode a process records its index changes in a rows file and writes
-    no index. A write refuses when it names no change to record, such as one that
-    replaces the whole file, and when it is made in a process other than the one
-    that records the attempt.
+    In attempt mode a job records its index changes in a rows file and writes no index.
+    A write refuses when it names no change to record, such as one that replaces the
+    whole file, and when it is made outside the context of the job that records the
+    attempt, as by a pool worker or a thread that the job starts.
     """
 
 
@@ -245,14 +245,13 @@ class IndexBuild[V]:
 class AttemptRecorder:
     """The recorder of one attempt: its rows file, and who may write to it.
 
-    The process that opens an attempt's ``job_context`` creates the recorder, which
-    creates the rows file at
-    ``.mosaic/rows/<batch>/<execution_id>.<process>.jsonl`` and ``fsync``s its
-    header, and registers it (:func:`register_recorder`). :meth:`record` appends
-    records and, after each ``fsync``, writes a ``rows`` event to the run-log.
-    :meth:`finish` writes the trailer. The file belongs to the process of the
-    recorder: a process forked or started from it, even one in the same attempt,
-    is refused by :func:`write_index_file`.
+    An attempt's ``job_context`` creates the recorder, which creates the rows file at
+    ``.mosaic/rows/<batch>/<execution_id>.<process>.jsonl`` and ``fsync``s its header,
+    and registers it in the context the job runs in (:func:`register_recorder`).
+    :meth:`record` appends records and, after each ``fsync``, writes a ``rows`` event to
+    the run-log. :meth:`finish` writes the trailer. The file belongs to the job's
+    context and process: a process forked or started from it, even one in the same
+    attempt, and a thread that the job starts, are refused by :func:`write_index_file`.
 
     Each recorder names its own process, so a resumed attempt writes a new file.
     """
@@ -339,44 +338,55 @@ class AttemptRecorder:
             self._writer.close()
 
 
-_recorders: list[AttemptRecorder] = []
-_recorders_lock = threading.Lock()
+_recorders: ContextVar[tuple[AttemptRecorder, ...]] = ContextVar(
+    "attempt_recorders", default=()
+)
+"""The recorders of the jobs that the running context is inside, outermost first.
+
+A job registers its recorder in the context it runs in, so two jobs that run in two
+threads of one process record into their own files, and an index write records to the
+job of the thread that makes it. A thread that a job starts has a context of its own,
+so an index write from it is refused like one from a process with no recorder. A
+producer writes every index record and sidecar from the thread of its job, and a
+pool's worker, a thread or a process, writes none: it returns what the job's thread
+writes when the pool hands it the result.
+"""
 
 
 def register_recorder(recorder: AttemptRecorder) -> None:
-    """Make *recorder* the one that index writes of this process record to.
+    """Make *recorder* the one that index writes of this context record to.
 
     A job started inside another registers its own on top, and the writes inside it
-    go there.
+    go there. Another thread's context is not affected.
     """
-    with _recorders_lock:
-        _recorders.append(recorder)
+    _recorders.set((*_recorders.get(), recorder))
 
 
 def unregister_recorder(recorder: AttemptRecorder) -> None:
-    """Take *recorder* out, as the attempt ends. An unknown recorder is ignored."""
-    with _recorders_lock:
-        if recorder in _recorders:
-            _recorders.remove(recorder)
+    """Take *recorder* out of this context, as the attempt ends.
+
+    A recorder that is not registered in this context is ignored.
+    """
+    _recorders.set(tuple(held for held in _recorders.get() if held is not recorder))
 
 
 def attempt_mode_active() -> bool:
-    """Whether this process writes its index changes to a rows file.
+    """Whether this context writes its index changes to a rows file.
 
-    True when ``MOSAIC_ROWS_BATCH`` names a batch or a recorder is registered. A
-    process that inherits the variable but registered no recorder is in attempt
-    mode, and :func:`write_index_file` refuses its writes.
+    True when ``MOSAIC_ROWS_BATCH`` names a batch or a recorder is registered in
+    this context. A process that inherits the variable but registered no recorder is
+    in attempt mode, and :func:`write_index_file` refuses its writes.
     """
-    return bool(_recorders) or rows_batch_from_environment() is not None
+    return bool(_recorders.get()) or rows_batch_from_environment() is not None
 
 
 def _own_recorder() -> AttemptRecorder | None:
-    """The innermost recorder of this process, ``None`` if it has none.
+    """The innermost recorder of this context, ``None`` if it has none.
 
     A recorder belongs to the pid that created it, so a forked child has none.
     """
-    with _recorders_lock:
-        recorder = _recorders[-1] if _recorders else None
+    held = _recorders.get()
+    recorder = held[-1] if held else None
     if recorder is None or recorder.pid != os.getpid():
         return None
     return recorder
@@ -758,9 +768,9 @@ def _hold_for_job[V](
     """Keep the sidecar records of a write that has no recorder for the caller's job.
 
     Raises:
-        DirectIndexWriteRefused: The process is outside a :func:`records_before_job`
-            block, *build* returns rows or no record, or a record names a change
-            other than a sidecar.
+        DirectIndexWriteRefused: The context is outside a :func:`records_before_job`
+            block, *build* returns rows or no record, or a record names a change other
+            than a sidecar.
     """
     block = _before_job.get()
     if block is None:
@@ -805,11 +815,10 @@ def _record_attempt_write[V](
     changes rows.
 
     Raises:
-        DirectIndexWriteRefused: This process is not the one that records the
-            attempt and holds no record before its job, the index lies outside the
-            dataset, or *build* returns a frame without a change that a rows file
-            can hold. A whole-file :class:`~mosaic.core.pipeline.rows_file.Replace`
-            is not one.
+        DirectIndexWriteRefused: This context has no recorder and holds no record before
+            its job, the index lies outside the dataset, or *build* returns a frame
+            without a change that a rows file can hold. A whole-file
+            :class:`~mosaic.core.pipeline.rows_file.Replace` is not one.
     """
     recorder = _own_recorder()
     if recorder is None:

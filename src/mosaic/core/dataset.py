@@ -737,6 +737,50 @@ def _track_variant_id(
     return tracks_run_id(converter_op(cls.src_format), cls.version, payload)
 
 
+@dataclass(frozen=True, slots=True)
+class TrackVariantRecord:
+    """What a conversion's tracks variant records about itself, before it is written.
+
+    A worker names the variant it converts under and hands this back on its
+    :class:`TrackFileOutcome`. It writes nothing: the variant's record is an index
+    write, and only the thread of the job that owns the index makes one
+    (:meth:`Dataset.record_tracks_variant`).
+
+    Attributes:
+        run_id: The variant identity.
+        op: The producer segment.
+        version: The converter's declared version.
+        params_identity: The hashed payload, persisted so the variant is explicable
+            from disk.
+    """
+
+    run_id: str
+    op: str
+    version: str
+    params_identity: Mapping[str, object]
+
+
+def track_variant_record(
+    converter: TrackConverter[TrackConvertParams],
+    params: TrackConvertParams,
+    correction: int = 0,
+) -> TrackVariantRecord:
+    """The variant one conversion recipe names, with what it records, and no I/O.
+
+    Params-only and scope-free, so one value names one recipe however many
+    sequences it covers. *correction* names the revision when what is converted is
+    a promoted correction, which makes it a variant of its own rather than more rows
+    in the uncorrected one.
+    """
+    cls = type(converter)
+    return TrackVariantRecord(
+        run_id=_track_variant_id(converter, params, correction),
+        op=converter_op(cls.src_format),
+        version=cls.version,
+        params_identity=params.identity_dump(),
+    )
+
+
 _RAW_ENTRY_COLUMNS: Final = ["group", "sequence", "src_format"]
 """The raw-index columns that name one entry of one format."""
 
@@ -2178,6 +2222,9 @@ class TrackFileOutcome:
     Attributes:
         path: The table written, or the index for a file that expands to several.
         variant: The tracks variant minted for the file.
+        variant_record: What that variant records, for the process that owns the
+            index to write (:meth:`Dataset.record_tracks_variant`). A worker writes
+            no index record, so it names the variant and returns this.
         covered: The ``(group, sequence)`` entries the file names, written or
             skipped as already current.
         current: The entries of *covered* that were skipped as already current.
@@ -2195,6 +2242,7 @@ class TrackFileOutcome:
 
     path: Path | None = None
     variant: str = ""
+    variant_record: TrackVariantRecord | None = None
     covered: list[tuple[str, str]] = field(default_factory=list)
     current: list[tuple[str, str]] = field(default_factory=list)
     tables: list[StagedTrackTable] = field(default_factory=list)
@@ -11742,16 +11790,20 @@ class Dataset:
         current: set[tuple[str, str]] | None = None,
         written: set[tuple[str, str]] | None = None,
     ) -> list[EntryFailure]:
-        """Add the tables of *outcome* to *committer*, and what it reached to the sets.
+        """Record *outcome*'s variant, add its tables to *committer*, and fill the sets.
 
-        *current* collects the entries the file skipped as already current, and
-        *written* those it wrote a table for.
+        The variant is written here because a worker only names it
+        (:attr:`TrackFileOutcome.variant_record`). *current* collects the entries
+        the file skipped as already current, and *written* those it wrote a table
+        for.
 
         The caller flushes the committer when it has added the last outcome.
 
         Returns:
             The failures of the tables that were gone when a batch was published.
         """
+        if outcome.variant_record is not None:
+            self.record_tracks_variant(outcome.variant_record)
         if covered is not None:
             covered.update(outcome.covered)
         if current is not None:
@@ -11800,12 +11852,14 @@ class Dataset:
         # Minted and recorded once per recipe, not per entry, and carried onto
         # every row this call writes. Also names the directory the tables live in
         # and described in its params.json, so a variant is explicable from disk.
-        variant = self._tracks_variant(
+        record = track_variant_record(
             converter,
             conv_params,
             correction=correction_revision(str(raw_row["abs_path"])),
         )
+        variant = record.run_id
         outcome.variant = variant
+        outcome.variant_record = record
         producer = converter_op(src_format)
 
         # Where to place standardized file: one directory per tracks variant,
@@ -12045,35 +12099,21 @@ class Dataset:
         ensure_track_converters_registered()
         return dict(TRACK_CONVERTERS)
 
-    def _tracks_variant(
-        self,
-        converter: TrackConverter[TrackConvertParams],
-        params: TrackConvertParams,
-        observed: Optional[dict] = None,
-        correction: int = 0,
-    ) -> str:
-        """Mint this conversion's tracks-variant identity and record it.
+    def record_tracks_variant(self, record: TrackVariantRecord) -> None:
+        """Write the record of a tracks variant beside the tables it names.
 
-        Params-only and scope-free, so one value names one recipe however many
-        sequences it covers. Recorded beside the tables in
-        ``tracks/<run_id>/params.json``, which Stage 3.2 turns into the
-        directory the parquets themselves live in.
-
-        *correction* names the revision when what is being converted is a
-        promoted correction, which makes it a variant of its own rather than
-        more rows in the uncorrected one.
+        Recorded in ``tracks/<run_id>/params.json``. Idempotent, so a variant is
+        described once however many sequences it covers. The write is an index
+        write: call it from the thread of the job that owns the index, never from a
+        pool worker.
         """
-        cls = type(converter)
-        run_id = _track_variant_id(converter, params, correction)
         _ = write_tracks_variant(
             self.get_root("tracks"),
-            run_id,
-            converter_op(cls.src_format),
-            cls.version,
-            params.identity_dump(),
-            observed,
+            record.run_id,
+            record.op,
+            record.version,
+            record.params_identity,
         )
-        return run_id
 
     def track_conversion_variant(
         self,
@@ -12175,6 +12215,7 @@ class Dataset:
         parallel: ParallelSettings | None = None,
         on_resources: ResourceReporter | None = None,
         execution_id: str | None = None,
+        on_entry_rowed: Callable[[str], None] | None = None,
     ) -> ConversionOutcome:
         """
         Convert all raw track files (from tracks_raw/index.csv) to standard T-Rex-like parquet files.
@@ -12242,6 +12283,8 @@ class Dataset:
                 leaves the staged tables of another attempt that is still running.
                 A conversion outside an attempt names none, and its sweep removes
                 every staged table that no attempt owns.
+            on_entry_rowed: Called with the entry key of each table as it is handed
+                to the committer that writes its row, in the order of the raw index.
         """
         raw_idx = self.get_root("tracks_raw") / "index.csv"
         if not raw_idx.exists():
@@ -12337,7 +12380,9 @@ class Dataset:
 
         settings = parallel or ParallelSettings()
         works: dict[int, _TrackWork] = {}
-        committer = TableCommitter(self, overwrite=overwrite)
+        committer = TableCommitter(
+            self, overwrite=overwrite, on_entry_rowed=on_entry_rowed
+        )
         # Files that a run killed before this one left staged are no table of any
         # row, and a worker of this run stages under names of its own.
         variant_ids = self._conversion_variant_ids(df, params)
@@ -12697,15 +12742,15 @@ class Dataset:
         # re-loading and merging every NPZ. The variant has to be minted first,
         # because it names the directory the path is in -- so the skip below is
         # asking "does *this recipe* already have this table", where before it
-        # asked the weaker "does any recipe". Minting is cheap and idempotent
-        # (`write_tracks_variant` rewrites one small sidecar), and
-        # `convert_one_track` already mints above both of its skips.
+        # asked the weaker "does any recipe". Naming it is cheap and writes
+        # nothing, and `convert_one_track` already names it above both of its
+        # skips. The caller that owns the index writes the variant's record.
         converter = get_track_converter(src_format)
         conv_params = self._converter_params(converter, params, src_format)
-        variant = self._tracks_variant(
-            converter, conv_params, correction=job.correction
-        )
+        record = track_variant_record(converter, conv_params, correction=job.correction)
+        variant = record.run_id
         outcome.variant = variant
+        outcome.variant_record = record
 
         outcome.covered.append((text_cell(group), text_cell(sequence)))
         variant_root = tracks_variant_root(self.get_root("tracks"), variant)
@@ -12826,6 +12871,7 @@ class Dataset:
         cancel_check: Callable[[], None] | None = None,
         tracks_run_id: str | None = None,
         on_failure: Callable[[str, BaseException], None] | None = None,
+        on_entry_rowed: Callable[[str], None] | None = None,
         **kwargs: object,
     ) -> LabelConversionOutcome:
         """
@@ -12863,6 +12909,8 @@ class Dataset:
             on_failure: Called as ``on_failure(entry_key, error)`` for each entry that
                 is not converted for want of tracks, from inside the handler of the
                 error.
+            on_entry_rowed: Called with the entry key of each entry whose label file is
+                written, before its row is.
             **kwargs: Passed to converter (e.g., group_from, fps, etc.)
 
         Returns:
@@ -13096,6 +13144,8 @@ class Dataset:
 
         for entry, payload, out_path, src_path, source_md5 in pending:
             atomic_savez(out_path, **dict(payload))
+            if on_entry_rowed is not None:
+                on_entry_rowed(make_entry_key(entry.group, entry.sequence))
             write_labels_row(
                 self,
                 run_id=variant,
@@ -13313,9 +13363,11 @@ class Dataset:
     ) -> str:
         """Mint this label conversion's variant identity and record it.
 
-        The label sibling of :meth:`_tracks_variant`. Params-only and scope-free,
-        so one value names one recipe however many sequences it covers, recorded
-        in ``labels/<kind>/<run_id>/params.json``. The ``kind`` term in the
+        The label sibling of :func:`track_variant_record` and
+        :meth:`record_tracks_variant`, which name and record a tracks variant in
+        two steps. Params-only and scope-free, so one value names one recipe
+        however many sequences it covers, recorded in
+        ``labels/<kind>/<run_id>/params.json``. The ``kind`` term in the
         payload domain-separates two kinds that share a ``src_format``.
         """
         cls = type(converter)

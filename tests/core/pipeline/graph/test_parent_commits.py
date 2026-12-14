@@ -26,7 +26,6 @@ from typer.testing import CliRunner
 
 from mosaic.cli import app
 from mosaic.core.dataset import Dataset
-from mosaic.core.pipeline import index_lock as lock_module
 from mosaic.core.pipeline.graph import (
     CoverageShortfall,
     Request,
@@ -69,6 +68,8 @@ from tests.helpers import (
     write_commit_log,
 )
 
+pytestmark = pytest.mark.usefixtures("on_a_local_disk")
+
 LIMIT: Final = 30.0
 BATCH_ONE: Final = "array-7001"
 BATCH_TWO: Final = "array-7002"
@@ -86,9 +87,8 @@ S4: Final[Entry] = ("g", "s4")
 
 
 @pytest.fixture(autouse=True)
-def on_a_local_disk(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """Read every mount as unknown, and leave no held record or variable behind."""
-    monkeypatch.setattr(lock_module, "_read_mountinfo", lambda: None)
+def a_clean_attempt_mode(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Leave no held record or variable behind."""
     monkeypatch.setenv(VISIBILITY_LIMIT_VARIABLE, str(LIMIT))
     monkeypatch.setenv(AFTER_BATCHES_VARIABLE, "placeholder")
     monkeypatch.delenv(AFTER_BATCHES_VARIABLE)

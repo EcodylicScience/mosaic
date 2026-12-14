@@ -206,6 +206,7 @@ class ConvertTracksOp(Op[ConvertTracksParams]):
             parallel=ctx.parallel,
             on_resources=ctx.resources,
             execution_id=ctx.execution_id,
+            on_entry_rowed=ctx.entry_rowed,
         )
         # No ``tracks_variant`` event: it records the variants an attempt read,
         # and a conversion reads raw files. The variant it wrote is its run id.
@@ -341,6 +342,7 @@ class ConvertLabelsOp(Op[ConvertLabelsParams]):
             progress=ctx.report_progress,
             cancel_check=ctx.check_cancel,
             on_failure=ctx.entry_failed,
+            on_entry_rowed=ctx.entry_rowed,
         )
         ctx.entries_written(outcome.written + outcome.skipped)
         if outcome.lost_everything:

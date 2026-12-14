@@ -26,7 +26,7 @@ from __future__ import annotations
 import hashlib
 import itertools
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, ClassVar, Final, Self
@@ -755,6 +755,7 @@ class AssignIdentitiesOp(Op[AssignIdentitiesParams]):
                             built_from=built_from,
                             variant=variant,
                             producer_run_id=identity.run_id,
+                            on_entry_rowed=ctx.entry_rowed,
                         )
                     written += 1
                 except Exception as exc:
@@ -788,8 +789,13 @@ class AssignIdentitiesOp(Op[AssignIdentitiesParams]):
         built_from: WrittenTable,
         variant: str,
         producer_run_id: str,
+        on_entry_rowed: Callable[[str], None],
     ) -> None:
-        """Relabel one entry's table, write it to *out_path* and record its row."""
+        """Relabel one entry's table, write it to *out_path* and record its row.
+
+        *on_entry_rowed* is called with the entry key once the table is written,
+        before the row is.
+        """
         group, sequence = each.entry
         who = f"{self.kind} {group}/{sequence}"
         relabeled = _relabel_entry(
@@ -803,6 +809,7 @@ class AssignIdentitiesOp(Op[AssignIdentitiesParams]):
         std_format = text_cell(each.row.get("std_format")) or "trex_v1"
         _ = ensure_track_schema(relabeled, std_format, strict=False, source=who)
         _ = write_parquet_atomic(relabeled, out_path)
+        on_entry_rowed(make_entry_key(group, sequence))
         write_tracks_row(
             ds,
             run_id=variant,

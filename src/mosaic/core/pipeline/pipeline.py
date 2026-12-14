@@ -942,8 +942,7 @@ class Pipeline:
             # rows, which the next clean removes, and never rows with no
             # directory. A run on disk but not in the keep set is exactly what
             # is removed below; a run the index knows and disk does not is left
-            # alone, which is what the old expression's second clause said and
-            # this says by omission.
+            # alone.
             #
             # Through IndexCSV rather than a bare read-modify-write: that took no
             # lock, so a worker appending between its read and its write lost the

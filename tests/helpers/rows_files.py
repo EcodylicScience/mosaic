@@ -12,6 +12,11 @@ from mosaic.core.pipeline.rows_file import IndexMutation, parse_rows_file
 from tests.helpers.runlog import all_logged_events
 
 
+def read_mounts_as_local(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Read every mount as unknown, which no mount rule warns for."""
+    monkeypatch.setattr(lock_module, "_read_mountinfo", lambda: None)
+
+
 def enter_attempt_mode(monkeypatch: pytest.MonkeyPatch, batch: str) -> str:
     """Put this process in attempt mode for *batch*, with no records held.
 
@@ -23,7 +28,7 @@ def enter_attempt_mode(monkeypatch: pytest.MonkeyPatch, batch: str) -> str:
         *batch*.
     """
     forget_pending()
-    monkeypatch.setattr(lock_module, "_read_mountinfo", lambda: None)
+    read_mounts_as_local(monkeypatch)
     monkeypatch.setenv(ROWS_BATCH_VARIABLE, batch)
     return batch
 

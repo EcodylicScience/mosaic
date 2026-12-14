@@ -24,7 +24,6 @@ from typer.testing import CliRunner
 
 from mosaic.cli import app
 from mosaic.core.dataset import Dataset
-from mosaic.core.pipeline import index_lock as lock_module
 from mosaic.core.pipeline.commit import (
     BatchCommitted,
     UncommittedRows,
@@ -52,14 +51,15 @@ from tests.helpers import (
     write_process,
 )
 
+pytestmark = pytest.mark.usefixtures("on_a_local_disk")
+
 COMMIT: Final = derived_execution_id(BATCH, "commit", 1)
 PAYLOAD: Final = TypeAdapter(dict[str, object])
 RUNNER: Final = CliRunner()
 
 
 @pytest.fixture(autouse=True)
-def on_a_local_disk(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(lock_module, "_read_mountinfo", lambda: None)
+def a_clean_attempt_mode(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(VISIBILITY_LIMIT_VARIABLE, "30")
     forget_pending()
 

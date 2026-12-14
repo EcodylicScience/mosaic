@@ -19,7 +19,6 @@ from typing import Final
 import pytest
 
 from mosaic.core.dataset import Dataset
-from mosaic.core.pipeline import index_lock as lock_module
 from mosaic.core.pipeline.commit import (
     commit_claim_directory,
 )
@@ -77,17 +76,13 @@ from tests.helpers import (
     zero_fill_line,
 )
 
+pytestmark = pytest.mark.usefixtures("on_a_local_disk")
+
 OTHER_BATCH: Final = "array-9002"
 INDEX: Final = INDEX_NAME
 SECOND_INDEX: Final = "features/other/index.csv"
 LIMIT: Final = 30.0
 COMMIT: Final = derived_execution_id(BATCH, "commit", 1)
-
-
-@pytest.fixture(autouse=True)
-def on_a_local_disk(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Read every mount as unknown, which no mount rule warns for."""
-    monkeypatch.setattr(lock_module, "_read_mountinfo", lambda: None)
 
 
 @pytest.fixture(autouse=True)

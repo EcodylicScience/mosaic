@@ -47,20 +47,17 @@ from tests.helpers import (
     add_track_sequences,
     all_logged_events,
     make_dataset,
+    read_mounts_as_local,
     run_child,
     run_fresh,
     tag_table,
     write_tags,
 )
 
+pytestmark = pytest.mark.usefixtures("on_a_local_disk")
+
 BATCH = "array-77"
 ATTEMPT = "01J00000000000000000000009"
-
-
-@pytest.fixture(autouse=True)
-def on_a_local_disk(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Read every mount as unknown, which no mount rule warns for."""
-    monkeypatch.setattr(lock_module, "_read_mountinfo", lambda: None)
 
 
 @pytest.fixture
@@ -99,6 +96,46 @@ def _feature_index_path(ds: Dataset) -> Path:
 
 def _events(ds: Dataset, execution_id: str) -> list[dict[str, object]]:
     return all_logged_events(ds.base_dir, execution_id)
+
+
+# --- A rowed entry names the run it is rowed in ---------------------------------
+
+
+def test_an_entry_marked_rowed_before_the_run_is_named_is_refused_in_attempt_mode(
+    tmp_path: Path, batch: str
+) -> None:
+    del batch
+    ds = make_dataset(tmp_path)
+
+    with job_context(ds, kind="feature", target="speed") as ctx:
+        with pytest.raises(RuntimeError, match="names its run"):
+            ctx.entry_ended(1, 1, "g__s", None, rowed=True)
+        ctx.set_run_id("0.1-aaaaaaaaaa")
+        ctx.entry_ended(1, 1, "g__s", None, rowed=True)
+
+    ended = [
+        event for event in _events(ds, ctx.execution_id) if event["ev"] == "entry_end"
+    ]
+    assert [(event["key"], event["rowed"]) for event in ended] == [("g__s", True)]
+
+
+def test_an_entry_ended_without_a_row_needs_no_run_id_in_attempt_mode(
+    tmp_path: Path, batch: str
+) -> None:
+    del batch
+    ds = make_dataset(tmp_path)
+
+    with job_context(ds, kind="feature", target="speed") as ctx:
+        ctx.entry_ended(1, 1, "g__s", None)
+
+
+def test_an_entry_marked_rowed_without_a_run_id_is_accepted_in_shared_mode(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(tmp_path)
+
+    with job_context(ds, kind="feature", target="speed") as ctx:
+        ctx.entry_ended(1, 1, "g__s", None, rowed=True)
 
 
 # --- The started event and the file it names ------------------------------------
@@ -750,7 +787,7 @@ def test_an_unreadable_mount_table_does_not_warn(
     tmp_path: Path, batch: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     ds = make_dataset(tmp_path)
-    monkeypatch.setattr(lock_module, "_read_mountinfo", lambda: None)
+    read_mounts_as_local(monkeypatch)
 
     with warnings.catch_warnings():
         warnings.simplefilter("error", UnprobedMountWarning)

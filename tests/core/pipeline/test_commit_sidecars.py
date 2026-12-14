@@ -27,7 +27,6 @@ import pytest
 from mosaic.core.dataset import Dataset
 from mosaic.core.narrowing import is_object_list, is_str_mapping
 from mosaic.core.pipeline import generations, index_commit
-from mosaic.core.pipeline import index_lock as lock_module
 from mosaic.core.pipeline.commit import UncommittedRows, refuse_uncommitted_rows
 from mosaic.core.pipeline.generations import (
     GenerationBuild,
@@ -52,9 +51,7 @@ from mosaic.core.pipeline.index_commit import (
 )
 from mosaic.core.pipeline.job import job_context
 from mosaic.core.pipeline.pipeline import FeatureStep, Pipeline
-from mosaic.core.pipeline.reconcile_features import FeatureReconciler
-from mosaic.core.pipeline.reconcile_moves import MoveRecord
-from mosaic.core.pipeline.reconcile_variants import TracksReconciler
+from mosaic.core.pipeline.reconcile_moves import MoveRecord, write_move_record
 from mosaic.core.pipeline.rows_file import FeatureParams, VariantParams
 from mosaic.core.pipeline.run import AllEntriesFailed
 from mosaic.core.pipeline.sidecar_rules import SIDECAR_RULES
@@ -84,6 +81,8 @@ from tests.helpers import (
     write_attempt,
 )
 
+pytestmark = pytest.mark.usefixtures("on_a_local_disk")
+
 LIMIT: Final = 30.0
 INDEX: Final = INDEX_NAME
 RUN: Final = "r1"
@@ -93,12 +92,6 @@ VARIANT: Final = "trex.1-abc"
 VARIANT_PARAMS: Final = f"tracks/{VARIANT}/params.json"
 
 type Entry = tuple[str, str]
-
-
-@pytest.fixture(autouse=True)
-def on_a_local_disk(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Read every mount as unknown, which no mount rule warns for."""
-    monkeypatch.setattr(lock_module, "_read_mountinfo", lambda: None)
 
 
 @pytest.fixture(autouse=True)
@@ -1187,9 +1180,10 @@ def test_a_feature_relocation_on_a_tracked_index_is_one_generation_that_names_th
     numbers = len(_generations(ds))
     sleeps: list[float] = []
     monkeypatch.setattr(time, "sleep", sleeps.append)
-    reconciler = FeatureReconciler(ds)
-
-    reconciler._finish_move(  # pyright: ignore[reportPrivateUsage]
+    new_root.parent.mkdir(parents=True, exist_ok=True)
+    _ = old_root.rename(new_root)
+    write_move_record(
+        ds,
         MoveRecord(
             key="features",
             old_address=old,
@@ -1198,8 +1192,10 @@ def test_a_feature_relocation_on_a_tracked_index_is_one_generation_that_names_th
             old_root=str(old_root),
             new_root=str(new_root),
             params_payload=_document("e0", ("g", "z")),
-        )
+        ),
     )
+
+    _ = ds.reconcile(apply=True, only=("features",))
 
     assert sleeps == []
     assert not old_root.exists()
@@ -1231,16 +1227,21 @@ def test_a_variant_relocation_on_a_tracked_index_is_one_generation_that_names_th
     sleeps: list[float] = []
     monkeypatch.setattr(time, "sleep", sleeps.append)
 
-    TracksReconciler(ds)._finish_move(  # pyright: ignore[reportPrivateUsage]
+    old_root_name = str(old_root.resolve())
+    _ = old_root.rename(new_root)
+    write_move_record(
+        ds,
         MoveRecord(
             key="tracks",
             old_address=VARIANT,
             new_address=new,
             index_path=str(index),
-            old_root=str(old_root.resolve()),
+            old_root=old_root_name,
             new_root=str(new_root),
-        )
+        ),
     )
+
+    _ = ds.reconcile(apply=True, only=("tracks",))
 
     assert sleeps == []
     assert not old_root.exists()

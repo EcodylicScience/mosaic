@@ -1,15 +1,19 @@
 """Serialization for index read-modify-writes.
 
-Every index write in the toolkit is a full-file read-modify-write: read the
-whole CSV, add or drop rows, write it back. ``atomic_write`` makes the write
-half indivisible, so a reader never sees a partial file -- but it does nothing
-about two writers whose *reads* interleave. Both read the same starting state,
-both write a complete file, and the second silently erases the first's rows. No
-error is raised on either side, and the loss is invisible until someone notices
-a run missing from an index.
+Every shared-mode index write in the toolkit is a full-file read-modify-write: read the
+whole CSV, add or drop rows, write it back. ``atomic_write`` makes the write half
+indivisible, so a reader never sees a partial file -- but it does nothing about two
+writers whose *reads* interleave. Both read the same starting state, both write a
+complete file, and the second silently erases the first's rows. No error is raised on
+either side, and the loss is invisible until someone notices a run missing from an
+index.
 
-That is rule P7: every index write is serialized by a lock scoped to the file
-being written.
+That is rule P7: every shared-mode index write is serialized by a lock scoped to the
+file being written. A process in attempt mode writes no index and takes no index lock:
+it records its changes in a rows file, and a commit applies them
+(:mod:`~mosaic.core.pipeline.index_commit`). The commit writes a tracked index as one
+generation of the fence in :mod:`~mosaic.core.pipeline.generations`, which takes this
+lock itself.
 
 **The guarantee, and its limit.** The lock is a POSIX record lock
 (``fcntl.lockf``) over the whole sidecar, from byte 0 to the end of the file and
@@ -608,9 +612,9 @@ def refuse_caching_mount(directory: Path) -> None:
     The lock excludes the other machines, but a client that caches attributes
     reads an index another machine replaced as the old version and writes it back
     without that machine's rows, and one that keeps closed handles open fails the
-    open with ``EINVAL``. A write on such a mount is refused every time, and the mount
-    table is read again after a refusal. Off
-    Linux, where the mount table is unreadable, nothing is refused.
+    open with ``EINVAL``. A write on such a mount is refused every time, and the
+    mount table is read again after a refusal. Off Linux, where the mount table is
+    unreadable, nothing is refused.
 
     Args:
         directory: The directory of the index a shared-mode write is about to

@@ -182,6 +182,14 @@ class IndexCSV(Generic[RowT]):
         adopt: If set, called on the existing frame inside the write lock before rows
             are appended, to bring an older on-disk schema up to the current one.
             See :meth:`appended` for the contract it must satisfy.
+
+    Every mutator is one :func:`~mosaic.core.pipeline.index_commit.write_index_file`
+    call. In shared mode it is a read-modify-write under the index's lock, or one
+    generation of the fence for a tracked index. In attempt mode a mutator that names a
+    change records it in the attempt's rows file and writes no index. A mutator that
+    names none, such as :meth:`drop_runs`, :meth:`prune_missing`, :meth:`remap_run_id`
+    and :meth:`replace`, raises ``DirectIndexWriteRefused`` when it would change the
+    index.
     """
 
     def __init__(

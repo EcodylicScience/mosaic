@@ -20,6 +20,7 @@ from pathlib import Path
 
 import pytest
 
+from mosaic.core.dataset import track_variant_record
 from mosaic.core.pipeline.index_lock import index_lock
 from mosaic.core.pipeline.op_identity import parse_op_run_id
 from mosaic.core.pipeline.tracks_identity import (
@@ -279,44 +280,42 @@ def test_a_record_without_the_models_says_so(tmp_path: Path) -> None:
 # --- The dataset seam ---------------------------------------------------------
 
 
-def test_one_recipe_is_one_variant_across_every_sequence(tmp_path: Path) -> None:
+def test_one_recipe_is_one_variant_across_every_sequence() -> None:
     """The point of a params-only, scope-free identity.
 
     A per-sequence value would mint as many variants as there are sequences,
     which is what P2d says an identifier must not do.
     """
-    dataset = make_dataset(tmp_path / "one-recipe", name="one-recipe")
     converter = SleapAnalysisH5Converter()
     params = SleapConvertParams(fps=30.0)
 
-    first = dataset._tracks_variant(converter, params)
-    second = dataset._tracks_variant(converter, params)
+    first = track_variant_record(converter, params).run_id
+    second = track_variant_record(converter, params).run_id
 
     assert first == second
 
 
-def test_two_converters_are_two_variants(tmp_path: Path) -> None:
-    dataset = make_dataset(tmp_path / "two-converters", name="two-converters")
-
-    sleap = dataset._tracks_variant(SleapAnalysisH5Converter(), SleapConvertParams())
-    trex = dataset._tracks_variant(TrexNpzConverter(), TrackConvertParams())
+def test_two_converters_are_two_variants() -> None:
+    sleap = track_variant_record(
+        SleapAnalysisH5Converter(), SleapConvertParams()
+    ).run_id
+    trex = track_variant_record(TrexNpzConverter(), TrackConvertParams()).run_id
 
     assert sleap != trex
     assert sleap.startswith("convert-sleap_analysis_h5.")
     assert trex.startswith("convert-trex_npz.")
 
 
-def test_validation_strictness_does_not_mint_a_second_variant(
-    tmp_path: Path,
-) -> None:
+def test_validation_strictness_does_not_mint_a_second_variant() -> None:
     """``strict_schema`` is HASH_EXCLUDE, so it reaches no identity."""
-    dataset = make_dataset(tmp_path / "strictness", name="strictness")
     converter = SleapAnalysisH5Converter()
 
-    lenient = dataset._tracks_variant(
+    lenient = track_variant_record(
         converter, SleapConvertParams(strict_schema=False)
-    )
-    strict = dataset._tracks_variant(converter, SleapConvertParams(strict_schema=True))
+    ).run_id
+    strict = track_variant_record(
+        converter, SleapConvertParams(strict_schema=True)
+    ).run_id
 
     assert lenient == strict
 
@@ -324,9 +323,11 @@ def test_validation_strictness_does_not_mint_a_second_variant(
 def test_converting_records_the_variant_beside_the_tracks(tmp_path: Path) -> None:
     """Explicable from disk, not merely comparable."""
     dataset = make_dataset(tmp_path / "recorded", name="recorded")
-    run_id = dataset._tracks_variant(
+    record = track_variant_record(
         SleapAnalysisH5Converter(), SleapConvertParams(fps=30.0)
     )
+    dataset.record_tracks_variant(record)
+    run_id = record.run_id
 
     record = json.loads(
         (

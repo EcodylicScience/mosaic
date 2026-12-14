@@ -268,6 +268,9 @@ def set_forward_link(
     each write a frame that never contained the other's cell. The loser's link is
     lost with no error, leaving a derivative file nothing references, which is
     exactly the state a pruner reads as garbage.
+
+    In attempt mode the call records a ``media_link`` in the attempt's rows file, and
+    the commit sets the cell.
     """
     raw_root = ds.get_root(ds.resolve_media_root())
     index_path = raw_root / "index.csv"
@@ -364,7 +367,8 @@ def set_back_link(
     rewrites the whole derivative index, so two registrations in flight at once
     would each write a frame built from a read that predates the other. The row
     is built inside the lock too -- it stats the output file, and the answer must
-    describe the same state the write commits.
+    describe the same state the write commits. In attempt mode the call records a
+    ``media_rows`` record in the attempt's rows file, and the commit merges it.
     """
     index_path = ds.get_root("media") / "index.csv"
 

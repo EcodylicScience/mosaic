@@ -15,7 +15,9 @@ variant follow.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import threading
+from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar, Final
@@ -35,7 +37,7 @@ from mosaic.core.annotations.pose_predictions import (
 )
 from mosaic.core.annotations.projection import write_keypoint_set_revision
 from mosaic.core.dataset import Dataset
-from mosaic.core.helpers import entry_camera_path
+from mosaic.core.helpers import entry_camera_path, make_entry_key
 from mosaic.core.pipeline.index_commit import (
     ROWS_BATCH_VARIABLE,
     forget_pending,
@@ -43,12 +45,14 @@ from mosaic.core.pipeline.index_commit import (
 )
 from mosaic.core.pipeline.job import job_context
 from mosaic.core.pipeline.ops import run_op
-from mosaic.core.pipeline.rows_file import Append, IndexMutation
+from mosaic.core.pipeline.parallelism import ParallelMode, ParallelSettings
+from mosaic.core.pipeline.rows_file import Append, IndexMutation, parse_rows_file
 from mosaic.core.pipeline.staged_tables import (
     TableCommitter,
 )
 from mosaic.core.pipeline.tracks_index import tracks_index_path
 from mosaic.core.pipeline.types import InputRequire, Inputs, Result
+from mosaic.cli._features import build_feature
 from mosaic.core.scope import Scope
 from mosaic.runlog import (
     DroppedEntry,
@@ -70,11 +74,13 @@ from mosaic.tracking.trex.run import TRexTrackResult
 from tests.helpers import (
     assert_attempt_matches_shared,
     MOUSE,
+    PRODUCERS,
     STAGED_VARIANT,
     MediaClip,
     PlainFeature,
     add_track_sequences,
     add_tracks_table,
+    calms21_dataset,
     commit,
     FakeTrex,
     install_fake_trex,
@@ -84,16 +90,19 @@ from tests.helpers import (
     pose_set,
     record_entry_predictions,
     recorded_mutations,
+    run_killed_after_rowing,
     staged_track_table,
     stub_media_dataset,
     tree_bytes,
     write_media_index,
     write_painted_entry,
+    write_trex_npz,
 )
 
 register_ops()
 
 BATCH: Final = "array-171"
+ENTRIES: Final = {"train__s1": True, "train__s2": True}
 
 
 pytestmark = pytest.mark.usefixtures("on_a_local_disk")
@@ -205,6 +214,139 @@ def test_score_predictions_commits_the_row_a_shared_run_writes(
 
 
 # --- convert-tracks ---------------------------------------------------------------------
+
+
+# --- A producer that hands its entries to several workers -------------------------------
+
+POOL_MODES: Final[tuple[ParallelMode, ...]] = ("thread", "process")
+"""The two ways a pool runs its workers, each of which a producer must support."""
+
+
+@pytest.mark.parametrize("mode", POOL_MODES)
+def test_convert_tracks_with_two_workers_commits_the_rows_a_shared_run_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: ParallelMode
+) -> None:
+    base = calms21_dataset(
+        tmp_path / "base",
+        {"g0": {"a": {"s1": 4, "s2": 3, "s3": 5}}, "g1": {"b": {"t1": 4, "t2": 6}}},
+    )
+
+    expected = assert_attempt_matches_shared(
+        tmp_path,
+        monkeypatch,
+        base,
+        lambda ds: run_op(
+            ds,
+            "convert-tracks",
+            {"source_format": "calms21_npy"},
+            parallel=ParallelSettings(workers=2, mode=mode),
+        ),
+        ignore_row_order=True,
+    )
+
+    assert len(expected["tracks/index.csv"]) == 5
+
+
+@pytest.mark.parametrize("mode", POOL_MODES)
+def test_a_merging_conversion_with_two_workers_commits_the_rows_a_shared_run_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: ParallelMode
+) -> None:
+    base = make_dataset(tmp_path / "base")
+    raw = base.base_dir / "raw"
+    for sequence in ("a", "b", "c"):
+        for individual in (0, 1):
+            write_trex_npz(
+                raw / f"{sequence}_fish{individual}.npz", individual=individual
+            )
+    _ = base.index_tracks_raw([raw], patterns=["*.npz"], src_format="trex_npz")
+
+    expected = assert_attempt_matches_shared(
+        tmp_path,
+        monkeypatch,
+        base,
+        lambda ds: run_op(
+            ds,
+            "convert-tracks",
+            {"source_format": "trex_npz"},
+            parallel=ParallelSettings(workers=2, mode=mode),
+        ),
+        ignore_row_order=True,
+    )
+
+    assert len(expected["tracks/index.csv"]) == 3
+
+
+@pytest.mark.parametrize("mode", POOL_MODES)
+def test_a_feature_with_two_workers_commits_the_rows_a_shared_run_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: ParallelMode
+) -> None:
+    base = make_dataset(tmp_path / "base")
+    add_track_sequences(base, *[("g", f"s{i}") for i in range(6)])
+
+    def produce(ds: Dataset) -> object:
+        return ds.run_feature(
+            build_feature("speed-angvel", None, None),
+            parallel_workers=2,
+            parallel_mode=mode,
+        )
+
+    _ = assert_attempt_matches_shared(
+        tmp_path, monkeypatch, base, produce, ignore_row_order=True
+    )
+
+
+@pytest.mark.parametrize("mode", POOL_MODES)
+def test_resample_tracks_with_two_workers_commits_the_rows_a_shared_run_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: ParallelMode
+) -> None:
+    base = PRODUCERS["resample-tracks"].build(tmp_path / "base", monkeypatch)
+
+    _ = assert_attempt_matches_shared(
+        tmp_path,
+        monkeypatch,
+        base,
+        lambda ds: run_op(
+            ds,
+            "resample-tracks",
+            {"target_fps": 30.0},
+            parallel=ParallelSettings(workers=2, mode=mode),
+        ),
+        ignore_row_order=True,
+    )
+
+
+def test_frame_extraction_with_two_threads_commits_the_rows_a_shared_run_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Thread mode only: the pool returns each outcome to the job's thread in both
+    modes, and a spawned process would not see the faked decode.
+    """
+    base = make_dataset(tmp_path / "base")
+    write_media_index(
+        base,
+        [
+            MediaClip(sequence="rig", camera="left", filename="rig_left.mp4"),
+            MediaClip(sequence="rig", camera="right", filename="rig_right.mp4"),
+            MediaClip(sequence="solo", filename="solo.mp4"),
+        ],
+    )
+    monkeypatch.setattr(frame_runs_module, "_extract_frames", _placeholder_frames)
+
+    _ = assert_attempt_matches_shared(
+        tmp_path,
+        monkeypatch,
+        base,
+        lambda ds: extract_frames(
+            ds,
+            ExtractFramesParams(
+                n_frames=2,
+                method="uniform",
+                parallel_workers=2,
+                parallel_mode="thread",
+            ),
+        ),
+        ignore_row_order=True,
+    )
 
 
 # --- A tracker over a fake tool ---------------------------------------------------------
@@ -383,6 +525,38 @@ def test_preprocess_commits_the_rows_a_shared_run_writes(
     )
 
 
+# --- A conversion marks each entry whose row it owes ------------------------------------
+
+
+def _convert_tracks(ds: Dataset) -> object:
+    return run_op(ds, "convert-tracks", {"source_format": "calms21_npy"})
+
+
+def _convert_labels(ds: Dataset) -> object:
+    return run_op(
+        ds, "convert-labels", {"kind": "behavior", "source_format": "calms21_npy"}
+    )
+
+
+@pytest.mark.parametrize(
+    "produce", [_convert_tracks, _convert_labels], ids=["tracks", "labels"]
+)
+def test_a_killed_conversion_whose_rows_are_lost_reports_each_entry_it_rowed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    produce: Callable[[Dataset], object],
+) -> None:
+    ds = calms21_dataset(tmp_path / "ds", {"train": {"a": {"s1": 4, "s2": 3}}})
+
+    ran = run_killed_after_rowing(monkeypatch, ds, produce)
+
+    assert ran.rowed == ENTRIES
+    assert ran.status == "finished"
+    assert sorted(make_entry_key(*dropped.entry) for dropped in ran.dropped) == sorted(
+        ENTRIES
+    )
+
+
 # --- TableCommitter ------------------------------------------------------------------------
 
 TRACKS: Final = "tracks/index.csv"
@@ -422,6 +596,42 @@ def test_a_batch_of_tables_is_recorded_as_one_append_and_changes_no_index(
     tables = sorted((ds.get_root("tracks") / STAGED_VARIANT).glob("*.parquet"))
     assert [table.stem for table in tables] == ["s1", "s2", "s3"]
     assert not list((ds.get_root("tracks") / STAGED_VARIANT).glob(".stage-*"))
+
+
+def test_two_jobs_in_two_threads_of_one_process_record_into_their_own_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    monkeypatch.setenv(ROWS_BATCH_VARIABLE, BATCH)
+    both_open = threading.Barrier(2, timeout=30)
+    names = {"s1": "01J0000000000000000000T174", "s2": "01J0000000000000000000T175"}
+
+    def run(sequence: str) -> None:
+        with job_context(
+            ds, kind="convert-tracks", target="t", execution_id=names[sequence]
+        ):
+            _ = both_open.wait()
+            committer = TableCommitter(ds, overwrite=False)
+            _ = committer.add(
+                [staged_track_table(ds, sequence, 1, attempt=names[sequence])]
+            )
+            assert committer.flush() == []
+            _ = both_open.wait()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        for future in [pool.submit(run, sequence) for sequence in names]:
+            future.result()
+
+    written = {
+        path.name.split(".")[0]: [
+            cell["sequence"]
+            for record in parse_rows_file(path.read_bytes()).records
+            if isinstance(record.mutation, Append)
+            for cell in record.mutation.cells
+        ]
+        for path in (ds.base_dir / ".mosaic" / "rows" / BATCH).glob("*.jsonl")
+    }
+    assert written == {name: [sequence] for sequence, name in names.items()}
 
 
 def test_two_attempts_that_publish_colliding_entries_commit_neither_row(

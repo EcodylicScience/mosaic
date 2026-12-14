@@ -15,7 +15,7 @@ No run id and no output moves. `MOSAIC_ROWS_BATCH`, `MOSAIC_AFTER_BATCHES`,
 payload function or output, and every golden is unchanged. Jobs on several machines can
 now write one dataset without dropping rows. A job without `MOSAIC_ROWS_BATCH` writes as
 before, except to an index that has a generation record, and except for the failure
-records and the staged tables below.
+records, the staged tables and the caching CIFS mount below.
 
 - Added: `mosaic runs commit --batch NAME` applies the rows of a batch of attempts to the
   indexes they name. `--attempt EXECUTION_ID` (repeatable) names the attempts, in the
@@ -34,6 +34,10 @@ records and the staged tables below.
   waits for, and `mosaic pipeline settle` and `input-size` read it too.
   `MOSAIC_VISIBILITY_LIMIT_SECONDS` sets how long a machine waits for a file or a version
   that another machine wrote (1800 by default) before it reports it as not visible.
+- Changed: the workers of a conversion, threads or processes, write no index record
+  and no variant sidecar. A worker returns the variant's record, and the thread of the
+  job writes it, in both modes. The variant sidecar and the index rows are the same as
+  before.
 - Added: in attempt mode an index appears with its first committed rows, and the rows of
   an attempt wait in `.mosaic/rows/<batch>/<execution_id>.<process>.jsonl` until a commit.
   Each commit to an index writes a write-once record,
@@ -85,12 +89,20 @@ records and the staged tables below.
   them, a reader that predates them skips them, and `runlog.TERMINAL_STATUSES` is
   unchanged. `batch_commit_state`, `attempt_commit_state`, `commit_execution_id` and
   `record_commit_given_up` read and write them, for the queue and the API.
-- Added: errors and warnings `DirectIndexWriteRefused` (an attempt-mode write that names
-  no change to record, or a process other than the attempt's), `RowsFileCorrupt`,
-  `IndexFenceUnsupported` (a mount that refuses hard links) and `UnprobedMountWarning`
-  (attempt mode on a mount other than NFS, GPFS and a local disk, a CIFS share included).
-  An index is written through `write_index_file`, and a reader that must see a committed
-  generation through `verified_index_read`.
+- Added: every producer that writes a row for each entry marks the entry as `rowed`
+  once it owes the row, `convert-tracks`, `resample-tracks`, `assign-arenas`,
+  `assign-identities` and `convert-labels` included, so a commit reports the entries
+  whose rows a killed attempt lost. Marking an entry `rowed` before the attempt names
+  its run raises `RuntimeError` in attempt mode.
+- Added: the recorder of an attempt belongs to the context of its job, so two jobs in
+  two threads of one process, such as a notebook or the MCP server, record into their
+  own rows files.
+- Added: errors and warnings `DirectIndexWriteRefused` (an attempt-mode write that
+  names no change to record, or one made outside the job's context, as by a pool
+  worker), `RowsFileCorrupt`, `IndexFenceUnsupported` (a mount that refuses hard links)
+  and `UnprobedMountWarning` (attempt mode on a mount other than NFS, GPFS and a local
+  disk, a CIFS share included). An index is written through `write_index_file`, and a
+  reader that must see a committed generation through `verified_index_read`.
 - Breaking: the failure records of an entry or a step are one write-once file per
   failure, `<record name>.facts/<execution_id>.<n>.json`, and an exclusion is
   `exclusions/<request_id>/<step_id>.<execution_id>.json`, so two machines never rewrite
@@ -102,8 +114,9 @@ records and the staged tables below.
 - Breaking: a staged table is `.stage-<execution_id>-<uuid>.staged`, and an op removes at
   its start the staged files of its own attempt and of an attempt that has ended or whose
   process is dead, where it removed every staged file of the variant, a running shard's
-  included. A conversion outside an attempt keeps the old name, and files under it are
-  removed as before.
+  included. An attempt that started again is judged by its last start. A conversion
+  outside an attempt names its staged tables `.stage-<uuid>.staged`, and the sweep
+  removes the files under that name as before.
 - Breaking: a shared-mode index write on a Linux CIFS mount whose `actimeo` or
   `closetimeo` is above 0, or whose `actimeo` is not set, raises `IndexLockUnsupported`
   naming the remount with `actimeo=0,closetimeo=0`, where `index_lock` warned. The

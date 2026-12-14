@@ -414,6 +414,27 @@ def test_sweeping_removes_the_staged_tables_of_an_attempt_that_ended(
     assert not left.staged.exists()
 
 
+def test_sweeping_keeps_the_staged_tables_of_an_attempt_that_started_again(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    _ = write_run_log(
+        ds.base_dir,
+        _SHARD_A,
+        [
+            started_line(batch="array-1", rows_file="x.jsonl", at=LONG_AGO),
+            {"t": LONG_AGO, "ev": "finished"},
+            started_line(batch="array-1", rows_file="y.jsonl", at=now_iso()),
+        ],
+    )
+    live = staged_track_table(ds, "s1", 1, attempt=_SHARD_A)
+
+    removed = sweep_staged(live.staged.parent, ds.base_dir, _SHARD_B)
+
+    assert removed == 0
+    assert live.staged.exists()
+
+
 DASHED = "shard-a-1"
 
 

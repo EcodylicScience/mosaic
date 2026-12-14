@@ -290,15 +290,15 @@ def commit_rows(
         str | None,
         typer.Option(
             "--accept-current",
-            help="Take the index at this path from the dataset root, as an error "
-            "that names this option prints it, as it is now. A writer outside the "
-            "generation fence replaced it, and every commit to it stops until a "
-            "person accepts it. The rows that write dropped come back from the "
-            "retained records, except those a later record removed. A "
-            "params.json of a run or a variant that was edited by hand, or "
-            "written by an older release, and no longer matches its record "
-            "stops every writer in the same way, and is accepted as it is. The "
-            "sidecars taken up are listed as sidecars.",
+            help="Take the index at this path (relative to the dataset root, as "
+            "the error that names this option prints it) as the file is. A "
+            "writer outside the generation fence replaced it, and every commit "
+            "to it stops until a person accepts it. The rows that write dropped "
+            "come back from the retained records, except those a later record "
+            "removed. A params.json of a run or a variant that was edited by "
+            "hand, or written by an older release, and no longer matches its "
+            "record stops every writer in the same way, and is accepted as it "
+            "is. The sidecars taken up are listed as sidecars.",
         ),
     ] = None,
     as_json: JsonOption = False,

@@ -249,7 +249,9 @@ class ResampleTracksOp(Op[ResampleTracksParams]):
         # the same variant that is still running keeps its staged files.
         _ = sweep_staged(variant_root, ds.base_dir, ctx.execution_id)
         written = written_tables(ds, variant)
-        committer = TableCommitter(ds, overwrite=overwrite)
+        committer = TableCommitter(
+            ds, overwrite=overwrite, on_entry_rowed=ctx.entry_rowed
+        )
 
         failed: list[str] = []
         done = 0

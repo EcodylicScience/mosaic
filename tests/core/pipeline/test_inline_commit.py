@@ -17,9 +17,10 @@ from __future__ import annotations
 
 import json
 from collections.abc import Generator, Mapping, Sequence
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final
+from typing import Final, NoReturn
 
 import pytest
 from pydantic import TypeAdapter
@@ -28,7 +29,6 @@ from typer.testing import CliRunner
 from mosaic.cli import app
 from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline import commit as commit_module
-from mosaic.core.pipeline import index_lock as lock_module
 from mosaic.core.pipeline.commit import commit_batch, commit_own_attempt
 from mosaic.core.pipeline.dataset_lock import exclusive_dataset_lock
 from mosaic.core.pipeline.index_commit import (
@@ -41,7 +41,12 @@ from mosaic.core.pipeline.index_commit import (
     write_index_file,
 )
 from mosaic.core.pipeline.index_csv import RunIndexRowBase
-from mosaic.core.pipeline.job import Cancelled, JobContext, job_context
+from mosaic.core.pipeline.job import (
+    Cancelled,
+    CommitOwnAttempt,
+    JobContext,
+    job_context,
+)
 from mosaic.core.pipeline.row_families import (
     register_post_commit,
     register_row_family,
@@ -82,6 +87,8 @@ from tests.helpers import (
     write_attempt,
 )
 
+pytestmark = pytest.mark.usefixtures("on_a_local_disk")
+
 ATTEMPT: Final = execution_id(42)
 LATER: Final = execution_id(43)
 COMMIT: Final = commit_execution_id(ATTEMPT)
@@ -95,7 +102,6 @@ RUNNER: Final = CliRunner()
 def a_batch_of_one(monkeypatch: pytest.MonkeyPatch) -> None:
     """Put the process in attempt mode in the batch :data:`ATTEMPT`, with a short limit."""
     forget_pending()
-    monkeypatch.setattr(lock_module, "_read_mountinfo", lambda: None)
     monkeypatch.setenv(VISIBILITY_LIMIT_VARIABLE, "0.3")
     monkeypatch.setenv(ROWS_BATCH_VARIABLE, ATTEMPT)
 
@@ -133,14 +139,39 @@ def sequences_of(ds: Dataset, index: str = ENTRY_INDEX) -> list[str]:
     return [str(name) for name in read_index_frame(ds.base_dir / index)["sequence"]]
 
 
-def work(ds: Dataset, body: Sequence[tuple[str, IndexMutation]] = ()) -> JobContext:
-    """Run an attempt of the batch :data:`ATTEMPT` that records *body*, and return it."""
+def work(
+    ds: Dataset,
+    body: Sequence[tuple[str, IndexMutation]] = (),
+    commit_own: CommitOwnAttempt | None = commit_own_attempt,
+) -> JobContext:
+    """Run an attempt of the batch :data:`ATTEMPT` that records *body*, and return it.
+
+    *commit_own* is the commit that the attempt runs over its own rows, as the callers
+    of ``job_context`` above the commit module pass it.
+    """
     with job_context(
-        ds, kind="feature", target="speed", execution_id=ATTEMPT
+        ds,
+        kind="feature",
+        target="speed",
+        execution_id=ATTEMPT,
+        commit_own=commit_own,
     ) as context:
         for index, mutation in body:
             record(ds, index, mutation)
     return context
+
+
+def inline_job(
+    ds: Dataset, *, kind: str, target: str, execution_id: str
+) -> AbstractContextManager[JobContext]:
+    """An attempt that commits its own rows, as the callers above the commit module run it."""
+    return job_context(
+        ds,
+        kind=kind,
+        target=target,
+        execution_id=execution_id,
+        commit_own=commit_own_attempt,
+    )
 
 
 def reason_of(event: Mapping[str, object]) -> object:
@@ -239,7 +270,7 @@ def test_the_process_holds_no_record_that_the_commit_applied(ds: Dataset) -> Non
     first = ds.base_dir / ENTRY_INDEX
     second = ds.base_dir / SECOND_INDEX
 
-    with job_context(ds, kind="feature", target="speed", execution_id=ATTEMPT):
+    with inline_job(ds, kind="feature", target="speed", execution_id=ATTEMPT):
         record(ds, ENTRY_INDEX, entry_append([("g", "a"), ("g", "b"), ("g", "c")]))
         record(ds, SECOND_INDEX, entry_append([("g", "x")], index=SECOND_INDEX))
         record(ds, ENTRY_INDEX, entry_drop([("g", "b")]))
@@ -343,15 +374,23 @@ def test_the_recovery_command_commits_what_a_failed_inline_commit_left(
     assert len(started) == 2
 
 
-def test_an_error_that_escapes_the_commit_call_is_a_failed_inline_commit(
-    ds: Dataset, monkeypatch: pytest.MonkeyPatch
+def test_an_attempt_given_no_commit_leaves_its_rows_to_the_command(
+    ds: Dataset,
 ) -> None:
-    def refuse(*_arguments: object, **_keywords: object) -> None:
+    _ = work(ds, [(ENTRY_INDEX, entry_append([("g", "a")]))], commit_own=None)
+
+    assert "commit" not in terminal_of(ds)
+    assert not (ds.base_dir / ENTRY_INDEX).exists()
+    assert batch_commit_state(ds.base_dir, ATTEMPT).status == "pending"
+
+
+def test_an_error_that_escapes_the_commit_call_is_a_failed_inline_commit(
+    ds: Dataset,
+) -> None:
+    def refuse(*_arguments: object, **_keywords: object) -> NoReturn:
         raise OSError("the dataset lock cannot be taken")
 
-    monkeypatch.setattr(commit_module, "commit_own_attempt", refuse)
-
-    _ = work(ds, [(ENTRY_INDEX, entry_append([("g", "a")]))])
+    _ = work(ds, [(ENTRY_INDEX, entry_append([("g", "a")]))], commit_own=refuse)
 
     terminal = terminal_of(ds)
     assert (terminal["ev"], terminal["commit"]) == ("finished", "failed")
@@ -394,7 +433,7 @@ def test_an_interrupt_during_the_commit_still_ends_the_attempt_and_propagates(
     monkeypatch.setattr(commit_module, "commit_generation", interrupt)
 
     with pytest.raises(KeyboardInterrupt):
-        with job_context(ds, kind="feature", target="speed", execution_id=ATTEMPT):
+        with inline_job(ds, kind="feature", target="speed", execution_id=ATTEMPT):
             record(ds, ENTRY_INDEX, entry_append([("g", "a")]))
             if raised is not None:
                 raise raised
@@ -494,7 +533,7 @@ def test_an_attempt_that_stopped_early_still_commits_the_rows_it_recorded(
     ds: Dataset, raised: Exception, ended: str
 ) -> None:
     with pytest.raises(type(raised)):
-        with job_context(ds, kind="feature", target="speed", execution_id=ATTEMPT):
+        with inline_job(ds, kind="feature", target="speed", execution_id=ATTEMPT):
             record(ds, ENTRY_INDEX, entry_append([("g", "a")]))
             raise raised
 
@@ -535,9 +574,10 @@ def test_an_attempt_outside_a_batch_writes_no_commit_field(
 def test_an_entry_the_commit_drops_is_reported_by_the_commit_and_not_the_attempt(
     ds: Dataset,
 ) -> None:
-    with job_context(
+    with inline_job(
         ds, kind="feature", target="speed", execution_id=ATTEMPT
     ) as context:
+        context.set_run_id("r1")
         record(ds, ENTRY_INDEX, entry_append([("g", "a")], run_id="r1"))
         context.entry_ended(1, 2, "g__a", None, rowed=True)
         context.entry_ended(2, 2, "g__b", None, rowed=True)
@@ -669,11 +709,11 @@ def test_the_hook_ends_before_the_next_step_starts_and_reads_the_committed_rows(
     ds: Dataset, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     HOOK_LOG.clear()
-    with job_context(ds, kind="feature", target="first", execution_id=ATTEMPT):
+    with inline_job(ds, kind="feature", target="first", execution_id=ATTEMPT):
         record(ds, HOOKED_INDEX, hooked_append("r1"))
     monkeypatch.setenv(ROWS_BATCH_VARIABLE, LATER)
 
-    with job_context(ds, kind="feature", target="second", execution_id=LATER):
+    with inline_job(ds, kind="feature", target="second", execution_id=LATER):
         HOOK_LOG.append("second step starts")
         record(ds, HOOKED_INDEX, hooked_append("r2"))
 
@@ -702,7 +742,7 @@ def test_the_selection_hook_writes_the_params_a_shared_mode_run_writes(
     )
     monkeypatch.setenv(ROWS_BATCH_VARIABLE, ATTEMPT)
 
-    with job_context(inline, kind="select-frames", target="g", execution_id=ATTEMPT):
+    with inline_job(inline, kind="select-frames", target="g", execution_id=ATTEMPT):
         _ = record_entry_selection(
             inline, run_id=run_id, group="g", sequence="a", frames=[3, 9]
         )

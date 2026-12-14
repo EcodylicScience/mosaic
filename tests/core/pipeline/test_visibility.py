@@ -243,7 +243,7 @@ def test_the_limit_restarts_once_for_each_newer_record(
         sleep=clock.sleep,
     )
 
-    assert clock.now == 25.0
+    assert clock.now == 24.0
 
 
 def test_a_record_that_is_not_newer_does_not_restart_the_limit(
@@ -257,6 +257,62 @@ def test_a_record_that_is_not_newer_does_not_restart_the_limit(
         what="a current index",
         progress=lambda: 4,
         directories=(),
+        clock=clock,
+        sleep=clock.sleep,
+    )
+
+    assert clock.now == 10.0
+
+
+def test_the_backoff_starts_again_when_a_newer_record_becomes_visible(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(VISIBILITY_LIMIT_VARIABLE, "10")
+    clock = SteppedClock()
+
+    wait_until(
+        lambda: Observation(value=None, done=False),
+        what="a current index",
+        progress=lambda: 1 if clock.now >= 3.0 else 0,
+        directories=(),
+        clock=clock,
+        sleep=clock.sleep,
+    )
+
+    assert clock.sleeps == [1.0, 2.0, 1.0, 2.0, 4.0, 3.0]
+
+
+def test_a_wait_does_not_end_before_the_time_not_before_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(VISIBILITY_LIMIT_VARIABLE, "10")
+    clock = SteppedClock()
+
+    wait_until(
+        lambda: Observation(value=None, done=False),
+        what="a late file",
+        progress=None,
+        directories=(),
+        not_before=lambda: 25.0,
+        clock=clock,
+        sleep=clock.sleep,
+    )
+
+    assert clock.now == 25.0
+
+
+def test_a_time_not_before_that_has_passed_leaves_the_limit_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(VISIBILITY_LIMIT_VARIABLE, "10")
+    clock = SteppedClock()
+
+    wait_until(
+        lambda: Observation(value=None, done=False),
+        what="a late file",
+        progress=None,
+        directories=(),
+        not_before=lambda: 4.0,
         clock=clock,
         sleep=clock.sleep,
     )

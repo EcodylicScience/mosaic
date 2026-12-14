@@ -97,6 +97,7 @@ from .index import (
     resolve_artifact_file,
 )
 from .arena_index import entry_compositions
+from .commit import commit_own_attempt
 from .index_commit import IndexBuild, attempt_mode_active, write_index_file
 from .input_join import InputJoin
 from .input_size import (
@@ -3372,6 +3373,7 @@ def run_feature(
             track=track,
             progress_callback=progress_callback,
             cancel_token=cancel_token,
+            commit_own=commit_own_attempt,
         ) as ctx:
             scratch = _RefitScratch()
             try:

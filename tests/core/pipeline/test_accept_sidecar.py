@@ -18,7 +18,6 @@ import pytest
 
 from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline import generations, index_commit
-from mosaic.core.pipeline import index_lock as lock_module
 from mosaic.core.pipeline.generations import (
     GenerationBuild,
     IndexGenerationStale,
@@ -53,6 +52,8 @@ from tests.helpers import (
     write_rows_file,
 )
 
+pytestmark = pytest.mark.usefixtures("on_a_local_disk")
+
 INDEX: Final = INDEX_NAME
 RUN: Final = "r1"
 PARAMS: Final = f"features/speed/{RUN}/params.json"
@@ -63,7 +64,6 @@ type Entry = tuple[str, str]
 @pytest.fixture(autouse=True)
 def a_short_wait(monkeypatch: pytest.MonkeyPatch) -> None:
     """A writer that meets a damaged state waits a moment and judges it as dead."""
-    monkeypatch.setattr(lock_module, "_read_mountinfo", lambda: None)
     monkeypatch.setenv(VISIBILITY_LIMIT_VARIABLE, "0.05")
     monkeypatch.setattr(generations, "LIVENESS_INTERVAL_SECONDS", 0.0)
     forget_pending()

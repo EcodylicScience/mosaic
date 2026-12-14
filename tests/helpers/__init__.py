@@ -114,7 +114,8 @@ What lives where:
   append, finish and drop them.
 - ``attempt_runs`` holds the producers that a test runs in attempt mode and in shared
   mode, with the dataset each starts from, runs any producer in both modes and compares
-  the datasets strictly, and sets every variable of attempt mode.
+  the datasets strictly, sets every variable of attempt mode, and makes a finished
+  attempt read as one killed after rowing, its appends lost.
 - ``rows_files`` puts a test in attempt mode and reads back the records and the
   ``rowed`` marks that the attempt wrote.
 - ``staged_tracks`` stages a track table beside its final name, with the draft of the
@@ -257,13 +258,15 @@ from tests.helpers.arenas import Counted, refuse_index
 from tests.helpers.attempt_runs import (
     ATTEMPT_MODE_VARIABLES,
     PRODUCERS,
+    KilledRun,
     Producer,
     assert_attempt_matches_shared,
     assert_same_indexes,
     assert_same_outputs,
     dataset_indexes,
     dataset_outputs,
-    read_mounts_as_local,
+    kill_after_rowing,
+    run_killed_after_rowing,
     set_attempt_mode_variables,
 )
 from tests.helpers.annotations import (
@@ -743,6 +746,7 @@ from tests.helpers.entry_rows import (
 )
 from tests.helpers.rows_files import (
     enter_attempt_mode,
+    read_mounts_as_local,
     recorded_mutations,
     rowed_entries,
 )
@@ -1179,13 +1183,15 @@ from tests.helpers.variants import (
 __all__ = [
     "ATTEMPT_MODE_VARIABLES",
     "PRODUCERS",
+    "KilledRun",
     "Producer",
     "assert_attempt_matches_shared",
     "assert_same_indexes",
     "assert_same_outputs",
     "dataset_indexes",
     "dataset_outputs",
-    "read_mounts_as_local",
+    "kill_after_rowing",
+    "run_killed_after_rowing",
     "set_attempt_mode_variables",
     "BATCH",
     "Ran",
@@ -1730,6 +1736,7 @@ __all__ = [
     "record_entry_selection",
     "recorded_mutations",
     "enter_attempt_mode",
+    "read_mounts_as_local",
     "rowed_entries",
     "STAGED_VARIANT",
     "staged_track_table",

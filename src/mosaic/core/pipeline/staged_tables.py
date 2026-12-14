@@ -30,11 +30,11 @@ from uuid import uuid4
 import pandas as pd
 
 from mosaic.core.helpers import make_entry_key, text_cell
-from mosaic.runlog import read_run, run_log_dir
+from mosaic.runlog import read_run_records, run_log_dir
 
 from .entry_pool import EntryFailure
 from .pacing import Pacer
-from .process_liveness import snapshot_liveness
+from .process_liveness import last_process_liveness
 from .tracks_index import TracksRowDraft, refuse_colliding_drafts, write_tracks_rows
 from .writers import write_parquet_atomic
 
@@ -110,7 +110,7 @@ def sweep_staged(
 
     Called at the start of a run of the variant. A file goes when it carries
     *execution_id*, when the attempt it names has ended or its process is dead
-    (:func:`~mosaic.core.pipeline.process_liveness.snapshot_liveness`), and when
+    (:func:`~mosaic.core.pipeline.process_liveness.last_process_liveness`), and when
     it names no attempt. The files of another shard of the variant that is
     running stay, and so do those of an attempt whose run-log is not visible
     here: it is not known to be dead. A variant directory that does not exist
@@ -144,9 +144,13 @@ def sweep_staged(
 
 
 def _attempt_is_over(base_dir: Path, execution_id: str) -> bool:
-    """Whether the run-log of *execution_id* reads ended, or its process dead."""
-    snapshot = read_run(run_log_dir(base_dir), execution_id)
-    return snapshot is not None and snapshot_liveness(snapshot) in ("ended", "dead")
+    """Whether the last process of *execution_id* reads ended, or dead.
+
+    A run-log that holds several ``started`` events is read from the last, so an
+    attempt that began again is not over because an earlier process of it ended.
+    """
+    records = read_run_records(run_log_dir(base_dir), execution_id)
+    return last_process_liveness(execution_id, records) in ("ended", "dead")
 
 
 class TableCommitter:
@@ -183,6 +187,10 @@ class TableCommitter:
             batch being due.
         clock: The clock that measures the interval. ``None`` reads
             :func:`~mosaic.core.pipeline.pacing.now`.
+        on_entry_rowed: Called with the entry key of each table as :meth:`add` takes
+            it, which is when the committer owes the index the table's row. An
+            attempt marks the entry ``rowed`` here, so a commit that finds no row
+            for it reports the entry as dropped.
     """
 
     def __init__(
@@ -193,8 +201,10 @@ class TableCommitter:
         max_batch: int = 1000,
         interval: float = 10.0,
         clock: Callable[[], float] | None = None,
+        on_entry_rowed: Callable[[str], None] | None = None,
     ) -> None:
         self._ds: Dataset = ds
+        self._on_entry_rowed: Callable[[str], None] | None = on_entry_rowed
         self._overwrite: bool = overwrite
         self._max_batch: int = max_batch
         self._pacer: Pacer = Pacer(
@@ -209,7 +219,15 @@ class TableCommitter:
         Returns:
             The failures of the tables a flush found gone, as :meth:`flush` does.
         """
-        self._pending.extend(tables)
+        added = list(tables)
+        if self._on_entry_rowed is not None:
+            for table in added:
+                self._on_entry_rowed(
+                    make_entry_key(
+                        text_cell(table.row.group), text_cell(table.row.sequence)
+                    )
+                )
+        self._pending.extend(added)
         if len(self._pending) >= self._max_batch or (
             self._pending and self._pacer.due()
         ):

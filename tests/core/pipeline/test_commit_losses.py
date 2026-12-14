@@ -26,7 +26,6 @@ import pytest
 
 from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline import index_commit
-from mosaic.core.pipeline import index_lock as lock_module
 from mosaic.core.pipeline.index_commit import (
     accept_current,
     forget_pending,
@@ -87,6 +86,8 @@ from tests.helpers import (
     write_attempt,
 )
 
+pytestmark = pytest.mark.usefixtures("on_a_local_disk")
+
 OTHER_BATCH: Final = "array-9002"
 DEAD_WRITER_AGE: Final = 10_000.0
 """Seconds past a direct writer's record, long enough to find the writer gone."""
@@ -99,12 +100,6 @@ type Entry = tuple[str, str]
 S1: Final[Entry] = ("g", "s1")
 S2: Final[Entry] = ("g", "s2")
 S3: Final[Entry] = ("g", "s3")
-
-
-@pytest.fixture(autouse=True)
-def on_a_local_disk(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Read every mount as unknown, which no mount rule warns for."""
-    monkeypatch.setattr(lock_module, "_read_mountinfo", lambda: None)
 
 
 @pytest.fixture(autouse=True)

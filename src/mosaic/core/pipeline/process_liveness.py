@@ -23,12 +23,14 @@ from __future__ import annotations
 
 import datetime
 import socket
+from collections.abc import Mapping, Sequence
 
 from mosaic.runlog import (
     LIVENESS_STALE_INTERVALS,
     TERMINAL_STATUSES,
     AttemptLiveness,
     RunLogSnapshot,
+    fold_run_records,
     parse_instant,
 )
 
@@ -39,7 +41,12 @@ from .markers import (
     process_running_since,
 )
 
-__all__ = ["attempt_liveness", "is_local", "snapshot_liveness"]
+__all__ = [
+    "attempt_liveness",
+    "is_local",
+    "last_process_liveness",
+    "snapshot_liveness",
+]
 
 
 def is_local(host: str, pid_ns: str) -> bool:
@@ -127,3 +134,34 @@ def snapshot_liveness(
         liveness_interval=snapshot["liveness_interval"],
         now=now,
     )
+
+
+def last_process_liveness(
+    execution_id: str,
+    records: Sequence[Mapping[str, object]],
+    *,
+    now: datetime.datetime | None = None,
+) -> AttemptLiveness | None:
+    """Return the liveness of the process that wrote the last ``started`` of *records*.
+
+    An execution id that runs again appends a new ``started`` to its run-log, so the
+    records before the last one belong to a process that has ended or died and say
+    nothing of the one that runs now. Only the records from the last ``started`` on
+    are folded.
+
+    Args:
+        execution_id: The attempt.
+        records: Its run-log records in file order, as
+            :func:`~mosaic.runlog.read_run_records` returns them.
+        now: The time to judge against, the present by default.
+
+    Returns:
+        The liveness, or ``None`` when no record is a ``started``.
+    """
+    starts = [
+        number for number, record in enumerate(records) if record.get("ev") == "started"
+    ]
+    if not starts:
+        return None
+    snapshot = fold_run_records(execution_id, records[starts[-1] :])
+    return None if snapshot is None else snapshot_liveness(snapshot, now=now)

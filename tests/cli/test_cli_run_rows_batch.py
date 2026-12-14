@@ -20,7 +20,6 @@ from typer.testing import CliRunner
 
 from mosaic.cli import app
 from mosaic.core.dataset import Dataset
-from mosaic.core.pipeline import index_lock as lock_module
 from mosaic.core.pipeline.index_commit import (
     ROWS_BATCH_VARIABLE,
     forget_pending,
@@ -37,6 +36,8 @@ from tests.helpers import (
     write_commit_log,
 )
 
+pytestmark = pytest.mark.usefixtures("on_a_local_disk")
+
 RUNNER: Final = CliRunner()
 PAYLOAD: Final = TypeAdapter(dict[str, object])
 ATTEMPT: Final = "01J00000000000000000000077"
@@ -52,7 +53,6 @@ def a_clean_attempt_mode(monkeypatch: pytest.MonkeyPatch) -> Generator[None]:
     monkeypatch.setenv(AFTER_BATCHES_VARIABLE, "placeholder")
     monkeypatch.delenv(AFTER_BATCHES_VARIABLE)
     monkeypatch.setenv(VISIBILITY_LIMIT_VARIABLE, "0.3")
-    monkeypatch.setattr(lock_module, "_read_mountinfo", lambda: None)
     forget_pending()
     yield
     forget_pending()
