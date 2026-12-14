@@ -13,15 +13,19 @@ event by event.
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+import os
+from collections.abc import Generator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, Literal
+from unittest import mock
 
 from mosaic.core.pipeline.rows_file import IndexMutation, RowsWriter, rows_file_path
 
 __all__ = [
     "LONG_AGO",
+    "Ending",
     "WrittenAttempt",
     "WrittenProcess",
     "started_line",
@@ -36,6 +40,19 @@ LONG_AGO: Final = "2026-01-01T00:00:00+00:00"
 
 type Ending = Literal["own", "launcher", "killed"]
 """How a process ended: its own terminal event, a terminal another process wrote, none."""
+
+_TASK_VARIABLE: Final = "MOSAIC_ROWS_TASK"
+"""The environment variable that names the task a rows file's header records."""
+
+
+@contextmanager
+def _task_named(task: str | None) -> Generator[None]:
+    """Hold ``MOSAIC_ROWS_TASK`` at *task* for the block, or leave it for ``None``."""
+    if task is None:
+        yield
+        return
+    with mock.patch.dict(os.environ, {_TASK_VARIABLE: task}):
+        yield
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,6 +130,7 @@ def write_process(
     announce: bool = True,
     entries: Sequence[tuple[str, bool]] = (),
     run_id: str = "",
+    task: str | None = None,
 ) -> WrittenProcess:
     """Write the rows file of one process and the run-log lines that describe it.
 
@@ -132,19 +150,22 @@ def write_process(
         entries: The entries the process ended, each with its key and whether it is
             marked ``rowed``, as ``entry_end`` events.
         run_id: The run the process names in a ``run_id`` event, none when empty.
+        task: The task its header records, as ``MOSAIC_ROWS_TASK`` sets it. ``None``
+            leaves the environment as it is.
     """
     path = rows_file_path(base_dir, batch, execution_id, process)
-    writer = RowsWriter(
-        path,
-        batch=batch,
-        execution_id=execution_id,
-        process=process,
-        host="worker-host",
-        boot_id="linux:worker-boot",
-        pid=4242,
-        mosaic_version="0",
-        acknowledge=lambda count: None,
-    )
+    with _task_named(task):
+        writer = RowsWriter(
+            path,
+            batch=batch,
+            execution_id=execution_id,
+            process=process,
+            host="worker-host",
+            boot_id="linux:worker-boot",
+            pid=4242,
+            mosaic_version="0",
+            acknowledge=lambda count: None,
+        )
     lines: list[dict[str, object]] = [
         started_line(batch=batch, rows_file=path.name, at=at)
     ]
@@ -211,6 +232,7 @@ def write_attempt(
     trailer: bool | None = None,
     entries: Sequence[tuple[str, bool]] = (),
     run_id: str = "",
+    task: str | None = None,
 ) -> WrittenAttempt:
     """Write an attempt of one process: its rows file and its run-log.
 
@@ -229,6 +251,7 @@ def write_attempt(
         announce=announce,
         entries=entries,
         run_id=run_id,
+        task=task,
     )
     _ = write_run_log(base_dir, execution_id, process.lines)
     return WrittenAttempt(execution_id=execution_id, process=process)

@@ -13,6 +13,17 @@ reads. Under ``--json`` a paged listing prints an object, ``items`` and
 each with its failure record. ``--json`` prints the
 :class:`~mosaic.core.pipeline.graph.EntryErrorsWire` that
 :func:`~mosaic.core.pipeline.graph.entry_errors_wire` returns.
+
+``mosaic runs commit`` applies the rows files of a batch's attempts to the indexes
+they name, or takes an index that a writer outside the generation fence replaced. It
+is a write verb: it opens the dataset for writing and holds the shared dataset lock
+through the commit. It exits 0 when the commit finished, with or without dropped
+entries, and when another commit of the batch holds the claim. It exits with the
+refusal code when the commit ended ``failed``, and names the reason. A batch whose
+commit run-log already ended ``finished`` is not committed again: the verb reports it
+finished and writes nothing. It resumes the commit of an attempt that committed its own
+rows when it ended (``mosaic run --rows-batch`` with the attempt's own execution id)
+and failed.
 """
 
 from __future__ import annotations
@@ -23,10 +34,11 @@ from typing import TYPE_CHECKING, Annotated, Final
 import typer
 
 from mosaic.cli._context import load_dataset, run_log_dir_for
-from mosaic.cli._io import emit_json, fail, log
+from mosaic.cli._io import emit_json, fail, log, stdout_to_stderr
 from mosaic.cli._render import recorded_error_text, render_kv, render_table
 
 if TYPE_CHECKING:
+    from mosaic.core.pipeline.commit import CommitOutcome
     from mosaic.core.pipeline.graph import EntryErrorsWire
 
 _COLUMNS = ["execution_id", "kind", "target", "run_id", "status", "owner"]
@@ -162,11 +174,7 @@ def list_entry_errors(
     """
     from mosaic.core.pipeline.graph import FAILED_ENTRY_SAMPLE, entry_errors_wire
 
-    if manifest is None and isinstance(ctx.obj, Path):
-        manifest = ctx.obj
-    if manifest is None:
-        fail("Missing option '--manifest' / '-m'.", code=2)
-    ds = load_dataset(manifest, read_only=True)
+    ds = load_dataset(_manifest_of(ctx, manifest), read_only=True)
     report = entry_errors_wire(
         ds.base_dir, execution_id, limit=limit or FAILED_ENTRY_SAMPLE
     )
@@ -176,6 +184,15 @@ def list_entry_errors(
         emit_json(report.model_dump(mode="json"))
         return
     _render_entry_errors(report)
+
+
+def _manifest_of(ctx: typer.Context, manifest: Path | None) -> Path:
+    """The manifest that a subcommand names, or else the one given before it."""
+    if manifest is None and isinstance(ctx.obj, Path):
+        manifest = ctx.obj
+    if manifest is None:
+        fail("Missing option '--manifest' / '-m'.", code=2)
+    return manifest
 
 
 def _render_entry_errors(report: EntryErrorsWire) -> None:
@@ -205,3 +222,218 @@ def _render_entry_errors(report: EntryErrorsWire) -> None:
     render_table(rows, _ERROR_COLUMNS)
     if report.has_more:
         log(f"note: {len(report.entries)} of {report.total} listed; --limit lists more")
+
+
+@runs_app.command("commit")
+def commit_rows(
+    ctx: typer.Context,
+    manifest: Annotated[
+        Path | None,
+        typer.Option(
+            "--manifest",
+            "-m",
+            help=(
+                "Path to the dataset manifest (dataset.yaml). Defaults to the one "
+                "given before 'commit'."
+            ),
+        ),
+    ] = None,
+    batch: Annotated[
+        str | None,
+        typer.Option(
+            "--batch",
+            help="The batch whose rows files to commit: the name of its directory "
+            "under .mosaic/rows.",
+        ),
+    ] = None,
+    attempts: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--attempt",
+            help="An attempt of the batch to commit, by execution id (repeatable). "
+            "The attempts apply to an index in the order given, and none applies "
+            "ahead of an attempt that has not ended or whose files are not all "
+            "visible yet.",
+        ),
+    ] = None,
+    expect_tasks: Annotated[
+        int | None,
+        typer.Option(
+            "--expect-tasks",
+            min=1,
+            help="Commit a job array of this many tasks, numbered from 0, without "
+            "naming its attempts. The commit reads the batch's rows files, groups "
+            "them by the task of their header, and waits until every task has an "
+            "attempt that ended on its own. Past the visibility limit it fails "
+            "naming the missing tasks and commits nothing. Run a missing task "
+            "again under the batch, with MOSAIC_ROWS_BATCH set to the batch and "
+            "MOSAIC_ROWS_TASK to the task's index (or mosaic run --rows-batch), "
+            "and run the same command again.",
+        ),
+    ] = None,
+    accept_current: Annotated[
+        str | None,
+        typer.Option(
+            "--accept-current",
+            help="Take the index at this path from the dataset root, as an error "
+            "that names this option prints it, as it is now. A writer outside the "
+            "generation fence replaced it, and every commit to it stops until a "
+            "person accepts it. The rows that write dropped come back from the "
+            "retained records, except those a later record removed.",
+        ),
+    ] = None,
+    as_json: JsonOption = False,
+) -> None:
+    """Commit the rows files of a batch into the indexes they name, or accept an index.
+
+    ``--batch`` with ``--attempt`` or ``--expect-tasks`` commits a batch.
+    ``--accept-current`` is the other form and takes no other option. Exit 0 means
+    the commit finished, with or without entries it could not row, which are listed
+    as failed entries and read ``partial``, or that another commit of the batch
+    holds the claim and this call did nothing. A commit that could not finish
+    exits 65 with its reason, ``rows_not_visible`` or ``tasks_missing``, and the same
+    command run again continues. A commit that already finished is not run again.
+    """
+    manifest = _manifest_of(ctx, manifest)
+    if accept_current is not None:
+        given = {
+            "--batch": batch,
+            "--attempt": attempts,
+            "--expect-tasks": expect_tasks,
+        }
+        named = [name for name, value in given.items() if value is not None]
+        if named:
+            fail(f"--accept-current takes no {', '.join(named)}.", code=2)
+        _accept_current(manifest, accept_current, as_json=as_json)
+        return
+    if batch is None:
+        fail("Name the batch with --batch, or an index with --accept-current.", code=2)
+    if (attempts is None) == (expect_tasks is None):
+        fail("Give --batch exactly one of --attempt and --expect-tasks.", code=2)
+    from mosaic.core.pipeline.rows_file import check_batch_name, is_valid_name
+
+    try:
+        check_batch_name(batch)
+    except ValueError as exc:
+        fail(str(exc), code=2)
+    for name in attempts or []:
+        if not is_valid_name(name):
+            fail(f"{name!r} is not an execution id.", code=2)
+    _commit_batch(manifest, batch, attempts, expect_tasks, as_json=as_json)
+
+
+def _commit_batch(
+    manifest: Path,
+    batch: str,
+    attempts: list[str] | None,
+    expect_tasks: int | None,
+    *,
+    as_json: bool,
+) -> None:
+    """Commit *batch* over the attempts named or the tasks expected, and report it."""
+    from mosaic.core.pipeline.commit import (
+        TaskOutOfRange,
+        commit_batch,
+        commit_tasks,
+    )
+    from mosaic.core.pipeline.generations import (
+        IndexFenceUnsupported,
+        IndexGenerationStale,
+    )
+    from mosaic.core.pipeline.rows_file import RowsFileCorrupt
+    from mosaic.tracking import register_ops
+
+    ds = load_dataset(manifest, ensure_roots=False)
+    register_ops()
+    try:
+        with stdout_to_stderr():
+            if expect_tasks is not None:
+                outcome = commit_tasks(ds, batch, expect_tasks)
+            else:
+                outcome = commit_batch(ds, batch, attempts or [])
+    except (
+        TaskOutOfRange,
+        RowsFileCorrupt,
+        IndexGenerationStale,
+        IndexFenceUnsupported,
+    ) as exc:
+        fail(f"commit of batch {batch} failed: {exc}")
+    _report_commit(outcome, as_json=as_json)
+
+
+def _commit_payload(outcome: CommitOutcome) -> dict[str, object]:
+    """The JSON object that the verb prints for a commit that did not fail."""
+    from mosaic.core.pipeline.commit import entry_label
+    from mosaic.runlog import attempt_outcome
+
+    head: dict[str, object] = {
+        "batch": outcome.batch,
+        "execution_id": outcome.execution_id,
+    }
+    if outcome.status == "held":
+        return {"status": "held", "reason": outcome.reason, **head}
+    labels = sorted({entry_label(item.entry) for item in outcome.entries_dropped})
+    return {
+        "status": attempt_outcome("finished", len(labels)),
+        **head,
+        "attempts": list(outcome.attempts),
+        "generations": dict(outcome.generations),
+        "failed_entries": labels,
+        "entries_dropped": [
+            {"index": item.index, "run_id": item.run_id, "entry": list(item.entry)}
+            for item in outcome.entries_dropped
+        ],
+        "files_left_out": list(outcome.files_left_out),
+    }
+
+
+def _report_commit(outcome: CommitOutcome, *, as_json: bool) -> None:
+    """Print the commit's outcome, or report its refusal and exit with its code."""
+    from mosaic.cli._io import exit_refused
+
+    if outcome.refusal is not None:
+        exit_refused(outcome.execution_id, outcome.refusal, as_json=as_json)
+    payload = _commit_payload(outcome)
+    if as_json:
+        emit_json(payload)
+    else:
+        render_kv(payload)
+
+
+def _accept_current(manifest: Path, index: str, *, as_json: bool) -> None:
+    """Accept the index at *index* from the dataset root as it is, and report it."""
+    from mosaic.core.pipeline.generations import (
+        IndexFenceUnsupported,
+        IndexGenerationStale,
+        is_tracked,
+    )
+    from mosaic.core.pipeline.index_commit import accept_current
+    from mosaic.core.pipeline.rows_file import RowsFileCorrupt
+    from mosaic.core.pipeline.visibility import OS_VIEW
+    from mosaic.tracking import register_ops
+
+    ds = load_dataset(manifest, ensure_roots=False)
+    register_ops()
+    path = ds.base_dir / index
+    if ".." in Path(index).parts or not path.is_relative_to(ds.base_dir):
+        fail(f"{index} is outside the dataset at {ds.base_dir}.", code=2)
+    if not is_tracked(OS_VIEW, ds.base_dir, path):
+        fail(
+            f"{index} is not a tracked index: no generation record of it exists "
+            f"under {ds.base_dir}.",
+            code=2,
+        )
+    try:
+        with stdout_to_stderr():
+            restored = accept_current(ds.base_dir, path)
+    except (RowsFileCorrupt, IndexGenerationStale, IndexFenceUnsupported) as exc:
+        fail(f"accepting {index} failed: {exc}")
+    payload: dict[str, object] = {
+        "status": "current" if restored is None else "accepted",
+        "index": path.relative_to(ds.base_dir).as_posix(),
+        "restored": restored or 0,
+    }
+    if as_json:
+        emit_json(payload)
+    else:
+        render_kv(payload)

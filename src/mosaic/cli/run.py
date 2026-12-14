@@ -21,6 +21,7 @@ break precisely where it is hardest to see.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, cast
 
@@ -192,6 +193,24 @@ def run_command(
             ),
         ),
     ] = None,
+    rows_batch: Annotated[
+        str | None,
+        typer.Option(
+            "--rows-batch",
+            help=(
+                "Run in attempt mode, in the batch of this name: the attempt records "
+                "its index changes in a rows file under .mosaic/rows/NAME and "
+                "applies none, and mosaic runs commit applies them. Sets "
+                "MOSAIC_ROWS_BATCH for the attempt. A name that equals the "
+                "attempt's own --execution-id makes the attempt a batch of one, "
+                "which commits its rows itself when it ends. A task of a job array "
+                "that runs again under the same batch also sets MOSAIC_ROWS_TASK to "
+                "its index. The name is 1 to 100 characters of A-Z, a-z, 0-9, '.', "
+                "'_' and '-', and not 'direct'. The run's identity and outputs are "
+                "the same without it."
+            ),
+        ),
+    ] = None,
     workers: WorkersOption = None,
     parallel_mode: ParallelModeOption = None,
     min_free_memory_fraction: MinFreeMemoryOption = 0.0,
@@ -209,6 +228,7 @@ def run_command(
     def:<name>@<digest>. Its source is imported to build the feature, and no
     other definition is.
     """
+    _name_rows_batch(rows_batch)
     named = [feature is not None, kind is not None, graph_request is not None]
     if sum(named) != 1:
         fail("Provide exactly one of --feature, --kind or --graph-request.")
@@ -476,6 +496,27 @@ def run_command(
         emit_json(payload)
     else:
         render_kv(payload)
+
+
+def _name_rows_batch(rows_batch: str | None) -> None:
+    """Put this process in attempt mode in the batch *rows_batch* names.
+
+    The name is checked as ``MOSAIC_ROWS_BATCH`` is checked, and the command exits 2
+    on one that is no batch, before it opens the dataset.
+
+    Args:
+        rows_batch: The ``--rows-batch`` value, ``None`` when the flag is absent.
+    """
+    if rows_batch is None:
+        return
+    from mosaic.core.pipeline.index_commit import ROWS_BATCH_VARIABLE
+    from mosaic.core.pipeline.rows_file import check_batch_name
+
+    try:
+        check_batch_name(rows_batch)
+    except ValueError as exc:
+        fail(f"--rows-batch: {exc}", code=2)
+    os.environ[ROWS_BATCH_VARIABLE] = rows_batch
 
 
 def _unmatched_counts(ds: Dataset, execution_id: str) -> dict[str, int]:

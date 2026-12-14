@@ -106,8 +106,9 @@ What lives where:
 - ``batch_attempts`` writes the attempts of a batch as a commit finds them (a rows
   file and a run-log, ended by the attempt itself, by a launcher or by nothing) and
   leaves the zero-filled gap of a network mount in one of their lines.
-- ``commits`` runs the commit of a batch on a stepped clock and kills it at one
-  operation of its view.
+- ``commits`` runs the commit of a batch, over named attempts or over its tasks, on a
+  stepped clock, kills it at one operation of its view, and holds the claim on a
+  batch's commit as another host's process.
 - ``entry_rows`` holds the row families of an index that names entries (by group and
   sequence, by camera too, and with a key-collision check) and the records that
   append, finish and drop them.
@@ -684,6 +685,7 @@ from tests.helpers.path_map import count_stats, map_prefix
 from tests.helpers.modes import RunMode, RunModeKwargs, assert_ran_in_mode, run_modes
 from tests.helpers.batch_attempts import (
     LONG_AGO,
+    Ending,
     WrittenAttempt,
     WrittenProcess,
     started_line,
@@ -692,7 +694,15 @@ from tests.helpers.batch_attempts import (
     write_run_log,
     zero_fill_line,
 )
-from tests.helpers.commits import BATCH, Ran, commit, execution_id, kill_at
+from tests.helpers.commits import (
+    BATCH,
+    Ran,
+    commit,
+    commit_expecting,
+    execution_id,
+    hold_commit_claim,
+    kill_at,
+)
 from tests.helpers.entry_rows import (
     CAMERA_INDEX,
     CHECKED_INDEX,
@@ -797,9 +807,11 @@ from tests.helpers.generations import (
     Killed,
     asked_bytes,
     commit_over,
+    foreign_write,
     frame_of,
     index_text,
     key_append,
+    key_row_frame,
     link_record,
     params_record,
     records_of,
@@ -1140,7 +1152,9 @@ __all__ = [
     "BATCH",
     "Ran",
     "commit",
+    "commit_expecting",
     "execution_id",
+    "hold_commit_claim",
     "kill_at",
     "CAMERA_INDEX",
     "CHECKED_INDEX",
@@ -1156,6 +1170,7 @@ __all__ = [
     "entry_drop",
     "entry_finish",
     "LONG_AGO",
+    "Ending",
     "WrittenAttempt",
     "WrittenProcess",
     "started_line",
@@ -1176,9 +1191,11 @@ __all__ = [
     "Killed",
     "asked_bytes",
     "commit_over",
+    "foreign_write",
     "frame_of",
     "index_text",
     "key_append",
+    "key_row_frame",
     "link_record",
     "params_record",
     "records_of",

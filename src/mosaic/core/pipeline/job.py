@@ -572,6 +572,95 @@ def _rows_final(recorder: AttemptRecorder | None) -> dict[str, int] | None:
     return None if recorder is None else recorder.finish()
 
 
+def _commit_inline(
+    ds: "Dataset",
+    execution_id: str,
+    rows_batch: str | None,
+    final: dict[str, int] | None,
+) -> runlog.InlineCommit | None:
+    """Commit the rows of an attempt that is its own batch, before its terminal event.
+
+    An attempt whose batch name is its own execution id is a batch of one, and no
+    other process commits it unless this commit fails. The commit runs here, over the
+    rows file that :func:`_rows_final` just ended, and writes the commit run-log of
+    the batch. A failure is reported on standard error and returned, and never
+    raised: the attempt's outcome is the one its computation ended with, and
+    ``mosaic runs commit --batch <execution id> --attempt <execution id>`` commits
+    the rows later.
+
+    Args:
+        ds: The dataset.
+        execution_id: The attempt.
+        rows_batch: The batch the attempt recorded its rows in, ``None`` for none.
+        final: The records of each rows file that the attempt ended, ``None`` when
+            it recorded no rows or its file could not end.
+
+    Returns:
+        ``finished`` or ``failed``, or ``None`` when the attempt is not its own
+        batch, so its terminal event carries no ``commit`` field.
+    """
+    if final is None or rows_batch != execution_id:
+        return None
+    # The commit module imports this one for its own job context.
+    from .commit import commit_own_attempt
+
+    try:
+        outcome = commit_own_attempt(ds, execution_id, final)
+    except Exception as error:
+        print(
+            f"[job] the rows of {execution_id} are not committed: "
+            f"{type(error).__name__}: {error}",
+            file=sys.stderr,
+        )
+        return "failed"
+    if outcome.status != "finished":
+        reason = outcome.reason or outcome.status
+        print(
+            f"[job] the rows of {execution_id} are not committed ({reason}). "
+            f"mosaic runs commit --batch {execution_id} --attempt {execution_id} "
+            "commits them",
+            file=sys.stderr,
+        )
+        return "failed"
+    if outcome.entries_dropped:
+        print(
+            f"[job] the commit of {execution_id} left {len(outcome.entries_dropped)} "
+            "entries without a row; its run-log lists them",
+            file=sys.stderr,
+        )
+    return "finished"
+
+
+def _commit_before_terminal(
+    ds: "Dataset",
+    execution_id: str,
+    rows_batch: str | None,
+    final: dict[str, int] | None,
+) -> tuple[runlog.InlineCommit | None, KeyboardInterrupt | SystemExit | None]:
+    """Run :func:`_commit_inline`, holding back an interrupt of the commit.
+
+    The commit can wait for other attempts, so a second interrupt or an exit request
+    may arrive inside it. The attempt's terminal event must still be written, or the
+    attempt reads as alive for as long as its process lives. The interrupt is
+    returned for the caller to raise after the terminal event, and the commit then
+    counts as ``failed``.
+
+    Returns:
+        The value of :func:`_commit_inline`, and the interrupt, ``None`` when the
+        commit ended without one.
+    """
+    try:
+        return _commit_inline(ds, execution_id, rows_batch, final), None
+    except (KeyboardInterrupt, SystemExit) as interrupt:
+        print(
+            f"[job] the commit of the rows of {execution_id} was interrupted. "
+            f"mosaic runs commit --batch {execution_id} --attempt {execution_id} "
+            "commits them",
+            file=sys.stderr,
+        )
+        return "failed", interrupt
+
+
 def _flush_progress(ctx: JobContext) -> None:
     """Call :meth:`JobContext.flush_progress`, ignoring its error.
 
@@ -761,24 +850,44 @@ def _tracked_attempt(
     except (Cancelled, KeyboardInterrupt):
         if run_log is not None:
             _flush_progress(ctx)
-            run_log.cancelled(rows_final=_rows_final(recorder))
+            final = _rows_final(recorder)
+            commit, interrupt = _commit_before_terminal(
+                ds, execution_id, rows_batch, final
+            )
+            run_log.cancelled(rows_final=final, commit=commit)
+            if interrupt is not None:
+                raise interrupt
         raise
     except Exception as exc:
         if run_log is not None:
             _flush_progress(ctx)
+            final = _rows_final(recorder)
+            commit, interrupt = _commit_before_terminal(
+                ds, execution_id, rows_batch, final
+            )
             run_log.failed(
                 _capture_error(exc, step_id),
                 tool_log=_keep_tool_output(ds.base_dir, execution_id, exc),
-                rows_final=_rows_final(recorder),
+                rows_final=final,
+                commit=commit,
             )
+            if interrupt is not None:
+                raise interrupt
         raise
     else:
         if run_log is not None:
             _flush_progress(ctx)
-            run_log.finished(
-                rows_final=_rows_final(recorder),
-                entries_dropped=tuple(ctx.entries_dropped),
+            final = _rows_final(recorder)
+            commit, interrupt = _commit_before_terminal(
+                ds, execution_id, rows_batch, final
             )
+            run_log.finished(
+                rows_final=final,
+                entries_dropped=tuple(ctx.entries_dropped),
+                commit=commit,
+            )
+            if interrupt is not None:
+                raise interrupt
     finally:
         if recorder is not None:
             unregister_recorder(recorder)

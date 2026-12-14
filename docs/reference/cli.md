@@ -95,6 +95,7 @@ $ mosaic run [OPTIONS]
 * `--republish`: With --kind: rebuild the op's published outputs from its finished work without redoing it. Ops without a republish path refuse it.
 * `--owner <str>`: Free-form attribution recorded on the attempt.
 * `--execution-id <str>`: Reuse an externally minted ULID (executor unit-of-work). With --probe or --step-entries, an id other than the one the request assigned the step.
+* `--rows-batch <str>`: Run in attempt mode, in the batch of this name: the attempt records its index changes in a rows file under .mosaic/rows/NAME and applies none, and mosaic runs commit applies them. Sets MOSAIC_ROWS_BATCH for the attempt. A name that equals the attempt's own --execution-id makes the attempt a batch of one, which commits its rows itself when it ends. A task of a job array that runs again under the same batch also sets MOSAIC_ROWS_TASK to its index. The name is 1 to 100 characters of A-Z, a-z, 0-9, '.', '_' and '-', and not 'direct'. The run's identity and outputs are the same without it.
 * `--workers <int range>`: Compute this many entries of a parallelizable step at once: a feature, convert-tracks or resample-tracks. Without it a run computes them in turn, unless --parallel-mode, --min-free-memory-fraction or --admission-margin is given, which takes one worker per physical core. More workers use more memory.  [1<=x<=32]
 * `--parallel-mode <thread|process>`: With more than one worker, 'thread' (the default) shares one copy of the feature. 'process' uses every core but spawns an interpreter per worker, each holding an entry's table, so it uses far more memory.
 * `--min-free-memory-fraction <float range>`: With more than one worker, the share of the memory limit that applies, a container's or else the host's, that must stay available. The run waits for its in-flight entries while the share is lower, and fails when it is still lower with none in flight. 0 turns the check off.  [default: 0.0; 0.0<=x<=0.99]
@@ -771,6 +772,7 @@ $ mosaic runs [OPTIONS] COMMAND [ARGS]...
 **Commands**:
 
 * `errors`: List the entities that one attempt lost,...
+* `commit`: Commit the rows files of a batch into the...
 
 ### `mosaic runs errors`
 
@@ -795,6 +797,34 @@ $ mosaic runs errors [OPTIONS] {execution_id}
 
 * `-m, --manifest <path>`: Path to the dataset manifest (dataset.yaml). Defaults to the one given before 'errors'.
 * `--limit <int range>`: List at most this many entities (default 20).  [x>=1]
+* `--json`: Emit as JSON on stdout.
+* `--help`: Show this message and exit.
+
+### `mosaic runs commit`
+
+Commit the rows files of a batch into the indexes they name, or accept an index.
+
+``--batch`` with ``--attempt`` or ``--expect-tasks`` commits a batch.
+``--accept-current`` is the other form and takes no other option. Exit 0 means
+the commit finished, with or without entries it could not row, which are listed
+as failed entries and read ``partial``, or that another commit of the batch
+holds the claim and this call did nothing. A commit that could not finish
+exits 65 with its reason, ``rows_not_visible`` or ``tasks_missing``, and the same
+command run again continues. A commit that already finished is not run again.
+
+**Usage**:
+
+```console
+$ mosaic runs commit [OPTIONS]
+```
+
+**Options**:
+
+* `-m, --manifest <path>`: Path to the dataset manifest (dataset.yaml). Defaults to the one given before 'commit'.
+* `--batch <str>`: The batch whose rows files to commit: the name of its directory under .mosaic/rows.
+* `--attempt <str>`: An attempt of the batch to commit, by execution id (repeatable). The attempts apply to an index in the order given, and none applies ahead of an attempt that has not ended or whose files are not all visible yet.
+* `--expect-tasks <int range>`: Commit a job array of this many tasks, numbered from 0, without naming its attempts. The commit reads the batch's rows files, groups them by the task of their header, and waits until every task has an attempt that ended on its own. Past the visibility limit it fails naming the missing tasks and commits nothing. Run a missing task again under the batch, with MOSAIC_ROWS_BATCH set to the batch and MOSAIC_ROWS_TASK to the task's index (or mosaic run --rows-batch), and run the same command again.  [x>=1]
+* `--accept-current <str>`: Take the index at this path from the dataset root, as an error that names this option prints it, as it is now. A writer outside the generation fence replaced it, and every commit to it stops until a person accepts it. The rows that write dropped come back from the retained records, except those a later record removed.
 * `--json`: Emit as JSON on stdout.
 * `--help`: Show this message and exit.
 

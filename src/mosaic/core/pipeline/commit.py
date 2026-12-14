@@ -71,6 +71,38 @@ that registers no hook fails the commit.
 The commit ends ``finished`` when every attempt is committed. When no attempt turned
 ready and no newer generation appeared for the visibility limit it ends ``failed`` with
 the reason ``rows_not_visible``, and a commit placed again continues.
+
+**Tasks.** A bare array has no list of attempts. :func:`commit_tasks` reads the rows
+files that the batch's directory holds and groups them by the task their header
+names, then takes the attempts of every task in the array's range. A task is resolved
+once one of its attempts wrote a terminal event of its own, the one that carries
+``rows_final``. A task whose only attempts died stays pending, because the scheduler
+may requeue it. An attempt whose ``started`` event is not visible has no place in the
+order, so its task waits for it for the visibility limit, counted from the commit's
+first look at its rows file. Past the limit the attempt is left out of a task that
+another attempt resolved: its records can be neither ordered nor judged ended, and
+the attempt that resolved the task computed its entries again. Its files stay where
+they are and are named by ``files_left_out`` in the outcome, in a ``committed`` event
+and in the commit's reader. A task with no other attempt stays missing, and the
+refusal names the file. Nothing is applied until every task is resolved. The attempts
+of all tasks then apply in the order of their first ``started`` event and then their
+execution id, so the requeued attempts of a task apply in the order they started. A
+task still unresolved once the visibility limit has passed without another task
+resolving ends the commit ``failed`` with the reason ``tasks_missing``, which names
+the tasks, and nothing is committed. A task that never ends on its own is run again
+under the same batch, and the same call continues. A rows file whose task is not in
+the array's range is :class:`TaskOutOfRange`.
+
+**Inline.** An attempt whose batch is its own execution id commits its rows itself, at
+its end, through :func:`commit_own_attempt`. Its terminal event is not written yet, so
+its run-log reads as running. The caller hands the commit what only the attempt's own
+process knows: the records of each rows file it wrote, which it ``fsync``ed before. The
+attempt is then ready, and every record up to those counts is applied. Another attempt
+is judged as before. A failure of that commit, whatever it was, ends the commit run-log
+``failed`` with the reason ``rows_uncommitted`` and returns a ``failed`` outcome
+instead of raising: the attempt's outcome is the one its computation ended with. A
+commit run-log that already ended ``finished`` is not resumed by any commit of its
+batch, and the call returns what that commit recorded.
 """
 
 from __future__ import annotations
@@ -88,6 +120,7 @@ from mosaic.core.entry import make_entry_key, parse_entry_key
 from mosaic.runlog import (
     TERMINAL_STATUSES,
     DroppedEntry,
+    batch_commit_state,
     commit_execution_id,
     fold_run_records,
     is_record,
@@ -130,6 +163,7 @@ from .rows_file import (
     UpdateCells,
     VariantParams,
     changes_rows,
+    is_valid_name,
     mutation_index,
     parse_rows_file,
 )
@@ -143,9 +177,16 @@ if TYPE_CHECKING:
 
 __all__ = [
     "CommitOutcome",
+    "OwnAttempt",
     "RowsNotVisible",
+    "RowsUncommitted",
+    "TaskOutOfRange",
+    "TasksMissing",
     "commit_batch",
     "commit_claim_directory",
+    "commit_own_attempt",
+    "commit_tasks",
+    "entry_label",
 ]
 
 CLAIM_NAME: Final = ".commit-claim"
@@ -161,20 +202,95 @@ class RowsNotVisible(Refusal, RuntimeError):
     Attributes:
         pending: The attempts that are not committed.
         generations: The generation of each index that the batch's records reached.
+        files_left_out: The rows files the commit left out of an array's tasks.
     """
 
     def __init__(
-        self, pending: Sequence[str], generations: Mapping[str, int], limit: float
+        self,
+        pending: Sequence[str],
+        generations: Mapping[str, int],
+        limit: float,
+        files_left_out: Sequence[str] = (),
     ) -> None:
         names: list[JsonValue] = [*pending]
+        reached: dict[str, JsonValue] = {**generations}
+        detail: dict[str, JsonValue] = {"attempts": names, "generations": reached}
+        if files_left_out:
+            detail["files_left_out"] = [*files_left_out]
         super().__init__(
             f"{len(pending)} attempts of the batch showed no run-log or rows file "
             f"that their commit could use within {limit:g} s: {', '.join(pending)}",
             reason="rows_not_visible",
-            detail={"attempts": names},
+            detail=detail,
         )
         self.pending: tuple[str, ...] = tuple(pending)
         self.generations: dict[str, int] = dict(generations)
+        self.files_left_out: tuple[str, ...] = tuple(files_left_out)
+
+
+class TasksMissing(Refusal, RuntimeError):
+    """Tasks of an array had no attempt that ended on its own within the limit.
+
+    Attributes:
+        tasks: The indexes of the tasks that are not resolved, sorted.
+        files: The rows files of those tasks whose attempt never showed a ``started``
+            event, by path from the dataset root, sorted.
+    """
+
+    def __init__(
+        self,
+        tasks: Sequence[int],
+        count: int,
+        limit: float,
+        files: Sequence[str] = (),
+    ) -> None:
+        names: list[JsonValue] = [*tasks]
+        detail: dict[str, JsonValue] = {"tasks": names}
+        message = (
+            f"{len(tasks)} of the {count} tasks of the batch had no attempt that "
+            f"ended on its own within {limit:g} s: "
+            f"{', '.join(str(task) for task in tasks)}. Run each of them under the "
+            "batch and commit again"
+        )
+        if files:
+            detail["files"] = [*files]
+            message += (
+                f". The rows files {', '.join(files)} belong to attempts that never "
+                "showed a started event, and running their task again is what "
+                "resolves it"
+            )
+        super().__init__(message, reason="tasks_missing", detail=detail)
+        self.tasks: tuple[int, ...] = tuple(tasks)
+        self.files: tuple[str, ...] = tuple(files)
+
+
+class RowsUncommitted(Refusal, RuntimeError):
+    """The commit of an attempt's own rows failed, and the rows stay in their rows file.
+
+    Attributes:
+        attempt: The attempt whose rows are uncommitted.
+        cause: The error that stopped the commit.
+    """
+
+    def __init__(self, attempt: str, cause: Exception) -> None:
+        detail: dict[str, JsonValue] = {
+            "attempt": attempt,
+            "cause": type(cause).__name__,
+            "cause_message": str(cause)[:2000],
+        }
+        super().__init__(
+            f"the commit of the rows of attempt {attempt} failed with "
+            f"{type(cause).__name__}: {cause}. The rows stay in their rows file, and "
+            f"mosaic runs commit --batch {attempt} --attempt {attempt} commits them",
+            reason="rows_uncommitted",
+            detail=detail,
+        )
+        self.attempt: str = attempt
+        self.cause: Exception = cause
+
+
+class TaskOutOfRange(ValueError):
+    """A rows file of the batch names a task that the array does not have."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -191,12 +307,22 @@ class CommitOutcome:
         generations: The generation of each index that the batch's records reached,
             by index path from the dataset root.
         pending: The attempts that are not committed.
-        reason: ``commit_held`` for ``held``, ``rows_not_visible`` for a ``failed``
-            commit, else ``None``.
+        reason: ``commit_held`` for ``held``, ``rows_not_visible``, ``tasks_missing``
+            or ``rows_uncommitted`` for a ``failed`` commit, else ``None``.
         entries_dropped: The entries that an attempt owed a row for and no committed
             record rows, sorted, for a ``finished`` commit. A ``failed`` commit
             judged no attempt, and its run-log's ``committed`` events list only the
             key collisions its passes found.
+        attempts: The attempts of a ``finished`` commit, in the order they applied.
+        missing_tasks: The tasks of an array that no attempt resolved, for a commit
+            that ended ``tasks_missing``.
+        files_left_out: The rows files that an array's commit left out, by path from
+            the dataset root, sorted. An attempt that never showed a ``started``
+            event for the visibility limit is left out of a task that another
+            attempt resolved: its records can be neither ordered nor judged ended,
+            and the attempt that resolved the task computed its entries again. The
+            files stay where they are.
+        refusal: The refusal of a ``failed`` commit.
     """
 
     batch: str
@@ -204,8 +330,30 @@ class CommitOutcome:
     status: Literal["finished", "failed", "held"]
     generations: Mapping[str, int]
     pending: tuple[str, ...]
-    reason: Literal["commit_held", "rows_not_visible"] | None
+    reason: (
+        Literal["commit_held", "rows_not_visible", "tasks_missing", "rows_uncommitted"]
+        | None
+    )
     entries_dropped: tuple[DroppedEntry, ...] = ()
+    attempts: tuple[str, ...] = ()
+    missing_tasks: tuple[int, ...] = ()
+    files_left_out: tuple[str, ...] = ()
+    refusal: Refusal | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class OwnAttempt:
+    """The attempt whose own process runs the commit of its rows.
+
+    Attributes:
+        execution_id: The attempt, which is also the batch.
+        rows_final: The records of each rows file the process wrote, by file name.
+            The process ``fsync``ed them before it counted them, so they are the
+            counts that its terminal event will carry.
+    """
+
+    execution_id: str
+    rows_final: Mapping[str, int]
 
 
 def commit_claim_directory(base_dir: Path, batch: str) -> Path:
@@ -258,8 +406,123 @@ def commit_batch(
         IndexGenerationStale: An index matched no generation record within the
             visibility limit.
     """
+    return _commit(
+        ds,
+        batch,
+        tuple(dict.fromkeys(attempts)),
+        None,
+        view,
+        clock,
+        sleep,
+        wall_clock,
+        None,
+    )
+
+
+def commit_own_attempt(
+    ds: Dataset,
+    execution_id: str,
+    rows_final: Mapping[str, int],
+    *,
+    view: SharedView = OS_VIEW,
+    clock: Callable[[], float] = boot_seconds,
+    sleep: Callable[[float], None] = time.sleep,
+    wall_clock: Callable[[], datetime] = _utc_now,
+) -> CommitOutcome:
+    """Commit the rows of the attempt that calls, as the batch that it is.
+
+    The attempt is its own batch, and its terminal event is not written yet, so its
+    run-log reads as running. It is nonetheless ready: its process wrote every record
+    and ``fsync``ed it, and *rows_final* counts them. Every record up to those counts
+    is applied, in one generation per index, and the commit run-log
+    ``commit_execution_id(execution_id)`` is written as :func:`commit_batch` writes it.
+
+    The call does not raise for a failed commit. Any error ends the commit run-log
+    ``failed`` with the reason ``rows_uncommitted``, and the outcome is ``failed`` with
+    that refusal, so the attempt can write its terminal event as its computation ended.
+    A commit run-log that already ended ``finished`` is not resumed. Another commit
+    that holds the batch's claim leaves the outcome ``held`` and writes nothing.
+
+    Args:
+        ds: The dataset.
+        execution_id: The attempt that calls.
+        rows_final: The records of each rows file the attempt wrote, by file name.
+        view: The shared-file view that the rows files and generation records are
+            read through.
+        clock: The monotonic clock of the waits, in seconds.
+        sleep: The pause between passes, in seconds.
+        wall_clock: The time that judges whether an attempt is dead by its heartbeat.
+
+    Returns:
+        How the commit ended.
+    """
+    return _commit(
+        ds,
+        execution_id,
+        (execution_id,),
+        None,
+        view,
+        clock,
+        sleep,
+        wall_clock,
+        OwnAttempt(execution_id, dict(rows_final)),
+    )
+
+
+def commit_tasks(
+    ds: Dataset,
+    batch: str,
+    tasks: int,
+    *,
+    view: SharedView = OS_VIEW,
+    clock: Callable[[], float] = boot_seconds,
+    sleep: Callable[[float], None] = time.sleep,
+    wall_clock: Callable[[], datetime] = _utc_now,
+) -> CommitOutcome:
+    """Commit the rows files of an array of *tasks* tasks that a batch holds.
+
+    The attempts are not given. The call reads the rows files of
+    ``.mosaic/rows/<batch>/``, groups them by the task their header names, and waits
+    until every task from 0 to ``tasks - 1`` is resolved: one of its attempts wrote a
+    terminal event of its own. It then commits the attempts of all tasks as
+    :func:`commit_batch` does, in the order of their first ``started`` event and then
+    their execution id. The module docstring has the rules.
+
+    Args:
+        ds: The dataset.
+        batch: The batch, which the array's tasks ran under.
+        tasks: The number of tasks of the array, at least 1.
+        view: The shared-file view that the run-logs, rows files and generation
+            records are read through.
+        clock: The monotonic clock of the waits, in seconds.
+        sleep: The pause between looks and passes, in seconds.
+        wall_clock: The time that judges whether an attempt is dead by its heartbeat.
+
+    Returns:
+        How the commit ended. A ``failed`` outcome names the pending attempts, or the
+        tasks that no attempt resolved.
+
+    Raises:
+        TaskOutOfRange: A rows file of the batch names a task outside the array.
+        RowsFileCorrupt: As :func:`commit_batch`.
+        IndexGenerationStale: As :func:`commit_batch`.
+    """
+    return _commit(ds, batch, (), tasks, view, clock, sleep, wall_clock, None)
+
+
+def _commit(
+    ds: Dataset,
+    batch: str,
+    names: tuple[str, ...],
+    tasks: int | None,
+    view: SharedView,
+    clock: Callable[[], float],
+    sleep: Callable[[float], None],
+    wall_clock: Callable[[], datetime],
+    own: OwnAttempt | None,
+) -> CommitOutcome:
+    """Claim the commit of *batch* and run it, as :func:`commit_batch` describes."""
     commit_id = commit_execution_id(batch)
-    names = tuple(dict.fromkeys(attempts))
     directory = commit_claim_directory(ds.base_dir, batch)
     claimant = new_execution_id()
     directory.mkdir(parents=True, exist_ok=True)
@@ -271,6 +534,19 @@ def commit_batch(
         return CommitOutcome(batch, commit_id, "held", {}, (), "commit_held")
     try:
         with kept_claimed(directory, marker, CLAIM_IDLE_SECONDS):
+            ended = batch_commit_state(ds.base_dir, batch)
+            if ended.status == "committed":
+                return CommitOutcome(
+                    batch,
+                    commit_id,
+                    "finished",
+                    ended.generations,
+                    (),
+                    None,
+                    ended.entries_dropped,
+                    names,
+                    files_left_out=ended.files_left_out,
+                )
             try:
                 with job_context(
                     ds,
@@ -279,16 +555,23 @@ def commit_batch(
                     execution_id=commit_id,
                     records_rows=False,
                 ) as context:
-                    return _Commit(
-                        ds.base_dir,
-                        batch,
-                        names,
-                        view,
-                        clock,
-                        sleep,
-                        wall_clock,
-                        context,
-                    ).run()
+                    try:
+                        return _Commit(
+                            ds.base_dir,
+                            batch,
+                            names,
+                            tasks,
+                            view,
+                            clock,
+                            sleep,
+                            wall_clock,
+                            context,
+                            own,
+                        ).run()
+                    except Exception as error:
+                        if own is None:
+                            raise
+                        raise RowsUncommitted(own.execution_id, error) from error
             except RowsNotVisible as refusal:
                 return CommitOutcome(
                     batch,
@@ -297,6 +580,29 @@ def commit_batch(
                     refusal.generations,
                     refusal.pending,
                     "rows_not_visible",
+                    files_left_out=refusal.files_left_out,
+                    refusal=refusal,
+                )
+            except TasksMissing as refusal:
+                return CommitOutcome(
+                    batch,
+                    commit_id,
+                    "failed",
+                    {},
+                    (),
+                    "tasks_missing",
+                    missing_tasks=refusal.tasks,
+                    refusal=refusal,
+                )
+            except RowsUncommitted as refusal:
+                return CommitOutcome(
+                    batch,
+                    commit_id,
+                    "failed",
+                    {},
+                    (refusal.attempt,),
+                    "rows_uncommitted",
+                    refusal=refusal,
                 )
     finally:
         clear_inflight(directory, execution_id=claimant)
@@ -394,6 +700,53 @@ class _IndexResult:
     collided: tuple[DroppedEntry, ...] = ()
 
 
+@dataclass(frozen=True, slots=True)
+class _TaskAttempt:
+    """One attempt of an array's task: when it first started, and how it ended.
+
+    Attributes:
+        execution_id: The attempt.
+        started: The time of its first ``started`` event.
+        own_terminal: Whether a process of the attempt wrote a terminal event of its
+            own, the one that carries ``rows_final``.
+    """
+
+    execution_id: str
+    started: datetime
+    own_terminal: bool
+
+
+@dataclass(frozen=True, slots=True)
+class _TaskScan:
+    """One look at the tasks of an array.
+
+    Attributes:
+        attempts: The attempts of the resolved tasks, in the order to commit.
+        resolved: The resolved tasks.
+        left_out: The rows files of the resolved tasks whose attempt never showed a
+            ``started`` event, sorted.
+        unstarted: The rows files of the tasks not resolved whose attempt shows no
+            ``started`` event yet, sorted.
+        blocked_until: The time on the commit's clock until which a resolved task
+            waits for an attempt to show its ``started`` event, ``0.0`` for none.
+    """
+
+    attempts: tuple[str, ...]
+    resolved: frozenset[int]
+    left_out: tuple[str, ...]
+    unstarted: tuple[str, ...]
+    blocked_until: float
+
+
+def _instant(text: str) -> datetime | None:
+    """The moment that an ISO time names, read as UTC when it names no offset."""
+    try:
+        moment = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return moment if moment.tzinfo is not None else moment.replace(tzinfo=UTC)
+
+
 @dataclass(slots=True)
 class _Base:
     """The history of the generation that the next build reads from."""
@@ -436,23 +789,27 @@ def _read_run_log(
     return _RunLogRead(tuple(records), skipped)
 
 
-def _is_file_name(name: str) -> bool:
-    return bool(name) and Path(name).name == name and name not in {".", ".."}
-
-
 def _text(record: Mapping[str, object], key: str) -> str:
     value = record.get(key)
     return value if isinstance(value, str) else ""
 
 
 def _read_attempt(
-    log: _RunLogRead, execution_id: str, batch: str, now: datetime
+    log: _RunLogRead,
+    execution_id: str,
+    batch: str,
+    now: datetime,
+    own: OwnAttempt | None = None,
 ) -> _AttemptRead:
     """The processes of an attempt, and whether its last process has ended.
 
     The processes are in the order of the run-log line that first names each: its
     ``started``, or a ``rows`` event or a ``rows_final`` of a terminal event when a
     gap hides the ``started``.
+
+    The attempt that commits its own rows (*own*) has not written its terminal event.
+    It is read as ended, and each rows file that it counts reports those records,
+    exactly as a terminal event of its own would.
     """
     starts = [
         number
@@ -463,7 +820,7 @@ def _read_attempt(
     for number in starts:
         record = log.records[number]
         name = _text(record, "rows_file")
-        if _text(record, "rows_batch") == batch and _is_file_name(name):
+        if _text(record, "rows_batch") == batch and is_valid_name(name):
             started.add(name)
     reported: dict[str, int] = {}
     named: list[str] = []
@@ -482,22 +839,28 @@ def _read_attempt(
                 named.append(name)
         elif event == "rows":
             name = _text(record, "file")
-            if _is_file_name(name) and name not in named:
+            if is_valid_name(name) and name not in named:
                 named.append(name)
         elif event in TERMINAL_STATUSES:
             final = record.get("rows_final")
             if not is_record(final):
                 continue
             for name, count in final.items():
-                if _is_file_name(name) and isinstance(count, int):
+                if is_valid_name(name) and isinstance(count, int):
                     reported[name] = count
                     if name not in named:
                         named.append(name)
+    if own is not None:
+        for name, count in own.rows_final.items():
+            if is_valid_name(name):
+                reported[name] = count
+                if name not in named:
+                    named.append(name)
     processes = tuple(
         _Process(name, reported.get(name), hidden=name not in started) for name in named
     )
-    ended = False
-    if starts:
+    ended = own is not None
+    if starts and own is None:
         snapshot = fold_run_records(execution_id, log.records[starts[-1] :])
         ended = snapshot is not None and snapshot_liveness(snapshot, now=now) in {
             "ended",
@@ -615,7 +978,7 @@ def _rowed_without_an_index(batch: str, item: _Ready) -> None:
     )
 
 
-def _entry_label(entry: Sequence[str]) -> str:
+def entry_label(entry: Sequence[str]) -> str:
     """The label of *entry* in a run-log: its key, and its camera when it has one."""
     key = make_entry_key(entry[0], entry[1])
     return f"{key}/{entry[2]}" if len(entry) > 2 and entry[2] else key
@@ -715,15 +1078,23 @@ class _Commit:
         base_dir: Path,
         batch: str,
         attempts: tuple[str, ...],
+        tasks: int | None,
         view: SharedView,
         clock: Callable[[], float],
         sleep: Callable[[float], None],
         wall_clock: Callable[[], datetime],
         context: JobContext,
+        own: OwnAttempt | None,
     ) -> None:
+        self.own = own
         self.base_dir = base_dir
         self.batch = batch
         self.attempts = attempts
+        self.tasks = tasks
+        self.task_of: dict[str, str] = {}
+        self.listed_at: dict[str, float] = {}
+        self.files_of: dict[str, list[str]] = {}
+        self.left_out: tuple[str, ...] = ()
         self.view = view
         self.clock = clock
         self.sleep = sleep
@@ -746,9 +1117,16 @@ class _Commit:
         """Pass until every attempt is committed.
 
         Raises:
+            TasksMissing: Tasks of an array stayed unresolved for the visibility
+                limit.
+            TaskOutOfRange: A rows file names a task outside the array.
             RowsNotVisible: No attempt turned ready and no newer generation appeared
                 for the visibility limit.
         """
+        if self.tasks is not None:
+            self.attempts, self.left_out = self._attempts_of_tasks(self.tasks)
+            if self.left_out and self.context.run_log is not None:
+                self.context.run_log.committed((), {}, (), self.left_out)
         last_progress = self.clock()
         retries = 0
         while True:
@@ -762,7 +1140,7 @@ class _Commit:
                 lost = tuple(sorted(self.dropped, key=_dropped_order))
                 by_label: dict[str, list[DroppedEntry]] = {}
                 for item in lost:
-                    by_label.setdefault(_entry_label(item.entry), []).append(item)
+                    by_label.setdefault(entry_label(item.entry), []).append(item)
                 for label, items in by_label.items():
                     where = ", ".join(sorted({item.index for item in items}))
                     self.context.entry_dropped(
@@ -776,6 +1154,8 @@ class _Commit:
                     (),
                     None,
                     lost,
+                    self.attempts,
+                    files_left_out=self.left_out,
                 )
             if progressed:
                 last_progress = now
@@ -783,9 +1163,158 @@ class _Commit:
             waiting = [self.ended_at[name] for name in pending if name in self.ended_at]
             deadline = max([last_progress, *waiting]) + limit
             if now >= deadline:
-                raise RowsNotVisible(pending, self.reported, limit)
+                raise RowsNotVisible(pending, self.reported, limit, self.left_out)
             self.sleep(min(backoff_seconds(retries), deadline - now))
             retries += 1
+
+    def _attempts_of_tasks(self, count: int) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        """The attempts of the *count* tasks, and the files left out, once all resolve.
+
+        Raises:
+            TasksMissing: Some task stayed unresolved for the visibility limit, counted
+                from the call or from the last change in the tasks that are resolved,
+                or from the first look at an attempt that is yet to show a ``started``.
+            TaskOutOfRange: A rows file names a task outside the array.
+        """
+        last_progress = self.clock()
+        resolved_before: frozenset[int] = frozenset()
+        retries = 0
+        while True:
+            now = self.clock()
+            limit = visibility_limit_seconds()
+            scan = self._scan_tasks(count, now, limit)
+            if len(scan.resolved) == count:
+                return scan.attempts, scan.left_out
+            if scan.resolved != resolved_before:
+                resolved_before = scan.resolved
+                last_progress = now
+                retries = 0
+            deadline = max(last_progress + limit, scan.blocked_until)
+            if now >= deadline:
+                missing = [task for task in range(count) if task not in scan.resolved]
+                raise TasksMissing(missing, count, limit, scan.unstarted)
+            self.sleep(min(backoff_seconds(retries), deadline - now))
+            retries += 1
+
+    def _scan_tasks(self, count: int, now: float, limit: float) -> _TaskScan:
+        """Which tasks are resolved, and what their commit takes and leaves out.
+
+        A task is resolved when one of its attempts wrote a terminal event of its own
+        and every attempt of it either shows a ``started`` event or has been listed
+        for the visibility limit without one. The attempts of that kind are left out,
+        with their files.
+        """
+        names_by_task = self._attempts_by_task(count, now)
+        resolved: set[int] = set()
+        taken: list[_TaskAttempt] = []
+        left_out: list[str] = []
+        unstarted: list[str] = []
+        blocked_until = 0.0
+        for task in range(count):
+            found = [
+                (name, self._task_attempt(name)) for name in names_by_task.get(task, ())
+            ]
+            known = [item for _, item in found if item is not None]
+            hidden = [name for name, item in found if item is None]
+            hidden_files = [file for name in hidden for file in self.files_of[name]]
+            if not any(item.own_terminal for item in known):
+                unstarted.extend(hidden_files)
+                continue
+            waiting = [name for name in hidden if now - self.listed_at[name] < limit]
+            if waiting:
+                unstarted.extend(hidden_files)
+                blocked_until = max(
+                    blocked_until, *(self.listed_at[name] + limit for name in waiting)
+                )
+                continue
+            resolved.add(task)
+            taken.extend(known)
+            left_out.extend(hidden_files)
+        taken.sort(key=lambda item: (item.started, item.execution_id))
+        return _TaskScan(
+            attempts=tuple(item.execution_id for item in taken),
+            resolved=frozenset(resolved),
+            left_out=tuple(sorted(left_out)),
+            unstarted=tuple(sorted(unstarted)),
+            blocked_until=blocked_until,
+        )
+
+    def _attempts_by_task(self, count: int, now: float) -> dict[int, tuple[str, ...]]:
+        """The attempts that the rows files name, by the task of their header.
+
+        A file whose header does not read yet is left for the next look. The first look
+        that lists an attempt is remembered as *now*, and :attr:`files_of` holds each
+        attempt's files, by path from the dataset root.
+
+        Raises:
+            TaskOutOfRange: A header names a task that is not an index below *count*.
+        """
+        directory = self.base_dir / ".mosaic" / "rows" / self.batch
+        self.view.refresh_directory(directory)
+        try:
+            listing = self.view.list_directory(directory)
+        except FileNotFoundError:
+            listing = ()
+        by_task: dict[int, list[str]] = {}
+        self.files_of = {}
+        for name in listing:
+            if not name.endswith(".jsonl") or name.startswith("."):
+                continue
+            attempt = name.partition(".")[0]
+            task = self._task_of_file(name)
+            if task is None:
+                continue
+            if not task.isdecimal() or int(task) >= count:
+                msg = (
+                    f"the rows file {name} of attempt {attempt} names the task "
+                    f"{task!r}, and the array has the tasks 0 to {count - 1}. Run "
+                    "that task again under the batch with its index in "
+                    "MOSAIC_ROWS_TASK, and move the file out of "
+                    f".mosaic/rows/{self.batch}/"
+                )
+                raise TaskOutOfRange(msg)
+            names = by_task.setdefault(int(task), [])
+            if attempt not in names:
+                names.append(attempt)
+            _ = self.listed_at.setdefault(attempt, now)
+            self.files_of.setdefault(attempt, []).append(
+                f".mosaic/rows/{self.batch}/{name}"
+            )
+        return {task: tuple(sorted(names)) for task, names in by_task.items()}
+
+    def _task_of_file(self, name: str) -> str | None:
+        """The task that the header of the rows file *name* gives, or ``None`` yet."""
+        known = self.task_of.get(name)
+        if known is not None:
+            return known
+        try:
+            data = self.view.read_bytes(
+                self.base_dir / ".mosaic" / "rows" / self.batch / name
+            )
+        except FileNotFoundError:
+            return None
+        header = parse_rows_file(data[: data.find(b"\n") + 1]).header
+        if header is None:
+            return None
+        self.task_of[name] = header.task
+        return header.task
+
+    def _task_attempt(self, execution_id: str) -> _TaskAttempt | None:
+        """What an attempt's run-log says, or ``None`` while it shows no ``started``."""
+        log = _read_run_log(self.view, self.base_dir, execution_id)
+        if log is None:
+            return None
+        started: datetime | None = None
+        own_terminal = False
+        for record in log.records:
+            event = record.get("ev")
+            if event == "started" and started is None:
+                started = _instant(_text(record, "t"))
+            elif event in TERMINAL_STATUSES and is_record(record.get("rows_final")):
+                own_terminal = True
+        if started is None:
+            return None
+        return _TaskAttempt(execution_id, started, own_terminal)
 
     def _pass(self, now: float, limit: float) -> bool:
         """One pass: commit the ready attempts, and report whether it made progress."""
@@ -948,7 +1477,10 @@ class _Commit:
         log = _read_run_log(self.view, self.base_dir, name)
         if log is None:
             return None
-        read = _read_attempt(log, name, self.batch, self.wall_clock())
+        own = (
+            self.own if self.own is not None and self.own.execution_id == name else None
+        )
+        read = _read_attempt(log, name, self.batch, self.wall_clock(), own)
         if not read.ended:
             _ = self.ended_at.pop(name, None)
             return None

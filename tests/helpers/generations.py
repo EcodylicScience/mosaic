@@ -18,6 +18,7 @@ from typing import Final
 
 import pandas as pd
 
+from mosaic.core.pipeline._utils import atomic_write
 from mosaic.core.pipeline.generations import (
     AppliedRange,
     GenerationBuild,
@@ -29,6 +30,7 @@ from mosaic.core.pipeline.generations import (
     commit_generation,
     generation_directory,
 )
+from mosaic.core.pipeline.index_commit import read_index_frame
 from mosaic.core.pipeline.index_csv import RunIndexRowBase
 from mosaic.core.pipeline.row_families import (
     PendingFinish,
@@ -59,9 +61,11 @@ __all__ = [
     "KeyRow",
     "asked_bytes",
     "commit_over",
+    "foreign_write",
     "frame_of",
     "index_text",
     "key_append",
+    "key_row_frame",
     "link_record",
     "params_record",
     "records_of",
@@ -226,6 +230,26 @@ def key_append(index: str, *keys: str, run_id: str = "r") -> Append:
         [KeyRow(abs_path=Path("a.parquet"), run_id=run_id, key=key) for key in keys]
     )
     return Append(index=index, family="KeyRow", cells=tuple(cells))
+
+
+def key_row_frame(key: str) -> pd.DataFrame:
+    """The rows of a :class:`KeyRow` of *key*, as the cells an index file holds."""
+    return pd.DataFrame(
+        row_cells([KeyRow(abs_path=Path("a.parquet"), run_id="r", key=key)])
+    )
+
+
+def foreign_write(index: Path, keep: list[str], added: pd.DataFrame) -> bytes:
+    """Replace *index* with its rows of *keep* and *added*, as the code of main would.
+
+    The code of ``main`` reads an index, adds its rows and writes it back without a
+    generation record, so rows another writer appended since its read are dropped.
+    """
+    held = read_index_frame(index)
+    stale = held[held["key"].isin(keep)]
+    data = csv_text(pd.concat([stale, added], ignore_index=True)).encode("utf-8")
+    atomic_write(index, lambda temporary: temporary.write_bytes(data))
+    return data
 
 
 def params_record(index: str, run_id: str, *asked: str) -> FeatureParams:

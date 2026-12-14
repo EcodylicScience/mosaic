@@ -92,7 +92,9 @@ from tests.helpers import (
     add_track_sequences,
     commit_over,
     concurrent_row,
+    foreign_write,
     key_append,
+    key_row_frame,
     link_record,
     make_dataset,
     params_record,
@@ -1030,28 +1032,11 @@ def test_a_dataset_writer_builds_over_the_generation_a_concurrent_writer_committ
 # --- A write outside the fence -----------------------------------------------
 
 
-def _foreign_write(index: Path, keep: list[str], added: pd.DataFrame) -> bytes:
-    """Replace *index* with its rows of *keep* and *added*, as the code of main would.
-
-    The code of ``main`` reads an index, adds its rows and writes it back without a
-    generation record, so rows another writer appended since its read are dropped.
-    """
-    held = read_index_frame(index)
-    stale = held[held["key"].isin(keep)]
-    data = csv_text(pd.concat([stale, added], ignore_index=True)).encode("utf-8")
-    atomic_write(index, lambda temporary: temporary.write_bytes(data))
-    return data
-
-
-def _added_row(key: str) -> pd.DataFrame:
-    return pd.DataFrame(row_cells([_row(key)]))
-
-
 def test_a_direct_write_by_the_code_of_main_stops_every_commit_and_names_the_recovery(
     tmp_path: Path, index: Path
 ) -> None:
     rows = _tracked_rows(tmp_path, index, "a", "b", "c")
-    foreign = _foreign_write(index, ["a"], _added_row("m"))
+    foreign = foreign_write(index, ["a"], key_row_frame("m"))
     before = records_of(tmp_path, index)
 
     with visibility_limit(0):
@@ -1071,7 +1056,7 @@ def test_a_verified_read_of_a_foreign_file_names_the_recovery(
     tmp_path: Path, index: Path
 ) -> None:
     _ = _tracked_rows(tmp_path, index, "a", "b")
-    _ = _foreign_write(index, ["a"], _added_row("m"))
+    _ = foreign_write(index, ["a"], key_row_frame("m"))
 
     with visibility_limit(0):
         with pytest.raises(IndexGenerationStale, match="--accept-current"):
@@ -1082,7 +1067,7 @@ def test_accept_current_restores_the_appends_a_foreign_write_dropped(
     tmp_path: Path, index: Path
 ) -> None:
     rows = _tracked_rows(tmp_path, index, "a", "b", "c")
-    foreign = _foreign_write(index, ["a"], _added_row("m"))
+    foreign = foreign_write(index, ["a"], key_row_frame("m"))
 
     restored = accept_current(tmp_path, index)
 
@@ -1112,7 +1097,7 @@ def test_the_generation_that_accepts_a_foreign_file_replays(
     tmp_path: Path, index: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _ = _tracked_rows(tmp_path, index, "a", "b")
-    _ = _foreign_write(index, ["a"], _added_row("m"))
+    _ = foreign_write(index, ["a"], key_row_frame("m"))
     with monkeypatch.context() as patched:
         _ = _Kill(patched, index)
         with pytest.raises(Killed):
@@ -1142,8 +1127,8 @@ def test_accept_current_applies_the_finish_records_of_the_retained_generations(
         _ = commit_over(OsView(), tmp_path, index, build, clock)
         if first == 1:
             unfinished = read_index_frame(index)
-    _ = _foreign_write(index, ["a"], _added_row("m"))
-    held = csv_text(pd.concat([unfinished, _added_row("m")], ignore_index=True))
+    _ = foreign_write(index, ["a"], key_row_frame("m"))
+    held = csv_text(pd.concat([unfinished, key_row_frame("m")], ignore_index=True))
     atomic_write(index, lambda temporary: temporary.write_text(held, encoding="utf-8"))
 
     restored = accept_current(tmp_path, index)
@@ -1172,7 +1157,7 @@ def test_accept_current_does_not_hold_twice_a_row_a_family_without_keys_already_
     _track(tmp_path, index)
     plain.append([_Plain("a")])
     plain.append([_Plain("b")])
-    _ = _foreign_write(index, ["x", "a"], pd.DataFrame({"key": ["m"]}))
+    _ = foreign_write(index, ["x", "a"], pd.DataFrame({"key": ["m"]}))
 
     restored = accept_current(tmp_path, index)
 
@@ -1259,7 +1244,7 @@ def test_accept_current_restores_a_finished_at_a_foreign_write_dropped(
     rows.mark_finished("r")
     stamped = read_index_frame(index)["finished_at"].tolist()
     unfinished = read_index_frame(index).assign(finished_at="")
-    held = csv_text(pd.concat([unfinished, _added_row("m")], ignore_index=True))
+    held = csv_text(pd.concat([unfinished, key_row_frame("m")], ignore_index=True))
     atomic_write(index, lambda temporary: temporary.write_text(held, encoding="utf-8"))
 
     restored = accept_current(tmp_path, index)
@@ -1339,7 +1324,7 @@ def test_accept_current_keeps_dropped_a_row_a_later_replace_does_not_hold(
         lambda base: IndexBuild(base[base["key"] == "a"].reset_index(drop=True), None),
         dataset_dir=tmp_path,
     )
-    _ = _foreign_write(index, [], _added_row("z"))
+    _ = foreign_write(index, [], key_row_frame("z"))
 
     restored = accept_current(tmp_path, index)
 
@@ -1357,7 +1342,7 @@ def test_accept_current_restores_a_row_appended_after_the_last_replace(
         dataset_dir=tmp_path,
     )
     rows.append([_row("c")])
-    _ = _foreign_write(index, ["a"], _added_row("m"))
+    _ = foreign_write(index, ["a"], key_row_frame("m"))
 
     restored = accept_current(tmp_path, index)
 
@@ -1370,7 +1355,7 @@ def test_accept_current_makes_no_generation_for_an_index_that_is_healthy_inside_
 ) -> None:
     rows = _tracked_rows(tmp_path, index, "a", "b")
     healthy = index.read_bytes()
-    _ = _foreign_write(index, ["a"], _added_row("m"))
+    _ = foreign_write(index, ["a"], key_row_frame("m"))
     fence.before.append(
         lambda: atomic_write(index, lambda temporary: temporary.write_bytes(healthy))
     )

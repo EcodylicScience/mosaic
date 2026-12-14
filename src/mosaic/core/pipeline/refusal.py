@@ -77,6 +77,8 @@ type RefusalReason = Literal[
     "link_unreachable",
     "linked_fit_drifted",
     "rows_not_visible",
+    "tasks_missing",
+    "rows_uncommitted",
 ]
 """The reasons a :class:`Refusal` can name. A closed set on purpose.
 
@@ -130,6 +132,15 @@ Nothing is written under either dataset. ``rows_not_visible`` is the commit of a
 batch whose attempts did not show everything their commit needs within the
 visibility limit: its ``attempts`` detail names the attempts still pending. The
 commit that applied the rest stands, and a commit placed again continues.
+``tasks_missing`` is the commit of an array whose tasks the rows files name, when
+some task had no attempt that ended on its own within the visibility limit: its
+``tasks`` detail lists their indexes. The commit applied nothing, and the same
+command run again, after the missing tasks were run under the batch, continues.
+``rows_uncommitted`` is the commit that an attempt ran over its own rows at its end
+and that failed: its ``cause`` detail names the error and its ``attempt`` detail the
+attempt whose rows stayed in their rows file. The attempt itself ended as its
+computation ended, and ``mosaic runs commit`` of the same batch and attempt commits
+the rows.
 
 Not every error that declines work is a :class:`Refusal`. The rest exit 1 and
 name no reason: among them a tracker's refusal of an entry's media before its

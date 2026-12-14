@@ -312,8 +312,35 @@ class RowsRead:
         return tuple(record for record in self.records if record.seq < self.first_gap)
 
 
+def is_valid_name(name: str) -> bool:
+    """Whether *name* can name a batch, an execution id, a process or a rows file.
+
+    It holds 1 to 100 characters from ``[A-Za-z0-9._-]`` that are not all dots, so
+    it is one path component that no listing skips.
+    """
+    return _NAME.fullmatch(name) is not None and set(name) != {"."}
+
+
+def check_batch_name(batch: str) -> None:
+    """Refuse a name that cannot be a batch.
+
+    Raises:
+        ValueError: *batch* is not a name (:func:`is_valid_name`), or is ``direct`` in
+            any case. The directory ``.mosaic/rows/direct`` is reserved for the files
+            of shared-mode writers, and a batch of that name would share it. The case
+            is folded because a mount may not tell ``Direct`` from ``direct``.
+    """
+    _check_name("the batch", batch)
+    if batch.lower() == DIRECT_BATCH:
+        msg = (
+            f"the batch name {batch!r} is reserved: .mosaic/rows/{DIRECT_BATCH} "
+            "holds the rows files of writers outside any batch"
+        )
+        raise ValueError(msg)
+
+
 def _check_name(kind: str, name: str) -> None:
-    if _NAME.fullmatch(name) is None or set(name) == {"."}:
+    if not is_valid_name(name):
         msg = (
             f"{kind} {name!r} is not a name: use 1 to 100 characters from "
             "[A-Za-z0-9._-] that are not all dots"
@@ -340,15 +367,9 @@ def rows_file_path(base_dir: Path, batch: str, execution_id: str, process: str) 
             writers, and a batch of that name would share it. The case is folded
             because a mount may not tell ``Direct`` from ``direct``.
     """
-    _check_name("the batch", batch)
+    check_batch_name(batch)
     _check_name("the execution id", execution_id)
     _check_name("the process id", process)
-    if batch.lower() == DIRECT_BATCH:
-        msg = (
-            f"the batch name {batch!r} is reserved: .mosaic/rows/{DIRECT_BATCH} "
-            "holds the rows files of writers outside any batch"
-        )
-        raise ValueError(msg)
     return base_dir / ".mosaic" / "rows" / batch / f"{execution_id}.{process}.jsonl"
 
 

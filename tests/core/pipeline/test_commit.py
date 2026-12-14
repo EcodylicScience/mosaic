@@ -14,7 +14,7 @@ and a simulated view hides files or kills the commit at one operation.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Final, Literal
+from typing import Final
 
 import pytest
 
@@ -31,11 +31,7 @@ from mosaic.core.pipeline.index_commit import (
     pending_count,
     read_index_frame,
 )
-from mosaic.core.pipeline.markers import (
-    INFLIGHT_MARKER_NAME,
-    new_inflight,
-    write_inflight,
-)
+from mosaic.core.pipeline.markers import INFLIGHT_MARKER_NAME
 from mosaic.core.pipeline.row_families import apply_records
 from mosaic.core.pipeline.rows_file import (
     Append,
@@ -55,6 +51,7 @@ from mosaic.runlog import (
     run_log_path,
 )
 from tests.helpers import (
+    Ending,
     BATCH,
     INDEX_NAME,
     LONG_AGO,
@@ -66,6 +63,7 @@ from tests.helpers import (
     commit_over,
     key_append,
     execution_id,
+    hold_commit_claim,
     kill_at,
     logged_events,
     make_dataset,
@@ -106,9 +104,6 @@ def no_held_records() -> None:
 @pytest.fixture
 def ds(tmp_path: Path) -> Dataset:
     return make_dataset(tmp_path)
-
-
-type Ending = Literal["own", "launcher", "killed"]
 
 
 def attempt(
@@ -635,24 +630,9 @@ def test_the_failed_commit_names_the_pending_attempts_in_its_run_log(
 # --- the claim -------------------------------------------------------------------
 
 
-def hold_claim(ds: Dataset, *, expires_at: str | None = None) -> Path:
-    directory = commit_claim_directory(ds.base_dir, BATCH)
-    marker = new_inflight(
-        execution_id=execution_id(900),
-        host="another-host",
-        pid=77,
-        phase=None,
-        idle_seconds=600.0,
-    )
-    if expires_at is not None:
-        marker = marker.model_copy(update={"expires_at": expires_at})
-    write_inflight(directory, marker)
-    return directory
-
-
 def test_a_live_holder_refuses_the_commit_and_it_writes_nothing(ds: Dataset) -> None:
     written = attempt(ds, 1, "a")
-    _ = hold_claim(ds)
+    _ = hold_commit_claim(ds.base_dir)
 
     ran = commit(ds, [written])
 
@@ -665,7 +645,7 @@ def test_a_live_holder_refuses_the_commit_and_it_writes_nothing(ds: Dataset) -> 
 
 def test_a_claim_whose_refresh_is_stale_is_taken_over(ds: Dataset) -> None:
     written = attempt(ds, 1, "a")
-    _ = hold_claim(ds, expires_at="2000-01-01T00:00:00+00:00")
+    _ = hold_commit_claim(ds.base_dir, expires_at="2000-01-01T00:00:00+00:00")
 
     ran = commit(ds, [written])
 

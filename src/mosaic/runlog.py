@@ -101,6 +101,7 @@ __all__ = [
     "BatchCommitState",
     "CommitStatus",
     "DroppedEntry",
+    "InlineCommit",
     "EntryMeasure",
     "EntryErrorPage",
     "EntryErrorRecord",
@@ -270,9 +271,10 @@ class RunLogSnapshot(TypedDict):
 
     ``rows_batch`` is the batch that the last ``started`` event named, ``""`` for an
     attempt that records its index rows itself. The ``rows`` and ``committed``
-    events and the ``rows_final`` and ``rowed`` fields that an attempt in a batch
-    writes are not folded, and a reader that predates them folds the log as
-    before.
+    events and the ``rows_final``, ``rowed`` and ``commit`` fields that an attempt
+    in a batch writes are not folded, and a reader that predates them folds the log
+    as before. ``commit`` is ``finished`` or ``failed`` on the terminal event of an
+    attempt that committed its own rows at its end, and is absent for any other.
 
     ``boot_id``, ``pid_ns`` and ``liveness_interval`` are what the last
     ``started`` event recorded of the process's host: its boot, its pid namespace
@@ -1251,6 +1253,7 @@ class JsonlRunLog:
         attempts: Sequence[str],
         generations: Mapping[str, int],
         entries_dropped: Sequence[DroppedEntry],
+        files_left_out: Sequence[str] = (),
     ) -> None:
         """Report one pass of a batch's commit.
 
@@ -1263,12 +1266,19 @@ class JsonlRunLog:
                 reached, by index path from the dataset root.
             entries_dropped: The entries that an attempt owed a row for and no
                 committed record rows.
+            files_left_out: The rows files, by path from the dataset root, that the
+                commit left out because their attempt never showed a ``started``
+                event, written as ``files_left_out`` only when given.
         """
+        fields: dict[str, object] = {}
+        if files_left_out:
+            fields["files_left_out"] = list(files_left_out)
         self._emit(
             "committed",
             attempts=list(attempts),
             generations=dict(generations),
             entries_dropped=_dropped_fields(entries_dropped),
+            **fields,
         )
 
     def commit_given_up(self, reason: str) -> None:
@@ -1287,6 +1297,7 @@ class JsonlRunLog:
         *,
         rows_final: Mapping[str, int] | None = None,
         entries_dropped: Sequence[DroppedEntry] = (),
+        commit: InlineCommit | None = None,
     ) -> None:
         """Terminal: the attempt completed successfully.
 
@@ -1296,8 +1307,10 @@ class JsonlRunLog:
             entries_dropped: The entries that a batch's commit could not row, each
                 as :meth:`committed` reports it, written as ``entries_dropped`` only
                 when there are some.
+            commit: How the commit of the attempt's own rows ended, for an attempt
+                that is its own batch, written as ``commit`` only when given.
         """
-        fields: dict[str, object] = {**_final_fields(rows_final)}
+        fields: dict[str, object] = {**_final_fields(rows_final, commit)}
         if entries_dropped:
             fields["entries_dropped"] = _dropped_fields(entries_dropped)
         _ = self._write("finished", fields, end=True)
@@ -1308,6 +1321,7 @@ class JsonlRunLog:
         *,
         tool_log: str = "",
         rows_final: Mapping[str, int] | None = None,
+        commit: InlineCommit | None = None,
     ) -> None:
         """Terminal: the attempt raised (``error_json`` is a captured-error blob).
 
@@ -1318,20 +1332,32 @@ class JsonlRunLog:
                 set.
             rows_final: The records of each rows file the attempt wrote, by name,
                 written as ``rows_final`` only when given.
+            commit: How the commit of the attempt's own rows ended, written as
+                ``commit`` only when given.
         """
-        fields: dict[str, Any] = {"error": error_json, **_final_fields(rows_final)}
+        fields: dict[str, Any] = {
+            "error": error_json,
+            **_final_fields(rows_final, commit),
+        }
         if tool_log:
             fields["tool_log"] = tool_log
         _ = self._write("failed", fields, end=True)
 
-    def cancelled(self, *, rows_final: Mapping[str, int] | None = None) -> None:
+    def cancelled(
+        self,
+        *,
+        rows_final: Mapping[str, int] | None = None,
+        commit: InlineCommit | None = None,
+    ) -> None:
         """Terminal: the attempt was cooperatively cancelled.
 
         Args:
             rows_final: The records of each rows file the attempt wrote, by name,
                 written as ``rows_final`` only when given.
+            commit: How the commit of the attempt's own rows ended, written as
+                ``commit`` only when given.
         """
-        _ = self._write("cancelled", _final_fields(rows_final), end=True)
+        _ = self._write("cancelled", _final_fields(rows_final, commit), end=True)
 
     def entry_failed(
         self, key: str, error_json: str = "", *, tool_log: str = ""
@@ -1775,10 +1801,15 @@ def _dropped_fields(
 
 
 def _final_fields(
-    rows_final: Mapping[str, int] | None,
-) -> dict[str, dict[str, int]]:
-    """The ``rows_final`` field of a terminal event, empty for none."""
-    return {} if rows_final is None else {"rows_final": dict(rows_final)}
+    rows_final: Mapping[str, int] | None, commit: InlineCommit | None = None
+) -> dict[str, object]:
+    """The ``rows_final`` and ``commit`` fields of a terminal event, each only when given."""
+    fields: dict[str, object] = {}
+    if rows_final is not None:
+        fields["rows_final"] = dict(rows_final)
+    if commit is not None:
+        fields["commit"] = commit
+    return fields
 
 
 def _ends_mid_line(path: Path) -> bool:
@@ -2152,6 +2183,13 @@ def read_run(run_dir: Path | str, execution_id: str) -> RunLogSnapshot | None:
     return reduce_run_log(Path(run_dir) / f"{execution_id}.jsonl")
 
 
+type InlineCommit = Literal["finished", "failed"]
+"""How the commit that an attempt ran over its own rows ended.
+
+The attempt's terminal event records it as ``commit``. An attempt that ran no such
+commit records none.
+"""
+
 type CommitStatus = Literal["pending", "committed", "failed", "given_up"]
 """How the commit of a batch stands.
 
@@ -2185,11 +2223,14 @@ class BatchCommitState:
         generations: The highest generation of each index that the ``committed``
             events of the latest run reached, by index path from the dataset root.
         entries_dropped: The entries those events report as dropped, each once.
+        files_left_out: The rows files those events report as left out, each once, in
+            the order reported.
     """
 
     status: CommitStatus
     generations: dict[str, int]
     entries_dropped: tuple[DroppedEntry, ...]
+    files_left_out: tuple[str, ...] = ()
 
 
 def batch_commit_state(base_dir: Path | str, batch: str) -> BatchCommitState:
@@ -2215,9 +2256,15 @@ def batch_commit_state(base_dir: Path | str, batch: str) -> BatchCommitState:
     names = [record_text(rec, "ev") for rec in events]
     generations: dict[str, int] = {}
     dropped: list[DroppedEntry] = []
+    left_out: list[str] = []
     for rec in events:
         if rec.get("ev") != "committed":
             continue
+        files = rec.get("files_left_out")
+        if _is_list(files):
+            left_out.extend(
+                name for name in files if isinstance(name, str) and name not in left_out
+            )
         reached = rec.get("generations")
         if is_record(reached):
             for index, number in reached.items():
@@ -2239,7 +2286,7 @@ def batch_commit_state(base_dir: Path | str, batch: str) -> BatchCommitState:
         status = "failed"
     else:
         status = "pending"
-    return BatchCommitState(status, generations, tuple(dropped))
+    return BatchCommitState(status, generations, tuple(dropped), tuple(left_out))
 
 
 def _is_list(value: object) -> TypeIs[list[object]]:

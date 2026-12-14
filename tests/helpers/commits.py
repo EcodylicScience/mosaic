@@ -1,9 +1,11 @@
 """A commit of a batch run on a stepped clock, and the ids of the attempts it commits.
 
 :func:`commit` runs :func:`~mosaic.core.pipeline.commit.commit_batch` over the
-attempts that :func:`~tests.helpers.batch_attempts.write_attempt` wrote, so a wait of
-the visibility limit costs no time. :func:`kill_at` kills the commit at one operation
-of its view.
+attempts that :func:`~tests.helpers.batch_attempts.write_attempt` wrote, and
+:func:`commit_expecting` runs :func:`~mosaic.core.pipeline.commit.commit_tasks` over a
+batch's tasks, so a wait of the visibility limit costs no time. :func:`kill_at` kills
+the commit at one operation of its view. :func:`hold_commit_claim` takes the claim on a
+batch's commit as a live process of another host.
 """
 
 from __future__ import annotations
@@ -14,7 +16,13 @@ from pathlib import Path
 from typing import Final
 
 from mosaic.core.dataset import Dataset
-from mosaic.core.pipeline.commit import CommitOutcome, commit_batch
+from mosaic.core.pipeline.commit import (
+    CommitOutcome,
+    commit_batch,
+    commit_claim_directory,
+    commit_tasks,
+)
+from mosaic.core.pipeline.markers import new_inflight, write_inflight
 from mosaic.core.pipeline.visibility import OS_VIEW
 from tests.helpers.batch_attempts import WrittenAttempt
 from tests.helpers.generations import Killed, wall_clock_of
@@ -24,7 +32,9 @@ __all__ = [
     "BATCH",
     "Ran",
     "commit",
+    "commit_expecting",
     "execution_id",
+    "hold_commit_claim",
     "kill_at",
 ]
 
@@ -47,16 +57,12 @@ class Ran:
     """The time of each generation record the commit linked, after record 0."""
 
 
-def commit(
-    ds: Dataset,
-    attempts: Sequence[WrittenAttempt | str],
-    *,
-    batch: str = BATCH,
-    view: RecordingView | None = None,
-    hook: Callable[[str, Path], None] | None = None,
-    clock: SteppedClock | None = None,
-) -> Ran:
-    """Run the commit of *batch* over *attempts* on a stepped clock."""
+def _stepped(
+    view: RecordingView | None,
+    hook: Callable[[str, Path], None] | None,
+    clock: SteppedClock | None,
+) -> tuple[SteppedClock, RecordingView, list[float]]:
+    """The clock and view of a commit, and the list that gets each generation's time."""
     stepped = clock or SteppedClock()
     watched = view or RecordingView(OS_VIEW)
     link_times: list[float] = []
@@ -72,6 +78,20 @@ def commit(
             hook(operation, path)
 
     watched.hook = watch
+    return stepped, watched, link_times
+
+
+def commit(
+    ds: Dataset,
+    attempts: Sequence[WrittenAttempt | str],
+    *,
+    batch: str = BATCH,
+    view: RecordingView | None = None,
+    hook: Callable[[str, Path], None] | None = None,
+    clock: SteppedClock | None = None,
+) -> Ran:
+    """Run the commit of *batch* over *attempts* on a stepped clock."""
+    stepped, watched, link_times = _stepped(view, hook, clock)
     names = [
         item.execution_id if isinstance(item, WrittenAttempt) else item
         for item in attempts
@@ -86,6 +106,75 @@ def commit(
         wall_clock=wall_clock_of(stepped),
     )
     return Ran(outcome, stepped, link_times)
+
+
+def commit_expecting(
+    ds: Dataset,
+    tasks: int,
+    *,
+    batch: str = BATCH,
+    view: RecordingView | None = None,
+    hook: Callable[[str, Path], None] | None = None,
+    clock: SteppedClock | None = None,
+    on_sleep: Callable[[SteppedClock], None] | None = None,
+) -> Ran:
+    """Run the commit of the first *tasks* tasks of *batch* on a stepped clock.
+
+    Args:
+        ds: The dataset.
+        tasks: How many tasks the batch has.
+        batch: The batch.
+        view: The view the commit reads through.
+        hook: Called with each operation of the view and its path.
+        clock: The clock to step, a fresh one by default.
+        on_sleep: Called with the clock after each of the commit's sleeps, so a test
+            can write an attempt as time passes.
+    """
+    stepped, watched, link_times = _stepped(view, hook, clock)
+
+    def sleep(seconds: float) -> None:
+        stepped.sleep(seconds)
+        if on_sleep is not None:
+            on_sleep(stepped)
+
+    outcome = commit_tasks(
+        ds,
+        batch,
+        tasks,
+        view=watched,
+        clock=stepped,
+        sleep=sleep,
+        wall_clock=wall_clock_of(stepped),
+    )
+    return Ran(outcome, stepped, link_times)
+
+
+def hold_commit_claim(
+    base_dir: Path, batch: str = BATCH, *, expires_at: str | None = None
+) -> Path:
+    """Take the claim on the commit of *batch* as a live process of another host.
+
+    Args:
+        base_dir: The dataset root.
+        batch: The batch.
+        expires_at: When the claim lapses, in ISO form. By default it lasts ten
+            minutes from now.
+
+    Returns:
+        The claim's directory.
+    """
+    directory = commit_claim_directory(base_dir, batch)
+    marker = new_inflight(
+        execution_id=execution_id(900),
+        host="another-host",
+        pid=77,
+        phase=None,
+        idle_seconds=600.0,
+    )
+    if expires_at is not None:
+        marker = marker.model_copy(update={"expires_at": expires_at})
+    write_inflight(directory, marker)
+    return directory
 
 
 def kill_at(
