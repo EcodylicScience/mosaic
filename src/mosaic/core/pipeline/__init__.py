@@ -73,6 +73,12 @@ if TYPE_CHECKING:
         InputsLike as InputsLike,
         Result as Result,
     )
+    from .values import (
+        ValuesPlan as ValuesPlan,
+        ValuesPlanRefused as ValuesPlanRefused,
+        iter_values as iter_values,
+        plan_values as plan_values,
+    )
     from .viz import (
         show_pipeline_diagram as show_pipeline_diagram,
         show_pipeline_tree as show_pipeline_tree,
@@ -102,6 +108,10 @@ _MODULE_OF: Final[dict[str, str]] = {
     "FeatureStep": ".pipeline",
     "Pipeline": ".pipeline",
     "load_values": ".run",
+    "ValuesPlan": ".values",
+    "ValuesPlanRefused": ".values",
+    "iter_values": ".values",
+    "plan_values": ".values",
     "RunMatrix": ".run_matrix",
     "RunRead": ".run_matrix",
     "load_run_matrix": ".run_matrix",
@@ -164,6 +174,10 @@ __all__ = [
     "load_run_matrix",
     "load_run_table",
     "load_values",
+    "ValuesPlan",
+    "ValuesPlanRefused",
+    "iter_values",
+    "plan_values",
     "plan_run_read",
     "read_run",
     "show_pipeline_diagram",

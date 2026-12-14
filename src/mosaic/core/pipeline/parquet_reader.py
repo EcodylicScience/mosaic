@@ -10,9 +10,9 @@ A footer read opens the file, unless the thread entered :func:`memoized_footers`
 which reads each file's footer once until the file changes. A memo hands the
 footers it parsed to another thread or process as :class:`FooterRecord` values,
 and a memo built from them trusts each footer while its file's stamp holds.
-Every other read opens the file and reads only the columns it names. None of
-them builds a pandas frame. A file that pyarrow cannot read raises
-:class:`ParquetUnreadable`.
+Every other read opens the file and reads only the columns it names.
+A prepared table reads its selected columns into an Arrow-backed pandas frame.
+A file that pyarrow cannot read raises :class:`ParquetUnreadable`.
 """
 
 # pyright: reportUnknownMemberType=false, reportUnknownVariableType=false
@@ -36,15 +36,19 @@ if TYPE_CHECKING:
     from typing import Any
 
     import numpy.typing as npt
+    import pandas as pd
 
 __all__ = [
     "ArrowKind",
     "FooterColumn",
+    "ScalarColumnType",
     "FooterRecord",
     "NumericSummary",
     "ParquetFooter",
     "ParquetFooterMemo",
     "ParquetUnreadable",
+    "ParquetColumnChanged",
+    "read_planned_columns",
     "DISTINCT_BATCH_ROWS",
     "decoded_bytes",
     "iter_column_batches",
@@ -65,6 +69,17 @@ DISTINCT_BATCH_ROWS: Final = 65_536
 
 type ArrowKind = Literal["integer", "floating", "boolean", "string", "other"]
 """The family of a column's Arrow type. A dictionary column takes its values' family."""
+
+
+type ScalarColumnType = Literal["int", "float", "text"]
+"""The scalar families supported in result tables."""
+
+_SCALAR_TYPES: Final[dict[ArrowKind, ScalarColumnType]] = {
+    "integer": "int",
+    "boolean": "int",
+    "floating": "float",
+    "string": "text",
+}
 
 
 class ParquetUnreadable(Exception):
@@ -88,6 +103,11 @@ class FooterColumn:
     name: str
     kind: ArrowKind
     arrow_type: str
+
+    @property
+    def scalar_type(self) -> ScalarColumnType | None:
+        """The result-table type of this column, or None for a nonscalar column."""
+        return _SCALAR_TYPES.get(self.kind)
 
 
 @dataclass(frozen=True, slots=True)
@@ -130,6 +150,45 @@ def _reading(path: Path) -> Generator[None]:
         yield
     except (OSError, pa.ArrowException) as error:
         raise ParquetUnreadable(path, error) from error
+
+
+class ParquetColumnChanged(ValueError):
+    """A replacement file changed a planned column or added a join key."""
+
+    def __init__(self, path: Path, column: str, expected: str, actual: str) -> None:
+        super().__init__(f"{path}: column {column!r} was {expected}, now {actual}.")
+        self.column = column
+
+
+def read_planned_columns(
+    path: Path, columns: tuple[FooterColumn, ...], join_keys: frozenset[str]
+) -> pd.DataFrame:
+    """Read the selected columns from the same file handle whose schema is checked.
+
+    Arrow-backed pandas arrays retain nullable integer values at full precision.
+    """
+    import pandas as pd
+
+    with _reading(path), pq.ParquetFile(path) as parquet:
+        schema = parquet.schema_arrow
+        names = [col.name for col in columns]
+        for added in sorted(join_keys.intersection(schema.names).difference(names)):
+            raise ParquetColumnChanged(
+                path, added, "absent", str(schema.field(added).type)
+            )
+        for column in columns:
+            index = schema.get_field_index(column.name)
+            if index < 0:
+                raise ParquetColumnChanged(
+                    path, column.name, column.arrow_type, "absent"
+                )
+            field = schema.field(index)
+            if _kind(field.type) != column.kind:
+                raise ParquetColumnChanged(
+                    path, column.name, column.arrow_type, str(field.type)
+                )
+        table = parquet.read(columns=names)
+        return table.to_pandas(types_mapper=pd.ArrowDtype)
 
 
 def parse_footer(path: Path) -> ParquetFooter:

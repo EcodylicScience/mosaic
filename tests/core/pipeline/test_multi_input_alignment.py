@@ -2997,3 +2997,15 @@ def test_the_entry_cell_ends_its_fold_at_a_widening_position_under_the_declarati
 
     assert undeclared == "arena"
     assert declared == ""
+
+
+def test_feature_join_preserves_overlapping_numbered_column_names() -> None:
+    first = pd.DataFrame({"frame": [0], "id": [1], "speed": [10], "speed__1": [20]})
+    second = pd.DataFrame({"frame": [0], "id": [1], "speed": [30]})
+    merged = _merge_parquet_inputs(iter([(0, first), (1, second)]))
+    assert merged is not None
+    assert merged[["speed", "speed__1_x", "speed__1_y"]].iloc[0].tolist() == [
+        10,
+        20,
+        30,
+    ]

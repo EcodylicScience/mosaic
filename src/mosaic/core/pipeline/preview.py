@@ -878,21 +878,13 @@ _NUMERIC_KINDS: Final[frozenset[ArrowKind]] = frozenset(
     {"integer", "floating", "boolean"}
 )
 
-_COLUMN_TYPES: Final[dict[ArrowKind, PreviewColumnType]] = {
-    "integer": "int",
-    "boolean": "int",
-    "floating": "float",
-    "string": "text",
-    "other": "other",
-}
-
 
 def _column(
     column: FooterColumn, statistics: dict[str, ColumnStatistics]
 ) -> PreviewColumn:
     return PreviewColumn(
         name=column.name,
-        type=_COLUMN_TYPES[column.kind],
+        type=column.scalar_type or "other",
         arrow_type=column.arrow_type,
         statistics=statistics.get(column.name),
     )

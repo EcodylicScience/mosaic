@@ -13,7 +13,6 @@ The message compounded it by naming ``build_manifest``, which has no
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import numpy as np
@@ -22,8 +21,8 @@ import pytest
 
 from mosaic.core.helpers import make_entry_key
 from mosaic.core.pipeline import run as run_module
-from mosaic.core.pipeline.loading import EntryRowsMissing, row_individual_pairs
-from mosaic.core.pipeline.manifest import FilterFactory, Manifest, UnrunFeatureInput
+from mosaic.core.pipeline.loading import row_individual_pairs
+from mosaic.core.pipeline.manifest import UnrunFeatureInput
 from mosaic.core.pipeline.labels_index import _ambiguous_label_variant_message
 from mosaic.core.pipeline.run import load_values
 from mosaic.core.pipeline.types import (
@@ -37,7 +36,17 @@ from tests.helpers import (
     add_track_sequences,
     individual_rows_beside_empty,
     make_dataset,
+    result_run_root,
 )
+
+
+def test_an_empty_selection_returns_an_empty_table(tmp_path: Path) -> None:
+    assert load_values(make_dataset(tmp_path), []).shape == (0, 0)
+
+
+def test_label_sources_alone_name_the_missing_table(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="at least one TracksColumn or ResultColumn"):
+        load_values(make_dataset(tmp_path), [GroundTruthLabelsSource()])
 
 
 def test_the_refusal_names_a_keyword_the_caller_can_pass() -> None:
@@ -119,6 +128,77 @@ def test_an_entry_whose_result_table_is_empty_is_skipped_with_a_note(
     assert make_entry_key("g", NO_INDIVIDUAL_ROWS) in capsys.readouterr().err
 
 
+def test_selected_columns_keep_the_values_of_their_source(tmp_path: Path) -> None:
+    ds, _, result = individual_rows_beside_empty(tmp_path, "s1", "s2")
+    values = load_values(
+        ds,
+        [
+            TracksColumn(column="X"),
+            TracksColumn(column="Y"),
+            ResultColumn(feature=result.feature, run_id=result.run_id, column="speed"),
+            ResultColumn(feature=result.feature, run_id=result.run_id, column="X"),
+        ],
+    )
+    assert set(values["sequence"]) == {"s1", "s2"}
+    assert len(values) == 24
+    np.testing.assert_array_equal(values["X"], 2 * values["frame"] + values["id"])
+    np.testing.assert_array_equal(values["Y"], 10 - 2 * values["frame"] + values["id"])
+    np.testing.assert_array_equal(values["speed"], 10 * values["frame"] + values["id"])
+    assert "X-1" not in values
+
+
+def test_a_literal_column_name_survives_duplicate_allocation(tmp_path: Path) -> None:
+    ds, full, sparse = individual_rows_beside_empty(tmp_path, "s1")
+    tracks = ds.get_root("tracks") / "g__s1.parquet"
+    table = pd.read_parquet(tracks)
+    table["speed-1"] = 42
+    table.to_parquet(tracks)
+    values = load_values(
+        ds,
+        [
+            ResultColumn(feature=full.feature, run_id=full.run_id, column="speed"),
+            ResultColumn(feature=sparse.feature, run_id=sparse.run_id, column="speed"),
+            TracksColumn(column="speed-1"),
+        ],
+    )
+    assert list(values.columns[-3:]) == ["speed", "speed-2", "speed-1"]
+    assert values["speed"].eq(1).all()
+    np.testing.assert_array_equal(
+        values["speed-2"], 10 * values["frame"] + values["id"]
+    )
+    assert values["speed-1"].eq(42).all()
+
+
+@pytest.mark.parametrize("incoming", [False, True], ids=["merged", "incoming"])
+def test_a_literal_internal_suffix_keeps_its_source(
+    tmp_path: Path, incoming: bool
+) -> None:
+    ds, full, sparse = individual_rows_beside_empty(tmp_path, "s1")
+    tracks = ds.get_root("tracks") / "g__s1.parquet"
+    literal = result_run_root(ds, sparse) / tracks.name if incoming else tracks
+    table = pd.read_parquet(literal)
+    table["speed__2"] = 42
+    table.to_parquet(literal)
+    values = load_values(
+        ds,
+        [
+            TracksColumn(column="X"),
+            ResultColumn(feature=full.feature, run_id=full.run_id, column="speed"),
+            ResultColumn(feature=sparse.feature, run_id=sparse.run_id, column="speed"),
+            ResultColumn(
+                feature=sparse.feature, run_id=sparse.run_id, column="speed__2"
+            )
+            if incoming
+            else TracksColumn(column="speed__2"),
+        ],
+    )
+    assert values["speed"].eq(1).all()
+    np.testing.assert_array_equal(
+        values["speed-1"], 10 * values["frame"] + values["id"]
+    )
+    assert values["speed__2"].eq(42).all()
+
+
 def _labels_file(path: Path) -> Path:
     """A resident -> intruder event on every frame, with no background class."""
     np.savez(
@@ -195,20 +275,8 @@ def test_labels_without_a_frame_column_raise(
     ds = MockDataset(tmp_path)
     add_track_sequences(ds, ("g1", "s1"), n_rows=4)
     _with_labels(monkeypatch, {("g1", "s1"): _labels_file(tmp_path / "s1.npz")})
-    real_iter = run_module.iter_manifest
-
-    def _frameless(
-        manifest: Manifest,
-        *,
-        filter_factory: FilterFactory | None = None,
-        on_rows_missing: Callable[[str, EntryRowsMissing], None] | None = None,
-    ) -> Iterator[tuple[str, pd.DataFrame]]:
-        for key, frame in real_iter(
-            manifest, filter_factory=filter_factory, on_rows_missing=on_rows_missing
-        ):
-            yield key, frame.drop(columns=["frame"])
-
-    monkeypatch.setattr(run_module, "iter_manifest", _frameless)
+    tracks = ds.get_root("tracks") / "g1__s1.parquet"
+    pd.read_parquet(tracks).drop(columns=["frame"]).to_parquet(tracks)
 
     with pytest.raises(ValueError, match="no 'frame' column"):
         _ = load_values(ds, [TracksColumn(column="X"), GroundTruthLabelsSource()])

@@ -465,6 +465,7 @@ def merge_naming(
     *,
     widen: bool = False,
     keys: Collection[str] | None = None,
+    project_sources: bool = False,
 ) -> MergeNaming:
     """The column names after merging *incoming*, the input at *position*.
 
@@ -479,7 +480,8 @@ def merge_naming(
     a different neighbor is lost. A numbered copy such as ``perspective__1`` or
     ``nn_id__1`` matches no exclusion list, and ``perspective__1`` was once read
     downstream as a measurement and fitted as data. Only payload keeps the
-    ``__<position>`` suffix.
+    ``__<position>`` suffix. Value readers repeat the suffix when either input
+    already carries that literal name.
 
     A widening merge (*widen*, see :func:`widens`) joins an individual-level
     input onto pair rows, once on ``id1`` and once on ``id2``, with the order
@@ -498,6 +500,8 @@ def merge_naming(
         keys: The columns joined on, in place of the shared ``ALIGN_COLS``. A
             collided column in *keys* is a key and is neither dropped nor
             renamed. Ignored for a widening merge.
+        project_sources: Keep every source column addressable, including
+            bookkeeping columns and literals that match a generated name.
     """
     left = frozenset(merged)
     right = frozenset(incoming)
@@ -505,12 +509,22 @@ def merge_naming(
         return _widened_naming(left, right, position)
     joined = alignment_keys([left, right]) if keys is None else frozenset(keys)
     collided = sorted((right - joined) & left)
-    dropped = tuple(column for column in collided if column in NON_PAYLOAD_COLS)
-    renamed = {
-        column: f"{column}__{position}"
-        for column in collided
-        if column not in NON_PAYLOAD_COLS
-    }
+    dropped = (
+        ()
+        if project_sources
+        else tuple(column for column in collided if column in NON_PAYLOAD_COLS)
+    )
+    reserved: set[str] = set(left | right) if project_sources else set()
+    renamed: dict[str, str] = {}
+    for column in collided:
+        if column in dropped:
+            continue
+        name = f"{column}__{position}"
+        while name in reserved:
+            name = f"{name}__{position}"
+        renamed[column] = name
+        if project_sources:
+            reserved.add(name)
     kept = (right - frozenset(dropped) - frozenset(renamed)) | frozenset(
         renamed.values()
     )
@@ -665,6 +679,7 @@ def merge_step(
     *,
     cross_join: bool,
     expands_individuals: bool,
+    project_sources: bool = False,
 ) -> MergeStep:
     """How merging *incoming*, the input at *position*, into *merged* joins.
 
@@ -694,6 +709,7 @@ def merge_step(
         cross_join: Whether the consumer declares a frame-only merge.
         expands_individuals: Whether the consumer widens individual inputs onto
             pair rows.
+        project_sources: Preserve every source column, as in merge_naming.
     """
     left = frozenset(merged)
     right = frozenset(incoming)
@@ -704,7 +720,9 @@ def merge_step(
     verdict = alignment_verdict([left, right])
     if verdict.cause == "no_keys" and not cross_join:
         fallback = fallback_join(left, right)
-        naming = merge_naming(left, right, position, keys=fallback.keys)
+        naming = merge_naming(
+            left, right, position, keys=fallback.keys, project_sources=project_sources
+        )
         if fallback.kind is None and fallback.unshared:
             refusal = _unshared_refusal(fallback, position)
             return MergeStep("shared", (), naming, (), refusal)
@@ -726,7 +744,13 @@ def merge_step(
         if cross_join or not verdict.keys
         else tuple(sorted(SUMMARY_KEYS & left & right))
     )
-    naming = merge_naming(left, right, position, keys=verdict.keys.union(summary_keys))
+    naming = merge_naming(
+        left,
+        right,
+        position,
+        keys=verdict.keys.union(summary_keys),
+        project_sources=project_sources,
+    )
     refusal = ""
     if not verdict.compatible and not cross_join:
         hint = (
@@ -1500,6 +1524,7 @@ def _merge_parquet_inputs(
     *,
     cross_join: bool = False,
     expands_individuals: bool = False,
+    source_columns: dict[tuple[int, str], str] | None = None,
     empty_inputs: Sequence[tuple[int, tuple[str, ...]]] = (),
     join: InputJoin | None = None,
     unmatched: list[UnmatchedRows] | None = None,
@@ -1562,17 +1587,27 @@ def _merge_parquet_inputs(
     if first is None:
         return None
     merged = first[1]
+    if source_columns is not None:
+        source_columns.update(
+            ((first[0], name), name) for name in _column_names(merged)
+        )
 
     for declared, df_next in it:
+        incoming = _column_names(df_next)
         step = merge_step(
             _column_names(merged),
-            _column_names(df_next),
+            incoming,
             declared,
             cross_join=cross_join,
             expands_individuals=expands_individuals,
+            project_sources=source_columns is not None,
         )
         if step.refusal:
             raise MultiInputAlignmentError(step.refusal)
+        if source_columns is not None:
+            for name in incoming:
+                if name not in step.naming.dropped and name not in step.naming.widened:
+                    source_columns[declared, name] = step.naming.renamed.get(name, name)
         if step.kind == "widen":
             merged = _widen_onto_pairs(merged, df_next, step, declared, unmatched)
         elif step.kind == "entry":
@@ -1716,6 +1751,8 @@ def load_entry_data(
     join: InputJoin | None = None,
     unmatched: list[UnmatchedRows] | None = None,
     missing_inputs: Sequence[int] = (),
+    source_columns: dict[tuple[int, str], str] | None = None,
+    read_frame: Callable[[int, Path], pd.DataFrame] | None = None,
 ) -> pd.DataFrame | None:
     """Load and merge data for a single manifest entry.
 
@@ -1733,6 +1770,11 @@ def load_entry_data(
     part in the merge like any other. *unmatched* collects the rows the
     declaration drops. *missing_inputs* lists the positions of the inputs that
     hold no file for the entry.
+
+    For an ordinary join, *source_columns* records where each input column
+    appears in the merged frame, keyed by declared position and column name.
+    A prepared selection supplies *read_frame* to read its checked columns
+    at each input position.
 
     Raises:
         JoinedInputMissing: *missing_inputs* is not empty. Raised before a file
@@ -1769,7 +1811,11 @@ def load_entry_data(
     def _load_dfs() -> Iterator[tuple[int, pd.DataFrame]]:
         pair_input_empty = False
         for declared, (path, load_spec) in enumerate(file_specs):
-            df = load_parquet_dataframe(path, load_spec, projection=projection)
+            df = (
+                load_parquet_dataframe(path, load_spec, projection=projection)
+                if read_frame is None
+                else read_frame(declared, path)
+            )
             if df is None:
                 names = (
                     read_parquet_column_names(path)
@@ -1797,6 +1843,7 @@ def load_entry_data(
         cross_join=cross_join,
         expands_individuals=expands_individuals,
         empty_inputs=empty,
+        source_columns=source_columns,
         join=join,
         unmatched=unmatched,
     )

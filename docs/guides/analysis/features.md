@@ -477,6 +477,34 @@ smoothed tracks can never be mistaken for the same feature computed from raw one
 For chains of more than two steps, and for chains that also contain tracking or media
 work, use a pipeline: [Chain steps into a recipe](../pipelines/chain-steps.md).
 
+## Read selected per-frame columns
+
+Use `plan_values` to see which entries have every requested column source.
+For example, given the `speed_run` returned by a speed feature, read its
+`speed` beside each animal's coordinates:
+
+```python
+from mosaic.core.pipeline import plan_values
+from mosaic.core.pipeline.types import ResultColumn, TracksColumn
+
+sources = [
+    TracksColumn(column="X"),
+    TracksColumn(column="Y"),
+    ResultColumn(column="speed").from_result(speed_run),
+]
+plan = plan_values(ds, sources)
+print(plan.missing)
+for entry in plan.iter_values():
+    print(entry.head())
+```
+
+Planning reads indexes and Parquet footers. The plan records each entry's paths
+and output schema. Iteration reads the current values at those paths, joins the
+rows on their shared keys, and yields one table per entry with matching rows.
+Duplicate join keys on both sides can raise `ValuesPlanRefused` during iteration.
+Use `iter_values(ds, sources)` for a single pass or `load_values` to collect
+filtered rows and labels in a notebook.
+
 ## Summaries across entries
 
 To compare groups of recordings or individuals, such as strains or sexes, reduce each

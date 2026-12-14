@@ -127,6 +127,7 @@ from .loading import (
     expands_individuals,
     input_projection,
     join_refusal,
+    load_entry_data,
     stacks_inputs,
     labels_for_rows,
     nn_pair_filter,
@@ -5521,15 +5522,23 @@ def _source_column_name(source: ValueSource) -> str:
     return f"labels-{source.kind}"
 
 
-def _deduplicate_column_names(names: list[str]) -> list[str]:
-    """First occurrence bare, subsequent get -1, -2, ..."""
-    seen: dict[str, int] = {}
-    result: list[str] = []
+def _deduplicate_column_names(names: Sequence[str]) -> tuple[str, ...]:
+    """Allocate distinct payload names, preserving identity and literal names."""
+    reserved = set(names) | META_COLS
+    used = set(META_COLS)
+    next_suffix: dict[str, int] = {}
+    output: list[str] = []
     for name in names:
-        count = seen.get(name, 0)
-        seen[name] = count + 1
-        result.append(name if count == 0 else f"{name}-{count}")
-    return result
+        candidate = name
+        if name in used:
+            suffix = next_suffix.get(name, 1)
+            while f"{name}-{suffix}" in reserved:
+                suffix += 1
+            candidate = f"{name}-{suffix}"
+            next_suffix[name] = suffix + 1
+        used.add(candidate)
+        output.append(candidate)
+    return tuple(output)
 
 
 def _build_labels_lookup(
@@ -5638,18 +5647,86 @@ def resolve_labels_content(
     return tuple(sorted(digests))
 
 
-def _find_merged_column(column: str, input_index: int, df: pd.DataFrame) -> str | None:
-    """The merged frame's name for *column* as declared by input *input_index*.
+@dataclass(frozen=True)
+class ValueSelection:
+    """Requested output columns and their positions in the entry's joined inputs."""
 
-    No bare-name fallback for a suffixed lookup. It existed to tolerate a missing
-    ``__<i>``, and what it actually did was return input 0's column under input i's
-    name -- silently, and only when the suffix numbering had already drifted. The
-    suffix now counts declared inputs, so a miss is a real absence.
-    """
-    if input_index == 0:
-        return column if column in df.columns else None
-    suffixed = f"{column}__{input_index}"
-    return suffixed if suffixed in df.columns else None
+    sources: tuple[ValueSource, ...]
+    names: tuple[str, ...]
+    inputs: Inputs[TrackInput | Result]
+    positions: dict[int, int]
+
+    @classmethod
+    def from_sources(cls, sources: Iterable[ValueSource]) -> ValueSelection:
+        """Assign each distinct tracks or result table its declared input position."""
+        columns = tuple(sources)
+        inputs: list[TrackInput | Result] = []
+        if any(isinstance(source, TracksColumn) for source in columns):
+            inputs.append("tracks")
+        results: dict[tuple[str, str | None], int] = {}
+        positions: dict[int, int] = {}
+        for i, source in enumerate(columns):
+            if isinstance(source, TracksColumn):
+                positions[i] = 0
+            elif isinstance(source, ResultColumn):
+                key = (source.feature, source.run_id)
+                if key not in results:
+                    results[key] = len(inputs)
+                    inputs.append(Result(feature=source.feature, run_id=source.run_id))
+                positions[i] = results[key]
+        if not inputs:
+            msg = "load_values requires at least one TracksColumn or ResultColumn"
+            raise ValueError(msg)
+        return cls(
+            columns,
+            _deduplicate_column_names([_source_column_name(s) for s in columns]),
+            Inputs(tuple(inputs)),
+            positions,
+        )
+
+    def read_entry(
+        self,
+        group: str,
+        sequence: str,
+        files: FileSpecs,
+        *,
+        filters: Iterable[Callable[[pd.DataFrame], pd.DataFrame]] = (),
+        labels: Mapping[str, Mapping[tuple[str, str], Path]] | None = None,
+        read_frame: Callable[[int, Path], pd.DataFrame] | None = None,
+    ) -> pd.DataFrame | None:
+        """Join one entry and project the selected columns from their owning inputs."""
+        locations: dict[tuple[int, str], str] = {}
+        frame = load_entry_data(
+            files, filters, source_columns=locations, read_frame=read_frame
+        )
+        if frame is None:
+            return None
+        values: dict[str, object] = {
+            key: frame[key].values for key in META_COLS if key in frame.columns
+        }
+        if "group" not in values:
+            values["group"] = [group] * len(frame)
+        if "sequence" not in values:
+            values["sequence"] = [sequence] * len(frame)
+        for i, (source, name) in enumerate(zip(self.sources, self.names, strict=True)):
+            if isinstance(source, (TracksColumn, ResultColumn)):
+                merged = locations.get((self.positions[i], source.column))
+                if merged is not None:
+                    values[name] = frame[merged].values
+            else:
+                lookup = labels.get(source.kind) if labels is not None else None
+                path = lookup.get((group, sequence)) if lookup is not None else None
+                if path is None:
+                    values[name] = np.full(len(frame), UNLABELED, dtype=np.int64)
+                elif "frame" not in frame.columns:
+                    msg = (
+                        f"labels for {make_entry_key(group, sequence)!r} align to "
+                        f"rows by frame, and its rows have no 'frame' column"
+                    )
+                    raise ValueError(msg)
+                else:
+                    values[name] = labels_for_rows(path, frame, source)
+        return pd.DataFrame(values)
 
 
 def _note_skipped_entry(entry_key: str, exc: EntryRowsMissing) -> None:
@@ -5703,53 +5780,13 @@ def load_values(
         ValueError: An entry has a label file but its rows have no ``frame``
             column to align it by.
     """
-    source_list = list(sources)
-    if not source_list:
+    columns = tuple(sources)
+    if not columns:
         return pd.DataFrame()
-
-    tracks_columns = [s for s in source_list if isinstance(s, TracksColumn)]
-    result_columns = [s for s in source_list if isinstance(s, ResultColumn)]
-    label_sources = [s for s in source_list if isinstance(s, LabelsSource)]
-
-    if not tracks_columns and not result_columns:
-        msg = "load_values requires at least one TracksColumn or ResultColumn"
-        raise ValueError(msg)
-
-    # Column naming
-    raw_names = [_source_column_name(s) for s in source_list]
-    column_names = _deduplicate_column_names(raw_names)
-
-    # Build synthetic Inputs from unique sources
-    unique_inputs: dict[str | tuple[str, str | None], int] = {}
-    input_items: list[TrackInput | Result] = []
-
-    if tracks_columns:
-        unique_inputs["tracks"] = len(unique_inputs)
-        input_items.append("tracks")
-
-    for rc in result_columns:
-        key = (rc.feature, rc.run_id)
-        if key not in unique_inputs:
-            unique_inputs[key] = len(unique_inputs)
-            input_items.append(Result(feature=rc.feature, run_id=rc.run_id))
-
-    # Map each source index to its input index for merged column resolution
-    column_input_indices: dict[int, int] = {}
-    for source_idx, source in enumerate(source_list):
-        if isinstance(source, TracksColumn):
-            column_input_indices[source_idx] = unique_inputs["tracks"]
-        elif isinstance(source, ResultColumn):
-            column_input_indices[source_idx] = unique_inputs[
-                (source.feature, source.run_id)
-            ]
-
-    synthetic_inputs = Inputs(tuple(input_items))
-
-    # Scope
+    selection = ValueSelection.from_sources(columns)
     selector = scope if scope is not None else Scope()
-
     manifest, resolved_scope = build_manifest(
-        ds, synthetic_inputs, selector, tracks_run_id=tracks_run_id
+        ds, selection.inputs, selector, tracks_run_id=tracks_run_id
     )
 
     check_one_filter_per_boundary(
@@ -5764,62 +5801,26 @@ def load_values(
         TimeWindow(filter_start_time, filter_end_time),
     )
 
-    # Pre-load labels lookups
-    labels_lookups: dict[str, dict[tuple[str, str], Path]] = {}
-    for ls in label_sources:
-        if ls.kind not in labels_lookups:
-            labels_lookups[ls.kind] = _build_labels_lookup(ds, ls.kind, labels_run_id)
+    labels: dict[str, dict[tuple[str, str], Path]] = {}
+    for source in selection.sources:
+        if isinstance(source, LabelsSource) and source.kind not in labels:
+            labels[source.kind] = _build_labels_lookup(ds, source.kind, labels_run_id)
 
-    meta_cols = META_COLS
-
-    all_parts: list[pd.DataFrame] = []
-
-    entry_map = resolved_scope.entry_map
-    for entry_key, entry_df in iter_manifest(
-        manifest, filter_factory=filter_factory, on_rows_missing=_note_skipped_entry
-    ):
-        group, sequence = resolve_sequence_identity(entry_key, entry_map)
-
-        entry_data: dict[str, object] = {}
-
-        for col in meta_cols:
-            if col in entry_df.columns:
-                entry_data[col] = entry_df[col].values
-        if "group" not in entry_data:
-            entry_data["group"] = [group] * len(entry_df)
-        if "sequence" not in entry_data:
-            entry_data["sequence"] = [sequence] * len(entry_df)
-
-        for source_idx, source in enumerate(source_list):
-            col_name = column_names[source_idx]
-
-            if isinstance(source, (TracksColumn, ResultColumn)):
-                input_idx = column_input_indices[source_idx]
-                resolved = _find_merged_column(source.column, input_idx, entry_df)
-                if resolved is not None:
-                    entry_data[col_name] = entry_df[resolved].values
-
-            else:
-                label_lookup = labels_lookups.get(source.kind, {})
-                label_path = label_lookup.get((group, sequence))
-                if label_path is None:
-                    entry_data[col_name] = np.full(
-                        len(entry_df), UNLABELED, dtype=np.int64
-                    )
-                elif "frame" not in entry_df.columns:
-                    # It used to return zeros here, which read as class 0.
-                    msg = (
-                        f"labels for {make_entry_key(group, sequence)!r} align to "
-                        f"rows by frame, and its rows have no 'frame' column"
-                    )
-                    raise ValueError(msg)
-                else:
-                    entry_data[col_name] = labels_for_rows(label_path, entry_df, source)
-
-        if entry_data:
-            all_parts.append(pd.DataFrame(entry_data))
-
-    if not all_parts:
-        return pd.DataFrame(columns=sorted(meta_cols) + column_names)
-
-    return pd.concat(all_parts, ignore_index=True)
+    frames: list[pd.DataFrame] = []
+    for key, entry in manifest.items():
+        try:
+            frame = selection.read_entry(
+                entry.group,
+                entry.sequence,
+                entry.file_specs,
+                filters=filter_factory(key) if filter_factory is not None else (),
+                labels=labels,
+            )
+        except EntryRowsMissing as exc:
+            _note_skipped_entry(key, exc)
+            continue
+        if frame is not None:
+            frames.append(frame)
+    if not frames:
+        return pd.DataFrame(columns=[*sorted(META_COLS), *selection.names])
+    return pd.concat(frames, ignore_index=True)

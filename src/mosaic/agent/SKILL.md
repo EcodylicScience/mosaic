@@ -129,6 +129,9 @@ When `mosaic` is not on `PATH`, run `<python> -m mosaic` with the interpreter be
 - `mosaic.core.pipeline`: `load_values` reads columns of runs and labels into one
   frame, aligned row by row. Name a column with `ResultColumn` and labels with
   `GroundTruthLabelsSource`, both from `mosaic.core.pipeline.types`.
+  `plan_values(ds, sources)` checks the schemas and reports missing entries for
+  selected tracks and result columns. Read its `.iter_values()` one entry at a
+  time, or call `iter_values(ds, sources)` for a single pass.
   `load_run_matrix` reads one finished run's columns as an array, in float32 unless
   you pass `dtype=np.float64`. `load_run_table(ds, result, "confusion.parquet")` reads
   a table that the feature declares, such as the confusion matrix of `evaluate-labels`,
