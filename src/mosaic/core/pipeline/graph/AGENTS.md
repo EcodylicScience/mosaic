@@ -365,6 +365,11 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   below it shows drift once it recomputes, when it is planned again at its
   start. `has_complete_run` asks only whether a complete run exists, which `verify_plan`
   and `score_heldout` read. A bound or pinned step is served (`test_pipeline_run.py`).
+  A feature step that is not complete is asked for its drifted entries inside its target
+  beside its missing ones (`_entries_for`), though the step has no drift work: it reads
+  `CoverageShort`, and `run_feature` serves or recomputes only the entries it is asked
+  for, so an entry left out would stay stale until a later run read the step
+  `complete-but-drifted` (`test_pipeline_plan.py`).
 - An op that sets `compares_written_tables` (`resample-tracks`, `assign-arenas`,
   `assign-identities`) names, in `Op.stale_entries`, the tables of its variant whose
   source tables changed under a row that recorded the same composition. `_op_currency`

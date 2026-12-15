@@ -483,7 +483,8 @@ class PlannedStep:
         A feature step reading ``complete-but-drifted`` recomputes its drifted
         entries inside its target. Drift outside the target is no work, and an
         op step that does not name its stale tables, a bound step and a pinned
-        step have none.
+        step have none. A step that is not complete has none either: it is asked
+        for its drifted entries with its missing ones (:func:`_entries_for`).
         """
         return _drift_work(
             self.kind,
@@ -3737,7 +3738,10 @@ def _entries_for(
 
     A complete feature step whose run drifted inside its target is asked for
     those entries (:func:`_drift_work`), which ``run_feature`` recomputes under
-    the same run id.
+    the same run id. A step that is not complete is asked for them too, with its
+    missing entries: ``run_feature`` serves or recomputes only the entries it is
+    asked for, so a cached entry that drifted and is left out stays stale until
+    a later run, which then reads the step ``complete-but-drifted``.
 
     A feature run that ended with a file and no index row is asked for that
     entry too, since the step's remainder would otherwise leave its row unwritten.
@@ -3750,7 +3754,8 @@ def _entries_for(
         return _named(sorted(target))
     if view.status in COMPLETE_STATUSES:
         return _named(list(_drift_work("feature", view.status, view.drift, target)))
-    return _named(sorted(view.coverage.missing | view.unrecorded))
+    drifted = set(view.drift) & target
+    return _named(sorted(view.coverage.missing | view.unrecorded | drifted))
 
 
 def _named(entries: list[Entry]) -> Scope:

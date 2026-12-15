@@ -932,6 +932,117 @@ def test_a_series_entry_whose_member_moved_is_drift_work_for_its_step(
     assert not reader.is_complete
 
 
+def test_a_partial_step_is_asked_for_its_drifted_entries_with_its_missing_ones(
+    tmp_path: Path,
+) -> None:
+    """A step short of entries still recomputes the cached ones whose sources moved."""
+    dataset = make_dataset(tmp_path / "converted")
+    convert_tracks_from_raw(dataset, VARIANT, "seq_a", "seq_b", std_format="mosaic_v1")
+    recipe = Recipe.model_validate(SPEED_RECIPE)
+    _ = run_pipeline(dataset, recipe, scope=Scope(entries=[("", "seq_a")]))
+    convert_tracks_from_raw(dataset, VARIANT, "seq_a", n=9, std_format="mosaic_v1")
+
+    speed = plan_pipeline(dataset, recipe).step("speed")
+
+    assert speed.status == "partial"
+    assert speed.drift == (("", "seq_a"),)
+    assert speed.spec.entries == Scope(entries=[("", "seq_a"), ("", "seq_b")])
+    assert not speed.is_complete
+    assert isinstance(speed.reason, CoverageShort)
+
+
+def test_a_partial_step_asks_for_drift_inside_its_target_only(tmp_path: Path) -> None:
+    """Drift of an entry outside a step's target is no work for a partial step."""
+    dataset = make_dataset(tmp_path / "converted")
+    convert_tracks_from_raw(
+        dataset, VARIANT, "seq_a", "seq_b", "seq_c", std_format="mosaic_v1"
+    )
+    recipe = Recipe.model_validate(SPEED_RECIPE)
+    _ = run_pipeline(
+        dataset, recipe, scope=Scope(entries=[("", "seq_a"), ("", "seq_b")])
+    )
+    convert_tracks_from_raw(dataset, VARIANT, "seq_a", n=9, std_format="mosaic_v1")
+
+    speed = plan_pipeline(
+        dataset, recipe, scope=Scope(entries=[("", "seq_b"), ("", "seq_c")])
+    ).step("speed")
+
+    assert speed.status == "partial"
+    assert speed.drift == (("", "seq_a"),)
+    assert speed.drift_work == ()
+    assert speed.spec.entries == Scope(entries=[("", "seq_c")])
+
+
+def test_running_a_partial_step_recomputes_its_drifted_entries(
+    tmp_path: Path,
+) -> None:
+    """One run computes the missing entries and the cached ones that moved."""
+    dataset = make_dataset(tmp_path / "converted")
+    convert_tracks_from_raw(dataset, VARIANT, "seq_a", "seq_b", std_format="mosaic_v1")
+    recipe = Recipe.model_validate(SPEED_RECIPE)
+    _ = run_pipeline(dataset, recipe, scope=Scope(entries=[("", "seq_a")]))
+    convert_tracks_from_raw(dataset, VARIANT, "seq_a", n=9, std_format="mosaic_v1")
+
+    _ = run_pipeline(dataset, recipe)
+
+    speed = plan_pipeline(dataset, recipe).step("speed")
+    assert speed.status == "complete"
+    assert speed.drift == ()
+
+
+def test_a_series_run_over_more_members_recomputes_the_entries_whose_member_moved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Extending a series step's scope rewrites the entry whose next member appeared.
+
+    The first run's last entry recorded an ``edge`` at the member that the second
+    run now computes. The step is partial until then, and the entry is drifted
+    while it is.
+    """
+    recording = divided_recording(
+        tmp_path / "ds", monkeypatch, members=6, total_rows=120
+    )
+    _ = record_compositions(recording)
+    recipe = Recipe.model_validate(
+        {
+            "steps": [
+                {
+                    "id": "speed",
+                    "type": "feature",
+                    "feature": "speed-angvel",
+                    "inputs": ["tracks"],
+                },
+                {
+                    "id": "reader",
+                    "type": "feature",
+                    "feature": WidthReader.name,
+                    "inputs": [{"step": "speed"}],
+                    "params": {"series": "recording", "width": 3},
+                },
+            ]
+        }
+    )
+    third = recording.entry(2)
+    with registered_features(WidthReader):
+        _ = run_pipeline(
+            recording.ds, recipe, scope=Scope(entries=list(recording.entries[:3]))
+        )
+        first = plan_pipeline(recording.ds, recipe).step("reader")
+        output = feature_run_root(
+            recording.ds, first.storage_name, first.run_id or ""
+        ) / (f"{third[0]}__{third[1]}.parquet")
+        written = output.stat().st_mtime_ns
+
+        _ = run_pipeline(recording.ds, recipe)
+        after = plan_pipeline(recording.ds, recipe).step("reader")
+
+    assert first.status == "partial"
+    assert after.status == "complete"
+    assert after.drift == ()
+    assert after.is_complete
+    assert output.stat().st_mtime_ns != written
+
+
 def test_a_row_recorded_as_an_earlier_merge_is_drift_work_for_its_step(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

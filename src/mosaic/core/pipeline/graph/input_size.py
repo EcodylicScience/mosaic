@@ -128,9 +128,9 @@ class StepInputSizeWire(GraphModel):
         fits: Whether the step learns from the entries it covers.
         entries: The step's entries.
         entries_to_compute: The entries a plain attempt would compute: the
-            uncomputed ones, the drifted ones of a complete-but-drifted step,
-            and every entry of a ``scope_dependent`` step. 0 for a step that is
-            complete, bound or pinned.
+            uncomputed ones, the drifted ones of a complete-but-drifted or
+            partial step, and every entry of a ``scope_dependent`` step. 0 for a
+            step that is complete, bound or pinned.
         rows: The footer rows of the step's input files over its entries.
         rows_to_compute: The same over the entries to compute.
         largest_entry_rows: The rows of the step's largest entry.
