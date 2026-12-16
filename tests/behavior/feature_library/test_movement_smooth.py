@@ -23,6 +23,9 @@ from mosaic.behavior.feature_library.movement.convert import (
     to_movement_dataset,
     write_positions,
 )
+from mosaic.behavior.feature_library.movement.filter_interp import (
+    MovementFilterInterpolate,
+)
 from mosaic.behavior.feature_library.movement.smooth import MovementSmooth
 
 _ZERO_PADDED: dict[str, object] = {
@@ -31,6 +34,8 @@ _ZERO_PADDED: dict[str, object] = {
     "window": 5,
     "rolling_edges": "zero_padded",
 }
+
+_MovementFeature = type[MovementSmooth] | type[MovementFilterInterpolate]
 
 _POSITION_COLUMNS = ("X", "Y", "poseX0", "poseY0", "poseX1", "poseY1")
 
@@ -283,6 +288,29 @@ def test_min_periods_edges_leave_every_other_combination_accepted() -> None:
         )
 
 
+@pytest.mark.parametrize("feature", [MovementSmooth, MovementFilterInterpolate])
+def test_keypoint_names_is_no_longer_a_param(feature: _MovementFeature) -> None:
+    assert "keypoint_names" not in feature.Params.model_fields
+    assert "keypoint_names" not in feature.Params().identity_dump()
+
+
+@pytest.mark.parametrize("feature", [MovementSmooth, MovementFilterInterpolate])
+@pytest.mark.parametrize("value", [["head", "tail"], None])
+def test_a_recipe_that_sets_keypoint_names_is_refused_naming_the_removal(
+    feature: _MovementFeature, value: object
+) -> None:
+    with pytest.raises(ValidationError, match="keypoint_names was removed") as raised:
+        _ = feature.Params.from_overrides({"keypoint_names": value})
+
+    assert "labelled the temporary movement dataset" in str(raised.value)
+    assert "Drop it from the recipe" in str(raised.value)
+
+
+def test_a_wrong_param_is_still_refused_as_an_unknown_field() -> None:
+    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
+        _ = MovementSmooth.Params.from_overrides({"keypoint_labels": ["head"]})
+
+
 # --- movement_arrays --------------------------------------------------------------
 
 
@@ -304,9 +332,7 @@ def _two_animals() -> pd.DataFrame:
 
 
 def test_the_arrays_are_float64_on_the_union_of_frames_and_the_sorted_ids() -> None:
-    position, confidence, metadata = movement_arrays(
-        _two_animals(), ["head", "tail"], True
-    )
+    position, confidence, metadata = movement_arrays(_two_animals(), True)
 
     assert position.dtype == np.float64
     assert confidence.dtype == np.float64
@@ -318,7 +344,7 @@ def test_the_arrays_are_float64_on_the_union_of_frames_and_the_sorted_ids() -> N
     assert metadata["pose_pairs"] == [("poseX0", "poseY0"), ("poseX1", "poseY1")]
     assert metadata["has_confidence"] is True
     assert metadata["conf_cols"] == ["poseP0", None]
-    assert metadata["keypoint_names"] == ["centroid", "head", "tail"]
+    assert metadata["keypoint_names"] == ["centroid", "keypoint_0", "keypoint_1"]
 
 
 def _expected_position() -> np.ndarray:
@@ -355,13 +381,13 @@ def _expected_confidence() -> np.ndarray:
 
 
 def test_each_value_is_on_its_frame_axis_keypoint_and_individual() -> None:
-    position, _, _ = movement_arrays(_two_animals(), ["head", "tail"], True)
+    position, _, _ = movement_arrays(_two_animals(), True)
 
     np.testing.assert_array_equal(position, _expected_position())
 
 
 def test_a_score_column_is_read_and_a_valid_point_without_one_scores_one() -> None:
-    _, confidence, _ = movement_arrays(_two_animals(), ["head", "tail"], True)
+    _, confidence, _ = movement_arrays(_two_animals(), True)
 
     np.testing.assert_array_equal(confidence, _expected_confidence())
 
@@ -397,9 +423,7 @@ def test_the_movement_dataset_is_built_from_float32_arrays_and_the_names(
     monkeypatch.setitem(sys.modules, "movement.io", ModuleType("movement.io"))
     monkeypatch.setitem(sys.modules, "movement.io.load_poses", load_poses)
 
-    dataset, metadata = to_movement_dataset(
-        _two_animals(), fps=25.0, keypoint_names=["head", "tail"]
-    )
+    dataset, metadata = to_movement_dataset(_two_animals(), fps=25.0)
 
     assert dataset == "dataset"
     assert arrays["position"].dtype == np.float32
@@ -412,15 +436,15 @@ def test_the_movement_dataset_is_built_from_float32_arrays_and_the_names(
     )
     assert received == {
         "individual_names": ["3", "7"],
-        "keypoint_names": ["centroid", "head", "tail"],
+        "keypoint_names": ["centroid", "keypoint_0", "keypoint_1"],
         "fps": 25.0,
         "source_software": "mosaic",
     }
-    assert metadata["keypoint_names"] == ["centroid", "head", "tail"]
+    assert metadata["keypoint_names"] == ["centroid", "keypoint_0", "keypoint_1"]
 
 
 def test_without_the_centroid_the_keypoints_start_at_the_first_pose_pair() -> None:
-    position, _, metadata = movement_arrays(_two_animals(), None, False)
+    position, _, metadata = movement_arrays(_two_animals(), False)
 
     assert metadata["include_centroid"] is False
     assert metadata["keypoint_names"] == ["keypoint_0", "keypoint_1"]
@@ -431,7 +455,7 @@ def test_without_the_centroid_the_keypoints_start_at_the_first_pose_pair() -> No
 def test_a_table_without_pose_columns_has_the_centroid_alone() -> None:
     df = _two_animals()[["id", "frame", "X", "Y"]]
 
-    position, _, metadata = movement_arrays(df, None, True)
+    position, _, metadata = movement_arrays(df, True)
 
     assert position.shape == (4, 2, 1, 2)
     assert metadata["keypoint_names"] == ["centroid"]
@@ -439,16 +463,11 @@ def test_a_table_without_pose_columns_has_the_centroid_alone() -> None:
     assert metadata["conf_cols"] == []
 
 
-def test_a_wrong_count_of_keypoint_names_is_refused() -> None:
-    with pytest.raises(ValueError, match="3 entries but found 2 pose column pairs"):
-        _ = movement_arrays(_two_animals(), ["a", "b", "c"], True)
-
-
 def test_a_table_with_no_keypoint_to_convert_is_refused() -> None:
     df = _two_animals()[["id", "frame", "X", "Y"]]
 
     with pytest.raises(ValueError, match="No keypoints to convert"):
-        _ = movement_arrays(df, None, False)
+        _ = movement_arrays(df, False)
 
 
 # --- write_positions and from_movement_dataset ------------------------------------
@@ -517,7 +536,7 @@ def _coded_score(
 
 def test_positions_are_written_at_each_rows_frame_and_individual() -> None:
     df = _rows_to_rewrite()
-    metadata = movement_arrays(df, None, True)[2]
+    metadata = movement_arrays(df, True)[2]
 
     out = write_positions(df, _coded_positions(), metadata)
 
@@ -538,7 +557,7 @@ def test_positions_are_written_at_each_rows_frame_and_individual() -> None:
 def test_positions_leave_the_input_and_the_scores_as_they_were() -> None:
     df = _rows_to_rewrite()
     before = df.copy()
-    metadata = movement_arrays(df, None, True)[2]
+    metadata = movement_arrays(df, True)[2]
 
     out = write_positions(df, _coded_positions(), metadata)
 
@@ -549,7 +568,7 @@ def test_positions_leave_the_input_and_the_scores_as_they_were() -> None:
 
 def test_a_centroid_the_metadata_leaves_out_keeps_its_columns() -> None:
     df = _rows_to_rewrite()
-    metadata = movement_arrays(df, None, False)[2]
+    metadata = movement_arrays(df, False)[2]
     position = _coded_positions()[:, :, :2, :]
 
     out = write_positions(df, position, metadata)
@@ -566,7 +585,7 @@ def test_a_centroid_the_metadata_leaves_out_keeps_its_columns() -> None:
 
 def test_a_score_array_rewrites_the_score_columns_the_metadata_names() -> None:
     df = _rows_to_rewrite()
-    metadata = movement_arrays(df, None, True)[2]
+    metadata = movement_arrays(df, True)[2]
 
     out = write_positions(df, _coded_positions(), metadata, _coded_confidence())
 
@@ -586,7 +605,7 @@ def _movement_dataset() -> dict[str, SimpleNamespace]:
 
 def test_from_movement_dataset_writes_positions_and_leaves_scores_by_default() -> None:
     df = _rows_to_rewrite()
-    metadata = movement_arrays(df, None, True)[2]
+    metadata = movement_arrays(df, True)[2]
 
     out = from_movement_dataset(_movement_dataset(), df, metadata)
 
@@ -599,7 +618,7 @@ def test_from_movement_dataset_writes_positions_and_leaves_scores_by_default() -
 
 def test_from_movement_dataset_rewrites_scores_when_asked() -> None:
     df = _rows_to_rewrite()
-    metadata = movement_arrays(df, None, True)[2]
+    metadata = movement_arrays(df, True)[2]
 
     out = from_movement_dataset(
         _movement_dataset(), df, metadata, update_confidence=True

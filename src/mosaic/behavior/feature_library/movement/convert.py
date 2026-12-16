@@ -15,7 +15,9 @@ from typing import Any, Final, TypedDict
 import numpy as np
 import pandas as pd
 from numpy.typing import NDArray
+from pydantic import model_validator
 
+from mosaic.core.params import Params
 from mosaic.core.pose_columns import pose_column_pairs, pose_confidence_columns
 from mosaic.core.pipeline.column_contract import (
     POSE_X,
@@ -47,6 +49,30 @@ MOVEMENT_PROVIDES: Final = Provides(passthrough=True)
 """What :func:`write_positions` returns: its input, with positions replaced."""
 
 
+class MovementParams(Params):
+    """The base of the movement features' params.
+
+    ``keypoint_names`` is no longer a param. It labelled the temporary movement
+    dataset and reached no output, so it only split run identifiers. A payload
+    that sets it is refused with the removal named, where the bare unknown-field
+    refusal would not say why.
+    """
+
+    @model_validator(mode="before")
+    @classmethod
+    def _refuse_the_removed_keypoint_names(
+        cls, data: dict[str, object]
+    ) -> dict[str, object]:
+        if "keypoint_names" in data:
+            message = (
+                "keypoint_names was removed: it only labelled the temporary "
+                "movement dataset and never reached the output, so it changed "
+                "the run's identifier and nothing else. Drop it from the recipe"
+            )
+            raise ValueError(message)
+        return data
+
+
 class MovementMetadata(TypedDict):
     """What :func:`write_positions` needs of the arrays it writes back.
 
@@ -57,7 +83,8 @@ class MovementMetadata(TypedDict):
         pose_pairs: The ``(poseX, poseY)`` column pairs, after the centroid.
         has_confidence: Whether any ``poseP`` column is present.
         conf_cols: The ``poseP`` column of each pose pair, ``None`` where absent.
-        keypoint_names: The names of the keypoints, the centroid first.
+        keypoint_names: The labels of the keypoints in the movement dataset, the
+            centroid first.
     """
 
     individual_ids: list[Any]
@@ -71,7 +98,6 @@ class MovementMetadata(TypedDict):
 
 def movement_arrays(
     df: pd.DataFrame,
-    keypoint_names: list[str] | None,
     include_centroid: bool,
 ) -> tuple[NDArray[np.float64], NDArray[np.float64], MovementMetadata]:
     """Place a mosaic tracks DataFrame on the arrays of a movement dataset.
@@ -83,8 +109,6 @@ def movement_arrays(
     Args:
         df: Mosaic tracks with ``id``, ``frame``, ``X``/``Y`` and ``poseX<k>``,
             ``poseY<k>`` columns, and ``poseP<k>`` scores where present.
-        keypoint_names: Names for the pose keypoints, one per pose pair. ``None``
-            names them ``keypoint_0``, ``keypoint_1`` and so on.
         include_centroid: Whether to add ``X``/``Y`` as the keypoint ``centroid``,
             before the pose keypoints.
 
@@ -96,8 +120,7 @@ def movement_arrays(
         where the point's position is finite and NaN where it is not.
 
     Raises:
-        ValueError: If ``keypoint_names`` does not have one entry per pose pair, or
-            there is no keypoint at all.
+        ValueError: If there is no keypoint at all.
     """
     id_col = COLUMNS.id_col
     frame_col = COLUMNS.frame_col
@@ -113,18 +136,9 @@ def movement_arrays(
     has_confidence = any(c is not None for c in conf_cols)
 
     # --- Build keypoint list ---
-    kp_names: list[str] = []
-    if include_centroid and x_col in df.columns and y_col in df.columns:
-        kp_names.append("centroid")
-    if keypoint_names is not None:
-        if len(keypoint_names) != n_pose_kp:
-            raise ValueError(
-                f"keypoint_names has {len(keypoint_names)} entries but "
-                f"found {n_pose_kp} pose column pairs"
-            )
-        kp_names.extend(keypoint_names)
-    else:
-        kp_names.extend([f"keypoint_{i}" for i in range(n_pose_kp)])
+    has_centroid = include_centroid and x_col in df.columns and y_col in df.columns
+    kp_names: list[str] = ["centroid"] if has_centroid else []
+    kp_names.extend(f"keypoint_{i}" for i in range(n_pose_kp))
 
     n_keypoints = len(kp_names)
     if n_keypoints == 0:
@@ -151,7 +165,6 @@ def movement_arrays(
     )
 
     # --- Fill arrays per individual ---
-    has_centroid = "centroid" in kp_names
     centroid_offset = 1 if has_centroid else 0
 
     for ind_id, sub in df.groupby(id_col, sort=False):
@@ -273,7 +286,6 @@ def write_positions(
 def to_movement_dataset(
     df: pd.DataFrame,
     fps: float | None = None,
-    keypoint_names: list[str] | None = None,
     include_centroid: bool = True,
 ) -> tuple[Any, MovementMetadata]:
     """Convert a mosaic tracks DataFrame to a movement xarray Dataset.
@@ -282,8 +294,6 @@ def to_movement_dataset(
         df: Mosaic tracks DataFrame with columns like X, Y, poseX0..N, poseY0..N,
             id, frame, etc.
         fps: Frames per second. If None, the time dimension uses frame numbers.
-        keypoint_names: Names for the pose keypoints. If None, defaults to
-            "keypoint_0", etc.
         include_centroid: Whether to include the centroid (X, Y) as an additional
             keypoint named "centroid".
 
@@ -295,9 +305,7 @@ def to_movement_dataset(
     _ = MOVEMENT.load()
     from movement.io.load_poses import from_numpy
 
-    position, confidence, metadata = movement_arrays(
-        df, keypoint_names, include_centroid
-    )
+    position, confidence, metadata = movement_arrays(df, include_centroid)
     ds = from_numpy(
         position_array=position.astype(np.float32),
         confidence_array=confidence.astype(np.float32),

@@ -1150,14 +1150,6 @@ KEYPOINT_FIELDS: dict[tuple[str, str], KeypointKind] = {
     (_PAIR_WORLD, "rear"): "either",
     (_PAIR_WORLD, "position"): "either",
     (_PAIR_WORLD, "keypoint_names"): "name",
-    (
-        f"{_FEATURES}.movement.smooth.MovementSmooth.Params",
-        "keypoint_names",
-    ): "name",
-    (
-        f"{_FEATURES}.movement.filter_interp.MovementFilterInterpolate.Params",
-        "keypoint_names",
-    ): "name",
     (f"{_FEATURES}.hidra_feature.HidraFeature.Params", "keypoint_map"): "name",
     (f"{_FEATURES}.heading.HeadingFeature.Params", "front_idx"): "index",
     (f"{_FEATURES}.heading.HeadingFeature.Params", "rear_idx"): "index",

@@ -13,11 +13,12 @@ from mosaic.core.pipeline.feature_levels import RelatesLevel
 from mosaic.core.pipeline.column_contract import Provides, Requirement
 from mosaic.core.pipeline.types import DependencyLookup, InputStream, TrackInputs
 from mosaic.core.pipeline.feature_levels import EmitsLevel
-from mosaic.core.params import Declared, Params
+from mosaic.core.params import Declared
 from mosaic.optional_dependency import Prerequisite
 
 from ..registry import register_feature
 from .convert import (
+    MovementParams,
     MOVEMENT,
     MOVEMENT_PROVIDES,
     MOVEMENT_REQUIRES,
@@ -49,12 +50,6 @@ _INCLUDE_CENTROID_DESCRIPTION = (
 _FPS_DESCRIPTION = (
     "Frame rate used for the movement dataset's time dimension. Unset, "
     "the time dimension uses frame numbers instead of seconds."
-)
-
-_KEYPOINT_NAMES_DESCRIPTION = (
-    "Names for the pose keypoints, one per poseX/poseY column pair in "
-    "column order. Unset, they are named keypoint_0, keypoint_1, and so "
-    "on."
 )
 
 
@@ -91,7 +86,7 @@ class MovementFilterInterpolate:
     class Inputs(TrackInputs):
         pass
 
-    class Params(Params):
+    class Params(MovementParams):
         confidence_threshold: Annotated[
             float, Declared(_CONFIDENCE_THRESHOLD_DESCRIPTION)
         ] = 0.6
@@ -124,9 +119,6 @@ class MovementFilterInterpolate:
             True
         )
         fps: Annotated[float | None, Declared(_FPS_DESCRIPTION, unit="fps")] = None
-        keypoint_names: Annotated[
-            list[str] | None, Declared(_KEYPOINT_NAMES_DESCRIPTION, keypoint="name")
-        ] = None
 
     def __init__(
         self,
@@ -168,7 +160,6 @@ class MovementFilterInterpolate:
         ds, meta = to_movement_dataset(
             df,
             fps=p.fps,
-            keypoint_names=p.keypoint_names,
             include_centroid=p.include_centroid,
         )
 

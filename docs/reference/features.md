@@ -265,7 +265,6 @@ Filter low-confidence points and interpolate gaps using ``movement``.
 | `max_gap` | `integer` \| `None` | `null` |  | The longest gap that is interpolated. Unset, gaps of any length are interpolated. [frames] |
 | `include_centroid` | `boolean` | `true` |  | Include the body center (X, Y) as an additional keypoint named centroid, alongside the pose keypoints. |
 | `fps` | `number` \| `None` | `null` |  | Frame rate used for the movement dataset's time dimension. Unset, the time dimension uses frame numbers instead of seconds. [fps] |
-| `keypoint_names` | list of `string` \| `None` | `null` |  | Names for the pose keypoints, one per poseX/poseY column pair in column order. Unset, they are named keypoint_0, keypoint_1, and so on. |
 
 ### `movement-smooth`
 
@@ -284,7 +283,6 @@ Smooth trajectory positions using the ``movement`` library.
 | `savgol_mode` | `string` | `"nearest"` |  | The edge-padding mode for the Savitzky-Golay filter, forwarded to scipy.signal.savgol_filter. Read only when method is savgol. Known values are mirror, constant, nearest, wrap and interp. Any other value raises. interp also raises on a window with a NaN at its edge, under scipy 1.17 and later. |
 | `include_centroid` | `boolean` | `true` |  | Include the X/Y body center as an additional keypoint named centroid, alongside any pose keypoints. False on a table with no pose columns raises. |
 | `fps` | `number` \| `None` | `null` |  | Frame rate used to build the time axis. Unset, the time axis uses frame numbers instead. [fps] |
-| `keypoint_names` | list of `string` \| `None` | `null` |  | Names for the pose keypoints, one per poseX/poseY column pair. Unset, defaults to keypoint_0, keypoint_1, and so on. A count that does not match the number of pose column pairs raises. |
 
 ### `nearest-neighbor`
 

@@ -13,11 +13,12 @@ from mosaic.core.pipeline.feature_levels import RelatesLevel
 from mosaic.core.pipeline.column_contract import Provides, Requirement
 from mosaic.core.pipeline.types import DependencyLookup, InputStream, TrackInputs
 from mosaic.core.pipeline.feature_levels import EmitsLevel
-from mosaic.core.params import Declared, Params, has_fields
+from mosaic.core.params import Declared, has_fields
 from mosaic.optional_dependency import Prerequisite
 
 from ..registry import register_feature
 from .convert import (
+    MovementParams,
     MOVEMENT,
     MOVEMENT_PROVIDES,
     MOVEMENT_REQUIRES,
@@ -87,12 +88,6 @@ _FPS_DESCRIPTION = (
     "frame numbers instead."
 )
 
-_KEYPOINT_NAMES_DESCRIPTION = (
-    "Names for the pose keypoints, one per poseX/poseY column pair. "
-    "Unset, defaults to keypoint_0, keypoint_1, and so on. A count that "
-    "does not match the number of pose column pairs raises."
-)
-
 
 @final
 @register_feature
@@ -137,7 +132,7 @@ class MovementSmooth:
     class Inputs(TrackInputs):
         pass
 
-    class Params(Params):
+    class Params(MovementParams):
         method: Annotated[
             Literal["rolling", "savgol"], Declared(_METHOD_DESCRIPTION)
         ] = "savgol"
@@ -165,9 +160,6 @@ class MovementSmooth:
             True
         )
         fps: Annotated[float | None, Declared(_FPS_DESCRIPTION, unit="fps")] = None
-        keypoint_names: Annotated[
-            list[str] | None, Declared(_KEYPOINT_NAMES_DESCRIPTION, keypoint="name")
-        ] = None
 
         @override
         def identity_dump(self) -> dict[str, object]:
@@ -276,7 +268,6 @@ class MovementSmooth:
         ds, meta = to_movement_dataset(
             df,
             fps=p.fps,
-            keypoint_names=p.keypoint_names,
             include_centroid=p.include_centroid,
         )
 
@@ -300,7 +291,7 @@ class MovementSmooth:
     def _zero_padded_mean(self, df: pd.DataFrame) -> pd.DataFrame:
         """Smooth each id's series of each keypoint coordinate in float64."""
         p = self.params
-        position, _, meta = movement_arrays(df, p.keypoint_names, p.include_centroid)
+        position, _, meta = movement_arrays(df, p.include_centroid)
         smoothed = np.full_like(position, np.nan)
         if position.shape[0] >= p.window:
             kernel = np.ones(p.window) / p.window
