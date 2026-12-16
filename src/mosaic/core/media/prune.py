@@ -627,7 +627,8 @@ def prune_media(
 
     Dry-run unless *apply*. When nothing needs changing it writes nothing at
     all, so a second run over a reconciled dataset leaves both indexes
-    byte-identical.
+    byte-identical. A caller that applies holds the dataset lock around the
+    whole call, as :meth:`~mosaic.core.dataset.Dataset.prune_media` does.
 
     **Write order, and it is the safe one of the two.** Two sequential locked
     writes -- originals first, derivatives second -- never nested, each holding

@@ -13,6 +13,7 @@ import sys
 from collections.abc import Collection, Iterator, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
+from contextlib import nullcontext
 import dataclasses
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -8701,7 +8702,13 @@ class Dataset:
         superseded recipe when linked.
 
         Dry-run unless *apply*. *min_age_hours* holds back anything modified
-        inside the window, so a prune cannot race a running encode.
+        inside the window, so a prune cannot race a running encode. An applied
+        run holds the dataset lock shared from before it reads the indexes until
+        its last file is deleted, so ``reconcile(apply=True)`` excludes it. A dry
+        run takes no lock.
+
+        Raises:
+            DatasetLockHeld: *apply* and a pass holds the dataset lock exclusive.
 
         Four gates decline before anything is read, each returning a report with
         ``considered=False`` rather than raising -- "would prune 0" on a dataset
@@ -8771,21 +8778,28 @@ class Dataset:
             )
             for target in TARGETS
         }
-        return _prune_media(
-            media_raw_root / "index.csv",
-            derivative_index_path=media_root / "index.csv",
-            media_root=media_root,
-            transcode_root=transcode_root,
-            base_directory=_dataset_base_dir(self),
-            live_recipes=live_recipes,
-            # One hash is enough: the export recipe takes no per-store input. An
-            # export made at a non-default `av1_crf` is therefore not current.
-            export_recipes={EXPORT_TARGET: export_recipe_hash(StoreExportParams())},
-            apply=apply,
-            min_age_hours=min_age_hours,
-            relink=relink,
-            include_stray=include_stray,
+        hold = (
+            shared_dataset_lock(self.base_dir, purpose="prune-media")
+            if apply
+            else nullcontext()
         )
+        with hold:
+            return _prune_media(
+                media_raw_root / "index.csv",
+                derivative_index_path=media_root / "index.csv",
+                media_root=media_root,
+                transcode_root=transcode_root,
+                base_directory=_dataset_base_dir(self),
+                live_recipes=live_recipes,
+                # One hash is enough: the export recipe takes no per-store input.
+                # An export made at a non-default `av1_crf` is therefore not
+                # current.
+                export_recipes={EXPORT_TARGET: export_recipe_hash(StoreExportParams())},
+                apply=apply,
+                min_age_hours=min_age_hours,
+                relink=relink,
+                include_stray=include_stray,
+            )
 
     def prune_joined_exports(
         self,

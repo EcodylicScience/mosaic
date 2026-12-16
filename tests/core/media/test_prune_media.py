@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -26,6 +27,7 @@ from mosaic.cli import app
 from mosaic.core.dataset import Dataset
 from mosaic.core.media.facts_columns import MEDIA_INDEX_COLUMNS
 from mosaic.core.media.prune import PruneClass, parse_derivative_name
+from mosaic.core.pipeline.dataset_lock import DatasetLockHeld, exclusive_dataset_lock
 from mosaic.core.pipeline.index_commit import IndexBuild, write_index_file
 from mosaic.core.pipeline.media_index import (
     frame_from_rows,
@@ -389,6 +391,59 @@ def test_an_original_added_while_prune_relinks_keeps_its_row(
 
 
 # --- the classes that are never deleted ---------------------------------------
+
+
+def _prune_from_another_thread(
+    ds: Dataset, *, apply: bool
+) -> tuple[list[DatasetLockHeld], list[object]]:
+    """Run a prune on a thread of its own, returning what refused it and what it reported.
+
+    The thread holding the exclusive lock may write through the shared one, so a
+    prune that the exclusive lock excludes is another thread.
+    """
+    refused: list[DatasetLockHeld] = []
+    reports: list[object] = []
+
+    def attempt() -> None:
+        try:
+            reports.append(ds.prune_media(apply=apply, min_age_hours=0.0))
+        except DatasetLockHeld as error:
+            refused.append(error)
+
+    worker = threading.Thread(target=attempt)
+    worker.start()
+    worker.join()
+    return refused, reports
+
+
+def test_an_apply_is_refused_while_a_pass_holds_the_dataset_lock(
+    pruned_dataset: Dataset,
+) -> None:
+    """A prune and a reconcile never run together, and the refusal comes first.
+
+    Nothing is backed up, no row is dropped and no file is deleted.
+    """
+    stale = _add_derivative(pruned_dataset, uuid=UUID_A, recipe="deadbeef01")
+    index_path = pruned_dataset.get_root("media") / "index.csv"
+    before = index_path.read_bytes()
+
+    with exclusive_dataset_lock(pruned_dataset.base_dir, purpose="reconcile"):
+        refused, reports = _prune_from_another_thread(pruned_dataset, apply=True)
+
+    assert len(refused) == 1 and not reports
+    assert "reconcile" in str(refused[0])
+    assert stale.exists()
+    assert index_path.read_bytes() == before
+    assert not list(index_path.parent.glob("index.csv.bak*"))
+
+
+def test_a_dry_run_takes_no_dataset_lock(pruned_dataset: Dataset) -> None:
+    _add_derivative(pruned_dataset, uuid=UUID_A, recipe="deadbeef01")
+
+    with exclusive_dataset_lock(pruned_dataset.base_dir, purpose="reconcile"):
+        refused, reports = _prune_from_another_thread(pruned_dataset, apply=False)
+
+    assert not refused and len(reports) == 1
 
 
 def test_an_unreferenced_derivative_under_a_live_recipe_is_kept(
