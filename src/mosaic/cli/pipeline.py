@@ -785,33 +785,53 @@ def _emit_verify(report: "VerifyReport") -> None:
     typer.echo(f"verified {report.verified} step(s): {outcome}", err=not report.ok)
 
 
-def show_command(recipe: RecipeOption, as_json: JsonOption = False) -> None:
+DiagramOption = Annotated[
+    Path | None,
+    typer.Option(
+        "--diagram",
+        help=(
+            "Also draw the recipe to this image file (.png, or .pdf for vector "
+            "graphics): steps as an indented tree, feature steps named by slug "
+            "and ops by kind."
+        ),
+    ),
+]
+
+
+def show_command(
+    recipe: RecipeOption,
+    as_json: JsonOption = False,
+    diagram: DiagramOption = None,
+) -> None:
     """Print a recipe's steps and the references between them. No dataset."""
     from mosaic.core.pipeline.graph import edges, recipe_digest, topological_order
 
     parsed = recipe_argument(recipe, as_json=as_json)
     ordered = topological_order(parsed)
     wires = edges(parsed)
+    if diagram is not None:
+        _draw_recipe(parsed, diagram)
     if as_json:
-        emit_json(
-            {
-                "name": parsed.name,
-                "digest": recipe_digest(parsed),
-                "steps": [
-                    {"id": step.id, "type": step.type, "runs": _runs(step)}
-                    for step in ordered
-                ],
-                "edges": [
-                    {
-                        "producer": wire.producer,
-                        "consumer": wire.consumer,
-                        "site": wire.site,
-                        "where": wire.where,
-                    }
-                    for wire in wires
-                ],
-            }
-        )
+        document: dict[str, object] = {
+            "name": parsed.name,
+            "digest": recipe_digest(parsed),
+            "steps": [
+                {"id": step.id, "type": step.type, "runs": _runs(step)}
+                for step in ordered
+            ],
+            "edges": [
+                {
+                    "producer": wire.producer,
+                    "consumer": wire.consumer,
+                    "site": wire.site,
+                    "where": wire.where,
+                }
+                for wire in wires
+            ],
+        }
+        if diagram is not None:
+            document["diagram"] = str(diagram)
+        emit_json(document)
         return
     typer.echo(f"{parsed.name or '(unnamed)'}  {recipe_digest(parsed)}")
     render_table(
@@ -828,6 +848,16 @@ def show_command(recipe: RecipeOption, as_json: JsonOption = False) -> None:
         ],
         ["step", "type", "runs", "reads"],
     )
+
+
+def _draw_recipe(recipe: "Recipe", path: Path) -> None:
+    """Draw *recipe* to *path*, exiting 2 when its directory does not exist."""
+    from mosaic.core.pipeline.viz import show_recipe_diagram
+
+    if not path.parent.is_dir():
+        fail(f"--diagram {path}: the directory {path.parent} does not exist.", code=2)
+    _ = show_recipe_diagram(recipe, save_path=path, title=recipe.name or None)
+    log(f"wrote the recipe diagram to {path}")
 
 
 def _failed_attempt(

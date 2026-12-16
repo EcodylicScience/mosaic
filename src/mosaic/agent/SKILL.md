@@ -1312,6 +1312,13 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
   (https://ecodylicscience.github.io/mosaic/guides/pipelines/chain-steps/). Run
   `mosaic pipeline validate`, then `plan`, then `run`. From Python,
   `run_pipeline(ds, load_recipe("recipe.json"))`.
+  `mosaic pipeline show --recipe @recipe.json` lists a recipe's steps and edges and opens
+  no dataset. Add `--diagram recipe.png` to draw it as an indented tree, each step named
+  by its feature slug or op kind, for a person to read. Read the graph from `--json`.
+  `mosaic pipeline show --recipe @recipe.json` lists a recipe's steps and edges and opens
+  no dataset. Add `--diagram recipe.png` to draw it as an indented tree of the steps,
+  each named by its feature slug or op kind, for a person to read. An agent reads the
+  graph from `--json`.
 - To run a step over part of a recording, give the feature step a time window in
   seconds, `{"id": "nn", "type": "feature", "feature": "nearest-neighbor",
   "run": {"filter_start_time": 0, "filter_end_time": 300}}` for the first 300 s. The

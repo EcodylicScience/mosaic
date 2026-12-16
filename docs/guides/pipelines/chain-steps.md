@@ -57,6 +57,9 @@ is named on one line as not checked. A step whose feature needs a package this i
 lacks, or a setup it has not enabled, is a problem too. Its message names what to
 install or set, and `mosaic pipeline catalog --json` gives each such feature the same
 sentence as `unavailable`.
+`show` prints the steps and the references between them, also without a dataset, and
+`show --diagram recipe.png` draws the recipe as an indented tree, each step named by its
+feature slug or op kind. `show --json` gives the same graph as data.
 `plan` says what each step will be called and what is already done, without
 submitting anything. It refuses a recipe that the dataset cannot run, naming each
 problem at the step and the field that would change: a column that a step

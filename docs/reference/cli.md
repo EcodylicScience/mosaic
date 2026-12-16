@@ -1383,6 +1383,7 @@ $ mosaic pipeline show [OPTIONS]
 
 * `-r, --recipe <str>`: Recipe as a path to a JSON file, @file.json, @- for stdin, or an inline JSON object.  [required]
 * `--json`: Emit as a JSON object.
+* `--diagram <path>`: Also draw the recipe to this image file (.png, or .pdf for vector graphics): steps as an indented tree, feature steps named by slug and ops by kind.
 * `--help`: Show this message and exit.
 
 ### `mosaic pipeline submit`

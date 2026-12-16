@@ -692,6 +692,65 @@ def test_show_reads_the_graph_without_a_dataset(tmp_path: Path) -> None:
     }
 
 
+def test_show_draws_a_recipe_to_a_png_without_a_dataset(tmp_path: Path) -> None:
+    target = tmp_path / "diagram.png"
+
+    result = runner.invoke(
+        app,
+        [
+            "pipeline",
+            "show",
+            "--recipe",
+            f"@{_recipe_file(tmp_path, CHAIN)}",
+            "--diagram",
+            str(target),
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert target.read_bytes().startswith(b"\x89PNG")
+    assert "speed" in result.stdout
+    assert str(target) in result.stderr
+
+
+def test_show_json_names_the_diagram_it_wrote(tmp_path: Path) -> None:
+    target = tmp_path / "diagram.png"
+
+    result = runner.invoke(
+        app,
+        [
+            "pipeline",
+            "show",
+            "--recipe",
+            f"@{_recipe_file(tmp_path, CHAIN)}",
+            "--diagram",
+            str(target),
+            "--json",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["diagram"] == str(target)
+    assert target.exists()
+
+
+def test_show_refuses_a_diagram_in_a_missing_directory(tmp_path: Path) -> None:
+    result = runner.invoke(
+        app,
+        [
+            "pipeline",
+            "show",
+            "--recipe",
+            f"@{_recipe_file(tmp_path, CHAIN)}",
+            "--diagram",
+            str(tmp_path / "missing" / "diagram.png"),
+        ],
+    )
+
+    assert result.exit_code == 2
+    assert "missing" in result.stderr
+
+
 def test_show_reports_a_malformed_recipe_as_an_invalid_envelope() -> None:
     recipe = {"schema_version": 1, "steps": [{"id": "a", "type": "bogus"}]}
 
