@@ -489,6 +489,13 @@ def can_connect(producer: ProducerDecl, consumer: ConsumerDecl) -> Verdict:
         return Verdict(
             False, f"{consumer.name} takes no pipeline inputs; it reads its own"
         )
+    if producer.kind == "op" and not consumer.accepts_tracks:
+        return Verdict(
+            False,
+            f"{producer.name} is an op, so it produces tracks rather than a "
+            f"feature output, and {consumer.name} reads feature outputs only; "
+            f"put a feature step that reads the tracks between them",
+        )
     if producer.kind == "op":
         return Verdict(
             False,

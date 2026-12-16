@@ -95,6 +95,17 @@ def test_an_op_is_not_a_feature_input() -> None:
     assert '"tracks": {"step": "<id of the trex step>"}' in verdict.reason
 
 
+def test_an_op_refusal_for_a_results_only_consumer_does_not_offer_the_tracks_key() -> (
+    None
+):
+    """A consumer that reads no tracks has no ``tracks`` form, so the refusal says so."""
+    verdict = can_connect(TREX, FEATURES_ONLY)
+    assert not verdict
+    assert '"tracks"' not in verdict.reason
+    assert "feature output" in verdict.reason
+    assert "feature step" in verdict.reason
+
+
 def test_the_refusal_of_an_op_input_names_the_form_that_validates() -> None:
     """A step reads an op through a ``tracks`` key beside ``inputs``, not through ``inputs``."""
     reading_the_op = {
