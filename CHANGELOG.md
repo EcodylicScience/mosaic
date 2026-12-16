@@ -8,6 +8,27 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: reconcile without --force, tags CSV from recipe roots, and recipe diagrams
+
+No feature changes version and no run id moves in 0.29.0 for these changes.
+
+- Removed: `mosaic reconcile --force`, the `force` argument of `Dataset.reconcile` (and
+  of `run_reconcile` and `IdentityReconciler.reconcile`), and the `"forced"` key of
+  `mosaic reconcile --json`. None of them ever did anything. A caller that passed
+  `--force` or `force=` or read `"forced"` must drop it. The reconcile `Verdict` and
+  `FindingAction` types no longer list the values that no finding carried (`drift`,
+  `orphan`, `dangling`, `non_portable`, `row_pruned`, `path_rewritten`, `deleted`).
+  Reconcile removes no run directory and no output file: a run it reports and leaves
+  stays on disk, and every later pass reports it again until you remove it or recompute
+  it.
+- MCP `manage_dataset` `import_sequence_tags` also reads the tags CSV from the server's
+  `recipe_roots`, beside `source_roots`, so a client of a server with read-only sources
+  can write the CSV where it writes recipes. A path outside both is refused naming both
+  settings.
+- `mosaic pipeline show --diagram PATH` draws a recipe to a PNG or PDF as a colored
+  indented tree, each feature step named by its slug and each op by its kind, without
+  opening a dataset. `--json` then names the file in a `diagram` key.
+
 ## Unreleased: global-scaler dtypes, classifier row and perspective params, movement keypoint_names, and FERAL crops and chunk geometry
 
 Run ids move for `global-scaler` (0.3 -> 0.4) and `interaction-crop-pipeline`
