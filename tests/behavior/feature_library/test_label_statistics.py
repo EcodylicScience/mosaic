@@ -1469,8 +1469,10 @@ def test_a_dense_label_file_labels_a_table_without_an_id(tmp_path: Path) -> None
     assert row["p__rest__groom"] == pytest.approx(1.0)
 
 
-def test_only_scene_segments_label_a_table_without_an_id(tmp_path: Path) -> None:
-    """A segment naming an individual belongs to no row of a table with none."""
+def test_a_segment_naming_an_individual_refuses_a_table_without_an_id(
+    tmp_path: Path,
+) -> None:
+    """Such a table takes scene-level labels only; dropping one would read as no bouts."""
     segments = LabelSegments(
         start_frame=np.array([0, 12]),
         end_frame=np.array([10, 14]),
@@ -1478,12 +1480,37 @@ def test_only_scene_segments_label_a_table_without_an_id(tmp_path: Path) -> None
         individual=np.array([-1, 0]),
     )
     path = _label_file(tmp_path / "s.npz", segments)
+    with pytest.raises(ValueError, match=r"1 segments.*only scene-level"):
+        _ = _ground_truth_feature(path, ignore=["none"]).apply(
+            _tracks({0: list(range(20))}).drop(columns="id")
+        )
+
+
+def test_events_naming_an_individual_refuse_a_table_without_an_id(
+    tmp_path: Path,
+) -> None:
+    """Every event of this file has a subject, so none could count for the one series."""
+    path = _event_file(tmp_path / "s.npz")
+    with pytest.raises(ValueError, match=r"6 events.*only scene-level"):
+        _ = _ground_truth_feature(path, ignore=["none"]).apply(
+            _tracks({0: list(range(10))}).drop(columns="id")
+        )
+
+
+def test_scene_level_segments_label_a_table_without_an_id(tmp_path: Path) -> None:
+    segments = LabelSegments(
+        start_frame=np.array([0, 12]),
+        end_frame=np.array([10, 14]),
+        label=np.array([1, 2]),
+        individual=np.array([-1, -1]),
+    )
+    path = _label_file(tmp_path / "s.npz", segments)
     out = _ground_truth_feature(path, ignore=["none"]).apply(
         _tracks({0: list(range(20))}).drop(columns="id")
     )
 
     [row] = out.to_dict("records")
-    assert (row["bouts__rest"], row["bouts__groom"]) == (1, 0)
+    assert (row["bouts__rest"], row["bouts__groom"]) == (1, 1)
 
 
 def test_a_column_of_another_output_is_joined_on_the_subgroup(tmp_path: Path) -> None:

@@ -3,8 +3,9 @@
 Reduces a categorical sequence to one row per ``(group, sequence, id)``, or per
 entry or subgroup for a table without an ``id``: how much of the time each
 state occupies, how often it starts, how long its bouts last, and what follows
-it. That row is what two series are compared by -- a fingerprint -- and it means the same thing whatever produced the sequence:
-annotated ground truth, an ARHMM's syllables, a k-means cluster per frame.
+it. That row is what two series are compared by -- a fingerprint -- and it
+means the same thing whatever produced the sequence: annotated ground truth, an
+ARHMM's syllables, a k-means cluster per frame.
 
 It reads labels, not coordinates, so it computes in every track space.
 """
@@ -563,7 +564,8 @@ class LabelStatistics:
     is scene-level and counts for every individual. An individual of an event
     or a segment that is not among the input's ids is in no row. A series that
     is no individual, a table without an ``id`` or one of its subgroups, takes
-    only the scene-level events and segments.
+    only the scene-level events and segments; a file with an event or a segment
+    that names an individual is refused for it.
 
     The input supplies the entries, the frame axis and the individuals. The
     default is ``tracks``; a feature's output works as well, and is how a
@@ -1157,12 +1159,25 @@ class LabelStatistics:
 
         *owner* is each one's individual (``seg_individual``, or an event's
         actor), :data:`SCENE_LEVEL` for the scene; None means all are the scene's.
-        A None *id_value*, a series that is no individual, takes the scene's alone.
+        A None *id_value* is a series that is no individual: it takes the
+        scene's, and a segment or event naming an individual is refused, because
+        nothing says which of them the series stands for.
+
+        Raises:
+            ValueError: When *id_value* is None and some of *owner* name an
+                individual, or when *id_value* is not an integer and some of
+                *owner* are not the scene's.
         """
         if owner is None:
             return np.ones(count, dtype=bool)
         scene = owner == SCENE_LEVEL
         if id_value is None:
+            named = int((~scene).sum())
+            if named:
+                raise ValueError(
+                    f"{self.name}: {named} {what} name an individual, and a "
+                    "table without an id takes only scene-level labels"
+                )
             return scene
         as_int, _ = _value_key(id_value)
         if as_int is None:
