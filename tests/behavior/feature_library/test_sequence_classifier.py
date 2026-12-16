@@ -627,6 +627,68 @@ def test_an_apply_runs_at_the_threads_the_step_names_and_restores_them(
     assert torch.get_num_threads() == before
 
 
+def _applied_from_saved(
+    tmp_path: Path, saved: Path, df: pd.DataFrame, **overrides: object
+) -> pd.DataFrame:
+    """Apply the model stored at *saved* to *df* with the extra params *overrides*."""
+    feature = SequenceClassifier(
+        SequenceClassifier.Inputs((Result(feature="temporal-stack"),)),
+        params={
+            "model": {"feature": "sequence-classifier"},
+            "default_class": 99,
+            **overrides,
+        },
+    )
+    assert feature.load_state(
+        tmp_path / "elsewhere",
+        {"model": saved / "sequence_classifier_model.joblib"},
+        {},
+    )
+    return feature.apply(df)
+
+
+@pytest.mark.parametrize("perspective", [0, 1])
+def test_a_perspective_predicts_the_rows_of_that_perspective_in_half_the_passes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, perspective: int
+) -> None:
+    study, tables = _two_entries(tmp_path)
+    fitted = _fit(study, tables)
+    _ = _saved(fitted, tmp_path / "saved")
+    df = tables[C]
+    seen = _record_prediction(monkeypatch)
+
+    both = _applied_from_saved(tmp_path, tmp_path / "saved", df)
+    passes_for_both = len(seen)
+    seen.clear()
+    one = _applied_from_saved(tmp_path, tmp_path / "saved", df, perspective=perspective)
+
+    assert passes_for_both == 2
+    assert len(seen) == 1
+    assert one["perspective"].unique().tolist() == [perspective]
+    expected = both.loc[both["perspective"] == perspective].reset_index(drop=True)
+    pd.testing.assert_frame_equal(one, expected)
+
+
+def test_a_perspective_that_the_input_lacks_is_refused(tmp_path: Path) -> None:
+    study, tables = _two_entries(tmp_path)
+    fitted = _fit(study, tables)
+    _ = _saved(fitted, tmp_path / "saved")
+    individuals = _table(C, range(FRAMES), offset=2, pair=False)
+
+    with pytest.raises(ValueError, match="perspective"):
+        _ = _applied_from_saved(
+            tmp_path, tmp_path / "saved", individuals, perspective=0
+        )
+
+
+def test_the_perspective_is_part_of_the_run_identity_only_when_it_is_set() -> None:
+    unset = _feature().params.identity_dump()
+    set_to_zero = _feature(perspective=0).params.identity_dump()
+
+    assert "perspective" not in unset
+    assert set_to_zero["perspective"] == 0
+
+
 @pytest.mark.parametrize("head", ["gru", "transformer", "unet"])
 def test_apply_returns_a_row_for_every_row_in_order_with_the_identity(
     tmp_path: Path, head: str

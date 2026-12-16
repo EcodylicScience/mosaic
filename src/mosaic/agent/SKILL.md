@@ -1012,6 +1012,10 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   gives `head` an installed head that every process with the package finds. A fitted
   network predicts on `device` when CUDA is available there and on the CPU otherwise
   (`apply_device` `auto`; `cpu` or `cuda` force one), at `n_threads` threads.
+  `perspective` (an int, unset by default) on pair input predicts that perspective alone:
+  the other series cost no network pass and the output holds only its rows, which
+  `evaluate-labels` and `tune-threshold` read with the same `perspective`. Unset, the run
+  keeps its run id.
   `init_from` (`{"step": <id>}`) starts the fit from another `sequence-classifier` run's
   network and standardization. The head, its options other than `dropout` and `columns`
   must match, the labels may contain a subset of its classes, and the fit is refused

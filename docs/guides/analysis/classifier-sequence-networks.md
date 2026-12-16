@@ -264,6 +264,13 @@ mosaic pipeline run -m dataset.yaml --recipe @network.json \
   differ from the CPU's in the low bits. A CPU fit repeats at one thread count
   (`n_threads`, 1 by default, which an apply also uses), and a GPU fit repeats on the
   same machine. The torch and CUDA versions are recorded in the model's bundle.
+- **One perspective of a pair.** A pair table holds each pair as two series, one per
+  perspective, and the network runs over both. `perspective` (an int, unset by default)
+  names the one to predict: the other perspective's series cost no pass, so a pair
+  output takes half the passes, and the output holds that perspective's rows alone. Pass
+  the same value to `evaluate-labels` and `tune-threshold`, which score those rows as
+  before. An input without a `perspective` column is refused. Fitting reads every series
+  either way. Unset, the run keeps its run id.
 - **Start from another run's network.** `init_from` names a `sequence-classifier` run,
   as `{"step": "pretrain"}`, and every model of the fit starts from that run's weights
   and keeps its standardization: the mean and standard deviation the source learned,

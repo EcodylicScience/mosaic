@@ -9,6 +9,12 @@ runs of consecutive labeled frames and predicts each series whole.
 (``id1``, ``id2``, ``perspective``) when it has no ``id``. A series is cut where its
 frames are not consecutive, and the network never convolves or recurs across the cut.
 
+**Perspective.** A pair table holds each pair as two series, one per perspective, and
+the network runs over both. ``perspective`` names the one to predict: the other
+perspective's series cost no pass, and the output holds that perspective's rows alone,
+the rows that ``evaluate-labels`` and ``tune-threshold`` read with the same
+``perspective``. It changes the prediction only, and fitting reads every series.
+
 **Fitting.** The entries that the ``templates`` run assigned to ``train`` train, on
 the runs of consecutive frames of their series that ``labels`` covers. A batch is a
 set of random crops of whole runs, and the drawn templates are not read. Frames are
@@ -478,6 +484,14 @@ _LABEL_SMOOTHING_DESCRIPTION = (
     "as they are."
 )
 
+_PERSPECTIVE_DESCRIPTION = (
+    "Which perspective of a pair input to predict. Set, the series of the other "
+    "perspective cost no network pass and the output holds the rows of this "
+    "perspective alone, as evaluate-labels and tune-threshold read them with the "
+    "same perspective. An input without a perspective column is refused. Unset, "
+    "every series is predicted."
+)
+
 CROP_LENGTH_DESCRIPTION = (
     "The longest crop of a run in a training batch. A batch is cut to its "
     "shortest crop."
@@ -689,6 +703,7 @@ class SequenceClassifier(FitReporting):
         ] = 1
         # --- Inference ---
         decision_threshold: DecisionThreshold = None
+        perspective: Annotated[int | None, Declared(_PERSPECTIVE_DESCRIPTION)] = None
         default_class: Annotated[int, Declared(DEFAULT_CLASS_DESCRIPTION)]
 
         @field_validator("head")
@@ -763,8 +778,8 @@ class SequenceClassifier(FitReporting):
             A run that cross-validates by sequence, or not at all, has the identity it
             had before the block settings existed. ``check_cross_validation`` leaves
             them at their defaults then, so leaving them out loses nothing. A run of
-            one stage without label smoothing, ``cv_group_by`` or ``init_from`` has
-            the identity it had before those settings existed.
+            one stage without label smoothing, ``cv_group_by``, ``init_from`` or
+            ``perspective`` has the identity it had before those settings existed.
             """
             dumped = drop_unused_cv_settings(
                 super().identity_dump(),
@@ -772,7 +787,9 @@ class SequenceClassifier(FitReporting):
                 self.cv_group_by,
                 self.cv_continuous_groups,
             )
-            dumped = self.drop_at_default(dumped, ("label_smoothing", "init_from"))
+            dumped = self.drop_at_default(
+                dumped, ("label_smoothing", "init_from", "perspective")
+            )
             options = self.head_options()
             if options.stages == 1:
                 dumped["head_config"] = options.model_dump(exclude={"stages"})
@@ -1048,6 +1065,10 @@ class SequenceClassifier(FitReporting):
             raise RuntimeError(msg)
         columns = bundle["columns"]
         ensure_columns(df, [COLUMNS.frame_col, *columns])
+        perspective = self.params.perspective
+        if perspective is not None:
+            ensure_columns(df, ["perspective"])
+            df = df.loc[df["perspective"] == perspective].reset_index(drop=True)
         refuse_repeated_series_rows(df, self.name)
 
         choice = self._scoring_models(df, bundle)
