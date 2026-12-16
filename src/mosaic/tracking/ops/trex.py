@@ -116,7 +116,9 @@ class TrexOp(Op[TrexParams]):
     ) -> str:
         # Within the op's Job Contract, so the run is not double-wrapped. Which
         # conda environment, binary and display TREx is launched from is read
-        # from MOSAIC_TREX_CONDA_ENV / _BIN / _DISPLAY, which keeps the run_id
+        # from MOSAIC_TREX_CONDA_ENV / _BIN / _DISPLAY, and a POLO point model
+        # runs from the environment MOSAIC_TREX_POLO_CONDA_ENV / _BIN names
+        # (trex/model_env.py). Placement never enters the run_id, so it stays
         # independent of where it ran.
         return run_trex(ds, params, scope, overwrite=overwrite, ctx=ctx)
 

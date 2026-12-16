@@ -191,6 +191,14 @@ extraction, and mosaic's side of the external Ultralytics and POLO environments.
   tell them apart. The runner's probe reports `has_locate`. `require_points_model`
   (`pose_training/ultralytics_infer.py`) and `require_points_training_env`
   (`pose_training/ultralytics_train.py`) refuse an upstream build by name.
+- TRex loads a detection model with the Ultralytics of its own environment, so a POLO
+  point model needs a second TRex environment that holds the fork
+  (`TREX_POLO_ENV`, `MOSAIC_TREX_POLO_CONDA_ENV` / `_BIN`, in `trex/run.py`).
+  `trex_env_for_detect_model` (`trex/model_env.py`) picks it: a `train-points` run id
+  selects it, and a bare weights file selects it when its pickle references
+  `LocalizationModel`, read as opcodes and never unpickled. Anything else, or a machine
+  that names no second environment, runs in `TREX_ENV`. The choice is placement and
+  never reaches a run id (`tests/tracking/trex/test_trex_polo_env.py`).
 - `build_train_request` (`ops/train.py`) resolves a bare `.pt` model name through
   `core/pipeline/pretrained.py` when `MOSAIC_PRETRAINED_DIR` is set
   (`tests/tracking/ops/test_train_stock_weights.py`). The runner imports nothing from

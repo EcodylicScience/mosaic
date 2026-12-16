@@ -71,25 +71,43 @@ def checkpoint_holds_polo_model(path: Path) -> bool:
         return False
 
 
+_MEMOIZE_BY_ARGUMENT: Final = frozenset({"PUT", "BINPUT", "LONG_BINPUT"})
+_FETCH_FROM_MEMO: Final = frozenset({"GET", "BINGET", "LONG_BINGET"})
+
+
 def _references_class(pickled: bytes, class_name: str) -> bool:
     """Whether *pickled* imports a global called *class_name*.
 
-    ``GLOBAL`` carries ``module name`` in one argument. ``STACK_GLOBAL`` reads
-    them from the two strings pushed before it, and the first reference to a class
-    always pushes its name as a string, because a memoized one has nothing to
-    point back to yet.
+    ``GLOBAL`` carries ``module name`` in one argument. ``STACK_GLOBAL`` takes
+    the two strings on top of the stack, and either may have been fetched from
+    the memo, because a protocol 4 pickle memoizes every string it pushes and
+    fetches an equal one by index. The scan therefore remembers each memoized
+    string and resolves a fetch through that memo, without executing anything.
     """
-    pushed: list[str] = []
+    memo: dict[int, str | None] = {}
+    stack_top: list[str | None] = []
+    last: str | None = None
     try:
         for opcode, argument, _ in pickletools.genops(pickled):
-            if opcode.name == "GLOBAL" and isinstance(argument, str):
+            name = opcode.name
+            if name == "GLOBAL" and isinstance(argument, str):
                 if argument.rsplit(" ", 1)[-1] == class_name:
                     return True
-            elif opcode.name == "STACK_GLOBAL":
-                if pushed and pushed[-1] == class_name:
+            elif name == "STACK_GLOBAL":
+                if stack_top and stack_top[-1] == class_name:
                     return True
-            elif isinstance(argument, str):
-                pushed = [*pushed[-1:], argument]
+            elif name == "MEMOIZE":
+                memo[len(memo)] = last
+            elif name in _MEMOIZE_BY_ARGUMENT and isinstance(argument, int):
+                memo[argument] = last
+            else:
+                if name in _FETCH_FROM_MEMO and isinstance(argument, int):
+                    last = memo.get(argument)
+                elif isinstance(argument, str):
+                    last = argument
+                else:
+                    last = None
+                stack_top = [*stack_top[-1:], last]
     except (ValueError, EOFError):
         return False
     return False

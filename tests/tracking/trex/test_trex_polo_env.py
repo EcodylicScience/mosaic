@@ -51,9 +51,17 @@ def _isolated_tool_location(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _checkpoint(
-    monkeypatch: pytest.MonkeyPatch, path: Path, class_name: str, *, protocol: int
+    monkeypatch: pytest.MonkeyPatch,
+    path: Path,
+    class_name: str,
+    *,
+    protocol: int,
+    name_first: bool = False,
 ) -> Path:
     """Write a zip checkpoint whose pickle references ``ultralytics.nn.tasks.<class_name>``.
+
+    With ``name_first`` the pickle holds the class's name as a string before the
+    class is referenced, so a protocol 4 pickle fetches that name from its memo.
 
     The modules exist only while the pickle is made, so the file is read by a
     process that has no Ultralytics, as the test of the check requires.
@@ -64,7 +72,10 @@ def _checkpoint(
         module = sys.modules["ultralytics.nn.tasks"]
         cls = type(class_name, (), {"__module__": module.__name__})
         setattr(module, class_name, cls)
-        payload = pickle.dumps({"model": cls(), "epoch": 3}, protocol=protocol)
+        saved = {"model": cls(), "epoch": 3}
+        if name_first:
+            saved = {"name": cls.__qualname__, **saved}
+        payload = pickle.dumps(saved, protocol=protocol)
     with zipfile.ZipFile(path, "w") as archive:
         archive.writestr("best/data.pkl", payload)
         archive.writestr("best/data/0", b"\0" * 64)
@@ -77,6 +88,20 @@ def test_a_checkpoint_pickling_the_localization_model_needs_the_fork(
 ) -> None:
     weights = _checkpoint(
         monkeypatch, tmp_path / "polo.pt", "LocalizationModel", protocol=protocol
+    )
+
+    assert checkpoint_holds_polo_model(weights)
+
+
+def test_a_class_name_fetched_from_the_memo_is_still_found(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    weights = _checkpoint(
+        monkeypatch,
+        tmp_path / "polo.pt",
+        "LocalizationModel",
+        protocol=4,
+        name_first=True,
     )
 
     assert checkpoint_holds_polo_model(weights)
