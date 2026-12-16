@@ -7,7 +7,7 @@ from pathlib import Path
 import pandas as pd
 
 from mosaic.core.pipeline.writers import write_parquet_atomic
-from mosaic.tracking.ops.chained_tracks import table_composition
+from mosaic.tracking.ops.chained_tracks import table_composition, table_digest
 
 
 def _write(path: Path, values: list[int]) -> None:
@@ -19,8 +19,8 @@ def test_an_unchanged_table_is_digested_once(
 ) -> None:
     source = tmp_path / "a.parquet"
     _write(source, [0, 1, 2])
-    first = table_composition("row", source)
-    second = table_composition("row", source)
+    first = table_composition("row", table_digest(source))
+    second = table_composition("row", table_digest(source))
     assert first == second
     assert digest_reads == [source]
 
@@ -30,8 +30,8 @@ def test_a_table_written_again_is_digested_again(
 ) -> None:
     source = tmp_path / "a.parquet"
     _write(source, [0, 1, 2])
-    before = table_composition("row", source)
+    before = table_composition("row", table_digest(source))
     _write(source, [0, 1, 2, 3])
-    after = table_composition("row", source)
+    after = table_composition("row", table_digest(source))
     assert before != after
     assert digest_reads == [source, source]

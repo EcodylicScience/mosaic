@@ -31,6 +31,7 @@ from mosaic.core.pipeline.graph import (
     submit_request,
 )
 from mosaic.core.pipeline.ops import IdentityDeferred, run_op
+from mosaic.core.pipeline.file_digest import file_digest
 from mosaic.core.pipeline.resample_tracks import resample_entry_table
 from mosaic.core.timebase import measure_time_axis
 from mosaic.core.pipeline.tracks_identity import tracks_variant_root
@@ -48,6 +49,7 @@ from tests.helpers import (
     dropped_frame_times,
     dropped_frame_tracks,
     make_dataset,
+    replace_before_first_read,
     run_killed_after_rowing,
 )
 
@@ -857,6 +859,32 @@ def test_a_direct_run_after_a_source_table_changed_makes_that_table_again(
     _ = run_op(ds, "resample-tracks", {"target_fps": 30.0}, track=False)
 
     assert not np.array_equal(pd.read_parquet(redone)["X"].to_numpy(), before)
+
+
+def test_a_source_replaced_before_the_read_is_neither_read_nor_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The recorded digest is of the file the table was built from."""
+    ds = make_dataset(tmp_path / "ds")
+    _seed_variant(ds, ("s1",), 34.679)
+    index = read_tracks_index(ds)
+    source = ds.resolve_path(str(index.iloc[0]["abs_path"]))
+    built_from = pd.read_parquet(source)
+    digest = file_digest(source)
+    swapped = replace_before_first_read(
+        monkeypatch, source, built_from.iloc[: len(built_from) // 2]
+    )
+
+    _ = run_op(ds, "resample-tracks", {"target_fps": 30.0}, track=False)
+
+    assert swapped == [source]
+    assert file_digest(source) != digest
+    produced = read_tracks_index(ds)
+    produced = produced[produced["producer"] == "resample-tracks"].iloc[0]
+    assert str(produced["consumed_composition"]).endswith(f"table={digest}")
+    expected = resample_entry_table(built_from, 30.0, prefilter=None, source="s1")
+    written = pd.read_parquet(ds.resolve_path(str(produced["abs_path"])))
+    pd.testing.assert_frame_equal(written, expected)
 
 
 def test_a_variant_written_before_the_table_term_is_served_as_it_is(

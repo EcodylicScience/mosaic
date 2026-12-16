@@ -387,11 +387,14 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   the term existed) as unknown: it matches while its first frame and, for `assign-arenas`,
   its earlier composition agree, so an upgrade rewrites no existing variant. The
   comparison digests every source table in full, once per process:
-  `chained_tracks.table_digest` keeps a digest while the file's inode, size and `mtime_ns`
-  hold, so a long-lived caller such as an API preview pays the read once and each
-  `mosaic` command pays it again. A step that runs plans with `currency_of=(step_id,)`,
-  so only the step's own start asks, and a queued recipe's later steps, each in a process
-  of its own, read no source table. Any other op step is served whatever drift it
+  `chained_tracks.open_table` keeps a digest while the open file's inode, size and
+  `mtime_ns` hold, so a long-lived caller such as an API preview pays the read once and
+  each `mosaic` command pays it again. A step that runs plans with
+  `currency_of=(step_id,)`, so only the step's own start asks, and a queued recipe's
+  later steps, each in a process of its own, read no source table. A run digests and
+  reads each source table through one `open_table` handle, so a table that an upstream
+  publish replaces between the two leaves the output built from the file whose digest it
+  records. Any other op step is served whatever drift it
   reads (`test_assign_identities_op.py`, `test_assign_arenas.py`,
   `test_resample_tracks.py`).
 - An entry that fails its feature's own `check_output` keeps a complete step from the

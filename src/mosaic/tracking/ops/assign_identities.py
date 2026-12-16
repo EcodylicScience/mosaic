@@ -43,8 +43,8 @@ from mosaic.core.params import Declared, DeclaredModel, Params, has_fields
 from mosaic.core.pipeline.appearance import (
     AppearanceTable,
     AppearanceTableError,
+    appearance_table,
     read_appearance_dim,
-    read_appearance_file,
     recorded_appearance_path,
 )
 from mosaic.core.pipeline.appearance_assignment import (
@@ -83,9 +83,11 @@ from mosaic.core.pipeline.writers import (
 from mosaic.core.schema import ensure_track_schema
 from mosaic.tracking.common.entry_ref import EntryRef
 from mosaic.tracking.ops.chained_tracks import (
+    OpenTable,
     WrittenTable,
     folded_composition,
     incomplete_variant_message,
+    open_table,
     refuse_incomplete_variant,
     stale_tables,
     table_current,
@@ -319,28 +321,46 @@ def _canonical_digest(recorded: Sequence[object]) -> str:
     return hashlib.sha256(canonical.encode()).hexdigest()
 
 
-def _references_digest(references: Sequence[_SourceEntry]) -> str:
-    """Return a digest of what the prototypes are built from, in entry order."""
+def _references_digest(
+    references: Sequence[_SourceEntry], digests: Mapping[Entry, Sequence[str]]
+) -> str:
+    """Return a digest of what the prototypes are built from, in entry order.
+
+    *digests* holds the content digests of each reference's tables, by entry.
+    """
     return _canonical_digest(
         [
             [
                 *each.entry,
                 text_cell(each.row.get("consumed_composition")),
                 read_first_frame(each.row),
-                *_table_digests(each),
+                *digests[each.entry],
             ]
             for each in sorted(references, key=lambda each: each.entry)
         ]
     )
 
 
-def _built_from(each: _SourceEntry, references_digest: str) -> WrittenTable:
-    """Return what a table relabeled from *each* records it was built from."""
+def _planned_references_digest(reading: _Reading) -> str:
+    """Return the references digest of the tables as they are on disk now."""
+    referenced = [reading.sources[entry] for entry in reading.referenced]
+    return _references_digest(
+        referenced, {each.entry: _table_digests(each) for each in referenced}
+    )
+
+
+def _built_from(
+    each: _SourceEntry, digests: Sequence[str], references_digest: str
+) -> WrittenTable:
+    """Return what a table relabeled from *each* records it was built from.
+
+    *digests* are the content digests of *each*'s tracks and appearance tables.
+    """
     return WrittenTable(
         consumed_composition=folded_composition(
             text_cell(each.row.get("consumed_composition")),
             _SOURCES_TERM,
-            _canonical_digest([*_table_digests(each), references_digest]),
+            _canonical_digest([*digests, references_digest]),
         ),
         first_frame=read_first_frame(each.row),
     )
@@ -429,32 +449,76 @@ def _refuse_shared_frames(
             raise AssignIdentitiesConflict(msg)
 
 
+def _read_appearance(entry: Entry, opened: OpenTable) -> AppearanceTable:
+    """Read the appearance table of *entry* from *opened*.
+
+    Raises:
+        AssignIdentitiesConflict: The file is not an appearance table.
+    """
+    try:
+        return opened.read(
+            lambda handle: appearance_table(
+                read_parquet_table(handle), str(opened.path)
+            )
+        )
+    except AppearanceTableError as exc:
+        msg = f"{ASSIGN_IDENTITIES_KIND}: {entry!r}: {exc}"
+        raise AssignIdentitiesConflict(msg) from exc
+
+
+@dataclass(frozen=True, slots=True)
+class _Prototyped:
+    """The prototypes of a run and the digest of the tables they were built from.
+
+    Attributes:
+        found: One prototype per identity.
+        references_digest: What *found* is built from, digested from the files
+            the prototypes were read from.
+    """
+
+    found: Prototypes
+    references_digest: str
+
+
 def _reference_prototypes(
     references: Sequence[IdentityReference], sources: Mapping[Entry, _SourceEntry]
-) -> Prototypes:
+) -> _Prototyped:
     """Build one prototype per identity from the vectors its references name.
 
-    Every reference is checked before a prototype is built.
+    Every reference is checked before a prototype is built. Each reference
+    entry's tables are opened once, and the digest comes from the files that
+    were read.
+
+    Raises:
+        AssignIdentitiesNotFound: A reference names a table, a track or a vector
+            that is absent.
+        AssignIdentitiesConflict: A reference conflicts or its table is not an
+            appearance table.
     """
     vectors: dict[str, list[npt.NDArray[np.float32]]] = {}
+    digests: dict[Entry, list[str]] = {}
     for entry, refs in itertools.groupby(
         sorted(references, key=lambda ref: ref.entry.entry),
         key=lambda ref: ref.entry.entry,
     ):
         entry_refs = list(refs)
         source = sources[entry]
-        tracks = read_parquet_table_columns(source.tracks, ["frame", "id"])
-        _refuse_shared_frames(
-            entry_refs, [_reference_frames(ref, tracks) for ref in entry_refs]
-        )
         try:
-            table = read_appearance_file(source.appearance, what=repr(entry))
+            with (
+                open_table(source.tracks) as source_tracks,
+                open_table(source.appearance) as source_appearance,
+            ):
+                digests[entry] = [source_tracks.digest, source_appearance.digest]
+                tracks = source_tracks.read(
+                    lambda handle: read_parquet_table_columns(handle, ["frame", "id"])
+                )
+                _refuse_shared_frames(
+                    entry_refs, [_reference_frames(ref, tracks) for ref in entry_refs]
+                )
+                table = _read_appearance(entry, source_appearance)
         except FileNotFoundError as exc:
-            msg = f"{ASSIGN_IDENTITIES_KIND}: {exc}"
-            raise AssignIdentitiesNotFound(msg) from exc
-        except AppearanceTableError as exc:
             msg = f"{ASSIGN_IDENTITIES_KIND}: {entry!r}: {exc}"
-            raise AssignIdentitiesConflict(msg) from exc
+            raise AssignIdentitiesNotFound(msg) from exc
         for ref in entry_refs:
             named = (
                 table.vectors if ref.id is None else table.vectors[table.id == ref.id]
@@ -466,8 +530,13 @@ def _reference_prototypes(
                 )
                 raise AssignIdentitiesNotFound(msg)
             vectors.setdefault(ref.identity, []).append(named)
-    return prototypes(
-        {identity: np.concatenate(parts) for identity, parts in vectors.items()}
+    return _Prototyped(
+        found=prototypes(
+            {identity: np.concatenate(parts) for identity, parts in vectors.items()}
+        ),
+        references_digest=_references_digest(
+            [sources[entry] for entry in sorted(digests)], digests
+        ),
     )
 
 
@@ -560,19 +629,17 @@ class _Reading:
         scoped: The source entries inside the run's scope.
         sources: Every source entry the run reads, the references' included.
         referenced: The entries the references name, sorted.
-        references_digest: What the prototypes are built from.
     """
 
     scoped: list[_SourceEntry]
     sources: dict[Entry, _SourceEntry]
     referenced: list[Entry]
-    references_digest: str
 
 
 def _read_sources(
     ds: Dataset, params: AssignIdentitiesParams, scope: ResolvedScope
 ) -> _Reading:
-    """Read the source rows a run relabels, and what its references are built from.
+    """Read the source rows a run relabels, and the entries its references name.
 
     Raises:
         AssignIdentitiesNotFound: The source has no row in the scope, or a
@@ -608,14 +675,7 @@ def _read_sources(
         if entry not in sources:
             sources[entry] = _source_entry(ds, by_entry[entry], source)
     _one_dimension([sources[entry] for entry in sorted(sources)], source)
-    # Before the tables are read, so a table replaced in between is recomputed by
-    # the next run.
-    return _Reading(
-        scoped=scoped,
-        sources=sources,
-        referenced=referenced,
-        references_digest=_references_digest([sources[entry] for entry in referenced]),
-    )
+    return _Reading(scoped=scoped, sources=sources, referenced=referenced)
 
 
 def assign_identities_identity(params: AssignIdentitiesParams) -> OpIdentity:
@@ -676,12 +736,15 @@ class AssignIdentitiesOp(Op[AssignIdentitiesParams]):
         """
         try:
             reading = _read_sources(ds, params, scope)
+            references_digest = _planned_references_digest(reading)
         except (AssignIdentitiesNotFound, AssignIdentitiesConflict, OSError):
             return frozenset()
         built: dict[Entry, WrittenTable] = {}
         for each in reading.scoped:
             try:
-                built[each.entry] = _built_from(each, reading.references_digest)
+                built[each.entry] = _built_from(
+                    each, _table_digests(each), references_digest
+                )
             except OSError:
                 continue
         return stale_tables(ds, variant, built)
@@ -721,7 +784,7 @@ class AssignIdentitiesOp(Op[AssignIdentitiesParams]):
         try:
             reading = _read_sources(ds, params, scope)
             scoped = reading.scoped
-            found = _reference_prototypes(params.references, reading.sources)
+            prototyped = _reference_prototypes(params.references, reading.sources)
 
             ctx.set_total(len(scoped))
             tracks_root = ds.get_root("tracks")
@@ -737,26 +800,36 @@ class AssignIdentitiesOp(Op[AssignIdentitiesParams]):
                 key = make_entry_key(group, sequence)
                 out_path = variant_root / f"{key}.parquet"
                 try:
-                    built_from = _built_from(each, reading.references_digest)
-                    if (
-                        out_path.exists()
-                        and not overwrite
-                        and (kept := recorded.get(key)) is not None
-                        and table_current(kept, built_from)
+                    with (
+                        open_table(each.tracks) as tracks,
+                        open_table(each.appearance) as appearance,
                     ):
-                        reused += 1
-                    else:
-                        self._write_entry(
-                            ds,
+                        built_from = _built_from(
                             each,
-                            out_path,
-                            found,
-                            params,
-                            built_from=built_from,
-                            variant=variant,
-                            producer_run_id=identity.run_id,
-                            on_entry_rowed=ctx.entry_rowed,
+                            [tracks.digest, appearance.digest],
+                            prototyped.references_digest,
                         )
+                        if (
+                            out_path.exists()
+                            and not overwrite
+                            and (kept := recorded.get(key)) is not None
+                            and table_current(kept, built_from)
+                        ):
+                            reused += 1
+                        else:
+                            self._write_entry(
+                                ds,
+                                each,
+                                tracks,
+                                appearance,
+                                out_path,
+                                prototyped.found,
+                                params,
+                                built_from=built_from,
+                                variant=variant,
+                                producer_run_id=identity.run_id,
+                                on_entry_rowed=ctx.entry_rowed,
+                            )
                     written += 1
                 except Exception as exc:
                     ctx.entry_failed(key, exc)
@@ -782,6 +855,8 @@ class AssignIdentitiesOp(Op[AssignIdentitiesParams]):
         self,
         ds: Dataset,
         each: _SourceEntry,
+        tracks: OpenTable,
+        appearance: OpenTable,
         out_path: Path,
         found: Prototypes,
         params: AssignIdentitiesParams,
@@ -791,16 +866,17 @@ class AssignIdentitiesOp(Op[AssignIdentitiesParams]):
         producer_run_id: str,
         on_entry_rowed: Callable[[str], None],
     ) -> None:
-        """Relabel one entry's table, write it to *out_path* and record its row.
+        """Relabel one entry's tables, write the result to *out_path* and record its row.
 
-        *on_entry_rowed* is called with the entry key once the table is written,
+        *tracks* and *appearance* are the entry's tables, opened once for the
+        digests *built_from* records. *on_entry_rowed* is called with the entry key once the table is written,
         before the row is.
         """
         group, sequence = each.entry
         who = f"{self.kind} {group}/{sequence}"
         relabeled = _relabel_entry(
-            read_parquet_table(each.tracks),
-            read_appearance_file(each.appearance, what=repr(each.entry)),
+            tracks.read(read_parquet_table),
+            _read_appearance(each.entry, appearance),
             found,
             [ref for ref in params.references if ref.entry.entry == each.entry],
             params,

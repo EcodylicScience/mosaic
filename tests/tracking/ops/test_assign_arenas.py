@@ -18,6 +18,7 @@ from mosaic.core.pipeline.arena_assignment import (
     ArenaCapacityError,
     assign_arenas,
 )
+from mosaic.core.pipeline.file_digest import file_digest
 from mosaic.core.pipeline.graph import (
     Recipe,
     execute_step,
@@ -39,6 +40,7 @@ from tests.helpers import (
     drop_table_terms,
     logged_events,
     make_dataset,
+    replace_before_first_read,
     run_killed_after_rowing,
     write_media_index,
 )
@@ -394,6 +396,30 @@ class TestAssignArenasOp:
                 },
             )
         ]
+
+    def test_a_source_replaced_before_the_read_is_neither_read_nor_recorded(
+        self, dataset: Dataset, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The recorded digest is of the file the table was built from."""
+        source = dataset.resolve_path(
+            str(
+                read_tracks_index(dataset).query("sequence == 's2'").iloc[0]["abs_path"]
+            )
+        )
+        built_from = pd.read_parquet(source)
+        digest = file_digest(source)
+        replaced = built_from.assign(X=built_from["X"] + 1.0)
+        swapped = replace_before_first_read(monkeypatch, source, replaced)
+
+        _ = run_op(dataset, "assign-arenas", {}, track=False)
+
+        assert swapped == [source]
+        assert file_digest(source) != digest
+        row = _assigned_rows(dataset).query("sequence == 's2'").iloc[0]
+        assert str(row["consumed_composition"]).endswith(f"table={digest}")
+        expected, _ = assign_arenas(built_from, princeton_layout())
+        written = pd.read_parquet(dataset.resolve_path(str(row["abs_path"])))
+        pd.testing.assert_frame_equal(written, expected)
 
     def test_cameras_that_find_different_layouts_fail_their_entry_by_name(
         self, dataset: Dataset

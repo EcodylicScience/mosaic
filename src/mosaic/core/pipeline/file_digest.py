@@ -21,9 +21,9 @@ from __future__ import annotations
 
 import hashlib
 from pathlib import Path
-from typing import Final
+from typing import BinaryIO, Final
 
-__all__ = ["MODEL_DIGEST_HEX", "file_digest"]
+__all__ = ["MODEL_DIGEST_HEX", "file_digest", "handle_digest"]
 
 MODEL_DIGEST_HEX: Final = 16
 """Hex characters kept from the digest -- 64 bits.
@@ -56,11 +56,21 @@ def file_digest(path: Path, *, chunk: int = 1 << 20) -> str:
     only recorded beside it. It surfaces only on the bare-path escape hatch,
     where there is nothing better to say.
     """
-    digest = hashlib.blake2b(digest_size=MODEL_DIGEST_HEX // 2)
     with path.open("rb") as handle:
-        while True:
-            block = handle.read(chunk)
-            if not block:
-                break
-            digest.update(block)
+        return handle_digest(handle, chunk=chunk)
+
+
+def handle_digest(handle: BinaryIO, *, chunk: int = 1 << 20) -> str:
+    """The digest :func:`file_digest` gives, of what *handle* holds from its position.
+
+    A caller that digests a file and then reads it from one open handle gets
+    both from one file, whatever happens to the path in between. The handle is
+    left at its end.
+    """
+    digest = hashlib.blake2b(digest_size=MODEL_DIGEST_HEX // 2)
+    while True:
+        block = handle.read(chunk)
+        if not block:
+            break
+        digest.update(block)
     return digest.hexdigest()

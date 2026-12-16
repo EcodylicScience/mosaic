@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING, BinaryIO, ClassVar
 
 import pandas as pd
 import pyarrow.parquet as pq
@@ -136,8 +136,11 @@ def trim_feature_output(
 # --- Parquet reading ---
 
 
-def read_parquet_table(path: Path) -> pd.DataFrame:
-    """Read a whole parquet as a frame.
+def read_parquet_table(source: Path | BinaryIO) -> pd.DataFrame:
+    """Read a whole parquet, from a path or an open binary file, as a frame.
+
+    A caller that digested the file through a handle reads it through the same
+    handle, so the frame is of the bytes it digested.
 
     A one-line delegation, and the reason is the type checker rather than the
     behavior: ``pandas.read_parquet`` carries an unknown return through its
@@ -145,18 +148,20 @@ def read_parquet_table(path: Path) -> pd.DataFrame:
     unknown and the unknown spreads into whatever reads the frame. Confining it
     to one annotated function keeps that at one site rather than at each caller.
     """
-    return pd.read_parquet(path)
+    return pd.read_parquet(source)
 
 
-def read_parquet_table_columns(path: Path, columns: list[str]) -> pd.DataFrame:
-    """Read only *columns* of a parquet.
+def read_parquet_table_columns(
+    source: Path | BinaryIO, columns: list[str]
+) -> pd.DataFrame:
+    """Read only *columns* of a parquet, from a path or an open binary file.
 
     The projected sibling of :func:`read_parquet_table`, and confined here for
     the same typing reason. A column the file does not hold is not an error --
     pyarrow raises, and the callers of this are asking a question whose honest
     answer is "unknown", so they catch rather than let it escape.
     """
-    return pd.read_parquet(path, columns=columns)
+    return pd.read_parquet(source, columns=columns)
 
 
 # --- Parquet writing ---

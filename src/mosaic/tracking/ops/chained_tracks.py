@@ -9,17 +9,20 @@ variant by the same rules, defined here once.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+import os
+import threading
+from collections import OrderedDict
+from collections.abc import Callable, Generator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
-from functools import lru_cache
 from pathlib import Path
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, BinaryIO, Final, TypeVar
 
 import pandas as pd
 
 from mosaic.core.entry import Entry, make_entry_key
 from mosaic.core.helpers import text_cell
-from mosaic.core.pipeline.file_digest import file_digest
+from mosaic.core.pipeline.file_digest import handle_digest
 from mosaic.core.pipeline.tracks_index import (
     read_first_frame,
     rows_in_scope,
@@ -32,12 +35,14 @@ if TYPE_CHECKING:
 
 __all__ = [
     "SOURCE_TRACKS_RUN_ID_DESCRIPTION",
+    "OpenTable",
     "WrittenTable",
     "chained_source_rows",
     "digested_table",
     "folded_composition",
     "incomplete_variant_message",
     "one_source_variant",
+    "open_table",
     "refuse_incomplete_variant",
     "source_table_path",
     "stale_rows",
@@ -52,6 +57,8 @@ TABLE_TERM: Final = "table"
 
 DIGEST_MEMO_SIZE: Final = 1 << 16
 """Tables whose digest a process keeps, enough for a dataset of tens of thousands."""
+
+Read = TypeVar("Read")
 
 SOURCE_TRACKS_RUN_ID_DESCRIPTION: Final = (
     "Which tracks variant to read, e.g. 'trex.0.1-abc123def0'. Unset resolves "
@@ -159,48 +166,120 @@ def written_tables(ds: Dataset, variant: str) -> dict[str, WrittenTable]:
     }
 
 
-@lru_cache(maxsize=DIGEST_MEMO_SIZE)
-def digest_at_stat(path: Path, inode: int, size: int, mtime_ns: int) -> str:
-    """Return the digest of *path*, kept for the file the stat triple names.
+class _DigestMemo:
+    """Digests kept for the files that a stat triple names, least recently used out first."""
 
-    *inode*, *size* and *mtime_ns* only key the memo. ``write_parquet_atomic``
-    replaces a table by rename, so a table written again has another inode.
+    def __init__(self, size: int) -> None:
+        self._size = size
+        self._lock = threading.Lock()
+        self._kept: OrderedDict[tuple[Path, int, int, int], str] = OrderedDict()
+
+    def digest(
+        self, key: tuple[Path, int, int, int], compute: Callable[[], str]
+    ) -> str:
+        """Return the digest kept under *key*, or *compute* it and keep it."""
+        with self._lock:
+            kept = self._kept.get(key)
+            if kept is not None:
+                self._kept.move_to_end(key)
+                return kept
+        digest = compute()
+        with self._lock:
+            self._kept[key] = digest
+            self._kept.move_to_end(key)
+            while len(self._kept) > self._size:
+                _ = self._kept.popitem(last=False)
+        return digest
+
+    def clear(self) -> None:
+        """Forget every digest."""
+        with self._lock:
+            self._kept.clear()
+
+
+digest_memo: Final = _DigestMemo(DIGEST_MEMO_SIZE)
+"""The digests a process holds of the tables it was asked about.
+
+The key is the table's path with the inode, size and ``mtime_ns`` of the open file.
+``write_parquet_atomic`` replaces a table by rename, so a table written again has
+another inode.
+"""
+
+
+@dataclass(frozen=True, slots=True)
+class OpenTable:
+    """A source table opened once, whose digest and bytes are of the same file.
+
+    Attributes:
+        path: The path the table was opened from.
+        digest: The digest of the table's bytes, as :func:`table_composition`
+            folds it in.
+        handle: The open file, which :meth:`read` reads.
     """
-    del inode, size, mtime_ns
-    return file_digest(path)
+
+    path: Path
+    digest: str
+    handle: BinaryIO
+
+    def read(self, reader: Callable[[BinaryIO], Read]) -> Read:
+        """Return what *reader* makes of the table's bytes, from their start."""
+        _ = self.handle.seek(0)
+        return reader(self.handle)
+
+
+@contextmanager
+def open_table(path: Path) -> Generator[OpenTable]:
+    """Open the table at *path* and digest the file that was opened.
+
+    A plan asks every chained step about every source table, on each status
+    check, dry run and API preview. A process reads a table's bytes the first
+    time it is asked and answers from the open file's stat afterwards, as
+    ``fit_scope`` does for a run root. A new process reads each table again.
+
+    The digest and every :meth:`OpenTable.read` are of the one file the open
+    returned. A table replaced by rename after the open leaves the open file as
+    it was, so what a run builds from is what it digested.
+
+    Raises:
+        OSError: *path* cannot be opened.
+    """
+    with path.open("rb") as handle:
+        stat = os.fstat(handle.fileno())
+        digest = digest_memo.digest(
+            (path, stat.st_ino, stat.st_size, stat.st_mtime_ns),
+            lambda: handle_digest(handle),
+        )
+        yield OpenTable(path, digest, handle)
 
 
 def table_digest(path: Path) -> str:
     """Return the digest of the table at *path*, reading it once while it is unchanged.
 
-    A plan asks every chained step about every source table, on each status
-    check, dry run and API preview. A process reads a table's bytes the first
-    time it is asked and answers from a stat afterwards, as ``fit_scope`` does for
-    a run root. A new process reads each table again.
+    For a caller that only compares, as a plan does. A run that also reads the
+    table opens it with :func:`open_table`.
     """
-    stat = path.stat()
-    return digest_at_stat(path, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+    with open_table(path) as table:
+        return table.digest
 
 
-def table_composition(source_composition: str, source: Path) -> str:
-    """Return the composition of a table built from the table at *source*.
+def table_composition(source_composition: str, digest: str) -> str:
+    """Return the composition of a table built from a source table with *digest*.
 
-    The cell folds in a digest of the source table's bytes (:func:`table_digest`).
-    A source table rewritten under the row it already has leaves that row's own
-    composition as it was, so a chained table is current only while this term
-    agrees.
+    The cell folds in a digest of the source table's bytes. A source table
+    rewritten under the row it already has leaves that row's own composition as
+    it was, so a chained table is current only while this term agrees.
     """
-    return folded_composition(source_composition, TABLE_TERM, table_digest(source))
+    return folded_composition(source_composition, TABLE_TERM, digest)
 
 
 def digested_table(
     source_composition: str,
-    source: Path,
+    digest: str,
     first_frame: int | None,
     *,
     before_digest: bool,
 ) -> WrittenTable:
-    """Return what a table built from *source* records, its source table's digest folded in.
+    """Return what a table built from a source table with *digest* records.
 
     A row written before the digest term was added records *source_composition*
     alone. *before_digest* says whether that is still compared: an op whose old
@@ -208,7 +287,7 @@ def digested_table(
     else leaves such a row as unknown.
     """
     return WrittenTable(
-        consumed_composition=table_composition(source_composition, source),
+        consumed_composition=table_composition(source_composition, digest),
         first_frame=first_frame,
         digests_table=True,
         before_digest=source_composition if before_digest else None,

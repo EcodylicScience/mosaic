@@ -14,7 +14,7 @@ import pytest
 import mosaic.tracking.ops.assign_identities as assign_identities
 from mosaic.core.dataset import Dataset
 from mosaic.core.helpers import text_cell
-from mosaic.core.pipeline.appearance import appearance_columns
+from mosaic.core.pipeline.appearance import appearance_columns, recorded_appearance_path
 from mosaic.core.pipeline.error_kind import ClassifiedError
 from mosaic.core.pipeline.graph import (
     Recipe,
@@ -36,6 +36,7 @@ from tests.helpers import (
     add_tracks_variant,
     copy_of,
     make_dataset,
+    replace_before_first_read,
     run_killed_after_rowing,
 )
 
@@ -261,6 +262,72 @@ def test_a_killed_attempt_whose_rows_are_lost_reports_each_entry_it_rowed(
     assert ran.rowed == {"s1": True, "s2": True}
     assert ran.status == "finished"
     assert sorted(lost.entry for lost in ran.dropped) == [("", "s1"), ("", "s2")]
+
+
+# --- a source table replaced while the run reads it ---------------------------------
+
+
+SWAPPED_REFERENCE_TRACKS = (
+    Track(0, range(10), LOOKS_B),
+    Track(0, (50, 51), LOOKS_D),
+    Track(1, range(10), LOOKS_A),
+)
+"""Entry s1 with the vectors of its two identities exchanged."""
+
+
+SCORED_SWAPPED = tuple(
+    Track(
+        track.source_id,
+        track.frames,
+        LOOKS_A if track.vector is LOOKS_B else track.vector,
+    )
+    for track in SCORED_TRACKS
+)
+"""Entry s2 with the tracklets that looked like ``b`` looking like ``a``."""
+
+
+def _appearance_path(ds: Dataset, sequence: str) -> Path:
+    index = read_tracks_index(ds)
+    row = index[(index["run_id"] == SOURCE) & (index["sequence"] == sequence)].iloc[0]
+    path = recorded_appearance_path(ds, row)
+    assert path is not None
+    return path
+
+
+def _swap_appearance(
+    monkeypatch: pytest.MonkeyPatch, ds: Dataset, sequence: str
+) -> list[Path]:
+    """Replace one entry's appearance table with the exchanged vectors as it is read."""
+    tracks = SWAPPED_REFERENCE_TRACKS if sequence == "s1" else SCORED_SWAPPED
+    _, appearance = _tables(sequence, tracks)
+    return replace_before_first_read(
+        monkeypatch, _appearance_path(ds, sequence), appearance
+    )
+
+
+@pytest.mark.parametrize("sequence", ["s1", "s2"], ids=["reference", "scored"])
+def test_a_source_replaced_before_the_read_is_neither_read_nor_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sequence: str
+) -> None:
+    """A table is built from the files whose digests it records, scored or reference."""
+    clean = make_dataset(tmp_path / "clean")
+    _seed_standard(clean)
+    _ = _run(clean, _params())
+    raced = make_dataset(tmp_path / "raced")
+    _seed_standard(raced)
+    swapped = _swap_appearance(monkeypatch, raced, sequence)
+
+    _ = _run(raced, _params())
+
+    assert swapped == [_appearance_path(raced, sequence)]
+    kept = _output_rows(clean, _params())
+    made = _output_rows(raced, _params())
+    assert text_cell(made.loc["s2", "consumed_composition"]) == text_cell(
+        kept.loc["s2", "consumed_composition"]
+    )
+    pd.testing.assert_frame_equal(
+        _output(raced, _params(), "s2"), _output(clean, _params(), "s2")
+    )
 
 
 # --- the run's record --------------------------------------------------------------
@@ -964,7 +1031,7 @@ def test_a_plan_reads_each_source_table_once_while_it_is_unchanged(
     request = submit_request(ds, recipe).request
     assert execute_step(ds, request, "assign").state == "ran"
     digest_reads.clear()
-    chained_tracks.digest_at_stat.cache_clear()
+    chained_tracks.digest_memo.clear()
 
     _ = plan_pipeline(ds, recipe)
     _ = plan_pipeline(ds, recipe)
@@ -983,7 +1050,7 @@ def test_a_step_below_a_chained_op_reads_no_source_table(
     request = submit_request(ds, recipe).request
     assert execute_step(ds, request, "assign").state == "ran"
     digest_reads.clear()
-    chained_tracks.digest_at_stat.cache_clear()
+    chained_tracks.digest_memo.clear()
 
     assert execute_step(ds, request, "speed").covered == 2
 

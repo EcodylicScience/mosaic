@@ -22,7 +22,7 @@ from mosaic.core.entry import Entry
 from mosaic.core.helpers import text_cell
 from mosaic.core.pipeline.parquet_reader import read_parquet_column_names
 from mosaic.core.pipeline.tracks_index import CellRow, variant_entry_rows
-from mosaic.core.pipeline.writers import write_parquet_atomic
+from mosaic.core.pipeline.writers import read_parquet_table, write_parquet_atomic
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
@@ -210,9 +210,18 @@ def read_appearance_file(path: Path, *, what: str) -> AppearanceTable:
     if not path.is_file():
         msg = f"the appearance table of {what} is missing: {path}"
         raise FileNotFoundError(msg)
-    df = pd.read_parquet(path)
-    _require_columns(df, _KEY_COLUMNS, str(path))
-    columns = _vector_columns(df.columns, str(path))
+    return appearance_table(read_parquet_table(path), str(path))
+
+
+def appearance_table(df: pd.DataFrame, name: str) -> AppearanceTable:
+    """Reads the appearance table that the frame *df* holds, read from *name*.
+
+    Raises:
+        AppearanceTableError: *df* lacks ``frame`` or ``id`` or has no
+            contiguous ``emb_`` columns.
+    """
+    _require_columns(df, _KEY_COLUMNS, name)
+    columns = _vector_columns(df.columns, name)
     return AppearanceTable(
         frame=df["frame"].to_numpy(dtype=np.int64),
         id=df["id"].to_numpy(dtype=np.int64),

@@ -68,10 +68,12 @@ from mosaic.tracking.ops.chained_tracks import (
     chained_source_rows,
     digested_table,
     one_source_variant,
+    open_table,
     refuse_incomplete_variant,
     source_table_path,
     stale_rows,
     table_current,
+    table_digest,
     written_tables,
 )
 
@@ -140,15 +142,15 @@ class ResampleTracksParams(Params):
     ] = None
 
 
-def _built_from(ds: Dataset, row: pd.Series) -> WrittenTable:
-    """Return what a table re-gridded from the source *row* records.
+def _built_from(row: pd.Series, digest: str) -> WrittenTable:
+    """Return what a table re-gridded from the source *row*, digested as *digest*, records.
 
     The composition folds in a digest of the source table, so a table rewritten
     under the row it has is re-gridded again.
     """
     return digested_table(
         text_cell(row.get("consumed_composition", "")),
-        source_table_path(ds, row),
+        digest,
         None,
         before_digest=False,
     )
@@ -217,7 +219,12 @@ class ResampleTracksOp(Op[ResampleTracksParams]):
         rows = chained_source_rows(
             ds, params.source_tracks_run_id, scope.op_entries, producer=self.kind
         )
-        return stale_rows(ds, variant, rows, lambda row: _built_from(ds, row))
+        return stale_rows(
+            ds,
+            variant,
+            rows,
+            lambda row: _built_from(row, table_digest(source_table_path(ds, row))),
+        )
 
     def run(
         self,
@@ -376,16 +383,17 @@ def resample_one_entry(
     out_path = variant_root / f"{key}.parquet"
     outcome = ResampledEntry()
     try:
-        built_from = _built_from(ds, row)
-        if (
-            out_path.exists()
-            and not overwrite
-            and recorded is not None
-            and table_current(recorded, built_from)
-        ):
-            return outcome
         source = source_table_path(ds, row)
-        table = read_parquet_table(source)
+        with open_table(source) as opened:
+            built_from = _built_from(row, opened.digest)
+            if (
+                out_path.exists()
+                and not overwrite
+                and recorded is not None
+                and table_current(recorded, built_from)
+            ):
+                return outcome
+            table = opened.read(read_parquet_table)
         resampled = resample_entry_table(
             table,
             params.target_fps,

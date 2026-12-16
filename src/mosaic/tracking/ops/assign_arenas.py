@@ -60,10 +60,12 @@ from mosaic.tracking.ops.chained_tracks import (
     digested_table,
     folded_composition,
     one_source_variant,
+    open_table,
     refuse_incomplete_variant,
     source_table_path,
     stale_rows,
     table_current,
+    table_digest,
     written_tables,
 )
 
@@ -179,8 +181,8 @@ def _read_entry_layout(ds: Dataset, row: IndexedLayout) -> _EntryLayout | ValueE
     return _EntryLayout(declared, declared.layout.assignment_digest())
 
 
-def _built_from(ds: Dataset, row: pd.Series, layout: _EntryLayout) -> WrittenTable:
-    """Return what a table assigned from the source *row* by *layout* records.
+def _built_from(row: pd.Series, layout: _EntryLayout, digest: str) -> WrittenTable:
+    """Return what a table assigned from the source *row*, digested as *digest*, records.
 
     The composition folds in a digest of the source table, so a table rewritten
     under the row it has is assigned again. The first frame is the source's, so a
@@ -190,10 +192,7 @@ def _built_from(ds: Dataset, row: pd.Series, layout: _EntryLayout) -> WrittenTab
         text_cell(row.get("consumed_composition", "")), _ARENAS_TERM, layout.digest
     )
     return digested_table(
-        composition,
-        source_table_path(ds, row),
-        read_first_frame(row),
-        before_digest=True,
+        composition, digest, read_first_frame(row), before_digest=True
     )
 
 
@@ -274,11 +273,9 @@ class AssignArenasOp(Op[AssignArenasParams]):
                     text_cell(row.get("sequence", "")),
                 )
             ]
-            return (
-                _built_from(ds, row, layout)
-                if isinstance(layout, _EntryLayout)
-                else None
-            )
+            if not isinstance(layout, _EntryLayout):
+                return None
+            return _built_from(row, layout, table_digest(source_table_path(ds, row)))
 
         return stale_rows(ds, variant, rows, built_from)
 
@@ -335,19 +332,19 @@ class AssignArenasOp(Op[AssignArenasParams]):
                         "Dataset.set_arena_layout or 'mosaic arenas set'."
                     )
                     raise LookupError(message)
-                built_from = _built_from(ds, row, layout)
-                if (
-                    out_path.exists()
-                    and not overwrite
-                    and (recorded := written.get(key)) is not None
-                    and table_current(recorded, built_from)
-                ):
-                    ctx.heartbeat(done)
-                    continue
                 source = source_table_path(ds, row)
-                table, report = assign_arenas(
-                    read_parquet_table(source), layout.declared.layout
-                )
+                with open_table(source) as opened:
+                    built_from = _built_from(row, layout, opened.digest)
+                    if (
+                        out_path.exists()
+                        and not overwrite
+                        and (recorded := written.get(key)) is not None
+                        and table_current(recorded, built_from)
+                    ):
+                        ctx.heartbeat(done)
+                        continue
+                    source_table = opened.read(read_parquet_table)
+                table, report = assign_arenas(source_table, layout.declared.layout)
                 _ = ensure_track_schema(
                     table, std_format, strict=False, source=f"{group}/{sequence}"
                 )

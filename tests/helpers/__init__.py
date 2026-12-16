@@ -205,6 +205,8 @@ What lives where:
   paths it receives, and a property that records its reads, for the tests that
   count what a run calls, and a process high-water mark that rises once a
   feature has applied.
+- ``source_race`` -- writes another table over a source table as a chained op
+  first reads it, for the tests that the op digests and reads one file.
 - ``source_scan`` -- reads a module's source as a tree, for the tests that
   assert what a code path reads, calls and imports.
 - ``pyproject_requirements``: the requirements a ``pyproject.toml`` declares,
@@ -883,6 +885,7 @@ from tests.helpers.pyproject_requirements import (
     requirements_reaching,
     self_referenced_extras,
 )
+from tests.helpers.source_race import replace_before_first_read
 from tests.helpers.source_scan import (
     ImportedName,
     ReachedImport,
@@ -1765,6 +1768,7 @@ __all__ = [
     "observed",
     "raise_high_water_mark_once_applied",
     "record_path_calls",
+    "replace_before_first_read",
     "resolved_scope",
     "result_outputs",
     "result_run_root",

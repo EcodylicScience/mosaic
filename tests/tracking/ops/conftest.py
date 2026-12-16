@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import BinaryIO
 
 import pytest
 
@@ -17,12 +18,12 @@ def digest_reads(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
     unless its file changes.
     """
     reads: list[Path] = []
-    real = chained_tracks.file_digest
+    real = chained_tracks.handle_digest
 
-    def counting(path: Path, *, chunk: int = 1 << 20) -> str:
-        reads.append(path)
-        return real(path, chunk=chunk)
+    def counting(handle: BinaryIO, *, chunk: int = 1 << 20) -> str:
+        reads.append(Path(str(handle.name)))
+        return real(handle, chunk=chunk)
 
-    chained_tracks.digest_at_stat.cache_clear()
-    monkeypatch.setattr(chained_tracks, "file_digest", counting)
+    chained_tracks.digest_memo.clear()
+    monkeypatch.setattr(chained_tracks, "handle_digest", counting)
     return reads
