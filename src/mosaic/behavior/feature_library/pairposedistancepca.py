@@ -120,6 +120,13 @@ class PairPoseDistancePCABundle(TypedDict):
     version: str
     axes: NotRequired[Dimensions]
     """The ``dimensions`` of the fit. A bundle without it was fitted in 2."""
+    pose_indices: NotRequired[list[int]]
+    """The keypoint indices of the fit, in order. A bundle without it records none."""
+    include: NotRequired[dict[str, bool]]
+    """Which blocks of distances the fit's vectors hold, by ``include_*`` param.
+
+    A bundle without it records none.
+    """
 
 
 def _is_bundle(value: object) -> TypeGuard[PairPoseDistancePCABundle]:
@@ -329,6 +336,8 @@ class PairPoseDistancePCA:
             "tri_j": self._tri_j,
             "feat_len": self._feat_len,
             "version": self.version,
+            "pose_indices": self.params.pose.selected_indices(),
+            "include": self._included_blocks(),
         }
         if self.params.dimensions == 3:
             bundle["axes"] = 3
@@ -430,7 +439,9 @@ class PairPoseDistancePCA:
                 f"dimensions is {self.params.dimensions} and the model was "
                 f"fitted with {fitted_axes}"
             )
-        if bundle["feat_len"] != feat_len:
+        layout = self._layout_mismatches(bundle)
+        found.extend(layout)
+        if bundle["feat_len"] != feat_len and not layout:
             found.append(
                 f"pose, include_intra_A, include_intra_B and include_inter make "
                 f"vectors of {feat_len} distances and the model was fitted on "
@@ -442,6 +453,38 @@ class PairPoseDistancePCA:
                 + "; ".join(found)
                 + ". Give the apply step the params of the fit step."
             )
+
+    def _included_blocks(self) -> dict[str, bool]:
+        """The ``include_*`` params, which choose the blocks of a vector."""
+        return {
+            "include_intra_A": self.params.include_intra_A,
+            "include_intra_B": self.params.include_intra_B,
+            "include_inter": self.params.include_inter,
+        }
+
+    def _layout_mismatches(self, bundle: PairPoseDistancePCABundle) -> list[str]:
+        """Where the keypoints or blocks differ from the fit's, when it recorded them.
+
+        Vectors of equal length can still hold other distances, so the width
+        alone does not tell a model from a mismatch.
+        """
+        found: list[str] = []
+        fitted_indices = bundle.get("pose_indices")
+        indices = self.params.pose.selected_indices()
+        if fitted_indices is not None and fitted_indices != indices:
+            found.append(
+                f"pose_indices is {indices} and the model was fitted on "
+                f"{fitted_indices}"
+            )
+        fitted_blocks = bundle.get("include")
+        if fitted_blocks is not None:
+            for name, value in self._included_blocks().items():
+                if fitted_blocks.get(name, value) != value:
+                    found.append(
+                        f"{name} is {value} and the model was fitted with "
+                        f"{fitted_blocks[name]}"
+                    )
+        return found
 
     def _vector_layout(self) -> tuple[np.ndarray, np.ndarray, int]:
         """The lower-triangle indices of one animal's keypoints and the vector length."""

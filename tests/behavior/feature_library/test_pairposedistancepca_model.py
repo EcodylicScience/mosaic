@@ -187,6 +187,78 @@ def test_params_that_disagree_with_the_model_are_refused(tmp_path: Path) -> None
         _ = _applying(tmp_path, model, include_inter=False)
 
 
+# --- the layout of a model ----------------------------------------------------------
+
+
+def test_a_fit_records_the_keypoints_and_the_blocks_of_its_vectors(
+    tmp_path: Path,
+) -> None:
+    bundle = joblib.load(
+        _fitted(tmp_path, include_intra_B=False, pose={"pose_indices": [0, 2]})
+    )
+
+    assert bundle["pose_indices"] == [0, 2]
+    assert bundle["include"] == {
+        "include_intra_A": True,
+        "include_intra_B": False,
+        "include_inter": True,
+    }
+
+
+def test_other_keypoints_of_the_same_count_are_refused_by_name(tmp_path: Path) -> None:
+    model = _fitted(tmp_path, pose={"pose_indices": [0, 1, 2]})
+
+    with pytest.raises(ValueError, match=r"(?s)pose_indices.*\[0, 1, 3\].*\[0, 1, 2\]"):
+        _ = _applying(tmp_path, model, pose={"pose_indices": [0, 1, 3]})
+
+
+def test_the_same_keypoints_in_another_order_are_refused(tmp_path: Path) -> None:
+    model = _fitted(tmp_path, pose={"pose_indices": [0, 1, 2]})
+
+    with pytest.raises(ValueError, match="pose_indices"):
+        _ = _applying(tmp_path, model, pose={"pose_indices": [2, 1, 0]})
+
+
+def test_a_count_and_the_indices_it_stands_for_are_the_same_keypoints(
+    tmp_path: Path,
+) -> None:
+    model = _fitted(tmp_path)
+
+    scores = _applying(tmp_path, model, pose={"pose_indices": [0, 1, 2]}).apply(
+        _tracks("other")
+    )
+
+    assert not scores.empty
+
+
+def test_other_blocks_of_the_same_width_are_refused_by_name(tmp_path: Path) -> None:
+    only_a = {"include_intra_A": True, "include_intra_B": False, "include_inter": False}
+    only_b = {"include_intra_A": False, "include_intra_B": True, "include_inter": False}
+    model = _fitted(tmp_path, **only_a)
+
+    with pytest.raises(ValueError) as refused:
+        _ = _applying(tmp_path, model, **only_b)
+
+    message = str(refused.value)
+    assert "include_intra_A is False and the model was fitted with True" in message
+    assert "include_intra_B is True and the model was fitted with False" in message
+    assert "include_inter" not in message
+
+
+def test_a_model_without_a_recorded_layout_is_checked_by_width(tmp_path: Path) -> None:
+    """A fit before the layout was recorded holds only the length of its vectors."""
+    path = _fitted(tmp_path)
+    bundle = joblib.load(path)
+    del bundle["pose_indices"]
+    del bundle["include"]
+    joblib.dump(bundle, path)
+
+    feature = _applying(tmp_path, path, pose={"pose_indices": [1, 2, 3]})
+    assert feature.params.pose.selected_indices() == [1, 2, 3]
+    with pytest.raises(ValueError, match="include_inter"):
+        _ = _applying(tmp_path, path, include_inter=False)
+
+
 def test_the_model_artifact_names_the_result_of_a_fit() -> None:
     fitted = Result(
         feature="pair-posedistance-pca__from__tracks", run_id="0.3-1234567890"
