@@ -30,6 +30,18 @@ def test_trex_registered_as_gpu_convert_op():
     assert op_resource_class("trex") == "gpu"
 
 
+def test_track_max_speed_description_names_the_default_and_the_pixel_unit():
+    from mosaic.tracking.trex.params import TrexParams
+
+    schema = TrexParams.model_json_schema()["properties"]["track_max_speed"]
+    description = schema["description"]
+
+    assert "40" in description
+    assert "pixels per second" in description
+    assert "cm_per_pixel" in description
+    assert schema["x-mosaic-unit"] == "cm/s"
+
+
 def test_trex_op_run_id_matches_standalone_run_trex(tmp_path):
     # TrexOp must produce the same content run_id as calling run_trex directly for the same
     # settings, so existing TREx tracks stay cache-valid after the op refactor. Scope to a

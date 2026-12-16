@@ -74,8 +74,11 @@ _TRACK_MAX_INDIVIDUALS_DESCRIPTION = (
 )
 
 _TRACK_MAX_SPEED_DESCRIPTION = (
-    "The maximum plausible speed. Its meaning depends on the cm_per_pixel the "
-    "conversion applied."
+    "The maximum plausible speed. Unset, TREx applies 40. TREx reads it in "
+    "centimeters per second and converts through the cm_per_pixel the "
+    "conversion applied. When the conversion applied no scale (cm_per_pixel "
+    "1), the limit is in pixels per second, so the default of 40 allows "
+    "little movement."
 )
 
 _TRACK_MAX_REASSIGN_TIME_DESCRIPTION = (

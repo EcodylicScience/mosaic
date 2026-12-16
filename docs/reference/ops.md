@@ -309,7 +309,7 @@ Run TRex (convert + track) over scoped videos, bridging results into ``tracks/``
 | `meta_encoding` | `string` \| `None` | `null` |  | The pixel encoding. Known values are gray and rgb8. |
 | `convert_extra_settings` | `object` \| `None` | `null` |  | Additional TREx parameters sent as -key value pairs for the conversion phase. A None value removes a parameter mosaic would otherwise send. |
 | `track_max_individuals` | `integer` \| `None` | `null` |  | The maximum number of simultaneous individuals to track. Unset, TREx applies 1024. |
-| `track_max_speed` | `number` \| `None` | `null` |  | The maximum plausible speed. Its meaning depends on the cm_per_pixel the conversion applied. [cm/s] |
+| `track_max_speed` | `number` \| `None` | `null` |  | The maximum plausible speed. Unset, TREx applies 40. TREx reads it in centimeters per second and converts through the cm_per_pixel the conversion applied. When the conversion applied no scale (cm_per_pixel 1), the limit is in pixels per second, so the default of 40 allows little movement. [cm/s] |
 | `track_max_reassign_time` | `number` \| `None` | `null` |  | How long to wait before giving up on a lost individual. Unset, TREx applies 0.5. [s] |
 | `track_trusted_probability` | `number` \| `None` | `null` |  | The probability below which the current tracklet ends and a new one starts. Unset, TREx applies 0.25. Lowering it produces longer tracklets held together by weaker evidence. |
 | `analysis_range` | tuple of (`integer`, `integer`) \| `None` | `null` |  | The frame range to analyze. -1 means the beginning or the end of the video. |

@@ -346,6 +346,12 @@ from its cache until it is run again with `--overwrite`.
     defaults to unset and is then absent from the command entirely, so **TRex's own
     default applies**. Set the ones you care about and leave the rest alone.
 
+    One default deserves a check. `track_max_speed` defaults to 40 in TRex, read in cm/s
+    through the conversion's `cm_per_pixel`. When the conversion applied no scale
+    (`cm_per_pixel` of 1, as recorded in the converted NPZ), the limit is 40 pixels per
+    second, which can drop most positions of a fast animal in a small frame while the run
+    still reports success. Set `cm_per_pixel` or `track_max_speed` for such a video.
+
 ??? note "TRex: which tracklet a row belongs to"
 
     Every converted TRex table carries `tracklet_start`: the first frame of the
