@@ -46,8 +46,7 @@ from mosaic.core.pipeline.graph.validate import (
     level_caution,
     subgroup_cautions,
 )
-from tests.helpers import run_child
-from tests.helpers.recipes import CONVERT_TRACKS_STEP
+from tests.helpers import CONVERT_TRACKS_STEP, run_child
 
 # --- hand-built declarations, so the unit tests need no registry -------------
 

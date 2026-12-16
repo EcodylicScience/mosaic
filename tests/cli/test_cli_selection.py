@@ -9,6 +9,7 @@ import pytest
 from typer.testing import CliRunner, Result
 
 from mosaic.cli import app
+from mosaic.core.annotations.sequence_tags import import_sequence_tags
 from mosaic.core.dataset import Dataset
 from mosaic.core.entry import Entry
 from mosaic.core.manifest import MANAGED_BY_KEY
@@ -52,6 +53,13 @@ def _refused(ds: Dataset, *arguments: str) -> str:
     return result.stderr
 
 
+def _tag_entries(ds: Dataset) -> None:
+    """Give each entry of ``ds`` a ``split`` sequence tag."""
+    csv = ds.base_dir / "splits.csv"
+    csv.write_text("entry,split\ng1:s1,train\ng1:s2,val\ng2:s1,train\n:solo,test\n")
+    _ = import_sequence_tags(ds, csv)
+
+
 def _directory(ds: Dataset) -> Path:
     return ds.base_dir / ".mosaic" / "selections"
 
@@ -89,6 +97,43 @@ class TestSave:
         _ = _selection(ds, "save", "both", "--group", "g1", "--group", "g2")
 
         assert _entries(ds, "both") == ENTRIES
+
+    def test_tag_flags_save_the_entries_that_hold_the_tag(self, ds: Dataset) -> None:
+        _tag_entries(ds)
+
+        _ = _selection(ds, "save", "train", "--tag", "split=train")
+
+        assert _entries(ds, "train") == [("g1", "s1"), ("g2", "s1")]
+
+    def test_tag_alternatives_of_one_name_are_joined(self, ds: Dataset) -> None:
+        _tag_entries(ds)
+
+        _ = _selection(ds, "save", "held", "--tag", "split=val", "--tag", "split=test")
+
+        assert _entries(ds, "held") == [("", "solo"), ("g1", "s2")]
+
+    def test_a_tag_beside_a_group_keeps_the_entries_of_that_group(
+        self, ds: Dataset
+    ) -> None:
+        _tag_entries(ds)
+
+        _ = _selection(ds, "save", "g1train", "--tag", "split=train", "--group", "g1")
+
+        assert _entries(ds, "g1train") == [("g1", "s1")]
+
+    def test_a_tag_saves_what_the_sequence_tags_scope_saves(self, ds: Dataset) -> None:
+        _tag_entries(ds)
+
+        _ = _selection(ds, "save", "by-flag", "--tag", "split=train")
+        _ = _selection(
+            ds,
+            "save",
+            "by-scope",
+            "--from-scope",
+            '{"sequence_tags": {"split": ["train"]}}',
+        )
+
+        assert _entries(ds, "by-flag") == _entries(ds, "by-scope")
 
     def test_a_scope_saves_the_entries_it_selects(self, ds: Dataset) -> None:
         _ = _selection(ds, "save", "firsts", "--from-scope", '{"sequences": ["s1"]}')
@@ -181,8 +226,17 @@ class TestSave:
             ["--entry", "g1:s1", "--group", "g1"],
             ["--entry", "g1:s1", "--from-scope", "{}"],
             ["--group", "g1", "--entries-file", "entries.txt"],
+            ["--entry", "g1:s1", "--tag", "split=train"],
+            ["--tag", "split=train", "--entries-file", "entries.txt"],
         ],
-        ids=["none", "entry-and-group", "entry-and-scope", "group-and-file"],
+        ids=[
+            "none",
+            "entry-and-group",
+            "entry-and-scope",
+            "group-and-file",
+            "entry-and-tag",
+            "tag-and-file",
+        ],
     )
     def test_exactly_one_source_of_entries_is_required(
         self, ds: Dataset, sources: list[str]
@@ -191,6 +245,7 @@ class TestSave:
 
         assert "--from-scope" in message
         assert "--entries-file" in message
+        assert "--tag" in message
         assert not _directory(ds).exists()
 
     def test_an_existing_name_is_refused_and_the_file_is_kept(

@@ -2120,10 +2120,11 @@ $ mosaic selection save [OPTIONS] {name}
 **Options**:
 
 * `-m, --manifest <path>`: Path to the dataset manifest (dataset.yaml).  [required]
-* `--from-scope <str>`: Save the entries of a scope given as JSON: an inline object, @path.json or @- for stdin, such as {"groups": ["g"]}.
+* `--from-scope <str>`: Save the entries of a scope given as JSON: an inline object, @path.json or @- for stdin, such as {"groups": ["g"]} or {"sequence_tags": {"NAME": ["VALUE"]}}.
 * `--entries-file <path>`: Save the entries in a file: one group:sequence token on each line, or a JSON list of [group, sequence] pairs.
 * `--entry <str>`: Save a group:sequence entry (repeatable), or the entries of a saved selection as @name, alone.
 * `--group <str>`: Save every entry of a group (repeatable).
+* `--tag <str>`: Narrow to the entries holding a sequence tag, as NAME=VALUE (repeatable). A value is read by its tag's type. The values of one name are alternatives and different names must all match. NAME alone names a label tag and matches the entries it is assigned to. With --group, keeps the selected entries of those groups. Not with --entry.
 * `--note <str>`: Free text to keep with the selection.
 * `--json`: Emit JSON.
 * `--help`: Show this message and exit.

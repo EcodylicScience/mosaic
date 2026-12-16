@@ -1102,10 +1102,12 @@ mosaic selection show -m dataset.yaml day1
 mosaic selection delete -m dataset.yaml pilot
 ```
 
-`save` takes its entries from one of `--group` (repeatable), `--entry group:sequence`
-(repeatable), `--entries-file` (one `group:sequence` token on each line, or a JSON list
-of `[group, sequence]` pairs) or `--from-scope`, which takes a scope as JSON such as
-`'{"groups": ["day1"]}'`. It refuses an empty list and an entry the dataset does not
+`save` takes its entries from one of `--group` (repeatable), `--tag NAME=VALUE`
+(repeatable; the entries that hold the sequence tag, as in `mosaic pipeline plan`, and
+beside `--group` the ones of those groups), `--entry group:sequence` (repeatable),
+`--entries-file` (one `group:sequence` token on each line, or a JSON list of
+`[group, sequence]` pairs) or `--from-scope`, which takes a scope as JSON such as
+`'{"groups": ["day1"]}'` or `'{"sequence_tags": {"split": ["train"]}}'`. It refuses an empty list and an entry the dataset does not
 hold, naming up to five. `--note` keeps free text with it. A name may not be empty,
 start with a dot, hold whitespace, `:` or `@`, or be longer than 128 bytes, and two
 names that differ only in case count as one. `save` refuses a name that exists, so

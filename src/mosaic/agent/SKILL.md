@@ -238,7 +238,8 @@ than that without asking the user.
 - A run, plan or read with no scope covers the entries the dataset holds when it runs,
   so more entries change what an earlier command computes. **Before a dataset grows,
   save the entries an analysis used as a selection**: `mosaic selection save NAME
-  --group G` (or `--entry`, `--entries-file`, `--from-scope`, with `--note`), and in the
+  --group G` (or `--tag NAME=VALUE`, `--entry`, `--entries-file`, `--from-scope`, with
+  `--note`), and in the
   MCP `manage_dataset` with `save_selection`, `selection_name`, `entries` and `note`. A
   selection never changes, and a name that exists is refused. Name it in every later
   plan and read: `--entries @NAME` of `mosaic run` and `mosaic prerequisites`, and

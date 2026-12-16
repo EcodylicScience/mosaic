@@ -18,6 +18,7 @@ import typer
 
 from mosaic.cli._context import load_dataset
 from mosaic.cli._io import (
+    TagOption,
     command_line_scope,
     emit_json,
     entries_scope,
@@ -46,7 +47,7 @@ selection_app = typer.Typer(
 NameArgument = Annotated[str, typer.Argument(help="The selection's name.")]
 JsonOption = Annotated[bool, typer.Option("--json", help="Emit JSON.")]
 
-_SOURCES = "--from-scope, --entries-file, --entry or --group"
+_SOURCES = "--from-scope, --entries-file, --entry, --group or --tag"
 
 
 def _refuse_managed(dataset: Dataset, verb: str) -> None:
@@ -115,7 +116,8 @@ def save_command(
         typer.Option(
             "--from-scope",
             help="Save the entries of a scope given as JSON: an inline object, "
-            '@path.json or @- for stdin, such as {"groups": ["g"]}.',
+            '@path.json or @- for stdin, such as {"groups": ["g"]} or '
+            '{"sequence_tags": {"NAME": ["VALUE"]}}.',
         ),
     ] = None,
     entries_file: Annotated[
@@ -138,6 +140,7 @@ def save_command(
         list[str] | None,
         typer.Option("--group", help="Save every entry of a group (repeatable)."),
     ] = None,
+    tag: TagOption = None,
     note: Annotated[
         str, typer.Option("--note", help="Free text to keep with the selection.")
     ] = "",
@@ -147,7 +150,12 @@ def save_command(
     from mosaic.core.pipeline.error_kind import ClassifiedError
     from mosaic.core.selections import save_selection
 
-    given = [from_scope is not None, entries_file is not None, bool(entry), bool(group)]
+    given = [
+        from_scope is not None,
+        entries_file is not None,
+        bool(entry),
+        bool(group) or bool(tag),
+    ]
     if sum(given) != 1:
         fail(f"Name the entries with exactly one of {_SOURCES}.")
     dataset = load_dataset(manifest)
@@ -158,7 +166,7 @@ def save_command(
         choice = (
             command_line_scope(None, None, None, from_scope)
             if from_scope is not None
-            else entries_scope(entry, group)
+            else entries_scope(entry, group, tags=tag)
         )
         if choice is None:
             fail(f"Name the entries with exactly one of {_SOURCES}.")
