@@ -1269,10 +1269,11 @@ Resolve a recipe against a dataset: identities, coverage, what is left.
 Exits 1 when the dataset refuses the recipe. Under ``--json`` the plan is
 printed with its problems. A ``schema_family_mismatch`` or
 ``variant_ambiguous`` refusal prints the error envelope with its reason
-instead of the plan, and also exits 1. The requests of the recipe over an
-overlapping scope that have not ended, running or orphaned, are listed with
-it. ``--tracks-run-id`` names the tracks variant that the steps reading the
-tracks read, which an entry of two variants requires.
+instead of the plan, and also exits 1. The running requests of any recipe
+that compute a run of the plan, and the orphaned requests of this recipe
+over an overlapping scope, are listed with it. ``--tracks-run-id`` names the
+tracks variant that the steps reading the tracks read, which an entry of two
+variants requires.
 ``--labels-run-id KIND=VARIANT`` names the labels variant of a kind that the
 steps reading it read. ``--pin`` serves a
 fitted step from a finished run, and ``--applies-request`` reuses the fit of

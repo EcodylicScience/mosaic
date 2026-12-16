@@ -106,6 +106,7 @@ from tests.helpers import (
     add_tracks_variant,
     add_transcode_derivative,
     chain_recipe,
+    named_recipe,
     assert_tree_unchanged,
     clip_facts,
     convert_tracks_from_raw,
@@ -246,7 +247,10 @@ def test_the_plan_lists_the_open_and_orphaned_requests_of_its_recipe(
     running = submit_request(tracked, speed_recipe()).request
     orphaned = submit_request(tracked, speed_recipe()).request
     _ = write_driver_lease(tracked.base_dir, orphaned.request_id, stale=True)
-    _ = submit_request(tracked, speed_recipe(), scope=Scope(entries=[("", "seq_b")]))
+    seq_b = Scope(entries=[("", "seq_b")])
+    finished = submit_request(tracked, speed_recipe(), scope=seq_b).request
+    _ = run_pipeline(tracked, speed_recipe(), scope=seq_b, request=finished)
+    _ = submit_request(tracked, speed_recipe(), scope=seq_b)
     recipe = tmp_path / "speed.json"
     _ = recipe.write_text(json.dumps(SPEED_RECIPE))
 
@@ -276,6 +280,27 @@ def test_the_plan_lists_the_open_and_orphaned_requests_of_its_recipe(
     assert result.exit_code == 0, result.output
     wire = PlanWire.model_validate_json(result.stdout)
     assert wire.open_requests == listed
+
+
+def test_the_cli_plan_names_a_running_request_of_another_recipe_below_its_table(
+    tracked: Dataset, tmp_path: Path
+) -> None:
+    running = submit_request(tracked, speed_recipe()).request
+    other = named_recipe(speed_recipe(), "another name")
+    recipe = tmp_path / "other.json"
+    _ = recipe.write_text(other.model_dump_json())
+
+    result = CliRunner().invoke(
+        app,
+        ["pipeline", "plan", "-m", str(tracked.manifest_path), "-r", f"@{recipe}"],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert (
+        f"note: request {running.request_id} of recipe {running.recipe_digest} "
+        f"is running and computes runs of this plan"
+    ) in result.stderr
+    assert "of this recipe" not in result.stderr
 
 
 def test_a_cold_scope_dependent_step_predicts_its_scope(tracked: Dataset) -> None:

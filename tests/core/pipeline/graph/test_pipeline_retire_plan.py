@@ -26,6 +26,7 @@ from mosaic.core.pipeline.graph import (
     RetirementPlan,
     RetirementPlanWire,
     RetirementSpec,
+    plan_fingerprint,
     plan_retirement,
     recipe_digest,
     recipe_path,
@@ -467,6 +468,22 @@ def test_the_fingerprint_moves_with_a_keepers_plan(dataset: Dataset) -> None:
 
     assert before.removable == after.removable
     assert before.fingerprint != after.fingerprint
+
+
+def test_a_keeper_step_finishing_in_full_leaves_the_fingerprint(
+    dataset: Dataset,
+) -> None:
+    ran = run_pipeline(dataset, speed_heading_recipe())
+    kept_recipe = named_recipe(speed_recipe_stepping(2), "keeper")
+    keeper = _keeper(kept_recipe)
+
+    before = _plan(dataset, [ran.recipe_digest], [keeper])
+    _ = run_pipeline(dataset, kept_recipe)
+    after = _plan(dataset, [ran.recipe_digest], [keeper])
+
+    assert before.removable == after.removable
+    assert plan_fingerprint(after.plans[0]) != plan_fingerprint(before.plans[0])
+    assert before.fingerprint == after.fingerprint
 
 
 def test_the_fingerprint_moves_when_a_run_ages_past_the_policy(

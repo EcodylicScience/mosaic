@@ -432,10 +432,13 @@ def retirement_fingerprint(
 
     The digest covers the dataset's ``uuid``, the policy, the retired digests, the
     digests not retired with their reasons, each keeper plan's
-    :func:`~.serialize.plan_fingerprint` and the removable runs, each set sorted.
-    A keeper's tag revision enters it, beside its plan's fingerprint, only when
-    there is one, because the plan fingerprint has no tag-revision term. A
-    keeper's tracks variant enters through its plan's fingerprint. The instant
+    :func:`~.serialize.plan_digest` and the removable runs, each set sorted. The
+    digest and not the plan fingerprint stands for a keeper, because the
+    fingerprint also lists the keeper's complete steps, and a confirm must not
+    go stale when another request finishes one of them. A keeper's tag revision
+    enters it, beside its plan's digest, only when there is one, because the
+    digest has no tag-revision term. A keeper's tracks variant enters through
+    its plan's digest. The instant
     of the plan, the sizes and the kept runs are left out, so a plan made again
     differs only when the runs it may remove, a keeper's plan or a keeper's tag
     revision differ.
@@ -453,14 +456,14 @@ def retirement_fingerprint(
         The fingerprint.
     """
     from .digest import document_digest
-    from .serialize import cleanup_fingerprint_parts, plan_fingerprint
+    from .serialize import cleanup_fingerprint_parts, plan_digest
 
     refused: list[JsonValue] = [
         [digest, reason]
         for digest, reason in sorted((each.digest, each.reason) for each in not_retired)
     ]
     retire: list[JsonValue] = [*sorted(retired)]
-    planned: list[JsonValue] = [*sorted(plan_fingerprint(plan) for plan in plans)]
+    planned: list[JsonValue] = [*sorted(plan_digest(plan) for plan in plans)]
     document: dict[str, JsonValue] = {
         "dataset": dataset_uuid,
         **cleanup_fingerprint_parts(policy, cleanup.removable),
@@ -469,7 +472,7 @@ def retirement_fingerprint(
         "keepers": planned,
     }
     tagged: list[JsonValue] = [
-        [plan_fingerprint(plan), keeper.tag_revision.model_dump(mode="json")]
+        [plan_digest(plan), keeper.tag_revision.model_dump(mode="json")]
         for keeper, plan in zip(keepers, plans, strict=True)
         if keeper.tag_revision is not None
     ]

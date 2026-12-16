@@ -921,8 +921,11 @@ class PlanFields[StepT: PlannedStepFields](GraphModel):
     Attributes:
         recipe_digest: What names the recipe.
         fingerprint: The digest of this plan's resolution against the
-            dataset (``plan_fingerprint``). A submission given it as ``expect_plan``
-            raises ``PlanChanged`` when the dataset has changed since.
+            dataset, followed by ``.`` and the ids of the steps it reuses when
+            there are any (``plan_fingerprint``). A submission given it as
+            ``expect_plan`` raises ``PlanChanged`` unless ``plan_matches_fingerprint``
+            accepts the plan resolved then: the digest is unchanged and each
+            reused step is still complete.
         scope_size: How many entries the graph is planned over.
         complete: Whether every step is already computed over its scope.
         steps: Every step, in topological order.

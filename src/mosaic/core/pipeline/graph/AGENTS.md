@@ -38,8 +38,9 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   (`test_a_reused_run_removed_after_review_is_a_conflict_and_writes_nothing`). Given
   `expect_plan`, `submit_request` and the MCP `submit_pipeline` compare it before
   writing either file and raise `PlanChanged`, a `conflict` and not a `RefusalReason`
-  (`test_pipeline_plan_fingerprint.py`). The score plan's fingerprint is its own and
-  compares by equality.
+  (`test_pipeline_plan_fingerprint.py`). The score plan's fingerprint is its own: a
+  dry run or a moved plan compares it by equality, and any other score run leaves the
+  comparison to `submit_request`'s subset check.
 - A bound step (`Request.bind`, `BoundRef`) is the run it names and is never executed
   (`test_pipeline_bind.py`). The plan gives it that `run_id` and storage and the status
   `bound` (`BOUND_STATUS`, in `COMPLETE_STATUSES`; `model.StepStatus` spells it flat
@@ -277,9 +278,11 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   `--tracks-run-id`. `plan_retirement` and `run_retirement` pass both to
   `plan_pipeline`. Each is left out of a dump when unset
   (`test_pipeline_retire_plan.py`). The tag revision enters `retirement_fingerprint`
-  beside its keeper's plan fingerprint, and the variant enters through that plan
-  fingerprint. Without a variant a keeper over an entry of two variants is
-  `keeper_unresolved`. `retirement_fingerprint` leaves out `planned_at`,
+  beside its keeper's `plan_digest`, and the variant enters through that digest. The
+  keeper's reused steps stay out (`plan_digest`, not `plan_fingerprint`), so another
+  request finishing one does not make a confirm stale
+  (`test_a_keeper_step_finishing_in_full_leaves_the_fingerprint`). Without a variant a
+  keeper over an entry of two variants is `keeper_unresolved`. `retirement_fingerprint` leaves out `planned_at`,
   sizes and the kept runs. `RetirementSpec` (`model.py`) is the approved form and the
   params of the `retire-recipes` op (`core/pipeline/retire_recipes.py`), which a worker
   receives, so a keeper's recipe travels as a document. `run_retirement` writes the op

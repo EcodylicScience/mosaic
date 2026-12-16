@@ -70,6 +70,7 @@ if TYPE_CHECKING:
 __all__ = [
     "LARGE_SCOPE_ENTRIES",
     "cleanup_fingerprint_parts",
+    "plan_digest",
     "plan_fingerprint",
     "plan_matches_fingerprint",
     "plan_wire",
@@ -510,7 +511,7 @@ def plan_fingerprint(plan: Plan) -> str:
     Returns:
         The digest, with the reused steps when there are any.
     """
-    digest = _plan_digest(plan)
+    digest = plan_digest(plan)
     reused = _reused_steps(plan)
     if not reused:
         return digest
@@ -536,7 +537,7 @@ def plan_matches_fingerprint(plan: Plan, expected: str) -> bool:
         Whether a submission that expects *expected* may go on with *plan*.
     """
     digest, separator, listed = expected.partition(".")
-    if digest != _plan_digest(plan):
+    if digest != plan_digest(plan):
         return False
     if not separator:
         return True
@@ -559,8 +560,13 @@ def _reused_steps(plan: Plan) -> list[str]:
     )
 
 
-def _plan_digest(plan: Plan) -> str:
-    """The digest of what *plan* resolved, which :func:`plan_fingerprint` leads with."""
+def plan_digest(plan: Plan) -> str:
+    """The digest of what *plan* resolved, which :func:`plan_fingerprint` leads with.
+
+    Unlike the fingerprint, it does not move when a step the plan reuses is
+    added, so a fingerprint of a larger document uses it where it names the plan
+    and not the steps that are already complete.
+    """
     document: dict[str, JsonValue] = {
         "dataset": plan.dataset_uuid,
         "recipe": plan.recipe_digest,

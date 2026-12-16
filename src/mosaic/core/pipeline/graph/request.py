@@ -149,8 +149,8 @@ class PlanChanged(ClassifiedError):
             f"the plan of this recipe has fingerprint {found!r}, and the "
             f"submission expected {expected!r}. The dataset changed after it was "
             f"planned, a run it reused was removed, or the plan was made with "
-            f"other entries or binds than the submission's. Plan the recipe again with them, review it, and "
-            f"submit with the new fingerprint."
+            f"other entries or binds than the submission's. Plan the recipe "
+            f"again with them, review it, and submit with the new fingerprint."
         )
         super().__init__(message)
         self.expected: str = expected
