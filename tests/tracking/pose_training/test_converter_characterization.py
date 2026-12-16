@@ -594,6 +594,17 @@ def test_a_class_filter_that_excludes_every_point_names_both_class_lists(
         _ = _NOTHING_WRITTEN[case](sources, tmp_path / "out")
 
 
+def test_a_coco_file_with_identity_under_another_key_converts_without_a_warning(
+    sources: dict[str, Any], tmp_path: Path
+) -> None:
+    """A pose dataset has no identity, and the warnings filter makes a warning fail."""
+    coco = json.loads(sources["coco"].read_text())
+    for annotation in coco["annotations"]:
+        annotation["attributes"] = {"track_id": 3}
+    sources["coco"].write_text(json.dumps(coco))
+    _ = _case_coco_keypoints(sources, tmp_path / "out")
+
+
 def test_a_nested_image_name_draws_its_split_on_the_name_the_xml_gives(
     sources: dict[str, Any], tmp_path: Path
 ) -> None:

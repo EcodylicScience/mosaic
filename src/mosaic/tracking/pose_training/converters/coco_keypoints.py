@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import warnings
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
@@ -71,12 +72,16 @@ def convert_coco_keypoints(
     images_dir = Path(images_dir)
     output_dir = Path(output_dir)
 
-    annotations = read_coco_keypoints(
-        coco_json_path,
-        images_dir,
-        category_name=category_name,
-        keypoint_indices=keypoint_indices,
-    )
+    with warnings.catch_warnings():
+        # A pose dataset carries no identity, so the reader's advice to pass
+        # identity_key= does not apply here.
+        warnings.filterwarnings("ignore", message=".*pass identity_key=")
+        annotations = read_coco_keypoints(
+            coco_json_path,
+            images_dir,
+            category_name=category_name,
+            keypoint_indices=keypoint_indices,
+        )
     schema = annotations.schema
 
     usable = usable_frames(annotations, source=coco_json_path)

@@ -18,6 +18,7 @@ import pytest
 from pydantic import ValidationError
 
 from mosaic.core.annotations.readers import read_coco_keypoints
+from mosaic.core.annotations.readers.coco import IdentityKey
 
 
 def _coco(tmp_path: Path, **overrides: Any) -> Path:
@@ -274,7 +275,7 @@ def _tracked(tmp_path: Path, **identity: Any) -> Path:
     )
 
 
-_FOREIGN_SPELLINGS = [
+_FOREIGN_SPELLINGS: list[tuple[IdentityKey, dict[str, Any]]] = [
     ("track_id", {"track_id": 4}),
     ("attributes.track_id", {"attributes": {"track_id": 4}}),
     ("attributes.object_id", {"attributes": {"object_id": 4}}),
@@ -286,10 +287,10 @@ _FOREIGN_SPELLINGS = [
     ("key", "written"), _FOREIGN_SPELLINGS, ids=[k for k, _ in _FOREIGN_SPELLINGS]
 )
 def test_the_named_identity_key_is_the_one_read(
-    tmp_path: Path, key: str, written: dict[str, Any]
+    tmp_path: Path, key: IdentityKey, written: dict[str, Any]
 ) -> None:
     path = _tracked(tmp_path, **written)
-    annotations = read_coco_keypoints(path, tmp_path, identity_key=key)  # pyright: ignore[reportArgumentType]
+    annotations = read_coco_keypoints(path, tmp_path, identity_key=key)
     assert annotations.frames[0].objects[0].track_id == "4"
 
 
@@ -297,12 +298,12 @@ def test_the_named_identity_key_is_the_one_read(
     ("key", "written"), _FOREIGN_SPELLINGS, ids=[k for k, _ in _FOREIGN_SPELLINGS]
 )
 def test_an_identity_of_zero_under_any_key_is_not_absent(
-    tmp_path: Path, key: str, written: dict[str, Any]
+    tmp_path: Path, key: IdentityKey, written: dict[str, Any]
 ) -> None:
     """CVAT numbers tracks from 0, and a falsy value must not read as missing."""
     zero = json.loads(json.dumps(written).replace("4", "0"))
     path = _tracked(tmp_path, **zero)
-    annotations = read_coco_keypoints(path, tmp_path, identity_key=key)  # pyright: ignore[reportArgumentType]
+    annotations = read_coco_keypoints(path, tmp_path, identity_key=key)
     assert annotations.frames[0].objects[0].track_id == "0"
 
 
@@ -370,7 +371,13 @@ def test_a_file_with_no_identity_anywhere_does_not_warn(tmp_path: Path) -> None:
 
 def test_an_unknown_identity_key_is_refused(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="identity_key"):
-        _ = read_coco_keypoints(_coco(tmp_path), tmp_path, identity_key="object_id")  # pyright: ignore[reportArgumentType]
+        # Hands the reader a key its type forbids, to check the runtime refusal
+        # (PRINCIPLES.md#id-refuse-not-guess).
+        _ = read_coco_keypoints(
+            _coco(tmp_path),
+            tmp_path,
+            identity_key="object_id",  # pyright: ignore[reportArgumentType]
+        )
 
 
 def test_attributes_that_are_not_an_object_read_as_no_identity(tmp_path: Path) -> None:
