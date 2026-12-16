@@ -29,12 +29,13 @@ remapping edges leaves them naming positions that no longer exist.
 from __future__ import annotations
 
 import json
+import warnings
 from collections import defaultdict
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal, cast, get_args
 
-from pydantic import BaseModel, BeforeValidator, Field
+from pydantic import BaseModel, BeforeValidator, Field, TypeAdapter
 
 from mosaic.core.annotations.model import (
     AnnotationFrame,
@@ -46,7 +47,19 @@ from mosaic.core.annotations.model import (
     Visibility,
 )
 
-__all__ = ["read_coco_keypoints"]
+__all__ = ["IdentityKey", "read_coco_keypoints"]
+
+IdentityKey = Literal[
+    "track_id", "attributes.track_id", "attributes.object_id", "instance_id"
+]
+"""Where in a COCO annotation a producer keeps an instance's identity.
+
+``track_id`` is where mosaic's own writer puts it. ``attributes.track_id`` is
+CVAT's, ``attributes.object_id`` is sleap-io's, and ``instance_id`` is the last
+key sleap-io tries.
+"""
+
+_IDENTITY_KEYS: tuple[IdentityKey, ...] = get_args(IdentityKey)
 
 
 def _as_track_id(value: object) -> object:
@@ -65,6 +78,15 @@ def _as_track_id(value: object) -> object:
     if isinstance(value, int) and not isinstance(value, bool):
         return str(value)
     return value
+
+
+def _as_mapping(value: object) -> object:
+    """Treat an ``attributes`` that is not an object as absent.
+
+    The key is read only for identity, so a file that carried it as something
+    else parsed before and must keep parsing.
+    """
+    return cast("dict[str, object]", value) if isinstance(value, dict) else None
 
 
 class _Category(BaseModel):
@@ -98,13 +120,32 @@ class _Annotation(BaseModel):
     category_id: int = 0
     keypoints: list[float] = Field(default_factory=list)
     bbox: list[float] = Field(default_factory=list)
-    # One spelling, deliberately. Other producers put the same identity under
-    # ``attributes.object_id`` or ``instance_id``, and reading all three would
-    # mean mosaic reads three keys and writes one -- so a round trip through a
-    # foreign file would move the identity to a different key than it arrived
-    # under. Defaulting to "" keeps every file that carries none parsing
-    # unchanged.
-    track_id: Annotated[str, BeforeValidator(_as_track_id)] = ""
+    # One key per read, named by the caller. Producers disagree on where the
+    # identity goes -- mosaic and sleap-io's fallback at top level, CVAT in
+    # ``attributes.track_id``, sleap-io in ``attributes.object_id`` -- and reading
+    # several in a fixed order would make mosaic pick a winner when a file
+    # carries two, and move the identity, on a round trip, to the one key the
+    # writer emits. The caller that knows the source names the key; a read whose
+    # named key is empty while another known key carries identity warns instead
+    # of dropping it silently. Presence is tested on the key, never on
+    # truthiness: CVAT numbers tracks from 0, and an ``or`` chain would lose the
+    # first one.
+    #
+    # Which key is read is the caller's choice (``identity_key``): the model
+    # keeps each candidate raw, and the reader narrows only the one named.
+    track_id: object = None
+    instance_id: object = None
+    attributes: Annotated[dict[str, object] | None, BeforeValidator(_as_mapping)] = None
+
+    def raw_identity(self, key: IdentityKey) -> object:
+        """The value under ``key`` as the file wrote it, ``None`` when absent."""
+        if key == "track_id":
+            return self.track_id
+        if key == "instance_id":
+            return self.instance_id
+        if self.attributes is None:
+            return None
+        return self.attributes.get(key.removeprefix("attributes."))
 
 
 class _CocoFile(BaseModel):
@@ -129,6 +170,7 @@ def read_coco_keypoints(
     *,
     category_name: str | None = None,
     keypoint_indices: Sequence[int] | None = None,
+    identity_key: IdentityKey = "track_id",
 ) -> AnnotationSet:
     """Read a COCO Keypoints file as one annotation set.
 
@@ -139,6 +181,12 @@ def read_coco_keypoints(
             which is right for the single-category files this mostly meets and
             wrong for anything else, so a file with several should say.
         keypoint_indices: Read only these keypoints, renumbering the skeleton.
+        identity_key: Where the file keeps an instance's identity: ``"track_id"``
+            (mosaic's own files), ``"attributes.track_id"`` (CVAT),
+            ``"attributes.object_id"`` (sleap-io) or ``"instance_id"``. An
+            integer, zero included, reads as its decimal string. When the named
+            key is empty on an instance while another of these keys carries a
+            value, a ``UserWarning`` names that key once for the file.
 
     Returns:
         Every image in the file, annotated or not. An image with no instances is
@@ -146,8 +194,13 @@ def read_coco_keypoints(
         it means.
 
     Raises:
-        ValueError: The file declares no categories, or names one that is absent.
+        ValueError: The file declares no categories, or names one that is absent,
+            or ``identity_key`` is not one of the four above.
     """
+    if identity_key not in _IDENTITY_KEYS:
+        raise ValueError(
+            f"identity_key must be one of {list(_IDENTITY_KEYS)}, got {identity_key!r}"
+        )
     coco_json_path = Path(coco_json_path)
     coco = _CocoFile.model_validate(json.loads(coco_json_path.read_text()))
 
@@ -190,13 +243,19 @@ def read_coco_keypoints(
         if annotation.category_id == category.id:
             by_image[annotation.image_id].append(annotation)
 
+    _warn_about_unread_identity(
+        [a for annotations in by_image.values() for a in annotations],
+        identity_key,
+        coco_json_path.name,
+    )
+
     frames = tuple(
         AnnotationFrame(
             image_path=Path(image.file_name),
             width=image.width,
             height=image.height,
             objects=tuple(
-                _read_object(annotation, selected, category.name)
+                _read_object(annotation, selected, category.name, identity_key)
                 for annotation in by_image.get(image.id, [])
             ),
             video=image.seq_id,
@@ -214,8 +273,45 @@ def read_coco_keypoints(
     )
 
 
+_TRACK_ID = TypeAdapter(Annotated[str, BeforeValidator(_as_track_id)])
+
+
+def _identity(annotation: _Annotation, key: IdentityKey) -> str:
+    """The identity under ``key``; ``""`` when absent or null."""
+    raw = annotation.raw_identity(key)
+    return "" if raw is None else _TRACK_ID.validate_python(raw)
+
+
+def _warn_about_unread_identity(
+    annotations: Sequence[_Annotation], identity_key: IdentityKey, file_name: str
+) -> None:
+    """Warn once when instances carry identity under keys other than the named one."""
+    unread: set[IdentityKey] = set()
+    for annotation in annotations:
+        if _identity(annotation, identity_key):
+            continue
+        for key in _IDENTITY_KEYS:
+            if key == identity_key:
+                continue
+            raw = annotation.raw_identity(key)
+            if raw is not None and raw != "":
+                unread.add(key)
+    if unread:
+        found = ", ".join(repr(key) for key in _IDENTITY_KEYS if key in unread)
+        warnings.warn(
+            f"{file_name}: instances have no identity under {identity_key!r}, but "
+            f"carry one under {found}; pass identity_key= to read it, or their "
+            "track_id stays empty",
+            UserWarning,
+            stacklevel=3,
+        )
+
+
 def _read_object(
-    annotation: _Annotation, selected: Sequence[int], category: str
+    annotation: _Annotation,
+    selected: Sequence[int],
+    category: str,
+    identity_key: IdentityKey,
 ) -> AnnotationObject:
     """One COCO annotation as one instance."""
     flat = annotation.keypoints
@@ -240,7 +336,7 @@ def _read_object(
     return AnnotationObject(
         keypoints=tuple(keypoints),
         category=category,
-        track_id=annotation.track_id,
+        track_id=_identity(annotation, identity_key),
         source_id=str(annotation.id),
         bbox=(
             Bbox(x=box[0], y=box[1], width=box[2], height=box[3])

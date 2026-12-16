@@ -255,6 +255,138 @@ def test_a_malformed_track_id_is_refused_rather_than_guessed(tmp_path: Path) -> 
         _ = read_coco_keypoints(path, tmp_path)
 
 
+# --- identity under a foreign producer's key --------------------------------
+
+
+def _tracked(tmp_path: Path, **identity: Any) -> Path:
+    """A one-instance COCO file whose identity sits under the given keys."""
+    return _coco(
+        tmp_path,
+        annotations=[
+            {
+                "id": 11,
+                "image_id": 1,
+                "category_id": 1,
+                "keypoints": [1.0, 1.0, 2] * 3,
+                **identity,
+            }
+        ],
+    )
+
+
+_FOREIGN_SPELLINGS = [
+    ("track_id", {"track_id": 4}),
+    ("attributes.track_id", {"attributes": {"track_id": 4}}),
+    ("attributes.object_id", {"attributes": {"object_id": 4}}),
+    ("instance_id", {"instance_id": 4}),
+]
+
+
+@pytest.mark.parametrize(
+    ("key", "written"), _FOREIGN_SPELLINGS, ids=[k for k, _ in _FOREIGN_SPELLINGS]
+)
+def test_the_named_identity_key_is_the_one_read(
+    tmp_path: Path, key: str, written: dict[str, Any]
+) -> None:
+    path = _tracked(tmp_path, **written)
+    annotations = read_coco_keypoints(path, tmp_path, identity_key=key)  # pyright: ignore[reportArgumentType]
+    assert annotations.frames[0].objects[0].track_id == "4"
+
+
+@pytest.mark.parametrize(
+    ("key", "written"), _FOREIGN_SPELLINGS, ids=[k for k, _ in _FOREIGN_SPELLINGS]
+)
+def test_an_identity_of_zero_under_any_key_is_not_absent(
+    tmp_path: Path, key: str, written: dict[str, Any]
+) -> None:
+    """CVAT numbers tracks from 0, and a falsy value must not read as missing."""
+    zero = json.loads(json.dumps(written).replace("4", "0"))
+    path = _tracked(tmp_path, **zero)
+    annotations = read_coco_keypoints(path, tmp_path, identity_key=key)  # pyright: ignore[reportArgumentType]
+    assert annotations.frames[0].objects[0].track_id == "0"
+
+
+def test_the_default_key_stays_the_top_level_track_id(tmp_path: Path) -> None:
+    path = _tracked(tmp_path, track_id="a")
+    assert read_coco_keypoints(path, tmp_path).frames[0].objects[0].track_id == "a"
+
+
+def test_an_attribute_identity_of_a_string_is_kept(tmp_path: Path) -> None:
+    path = _tracked(tmp_path, attributes={"object_id": "bee-3"})
+    annotations = read_coco_keypoints(
+        path, tmp_path, identity_key="attributes.object_id"
+    )
+    assert annotations.frames[0].objects[0].track_id == "bee-3"
+
+
+@pytest.mark.parametrize(
+    ("found", "written"),
+    [
+        ("attributes.track_id", {"attributes": {"track_id": 3}}),
+        ("attributes.object_id", {"attributes": {"object_id": 3}}),
+        ("instance_id", {"instance_id": 3}),
+    ],
+    ids=["attributes.track_id", "attributes.object_id", "instance_id"],
+)
+def test_a_file_with_identity_under_another_key_warns_naming_it(
+    tmp_path: Path, found: str, written: dict[str, Any]
+) -> None:
+    """The default read of a foreign file must not drop identity silently."""
+    path = _tracked(tmp_path, **written)
+    with pytest.warns(UserWarning, match=found) as caught:
+        annotations = read_coco_keypoints(path, tmp_path)
+    assert annotations.frames[0].objects[0].track_id == ""
+    assert "identity_key" in str(caught[0].message)
+
+
+def test_a_missing_named_key_warns_once_per_file(tmp_path: Path) -> None:
+    path = _coco(
+        tmp_path,
+        annotations=[
+            {
+                "id": 10 + i,
+                "image_id": 1,
+                "category_id": 1,
+                "keypoints": [1.0, 1.0, 2] * 3,
+                "instance_id": i,
+            }
+            for i in range(3)
+        ],
+    )
+    with pytest.warns(UserWarning, match="instance_id") as caught:
+        _ = read_coco_keypoints(path, tmp_path)
+    assert len(caught) == 1
+
+
+def test_naming_the_key_that_carries_identity_does_not_warn(tmp_path: Path) -> None:
+    """The ``error`` warnings filter makes any warning here a failure."""
+    path = _tracked(tmp_path, instance_id=3)
+    _ = read_coco_keypoints(path, tmp_path, identity_key="instance_id")
+
+
+def test_a_file_with_no_identity_anywhere_does_not_warn(tmp_path: Path) -> None:
+    _ = read_coco_keypoints(_coco(tmp_path), tmp_path)
+
+
+def test_an_unknown_identity_key_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="identity_key"):
+        _ = read_coco_keypoints(_coco(tmp_path), tmp_path, identity_key="object_id")  # pyright: ignore[reportArgumentType]
+
+
+def test_attributes_that_are_not_an_object_read_as_no_identity(tmp_path: Path) -> None:
+    path = _tracked(tmp_path, attributes=["not", "an", "object"])
+    annotations = read_coco_keypoints(
+        path, tmp_path, identity_key="attributes.track_id"
+    )
+    assert annotations.frames[0].objects[0].track_id == ""
+
+
+def test_a_malformed_attribute_identity_is_refused(tmp_path: Path) -> None:
+    path = _tracked(tmp_path, attributes={"track_id": ["7"]})
+    with pytest.raises(ValidationError):
+        _ = read_coco_keypoints(path, tmp_path, identity_key="attributes.track_id")
+
+
 # --- round trip -------------------------------------------------------------
 
 

@@ -83,9 +83,13 @@ model and no `centroid` model is refused before it starts. A run whose only mode
 **SLEAP's two identity heads need labels that carry identity.** `multi_class_topdown`
 and `multi_class_bottomup` classify which animal each detection is, so they train
 against the tracks in the `.slp`. Labels with no identity give them no classes, and
-training then succeeds and produces a model that learned none. Annotations reaching
-mosaic as COCO carry identity in each annotation's `track_id`; CVAT point exports
-carry none, so a set built from one trains the other four heads only.
+training then succeeds and produces a model that learned none. A COCO file mosaic wrote
+carries identity in each annotation's top-level `track_id`. For a COCO file from
+another tool, `read_coco_keypoints` reads the key you name with `identity_key`:
+`"attributes.track_id"` for CVAT, `"attributes.object_id"` for sleap-io, or
+`"instance_id"`. It warns when the named key is empty on an instance that carries
+identity under another of these keys. CVAT point exports carry none, so a set built
+from one trains the other four heads only.
 
 The `embedding` head trains a model that tells animals apart by how they look.
 See [Train an embedding model](#train-an-embedding-model).
