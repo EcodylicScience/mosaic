@@ -121,11 +121,16 @@ class PairPoseDistancePCABundle(TypedDict):
     axes: NotRequired[Dimensions]
     """The ``dimensions`` of the fit. A bundle without it was fitted in 2."""
     pose_indices: NotRequired[list[int]]
-    """The keypoint indices of the fit, in order. A bundle without it records none."""
-    include: NotRequired[dict[str, bool]]
-    """Which blocks of distances the fit's vectors hold, by ``include_*`` param.
+    """The keypoint indices of a fit that set ``pose.pose_indices``, in order.
 
-    A bundle without it records none.
+    A bundle without it was fitted on the first ``pose_n`` keypoints, or before
+    the indices were recorded, and is checked by the width of its vectors.
+    """
+    include: NotRequired[dict[str, bool]]
+    """Which blocks of distances a fit with a ``include_*`` param off holds.
+
+    A bundle without it held every block, or was fitted before the blocks were
+    recorded, and is checked by the width of its vectors.
     """
 
 
@@ -336,11 +341,14 @@ class PairPoseDistancePCA:
             "tri_j": self._tri_j,
             "feat_len": self._feat_len,
             "version": self.version,
-            "pose_indices": self.params.pose.selected_indices(),
-            "include": self._included_blocks(),
         }
         if self.params.dimensions == 3:
             bundle["axes"] = 3
+        if self.params.pose.pose_indices is not None:
+            bundle["pose_indices"] = self.params.pose.selected_indices()
+        blocks = self._included_blocks()
+        if not all(blocks.values()):
+            bundle["include"] = blocks
         atomic_write(
             run_root / VARIANCE_FILE,
             lambda tmp: tmp.write_text(

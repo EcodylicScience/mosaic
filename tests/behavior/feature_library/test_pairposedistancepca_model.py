@@ -205,6 +205,15 @@ def test_a_fit_records_the_keypoints_and_the_blocks_of_its_vectors(
     }
 
 
+def test_a_default_fit_saves_the_bundle_of_a_fit_before_the_layout_was_recorded(
+    tmp_path: Path,
+) -> None:
+    """A bundle that gains keys no longer compares equal under ``pipeline verify``."""
+    bundle = joblib.load(_fitted(tmp_path))
+
+    assert set(bundle) == {"ipca", "tri_i", "tri_j", "feat_len", "version"}
+
+
 def test_other_keypoints_of_the_same_count_are_refused_by_name(tmp_path: Path) -> None:
     model = _fitted(tmp_path, pose={"pose_indices": [0, 1, 2]})
 
@@ -247,16 +256,17 @@ def test_other_blocks_of_the_same_width_are_refused_by_name(tmp_path: Path) -> N
 
 def test_a_model_without_a_recorded_layout_is_checked_by_width(tmp_path: Path) -> None:
     """A fit before the layout was recorded holds only the length of its vectors."""
-    path = _fitted(tmp_path)
+    path = _fitted(tmp_path, include_intra_B=False, pose={"pose_indices": [0, 2]})
     bundle = joblib.load(path)
     del bundle["pose_indices"]
     del bundle["include"]
     joblib.dump(bundle, path)
 
-    feature = _applying(tmp_path, path, pose={"pose_indices": [1, 2, 3]})
-    assert feature.params.pose.selected_indices() == [1, 2, 3]
+    other = {"include_intra_B": False, "pose": {"pose_indices": [1, 2]}}
+    feature = _applying(tmp_path, path, **other)
+    assert feature.params.pose.selected_indices() == [1, 2]
     with pytest.raises(ValueError, match="include_inter"):
-        _ = _applying(tmp_path, path, include_inter=False)
+        _ = _applying(tmp_path, path, include_inter=False, **other)
 
 
 def test_the_model_artifact_names_the_result_of_a_fit() -> None:
