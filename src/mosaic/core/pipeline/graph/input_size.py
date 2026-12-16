@@ -251,8 +251,9 @@ def _step_input_size(ds: Dataset, request: Request, step_id: str) -> StepInputSi
     planned = plan.step(step_id)
     held_back = ""
     failing = step_failing_entries(ds, request, planned, excluded)
-    if planned.is_complete and not failing:
-        # The step's own attempt serves its run and computes nothing.
+    if planned.unread or (planned.is_complete and not failing):
+        # The step's own attempt serves its run, or settles a step that no step
+        # which runs reads, and computes nothing.
         asked: tuple[Entry, ...] = ()
     else:
         narrowed = narrow_by_quarantine(
@@ -279,10 +280,10 @@ def _step_input_size(ds: Dataset, request: Request, step_id: str) -> StepInputSi
             asked = asked_with_failing(planned, plan, failing)
     target = step_target(planned, plan)
 
-    reason = _unready(planned, plan)
+    reason = "" if planned.unread else _unready(planned, plan)
     feature = _step_feature(planned, tolerate_failure=bool(reason))
     measured = StepEntrySizes(sizes={}, resolved=None, reason=reason)
-    if feature is not None and not reason:
+    if feature is not None and not reason and not planned.unread:
         measured = step_entry_sizes(ds, planned, target, feature=feature)
     sizes = measured.sizes
     reason = measured.reason or held_back

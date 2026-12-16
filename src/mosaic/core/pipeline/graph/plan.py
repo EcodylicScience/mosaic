@@ -170,6 +170,7 @@ from .topo import (
     parents_of,
     topological_order,
     tracks_before_labels,
+    unread_steps,
 )
 from .validate import (
     MEDIA_FIELD,
@@ -444,6 +445,10 @@ class PlannedStep:
             ``each_perspective`` (:func:`~.validate.pair_rules`). ``None`` for
             a step without a pair rule, or whose ``agg`` is neither ``sum`` nor
             ``count``.
+        unread: Whether no step that runs reads this one, because every step below
+            it is a step the request binds to a run or is itself unread
+            (:func:`~.topo.unread_steps`). The step is not computed and is recorded
+            as settled, whatever its coverage.
     """
 
     step_id: str
@@ -475,6 +480,7 @@ class PlannedStep:
     fits: bool = False
     temporal_reach: Reach = UNDECLARED
     pairs: PairRead | None = None
+    unread: bool = False
 
     @property
     def drift_work(self) -> tuple[Entry, ...]:
@@ -689,13 +695,23 @@ class Plan:
 
     @property
     def pending(self) -> tuple[PlannedStep, ...]:
-        """Every step with work left, in topological order."""
-        return tuple(planned for planned in self.steps if not planned.is_complete)
+        """Every step with work left, in topological order.
+
+        An unread step has none, whatever its coverage.
+        """
+        return tuple(
+            planned
+            for planned in self.steps
+            if not planned.is_complete and not planned.unread
+        )
 
     @property
     def is_complete(self) -> bool:
-        """Has every step of this graph been computed over this scope?"""
-        return all(planned.is_complete for planned in self.steps)
+        """Has every step of this graph been computed over this scope?
+
+        An unread step is not computed, so it does not count.
+        """
+        return not self.pending
 
     @property
     def run_ids(self) -> dict[str, str | None]:
@@ -1135,9 +1151,10 @@ def plan_pipeline(
             refit = request.refit if request is not None else ()
         asked = frozenset(refit)
         executions = request.step_executions if request is not None else {}
-        # A bound or pinned step is not executed: it reads no tracks and fits
-        # nothing.
-        exempt = frozenset(bind) | frozenset(pins)
+        # A bound or pinned step, or one that no step reads, is not executed: it
+        # reads no tracks and fits nothing.
+        unread = unread_steps(recipe, bind)
+        exempt = frozenset(bind) | frozenset(pins) | unread
         if refuse:
             # Imported here, because step_preflight imports this module.
             from .step_preflight import refuse_mixed_schemas
@@ -1299,6 +1316,8 @@ def plan_pipeline(
                         ds, recipe, step, step_plan, catalog=catalog, planned=planned
                     )
                 )
+            if step.id in unread:
+                step_plan = replace(step_plan, unread=True)
             planned[step.id] = step_plan
             steps.append(step_plan)
             resolved[step.id] = ResolvedStep(

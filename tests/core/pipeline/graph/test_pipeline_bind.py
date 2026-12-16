@@ -465,8 +465,9 @@ def test_a_driver_refuses_a_stale_bind_without_a_process(tracked: Dataset) -> No
 
     done = run_request(tracked, stale)
 
-    assert (done.status, done.ran) == ("failed", ("speed",))
+    assert (done.status, done.ran, done.skipped) == ("failed", (), ("speed",))
     assert "step templates" not in done.log_path.read_text()
+    assert "step speed" not in done.log_path.read_text()
     record = read_run(run_log_dir(tracked.base_dir), stale.execution_of("templates"))
     assert record is not None
     assert "bind.templates" in record["error_json"]

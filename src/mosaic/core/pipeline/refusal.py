@@ -126,7 +126,8 @@ names that execution, its host and pid, and when its claim expires.
 entries under an attempt of its own; its ``cause`` is ``scope_dependent`` for a
 step whose run id covers its set of entries, so a subset would be another run,
 ``op_step`` for an op step, ``stand_in`` for a step the request binds or pins to a
-run, which it serves rather than computes, and ``outside_target`` for a named
+run, which it serves rather than computes, ``unread`` for a step that no step which runs
+reads, because every step below it is bound, and ``outside_target`` for a named
 entry that is not among the step's entries. ``link_unreachable`` is an op that
 needs the answer of a linked dataset that cannot be read: a training whose run
 no reachable dataset finished while a link that provides models is offline. Its

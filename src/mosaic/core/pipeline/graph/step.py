@@ -90,6 +90,7 @@ from .step_preflight import (
 from .parents import pinned_parents
 from .quarantine import narrow_by_quarantine
 from .request import load_recipe_for_request
+from .topo import unread_steps
 from .resolve import (
     build_step_feature,
     build_step_op_params,
@@ -152,7 +153,8 @@ class StepOutcome:
         state: ``ran`` if work happened, ``cached`` if the artifact already
             answered for the whole scope, ``stalled`` if it exited clean and
             produced nothing new, ``bound`` if the request binds it to a run,
-            which it then is.
+            which it then is, ``unread`` if no step that runs reads it, so that
+            it is settled without computing.
         planned_run_id: What the plan said it would be called, or ``None`` where
             nothing could say. Kept beside the recorded one so a divergence is
             visible rather than inferred.
@@ -172,7 +174,7 @@ class StepOutcome:
     step_id: str
     kind: Literal["feature", "op"]
     run_id: str
-    state: Literal["ran", "cached", "stalled", "bound"]
+    state: Literal["ran", "cached", "stalled", "bound", "unread"]
     planned_run_id: str | None = None
     execution_id: str = ""
     failed_entries: tuple[str, ...] = ()
@@ -188,7 +190,7 @@ class StepOutcome:
 
 
 type SubsetRefusedCause = Literal[
-    "op_step", "stand_in", "refit", "scope_dependent", "outside_target"
+    "op_step", "stand_in", "unread", "refit", "scope_dependent", "outside_target"
 ]
 """Why a subset of a step is refused (``subset_refused``), as its ``cause``."""
 
@@ -289,19 +291,23 @@ def execute_step(
             status reads only its own attempt, which afterward computes the rest
             and serves the subset's entries from the cache.
         settle_only: Record the step only when it needs no work: the request binds
-            it, or its plan reads complete. It then writes the run-log an ordinary
-            attempt writes for either, under the step's own execution id. Any other
-            step is declined before anything is written, so this never computes: it
-            reaches no preflight, quarantine narrowing or run. A tool that the
-            catalog lacks does not stop a settle, since no tool runs, and a
-            cancelled *cancel_token* stops it before the record is written. A step
-            that only quarantine narrowing under ``allow_partial`` would leave
-            complete is declined.
+            it, no step that runs reads it, or its plan reads complete. It then
+            writes the run-log an ordinary attempt writes for each, under the
+            step's own execution id. Any other step is declined before anything
+            is written, so this never computes: it reaches no preflight,
+            quarantine narrowing or run. A tool that the catalog lacks does not
+            stop a settle, since no tool runs, and a cancelled *cancel_token*
+            stops it before the record is written. A step that only quarantine
+            narrowing under ``allow_partial`` would leave complete is declined.
 
     A step that *request* binds to a run is never executed: it is planned, so
     that a bind it could not have written is refused as at submission, and is
     recorded as a cache hit of the pinned run, with the outcome ``bound``. The
     drivers call this for it in their own process.
+
+    A step that no step which runs reads, because every step below it is bound or
+    itself unread, is settled the same way and computes nothing: its outcome is
+    ``unread`` and its run-log records a finished cache hit with no run id.
 
     The step plans in a ``load=False`` definition scope of *ds* with the
     request's ``definitions`` as its pins, nested in its caller's scope: a
@@ -603,7 +609,8 @@ def _before_run(
         ds, after_batches_from_environment(), step_id=step_id
     )
     recipe = load_recipe_for_request(ds.base_dir, request)
-    if not settle_only:
+    unread = unread_steps(recipe, request.bind)
+    if not settle_only and step_id not in unread:
         _refuse_unavailable_tool(recipe.step(step_id), catalog)
     _refuse_moved_versions(recipe, request, step_id)
     # Before planning, because resolving the identity of a feature reading
@@ -617,7 +624,7 @@ def _before_run(
         tracks_run_id=request.tracks_run_id,
         scope=request.scope,
         only=step_id,
-        bound=request.stand_ins,
+        bound=request.stand_ins | unread,
     )
 
     held = InventoryCache(ds) if inventory is None else inventory
@@ -639,6 +646,12 @@ def _before_run(
         if settle_only and cancel_token is not None:
             cancel_token.raise_if_cancelled()
         return _bound(ds, planned, attempt=attempt, owner=owner)
+    if planned.unread:
+        # No step that runs reads it, so computing it would spend work that no
+        # result uses. Settled in whichever process the attempt runs in.
+        if settle_only and cancel_token is not None:
+            cancel_token.raise_if_cancelled()
+        return _unread(ds, planned, attempt=attempt, owner=owner)
     # A pinned step serves its run and computes nothing, under overwrite or
     # refit too: recomputing it would fit over this request's entries under the
     # pin's name. A feature step with drift work runs, and ``run_feature``
@@ -790,6 +803,12 @@ def _refuse_subset(
         message = (
             f"Step {step_id!r} serves the run that request {request.request_id!r} "
             f"binds or pins it to, and computes nothing"
+        )
+    elif planned.unread:
+        cause = "unread"
+        message = (
+            f"Step {step_id!r} is read by no step that runs, because every step "
+            f"below it is bound by request {request.request_id!r}, and computes nothing"
         )
     elif step_id in request.refit:
         cause = "refit"
@@ -1382,6 +1401,33 @@ def _bound(
         run_id=run_id,
         state="bound",
         planned_run_id=planned.run_id,
+        execution_id=attempt,
+    )
+
+
+def _unread(
+    ds: Dataset, planned: PlannedStep, *, attempt: str, owner: str
+) -> StepOutcome:
+    """The record of a step that no step which runs reads.
+
+    Nothing is computed and no run is named: the step is recorded as a cache hit
+    with no run id, which releases whatever waits on it. The steps below it are
+    bound and read none of it.
+    """
+    _record_terminal(
+        ds,
+        attempt,
+        kind=planned.kind,
+        target=planned.storage_name or planned.runs,
+        owner=owner,
+        cache_hit=True,
+        gpu_card=leased_card(),
+    )
+    return StepOutcome(
+        step_id=planned.step_id,
+        kind=planned.kind,
+        run_id="",
+        state="unread",
         execution_id=attempt,
     )
 

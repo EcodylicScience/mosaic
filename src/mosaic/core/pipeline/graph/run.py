@@ -108,7 +108,7 @@ from .rollup import blocked_by, request_rollup
 from .step import StepOutcome, execute_step, record_step_ended
 from .step_preflight import CoverageShortfall, recipe_invalid_refusal
 from .store import load_computes
-from .topo import ancestors_of, topological_order
+from .topo import ancestors_of, topological_order, unread_steps
 from .validate import RecipeInvalid, check_recipe
 
 if TYPE_CHECKING:
@@ -240,7 +240,9 @@ def run_pipeline(
     """Run every step of *recipe* against *ds*, in order, in this process.
 
     A step the request binds to a run computes nothing: its outcome is
-    ``bound``, or a refusal of a bind it could not have written. A step that
+    ``bound``, or a refusal of a bind it could not have written. A step that no
+    step which runs reads, because every step below it is bound or itself
+    unread, computes nothing either: its outcome is ``unread``. A step that
     fails ends the branch below it, down to a bound step, and the run
     goes on with the steps that do not descend from it. When the failed step's
     run-log records the failure, every step below it is recorded ``failed`` for it
@@ -592,7 +594,9 @@ def run_request(
     skipped. A step the request binds to a run starts no process: it is
     recorded as the pinned run here, or refused and recorded ``failed`` when its
     bind names a storage other than its own or a run that is gone. A step that
-    exits without a terminal record is recorded ``failed``
+    no step which runs reads, because every step below it is bound or itself
+    unread, starts none either and is recorded finished without a run. A step
+    that exits without a terminal record is recorded ``failed``
     (:func:`~.step.record_step_ended`). A failed step ends the branch below it: every
     step below it is recorded ``failed`` for it (:data:`PARENT_FAILED_TYPE`), and
     the steps that do not descend from it run. A step that a resume finds
@@ -694,10 +698,12 @@ def run_request(
             )
         computes = load_computes(ds.base_dir, request.request_id)
         computed = None if computes is None else frozenset(run.step for run in computes)
+        unread = unread_steps(recipe, request.bind)
         gpu_steps = frozenset(
             step_id
             for step_id in order
             if step_id not in request.stand_ins
+            and step_id not in unread
             and (
                 computed is None
                 or not computed.isdisjoint(
@@ -734,11 +740,14 @@ def run_request(
                     if status == "finished":
                         skipped.append(step_id)
                         continue
-                    if status not in TERMINAL_STATUSES and step_id in request.bind:
+                    if status not in TERMINAL_STATUSES and (
+                        step_id in request.bind or step_id in unread
+                    ):
                         # Recorded here, in no process of its own: it is the run it
-                        # names, unless the plan refuses the bind.
+                        # names, unless the plan refuses the bind, or no step that
+                        # runs reads it.
                         keeper.ensure_held()
-                        status = _settle_bound(ds, request, step_id)
+                        status = _settle_without_running(ds, request, step_id)
                         if status == "finished":
                             skipped.append(step_id)
                             continue
@@ -986,12 +995,13 @@ def _recorded_status(ds: Dataset, request: Request, step_id: str) -> str:
     return "" if snapshot is None else snapshot["status"]
 
 
-def _settle_bound(ds: Dataset, request: Request, step_id: str) -> str:
-    """Record a step that *request* binds to a run, and return its status.
+def _settle_without_running(ds: Dataset, request: Request, step_id: str) -> str:
+    """Record a step that is bound or unread, and return its status.
 
-    :func:`~.step.execute_step` plans it, refuses a bind that the step could
-    not have written, and otherwise records the pinned run. Either way it
-    computes nothing.
+    The step is one that *request* binds to a run, or that no step which runs
+    reads. :func:`~.step.execute_step` plans it, refuses a bind that the step
+    could not have written, and otherwise records the pinned run, or that the
+    step is unread. Either way it computes nothing.
     """
     try:
         _ = execute_step(ds, request, step_id, owner=request.owner)

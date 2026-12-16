@@ -845,6 +845,9 @@ class PlannedStepFields(GraphModel):
         pairs: The rows of a pair table that an aggregate step's ``sum`` or
             ``count`` reads, ``once`` or ``each_perspective``. ``None`` for any
             other step.
+        unread: Whether no step that runs reads this one, because every step below
+            it is bound to a run or is itself unread. It is not computed, so
+            ``asked`` is 0 and its run is not among the runs the request computes.
     """
 
     step: str
@@ -869,6 +872,7 @@ class PlannedStepFields(GraphModel):
     parallelizable: bool = False
     workers: int = 1
     pairs: PairRead | None = None
+    unread: bool = False
 
 
 class PlannedStepWire(PlannedStepFields):

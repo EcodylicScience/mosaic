@@ -601,7 +601,7 @@ def _step_wire(
         status=planned.status,
         finished=planned.finished,
         coverage=coverage_wire(planned.coverage, sample=missing_sample),
-        asked=len(asked_of(planned, plan)),
+        asked=0 if planned.unread else len(asked_of(planned, plan)),
         drift=len(planned.drift),
         lane=planned.lane,
         parents=planned.parents,
@@ -620,6 +620,7 @@ def _step_wire(
             default_parallel, parallelizable=planned.parallelizable
         ).workers,
         pairs=planned.pairs,
+        unread=planned.unread,
         refit=planned.refit,
     )
 

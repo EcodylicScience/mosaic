@@ -644,9 +644,10 @@ def computed_runs(plan: Plan) -> list[ComputedRun]:
     *plan* is planned with the submission's binds: a bound step is the run it
     pins, computes nothing (its status is ``bound``, which is complete), and
     names the runs below it. A step that is complete (``PlannedStep.is_complete``)
-    or of no resolved ``run_id`` computes none here, and a feature step with drift
-    work computes its run. A step below it shows drift only once that run records
-    new cells and is not listed. The GPU lease gives it a card through its
+    or of no resolved ``run_id`` computes none here, and neither does an unread
+    step (``PlannedStep.unread``). A feature step with drift work computes its
+    run. A step below it shows drift only once that run records new cells and is
+    not listed. The GPU lease gives it a card through its
     ancestor's run. A feature that fits or names its run by its entries, and an
     op that takes no scope, computes its run whole (``ComputedRun.whole``).
 
@@ -664,7 +665,7 @@ def computed_runs(plan: Plan) -> list[ComputedRun]:
             whole=planned.fits or planned.scope_dependent or takes_no_entries(planned),
         )
         for planned in plan.steps
-        if planned.run_id is not None and not planned.is_complete
+        if planned.run_id is not None and not planned.is_complete and not planned.unread
     ]
 
 

@@ -40,6 +40,7 @@ __all__ = [
     "parents_of",
     "topological_order",
     "tracks_before_labels",
+    "unread_steps",
 ]
 
 
@@ -223,6 +224,29 @@ def ancestors_of(
     above it, so the walk does not enter it or pass through it.
     """
     return _walk(recipe, step_id, forward=False, cut=cut)
+
+
+def unread_steps(recipe: Recipe, bound: Collection[str]) -> frozenset[str]:
+    """The steps that no step which runs reads, because a bind stands between.
+
+    A step in *bound* is the run it names and reads nothing above it. A step with
+    children is therefore unread when every child is bound or itself unread, and
+    a step without children is read, since it is a result in its own right. A
+    pinned step is not in *bound*: it keeps its inputs, so its parents stay read.
+    A step in *bound* is never listed.
+    """
+    if not bound:
+        return frozenset()
+    read: set[str] = set()
+    for step in reversed(topological_order(recipe)):
+        if step.id in bound:
+            continue
+        children = children_of(recipe, step.id)
+        if not children or any(child in read for child in children):
+            read.add(step.id)
+    return frozenset(
+        step.id for step in recipe.steps if step.id not in read and step.id not in bound
+    )
 
 
 def topological_order(recipe: Recipe) -> tuple[Step, ...]:

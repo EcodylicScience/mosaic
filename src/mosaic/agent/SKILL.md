@@ -913,6 +913,11 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   step unpinned), `pin_run_missing` (the step's storage holds no such run; check the run
   id) or `pin_run_unfinished` (finish the run or pin another). A step reading the
   pinned step through `inputs` is a problem at `inputs`; read the fit through `model`.
+- A step bound to a run (`bind`) reads nothing above it. A step that only bound steps
+  read, such as a fit above one, is `unread` in the plan: its `asked` is 0, the request
+  does not compute its run, and a run records it finished with no run id instead of
+  computing it. A step that any unbound step also reads, and a step with no steps below
+  it, still run.
 - To fit a step again, add `--refit STEP` (repeatable) to `mosaic pipeline plan`,
   `submit` and `run`. The request records it, and a run with `--request` refuses the
   flag. Give the same flag to the plan and to the submission. The plan marks the step in
@@ -1342,7 +1347,7 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
   output was written. Bring the linked dataset's disk or mount back, then rerun, which
   reuses a run that the link finished. `--allow-partial` does not answer it.
 - Reason `subset_refused`: a step refused a probe or a named subset of its entries,
-  with a `cause` of `scope_dependent`, `op_step`, `stand_in`, `refit` or
+  with a `cause` of `scope_dependent`, `op_step`, `stand_in`, `unread`, `refit` or
   `outside_target`. Run the step whole instead.
 - Reason `linked_fit_drifted`: a fit this step reads is stored in a linked dataset, and
   the inputs it read have changed here (`detail` gives `link_id`, `moved`, `dropped` and

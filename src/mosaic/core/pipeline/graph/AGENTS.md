@@ -54,6 +54,16 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   `request_rollup` reads it through `bound_attempt` unless its run-log records a
   refusal, so the verdict and a wait end. The held-out guard and `reach_findings`
   skip it, since it fits nothing.
+  A step that no step which runs reads is `unread` (`topo.unread_steps`): every step
+  below it is bound or unread in turn, and a step without children is read. Only
+  `Request.bind` makes a step unread, since a pin keeps its inputs. `PlannedStep.unread`
+  and the optional `unread` field of `PlannedStepFields` carry it, `asked` reads 0 on the
+  wire, `computed_runs` leaves the step out, and `Plan.pending` and `Plan.is_complete`
+  skip it. `execute_step` records it as a finished cache hit with no run id (outcome
+  `unread`, `settle_step` state `unread`), and `run_request` and `run_pipeline` settle
+  it in their own process and start no step process. `pinned_parents` pins nothing for
+  it, and the plan exempts it from the checks of a step that runs
+  (`test_pipeline_unread.py`).
 - `submit_request` plans once, with the request it records before that has ids
   (`planning_request`: the binds, the variant and the pins), so the returned plan, its
   fingerprint and an MCP `plan_recipe` given the same choices agree. `plan_pipeline`
@@ -569,9 +579,9 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   `--step-entries`) computes some of a step's entries under an execution id other than
   the step's own. That id is a `ValueError`, and a usage error in the CLI, before
   anything is recorded. After `_plan` and before the bound and cached answers it refuses
-  `subset_refused` with the `cause` `op_step`, `stand_in` (bound or pinned), `refit` (a
-  step `Request.refit` names, which fits over its whole attempt), `scope_dependent` or
-  `outside_target`. A probe takes this attempt's entries after quarantine and backoff,
+  `subset_refused` with the `cause` `op_step`, `stand_in` (bound or pinned), `unread`,
+  `refit` (a step `Request.refit` names, which fits over its whole attempt),
+  `scope_dependent` or `outside_target`. A probe takes this attempt's entries after quarantine and backoff,
   the largest `count` (at most `MAX_PROBE_ENTRIES`, 5) by `by_rows`. A feature that is
   not process-capable computes at most `PROBE_THREAD_ENTRIES` (3), in `PROBE_WORKERS`
   threads behind the gate: one alone and one pair, measuring one worker's base. A

@@ -1632,8 +1632,9 @@ $ mosaic pipeline input-size [OPTIONS]
 
 Record a step that needs no work, after sizing it as ``input-size`` does.
 
-The report is the step's input size and a ``settle`` object. A complete or
-bound step is settled: its attempt is recorded under the step's own execution
+The report is the step's input size and a ``settle`` object. A complete,
+bound or unread step (one that no step which runs reads, because every step
+below it is bound) is settled: its attempt is recorded under the step's own execution
 id, as an ordinary attempt that finds the work done records it, so the
 step's children, the request's rollup and its status read it as finished.
 The command never computes. A step with entries to compute, one that quarantine

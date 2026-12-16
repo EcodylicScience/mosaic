@@ -18,7 +18,7 @@ from ..generations import boot_seconds
 from ..index_commit import attempt_mode_active
 from ..refusal import StepRefused
 from ..visibility import OS_VIEW, Observation, SharedView, wait_until
-from .topo import ancestors_of
+from .topo import ancestors_of, unread_steps
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
@@ -47,7 +47,9 @@ def pinned_parents(
 
     A step the request binds or pins to a run is that run and stands for
     nothing above it, so neither it nor what is only above it is read
-    (``cut``), and such a step pins nothing.
+    (``cut``), and such a step pins nothing. Nor does a step that no step which
+    runs reads (:func:`~.topo.unread_steps`): it computes nothing and so needs no
+    identity from above.
 
     An ancestor with no run-log contributes nothing and is resolved normally --
     that is a step served from an earlier request's cache, which is the ordinary
@@ -66,7 +68,7 @@ def pinned_parents(
         clock: The clock of the wait, in seconds.
         sleep: The pause between looks, in seconds.
     """
-    if step_id in request.stand_ins:
+    if step_id in request.stand_ins or step_id in unread_steps(recipe, request.bind):
         return {}
     logs = run_log_dir(ds.base_dir)
     pinned: dict[str, str] = {}

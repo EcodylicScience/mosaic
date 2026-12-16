@@ -52,8 +52,8 @@ type SettleReason = (
 )
 """Why a settle did not record the step, ``""`` when it did."""
 
-type SettledState = Literal["cached", "bound"]
-"""The answer a settle records: the step found done, or bound to a run."""
+type SettledState = Literal["cached", "bound", "unread"]
+"""The answer a settle records: the step found done, bound to a run, or unread."""
 
 
 class StepSettleOutcomeWire(GraphModel):
@@ -71,8 +71,8 @@ class StepSettleOutcomeWire(GraphModel):
         refusal: The reason of the refusal behind a ``refused`` decline, else
             ``""``.
         execution_id: The step's own execution id, whatever the outcome.
-        state: The answer recorded, ``cached`` or ``bound``, for ``settled``,
-            else ``None``.
+        state: The answer recorded, ``cached``, ``bound`` or ``unread``, for
+            ``settled``, else ``None``.
         run_id: The run the record names, for ``settled``, else ``None``.
     """
 
@@ -171,6 +171,6 @@ def settle_step(
     except SettleDeclined as declined:
         return report("declined", declined.reason, refusal=declined.refusal)
     state = outcome.state
-    if state != "cached" and state != "bound":
+    if state == "ran" or state == "stalled":
         raise AssertionError(f"a settle-only attempt ended {state!r}")
     return report("settled", state=state, run_id=outcome.run_id)
