@@ -440,3 +440,38 @@ def test_disc_sums_match_an_independent_oracle() -> None:
         vy = float(np.mean([np.sin(ang[j]) for j in members]))
         expected.append(float(np.hypot(vx, vy)))
     np.testing.assert_allclose(out["local_polarization"], expected)
+
+
+# --- two cameras in one table -----------------------------------------------
+
+
+def _two_cameras(id_offset_b: int = 0) -> pd.DataFrame:
+    """The plus sign in two cameras, camera B's ids starting at *id_offset_b*."""
+    first = _frame(PLUS, [0.0] * 5).assign(camera="A")
+    second = _frame(PLUS, [0.0] * 5, first_id=id_offset_b).assign(camera="B")
+    return pd.concat([first, second], ignore_index=True)
+
+
+def test_two_cameras_are_refused_without_a_camera_partition() -> None:
+    with pytest.raises(ValueError, match=r"local-order-metrics.*'camera'"):
+        _apply(_two_cameras(id_offset_b=5))
+
+
+def test_a_filter_does_not_route_around_the_refusal() -> None:
+    """Headings are computed over the whole table, before the filter runs."""
+    with pytest.raises(ValueError, match=r"local-order-metrics.*'camera'") as info:
+        _apply(_two_cameras(), filter_expr="camera == 'A'")
+
+    assert "filter_expr" not in str(info.value)
+
+
+def test_ids_shared_by_two_cameras_are_refused_under_a_camera_partition() -> None:
+    with pytest.raises(ValueError, match=r"local-order-metrics: id 0 .*'A', 'B'"):
+        _apply(_two_cameras(), subgroup_col="camera")
+
+
+def test_two_cameras_with_distinct_ids_keep_each_neighborhood_in_its_view() -> None:
+    out = _apply(_two_cameras(id_offset_b=5), subgroup_col="camera")
+
+    assert len(out) == 10
+    assert (out["n_local_neighbors"] == 4).sum() == 2

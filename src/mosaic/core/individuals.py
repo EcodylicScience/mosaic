@@ -32,6 +32,7 @@ __all__ = [
     "individual_pairs",
     "iter_individuals",
     "iter_series",
+    "refuse_pooled_cameras",
     "refuse_repeated_rows",
     "same_arena_codes",
     "same_arena_mask",
@@ -41,6 +42,7 @@ __all__ = [
 _ID_COLUMN = "id"
 _FRAME_COLUMN = "frame"
 _ARENA_COLUMN = "arena"
+_CAMERA_COLUMN = "camera"
 _PAIR_ORDER = ("id1", "id2", "perspective")
 """The columns of a pair row, in the order that a series is keyed and sorted by them."""
 
@@ -150,6 +152,70 @@ def refuse_repeated_rows(
     if _ID_COLUMN in keys:
         where += f" of id {df[_ID_COLUMN].iloc[first]}"
     msg = f"{who}: {where} appears in more than one row"
+    if remedy:
+        msg = f"{msg}. {remedy}"
+    raise ValueError(msg)
+
+
+def _camera_names(cameras: pd.Series) -> str:
+    """The distinct values of *cameras* as sorted, quoted names."""
+    return ", ".join(repr(name) for name in sorted({str(value) for value in cameras}))
+
+
+def refuse_pooled_cameras(
+    df: pd.DataFrame,
+    who: str,
+    *,
+    partitions: Iterable[str] = (),
+    id_keyed: bool = False,
+    remedy: str = "",
+) -> None:
+    """Refuse *df* when one reduction would pool rows of two cameras.
+
+    A table with no ``camera`` column, or one camera value, passes. Rows of two
+    cameras lie in two pixel grids, and ids from two tracking runs are numbered
+    independently, so the rows of a frame may be reduced together only within one
+    camera. A missing camera beside a value counts as a second view.
+
+    Args:
+        df: The rows to check.
+        who: The feature or the table that the refusal names.
+        partitions: The columns the reduction splits its rows by. Two cameras
+            are accepted when this lists ``camera``.
+        id_keyed: Whether the reduction pairs an individual's rows by ``id``
+            alone, as a backward difference does. Then an id under two cameras
+            is refused even under a camera partition.
+        remedy: A sentence the refusal ends with, saying what to change.
+
+    Raises:
+        ValueError: Naming *who* and the cameras, when *df* holds two cameras and
+            *partitions* does not list ``camera``, or when *id_keyed* is set and
+            an id appears under two cameras.
+    """
+    if _CAMERA_COLUMN not in df.columns:
+        return
+    cameras = df[_CAMERA_COLUMN]
+    if cameras.nunique(dropna=False) <= 1:
+        return
+    if _CAMERA_COLUMN not in set(partitions):
+        msg = (
+            f"{who}: the input holds rows of the cameras {_camera_names(cameras)}, "
+            f"and nothing partitions by {_CAMERA_COLUMN!r}, so one frame's rows of "
+            "different views would be reduced together"
+        )
+    elif id_keyed and _ID_COLUMN in df.columns:
+        per_id = df.groupby(_ID_COLUMN, dropna=False)[_CAMERA_COLUMN]
+        shared = per_id.nunique(dropna=False) > 1
+        if not shared.any():
+            return
+        identity = shared.index[shared.to_numpy()][0]
+        names = _camera_names(cameras[df[_ID_COLUMN] == identity])
+        msg = (
+            f"{who}: id {identity} appears under the cameras {names}, so rows "
+            "paired by id would join two views"
+        )
+    else:
+        return
     if remedy:
         msg = f"{msg}. {remedy}"
     raise ValueError(msg)

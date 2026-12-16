@@ -906,3 +906,69 @@ def test_the_hull_perimeter_is_a_declared_output() -> None:
         c.when_param: c for c in CollectiveMotionMetrics.provides.conditional
     }
     assert conditional["hull_perimeter"].column == Column("hull_perimeter")
+
+
+# --- two cameras in one table -----------------------------------------------
+
+
+def _two_cameras(id_offset_b: int = 0) -> pd.DataFrame:
+    """Three animals moving +X at 10 px per frame in each of two cameras.
+
+    Camera B's coordinates lie 500 px below camera A's and its ids start at
+    *id_offset_b*, so the cameras number their animals alike when it is 0.
+    """
+    rows: list[dict[str, object]] = []
+    for frame in range(4):
+        for camera, y_shift, id_shift in (("A", 0.0, 0), ("B", 500.0, id_offset_b)):
+            for animal in range(3):
+                rows.append(
+                    {
+                        "frame": frame,
+                        "time": frame / 30.0,
+                        "id": animal + id_shift,
+                        "X": 10.0 * frame,
+                        "Y": 100.0 * animal + y_shift,
+                        "camera": camera,
+                        "sequence": "S1",
+                        "group": "G",
+                    }
+                )
+    return pd.DataFrame(rows)
+
+
+def test_two_cameras_are_refused_without_a_camera_partition() -> None:
+    with pytest.raises(ValueError, match=r"collective-motion-metrics.*'camera'"):
+        _apply(_two_cameras())
+    with pytest.raises(ValueError, match=r"collective-motion-metrics.*'camera'"):
+        _apply(_two_cameras(id_offset_b=3).assign(event=0), subgroup_col="event")
+
+
+def test_ids_shared_by_two_cameras_are_refused_under_a_camera_partition() -> None:
+    with pytest.raises(ValueError, match=r"id 0 .*'A', 'B'"):
+        _apply(_two_cameras(), subgroup_col="camera")
+
+
+def test_two_cameras_with_distinct_ids_are_reduced_per_camera() -> None:
+    out = _apply(_two_cameras(id_offset_b=3), subgroup_col="camera")
+
+    assert sorted(out["camera"].unique()) == ["A", "B"]
+    later = out[out["frame"] > 0]
+    assert later["polarization"].to_numpy() == pytest.approx(1.0)
+    assert later["mean_heading"].to_numpy() == pytest.approx(0.0)
+    assert later["centroid_speed"].to_numpy() == pytest.approx(300.0)
+
+
+def test_one_camera_is_selected_by_a_filter_when_ids_collide() -> None:
+    out = _apply(_two_cameras(), filter_expr="camera == 'B'")
+
+    later = out[out["frame"] > 0]
+    assert later["polarization"].to_numpy() == pytest.approx(1.0)
+    assert later["centroid_speed"].to_numpy() == pytest.approx(300.0)
+    assert (later["n_ids"] == 3).all()
+
+
+def test_a_single_camera_column_is_computed_as_before() -> None:
+    df = _two_cameras()
+    out = _apply(df[df["camera"] == "A"])
+
+    assert out[out["frame"] > 0]["polarization"].to_numpy() == pytest.approx(1.0)

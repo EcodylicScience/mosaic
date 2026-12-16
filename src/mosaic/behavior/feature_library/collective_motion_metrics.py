@@ -23,6 +23,7 @@ from pydantic import Field, model_validator
 
 from mosaic.core.entry import Entry
 from mosaic.core.helpers import text_cell
+from mosaic.core.individuals import refuse_pooled_cameras
 from mosaic.core.pipeline.feature_levels import RelatesLevel
 from mosaic.core.pipeline.column_contract import (
     Column,
@@ -137,6 +138,11 @@ _HULL_PERIMETER_DESCRIPTION = (
     "of their ids, which Qhull's last bit depends on, and repeated positions "
     "stay. NaN below three distinct positions. It does not follow "
     "min_individuals: it is written whenever three distinct positions exist."
+)
+
+_CAMERA_REMEDY = (
+    "Select one camera with filter_expr, for example \"camera == 'A'\". "
+    'subgroup_col="camera" separates cameras only when no id appears in two of them'
 )
 
 # Every column this feature emits, for the subgroup_col collision check. A
@@ -279,14 +285,21 @@ class CollectiveMotionMetrics:
         is the per-frame collective state, in the column name the overlay reads
         as a label with no further wiring.
 
-        **Every row reduced together must share one coordinate frame.** That
-        holds by construction today -- no track converter emits a ``camera``
-        column, so a track table describes one view. When multi-camera tracks
-        arrive, ``subgroup_col="camera"`` is the answer and needs no change
-        here: it is a generic per-(frame, id) partition key, so each camera gets
-        its own centroid, order parameters, hull and state, exactly as each
-        ffgroup does. Pooling two views into one centroid would otherwise be
-        silent, since nothing in the numbers says a coordinate system changed.
+        **Every row reduced together must share one coordinate frame.** No
+        track converter emits a ``camera`` column, so a track table describes
+        one view. A table whose ``camera`` column holds more than one value
+        (after ``filter_expr`` and ``exclude_cols``) is refused unless
+        ``subgroup_col="camera"``, because pooling two views into one centroid
+        would be silent. Velocity headings and ``centroid_speed`` difference one
+        id's rows, and ids from two tracking runs are numbered independently, so
+        under ``subgroup_col="camera"`` the run is also refused when one id
+        appears in two cameras. Where ids differ across cameras,
+        ``subgroup_col="camera"`` gives each camera its own centroid, order
+        parameters, hull and state, as each ffgroup gets its own. Where they
+        collide, select one camera per run with
+        ``filter_expr="camera == 'A'"``. The camera is then in the run's params
+        and in none of its rows. One run cannot partition by camera and by
+        ``event`` together.
 
         **``overlap_frames`` is supported, and worth using on a continuous
         group.** ``centroid_speed`` and ``group_angvel`` are backward differences,
@@ -571,6 +584,13 @@ class CollectiveMotionMetrics:
         df = apply_exclude_cols(df, p.exclude_cols)
         if df.empty:
             return pd.DataFrame()
+        refuse_pooled_cameras(
+            df,
+            self.name,
+            partitions=[] if p.subgroup_col is None else [p.subgroup_col],
+            id_keyed=True,
+            remedy=_CAMERA_REMEDY,
+        )
 
         # Sorting by (id, order) is what makes the backward differences below
         # per-individual. The per-frame reductions are groupby-based and do not

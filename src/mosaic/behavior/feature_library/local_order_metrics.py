@@ -22,7 +22,7 @@ import pandas as pd
 from pydantic import Field, model_validator
 
 from mosaic.core.pipeline.feature_levels import RelatesLevel
-from mosaic.core.individuals import refuse_repeated_rows
+from mosaic.core.individuals import refuse_pooled_cameras, refuse_repeated_rows
 from mosaic.core.pipeline.column_contract import (
     META_KEPT,
     ORDER_COLUMN,
@@ -64,6 +64,11 @@ from .helpers import (
 from .registry import register_feature
 
 RadiusUnits: TypeAlias = Literal["position", "body_scale"]
+
+_CAMERA_REMEDY = (
+    "Give each camera its own tracks table. "
+    'subgroup_col="camera" separates cameras only when no id appears in two of them'
+)
 
 # Columns this feature emits, for the subgroup_col collision check.
 EMITTED_COLUMNS: frozenset[str] = frozenset(
@@ -242,10 +247,16 @@ class LocalOrderMetrics:
         Input must carry one row per (frame, id); pair-shaped output is refused
         rather than silently double-counted.
 
-        Every row in one neighborhood must share a coordinate frame, which holds
-        by construction today -- no track converter emits a ``camera`` column.
-        When multi-camera tracks arrive, ``subgroup_col="camera"`` confines every
-        disc, group center, ``R_out`` and shell to one view with no change here.
+        Every row in one neighborhood must share a coordinate frame. No track
+        converter emits a ``camera`` column, so a track table describes one view.
+        A table whose ``camera`` column holds more than one value is refused
+        unless ``subgroup_col="camera"``, which confines every disc, group
+        center, ``R_out`` and shell to one view. Velocity headings difference one
+        id's rows over the whole table, before ``filter_expr`` runs, and ids from
+        two tracking runs are numbered independently, so a table in which one id
+        appears in two cameras is refused under either setting. Give each camera
+        its own tracks table then. One run cannot partition by camera and by
+        another column together.
 
         ``overlap_frames`` is supported, including with a filter set: the trim
         selects on the frame axis rather than on row offsets, so rows the filter
@@ -442,6 +453,13 @@ class LocalOrderMetrics:
         if p.subgroup_col is not None:
             required.append(p.subgroup_col)
         ensure_columns(df, required)
+        refuse_pooled_cameras(
+            df,
+            "local-order-metrics",
+            partitions=[] if p.subgroup_col is None else [p.subgroup_col],
+            id_keyed=True,
+            remedy=_CAMERA_REMEDY,
+        )
         self._refuse_duplicated_ids(df, order_col)
 
         # A radius per entry present in the frame, rather than one resolved from

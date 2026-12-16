@@ -57,6 +57,7 @@ from mosaic.core.pipeline.types import (
     resolve_order_col,
 )
 
+from mosaic.core.individuals import refuse_pooled_cameras
 from mosaic.core.params import has_fields
 from mosaic.core.schema import ARENA_COLUMN
 from mosaic.core.spaces import TRACK_SPACES, TrackSpace
@@ -70,6 +71,12 @@ from .aggregate_common import (
     split_keys,
 )
 from .registry import register_feature
+
+
+_CAMERA_REMEDY = (
+    'Set subgroup_col to include "camera" to reduce each camera apart, or '
+    "select one camera with filter_expr, for example \"camera == 'A'\""
+)
 
 
 @final
@@ -221,10 +228,34 @@ class FrameAggregate:
 
     # --- Apply ---
 
+    def _refuse_pooled_cameras(self, df: pd.DataFrame) -> None:
+        """Refuse a table in which one reduction would pool two cameras.
+
+        A reduction is the rows left by ``filter_expr``, or each subset of them,
+        so a filter or a subset that keeps one camera is accepted.
+        """
+        p = self.params
+        if "camera" not in df.columns:
+            return
+        rows = df.query(p.filter_expr) if p.filter_expr else df
+        reductions = (
+            [rows.query(expression) for expression in p.subsets.values()]
+            if p.subsets
+            else [rows]
+        )
+        for reduced in reductions:
+            refuse_pooled_cameras(
+                reduced,
+                self.name,
+                partitions=p.subgroup_columns(),
+                remedy=_CAMERA_REMEDY,
+            )
+
     def apply(self, df: pd.DataFrame) -> pd.DataFrame:
         if df.empty:
             return pd.DataFrame()
 
+        self._refuse_pooled_cameras(df)
         order_col = resolve_order_col(df)
         # A table without frames is ordered by its time, which is then the group
         # key and is not aggregated beside it.

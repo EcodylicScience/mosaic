@@ -15,6 +15,7 @@ from mosaic.core.individuals import (
     id_arenas,
     individual_pairs,
     iter_individuals,
+    refuse_pooled_cameras,
     refuse_repeated_rows,
     same_arena_mask,
 )
@@ -180,3 +181,51 @@ def test_an_id_in_two_arenas_is_refused() -> None:
 
     with pytest.raises(ValueError, match="id 0 appears in two arenas"):
         _ = id_arenas(table)
+
+
+def _two_cameras(id_b: int = 1) -> pd.DataFrame:
+    """One frame of id 0 in camera A and *id_b* in camera B."""
+    return pd.DataFrame(
+        {"frame": [0, 0], "id": [0, id_b], "camera": ["A", "B"], "X": [1.0, 2.0]}
+    )
+
+
+def test_a_table_without_a_camera_column_is_accepted() -> None:
+    refuse_pooled_cameras(_two_cameras().drop(columns="camera"), "feature")
+
+
+def test_a_single_camera_is_accepted() -> None:
+    rows = _two_cameras().assign(camera="A")
+
+    refuse_pooled_cameras(rows, "feature")
+
+
+def test_two_cameras_are_refused_unless_the_run_partitions_by_camera() -> None:
+    with pytest.raises(ValueError, match=r"^feature: .*'A', 'B'.*'camera'") as info:
+        refuse_pooled_cameras(_two_cameras(), "feature", remedy="Filter one.")
+
+    assert str(info.value).endswith("Filter one.")
+    refuse_pooled_cameras(_two_cameras(), "feature", partitions=("camera",))
+
+
+def test_a_partition_by_another_column_does_not_separate_cameras() -> None:
+    with pytest.raises(ValueError, match=r"'camera'"):
+        refuse_pooled_cameras(_two_cameras(), "feature", partitions=("event",))
+
+
+def test_a_missing_camera_beside_a_value_counts_as_a_second_view() -> None:
+    rows = _two_cameras().assign(camera=pd.Series(["A", None], dtype=object))
+
+    with pytest.raises(ValueError, match=r"'camera'"):
+        refuse_pooled_cameras(rows, "feature")
+
+
+def test_an_id_under_two_cameras_is_refused_when_ids_key_the_rows() -> None:
+    with pytest.raises(ValueError, match=r"^feature: id 0 .*'A', 'B'"):
+        refuse_pooled_cameras(
+            _two_cameras(id_b=0), "feature", partitions=("camera",), id_keyed=True
+        )
+    refuse_pooled_cameras(
+        _two_cameras(id_b=1), "feature", partitions=("camera",), id_keyed=True
+    )
+    refuse_pooled_cameras(_two_cameras(id_b=0), "feature", partitions=("camera",))

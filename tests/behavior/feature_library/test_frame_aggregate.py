@@ -753,3 +753,62 @@ def test_an_entry_the_filter_empties_loads_beside_one_it_keeps(tmp_path: Path) -
     assert np.isfinite(matrix.values[sequences == "seq_a", mean]).all()
     assert np.isnan(matrix.values[sequences == "seq_b", mean]).all()
     assert (sequences == "seq_b").sum() == 10
+
+
+# ---------------------------------------------------------------------------
+# Two cameras in one table
+# ---------------------------------------------------------------------------
+
+
+def _two_cameras() -> pd.DataFrame:
+    """Two frames in which cameras A and B each see the same three animals."""
+    both = _make_df({0: [1.0] * 6, 1: [2.0] * 6})
+    return both.assign(camera=["A", "A", "A", "B", "B", "B"] * 2)
+
+
+def test_two_cameras_are_refused_without_a_camera_partition():
+    params = {"columns": ["value"], "aggs": ["count"]}
+    with pytest.raises(ValueError, match=r"frame-aggregate.*'camera'"):
+        _apply(params, _two_cameras())
+    with pytest.raises(ValueError, match=r"frame-aggregate.*'camera'"):
+        _apply({**params, "subgroup_col": "event"}, _two_cameras().assign(event=0))
+
+
+def test_two_cameras_are_counted_per_camera_under_a_camera_partition():
+    out = _apply(
+        {"columns": ["value"], "aggs": ["count"], "subgroup_col": "camera"},
+        _two_cameras(),
+    )
+
+    assert sorted(out["camera"].unique()) == ["A", "B"]
+    assert list(out["value_count"]) == [3, 3, 3, 3]
+
+
+def test_a_filter_to_one_camera_is_accepted():
+    out = _apply(
+        {"columns": ["value"], "aggs": ["count"], "filter_expr": "camera == 'A'"},
+        _two_cameras(),
+    )
+
+    assert list(out["value_count"]) == [3, 3]
+
+
+def test_subsets_that_each_keep_one_camera_are_accepted():
+    out = _apply(
+        {
+            "columns": ["value"],
+            "aggs": ["count"],
+            "subsets": {"a": "camera == 'A'", "b": "camera == 'B'"},
+        },
+        _two_cameras(),
+    )
+
+    assert list(out["value_count"]) == [3, 3, 3, 3]
+
+
+def test_a_subset_that_keeps_two_cameras_is_refused():
+    with pytest.raises(ValueError, match=r"frame-aggregate.*'camera'"):
+        _apply(
+            {"columns": ["value"], "aggs": ["count"], "subsets": {"all": "value > 0"}},
+            _two_cameras(),
+        )
