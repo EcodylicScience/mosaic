@@ -1,9 +1,9 @@
-"""LabelStatistics -- a behavioural fingerprint per individual from a label sequence.
+"""LabelStatistics -- a behavioural fingerprint per series from a label sequence.
 
-Reduces a categorical sequence to one row per ``(group, sequence, id)``: how much
-of the time each state occupies, how often it starts, how long its bouts last,
-and what tends to follow it. That row is what two individuals are compared by --
-a fingerprint -- and it means the same thing whatever produced the sequence:
+Reduces a categorical sequence to one row per ``(group, sequence, id)``, or per
+entry or subgroup for a table without an ``id``: how much of the time each
+state occupies, how often it starts, how long its bouts last, and what follows
+it. That row is what two series are compared by -- a fingerprint -- and it means the same thing whatever produced the sequence:
 annotated ground truth, an ARHMM's syllables, a k-means cluster per frame.
 
 It reads labels, not coordinates, so it computes in every track space.
@@ -480,7 +480,10 @@ def _entropy_bits(weights: NDArray[np.float64]) -> float:
 @register_feature
 class LabelStatistics:
     """
-    Per-individual behavioural statistics of a label sequence: a fingerprint.
+    Per-series behavioural statistics of a label sequence: a fingerprint.
+
+    A series is an individual, or the entry or its subgroup for a table without
+    an ``id``.
 
     One row per ``(group, sequence, id)``. A table without an ``id`` or pair
     columns, such as ``collective-motion-metrics`` writes, is one series per
@@ -495,7 +498,7 @@ class LabelStatistics:
     ``fps`` the frame rate:
 
       - ``group``, ``sequence``, ``id`` (or ``subgroup_col``, or neither)
-      - ``n_frames``: the distinct frames this individual has rows on, which is
+      - ``n_frames``: the distinct frames this series has rows on, which is
         the axis every fraction is over
       - ``coverage``: fraction of ``n_frames`` covered by any retained bout
       - ``n_bouts``: retained bouts, all states
@@ -746,7 +749,7 @@ class LabelStatistics:
                 f"{C.time_col} column advances with {C.frame_col}."
             ) from exc
         frame = self._frame_numbers(df)
-        id_code, id_values = self._individuals(df, key)
+        id_code, id_values = self._series_codes(df, key)
 
         labels = self.params.labels
         if isinstance(labels, ResultColumn):
@@ -889,7 +892,7 @@ class LabelStatistics:
             )
         return raw.astype(np.int64)
 
-    def _individuals(
+    def _series_codes(
         self, df: pd.DataFrame, key: str | None
     ) -> tuple[NDArray[np.int64], list[Any]]:
         """A dense code per row for its series, and the key values in sorted order.

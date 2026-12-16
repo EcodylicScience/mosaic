@@ -1032,7 +1032,7 @@ Per-sequence feature reducing the rows of each individual to one row.
 
 Version `0.2` &middot; `mosaic.behavior.feature_library.label_statistics.LabelStatistics` &middot; Track spaces `image_px`, `plane_cm`, `world_m`
 
-Per-individual behavioural statistics of a label sequence: a fingerprint.
+Per-series behavioural statistics of a label sequence: a fingerprint.
 
 | Parameter | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- |
