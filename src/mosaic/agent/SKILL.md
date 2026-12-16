@@ -237,15 +237,15 @@ than that without asking the user.
   `--entries group:sequence`. `groups` and `sequences` combine as a cross product.
 - A run, plan or read with no scope covers the entries the dataset holds when it runs,
   so more entries change what an earlier command computes. **Before a dataset grows,
-  save the entries an analysis used as a selection**: `mosaic selection save NAME
-  --group G` (or `--tag NAME=VALUE`, `--entry`, `--entries-file`, `--from-scope`, with
-  `--note`), and in the
-  MCP `manage_dataset` with `save_selection`, `selection_name`, `entries` and `note`. A
-  selection never changes, and a name that exists is refused. Name it in every later
-  plan and read: `--entries @NAME` of `mosaic run` and `mosaic prerequisites`, and
-  `--entry @NAME` of `mosaic summarize`, `mosaic inventory` and `mosaic pipeline
-  plan|verify|run|submit`. A flag that takes JSON uses `{"selection": "NAME"}` alone in
-  its object: `--scope` of `mosaic run` and `mosaic prerequisites`, and `--step-scope`
+  save the entries an analysis used as a selection**:
+  `mosaic selection save NAME --group G` (or `--tag NAME=VALUE`, `--entry`,
+  `--entries-file`, `--from-scope`, with `--note`), and in the MCP `manage_dataset` with
+  `save_selection`, `selection_name`, `entries` and `note`. A selection never changes,
+  and a name that exists is refused. Name it in every later plan and read:
+  `--entries @NAME` of `mosaic run` and `mosaic prerequisites`, and `--entry @NAME` of
+  `mosaic summarize`, `mosaic inventory` and `mosaic pipeline plan|verify|run|submit`. A
+  flag that takes JSON uses `{"selection": "NAME"}` alone in its object: `--scope` of
+  `mosaic run` and `mosaic prerequisites`, and `--step-scope`
   `STEP={"selection": "NAME"}` of `mosaic pipeline plan|verify|run|submit|score`. In
   Python, pass `selection_scope(ds, "NAME")` from `mosaic.core.selections` as `scope=`.
   `mosaic track` and `mosaic preview` take no selection and read `@name` as a sequence

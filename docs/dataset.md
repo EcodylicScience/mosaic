@@ -1107,15 +1107,15 @@ mosaic selection delete -m dataset.yaml pilot
 beside `--group` the ones of those groups), `--entry group:sequence` (repeatable),
 `--entries-file` (one `group:sequence` token on each line, or a JSON list of
 `[group, sequence]` pairs) or `--from-scope`, which takes a scope as JSON such as
-`'{"groups": ["day1"]}'` or `'{"sequence_tags": {"split": ["train"]}}'`. It refuses an empty list and an entry the dataset does not
-hold, naming up to five. `--note` keeps free text with it. A name may not be empty,
-start with a dot, hold whitespace, `:` or `@`, or be longer than 128 bytes, and two
-names that differ only in case count as one. `save` refuses a name that exists, so
-replacing a selection is a `delete` and a `save`, and the old name never means two entry
-sets. `list` and `show` only read. `show` prints the selection's digest, a
-checksum of its entries, so two selections can be compared. `list` shows a selection
-file that cannot be read with the command that deletes it. Both `save` and `delete` are
-refused on a dataset that a service manages.
+`'{"groups": ["day1"]}'` or `'{"sequence_tags": {"split": ["train"]}}'`. It refuses an
+empty list and an entry the dataset does not hold, naming up to five. `--note` keeps
+free text with it. A name may not be empty, start with a dot, hold whitespace, `:` or
+`@`, or be longer than 128 bytes, and two names that differ only in case count as one.
+`save` refuses a name that exists, so replacing a selection is a `delete` and a `save`,
+and the old name never means two entry sets. `list` and `show` only read. `show` prints
+the selection's digest, a checksum of its entries, so two selections can be compared.
+`list` shows a selection file that cannot be read with the command that deletes it. Both
+`save` and `delete` are refused on a dataset that a service manages.
 
 A selection is a file under [`.mosaic/selections/`](#dataset-folder-layout) and is part
 of the dataset's record, so copy it with the dataset. An entry removed from the dataset
