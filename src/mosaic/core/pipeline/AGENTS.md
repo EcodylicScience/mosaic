@@ -210,7 +210,10 @@ are in `graph/AGENTS.md`.
   absent before the call stays absent when `build` raises or writes nothing. Most
   indexes are typed `IndexCSV`s (`index_csv.py`), whose mutators call it. The media
   index is written by `write_media_index_rows` (`media_index.py`), which writes
-  `media_index_frame` (`media_frame.py`). Another call that writes or replaces a file,
+  `media_index_frame` (`media_frame.py`), and by `write_media_index_backed_up`, which
+  also backs up what it replaces. Its wrapper around `build` takes that backup inside
+  `build`, under the index lock, and removes the backup of a superseded build, so for
+  this writer `build` is not pure. Another call that writes or replaces a file,
   or takes an index lock, fails `tests/meta/test_index_writes_go_through_commit.py`
   until it is listed there, and none of the listed locks guards an index. A caller never
   holds an index's lock around the call: `write_index_file` raises `RuntimeError` for a

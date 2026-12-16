@@ -26,8 +26,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
-from mosaic.core.pipeline._utils import atomic_write
 from mosaic.core.index_backup import backup_index
+from mosaic.core.pipeline._utils import atomic_write
 from mosaic.core.pipeline.reconcile import (
     PassBuilder,
     ReconcileFinding,

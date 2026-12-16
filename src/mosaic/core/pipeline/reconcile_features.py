@@ -26,6 +26,7 @@ from pydantic import ValidationError
 from mosaic.core.entry import Entry
 from mosaic.core.filter_bounds import TimeWindow
 from mosaic.core.helpers import text_cell
+from mosaic.core.index_backup import backup_index
 from mosaic.core.pipeline._utils import (
     LabelRevisionTerm,
     ResolvedScope,
@@ -56,7 +57,6 @@ from mosaic.core.pipeline.index import (
     feature_run_root,
 )
 from mosaic.core.pipeline.parquet_reader import ParquetUnreadable
-from mosaic.core.index_backup import backup_index
 from mosaic.core.pipeline.reconcile import (
     PassBuilder,
     ReconcileFinding,

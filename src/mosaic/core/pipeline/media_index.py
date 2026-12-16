@@ -280,6 +280,10 @@ def write_media_index_backed_up[V](
     and the backup of the call it replaces is removed first, so one backup
     remains of the call that wrote.
 
+    The backup is a side effect of the callback this function passes to
+    :func:`write_index_file`, so that callback is not pure: it writes a file
+    each time it runs, and a caller must not run it speculatively.
+
     Args:
         index_path: The media index.
         build: Maps the rows under the lock to the rows to write, as for

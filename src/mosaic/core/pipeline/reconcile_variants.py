@@ -30,6 +30,7 @@ from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING, Protocol
 
+from mosaic.core.index_backup import backup_index
 from mosaic.core.pipeline.dataset_indexes import label_kinds
 from mosaic.core.pipeline.labels_identity import (
     LABELS_IDENTITY_SCHEME,
@@ -47,7 +48,6 @@ from mosaic.core.pipeline.reconcile_moves import (
     relocate_by_record,
     resume_recorded_moves,
 )
-from mosaic.core.index_backup import backup_index
 from mosaic.core.pipeline.reconcile import (
     PassBuilder,
     ReconcileFinding,

@@ -454,7 +454,7 @@ def test_an_apply_is_refused_while_a_pass_holds_the_dataset_lock(
     assert "reconcile" in str(refused[0])
     assert stale.exists()
     assert index_path.read_bytes() == before
-    assert not list(index_path.parent.glob("index.csv.bak*"))
+    assert not list(index_path.parent.glob("*.backup"))
 
 
 def test_a_dry_run_takes_no_dataset_lock(pruned_dataset: Dataset) -> None:
