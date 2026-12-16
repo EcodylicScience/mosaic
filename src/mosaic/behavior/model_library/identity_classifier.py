@@ -41,7 +41,10 @@ import numpy as np
 from mosaic.core.pipeline._utils import atomic_write
 from mosaic.behavior.model_library.timm_backbone import (
     DEFAULT_MODEL_NAME,
+    BackboneArchitecture,
     BackboneDataConfig,
+    architecture_from_metadata,
+    architecture_metadata,
     as_sequence,
     create_timm_backbone,
     data_config_from_metadata,
@@ -147,6 +150,10 @@ class ClassifierIdentityNetwork:
         _load_backbone_weights: Private to :meth:`from_checkpoint`, which passes
             False for a checkpoint that stores the whole backbone: the weights
             it would download are overwritten.
+        _architecture: Private to :meth:`from_checkpoint`: the architecture the
+            checkpoint recorded, which the backbone is then built from without
+            reading its source repository. Used only with
+            ``_load_backbone_weights=False``.
     """
 
     def __init__(
@@ -159,6 +166,7 @@ class ClassifierIdentityNetwork:
         device: str = "auto",
         data_config: BackboneDataConfig | None = None,
         _load_backbone_weights: bool = True,
+        _architecture: BackboneArchitecture | None = None,
     ) -> None:
         self.model_name = model_name
         self.num_classes = num_classes
@@ -167,8 +175,13 @@ class ClassifierIdentityNetwork:
 
         torch = import_torch()
 
-        backbone = create_timm_backbone(model_name, load_weights=_load_backbone_weights)
+        backbone = create_timm_backbone(
+            model_name,
+            load_weights=_load_backbone_weights,
+            architecture=_architecture,
+        )
         backbone.eval()
+        self._architecture_metadata: dict[str, object] = architecture_metadata(backbone)
 
         resolved = data_config or resolve_backbone_data_config(backbone)
         if image_size is not None:
@@ -341,7 +354,10 @@ class ClassifierIdentityNetwork:
         backbone is refetched by ``model_name`` on load. The resolved
         preprocessing recipe travels with the file either way, so a reload
         reproduces the numbers this fit produced even if the backbone's
-        upstream repository later edits its declared config.
+        upstream repository later edits its declared config. It also records the
+        resolved timm architecture and ``pretrained_cfg``, which lets a reload
+        of a fine-tuned backbone rebuild it without reading the repository
+        that named it. A checkpoint without them loads as before.
 
         Args:
             path: Output file path. ``.pth`` is appended if missing.
@@ -379,6 +395,7 @@ class ClassifierIdentityNetwork:
                 "freeze_backbone": self.freeze_backbone,
                 "class_labels": names,
                 "accuracy": self._best_accuracy,
+                **self._architecture_metadata,
             },
         }
         atomic_write(path, lambda temporary: torch.save(checkpoint, temporary))
@@ -431,6 +448,7 @@ class ClassifierIdentityNetwork:
             freeze_backbone=frozen,
             data_config=data_config_from_metadata(meta),
             _load_backbone_weights=frozen,
+            _architecture=architecture_from_metadata(meta),
         )
 
         # Loaded permissively, then judged strictly. A frozen checkpoint

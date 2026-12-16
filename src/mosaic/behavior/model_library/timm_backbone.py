@@ -159,16 +159,25 @@ def builtin_timm_name(model_name: str) -> str | None:
     return tag if registered else None
 
 
-def create_timm_backbone(model_name: str, *, load_weights: bool) -> Any:
+def create_timm_backbone(
+    model_name: str,
+    *,
+    load_weights: bool,
+    architecture: BackboneArchitecture | None = None,
+) -> Any:
     """Build the timm backbone for *model_name*, without its classifier.
 
     Args:
         model_name: Architecture tag, hub id, or already-prefixed source.
         load_weights: Whether the caller needs the pretrained weights. False
-            when the caller overwrites every weight from a checkpoint: an
-            architecture timm registers is then built with random weights and
-            no network access. Any other architecture still loads from its
-            source, which it needs for its configuration.
+            when the caller overwrites every weight from a checkpoint: the
+            backbone is then built with random weights from *architecture* if
+            given, else from timm's built-in name if timm registers the
+            architecture, in both cases with no network access. Any other
+            architecture still loads from its source, which it needs for its
+            configuration.
+        architecture: The architecture and pretrained config a checkpoint
+            recorded. Used only when *load_weights* is False.
 
     Returns:
         The backbone, with timm's own classifier removed.
@@ -180,6 +189,13 @@ def create_timm_backbone(model_name: str, *, load_weights: bool) -> Any:
     """
     timm = import_timm()
     if not load_weights:
+        if architecture is not None:
+            return timm.create_model(
+                architecture.name,
+                pretrained=False,
+                pretrained_cfg=architecture.pretrained_cfg,
+                num_classes=0,
+            )
         tag = builtin_timm_name(model_name)
         if tag is not None:
             return timm.create_model(tag, pretrained=False, num_classes=0)
@@ -219,6 +235,103 @@ def as_sequence(value: object) -> Sequence[object] | None:
     metadata and need the same narrowing to walk it under strict typing.
     """
     return value if _is_object_sequence(value) else None
+
+
+@dataclass(frozen=True)
+class BackboneArchitecture:
+    """The timm architecture a backbone resolved to, and its pretrained config.
+
+    A checkpoint records this so that a reload which overwrites every weight can
+    rebuild the backbone with no access to the repository that named it.
+
+    Attributes:
+        name: The architecture name timm registers, such as ``resnet18``.
+        pretrained_cfg: The backbone's ``pretrained_cfg`` as timm reads it back:
+            sequences are tuples.
+    """
+
+    name: str
+    pretrained_cfg: dict[str, object]
+
+
+ARCHITECTURE_KEY: Final = "timm_architecture"
+"""Checkpoint metadata key holding :attr:`BackboneArchitecture.name`."""
+
+PRETRAINED_CFG_KEY: Final = "timm_pretrained_cfg"
+"""Checkpoint metadata key holding :attr:`BackboneArchitecture.pretrained_cfg`."""
+
+
+_NOT_PRIMITIVE: Final = object()
+
+
+def _primitive(value: object) -> object:
+    """*value* as str, int, float, bool, None or a list of those, else a sentinel.
+
+    Returns :data:`_NOT_PRIMITIVE` for anything a ``weights_only`` reader would
+    refuse. Tuples become lists.
+    """
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    items = as_sequence(value)
+    if items is None:
+        return _NOT_PRIMITIVE
+    converted = [_primitive(item) for item in items]
+    if any(item is _NOT_PRIMITIVE for item in converted):
+        return _NOT_PRIMITIVE
+    return converted
+
+
+def _from_primitive(value: object) -> object:
+    """Undo :func:`_primitive`: lists become tuples, the form timm declares."""
+    items = as_sequence(value)
+    if items is None:
+        return value
+    return tuple(_from_primitive(item) for item in items)
+
+
+def architecture_metadata(backbone: object) -> dict[str, object]:
+    """The checkpoint metadata that lets *backbone* be rebuilt without its source.
+
+    Args:
+        backbone: A constructed timm model.
+
+    Returns:
+        :data:`ARCHITECTURE_KEY` and :data:`PRETRAINED_CFG_KEY` as primitives, or
+        an empty mapping if the backbone declares no architecture.
+    """
+    declared: object = getattr(backbone, "pretrained_cfg", None)
+    if not is_str_mapping(declared):
+        return {}
+    name = declared.get("architecture")
+    if not isinstance(name, str) or not name:
+        return {}
+    cfg: dict[str, object] = {}
+    for key, value in declared.items():
+        converted = _primitive(value)
+        if converted is not _NOT_PRIMITIVE:
+            cfg[key] = converted
+    return {ARCHITECTURE_KEY: name, PRETRAINED_CFG_KEY: cfg}
+
+
+def architecture_from_metadata(stored: object) -> BackboneArchitecture | None:
+    """A checkpoint's recorded architecture, or None if it holds none usable.
+
+    A checkpoint written before the keys existed, a malformed record, and an
+    architecture the installed timm does not register all give None, and the
+    caller then loads the backbone as it did before.
+    """
+    if not is_str_mapping(stored):
+        return None
+    name = stored.get(ARCHITECTURE_KEY)
+    cfg = stored.get(PRETRAINED_CFG_KEY)
+    if not isinstance(name, str) or not name or not is_str_mapping(cfg):
+        return None
+    if not import_timm().is_model(name):
+        return None
+    return BackboneArchitecture(
+        name=name,
+        pretrained_cfg={key: _from_primitive(value) for key, value in cfg.items()},
+    )
 
 
 def _triple(value: object) -> tuple[float, float, float] | None:

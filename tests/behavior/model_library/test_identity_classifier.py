@@ -27,6 +27,9 @@ from mosaic.behavior.model_library.identity_classifier import (
     ClassifierIdentityNetwork,
 )
 from mosaic.behavior.model_library.timm_backbone import (
+    ARCHITECTURE_KEY,
+    PRETRAINED_CFG_KEY,
+    architecture_from_metadata,
     builtin_timm_name,
     create_timm_backbone,
     data_config_from_metadata,
@@ -86,6 +89,43 @@ def test_a_stale_format_version_is_refused(tmp_path: Path) -> None:
     )
     with pytest.raises(ValueError, match="format v"):
         _ = ClassifierIdentityNetwork.from_checkpoint(path)
+
+
+@pytest.mark.parametrize(
+    "stored",
+    [
+        {},
+        {ARCHITECTURE_KEY: "resnet18"},
+        {PRETRAINED_CFG_KEY: {"architecture": "resnet18"}},
+        {ARCHITECTURE_KEY: "", PRETRAINED_CFG_KEY: {}},
+        {ARCHITECTURE_KEY: 7, PRETRAINED_CFG_KEY: {}},
+        {ARCHITECTURE_KEY: "resnet18", PRETRAINED_CFG_KEY: "not a mapping"},
+        {ARCHITECTURE_KEY: "no_such_architecture", PRETRAINED_CFG_KEY: {}},
+    ],
+)
+def test_an_unusable_recorded_architecture_reads_as_absent(
+    stored: dict[str, object],
+) -> None:
+    """A missing, malformed or unregistered record falls back to today's load."""
+    pytest.importorskip("timm")
+
+    assert architecture_from_metadata(stored) is None
+
+
+def test_a_recorded_architecture_reads_back_with_tuples() -> None:
+    """Lists in the checkpoint become the tuples timm declares."""
+    pytest.importorskip("timm")
+
+    architecture = architecture_from_metadata(
+        {
+            ARCHITECTURE_KEY: "resnet18",
+            PRETRAINED_CFG_KEY: {"input_size": [3, 64, 64], "tag": "a1_in1k"},
+        }
+    )
+
+    assert architecture is not None
+    assert architecture.name == "resnet18"
+    assert architecture.pretrained_cfg == {"input_size": (3, 64, 64), "tag": "a1_in1k"}
 
 
 # --- The real backbone ----------------------------------------------------
@@ -326,11 +366,13 @@ class _CreateModelCalls:
     def __init__(self, real: Callable[..., object]) -> None:
         self._real = real
         self.calls: list[tuple[str, bool]] = []
+        self.configs: list[object] = []
 
     def __call__(
         self, model_name: str, *, pretrained: bool, **kwargs: object
     ) -> object:
         self.calls.append((model_name, pretrained))
+        self.configs.append(kwargs.get("pretrained_cfg"))
         return self._real(
             model_name.removeprefix("hf-hub:").removeprefix("timm/"),
             pretrained=False,
@@ -364,19 +406,25 @@ def _export_unfrozen(
     return path, images, net.predict(images)
 
 
-@pytest.mark.slow
-@pytest.mark.parametrize(
-    ("model_name", "built_as"),
-    [(_SMALL_BACKBONE, "resnet18"), ("timm/resnet18.a1_in1k", "resnet18.a1_in1k")],
-)
-def test_an_unfrozen_checkpoint_loads_without_pretrained_weights_or_the_hub(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, model_name: str, built_as: str
-) -> None:
-    """The checkpoint holds every backbone weight, so nothing is downloaded.
+def _without_architecture(path: Path, **changes: object) -> None:
+    """Rewrite *path* as a checkpoint written before the architecture was recorded."""
+    torch = pytest.importorskip("torch")
+    stored = torch.load(path, map_location="cpu", weights_only=False)
+    for key in (ARCHITECTURE_KEY, PRETRAINED_CFG_KEY):
+        _ = stored["metadata"].pop(key, None)
+    stored["metadata"].update(changes)
+    torch.save(stored, path)
 
-    A bare tag and a Hub id both build from timm's built-in name with
-    ``pretrained=False``: a Hub id handed to timm would still fetch its
-    ``config.json``.
+
+@pytest.mark.slow
+@pytest.mark.parametrize("model_name", [_SMALL_BACKBONE, "timm/resnet18.a1_in1k"])
+def test_an_unfrozen_checkpoint_loads_from_its_recorded_architecture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, model_name: str
+) -> None:
+    """The checkpoint holds every backbone weight and names its architecture.
+
+    The backbone is built from the recorded architecture and ``pretrained_cfg``
+    with ``pretrained=False``, whatever the name that was fitted.
     """
     timm = pytest.importorskip("timm")
     path, images, expected = _export_unfrozen(tmp_path, model_name, monkeypatch)
@@ -385,7 +433,73 @@ def test_an_unfrozen_checkpoint_loads_without_pretrained_weights_or_the_hub(
     monkeypatch.setattr(timm, "create_model", reader_calls)
     reloaded = ClassifierIdentityNetwork.from_checkpoint(path)
 
+    assert reader_calls.calls == [("resnet18", False)]
+    assert reader_calls.configs[0] is not None
+    np.testing.assert_allclose(reloaded.predict(images), expected, atol=1e-5)
+
+
+@pytest.mark.slow
+def test_the_recorded_architecture_reads_under_weights_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The metadata is primitives, so a ``weights_only`` reader loads it."""
+    torch = pytest.importorskip("torch")
+    path, _images, _expected = _export_unfrozen(tmp_path, _SMALL_BACKBONE, monkeypatch)
+
+    metadata = torch.load(path, map_location="cpu", weights_only=True)["metadata"]
+
+    assert metadata[ARCHITECTURE_KEY] == "resnet18"
+    assert metadata[PRETRAINED_CFG_KEY]["architecture"] == "resnet18"
+    assert metadata[PRETRAINED_CFG_KEY]["input_size"] == [3, 224, 224]
+    assert architecture_from_metadata(metadata) is not None
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    ("model_name", "built_as"),
+    [(_SMALL_BACKBONE, "resnet18"), ("timm/resnet18.a1_in1k", "resnet18.a1_in1k")],
+)
+def test_a_checkpoint_without_a_recorded_architecture_builds_from_the_builtin_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, model_name: str, built_as: str
+) -> None:
+    """A checkpoint written before the architecture was recorded loads as before."""
+    timm = pytest.importorskip("timm")
+    path, images, expected = _export_unfrozen(tmp_path, model_name, monkeypatch)
+    _without_architecture(path)
+
+    reader_calls = _CreateModelCalls(timm.create_model)
+    monkeypatch.setattr(timm, "create_model", reader_calls)
+    reloaded = ClassifierIdentityNetwork.from_checkpoint(path)
+
     assert reader_calls.calls == [(built_as, False)]
+    np.testing.assert_allclose(reloaded.predict(images), expected, atol=1e-5)
+
+
+@pytest.mark.slow
+def test_an_unfrozen_checkpoint_of_a_hub_only_backbone_loads_without_the_hub(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Hub id timm cannot name loads from the recorded architecture alone."""
+    timm = pytest.importorskip("timm")
+    torch = pytest.importorskip("torch")
+    path, images, expected = _export_unfrozen(tmp_path, _SMALL_BACKBONE, monkeypatch)
+    stored = torch.load(path, map_location="cpu", weights_only=False)
+    stored["metadata"]["model_name"] = "BVRA/MegaDescriptor-L-384"
+    torch.save(stored, path)
+
+    real = timm.create_model
+    seen: list[str] = []
+
+    def no_hub(model_name: str, **kwargs: object) -> object:
+        seen.append(model_name)
+        if model_name.startswith("hf-hub:") or kwargs.get("pretrained"):
+            raise OSError("the Hub is unreachable")
+        return real(model_name, **kwargs)
+
+    monkeypatch.setattr(timm, "create_model", no_hub)
+    reloaded = ClassifierIdentityNetwork.from_checkpoint(path)
+
+    assert seen == ["resnet18"]
     np.testing.assert_allclose(reloaded.predict(images), expected, atol=1e-5)
 
 
@@ -407,16 +521,13 @@ def test_a_frozen_checkpoint_still_requests_the_pretrained_backbone(
 
 
 @pytest.mark.slow
-def test_an_unfrozen_checkpoint_of_a_hub_only_architecture_keeps_the_hub_load(
+def test_an_older_checkpoint_of_a_hub_only_architecture_keeps_the_hub_load(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A Hub id timm cannot name needs its Hub config, so the load is unchanged."""
+    """Without a recorded architecture a Hub id timm cannot name needs its Hub config."""
     timm = pytest.importorskip("timm")
-    torch = pytest.importorskip("torch")
     path, _images, _expected = _export_unfrozen(tmp_path, _SMALL_BACKBONE, monkeypatch)
-    stored = torch.load(path, map_location="cpu", weights_only=False)
-    stored["metadata"]["model_name"] = "BVRA/MegaDescriptor-L-384"
-    torch.save(stored, path)
+    _without_architecture(path, model_name="BVRA/MegaDescriptor-L-384")
 
     seen: list[tuple[str, bool]] = []
 
