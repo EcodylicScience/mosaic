@@ -8,7 +8,9 @@ This module contains functions for loading tracks and labels:
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple
+from collections.abc import Callable, Iterable
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Dict, Final, Optional, Tuple
 
 import numpy as np
 import pandas as pd
@@ -25,42 +27,49 @@ from mosaic.core.pipeline.index import (
 from mosaic.core.pipeline.iteration import yield_sequences
 from mosaic.core.pipeline.labels_index import labels_rows, select_label_variant_rows
 from mosaic.core.pipeline.manifest import tracks_variants_read
+from mosaic.core.pipeline.parquet_reader import read_distinct, read_footer
 from mosaic.core.pipeline.tracks_index import tracks_rows
+from mosaic.core.pipeline.types import META_COLS
 from mosaic.core.scope import Scope
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
 
 
+_PREFERRED_LABEL_COLUMNS: Final = (
+    "label_id",
+    "label",
+    "prediction",
+    "predicted_label",
+    "syllable",
+    "cluster",
+    "behavior",
+    "state",
+)
+
+_PROBABILITY_PREFIX: Final = "prob_"
+
+
 def pick_label_column(df: pd.DataFrame) -> Optional[str]:
+    """Pick the column of a feature or model output that holds its labels.
+
+    Args:
+        df: The result's table.
+
+    Returns:
+        The first of the preferred names the table has. Without one, the first
+        column that is not an identity column, ``time``, ``entity_level`` or a
+        ``prob_`` probability. ``None`` when every column is one of those.
     """
-    Heuristic to pick a label-like column from a feature/model output frame.
-    Prioritizes common names, falls back to the first non-index column.
-    """
-    preferred = [
-        "label_id",
-        "label",
-        "prediction",
-        "predicted_label",
-        "cluster",
-        "behavior",
-        "state",
-    ]
-    for col in preferred:
+    for col in _PREFERRED_LABEL_COLUMNS:
         if col in df.columns:
             return col
-    skip = {
-        "frame",
-        "sequence",
-        "group",
-        "id",
-        "id1",
-        "id2",
-        "perspective",
-        "entity_level",
-    }
     for col in df.columns:
-        if col not in skip:
+        if (
+            col not in META_COLS
+            and col != "entity_level"
+            and not str(col).startswith(_PROBABILITY_PREFIX)
+        ):
             return col
     return None
 
@@ -78,6 +87,86 @@ def _normalize_identity_columns(df: pd.DataFrame) -> pd.DataFrame:
     if "id2" in out.columns:
         out["id2"] = pd.to_numeric(out["id2"], errors="coerce")
     return out
+
+
+def _feature_table_path(
+    ds: Dataset,
+    feature_name: str,
+    run_id: Optional[str],
+    group: str,
+    sequence: str,
+) -> Path:
+    """The parquet of one entry of a feature run.
+
+    Args:
+        ds: Loaded Dataset instance.
+        feature_name: The feature's storage name.
+        run_id: The run, or ``None`` for the latest finished run.
+        group, sequence: The entry.
+
+    Raises:
+        FileNotFoundError: The feature has no index, or the run has no row for
+            the entry.
+    """
+    resolved_run_id = run_id
+    if not resolved_run_id:
+        resolved_run_id, _ = latest_feature_run_root(ds, feature_name)
+
+    if not has_feature_index(ds, feature_name):
+        raise FileNotFoundError(
+            f"Missing feature index for '{feature_name}': "
+            f"{feature_index_path(ds, feature_name)}"
+        )
+    df_idx = feature_rows(ds, feature_name, run_id=str(resolved_run_id))
+    df_idx = df_idx[df_idx["sequence"].astype(str) == str(sequence)]
+    if "group" in df_idx.columns:
+        df_idx = df_idx[df_idx["group"].astype(str) == str(group)]
+
+    if df_idx.empty:
+        raise FileNotFoundError(
+            f"No rows in feature index for '{feature_name}' run_id='{resolved_run_id}' "
+            f"group='{group}' sequence='{sequence}'."
+        )
+    return ds.resolve_path(df_idx.iloc[0]["abs_path"])
+
+
+def drawn_label_values(
+    ds: Dataset,
+    feature_name: str,
+    run_id: Optional[str],
+    entries: Iterable[Tuple[str, str]],
+    rename: Optional[Callable[[object], object]] = None,
+) -> list[Any]:
+    """Every value that the overlay draws from a feature across *entries*.
+
+    Args:
+        ds: Loaded Dataset instance.
+        feature_name: The feature's storage name.
+        run_id: The run, or ``None`` for the latest finished run.
+        entries: The ``(group, sequence)`` entries of the overlay's run.
+        rename: Applied to each value, as the overlay renames its labels.
+
+    Returns:
+        The distinct values of the column :func:`pick_label_column` chooses in
+        each entry's table, sorted. An entry the run has no table for adds
+        nothing.
+    """
+    found: set[Any] = set()
+    for group, sequence in entries:
+        try:
+            path = _feature_table_path(ds, feature_name, run_id, group, sequence)
+        except FileNotFoundError:
+            continue
+        names = [column.name for column in read_footer(path).columns]
+        column = pick_label_column(pd.DataFrame(columns=names))
+        if column is None or "frame" not in names:
+            continue
+        (values,) = read_distinct(path, [column])
+        found.update(rename(v) if rename else v for v in values if v is not None)
+    try:
+        return sorted(found)
+    except TypeError:
+        return sorted(found, key=str)
 
 
 def tracks_run_id_of_runs(
@@ -167,29 +256,7 @@ def load_tracks_and_labels(
     raw: dict[str, pd.DataFrame] = {}
 
     for feature_name, run_id in feature_runs.items():
-        # Resolve run_id if not provided
-        resolved_run_id = run_id
-        if not resolved_run_id:
-            resolved_run_id, _ = latest_feature_run_root(ds, feature_name)
-
-        if not has_feature_index(ds, feature_name):
-            raise FileNotFoundError(
-                f"Missing feature index for '{feature_name}': "
-                f"{feature_index_path(ds, feature_name)}"
-            )
-        df_idx = feature_rows(ds, feature_name, run_id=str(resolved_run_id))
-        df_idx = df_idx[df_idx["sequence"].astype(str) == str(sequence)]
-        if "group" in df_idx.columns:
-            df_idx = df_idx[df_idx["group"].astype(str) == str(group)]
-
-        if df_idx.empty:
-            raise FileNotFoundError(
-                f"No rows in feature index for '{feature_name}' run_id='{resolved_run_id}' "
-                f"group='{group}' sequence='{sequence}'."
-            )
-
-        abs_path_raw = df_idx.iloc[0]["abs_path"]
-        path = ds.resolve_path(abs_path_raw)
+        path = _feature_table_path(ds, feature_name, run_id, group, sequence)
         df_feat = pd.read_parquet(path)
         raw[feature_name] = df_feat
 

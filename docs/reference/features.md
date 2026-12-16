@@ -2533,9 +2533,9 @@ Render one annotated video per sequence, from tracks and drawn labels.
 | Parameter | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- |
 | `label_kind` | `string` \| `None` | `"behavior"` |  | Kind of converted labels to draw as ground truth. Unset, no ground truth is drawn. |
-| `color_by` | `string` \| `None` | `null` |  | Name of an input feature to color the drawing by, matched without regard to case. The reserved value gt colors by the ground-truth label. |
+| `color_by` | `string` \| `None` | `null` |  | Name of an input feature to color the drawing by, matched without regard to case, not the name of a column. An individual without a value of that input in a frame is drawn in gray, or skipped under hide_unlabeled. The reserved value gt colors by the ground-truth label. |
 | `label_maps` | `object` | _constructed_ |  | Names to render per feature, keyed by the label value written as text. |
-| `hide_unlabeled` | `boolean` | `false` |  | Skip drawing individuals that lack a label after filtering and mapping. |
+| `hide_unlabeled` | `boolean` | `false` |  | Skip drawing individuals that lack a label after filtering and mapping. A label from any drawn input counts. |
 | `start` | `integer` | `0` |  | The first frame to draw, on the tracks frame axis. A sequence of a continuous group starts at its first frame on that axis, and an earlier start draws from there. |
 | `end` | `integer` \| `None` | `null` |  | The last frame to draw, inclusive, on the tracks frame axis. Unset, drawing continues to the end of the video. |
 | `downscale` | `number` | `1.0` |  | Downscale factor applied to the frame, where 1.0 is no scaling. |

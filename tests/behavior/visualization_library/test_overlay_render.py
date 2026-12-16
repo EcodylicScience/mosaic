@@ -22,18 +22,25 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Callable, Mapping
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pandas as pd
 import pytest
 
-from mosaic.behavior.visualization_library.data_loading import pick_label_column
+from mosaic.behavior.visualization_library.data_loading import (
+    drawn_label_values,
+    load_tracks_and_labels,
+    pick_label_column,
+)
 from mosaic.behavior.visualization_library.helpers import (
     ID_PALETTE,
     LABEL_PALETTE,
+    UNLABELED_COLOR,
     color_for_id,
     color_for_label,
     label_renamer,
+    label_slots,
 )
 from mosaic.behavior.visualization_library.overlay import (
     remap_overlay_labels,
@@ -77,8 +84,8 @@ def _tracks_frame(*, pose: bool) -> pd.DataFrame:
         "id": np.zeros(_FRAMES, dtype=np.int64),
         "group": ["" for _ in frame],
         "sequence": ["seq" for _ in frame],
-        "X#wcentroid": np.full(_FRAMES, 32.0),
-        "Y#wcentroid": np.full(_FRAMES, 24.0),
+        "X": np.full(_FRAMES, 32.0),
+        "Y": np.full(_FRAMES, 24.0),
     }
     if pose:
         columns["poseX0"] = np.full(_FRAMES, 30.0)
@@ -134,21 +141,23 @@ def test_the_overlay_carries_a_centroid_when_there_is_no_pose() -> None:
     assert all("centroid" in info for info in infos)
 
 
-def test_colors_come_from_a_digest_and_not_a_salted_hash() -> None:
+def test_text_labels_take_their_colors_from_a_digest_and_not_a_salted_hash() -> None:
     """A render must not change colors because the interpreter was restarted.
 
     The defect is invisible within any one process: ``hash()`` on a ``str`` is
     salted by ``PYTHONHASHSEED``, so a run agrees with itself and disagrees with
-    the next, and two renders of the same tracks disagree about which animal is
-    which. Recomputing the slot from ``hashlib`` catches a reversion without
+    the next. Recomputing the slot from ``hashlib`` catches a reversion without
     launching interpreters under different seeds: over this many values a salted
     hash would have to coincide with the digest on every one of them.
     """
-    for value in [*range(64), "a", "b", "id-7", ""]:
+    for value in ["a", "b", "id-7", "", *(f"label-{k}" for k in range(64))]:
+        digest = hashlib.blake2b(str(value).encode(), digest_size=8).digest()
+        slot = int.from_bytes(digest, "big")
+        assert color_for_label(value) == LABEL_PALETTE[slot % len(LABEL_PALETTE)]
+    for value in range(64):
         digest = hashlib.blake2b(str(value).encode(), digest_size=8).digest()
         slot = int.from_bytes(digest, "big")
         assert color_for_id(value) == ID_PALETTE[slot % len(ID_PALETTE)]
-        assert color_for_label(value) == LABEL_PALETTE[slot % len(LABEL_PALETTE)]
 
 
 # --- scope refusals, which raise before a frame is read -------------------
@@ -518,6 +527,114 @@ def test_the_drawn_column_of_a_classifier_result_is_its_predicted_label() -> Non
     assert pick_label_column(frame.drop(columns="time")) == "predicted_label"
 
 
+def _frame_of(*columns: str) -> pd.DataFrame:
+    """An empty table with *columns* in the order given."""
+    return pd.DataFrame({name: [] for name in columns})
+
+
+_XGBOOST = (
+    "frame",
+    "group",
+    "id",
+    "sequence",
+    "time",
+    "prob_attack",
+    "prob_rest",
+    "predicted_label",
+)
+
+
+def test_the_drawn_column_of_an_individual_classifier_is_its_predicted_label() -> None:
+    """The ``xgboost`` shape: sorted identity, ``time`` last of it, then the labels."""
+    assert pick_label_column(_frame_of(*_XGBOOST)) == "predicted_label"
+    without_time = [name for name in _XGBOOST if name != "time"]
+    assert pick_label_column(_frame_of(*without_time)) == "predicted_label"
+
+
+def test_the_drawn_column_of_a_feral_result_is_its_predicted_label() -> None:
+    """``feral`` writes ``interaction_id`` before its probabilities on pair input."""
+    individual = _frame_of(
+        "frame", "id", "prob_a", "prob_b", "predicted_label", "group", "sequence"
+    )
+    pair = _frame_of(
+        "frame",
+        "id1",
+        "id2",
+        "perspective",
+        "interaction_id",
+        "prob_a",
+        "prob_b",
+        "predicted_label",
+        "group",
+        "sequence",
+    )
+    assert pick_label_column(individual) == "predicted_label"
+    assert pick_label_column(pair) == "predicted_label"
+
+
+def test_the_drawn_column_of_a_syllable_model_is_syllable() -> None:
+    """``arhmm`` writes ``id`` after ``syllable``'s neighbors, and ``id`` is skipped."""
+    arhmm = _frame_of("frame", "id", "syllable", "group", "sequence")
+    kpms = _frame_of("frame", "syllable", "id", "group", "sequence")
+    assert pick_label_column(arhmm) == "syllable"
+    assert pick_label_column(kpms) == "syllable"
+
+
+def test_a_frame_of_identity_time_and_probabilities_has_no_drawn_column() -> None:
+    frame = _frame_of(
+        "frame", "group", "id", "sequence", "time", "entity_level", "prob_a", "prob_b"
+    )
+    assert pick_label_column(frame) is None
+
+
+def test_the_fallback_column_skips_identity_time_and_probabilities() -> None:
+    frame = _frame_of(
+        "frame", "group", "id1", "id2", "sequence", "time", "prob_a", "score"
+    )
+    assert pick_label_column(frame) == "score"
+
+
+def test_the_series_of_a_classifier_result_hold_its_predicted_labels(
+    tmp_path: Path,
+    make_media_dataset: Callable[[Path], Dataset],
+    make_imgstore: Callable[..., tuple[Path, list[np.ndarray]]],
+) -> None:
+    """Each individual's drawn series are the classifier's ``predicted_label`` values."""
+    pytest.importorskip("imgstore")
+    ds = _feature_dataset(tmp_path, make_media_dataset, make_imgstore)
+    variant = "ultralytics.8.4-aaaaaaaaaa"
+    _add_variant(ds, variant, pose=True, table=_two_id_tracks())
+    run_root = add_feature_run(ds, "classifier", _PAIR_RUN, entries=[("", "seq")])
+    frame = np.arange(_FRAMES, dtype=np.int64)
+    rows = pd.concat(
+        [
+            pd.DataFrame(
+                {
+                    "frame": frame,
+                    "group": ["" for _ in frame],
+                    "id": np.full(_FRAMES, ident, dtype=np.int64),
+                    "sequence": ["seq" for _ in frame],
+                    "time": frame / 30.0,
+                    "prob_a": np.full(_FRAMES, 0.25),
+                    "prob_b": np.full(_FRAMES, 0.75),
+                    "predicted_label": [f"{name}-{k}" for k in frame],
+                }
+            )
+            for ident, name in ((0, "walk"), (1, "rest"))
+        ],
+        ignore_index=True,
+    )
+    rows.to_parquet(run_root / "seq.parquet")
+
+    _, labels = load_tracks_and_labels(
+        ds, "", "seq", {"classifier": _PAIR_RUN}, tracks_run_id=variant
+    )
+
+    per_id = labels["per_id"]["classifier"]
+    assert list(per_id[0]) == ["walk-0", "walk-1", "walk-2", "walk-3"]
+    assert list(per_id[1]) == ["rest-0", "rest-1", "rest-2", "rest-3"]
+
+
 def _render_pair_boxes(
     ds: Dataset,
     inputs: Overlay.Inputs,
@@ -711,3 +828,171 @@ def test_an_unhashable_label_is_left_alone() -> None:
     overlay = _labelled_overlay(["attack", "rest"])
     remap_overlay_labels(overlay, {"behavior": {"0": "x"}})
     assert _renamed(overlay) == ["attack", "rest"]
+
+
+# =============================================================================
+# Label colors
+# =============================================================================
+
+_COLOR_FRAME_SIZE = (96, 96)
+
+
+def _color_labels(
+    values: dict[int, list[object]], feature: str = "clusters"
+) -> dict[str, Any]:
+    """Per-individual label series of one feature, one value per frame."""
+    index = list(range(_FRAMES))
+    return {
+        "per_id": {
+            feature: {
+                ident: pd.Series(series, index=index)
+                for ident, series in values.items()
+            }
+        },
+        "per_pair": {},
+        "raw": {},
+    }
+
+
+def _pixels_of(color: tuple[int, int, int], image: np.ndarray) -> int:
+    """How many pixels of *image* are exactly *color*."""
+    return int(np.count_nonzero(np.all(image == np.array(color, dtype=np.uint8), -1)))
+
+
+def _drawn_on_black(overlay: dict[str, Any], frame: int = 0) -> np.ndarray:
+    blank = np.zeros((*_COLOR_FRAME_SIZE[::-1], 3), dtype=np.uint8)
+    return draw_frame(
+        blank,
+        overlay["per_frame"][frame],
+        overlay["id_colors"],
+        color_feature=overlay["color_feature"],
+        color_mode=overlay["color_mode"],
+    )
+
+
+def test_the_label_palette_holds_at_least_twenty_colors() -> None:
+    assert len(set(LABEL_PALETTE)) >= 20
+
+
+def test_neither_palette_holds_the_unlabeled_color() -> None:
+    assert UNLABELED_COLOR not in LABEL_PALETTE
+    assert UNLABELED_COLOR not in ID_PALETTE
+
+
+def test_labels_zero_to_fourteen_take_distinct_colors() -> None:
+    colors = {color_for_label(value) for value in range(15)}
+    assert len(colors) == 15
+    assert {color_for_label(float(value)) for value in range(15)} == colors
+
+
+def test_a_label_keeps_one_color_in_entries_with_different_label_sets() -> None:
+    """Both entries rank the values of the whole run, so ``"walk"`` agrees."""
+    run_values = ["attack", "rest", "walk"]
+    first = prepare_overlay(
+        _two_id_tracks(),
+        _color_labels({0: ["walk"] * _FRAMES, 1: ["rest"] * _FRAMES}),
+        color_by="clusters",
+        label_values=run_values,
+    )
+    second = prepare_overlay(
+        _two_id_tracks(),
+        _color_labels({0: ["attack"] * _FRAMES, 1: ["walk"] * _FRAMES}),
+        color_by="clusters",
+        label_values=run_values,
+    )
+
+    walk_in_first = first["per_frame"][0]["ids"][0]["color"]
+    walk_in_second = second["per_frame"][0]["ids"][1]["color"]
+    assert walk_in_first == walk_in_second
+    assert first["per_frame"][0]["ids"][1]["color"] != walk_in_first
+    assert second["per_frame"][0]["ids"][0]["color"] != walk_in_second
+
+
+def test_text_labels_are_ranked_among_the_sorted_distinct_values() -> None:
+    slots = label_slots(["walk", "attack", "rest", "attack"])
+    assert slots == {"attack": 0, "rest": 1, "walk": 2}
+
+
+def test_integer_labels_inside_the_palette_take_their_own_slot() -> None:
+    assert label_slots([3, 1, 14.0]) == {1: 1, 3: 3, 14: 14}
+
+
+def test_integer_labels_beyond_the_palette_are_ranked() -> None:
+    far = len(LABEL_PALETTE) + 5
+    assert label_slots([far, 2]) == {2: 0, far: 1}
+
+
+def test_more_values_than_colors_warns_with_both_counts() -> None:
+    values = [f"state-{k:02d}" for k in range(len(LABEL_PALETTE) + 3)]
+    with pytest.warns(UserWarning) as caught:
+        label_slots(values)
+    message = str(caught[0].message)
+    assert str(len(values)) in message
+    assert str(len(LABEL_PALETTE)) in message
+
+
+def test_a_palette_color_reaches_the_frame_as_its_bgr_values() -> None:
+    """Colors are drawn into BGR frames, so no channel order is converted later."""
+    overlay = prepare_overlay(
+        _two_id_tracks(),
+        _color_labels({0: [2] * _FRAMES, 1: [5] * _FRAMES}),
+        color_by="clusters",
+    )
+
+    drawn = _drawn_on_black(overlay)
+
+    assert _pixels_of(LABEL_PALETTE[2], drawn) > 0
+    assert _pixels_of(LABEL_PALETTE[5], drawn) > 0
+
+
+def test_an_id_color_reaches_the_frame_as_its_bgr_values() -> None:
+    overlay = prepare_overlay(_two_id_tracks(), _NO_LABELS)
+
+    drawn = _drawn_on_black(overlay)
+
+    assert _pixels_of(color_for_id(0), drawn) > 0
+    assert _pixels_of(color_for_id(1), drawn) > 0
+
+
+def test_an_unlabeled_individual_is_gray_under_color_by_and_id_colored_without() -> (
+    None
+):
+    labels = _color_labels({0: [2] * _FRAMES})
+
+    colored = prepare_overlay(_two_id_tracks(), labels, color_by="clusters")
+    plain = prepare_overlay(_two_id_tracks(), labels)
+
+    ids = colored["per_frame"][0]["ids"]
+    assert ids[0]["color"] == color_for_label(2)
+    assert ids[1]["color"] == UNLABELED_COLOR
+    assert _pixels_of(UNLABELED_COLOR, _drawn_on_black(colored)) > 0
+    assert plain["per_frame"][0]["ids"][1]["color"] == color_for_id(1)
+
+
+def test_the_drawn_label_values_of_a_run_span_its_entries(
+    tmp_path: Path,
+    make_media_dataset: Callable[[Path], Dataset],
+    make_imgstore: Callable[..., tuple[Path, list[np.ndarray]]],
+) -> None:
+    pytest.importorskip("imgstore")
+    ds = _feature_dataset(tmp_path, make_media_dataset, make_imgstore)
+    run_root = add_feature_run(
+        ds, "classifier", _PAIR_RUN, entries=[("", "seq"), ("", "other")]
+    )
+    for sequence, labels in (("seq", ["walk", "rest"]), ("other", ["attack", "walk"])):
+        pd.DataFrame(
+            {
+                "frame": [0, 1],
+                "group": ["", ""],
+                "id": [0, 0],
+                "sequence": [sequence, sequence],
+                "prob_a": [0.5, 0.5],
+                "predicted_label": labels,
+            }
+        ).to_parquet(run_root / f"{sequence}.parquet")
+
+    values = drawn_label_values(
+        ds, "classifier", _PAIR_RUN, [("", "seq"), ("", "other")]
+    )
+
+    assert sorted(values) == ["attack", "rest", "walk"]

@@ -39,11 +39,14 @@ def build_overlay(
     hide_unlabeled: bool = False,
     visualization_spec: Optional[dict[str, Any]] = None,
     tracks_run_id: Optional[str] = None,
+    label_values: Optional[Iterable[Any]] = None,
 ) -> Tuple[dict[str, Any], Any, Dict[str, Any]]:
     """Build a base overlay (and optional spec layers), returning overlay/tracks/labels.
 
     Without *tracks_run_id*, the tracks variant is the one that the runs of
-    *feature_runs* read, where they read exactly one.
+    *feature_runs* read, where they read exactly one. *label_values* are the
+    values of the ``color_by`` input across every entry that is drawn, so one
+    value takes one color in all of them.
     """
     tracks_run_id = tracks_run_id_of_runs(ds, feature_runs, tracks_run_id)
     tracks_df, labels = load_tracks_and_labels(
@@ -69,7 +72,12 @@ def build_overlay(
     require_pixel_positions(ds, group, sequence, "overlay", tracks_run_id=tracks_run_id)
 
     overlay = prepare_overlay(
-        tracks_df, labels, gt_df=gt_df, color_by=color_by, hide_unlabeled=hide_unlabeled
+        tracks_df,
+        labels,
+        gt_df=gt_df,
+        color_by=color_by,
+        hide_unlabeled=hide_unlabeled,
+        label_values=label_values,
     )
     if visualization_spec:
         apply_visualization_spec(overlay, tracks_df, labels, visualization_spec)

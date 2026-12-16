@@ -38,7 +38,8 @@ from mosaic.core.params import Declared, Params
 
 from ..feature_library.helpers import entry_identity
 from ..feature_library.registry import register_feature
-from .helpers import named_files_exist
+from .data_loading import drawn_label_values
+from .helpers import label_renamer, matching_feature, named_files_exist
 from .playback import build_overlay, play_video
 
 if TYPE_CHECKING:
@@ -53,7 +54,9 @@ _LABEL_KIND_DESCRIPTION = (
 
 _COLOR_BY_DESCRIPTION = (
     "Name of an input feature to color the drawing by, matched without "
-    "regard to case. The reserved value gt colors by the ground-truth label."
+    "regard to case, not the name of a column. An individual without a value "
+    "of that input in a frame is drawn in gray, or skipped under "
+    "hide_unlabeled. The reserved value gt colors by the ground-truth label."
 )
 
 _LABEL_MAPS_DESCRIPTION = (
@@ -61,7 +64,8 @@ _LABEL_MAPS_DESCRIPTION = (
 )
 
 _HIDE_UNLABELED_DESCRIPTION = (
-    "Skip drawing individuals that lack a label after filtering and mapping."
+    "Skip drawing individuals that lack a label after filtering and mapping. "
+    "A label from any drawn input counts."
 )
 
 _START_DESCRIPTION = (
@@ -224,6 +228,8 @@ class Overlay:
         self._ds: Dataset | None = None
         self._run_root: Path | None = None
         self._tracks_run_id: str | None = None
+        self._entries: tuple[tuple[str, str], ...] = ()
+        self._label_values: list[Any] | None = None
 
         self.storage_feature_name: str = self.name
         self.storage_use_input_suffix: bool = True
@@ -245,6 +251,8 @@ class Overlay:
         """
         variants: tuple[str, ...] = tuple(getattr(scope, "tracks_variants", ()))
         self._tracks_run_id = variants[0] if len(variants) == 1 else None
+        self._entries = tuple(sorted(getattr(scope, "entries", ())))
+        self._label_values = None
 
     # ----------------------- Feature protocol ---------------------
 
@@ -297,6 +305,7 @@ class Overlay:
             label_maps=dict(params.label_maps) or None,
             hide_unlabeled=params.hide_unlabeled,
             tracks_run_id=self._tracks_run_id,
+            label_values=self._colored_label_values(feature_runs),
         )
         written = play_video(
             self._ds,
@@ -337,6 +346,35 @@ class Overlay:
         )
 
     # ----------------------- Internal ----------------------------
+
+    def _colored_label_values(
+        self, feature_runs: dict[str, str | None]
+    ) -> list[Any] | None:
+        """The values of the ``color_by`` input across every entry of the run.
+
+        A value takes its color from its rank among them, so it has one color in
+        every video of the run. Read once per run. ``None`` when nothing is
+        colored by an input, or when the run's entries are not known.
+        """
+        if self._label_values is not None:
+            return self._label_values
+        color_by = (self.params.color_by or "").strip().lower()
+        if self._ds is None or not self._entries or color_by in ("", "gt"):
+            return None
+        feature = matching_feature(color_by, feature_runs)
+        if feature is None:
+            return None
+        mapping: dict[object, object] | None = None
+        if feature in self.params.label_maps:
+            mapping = {**self.params.label_maps[feature]}
+        self._label_values = drawn_label_values(
+            self._ds,
+            feature,
+            feature_runs[feature],
+            self._entries,
+            rename=label_renamer(mapping) if mapping else None,
+        )
+        return self._label_values
 
     def _feature_runs(self) -> dict[str, str | None]:
         """The label sources this overlay draws, as the renderer names them.

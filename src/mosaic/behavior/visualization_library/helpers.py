@@ -9,8 +9,11 @@ This module contains helper functions used across visualization modules:
 
 from __future__ import annotations
 import hashlib
-from collections.abc import Callable, Mapping
+import math
+import warnings
+from collections.abc import Callable, Hashable, Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor
+from numbers import Integral, Real
 from pathlib import Path
 from typing import Tuple, Any, Final, Literal, Optional, Dict, overload
 import numpy as np
@@ -63,31 +66,67 @@ def _merge_params(
 # Color Palettes
 # =============================================================================
 
-ID_PALETTE = [
-    (230, 57, 70),
-    (29, 53, 87),
-    (69, 123, 157),
-    (168, 218, 220),
-    (240, 128, 128),
-    (255, 195, 0),
-    (88, 24, 69),
-    (0, 109, 119),
-    (144, 190, 109),
-    (67, 170, 139),
-]
 
-LABEL_PALETTE = [
-    (220, 20, 60),
-    (25, 130, 196),
-    (60, 179, 113),
-    (255, 140, 0),
-    (147, 112, 219),
-    (70, 130, 180),
-    (255, 182, 193),
-    (0, 206, 209),
-    (255, 215, 0),
-    (244, 164, 96),
+def _bgr(hex_color: str) -> Tuple[int, int, int]:
+    """The ``(B, G, R)`` tuple of an ``#rrggbb`` color.
+
+    Frames are drawn in BGR, so a palette written the way a designer reads it,
+    as RGB, is converted once here and never again.
+    """
+    red, green, blue = (int(hex_color[k : k + 2], 16) for k in (1, 3, 5))
+    return (blue, green, red)
+
+
+ID_PALETTE: Final[list[Tuple[int, int, int]]] = [
+    _bgr(color)
+    for color in (
+        "#e63946",
+        "#1d3557",
+        "#457b9d",
+        "#a8dadc",
+        "#f08080",
+        "#ffc300",
+        "#581845",
+        "#006d77",
+        "#90be6d",
+        "#43aa8b",
+    )
 ]
+"""Colors for individuals, in BGR order."""
+
+LABEL_PALETTE: Final[list[Tuple[int, int, int]]] = [
+    _bgr(color)
+    for color in (
+        "#e6194b",
+        "#3cb44b",
+        "#ffe119",
+        "#4363d8",
+        "#f58231",
+        "#911eb4",
+        "#42d4f4",
+        "#f032e6",
+        "#bfef45",
+        "#fabed4",
+        "#469990",
+        "#dcbeff",
+        "#9a6324",
+        "#fffac8",
+        "#800000",
+        "#aaffc3",
+        "#808000",
+        "#ffd8b1",
+        "#000075",
+        "#ff1493",
+        "#20b2aa",
+        "#daa520",
+        "#6a5acd",
+        "#a0522d",
+    )
+]
+"""Colors for label values, in BGR order. Twenty-four, none of them a gray."""
+
+UNLABELED_COLOR: Final[Tuple[int, int, int]] = (128, 128, 128)
+"""Drawn for an individual that has no value of the input the colors follow."""
 
 
 def _palette_index(value: Any, palette_size: int) -> int:
@@ -103,14 +142,99 @@ def _palette_index(value: Any, palette_size: int) -> int:
     return int.from_bytes(digest, "big") % palette_size
 
 
+def _whole_number(value: Any) -> Optional[int]:
+    """*value* as an ``int`` when it is a whole number, else ``None``."""
+    if isinstance(value, (bool, np.bool_)):
+        return None
+    if isinstance(value, Integral):
+        return int(value)
+    if isinstance(value, Real) and float(value).is_integer():
+        return int(float(value))
+    return None
+
+
+def _is_missing(value: Hashable) -> bool:
+    """Whether *value* is ``None``, NaN, ``pd.NA`` or ``pd.NaT``."""
+    if value is None or value is pd.NA or value is pd.NaT:
+        return True
+    return isinstance(value, Real) and math.isnan(float(value))
+
+
+def label_slots(values: Iterable[Any]) -> Dict[Any, int]:
+    """The palette slot of each distinct label value of a run.
+
+    When every value is a whole number from 0 to one less than the palette's
+    length, value ``k`` takes slot ``k``, so a clustering's cluster ``k`` is
+    always the same color. Otherwise a value's slot is its rank among the sorted
+    distinct values. Computed over every entry of a run, the slots give a label
+    one color in every video and in every process.
+
+    Args:
+        values: The label values, repeats allowed. A null or unhashable value is
+            ignored.
+
+    Returns:
+        The slot of each distinct value, in ``[0, len(values))`` and not yet
+        reduced modulo the palette.
+
+    Warns:
+        UserWarning: There are more distinct values than palette colors, so
+            some values share a color.
+    """
+    distinct: set[Any] = {
+        v for v in values if isinstance(v, Hashable) and not _is_missing(v)
+    }
+    wholes = {value: _whole_number(value) for value in distinct}
+    if all(k is not None and 0 <= k < len(LABEL_PALETTE) for k in wholes.values()):
+        return {value: int(k) for value, k in wholes.items() if k is not None}
+    ordered: list[Any]
+    try:
+        ordered = sorted(distinct)
+    except TypeError:
+        ordered = sorted(distinct, key=str)
+    if len(ordered) > len(LABEL_PALETTE):
+        warnings.warn(
+            f"[overlay] {len(ordered)} distinct label values but the palette has "
+            f"{len(LABEL_PALETTE)} colors; some values share a color.",
+            UserWarning,
+            stacklevel=2,
+        )
+    return {value: rank for rank, value in enumerate(ordered)}
+
+
 def color_for_id(id_val: Any) -> Tuple[int, int, int]:
-    """Stable per-ID color."""
+    """Stable per-ID color, in BGR order."""
     return ID_PALETTE[_palette_index(id_val, len(ID_PALETTE))]
 
 
-def color_for_label(label_val: Any) -> Tuple[int, int, int]:
-    """Stable per-label color."""
+def color_for_label(
+    label_val: Any, slots: Optional[Mapping[Any, int]] = None
+) -> Tuple[int, int, int]:
+    """Stable per-label color, in BGR order.
+
+    Args:
+        label_val: The label value.
+        slots: The run's :func:`label_slots`. A value that *slots* names takes
+            its slot.
+
+    Returns:
+        The color of the value's slot. Without one, a whole number inside the
+        palette takes its own slot and any other value a slot from a digest.
+    """
+    if slots is not None and isinstance(label_val, Hashable) and label_val in slots:
+        return LABEL_PALETTE[slots[label_val] % len(LABEL_PALETTE)]
+    whole = _whole_number(label_val)
+    if whole is not None and 0 <= whole < len(LABEL_PALETTE):
+        return LABEL_PALETTE[whole]
     return LABEL_PALETTE[_palette_index(label_val, len(LABEL_PALETTE))]
+
+
+def matching_feature(name: Optional[str], features: Iterable[str]) -> Optional[str]:
+    """The feature of *features* that *name* names, without regard to case."""
+    wanted = (name or "").strip().lower()
+    if not wanted:
+        return None
+    return next((feature for feature in features if feature.lower() == wanted), None)
 
 
 # =============================================================================

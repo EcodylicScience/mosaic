@@ -280,7 +280,8 @@ ds.run_feature(Overlay(
 `color_by` names an input result by its feature storage name, which
 `clusters_result.feature` contains, and colors each individual by its cluster.
 Without `hide_unlabeled`, an individual with no cluster label at a frame draws
-in its fallback identity color instead of being skipped.
+in gray instead of being skipped. Cluster `k` takes the same color in every video
+of the run.
 
 ## Score the result
 

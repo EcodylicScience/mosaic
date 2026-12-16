@@ -16,8 +16,11 @@ import pandas as pd
 from mosaic.core.pose_columns import pose_column_pairs
 
 from .helpers import (
+    UNLABELED_COLOR,
     color_for_id,
     color_for_label,
+    label_slots,
+    matching_feature,
     _compute_bbox,
     _extract_centroid,
     _extract_pose_points,
@@ -205,6 +208,14 @@ def _anchor_for_id_info(info: dict[str, Any]) -> Optional[tuple[float, float]]:
     return None
 
 
+def _series_values(series: Iterable[Any]) -> list[Any]:
+    """Every distinct value of the label series *series*."""
+    values: list[Any] = []
+    for one in series:
+        values.extend(pd.Series(one).dropna().unique().tolist())
+    return values
+
+
 def prepare_overlay(
     tracks_df: pd.DataFrame,
     labels: dict,
@@ -212,7 +223,8 @@ def prepare_overlay(
     kinds: Iterable[str] = ("pose", "bbox"),
     color_by: Optional[str] = None,
     hide_unlabeled: bool = False,
-) -> dict:
+    label_values: Optional[Iterable[Any]] = None,
+) -> dict[str, Any]:
     """
     Precompute lightweight per-frame overlay structures (pose keypoints, bounding boxes, labels).
 
@@ -221,6 +233,14 @@ def prepare_overlay(
         labels: Output of load_tracks_and_labels()[1].
         gt_df: Output of load_ground_truth_labels (used as global per-frame labels).
         kinds: Overlay primitives to compute ("pose", "bbox").
+        color_by: Name of the input feature to color by, or ``"gt"``. An
+            individual without a value of that input in a frame is drawn in
+            :data:`~mosaic.behavior.visualization_library.helpers.UNLABELED_COLOR`.
+        hide_unlabeled: Skip an individual that no drawn input labels.
+        label_values: Every value of the ``color_by`` input across the run's
+            entries. Each value takes a color by its rank among them, so a label
+            has one color in every entry. Unset, the values of this entry's
+            labels are ranked.
 
     Returns:
         A dict with keys:
@@ -248,15 +268,21 @@ def prepare_overlay(
     color_mode = (color_by or "").strip().lower()
     color_feature = None
     if color_mode and color_mode != "gt":
-        feature_names = list(
-            dict.fromkeys([*per_id_labels.keys(), *per_pair_labels.keys()])
+        color_feature = matching_feature(
+            color_mode, [*per_id_labels.keys(), *per_pair_labels.keys()]
         )
-        for feat in feature_names:
-            if feat.lower() == color_mode:
-                color_feature = feat
-                break
+    slots: Optional[dict[Any, int]] = None
+    if color_feature:
+        if label_values is None:
+            label_values = _series_values(
+                [
+                    *per_id_labels.get(color_feature, {}).values(),
+                    *per_pair_labels.get(color_feature, {}).values(),
+                ]
+            )
+        slots = label_slots(label_values)
 
-    centroid_cols = [("X#wcentroid", "Y#wcentroid"), ("X", "Y")]
+    centroid_cols = [("X", "Y")]
 
     grouped = tracks_df.groupby("frame", sort=True)
     for frame_val, frame_df in grouped:
@@ -376,8 +402,10 @@ def prepare_overlay(
                 if label_val is not None:
                     color_key = f"{color_feature}:{label_val}"
                     if color_key not in label_colors:
-                        label_colors[color_key] = color_for_label(label_val)
+                        label_colors[color_key] = color_for_label(label_val, slots)
                     color = label_colors[color_key]
+                else:
+                    color = UNLABELED_COLOR
             elif color_mode == "gt":
                 gt_val = labels_for_id.get("gt")
                 if gt_val is not None:
@@ -387,6 +415,8 @@ def prepare_overlay(
                     color = label_colors[color_key]
                 elif frame_color is not None:
                     color = frame_color
+                else:
+                    color = UNLABELED_COLOR
             if color is None:
                 color = id_colors.get(id_val)
                 if color is None:
@@ -599,7 +629,7 @@ def draw_frame(
         elif "centroid" in info:
             # A tracker that reports position without keypoints still has to be
             # visible. T-Rex is the case that matters: its tables carry
-            # X#wcentroid/Y#wcentroid and no poseX*/poseY* at all, and because
+            # the body center as X/Y and no poseX*/poseY* at all, and because
             # the box is derived from the pose extent, drawing only pose left
             # such a table rendering a completely blank video -- indistinguishable
             # from "the tracker found nothing".

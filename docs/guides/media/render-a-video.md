@@ -22,20 +22,21 @@ delete is rendered again by the next run, and the other sequences are left as th
 | Parameter | Effect |
 | --- | --- |
 | `label_kind` | Which converted label kind to draw. `"behavior"` by default; `None` draws none |
-| `color_by` | Column to color individuals by — an identity or a cluster assignment |
-| `hide_unlabeled` | Draw only the frames that carry a label |
+| `color_by` | Name of an input result to color individuals by, such as a classifier or a cluster assignment. It is not a column name: the overlay draws the column that holds the result's labels. An individual with no value of that input at a frame is gray |
+| `hide_unlabeled` | Skip individuals that no input labels at a frame. A label from any input counts |
 | `start` / `end` | Render a frame range rather than the whole sequence |
 | `downscale` | Shrink the output. Use it while you are still choosing the other settings |
 | `show_individual_bboxes` | Per-animal boxes on or off |
 | `pair_box_feature` | Draw a box around an interacting pair, from a pair feature's output |
 
 To draw a model's predictions rather than manual labels, pass the classifier's result
-as the overlay's input:
+as the overlay's input and name it in `color_by`. The overlay draws its
+`predicted_label` column:
 
 ```python
 from mosaic.core.pipeline.types import Inputs
 
-ds.run_feature(Overlay(Inputs((xgb_result,)), params={"color_by": "predicted_label"}))
+ds.run_feature(Overlay(Inputs((xgb_result,)), params={"color_by": xgb_result.feature}))
 ```
 
 To draw a union box around each pair that a pair-level result labels with a behavior,

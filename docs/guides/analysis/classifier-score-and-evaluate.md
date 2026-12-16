@@ -307,5 +307,5 @@ Draw them onto the video to see what the model learned:
 from mosaic.behavior.visualization_library import Overlay
 from mosaic.core.pipeline.types import Inputs
 
-ds.run_feature(Overlay(Inputs((xgb_result,)), params={"color_by": "predicted_label"}))
+ds.run_feature(Overlay(Inputs((xgb_result,)), params={"color_by": xgb_result.feature}))
 ```
