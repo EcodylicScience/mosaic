@@ -28,14 +28,20 @@ Requires:
     ``MOSAIC_TREX_DISPLAY``). Do **not** wrap ``trex`` in ``xvfb-run`` on
     ``$PATH`` -- TRex relaunches itself, so a per-call ``xvfb-run`` wrapper
     fork-bombs; one persistent ``Xvfb`` is correct.
+
+    Two TRex processes on one display contend for its OpenGL context, and the
+    second one stalls without an error. Parallel TRex processes therefore each need
+    their own display: :func:`run_trex_batch` takes one per worker.
 """
 
 from __future__ import annotations
 
 import json
 import logging
-from dataclasses import dataclass, field
+import multiprocessing
+from dataclasses import dataclass, field, replace
 from pathlib import Path
+from multiprocessing.queues import SimpleQueue
 from typing import Callable, Final, Sequence
 
 from mosaic.core.json_value import JsonValue
@@ -624,6 +630,56 @@ def _convert_and_track_single(
     )
 
 
+_worker_display: str = ""
+"""The display this pool worker owns, set once by :func:`_claim_worker_display`."""
+
+
+def _claim_worker_display(free_displays: SimpleQueue[str]) -> None:
+    """Take one display from *free_displays* for the life of this pool worker."""
+    global _worker_display
+    _worker_display = free_displays.get()
+
+
+def _convert_and_track_on_worker_display(
+    video_path: Path,
+    output_dir: Path,
+    params: TrexParams,
+    detect_model_path: Path | None,
+    vi_model_path: Path | None,
+    env: ToolEnv,
+) -> TRexTrackResult:
+    """Convert and track one video on the display this pool worker owns."""
+    return _convert_and_track_single(
+        video_path,
+        output_dir,
+        params,
+        detect_model_path,
+        vi_model_path,
+        replace(env, display=_worker_display),
+    )
+
+
+def _check_worker_displays(
+    parallel_workers: int, displays: Sequence[str] | None
+) -> list[str]:
+    """Return the first *parallel_workers* displays, or raise when there are fewer."""
+    if displays is None or len(displays) < parallel_workers:
+        given = 0 if displays is None else len(displays)
+        raise ValueError(
+            f"parallel_workers={parallel_workers} needs one display per worker, but "
+            f"displays names {given}. TRex processes that share an X display stall "
+            "without an error. Start one Xvfb per worker and pass their names, for "
+            'example displays=[":98", ":99"].'
+        )
+    chosen = list(displays[:parallel_workers])
+    if any(not name.strip() for name in chosen):
+        raise ValueError(
+            f"displays holds a blank name {chosen!r}; a blank display defers to the "
+            "caller's own DISPLAY, which every worker would share."
+        )
+    return chosen
+
+
 def run_trex_batch(
     video_paths: Sequence[Path | str],
     output_dir: Path | str,
@@ -632,6 +688,7 @@ def run_trex_batch(
     detect_model_path: Path | None = None,
     vi_model_path: Path | None = None,
     parallel_workers: int = 1,
+    displays: Sequence[str] | None = None,
     env: ToolEnv = TREX_ENV,
 ) -> list[TRexTrackResult]:
     """Convert and track multiple videos.
@@ -643,8 +700,13 @@ def run_trex_batch(
     fields it declares: the conversion sends ``convert_extra_settings`` and the
     detection knobs, the tracking sends ``track_extra_settings`` and the
     tracking knobs, and ``track_max_individuals`` reaches both. Nothing about a
-    run is per video except the video, which is what makes the parallel form
-    safe.
+    run is per video except the video, and in a parallel run the display of its
+    worker.
+
+    TRex opens an OpenGL context on its X display, and two TRex processes on one
+    display stall: the second runs without end, uses almost no GPU, writes nothing
+    and reports no error. A parallel run therefore needs one display per worker
+    (*displays*) and refuses to start without them.
 
     This wrapper writes no run index, no markers and no tracks tables. It is the
     plain loop for a notebook; :func:`mosaic.tracking.trex.run_trex` is the
@@ -658,11 +720,29 @@ def run_trex_batch(
             them.
         vi_model_path: Resolved identity weights, as :func:`run_trex_track` takes them.
         parallel_workers: Number of parallel workers (default 1 = sequential).
+            Above 1, every worker needs its own X display, so *displays* must name
+            at least this many.
+        displays: One X display name per worker, such as ``[":98", ":99"]``, each
+            served by its own running ``Xvfb``. Read only when *parallel_workers*
+            is above 1, where each worker takes one display and keeps it for every
+            video it runs, in place of ``env.display``. Names beyond
+            *parallel_workers* are not used. Repeating a name puts two workers on
+            one display, which stalls on a virtual framebuffer.
         env: Where T-Rex is launched from, as :func:`run_trex_convert` takes it.
 
     Returns:
         One result per video, in the same order as *video_paths*.
+
+    Raises:
+        ValueError: *parallel_workers* is above 1 and *displays* names fewer
+            displays than workers, or one of the first *parallel_workers* names is
+            blank. Nothing is created or started.
     """
+    worker_displays = (
+        _check_worker_displays(parallel_workers, displays)
+        if parallel_workers > 1
+        else []
+    )
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     paths = [Path(p) for p in video_paths]
@@ -678,10 +758,15 @@ def run_trex_batch(
             )
         return results
 
-    with caller_guarded_process_pool(parallel_workers) as pool:
+    free_displays = multiprocessing.get_context().SimpleQueue()
+    for name in worker_displays:
+        free_displays.put(name)
+    with caller_guarded_process_pool(
+        parallel_workers, initializer=_claim_worker_display, initargs=(free_displays,)
+    ) as pool:
         futures = [
             pool.submit(
-                _convert_and_track_single,
+                _convert_and_track_on_worker_display,
                 video,
                 output_dir,
                 params,

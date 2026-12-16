@@ -28,6 +28,15 @@ Usage
 ...     detect_model_path=Path("model.pt"),
 ... )
 
+A parallel batch needs one X display per worker, each served by its own ``Xvfb``,
+because two TRex processes on one display stall without an error:
+
+>>> results = run_trex_batch(
+...     ["v1.mp4", "v2.mp4"], "output/", params=params,
+...     detect_model_path=Path("model.pt"),
+...     parallel_workers=2, displays=[":98", ":99"],
+... )
+
 When TRex lives in its own conda env (the usual case), drive it cross-env and
 give it a headless display (one persistent ``Xvfb :99`` running):
 
