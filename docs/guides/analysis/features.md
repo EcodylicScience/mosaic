@@ -305,7 +305,9 @@ a sequence:
 individual: how much of the time each state occupies, how often it starts, how long its
 bouts last and what tends to follow it. It reads ground-truth labels or a categorical
 column such as AR-HMM's `syllable`, so the same row compares annotated and discovered
-behavior.
+behavior. A group-level table without an `id`, such as `collective-motion-metrics`
+writes, gives one row per entry; set `subgroup_col` to split it by a column such as
+`event`.
 
 **Models fitted over a collection.** t-SNE, k-means, Ward, AR-HMM, keypoint-MoSeq,
 VAME and the supervised classifiers. See [Find behaviors without

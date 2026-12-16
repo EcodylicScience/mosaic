@@ -18,6 +18,10 @@ import pandas as pd
 import pytest
 from pydantic import ValidationError
 
+from mosaic.behavior.feature_library.arhmm import ArHmmFeature
+from mosaic.behavior.feature_library.collective_motion_metrics import (
+    CollectiveMotionMetrics,
+)
 from mosaic.behavior.feature_library.label_statistics import (
     LabelStatistics,
     state_suffix,
@@ -27,6 +31,12 @@ from mosaic.core.helpers import make_entry_key
 from mosaic.core.label_intervals import LabelSegments
 from mosaic.core.multi_label import MultiLabelRefused
 from mosaic.core.pipeline._utils import atomic_savez
+from mosaic.core.pipeline.graph import (
+    Recipe,
+    check_recipe,
+    declaration_catalog,
+    resolved_levels,
+)
 from mosaic.core.pipeline.index import feature_run_root
 from mosaic.core.pipeline.labels_identity import labels_variant_root
 from mosaic.core.pipeline.labels_index import write_labels_row
@@ -46,7 +56,9 @@ from mosaic.core.pipeline.writers import write_parquet_atomic
 from mosaic.core.schema import ensure_track_schema
 
 from tests.helpers import (
+    add_tracks_variant,
     make_dataset,
+    result_outputs,
     write_multi_label_labels,
     write_segments_only_labels,
 )
@@ -1340,3 +1352,244 @@ def test_masked_events_are_dropped(tmp_path: Path) -> None:
     assert first["usage__rest"] == pytest.approx(0.4)
     assert first["bouts__groom"] == second["bouts__groom"] == 0
     assert second["usage__rest"] == pytest.approx(0.1)
+
+
+# --- a table without an id ------------------------------------------------------
+
+
+def _group_table(states: Sequence[object]) -> pd.DataFrame:
+    """One row per frame of a group-level table: no ``id``, a ``state`` column."""
+    return _column_table({0: states}).drop(columns="id")
+
+
+_GROUP_STATES = [0, 0, 1, 1, 1, 0, 0, 1]
+
+
+def test_a_table_without_an_id_is_one_series_and_gives_one_row() -> None:
+    out = _column_feature(states=[0, 1]).apply(_group_table(_GROUP_STATES))
+
+    assert "id" not in out.columns
+    assert out[["group", "sequence"]].values.tolist() == [[ENTRY[0], ENTRY[1]]]
+    with_id = _column_feature(states=[0, 1]).apply(_column_table({0: _GROUP_STATES}))
+    pd.testing.assert_frame_equal(out, with_id.drop(columns="id"))
+
+
+def test_a_table_without_an_id_reads_its_frame_rate_from_time() -> None:
+    table = _group_table([0, 0, 1, 1])
+    table["time"] = table["frame"] / 25.0
+    feature = LabelStatistics(
+        params={"labels": ResultColumn(column="state"), "states": [0, 1]}
+    )
+    _ = feature.load_state(Path(), {}, {})
+
+    [row] = feature.apply(table).to_dict("records")
+
+    assert row["bout_mean_s__0"] == pytest.approx(2 / 25.0)
+
+
+def _two_subgroups() -> pd.DataFrame:
+    """Two rows per frame, one per value of ``event``, each with its own states."""
+    first = _group_table([0, 0, 1, 1, 1, 0]).assign(event=3)
+    second = _group_table([1, 1, 1, 0, 0, 0]).assign(event=7)
+    return pd.concat([first, second], ignore_index=True)
+
+
+def test_a_subgroup_column_keys_one_row_per_value() -> None:
+    table = _two_subgroups()
+    out = _column_feature(states=[0, 1], subgroup_col="event").apply(table)
+
+    assert list(out.columns[:3]) == ["group", "sequence", "event"]
+    assert out["event"].tolist() == [3, 7]
+    alone = _column_feature(states=[0, 1])
+    for value, row in zip((3, 7), out.to_dict("records")):
+        expected = alone.apply(table[table["event"] == value]).iloc[0]
+        for column in expected.index:
+            if column not in ("group", "sequence"):
+                assert row[column] == pytest.approx(expected[column], nan_ok=True)
+
+
+def test_rows_sharing_a_frame_without_a_subgroup_column_are_refused_naming_it() -> None:
+    with pytest.raises(ValueError, match="two rows on frame 0.*subgroup_col"):
+        _ = _column_feature(states=[0, 1]).apply(_two_subgroups())
+
+
+def test_a_subgroup_column_beside_an_id_is_refused() -> None:
+    table = _column_table({0: [0, 1, 1]}).assign(event=3)
+    with pytest.raises(ValueError, match="subgroup_col.*id"):
+        _ = _column_feature(states=[0, 1], subgroup_col="event").apply(table)
+
+
+def test_a_subgroup_column_the_input_lacks_is_refused() -> None:
+    with pytest.raises(ValueError, match="event"):
+        _ = _column_feature(states=[0, 1], subgroup_col="event").apply(
+            _group_table(_GROUP_STATES)
+        )
+
+
+@pytest.mark.parametrize(
+    "column", ["id", "group", "sequence", "n_frames", "usage__a", "p__a__b"]
+)
+def test_a_subgroup_column_named_like_an_output_column_is_refused(
+    column: str,
+) -> None:
+    with pytest.raises(ValidationError, match="subgroup_col"):
+        _ = LabelStatistics(
+            params={
+                "labels": ResultColumn(column="state"),
+                "states": [0, 1],
+                "subgroup_col": column,
+            }
+        )
+
+
+def test_pair_rows_are_refused_rather_than_read_as_one_series() -> None:
+    table = _group_table(_GROUP_STATES).assign(id1=0, id2=1, perspective=0)
+    with pytest.raises(ValueError, match="pair"):
+        _ = _column_feature(states=[0, 1]).apply(table)
+
+
+def test_a_null_subgroup_is_refused() -> None:
+    table = _two_subgroups().astype({"event": "float64"})
+    table.loc[0, "event"] = np.nan
+    with pytest.raises(ValueError, match="event"):
+        _ = _column_feature(states=[0, 1], subgroup_col="event").apply(table)
+
+
+def test_a_dense_label_file_labels_a_table_without_an_id(tmp_path: Path) -> None:
+    path = _label_file(tmp_path / "s.npz", None, dense=[0, 0, 1, 1, 1, 2, 2, 0, 0, 0])
+    out = _ground_truth_feature(path, ignore=["none"]).apply(
+        _tracks({0: list(range(10))}).drop(columns="id")
+    )
+
+    [row] = out.to_dict("records")
+    assert "id" not in out.columns
+    assert row["usage__rest"] == pytest.approx(0.3)
+    assert row["usage__groom"] == pytest.approx(0.2)
+    assert row["p__rest__groom"] == pytest.approx(1.0)
+
+
+def test_only_scene_segments_label_a_table_without_an_id(tmp_path: Path) -> None:
+    """A segment naming an individual belongs to no row of a table with none."""
+    segments = LabelSegments(
+        start_frame=np.array([0, 12]),
+        end_frame=np.array([10, 14]),
+        label=np.array([1, 2]),
+        individual=np.array([-1, 0]),
+    )
+    path = _label_file(tmp_path / "s.npz", segments)
+    out = _ground_truth_feature(path, ignore=["none"]).apply(
+        _tracks({0: list(range(20))}).drop(columns="id")
+    )
+
+    [row] = out.to_dict("records")
+    assert (row["bouts__rest"], row["bouts__groom"]) == (1, 0)
+
+
+def test_a_column_of_another_output_is_joined_on_the_subgroup(tmp_path: Path) -> None:
+    table = _two_subgroups().drop(columns="state")
+    upstream = pd.DataFrame(
+        {
+            "frame": list(range(6)) * 2,
+            "event": [3] * 6 + [7] * 6,
+            "syllable": [3, 3, 4, 4, 4, 3] + [4, 4, 4, 3, 3, 3],
+        }
+    )
+    path = tmp_path / "s.parquet"
+    _ = write_parquet_atomic(upstream, path)
+    feature = LabelStatistics(
+        params={
+            "labels": ResultColumn(feature="arhmm", run_id="0.1-x", column="syllable"),
+            "states": [3, 4],
+            "subgroup_col": "event",
+            "fps": FPS,
+        }
+    )
+    _ = feature.load_state(Path(), {}, {"labels": {ENTRY: path}})
+
+    out = feature.apply(table)
+
+    assert out["event"].tolist() == [3, 7]
+    assert out["usage__4"].tolist() == pytest.approx([3 / 6, 3 / 6])
+    assert out["p__4__3"].tolist() == pytest.approx([1.0, 1.0])
+    assert out["bouts__3"].tolist() == [2, 1]
+
+
+def test_it_emits_the_level_of_its_input_and_needs_no_id() -> None:
+    from mosaic.core.pipeline.column_contract import Column, ParamColumn
+
+    assert LabelStatistics.emits == "as-input"
+    assert Column("id") not in LabelStatistics.requires
+    assert ParamColumn("subgroup_col") in LabelStatistics.requires
+
+
+def test_the_subgroup_column_enters_the_identity_only_when_set() -> None:
+    plain = LabelStatistics(params={"fps": FPS})
+    grouped = LabelStatistics(params={"fps": FPS, "subgroup_col": "event"})
+
+    assert "subgroup_col" not in plain.params.identity_dump()
+    assert grouped.params.identity_dump()["subgroup_col"] == "event"
+
+
+# --- a group-level recipe -------------------------------------------------------
+
+_GROUP_RECIPE_STEPS: list[dict[str, object]] = [
+    {
+        "id": "shoal",
+        "type": "feature",
+        "feature": "collective-motion-metrics",
+        "inputs": ["tracks"],
+    },
+    {
+        "id": "states",
+        "type": "feature",
+        "feature": "arhmm",
+        "inputs": [{"step": "shoal"}],
+        "params": {"n_states": 2, "n_iter": 5, "backend": "numpy"},
+    },
+    {
+        "id": "dwell",
+        "type": "feature",
+        "feature": "label-statistics",
+        "inputs": [{"step": "states"}],
+        "params": {"labels": {"column": "syllable"}, "states": [0, 1]},
+    },
+]
+
+
+def test_a_recipe_of_group_metrics_states_and_statistics_plans() -> None:
+    recipe = Recipe.model_validate({"steps": _GROUP_RECIPE_STEPS})
+
+    assert check_recipe(recipe) == ()
+    levels = resolved_levels(recipe, declaration_catalog())
+    assert levels["dwell"] == levels["states"] == levels["shoal"] == "global"
+
+
+def test_group_metrics_run_through_states_to_one_row_per_entry(
+    tmp_path: Path,
+) -> None:
+    dataset = make_dataset(tmp_path / "dataset", name="group")
+    add_tracks_variant(dataset, "convert-pixels.0.1-aaaaaaaaaa", "s1", "s2", n_rows=120)
+
+    metrics = run_feature(dataset, CollectiveMotionMetrics())
+    states = run_feature(
+        dataset,
+        ArHmmFeature(
+            ArHmmFeature.Inputs((metrics,)),
+            {"n_states": 2, "n_iter": 5, "backend": "numpy"},
+        ),
+    )
+    result = run_feature(
+        dataset,
+        LabelStatistics(
+            LabelStatistics.Inputs((states,)),
+            {"labels": ResultColumn(column="syllable"), "states": [0, 1]},
+        ),
+    )
+
+    assert result.run_id
+    assert not result.failed_entries
+    out = pd.concat(result_outputs(dataset, result).values(), ignore_index=True)
+    assert sorted(out["sequence"]) == ["s1", "s2"]
+    assert "id" not in out.columns
+    assert (out["n_frames"] == 120).all()
+    assert np.allclose(out["usage__0"] + out["usage__1"], 1.0)

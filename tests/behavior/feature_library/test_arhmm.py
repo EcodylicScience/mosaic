@@ -163,6 +163,24 @@ class TestFitApply:
         assert len(result) == len(df)
         pd.testing.assert_series_equal(result["frame"], df["frame"], check_names=False)
 
+    def test_a_table_without_an_id_is_fitted_and_applied_as_one_series(self) -> None:
+        """A group-level table, such as collective-motion-metrics writes, has no id."""
+        df = _make_sequence_df("s1", seed=1).drop(columns="id")
+        feat = _fit(_make_feature("numpy"), [df])
+
+        result = feat.apply(df)
+
+        assert list(result.columns) == [
+            "frame",
+            "syllable",
+            "group",
+            "sequence",
+            "time",
+        ]
+        assert len(result) == len(df)
+        assert result["syllable"].nunique() >= 2
+        assert feat.emits == "as-input"
+
     def test_apply_raises_before_fit(self) -> None:
         feat = _make_feature("numba")
         with pytest.raises(RuntimeError, match="not fitted"):
