@@ -127,7 +127,7 @@ class PairPoseDistancePCABundle(TypedDict):
     the indices were recorded, and is checked by the width of its vectors.
     """
     include: NotRequired[dict[str, bool]]
-    """Which blocks of distances a fit with a ``include_*`` param off holds.
+    """Which blocks of distances a fit with an ``include_*`` param off holds.
 
     A bundle without it held every block, or was fitted before the blocks were
     recorded, and is checked by the width of its vectors.
