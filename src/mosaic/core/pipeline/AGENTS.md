@@ -700,9 +700,9 @@ are in `graph/AGENTS.md`.
   `unresolvable_pre_provenance`, and a run or variant whose new address is taken is
   blocked as `identity_shift_recompute` with no move recorded, in the features and
   variants passes, so that no later run reads an address without a directory.
-  `backup_index` gives each backup a unique name, which keeps the earliest copy of an
-  index that several writes of one pass touch
-  (`tests/core/pipeline/test_reconcile.py`).
+  `backup_index` (`core/index_backup.py`, shared with prune and reprobe) gives each
+  backup a unique name, which keeps the earliest copy of an index that several writes
+  of one pass touch (`tests/core/test_index_backup.py`).
 - The inventory marks a multi-input run whose marker predates `"7"` in
   `ArtifactRecord.extra["reconcile_pending"]` (`_reconcile_pending`,
   `inventory/scan.py`), and the CLI prints a note for it. It reads the marker and

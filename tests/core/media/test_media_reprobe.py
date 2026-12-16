@@ -17,6 +17,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+import mosaic.core.index_backup as index_backup_module
 from mosaic.core.dataset import Dataset
 from mosaic.core.helpers import to_safe_name
 from mosaic.core.media.facts_columns import MEDIA_INDEX_COLUMNS, row_to_facts
@@ -33,6 +34,8 @@ from mosaic.core.pipeline.media_index import (
     read_media_index,
     write_media_index_rows,
 )
+
+from tests.helpers import NoonClock
 
 # The exact cells a re-probe may overwrite on an existing row. Pinned as a
 # literal rather than re-derived, because the risk this guards is the derivation
@@ -888,6 +891,31 @@ def test_apply_writes_and_leaves_one_backup(
     assert report.backups[0].read_bytes() == before
     assert index_path.read_bytes() != before
     assert _backups(index_path) == report.backups
+
+
+def test_two_applies_in_one_second_keep_both_backups(
+    dataset: Dataset,
+    write_cfr_mp4: WriteVideo,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(index_backup_module, "datetime", NoonClock)
+    write_cfr_mp4(dataset.base_dir / "media_raw" / "seq" / "a.mp4")
+    rows = [
+        _row(name="a.mp4", group="", sequence="seq", abs_path="media_raw/seq/a.mp4")
+    ]
+    index_path = _seed(dataset, rows)
+    before_first = index_path.read_bytes()
+    first = dataset.reprobe_media(apply=True)
+    index_path = _seed(dataset, rows)
+    before_second = index_path.read_bytes()
+
+    second = dataset.reprobe_media(apply=True)
+
+    assert len(first.backups) == len(second.backups) == 1
+    assert first.backups != second.backups
+    assert first.backups[0].read_bytes() == before_first
+    assert second.backups[0].read_bytes() == before_second
+    assert _backups(index_path) == sorted([*first.backups, *second.backups])
 
 
 def _assert_second_run_is_a_no_op(

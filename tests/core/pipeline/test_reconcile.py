@@ -14,7 +14,6 @@ import shutil
 import sys
 import threading
 from collections.abc import Callable, Iterator
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import ClassVar
 
@@ -65,7 +64,6 @@ from mosaic.core.pipeline.reconcile import (
     ReconcileFinding,
     ReconcileReport,
     ReconcileStopped,
-    backup_index,
 )
 from mosaic.runlog import (
     batch_commit_state,
@@ -1645,30 +1643,6 @@ def test_a_run_whose_new_address_is_taken_is_blocked_with_the_runs_that_read_it(
         assert result_run_root(ds, result).exists()
     for result in (consumer, reader):
         assert _named_runs_that_are_missing(ds, result_run_root(ds, result)) == []
-
-
-class _NoonClock:
-    """A clock that reads the same second every time."""
-
-    @staticmethod
-    def now(tz: timezone) -> datetime:
-        return datetime(2026, 11, 27, 12, 0, 0, tzinfo=tz)
-
-
-def test_a_backup_made_in_the_same_second_keeps_the_one_before(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(reconcile_module, "datetime", _NoonClock)
-    index = tmp_path / "index.csv"
-    _ = index.write_text("before")
-    first = backup_index(index)
-    _ = index.write_text("after")
-
-    second = backup_index(index)
-
-    assert first != second
-    assert first.read_text() == "before"
-    assert second.read_text() == "after"
 
 
 # --- Exclusion, interrupted moves and stopping at the first error ----------

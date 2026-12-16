@@ -47,6 +47,7 @@ from mosaic.core.pipeline.reconcile_moves import (
     relocate_by_record,
     resume_recorded_moves,
 )
+from mosaic.core.index_backup import backup_index
 from mosaic.core.pipeline.reconcile import (
     PassBuilder,
     ReconcileFinding,
@@ -55,7 +56,6 @@ from mosaic.core.pipeline.reconcile import (
     ReconcileState,
     ReconcileStopped,
     Verdict,
-    backup_index,
     register_identity_reconciler,
 )
 from mosaic.core.pipeline.rows_file import IndexMutation

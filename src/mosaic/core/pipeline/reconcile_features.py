@@ -56,6 +56,7 @@ from mosaic.core.pipeline.index import (
     feature_run_root,
 )
 from mosaic.core.pipeline.parquet_reader import ParquetUnreadable
+from mosaic.core.index_backup import backup_index
 from mosaic.core.pipeline.reconcile import (
     PassBuilder,
     ReconcileFinding,
@@ -63,7 +64,6 @@ from mosaic.core.pipeline.reconcile import (
     ReconcilePass,
     ReconcileState,
     Verdict,
-    backup_index,
     register_identity_reconciler,
 )
 from mosaic.core.pipeline.reconcile_moves import (

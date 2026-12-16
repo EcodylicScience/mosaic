@@ -38,16 +38,15 @@ recorded when it was written.
 from __future__ import annotations
 
 import csv
-import shutil
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from mosaic_media import MediaProbeError
 
 from mosaic.core.helpers import to_safe_name
+from mosaic.core.index_backup import backup_index
 from mosaic.core.pipeline.media_index import (
     frame_from_rows,
     read_media_index,
@@ -640,20 +639,6 @@ def _plan_derivatives(
     )
 
 
-def _backup_index(index_path: Path) -> Path:
-    """Copy *index_path* aside under a UTC timestamp before it is modified.
-
-    This rewrite changes the file's schema, not only its values, so the copy is
-    the only record of the media index in its original shape -- including any
-    non-schema column the write drops. The ``.backup`` suffix is not a media
-    extension, so a backup can never be picked up as media by a later scan.
-    """
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    backup = index_path.with_name(f"{index_path.name}.{stamp}.backup")
-    _ = shutil.copy2(index_path, backup)
-    return backup
-
-
 def _write_media_index(
     media_index: MediaIndex, patches: Mapping[int, dict[str, object]]
 ) -> None:
@@ -733,10 +718,10 @@ def reprobe_media(
     backups: list[Path] = []
     if changed and apply:
         if patches or missing_columns:
-            backups.append(_backup_index(media_index.index_path))
+            backups.append(backup_index(media_index.index_path))
             _write_media_index(media_index, patches)
         if derivative.media_index is not None and derivative.has_work:
-            backups.append(_backup_index(derivative.media_index.index_path))
+            backups.append(backup_index(derivative.media_index.index_path))
             _write_media_index(derivative.media_index, derivative.patches)
 
     return ReprobeReport(

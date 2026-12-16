@@ -44,7 +44,6 @@ no ``recipe_hash`` at all. The last is the one that matters most -- see
 
 from __future__ import annotations
 
-import shutil
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -60,6 +59,7 @@ from mosaic.core.media.facts_columns import (
     media_row_uuid,
     read_link_cell,
 )
+from mosaic.core.index_backup import backup_index
 from mosaic.core.pipeline.index_commit import IndexBuild, write_index_file
 from mosaic.core.pipeline.index_csv import index_records
 from mosaic.core.pipeline.media_frame import media_index_frame
@@ -510,21 +510,6 @@ def _decide(
     )
 
 
-def _backup_index(index_path: Path) -> Path:
-    """Copy *index_path* aside under a UTC timestamp before it is modified.
-
-    The same scheme the re-probe command uses, and deliberately ``with_name``
-    rather than ``with_suffix``: replacing ``.csv`` would put a second backup
-    spelling in one media root. The copy is the only route back from a prune --
-    the rows it drops are not otherwise recoverable, though the files they name
-    are, by re-running the transcode.
-    """
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    backup = index_path.with_name(f"{index_path.name}.{stamp}.backup")
-    _ = shutil.copy2(index_path, backup)
-    return backup
-
-
 def _relink_originals(
     originals: list[dict[str, str]],
     entries: Sequence[PruneEntry],
@@ -712,7 +697,7 @@ def prune_media(
 
     if apply and changed:
         if (relinked or cleared) and originals_index_path.exists():
-            backups.append(_backup_index(originals_index_path))
+            backups.append(backup_index(originals_index_path))
             write_index_file(
                 originals_index_path,
                 lambda base: _relinked_rows(base, entries, media_root),
@@ -722,7 +707,7 @@ def prune_media(
             # not one of its terms, so clearing one cannot move the digest. The
             # repair path if that is ever wrong is rebuild_sequence_index.
         if drop_positions and derivative_index_path.exists():
-            backups.append(_backup_index(derivative_index_path))
+            backups.append(backup_index(derivative_index_path))
             judged = {
                 _row_identity(derivative_rows[position]) for position in drop_positions
             }

@@ -38,10 +38,8 @@ updated reconciler -- the driver, taxonomy and report do not move.
 
 from __future__ import annotations
 
-import shutil
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar, Literal, Protocol
 
@@ -63,7 +61,6 @@ __all__ = [
     "ReconcileStopped",
     "UpstreamRemap",
     "Verdict",
-    "backup_index",
     "identity_reconcilers",
     "known_keys",
     "register_identity_reconciler",
@@ -471,33 +468,6 @@ def run_reconcile(
         backups=tuple(backups),
         errors=tuple(errors),
     )
-
-
-def backup_index(index_path: Path) -> Path:
-    """Copy *index_path* aside under a UTC timestamp before it is rewritten.
-
-    The same guard ``reprobe-media`` takes before it changes an index: a
-    re-address rewrites run-id and path cells, so the copy is the only record of
-    the index in its pre-move shape. The ``.backup`` suffix is not an index or
-    media extension, so a backup is never picked up by a later scan.
-
-    The name is unique: a backup that a second call makes in the same second takes
-    a numbered suffix and leaves the first as it is, so the earliest copy of an
-    index that several writes of one pass touch is kept.
-    """
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    attempt = 0
-    while True:
-        suffix = stamp if attempt == 0 else f"{stamp}-{attempt}"
-        backup = index_path.with_name(f"{index_path.name}.{suffix}.backup")
-        try:
-            backup.touch(exist_ok=False)
-        except FileExistsError:
-            attempt += 1
-            continue
-        break
-    _ = shutil.copy2(index_path, backup)
-    return backup
 
 
 # A per-reconciler accumulator, so a concrete reconciler builds its ReconcilePass

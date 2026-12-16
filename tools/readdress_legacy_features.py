@@ -99,7 +99,7 @@ from mosaic.core.pipeline.index import (
     feature_run_root,
 )
 from mosaic.core.pipeline.manifest import build_manifest
-from mosaic.core.pipeline.reconcile import backup_index
+from mosaic.core.index_backup import backup_index
 from mosaic.core.pipeline.resolve import resolve_references
 from mosaic.core.pipeline.run import (
     build_run_params_payload,

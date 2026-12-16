@@ -20,6 +20,7 @@ from typer.testing import CliRunner
 
 from mosaic_media.transcode import Target
 
+import mosaic.core.index_backup as index_backup_module
 import mosaic.core.media.prune as prune_module
 from mosaic.cli import app
 from mosaic.core.dataset import Dataset
@@ -37,7 +38,7 @@ from mosaic.core.pipeline.store_export import (
     export_recipe_hash,
 )
 
-from tests.helpers import copy_of, link_forms, raw_source
+from tests.helpers import NoonClock, copy_of, link_forms, raw_source
 
 UUID_A = "11111111-1111-4111-8111-111111111111"
 UUID_B = "22222222-2222-4222-8222-222222222222"
@@ -251,6 +252,26 @@ def test_a_retuned_recipe_strands_the_old_derivative_and_one_apply_removes_it(
     assert report.bytes_reclaimed == len(b"stub-old")
     rows = read_media_index(pruned_dataset.get_root("media") / "index.csv")
     assert {row["recipe_hash"] for row in rows} == {_live_recipe(pruned_dataset)}
+
+
+def test_two_applies_in_one_second_keep_both_backups(
+    pruned_dataset: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first backup is the only way back to the rows the first prune dropped."""
+    monkeypatch.setattr(index_backup_module, "datetime", NoonClock)
+    index_path = pruned_dataset.get_root("media") / "index.csv"
+    _add_derivative(pruned_dataset, uuid=UUID_A, recipe="deadbeef01")
+    before_first = index_path.read_bytes()
+    first = pruned_dataset.prune_media(apply=True, min_age_hours=0.0)
+    _add_derivative(pruned_dataset, uuid=UUID_A, recipe="deadbeef02")
+    before_second = index_path.read_bytes()
+
+    second = pruned_dataset.prune_media(apply=True, min_age_hours=0.0)
+
+    assert len(first.backups) == len(second.backups) == 1
+    assert first.backups != second.backups
+    assert first.backups[0].read_bytes() == before_first
+    assert second.backups[0].read_bytes() == before_second
 
 
 def test_a_clean_dataset_is_no_work_and_no_write(pruned_dataset: Dataset) -> None:

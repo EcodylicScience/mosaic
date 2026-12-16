@@ -48,6 +48,7 @@ What lives where:
   ``multi_label_v1`` bouts and scored ranges, and their index rows, and holds the
   label converters that the conversion tests register. It also writes raw predictions
   tables and scans them as a labels source.
+- ``clocks`` -- a clock that reads one second every time, for a module's ``datetime``.
 - ``failures`` -- failure records written into a dataset, a quarantined entry of
   a step, and the per-fact and single files the store reads, written by hand.
 - ``extracted_frames`` writes an entry camera of a frames run: its PNGs, its
@@ -284,6 +285,7 @@ from tests.helpers.catalogs import (
     catalog_without_contract,
     registered_features,
 )
+from tests.helpers.clocks import NoonClock
 from tests.helpers.cleanup import (
     HEADING_STORAGE,
     LOOSE,
@@ -1619,6 +1621,7 @@ __all__ = [
     "encoders_listed",
     "entry_clips",
     "entry_error_lines",
+    "NoonClock",
     "report_of",
     "written_by_worker",
     "WriteOutput",
