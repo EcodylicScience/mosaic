@@ -19,6 +19,7 @@ import pytest
 import mosaic
 from mosaic.core.pipeline import atomic_temps
 from mosaic.core.pipeline._utils import atomic_write
+from mosaic.core.pipeline.entry_pool import EntryPool
 from mosaic.core.pipeline.atomic_temps import (
     UNNAMED_TEMP_MIN_AGE_SECONDS,
     AttemptWriter,
@@ -28,6 +29,7 @@ from mosaic.core.pipeline.atomic_temps import (
     writing_attempt,
 )
 from mosaic.core.pipeline.markers import is_atomic_temp
+from mosaic.core.pipeline.parallelism import ParallelMode
 from mosaic.runlog import now_iso
 from tests.helpers import (
     CHILD_TIMEOUT_SECONDS,
@@ -82,6 +84,17 @@ def _temp_of(directory: Path, writer: str, stem: str = "g__s1") -> Path:
     path = directory / f".{stem}-{writer}-{_TOKEN}.tmp"
     _ = path.write_bytes(b"partial")
     return path
+
+
+def leave_a_temp(directory: Path, number: int) -> int:
+    """Leave the temporary file that a write of this worker killed in its fill would."""
+    prefix = atomic_temps.atomic_temp_prefix(f"g__s{number}")
+    _ = (directory / f"{prefix}{number:08d}.tmp").write_bytes(b"partial")
+    return number
+
+
+def _raise(_tag: int, exc: Exception) -> None:
+    raise exc
 
 
 def _temp_in_write(directory: Path) -> Path:
@@ -293,6 +306,47 @@ def test_the_sweep_removes_the_temporary_file_of_the_attempt_that_sweeps(
 
     assert sweep_atomic_temps(tmp_path, tmp_path, _ATTEMPT_A) == 1
     assert not own.exists()
+
+
+# --- Pool workers carry the attempt ------------------------------------------------
+
+
+@pytest.mark.parametrize("mode", ["thread", "process"])
+def test_the_workers_of_an_attempt_name_it_and_a_later_attempt_sweeps_their_temporary_files(
+    tmp_path: Path, mode: ParallelMode
+) -> None:
+    with writing_attempt(_ATTEMPT_A):
+        pool = EntryPool[int, int](
+            workers=2, mode=mode, on_result=lambda _tag, _result: None, on_error=_raise
+        )
+        for number in range(4):
+            pool.submit(number, leave_a_temp, tmp_path, number)
+        pool.finish()
+
+    temps = _temps(tmp_path)
+    assert len(temps) == 4
+    assert {parse_atomic_temp(path.name) for path in temps} == {
+        AttemptWriter(_ATTEMPT_A)
+    }
+    _logged(tmp_path, _ATTEMPT_A, last_line_at=LONG_AGO, ended=False)
+    assert sweep_atomic_temps(tmp_path, tmp_path, _ATTEMPT_B) == 4
+    assert _temps(tmp_path) == []
+
+
+@pytest.mark.parametrize("mode", ["thread", "process"])
+def test_the_workers_of_no_attempt_name_their_process(
+    tmp_path: Path, mode: ParallelMode
+) -> None:
+    pool = EntryPool[int, int](
+        workers=2, mode=mode, on_result=lambda _tag, _result: None, on_error=_raise
+    )
+    for number in range(2):
+        pool.submit(number, leave_a_temp, tmp_path, number)
+    pool.finish()
+
+    writers = [parse_atomic_temp(path.name) for path in _temps(tmp_path)]
+    assert len(writers) == 2
+    assert all(isinstance(writer, ProcessWriter) for writer in writers)
 
 
 # --- Files of no named writer ------------------------------------------------------

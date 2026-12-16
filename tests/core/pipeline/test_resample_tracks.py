@@ -25,6 +25,8 @@ from pydantic import ValidationError
 
 from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline._utils import ResolvedScope
+from mosaic.core.pipeline.atomic_temps import _locality  # pyright: ignore[reportPrivateUsage]
+from mosaic.core.pipeline.markers import current_boot_id
 from mosaic.core.pipeline.graph import (
     Recipe,
     execute_step,
@@ -50,6 +52,7 @@ from tests.helpers import (
     drop_table_terms,
     dropped_frame_times,
     dropped_frame_tracks,
+    exited_pid,
     make_dataset,
     replace_before_first_read,
     run_killed_after_rowing,
@@ -695,6 +698,24 @@ def test_the_op_writes_a_second_variant_and_leaves_the_first_alone(
         assert _rate(pd.read_parquet(ds.resolve_path(str(path)))) == (
             pytest.approx(30.0)
         )
+
+
+def test_a_run_removes_the_orphan_temporary_files_of_its_variant(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    _seed_variant(ds, ("s1",), 34.679)
+    _ = run_op(ds, "resample-tracks", {"target_fps": 30.0}, track=False)
+    index = read_tracks_index(ds)
+    [produced] = index[index["producer"] == "resample-tracks"]["abs_path"]
+    variant_root = ds.resolve_path(str(produced)).parent
+    dead = f"p~{exited_pid()}.{current_boot_id()}.{_locality()}"
+    orphan = variant_root / f".s1-{dead}-ab12cd34.tmp"
+    _ = orphan.write_bytes(b"partial")
+
+    _ = run_op(ds, "resample-tracks", {"target_fps": 30.0}, track=False)
+
+    assert not orphan.exists()
 
 
 def test_a_killed_attempt_whose_rows_are_lost_reports_each_entry_it_rowed(

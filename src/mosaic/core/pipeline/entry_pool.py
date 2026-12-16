@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, Final, Literal, NoReturn, overload
 
 from mosaic.runlog import ResourceReport
 
+from .atomic_temps import adopt_attempt, current_attempt, writing_attempt
 from .memory_watch import MemoryWatch
 from .parallelism import (
     MemoryFloorReached,
@@ -72,6 +73,25 @@ type ResourceReporter = Callable[[ResourceReport], None]
 """
 
 
+def _call_in_attempt[*Args, T](
+    attempt: str, fn: Callable[[*Args], T], *args: *Args
+) -> T:
+    """Call ``fn(*args)`` in a pool thread, whose writes name *attempt*."""
+    with writing_attempt(attempt):
+        return fn(*args)
+
+
+def _start_in_attempt(
+    attempt: str,
+    initializer: Callable[..., object] | None,
+    initargs: tuple[object, ...],
+) -> None:
+    """The initializer of a process worker whose writes name *attempt*."""
+    adopt_attempt(attempt)
+    if initializer is not None:
+        _ = initializer(*initargs)
+
+
 class EntryPool[Tag, Result]:
     """Compute calls with a bounded number in flight, and hand back each outcome.
 
@@ -88,6 +108,12 @@ class EntryPool[Tag, Result]:
     before a break of its process pool, the results first and then the errors,
     before it raises for the break. An error callback that raises then propagates in
     place of the break, after every result was heard.
+
+    The writes of a call name the attempt that was running when the pool was made
+    (:func:`~mosaic.core.pipeline.atomic_temps.writing_attempt`), as the writes of
+    one worker do. A worker thread or process does not inherit the caller's
+    context, and without the attempt a killed worker's temporary files would name a
+    process that another host cannot check.
 
     A process pool's watcher kills its live workers on every break, a break that no
     call of this pool sees included, such as the death of an idle worker. The sites
@@ -168,11 +194,15 @@ class EntryPool[Tag, Result]:
         self._on_computed: Callable[[Tag], None] | None = on_computed
         self.watch: MemoryWatch = MemoryWatch() if watch is None else watch
         self._pending: dict[Future[Result], Tag] = {}
+        self._attempt: str | None = current_attempt()
         self._executor: CallerGuardedPool | ThreadPoolExecutor | None = None
         self._walks_at_start: int | None = None
         if self.workers > 1:
             if mode == "process":
                 self._walks_at_start = self.watch.walks
+                if self._attempt is not None:
+                    initargs = (self._attempt, initializer, initargs)
+                    initializer = _start_in_attempt
                 self._executor = caller_guarded_process_pool(
                     self.workers,
                     mp.get_context("spawn"),
@@ -243,7 +273,10 @@ class EntryPool[Tag, Result]:
             self._on_dispatch(tag)
         not_done = sum(1 for pending in self._pending if not pending.done())
         try:
-            future = executor.submit(fn, *args)
+            if self._attempt is not None and self.mode == "thread":
+                future = executor.submit(_call_in_attempt, self._attempt, fn, *args)
+            else:
+                future = executor.submit(fn, *args)
             self._pending[future] = tag
             if self._on_computed is not None:
                 future.add_done_callback(self._stamp(tag))

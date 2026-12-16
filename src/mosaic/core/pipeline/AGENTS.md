@@ -1065,7 +1065,9 @@ are in `graph/AGENTS.md`.
   provenance is blank on both sides and recomputes it otherwise. A process worker killed
   while it writes leaves a hidden temporary file and no output. The temporary name of
   `atomic_write` names its writer (`atomic_temps.py`: the attempt that
-  `job_context` holds through `writing_attempt`, else the pid with its boot and host),
+  `job_context` holds through `writing_attempt`, else the pid with its boot and host;
+  an `EntryPool` made inside an attempt carries it into its thread and process
+  workers, so a pod killed on another host is judged by the attempt's run-log),
   and `sweep_atomic_temps` removes the orphans at the start of a feature run, a
   conversion and a resample, beside `sweep_staged`, reading liveness through
   `process_liveness.attempt_is_over`. A file of a writer that runs or is not known to be

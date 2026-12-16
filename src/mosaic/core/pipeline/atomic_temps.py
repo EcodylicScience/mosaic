@@ -54,7 +54,9 @@ __all__ = [
     "UNNAMED_TEMP_MIN_AGE_SECONDS",
     "AttemptWriter",
     "ProcessWriter",
+    "adopt_attempt",
     "atomic_temp_prefix",
+    "current_attempt",
     "parse_atomic_temp",
     "sweep_atomic_temps",
     "writing_attempt",
@@ -113,13 +115,30 @@ class ProcessWriter:
 def writing_attempt(execution_id: str) -> Generator[None]:
     """Name *execution_id* in the temporary files that this context's writes create.
 
-    A thread that the block starts has a context of its own and names its process.
+    A thread that the block starts has a context of its own and names its process,
+    unless it runs under :func:`writing_attempt` itself, as a pool's workers do
+    (:class:`~mosaic.core.pipeline.entry_pool.EntryPool`).
     """
     token = _writing_attempt.set(execution_id)
     try:
         yield
     finally:
         _writing_attempt.reset(token)
+
+
+def current_attempt() -> str | None:
+    """The attempt that :func:`writing_attempt` holds in this context, ``None`` outside one."""
+    return _writing_attempt.get()
+
+
+def adopt_attempt(execution_id: str) -> None:
+    """Name *execution_id* in the temporary files that this process's writes create.
+
+    For a worker process that serves one attempt for its whole life, as a pool's
+    initializer. The worker ends with its caller, so the attempt's run-log says
+    whether its writes are still running.
+    """
+    _ = _writing_attempt.set(execution_id)
 
 
 def _locality() -> str:
