@@ -151,11 +151,15 @@ def _locality() -> str:
 def process_writer(pid: int | None = None) -> str:
     """The writer tag that names a process in a temporary file: ``p~<pid>.<boot>.<locality>``.
 
+    The boot's colon is written as ``_``, because a colon is not allowed in a file name
+    on Windows. Neither boot kind holds ``_`` otherwise.
+
     Args:
         pid: The process, ``None`` for the calling process. The boot and the locality
             are those of this host and pid namespace.
     """
-    return f"p~{os.getpid() if pid is None else pid}.{current_boot_id()}.{_locality()}"
+    boot = current_boot_id().replace(":", "_")
+    return f"p~{os.getpid() if pid is None else pid}.{boot}.{_locality()}"
 
 
 def atomic_temp_prefix(stem: str) -> str:
@@ -181,7 +185,7 @@ def parse_atomic_temp(name: str) -> AttemptWriter | ProcessWriter | None:
         return AttemptWriter(matched["writer"])
     pid, boot, locality = (matched["writer"].split(".", 2) + ["", ""])[:3]
     try:
-        return ProcessWriter(int(pid), boot, locality)
+        return ProcessWriter(int(pid), boot.replace("_", ":"), locality)
     except ValueError:
         return None
 

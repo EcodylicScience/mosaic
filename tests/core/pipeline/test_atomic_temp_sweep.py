@@ -150,6 +150,24 @@ def test_a_long_stem_still_fits_in_a_file_name(tmp_path: Path) -> None:
     assert isinstance(parse_atomic_temp(seen[0].name), ProcessWriter)
 
 
+@pytest.mark.parametrize(
+    "boot", ["linux:0a1b2c3d-0000-4000-8000-123456789abc", "boot:1700000000", ""]
+)
+def test_the_tag_of_a_process_holds_no_character_a_file_name_cannot_hold(
+    boot: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(atomic_temps, "current_boot_id", lambda: boot)
+    reserved = set('<>:"/\\|?*')
+
+    for name in (process_writer(), atomic_temps.atomic_temp_prefix("g__s1")):
+        assert not reserved & set(name)
+    written = parse_atomic_temp(
+        f"{atomic_temps.atomic_temp_prefix('g__s1')}{_TOKEN}.tmp"
+    )
+    assert isinstance(written, ProcessWriter)
+    assert written.boot == boot
+
+
 def test_a_name_of_an_older_version_names_no_writer() -> None:
     assert parse_atomic_temp(".g__s1-k3j4h5g6.tmp") is None
     assert parse_atomic_temp("..mosaic-inflight.json-4242-ab12cd34.tmp") is None
@@ -161,9 +179,8 @@ def test_a_name_of_an_older_version_names_no_writer() -> None:
 def test_the_next_run_removes_the_temporary_file_of_a_killed_worker_and_keeps_a_live_one(
     tmp_path: Path,
 ) -> None:
-    killed_root, live_root = tmp_path / "killed", tmp_path / "live"
-    for root in (killed_root, live_root):
-        root.mkdir()
+    killed_root = tmp_path / "killed"
+    killed_root.mkdir()
     killed = subprocess.run(
         [sys.executable, "-c", _KILLED, str(killed_root)],
         env=_environment(),
@@ -245,9 +262,8 @@ def test_the_sweep_removes_the_temporary_file_of_an_earlier_boot(
 def test_the_sweep_keeps_the_temporary_file_of_a_process_on_another_host(
     tmp_path: Path,
 ) -> None:
-    elsewhere = _temp_of(
-        tmp_path, f"p~{exited_pid()}.{atomic_temps.current_boot_id()}.0123456789ab"
-    )
+    boot = atomic_temps.current_boot_id().replace(":", "_")
+    elsewhere = _temp_of(tmp_path, f"p~{exited_pid()}.{boot}.0123456789ab")
 
     assert sweep_atomic_temps(tmp_path, tmp_path) == 0
     assert elsewhere.exists()
