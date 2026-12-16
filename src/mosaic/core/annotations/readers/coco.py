@@ -120,19 +120,16 @@ class _Annotation(BaseModel):
     category_id: int = 0
     keypoints: list[float] = Field(default_factory=list)
     bbox: list[float] = Field(default_factory=list)
-    # One key per read, named by the caller. Producers disagree on where the
-    # identity goes -- mosaic and sleap-io's fallback at top level, CVAT in
-    # ``attributes.track_id``, sleap-io in ``attributes.object_id`` -- and reading
-    # several in a fixed order would make mosaic pick a winner when a file
-    # carries two, and move the identity, on a round trip, to the one key the
-    # writer emits. The caller that knows the source names the key; a read whose
-    # named key is empty while another known key carries identity warns instead
-    # of dropping it silently. Presence is tested on the key, never on
-    # truthiness: CVAT numbers tracks from 0, and an ``or`` chain would lose the
-    # first one.
-    #
-    # Which key is read is the caller's choice (``identity_key``): the model
-    # keeps each candidate raw, and the reader narrows only the one named.
+    # One key per read, named by the caller (``identity_key``). Producers disagree
+    # on where the identity goes: mosaic and sleap-io's fallback at top level,
+    # CVAT in ``attributes.track_id``, sleap-io in ``attributes.object_id``.
+    # Reading several in a fixed order would make mosaic pick a winner when a
+    # file carries two, and move the identity, on a round trip, to the one key
+    # the writer emits. A read whose named key is empty while another known key
+    # carries identity warns instead of dropping it silently. Presence is tested
+    # on the key, never on truthiness: CVAT numbers tracks from 0, and an ``or``
+    # chain would lose the first one. The model keeps each candidate raw, and
+    # the reader narrows only the one named.
     track_id: object = None
     instance_id: object = None
     attributes: Annotated[dict[str, object] | None, BeforeValidator(_as_mapping)] = None

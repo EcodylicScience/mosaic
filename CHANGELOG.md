@@ -8,6 +8,45 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: COCO identity keys, idtracker.ai 6 files, YOLO keypoint names and point labels
+
+Run ids move for `prepare-training-data` (0.3 -> 0.4), and for every step that reads a
+preparation (`train-pose` and what it trains), in 0.29.0. `mosaic reconcile` reports an
+earlier preparation as one whose recorded recipe no longer reproduces its identifier,
+and the next run prepares its data again and retrains its train-pose steps. No feature
+changes version, and no tracker run id or tracks variant moves.
+
+- `read_coco_keypoints` takes `identity_key` (`"track_id"` by default, or
+  `"attributes.track_id"` for CVAT, `"attributes.object_id"` for sleap-io, or
+  `"instance_id"`) to read instance identity from a COCO file another tool wrote. It
+  warns, naming the key, when the named key is empty but another of these keys carries
+  an identity. An identity of 0 reads as "0".
+- A new format, `idtrackerai_h5`, reads the `trajectories.h5` of an idtracker.ai 6
+  session into `mosaic_v1` pixels. It takes the same params as `idtrackerai_csv` and
+  gives the same table. It reads `trajectories`, `id_probabilities` (with
+  `identity_probability`), and the file's `frames_per_second` and `body_length`
+  attributes. It has no companions, and a file of any other layout is refused naming
+  what it holds.
+- `idtrackerai_csv` now reads the version 6 export: `trajectories.csv` and
+  `id_probabilities.csv` may begin with a `seconds` column, which is accepted and not
+  read. Its version stays 0.1, and a `seconds` column anywhere else is refused naming
+  the header.
+- prepare-training-data 0.4: a yolo-pose preparation writes `kpt_names` into its
+  `data.yaml`, so a YOLO pose model trained on it names its keypoints instead of
+  numbering them `0`, `1`, ... . Every preparation's run id moves to 0.4, so re-running
+  a recipe re-prepares its data and retrains its train-pose steps.
+- Training provenance gives a pose model's keypoint count from the preparation's
+  recorded keypoint schema when its `data.yaml` is gone, and reports a `data.yaml` whose
+  keypoint count disagrees with that schema in `stopped_at`.
+- convert-points records the CVAT `label` of each class's points in a new
+  `point_labels` column of its converted-dataset row, and refuses an export in which
+  one class holds points of more than one label, naming the class and the labels. An
+  older converted-dataset index gains the column on its next write.
+- The `mosaic_v1` and `trex_v2` schema descriptions and the tracks docs now say that a
+  point model's `X`/`Y` (infer-points, infer-localizer, TRex on a point model) is the
+  point the model was trained on, and that a one-keypoint pose's `X`/`Y` is that
+  keypoint. Either is the body center only when the annotated point was.
+
 ## Unreleased: one X display per parallel TRex worker, and lone top-down halves refused
 
 No feature changes version and no run id moves in 0.29.0 for these changes.
