@@ -48,6 +48,7 @@ from mosaic.core.track_library.calms21 import Calms21Converter, Calms21Params
 from mosaic.core.track_library.conformance import converter_problems
 from mosaic.core.track_library.idtracker import (
     IdTrackerAiCsvParams,
+    IdTrackerAiH5Params,
     IdTrackerMatlabParams,
 )
 from mosaic.core.track_library.nwb import NwbPoseParams, NwbPositionParams
@@ -84,6 +85,7 @@ from tests.helpers import (
     write_nwb_pose,
     write_nwb_position,
     write_idtrackerai_csv,
+    write_idtrackerai_h5,
     write_tracktor_recording,
     write_trex_npz,
     write_ultralytics_predictions,
@@ -293,6 +295,16 @@ def _write_idtrackerai_csv_sample(directory: Path) -> Path:
     ).trajectories
 
 
+def _write_idtrackerai_h5_sample(directory: Path) -> Path:
+    """Write a session that loses one animal-frame, with its probabilities."""
+    return write_idtrackerai_h5(
+        directory,
+        lost=[(3, 1)],
+        probabilities=True,
+        attributes={"frames_per_second": 29},
+    ).trajectories
+
+
 def _write_zebrafish_3d_csv_sample(directory: Path) -> Path:
     """Write a 3D workflow CSV with an all-empty fish-frame."""
     path = directory / "sample.csv"
@@ -349,6 +361,7 @@ CONFORMANCE_SAMPLES: dict[str, tuple[Callable[[Path], Path], TrackConvertParams]
         _write_idtrackerai_csv_sample,
         IdTrackerAiCsvParams(),
     ),
+    "idtrackerai_h5": (_write_idtrackerai_h5_sample, IdTrackerAiH5Params()),
     "nwb_pose": (_write_nwb_pose_sample, NwbPoseParams()),
     "nwb_position": (_write_nwb_position_sample, NwbPositionParams()),
     "sleap_analysis_h5": (_write_sleap_sample, SleapConvertParams(fps=30.0)),

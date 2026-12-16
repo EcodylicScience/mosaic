@@ -3,7 +3,7 @@
 
 # Track formats, schemas and label formats
 
-25 track converters read a tracker's output into one of
+26 track converters read a tracker's output into one of
 6 registered schemas, and 8 label
 converters read manual annotations and external predictions. A converter
 declares the schema it emits, in one place, and that declaration is what
@@ -21,6 +21,7 @@ by `mosaic convert-tracks`.
 | `deeplabcut` | `0.4` | `mosaic_v1` | no | no | DeepLabCut ``.csv`` / ``.h5`` -> a ``mosaic_v1`` table. |
 | `idtracker_matlab_mat` | `0.1` | `mosaic_v1` | no | no | A MATLAB idTracker ``trajectories.mat`` -> a ``mosaic_v1`` table. |
 | `idtrackerai_csv` | `0.1` | `mosaic_v1` | no | no | An idtracker.ai ``trajectories.csv`` -> a ``mosaic_v1`` table. |
+| `idtrackerai_h5` | `0.1` | `mosaic_v1` | no | no | An idtracker.ai 6 ``trajectories.h5`` -> a ``mosaic_v1`` table. |
 | `lmt_sqlite` | `0.1` | `lmt_v1` | no | no | A Live Mouse Tracker database -> an ``lmt_v1`` table, in pixels. |
 | `nwb_pose` | `0.1` | `mosaic_v1` | no | no | NWB ndx-pose ``PoseEstimation`` -> a ``mosaic_v1`` table. |
 | `nwb_position` | `0.1` | `mosaic_cm_v1` | no | no | NWB ``SpatialSeries`` under ``Position`` or ``BehavioralTimeSeries`` -> a ``mosaic_cm_v1`` table. |
@@ -74,8 +75,8 @@ by `mosaic convert-tracks`.
 | `fps` | `number` \| `None` | `null` |  | Frame rate that derives time, taken before the entry's measured media rate and the dataset's fps_default. Leave unset to time each entry at its media's measured rate. |
 | `fallback_fps` | `number` \| `None` | `null` |  | Frame rate for an entry whose media has no measured rate. The dataset fills it from meta.fps_default. |
 | `keep_empty_frames` | `boolean` | `true` |  | Write a row for every frame and individual that the source records, with NaN positions, keypoints and scores where it has none. Unset keeps the converter's default. |
-| `identity_probability` | `boolean` | `false` |  | Add an id_prob column, the identification probability the tracker stored for each row: probtrajectories in a MATLAB file, id_probabilities.csv beside an idtracker.ai CSV. It is NaN on every row when the recording has none. The default is off. |
-| `body_length` | `boolean` | `false` |  | Add a tracker_body_length column, in pixels: the bodylength of the datosegm.mat beside a MATLAB file, one value for every fish or one per fish, or the body_length of the attributes.json beside an idtracker.ai CSV. A recording without that file or value is refused. The default is off. |
+| `identity_probability` | `boolean` | `false` |  | Add an id_prob column, the identification probability the tracker stored for each row: probtrajectories in a MATLAB file, id_probabilities.csv beside an idtracker.ai CSV, id_probabilities in an idtracker.ai HDF5 file. It is NaN on every row when the recording has none. The default is off. |
+| `body_length` | `boolean` | `false` |  | Add a tracker_body_length column, in pixels: the bodylength of the datosegm.mat beside a MATLAB file, one value for every fish or one per fish, the body_length of the attributes.json beside an idtracker.ai CSV, or the body_length attribute of an idtracker.ai HDF5 file. A recording without that file or value is refused. The default is off. |
 
 #### `idtrackerai_csv`
 
@@ -85,8 +86,19 @@ by `mosaic convert-tracks`.
 | `fps` | `number` \| `None` | `null` |  | Frame rate that derives time, taken before the entry's measured media rate and the dataset's fps_default. Leave unset to time each entry at its media's measured rate. |
 | `fallback_fps` | `number` \| `None` | `null` |  | Frame rate for an entry whose media has no measured rate. The dataset fills it from meta.fps_default. |
 | `keep_empty_frames` | `boolean` | `true` |  | Write a row for every frame and individual that the source records, with NaN positions, keypoints and scores where it has none. Unset keeps the converter's default. |
-| `identity_probability` | `boolean` | `false` |  | Add an id_prob column, the identification probability the tracker stored for each row: probtrajectories in a MATLAB file, id_probabilities.csv beside an idtracker.ai CSV. It is NaN on every row when the recording has none. The default is off. |
-| `body_length` | `boolean` | `false` |  | Add a tracker_body_length column, in pixels: the bodylength of the datosegm.mat beside a MATLAB file, one value for every fish or one per fish, or the body_length of the attributes.json beside an idtracker.ai CSV. A recording without that file or value is refused. The default is off. |
+| `identity_probability` | `boolean` | `false` |  | Add an id_prob column, the identification probability the tracker stored for each row: probtrajectories in a MATLAB file, id_probabilities.csv beside an idtracker.ai CSV, id_probabilities in an idtracker.ai HDF5 file. It is NaN on every row when the recording has none. The default is off. |
+| `body_length` | `boolean` | `false` |  | Add a tracker_body_length column, in pixels: the bodylength of the datosegm.mat beside a MATLAB file, one value for every fish or one per fish, the body_length of the attributes.json beside an idtracker.ai CSV, or the body_length attribute of an idtracker.ai HDF5 file. A recording without that file or value is refused. The default is off. |
+
+#### `idtrackerai_h5`
+
+| Parameter | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- |
+| `strict_schema` | `boolean` | `false` |  | Raise when the converted table is missing a required column or prefix, instead of printing a validation report. |
+| `fps` | `number` \| `None` | `null` |  | Frame rate that derives time, taken before the entry's measured media rate and the dataset's fps_default. Leave unset to time each entry at its media's measured rate. |
+| `fallback_fps` | `number` \| `None` | `null` |  | Frame rate for an entry whose media has no measured rate. The dataset fills it from meta.fps_default. |
+| `keep_empty_frames` | `boolean` | `true` |  | Write a row for every frame and individual that the source records, with NaN positions, keypoints and scores where it has none. Unset keeps the converter's default. |
+| `identity_probability` | `boolean` | `false` |  | Add an id_prob column, the identification probability the tracker stored for each row: probtrajectories in a MATLAB file, id_probabilities.csv beside an idtracker.ai CSV, id_probabilities in an idtracker.ai HDF5 file. It is NaN on every row when the recording has none. The default is off. |
+| `body_length` | `boolean` | `false` |  | Add a tracker_body_length column, in pixels: the bodylength of the datosegm.mat beside a MATLAB file, one value for every fish or one per fish, the body_length of the attributes.json beside an idtracker.ai CSV, or the body_length attribute of an idtracker.ai HDF5 file. A recording without that file or value is refused. The default is off. |
 
 #### `lmt_sqlite`
 

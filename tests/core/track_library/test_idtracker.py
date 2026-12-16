@@ -1290,7 +1290,7 @@ def test_probabilities_of_another_animal_count_are_refused(
     with pytest.raises(
         ValueError,
         match=rf"{re.escape(str(companion))}.*id_probabilities{found}.*"
-        r"expected id_probabilities1,\.\.\.,id_probabilities3.*3 animals",
+        r"expected \[seconds,\]id_probabilities1,\.\.\.,id_probabilities3.*3 animals",
     ):
         _ = _convert_csv(export.trajectories, identity_probability=True)
 
@@ -1315,7 +1315,135 @@ def test_probabilities_under_another_header_are_refused(tmp_path: Path) -> None:
     with pytest.raises(
         ValueError,
         match=rf"{re.escape(str(companion))}.*'p1,p2,p3'.*expected "
-        r"id_probabilities1,\.\.\.,id_probabilities3",
+        r"\[seconds,\]id_probabilities1,\.\.\.,id_probabilities3",
+    ):
+        _ = _convert_csv(export.trajectories, identity_probability=True)
+
+
+# --- the version 6 layout: a leading seconds column --------------------------------
+
+
+def test_a_version_6_export_converts_to_the_table_of_a_version_5_one(
+    tmp_path: Path,
+) -> None:
+    version_5 = write_idtrackerai_csv(
+        tmp_path / "v5", frames=9, animals=3, lost=[(2, 1)], probabilities=True
+    )
+    version_6 = write_idtrackerai_csv(
+        tmp_path / "v6",
+        frames=9,
+        animals=3,
+        lost=[(2, 1)],
+        probabilities=True,
+        rate=28.0,
+    )
+
+    assert version_6.trajectories.read_text().startswith("seconds,x1,y1,")
+    pd.testing.assert_frame_equal(
+        _convert_csv(version_6.trajectories, identity_probability=True),
+        _convert_csv(version_5.trajectories, identity_probability=True),
+    )
+
+
+def test_the_seconds_column_is_not_the_rate_of_the_table(tmp_path: Path) -> None:
+    export = write_idtrackerai_csv(tmp_path, rate=28.0)
+
+    _timed_at(_convert_csv(export.trajectories), CSV_FPS)
+
+
+def test_the_seconds_cells_are_not_read(tmp_path: Path) -> None:
+    path = _write_bytes(tmp_path, b"seconds,x1,y1\nabc,1,2\n,3,4\n")
+
+    table = _convert_csv(path)
+
+    assert _column(table, "X").tolist() == [1.0, 3.0]
+
+
+def test_a_version_6_export_with_a_frame_rate_attribute_takes_the_attribute(
+    tmp_path: Path,
+) -> None:
+    export = write_idtrackerai_csv(
+        tmp_path, rate=28.0, attributes={"frames_per_second": 28}
+    )
+
+    _timed_at(_convert_csv(export.trajectories, fps=None), 28.0)
+
+
+def test_a_version_6_header_only_file_is_refused(tmp_path: Path) -> None:
+    path = _write_bytes(tmp_path, b"seconds,x1,y1\n")
+
+    with pytest.raises(
+        ValueError,
+        match=rf"{re.escape(str(path))}: the file has a header and no data row",
+    ):
+        _ = _convert_csv(path)
+
+
+def test_a_version_6_export_reports_its_frames(tmp_path: Path) -> None:
+    export = write_idtrackerai_csv(tmp_path, frames=7, rate=28.0)
+
+    assert IdTrackerAiCsvConverter().frames_read(export.trajectories) == 7
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        "seconds",
+        "seconds,seconds,x1,y1",
+        "x1,seconds,y1",
+        "x1,y1,seconds",
+        "Seconds,x1,y1",
+        "seconds,x1",
+        "seconds,x2,y2",
+    ],
+)
+def test_seconds_anywhere_but_first_or_with_a_bad_header_is_refused_quoting_it(
+    tmp_path: Path, header: str
+) -> None:
+    path = _write_bytes(tmp_path, (header + "\n1,2,3,4\n").encode())
+
+    with pytest.raises(
+        ValueError,
+        match=rf"{re.escape(str(path))}.*header is {_shown(header)}.*"
+        r"expected \[seconds,\]x1,y1,\.\.\.,xN,yN",
+    ):
+        _ = _convert_csv(path)
+
+
+def test_the_probabilities_of_a_version_6_export_are_read(tmp_path: Path) -> None:
+    export = write_idtrackerai_csv(tmp_path, probabilities=True, rate=28.0)
+    assert export.probabilities is not None
+
+    table = _convert_csv(export.trajectories, identity_probability=True)
+
+    np.testing.assert_array_equal(
+        _column(table, "id_prob"), export.probabilities.reshape(-1)
+    )
+
+
+def test_probabilities_of_a_version_6_export_beside_version_5_positions_are_read(
+    tmp_path: Path,
+) -> None:
+    export = write_idtrackerai_csv(tmp_path, frames=6, animals=3, probabilities=True)
+    content = "seconds," + _probability_header_of(3) + "\n" + "0,0.5,0.5,0.5\n" * 6
+    _ = _write_bytes(tmp_path, content.encode(), CSV_ID_PROBABILITIES)
+
+    table = _convert_csv(export.trajectories, identity_probability=True)
+
+    assert _column(table, "id_prob").tolist() == [0.5] * 18
+
+
+def test_probabilities_under_a_misplaced_seconds_column_are_refused(
+    tmp_path: Path,
+) -> None:
+    export = write_idtrackerai_csv(tmp_path, frames=6, animals=3)
+    content = _probability_header_of(3) + ",seconds\n" + "0.5,0.5,0.5,0\n" * 6
+    companion = _write_bytes(tmp_path, content.encode(), CSV_ID_PROBABILITIES)
+
+    with pytest.raises(
+        ValueError,
+        match=rf"{re.escape(str(companion))}.*expected "
+        r"\[seconds,\]id_probabilities1,\.\.\.,id_probabilities3",
     ):
         _ = _convert_csv(export.trajectories, identity_probability=True)
 
@@ -1408,7 +1536,7 @@ def test_a_header_outside_the_format_is_refused_quoting_it(
     with pytest.raises(
         ValueError,
         match=rf"{re.escape(str(path))}.*header is {_shown(header)}.*"
-        r"expected x1,y1,\.\.\.,xN,yN",
+        r"expected \[seconds,\]x1,y1,\.\.\.,xN,yN",
     ):
         _ = _convert_csv(path)
 

@@ -561,6 +561,7 @@ def write_idtrackerai_csv(
     probabilities: bool = False,
     attributes: Mapping[str, object] | str | None = None,
     areas: bool = False,
+    rate: float | None = None,
 ) -> IdTrackerAiExport:
     """Write the CSV files of one idtracker.ai trajectory kind.
 
@@ -578,6 +579,10 @@ def write_idtrackerai_csv(
             written as JSON, or a string, written as given so that a malformed
             file can be made. ``None`` writes none.
         areas: Whether to write an ``areas.csv``, whose content no converter reads.
+        rate: The frame rate of a version 6 export, which writes a leading
+            ``seconds`` column (the frame over the rate, to three decimals) in
+            ``trajectories.csv`` and ``id_probabilities.csv``. ``None`` writes
+            the version 5 layout, which has none.
 
     Returns:
         What was written.
@@ -587,6 +592,10 @@ def write_idtrackerai_csv(
 
     def write(name: str, header: list[str], rows: npt.NDArray[np.float64]) -> Path:
         path = directory / name
+        if rate is not None and name != "areas.csv":
+            times = np.round(np.arange(len(rows), dtype=np.float64) / rate, 3)
+            header = ["seconds", *header]
+            rows = np.column_stack([times, rows])
         lines = [",".join(header)]
         lines.extend(",".join(_csv_cell(cell) for cell in row) for row in rows)
         _ = path.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -619,6 +628,76 @@ def write_idtrackerai_csv(
         id_probabilities=id_probabilities,
         attributes=attributes_path,
         areas=areas_path,
+    )
+
+
+@dataclass(frozen=True)
+class IdTrackerAiH5Export:
+    """What :func:`write_idtrackerai_h5` wrote.
+
+    Attributes:
+        trajectories: The ``trajectories.h5`` file.
+        positions: ``(frames, animals, 2)`` pixel positions as written, NaN on both
+            axes at each lost animal-frame.
+        probabilities: ``(frames, animals)`` identification probabilities as
+            written, or ``None`` when the file has no ``id_probabilities``.
+    """
+
+    trajectories: Path
+    positions: npt.NDArray[np.float64]
+    probabilities: npt.NDArray[np.float64] | None
+
+
+def write_idtrackerai_h5(
+    directory: Path,
+    *,
+    frames: int = 12,
+    animals: int = 3,
+    lost: Iterable[tuple[int, int]] = (),
+    probabilities: bool = False,
+    attributes: Mapping[str, object] | None = None,
+) -> IdTrackerAiH5Export:
+    """Write the ``trajectories.h5`` of one idtracker.ai 6 session.
+
+    The layout is the one a real version 6.0.0a0 file has: the datasets
+    ``trajectories`` of shape ``(frames, animals, 2)`` and ``id_probabilities`` of
+    shape ``(frames, animals, 1)``, the groups ``areas``, ``identities_groups``
+    and ``setup_points``, and the session's values as attributes of the root. The
+    values are those of :func:`idtracker_values`, so this file and the CSV export
+    of the same arguments convert to equal tables.
+
+    Args:
+        directory: Where to write. Created if absent.
+        frames: The number of frames.
+        animals: The number of animals.
+        lost: ``(frame, animal)`` pairs whose position is written as NaN.
+        probabilities: Whether to write ``id_probabilities``.
+        attributes: The attributes of the root, each written as given, so a
+            ``frames_per_second`` of 28 is stored as an integer.
+
+    Returns:
+        What was written.
+    """
+    import h5py
+
+    positions, values = idtracker_values(frames, animals, lost)
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / "trajectories.h5"
+    with h5py.File(path, "w") as handle:
+        _ = handle.create_dataset("trajectories", data=positions)
+        if probabilities:
+            _ = handle.create_dataset("id_probabilities", data=values[:, :, None])
+        areas = handle.create_group("areas")
+        for name in ("mean", "median", "std"):
+            _ = areas.create_dataset(name, data=np.ones(animals))
+        _ = handle.create_group("identities_groups")
+        _ = handle.create_group("setup_points")
+        for name, value in (attributes or {}).items():
+            handle.attrs[name] = value
+    return IdTrackerAiH5Export(
+        trajectories=path,
+        positions=positions,
+        probabilities=values if probabilities else None,
     )
 
 

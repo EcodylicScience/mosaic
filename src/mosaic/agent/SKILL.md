@@ -478,7 +478,7 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   correction has no companion, so it is timed by `fps`, the media or `fps_default`, and
   refuses `body_length`. A MATLAB v7.3 file, or one that would load to more than
   `MOSAIC_RAW_ARRAY_LIMIT_BYTES`, is refused.
-- An idtracker.ai 5 `trajectories.csv` is read by `idtrackerai_csv` into `mosaic_v1`
+- An idtracker.ai 5 or 6 `trajectories.csv` is read by `idtrackerai_csv` into `mosaic_v1`
   pixels, with ids that follow the animals. A session holds three kinds
   (`with_gaps_csv/`, `without_gaps_csv/`, `validated_csv/`), each with its own
   `trajectories.csv`. Index one kind with a pattern such as
@@ -493,8 +493,11 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   `tracker_body_length` in pixels from the `body_length` of the `attributes.json`
   beside it, and refuses a recording without that file or key. The rate is `fps`, else
   the companion's `frames_per_second`, else the media's, else `fps_default`. A file
-  whose header is not `x1,y1,...,xN,yN` is refused naming the header. The version 6
-  export is not supported yet.
+  whose header is not `[seconds,]x1,y1,...,xN,yN` is refused naming the header
+  (version 6 writes the `seconds` column, which is not read). An idtracker.ai 6
+  `trajectories.h5` is read by `idtrackerai_h5` with the same params and table, from the
+  file alone: `trajectories`, `id_probabilities` and the `frames_per_second` and
+  `body_length` attributes. Index it with `--patterns 'trajectories.h5'`.
 - A Live Mouse Tracker database is read by `lmt_sqlite`, one `.sqlite` per entry, into
   `lmt_v1` (pixels). The `Z#` heights are in millimeters, and `scale-to-cm` does not
   scale them; pass `cm_per_pixel` 10/57 to it for mice. Detections of an animal the

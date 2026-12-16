@@ -105,7 +105,8 @@ fixes which schema the output carries.
 | `tracktor_corrected_tsv` | The corrected `*_tracked_fixed_final.tsv` of a Tracktor run: one arena per file, `Fly<n>` ids that follow the animals. Time is its `seconds_total`. Frames before the release's frame 62 are dropped (`first_frame`), and `frame` is the release's number minus 1. Pixels, with `stimuli` and the recording's labels carried as columns. `keep_empty_frames` keeps the rows whose position is `NA`, and `carry` [adds columns the files record](#carrying-tracktors-own-columns) | `mosaic_v1` |
 | `tracktor_raw_csv` | The raw `*_tracked.csv` of the same run, whose ids swap between animals. It has no time column, so the corrected `.tsv` beside it times the table, and a missing `.tsv` fails the entry. `keep_empty_frames` keeps the rows whose position is `NA`, and `carry` is refused | `mosaic_v1` |
 | `idtracker_matlab_mat` | The `trajectories.mat` of a MATLAB idTracker run, a MATLAB v5 file of `(frames, fish, 2)` pixel positions whose ids follow the animals. The `datosegm.mat` beside it supplies the frame rate and, with `body_length`, the body length. `keep_empty_frames` is on by default, and `identity_probability` and `body_length` [add columns](#idtracker-trajectories). Index the files with `--patterns 'trajectories.mat'`, because the default track patterns read no `.mat` | `mosaic_v1` |
-| `idtrackerai_csv` | The `trajectories.csv` of an idtracker.ai 5 export: `x1,y1,...,xN,yN` columns in pixels, one per animal and axis, whose ids follow the animals. The `attributes.json` and `id_probabilities.csv` beside it are its companions, and the first supplies the frame rate and, with `body_length`, the body length. Every frame is kept by default, and `identity_probability` and `body_length` [add columns](#idtrackerai-trajectories). A session holds three kinds of `trajectories.csv`, so index one by a pattern for its kind and name each sequence from its session folder | `mosaic_v1` |
+| `idtrackerai_csv` | The `trajectories.csv` of an idtracker.ai 5 or 6 export: `x1,y1,...,xN,yN` columns in pixels, one per animal and axis, which version 6 begins with a `seconds` column that is not read, whose ids follow the animals. The `attributes.json` and `id_probabilities.csv` beside it are its companions, and the first supplies the frame rate and, with `body_length`, the body length. Every frame is kept by default, and `identity_probability` and `body_length` [add columns](#idtrackerai-trajectories). A session holds three kinds of `trajectories.csv`, so index one by a pattern for its kind and name each sequence from its session folder | `mosaic_v1` |
+| `idtrackerai_h5` | The `trajectories.h5` of an idtracker.ai 6 session: the `trajectories` dataset of `(frames, animals, 2)` pixel positions, whose ids follow the animals, and the `frames_per_second` and `body_length` attributes of the file, which supply the frame rate and, with `body_length`, the body length. The file holds the whole session, so it has no companions. Every frame is kept by default, and `identity_probability` and `body_length` [add columns](#idtrackerai-trajectories). Index the files with `--patterns 'trajectories.h5'` to take only them | `mosaic_v1` |
 | `lmt_sqlite` | A [Live Mouse Tracker `.sqlite`](#live-mouse-tracker-databases): detections in pixels, heights in millimeters, rearing and look flags | `lmt_v1` |
 | `synthetic` | A [synthetic track file](#synthetic-tracks) describing a 2D simulation, in pixels | `mosaic_v1` |
 | `synthetic_3d` | A synthetic track file describing a 3D simulation, in meters | `mosaic_world_v1` |
@@ -301,8 +302,8 @@ rate, then `fps_default`. [The idTracker section](#idtracker-trajectories) gives
 rule for a `framerate` that is not one value.
 
 An idtracker.ai export records its rate in the `attributes.json` beside
-`trajectories.csv`, so its order is `fps`, then that file's `frames_per_second`, then
-the media's rate, then `fps_default`. [The idtracker.ai
+`trajectories.csv`, or in the `frames_per_second` attribute of `trajectories.h5`, so its
+order is `fps`, then that value, then the media's rate, then `fps_default`. [The idtracker.ai
 section](#idtrackerai-trajectories) gives the refusals.
 
 An earlier mosaic never read the media's rate. It timed a table at `fps`, else
@@ -553,9 +554,24 @@ Each holds a `trajectories.csv`, an `id_probabilities.csv`, an `attributes.json`
 `x1,y1,x2,y2,...,xN,yN`: the pixel position of each animal on each frame, from frame 0,
 with `nan` where the animal is missing. It writes one row per animal and frame, with
 `frame` the row and `id` the animal's number less one, so the rows run in `(frame, id)`
-order. idtracker.ai's ids follow the animals. A header of any other layout is refused,
-naming the header found, and so is a file with a header and no row. Version 6, which
-merged the kinds into one set, is not supported yet.
+order. idtracker.ai's ids follow the animals. Version 6 begins the header, and that of
+`id_probabilities.csv`, with a `seconds` column when the session recorded a frame rate.
+The converter accepts it and does not read it, because the time of a row is its frame
+over the rate. A header of any other layout, a `seconds` column anywhere but first
+included, is refused naming the header found, and so is a file with a header and no row.
+
+Version 6 can write the whole session as one `trajectories.h5` instead, which
+`idtrackerai_h5` reads. The file holds `trajectories`, `(frames, animals, 2)` pixel
+positions with NaN where an animal is missing, `id_probabilities`, `(frames, animals,
+1)`, and the attributes `frames_per_second` and `body_length`. `idtrackerai_h5` has the
+params of `idtrackerai_csv` and the same table, so one session read from either file
+gives the same rows, except that the CSV rounds each value to three decimals. A file
+without `trajectories`, or whose datasets have another shape, is refused naming what it
+holds. `identity_probability` adds `id_prob` from `id_probabilities`, which is NaN on
+every row when the file has none, and `body_length` adds `tracker_body_length` from the
+`body_length` attribute and refuses a file without it. The rate is `fps`, else the
+file's `frames_per_second`, else the media's, else `fps_default`. The layout is the
+one a version 6.0.0a0 file has. A file of another layout is refused, not guessed at.
 
 A source picks one kind by its pattern and names each sequence from its session
 folder. The default patterns do not fit, because they also index `id_probabilities.csv`

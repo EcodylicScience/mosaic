@@ -416,7 +416,8 @@ importing `mosaic.tracking` registers neither.
   `idtrackerai_csv` share.
 - A file that records its own frame rate, or a JSON or MAT companion that does, passes
   it to `conversion_rate` as `explicit`, so it ranks after `fps` and before the media's
-  rate. `idtracker.py` does so for `idtracker_matlab_mat` and `idtrackerai_csv`.
+  rate. `idtracker.py` does so for `idtracker_matlab_mat`, `idtrackerai_csv` and
+  `idtrackerai_h5`, whose `frames_per_second` is an attribute of the file.
 - A converter does not compute a `DERIVED_COLUMNS` quantity. `mosaic_v1` forbids them,
   and `ensure_track_schema` raises `ForbiddenTrackColumnError` whatever `strict` says. A
   tracker that measures one declares a schema with `allows`, as `trex_v2` does.

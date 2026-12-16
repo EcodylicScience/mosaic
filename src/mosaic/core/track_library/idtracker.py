@@ -2,7 +2,7 @@
 
 Each converter turns the trajectory file that a tracker writes into a
 ``mosaic_v1`` table in pixels. A converter reads the file format from its named
-variables and columns, learned from real output files and the tool's public
+variables, columns and datasets, learned from real output files and the tool's public
 documentation. It uses neither tool's code, and it copies none of the heuristics
 of other tools that read the files.
 
@@ -88,14 +88,18 @@ with these files, and the scan source's file pattern picks the kind. The convert
 reads these and no others:
 
 - ``trajectories.csv``, the source: the header ``x1,y1,x2,y2,...,xN,yN`` and one
-  row per frame from frame 0, pixels, with ``nan`` where an animal is missing. Any
-  other header is refused naming it, so a layout the converter has not seen is
-  never read as this one. Animal ``k`` of the header is ``id`` ``k - 1``: the
+  row per frame from frame 0, pixels, with ``nan`` where an animal is missing. An
+  export of version 6 begins the header with a ``seconds`` column whenever the
+  session recorded a frame rate, the frame's time to three decimals. The column is
+  accepted and not read: ``time`` is the frame over the rate, as for version 5.
+  Any other header, ``seconds`` anywhere but first included, is refused naming it,
+  so a layout the converter has not seen is never read as this one. Animal ``k`` of the header is ``id`` ``k - 1``: the
   identities follow the animals, from 0. ``nan``, an empty field and the other
   null spellings of the reader (``NA``, ``null``, ``NaN``) read as NaN, a cell
   that is not a number is refused, and so is a file with no data row.
 - ``id_probabilities.csv``, read only when ``identity_probability`` is set: the
-  header ``id_probabilities1,...,id_probabilitiesN`` with the animals of
+  header ``id_probabilities1,...,id_probabilitiesN``, after the same optional
+  ``seconds`` column, with the animals of
   ``trajectories.csv`` and one row per frame. It stores ``nan`` where no
   identification was made, so a position can carry no probability, and the table
   keeps the NaN. A file with another header or row count is refused, and an
@@ -121,14 +125,54 @@ A malformed ``frames_per_second`` does not fail a conversion that sets ``fps``.
 A promoted correction of this format lands alone as ``corrected.rev<N>.csv``, with
 no companions: its ``id_prob`` is NaN, its rate comes from ``fps``, the media or
 ``fps_default``, and ``body_length`` is refused.
+
+The idtracker.ai HDF5 format
+----------------------------
+``idtrackerai_h5`` reads the ``trajectories.h5`` of an idtracker.ai 6 session. Its
+layout was read with ``h5py`` from a real version 6.0.0a0 file of the tool's
+installation-test video (8 animals, 508 frames) and the tool's public output
+documentation, not from the tool's code. The file holds, at its root:
+
+- the dataset ``trajectories``, float64 ``(frames, animals, 2)``: frame, animal
+  and axis (x, y), pixels, ``nan`` on both axes where an animal is missing. The
+  animal of index ``k`` is ``id`` ``k``, from 0. A file without it is refused
+  naming the members it holds, and so is one whose ``trajectories`` has another
+  shape or holds values that are not real numbers.
+- the dataset ``id_probabilities``, float64 ``(frames, animals, 1)``, ``nan`` where
+  no identification was made. It is read only when ``identity_probability`` is set,
+  and the table keeps the NaN. A file without it gets an ``id_prob`` of NaN. A
+  dataset of any other shape than ``(frames, animals, 1)`` is refused naming both.
+- the attributes ``frames_per_second`` (an integer in the file read) and
+  ``body_length`` (a float, pixels, one value for every animal). The first is read
+  only when ``fps`` is unset, and a file without it gives no rate. The second is
+  read only when ``body_length`` is set, and a file without it is refused naming
+  the attributes it holds. An attribute that is not one finite number, and a rate
+  that is not above zero, are refused naming the value.
+- the attributes ``version``, ``video_paths``, ``identities_labels``,
+  ``length_unit`` and accuracy estimates, the groups ``identities_groups`` and
+  ``setup_points`` (empty in that file) and ``areas`` (``mean``, ``median`` and
+  ``std`` per animal). None is read.
+
+The file is the whole session, so the format has no companion files. A file that is
+not HDF5 is refused naming it. A link to another file or place, a dataset that
+keeps its data outside the file and a file declaring more than
+``MOSAIC_RAW_ARRAY_LIMIT_BYTES`` are refused before any data is read. The rate is
+ranked as for the CSV: ``fps``, else the file's ``frames_per_second``, else the
+entry's media, else ``fps_default``. ``frames_read`` is the first axis of
+``trajectories``, read from the shape alone.
+
+The layout of version 6.0.0a0 is the only one seen. A file of another layout is
+refused naming what it holds, and the converter does not guess.
 """
 
 from __future__ import annotations
 
+from collections.abc import Generator
+from contextlib import contextmanager
 import json
 import math
 from pathlib import Path
-from typing import Annotated, Final, override
+from typing import TYPE_CHECKING, Annotated, Final, override
 
 import numpy as np
 import numpy.typing as npt
@@ -148,9 +192,14 @@ from mosaic.core.track_converter import (
 from mosaic.core.track_library.csv_columns import read_csv_header, read_numeric_csv
 from mosaic.core.track_library.helpers import norm_hint
 from mosaic.core.track_library.safe_load import (
+    checked_hdf5_datasets,
     load_mat_variables,
     mat_file_variables,
+    read_hdf5_attribute,
 )
+
+if TYPE_CHECKING:
+    import h5py
 
 _TRAJECTORIES: Final = "trajectories"
 _PROBABILITIES: Final = "probtrajectories"
@@ -166,19 +215,23 @@ _ATTRIBUTES_JSON: Final = "attributes.json"
 _FRAMES_PER_SECOND: Final = "frames_per_second"
 _ATTRIBUTES_BODY_LENGTH: Final = "body_length"
 _SHOWN_HEADER_CHARACTERS: Final = 200
+_SECONDS_COLUMN: Final = "seconds"
+_H5_PROBABILITIES: Final = "id_probabilities"
+_H5_TRAJECTORIES_SHAPE: Final = "(frames, animals, 2) with a frame and an animal"
 
 _IDENTITY_PROBABILITY_DESCRIPTION = (
     "Add an id_prob column, the identification probability the tracker stored for "
     "each row: probtrajectories in a MATLAB file, id_probabilities.csv beside an "
-    "idtracker.ai CSV. It is NaN on every row when the recording has none. The "
-    "default is off."
+    "idtracker.ai CSV, id_probabilities in an idtracker.ai HDF5 file. It is NaN on "
+    "every row when the recording has none. The default is off."
 )
 
 _BODY_LENGTH_DESCRIPTION = (
     "Add a tracker_body_length column, in pixels: the bodylength of the "
     "datosegm.mat beside a MATLAB file, one value for every fish or one per fish, "
-    "or the body_length of the attributes.json beside an idtracker.ai CSV. A "
-    "recording without that file or value is refused. The default is off."
+    "the body_length of the attributes.json beside an idtracker.ai CSV, or the "
+    "body_length attribute of an idtracker.ai HDF5 file. A recording without that "
+    "file or value is refused. The default is off."
 )
 
 
@@ -210,6 +263,10 @@ class IdTrackerMatlabParams(_IdTrackerParams):
 
 class IdTrackerAiCsvParams(_IdTrackerParams):
     """Everything that determines the idtracker.ai CSV output besides the file."""
+
+
+class IdTrackerAiH5Params(_IdTrackerParams):
+    """Everything that determines the idtracker.ai HDF5 output besides the file."""
 
 
 def _positive_rate(source: Path, name: str, rate: float) -> float:
@@ -582,6 +639,11 @@ def _probability_columns(animal_count: int) -> list[str]:
     return [f"id_probabilities{animal}" for animal in range(1, animal_count + 1)]
 
 
+def _without_seconds(columns: list[str]) -> list[str]:
+    """*columns* without a leading ``seconds`` column, which version 6 writes."""
+    return columns[1:] if columns[:1] == [_SECONDS_COLUMN] else columns
+
+
 def _shown_header(columns: list[str]) -> str:
     """The header, quoted for a refusal and cut at 200 characters."""
     line = ",".join(columns)
@@ -591,17 +653,22 @@ def _shown_header(columns: list[str]) -> str:
 
 
 def _trajectory_columns(path: Path) -> list[str]:
-    """The header of *path*, which is exactly ``x1,y1,...,xN,yN`` for some N >= 1.
+    """The position columns of *path*, which are ``x1,y1,...,xN,yN`` for some N >= 1.
+
+    A header may begin with a ``seconds`` column, which version 6 writes when it
+    knows the frame rate. It is not returned and its cells are not read.
 
     Raises:
         ValueError: If the file has no header line, or its header is anything else.
             The message quotes the header found.
     """
-    columns = read_csv_header(path)
-    if len(columns) % 2 or columns != _axis_columns(len(columns) // 2):
+    header = read_csv_header(path)
+    columns = _without_seconds(header)
+    if not columns or len(columns) % 2 or columns != _axis_columns(len(columns) // 2):
         msg = (
-            f"{path}: the header is {_shown_header(columns)}, expected "
-            "x1,y1,...,xN,yN: an x and a y column for each animal, numbered from 1"
+            f"{path}: the header is {_shown_header(header)}, expected "
+            "[seconds,]x1,y1,...,xN,yN: an x and a y column for each animal, "
+            "numbered from 1, after an optional leading seconds column"
         )
         raise ValueError(msg)
     return columns
@@ -643,13 +710,14 @@ def _read_csv_probabilities(
             another number of data rows.
     """
     frame_count, animal_count = expected
-    columns = read_csv_header(companion)
+    header = read_csv_header(companion)
     wanted = _probability_columns(animal_count)
-    if columns != wanted:
+    if _without_seconds(header) != wanted:
         msg = (
-            f"{companion}: the header is {_shown_header(columns)}, expected "
-            f"id_probabilities1,...,id_probabilities{animal_count}: a column for "
-            f"each of the {animal_count} animals of trajectories.csv"
+            f"{companion}: the header is {_shown_header(header)}, expected "
+            f"[seconds,]id_probabilities1,...,id_probabilities{animal_count}: a "
+            f"column for each of the {animal_count} animals of trajectories.csv, "
+            "after an optional leading seconds column"
         )
         raise ValueError(msg)
     cells = read_numeric_csv(companion, wanted)
@@ -822,3 +890,175 @@ class IdTrackerAiCsvConverter(_IdTrackerConverter[IdTrackerAiCsvParams]):
     def frames_read(self, path: Path) -> int | None:
         columns = _trajectory_columns(path)
         return len(read_numeric_csv(path, columns[:1])[columns[0]])
+
+
+def _stored_number(path: Path, handle: h5py.File, name: str) -> float | None:
+    """The attribute *name* of the file's root, as a float, or ``None`` when absent.
+
+    Raises:
+        ValueError: If the attribute is not one real number: a string, a boolean
+            or an array.
+        UnsafeRawFileError: If the attribute is refused by the safe-load checks.
+    """
+    value = read_hdf5_attribute(path, handle, name)
+    if value is None:
+        return None
+    array = np.asarray(value)
+    if array.ndim == 0 and array.dtype.kind in "iuf":
+        return float(array)
+    shown = str(array) if array.ndim else repr(array.item())
+    msg = f"{path}: {name} is {shown}, expected a number"
+    raise ValueError(msg)
+
+
+def _stored_rate(path: Path, handle: h5py.File) -> float | None:
+    """The ``frames_per_second`` attribute, or ``None`` when the file has none.
+
+    Raises:
+        ValueError: If it is not a finite number above zero.
+    """
+    rate = _stored_number(path, handle, _FRAMES_PER_SECOND)
+    if rate is None:
+        return None
+    return _positive_rate(path, _FRAMES_PER_SECOND, rate)
+
+
+def _stored_body_length(path: Path, handle: h5py.File) -> float:
+    """The ``body_length`` attribute.
+
+    Raises:
+        ValueError: If the file has none, or it is not a finite number.
+    """
+    length = _stored_number(path, handle, _ATTRIBUTES_BODY_LENGTH)
+    if length is None:
+        held = ", ".join(handle.attrs.keys()) or "no attributes"
+        msg = (
+            f"{path}: body_length asks for the {_ATTRIBUTES_BODY_LENGTH!r} attribute "
+            f"of the file, which the file lacks. It holds: {held}"
+        )
+        raise ValueError(msg)
+    if not math.isfinite(length):
+        msg = (
+            f"{path}: {_ATTRIBUTES_BODY_LENGTH} is {length:g}, expected a finite number"
+        )
+        raise ValueError(msg)
+    return length
+
+
+@contextmanager
+def _open_hdf5(path: Path) -> Generator[h5py.File]:
+    """Open *path* as an HDF5 file for reading.
+
+    Raises:
+        ValueError: If the file is not HDF5, naming it.
+    """
+    # Deferred, as ``sleap.py`` defers it: importing ``mosaic.core`` imports this
+    # module, and an environment without h5py can still convert the other formats.
+    import h5py
+
+    try:
+        handle = h5py.File(str(path), "r")
+    except OSError as error:
+        msg = f"{path}: not an HDF5 file ({error})"
+        raise ValueError(msg) from error
+    with handle:
+        yield handle
+
+
+def _check_real(path: Path, name: str, dataset: h5py.Dataset) -> None:
+    """Refuse a dataset that does not hold real integer or floating-point values."""
+    if dataset.dtype.kind not in "iuf":
+        msg = (
+            f"{path}: {name} holds {dataset.dtype} values, expected real "
+            "floating-point or integer values"
+        )
+        raise ValueError(msg)
+
+
+def _checked_h5_arrays(
+    path: Path, handle: h5py.File, *, probabilities: bool
+) -> dict[str, h5py.Dataset]:
+    """The ``trajectories`` dataset, and ``id_probabilities`` if asked and held.
+
+    Each dataset is checked and none is read. ``trajectories`` is
+    ``(frames, animals, 2)`` and ``id_probabilities`` is
+    ``(frames, animals, 1)`` with the frames and animals of ``trajectories``.
+
+    Raises:
+        ValueError: If the file has no ``trajectories``, or a dataset is of
+            another shape or holds other than real numbers.
+        UnsafeRawFileError: If a member is refused by the safe-load checks.
+    """
+    names = (_TRAJECTORIES, _H5_PROBABILITIES) if probabilities else (_TRAJECTORIES,)
+    arrays = checked_hdf5_datasets(path, handle, names, read_as=np.dtype(np.float64))
+    trajectories = arrays.get(_TRAJECTORIES)
+    if trajectories is None:
+        held = ", ".join(str(name) for name in handle.keys()) or "nothing"
+        msg = f"{path}: the file has no {_TRAJECTORIES!r} dataset. It holds: {held}"
+        raise ValueError(msg)
+    shape = trajectories.shape or ()
+    if len(shape) != 3 or shape[2] != 2 or 0 in shape:
+        msg = (
+            f"{path}: {_TRAJECTORIES} has shape {shape}, expected "
+            f"{_H5_TRAJECTORIES_SHAPE}"
+        )
+        raise ValueError(msg)
+    _check_real(path, _TRAJECTORIES, trajectories)
+    stored = arrays.get(_H5_PROBABILITIES)
+    if stored is not None:
+        expected = (*shape[:2], 1)
+        if stored.shape != expected:
+            msg = (
+                f"{path}: {_H5_PROBABILITIES} has shape {stored.shape}, expected "
+                f"{expected}, the frames and animals of {_TRAJECTORIES} and one "
+                "value each"
+            )
+            raise ValueError(msg)
+        _check_real(path, _H5_PROBABILITIES, stored)
+    return arrays
+
+
+@register_track_converter
+class IdTrackerAiH5Converter(_IdTrackerConverter[IdTrackerAiH5Params]):
+    """An idtracker.ai 6 ``trajectories.h5`` -> a ``mosaic_v1`` table."""
+
+    src_format = "idtrackerai_h5"
+    version = "0.1"
+    Params = IdTrackerAiH5Params
+
+    @override
+    def convert(
+        self, path: Path, params: IdTrackerAiH5Params, hints: EntryHints
+    ) -> pd.DataFrame:
+        with _open_hdf5(path) as handle:
+            arrays = _checked_h5_arrays(
+                path, handle, probabilities=params.identity_probability
+            )
+            positions = np.asarray(arrays[_TRAJECTORIES], dtype=np.float64)
+            probabilities = None
+            if _H5_PROBABILITIES in arrays:
+                stored = np.asarray(arrays[_H5_PROBABILITIES], dtype=np.float64)
+                probabilities = stored[:, :, 0]
+            file_rate = _stored_rate(path, handle) if params.fps is None else None
+            body_lengths = None
+            if params.body_length:
+                body_lengths = np.full(
+                    positions.shape[1],
+                    _stored_body_length(path, handle),
+                    dtype=np.float64,
+                )
+        return self._table(
+            path,
+            positions,
+            params,
+            hints,
+            file_rate=file_rate,
+            probabilities=probabilities,
+            body_lengths=body_lengths,
+        )
+
+    @override
+    def frames_read(self, path: Path) -> int | None:
+        with _open_hdf5(path) as handle:
+            arrays = _checked_h5_arrays(path, handle, probabilities=False)
+            return (arrays[_TRAJECTORIES].shape or (0,))[0]
