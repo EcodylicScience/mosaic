@@ -10,7 +10,7 @@ import shutil
 from datetime import datetime, timezone
 from pathlib import Path
 
-__all__ = ["backup_index"]
+__all__ = ["backup_index", "backup_index_text"]
 
 
 def backup_index(index_path: Path) -> Path:
@@ -28,6 +28,25 @@ def backup_index(index_path: Path) -> Path:
     a numbered suffix and leaves the first as it is, so the earliest copy of an
     index that several writes touch is kept.
     """
+    backup = _reserve_backup(index_path)
+    _ = shutil.copy2(index_path, backup)
+    return backup
+
+
+def backup_index_text(index_path: Path, text: str) -> Path:
+    """Write *text* aside as the backup of *index_path*, named as :func:`backup_index` names it.
+
+    For a caller that holds the rows an index started from and writes the index
+    after it has them, so the backup is of those rows and not of whatever the file
+    holds when the backup is made.
+    """
+    backup = _reserve_backup(index_path)
+    _ = backup.write_text(text, encoding="utf-8")
+    return backup
+
+
+def _reserve_backup(index_path: Path) -> Path:
+    """Create the empty file of the next unused backup name of *index_path*."""
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     attempt = 0
     while True:
@@ -38,6 +57,4 @@ def backup_index(index_path: Path) -> Path:
         except FileExistsError:
             attempt += 1
             continue
-        break
-    _ = shutil.copy2(index_path, backup)
-    return backup
+        return backup

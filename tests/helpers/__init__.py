@@ -49,6 +49,10 @@ What lives where:
   label converters that the conversion tests register. It also writes raw predictions
   tables and scans them as a labels source.
 - ``clocks`` -- a clock that reads one second every time, for a module's ``datetime``.
+- ``dataset_locks`` -- the dataset lock held exclusive by another thread, as a running
+  reconcile holds it.
+- ``index_races`` -- a row that another writer puts in a media index inside the lock of
+  a backing-up write.
 - ``failures`` -- failure records written into a dataset, a quarantined entry of
   a step, and the per-fact and single files the store reads, written by hand.
 - ``extracted_frames`` writes an entry camera of a frames run: its PNGs, its
@@ -286,6 +290,8 @@ from tests.helpers.catalogs import (
     registered_features,
 )
 from tests.helpers.clocks import NoonClock
+from tests.helpers.dataset_locks import reconcile_holds_the_dataset_lock
+from tests.helpers.index_races import row_lands_inside_the_lock
 from tests.helpers.cleanup import (
     HEADING_STORAGE,
     LOOSE,
@@ -1622,6 +1628,8 @@ __all__ = [
     "entry_clips",
     "entry_error_lines",
     "NoonClock",
+    "reconcile_holds_the_dataset_lock",
+    "row_lands_inside_the_lock",
     "report_of",
     "written_by_worker",
     "WriteOutput",

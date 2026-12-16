@@ -211,10 +211,9 @@ are in `graph/AGENTS.md`.
   indexes are typed `IndexCSV`s (`index_csv.py`), whose mutators call it. The media
   index is written by `write_media_index_rows` (`media_index.py`), which writes
   `media_index_frame` (`media_frame.py`), and by `write_media_index_backed_up`, which
-  also backs up what it replaces. Its wrapper around `build` takes that backup inside
-  `build`, under the index lock, and removes the backup of a superseded build, so for
-  this writer `build` is not pure. Another call that writes or replaces a file,
-  or takes an index lock, fails `tests/meta/test_index_writes_go_through_commit.py`
+  also backs up what it replaces. It keeps `build` pure and writes the backup after the
+  commit, from the base of the build that wrote. Another call that writes or replaces a
+  file, or takes an index lock, fails `tests/meta/test_index_writes_go_through_commit.py`
   until it is listed there, and none of the listed locks guards an index. A caller never
   holds an index's lock around the call: `write_index_file` raises `RuntimeError` for a
   thread that already holds it (`index_lock_held_by_this_thread`), because the lock
@@ -500,8 +499,9 @@ are in `graph/AGENTS.md`.
   for the whole call through `_under_shared_dataset_lock`. The writers that delete run
   roots hold it too: `run_cleanup` (`graph/cleanup.py`, around the removals of every
   caller of `remove_feature_run` and `finish_feature_run_removal`, refused as a
-  `failed` outcome) and `Pipeline.clean` with `dry_run=False`. An `IndexCSV` written
-  outside all of these does not (`tests/core/pipeline/test_dataset_lock.py`).
+  `failed` outcome) and `Pipeline.clean` with `dry_run=False`. `Dataset.prune_media`
+  and `Dataset.reprobe_media` hold it too, only when `apply` is true. An `IndexCSV`
+  written outside all of these does not (`tests/core/pipeline/test_dataset_lock.py`).
 - `reconcile(apply=True)` also refuses with `UncommittedRows` (`commit.py`,
   `refuse_uncommitted_rows`) while a rows file under `.mosaic/rows/<batch>/` is named by
   no generation record of an index it names a record of, a `feature_params` or

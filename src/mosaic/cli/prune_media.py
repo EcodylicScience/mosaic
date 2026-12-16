@@ -9,7 +9,7 @@ from typing import Annotated
 import typer
 
 from mosaic.cli._context import load_dataset
-from mosaic.cli._io import emit_json, fail, stdout_to_stderr
+from mosaic.cli._io import emit_json, fail, fail_classified, stdout_to_stderr
 
 
 def _echo_group(header: str, details: Sequence[str]) -> None:
@@ -82,6 +82,7 @@ def prune_media_command(
     it may be the last copy of an archived video. Dry-run by default.
     """
     from mosaic.core.media.prune import PruneClass, decline_text
+    from mosaic.core.pipeline.error_kind import ClassifiedError
 
     ds = load_dataset(manifest, read_only=not apply)
     try:
@@ -92,6 +93,8 @@ def prune_media_command(
                 relink=relink,
                 include_stray=include_stray,
             )
+    except ClassifiedError as error:
+        fail_classified(error, as_json=as_json)
     except OSError as error:
         fail(f"prune-media failed: {error}")
 

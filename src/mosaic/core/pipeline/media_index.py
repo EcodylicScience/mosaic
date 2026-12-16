@@ -28,7 +28,7 @@ from typing import TypeVar
 import pandas as pd
 from mosaic_media import MediaFacts
 
-from mosaic.core.index_backup import backup_index
+from mosaic.core.index_backup import backup_index_text
 from mosaic.core.manifest import MediaDivision
 from mosaic.core.media.facts_columns import (
     MEDIA_INDEX_COLUMNS,
@@ -42,7 +42,7 @@ from mosaic.core.pipeline.media_frame import (
     media_index_frame,
     widened_media_frame,
 )
-from mosaic.core.pipeline.rows_file import frame_cells
+from mosaic.core.pipeline.rows_file import csv_text, frame_cells
 
 # Sort rank for a pre-existing row whose prior ``video_order`` is unknown: it
 # sorts after every recorded prior order, then falls back to name.
@@ -273,16 +273,13 @@ def write_media_index_backed_up[V](
 ) -> tuple[V, Path | None]:
     """Write a media index as :func:`write_index_file` does, backing up what it replaces.
 
-    The backup is a copy of the file the write replaces, taken under the index's
-    lock, so it holds the rows *build* started from and not the rows an earlier
-    read saw. It is taken only when *build* returns a frame: a call that leaves
-    the index as it is leaves no backup. *build* may run again over a newer base,
-    and the backup of the call it replaces is removed first, so one backup
-    remains of the call that wrote.
-
-    The backup is a side effect of the callback this function passes to
-    :func:`write_index_file`, so that callback is not pure: it writes a file
-    each time it runs, and a caller must not run it speculatively.
+    The backup holds the rows *build* started from: the base of the call that
+    wrote, read under the index's lock, and not the rows an earlier read saw.
+    *build* stays pure. It may run again over a newer base, and the backup is
+    written once the call has written, from the base of the last run. A backup is
+    left only by a write that happened, and only when *build* returned a frame
+    over an index that held rows or a header: a call that leaves the index as it
+    is, or that creates it, leaves none.
 
     Args:
         index_path: The media index.
@@ -292,21 +289,22 @@ def write_media_index_backed_up[V](
 
     Returns:
         What *build* returned as its value, and the backup, or ``None`` when
-        nothing was written.
+        nothing was written or the index held nothing to back up.
     """
-    backups: list[Path] = []
+    last: list[tuple[pd.DataFrame, bool]] = []
 
-    def backed_up(base: pd.DataFrame) -> IndexBuild[V]:
+    def recording(base: pd.DataFrame) -> IndexBuild[V]:
         built = build(base)
-        for superseded in backups:
-            superseded.unlink(missing_ok=True)
-        backups.clear()
-        if built.frame is not None and index_path.stat().st_size > 0:
-            backups.append(backup_index(index_path))
+        last[:] = [(base, built.frame is not None)]
         return built
 
-    value = write_index_file(index_path, backed_up, dataset_dir=dataset_dir)
-    return value, backups[0] if backups else None
+    value = write_index_file(index_path, recording, dataset_dir=dataset_dir)
+    if not last:
+        return value, None
+    base, written = last[0]
+    if not written or len(base.columns) == 0:
+        return value, None
+    return value, backup_index_text(index_path, csv_text(base))
 
 
 def build_media_index_row(

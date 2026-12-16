@@ -11,13 +11,15 @@ import json
 from collections.abc import Callable
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
 from mosaic.cli import app
 from mosaic.core.dataset import Dataset
 from mosaic.core.media.facts_columns import MEDIA_INDEX_COLUMNS
 from mosaic.core.media.probe_row import probe_video_metadata
-from tests.helpers import invoke_json
+from mosaic.core.pipeline.dataset_lock import DatasetLockHeld
+from tests.helpers import invoke_json, reconcile_holds_the_dataset_lock
 
 runner = CliRunner()
 
@@ -328,3 +330,34 @@ def test_reprobe_media_names_the_column_it_drops(
 
     payload = invoke_json(["reprobe-media", "-m", str(ds.manifest_path), "--json"])
     assert payload["unknown_columns_dropped"] == []
+
+
+@pytest.mark.parametrize("as_json", [False, True])
+def test_reprobe_media_reports_an_apply_a_pass_refuses(
+    tmp_path: Path,
+    make_media_dataset: Callable[[Path], Dataset],
+    write_cfr_mp4: Callable[..., None],
+    as_json: bool,
+) -> None:
+    ds = make_media_dataset((tmp_path / "dataset").resolve())
+    index_path = _seed_stale_facts_media_index(ds, write_cfr_mp4)
+    before = index_path.read_bytes()
+
+    with reconcile_holds_the_dataset_lock(ds.base_dir):
+        result = runner.invoke(
+            app,
+            [
+                "reprobe-media",
+                "-m",
+                str(ds.manifest_path),
+                "--apply",
+                *(["--json"] if as_json else []),
+            ],
+        )
+
+    assert result.exit_code == 1
+    assert not isinstance(result.exception, DatasetLockHeld)
+    assert "reconcile" in result.stderr
+    if as_json:
+        assert json.loads(result.stdout)["kind"] == "conflict"
+    assert index_path.read_bytes() == before

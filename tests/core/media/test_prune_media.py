@@ -41,7 +41,14 @@ from mosaic.core.pipeline.store_export import (
     export_recipe_hash,
 )
 
-from tests.helpers import NoonClock, copy_of, link_forms, raw_source
+from tests.helpers import (
+    NoonClock,
+    copy_of,
+    link_forms,
+    raw_source,
+    reconcile_holds_the_dataset_lock,
+    row_lands_inside_the_lock,
+)
 
 UUID_A = "11111111-1111-4111-8111-111111111111"
 UUID_B = "22222222-2222-4222-8222-222222222222"
@@ -361,23 +368,24 @@ def test_a_derivative_row_added_while_prune_runs_survives_its_drop(
     assert added[0].name in names, "a row added during the pass was erased"
 
 
-def test_the_backup_holds_the_rows_the_write_replaces(
+def test_the_backup_holds_a_row_that_lands_inside_the_lock(
     pruned_dataset: Dataset, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The copy is taken under the lock, so a row added after the read is in it."""
+    """The base is read under the lock, so the backup holds the row another writer put in first."""
     _ = _add_derivative(pruned_dataset, uuid=UUID_A, recipe="deadbeef01")
     index_path = pruned_dataset.get_root("media") / "index.csv"
-    added: list[Path] = []
-
-    def another_derivative() -> None:
-        added.append(_add_derivative(pruned_dataset, uuid=UUID_B, recipe="cafebabe02"))
-
-    _before_the_write_to(index_path, monkeypatch, another_derivative)
+    row_lands_inside_the_lock(
+        monkeypatch,
+        prune_module,
+        index_path,
+        _row(name="late.mp4", group="g", sequence="late", abs_path="media/late.mp4"),
+    )
 
     report = pruned_dataset.prune_media(apply=True, min_age_hours=0.0)
 
     (backup,) = report.backups
-    assert {row["name"] for row in read_media_index(backup)} >= {added[0].name}
+    assert "late.mp4" in {row["name"] for row in read_media_index(backup)}
+    assert "late.mp4" in {row["name"] for row in read_media_index(index_path)}
 
 
 def test_an_original_added_while_prune_relinks_keeps_its_row(
@@ -1138,6 +1146,26 @@ def test_the_json_document_is_one_value_on_stdout(pruned_dataset: Dataset) -> No
     assert payload["applied"] is False
     assert payload["counts"]["superseded"] == 1
     assert payload["export_recipes"] == {EXPORT_TARGET: _export_recipe()}
+
+
+@pytest.mark.parametrize("as_json", [False, True])
+def test_an_apply_refused_by_a_pass_is_reported_not_raised(
+    pruned_dataset: Dataset, as_json: bool
+) -> None:
+    stale = _add_derivative(pruned_dataset, uuid=UUID_A, recipe="deadbeef01")
+    arguments = ["prune-media", "-m", str(pruned_dataset.manifest_path), "--apply"]
+
+    with reconcile_holds_the_dataset_lock(pruned_dataset.base_dir):
+        result = runner.invoke(
+            app, [*arguments, "--min-age-hours", "0", *(["--json"] if as_json else [])]
+        )
+
+    assert result.exit_code == 1
+    assert not isinstance(result.exception, DatasetLockHeld)
+    assert "reconcile" in result.stderr
+    if as_json:
+        assert json.loads(result.stdout)["kind"] == "conflict"
+    assert stale.exists()
 
 
 def _dry_run(ds: Dataset) -> str:

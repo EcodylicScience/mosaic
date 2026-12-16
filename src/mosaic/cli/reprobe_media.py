@@ -9,7 +9,7 @@ from typing import Annotated
 import typer
 
 from mosaic.cli._context import load_dataset
-from mosaic.cli._io import emit_json, fail, log, stdout_to_stderr
+from mosaic.cli._io import emit_json, fail, fail_classified, log, stdout_to_stderr
 
 
 def _echo_group(
@@ -85,6 +85,7 @@ def reprobe_media_command(
     timestamped backup of every index it modifies.
     """
     from mosaic.core.media.reprobe import ReprobeAbort
+    from mosaic.core.pipeline.error_kind import ClassifiedError
 
     ds = load_dataset(manifest, read_only=not apply)
     try:
@@ -94,6 +95,8 @@ def reprobe_media_command(
         _echo_group(log, "point at media missing from disk", error.missing)
         _echo_group(log, "point at media present but unprobeable", error.unprobeable)
         fail(f"reprobe-media failed: {error}")
+    except ClassifiedError as error:
+        fail_classified(error, as_json=as_json)
     except OSError as error:
         fail(f"reprobe-media failed: {error}")
 

@@ -38,7 +38,7 @@ from mosaic.core.pipeline.media_index import (
     write_media_index_rows,
 )
 
-from tests.helpers import NoonClock
+from tests.helpers import NoonClock, row_lands_inside_the_lock
 
 # The exact cells a re-probe may overwrite on an existing row. Pinned as a
 # literal rather than re-derived, because the risk this guards is the derivation
@@ -1916,6 +1916,28 @@ def test_a_row_a_writer_changed_while_probing_keeps_its_other_cells(
     row = _by_name(dataset)["a.mp4"]
     assert row["analysis_derivative_path"] == "seq.analysis.mp4"
     assert row["video_uuid"]
+
+
+def test_the_backup_holds_a_row_that_lands_inside_the_lock(
+    dataset: Dataset, write_cfr_mp4: WriteVideo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_cfr_mp4(dataset.base_dir / "media_raw" / "seq" / "a.mp4")
+    index_path = _seed(
+        dataset,
+        [_row(name="a.mp4", group="", sequence="seq", abs_path="media_raw/seq/a.mp4")],
+    )
+    row_lands_inside_the_lock(
+        monkeypatch,
+        reprobe_module,
+        index_path,
+        _row(name="b.mp4", group="", sequence="seq", abs_path="media_raw/seq/b.mp4"),
+    )
+
+    report = dataset.reprobe_media(apply=True)
+
+    (backup,) = report.backups
+    assert {r["name"] for r in read_media_index(backup)} == {"a.mp4", "b.mp4"}
+    assert set(_by_name(dataset)) == {"a.mp4", "b.mp4"}
 
 
 # --- the dataset lock ------------------------------------------------------

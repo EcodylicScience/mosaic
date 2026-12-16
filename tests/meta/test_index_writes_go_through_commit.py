@@ -282,6 +282,7 @@ _FILE_SITES: Final = _listing(
     core/annotations/writers/coco.py | write_coco_keypoints | .write_text | json_path | a COCO annotations file
     core/dataset.py | Dataset.make_portable | .write_text | ri_path | a frames run's run_info.json
     core/dataset.py | Dataset.mutate_manifest | index_lock | self.manifest_path | a lock on the dataset manifest
+    core/index_backup.py | backup_index_text | .write_text | backup | a backup copy of an index under a .backup name
     core/manifest.py | write_manifest | atomic_write | path | the dataset manifest
     core/pipeline/_utils.py | atomic_savez | atomic_write | final_path | the archive that atomic_savez publishes
     core/pipeline/_utils.py | atomic_savez._write | .open | temp | the temporary archive that atomic_savez fills

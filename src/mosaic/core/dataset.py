@@ -13,7 +13,7 @@ import sys
 from collections.abc import Collection, Iterator, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
-from contextlib import nullcontext
+from contextlib import AbstractContextManager, nullcontext
 import dataclasses
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -1048,6 +1048,17 @@ def _refuse_shared_entry_key(
         "or sequence."
     )
     raise ValueError(msg)
+
+
+def _shared_lock_when(
+    held: bool, base_dir: Path, *, purpose: str
+) -> AbstractContextManager[object]:
+    """The shared dataset lock when *held*, and no lock otherwise.
+
+    For a writer that is a dry run unless it applies: only an applied run
+    writes what ``reconcile(apply=True)`` relocates, so only it is excluded.
+    """
+    return shared_dataset_lock(base_dir, purpose=purpose) if held else nullcontext()
 
 
 def _under_shared_dataset_lock[**P, R](
@@ -8676,12 +8687,7 @@ class Dataset:
             candidate = self.get_root("media") / index_filename
             if candidate.resolve() != index_path.resolve():
                 derivative_index_path = candidate
-        hold = (
-            shared_dataset_lock(self.base_dir, purpose="reprobe-media")
-            if apply
-            else nullcontext()
-        )
-        with hold:
+        with _shared_lock_when(apply, self.base_dir, purpose="reprobe-media"):
             report = _reprobe_media(
                 index_path,
                 derivative_index_path=derivative_index_path,
@@ -8721,9 +8727,6 @@ class Dataset:
         its last file is deleted, so ``reconcile(apply=True)`` excludes it. A dry
         run takes no lock.
 
-        Raises:
-            DatasetLockHeld: *apply* and a pass holds the dataset lock exclusive.
-
         Four gates decline before anything is read, each returning a report with
         ``considered=False`` rather than raising -- "would prune 0" on a dataset
         that can never hold a derivative reads as an invitation to pass
@@ -8731,6 +8734,9 @@ class Dataset:
 
         Root resolution lives here and the decisions live in
         :mod:`~mosaic.core.media.prune`, which knows nothing about datasets.
+
+        Raises:
+            DatasetLockHeld: *apply* and a pass holds the dataset lock exclusive.
         """
         from mosaic_media import CHROME_149
         from mosaic_media.transcode import ANALYSIS_ENCODING, PLAYBACK_ENCODING
@@ -8792,12 +8798,7 @@ class Dataset:
             )
             for target in TARGETS
         }
-        hold = (
-            shared_dataset_lock(self.base_dir, purpose="prune-media")
-            if apply
-            else nullcontext()
-        )
-        with hold:
+        with _shared_lock_when(apply, self.base_dir, purpose="prune-media"):
             return _prune_media(
                 media_raw_root / "index.csv",
                 derivative_index_path=media_root / "index.csv",

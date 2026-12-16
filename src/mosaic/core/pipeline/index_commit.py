@@ -628,9 +628,7 @@ def write_index_file[V](
     The index's lock is held from the read to the write. *build* is called with
     the rows as :func:`read_index_frame` reads them under the lock and returns
     an :class:`IndexBuild`. It is pure: it writes no file and has no other
-    effect, so a caller may run it again over other rows. The one exception is
-    the wrapper that :func:`~mosaic.core.pipeline.media_index.write_media_index_backed_up`
-    passes, which takes the index backup inside *build*. The write is atomic,
+    effect, so a caller may run it again over other rows. The write is atomic,
     so a reader never sees a partial file.
 
     An index that was absent before the call is absent after it when *build*
