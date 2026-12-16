@@ -452,11 +452,12 @@ def _hub_style_backbone(directory: Path, model_args: dict[str, object]) -> objec
     """A resnet18 built from a ``local-dir:`` config that carries *model_args*."""
     timm = pytest.importorskip("timm")
     directory.mkdir()
+    pushed_args = {"num_classes": 1000, "in_chans": 3, "global_pool": "avg"}
     config = {
         "architecture": "resnet18",
         "num_classes": 0,
         "num_features": 512,
-        "model_args": model_args,
+        "model_args": {**pushed_args, **model_args},
         "pretrained_cfg": {
             "tag": "x",
             "input_size": [3, 64, 64],
@@ -483,7 +484,11 @@ def test_a_rebuilt_backbone_keeps_the_constructor_args_of_its_hub_config(
 
     metadata = architecture_metadata(source)
     architecture = architecture_from_metadata(metadata)
-    assert metadata[MODEL_ARGS_KEY] == {"global_pool": "max"}
+    assert metadata[MODEL_ARGS_KEY] == {
+        "num_classes": 1000,
+        "in_chans": 3,
+        "global_pool": "max",
+    }
     assert architecture is not None
     rebuilt: Any = create_timm_backbone(
         "someowner/x", load_weights=False, architecture=architecture
@@ -497,6 +502,49 @@ def test_a_rebuilt_backbone_keeps_the_constructor_args_of_its_hub_config(
         actual = rebuilt(batch)
     torch.testing.assert_close(actual, expected)
     assert architecture_metadata(rebuilt) == metadata
+
+
+@pytest.mark.slow
+def test_a_rebuild_passes_only_keywords_every_timm_accepts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``create_model`` before 1.0.31 has no ``pretrained_model_args`` keyword.
+
+    The constructor arguments reach the model class, which rejects an unknown
+    keyword, so the rebuild must not pass it.
+    """
+    timm = pytest.importorskip("timm")
+    source = _hub_style_backbone(tmp_path / "hub", {"global_pool": "max"})
+    architecture = architecture_from_metadata(architecture_metadata(source))
+    assert architecture is not None
+    real_create_model = timm.create_model
+
+    def create_model_without_the_keyword(*args: Any, **kwargs: Any) -> object:
+        if "pretrained_model_args" in kwargs:
+            msg = "unexpected keyword argument 'pretrained_model_args'"
+            raise TypeError(msg)
+        return real_create_model(*args, **kwargs)
+
+    monkeypatch.setattr(timm, "create_model", create_model_without_the_keyword)
+
+    rebuilt = create_timm_backbone(
+        "someowner/x", load_weights=False, architecture=architecture
+    )
+
+    assert architecture_metadata(rebuilt) == architecture_metadata(source)
+
+
+def test_a_backbone_that_does_not_keep_its_constructor_args_records_no_architecture() -> (
+    None
+):
+    """Before timm 1.0.31 a model has no ``pretrained_model_args``.
+
+    A Hub backbone's constructor arguments are then unknown, so recording an
+    empty set would rebuild a different network.
+    """
+    backbone = SimpleNamespace(pretrained_cfg={"architecture": "resnet18"})
+
+    assert architecture_metadata(backbone) == {}
 
 
 @pytest.mark.slow

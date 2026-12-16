@@ -3,8 +3,9 @@
 Every identity network in this package that stands on a pretrained image
 backbone needs the same five things before it can do anything of its own:
 resolve a user-typed model name into something ``timm.create_model`` accepts,
-build the backbone without its classifier (pretrained, or offline from timm's
-built-in name when a checkpoint supplies the weights), discover the
+build the backbone without its classifier (pretrained, or offline from the
+architecture a checkpoint recorded or from timm's built-in name when a
+checkpoint supplies the weights), discover the
 preprocessing recipe that backbone was trained under, turn a batch of crops into
 a normalized tensor, and pick a device. This module owns all five so that a
 network module holds only what makes it that network.
@@ -190,14 +191,17 @@ def create_timm_backbone(
     timm = import_timm()
     if not load_weights:
         if architecture is not None:
-            return timm.create_model(
+            backbone = timm.create_model(
                 architecture.name,
-                pretrained=False,
-                pretrained_cfg=architecture.pretrained_cfg,
-                num_classes=0,
-                pretrained_model_args=architecture.model_args,
-                **architecture.model_args,
+                **{
+                    **architecture.model_args,
+                    "pretrained": False,
+                    "pretrained_cfg": architecture.pretrained_cfg,
+                    "num_classes": 0,
+                },
             )
+            backbone.pretrained_model_args = dict(architecture.model_args)
+            return backbone
         tag = builtin_timm_name(model_name)
         if tag is not None:
             return timm.create_model(tag, pretrained=False, num_classes=0)
@@ -307,10 +311,11 @@ def architecture_metadata(backbone: object) -> dict[str, object]:
     Returns:
         :data:`ARCHITECTURE_KEY`, :data:`PRETRAINED_CFG_KEY` and
         :data:`MODEL_ARGS_KEY` as primitives, or an empty mapping if the backbone
-        declares no architecture or was built with an argument that cannot be
-        recorded as a primitive. A rebuild without that argument would load the
-        weights into a different network, so such a backbone is left to the
-        source repository's own load.
+        declares no architecture, keeps no ``pretrained_model_args`` (timm before
+        1.0.31 does not), or was built with an argument that cannot be recorded
+        as a primitive. A rebuild without those arguments would load the weights
+        into a different network, so such a backbone is left to the source
+        repository's own load.
     """
     declared: object = getattr(backbone, "pretrained_cfg", None)
     if not is_str_mapping(declared):
@@ -323,14 +328,15 @@ def architecture_metadata(backbone: object) -> dict[str, object]:
         converted = _primitive(value)
         if converted is not _NOT_PRIMITIVE:
             cfg[key] = converted
-    model_args: dict[str, object] = {}
     source_args: object = getattr(backbone, "pretrained_model_args", None)
-    if is_str_mapping(source_args):
-        for key, value in source_args.items():
-            converted = _primitive(value)
-            if converted is _NOT_PRIMITIVE:
-                return {}
-            model_args[key] = converted
+    if not is_str_mapping(source_args):
+        return {}
+    model_args: dict[str, object] = {}
+    for key, value in source_args.items():
+        converted = _primitive(value)
+        if converted is _NOT_PRIMITIVE:
+            return {}
+        model_args[key] = converted
     return {ARCHITECTURE_KEY: name, PRETRAINED_CFG_KEY: cfg, MODEL_ARGS_KEY: model_args}
 
 
