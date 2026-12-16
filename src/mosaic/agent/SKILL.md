@@ -577,6 +577,12 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
 - Velocity, speed and heading angle come from features. The `mosaic_v1` schema refuses
   them in a tracks table. Run `speed-angvel`, or `heading` with its method chosen.
 - Keypoints are optional. Features defined on keypoints refuse a table without them.
+- `track-subsample` with `method: kmeans` or `clips` clusters each row's pose in the
+  animal's own frame and refuses a table without keypoints, or with fewer finite rows
+  than it needs, naming the count. The orientation comes from `front_idx` (default 0)
+  and `rear_idx` (default 1), never from an `ANGLE` column. `kmeans` keeps animal rows,
+  so a frame can keep some of its animals. A `clips` clip is `clip_len` consecutive
+  frames of one animal. Use `uniform` to keep every animal of a frame, on any table.
 - A keypoint index is the number in the column name: `3` is `poseX3` and `poseY3`, on a
   table numbered from 1 or missing a keypoint as on one numbered from 0, and
   `keypoint_names[3]` names it. A feature refuses an index whose columns the table lacks,

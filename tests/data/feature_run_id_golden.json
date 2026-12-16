@@ -149,7 +149,7 @@
   "temporal-stack/from-speed-angvel": "0.6-629a8b2f53",
   "temporal-stack/from-speed-angvel-pinned": "0.6-88110c27a1",
   "track-coverage/default": "0.1-1d19ce6929",
-  "track-subsample/default": "0.4-ee8b9de750",
+  "track-subsample/default": "0.5-1cedb1dd5e",
   "trajectory-smooth/default": "0.4-0489426aab",
   "trajectory-smooth/long-run-frames-60": "0.4-e3a7222934",
   "tune-threshold/default": "0.2-2d75f9d2c2",

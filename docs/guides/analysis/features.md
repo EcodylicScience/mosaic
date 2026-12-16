@@ -46,7 +46,10 @@ animal's own frame), `trajectory-smooth`, `body-scale`, `body-length` (length al
 chain of keypoints, or one a tracker measured), `scale-to-cm`, `scale-to-bl` (lengths in
 body lengths, for comparing animals of different sizes), `individual-wavelet` (the log
 power of chosen columns at a band of frequencies, or with `method` the MotionMapper
-log amplitude), `track-subsample`, `pose-egocentric` (each keypoint in the animal's own
+log amplitude), `track-subsample` (`uniform` keeps every animal of a frame at constant
+stride; `kmeans` and `clips` pick postural representatives from the keypoints, `kmeans`
+animal rows and `clips` runs of consecutive frames of one animal, and refuse a table
+without keypoints), `pose-egocentric` (each keypoint in the animal's own
 body frame, from a left-right pair or a front-rear pair of keypoints, over 2D and 3D
 tracks; see [Posture in the body frame](#posture-in-the-body-frame)), and
 `roi-occupancy` (which regions of an arena each position lies in; see

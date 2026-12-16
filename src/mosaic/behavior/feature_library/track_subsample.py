@@ -1,4 +1,4 @@
-"""Subsample tracks rows via k-means on canonical pose, or uniform stride.
+"""Subsample tracks rows via k-means on body-canonical pose, or uniform stride.
 
 Used to thin dense per-frame tracks (e.g. ~22k rows for a 15 min video at
 25 fps) down to a small set of postural representatives suitable as input
@@ -33,6 +33,8 @@ import numpy.typing as npt
 import pandas as pd
 from pydantic import Field
 
+from mosaic.core.kinematics import angle_from_two_points
+from mosaic.core.pose_columns import configured_pose_pairs, resolve_keypoint_pairs
 from mosaic.core.pipeline.feature_levels import RelatesLevel
 from mosaic.core.pipeline.column_contract import Provides, Requirement
 from mosaic.core.pipeline.types import (
@@ -49,33 +51,54 @@ from mosaic.core.params import Declared, Params
 from .registry import register_feature
 
 _METHOD_DESCRIPTION = (
-    "How rows are chosen. kmeans clusters frames in body-canonical pose "
-    "space and keeps the frame closest to each cluster centroid. uniform "
-    "picks frames at constant stride and keeps every row of each. clips "
-    "picks seeds via kmeans and takes clip_len consecutive frames from each."
+    "How rows are chosen. kmeans clusters the rows (one row per animal and "
+    "frame) in body-canonical pose space and keeps the row closest to each "
+    "cluster centroid, so a frame can keep some of its animals and not "
+    "others. uniform picks frames at constant stride and keeps every row of "
+    "each. clips picks seeds via kmeans and takes clip_len consecutive "
+    "frames of the seed's animal from each. kmeans and clips need the pose "
+    "keypoints and refuse a table without them; uniform reads no pose."
 )
 
 _TARGET_FRAMES_DESCRIPTION = (
-    "The target output row count per sequence. For method=clips this is "
-    "n_clips * clip_len. The number of clips is target_frames // clip_len. "
-    "For method=uniform it counts distinct values of the frame column, not "
-    "rows: a table with no more of them is returned whole, and every row of "
-    "a kept value is kept."
+    "The target output row count per sequence. For method=kmeans it counts "
+    "rows, so a table with several animals per frame keeps that many animal "
+    "rows. For method=clips this is n_clips * clip_len, where the number of "
+    "clips is target_frames // clip_len, and fewer clips come out when the "
+    "seeds fall too close for disjoint clips. For method=uniform it counts "
+    "distinct values of the frame column, not rows: a table with no more of "
+    "them is returned whole, and every row of a kept value is kept."
 )
 
 _CLIP_LEN_DESCRIPTION = "The clip length, for method=clips. Ignored otherwise."
 
 _SEED_DESCRIPTION = "The random seed for k-means."
 
+_FRONT_IDX_DESCRIPTION = (
+    "The keypoint index of the forward landmark, such as the head or snout. "
+    "The index is the number in the keypoint's column name, so 0 is poseX0 "
+    "and poseY0, and a table without that pair refuses. kmeans and clips "
+    "orient each row from rear_idx toward front_idx, and ignore an ANGLE "
+    "column. Ignored for method=uniform."
+)
+
+_REAR_IDX_DESCRIPTION = (
+    "The keypoint index of the rearward landmark, such as the tail base. "
+    "The index is the number in the keypoint's column name, so 1 is poseX1 "
+    "and poseY1, and a table without that pair refuses. Ignored for "
+    "method=uniform."
+)
+
 _DROP_NAN_DESCRIPTION = (
     "Keep rows with a non-finite required column out of the output. The "
-    "required columns are X, Y, ANGLE and the pose keypoints below pose.pose_n, "
+    "required columns are X, Y and the pose keypoints below pose.pose_n, "
     "each where the table has it. kmeans and uniform drop those rows before "
     "choosing, and so before returning an input of at most target_frames rows "
-    "(uniform: frames) whole. clips returns whole, less those rows, only an "
-    "input shorter than clip_len. Otherwise it keeps the frame axis whole and "
-    "starts a clip only where its clip_len rows are all finite, so each clip "
-    "stays on consecutive frames, and a table with no such start emits no clip."
+    "(uniform: frames) whole. clips returns whole, less those rows, only a "
+    "table in which no animal has clip_len rows. Otherwise it starts a clip "
+    "only where its clip_len rows of one animal are all finite and on "
+    "consecutive frames. kmeans and clips refuse a table with no finite row, "
+    "and clips one with no such start."
 )
 
 
@@ -86,30 +109,39 @@ class TrackSubsample:
 
     Three methods:
 
-    - ``"kmeans"`` (default): k-means cluster frames in body-canonical
-      pose space (translate to ``(X, Y)`` origin, rotate by ``-ANGLE``),
-      then keep the frame closest to each cluster centroid. Maximizes
-      postural diversity for downstream identity/visual training, where
-      adjacent frames in dense recordings are highly redundant.
+    - ``"kmeans"`` (default): k-means cluster rows, one per animal and frame,
+      in body-canonical pose space (translate to ``(X, Y)`` origin, rotate
+      by ``-heading``), then keep the row closest to each cluster centroid.
+      The heading points from the ``rear_idx`` keypoint to the ``front_idx``
+      keypoint, whatever an ``ANGLE`` column says, and a table without pose
+      keypoints is refused. Maximizes postural diversity for downstream
+      identity/visual training, where adjacent frames in dense recordings are
+      highly redundant. The unit is the animal's row, not the frame: on a
+      table with several animals per frame some animals of a frame stay and
+      others go, which suits the per-animal poses that crops and identity
+      heads train on.
     - ``"uniform"``: pick frames at constant stride and keep every row of
       each, so every individual of a kept frame stays. Simple and
       predictable; faster but redundant on slow-moving subjects.
     - ``"clips"``: pick K seeds via k-means on canonical pose, then
-      take ``clip_len`` consecutive frames starting at each seed. Output
-      is organized as K contiguous spans of ``clip_len`` frames each, for
-      downstream features that consume short clips (e.g. temporal
-      identity heads). With ``method="clips"`` we set
-      ``K = target_frames // clip_len``.
+      take ``clip_len`` consecutive frames of the seed's animal starting
+      at each seed. Output is organized as K contiguous spans of
+      ``clip_len`` frames each, every span one animal, for downstream
+      features that consume short clips (e.g. temporal identity heads).
+      With ``method="clips"`` we set ``K = target_frames // clip_len``.
 
-    Frames with NaN ``ANGLE`` / ``X`` / ``Y`` / required keypoints are
-    excluded from k-means clustering (they cannot be canonicalized),
-    independent of ``drop_nan``. With ``drop_nan`` (the default) no output
-    row has a non-finite value in one of those columns. ``"kmeans"`` and
-    ``"uniform"`` drop such rows first, and return the rest whole when no
-    more than ``target_frames`` remain. ``"clips"`` returns the rest whole
-    only for an input shorter than ``clip_len``. Otherwise it selects clips,
-    starting one only where all ``clip_len`` of its rows are finite, so a
-    clip never spans the gap a dropped row would leave.
+    Rows with a non-finite ``X`` / ``Y`` / required keypoint are excluded
+    from k-means clustering (they cannot be canonicalized), independent of
+    ``drop_nan``. ``"kmeans"`` and ``"clips"`` refuse a table with no such
+    finite row, and ``"kmeans"`` one with fewer finite rows than
+    ``target_frames`` when ``drop_nan`` is off. With ``drop_nan`` (the
+    default) no output row has a non-finite value in one of those columns.
+    ``"kmeans"`` and ``"uniform"`` drop such rows first, and return the rest
+    whole when no more than ``target_frames`` remain. ``"clips"`` returns the
+    rest whole only for a table in which no animal has ``clip_len`` rows.
+    Otherwise it selects clips, starting one only where all ``clip_len`` of
+    its rows are finite, so a clip never spans the gap a dropped row would
+    leave.
 
     Output preserves all input columns -- only row count changes.
 
@@ -132,7 +164,11 @@ class TrackSubsample:
     name = "track-subsample"
     # 0.3: drop_nan keeps rows with a non-finite required column out of the output.
     # 0.4: uniform strides over frames and keeps every row of a kept frame.
-    version = "0.4"
+    # 0.5: kmeans and clips orient each row from the front_idx and rear_idx
+    #      keypoints in place of ANGLE, refuse a table without keypoints or
+    #      with too few finite rows in place of striding, and clips take
+    #      consecutive frames of one animal.
+    version = "0.5"
     parallelizable = True
     scope_dependent = False
     relates: RelatesLevel = "none"
@@ -140,8 +176,9 @@ class TrackSubsample:
     consumed_roots: tuple[str, ...] = ()
     emits: EmitsLevel = "as-input"
     follows_ids: bool = False
-    # The k-means methods read the pose, ``X``, ``Y`` and ``ANGLE`` when the input
-    # has them, and space the rows evenly otherwise.
+    # Only the k-means methods read the pose keypoints, ``X`` and ``Y``, and a
+    # requirement here cannot depend on ``method``, so ``apply`` refuses a table
+    # without them for ``kmeans`` and ``clips``. ``uniform`` reads no column.
     requires: ClassVar[tuple[Requirement, ...]] = ()
     provides: ClassVar[Provides] = Provides(passthrough=True)
 
@@ -161,6 +198,10 @@ class TrackSubsample:
         pose: Annotated[PoseConfig, Declared(POSE_CONFIG_DESCRIPTION)] = Field(
             default_factory=PoseConfig
         )
+        front_idx: Annotated[
+            int, Declared(_FRONT_IDX_DESCRIPTION, keypoint="index")
+        ] = 0
+        rear_idx: Annotated[int, Declared(_REAR_IDX_DESCRIPTION, keypoint="index")] = 1
         seed: Annotated[int, Declared(_SEED_DESCRIPTION)] = 42
         drop_nan: Annotated[bool, Declared(_DROP_NAN_DESCRIPTION)] = True
 
@@ -195,76 +236,187 @@ class TrackSubsample:
             return df
 
         p = self.params
-        finite = self._finite_rows(df)
+        if p.method == "uniform":
+            if p.drop_nan:
+                df = df[self._finite_rows(df)]
+            return self._uniform(df, p.target_frames)
 
-        if p.method != "clips":
+        pairs = self._pose_pairs(df)
+        finite = self._finite_rows(df)
+        n_finite = int(finite.sum())
+        if n_finite == 0:
+            raise ValueError(
+                f"{self.name} method={p.method} finds 0 fully finite rows among "
+                f"{len(df)}: X, Y and the pose keypoints are all non-finite in "
+                "every row, so no pose can be clustered."
+            )
+
+        if p.method == "kmeans":
             if p.drop_nan:
                 df = df[finite]
-            if p.method == "uniform":
-                return self._uniform(df, p.target_frames)
+                finite = np.ones(len(df), dtype=np.bool_)
             if len(df) <= p.target_frames:
                 return df.reset_index(drop=True)
-            seeds = self._kmeans_seeds(df, p.target_frames)
-            if seeds is None:
-                return self._uniform(df, p.target_frames)
+            seeds = self._kmeans_seeds(df, p.target_frames, pairs, finite)
             return df.iloc[sorted(seeds)].reset_index(drop=True)
+        return self._clips(df, pairs, finite)
 
-        # method == "clips": pick K seeds, expand each to clip_len consecutive frames.
-        n_clips = max(1, p.target_frames // p.clip_len)
-        if len(df) < p.clip_len:
-            short = df[finite] if p.drop_nan else df
-            return short.reset_index(drop=True)
-
-        # If video is just barely long enough, fall back to as-many-clips-as-fit.
-        n_clips = min(n_clips, len(df) // p.clip_len)
-        if n_clips < 1:
-            return df.reset_index(drop=True)
-
-        seeds = self._kmeans_seeds(df, n_clips)
-        if seeds is None:
-            # Fallback: K evenly-spaced clip starts.
-            stride = max(p.clip_len, len(df) // n_clips)
-            seeds = [min(i * stride, len(df) - p.clip_len) for i in range(n_clips)]
-
-        # Snap each seed into [0, len(df)-clip_len].
-        max_start = len(df) - p.clip_len
-        snapped = sorted(min(max(int(s), 0), max_start) for s in seeds)
+    def _clips(
+        self,
+        df: pd.DataFrame,
+        pairs: list[tuple[str, str]],
+        finite: npt.NDArray[np.bool_],
+    ) -> pd.DataFrame:
+        """``clip_len`` consecutive frames of one animal around each k-means seed."""
+        p = self.params
         kept = finite if p.drop_nan else np.ones(len(df), dtype=np.bool_)
-        starts = self._clip_starts(kept, p.clip_len)
+
+        # Rows ordered by animal, then by frame. A clip is a window of this
+        # order, so it holds one animal's rows.
+        order, group_sorted, rank_sorted = self._animal_order(df)
+        in_run = (group_sorted[1:] == group_sorted[:-1]) & (np.diff(rank_sorted) == 1)
+
+        group_sizes = np.unique(group_sorted, return_counts=True)[1]
+        if int(group_sizes.max()) < p.clip_len:
+            return df[kept].reset_index(drop=True)
+        n_clips = min(
+            max(1, p.target_frames // p.clip_len),
+            int((group_sizes // p.clip_len).sum()),
+        )
+
+        starts = self._clip_starts(kept[order], in_run, p.clip_len)
+        if not len(starts):
+            raise ValueError(
+                f"{self.name} method=clips finds no {p.clip_len} consecutive "
+                f"frames of one animal that are all finite (clip_len="
+                f"{p.clip_len}) among {int(finite.sum())} fully finite rows of "
+                f"{len(df)}."
+            )
+
+        seeds = self._kmeans_seeds(df, n_clips, pairs, finite)
+        position = np.empty(len(df), dtype=np.intp)
+        position[order] = np.arange(len(df))
+        group_end = np.searchsorted(group_sorted, group_sorted, side="right")
 
         # Greedy disjoint: each seed moves forward to the first valid start at
-        # or after both itself and the previous span's end, and a seed with
-        # none is dropped. The resulting spans are strictly non-overlapping, so
-        # the downstream sorted-glob + non-overlapping sliding window aligns
-        # each span 1:1 with one clip.
-        disjoint: list[int] = []
+        # or after both itself and the previous span's end, within its own
+        # animal, and a seed with none is dropped. The spans are strictly
+        # non-overlapping, so the downstream sorted-glob + non-overlapping
+        # sliding window aligns each span 1:1 with one clip.
+        chosen: list[int] = []
         last_end = 0
-        for s in snapped:
-            at = int(np.searchsorted(starts, max(s, last_end)))
+        for seed in sorted(int(position[s]) for s in seeds):
+            floor = min(seed, int(group_end[seed]) - p.clip_len)
+            at = int(np.searchsorted(starts, max(floor, last_end)))
             if at == len(starts):
                 break
             start = int(starts[at])
-            disjoint.append(start)
+            if group_sorted[start] != group_sorted[seed]:
+                continue
+            chosen.append(start)
             last_end = start + p.clip_len
 
-        # If everything collapsed (extreme overlap), at least emit the first
-        # valid clip so EgocentricCrop has something to work with.
-        if not disjoint and len(starts):
-            disjoint = [int(starts[0])]
+        if not chosen:
+            raise ValueError(
+                f"{self.name} method=clips finds no run of {p.clip_len} "
+                "consecutive finite frames at or after any of its "
+                f"{len(seeds)} k-means seeds on the seed's animal."
+            )
 
-        keep_rows: list[int] = []
-        for s in disjoint:
-            keep_rows.extend(range(s, s + p.clip_len))
-        return df.iloc[keep_rows].reset_index(drop=True)
+        rows = np.concatenate([order[s : s + p.clip_len] for s in chosen])
+        return df.iloc[rows].reset_index(drop=True)
+
+    @staticmethod
+    def _animal_order(
+        df: pd.DataFrame,
+    ) -> tuple[npt.NDArray[np.intp], npt.NDArray[np.intp], npt.NDArray[np.intp]]:
+        """Order the rows of *df* by animal, then by frame.
+
+        Rows of no id form one animal. The rank counts the distinct values of
+        the frame column, so two frames are consecutive when no frame of the
+        table lies between them, on a frame axis counted in frames or in
+        milliseconds. A table without a frame column ranks each animal's rows
+        by their order in the table.
+
+        Returns:
+            The row positions in that order, then the animal code and the frame
+            rank of each row in that order.
+        """
+        if COLUMNS.id_col in df.columns:
+            group = pd.factorize(df[COLUMNS.id_col], use_na_sentinel=False)[0]
+        else:
+            group = np.zeros(len(df), dtype=np.intp)
+        group = group.astype(np.intp)
+        if COLUMNS.frame_col in df.columns:
+            rank = np.unique(df[COLUMNS.frame_col].to_numpy(), return_inverse=True)[
+                1
+            ].astype(np.intp)
+            order = np.lexsort((rank, group))
+            return order, group[order], rank[order]
+        order = np.argsort(group, kind="stable")
+        group_sorted = group[order]
+        first = np.searchsorted(group_sorted, group_sorted, side="left")
+        return order, group_sorted, np.arange(len(df), dtype=np.intp) - first
+
+    def _pose_pairs(self, df: pd.DataFrame) -> list[tuple[str, str]]:
+        """The keypoint columns the k-means methods read, with the table checked.
+
+        Raises:
+            ValueError: When the table lacks ``X``, ``Y`` or every keypoint
+                below ``pose.pose_n``, when ``front_idx`` and ``rear_idx`` are
+                one keypoint, or when the table has no pair for either.
+        """
+        p = self.params
+        pose = p.pose
+        missing = [
+            column
+            for column in (COLUMNS.x_col, COLUMNS.y_col)
+            if column not in df.columns
+        ]
+        if missing:
+            raise ValueError(
+                f"{self.name} method={p.method} needs the centroid columns "
+                f"{COLUMNS.x_col} and {COLUMNS.y_col}, and this table lacks "
+                f"{', '.join(missing)}."
+            )
+        pairs = configured_pose_pairs(
+            df.columns,
+            x_prefix=pose.x_prefix,
+            y_prefix=pose.y_prefix,
+            count=pose.pose_n,
+        )
+        if not pairs:
+            raise ValueError(
+                f"{self.name} method={p.method} needs pose keypoint columns "
+                f"({pose.x_prefix}*/{pose.y_prefix}*) below pose.pose_n="
+                f"{pose.pose_n} and this table carries none. The k-means "
+                "methods cluster the body-canonical pose, which is derived from "
+                "keypoints; method=uniform reads none."
+            )
+        if p.front_idx == p.rear_idx:
+            raise ValueError(
+                f"{self.name}: front_idx and rear_idx are both {p.front_idx}, "
+                "which names one point rather than an axis."
+            )
+        columns = [column for pair in pairs for column in pair]
+        for name, index in (("front_idx", p.front_idx), ("rear_idx", p.rear_idx)):
+            _ = resolve_keypoint_pairs(
+                [index],
+                columns,
+                who=f"{self.name} {name}",
+                x_prefix=pose.x_prefix,
+                y_prefix=pose.y_prefix,
+            )
+        return pairs
 
     def _finite_rows(self, df: pd.DataFrame) -> npt.NDArray[np.bool_]:
         """Whether each row of *df* is finite in every required column it has.
 
-        The required columns are ``X``, ``Y``, ``ANGLE`` and the pose keypoints
-        below ``pose.pose_n``, the columns :meth:`_kmeans_seeds` reads.
+        The required columns are ``X``, ``Y`` and the pose keypoints below
+        ``pose.pose_n``, the columns :meth:`_kmeans_seeds` reads.
         """
         pose = self.params.pose
-        required = [COLUMNS.x_col, COLUMNS.y_col, COLUMNS.orientation_col]
+        required = [COLUMNS.x_col, COLUMNS.y_col]
         for i in range(pose.pose_n):
             required += [f"{pose.x_prefix}{i}", f"{pose.y_prefix}{i}"]
         present = [column for column in required if column in df.columns]
@@ -273,18 +425,31 @@ class TrackSubsample:
 
     @staticmethod
     def _clip_starts(
-        finite: npt.NDArray[np.bool_], clip_len: int
+        kept: npt.NDArray[np.bool_],
+        in_run: npt.NDArray[np.bool_],
+        clip_len: int,
     ) -> npt.NDArray[np.intp]:
         """The rows a clip of *clip_len* rows may start at, ascending.
 
-        A start is valid when all *clip_len* rows from it are *finite*.
+        Args:
+            kept: Whether each row, in the order the clips run over, may be
+                part of a clip.
+            in_run: Whether row ``i + 1`` follows row ``i`` on the same
+                animal's next frame.
+            clip_len: The rows of a clip.
+
+        Returns:
+            Every start whose *clip_len* rows are all kept and follow one
+            another.
         """
-        n_starts = len(finite) - clip_len + 1
+        n_starts = len(kept) - clip_len + 1
         if n_starts <= 0:
             return np.empty(0, dtype=np.intp)
-        not_finite = np.concatenate(([0], np.cumsum(~finite)))
-        clean = not_finite[clip_len : clip_len + n_starts] == not_finite[:n_starts]
-        return np.flatnonzero(clean)
+        skipped = np.concatenate(([0], np.cumsum(~kept)))
+        broken = np.concatenate(([0], np.cumsum(~in_run)))
+        kept_run = skipped[clip_len : clip_len + n_starts] == skipped[:n_starts]
+        linked = broken[clip_len - 1 : clip_len - 1 + n_starts] == broken[:n_starts]
+        return np.flatnonzero(kept_run & linked)
 
     @staticmethod
     def _uniform(df: pd.DataFrame, target_frames: int) -> pd.DataFrame:
@@ -304,56 +469,59 @@ class TrackSubsample:
         kept = frames[::stride][:target_frames]
         return df[np.isin(frame_of_row, kept)].reset_index(drop=True)
 
-    def _kmeans_seeds(self, df: pd.DataFrame, n_clusters: int) -> list[int] | None:
-        """Pick `n_clusters` seed row indices via k-means on canonical pose.
+    def _kmeans_seeds(
+        self,
+        df: pd.DataFrame,
+        n_clusters: int,
+        pairs: list[tuple[str, str]],
+        finite: npt.NDArray[np.bool_],
+    ) -> list[int]:
+        """Pick *n_clusters* seed rows via k-means on body-canonical pose.
 
-        Returns row positions in `df` (not `frame` values), or None when the
-        canonical-pose feature space cannot be computed (missing columns,
-        too few valid frames, etc.) so the caller can fall back to uniform.
+        The pose of each finite row is translated to its ``(X, Y)`` and rotated
+        by the heading from the ``rear_idx`` keypoint to the ``front_idx``
+        keypoint.
+
+        Args:
+            df: The table, with the columns :meth:`_pose_pairs` checked.
+            n_clusters: How many seeds to pick.
+            pairs: The keypoint columns, as :meth:`_pose_pairs` returns them.
+            finite: Whether each row of *df* is finite in every required column.
+
+        Returns:
+            Row positions in *df* (not ``frame`` values), one per cluster.
+
+        Raises:
+            ValueError: When fewer than *n_clusters* rows are finite.
         """
         p = self.params
+        n_finite = int(finite.sum())
+        if n_finite < n_clusters:
+            raise ValueError(
+                f"{self.name} method={p.method} finds {n_finite} fully finite "
+                f"rows among {len(df)}, fewer than the {n_clusters} k-means "
+                "clusters it needs. Set drop_nan to keep non-finite rows out "
+                "of the output, or lower target_frames."
+            )
+        valid = np.flatnonzero(finite)
+        if n_finite == n_clusters:
+            return [int(i) for i in valid]
 
-        n_kp = p.pose.pose_n
-        x_cols = [
-            f"{p.pose.x_prefix}{i}"
-            for i in range(n_kp)
-            if f"{p.pose.x_prefix}{i}" in df.columns
-        ]
-        y_cols = [
-            f"{p.pose.y_prefix}{i}"
-            for i in range(n_kp)
-            if f"{p.pose.y_prefix}{i}" in df.columns
-        ]
-        if not x_cols or not y_cols or len(x_cols) != len(y_cols):
-            return None
+        pose_x = df[[x for x, _ in pairs]].to_numpy(dtype=np.float64)[valid]
+        pose_y = df[[y for _, y in pairs]].to_numpy(dtype=np.float64)[valid]
+        cx = df[COLUMNS.x_col].to_numpy(dtype=np.float64)[valid]
+        cy = df[COLUMNS.y_col].to_numpy(dtype=np.float64)[valid]
 
-        if (
-            COLUMNS.x_col not in df.columns
-            or COLUMNS.y_col not in df.columns
-            or COLUMNS.orientation_col not in df.columns
-        ):
-            return None
-
-        pose_x = df[x_cols].to_numpy(dtype=np.float64)
-        pose_y = df[y_cols].to_numpy(dtype=np.float64)
-        cx = df[COLUMNS.x_col].to_numpy(dtype=np.float64)
-        cy = df[COLUMNS.y_col].to_numpy(dtype=np.float64)
-        ang = df[COLUMNS.orientation_col].to_numpy(dtype=np.float64)
-
-        valid = (
-            np.isfinite(pose_x).all(axis=1)
-            & np.isfinite(pose_y).all(axis=1)
-            & np.isfinite(cx)
-            & np.isfinite(cy)
-            & np.isfinite(ang)
+        suffix = self._pair_positions(pairs)
+        front, rear = suffix[p.front_idx], suffix[p.rear_idx]
+        heading = angle_from_two_points(
+            np.column_stack([pose_x[:, front], pose_y[:, front]]),
+            np.column_stack([pose_x[:, rear], pose_y[:, rear]]),
         )
 
-        if int(valid.sum()) <= n_clusters:
-            return list(np.where(valid)[0])
-
-        rel_x = pose_x[valid] - cx[valid, None]
-        rel_y = pose_y[valid] - cy[valid, None]
-        a = -ang[valid]
+        rel_x = pose_x - cx[:, None]
+        rel_y = pose_y - cy[:, None]
+        a = -heading
         cos_a = np.cos(a)[:, None]
         sin_a = np.sin(a)[:, None]
         can_x = rel_x * cos_a - rel_y * sin_a
@@ -374,5 +542,9 @@ class TrackSubsample:
             d = np.linalg.norm(feats[members] - km.cluster_centers_[c], axis=1)
             chosen_pos.append(int(members[np.argmin(d)]))
 
-        valid_idx = np.where(valid)[0]
-        return [int(valid_idx[i]) for i in chosen_pos]
+        return [int(valid[i]) for i in chosen_pos]
+
+    def _pair_positions(self, pairs: list[tuple[str, str]]) -> dict[int, int]:
+        """Each keypoint index to its place among *pairs*."""
+        prefix = self.params.pose.x_prefix
+        return {int(x[len(prefix) :]): i for i, (x, _) in enumerate(pairs)}

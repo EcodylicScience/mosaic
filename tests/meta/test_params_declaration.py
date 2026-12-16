@@ -1161,6 +1161,8 @@ KEYPOINT_FIELDS: dict[tuple[str, str], KeypointKind] = {
     (f"{_FEATURES}.hidra_feature.HidraFeature.Params", "keypoint_map"): "name",
     (f"{_FEATURES}.heading.HeadingFeature.Params", "front_idx"): "index",
     (f"{_FEATURES}.heading.HeadingFeature.Params", "rear_idx"): "index",
+    (f"{_FEATURES}.track_subsample.TrackSubsample.Params", "front_idx"): "index",
+    (f"{_FEATURES}.track_subsample.TrackSubsample.Params", "rear_idx"): "index",
     (f"{_FEATURES}.pair_facing.PairFacing.Params", "pose_head_index"): "index",
     (f"{_FEATURES}.pair_facing.PairFacing.Params", "pose_abdomen_index"): "index",
     (

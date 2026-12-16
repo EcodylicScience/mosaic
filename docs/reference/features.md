@@ -778,18 +778,20 @@ Build temporal context windows over per-sequence feature data.
 
 ### `track-subsample`
 
-Version `0.4` &middot; `mosaic.behavior.feature_library.track_subsample.TrackSubsample` &middot; Track spaces `image_px`, `plane_cm`
+Version `0.5` &middot; `mosaic.behavior.feature_library.track_subsample.TrackSubsample` &middot; Track spaces `image_px`, `plane_cm`
 
 Subsample tracks rows for downstream per-row features.
 
 | Parameter | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- |
-| `method` | `"kmeans"` \| `"uniform"` \| `"clips"` | `"kmeans"` |  | How rows are chosen. kmeans clusters frames in body-canonical pose space and keeps the frame closest to each cluster centroid. uniform picks frames at constant stride and keeps every row of each. clips picks seeds via kmeans and takes clip_len consecutive frames from each. |
-| `target_frames` | `integer` | `300` | >= `1` | The target output row count per sequence. For method=clips this is n_clips * clip_len. The number of clips is target_frames // clip_len. For method=uniform it counts distinct values of the frame column, not rows: a table with no more of them is returned whole, and every row of a kept value is kept. [frames] |
+| `method` | `"kmeans"` \| `"uniform"` \| `"clips"` | `"kmeans"` |  | How rows are chosen. kmeans clusters the rows (one row per animal and frame) in body-canonical pose space and keeps the row closest to each cluster centroid, so a frame can keep some of its animals and not others. uniform picks frames at constant stride and keeps every row of each. clips picks seeds via kmeans and takes clip_len consecutive frames of the seed's animal from each. kmeans and clips need the pose keypoints and refuse a table without them; uniform reads no pose. |
+| `target_frames` | `integer` | `300` | >= `1` | The target output row count per sequence. For method=kmeans it counts rows, so a table with several animals per frame keeps that many animal rows. For method=clips this is n_clips * clip_len, where the number of clips is target_frames // clip_len, and fewer clips come out when the seeds fall too close for disjoint clips. For method=uniform it counts distinct values of the frame column, not rows: a table with no more of them is returned whole, and every row of a kept value is kept. [frames] |
 | `clip_len` | `integer` | `8` | >= `2` | The clip length, for method=clips. Ignored otherwise. [frames] |
 | `pose` | `PoseConfig` | _constructed_ |  | Pose keypoint configuration: indices and column prefixes. |
+| `front_idx` | `integer` | `0` |  | The keypoint index of the forward landmark, such as the head or snout. The index is the number in the keypoint's column name, so 0 is poseX0 and poseY0, and a table without that pair refuses. kmeans and clips orient each row from rear_idx toward front_idx, and ignore an ANGLE column. Ignored for method=uniform. |
+| `rear_idx` | `integer` | `1` |  | The keypoint index of the rearward landmark, such as the tail base. The index is the number in the keypoint's column name, so 1 is poseX1 and poseY1, and a table without that pair refuses. Ignored for method=uniform. |
 | `seed` | `integer` | `42` |  | The random seed for k-means. |
-| `drop_nan` | `boolean` | `true` |  | Keep rows with a non-finite required column out of the output. The required columns are X, Y, ANGLE and the pose keypoints below pose.pose_n, each where the table has it. kmeans and uniform drop those rows before choosing, and so before returning an input of at most target_frames rows (uniform: frames) whole. clips returns whole, less those rows, only an input shorter than clip_len. Otherwise it keeps the frame axis whole and starts a clip only where its clip_len rows are all finite, so each clip stays on consecutive frames, and a table with no such start emits no clip. |
+| `drop_nan` | `boolean` | `true` |  | Keep rows with a non-finite required column out of the output. The required columns are X, Y and the pose keypoints below pose.pose_n, each where the table has it. kmeans and uniform drop those rows before choosing, and so before returning an input of at most target_frames rows (uniform: frames) whole. clips returns whole, less those rows, only a table in which no animal has clip_len rows. Otherwise it starts a clip only where its clip_len rows of one animal are all finite and on consecutive frames. kmeans and clips refuse a table with no finite row, and clips one with no such start. |
 
 ??? note "`PoseConfig`"
 
