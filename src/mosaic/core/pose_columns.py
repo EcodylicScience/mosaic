@@ -9,9 +9,7 @@ and on one with a ``poseX`` that lacks its ``poseY``.
 its keypoint on a given table and refuses by name when the table carries no
 complete pair for it. The feature parameters that name a keypoint resolve
 through it, except the ``movement-*`` features' ``keypoint_names``, which
-label keypoints by position among the pose pairs. ``visual_network`` reads its
-head and eye indices as column numbers through its column templates, and
-leaves the refusal naming the table's keypoints to its column contract.
+label keypoints by position among the pose pairs.
 
 A leaf module by design: numpy, pandas, the standard library and the
 standard-library leaf ``core.keypoint_refs``, and no import from anywhere else
