@@ -126,8 +126,12 @@ _SUBGROUP_COL_DESCRIPTION = (
     "the series."
 )
 
-_STATISTIC_COLUMNS: Final = frozenset(
-    {"n_frames", "coverage", "n_bouts", "entropy", "transition_entropy"}
+_STATISTIC_COLUMNS: Final = (
+    "n_frames",
+    "coverage",
+    "n_bouts",
+    "entropy",
+    "transition_entropy",
 )
 _STATISTIC_PREFIXES: Final = (
     "usage__",
@@ -541,10 +545,10 @@ class LabelStatistics:
     ``n_frames`` and nothing else.
 
     **Whose labels.** A column read from a feature's output is joined on
-    ``(frame, id)`` when that output has an ``id`` and on ``frame`` alone when it
-    does not, with ``subgroup_col`` in place of ``id`` on a table without one. A
-    dense label file is scene-level: every individual in the entry
-    is given the same sequence over the frames it is present in. An event file
+    ``(frame, id)`` when that output has an ``id`` and on ``frame`` alone when
+    it does not, with ``subgroup_col`` in place of ``id`` on a table without
+    one. A dense label file is scene-level: every individual in the entry is
+    given the same sequence over the frames it is present in. An event file
     (``individual_pair_v1``) names an individual per event, the first of its
     ``individual_ids`` -- the subject of a BORIS event, the actor of a directed
     pair such as CalMS21's ``[resident, intruder]`` -- and the event counts for
@@ -561,11 +565,9 @@ class LabelStatistics:
     The input supplies the entries, the frame axis and the individuals. The
     default is ``tracks``; a feature's output works as well, and is how a
     ``ResultColumn`` with an empty ``feature`` reaches its column. Every row
-    must carry ``frame``, and an ``id`` unless the table is group-level, and
-    the input must carry ``group`` and
-    ``sequence``, which say whose entry the rows are -- an output without them
-    (``arhmm``'s is one) is read by naming it in the ``ResultColumn`` over a
-    ``tracks`` input instead.
+    must carry ``frame``, and an ``id`` unless the table is group-level. The
+    input must carry ``group`` and ``sequence``, which say whose entry the rows
+    are, as ``tracks`` and the output of ``arhmm`` do.
 
     Field documentation is on
     :class:`~mosaic.behavior.feature_library.label_statistics.LabelStatistics.Params`.
@@ -597,17 +599,8 @@ class LabelStatistics:
         adds=(
             Column(C.group_col),
             Column(C.seq_col),
-            Column("n_frames"),
-            Column("coverage"),
-            Column("n_bouts"),
-            Column("entropy"),
-            Column("transition_entropy"),
-            Prefix("usage__"),
-            Prefix("bouts__"),
-            Prefix("rate_per_min__"),
-            Prefix("bout_mean_s__"),
-            Prefix("bout_median_s__"),
-            Prefix("p__"),
+            *(Column(name) for name in _STATISTIC_COLUMNS),
+            *(Prefix(prefix) for prefix in _STATISTIC_PREFIXES),
         ),
         conditional=(
             *kept(C.id_col),

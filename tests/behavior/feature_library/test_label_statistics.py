@@ -31,6 +31,7 @@ from mosaic.core.helpers import make_entry_key
 from mosaic.core.label_intervals import LabelSegments
 from mosaic.core.multi_label import MultiLabelRefused
 from mosaic.core.pipeline._utils import atomic_savez
+from mosaic.core.pipeline.column_contract import Column, ParamColumn, Prefix
 from mosaic.core.pipeline.graph import (
     Recipe,
     check_recipe,
@@ -1515,11 +1516,22 @@ def test_a_column_of_another_output_is_joined_on_the_subgroup(tmp_path: Path) ->
 
 
 def test_it_emits_the_level_of_its_input_and_needs_no_id() -> None:
-    from mosaic.core.pipeline.column_contract import Column, ParamColumn
-
     assert LabelStatistics.emits == "as-input"
     assert Column("id") not in LabelStatistics.requires
     assert ParamColumn("subgroup_col") in LabelStatistics.requires
+
+
+def test_the_subgroup_refusal_covers_every_column_the_output_provides() -> None:
+    names = [
+        a.name if isinstance(a, Column) else f"{a.prefix}state"
+        for a in LabelStatistics.provides.adds
+        if isinstance(a, (Column, Prefix))
+    ]
+    assert len(names) > 2
+
+    for name in names:
+        with pytest.raises(ValidationError, match="column of the output"):
+            LabelStatistics(params={"fps": FPS, "subgroup_col": name})
 
 
 def test_the_subgroup_column_enters_the_identity_only_when_set() -> None:
