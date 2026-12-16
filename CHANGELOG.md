@@ -8,6 +8,43 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: global-scaler dtypes, classifier row and perspective params, movement keypoint_names, and FERAL crops and chunk geometry
+
+Run ids move for `global-scaler` (0.3 -> 0.4) and `interaction-crop-pipeline`
+(0.3 -> 0.4), and once for `movement-smooth` and `movement-filter-interpolate` (no version
+bump), and for every step that reads their output, in 0.29.0. `mosaic reconcile` reports
+an earlier run of any of them as one whose recorded recipe no longer reproduces its
+identifier, and the next run computes it again under its new id. `xgboost`,
+`sequence-classifier` and `feral` keep their run ids while the new params are unset.
+
+- global-scaler 0.4 writes each scaled column, in its output and in
+  `scaled_templates.parquet`, in its input column's floating dtype (float32 input stays
+  float32, other columns are written as float64). Run ids of global-scaler and of every
+  run downstream of it move.
+- xgboost gains `max_rows_per_class` (unset by default, drawn with `random_state`). It
+  caps the train rows kept per class before the memory check, the cross-validation folds
+  and every fit, and `reports.json` records each class's available and kept rows under
+  `train_rows`. Run ids are unchanged while it is unset.
+- sequence-classifier gains `perspective` (an int, unset by default). It predicts one
+  perspective of a pair input, with half the network passes, and outputs only that
+  perspective's rows. An input without a `perspective` column is refused. Run ids are
+  unchanged while it is unset.
+- Breaking: movement-smooth and movement-filter-interpolate no longer take
+  `keypoint_names`, which never reached their output, and a recipe that sets it is
+  refused with a message naming the removal. The run ids of both features move once,
+  with no version bump, because the param left their identity.
+- interaction-crop-pipeline 0.4 writes every crop, color and gray, as mp4v through OpenCV
+  on every host. Color crops used to be AV1 on hosts whose ffmpeg could encode AV1, and
+  FERAL's decord reader cannot decode AV1. A host whose OpenCV cannot open an mp4v writer
+  now refuses the run and names the codec. Existing interaction-crop-pipeline runs go
+  stale.
+- feral: a step that applies a model through `model` or `model_dir` is refused when its
+  `chunk_length`, `chunk_step` or `resize_to` differs from the value the model trained
+  with. The error names each param with the step's value and the trained value.
+  `chunk_shift` stays the step's own apply stride, and a `model_dir` checkpoint that
+  records no chunk geometry keeps the step's values. A step that relied on the defaults
+  while its model trained with other values must now set them.
+
 ## Unreleased: trajectory-smooth on time, track-subsample orientation and clips, and media index backups
 
 Run ids move for `trajectory-smooth` (0.3 -> 0.4) and `track-subsample` (0.4 -> 0.5), and
