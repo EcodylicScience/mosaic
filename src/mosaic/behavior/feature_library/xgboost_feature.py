@@ -134,6 +134,14 @@ _UNDERSAMPLE_RATIO_DESCRIPTION = (
     "size."
 )
 
+_MAX_ROWS_PER_CLASS_DESCRIPTION = (
+    "Unset, the fit takes every train row of the templates. Set, it keeps at most "
+    "this many train rows of each class, drawn at random with random_state, before "
+    "the memory check, the cross-validation folds and every fit. A class with fewer "
+    "rows stays whole. The cross-validation scores then cover the kept rows only. "
+    "The report records the rows each class had and kept."
+)
+
 _N_ESTIMATORS_DESCRIPTION = "The number of boosting rounds the model fits."
 
 _MAX_DEPTH_DESCRIPTION = "The maximum depth of each boosted tree."
@@ -178,6 +186,18 @@ _DEVICE_DESCRIPTION = (
     "GPU lane, where it takes a card of its own. A fitted model predicts on the "
     "CPU, so a model fitted on cuda applies anywhere."
 )
+
+
+class XgboostClassRows(TypedDict):
+    available: int
+    kept: int
+
+
+class XgboostTrainRows(TypedDict):
+    """The report's record of ``max_rows_per_class``: the bound and each class's rows."""
+
+    max_rows_per_class: int
+    rows: dict[str, XgboostClassRows]
 
 
 class XgboostCv(CvRecord):
@@ -324,6 +344,9 @@ class XgboostFeature(FitReporting):
         undersample_ratio: Annotated[
             float | None, Declared(_UNDERSAMPLE_RATIO_DESCRIPTION)
         ] = None
+        max_rows_per_class: Annotated[
+            int | None, Declared(_MAX_ROWS_PER_CLASS_DESCRIPTION)
+        ] = Field(default=None, ge=1)
         n_estimators: Annotated[int, Declared(_N_ESTIMATORS_DESCRIPTION)] = Field(
             default=100, ge=1
         )
@@ -393,10 +416,11 @@ class XgboostFeature(FitReporting):
             A run that cross-validates by sequence, or not at all, has the identity it
             had before the block settings existed. ``check_cross_validation`` leaves
             them at their defaults then, so leaving them out loses nothing. A run
-            without ``cv_group_by`` has the identity it had before that setting existed.
+            without ``cv_group_by`` has the identity it had before that setting
+            existed, and so has a run without ``max_rows_per_class``.
             """
             return drop_unused_cv_settings(
-                super().identity_dump(),
+                self.drop_at_default(super().identity_dump(), ("max_rows_per_class",)),
                 self.cv_unit,
                 self.cv_group_by,
                 self.cv_continuous_groups,
@@ -416,6 +440,8 @@ class XgboostFeature(FitReporting):
         self._classes: list[int] | None = None
         self._templates: pd.DataFrame | None = None
         self._metrics: dict[str, object] | None = None
+        # The rows each class had and kept under ``max_rows_per_class``.
+        self._train_rows: XgboostTrainRows | None = None
         # The train entries of the templates run, for the folds.
         self._train_entries: list[tuple[str, str]] | None = None
         self._labeled_frames: dict[tuple[str, str], tuple[int, int]] | None = None
@@ -441,6 +467,7 @@ class XgboostFeature(FitReporting):
         self._classes = None
         self._templates = None
         self._metrics = None
+        self._train_rows = None
         self._train_entries = None
         self._labeled_frames = None
         self._cv = None
@@ -651,6 +678,34 @@ class XgboostFeature(FitReporting):
         present = sorted(int(c) for c in np.unique(y)) if classes is None else classes
         return self._fit_model(x, y, present), present
 
+    def _bound_train_rows(self, labels: np.ndarray) -> np.ndarray | None:
+        """Pick the train rows ``max_rows_per_class`` keeps, and record them.
+
+        Each class larger than the bound keeps that many rows, drawn without
+        replacement with ``random_state``. The classes are visited in label order,
+        so the draw does not depend on the order of the rows.
+
+        Args:
+            labels: The label of each train row.
+
+        Returns:
+            The positions of the kept rows in row order, or ``None`` while the
+            bound is unset.
+        """
+        bound = self.params.max_rows_per_class
+        if bound is None:
+            return None
+        rng = np.random.default_rng(self.params.random_state)
+        kept: list[np.ndarray] = []
+        record: dict[str, XgboostClassRows] = {}
+        for label in sorted(int(c) for c in np.unique(labels)):
+            at = np.flatnonzero(labels == label)
+            chosen = at if len(at) <= bound else rng.choice(at, bound, replace=False)
+            kept.append(chosen)
+            record[str(label)] = {"available": len(at), "kept": len(chosen)}
+        self._train_rows = {"max_rows_per_class": bound, "rows": record}
+        return np.sort(np.concatenate(kept))
+
     def _check_fit_memory(self, n_rows: int, n_features: int, n_classes: int) -> None:
         """Refuse a fit whose working copies of the training rows would not fit.
 
@@ -667,8 +722,9 @@ class XgboostFeature(FitReporting):
             self.name,
             f"fitting {fits} model{'s' if fits > 1 else ''} on {n_rows:,} rows of "
             f"{n_features} columns",
-            "Draw fewer templates (n_per_class in extract-labeled-templates), name "
-            "fewer columns there with `columns`, or lower cv_folds.",
+            "Set max_rows_per_class, draw fewer templates (n_per_class in "
+            "extract-labeled-templates), name fewer columns there with `columns`, "
+            "or lower cv_folds.",
         )
 
     def _plan_folds(self, train: pd.DataFrame, labels: np.ndarray) -> _FoldPlan:
@@ -913,14 +969,18 @@ class XgboostFeature(FitReporting):
         train_mask = templates["split"] == "train"
         test_mask = templates["split"] == "test"
 
-        self._check_fit_memory(
-            int(train_mask.sum()),
-            len(self._feature_columns),
-            int(templates.loc[train_mask, "label"].nunique()),
-        )
-
         train_df = templates.loc[train_mask]
         test_df = templates.loc[test_mask]
+        self._train_rows = None
+        kept = self._bound_train_rows(train_df["label"].to_numpy(dtype=np.intp))
+        if kept is not None:
+            train_df = train_df.iloc[kept]
+
+        self._check_fit_memory(
+            len(train_df),
+            len(self._feature_columns),
+            int(train_df["label"].nunique()),
+        )
 
         x_train = train_df[self._feature_columns].to_numpy(dtype=np.float64)
         y_train = train_df["label"].to_numpy(dtype=np.intp)
@@ -1081,15 +1141,18 @@ class XgboostFeature(FitReporting):
 
         # The bundle goes last: its presence is what makes the run a cache, so the
         # files that belong to it are in place before it is.
-        if self._metrics is not None:
+        if self._metrics is not None or self._train_rows is not None:
             import json
 
-            metrics = self._metrics
+            report: dict[str, object] = dict(self._metrics or {})
+            if self._train_rows is not None:
+                report["train_rows"] = self._train_rows
             atomic_write(
                 run_root / "reports.json",
-                lambda temporary: temporary.write_text(json.dumps(metrics, indent=2)),
+                lambda temporary: temporary.write_text(json.dumps(report, indent=2)),
             )
-            summary = pd.DataFrame(metrics).T
+        if self._metrics is not None:
+            summary = pd.DataFrame(self._metrics).T
             atomic_write(
                 run_root / "summary.csv",
                 lambda temporary: summary.to_csv(temporary),

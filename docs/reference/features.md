@@ -2382,6 +2382,7 @@ XGBoost behavior classifier as a pipeline feature.
 | `class_weight` | `"balanced"` \| `object` \| `None` | `"balanced"` |  | Unset, every training sample is weighted equally. balanced weights each sample inversely to its class's frequency. A mapping from class to weight gives each sample its class's weight, 1 for a class it does not list, and applies no balanced weighting. |
 | `use_smote` | `boolean` | `false` |  | Apply SMOTE oversampling to the training set, after any undersample_ratio undersampling. |
 | `undersample_ratio` | `number` \| `None` | `null` |  | Unset, no class is undersampled before training. Set, every class larger than the minority class is undersampled to this many times the minority class's size, never below the minority class's own size. |
+| `max_rows_per_class` | `integer` \| `None` | `null` |  | Unset, the fit takes every train row of the templates. Set, it keeps at most this many train rows of each class, drawn at random with random_state, before the memory check, the cross-validation folds and every fit. A class with fewer rows stays whole. The cross-validation scores then cover the kept rows only. The report records the rows each class had and kept. |
 | `n_estimators` | `integer` | `100` | >= `1` | The number of boosting rounds the model fits. |
 | `max_depth` | `integer` | `6` | >= `1` | The maximum depth of each boosted tree. |
 | `learning_rate` | `number` | `0.1` | > `0` | The boosting learning rate (XGBoost's eta), scaling each tree's contribution to the ensemble. |

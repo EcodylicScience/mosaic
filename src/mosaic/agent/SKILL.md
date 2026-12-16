@@ -1781,6 +1781,12 @@ project directory, or `mosaic agent install --desktop` for Claude Desktop
   `max_workers`. On a shared host set `n_jobs` in each `xgboost` step so that `n_jobs`
   times `workers` stays within the operator's `max_workers`. Setting it keeps the step's
   run id, since `n_jobs` is not hashed.
+- An `xgboost` fit that the memory check refuses can bound its rows instead of redrawing
+  the templates: `max_rows_per_class` keeps at most that many train rows of each class,
+  drawn with `random_state`, and a class with fewer rows stays whole. The check, the
+  `cv_folds` folds and every fit read the kept rows, so the cross-validation scores cover
+  only them. `reports.json` gives each class's `available` and `kept` rows under
+  `train_rows`. Unset, the run keeps its run id.
 - Watch memory while a step runs: `get_request_status` reports each step's
   `peak_rss_bytes` and `min_available_bytes`. `peak_rss_bytes` is resident memory, which
   counts a page several workers map once for each. When a step ends with

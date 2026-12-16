@@ -33,7 +33,12 @@ step takes a card of its own. `device` enters the run id, and the fitted model a
 on any machine. The plan cautions about a `"cpu"` fit over more than 50 entries on a
 machine that has PyTorch and a GPU. The caution changes nothing: the default stays
 `"cpu"` and the step keeps its lane. The template draw and the fit each refuse a sample
-that would not fit in the available memory, and the message says what to lower.
+that would not fit in the available memory, and the message says what to lower. On
+`xgboost`, `max_rows_per_class` bounds the fit without a new draw: it keeps at most that
+many train rows of each class, drawn with `random_state`, and a class with fewer rows
+stays whole. The memory check, the `cv_folds` folds and every fit read the kept rows, so
+the cross-validation scores cover only them, and `reports.json` records the rows each
+class had and kept under `train_rows`. Unset, the run keeps its run id.
 
 ## Train and score in one request
 

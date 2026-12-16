@@ -437,3 +437,183 @@ class TestXgboostApply:
         assert "predicted_label" in result.columns
         for cls in [0, 1, 2]:
             assert f"prob_{cls}" in result.columns
+
+
+class TestXgboostRowBound:
+    """``max_rows_per_class`` keeps at most that many train rows of each class."""
+
+    _PARAMS: dict[str, object] = {
+        "templates": {"feature": "extract-labeled-templates"},
+        "default_class": 0,
+        "n_estimators": 5,
+        "max_depth": 2,
+    }
+
+    def _feature(self, tmp_path: Path, **overrides: object) -> XgboostFeature:
+        """A feature over templates of 40, 40 and 5 train rows, and 10 test rows each."""
+        frame = pd.read_parquet(_make_templates_parquet(tmp_path / "templates"))
+        rare = (frame["label"] == 2) & (frame["split"] == "train")
+        frame = pd.concat([frame[~rare], frame[rare].head(5)], ignore_index=True)
+        path = tmp_path / "templates" / "bounded.parquet"
+        frame.to_parquet(path, index=False)
+        feat = XgboostFeature(
+            XgboostFeature.Inputs((Result(feature="upstream"),)),
+            params={**self._PARAMS, **overrides},
+        )
+        _ = feat.load_state(tmp_path / "run", {"templates": path}, {})
+        return feat
+
+    @staticmethod
+    def _fit(
+        feat: XgboostFeature, monkeypatch: pytest.MonkeyPatch
+    ) -> list[tuple[np.ndarray, np.ndarray]]:
+        """Fit and return the rows and labels of every fit."""
+        seen: list[tuple[np.ndarray, np.ndarray]] = []
+        original = getattr(XgboostFeature, "_fit_rows")
+
+        def spy(
+            self: XgboostFeature,
+            x: np.ndarray,
+            y: np.ndarray,
+            classes: list[int] | None = None,
+        ) -> object:
+            seen.append((x.copy(), y.copy()))
+            return original(self, x, y, classes)
+
+        monkeypatch.setattr(XgboostFeature, "_fit_rows", spy)
+        feat.fit(InputStream(lambda: iter([]), n_entries=0))
+        return seen
+
+    @staticmethod
+    def _record_memory_checks(
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> list[tuple[str, str]]:
+        """Replace the headroom check with one that records its description and remedy."""
+        seen: list[tuple[str, str]] = []
+
+        def record(estimate: int, name: str, what: str, remedy: str) -> None:
+            seen.append((what, remedy))
+
+        monkeypatch.setattr(
+            "mosaic.behavior.feature_library.xgboost_feature.check_memory_headroom",
+            record,
+        )
+        return seen
+
+    def test_default_is_unset_and_leaves_the_identity(self) -> None:
+        params = XgboostFeature.Params.from_overrides(dict(self._PARAMS))
+        assert params.max_rows_per_class is None
+        assert "max_rows_per_class" not in params.identity_dump()
+
+    def test_a_set_bound_enters_the_identity(self) -> None:
+        low = XgboostFeature.Params.from_overrides(
+            {**self._PARAMS, "max_rows_per_class": 10}
+        )
+        high = XgboostFeature.Params.from_overrides(
+            {**self._PARAMS, "max_rows_per_class": 20}
+        )
+        assert low.identity_dump()["max_rows_per_class"] == 10
+        assert low.identity_dump() != high.identity_dump()
+
+    def test_a_bound_below_one_is_refused(self) -> None:
+        with pytest.raises(ValueError, match="max_rows_per_class"):
+            XgboostFeature.Params.from_overrides(
+                {**self._PARAMS, "max_rows_per_class": 0}
+            )
+
+    def test_the_cut_class_shrinks_and_the_rare_class_stays_whole(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        feat = self._feature(tmp_path, max_rows_per_class=12)
+
+        seen = self._fit(feat, monkeypatch)
+
+        assert np.bincount(seen[-1][1]).tolist() == [12, 12, 5]
+
+    def test_unset_fits_every_train_row(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        seen = self._fit(self._feature(tmp_path), monkeypatch)
+
+        assert np.bincount(seen[-1][1]).tolist() == [40, 40, 5]
+
+    def test_the_kept_rows_follow_the_seed(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def kept(seed: int) -> list[float]:
+            feat = self._feature(
+                tmp_path / str(seed), max_rows_per_class=12, random_state=seed
+            )
+            return self._fit(feat, monkeypatch)[-1][0][:, 0].tolist()
+
+        assert kept(1) == kept(1)
+        assert kept(1) != kept(2)
+
+    def test_the_memory_check_reads_the_bounded_count(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        checks = self._record_memory_checks(monkeypatch)
+        feat = self._feature(tmp_path, max_rows_per_class=12)
+
+        feat.fit(InputStream(lambda: iter([]), n_entries=0))
+
+        assert len(checks) == 1
+        assert "on 29 rows of 5 columns" in checks[0][0]
+
+    def test_the_memory_refusal_names_the_bound(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        checks = self._record_memory_checks(monkeypatch)
+        feat = self._feature(tmp_path)
+
+        feat.fit(InputStream(lambda: iter([]), n_entries=0))
+
+        assert "max_rows_per_class" in checks[0][1]
+
+    def test_the_report_records_the_bound_and_the_rows_kept(
+        self, tmp_path: Path
+    ) -> None:
+        feat = self._feature(tmp_path, max_rows_per_class=12)
+        feat.fit(InputStream(lambda: iter([]), n_entries=0))
+
+        feat.save_state(tmp_path / "run")
+
+        report = json.loads((tmp_path / "run" / "reports.json").read_text())
+        assert report["train_rows"] == {
+            "max_rows_per_class": 12,
+            "rows": {
+                "0": {"available": 40, "kept": 12},
+                "1": {"available": 40, "kept": 12},
+                "2": {"available": 5, "kept": 5},
+            },
+        }
+        assert {"0", "1", "2"} <= set(report)
+        summary = pd.read_csv(tmp_path / "run" / "summary.csv", index_col=0)
+        assert "train_rows" not in summary.index
+
+    def test_an_unset_bound_leaves_the_report_as_it_was(self, tmp_path: Path) -> None:
+        feat = self._feature(tmp_path)
+        feat.fit(InputStream(lambda: iter([]), n_entries=0))
+
+        feat.save_state(tmp_path / "run")
+
+        report = json.loads((tmp_path / "run" / "reports.json").read_text())
+        assert "train_rows" not in report
+
+    def test_the_folds_are_planned_on_the_kept_rows(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        feat = self._feature(tmp_path, max_rows_per_class=12, cv_folds=2)
+        planned: list[int] = []
+
+        def stop(self: XgboostFeature, train: pd.DataFrame, labels: np.ndarray) -> None:
+            planned.append(len(train))
+            assert len(labels) == len(train)
+            msg = "planned"
+            raise RuntimeError(msg)
+
+        monkeypatch.setattr(XgboostFeature, "_plan_folds", stop)
+        with pytest.raises(RuntimeError, match="planned"):
+            feat.fit(InputStream(lambda: iter([]), n_entries=0))
+
+        assert planned == [12 + 12 + 5]
