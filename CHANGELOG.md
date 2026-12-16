@@ -8,6 +8,16 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: label-statistics over tables without an id
+
+No run id, golden or output byte moves, and no feature version changes.
+
+- Changed: label-statistics reads a group-level table without an id, such as
+  collective-motion-metrics writes: one row per (group, sequence), or one per value of
+  the new `subgroup_col` param. It emits the level of its input. It refuses pair rows
+  without an id, and labels that name an individual on such a table. Runs over a table
+  with an id keep their run ids.
+
 ## Unreleased: lighter imports of the pipeline types and params
 
 No run id, golden or output byte moves, and no feature version changes.
@@ -495,8 +505,12 @@ move.
   step, now loads a checkpoint fitted with `freeze_backbone=False` without downloading
   pretrained weights and without contacting the Hugging Face Hub, provided timm
   registers the backbone (a bare tag such as `resnet18`, or a `timm/` Hub id such as
-  `timm/convnext_tiny.fb_in1k`). A frozen checkpoint, an embedding network, and a
-  Hub-only backbone such as `BVRA/MegaDescriptor-L-384` still fetch from the Hub.
+  `timm/convnext_tiny.fb_in1k`). An identity-classifier checkpoint now records its
+  backbone's timm architecture, `pretrained_cfg` and Hub `model_args`. An unfrozen
+  checkpoint of a Hub-only backbone such as `BVRA/MegaDescriptor-L-384` therefore loads
+  with no Hub access. The checkpoint format version is unchanged, and older checkpoints
+  load as before. A checkpoint fitted under timm older than 1.0.31, a frozen checkpoint
+  and an embedding network still fetch from the Hub.
 - When an identity backbone fails to download or to read the Hugging Face cache (for
   example, a cache on an NFS home that refuses file locks), the `OSError` now names the
   cache directory and says to set `HF_HOME` to a local disk.
