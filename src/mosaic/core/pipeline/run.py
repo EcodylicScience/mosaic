@@ -49,6 +49,7 @@ from .admission import (
     larger_peak,
 )
 from .arena_guard import entry_arena_count, indexed_arena_rows
+from .atomic_temps import sweep_atomic_temps
 from .storage_names import derive_storage_name, feature_slug_of
 from .cache_disposition import cached_entry_disposition
 from .composition import blank_tracks_parts
@@ -61,7 +62,6 @@ from .definitions.store import (
     DefinitionModelRefused,
     is_definition_slug,
 )
-from .atomic_temps import sweep_atomic_temps
 from .entry_claim import INFLIGHT_REFRESH_SECONDS, held_run_root, renew_run_root_claim
 from .error_kind import ClassifiedError, ErrorKind
 from .identity_scheme import (

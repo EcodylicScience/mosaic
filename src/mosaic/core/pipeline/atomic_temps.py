@@ -58,6 +58,7 @@ __all__ = [
     "atomic_temp_prefix",
     "current_attempt",
     "parse_atomic_temp",
+    "process_writer",
     "sweep_atomic_temps",
     "writing_attempt",
 ]
@@ -147,6 +148,16 @@ def _locality() -> str:
     return hashlib.sha1(named.encode(), usedforsecurity=False).hexdigest()[:12]
 
 
+def process_writer(pid: int | None = None) -> str:
+    """The writer tag that names a process in a temporary file: ``p~<pid>.<boot>.<locality>``.
+
+    Args:
+        pid: The process, ``None`` for the calling process. The boot and the locality
+            are those of this host and pid namespace.
+    """
+    return f"p~{os.getpid() if pid is None else pid}.{current_boot_id()}.{_locality()}"
+
+
 def atomic_temp_prefix(stem: str) -> str:
     """The name of a temporary file for a target named *stem*, up to its random token.
 
@@ -157,7 +168,7 @@ def atomic_temp_prefix(stem: str) -> str:
     if attempt is not None and _ATTEMPT_ID.fullmatch(attempt):
         writer = f"a~{attempt}"
     else:
-        writer = f"p~{os.getpid()}.{current_boot_id()}.{_locality()}"
+        writer = process_writer()
     return f"{ATOMIC_TEMP_PREFIX}{stem[:_STEM_LIMIT]}-{writer}-"
 
 

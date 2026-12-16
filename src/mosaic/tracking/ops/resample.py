@@ -33,6 +33,7 @@ from pydantic import Field
 
 from mosaic.core.entry import Entry
 from mosaic.core.helpers import make_entry_key, text_cell
+from mosaic.core.pipeline.atomic_temps import sweep_atomic_temps
 from mosaic.core.pipeline.entry_pool import (
     EntryFailure,
     EntryPool,
@@ -40,7 +41,6 @@ from mosaic.core.pipeline.entry_pool import (
     dataset_ref,
     worker_dataset,
 )
-from mosaic.core.pipeline.atomic_temps import sweep_atomic_temps
 from mosaic.core.pipeline.job import JobContext
 from mosaic.core.pipeline.staged_tables import (
     StagedTrackTable,

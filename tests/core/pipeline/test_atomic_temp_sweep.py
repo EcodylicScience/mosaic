@@ -19,15 +19,16 @@ import pytest
 import mosaic
 from mosaic.core.pipeline import atomic_temps
 from mosaic.core.pipeline._utils import atomic_write
-from mosaic.core.pipeline.entry_pool import EntryPool
 from mosaic.core.pipeline.atomic_temps import (
     UNNAMED_TEMP_MIN_AGE_SECONDS,
     AttemptWriter,
     ProcessWriter,
     parse_atomic_temp,
+    process_writer,
     sweep_atomic_temps,
     writing_attempt,
 )
+from mosaic.core.pipeline.entry_pool import EntryPool
 from mosaic.core.pipeline.markers import is_atomic_temp
 from mosaic.core.pipeline.parallelism import ParallelMode
 from mosaic.runlog import now_iso
@@ -112,11 +113,10 @@ def test_a_temporary_file_names_the_process_that_writes_it(tmp_path: Path) -> No
     temp = _temp_in_write(tmp_path)
 
     assert is_atomic_temp(temp.name)
-    assert parse_atomic_temp(temp.name) == ProcessWriter(
-        os.getpid(),
-        atomic_temps.current_boot_id(),
-        atomic_temps._locality(),  # pyright: ignore[reportPrivateUsage]
-    )
+    writer = parse_atomic_temp(temp.name)
+    assert isinstance(writer, ProcessWriter)
+    assert writer.pid == os.getpid()
+    assert f"-{process_writer()}-" in temp.name
 
 
 def test_a_temporary_file_names_the_attempt_that_writes_it(tmp_path: Path) -> None:
@@ -202,10 +202,7 @@ def test_the_next_run_removes_the_temporary_file_of_a_killed_worker_and_keeps_a_
 def test_a_process_that_exited_leaves_a_temporary_file_that_the_sweep_removes(
     tmp_path: Path,
 ) -> None:
-    writer = (
-        f"p~{exited_pid()}.{atomic_temps.current_boot_id()}.{atomic_temps._locality()}"  # pyright: ignore[reportPrivateUsage]
-    )
-    gone = _temp_of(tmp_path, writer)
+    gone = _temp_of(tmp_path, process_writer(exited_pid()))
 
     assert sweep_atomic_temps(tmp_path, tmp_path) == 1
     assert not gone.exists()
@@ -398,9 +395,7 @@ def test_a_conversion_removes_the_orphan_temporary_files_of_its_variant(
     ds = calms21_dataset(tmp_path / "ds", {"train": {"a": {"s1": 4}}})
     _ = ds.convert_all_tracks()
     [table] = ds.get_root("tracks").rglob("*.parquet")
-    dead = (
-        f"p~{exited_pid()}.{atomic_temps.current_boot_id()}.{atomic_temps._locality()}"  # pyright: ignore[reportPrivateUsage]
-    )
+    dead = process_writer(exited_pid())
     orphan = _temp_of(table.parent, dead)
     elsewhere = _temp_of(ds.get_root("tracks"), dead)
 

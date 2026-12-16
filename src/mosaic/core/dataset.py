@@ -214,6 +214,7 @@ from .scan_findings import (
 from .pipeline.artifact_kinds import ArtifactKind, LinkedKind
 from .pipeline.index_stamp import IndexStamp
 from .pipeline.refusal import Refusal
+from .pipeline.atomic_temps import sweep_atomic_temps
 from .pipeline.entry_pool import (
     EntryFailure,
     EntryPool,
@@ -222,7 +223,6 @@ from .pipeline.entry_pool import (
     dataset_ref,
     worker_dataset,
 )
-from .pipeline.atomic_temps import sweep_atomic_temps
 from .pipeline.parallelism import ParallelSettings, default_max_workers
 from .pipeline.process_pool import caller_guarded_process_pool
 from .pipeline.staged_tables import (

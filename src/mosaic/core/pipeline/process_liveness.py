@@ -24,7 +24,6 @@ from __future__ import annotations
 import datetime
 import socket
 from collections.abc import Mapping, Sequence
-
 from pathlib import Path
 
 from mosaic.runlog import (

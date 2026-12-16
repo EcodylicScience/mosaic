@@ -25,8 +25,7 @@ from pydantic import ValidationError
 
 from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline._utils import ResolvedScope
-from mosaic.core.pipeline.atomic_temps import _locality  # pyright: ignore[reportPrivateUsage]
-from mosaic.core.pipeline.markers import current_boot_id
+from mosaic.core.pipeline.atomic_temps import process_writer
 from mosaic.core.pipeline.graph import (
     Recipe,
     execute_step,
@@ -709,7 +708,7 @@ def test_a_run_removes_the_orphan_temporary_files_of_its_variant(
     index = read_tracks_index(ds)
     [produced] = index[index["producer"] == "resample-tracks"]["abs_path"]
     variant_root = ds.resolve_path(str(produced)).parent
-    dead = f"p~{exited_pid()}.{current_boot_id()}.{_locality()}"
+    dead = process_writer(exited_pid())
     orphan = variant_root / f".s1-{dead}-ab12cd34.tmp"
     _ = orphan.write_bytes(b"partial")
 
