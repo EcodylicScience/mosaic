@@ -39,9 +39,7 @@ from mosaic.core.params import Declared, Params
 
 from ._sampling_descriptions import SAMPLING_WITH_SMOOTHING_DESCRIPTION
 from .helpers import (
-    PairFrames,
     clean_tracks_grouped,
-    count_pair_frames,
     ensure_columns,
     gradient_along,
     pair_sample_times,
@@ -159,7 +157,7 @@ class PairPositionFeatures:
 
         # Build all pairs for each sequence
         out_frames: list[pd.DataFrame] = []
-        counts: list[PairFrames] = []
+        written: dict[tuple[str, int, int], int] = {}
 
         for sequence, gseq in df_small.groupby(C.seq_col):
             ids = sorted(gseq[C.id_col].unique())
@@ -169,17 +167,13 @@ class PairPositionFeatures:
             # All unique pairs
             for id_a, id_b in individual_pairs(ids, id_arenas(df)):
                 pair_df = self._compute_pair_features(gseq, id_a, id_b, order_col, df)
-                written = 0
                 if pair_df is not None and not pair_df.empty:
                     out_frames.append(pair_df)
-                    written = int(pair_df[C.frame_col].nunique())
-                counts.append(
-                    count_pair_frames(
-                        spans, str(sequence), int(id_a), int(id_b), written
+                    written[(str(sequence), int(id_a), int(id_b))] = int(
+                        pair_df[C.frame_col].nunique()
                     )
-                )
 
-        report_pair_frames(self.name, counts)
+        report_pair_frames(self.name, df, spans, written)
         if not out_frames:
             # Return empty DataFrame with expected columns
             return pd.DataFrame(

@@ -202,11 +202,10 @@ def test_the_labeled_frames_of_the_dropped_runs_are_counted(
             {A: _table(A, range(30))}, _classes_where(labeled), tmp_path, min_run=5
         )
 
-    assert (
-        "[series-test] the 2 runs shorter than min_run 5 hold 3 labeled frames"
-        in caplog.text
-    )
+    assert "2 runs are shorter than min_run 5" in caplog.text
+    assert "The short runs hold 3 labeled frames" in caplog.text
     assert "positive" not in caplog.text
+    assert len(caplog.records) == 1
 
 
 def test_the_positive_frames_of_each_output_that_the_cut_drops_are_counted(
@@ -235,9 +234,11 @@ def test_the_positive_frames_of_each_output_that_the_cut_drops_are_counted(
 
     assert [len(run.y) for run in runs] == [7]
     assert (
-        "[series-test] the 2 runs shorter than min_run 6 hold 7 labeled frames. "
+        "2 runs are shorter than min_run 6. None of them train. "
+        "The short runs hold 7 labeled frames. "
         "Positive frames per output: intromit 4, mount 5" in caplog.text
     )
+    assert len(caplog.records) == 1
 
 
 def test_unnamed_outputs_are_counted_by_position(

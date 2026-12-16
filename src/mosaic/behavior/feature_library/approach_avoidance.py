@@ -61,9 +61,7 @@ from mosaic.core.params import Declared, Params
 from mosaic.core.timebase import step_seconds, uniform_grid_rate
 
 from .helpers import (
-    PairFrames,
     clean_tracks_grouped,
-    count_pair_frames,
     ensure_columns,
     report_pair_frames,
     track_frames,
@@ -308,7 +306,7 @@ class ApproachAvoidance:
         )
 
         out_frames: list[pd.DataFrame] = []
-        counts: list[PairFrames] = []
+        written: dict[tuple[str, int, int], int] = {}
 
         for sequence, gseq in df_small.groupby(C.seq_col):
             ids = sorted(gseq[C.id_col].unique())
@@ -316,17 +314,13 @@ class ApproachAvoidance:
                 continue
             for id_a, id_b in individual_pairs(ids, id_arenas(df)):
                 pair_df = self._compute_pair(gseq, id_a, id_b, order_col, rate)
-                written = 0
                 if pair_df is not None and not pair_df.empty:
                     out_frames.append(pair_df)
-                    written = int(pair_df["frame"].nunique())
-                counts.append(
-                    count_pair_frames(
-                        spans, str(sequence), int(id_a), int(id_b), written
+                    written[(str(sequence), int(id_a), int(id_b))] = int(
+                        pair_df["frame"].nunique()
                     )
-                )
 
-        report_pair_frames(self.name, counts)
+        report_pair_frames(self.name, df, spans, written)
         if not out_frames:
             return pd.DataFrame(
                 columns=[

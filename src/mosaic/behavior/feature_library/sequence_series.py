@@ -261,22 +261,20 @@ def collect_runs[T: np.generic](
         remedy=FIT_SCOPE_REMEDY,
     )
     if unlabeled_entries or too_short:
+        dropped = (
+            f". The short runs hold {dropped_frames} labeled frames"
+            f"{_positives_sentence(dropped_positives, output_names)}"
+            if too_short
+            else ""
+        )
         log.warning(
             "[%s] %d train entries have no label file and %d runs are shorter than "
-            "min_run %d. None of them train",
+            "min_run %d. None of them train%s",
             name,
             unlabeled_entries,
             too_short,
             min_run,
-        )
-    if too_short:
-        log.warning(
-            "[%s] the %d runs shorter than min_run %d hold %d labeled frames%s",
-            name,
-            too_short,
-            min_run,
-            dropped_frames,
-            _positives_sentence(dropped_positives, output_names),
+            dropped,
         )
     if columns is None or not runs:
         msg = (

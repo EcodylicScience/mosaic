@@ -72,6 +72,20 @@ def _tracks(*, nan_rows: bool) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+def _with_untracked_animal(animals: tuple[int, ...]) -> pd.DataFrame:
+    """Animal 1 has a row for every frame and no finite value in any of them, so cleaning removes all of its rows."""
+    rows = [
+        _row(frame, animal, hidden=range(0))
+        for frame in range(FRAMES)
+        for animal in animals
+    ]
+    table = pd.DataFrame(rows)
+    values = [column for column in table.columns if column[:4] in ("poseX", "pose")]
+    values += ["X", "Y", "ANGLE"]
+    table.loc[table["id"].eq(1), values] = np.nan
+    return table
+
+
 def _egocentric(table: pd.DataFrame) -> pd.DataFrame:
     return PairEgocentricFeatures(
         params={"neck_idx": 0, "tail_base_idx": 2, "center_mode": "mean"}
@@ -126,6 +140,7 @@ def test_a_pair_feature_reports_the_frames_one_animal_lacks(
     assert f"({HIDDEN_FRAMES} lost" in report
     assert "sequence s1" in report
     assert "ids 0 and 1" in report
+    assert "g1/s1" in report
 
 
 @pytest.mark.parametrize("who", APPLY)
@@ -177,3 +192,32 @@ def test_a_loss_is_reported_as_a_warning(
     levels = [r.levelno for r in caplog.records if r.getMessage() == report]
     assert levels
     assert set(levels) == {logging.WARNING}
+
+
+@pytest.mark.parametrize("who", ["pair-position", "approach-avoidance"])
+def test_a_table_whose_only_partner_cleaning_removes_reports_every_frame_lost(
+    who: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.INFO):
+        out = APPLY[who](_with_untracked_animal((0, 1)))
+
+    assert out.empty
+    report = _reports(caplog, who)[-1]
+    assert f"0 of {FRAMES} frames that both animals' tracks span" in report
+    assert f"({FRAMES} lost" in report
+    assert f"ids 0 and 1: 0 of {FRAMES}" in report
+
+
+@pytest.mark.parametrize("who", APPLY)
+def test_the_pairs_of_an_animal_that_cleaning_removes_are_counted_as_lost(
+    who: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.INFO):
+        out = APPLY[who](_with_untracked_animal((0, 1, 2)))
+
+    assert out["frame"].nunique() == FRAMES
+    report = _reports(caplog, who)[-1]
+    assert f"{FRAMES} of {3 * FRAMES} frames that both animals' tracks span" in report
+    assert f"ids 0 and 1: 0 of {FRAMES}" in report
+    assert f"ids 1 and 2: 0 of {FRAMES}" in report
+    assert "ids 0 and 2" not in report

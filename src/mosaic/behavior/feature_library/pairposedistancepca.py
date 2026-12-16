@@ -51,10 +51,8 @@ from mosaic.core.params import Declared, Params
 from mosaic.core.spaces import TRACK_SPACES, TrackSpace
 
 from .helpers import (
-    PairFrames,
     with_source_time,
     clean_tracks_grouped,
-    count_pair_frames,
     ensure_columns,
     point_distances,
     refuse_dimension_mismatch,
@@ -608,7 +606,7 @@ class PairPoseDistancePCA:
         order_col = resolve_order_col(df)
 
         df_small, pairs, tri_i, tri_j, spans = self._prep_pairs(df)
-        counts: list[PairFrames] = []
+        written: dict[tuple[str, int, int], int] = {}
         bs = self.params.batch_size
         dup = self.params.duplicate_perspective
         has_frames = C.frame_col in df.columns
@@ -620,7 +618,7 @@ class PairPoseDistancePCA:
             df_a = df_a.sort_values(order_col)
             df_b = df_b.sort_values(order_col)
             merged = df_a.merge(df_b, on=order_col, suffixes=("_A", "_B"))
-            counts.append(count_pair_frames(spans, seq_key, id_a, id_b, len(merged)))
+            written[(seq_key, id_a, id_b)] = len(merged)
             if merged.empty:
                 continue
 
@@ -664,7 +662,7 @@ class PairPoseDistancePCA:
 
                 yield feat_mat, _BatchMeta(frame_arr, id1, id2), persp
 
-        report_pair_frames(self.name, counts)
+        report_pair_frames(self.name, df, spans, written)
 
     def _pose_to_points(self, row_vals: np.ndarray) -> np.ndarray:
         return row_vals.reshape(self.params.dimensions, -1).T

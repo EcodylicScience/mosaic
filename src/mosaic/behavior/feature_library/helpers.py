@@ -19,7 +19,13 @@ import pandas as pd
 
 from mosaic.byte_sizes import format_size
 from mosaic.core.entry import Entry
-from mosaic.core.individuals import iter_individuals, iter_series, series_columns
+from mosaic.core.individuals import (
+    id_arenas,
+    individual_pairs,
+    iter_individuals,
+    iter_series,
+    series_columns,
+)
 from mosaic.core.pipeline._utils import atomic_write
 from mosaic.core.pipeline.memory_limit import usable_memory_bytes
 from mosaic.core.pipeline.series_context import run_bounds
@@ -44,7 +50,6 @@ if TYPE_CHECKING:
 __all__ = [
     "BodyFrame",
     "ExcludeScope",
-    "PairFrames",
     "Run",
     "RunExclusions",
     "SeriesRuns",
@@ -55,7 +60,6 @@ __all__ = [
     "chosen_payload_columns",
     "clean_animal_track",
     "clean_tracks_grouped",
-    "count_pair_frames",
     "cv_block_assignment",
     "cv_block_bounds",
     "cv_fold_assignment",
@@ -918,7 +922,7 @@ def track_frames(
     return tracks
 
 
-def count_pair_frames(
+def _count_pair(
     tracks: Mapping[tuple[str, int], npt.NDArray[np.generic]],
     sequence: str,
     id_a: int,
@@ -927,16 +931,8 @@ def count_pair_frames(
 ) -> PairFrames:
     """Count the frames that the tracks of one pair span, with the frames written.
 
-    Args:
-        tracks: The frames of each animal's track, from :func:`track_frames`.
-        sequence: The sequence of the pair.
-        id_a: The first animal.
-        id_b: The second animal.
-        written: The frames the feature wrote a row for.
-
-    Returns:
-        The pair's counts. A frame an animal has no row for is spanned when the
-        other animal's track brackets it.
+    A frame an animal has no row for is spanned when the other animal's track
+    brackets it.
     """
     frames_a = tracks.get((sequence, id_a))
     frames_b = tracks.get((sequence, id_b))
@@ -949,25 +945,51 @@ def count_pair_frames(
     return PairFrames(sequence, id_a, id_b, spanned, written)
 
 
-def report_pair_frames(who: str, counts: Sequence[PairFrames]) -> None:
+def report_pair_frames(
+    who: str,
+    df: pd.DataFrame,
+    tracks: Mapping[tuple[str, int], npt.NDArray[np.generic]],
+    written: Mapping[tuple[str, int, int], int],
+) -> None:
     """Log how many of the frames that both animals span a pair feature wrote.
 
-    A loss is a warning, and it names the pairs that lost the most. A table that
-    lost none is an info line.
+    The pairs are those of the animals the tracks name before cleaning, so a pair
+    whose animal cleaning removed counts as written 0. A loss is a warning, and it
+    names the pairs that lost the most. A table that lost none is an info line.
 
     Args:
         who: The feature, which the message names.
-        counts: The counts of each pair the feature measured.
+        df: The entry's table, which names its group and sequences and its arenas.
+        tracks: The frames of each animal's track before cleaning, from
+            :func:`track_frames`.
+        written: The frames the feature wrote a row for, by ``(sequence, id_a,
+            id_b)``. A pair that is absent wrote none.
     """
+    sequences = sorted({sequence for sequence, _ in tracks})
+    arenas = id_arenas(df)
+    counts = [
+        _count_pair(
+            tracks,
+            sequence,
+            int(id_a),
+            int(id_b),
+            written.get((sequence, id_a, id_b), 0),
+        )
+        for sequence in sequences
+        for id_a, id_b in individual_pairs(
+            sorted(animal for name, animal in tracks if name == sequence), arenas
+        )
+    ]
     if not counts:
         return
+    entry = _entry_label(df, sequences)
     spanned = sum(count.spanned for count in counts)
-    written = sum(count.written for count in counts)
-    lost = spanned - written
+    total = sum(count.written for count in counts)
+    lost = spanned - total
     share = 100.0 * lost / spanned if spanned else 0.0
     summary = (
-        f"{written} of {spanned} frames that both animals' tracks span have a row "
-        f"({lost} lost, {share:.1f}%)"
+        f"entry {entry}: {total} of {spanned} frames that both animals' tracks "
+        f"span have a row ({lost} lost, {share:.1f}%)"
     )
     if lost <= 0:
         log.info("[%s] %s", who, summary)
@@ -988,6 +1010,14 @@ def report_pair_frames(who: str, counts: Sequence[PairFrames]) -> None:
         summary,
         pairs,
     )
+
+
+def _entry_label(df: pd.DataFrame, sequences: Sequence[str]) -> str:
+    """The ``group/sequence`` of each sequence of *df*, joined by commas."""
+    if COLUMNS.group_col not in df.columns:
+        return ", ".join(sequences)
+    groups = df.groupby(df[COLUMNS.seq_col].astype(str))[COLUMNS.group_col].first()
+    return ", ".join(f"{groups[sequence]}/{sequence}" for sequence in sequences)
 
 
 def smooth_1d(x: np.ndarray, win: int) -> np.ndarray:
