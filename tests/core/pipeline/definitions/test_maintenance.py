@@ -99,16 +99,10 @@ SECOND_SOURCE: Final = MINIMAL_SOURCE.replace(
 ).replace('version = "1"', 'version = "2"')
 """A second version of ``MINIMAL_SOURCE``, of another default and version."""
 
-LABELED_NAME: Final = "labeled-distance"
-LABELED_SOURCE: Final = MINIMAL_SOURCE.replace(
-    f'name = "{MINIMAL_NAME}"', f'name = "{LABELED_NAME}"'
-).replace("scale: float = 1.0", 'scale: float = 1.0\n        label: str = "a"')
-"""A definition whose params hold a ``str``, which may name a model or a run."""
-
-UNLABELED_SOURCE: Final = LABELED_SOURCE.replace(
-    '\n        label: str = "a"', ""
+MODEL_FREE_SOURCE: Final = GLOBAL_SOURCE.replace(
+    f'name = "{GLOBAL_NAME}"', f'name = "{APPLYING_NAME}"'
 ).replace('version = "1"', 'version = "2"')
-"""The next version of ``LABELED_SOURCE``, which holds no ``str`` param."""
+"""A next version of ``APPLYING_SOURCE`` that holds no ``model`` param."""
 
 LATER: Final = datetime.datetime.now(datetime.UTC) + datetime.timedelta(days=30)
 """An instant after every request's hold window."""
@@ -200,18 +194,16 @@ def speed_dataset(tmp_path: Path) -> Dataset:
     ds = make_dataset(tmp_path / "ds")
     add_track_sequences(ds, ("g", "s1"), ("g", "s2"))
     _ = define_feature(ds, MINIMAL_NAME, MINIMAL_SOURCE)
-    _ = define_feature(ds, LABELED_NAME, LABELED_SOURCE)
+    _ = define_feature(ds, APPLYING_NAME, APPLYING_SOURCE)
     return ds
 
 
-def test_a_definition_storage_whose_params_hold_a_str_reads_every_run(
+def test_a_definition_storage_whose_params_hold_a_model_reads_every_run(
     speed_dataset: Dataset,
 ) -> None:
-    """A run of unknown params reads every run when its sidecar declares a ``str``."""
+    """A run of unknown params reads every run when its sidecar declares a ``model``."""
     old = run_speed(speed_dataset, 1)
-    _ = record_open_attempt(
-        speed_dataset, "", target=f"def.{LABELED_NAME}__from__tracks"
-    )
+    _ = record_open_attempt(speed_dataset, "", target=APPLYING_STORAGE)
 
     cleanup = _cleanup(speed_dataset, speed_recipe_stepping(2))
 
@@ -219,7 +211,7 @@ def test_a_definition_storage_whose_params_hold_a_str_reads_every_run(
     assert not imported_definitions()
 
 
-def test_a_definition_storage_whose_params_hold_no_str_reads_no_run(
+def test_a_definition_storage_whose_params_hold_no_model_reads_no_run(
     speed_dataset: Dataset,
 ) -> None:
     old = run_speed(speed_dataset, 1)
@@ -230,15 +222,13 @@ def test_a_definition_storage_whose_params_hold_no_str_reads_no_run(
     assert reasons_by_run(cleanup) == {old: "superseded"}
 
 
-def test_a_run_of_unknown_version_reads_every_run_when_any_version_declares_a_str(
+def test_a_run_of_unknown_version_reads_every_run_when_any_version_declares_a_model(
     speed_dataset: Dataset,
 ) -> None:
     """The version that wrote a run with no ``params.json`` is unknown."""
-    _ = define_feature(speed_dataset, LABELED_NAME, UNLABELED_SOURCE)
+    _ = define_feature(speed_dataset, APPLYING_NAME, MODEL_FREE_SOURCE)
     old = run_speed(speed_dataset, 1)
-    _ = record_open_attempt(
-        speed_dataset, "", target=f"def.{LABELED_NAME}__from__tracks"
-    )
+    _ = record_open_attempt(speed_dataset, "", target=APPLYING_STORAGE)
 
     cleanup = _cleanup(speed_dataset, speed_recipe_stepping(2))
 
@@ -320,9 +310,7 @@ def test_cleanup_of_unknown_params_reads_the_sidecars_under_a_load_scope(
     speed_dataset: Dataset,
 ) -> None:
     old = run_speed(speed_dataset, 1)
-    _ = record_open_attempt(
-        speed_dataset, "", target=f"def.{LABELED_NAME}__from__tracks"
-    )
+    _ = record_open_attempt(speed_dataset, "", target=APPLYING_STORAGE)
     forget_imported_definitions()
 
     with definition_scope(speed_dataset, load=True):

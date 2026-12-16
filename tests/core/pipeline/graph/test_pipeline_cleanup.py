@@ -808,6 +808,18 @@ def test_a_run_an_attempt_that_has_not_named_its_run_may_read_is_kept(
     assert execution_id in cleanup.runs[0].detail
 
 
+def test_a_reader_of_unknown_params_with_a_column_name_field_keeps_no_other_run(
+    dataset: Dataset,
+) -> None:
+    """``speed-angvel`` names a column in ``segment_col``, which names no run."""
+    old = run_speed(dataset, 1)
+    _ = record_open_attempt(dataset, "", target=STORAGE)
+
+    cleanup = _cleanup(dataset, speed_recipe_stepping(2))
+
+    assert reasons_by_run(cleanup) == {old: "superseded"}
+
+
 @pytest.mark.parametrize("unknown", ["unnamed", "unreadable"])
 def test_an_abbreviated_reader_of_unknown_params_keeps_its_upstream_runs(
     dataset: Dataset, unknown: str

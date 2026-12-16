@@ -1021,6 +1021,7 @@ def _definition_entry(sidecar: DefinitionSidecar) -> _DefinitionEntry:
     declaration = _feature_declaration(cls)
     entry = _entry_of_class(
         f"def:{sidecar.name}",
+        "feature",
         declaration,
         cls,
         version=sidecar.version,
@@ -1127,19 +1128,23 @@ def _catalog_entry(name: str, declared: Declaration) -> CatalogEntry:
         )
     cls = feature_class_for_slug(name) if kind == "feature" else op_class_for_kind(name)
     return _entry_of_class(
-        name, declared, cls, version=declared_version(kind, name), definition=None
+        name, kind, declared, cls, version=declared_version(kind, name), definition=None
     )
 
 
 def _entry_of_class(
     name: str,
+    kind: str,
     declared: Declaration,
     cls: type | None,
     *,
     version: str,
     definition: DefinitionWire | None,
 ) -> CatalogEntry:
-    """The editor-catalog entry of a feature or op class, read off *cls*."""
+    """The editor-catalog entry of a *kind* class, read off *cls*.
+
+    *kind* is ``feature`` or ``op``, and decides which fields are reference sites.
+    """
     requires, provides = _column_wires(declared)
     prerequisites = () if cls is None else _prerequisites_of(cls)
     params_cls: object = getattr(cls, "Params", None)
@@ -1149,7 +1154,7 @@ def _entry_of_class(
     reference_fields: dict[str, ReferenceKind] = {}
     field_types = _field_types_of(getattr(cls, "Params", None))
     for field_name, annotation in field_types.items():
-        site = _reference_site_of(annotation)
+        site = _reference_site_of(kind, annotation)
         if site == "result" or site == "identifier" or site == "labels":
             reference_fields[field_name] = site
     ground_truth_fields = tuple(
@@ -1505,7 +1510,7 @@ def _params_field_types(kind: str, name: str) -> dict[str, object]:
     What decides how a reference is substituted. Read from the model rather than
     from a label the recipe author wrote, so a reference lands in the shape its
     consumer actually declares -- an ``ArtifactSpec`` field gets a reference with
-    a pattern, a ``str`` field gets a bare identifier, and neither is a choice
+    a pattern, an op's ``str`` field gets a bare identifier, and neither is a choice
     the file gets to make.
     """
     if kind == "feature":
@@ -1558,7 +1563,8 @@ type ReferenceSite = Literal["result", "identifier", "labels", "unsupported", "u
 """What a params field can be substituted with, read off its declared type.
 
 ``result`` takes ``{feature, run_id}`` -- a ``Result`` or an ``ArtifactSpec``.
-``identifier`` takes the bare upstream identifier, which is how a model is named.
+``identifier`` takes the bare upstream identifier, which is how an op names a model.
+A feature has no such site: its ``str`` fields hold columns, modes, paths and text.
 ``labels`` takes a label conversion step: the field gets its label kind, and the
 step's run is pinned to the labels variant it writes.
 ``unsupported`` is a field that holds neither, so a reference landing there would
@@ -1578,21 +1584,22 @@ def params_reference_site(kind: str, name: str, field_name: str) -> ReferenceSit
     types = _params_field_types(kind, name)
     if field_name not in types:
         return "unknown"
-    return _reference_site_of(types[field_name])
+    return _reference_site_of(kind, types[field_name])
 
 
 def run_reference_fields(name: str) -> frozenset[str]:
     """The top-level params fields of feature *name* that may name another run.
 
-    A field typed as a ``Result`` or an ``ArtifactSpec`` names a feature run, and
-    one typed as a bare identifier names a run or a model. A cleanup reads a run
-    whose params are unknown as reading every run when its feature declares one
-    (:mod:`~.cleanup`). Empty for a name the registry does not know.
+    A field typed as a ``Result`` or an ``ArtifactSpec`` names a feature run. A
+    bare ``str`` field of a feature holds a column name, a mode, a path or free
+    text, so it names none. A cleanup reads a run whose params are unknown as
+    reading every run when its feature declares one (:mod:`~.cleanup`). Empty
+    for a name the registry does not know.
     """
     return frozenset(
         field_name
         for field_name, annotation in _params_field_types("feature", name).items()
-        if _reference_site_of(annotation) in ("result", "identifier")
+        if _reference_site_of("feature", annotation) == "result"
     )
 
 
@@ -1619,13 +1626,17 @@ def _is_definition_model_field(annotation: object) -> bool:
     return any(candidate is DefinitionModel for candidate in candidates)
 
 
-def _reference_site_of(annotation: object) -> ReferenceSite:
-    """How a reference would substitute into a field declared as *annotation*."""
+def _reference_site_of(kind: str, annotation: object) -> ReferenceSite:
+    """How a reference would substitute into a field declared as *annotation*.
+
+    Only an op names a model by a bare identifier. A ``str`` field of a feature
+    or a ``def:`` definition is a column, a mode, a path or free text.
+    """
     if _is_labels_field(annotation):
         return "labels"
     if _is_reference_field(annotation):
         return "result"
-    if _is_identifier_field(annotation):
+    if kind == "op" and _is_identifier_field(annotation):
         return "identifier"
     return "unsupported"
 
@@ -1653,8 +1664,8 @@ def resolve_step_spec(
       variant, and ``None`` leaves each entry's one variant;
     - a params field declared as a ``Result`` or ``ArtifactSpec`` becomes
       ``{feature, run_id}`` plus the reference's pattern when it gave one;
-    - a params field declared as a plain ``str`` becomes the bare identifier,
-      which is how a model is named;
+    - an op's params field declared as a plain ``str`` becomes the bare
+      identifier, which is how an op names a model;
     - a params field declared as a labels source becomes ``{"kind": ...}``
       naming the upstream's label kind, with the reference's ``remap``, ``mask``
       and ``behavior`` when it gives them, and the spec's ``labels_run_id`` pins
@@ -1752,8 +1763,6 @@ def resolve_step_spec(
             if reference.pattern:
                 payload["pattern"] = reference.pattern
             params[name] = payload
-        else:
-            params[name] = upstream.run_id or ""
 
     read_variant: str | None = None
     if step.tracks is not None:

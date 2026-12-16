@@ -134,6 +134,14 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   source takes beside the kind. A params reference is a `ParamsStepRef`; a step's
   `inputs` and `tracks` stay `StepRef`, which takes none of them, and a params
   reference to any other site is refused for carrying one.
+- Which fields are reference sites is decided by `_reference_site_of` in `resolve.py`,
+  and `params_reference_site`, `run_reference_fields` (cleanup) and the catalog's
+  `reference_fields` all read it. A feature or `def:` field is a site only as a
+  `Result` or `ArtifactSpec` (`result`) or a `LabelsSource` (`labels`); its bare `str`
+  fields hold columns, modes, paths and text and are no site. Only an op's bare `str`
+  field is the `identifier` site, which names a model. A new `str` field of a feature
+  changes nothing here; `test_run_reference_fields.py` pins the sites of every
+  registered feature.
 - The `model` of a `def:` step typed `DefinitionModel | None` is a reference site that
   names a fit of the step's own definition (`definition_model_field`, `resolve.py`). A
   `{"step": ...}` there substitutes as a `Result` does, `{feature, run_id}` of the fit's

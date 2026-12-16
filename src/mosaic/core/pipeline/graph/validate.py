@@ -1145,6 +1145,9 @@ def _reference_site_problems(step: Step, name: str, kind: str) -> list[Problem]:
                 )
             )
         elif site == "unsupported":
+            model_identifier = (
+                ", or as the bare identifier that names a model" if kind == "op" else ""
+            )
             found.append(
                 Problem(
                     step.id,
@@ -1152,8 +1155,8 @@ def _reference_site_problems(step: Step, name: str, kind: str) -> list[Problem]:
                     f"{name}'s {field_name!r} holds a plain value rather than a "
                     f"run reference, so a step reference has nothing to "
                     f"substitute into. A reference resolves into a field declared "
-                    f"as a Result or an ArtifactSpec, as a labels source, or as "
-                    f"the bare identifier that names a model",
+                    f"as a Result or an ArtifactSpec or as a labels source"
+                    f"{model_identifier}",
                 )
             )
         elif site != "labels" and (

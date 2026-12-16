@@ -141,7 +141,7 @@ type ReferenceKind = Literal["result", "identifier", "labels"]
 
 ``result`` takes ``{"step": ...}`` substituted as ``{feature, run_id}``;
 ``identifier`` takes one substituted as the upstream's bare identifier, which is
-how a model is named; ``labels`` takes a ``convert-labels`` step, substituted as
+how an op names a model, and no feature has one; ``labels`` takes a ``convert-labels`` step, substituted as
 its label kind and pinning the labels variant it writes. See
 ``params_reference_site``.
 """

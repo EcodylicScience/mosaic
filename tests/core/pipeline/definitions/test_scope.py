@@ -169,7 +169,7 @@ def test_the_readers_answer_for_a_declared_class_from_its_sidecar(
         assert not feature_parallelizable(f"def:{GLOBAL_NAME}")
         assert declared_fit(f"def:{GLOBAL_NAME}", {}, fitting) == (True, True)
         assert declared_fit(SLUG, {}, fitting) == (True, False)
-        assert run_reference_fields(f"def:{TRAITS_NAME}") == frozenset({"label"})
+        assert run_reference_fields(f"def:{TRAITS_NAME}") == frozenset()
         assert feature_reach(build_feature(f"def:{TRAITS_NAME}", None, None)) == 3
 
 
