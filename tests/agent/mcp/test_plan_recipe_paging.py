@@ -16,9 +16,11 @@ from mosaic.agent.mcp.spec import (
     call_tool,
 )
 from mosaic.agent.mcp.summaries import summarize
+from mosaic.behavior.feature_library.heading import HeadingFeature
 from mosaic.core.dataset import Dataset
 from mosaic.core.json_value import JsonValue
 from mosaic.core.pipeline.error_envelope import ErrorEnvelope
+from mosaic.core.pipeline.run import run_feature
 from tests.helpers import RecordingStarter, add_tracks_variant, make_dataset
 
 VARIANT = "convert-trex.0.2-1111111111"
@@ -121,6 +123,25 @@ def test_every_page_carries_the_one_fingerprint_of_the_whole_plan(
 
     assert {page.fingerprint for page in pages + whole} == {pages[0].fingerprint}
     assert {page.recipe_digest for page in pages} == {pages[0].recipe_digest}
+
+
+def test_a_cursor_survives_another_request_finishing_a_step_the_plan_shares(
+    backend: LocalBackend, dataset: Dataset
+) -> None:
+    first = _plan(backend, dataset, limit=PAGE)
+    assert isinstance(first, PlanPage)
+    assert first.next_cursor is not None
+
+    finished = run_feature(
+        dataset, HeadingFeature(params={"output_col": f"heading_{STEPS - 1}"})
+    )
+    assert finished.run_id is not None
+    second = _plan(backend, dataset, limit=PAGE, cursor=first.next_cursor)
+
+    assert isinstance(second, PlanPage), second
+    assert second.fingerprint != first.fingerprint
+    assert second.fingerprint.partition(".")[0] == first.fingerprint
+    assert second.steps[0].step == f"heading{PAGE}"
 
 
 def test_the_plan_level_blocks_are_on_the_first_page_alone(

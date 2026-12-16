@@ -40,7 +40,10 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   writing either file and raise `PlanChanged`, a `conflict` and not a `RefusalReason`
   (`test_pipeline_plan_fingerprint.py`). The score plan's fingerprint is its own: a
   dry run or a moved plan compares it by equality, and any other score run leaves the
-  comparison to `submit_request`'s subset check.
+  comparison to `submit_request`'s subset check. A caller that tells one plan from
+  another across calls compares `fingerprint_digest` and not the whole string, as the
+  `plan_recipe` paging cursor does
+  (`test_a_cursor_survives_another_request_finishing_a_step_the_plan_shares`).
 - A bound step (`Request.bind`, `BoundRef`) is the run it names and is never executed
   (`test_pipeline_bind.py`). The plan gives it that `run_id` and storage and the status
   `bound` (`BOUND_STATUS`, in `COMPLETE_STATUSES`; `model.StepStatus` spells it flat
@@ -282,10 +285,11 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   keeper's reused steps stay out (`plan_digest`, not `plan_fingerprint`), so another
   request finishing one does not make a confirm stale
   (`test_a_keeper_step_finishing_in_full_leaves_the_fingerprint`). Without a variant a
-  keeper over an entry of two variants is `keeper_unresolved`. `retirement_fingerprint` leaves out `planned_at`,
-  sizes and the kept runs. `RetirementSpec` (`model.py`) is the approved form and the
-  params of the `retire-recipes` op (`core/pipeline/retire_recipes.py`), which a worker
-  receives, so a keeper's recipe travels as a document. `run_retirement` writes the op
+  keeper over an entry of two variants is `keeper_unresolved`. `retirement_fingerprint`
+  leaves out `planned_at`, sizes and the kept runs. `RetirementSpec` (`model.py`) is the
+  approved form and the params of the `retire-recipes` op
+  (`core/pipeline/retire_recipes.py`), which a worker receives, so a keeper's recipe
+  travels as a document. `run_retirement` writes the op
   attempt's run-log and refuses a `ctx.run_log` of `None`. It enters
   `definition_scope(ds, load=False)` and holds `submission_lock`, the nearest thing to a
   dataset lock, over the replan and the judging alone, with a `RemovalWatch` guarding

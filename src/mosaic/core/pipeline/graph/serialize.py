@@ -70,6 +70,7 @@ if TYPE_CHECKING:
 __all__ = [
     "LARGE_SCOPE_ENTRIES",
     "cleanup_fingerprint_parts",
+    "fingerprint_digest",
     "plan_digest",
     "plan_fingerprint",
     "plan_matches_fingerprint",
@@ -536,11 +537,12 @@ def plan_matches_fingerprint(plan: Plan, expected: str) -> bool:
     Returns:
         Whether a submission that expects *expected* may go on with *plan*.
     """
-    digest, separator, listed = expected.partition(".")
+    digest = fingerprint_digest(expected)
     if digest != plan_digest(plan):
         return False
-    if not separator:
+    if digest == expected:
         return True
+    listed = expected[len(digest) + 1 :]
     try:
         padded = listed + "=" * (-len(listed) % 4)
         steps = _STEP_IDS.validate_json(
@@ -549,6 +551,17 @@ def plan_matches_fingerprint(plan: Plan, expected: str) -> bool:
     except ValueError:
         return False
     return set(steps) <= set(_reused_steps(plan))
+
+
+def fingerprint_digest(fingerprint: str) -> str:
+    """The digest that a fingerprint of :func:`plan_fingerprint` leads with.
+
+    It names the plan and not the steps it reuses, so it stays equal while
+    another request finishes a step the plan shares. A caller that tells a plan
+    from another across calls compares it, and one that tells whether a reused
+    run is still there uses :func:`plan_matches_fingerprint`.
+    """
+    return fingerprint.partition(".")[0]
 
 
 def _reused_steps(plan: Plan) -> list[str]:

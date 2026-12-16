@@ -291,6 +291,7 @@ if TYPE_CHECKING:
     from .serialize import (
         LARGE_SCOPE_ENTRIES as LARGE_SCOPE_ENTRIES,
         cleanup_fingerprint_parts as cleanup_fingerprint_parts,
+        fingerprint_digest as fingerprint_digest,
         plan_fingerprint as plan_fingerprint,
         plan_matches_fingerprint as plan_matches_fingerprint,
         plan_wire as plan_wire,
@@ -656,6 +657,7 @@ _MODULE_OF: Final[dict[str, str]] = {
     "media_universe": ".scope",
     "LARGE_SCOPE_ENTRIES": ".serialize",
     "cleanup_fingerprint_parts": ".serialize",
+    "fingerprint_digest": ".serialize",
     "plan_fingerprint": ".serialize",
     "plan_matches_fingerprint": ".serialize",
     "plan_wire": ".serialize",
@@ -1079,6 +1081,7 @@ __all__ = [
     "compatible_producers",
     "computed_runs",
     "filter_catalog",
+    "fingerprint_digest",
     "computes_path",
     "computes_root",
     "coverage_against",

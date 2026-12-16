@@ -1935,22 +1935,27 @@ def _page[T](
 def _plan_page(wire: PlanWire, limit: int | None, cursor: str | None) -> PlanPage:
     """Return the window of *wire*'s steps that starts after *cursor*.
 
-    The cursor is ``[last step id, fingerprint]``, because a plan lists its steps
-    in topological order and not in a sortable one. Every page carries the whole
-    plan's fingerprint. The first page carries the plan-level blocks and a later
-    page leaves them empty.
+    The cursor is ``[last step id, digest]``, because a plan lists its steps in
+    topological order and not in a sortable one. The digest is the part of the
+    fingerprint that names the plan (``fingerprint_digest``), so a cursor stays
+    good while another request finishes a step the plan shares. Every page carries the whole plan's fingerprint. The first page
+    carries the plan-level blocks and a later page leaves them empty.
 
     Raises:
         ToolFailure: *cursor* names no step of this plan, or was written for a
-            plan with another fingerprint.
+            plan with another digest.
     """
+    from mosaic.core.pipeline.graph import fingerprint_digest
+
     from .outputs import PlanPage, PlanPageStep
+
+    digest = fingerprint_digest(wire.fingerprint)
 
     start = 0
     if cursor is not None:
         parts = _cursor_key(cursor)
         ids = [step.step for step in wire.steps]
-        if len(parts) != 2 or parts[0] not in ids or parts[1] != wire.fingerprint:
+        if len(parts) != 2 or parts[0] not in ids or parts[1] != digest:
             raise ToolFailure(invalid_cursor(cursor))
         start = ids.index(parts[0]) + 1
     stop = len(wire.steps) if limit is None else start + limit
@@ -1971,9 +1976,7 @@ def _plan_page(wire: PlanWire, limit: int | None, cursor: str | None) -> PlanPag
         parallel=wire.parallel if first else None,
         locked_steps=wire.locked_steps if first else (),
         steps_total=len(wire.steps),
-        next_cursor=(
-            json.dumps([wire.steps[stop - 1].step, wire.fingerprint]) if more else None
-        ),
+        next_cursor=(json.dumps([wire.steps[stop - 1].step, digest]) if more else None),
     )
 
 
