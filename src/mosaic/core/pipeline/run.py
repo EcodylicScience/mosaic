@@ -61,6 +61,7 @@ from .definitions.store import (
     DefinitionModelRefused,
     is_definition_slug,
 )
+from .atomic_temps import sweep_atomic_temps
 from .entry_claim import INFLIGHT_REFRESH_SECONDS, held_run_root, renew_run_root_claim
 from .error_kind import ClassifiedError, ErrorKind
 from .identity_scheme import (
@@ -3668,6 +3669,9 @@ def _run_feature_impl(
     # Run root + params.json
     run_root = feature_run_root(ds, storage_feature_name, run_id)
     run_root.mkdir(parents=True, exist_ok=True)
+    # A worker killed in a write left its temporary file here, and a peer of the
+    # same run may be writing its own.
+    _ = sweep_atomic_temps(run_root, ds.base_dir, ctx.execution_id)
     dataset_base = ds.base_dir.resolve()
     resolved_run_root = run_root.resolve()
 

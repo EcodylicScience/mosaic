@@ -25,6 +25,8 @@ import datetime
 import socket
 from collections.abc import Mapping, Sequence
 
+from pathlib import Path
+
 from mosaic.runlog import (
     LIVENESS_STALE_INTERVALS,
     TERMINAL_STATUSES,
@@ -32,6 +34,8 @@ from mosaic.runlog import (
     RunLogSnapshot,
     fold_run_records,
     parse_instant,
+    read_run_records,
+    run_log_dir,
 )
 
 from .markers import (
@@ -42,6 +46,7 @@ from .markers import (
 )
 
 __all__ = [
+    "attempt_is_over",
     "attempt_liveness",
     "is_local",
     "last_process_liveness",
@@ -165,3 +170,14 @@ def last_process_liveness(
         return None
     snapshot = fold_run_records(execution_id, records[starts[-1] :])
     return None if snapshot is None else snapshot_liveness(snapshot, now=now)
+
+
+def attempt_is_over(base_dir: Path, execution_id: str) -> bool:
+    """Whether the last process of *execution_id* reads ended, or dead.
+
+    A run-log that holds several ``started`` events is read from the last, so an
+    attempt that began again is not over because an earlier process of it ended. An
+    attempt whose run-log is not visible under *base_dir* is not known to be over.
+    """
+    records = read_run_records(run_log_dir(base_dir), execution_id)
+    return last_process_liveness(execution_id, records) in ("ended", "dead")

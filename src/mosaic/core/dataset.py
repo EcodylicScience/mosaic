@@ -222,6 +222,7 @@ from .pipeline.entry_pool import (
     dataset_ref,
     worker_dataset,
 )
+from .pipeline.atomic_temps import sweep_atomic_temps
 from .pipeline.parallelism import ParallelSettings, default_max_workers
 from .pipeline.process_pool import caller_guarded_process_pool
 from .pipeline.staged_tables import (
@@ -12394,14 +12395,13 @@ class Dataset:
             self, overwrite=overwrite, on_entry_rowed=on_entry_rowed
         )
         # Files that a run killed before this one left staged are no table of any
-        # row, and a worker of this run stages under names of its own.
+        # row, and a worker of this run stages under names of its own. The same
+        # goes for the temporary files of a write that a kill cut short.
         variant_ids = self._conversion_variant_ids(df, params)
         for variant_id in variant_ids:
-            _ = sweep_staged(
-                tracks_variant_root(self.get_root("tracks"), variant_id),
-                self.base_dir,
-                execution_id,
-            )
+            variant_root = tracks_variant_root(self.get_root("tracks"), variant_id)
+            _ = sweep_staged(variant_root, self.base_dir, execution_id)
+            _ = sweep_atomic_temps(variant_root, self.base_dir, execution_id)
         facts = self.conversion_facts(variant_ids)
 
         def report_lost(lost: EntryFailure) -> None:

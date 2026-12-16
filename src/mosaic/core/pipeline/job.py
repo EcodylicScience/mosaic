@@ -34,7 +34,7 @@ import threading
 import time
 import traceback
 from collections.abc import Callable, Generator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -44,6 +44,7 @@ from mosaic import runlog
 from mosaic.version import installed_version
 
 from ._utils import new_execution_id
+from .atomic_temps import writing_attempt
 from .dataset_lock import shared_dataset_lock
 from .gpu_lease import leased_card
 from .index_commit import (
@@ -979,7 +980,10 @@ def _tracked_attempt(
         if recorder is not None:
             if records_before:
                 recorder.record(records_before)
-        yield ctx
+        # An untracked attempt keeps no run-log that says whether it is over, so its
+        # writes name their process.
+        with writing_attempt(execution_id) if run_log is not None else nullcontext():
+            yield ctx
     except (Cancelled, KeyboardInterrupt):
         if run_log is not None:
             _flush_progress(ctx)

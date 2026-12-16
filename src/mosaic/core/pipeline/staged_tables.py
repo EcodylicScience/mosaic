@@ -30,11 +30,10 @@ from uuid import uuid4
 import pandas as pd
 
 from mosaic.core.helpers import make_entry_key, text_cell
-from mosaic.runlog import read_run_records, run_log_dir
 
 from .entry_pool import EntryFailure
 from .pacing import Pacer
-from .process_liveness import last_process_liveness
+from .process_liveness import attempt_is_over
 from .tracks_index import TracksRowDraft, refuse_colliding_drafts, write_tracks_rows
 from .writers import write_parquet_atomic
 
@@ -135,22 +134,12 @@ def sweep_staged(
         if (
             attempt is not None
             and attempt != execution_id
-            and not over.setdefault(attempt, _attempt_is_over(base_dir, attempt))
+            and not over.setdefault(attempt, attempt_is_over(base_dir, attempt))
         ):
             continue
         path.unlink(missing_ok=True)
         removed += 1
     return removed
-
-
-def _attempt_is_over(base_dir: Path, execution_id: str) -> bool:
-    """Whether the last process of *execution_id* reads ended, or dead.
-
-    A run-log that holds several ``started`` events is read from the last, so an
-    attempt that began again is not over because an earlier process of it ended.
-    """
-    records = read_run_records(run_log_dir(base_dir), execution_id)
-    return last_process_liveness(execution_id, records) in ("ended", "dead")
 
 
 class TableCommitter:

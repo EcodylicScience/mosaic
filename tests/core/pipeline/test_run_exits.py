@@ -65,6 +65,7 @@ from mosaic.core.pipeline.index import (
 from mosaic.core.pipeline.index_csv import IndexCSV
 from mosaic.core.pipeline.index_lock import IndexLockTimeout
 from mosaic.core.pipeline.job import Cancelled, CancelToken, install_signal_handler
+from mosaic.core.pipeline.atomic_temps import parse_atomic_temp
 from mosaic.core.pipeline.markers import ATOMIC_TEMP_PREFIX, ATOMIC_TEMP_SUFFIX
 from mosaic.core.pipeline.loading import CoreSelector
 from mosaic.core.pipeline.memory_watch import MemoryWatch
@@ -498,10 +499,12 @@ def _check_exit(
 def _temporary_sequence(path: Path) -> str:
     """The sequence whose output the temporary file *path* of ``atomic_write`` was for.
 
-    The file is named ``.<entry key>-<random>.tmp``.
+    The file is named ``.<entry key>-<writer>-<random>.tmp``, and a writer names a
+    process or an attempt (``tests/core/pipeline/test_atomic_temp_sweep.py``).
     """
     name = path.name.removeprefix(ATOMIC_TEMP_PREFIX).removesuffix(ATOMIC_TEMP_SUFFIX)
-    return parse_entry_key(name.rsplit("-", 1)[0])[1]
+    assert parse_atomic_temp(path.name) is not None
+    return parse_entry_key(name.rsplit("-p~", 1)[0].rsplit("-a~", 1)[0])[1]
 
 
 def _check_disk_and_rerun(
@@ -524,7 +527,7 @@ def _check_disk_and_rerun(
     left exactly one hidden temporary file, which no ``*.parquet`` filter takes, and
     no other temporary file is left. A rerun of *rerun*, a feature that holds
     nothing, with *options* and the same run id computes exactly the sequences
-    without an output.
+    without an output, and removes the temporary files that the killed run left.
     """
     assert run_id
     index = _indexed(exits.ds, run_id)
@@ -551,6 +554,7 @@ def _check_disk_and_rerun(
         options,
     )
     assert again.run_id == run_id
+    assert list(run_root.rglob(".*.tmp")) == []
     assert exits.applied() == set(_SEQUENCES) - {path.stem for path in on_disk}
     finished = read_run(run_log_dir(exits.ds.base_dir), f"{execution_id}AGAIN")
     assert finished is not None

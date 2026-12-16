@@ -1063,7 +1063,14 @@ are in `graph/AGENTS.md`.
   flushed; thread workers still running after a second interrupt; a process worker
   killed after its rename and before it returned. A rerun serves such an output when its
   provenance is blank on both sides and recomputes it otherwise. A process worker killed
-  while it writes leaves a hidden temporary file and no output.
+  while it writes leaves a hidden temporary file and no output. The temporary name of
+  `atomic_write` names its writer (`atomic_temps.py`: the attempt that
+  `job_context` holds through `writing_attempt`, else the pid with its boot and host),
+  and `sweep_atomic_temps` removes the orphans at the start of a feature run, a
+  conversion and a resample, beside `sweep_staged`, reading liveness through
+  `process_liveness.attempt_is_over`. A file of a writer that runs or is not known to be
+  gone stays, and one of no named writer goes after a day
+  (`tests/core/pipeline/test_atomic_temp_sweep.py`).
 - For an entry whose task loads it, the parent checks for a cancel, waits for a free
   worker (`EntryPool.wait_for_worker`), runs the gate (`admission_margin` above 0) and
   then the floor when there are several workers, enters the entry in flight and

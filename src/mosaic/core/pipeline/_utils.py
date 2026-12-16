@@ -14,7 +14,8 @@ from pydantic import BaseModel
 from mosaic.core import scope as scope_module
 from mosaic.core.entry import Entry
 from mosaic.core.helpers import make_entry_key
-from mosaic.core.pipeline.markers import ATOMIC_TEMP_PREFIX, ATOMIC_TEMP_SUFFIX
+from mosaic.core.pipeline.atomic_temps import atomic_temp_prefix
+from mosaic.core.pipeline.markers import ATOMIC_TEMP_SUFFIX
 from mosaic.core.pipeline.series_layout import SeriesLayout, SeriesMemberFiles
 from mosaic.core.pipeline.storage_names import text_digest
 from mosaic.core.spaces import TrackSpace
@@ -419,7 +420,9 @@ def atomic_write(
     sees a partial file, and a failed/interrupted write never clobbers a
     pre-existing *final_path*. The temp is removed if anything raises. The temp
     name is a leading-dot, ``.tmp``-suffixed hidden file so an orphan left by a
-    hard kill never matches ``*.parquet`` output filters.
+    hard kill never matches ``*.parquet`` output filters. It names its writer, so
+    that the next run of the run root removes an orphan and leaves the temp of a
+    write still running (:func:`~mosaic.core.pipeline.atomic_temps.sweep_atomic_temps`).
 
     Args:
         final_path: The file to write.
@@ -436,7 +439,7 @@ def atomic_write(
         final_path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(
         dir=final_path.parent,
-        prefix=f"{ATOMIC_TEMP_PREFIX}{final_path.stem}-",
+        prefix=atomic_temp_prefix(final_path.stem),
         suffix=ATOMIC_TEMP_SUFFIX,
     )
     os.close(fd)  # mkstemp returns an open fd; the writer reopens tmp by path

@@ -40,6 +40,7 @@ from mosaic.core.pipeline.entry_pool import (
     dataset_ref,
     worker_dataset,
 )
+from mosaic.core.pipeline.atomic_temps import sweep_atomic_temps
 from mosaic.core.pipeline.job import JobContext
 from mosaic.core.pipeline.staged_tables import (
     StagedTrackTable,
@@ -260,8 +261,10 @@ class ResampleTracksOp(Op[ResampleTracksParams]):
         variant_root = tracks_variant_root(tracks_root, variant)
         # Files that a run killed before this one left staged are no table of any
         # row, and a worker of this run stages under names of its own. A shard of
-        # the same variant that is still running keeps its staged files.
+        # the same variant that is still running keeps its staged files, and a write
+        # that is still running its temporary file.
         _ = sweep_staged(variant_root, ds.base_dir, ctx.execution_id)
+        _ = sweep_atomic_temps(variant_root, ds.base_dir, ctx.execution_id)
         written = written_tables(ds, variant)
         committer = TableCommitter(
             ds, overwrite=overwrite, on_entry_rowed=ctx.entry_rowed
