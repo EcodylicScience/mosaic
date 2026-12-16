@@ -8,6 +8,37 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: temporary-file sweep, pair-frame reports, selection tags and a faster lightning-action spool
+
+No run id, golden or output byte moves, and no feature version changes.
+
+- Fixed: a worker killed in the middle of an atomic write (SIGKILL, the out-of-memory
+  killer, a lost node) no longer leaves its hidden temporary file in the run root.
+  Temporary files now name the attempt or process that wrote them, and each run start
+  removes the ones whose writer is gone. A file of a running writer stays. A file with
+  no named writer goes after 24 hours. Process-named temporary files avoid reserved
+  characters in file names, so they are safe on Windows and SMB mounts.
+- Changed: pair-egocentric, pair-position, approach-avoidance and pair-posedistance-pca
+  log per entry how many of the frames that both animals' tracks span they wrote a row
+  for, with a warning that names the pairs that lost the most, including pairs whose
+  animal cleaning removed entirely. Sequence-series training (`collect_runs`) adds the
+  labeled frames of the runs shorter than `min_run`, and the positive frames of each
+  output, to its existing warning.
+- Changed: visual-network refuses a table that lacks the tail or an outline keypoint
+  column, or a direct apply call, with the keypoints the table carries. In a run, a
+  missing head, eye or heading-back column is still refused by the column contract,
+  which names the missing columns only.
+- Changed: `mosaic selection save` takes `--tag NAME=VALUE`, as `pipeline plan` and
+  `summarize` do, and its `--from-scope` help names the `sequence_tags` form. The MCP
+  `manage_dataset` `add_source` takes `exclude_patterns` for tracks and labels sources.
+- Fixed: a pipeline step named `tracks` no longer makes the recipe tree and the pipeline
+  diagram recurse without end. The refusal of an op named in a feature step's `inputs`
+  says to name `tracks` in the step's `inputs` and add `"tracks": {"step": "<id>"}`
+  beside `inputs`, or, for a feature that reads feature outputs only, to put a feature
+  step that reads the tracks between them.
+- Changed: lightning-action writes its training and prediction CSVs about 4x faster,
+  with the same bytes and the same run ids.
+
 ## Unreleased: partial runs, chained source reads, resample rates and pooled cameras
 
 No run id and no golden moves, and no feature version changes. Valid resample rates keep
