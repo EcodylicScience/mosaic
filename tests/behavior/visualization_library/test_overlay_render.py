@@ -127,6 +127,22 @@ def test_a_centroid_only_table_still_draws() -> None:
     assert _drawn_pixels(pose=False) > 0, "a centroid-only table drew nothing"
 
 
+def test_a_table_with_only_a_wcentroid_pair_draws_nothing() -> None:
+    """The drawn position is ``X``/``Y``; ``X#wcentroid`` is not a fallback."""
+    table = _tracks_frame(pose=False).rename(
+        columns={"X": "X#wcentroid", "Y": "Y#wcentroid"}
+    )
+
+    overlay = prepare_overlay(table, _NO_LABELS)
+
+    infos = [
+        info
+        for frame in overlay["per_frame"].values()
+        for info in frame["ids"].values()
+    ]
+    assert all("centroid" not in info for info in infos)
+
+
 def test_the_overlay_carries_a_centroid_when_there_is_no_pose() -> None:
     """The same defect one level down, where the cause is legible.
 
@@ -164,22 +180,28 @@ def test_text_labels_take_their_colors_from_a_digest_and_not_a_salted_hash() -> 
 
 
 def _add_variant(
-    ds: Dataset, variant: str, *, pose: bool, table: pd.DataFrame | None = None
+    ds: Dataset,
+    variant: str,
+    *,
+    pose: bool,
+    table: pd.DataFrame | None = None,
+    sequence: str = "seq",
 ) -> None:
-    """Write one tracks variant for the ``seq`` entry and register it.
+    """Write one tracks variant for the *sequence* entry and register it.
 
     *table* replaces the default single-individual table.
     """
     out_dir = ds.get_root("tracks") / variant
     out_dir.mkdir(parents=True, exist_ok=True)
-    out_path = out_dir / "seq.parquet"
+    out_path = out_dir / f"{sequence}.parquet"
     table = _tracks_frame(pose=pose) if table is None else table
+    table = table.assign(sequence=sequence)
     table.to_parquet(out_path)
     write_tracks_row(
         ds,
         run_id=variant,
         group="",
-        sequence="seq",
+        sequence=sequence,
         out_path=out_path,
         producer=variant.split(".")[0],
         # What the TREx tracking root declares (`tracking_roots.py`), and what
@@ -969,30 +991,196 @@ def test_an_unlabeled_individual_is_gray_under_color_by_and_id_colored_without()
     assert plain["per_frame"][0]["ids"][1]["color"] == color_for_id(1)
 
 
-def test_the_drawn_label_values_of_a_run_span_its_entries(
+def test_the_drawn_label_values_of_a_run_span_its_index_rows(
     tmp_path: Path,
     make_media_dataset: Callable[[Path], Dataset],
     make_imgstore: Callable[..., tuple[Path, list[np.ndarray]]],
 ) -> None:
     pytest.importorskip("imgstore")
     ds = _feature_dataset(tmp_path, make_media_dataset, make_imgstore)
-    run_root = add_feature_run(
-        ds, "classifier", _PAIR_RUN, entries=[("", "seq"), ("", "other")]
+    _add_classifier_run(
+        ds, {"seq": ["walk", "rest"], "other": ["attack", "walk"]}, ident=0
     )
-    for sequence, labels in (("seq", ["walk", "rest"]), ("other", ["attack", "walk"])):
-        pd.DataFrame(
-            {
-                "frame": [0, 1],
-                "group": ["", ""],
-                "id": [0, 0],
-                "sequence": [sequence, sequence],
-                "prob_a": [0.5, 0.5],
-                "predicted_label": labels,
-            }
-        ).to_parquet(run_root / f"{sequence}.parquet")
 
-    values = drawn_label_values(
-        ds, "classifier", _PAIR_RUN, [("", "seq"), ("", "other")]
-    )
+    values = drawn_label_values(ds, "classifier", _PAIR_RUN)
 
     assert sorted(values) == ["attack", "rest", "walk"]
+
+
+def test_the_drawn_label_values_of_the_latest_run_are_read_without_a_run_id(
+    tmp_path: Path,
+    make_media_dataset: Callable[[Path], Dataset],
+    make_imgstore: Callable[..., tuple[Path, list[np.ndarray]]],
+) -> None:
+    pytest.importorskip("imgstore")
+    ds = _feature_dataset(tmp_path, make_media_dataset, make_imgstore)
+    _add_classifier_run(ds, {"seq": ["walk", "rest"]}, ident=0)
+
+    assert sorted(drawn_label_values(ds, "classifier", None)) == ["rest", "walk"]
+
+
+def test_the_drawn_label_values_are_renamed(
+    tmp_path: Path,
+    make_media_dataset: Callable[[Path], Dataset],
+    make_imgstore: Callable[..., tuple[Path, list[np.ndarray]]],
+) -> None:
+    pytest.importorskip("imgstore")
+    ds = _feature_dataset(tmp_path, make_media_dataset, make_imgstore)
+    _add_classifier_run(ds, {"seq": ["walk", "rest"]}, ident=0)
+
+    values = drawn_label_values(
+        ds, "classifier", _PAIR_RUN, rename=label_renamer({"walk": "go"})
+    )
+
+    assert sorted(values) == ["go", "rest"]
+
+
+def _add_classifier_run(
+    ds: Dataset, labels: dict[str, list[str]], *, ident: int, variant: str | None = None
+) -> Result[str]:
+    """Record a finished individual-level run, one table per sequence of *labels*.
+
+    Each table holds two frames of one individual labeled with the sequence's
+    values. With *variant*, the run records the tracks variant it read.
+    """
+    run_root = add_feature_run(
+        ds, "classifier", _PAIR_RUN, entries=[("", sequence) for sequence in labels]
+    )
+    if variant is not None:
+        write_run_params(
+            run_root, {"_inputs": ["tracks"], "_resolved": [tracks_edge(variant)]}
+        )
+    for sequence, values in labels.items():
+        pd.DataFrame(
+            {
+                "frame": list(range(len(values))),
+                "group": [""] * len(values),
+                "id": [ident] * len(values),
+                "sequence": [sequence] * len(values),
+                "prob_a": [0.5] * len(values),
+                "predicted_label": values,
+            }
+        ).to_parquet(run_root / f"{sequence}.parquet")
+    return Result(feature="classifier", run_id=_PAIR_RUN)
+
+
+def test_a_pair_series_is_renamed_by_label_maps() -> None:
+    """A pair-level input draws the names its ``label_maps`` entry gives."""
+    from mosaic.behavior.visualization_library.playback import rename_labels
+
+    series = pd.Series(["walk", "rest"], index=[0, 1])
+    labels: dict[str, Any] = {
+        "per_id": {"clf": {0: series.copy()}},
+        "per_pair": {"clf": {(0, 1): series.copy()}},
+        "raw": {},
+    }
+
+    rename_labels(labels, {"clf": {"walk": "go"}})
+
+    assert list(labels["per_id"]["clf"][0]) == ["go", "rest"]
+    assert list(labels["per_pair"]["clf"][(0, 1)]) == ["go", "rest"]
+
+
+def _two_entry_dataset(
+    tmp_path: Path,
+    make_media_dataset: Callable[[Path], Dataset],
+    make_imgstore: Callable[..., tuple[Path, list[np.ndarray]]],
+    labels: dict[str, list[str]],
+) -> tuple[Dataset, Result[str]]:
+    """A dataset of the entries of *labels*, with a classifier run over all of them."""
+    ds = _store_dataset(tmp_path, make_media_dataset, make_imgstore, [""])
+    search = ds.get_root("media_raw") / "recordings"
+    _ = make_imgstore(
+        name="other",
+        parent=search,
+        nframes=_FRAMES,
+        chunksize=4,
+        shape=(_SIZE[1], _SIZE[0], 3),
+    )
+    ds.index_media([search])
+    ds.roots["features"] = str(Path(ds.base_dir) / "features")
+    ds.ensure_roots()
+    ds.save()
+    variant = "ultralytics.8.4-aaaaaaaaaa"
+    for sequence in labels:
+        _add_variant(ds, variant, pose=True, table=_two_id_tracks(), sequence=sequence)
+    return ds, _add_classifier_run(ds, labels, ident=0, variant=variant)
+
+
+def _color_of_walk_per_entry(
+    ds: Dataset,
+    run: Result[str],
+    monkeypatch: pytest.MonkeyPatch,
+    sequences: list[str],
+) -> dict[str, tuple[int, int, int]]:
+    """Run the overlay colored by the classifier over *sequences*.
+
+    Returns the color that each entry's overlay gives to individual 0, whose
+    label on the first frame is ``walk``.
+    """
+    from mosaic.behavior.visualization_library import overlay_feature
+    from mosaic.core.pipeline.run import run_feature
+    from mosaic.core.scope import Scope
+
+    seen: dict[str, tuple[int, int, int]] = {}
+    real = overlay_feature.build_overlay
+
+    def spy(ds: Dataset, group: str, sequence: str, *args: Any, **kwargs: Any) -> Any:
+        built = real(ds, group, sequence, *args, **kwargs)
+        seen[sequence] = built[0]["per_frame"][0]["ids"][0]["color"]
+        return built
+
+    monkeypatch.setattr(overlay_feature, "build_overlay", spy)
+    _ = run_feature(
+        ds,
+        Overlay(
+            Overlay.Inputs((run,)),
+            params={"label_kind": None, "color_by": "classifier"},
+        ),
+        scope=Scope(sequences=sequences),
+        tracks_run_id="ultralytics.8.4-aaaaaaaaaa",
+        track=False,
+    )
+    return seen
+
+
+_RUN_LABELS = {"seq": ["walk", "rest"], "other": ["walk", "attack"]}
+"""Sorted, the run's values are attack, rest, walk: walk takes slot 2."""
+
+
+def test_a_label_has_the_same_color_in_every_entry_of_a_run(
+    tmp_path: Path,
+    make_media_dataset: Callable[[Path], Dataset],
+    make_imgstore: Callable[..., tuple[Path, list[np.ndarray]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pytest.importorskip("imgstore")
+    ds, run = _two_entry_dataset(
+        tmp_path, make_media_dataset, make_imgstore, _RUN_LABELS
+    )
+
+    seen = _color_of_walk_per_entry(ds, run, monkeypatch, ["seq", "other"])
+
+    assert seen == {"seq": LABEL_PALETTE[2], "other": LABEL_PALETTE[2]}
+
+
+def test_a_label_has_the_same_color_whatever_scope_the_overlay_runs_over(
+    tmp_path: Path,
+    make_media_dataset: Callable[[Path], Dataset],
+    make_imgstore: Callable[..., tuple[Path, list[np.ndarray]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The colors are a function of the input run, which the overlay's id names.
+
+    Ranking over the entries in scope would give ``walk`` slot 1 here, because
+    ``seq`` alone holds only ``rest`` and ``walk``, while the run holds
+    ``attack`` as well.
+    """
+    pytest.importorskip("imgstore")
+    ds, run = _two_entry_dataset(
+        tmp_path, make_media_dataset, make_imgstore, _RUN_LABELS
+    )
+
+    seen = _color_of_walk_per_entry(ds, run, monkeypatch, ["seq"])
+
+    assert seen == {"seq": LABEL_PALETTE[2]}

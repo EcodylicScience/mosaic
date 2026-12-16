@@ -28,6 +28,22 @@ if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
 
 
+def rename_labels(
+    labels: dict[str, Any], label_maps: Dict[str, dict[Any, Any]]
+) -> None:
+    """Rename the label series of *labels* in place, as each feature's map says.
+
+    Both the individual and the pair series of a mapped feature are renamed, so
+    a value is drawn under the name that its color was ranked by.
+    """
+    for feat, mapping in label_maps.items():
+        rename = label_renamer(mapping)
+        for level in ("per_id", "per_pair"):
+            series_by_key = labels.get(level, {}).get(feat, {})
+            for key, series in list(series_by_key.items()):
+                series_by_key[key] = series.map(rename)
+
+
 def build_overlay(
     ds: "Dataset",
     group: str,
@@ -54,11 +70,7 @@ def build_overlay(
     )
 
     if label_maps:
-        for feat, mapping in label_maps.items():
-            per_id = labels.get("per_id", {}).get(feat, {})
-            rename = label_renamer(mapping)
-            for key, series in list(per_id.items()):
-                per_id[key] = series.map(rename)
+        rename_labels(labels, label_maps)
 
     gt_df = None
     if label_kind:

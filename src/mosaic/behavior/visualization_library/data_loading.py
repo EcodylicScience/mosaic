@@ -8,7 +8,7 @@ This module contains functions for loading tracks and labels:
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, Final, Optional, Tuple
 
@@ -89,6 +89,31 @@ def _normalize_identity_columns(df: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
+def _feature_run_rows(
+    ds: Dataset, feature_name: str, run_id: Optional[str]
+) -> pd.DataFrame:
+    """The index rows of one run of a feature.
+
+    Args:
+        ds: Loaded Dataset instance.
+        feature_name: The feature's storage name.
+        run_id: The run, or ``None`` for the latest finished run.
+
+    Raises:
+        FileNotFoundError: The feature has no index.
+    """
+    resolved_run_id = run_id
+    if not resolved_run_id:
+        resolved_run_id, _ = latest_feature_run_root(ds, feature_name)
+
+    if not has_feature_index(ds, feature_name):
+        raise FileNotFoundError(
+            f"Missing feature index for '{feature_name}': "
+            f"{feature_index_path(ds, feature_name)}"
+        )
+    return feature_rows(ds, feature_name, run_id=str(resolved_run_id))
+
+
 def _feature_table_path(
     ds: Dataset,
     feature_name: str,
@@ -108,23 +133,14 @@ def _feature_table_path(
         FileNotFoundError: The feature has no index, or the run has no row for
             the entry.
     """
-    resolved_run_id = run_id
-    if not resolved_run_id:
-        resolved_run_id, _ = latest_feature_run_root(ds, feature_name)
-
-    if not has_feature_index(ds, feature_name):
-        raise FileNotFoundError(
-            f"Missing feature index for '{feature_name}': "
-            f"{feature_index_path(ds, feature_name)}"
-        )
-    df_idx = feature_rows(ds, feature_name, run_id=str(resolved_run_id))
+    df_idx = _feature_run_rows(ds, feature_name, run_id)
     df_idx = df_idx[df_idx["sequence"].astype(str) == str(sequence)]
     if "group" in df_idx.columns:
         df_idx = df_idx[df_idx["group"].astype(str) == str(group)]
 
     if df_idx.empty:
         raise FileNotFoundError(
-            f"No rows in feature index for '{feature_name}' run_id='{resolved_run_id}' "
+            f"No rows in feature index for '{feature_name}' run_id='{run_id}' "
             f"group='{group}' sequence='{sequence}'."
         )
     return ds.resolve_path(df_idx.iloc[0]["abs_path"])
@@ -134,29 +150,29 @@ def drawn_label_values(
     ds: Dataset,
     feature_name: str,
     run_id: Optional[str],
-    entries: Iterable[Tuple[str, str]],
     rename: Optional[Callable[[object], object]] = None,
 ) -> list[Any]:
-    """Every value that the overlay draws from a feature across *entries*.
+    """Every value that the overlay draws from one run of a feature.
+
+    The values come from every entry the run's index holds, whatever entries an
+    overlay over it is asked to draw, so they are a function of the run alone.
 
     Args:
         ds: Loaded Dataset instance.
         feature_name: The feature's storage name.
         run_id: The run, or ``None`` for the latest finished run.
-        entries: The ``(group, sequence)`` entries of the overlay's run.
         rename: Applied to each value, as the overlay renames its labels.
 
     Returns:
         The distinct values of the column :func:`pick_label_column` chooses in
-        each entry's table, sorted. An entry the run has no table for adds
-        nothing.
+        each entry's table, sorted.
+
+    Raises:
+        FileNotFoundError: The feature has no index.
     """
     found: set[Any] = set()
-    for group, sequence in entries:
-        try:
-            path = _feature_table_path(ds, feature_name, run_id, group, sequence)
-        except FileNotFoundError:
-            continue
+    for abs_path in _feature_run_rows(ds, feature_name, run_id)["abs_path"]:
+        path = ds.resolve_path(abs_path)
         names = [column.name for column in read_footer(path).columns]
         column = pick_label_column(pd.DataFrame(columns=names))
         if column is None or "frame" not in names:

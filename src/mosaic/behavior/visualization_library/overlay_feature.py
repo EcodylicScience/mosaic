@@ -60,7 +60,8 @@ _COLOR_BY_DESCRIPTION = (
 )
 
 _LABEL_MAPS_DESCRIPTION = (
-    "Names to render per feature, keyed by the label value written as text."
+    "Names to render per feature, keyed by the label value written as text. "
+    "They apply to individual and pair labels alike."
 )
 
 _HIDE_UNLABELED_DESCRIPTION = (
@@ -94,7 +95,7 @@ _PAIR_BOX_FEATURE_DESCRIPTION = (
 )
 
 _PAIR_BOX_BEHAVIORS_DESCRIPTION = (
-    "Behavior values that trigger drawing a pair-level box."
+    "Behavior values that trigger drawing a pair-level box, as label_maps renames them."
 )
 
 _HIDE_INDIVIDUAL_BBOXES_FOR_PAIR_DESCRIPTION = (
@@ -228,7 +229,6 @@ class Overlay:
         self._ds: Dataset | None = None
         self._run_root: Path | None = None
         self._tracks_run_id: str | None = None
-        self._entries: tuple[tuple[str, str], ...] = ()
         self._label_values: list[Any] | None = None
 
         self.storage_feature_name: str = self.name
@@ -251,7 +251,6 @@ class Overlay:
         """
         variants: tuple[str, ...] = tuple(getattr(scope, "tracks_variants", ()))
         self._tracks_run_id = variants[0] if len(variants) == 1 else None
-        self._entries = tuple(sorted(getattr(scope, "entries", ())))
         self._label_values = None
 
     # ----------------------- Feature protocol ---------------------
@@ -350,16 +349,16 @@ class Overlay:
     def _colored_label_values(
         self, feature_runs: dict[str, str | None]
     ) -> list[Any] | None:
-        """The values of the ``color_by`` input across every entry of the run.
+        """The values of the ``color_by`` input across every entry of its run.
 
         A value takes its color from its rank among them, so it has one color in
-        every video of the run. Read once per run. ``None`` when nothing is
-        colored by an input, or when the run's entries are not known.
+        every video of the run, whichever entries the overlay is asked to draw.
+        Read once per run. ``None`` when nothing is colored by an input.
         """
         if self._label_values is not None:
             return self._label_values
         color_by = (self.params.color_by or "").strip().lower()
-        if self._ds is None or not self._entries or color_by in ("", "gt"):
+        if self._ds is None or color_by in ("", "gt"):
             return None
         feature = matching_feature(color_by, feature_runs)
         if feature is None:
@@ -371,7 +370,6 @@ class Overlay:
             self._ds,
             feature,
             feature_runs[feature],
-            self._entries,
             rename=label_renamer(mapping) if mapping else None,
         )
         return self._label_values

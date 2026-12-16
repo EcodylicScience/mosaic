@@ -2534,14 +2534,14 @@ Render one annotated video per sequence, from tracks and drawn labels.
 | --- | --- | --- | --- | --- |
 | `label_kind` | `string` \| `None` | `"behavior"` |  | Kind of converted labels to draw as ground truth. Unset, no ground truth is drawn. |
 | `color_by` | `string` \| `None` | `null` |  | Name of an input feature to color the drawing by, matched without regard to case, not the name of a column. An individual without a value of that input in a frame is drawn in gray, or skipped under hide_unlabeled. The reserved value gt colors by the ground-truth label. |
-| `label_maps` | `object` | _constructed_ |  | Names to render per feature, keyed by the label value written as text. |
+| `label_maps` | `object` | _constructed_ |  | Names to render per feature, keyed by the label value written as text. They apply to individual and pair labels alike. |
 | `hide_unlabeled` | `boolean` | `false` |  | Skip drawing individuals that lack a label after filtering and mapping. A label from any drawn input counts. |
 | `start` | `integer` | `0` |  | The first frame to draw, on the tracks frame axis. A sequence of a continuous group starts at its first frame on that axis, and an earlier start draws from there. |
 | `end` | `integer` \| `None` | `null` |  | The last frame to draw, inclusive, on the tracks frame axis. Unset, drawing continues to the end of the video. |
 | `downscale` | `number` | `1.0` |  | Downscale factor applied to the frame, where 1.0 is no scaling. |
 | `show_individual_bboxes` | `boolean` | `true` |  | Draw a bounding box for each individual. Pose points and labels are drawn regardless. |
 | `pair_box_feature` | `string` \| `None` | `null` |  | Name of the pair-label feature that determines when to draw a union box around both individuals of a pair. |
-| `pair_box_behaviors` | list of `string` | _constructed_ |  | Behavior values that trigger drawing a pair-level box. |
+| `pair_box_behaviors` | list of `string` | _constructed_ |  | Behavior values that trigger drawing a pair-level box, as label_maps renames them. |
 | `hide_individual_bboxes_for_pair` | `boolean` | `false` |  | Skip drawing an individual's own bounding box when it is already inside a drawn pair box. |
 | `draw_options` | `object` | _constructed_ |  | Per-frame drawing options. Recognized keys are show_labels, point_radius, bbox_thickness and font_scale. |
 | `camera` | `string` \| `None` | `null` |  | Which camera of a synchronized recording to draw. Required when the sequence spans more than one, because two views are not one timeline. The media resolver refuses to pick between them rather than concatenating them into a fabricated timeline. |
