@@ -8,6 +8,36 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: partial runs, chained source reads, resample rates and pooled cameras
+
+No run id and no golden moves, and no feature version changes. Valid resample rates keep
+their run ids.
+
+- Changed: `transcode` now ends `failed` with `AllEntriesFailed` when every entry it
+  attempted failed, instead of finishing with exit 0. The JSON of `mosaic pipeline run`
+  (both `--request` and `--recipe`) gains a `partial` list naming each step that lost
+  entries and the entries it lost. `status` still reads `finished`, `verdict` reads
+  `partial`, and `ran` and the exit code are unchanged.
+- Fixed: a chained op digests and reads its source table through one open file, so the
+  digest it records is that of the table it was built from. The recorded digest term is
+  unchanged.
+- Fixed: resample-tracks refuses a `target_fps` or `prefilter` that is zero, negative,
+  nan or infinite at validation, so a recipe step fails to build and a run writes no
+  tracks.
+- Changed: pair-posedistance-pca stores the fit's `pose_indices` and `include` blocks in
+  `model.joblib` only when they depart from the default layout, and applying a model
+  fitted with other keypoints, another order or other distance blocks is refused with
+  the param named. `pipeline verify` of a pair-posedistance-pca fit made before this
+  release with explicit `pose_indices` or an `include_*` param off reports its
+  `model.joblib` keys as different although the numbers are equal; refitting with
+  `--overwrite` renews it. Fits on the default layout verify as before.
+- Changed: collective-motion-metrics, local-order-metrics and frame-aggregate refuse an
+  input whose camera column holds more than one value unless the run partitions by
+  camera. The two collective features also refuse an id that appears under two cameras.
+  Their docstrings no longer say that `subgroup_col="camera"` works with no change.
+- Changed: the documentation of TRex's `track_max_speed` states the default of 40 and that,
+  without `cm_per_pixel`, the unit is pixels per second.
+
 ## Unreleased: overlay label colors and columns, and run-reference fields of features
 
 No identifier moves. Overlay run ids stay at the unreleased `0.2`, and every other run
