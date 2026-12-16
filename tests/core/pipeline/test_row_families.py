@@ -18,6 +18,7 @@ from mosaic.core.pipeline.media_index import media_row_cells
 from mosaic.core.pipeline.row_families import (
     LeftOut,
     RowFamily,
+    _FAMILIES,  # pyright: ignore[reportPrivateUsage]
     apply_append,
     apply_finish,
     PendingFinish,
@@ -121,14 +122,13 @@ class TestRegistry:
             _ = register_row_family(MeasuredRow)
         assert row_family("MeasuredRow") is FAMILY
 
-    def test_the_same_class_registered_again_replaces_its_family(self) -> None:
+    def test_the_same_class_registered_again_replaces_its_family(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setitem(_FAMILIES, "MeasuredRow", FAMILY)
         again = register_row_family(MeasuredRow, dedup_keys=["run_id"])
-        try:
-            assert row_family("MeasuredRow") is again
-        finally:
-            _ = register_row_family(
-                MeasuredRow, dedup_keys=["run_id", "group", "sequence", "camera"]
-            )
+        assert again is not FAMILY
+        assert row_family("MeasuredRow") is again
 
     def test_a_hook_is_kept_on_the_registered_family(self) -> None:
         calls: list[tuple[Path, Path, str]] = []
