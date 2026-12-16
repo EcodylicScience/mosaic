@@ -59,6 +59,7 @@ from typing import (
     Protocol,
     Self,
     TypedDict,
+    cast,
     final,
 )
 
@@ -908,13 +909,29 @@ _PREDICT_PER_ITEM_DESCRIPTION = (
     "config.json or checkpoint that records its own value overrides it."
 )
 
-_CHUNK_LENGTH_DESCRIPTION = "The length of one video chunk."
+_CHUNK_LENGTH_DESCRIPTION = (
+    "The length of one video chunk. A step given model or model_dir is refused when "
+    "this differs from the length the model trained with, and a model_dir "
+    "checkpoint that records no length keeps this value."
+)
 
-_CHUNK_SHIFT_DESCRIPTION = "The stride between the starts of consecutive chunks."
+_CHUNK_SHIFT_DESCRIPTION = (
+    "The stride between the starts of consecutive chunks. A step that applies a "
+    "model, through model or model_dir, strides by this value, whatever stride "
+    "the model trained with."
+)
 
-_CHUNK_STEP_DESCRIPTION = "The stride sampled within one chunk."
+_CHUNK_STEP_DESCRIPTION = (
+    "The stride sampled within one chunk. A step given model or model_dir is "
+    "refused when this differs from the stride the model trained with, and a "
+    "model_dir checkpoint that records no stride keeps this value."
+)
 
-_RESIZE_TO_DESCRIPTION = "The side a frame is resized to before the model reads it."
+_RESIZE_TO_DESCRIPTION = (
+    "The side a frame is resized to before the model reads it. A step given model "
+    "or model_dir is refused when this differs from the side the model trained "
+    "with, and a model_dir checkpoint that records no side keeps this value."
+)
 
 _DEVICE_DESCRIPTION = "Which PyTorch device loads and runs the model."
 
@@ -1477,13 +1494,14 @@ class FeralFeature:
 
         p = self.params
         if isinstance(source, Path):
-            state_dict, cfg, names, is_multilabel = _read_imported(
+            state_dict, cfg, names, is_multilabel, recorded = _read_imported(
                 source, config_path, p
             )
             class_values = tuple(sorted(names))
             class_names = names
         else:
             state_dict, cfg = source["state_dict"], source["cfg"]
+            recorded = recorded_chunk_geometry([cfg])
             class_values = tuple(source["class_values"])
             class_names = dict(source["class_names"])
             is_multilabel = source["is_multilabel"]
@@ -1493,6 +1511,7 @@ class FeralFeature:
                     **_named_values(p.class_names, class_values),
                 }
 
+        refuse_chunk_geometry_mismatch(p, recorded)
         model = _build_network(cfg, len(class_values))
         _load_into(model, state_dict)
         model.to(torch.device(p.device))
@@ -2601,8 +2620,8 @@ def _named_values(
 
 def _read_imported(
     checkpoint: Path, config_path: Path | None, params: FeralFeature.Params
-) -> tuple[dict[str, object], FeralNetwork, dict[int, str], bool]:
-    """The weights, network, classes and multilabel flag of a checkpoint under ``model_dir``."""
+) -> tuple[dict[str, object], FeralNetwork, dict[int, str], bool, dict[str, int]]:
+    """The weights, network, classes, multilabel flag and recorded chunk geometry of a checkpoint under ``model_dir``."""
     import torch
 
     state_dict, meta = _load_checkpoint_state_dict(
@@ -2615,12 +2634,74 @@ def _read_imported(
     )
     names, is_multilabel = checkpoint_classes(params.class_names, meta, config)
     embedded = None if meta is None else meta.get("cfg")
+    candidates = [config, _OBJECT.validate_python(embedded) if embedded else None]
     network = imported_network(
-        [config, _OBJECT.validate_python(embedded) if embedded else None],
+        candidates,
         model_name=params.model_name,
         predict_per_item=params.predict_per_item,
     )
-    return state_dict, network, names, is_multilabel
+    return (
+        state_dict,
+        network,
+        names,
+        is_multilabel,
+        recorded_chunk_geometry(candidates),
+    )
+
+
+_CHUNK_GEOMETRY: Final[tuple[str, ...]] = ("chunk_length", "chunk_step", "resize_to")
+"""The params that define the input a FERAL network reads, which apply must match."""
+
+
+def recorded_chunk_geometry(
+    candidates: Sequence[Mapping[str, object] | None],
+) -> dict[str, int]:
+    """The chunk geometry a model trained with, from the first config that records it.
+
+    A config records it in its ``data`` block. A parameter that block lacks is
+    left out, and so is every parameter when no config holds a ``data`` block.
+    """
+    for candidate in candidates:
+        data = None if candidate is None else candidate.get("data")
+        if isinstance(data, Mapping):
+            recorded = cast("Mapping[str, object]", data)
+            return {
+                name: value
+                for name in _CHUNK_GEOMETRY
+                if isinstance(value := recorded.get(name), int)
+            }
+    return {}
+
+
+def refuse_chunk_geometry_mismatch(
+    params: FeralFeature.Params, recorded: Mapping[str, int]
+) -> None:
+    """Refuse a step whose chunk geometry differs from the one its model trained with.
+
+    ``chunk_shift`` is left out: it moves where chunks start and not what one
+    chunk shows the network.
+
+    Args:
+        params: The step's params.
+        recorded: The geometry the model recorded, as ``recorded_chunk_geometry``
+            returns it. A parameter it lacks is not compared.
+
+    Raises:
+        ValueError: A recorded value differs from the step's, naming each such
+            param with both values.
+    """
+    differing = [
+        f"{name} is {getattr(params, name)} in the step and {recorded[name]} in the "
+        "model"
+        for name in _CHUNK_GEOMETRY
+        if name in recorded and recorded[name] != getattr(params, name)
+    ]
+    if differing:
+        raise ValueError(
+            f"[{FeralFeature.name}] the model trained with a different chunk "
+            f"geometry than the step sets: {'; '.join(differing)}. Set the step's "
+            "values to the ones the model trained with"
+        )
 
 
 _OBJECT: Final = TypeAdapter(dict[str, object])

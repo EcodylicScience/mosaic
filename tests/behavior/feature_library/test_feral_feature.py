@@ -43,6 +43,8 @@ from mosaic.behavior.feature_library.feral_feature import (
     crop_videos,
     imported_network,
     ensembled_predictions,
+    recorded_chunk_geometry,
+    refuse_chunk_geometry_mismatch,
     feral_config,
     feral_input_mode,
     feral_setup_check,
@@ -556,6 +558,78 @@ class TestLoadStateOrder:
 _CROP_RESULT = Result(
     feature="interaction-crop-pipeline__from__tracks", run_id="0.1-abc"
 )
+
+
+class TestChunkGeometry:
+    """An applied model's chunk geometry is the one it trained with, or the step is refused."""
+
+    _TRAINED: ClassVar[dict[str, object]] = {
+        "data": {
+            "chunk_length": 32,
+            "chunk_shift": 16,
+            "chunk_step": 2,
+            "resize_to": 224,
+        }
+    }
+
+    def test_the_first_config_with_a_data_block_gives_its_geometry(self) -> None:
+        recorded = recorded_chunk_geometry(
+            [None, {"backbone": "b"}, self._TRAINED, {"data": {"chunk_length": 8}}]
+        )
+
+        assert recorded == {"chunk_length": 32, "chunk_step": 2, "resize_to": 224}
+
+    def test_a_config_without_a_data_block_records_nothing(self) -> None:
+        assert recorded_chunk_geometry([None, {"backbone": "b"}]) == {}
+
+    def test_a_data_block_leaves_out_the_param_it_lacks(self) -> None:
+        assert recorded_chunk_geometry([{"data": {"resize_to": 224}}]) == {
+            "resize_to": 224
+        }
+
+    def test_a_step_with_the_trained_geometry_is_accepted_with_any_chunk_shift(
+        self,
+    ) -> None:
+        params = _feature(
+            {
+                "model": _TRAINED_FERAL,
+                "chunk_length": 32,
+                "chunk_step": 2,
+                "resize_to": 224,
+                "chunk_shift": 5,
+            }
+        ).params
+
+        refuse_chunk_geometry_mismatch(params, recorded_chunk_geometry([self._TRAINED]))
+
+    def test_each_differing_param_is_named_with_both_values(self) -> None:
+        params = _feature({"model": _TRAINED_FERAL, "chunk_length": 32}).params
+
+        with pytest.raises(ValueError) as raised:
+            refuse_chunk_geometry_mismatch(
+                params, recorded_chunk_geometry([self._TRAINED])
+            )
+
+        message = str(raised.value)
+        assert "chunk_step is 1 in the step and 2 in the model" in message
+        assert "resize_to is 256 in the step and 224 in the model" in message
+        assert "chunk_length" not in message
+        assert "chunk_shift" not in message
+
+    def test_a_model_recording_nothing_accepts_any_step(self) -> None:
+        params = _feature({"model": _TRAINED_FERAL, "chunk_length": 5}).params
+
+        refuse_chunk_geometry_mismatch(params, {})
+
+    def test_the_param_descriptions_say_which_values_an_applying_step_uses(
+        self,
+    ) -> None:
+        properties = FeralFeature.Params.model_json_schema()["properties"]
+
+        for name in ("chunk_length", "chunk_step", "resize_to"):
+            assert "refused" in properties[name]["description"], name
+            assert "model_dir" in properties[name]["description"], name
+        assert "strides by this value" in properties["chunk_shift"]["description"]
 
 
 class TestLoadStateCropInput:
@@ -3349,6 +3423,11 @@ _NESTED_CONFIG: dict[str, object] = {
 }
 
 
+_TRAINED_GEOMETRY_CONFIG: dict[str, object] = {
+    "data": {"chunk_length": 32, "chunk_shift": 16, "chunk_step": 2, "resize_to": 224}
+}
+
+
 def _head_module(num_classes: int) -> torch.nn.Module:
     """A stand-in for FERAL's model: one linear head, whose weights a checkpoint holds."""
     import torch
@@ -3385,7 +3464,9 @@ def _saved_config(feature: FeralFeature, run_root: Path) -> dict[str, object]:
 
 
 def _saved_head_bundle(
-    run_root: Path, class_values: Sequence[int] = (2, 5)
+    run_root: Path,
+    class_values: Sequence[int] = (2, 5),
+    cfg: Mapping[str, object] = _NESTED_CONFIG,
 ) -> dict[str, torch.Tensor]:
     """A ``feral_model.joblib`` and ``feral_config.json`` of a head module's weights.
 
@@ -3400,7 +3481,7 @@ def _saved_head_bundle(
         "class_values": list(class_values),
         "class_names": {value: _NAMES[value] for value in class_values},
         "is_multilabel": False,
-        "cfg": _NESTED_CONFIG,
+        "cfg": dict(cfg),
     }
     _ = joblib.dump(bundle, run_root / "feral_model.joblib")
     _ = (run_root / "feral_config.json").write_text("{}")
@@ -3508,6 +3589,86 @@ class TestLoadModel:
         saved = _saved_config(feature, tmp_path / "saved")
         assert saved["class_values"] == [2, 5]
         assert saved["class_names"] == {"2": "stroll", "5": "run"}
+
+    def test_a_step_with_another_chunk_length_than_its_bundle_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        built = _built_with(monkeypatch)
+        _saved_head_bundle(
+            tmp_path / "run", cfg={**_NESTED_CONFIG, **_TRAINED_GEOMETRY_CONFIG}
+        )
+        feature = _feature({"model": _TRAINED_FERAL, "device": "cpu"})
+
+        with pytest.raises(ValueError, match="chunk_length is 64 in the step and 32"):
+            _ = feature.load_state(tmp_path / "run", {}, {})
+
+        assert built == []
+
+    def test_a_step_with_the_trained_geometry_and_another_chunk_shift_loads(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _ = _built_with(monkeypatch)
+        _saved_head_bundle(
+            tmp_path / "run", cfg={**_NESTED_CONFIG, **_TRAINED_GEOMETRY_CONFIG}
+        )
+        feature = _feature(
+            {
+                "model": _TRAINED_FERAL,
+                "device": "cpu",
+                "chunk_length": 32,
+                "chunk_step": 2,
+                "resize_to": 224,
+                "chunk_shift": 8,
+            }
+        )
+
+        assert feature.load_state(tmp_path / "run", {}, {}) is True
+
+    def test_a_model_dir_config_with_a_data_block_is_compared_with_the_step(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import torch
+
+        built = _built_with(monkeypatch)
+        model_dir = tmp_path / "imported"
+        model_dir.mkdir()
+        torch.save(_head_module(2).state_dict(), model_dir / "model_best.pt")
+        _ = (model_dir / "config.json").write_text(
+            json.dumps({**_NESTED_CONFIG, **_TRAINED_GEOMETRY_CONFIG})
+        )
+        feature = _feature(
+            {
+                "model_dir": str(model_dir),
+                "device": "cpu",
+                "class_names": {"0": "a", "1": "b"},
+            }
+        )
+
+        with pytest.raises(ValueError, match="resize_to is 256 in the step and 224"):
+            _ = feature.load_state(tmp_path / "run", {}, {})
+
+        assert built == []
+
+    def test_a_model_dir_checkpoint_without_a_data_block_keeps_the_step_values(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import torch
+
+        _ = _built_with(monkeypatch)
+        model_dir = tmp_path / "imported"
+        model_dir.mkdir()
+        torch.save(_head_module(2).state_dict(), model_dir / "model_best.pt")
+        _ = (model_dir / "config.json").write_text(json.dumps(_NESTED_CONFIG))
+        feature = _feature(
+            {
+                "model_dir": str(model_dir),
+                "device": "cpu",
+                "chunk_length": 16,
+                "class_names": {"0": "a", "1": "b"},
+            }
+        )
+
+        assert feature.load_state(tmp_path / "run", {}, {}) is True
 
     def test_a_class_name_for_a_value_the_model_lacks_is_refused(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

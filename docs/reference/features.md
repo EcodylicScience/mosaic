@@ -1323,10 +1323,10 @@ FERAL vision-transformer behavior classifier as a pipeline feature.
 | `model_dir` | `string` \| `None` | `null` |  | A directory that holds a checkpoint trained outside mosaic: model_best.pt and, optionally, config.json. Exactly one of templates, model or model_dir. |
 | `model_name` | `string` | `"facebook/vjepa2-vitl-fpc32-256-diving48"` |  | The FERAL backbone: a feral.backbones.BACKBONES key or the matching HuggingFace slug. An unrecognized value raises. The choice also selects the pretrained weights FERAL downloads from the HuggingFace hub on first use, whose license differs per entry; see NOTICE. Ignored with model, whose trained run records its own. With model_dir this is a fallback: a loaded config.json or checkpoint that records its own backbone overrides it. |
 | `predict_per_item` | `integer` | `64` |  | How many predictions the model emits per chunk. Ignored with model, whose trained run records its own. With model_dir this is a fallback: a loaded config.json or checkpoint that records its own value overrides it. |
-| `chunk_length` | `integer` | `64` |  | The length of one video chunk. [frames] |
-| `chunk_shift` | `integer` | `32` |  | The stride between the starts of consecutive chunks. [frames] |
-| `chunk_step` | `integer` | `1` |  | The stride sampled within one chunk. [frames] |
-| `resize_to` | `integer` | `256` |  | The side a frame is resized to before the model reads it. [px] |
+| `chunk_length` | `integer` | `64` |  | The length of one video chunk. A step given model or model_dir is refused when this differs from the length the model trained with, and a model_dir checkpoint that records no length keeps this value. [frames] |
+| `chunk_shift` | `integer` | `32` |  | The stride between the starts of consecutive chunks. A step that applies a model, through model or model_dir, strides by this value, whatever stride the model trained with. [frames] |
+| `chunk_step` | `integer` | `1` |  | The stride sampled within one chunk. A step given model or model_dir is refused when this differs from the stride the model trained with, and a model_dir checkpoint that records no stride keeps this value. [frames] |
+| `resize_to` | `integer` | `256` |  | The side a frame is resized to before the model reads it. A step given model or model_dir is refused when this differs from the side the model trained with, and a model_dir checkpoint that records no side keeps this value. [px] |
 | `device` | `string` | `"cuda"` |  | Which PyTorch device loads and runs the model. |
 | `infer_batch_size` | `integer` | `4` |  | How many chunks apply() reads in one forward pass. Batching is numerically equivalent to reading them one at a time. |
 | `inference_autocast` | `boolean` | `false` |  | Run apply()'s forward pass under bfloat16 autocast instead of full float32, roughly 1.5-2x faster at the cost of a recall shift of around 10 percentage points on threshold-sensitive classes. Read only when the model is on a CUDA device. |
