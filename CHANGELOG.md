@@ -8,6 +8,16 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: lighter imports of the pipeline types and params
+
+No run id, golden or output byte moves, and no feature version changes.
+
+- Changed: importing `mosaic.core.pipeline.types`, its `feature` module, the pipeline
+  markers, media inputs, op identity or preprocess layout no longer loads pandas or
+  joblib, so `mosaic.core.pipeline.types` imports in about 4 ms instead of 450 ms. The
+  types package binds its names on first access and keeps the same public names. The
+  TRex, SLEAP and LitPose params take `JsonValue` from `mosaic.core.json_value`.
+
 ## Unreleased: temporary-file sweep, pair-frame reports, selection tags and a faster lightning-action spool
 
 No run id, golden or output byte moves, and no feature version changes.
