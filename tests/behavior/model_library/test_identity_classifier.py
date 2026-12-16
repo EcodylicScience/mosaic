@@ -122,6 +122,34 @@ def test_an_unusable_recorded_architecture_reads_as_absent(
     assert architecture_from_metadata(stored) is None
 
 
+@pytest.mark.slow
+def test_a_recorded_config_key_this_timm_does_not_know_is_dropped(
+    tmp_path: Path,
+) -> None:
+    """A checkpoint fitted under a newer timm still rebuilds under this one.
+
+    ``PretrainedCfg`` rejects a keyword it has no field for, so the unknown key
+    must not reach ``create_model``.
+    """
+    pytest.importorskip("timm")
+    source = _hub_style_backbone(tmp_path / "hub", {})
+    metadata = architecture_metadata(source)
+    recorded: Any = metadata[PRETRAINED_CFG_KEY]
+    metadata[PRETRAINED_CFG_KEY] = {**recorded, "field_from_a_newer_timm": "x"}
+
+    architecture = architecture_from_metadata(metadata)
+
+    assert architecture is not None
+    assert "field_from_a_newer_timm" not in architecture.pretrained_cfg
+    rebuilt = create_timm_backbone(
+        "someowner/x", load_weights=False, architecture=architecture
+    )
+    assert (
+        architecture_metadata(rebuilt)[PRETRAINED_CFG_KEY]
+        == architecture_metadata(source)[PRETRAINED_CFG_KEY]
+    )
+
+
 def test_a_recorded_architecture_reads_back_with_tuples() -> None:
     """Lists in the checkpoint become the tuples timm declares."""
     pytest.importorskip("timm")

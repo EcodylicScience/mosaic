@@ -5,10 +5,10 @@ backbone needs the same five things before it can do anything of its own:
 resolve a user-typed model name into something ``timm.create_model`` accepts,
 build the backbone without its classifier (pretrained, or offline from the
 architecture a checkpoint recorded or from timm's built-in name when a
-checkpoint supplies the weights), discover the
-preprocessing recipe that backbone was trained under, turn a batch of crops into
-a normalized tensor, and pick a device. This module owns all five so that a
-network module holds only what makes it that network.
+checkpoint supplies the weights), discover the preprocessing recipe that
+backbone was trained under, turn a batch of crops into a normalized tensor, and
+pick a device. This module owns all five so that a network module holds only
+what makes it that network.
 
 **A backbone's recipe travels with it.** Input size and normalization statistics
 are read from the loaded model's own ``pretrained_cfg`` rather than assumed, so
@@ -30,7 +30,7 @@ See ``NOTICE``.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from typing import Any, Final, TypeGuard
 
 import numpy as np
@@ -345,7 +345,9 @@ def architecture_from_metadata(stored: object) -> BackboneArchitecture | None:
 
     A checkpoint written before the keys existed, a malformed record, and an
     architecture the installed timm does not register all give None, and the
-    caller then loads the backbone as it did before.
+    caller then loads the backbone as it did before. A config key the installed
+    timm has no ``PretrainedCfg`` field for, written by a newer timm, is
+    dropped, because ``create_model`` rejects an unknown one.
     """
     if not is_str_mapping(stored):
         return None
@@ -359,11 +361,17 @@ def architecture_from_metadata(stored: object) -> BackboneArchitecture | None:
         or not is_str_mapping(model_args)
     ):
         return None
-    if not import_timm().is_model(name):
+    timm = import_timm()
+    if not timm.is_model(name):
         return None
+    known_keys = {field.name for field in fields(timm.models.PretrainedCfg)}
     return BackboneArchitecture(
         name=name,
-        pretrained_cfg={key: _from_primitive(value) for key, value in cfg.items()},
+        pretrained_cfg={
+            key: _from_primitive(value)
+            for key, value in cfg.items()
+            if key in known_keys
+        },
         model_args={key: _from_primitive(value) for key, value in model_args.items()},
     )
 
