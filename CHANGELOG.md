@@ -8,6 +8,40 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: trajectory-smooth on time, track-subsample orientation and clips, and media index backups
+
+Run ids move for `trajectory-smooth` (0.3 -> 0.4) and `track-subsample` (0.4 -> 0.5), and
+for every step that reads their output, in 0.29.0. `mosaic reconcile` reports an earlier
+run of either as one whose recorded recipe no longer reproduces its identifier, and the
+next run computes it again under its new id. Every other feature's run id, output and
+golden keeps its value; `speed-angvel` stays at 0.3.
+
+- trajectory-smooth 0.4: a filled centroid or pose position is now placed by its row's
+  time rather than its row number, so filled values change on tables with dropped frames
+  (run ids change). Tables without a time column are filled by row as before.
+- trajectory-smooth (`expand_frames`, `savgol_window`, `long_run_frames`) and speed-angvel
+  (`smooth_window`, `step_size`) still count their windows in rows. On a table with
+  uneven time steps they now log a `time_irregular` warning naming the feature and the
+  largest step. speed-angvel stays at 0.3 and its outputs are unchanged.
+- track-subsample 0.5: `kmeans` and `clips` orient each pose from the new `front_idx`
+  (default 0) and `rear_idx` (default 1) keypoints and never read an `ANGLE` column. They
+  now refuse a table without keypoints or with too few finite rows, naming the count,
+  where they used to fall back silently to a stride sample. Existing track-subsample
+  outputs are stale.
+- track-subsample 0.5: a `clips` clip is now `clip_len` consecutive frames of one animal,
+  grouped by id, instead of consecutive rows that mixed animals on a multi-animal table.
+  `kmeans` keeps per-animal rows, now documented.
+- Fixed: `prune-media` and `reprobe-media` no longer overwrite an earlier backup of a
+  media index made in the same second. A second backup now gets a numbered suffix
+  (`index.csv.<UTC second>-1.backup`), and the backup holds the rows that the write
+  replaced.
+- Fixed: `reprobe-media --apply` no longer loses media index rows that a scan, transcode
+  or prune wrote while it was probing. Its changes are applied to the rows read under the
+  index's lock.
+- Changed: `prune-media --apply` and `reprobe-media --apply` hold the dataset lock
+  shared. Each is refused with a `conflict` error while `reconcile --apply` runs, and a
+  running one makes `reconcile --apply` wait its turn. Dry runs take no lock.
+
 ## Unreleased: a second TREx environment for POLO point models
 
 No run id and no output moves. `MOSAIC_TREX_POLO_CONDA_ENV` and `MOSAIC_TREX_POLO_BIN`
