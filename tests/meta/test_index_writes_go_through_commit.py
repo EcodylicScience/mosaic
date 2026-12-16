@@ -299,6 +299,7 @@ _FILE_SITES: Final = _listing(
     core/pipeline/fit_scope.py | write_fit_scope | atomic_write | run_root / FIT_SCOPE_NAME | a run marker
     core/pipeline/graph/driver_lease.py | LeaseKeeper._rewrite | atomic_write | path | a driver lease record
     core/pipeline/graph/driver_lease.py | _takeover_lock | index_lock | drivers_root(base_dir) / '.takeover' | a lock on the driver takeover
+    core/pipeline/graph/run.py | _end_on_invalid_recipe | .open | log_path | a driver's log
     core/pipeline/graph/run.py | run_request | .open | log_path | a driver's log
     core/pipeline/graph/run.py | start_detached_driver | .open | log_path | a driver's log
     core/pipeline/graph/score.py | _copy_study | .write_text | marker | a scoring study's state, marker, recipe or scores

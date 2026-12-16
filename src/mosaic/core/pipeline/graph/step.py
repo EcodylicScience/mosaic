@@ -83,6 +83,7 @@ from .step_preflight import (
     RecipeRefusedAtStep,
     labels_variant_refusal,
     preflight,
+    recipe_invalid_refusal,
     refuse_mixed_reads,
     refuse_mixed_schemas,
 )
@@ -96,6 +97,7 @@ from .resolve import (
     declared_version,
     unavailable_tool,
 )
+from .validate import RecipeInvalid
 from .subset import (
     MAX_PROBE_ENTRIES,
     PROBE_THREAD_ENTRIES,
@@ -327,8 +329,8 @@ def execute_step(
             outside the step's target, is refused as ``subset_refused``. A
             :class:`~.step_preflight.RecipeRefusedAtStep` is this dataset refusing the
             step as a plan of the recipe reports it; a problem at another step
-            does not refuse this one.
-        RecipeInvalid: The recipe this request names is malformed.
+            does not refuse this one. A recipe that no longer validates is refused
+            as ``recipe_invalid``.
     """
     with definition_scope(ds, load=False, pins=request.definitions):
         attempt = execution_id or request.execution_of(step_id)
@@ -900,30 +902,36 @@ def _plan(
     was written after the submission. A step that reads no labels is not
     refused for it.
 
+    A recipe that no longer validates refuses every step with ``recipe_invalid``.
+
     A step that would read tracks in a space it does not compute in refuses
     with ``schema_family_mismatch``, the reason a submission gives, also when
     those tracks were written after the submission. So does a step whose
     ``tracks`` reference resolves to a variant of tables of two schema families.
 
     Raises:
-        StepRefused: This step reads labels that it cannot choose between
+        StepRefused: The recipe no longer validates (``recipe_invalid``), this
+            step reads labels that it cannot choose between
             (``variant_ambiguous``), would read tracks in a space it does not
             compute in, or reads a variant of incompatible schemas
             (``schema_family_mismatch``).
         RecipeRefusedAtStep: The dataset refuses this step otherwise.
     """
-    plan = plan_pipeline(
-        ds,
-        recipe,
-        request=request,
-        recorded=recorded,
-        quarantined=excluded,
-        inventory=inventory,
-        catalog=catalog,
-        refuse=False,
-        ignore_unavailable=True,
-        currency_of=(step_id,),
-    )
+    try:
+        plan = plan_pipeline(
+            ds,
+            recipe,
+            request=request,
+            recorded=recorded,
+            quarantined=excluded,
+            inventory=inventory,
+            catalog=catalog,
+            refuse=False,
+            ignore_unavailable=True,
+            currency_of=(step_id,),
+        )
+    except RecipeInvalid as invalid:
+        raise recipe_invalid_refusal(step_id, invalid) from invalid
     ambiguous = plan.ambiguous_labels.get(step_id)
     if ambiguous is not None:
         raise labels_variant_refusal(step_id, ambiguous) from ambiguous

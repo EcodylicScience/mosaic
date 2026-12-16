@@ -653,7 +653,12 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   with the error type `ParentFailed` (`PARENT_FAILED_TYPE`, reason `parent_failed`,
   as the mosaic-queue gate records it) and listed in `RequestRun.blocked`, and the
   other steps run. A `version_moved`, `recipe_missing` or `digest_mismatch` refusal,
-  which every step would meet, ends the run. A cancel forwards SIGTERM to the running
+  which every step would meet, ends the run. A saved recipe that `check_recipe` no
+  longer accepts starts no step: `run_request` records every step without a terminal
+  record `failed` with a `recipe_invalid` refusal (its `problems` detail has the shape of
+  `recipe_refused`), and `execute_step` turns a `RecipeInvalid` at step start into the
+  same refusal, which also ends a run of the other drivers
+  (`test_pipeline_request_driver.py`, `test_pipeline_step.py`). A cancel forwards SIGTERM to the running
   step's group and records every step without a terminal record `cancelled`
   (`record_step_ended`). The rollup then closes.
   `start_detached_driver` reaps each driver it starts with a daemon waiter thread, so

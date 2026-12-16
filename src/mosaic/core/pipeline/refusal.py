@@ -61,6 +61,7 @@ type RefusalReason = Literal[
     "recipe_missing",
     "digest_mismatch",
     "recipe_refused",
+    "recipe_invalid",
     "undecodable_codec",
     "gpu_card_not_leased",
     "variant_ambiguous",
@@ -92,7 +93,10 @@ reason would be one nobody downstream can branch on.
 Most are a pipeline step declining before it runs. ``recipe_refused`` is a step
 whose own re-plan finds a problem that the dataset gained after submit, such as a
 frame rate removed from under a time filter; its ``problems`` detail has the
-shape that a refused submission lists. ``undecodable_codec`` is a
+shape that a refused submission lists. ``recipe_invalid`` is a request whose saved
+recipe no longer validates, as when an upgrade tightened a feature's params after
+the request was submitted: every step of the request meets it, and its ``problems``
+detail has the same shape. ``undecodable_codec`` is a
 tracker's or an inference op's refusal to hand its tool a file whose codec the
 tool's environment does not decode, inside a step or in a run outside any
 pipeline. A tracker raises it when it reaches that entry, and an inference op

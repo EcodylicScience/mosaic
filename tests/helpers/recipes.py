@@ -17,7 +17,7 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
 from mosaic.core.json_value import JsonValue
-from mosaic.core.pipeline.graph import Recipe, read_recipe
+from mosaic.core.pipeline.graph import Recipe, read_recipe, recipe_digest, save_recipe
 from tests.helpers.golden import golden_path, read_golden
 
 if TYPE_CHECKING:
@@ -26,7 +26,7 @@ if TYPE_CHECKING:
     import pytest
 
     from mosaic.core.dataset import Dataset
-    from mosaic.core.pipeline.graph import PipelineRun
+    from mosaic.core.pipeline.graph import PipelineRun, Request
     from mosaic.core.pipeline.inventory import FeatureRunRef
     from mosaic.core.pipeline.types import Feature
 
@@ -366,6 +366,20 @@ def run_speed(dataset: Dataset, step_size: int) -> str:
 def chain_recipe() -> Recipe:
     """The chain recipe, parsed."""
     return Recipe.model_validate(CHAIN_RECIPE)
+
+
+def request_of_invalid_recipe(ds: Dataset, request: Request) -> Request:
+    """*request*, naming a saved recipe that no longer validates.
+
+    The chain's ``speed`` step gains a param that its feature does not declare, as
+    a feature upgrade that tightened validation would leave a recipe saved before
+    it. The recipe is saved without validation.
+    """
+    document = json.loads(json.dumps(CHAIN_RECIPE))
+    document["steps"][0]["params"] = {"not_a_field": 1}
+    invalid = Recipe.model_validate(document)
+    _ = save_recipe(ds.base_dir, invalid)
+    return request.model_copy(update={"recipe_digest": recipe_digest(invalid)})
 
 
 def sidecar_recipe() -> Recipe:

@@ -69,6 +69,7 @@ from tests.helpers import (
     chain_with_sibling_recipe,
     exited_pid,
     make_dataset,
+    request_of_invalid_recipe,
     wait_for,
     write_driver_lease,
 )
@@ -213,6 +214,59 @@ def test_a_refused_step_fails_the_request_with_its_refusal_parsed(
     assert speed.error is not None
     assert speed.error.refusal is not None
     assert speed.error.refusal.reason == "version_moved"
+
+
+def test_a_saved_recipe_that_no_longer_validates_fails_every_step_with_its_problems(
+    tracked: Dataset, submitted: Request, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stale = request_of_invalid_recipe(tracked, submitted)
+    _ = save_request(tracked.base_dir, stale)
+    started: list[str] = []
+
+    def recording(*_args: object, **_kwargs: object) -> list[str]:
+        started.append("a step process")
+        return []
+
+    monkeypatch.setattr(graph_run, "step_argv", recording)
+
+    done = run_request(tracked, stale)
+
+    assert started == []
+    assert (done.status, done.ran, done.cancelled) == ("failed", (), ())
+    assert "not_a_field" in done.log_path.read_text()
+    report = request_status_wire(tracked.base_dir, stale)
+    assert report.verdict == "failed"
+    assert [step.status for step in report.steps] == ["failed", "failed"]
+    for step in report.steps:
+        assert step.error is not None
+        refusal = step.error.refusal
+        assert refusal is not None
+        assert refusal.reason == "recipe_invalid"
+        assert refusal.step == step.step
+        assert refusal.detail is not None
+        assert refusal.detail["problems"] == [
+            {
+                "step": "speed",
+                "where": "params.not_a_field",
+                "message": "Extra inputs are not permitted",
+            }
+        ]
+    assert not driver_lease_path(tracked.base_dir, stale.request_id).exists()
+
+
+def test_a_saved_recipe_that_no_longer_validates_leaves_a_finished_step_finished(
+    tracked: Dataset, submitted: Request
+) -> None:
+    _ = execute_step(tracked, submitted, "speed")
+    stale = request_of_invalid_recipe(tracked, submitted)
+    _ = save_request(tracked.base_dir, stale)
+
+    done = run_request(tracked, stale)
+
+    assert (done.status, done.ran, done.skipped) == ("failed", (), ("speed",))
+    assert [
+        step.status for step in request_status_wire(tracked.base_dir, stale).steps
+    ] == ["finished", "failed"]
 
 
 def test_a_driver_hands_its_workers_to_every_step_process(

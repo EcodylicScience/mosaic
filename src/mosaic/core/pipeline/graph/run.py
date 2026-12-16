@@ -41,9 +41,9 @@ the process that started it.
 
 **A failed step ends the branch below it.** Both drivers record each step below a
 failed one ``failed``, with :data:`PARENT_FAILED_TYPE` naming the parent, and run
-the steps that do not descend from it. A ``version_moved``, ``recipe_missing`` or
-``digest_mismatch`` refusal, which every step of the request meets, and a cancel
-still end the run.
+the steps that do not descend from it. A ``version_moved``, ``recipe_missing``,
+``digest_mismatch`` or ``recipe_invalid`` refusal, which every step of the request
+meets, and a cancel still end the run.
 """
 
 from __future__ import annotations
@@ -106,9 +106,10 @@ from .plan import plan_pipeline
 from .request import load_recipe_for_request, step_argv, submit_request
 from .rollup import blocked_by, request_rollup
 from .step import StepOutcome, execute_step, record_step_ended
-from .step_preflight import CoverageShortfall
+from .step_preflight import CoverageShortfall, recipe_invalid_refusal
 from .store import load_computes
 from .topo import ancestors_of, topological_order
+from .validate import RecipeInvalid, check_recipe
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -155,13 +156,14 @@ the mosaic-queue gate records), ``parent`` and ``parent_execution_id``. The
 """
 
 _REFUSALS_OF_EVERY_STEP: Final[frozenset[RefusalReason]] = frozenset(
-    {"version_moved", "recipe_missing", "digest_mismatch"}
+    {"version_moved", "recipe_missing", "digest_mismatch", "recipe_invalid"}
 )
 """The refusals that end a driver's run instead of only the refused step's branch.
 
 Each is a property of the request or its recipe, and every step checks them at
-its start. ``recipe_refused`` names problems at the refused step alone and ends
-only the branch below it.
+its start. :func:`run_request` checks ``recipe_invalid`` once before it starts a
+step, and records it on every step that has not ended. ``recipe_refused`` names
+problems at the refused step alone and ends only the branch below it.
 """
 
 _POLL_SECONDS: Final = 0.2
@@ -245,8 +247,8 @@ def run_pipeline(
     (:data:`PARENT_FAILED_TYPE`). A step that raises before its run-log records
     an end, and a stall without ``allow_partial``, leave the steps below them
     unrecorded. Once every other step has run, the first error is raised. A
-    ``version_moved``, ``recipe_missing`` or ``digest_mismatch`` refusal, which
-    every step meets, ends the run at once.
+    ``version_moved``, ``recipe_missing``, ``digest_mismatch`` or ``recipe_invalid``
+    refusal, which every step meets, ends the run at once.
 
     The run holds the request's driver lease, marked ``in_process``, and names in
     it the step that runs. It deletes the lease when the request has ended and
@@ -597,8 +599,11 @@ def run_request(
     ``failed`` ends its branch the same way. A cancelled step, and a
     ``version_moved``, ``recipe_missing`` or ``digest_mismatch`` refusal, which
     every step meets, end the run, and the steps after them are left as they
-    are. A request whose rollup has ended is not driven, because a request is
-    one-shot. Its stale driver lease, if one is left, is deleted.
+    are. A recipe that no longer validates starts no step: every step without a
+    terminal record is recorded ``failed`` with a ``recipe_invalid`` refusal
+    naming the problems, which are also written to the driver log. A request
+    whose rollup has ended is not driven, because a request is one-shot. Its
+    stale driver lease, if one is left, is deleted.
 
     When *cancel_token* fires, the running step's process group receives SIGTERM,
     and SIGKILL after :data:`STEP_CANCEL_GRACE_SECONDS`. Every step without a
@@ -681,6 +686,11 @@ def run_request(
                 ),
                 cancelled=(),
                 log_path=log_path,
+            )
+        problems = check_recipe(recipe, ignore_unavailable=True)
+        if problems:
+            return _end_on_invalid_recipe(
+                ds, request, order, RecipeInvalid(problems), log_path
             )
         computes = load_computes(ds.base_dir, request.request_id)
         computed = None if computes is None else frozenset(run.step for run in computes)
@@ -872,6 +882,51 @@ def _refuse_undrivable(ds: Dataset, request: Request) -> tuple[Recipe, tuple[str
     refuse_live_driver(ds.base_dir, request.request_id)
     _refuse_running_step(ds, request)
     return recipe, order
+
+
+def _end_on_invalid_recipe(
+    ds: Dataset,
+    request: Request,
+    order: tuple[str, ...],
+    invalid: RecipeInvalid,
+    log_path: Path,
+) -> RequestRun:
+    """End *request* without a step process, as its saved recipe no longer validates.
+
+    Each step without a terminal record is recorded ``failed`` with the
+    ``recipe_invalid`` refusal that a step of this recipe would meet, so the
+    request reads ``failed`` and its status carries the problems. The problems
+    are also written to the driver log. The driver lease is held while it records,
+    and deleted after.
+    """
+    lease = take_driver_lease(ds.base_dir, request.request_id)
+    skipped: list[str] = []
+    try:
+        with log_path.open("a", encoding="utf-8") as log:
+            _ = log.write(f"{invalid}\n")
+        for step_id in order:
+            status = _recorded_status(ds, request, step_id)
+            if status == "finished":
+                skipped.append(step_id)
+            elif status not in TERMINAL_STATUSES:
+                record_step_ended(
+                    ds,
+                    request.execution_of(step_id),
+                    step_id=step_id,
+                    owner=request.owner,
+                    status="failed",
+                    error_json=recipe_invalid_refusal(step_id, invalid).error_json(),
+                )
+    finally:
+        release_driver_lease(ds.base_dir, lease)
+    return RequestRun(
+        request_id=request.request_id,
+        status=request_rollup(ds.base_dir, request, read_lease=False).status,
+        ran=(),
+        skipped=tuple(skipped),
+        cancelled=(),
+        log_path=log_path,
+    )
 
 
 def _lease_key(lease: DriverLease) -> tuple[str, str]:

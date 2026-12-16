@@ -59,6 +59,7 @@ from .plan import (
 )
 from .resolve import build_step_feature
 from .topo import topological_order
+from .validate import RecipeInvalid
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Iterable, Mapping, Sequence
@@ -79,6 +80,7 @@ __all__ = [
     "RecipeRefusedAtStep",
     "labels_variant_refusal",
     "preflight",
+    "recipe_invalid_refusal",
     "refuse_mixed_reads",
     "refuse_mixed_schemas",
     "track_space_refusals",
@@ -131,6 +133,17 @@ class RecipeRefusedAtStep(StepRefused):
     def problems(self) -> tuple[Problem, ...]:
         """The problems at this step, in the order the plan found them."""
         return self.plan.problems
+
+
+def recipe_invalid_refusal(step_id: str, invalid: RecipeInvalid) -> StepRefused:
+    """Return the refusal that *invalid* is for *step_id*.
+
+    The recipe a request saved no longer validates, which every step of the
+    request meets. The refusal carries the problems as a refused submission lists
+    them.
+    """
+    problems: list[JsonValue] = [problem.as_json() for problem in invalid.problems]
+    return StepRefused("recipe_invalid", step_id, str(invalid), {"problems": problems})
 
 
 def preflight(

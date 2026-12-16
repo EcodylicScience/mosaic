@@ -88,6 +88,7 @@ from tests.helpers import (
     kpms_params,
     lightning_action_params,
     make_dataset,
+    request_of_invalid_recipe,
     run_speed,
     take_link_offline,
     tree_snapshot,
@@ -327,6 +328,25 @@ def test_a_missing_recipe_refuses_by_name(tracked: Dataset) -> None:
         _ = execute_step(tracked, request, "speed")
 
     assert raised.value.reason == "recipe_missing"
+
+
+def test_a_saved_recipe_that_no_longer_validates_is_recorded_as_a_refusal(
+    tracked: Dataset,
+) -> None:
+    request = submit_request(tracked, Recipe.model_validate(_chain())).request
+    stale = request_of_invalid_recipe(tracked, request)
+
+    with pytest.raises(StepRefused) as raised:
+        _ = execute_step(tracked, stale, "templates")
+
+    assert raised.value.reason == "recipe_invalid"
+    assert raised.value.step_id == "templates"
+    snapshot = read_run(run_log_dir(tracked.base_dir), stale.execution_of("templates"))
+    assert snapshot is not None
+    assert snapshot["status"] == "failed"
+    blob = json.loads(snapshot["error_json"])
+    assert (blob["reason"], blob["step"]) == ("recipe_invalid", "templates")
+    assert [problem["where"] for problem in blob["problems"]] == ["params.not_a_field"]
 
 
 def test_a_recipe_that_no_longer_digests_to_its_name_refuses(
