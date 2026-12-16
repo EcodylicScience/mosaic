@@ -23,11 +23,14 @@ passing ``category_colors={'my_cat': '#hex'}``.
 from __future__ import annotations
 
 from collections import defaultdict
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from .pipeline import CallbackStep, FeatureStep
 
 if TYPE_CHECKING:
+    from matplotlib.axes import Axes
+    from matplotlib.figure import Figure
+
     from .pipeline import Pipeline
 
 
@@ -75,7 +78,7 @@ _DEFAULT_CLASS_TO_CATEGORY = {
 }
 
 
-def _resolve_category(step, category_map: dict | None) -> str:
+def _resolve_category(step, category_map: dict[str, str] | None) -> str:
     """Resolve a step's category via override → class attr → registry → 'other'."""
     if isinstance(step, CallbackStep):
         return "callback"
@@ -92,15 +95,17 @@ def _resolve_category(step, category_map: dict | None) -> str:
 # Shared traversal
 # ---------------------------------------------------------------------------
 
+_ROOT = object()
+"""The implicit parent of every top-level step. No step name can equal it."""
+
 
 def _pipeline_rows(
     pipe: "Pipeline",
     *,
     stop_at: str | None = None,
     include_stop: bool = True,
-    category_map: dict | None = None,
-    root_label: str = "tracks",
-) -> list[dict]:
+    category_map: dict[str, str] | None = None,
+) -> list[dict[str, Any]]:
     """Walk pipe → ordered row dicts (depth, level, category, parents, ...).
 
     Each row carries everything both renderers need; pure data so it's
@@ -127,7 +132,7 @@ def _pipeline_rows(
         if s.name not in keep:
             continue
         ps = _parents(s)
-        primary[s.name] = ps[0] if ps else root_label
+        primary[s.name] = ps[0] if ps else _ROOT
         extras[s.name] = ps[1:]
         parents_all[s.name] = ps
 
@@ -173,7 +178,7 @@ def _pipeline_rows(
             )
             _walk(kid, depth + 1)
 
-    _walk(root_label, 0)
+    _walk(_ROOT, 0)
     return rows
 
 
@@ -207,7 +212,8 @@ def show_pipeline_tree(
         include_stop: If False, also drop the focal step itself (show ancestors only).
         show_extras: Show additional parents inline as "← p1, p2".
         show_feature_class: Append "(FeatureClass)" after the step name.
-        root_label: Label for the implicit root above all top-level steps.
+        root_label: Text of the first line, standing for the implicit root above
+            all top-level steps. A step may carry the same name.
         return_string: Return the rendered text instead of printing it.
     """
     highlights = set(
@@ -239,7 +245,7 @@ def show_pipeline_tree(
         if step.name not in keep:
             continue
         ps = _parents(step)
-        primary[step.name] = ps[0] if ps else root_label
+        primary[step.name] = ps[0] if ps else _ROOT
         extras[step.name] = ps[1:]
 
     children = defaultdict(list)
@@ -267,7 +273,7 @@ def show_pipeline_tree(
             lines.append(f"{prefix}{'└─ ' if last else '├─ '}{_format(kid)}")
             _walk(kid, prefix + ("   " if last else "│  "))
 
-    _walk(root_label, "")
+    _walk(_ROOT, "")
 
     text = "\n".join(lines)
     if return_string:
@@ -287,18 +293,18 @@ def show_pipeline_diagram(
     highlight: str | list[str] | None = None,
     stop_at: str | None = None,
     include_stop: bool = True,
-    category_map: dict | None = None,
-    category_colors: dict | None = None,
+    category_map: dict[str, str] | None = None,
+    category_colors: dict[str, str] | None = None,
     title: str | None = None,
     save_path: str | None = None,
-    figsize: tuple | None = None,
+    figsize: tuple[float, float] | None = None,
     row_height: float = 0.32,
     indent_unit: float = 0.45,
     width: float = 6,
     show_feature_class: bool = False,
     show_inputs: str = "off",
     return_fig: bool = False,
-):
+) -> tuple[Figure, Axes] | None:
     """Render a Pipeline as a slide-friendly colored hierarchical-text figure.
 
     Each step is one row; step names are colored by category, indented by

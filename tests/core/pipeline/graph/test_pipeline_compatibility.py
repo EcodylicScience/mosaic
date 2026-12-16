@@ -29,12 +29,14 @@ from mosaic.core.pipeline.graph import (
     ProducerDecl,
     can_connect,
     can_join,
+    check_recipe,
     compatible_consumers,
     compatible_producers,
     declaration_catalog,
     describe_step_type,
     editor_catalog,
     possible_connections,
+    read_recipe,
     resolve_emits,
 )
 from mosaic.core.pipeline.graph.columns import tracks_columns
@@ -45,6 +47,7 @@ from mosaic.core.pipeline.graph.validate import (
     subgroup_cautions,
 )
 from tests.helpers import run_child
+from tests.helpers.recipes import CONVERT_TRACKS_STEP
 
 # --- hand-built declarations, so the unit tests need no registry -------------
 
@@ -89,7 +92,34 @@ def test_an_op_is_not_a_feature_input() -> None:
     """What a feature reads from a tracker is its tracks variant, not the run."""
     verdict = can_connect(TREX, JOINER)
     assert not verdict
-    assert "tracks field" in verdict.reason
+    assert 'beside "inputs"' in verdict.reason
+    assert '"tracks": {"step": "<id of the trex step>"}' in verdict.reason
+
+
+def test_the_refusal_of_an_op_input_names_the_form_that_validates() -> None:
+    """A step reads an op through a ``tracks`` key beside ``inputs``, not through ``inputs``."""
+    reading_the_op = {
+        "id": "speed",
+        "type": "feature",
+        "feature": "speed-angvel",
+        "inputs": [{"step": "tracks"}],
+    }
+    named_form = {
+        "id": "speed",
+        "type": "feature",
+        "feature": "speed-angvel",
+        "inputs": ["tracks"],
+        "tracks": {"step": "tracks"},
+    }
+
+    refused = check_recipe(
+        read_recipe({"steps": [CONVERT_TRACKS_STEP, reading_the_op]})
+    )
+    accepted = check_recipe(read_recipe({"steps": [CONVERT_TRACKS_STEP, named_form]}))
+
+    assert [problem.where for problem in refused] == ["inputs"]
+    assert '"tracks": {"step": "<id of the convert-tracks step>"}' in refused[0].message
+    assert accepted == ()
 
 
 def test_a_consumer_taking_no_inputs_refuses_everything() -> None:

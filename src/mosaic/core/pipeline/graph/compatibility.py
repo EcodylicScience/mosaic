@@ -493,8 +493,9 @@ def can_connect(producer: ProducerDecl, consumer: ConsumerDecl) -> Verdict:
         return Verdict(
             False,
             f"{producer.name} is an op, so it produces tracks rather than a "
-            f"feature output; reference it from {consumer.name}'s tracks field "
-            f"instead of its inputs",
+            f'feature output; to read its tracks, name "tracks" in the step\'s '
+            f'"inputs" and add "tracks": {{"step": "<id of the '
+            f'{producer.name} step>"}} to the step, beside "inputs"',
         )
     if producer.kind == "tracks" and not consumer.accepts_tracks:
         return Verdict(False, f"{consumer.name} does not read tracks directly")
