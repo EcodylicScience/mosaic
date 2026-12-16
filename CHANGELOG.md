@@ -8,6 +8,33 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: invalid saved recipes, unread steps, plan open requests and fingerprints
+
+No feature changes version and no run id moves in 0.29.0 for these changes.
+
+- A request whose saved recipe no longer validates (for instance after an upgrade
+  tightened a feature's params) now starts no step: the driver records every unfinished
+  step `failed` with the new additive refusal reason `recipe_invalid`, whose `problems`
+  detail lists the validation problems, and a single step or queue attempt that meets
+  such a recipe records the same refusal (exit 65) instead of exiting 1 with no reason.
+- A step that only bound steps read (every step below it is bound with `bind`, or is
+  itself such a step) is no longer computed: the plan marks it with the new optional
+  `unread` field (`asked` 0), the request does not list its run as computed, and every
+  driver, queue attempt and `mosaic pipeline settle` records it finished with no run id
+  (state `unread`, a cache hit); a subset of it is refused as `subset_refused` with
+  cause `unread`.
+- A plan's `open_requests` (MCP `plan_recipe`, `mosaic pipeline plan`) now lists the
+  running requests of any recipe that compute one of the plan's runs, the same ones a
+  submission reports as duplicates, plus the orphaned requests of the plan's own
+  recipe; each item's `recipe_digest` shows which recipe it belongs to.
+- A plan fingerprint now also carries the steps the plan reuses, after its digest.
+  Submitting with a reviewed fingerprint returns `conflict` when a run the plan reused
+  was removed after the review, and still accepts another request finishing a shared
+  step. Fingerprints from plans reviewed before this release read stale once.
+- A cleanup or retirement confirmation no longer goes stale when another request
+  finishes a step of a keeper's plan, and a `plan_recipe` paging cursor stays valid
+  when another request finishes a step the plan shares.
+
 ## Unreleased: reconcile without --force, tags CSV from recipe roots, and recipe diagrams
 
 No feature changes version and no run id moves in 0.29.0 for these changes.
