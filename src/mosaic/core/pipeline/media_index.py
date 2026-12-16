@@ -28,6 +28,7 @@ from typing import TypeVar
 import pandas as pd
 from mosaic_media import MediaFacts
 
+from mosaic.core.index_backup import backup_index
 from mosaic.core.manifest import MediaDivision
 from mosaic.core.media.facts_columns import (
     MEDIA_INDEX_COLUMNS,
@@ -262,6 +263,46 @@ def write_media_index_rows(index_path: Path, df: pd.DataFrame) -> None:
     """
     frame = media_index_frame(df)
     write_index_file(index_path, lambda _base: IndexBuild(frame, None))
+
+
+def write_media_index_backed_up[V](
+    index_path: Path,
+    build: Callable[[pd.DataFrame], IndexBuild[V]],
+    *,
+    dataset_dir: Path | None = None,
+) -> tuple[V, Path | None]:
+    """Write a media index as :func:`write_index_file` does, backing up what it replaces.
+
+    The backup is a copy of the file the write replaces, taken under the index's
+    lock, so it holds the rows *build* started from and not the rows an earlier
+    read saw. It is taken only when *build* returns a frame: a call that leaves
+    the index as it is leaves no backup. *build* may run again over a newer base,
+    and the backup of the call it replaces is removed first, so one backup
+    remains of the call that wrote.
+
+    Args:
+        index_path: The media index.
+        build: Maps the rows under the lock to the rows to write, as for
+            :func:`write_index_file`.
+        dataset_dir: Passed to :func:`write_index_file`.
+
+    Returns:
+        What *build* returned as its value, and the backup, or ``None`` when
+        nothing was written.
+    """
+    backups: list[Path] = []
+
+    def backed_up(base: pd.DataFrame) -> IndexBuild[V]:
+        built = build(base)
+        for superseded in backups:
+            superseded.unlink(missing_ok=True)
+        backups.clear()
+        if built.frame is not None and index_path.stat().st_size > 0:
+            backups.append(backup_index(index_path))
+        return built
+
+    value = write_index_file(index_path, backed_up, dataset_dir=dataset_dir)
+    return value, backups[0] if backups else None
 
 
 def build_media_index_row(

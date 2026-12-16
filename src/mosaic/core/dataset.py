@@ -8623,7 +8623,12 @@ class Dataset:
         none of them is re-derived, and no row is added or removed.
 
         Dry-run unless *apply*; *skip_unreadable* leaves a row whose media is
-        missing or unprobeable verbatim instead of aborting.
+        missing or unprobeable verbatim instead of aborting. An applied run holds
+        the dataset lock shared from before the probe until the projection is
+        rebuilt, so ``reconcile(apply=True)`` excludes it. A dry run takes no
+        lock. The probe runs outside every index lock: each index is read again
+        under its own lock, and the patches are applied to those rows, so a row
+        that a scan, a transcode or a prune writes meanwhile is kept.
 
         Resolves the roots and hands plain paths to
         :func:`~mosaic.core.media.reprobe.reprobe_media`, which knows nothing
@@ -8648,6 +8653,9 @@ class Dataset:
         unconditionally* -- and the audit's no-cache rule is the only thing that
         catches a replacement preserving size and mtime. What is added here is the projection refresh the audit owed, not a
         shared cache.
+
+        Raises:
+            DatasetLockHeld: *apply* and a pass holds the dataset lock exclusive.
         """
         index_filename = "index.csv"
         try:
@@ -8668,16 +8676,22 @@ class Dataset:
             candidate = self.get_root("media") / index_filename
             if candidate.resolve() != index_path.resolve():
                 derivative_index_path = candidate
-        report = _reprobe_media(
-            index_path,
-            derivative_index_path=derivative_index_path,
-            media_raw_root=media_raw_root,
-            base_directory=_dataset_base_dir(self),
-            apply=apply,
-            skip_unreadable=skip_unreadable,
+        hold = (
+            shared_dataset_lock(self.base_dir, purpose="reprobe-media")
+            if apply
+            else nullcontext()
         )
-        if report.applied:
-            _ = self.rebuild_sequence_index("media_raw")
+        with hold:
+            report = _reprobe_media(
+                index_path,
+                derivative_index_path=derivative_index_path,
+                media_raw_root=media_raw_root,
+                base_directory=_dataset_base_dir(self),
+                apply=apply,
+                skip_unreadable=skip_unreadable,
+            )
+            if report.applied:
+                _ = self.rebuild_sequence_index("media_raw")
         return report
 
     def prune_media(

@@ -28,10 +28,11 @@ from mosaic.core.dataset import Dataset
 from mosaic.core.media.facts_columns import MEDIA_INDEX_COLUMNS
 from mosaic.core.media.prune import PruneClass, parse_derivative_name
 from mosaic.core.pipeline.dataset_lock import DatasetLockHeld, exclusive_dataset_lock
-from mosaic.core.pipeline.index_commit import IndexBuild, write_index_file
+from mosaic.core.pipeline.index_commit import IndexBuild
 from mosaic.core.pipeline.media_index import (
     frame_from_rows,
     read_media_index,
+    write_media_index_backed_up,
     write_media_index_rows,
 )
 from mosaic.core.pipeline.store_export import (
@@ -314,21 +315,21 @@ def _before_the_write_to(
     interleave: Callable[[], None],
 ) -> None:
     """Run *interleave* once, just before the write that replaces *index_path*."""
-    real = write_index_file
+    real = write_media_index_backed_up
     done: list[bool] = []
 
     def write(
         path: Path,
         build: Callable[[pd.DataFrame], IndexBuild[None]],
         *,
-        dry_run: bool = False,
-    ) -> None:
+        dataset_dir: Path | None = None,
+    ) -> tuple[None, Path | None]:
         if path == index_path and not done:
             done.append(True)
             interleave()
-        real(path, build, dry_run=dry_run)
+        return real(path, build, dataset_dir=dataset_dir)
 
-    monkeypatch.setattr(prune_module, "write_index_file", write)
+    monkeypatch.setattr(prune_module, "write_media_index_backed_up", write)
 
 
 def test_a_derivative_row_added_while_prune_runs_survives_its_drop(
@@ -358,6 +359,25 @@ def test_a_derivative_row_added_while_prune_runs_survives_its_drop(
     names = {row["name"] for row in read_media_index(index_path)}
     assert stale.name not in names
     assert added[0].name in names, "a row added during the pass was erased"
+
+
+def test_the_backup_holds_the_rows_the_write_replaces(
+    pruned_dataset: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The copy is taken under the lock, so a row added after the read is in it."""
+    _ = _add_derivative(pruned_dataset, uuid=UUID_A, recipe="deadbeef01")
+    index_path = pruned_dataset.get_root("media") / "index.csv"
+    added: list[Path] = []
+
+    def another_derivative() -> None:
+        added.append(_add_derivative(pruned_dataset, uuid=UUID_B, recipe="cafebabe02"))
+
+    _before_the_write_to(index_path, monkeypatch, another_derivative)
+
+    report = pruned_dataset.prune_media(apply=True, min_age_hours=0.0)
+
+    (backup,) = report.backups
+    assert {row["name"] for row in read_media_index(backup)} >= {added[0].name}
 
 
 def test_an_original_added_while_prune_relinks_keeps_its_row(

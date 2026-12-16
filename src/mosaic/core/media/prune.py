@@ -59,11 +59,14 @@ from mosaic.core.media.facts_columns import (
     media_row_uuid,
     read_link_cell,
 )
-from mosaic.core.index_backup import backup_index
-from mosaic.core.pipeline.index_commit import IndexBuild, write_index_file
+from mosaic.core.pipeline.index_commit import IndexBuild
 from mosaic.core.pipeline.index_csv import index_records
 from mosaic.core.pipeline.media_frame import media_index_frame
-from mosaic.core.pipeline.media_index import frame_from_rows, read_media_index
+from mosaic.core.pipeline.media_index import (
+    frame_from_rows,
+    read_media_index,
+    write_media_index_backed_up,
+)
 from mosaic.core.stored_paths import resolve_stored_path
 
 # Every target, spelled out rather than read back from `get_args(Target)`: the
@@ -698,23 +701,25 @@ def prune_media(
 
     if apply and changed:
         if (relinked or cleared) and originals_index_path.exists():
-            backups.append(backup_index(originals_index_path))
-            write_index_file(
+            _, backup = write_media_index_backed_up(
                 originals_index_path,
                 lambda base: _relinked_rows(base, entries, media_root),
             )
+            if backup is not None:
+                backups.append(backup)
             # Deliberately no sequences.csv re-projection. A media composition is
             # the ordered uids of a sequence's members; a forward-link cell is
             # not one of its terms, so clearing one cannot move the digest. The
             # repair path if that is ever wrong is rebuild_sequence_index.
         if drop_positions and derivative_index_path.exists():
-            backups.append(backup_index(derivative_index_path))
             judged = {
                 _row_identity(derivative_rows[position]) for position in drop_positions
             }
-            write_index_file(
+            _, backup = write_media_index_backed_up(
                 derivative_index_path, lambda base: _rows_without(base, judged)
             )
+            if backup is not None:
+                backups.append(backup)
         for entry in delete_files:
             entry.path.unlink(missing_ok=True)
 

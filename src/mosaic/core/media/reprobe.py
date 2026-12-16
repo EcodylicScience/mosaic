@@ -38,7 +38,7 @@ recorded when it was written.
 from __future__ import annotations
 
 import csv
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -46,12 +46,13 @@ from typing import TYPE_CHECKING
 from mosaic_media import MediaProbeError
 
 from mosaic.core.helpers import to_safe_name
-from mosaic.core.index_backup import backup_index
+from mosaic.core.pipeline.index_commit import IndexBuild
+from mosaic.core.pipeline.index_csv import index_records
 from mosaic.core.pipeline.media_index import (
     frame_from_rows,
     read_media_index,
     stat_cells,
-    write_media_index_rows,
+    write_media_index_backed_up,
 )
 from mosaic.core.stored_paths import resolve_stored_path
 
@@ -67,9 +68,10 @@ from .facts_columns import (
     verdict_column_for_target,
 )
 from .probe_row import probe_video_metadata
-from .store_division import StoreWindow
+from .store_division import MediaRowKey, StoreWindow
 
 if TYPE_CHECKING:
+    import pandas as pd
     from mosaic_media.transcode import Target
 
     from .imgstore_io import StoreProbe
@@ -639,22 +641,78 @@ def _plan_derivatives(
     )
 
 
-def _write_media_index(
-    media_index: MediaIndex, patches: Mapping[int, dict[str, object]]
-) -> None:
-    """Apply *patches* to the index's rows and rewrite the file atomically.
+def _row_keys(
+    rows: Sequence[Mapping[str, object]],
+) -> list[tuple[MediaRowKey, int] | None]:
+    """Each row's key and its place among the rows that share the key.
 
-    The rows are the exact strings the file held, widened to the schema, so every
-    cell this command does not patch is written back byte-identical -- including
-    the values a re-parse would have destroyed. Writing at all also completes the
-    schema, because the rows were widened on read and the writer projects onto
+    A row is named by its path and its chunks, not by its position, so a patch
+    finds its row in an index that another writer has reordered or grown. A row
+    whose chunk cells do not parse is named by nothing, and no patch was made
+    for it.
+    """
+    seen: dict[MediaRowKey, int] = {}
+    keys: list[tuple[MediaRowKey, int] | None] = []
+    for row in rows:
+        try:
+            key = media_row_key(row)
+        except ValueError:
+            keys.append(None)
+            continue
+        keys.append((key, seen.get(key, 0)))
+        seen[key] = seen.get(key, 0) + 1
+    return keys
+
+
+def _patched_rows(
+    media_index: MediaIndex, patches: Mapping[int, dict[str, object]]
+) -> Callable[[pd.DataFrame], IndexBuild[None]]:
+    """The build that applies *patches* to the rows the write is handed.
+
+    The patches were decided over the rows read before the probe. They are
+    keyed by the row they were decided for and applied to the rows read under
+    the index's lock, so a row that another writer added is written back as it
+    is, and a patch for a row that another writer removed is dropped. The rows
+    are the exact strings the file held, widened to the schema, so every cell
+    this command does not patch is written back byte-identical -- including the
+    values a re-parse would have destroyed. Writing at all also completes the
+    schema, because the rows are widened on read and the writer projects onto
     MEDIA_INDEX_COLUMNS; that is why the caller invokes this for an empty patch
     set when the file's header is short of the schema.
     """
-    rows = [dict(row) for row in media_index.rows]
-    for row_number, cells in patches.items():
-        rows[row_number].update(cells)
-    write_media_index_rows(media_index.index_path, frame_from_rows(rows))
+    by_key: dict[tuple[MediaRowKey, int], dict[str, object]] = {}
+    for number, key in enumerate(_row_keys(media_index.rows)):
+        if key is not None and number in patches:
+            by_key[key] = patches[number]
+
+    def build(base: pd.DataFrame) -> IndexBuild[None]:
+        before: list[dict[str, object]] = [
+            {column: record.get(column, "") for column in MEDIA_INDEX_COLUMNS}
+            for record in index_records(base)
+        ]
+        rows = [dict(row) for row in before]
+        for row, key in zip(rows, _row_keys(rows), strict=True):
+            if key is not None:
+                row.update(by_key.get(key, {}))
+        if list(base.columns) == MEDIA_INDEX_COLUMNS and rows == before:
+            return IndexBuild(None, None)
+        return IndexBuild(frame_from_rows(rows), None)
+
+    return build
+
+
+def _write_media_index(
+    media_index: MediaIndex, patches: Mapping[int, dict[str, object]]
+) -> Path | None:
+    """Apply *patches* to the index as it stands under its lock, and return the backup.
+
+    The backup is the file this write replaces, or ``None`` when the rows under
+    the lock already hold every patch and nothing is written.
+    """
+    _, backup = write_media_index_backed_up(
+        media_index.index_path, _patched_rows(media_index, patches)
+    )
+    return backup
 
 
 def reprobe_media(
@@ -717,12 +775,14 @@ def reprobe_media(
     # originals index.
     backups: list[Path] = []
     if changed and apply:
+        written: list[Path | None] = []
         if patches or missing_columns:
-            backups.append(backup_index(media_index.index_path))
-            _write_media_index(media_index, patches)
+            written.append(_write_media_index(media_index, patches))
         if derivative.media_index is not None and derivative.has_work:
-            backups.append(backup_index(derivative.media_index.index_path))
-            _write_media_index(derivative.media_index, derivative.patches)
+            written.append(
+                _write_media_index(derivative.media_index, derivative.patches)
+            )
+        backups = [backup for backup in written if backup is not None]
 
     return ReprobeReport(
         index_path=media_index.index_path,

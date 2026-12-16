@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import csv
 import json
+import threading
 from collections.abc import Callable
 from pathlib import Path
 
@@ -18,6 +19,7 @@ import numpy as np
 import pytest
 
 import mosaic.core.index_backup as index_backup_module
+import mosaic.core.media.reprobe as reprobe_module
 from mosaic.core.dataset import Dataset
 from mosaic.core.helpers import to_safe_name
 from mosaic.core.media.facts_columns import MEDIA_INDEX_COLUMNS, row_to_facts
@@ -29,6 +31,7 @@ from mosaic.core.media.reprobe import (
     ReprobeReport,
     measured_cells,
 )
+from mosaic.core.pipeline.dataset_lock import DatasetLockHeld, exclusive_dataset_lock
 from mosaic.core.pipeline.media_index import (
     frame_from_rows,
     read_media_index,
@@ -1776,3 +1779,196 @@ def test_a_dry_run_leaves_the_projection_alone(
     report = dataset.reprobe_media(apply=False)
     assert report.changed and not report.applied
     assert _composition(dataset, "seq") == ""
+
+
+# --- another writer changes an index while the probe runs ------------------
+
+
+def _during_the_probe(
+    monkeypatch: pytest.MonkeyPatch,
+    other_writer: Callable[[], None],
+    *,
+    file_name: str = "a.mp4",
+) -> None:
+    """Run *other_writer* once, as the probe reaches *file_name*, as a concurrent scan would.
+
+    The probe runs outside every lock, so a writer that takes the index's lock
+    gets in between the re-probe's read and its write.
+    """
+    probe = reprobe_module.probe_video_metadata
+    fired: list[bool] = []
+
+    def probing(path: Path) -> object:
+        if not fired and path.name == file_name:
+            fired.append(True)
+            other_writer()
+        return probe(path)
+
+    monkeypatch.setattr(reprobe_module, "probe_video_metadata", probing)
+
+
+def _append_row(index_path: Path, row: dict[str, object]) -> None:
+    write_media_index_rows(
+        index_path, frame_from_rows([*_mutable_rows(index_path), row])
+    )
+
+
+def test_a_row_appended_while_the_originals_are_probed_survives(
+    dataset: Dataset, write_cfr_mp4: WriteVideo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_cfr_mp4(dataset.base_dir / "media_raw" / "seq" / "a.mp4")
+    index_path = _seed(
+        dataset,
+        [_row(name="a.mp4", group="", sequence="seq", abs_path="media_raw/seq/a.mp4")],
+    )
+    scanned = _row(
+        name="b.mp4", group="", sequence="seq", abs_path="media_raw/seq/b.mp4"
+    )
+    _during_the_probe(monkeypatch, lambda: _append_row(index_path, scanned))
+
+    report = dataset.reprobe_media(apply=True)
+
+    rows = _by_name(dataset)
+    assert set(rows) == {"a.mp4", "b.mp4"}
+    assert rows["a.mp4"]["video_uuid"]
+    assert rows["b.mp4"]["abs_path"] == "media_raw/seq/b.mp4"
+    assert rows["b.mp4"]["video_uuid"] == ""
+    assert len(report.backups) == 1
+    assert {r["name"] for r in read_media_index(report.backups[0])} == {
+        "a.mp4",
+        "b.mp4",
+    }
+
+
+def test_a_row_appended_while_the_derivatives_are_probed_survives(
+    dataset: Dataset, write_cfr_mp4: WriteVideo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    derivative_index = _seed_with_derivative(dataset, write_cfr_mp4)
+    transcoded = _row(
+        name="seq.stream.mp4",
+        group="",
+        sequence="seq",
+        abs_path="media/seq.stream.mp4",
+        source_path="seq/a.mp4",
+    )
+    _during_the_probe(
+        monkeypatch,
+        lambda: _append_row(derivative_index, transcoded),
+        file_name="seq.analysis.mp4",
+    )
+
+    _ = dataset.reprobe_media(apply=True)
+
+    rows = _rows_by_name(derivative_index)
+    assert set(rows) == {"seq.analysis.mp4", "seq.stream.mp4"}
+    assert rows["seq.analysis.mp4"]["video_uuid"]
+    assert rows["seq.stream.mp4"]["source_path"] == "seq/a.mp4"
+
+
+def test_a_row_dropped_while_the_originals_are_probed_stays_dropped(
+    dataset: Dataset, write_cfr_mp4: WriteVideo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_cfr_mp4(dataset.base_dir / "media_raw" / "seq" / "a.mp4")
+    write_cfr_mp4(dataset.base_dir / "media_raw" / "seq" / "b.mp4")
+    index_path = _seed(
+        dataset,
+        [
+            _row(
+                name=name,
+                group="",
+                sequence="seq",
+                abs_path=f"media_raw/seq/{name}",
+            )
+            for name in ("a.mp4", "b.mp4")
+        ],
+    )
+    kept = [row for row in _mutable_rows(index_path) if row["name"] == "a.mp4"]
+    _during_the_probe(
+        monkeypatch,
+        lambda: write_media_index_rows(index_path, frame_from_rows(kept)),
+    )
+
+    _ = dataset.reprobe_media(apply=True)
+
+    rows = _by_name(dataset)
+    assert set(rows) == {"a.mp4"}
+    assert rows["a.mp4"]["video_uuid"]
+
+
+def test_a_row_a_writer_changed_while_probing_keeps_its_other_cells(
+    dataset: Dataset, write_cfr_mp4: WriteVideo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_cfr_mp4(dataset.base_dir / "media_raw" / "seq" / "a.mp4")
+    index_path = _seed(
+        dataset,
+        [_row(name="a.mp4", group="", sequence="seq", abs_path="media_raw/seq/a.mp4")],
+    )
+
+    def link_a_derivative() -> None:
+        rows = _mutable_rows(index_path)
+        rows[0]["analysis_derivative_path"] = "seq.analysis.mp4"
+        write_media_index_rows(index_path, frame_from_rows(rows))
+
+    _during_the_probe(monkeypatch, link_a_derivative)
+
+    _ = dataset.reprobe_media(apply=True)
+
+    row = _by_name(dataset)["a.mp4"]
+    assert row["analysis_derivative_path"] == "seq.analysis.mp4"
+    assert row["video_uuid"]
+
+
+# --- the dataset lock ------------------------------------------------------
+
+
+def _reprobe_from_another_thread(
+    ds: Dataset, *, apply: bool
+) -> tuple[list[DatasetLockHeld], list[ReprobeReport]]:
+    """Reprobe on a thread of its own: the thread that holds the lock may write through it."""
+    refused: list[DatasetLockHeld] = []
+    reports: list[ReprobeReport] = []
+
+    def attempt() -> None:
+        try:
+            reports.append(ds.reprobe_media(apply=apply))
+        except DatasetLockHeld as error:
+            refused.append(error)
+
+    worker = threading.Thread(target=attempt)
+    worker.start()
+    worker.join()
+    return refused, reports
+
+
+def test_an_apply_is_refused_while_a_pass_holds_the_dataset_lock(
+    dataset: Dataset, write_cfr_mp4: WriteVideo
+) -> None:
+    write_cfr_mp4(dataset.base_dir / "media_raw" / "seq" / "a.mp4")
+    index_path = _seed(
+        dataset,
+        [_row(name="a.mp4", group="", sequence="seq", abs_path="media_raw/seq/a.mp4")],
+    )
+    before = index_path.read_bytes()
+
+    with exclusive_dataset_lock(dataset.base_dir, purpose="reconcile"):
+        refused, reports = _reprobe_from_another_thread(dataset, apply=True)
+
+    assert len(refused) == 1 and not reports
+    assert "reconcile" in str(refused[0])
+    assert index_path.read_bytes() == before
+    assert _backups(index_path) == []
+
+
+def test_a_dry_run_takes_no_dataset_lock(
+    dataset: Dataset, write_cfr_mp4: WriteVideo
+) -> None:
+    write_cfr_mp4(dataset.base_dir / "media_raw" / "seq" / "a.mp4")
+    _ = _seed(
+        dataset,
+        [_row(name="a.mp4", group="", sequence="seq", abs_path="media_raw/seq/a.mp4")],
+    )
+
+    with exclusive_dataset_lock(dataset.base_dir, purpose="reconcile"):
+        refused, reports = _reprobe_from_another_thread(dataset, apply=False)
+
+    assert not refused and len(reports) == 1
