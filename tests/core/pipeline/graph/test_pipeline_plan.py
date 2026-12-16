@@ -52,10 +52,9 @@ from mosaic.core.pipeline.graph import (
     execute_step,
     load_request,
     plan_fingerprint,
+    plan_open_requests,
     plan_pipeline,
     plan_wire,
-    recipe_digest,
-    requests_matching,
     requests_root,
     resolved_columns,
     run_pipeline,
@@ -247,14 +246,13 @@ def test_the_plan_lists_the_open_and_orphaned_requests_of_its_recipe(
     running = submit_request(tracked, speed_recipe()).request
     orphaned = submit_request(tracked, speed_recipe()).request
     _ = write_driver_lease(tracked.base_dir, orphaned.request_id, stale=True)
-    finished = submit_request(tracked, speed_recipe()).request
-    _ = run_pipeline(tracked, speed_recipe(), request=finished)
     _ = submit_request(tracked, speed_recipe(), scope=Scope(entries=[("", "seq_b")]))
     recipe = tmp_path / "speed.json"
     _ = recipe.write_text(json.dumps(SPEED_RECIPE))
 
-    listed = requests_matching(
-        tracked.base_dir, recipe_digest(speed_recipe()), Scope(entries=[("", "seq_a")])
+    seq_a = Scope(entries=[("", "seq_a")])
+    listed = plan_open_requests(
+        tracked.base_dir, plan_pipeline(tracked, speed_recipe(), scope=seq_a), seq_a
     )
     result = CliRunner().invoke(
         app,

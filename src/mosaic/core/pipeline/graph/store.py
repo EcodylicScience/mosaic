@@ -83,6 +83,7 @@ __all__ = [
     "request_path",
     "requests_matching",
     "requests_root",
+    "requests_sharing",
     "save_computes",
     "save_recipe",
     "save_request",
@@ -533,26 +534,103 @@ def open_duplicates(
     narrowed = step_scopes or {}
     found: list[OpenDuplicate] = []
     current: dict[str, str | None] = {}
+    for request in _valid_requests(base_dir):
+        shared = _sharing(
+            base_dir, request, recipe_digest, scope, computes, narrowed, current
+        )
+        if shared is None:
+            continue
+        if request_summary(base_dir, request).verdict == "running":
+            found.append(OpenDuplicate(request.request_id, shared))
+    return tuple(found)
+
+
+def requests_sharing(
+    base_dir: Path | str,
+    recipe_digest: str,
+    scope: Scope,
+    computes: Sequence[ComputedRun],
+    *,
+    step_scopes: Mapping[str, Scope] | None = None,
+) -> tuple[RequestSummaryWire, ...]:
+    """Summarize the requests that a plan of *computes* has to know about.
+
+    A request is listed when it is open and :func:`open_duplicates` finds it: it
+    is running, of any recipe, and computes a run that *computes* names. A
+    request of the recipe over a scope that overlaps *scope*
+    (:func:`requests_matching`) is also listed while it is ``orphaned``. Nothing
+    drives it, but its unfinished work is the plan's to resume or cancel. An
+    orphaned request of another recipe is not listed, because no submission
+    waits for it.
+
+    Args:
+        base_dir: The dataset root.
+        recipe_digest: The digest of the recipe.
+        scope: The scope to be planned.
+        computes: The runs the plan leaves to compute.
+        step_scopes: The scopes narrowing the plan's steps, by step id.
+
+    Returns:
+        One summary per such request (:func:`~.status.request_summary`), in
+        descending id order.
+    """
+    narrowed = step_scopes or {}
+    found: list[RequestSummaryWire] = []
+    current: dict[str, str | None] = {}
+    for request in _valid_requests(base_dir):
+        shared = _sharing(
+            base_dir, request, recipe_digest, scope, computes, narrowed, current
+        )
+        own = request.scope.overlaps(scope) and _names_recipe(
+            base_dir, request.recipe_digest, recipe_digest, current
+        )
+        if shared is None and not own:
+            continue
+        summary = request_summary(base_dir, request)
+        if (shared is not None and summary.verdict == "running") or (
+            own and summary.verdict == "orphaned"
+        ):
+            found.append(summary)
+    return tuple(found)
+
+
+def _valid_requests(base_dir: Path | str) -> Generator[Request]:
+    """Yield each request file of the dataset that reads, in descending id order.
+
+    A file that cannot be read, or is not a valid request, is skipped with a
+    ``UserWarning`` naming it.
+    """
     for name in request_ids(base_dir):
         path = request_path(base_dir, name)
         document = _request_document(path)
         request = None if document is None else _validated(path, document)
-        if request is None:
-            continue
-        theirs = load_computes(base_dir, request.request_id)
-        if theirs is None:
-            shared: tuple[str, ...] = ()
-            if not request.scope.overlaps(scope) or not _names_recipe(
-                base_dir, request.recipe_digest, recipe_digest, current
-            ):
-                continue
-        else:
-            shared = _shared_steps(computes, scope, narrowed, request, theirs)
-            if not shared:
-                continue
-        if request_summary(base_dir, request).verdict == "running":
-            found.append(OpenDuplicate(request.request_id, shared))
-    return tuple(found)
+        if request is not None:
+            yield request
+
+
+def _sharing(
+    base_dir: Path | str,
+    request: Request,
+    recipe_digest: str,
+    scope: Scope,
+    computes: Sequence[ComputedRun],
+    step_scopes: Mapping[str, Scope],
+    current: dict[str, str | None],
+) -> tuple[str, ...] | None:
+    """The steps of *computes* whose runs *request* also computes, or ``None``.
+
+    ``None`` when *request* computes none of them. A request that recorded no
+    runs is matched by its recipe and scope instead and shares no named step, so
+    the steps are empty.
+    """
+    theirs = load_computes(base_dir, request.request_id)
+    if theirs is None:
+        if request.scope.overlaps(scope) and _names_recipe(
+            base_dir, request.recipe_digest, recipe_digest, current
+        ):
+            return ()
+        return None
+    return _shared_steps(computes, scope, step_scopes, request, theirs) or None
 
 
 def _shared_steps(

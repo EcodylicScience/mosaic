@@ -31,6 +31,7 @@ from mosaic.core.pipeline.graph import (
     Recipe,
     asked_of,
     plan_fingerprint,
+    plan_matches_fingerprint,
     plan_pipeline,
     plan_wire,
     plan_with_cleanup,
@@ -118,7 +119,7 @@ def test_a_run_over_part_of_the_entries_changes_the_fingerprint(
         _ = submit_request(tracked, recipe, expect_plan=plan_fingerprint(reviewed))
 
 
-def test_another_recipe_finishing_a_shared_step_leaves_the_fingerprint(
+def test_another_recipe_finishing_a_shared_step_leaves_a_reviewed_fingerprint_valid(
     tracked: Dataset,
 ) -> None:
     """A step the plan shares with another recipe finishes without a conflict."""
@@ -132,19 +133,32 @@ def test_another_recipe_finishing_a_shared_step_leaves_the_fingerprint(
     assert current.step("speed").status == "complete"
     assert current.step("speed").run_id == reviewed.step("speed").run_id
     assert current.step("heading").status == "absent"
-    assert plan_fingerprint(current) == plan_fingerprint(reviewed)
+    assert plan_matches_fingerprint(current, plan_fingerprint(reviewed))
     submitted = submit_request(tracked, recipe, expect_plan=plan_fingerprint(reviewed))
     assert submitted.request_path.exists()
 
 
-def test_a_reused_run_removed_after_review_leaves_the_fingerprint(
+def test_the_fingerprint_carries_the_steps_the_plan_reuses(tracked: Dataset) -> None:
+    recipe = speed_heading_recipe("shared")
+    before = plan_fingerprint(plan_pipeline(tracked, recipe))
+
+    _ = run_speed(tracked, 1)
+    reused = plan_fingerprint(plan_pipeline(tracked, recipe))
+
+    assert before.isalnum()
+    assert reused.split(".")[0] == before
+    assert reused != before
+
+
+def test_a_reused_run_removed_after_review_is_a_conflict_and_writes_nothing(
     tracked: Dataset,
 ) -> None:
-    """A reviewed plan that reuses a run is still current once the run is gone.
+    """A reviewed plan that reuses a run is stale once the run is gone.
 
     A step that is absent and one that is complete are asked for the same entries
-    under the same run id, so the digest cannot tell the plan that reuses a run
-    from the plan that computes it again.
+    under the same run id, so the digest alone cannot tell the plan that reuses a
+    run from the plan that computes it again. The fingerprint names the reused
+    steps, and the submission refuses when one of them is no longer complete.
     """
     recipe = speed_heading_recipe("shared")
     run_id = run_speed(tracked, 1)
@@ -169,9 +183,31 @@ def test_a_reused_run_removed_after_review_leaves_the_fingerprint(
     assert reviewed.step("speed").status == "complete"
     assert current.step("speed").status == "absent"
     assert current.step("speed").run_id == run_id
-    assert plan_fingerprint(current) == plan_fingerprint(reviewed)
-    submitted = submit_request(tracked, recipe, expect_plan=plan_fingerprint(reviewed))
-    assert submitted.request_path.exists()
+    assert not plan_matches_fingerprint(current, plan_fingerprint(reviewed))
+    with pytest.raises(PlanChanged) as raised:
+        _ = submit_request(tracked, recipe, expect_plan=plan_fingerprint(reviewed))
+    assert error_envelope(raised.value).kind == "conflict"
+    assert not pipelines_root(tracked.base_dir).exists()
+
+
+def test_a_fingerprint_that_names_no_reused_step_matches_a_plan_that_gained_some(
+    tracked: Dataset,
+) -> None:
+    recipe = speed_heading_recipe("shared")
+    reviewed = plan_fingerprint(plan_pipeline(tracked, recipe))
+
+    _ = run_speed(tracked, 1)
+
+    assert plan_matches_fingerprint(plan_pipeline(tracked, recipe), reviewed)
+
+
+@pytest.mark.parametrize("tail", ["!", "bm90LWpzb24", "eyJhIjoxfQ"])
+def test_a_fingerprint_with_a_malformed_reuse_list_matches_no_plan(
+    tracked: Dataset, tail: str
+) -> None:
+    plan = plan_pipeline(tracked, speed_recipe())
+
+    assert not plan_matches_fingerprint(plan, f"{plan_fingerprint(plan)}.{tail}")
 
 
 def test_a_step_that_resolves_another_run_changes_the_fingerprint(
@@ -563,6 +599,8 @@ def test_a_plan_without_a_refit_keeps_its_fingerprint(tracked: Dataset) -> None:
     ]
 
     assert [planned.refit for planned in plan.steps] == [None, None]
-    assert plan_fingerprint(plan) == document_digest(
+    digest, _, reused = plan_fingerprint(plan).partition(".")
+    assert digest == document_digest(
         {"dataset": plan.dataset_uuid, "recipe": plan.recipe_digest, "steps": steps}
     )
+    assert reused

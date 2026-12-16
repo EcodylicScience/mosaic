@@ -5,8 +5,11 @@ The models it fills are defined in :mod:`.wire`, apart from the planning modules
 
 from __future__ import annotations
 
+import base64
 import json
 from typing import TYPE_CHECKING, Final, cast
+
+from pydantic import TypeAdapter
 
 from .cpu_fit_advice import card_device_cautions, cpu_fit_cautions
 from .digest import document_digest, recipe_digest
@@ -68,9 +71,13 @@ __all__ = [
     "LARGE_SCOPE_ENTRIES",
     "cleanup_fingerprint_parts",
     "plan_fingerprint",
+    "plan_matches_fingerprint",
     "plan_wire",
     "retirement_wire",
 ]
+
+_STEP_IDS: Final = TypeAdapter(list[str])
+"""The reused steps that a fingerprint lists."""
 
 LARGE_SCOPE_ENTRIES: Final = 100
 """The most entries a step may be asked for before its plan cautions it."""
@@ -101,8 +108,8 @@ def plan_wire(
     Args:
         plan: The plan.
         missing_sample: How many missing entries each step names at most.
-        open_requests: The requests of the recipe that have not ended, as
-            :func:`~.store.requests_matching` reads them. They are reported as
+        open_requests: The requests that a submission of *plan* would meet, as
+            :func:`~.request.plan_open_requests` reads them. They are reported as
             given and do not enter the fingerprint.
         superseded_sample: How many superseded runs each step lists at most,
             when the plan was asked for a cleanup.
@@ -462,14 +469,11 @@ def plan_fingerprint(plan: Plan) -> str:
     does drift appearing in a feature step's target, through its drift count and the
     drifted entries it is asked for. A step's status, finished flag and coverage count
     are left out, because another request that shares the step moves them, a shared
-    step finishing among them, without changing what this plan resolves or asks. A run
-    the plan reuses and that is removed afterward changes none of that either, so the
-    plan reads current and the submission computes the step: the digest cannot tell a
-    step's progress from its regression. A step that gains a ``run_id`` once the step
-    it reads has run still changes it. A step's ``reason`` is left out, because a
-    resource's occupancy changes from one second to the next. The plan's problems and
-    cautions are left out too. A plan with problems is refused at submit whatever its
-    fingerprint, and a caution refuses nothing.
+    step finishing among them, without changing what this plan resolves or asks. A step
+    that gains a ``run_id`` once the step it reads has run still changes it. A step's
+    ``reason`` is left out, because a resource's occupancy changes from one second to
+    the next. The plan's problems and cautions are left out too. A plan with problems
+    is refused at submit whatever its fingerprint, and a caution refuses nothing.
 
     The document is canonical JSON, with steps sorted by id and entries sorted,
     so one plan has one fingerprint in every process. The plan's step scopes
@@ -490,7 +494,73 @@ def plan_fingerprint(plan: Plan) -> str:
     recipes it retires are added only when there are any, so a submission that
     retires nothing fingerprints as it did before retirement existed. A plan not
     asked for a cleanup fingerprints as before.
+
+    A step that is complete and has a run is reused. A run the plan reuses and
+    that is removed afterward changes none of the above, so the ids of the reused
+    steps follow the digest after a ``.``, sorted, as unpadded URL-safe base64 of
+    a JSON list. :func:`plan_matches_fingerprint` accepts a plan in which each of
+    them is still complete. Another request finishing a shared step therefore
+    keeps a reviewed fingerprint valid, and a removed run does not. A plan that
+    reuses nothing has the bare digest. A caller passes the fingerprint back as
+    it was given.
+
+    Args:
+        plan: The plan.
+
+    Returns:
+        The digest, with the reused steps when there are any.
     """
+    digest = _plan_digest(plan)
+    reused = _reused_steps(plan)
+    if not reused:
+        return digest
+    listed = json.dumps(reused, separators=(",", ":")).encode("utf-8")
+    return f"{digest}.{base64.urlsafe_b64encode(listed).decode('ascii').rstrip('=')}"
+
+
+def plan_matches_fingerprint(plan: Plan, expected: str) -> bool:
+    """Whether *plan* is the plan that *expected* names, or has only progressed from it.
+
+    True when *plan* digests as *expected* does (:func:`plan_fingerprint`) and
+    every step that *expected* names as reused is complete in *plan*. A step that
+    *plan* reuses and *expected* does not name is progress, such as another
+    request finishing a shared step, and does not count against it. A
+    fingerprint that does not parse matches no plan.
+
+    Args:
+        plan: The plan resolved now.
+        expected: A fingerprint that :func:`plan_fingerprint` returned for a
+            reviewed plan.
+
+    Returns:
+        Whether a submission that expects *expected* may go on with *plan*.
+    """
+    digest, separator, listed = expected.partition(".")
+    if digest != _plan_digest(plan):
+        return False
+    if not separator:
+        return True
+    try:
+        padded = listed + "=" * (-len(listed) % 4)
+        steps = _STEP_IDS.validate_json(
+            base64.urlsafe_b64decode(padded.encode("ascii"))
+        )
+    except ValueError:
+        return False
+    return set(steps) <= set(_reused_steps(plan))
+
+
+def _reused_steps(plan: Plan) -> list[str]:
+    """The ids of the steps of *plan* that are complete with a run, sorted."""
+    return sorted(
+        planned.step_id
+        for planned in plan.steps
+        if planned.run_id is not None and planned.is_complete
+    )
+
+
+def _plan_digest(plan: Plan) -> str:
+    """The digest of what *plan* resolved, which :func:`plan_fingerprint` leads with."""
     document: dict[str, JsonValue] = {
         "dataset": plan.dataset_uuid,
         "recipe": plan.recipe_digest,

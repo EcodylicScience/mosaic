@@ -464,11 +464,13 @@ Restart it after installing an extra or building a tool's environment.
 Another request that finishes a step the plan shares, as in a sweep of one param run in
 parallel, leaves the fingerprint valid. A request that computes only some of a step's
 entries, or that changes a step's run or entries, makes `submit_pipeline` refuse with
-`conflict`. A run the plan reuses that is removed after the review, by a cleanup, a
-retirement or by hand, does not: the fingerprint cannot tell reusing a run from
-computing it again, so the submission computes the step. The agent plans again after any
-removal and shows you the new plan. It can also submit without a fingerprint, which plans
-in the same call and asks about the same conditions.
+`conflict`, and so does a run the plan reused that is removed after the review, by a
+cleanup, a retirement or by hand: the fingerprint names the steps the plan reuses, and
+the submission refuses when one of them is no longer complete. The agent plans again and
+shows you the new plan. It can also submit without a fingerprint, which plans in the
+same call and asks about the same conditions. The plan lists the open requests the
+submission would meet: running requests of any recipe that compute a run of the plan,
+and orphaned requests of its recipe.
 
 `manage_dataset` asks to confirm creating a dataset (`create_dataset`), declaring
 or removing a source (`add_source`), and importing sequence tags with `replace`, which

@@ -35,6 +35,7 @@ from mosaic.core.pipeline.graph import (
     describe_duplicates,
     load_computes,
     open_duplicates,
+    plan_open_requests,
     plan_pipeline,
     recipe_path,
     request_path,
@@ -443,6 +444,74 @@ def test_a_request_of_another_recipe_computing_the_same_fit_is_reported(
     assert second.duplicates == (
         OpenDuplicate(first.request.request_id, steps=("templates",)),
     )
+
+
+def test_a_plan_lists_the_running_request_of_another_recipe_that_shares_a_fit(
+    tracked: Dataset,
+) -> None:
+    """The plan names the requests that the submission then reports as duplicates."""
+    _ = run_pipeline(tracked, speed_recipe())
+    first = submit_request(tracked, _chain())
+    other = named_recipe(_chain(), "another name")
+
+    listed = plan_open_requests(
+        tracked.base_dir, plan_pipeline(tracked, other), Scope()
+    )
+    second = submit_request(tracked, other)
+
+    assert [(item.request_id, item.verdict) for item in listed] == [
+        (first.request.request_id, "running")
+    ]
+    assert listed[0].recipe_digest == first.request.recipe_digest
+    assert listed[0].recipe_digest != second.request.recipe_digest
+    assert _ids(second.duplicates) == tuple(item.request_id for item in listed)
+
+
+def test_a_plan_leaves_out_a_request_of_another_recipe_that_shares_no_run(
+    tracked: Dataset,
+) -> None:
+    _ = submit_request(tracked, speed_recipe())
+
+    listed = plan_open_requests(
+        tracked.base_dir, plan_pipeline(tracked, speed_recipe_stepping(2)), Scope()
+    )
+
+    assert listed == ()
+
+
+def test_a_plan_lists_an_orphaned_request_of_its_recipe_but_not_of_another(
+    tracked: Dataset,
+) -> None:
+    _ = run_pipeline(tracked, speed_recipe())
+    own = submit_request(tracked, _chain()).request
+    other = submit_request(tracked, named_recipe(_chain(), "another name")).request
+    _ = write_driver_lease(tracked.base_dir, own.request_id, stale=True)
+    _ = write_driver_lease(tracked.base_dir, other.request_id, stale=True)
+
+    listed = plan_open_requests(
+        tracked.base_dir, plan_pipeline(tracked, _chain()), Scope()
+    )
+
+    assert [(item.request_id, item.verdict) for item in listed] == [
+        (own.request_id, "orphaned")
+    ]
+
+
+def test_a_plan_lists_open_requests_newest_first_whatever_their_recipe(
+    tracked: Dataset,
+) -> None:
+    _ = run_pipeline(tracked, speed_recipe())
+    older = submit_request(tracked, named_recipe(_chain(), "another name")).request
+    newer = submit_request(tracked, _chain()).request
+
+    listed = plan_open_requests(
+        tracked.base_dir, plan_pipeline(tracked, _chain()), Scope()
+    )
+
+    assert [item.request_id for item in listed] == [
+        newer.request_id,
+        older.request_id,
+    ]
 
 
 def test_fits_over_disjoint_step_scopes_of_one_recipe_are_not_reported(

@@ -967,7 +967,7 @@ class LocalBackend:
             assume_added_cautions,
             plan_wire,
             plan_with_cleanup,
-            requests_matching,
+            plan_open_requests,
             retirable_recipes,
         )
         from mosaic.core.dataset import open_dataset
@@ -1000,10 +1000,8 @@ class LocalBackend:
                 applies_request_id=args.applies_request_id,
             )
         # Read outside the lock: it reads request files and run-logs only.
-        unended = requests_matching(
-            held.dataset.base_dir,
-            plan.recipe_digest,
-            Scope() if scope is None else scope,
+        unended = plan_open_requests(
+            held.dataset.base_dir, plan, Scope() if scope is None else scope
         )
         retirable, retirable_omitted = (
             retirable_recipes(
@@ -1039,6 +1037,7 @@ class LocalBackend:
             PlanChanged,
             ReviewedPlan,
             plan_fingerprint,
+            plan_matches_fingerprint,
             plan_with_cleanup,
             start_detached_driver,
             submit_request,
@@ -1082,7 +1081,9 @@ class LocalBackend:
             found = plan_fingerprint(plan)
             # The submission records this plan unless an index has moved since.
             reviewed = ReviewedPlan(plan, cache.generation)
-            if args.plan_fingerprint is not None and found != args.plan_fingerprint:
+            if args.plan_fingerprint is not None and not plan_matches_fingerprint(
+                plan, args.plan_fingerprint
+            ):
                 raise PlanChanged(expected=args.plan_fingerprint, found=found)
             findings = _submission_findings(dataset, plan, args, catalog, narrowing)
             if findings and not args.confirm:

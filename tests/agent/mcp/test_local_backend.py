@@ -93,6 +93,7 @@ from tests.helpers import (
     exited_pid,
     index_a_second_origin,
     make_dataset,
+    named_recipe,
     speed_recipe,
     speed_recipe_stepping,
     store_dataset,
@@ -901,6 +902,23 @@ def test_validate_plan_and_a_cli_file_name_one_digest(
     assert [unended.request_id for unended in plan.open_requests] == [
         submitted.request.request_id
     ]
+
+
+def test_a_plan_lists_a_running_request_of_another_recipe_that_shares_a_fit(
+    backend: LocalBackend, dataset: Dataset
+) -> None:
+    """The open_duplicate confirmation a submission meets is in the plan before it."""
+    _ = run_pipeline(dataset, speed_recipe())
+    sharing = submit_request(dataset, chain_recipe()).request
+    other = named_recipe(chain_recipe(), "another name").model_dump(mode="json")
+
+    plan = _call(backend, "plan_recipe", PlanPage, dataset=_uuid(dataset), recipe=other)
+
+    assert [(item.request_id, item.verdict) for item in plan.open_requests] == [
+        (sharing.request_id, "running")
+    ]
+    assert plan.open_requests[0].recipe_digest == sharing.recipe_digest
+    assert plan.open_requests[0].recipe_digest != plan.recipe_digest
 
 
 def test_suggestions_list_the_allowed_choices_and_count_the_refused(

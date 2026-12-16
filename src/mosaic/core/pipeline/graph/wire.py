@@ -933,10 +933,14 @@ class PlanFields[StepT: PlannedStepFields](GraphModel):
         cautions: What the person submitting should know first: a plan over
             the whole dataset, or a step asked for more than
             ``LARGE_SCOPE_ENTRIES`` entries. A caution never refuses.
-        open_requests: The requests of this recipe over an overlapping scope
-            that have not ended, ``running`` or ``orphaned``
-            (:func:`~.store.requests_matching`). Empty unless the caller looked
-            them up. The fingerprint leaves them out.
+        open_requests: The requests a submission of this plan would meet: the
+            ``running`` requests of any recipe that compute a run of the plan,
+            as the submission's duplicate check finds them, and the
+            ``orphaned`` requests of this recipe over an overlapping scope
+            (:func:`~.request.plan_open_requests`). Each item's
+            ``recipe_digest`` tells a request of this recipe from another's.
+            Empty unless the caller looked them up. The fingerprint leaves them
+            out.
         cleanup: The totals of the plan's superseded runs, when it was asked
             for a cleanup, ``None`` otherwise. Each step lists its storage's
             runs in ``superseded``.

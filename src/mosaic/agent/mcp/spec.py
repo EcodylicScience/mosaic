@@ -2115,8 +2115,9 @@ TOOLS: Final[tuple[ToolSpec, ...]] = (
         description=(
             "Resolve a recipe against a dataset without running it: each step's "
             "run id, status, coverage, entries asked, lane and why it waits, the "
-            "problems that refuse it, the cautions to show the user, and the plan "
-            "fingerprint that submit_pipeline takes. Show the user the plan "
+            "problems that refuse it, the cautions to show the user, the open "
+            "requests a submission would meet, and the plan fingerprint that "
+            "submit_pipeline takes. Show the user the plan "
             "and its cautions before submitting. With cleanup 'superseded' it also "
             "lists the saved recipes that retire can reclaim runs from. Its "
             "recipe_digest names the recipe by digest only once the dataset has "

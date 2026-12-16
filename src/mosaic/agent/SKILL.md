@@ -1664,12 +1664,17 @@ project directory, or `mosaic agent install --desktop` for Claude Desktop
   call, and still refuses with `confirmation_required` when a condition applies. Another
   request that finishes a step this plan shares, such as another run of a sweep, leaves
   a reviewed fingerprint valid. One that computes only some of a step's entries, or that
-  changes a step's run or entries, makes `submit_pipeline` return `conflict`. A run the
-  plan reuses that is removed after the review, by a cleanup, a retirement or by hand,
-  does not: the fingerprint cannot tell reusing a run from computing it again, so the
-  submission computes the step. Plan again after any removal. Plan again and show the
-  user the new plan, or submit without a fingerprint, which plans in the same call. A
-  cleanup always needs the reviewed plan's fingerprint. The
+  changes a step's run or entries, makes `submit_pipeline` return `conflict`, and so
+  does a run the plan reused that is removed after the review, by a cleanup, a
+  retirement or by hand: the fingerprint names the steps the plan reuses, and the
+  submission refuses when one of them is no longer complete. Pass the fingerprint back
+  exactly as `plan_recipe` returned it. Plan again and show the user the new plan, or
+  submit without a fingerprint, which plans in the same call. A cleanup always needs the
+  reviewed plan's fingerprint. `open_requests` in the plan lists the requests the
+  submission would meet: the running ones, of any recipe, that compute a run of this
+  plan (the ones `open_duplicate` names), and the orphaned ones of this recipe, which
+  `mosaic pipeline run --request` resumes. Each item's `recipe_digest` tells them apart.
+  A plan with nothing left to compute lists no running request. The
   result counts the steps by status and lists the first three to compute
   (`first_steps`); `get_request_status` with `brief: false` lists every step.
 - A plan of about 40 steps or more is over the read limit. Plan it with `limit` (about

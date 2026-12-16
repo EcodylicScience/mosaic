@@ -48,7 +48,7 @@ from .model import (
     refuse_pins_beside_apply,
 )
 from .plan import Plan, plan_pipeline, takes_no_entries
-from .serialize import plan_fingerprint
+from .serialize import plan_fingerprint, plan_matches_fingerprint
 from ..refusal import StepRefused
 from .resolve import declaration_catalog, declared_version
 from .recipe_store import read_recipe_document, recipe_path
@@ -58,6 +58,7 @@ from .store import (
     check_request_id,
     open_duplicates,
     open_requests_sentence,
+    requests_sharing,
     save_computes,
     save_recipe,
     save_request,
@@ -77,6 +78,7 @@ if TYPE_CHECKING:
     from ..label_series import LabelRevisionRef
     from .apply import AppliedFit
     from .compatibility import DeclarationCatalog
+    from .status import RequestSummaryWire
 
 __all__ = [
     "CleanupNeedsPlan",
@@ -87,6 +89,7 @@ __all__ = [
     "SubmittedRequest",
     "computed_runs",
     "load_recipe_for_request",
+    "plan_open_requests",
     "planning_request",
     "step_argv",
     "submit_request",
@@ -145,8 +148,8 @@ class PlanChanged(ClassifiedError):
         message = (
             f"the plan of this recipe has fingerprint {found!r}, and the "
             f"submission expected {expected!r}. The dataset changed after it was "
-            f"planned, or the plan was made with other entries or binds than the "
-            f"submission's. Plan the recipe again with them, review it, and "
+            f"planned, a run it reused was removed, or the plan was made with "
+            f"other entries or binds than the submission's. Plan the recipe again with them, review it, and "
             f"submit with the new fingerprint."
         )
         super().__init__(message)
@@ -420,8 +423,10 @@ def submit_request(
         RecipeInvalid: The recipe is malformed.
         DefinitionDigestAmbiguous: A ``def:`` step names a digest prefix that more
             than one version of its definition starts with.
-        PlanChanged: *expect_plan* differs from the fingerprint of the plan
-            resolved here. The dataset is left unwritten.
+        PlanChanged: *expect_plan* does not match the plan resolved here
+            (:func:`~.serialize.plan_matches_fingerprint`): the plan's own work
+            changed, or a step that the reviewed plan reused is no longer
+            complete. The dataset is left unwritten.
         DuplicateRequest: *refuse_duplicates* is set and an open request
             computes a run of the plan. Neither the recipe nor the request is
             written.
@@ -531,7 +536,7 @@ def submit_request(
                 )
                 plan = replace(plan, cleanup=found_runs)
         found = plan_fingerprint(plan)
-        if expect_plan is not None and found != expect_plan:
+        if expect_plan is not None and not plan_matches_fingerprint(plan, expect_plan):
             raise PlanChanged(expected=expect_plan, found=found)
         removal = (
             None
@@ -667,6 +672,34 @@ def computed_runs(plan: Plan) -> list[ComputedRun]:
         for planned in plan.steps
         if planned.run_id is not None and not planned.is_complete and not planned.unread
     ]
+
+
+def plan_open_requests(
+    base_dir: Path | str, plan: Plan, scope: Scope
+) -> tuple[RequestSummaryWire, ...]:
+    """Summarize the open requests that a submission of *plan* would meet.
+
+    The running requests of any recipe that compute a run of *plan*, by the rule
+    that :func:`~.store.open_duplicates` applies at submit, and the orphaned
+    requests of the plan's recipe over an overlapping scope. Each item keeps its
+    ``recipe_digest`` and ``verdict``, which tell an orphan that the recipe can
+    resume from another recipe's running request.
+
+    Args:
+        base_dir: The dataset root.
+        plan: The plan, made with the submission's binds and step scopes.
+        scope: The scope to be submitted.
+
+    Returns:
+        One summary per request, in descending id order.
+    """
+    return requests_sharing(
+        base_dir,
+        plan.recipe_digest,
+        scope,
+        computed_runs(plan),
+        step_scopes=plan.step_scopes,
+    )
 
 
 def load_recipe_for_request(base_dir: Path | str, request: Request) -> Recipe:

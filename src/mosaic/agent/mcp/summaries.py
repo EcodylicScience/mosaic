@@ -285,8 +285,8 @@ def _plan(plan: PlanPage) -> str:
     )
     orphaned = sum(1 for item in plan.open_requests if item.verdict == "orphaned")
     unended = (
-        f" {len(plan.open_requests)} request(s) of this recipe have not ended, "
-        f"{orphaned} of them orphaned: "
+        f" {len(plan.open_requests)} request(s) compute runs of this plan or "
+        f"are orphaned requests of its recipe, {orphaned} of them orphaned: "
         f"{_names([f'{item.request_id} {item.verdict}' for item in plan.open_requests])}."
         if plan.open_requests
         else ""

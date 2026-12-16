@@ -22,21 +22,24 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
 - A recipe names neither a resolved `run_id` nor an entry list. A submission's choices go
   in `Request` (`model.py`), and `submit_request` assigns every step its execution id and
   pins `step_versions` before anything runs (`test_pipeline_submit.py`).
-- `plan_fingerprint` (`serialize.py`) digests the dataset uuid and each step's `run_id`,
-  target size, drift count and asked entries. It leaves out `reason` and a step's
-  status, finished flag and coverage count, so another request finishing a shared step
-  keeps a reviewed fingerprint valid
-  (`test_another_recipe_finishing_a_shared_step_leaves_the_fingerprint`), while a run
-  over part of the plan's own entries still changes it
+- `plan_fingerprint` (`serialize.py`) is the digest of the dataset uuid and each step's
+  `run_id`, target size, drift count and asked entries, then, when the plan reuses any
+  run, a `.` and the sorted ids of the complete steps that have a run, as base64url of a
+  JSON list. The digest leaves out `reason` and a step's status, finished flag and
+  coverage count, so another request finishing a shared step keeps a reviewed
+  fingerprint valid, while a run over part of the plan's own entries still changes it
   (`test_a_run_over_part_of_the_entries_changes_the_fingerprint`). A step is asked for
-  the same entries and has the same `run_id` whether its run exists or not, so a run the
-  plan reuses and that is removed afterward leaves the fingerprint too, and the
-  submission computes the step
-  (`test_a_reused_run_removed_after_review_leaves_the_fingerprint`). Telling that
-  regression from progress needs the reused run ids beside the digest and a subset check
-  in `submit_request`. Given `expect_plan`, `submit_request` compares it before writing
-  either file and raises `PlanChanged`, a `conflict` and not a `RefusalReason`
-  (`test_pipeline_plan_fingerprint.py`).
+  the same entries and has the same `run_id` whether its run exists or not, so the
+  digest cannot tell a removed run from a reused one. `plan_matches_fingerprint` is the
+  one comparison: the digest must be equal and every step the reviewed fingerprint names
+  as reused must still be complete, a subset check that accepts another request's
+  progress (`test_another_recipe_finishing_a_shared_step_leaves_a_reviewed_fingerprint_valid`)
+  and refuses a removed run
+  (`test_a_reused_run_removed_after_review_is_a_conflict_and_writes_nothing`). Given
+  `expect_plan`, `submit_request` and the MCP `submit_pipeline` compare it before
+  writing either file and raise `PlanChanged`, a `conflict` and not a `RefusalReason`
+  (`test_pipeline_plan_fingerprint.py`). The score plan's fingerprint is its own and
+  compares by equality.
 - A bound step (`Request.bind`, `BoundRef`) is the run it names and is never executed
   (`test_pipeline_bind.py`). The plan gives it that `run_id` and storage and the status
   `bound` (`BOUND_STATUS`, in `COMPLETE_STATUSES`; `model.StepStatus` spells it flat
@@ -91,10 +94,15 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   file that cannot be read is skipped with a warning, so one damaged file leaves
   submission available.
 - `requests_matching` summarizes the `running` and `orphaned` requests of one recipe
-  over an overlapping scope, which `PlanWire.open_requests` lists outside the
-  fingerprint (`test_pipeline_plan.py`). A request whose digest differs is matched by
-  what its saved recipe digests to now, so a request saved under an earlier canonical
-  form is still found.
+  over an overlapping scope, which retirement reads. `PlanWire.open_requests` is
+  `plan_open_requests` (`request.py`) over `requests_sharing` (`store.py`): the `running`
+  requests of any recipe that `open_duplicates` finds for the plan's `computed_runs`, so
+  a plan names the requests a submission then reports in `duplicates`, plus the
+  `orphaned` requests of the plan's recipe over an overlapping scope. Each item keeps its
+  `recipe_digest` and `verdict`. The list stays outside the fingerprint
+  (`test_pipeline_duplicate_requests.py`, `test_pipeline_plan.py`). A request whose
+  digest differs is matched by what its saved recipe digests to now, so a request saved
+  under an earlier canonical form is still found.
 - A step's `params` are normalized at parse (`canonical_params`, the RFC 8785 number
   rule), and `save_recipe` writes `canonical_recipe`, so the bytes on disk are what the
   name digests. `load_recipe_for_request` also accepts the digest of the saved document

@@ -508,8 +508,8 @@ def plan_command(
         RecipeRefused,
         assume_added_cautions,
         plan_wire,
+        plan_open_requests,
         plan_with_cleanup,
-        requests_matching,
         retirable_recipes,
     )
     from mosaic.core.pipeline.index import feature_run_root
@@ -549,8 +549,8 @@ def plan_command(
             fail(str(refusal))
         except ClassifiedError as error:
             fail_unrunnable(error, as_json=as_json)
-        unended = requests_matching(
-            ds.base_dir, plan.recipe_digest, Scope() if scope is None else scope
+        unended = plan_open_requests(
+            ds.base_dir, plan, Scope() if scope is None else scope
         )
         retirable, omitted = (
             retirable_recipes(
@@ -1997,15 +1997,21 @@ def _emit_plan(
             if wire.retirable_omitted:
                 log(f"note: {wire.retirable_omitted} more recipe(s) not listed")
     for summary in open_requests:
-        log(
-            f"note: request {summary.request_id} of this recipe is "
-            f"{summary.verdict}"
-            + (
-                "; 'mosaic pipeline run --request' resumes it"
-                if summary.verdict == "orphaned"
-                else ""
+        if summary.verdict == "orphaned":
+            log(
+                f"note: request {summary.request_id} of this recipe is orphaned; "
+                f"'mosaic pipeline run --request' resumes it"
             )
-        )
+        else:
+            owner = (
+                "of this recipe"
+                if summary.recipe_digest == wire.recipe_digest
+                else f"of recipe {summary.recipe_digest}"
+            )
+            log(
+                f"note: request {summary.request_id} {owner} is "
+                f"{summary.verdict} and computes runs of this plan"
+            )
 
 
 def _coverage_cell(planned: "PlannedStep") -> str:
