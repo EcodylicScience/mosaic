@@ -324,3 +324,18 @@ def test_a_body_almost_touching_the_eye_fills_its_view() -> None:
 
     expected = math.degrees(2 * math.atan(length / (2 * gap)))
     assert abs(float(row["angular_size_deg"].iloc[0]) - expected) <= 360 / n_rays
+
+
+def test_a_keypoint_the_table_lacks_is_refused_with_the_keypoints_it_carries() -> None:
+    rows = pd.DataFrame(_four()).drop(columns=["poseX2", "poseY2"])
+    with pytest.raises(ValueError, match="visual-network") as refused:
+        VisualNetwork(params=EYES).apply(rows)
+    message = str(refused.value)
+    assert "poseX2/poseY2" in message
+    assert "keypoints numbered [0, 1, 3]" in message
+
+
+def test_a_keypoint_missing_one_axis_is_refused_naming_that_column() -> None:
+    rows = pd.DataFrame(_four()).drop(columns=["poseY3"])
+    with pytest.raises(ValueError, match=r"lacks poseY3\. The table carries"):
+        VisualNetwork(params=EYES).apply(rows)

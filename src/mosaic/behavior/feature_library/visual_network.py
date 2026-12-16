@@ -61,6 +61,7 @@ from mosaic.core.pipeline.types import (
 )
 from mosaic.core.pipeline.feature_levels import EmitsLevel
 from mosaic.core.pipeline.feature_levels import RelatesLevel
+from mosaic.core.pose_columns import resolve_keypoint_suffixes
 
 from .helpers import ensure_columns, with_frame_times
 from .registry import register_feature
@@ -368,6 +369,10 @@ class VisualNetwork:
     Davidson et al. (2021), "Collective detection based on visual information in
     animal groups", J. R. Soc. Interface 18: 20210142.
 
+    Each keypoint index is the number in its column name. A table that lacks
+    the columns of a keypoint the params name is refused with the keypoints it
+    does carry.
+
     Field documentation is on
     :class:`~mosaic.behavior.feature_library.visual_network.VisualNetwork.Params`.
     """
@@ -502,6 +507,12 @@ class VisualNetwork:
         order_col = resolve_order_col(df)
         plan = self._plan(df)
         needed = [C.id_col, C.x_col, C.y_col]
+        _ = resolve_keypoint_suffixes(
+            list(plan.keypoints),
+            df.columns,
+            who=f"{_NAME} keypoint indices",
+            prefixes=(p.x_prefix, p.y_prefix),
+        )
         for index in plan.keypoints:
             needed.extend(self._coordinate_columns(index))
         if plan.heading_back is None:
