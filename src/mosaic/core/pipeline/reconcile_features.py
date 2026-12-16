@@ -323,10 +323,8 @@ class FeatureReconciler:
         state: ReconcileState,
         *,
         apply: bool,
-        force: bool,
         stop_on_error: bool = False,
     ) -> ReconcilePass:
-        del force  # features never delete; the destructive path is a later pass
         builder = PassBuilder(stop_on_error=stop_on_error and apply)
         resume_recorded_moves(
             self._ds,

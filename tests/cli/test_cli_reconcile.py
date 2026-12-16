@@ -1,4 +1,4 @@
-"""``mosaic reconcile --apply``: the dataset lock and ``--stop-on-error``."""
+"""``mosaic reconcile``: the dataset lock, ``--stop-on-error`` and the options it lacks."""
 
 from __future__ import annotations
 
@@ -54,3 +54,23 @@ def test_stop_on_error_is_a_flag_of_the_verb(scenario_dataset: Dataset) -> None:
 
     assert result.exit_code == 0, result.stderr
     assert json.loads(result.stdout)["applied"] is True
+
+
+def test_force_is_not_an_option_of_the_verb(scenario_dataset: Dataset) -> None:
+    result = runner.invoke(
+        app,
+        ["reconcile", "--force", "--manifest", str(scenario_dataset.manifest_path)],
+    )
+
+    assert result.exit_code == 2
+    assert "No such option: --force" in result.output
+
+
+def test_the_json_report_carries_no_forced_key(scenario_dataset: Dataset) -> None:
+    result = runner.invoke(
+        app,
+        ["reconcile", "--manifest", str(scenario_dataset.manifest_path), "--json"],
+    )
+
+    assert result.exit_code == 0, result.stderr
+    assert "forced" not in json.loads(result.stdout)

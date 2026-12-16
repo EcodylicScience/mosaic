@@ -392,6 +392,10 @@ def test_predates_marker_with_moved_digest_recomputes(
     _only_finding(report, "identity_shift_recompute")
     assert not true_root.exists()  # left where it is, for an ordinary run to redo
 
+    again = ds.reconcile(apply=True)
+    _only_finding(again, "identity_shift_recompute")
+    assert report.changed and again.changed
+
 
 def test_unexplained_digest_under_current_scheme_is_declined(
     scenario_dataset: Dataset, registered_feature: type[Feature]
@@ -1709,15 +1713,12 @@ def test_a_run_is_refused_while_reconcile_applies(
         reconcilers: list[IdentityReconciler],
         *,
         apply: bool,
-        force: bool,
         stop_on_error: bool = False,
     ) -> ReconcileReport:
         worker = threading.Thread(target=attempt)
         worker.start()
         worker.join()
-        return real_run_reconcile(
-            reconcilers, apply=apply, force=force, stop_on_error=stop_on_error
-        )
+        return real_run_reconcile(reconcilers, apply=apply, stop_on_error=stop_on_error)
 
     monkeypatch.setattr(reconcile_module, "run_reconcile", run_reconcile_beside_a_run)
 

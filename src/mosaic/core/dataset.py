@@ -6008,35 +6008,33 @@ class Dataset:
         self,
         *,
         apply: bool = False,
-        force: bool = False,
         only: tuple[str, ...] = (),
         stop_on_error: bool = False,
     ) -> ReconcileReport:
         """Recompute every artifact's identifier and re-address what moved.
 
-        The forward pass over the identity machinery: for each feature (and, as
-        their reconcilers land, tracks and labels) run, recompute its ``run_id``
-        from the *current* code, compare it against the recorded one, and -- where
-        the recorded provenance confirms the inputs did not change -- re-address the
-        artifact under its new identifier rather than recomputing it. A run whose
-        inputs cannot be confirmed unchanged is reported and left, to be recomputed
-        by an ordinary run; the current version is never stamped onto history that
-        cannot be verified.
+        The forward pass over the identity machinery: for each feature, track and
+        label run, recompute its ``run_id`` from the *current* code, compare it
+        against the recorded one, and -- where the recorded provenance confirms the
+        inputs did not change -- re-address the artifact under its new identifier
+        rather than recomputing it. A run whose inputs cannot be confirmed unchanged
+        is reported and left, to be recomputed by an ordinary run; the current
+        version is never stamped onto history that cannot be verified. Reconcile
+        removes no run directory and no output file.
 
         Where ``reindex`` reconciles the index against the *disk* (dropping rows
         for missing files), this reconciles the on-disk identifiers against the
         *code*. It is the pass to run after a hashing-scheme change: it reads the
         ``.identity_scheme`` marker each run was minted under, so it is idempotent
         and resumable, and a re-run over an already-migrated dataset reports every
-        run ``ok``.
+        re-addressed run ``ok``. A run left for recompute is reported by every later
+        pass until it is removed or recomputed under its recorded identifier.
 
         Args:
             apply: If False (default), report what would change without touching
                 anything. If True, refresh stale markers and perform every
                 confirmed re-address (a directory move plus an index rewrite, with
                 the index backed up first).
-            force: Reserved for the destructive path (deleting derivatives whose
-                identity moved but could not be re-addressed); not yet wired.
             only: Restrict to these artifact kinds (e.g. ``("features",)``). Empty
                 means every registered kind.
             stop_on_error: Under ``apply``, raise at the first error a reconciler
@@ -6062,14 +6060,13 @@ class Dataset:
         from .pipeline.dataset_lock import exclusive_dataset_lock
 
         if not apply:
-            return self._reconcile_pass(force, only, stop_on_error, apply=False)
+            return self._reconcile_pass(only, stop_on_error, apply=False)
         with exclusive_dataset_lock(self.base_dir, purpose="reconcile --apply"):
             refuse_uncommitted_rows(self.base_dir)
-            return self._reconcile_pass(force, only, stop_on_error, apply=True)
+            return self._reconcile_pass(only, stop_on_error, apply=True)
 
     def _reconcile_pass(
         self,
-        force: bool,
         only: tuple[str, ...],
         stop_on_error: bool,
         *,
@@ -6087,7 +6084,7 @@ class Dataset:
         with definition_scope(self, load=False):
             reconcilers = identity_reconcilers(self, only)
             report = run_reconcile(
-                reconcilers, apply=apply, force=force, stop_on_error=stop_on_error
+                reconcilers, apply=apply, stop_on_error=stop_on_error
             )
 
         # Compose the cheap index-hygiene passes so one command brings a dataset

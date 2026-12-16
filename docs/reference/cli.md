@@ -431,16 +431,19 @@ $ mosaic reindex [OPTIONS]
 
 Recompute every artifact's identifier and re-address what the code moved.
 
-For each feature (and, as their reconcilers land, tracks and labels) run, the
-``run_id`` is recomputed from the current code and compared with the recorded
-one. A run whose identifier moved *and* whose recorded provenance confirms its
-inputs unchanged is re-addressed -- its directory renamed, its index rows
-restamped, its marker refreshed, the index backed up first. A run that cannot
-be confirmed is reported and left, to be recomputed by an ordinary run.
+For each feature, track and label run, the ``run_id`` is recomputed from the
+current code and compared with the recorded one. A run whose identifier moved
+*and* whose recorded provenance confirms its inputs unchanged is re-addressed --
+its directory renamed, its index rows restamped, its marker refreshed, the index
+backed up first. A run that cannot be confirmed is reported and left, to be
+recomputed by an ordinary run. Reconcile removes no run directory and no output
+file.
 
 Idempotent and resumable: it reads the ``.identity_scheme`` marker each run was
-minted under, so a re-run over an already-migrated dataset reports every run
-``ok``. Dry-run by default; ``--apply`` writes.
+minted under, so a re-run over an already-migrated dataset reports every
+re-addressed run ``ok``. A run left for recompute is reported by every later pass
+until it is removed or recomputed under its recorded identifier. Dry-run by
+default; ``--apply`` writes.
 
 **Usage**:
 
@@ -452,7 +455,6 @@ $ mosaic reconcile [OPTIONS]
 
 * `-m, --manifest <path>`: Path to the dataset manifest (dataset.yaml).  [required]
 * `--apply / --dry-run`: Perform the re-addresses and marker refreshes. Default is a dry-run report.  [default: dry-run]
-* `--force`: Reserved for the destructive path (deleting derivatives whose identity moved but could not be re-addressed); not yet wired.
 * `--only <str>`: Restrict to one artifact kind (repeatable), e.g. --only features.
 * `--stop-on-error`: With --apply, stop at the first error before any later change, and name what was applied. A dry run still lists every error.
 * `--json`: Emit the result as JSON.

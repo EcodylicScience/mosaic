@@ -82,11 +82,7 @@ Verdict = Literal[
     "scheme_stale",
     "identity_shift_relocatable",
     "identity_shift_recompute",
-    "drift",
     "unresolvable_pre_provenance",
-    "dangling",
-    "orphan",
-    "non_portable",
 ]
 """What the pass found about one artifact.
 
@@ -100,14 +96,8 @@ Verdict = Literal[
 - ``identity_shift_recompute`` -- the identifier moved but provenance cannot
   confirm the inputs unchanged. Decline to re-address; recompute by an ordinary
   run. Cascades to every downstream.
-- ``drift`` -- the identifier is unchanged but a consumed source's recorded
-  composition or fingerprint no longer matches disk, so the artifact is wrong
-  under its own name. Report; a ``--force`` delete is the remedy.
 - ``unresolvable_pre_provenance`` -- the recorded inputs are unreadable or
   predate provenance, so no honest recompute is possible.
-- ``dangling`` -- an index row whose file is gone.
-- ``orphan`` -- an on-disk artifact with no index row and no pipeline keeper.
-- ``non_portable`` -- an ``abs_path`` stored absolute-in-tree.
 """
 
 FindingAction = Literal[
@@ -115,11 +105,8 @@ FindingAction = Literal[
     "reported",
     "marker_refreshed",
     "relocated",
-    "row_pruned",
-    "path_rewritten",
-    "deleted",
 ]
-"""What ``--apply``/``--force`` actually did about a finding (``none`` on a dry run)."""
+"""What ``--apply`` actually did about a finding (``none`` on a dry run)."""
 
 # (kind, old_id) -> new_id, for every artifact re-addressed this pass. Threaded
 # down the graph so a downstream substitutes its parents' new addresses before it
@@ -262,10 +249,9 @@ class IdentityReconciler(Protocol):
         state: ReconcileState,
         *,
         apply: bool,
-        force: bool,
         stop_on_error: bool = False,
     ) -> ReconcilePass:
-        """Sweep this kind: read, recompute, classify, and (if apply/force) act.
+        """Sweep this kind: read, recompute, classify, and (if apply) act.
 
         Reads every artifact's recorded identity, recomputes it through the
         current identity function, records any confirmed re-address into *state*
@@ -379,7 +365,6 @@ class ReconcileReport:
     """
 
     applied: bool
-    forced: bool
     findings: tuple[ReconcileFinding, ...]
     backups: tuple[Path, ...]
     errors: tuple[str, ...]
@@ -408,7 +393,6 @@ class ReconcileReport:
         """The ``--json`` document: one flat object, no nested optionals."""
         return {
             "applied": self.applied,
-            "forced": self.forced,
             "changed": self.changed,
             "counts": {verdict: n for verdict, n in self.counts().items()},
             "findings": [
@@ -435,7 +419,6 @@ def run_reconcile(
     reconcilers: list[IdentityReconciler],
     *,
     apply: bool,
-    force: bool,
     stop_on_error: bool = False,
 ) -> ReconcileReport:
     """Drive the forward pass over *reconcilers*, bottom-up.
@@ -452,9 +435,7 @@ def run_reconcile(
     errors: list[str] = []
     for rec in _ordered(reconcilers):
         try:
-            result = rec.reconcile(
-                state, apply=apply, force=force, stop_on_error=stop_on_error
-            )
+            result = rec.reconcile(state, apply=apply, stop_on_error=stop_on_error)
         except ReconcileStopped as stopped:
             earlier = tuple(f for f in findings if f.action not in _UNCHANGED_ACTIONS)
             raise ReconcileStopped(stopped.message, earlier + stopped.applied) from None
@@ -463,7 +444,6 @@ def run_reconcile(
         errors.extend(result.errors)
     return ReconcileReport(
         applied=apply,
-        forced=force,
         findings=tuple(findings),
         backups=tuple(backups),
         errors=tuple(errors),

@@ -196,6 +196,11 @@ mosaic reconcile -m dataset.yaml --apply
 It **re-addresses** an artifact rather than recomputing it, so this is a rename pass
 and not a re-run. Nothing is decoded again and no derivative is re-encoded.
 
+Reconcile removes no run directory and no output file. A run it reports and leaves,
+because its inputs cannot be confirmed unchanged, stays on disk beside the run that
+replaces it. Every later pass reports it again until you remove it or recompute it
+under its recorded identifier.
+
 `--apply` takes the whole dataset to itself. While it runs, a `mosaic run`, a tracker, a
 track or label conversion or any other write of the dataset refuses to start and names
 the pass, and `--apply` itself refuses at once, naming the holder, while a run or

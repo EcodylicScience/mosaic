@@ -36,14 +36,6 @@ def reconcile_command(
             "dry-run report.",
         ),
     ] = False,
-    force: Annotated[
-        bool,
-        typer.Option(
-            "--force",
-            help="Reserved for the destructive path (deleting derivatives whose "
-            "identity moved but could not be re-addressed); not yet wired.",
-        ),
-    ] = False,
     only: Annotated[
         list[str] | None,
         typer.Option(
@@ -65,16 +57,19 @@ def reconcile_command(
 ) -> None:
     """Recompute every artifact's identifier and re-address what the code moved.
 
-    For each feature (and, as their reconcilers land, tracks and labels) run, the
-    ``run_id`` is recomputed from the current code and compared with the recorded
-    one. A run whose identifier moved *and* whose recorded provenance confirms its
-    inputs unchanged is re-addressed -- its directory renamed, its index rows
-    restamped, its marker refreshed, the index backed up first. A run that cannot
-    be confirmed is reported and left, to be recomputed by an ordinary run.
+    For each feature, track and label run, the ``run_id`` is recomputed from the
+    current code and compared with the recorded one. A run whose identifier moved
+    *and* whose recorded provenance confirms its inputs unchanged is re-addressed --
+    its directory renamed, its index rows restamped, its marker refreshed, the index
+    backed up first. A run that cannot be confirmed is reported and left, to be
+    recomputed by an ordinary run. Reconcile removes no run directory and no output
+    file.
 
     Idempotent and resumable: it reads the ``.identity_scheme`` marker each run was
-    minted under, so a re-run over an already-migrated dataset reports every run
-    ``ok``. Dry-run by default; ``--apply`` writes.
+    minted under, so a re-run over an already-migrated dataset reports every
+    re-addressed run ``ok``. A run left for recompute is reported by every later pass
+    until it is removed or recomputed under its recorded identifier. Dry-run by
+    default; ``--apply`` writes.
     """
     from mosaic.core.pipeline.reconcile import known_keys
 
@@ -92,7 +87,6 @@ def reconcile_command(
         with stdout_to_stderr(), definition_scope(ds, load=False):
             report = ds.reconcile(
                 apply=apply,
-                force=force,
                 only=only_keys,
                 stop_on_error=stop_on_error,
             )

@@ -1869,7 +1869,9 @@ project directory, or `mosaic agent install --desktop` for Claude Desktop
 - **Mosaic is 0.x.** Interfaces, feature names and on-disk layouts may change. Record
   the `mosaic-behavior` version with every result, read the changelog
   (https://github.com/EcodylicScience/mosaic/blob/main/CHANGELOG.md) after an update,
-  and run `mosaic reconcile` if it says an identifier moved.
+  and run `mosaic reconcile` if it says an identifier moved. It removes no run directory
+  and has no `--force`: a run it reports and leaves stays on disk, and every later pass
+  reports it again until you remove it or recompute it.
 - **Two ffmpeg builds** in one environment crash a process at a different point each
   run (`Trace/BPT trap: 5`). On macOS every import also warns that `AVFFrameReceiver`
   is implemented twice, with or without a crash. Either symptom means the environment
