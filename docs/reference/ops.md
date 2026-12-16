@@ -149,7 +149,7 @@ Cut SLEAP training windows for an embedding model from a sleap tracker run.
 
 #### `prepare-training-data`
 
-Version `0.3` &middot; `mosaic.tracking.ops.prepare.PrepareTrainingDataOp`
+Version `0.4` &middot; `mosaic.tracking.ops.prepare.PrepareTrainingDataOp`
 
 Merge revisions of keypoint annotation sets into one training dataset.
 

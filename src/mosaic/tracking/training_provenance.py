@@ -143,9 +143,9 @@ class TrainingProvenance:
             the sets to, or ``None`` when its row does not record one.
         pose_name: That pose's name when the preparation ran, or ``""``.
         keypoint_count: How many keypoints a pose model predicts per instance,
-            from the ``kpt_shape`` its prepared ``data.yaml`` declares, or
-            ``None`` for a model that predicts no keypoints and when that file
-            cannot be read.
+            from the ``kpt_shape`` its prepared ``data.yaml`` declares, or from the
+            recorded schema when that file cannot be read. ``None`` for a model
+            that predicts no keypoints and when neither answers.
         keypoint_schema: The keypoint names, skeleton edges and mirror pairs
             that the model predicts, or ``None`` when neither the preparation
             row nor its revisions record them.
@@ -255,11 +255,13 @@ def _prepared_run(data_path: str) -> tuple[str, str]:
     return "", ""
 
 
-def _keypoint_count(holder: Dataset, prepared: Mapping[str, str]) -> int | None:
-    """The keypoints per instance that a pose preparation's ``data.yaml`` declares.
+def _declared_keypoint_count(
+    holder: Dataset, prepared: Mapping[str, str]
+) -> int | None:
+    """The keypoints per instance that a ``yolo-pose`` preparation's ``data.yaml`` declares.
 
-    Only a ``yolo-pose`` preparation writes one with ``kpt_shape``. ``None`` for
-    every other target, and when the file is gone or does not declare the shape.
+    ``None`` for every other target, and when the file is gone or does not declare
+    the shape.
     """
     if prepared.get("target", "") != "yolo-pose":
         return None
@@ -277,6 +279,33 @@ def _keypoint_count(holder: Dataset, prepared: Mapping[str, str]) -> int | None:
     except ValidationError:
         return None
     return shape[0] if shape else None
+
+
+def _keypoint_count(
+    prepared: Mapping[str, str], declared: int | None, schema: KeypointSchema | None
+) -> tuple[int | None, str]:
+    """The keypoints a pose model predicts, and what is wrong with the records.
+
+    The ``data.yaml`` declaration is read first. Where it is gone or declares
+    nothing, a ``yolo-pose`` preparation's recorded schema gives the count. The
+    second item is blank unless the two disagree, and then says so.
+
+    Args:
+        prepared: The preparation's index row.
+        declared: The count its ``data.yaml`` declares, or ``None``.
+        schema: The keypoints its row records, or ``None``.
+    """
+    recorded = len(schema.names) if schema is not None else None
+    if prepared.get("target", "") != "yolo-pose" or recorded is None:
+        return declared, ""
+    if declared is None:
+        return recorded, ""
+    if declared != recorded:
+        return declared, (
+            f"the prepared data.yaml declares {declared} keypoints and the "
+            f"preparation row records {recorded}"
+        )
+    return declared, ""
 
 
 def _pose_id(cell: str) -> int | None:
@@ -501,6 +530,12 @@ def _walk(ds: Dataset, kind: str, run_id: str) -> _Walk | None:
             "dataset they were saved in may be archived or unmounted. The prepared "
             "data still holds a copy of their labels"
         )
+    schema = _keypoint_schema(holder, prepared, sets)
+    keypoint_count, disagreement = _keypoint_count(
+        prepared, _declared_keypoint_count(holder, prepared), schema
+    )
+    if disagreement and not reason:
+        reason = disagreement
     provenance = TrainingProvenance(
         kind=kind,
         run_id=run_id,
@@ -512,8 +547,8 @@ def _walk(ds: Dataset, kind: str, run_id: str) -> _Walk | None:
         prepared_run_id=prepared_run_id,
         pose_id=_pose_id(prepared.get("pose_id", "")),
         pose_name=prepared.get("pose_name", ""),
-        keypoint_count=_keypoint_count(holder, prepared),
-        keypoint_schema=_keypoint_schema(holder, prepared, sets),
+        keypoint_count=keypoint_count,
+        keypoint_schema=schema,
         sets=sets,
         held_out_sets=_consumed(ds, holder, prepared.get("held_out_sets", "")),
         stopped_at=reason,

@@ -665,6 +665,7 @@ def make_data_yaml(
     *,
     kpt_shape: list[int] | None = None,
     flip_idx: Sequence[int] | None = None,
+    kpt_names: Sequence[str] | None = None,
     yaml_name: str = "data.yaml",
     has_test: bool | None = None,
     portable: bool = False,
@@ -687,6 +688,9 @@ def make_data_yaml(
             pose ``data.yaml`` declares none, so leaving it out is safe and giving an
             identity for a pose that has pairs is not: every flipped image would label a
             left keypoint on the right.
+        kpt_names: The keypoint names in column order. Written as a list indexed by
+            class id, each class holding the same names, which Ultralytics stores on
+            the model it trains instead of the numbers ``"0"``, ``"1"``, ....
         has_test: Whether a test split exists.  Auto-detected if None.
     """
     max_id = max(new_class_ids.values())
@@ -716,6 +720,9 @@ def make_data_yaml(
         data["kpt_shape"] = kpt_shape
     if flip_idx is not None:
         data["flip_idx"] = list(flip_idx)
+    if kpt_names is not None:
+        # One list per class: a shared list would dump as a YAML anchor and alias.
+        data["kpt_names"] = [list(kpt_names) for _ in names]
 
     out_path = Path(dataset_root) / yaml_name
     with out_path.open("w") as stream:

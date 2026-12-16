@@ -307,7 +307,9 @@ set with an object of that pose that has none, since leaving it unlabelled would
 the model it is background. A box the annotator did not draw is the padded one the
 annotator saw; `"bbox"` replaces that padding for this run. A pose with left-right
 keypoint pairs trains `yolo-pose` with horizontal flips, swapping each pair; one
-without pairs trains without flips.
+without pairs trains without flips. A `yolo-pose` dataset also names its keypoints, in
+the order of the pose, so the model trained on it carries the names and not the numbers
+`0`, `1`, and so on.
 
 Leave `revision` out to take the latest one claimed, or pin it with
 `{"set_key": "openfield", "revision": 3}`. Either way the run is named by what the
@@ -317,7 +319,7 @@ Then hand the trainer the **run id** the preparation returned:
 
 ```bash
 mosaic run -m libraries/lab/dataset.yaml --kind train-pose \
-    --params '{"data": "prepare-training-data.0.3-<digest>", "epochs": 100}'
+    --params '{"data": "prepare-training-data.0.4-<digest>", "epochs": 100}'
 ```
 
 Pass the run id rather than a path to its `data.yaml`. A path is a location, so the
@@ -436,7 +438,7 @@ labels with `global_id`. A scope is set at the key
 every video. The meaning of an alias differs between datasets. mosaic asks you to say it:
 
 ```json
-{"head": "embedding", "labels": "prepare-training-data.0.3-<digest>",
+{"head": "embedding", "labels": "prepare-training-data.0.4-<digest>",
  "sleap_overrides": {"data_config.identity.track_names_are_global": true}}
 ```
 

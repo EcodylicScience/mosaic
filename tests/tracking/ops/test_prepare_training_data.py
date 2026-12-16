@@ -1031,6 +1031,38 @@ def test_mirror_pairs_become_the_flip_permutation(full_state: Dataset) -> None:
     assert declared["flip_idx"] == [0, 2, 1]
 
 
+def test_a_yolo_pose_data_yaml_names_the_keypoints_of_every_class(
+    full_state: Dataset,
+) -> None:
+    """A list indexed by class id, each class holding the names in label-line order."""
+    for overrides, classes in (({}, 1), ({"class_by": "alias"}, 2)):
+        out = _prepare_full(full_state, **overrides)
+
+        declared = yaml.safe_load((out / "data.yaml").read_text())
+
+        assert declared["kpt_names"] == [["nose", "left_ear", "right_ear"]] * classes
+        assert len(declared["kpt_names"]) == declared["nc"]
+    assert "&id" not in (out / "data.yaml").read_text(), "no YAML anchors"
+
+
+def test_a_polo_data_yaml_names_no_keypoints(full_state: Dataset) -> None:
+    out = _prepare_full(full_state, target="polo")
+
+    assert "kpt_names" not in yaml.safe_load((out / "data.yaml").read_text())
+
+
+def test_the_keypoint_names_leave_the_image_listing_in_the_fingerprint(
+    full_state: Dataset,
+) -> None:
+    out = _prepare_full(full_state)
+    before = fingerprint_yolo_dataset(out / "data.yaml")
+
+    (image,) = sorted(out.rglob("images/*__m01__frame_000000.png"))
+    _ = image.write_bytes(image.read_bytes() + b"changed")
+
+    assert fingerprint_yolo_dataset(out / "data.yaml") != before
+
+
 def test_aliases_become_classes_in_the_labels_and_the_yaml(full_state: Dataset) -> None:
     out = _prepare_full(full_state, class_by="alias")
 
@@ -2531,6 +2563,35 @@ def test_a_pose_model_names_how_many_keypoints_it_predicts(full_state: Dataset) 
 
     assert found.keypoint_count == len(CRICKET.schema.names)
     assert found.as_json()["keypoint_count"] == len(CRICKET.schema.names)
+
+
+def test_a_model_whose_data_yaml_is_gone_counts_the_recorded_keypoints(
+    full_state: Dataset,
+) -> None:
+    run_id = run_op(full_state, KIND, {**FULL, "pose": "cricket"})
+    model = _train(full_state, run_id)
+    (model_run_root(full_state, KIND, run_id) / "data.yaml").unlink()
+
+    found = training_provenance(full_state, "train-pose", model)
+
+    assert found.keypoint_count == len(CRICKET.schema.names)
+    assert found.stopped_at == ""
+
+
+def test_a_model_whose_data_yaml_disagrees_with_the_recorded_schema_says_so(
+    full_state: Dataset,
+) -> None:
+    run_id = run_op(full_state, KIND, {**FULL, "pose": "cricket"})
+    model = _train(full_state, run_id)
+    declaration = model_run_root(full_state, KIND, run_id) / "data.yaml"
+    declared = yaml.safe_load(declaration.read_text())
+    declared["kpt_shape"] = [5, 3]
+    _ = declaration.write_text(yaml.safe_dump(declared))
+
+    found = training_provenance(full_state, "train-pose", model)
+
+    assert "declares 5 keypoints" in found.stopped_at
+    assert "records 2" in found.stopped_at
 
 
 def test_an_index_older_than_the_pose_reads_blank_and_is_adopted_on_the_next_write(

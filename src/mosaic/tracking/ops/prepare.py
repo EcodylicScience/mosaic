@@ -928,7 +928,9 @@ class PrepareTrainingDataOp(Op[PrepareTrainingDataParams]):
     # records it. Without a divided recording it draws as split_by="sequence".
     # 0.2: a revision is the full saved state, narrowed here, and a derived box
     # is the annotator's padded one rather than a hull read back as drawn.
-    version = "0.3"
+    # 0.4: a yolo-pose data.yaml names the keypoints, so a model trained on it does
+    # too.
+    version = "0.4"
     scope_takes = "none"
     scope_dependent = False
     Params = PrepareTrainingDataParams
@@ -1109,6 +1111,7 @@ class PrepareTrainingDataOp(Op[PrepareTrainingDataParams]):
                 # Only when the pose pairs its keypoints: without pairs,
                 # Ultralytics turns flips off, which is right for them.
                 flip_idx=schema.flip_idx if schema.symmetries else None,
+                kpt_names=schema.names,
                 portable=True,
             )
         else:
