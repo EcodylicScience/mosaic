@@ -250,6 +250,7 @@ _FILE_SITES: Final = _listing(
     agent/mcp/local.py | LocalBackend._create_dataset | .open | manifest | an installed server entry or a dataset manifest of the agent adapter
     behavior/feature_library/calibrate_probabilities.py | CalibrateProbabilitiesFeature.save_state | atomic_write | run_root / CALIBRATION_REPORT_FILE | a feature's saved state, report or staged table
     behavior/feature_library/calibrate_probabilities.py | CalibrateProbabilitiesFeature.save_state | atomic_write | run_root / _STATE_FILE | a feature's saved state, report or staged table
+    behavior/feature_library/classifier_common.py | write_feature_csv | .open | path | a feature's saved state, report or staged table
     behavior/feature_library/evaluate_labels.py | EvaluateLabels.save_state | atomic_write | run_root / METRICS_FILE | a feature's saved state, report or staged table
     behavior/feature_library/external/vame_runner.py | VameRunner._embed | .write_bytes | state_dict | a runner's model weights, metadata or latents
     behavior/feature_library/external/vame_runner.py | VameRunner._embed | .write_text | metadata | a runner's model weights, metadata or latents
@@ -265,8 +266,6 @@ _FILE_SITES: Final = _listing(
     behavior/feature_library/hidra_feature.py | HidraFeature._record_provenance | atomic_write | record | a feature's saved state, report or staged table
     behavior/feature_library/hidra_feature.py | HidraFeature.apply | .to_csv | staged / 'metadata.csv' | a feature's saved state, report or staged table
     behavior/feature_library/kpms.py | KpmsFeature.save_state | atomic_write | model_path | a feature's saved state, report or staged table
-    behavior/feature_library/lightning_action_feature.py | LightningActionFeature._predict_with | .to_csv | features_dir / f's{index:06d}.csv' | a feature's saved state, report or staged table
-    behavior/feature_library/lightning_action_feature.py | LightningActionFeature._write_training_csvs | .to_csv | features_dir / f'{stem}.csv' | a feature's saved state, report or staged table
     behavior/feature_library/lightning_action_feature.py | LightningActionFeature._write_training_csvs | .to_csv | labels_dir / f'{stem}.csv' | a feature's saved state, report or staged table
     behavior/feature_library/nn_delta_bins.py | _maybe_make_category | .rename | series | a pandas series renamed, which writes no file
     behavior/feature_library/pairposedistancepca.py | PairPoseDistancePCA.save_state | atomic_write | run_root / VARIANCE_FILE | a feature's saved state, report or staged table
