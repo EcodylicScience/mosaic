@@ -607,7 +607,7 @@ class TranscodeOp(Op[TranscodeParams]):
         ctx.set_total(sum(len(sources) for _, sources in per_entry) * _TICKS_PER_SOURCE)
 
         done_ticks = 0
-        lost = 0
+        lost: list[str] = []
         for (group, sequence), sources in per_entry:
             try:
                 done_ticks = self._transcode_entry(
@@ -632,15 +632,16 @@ class TranscodeOp(Op[TranscodeParams]):
                 # entry is recorded as lost and the rest carry on, which is the
                 # same split every per-entry producer makes: coverage describes
                 # the artifact, the exit code describes the attempt.
-                ctx.entry_failed_unless_cancelled(make_entry_key(group, sequence), exc)
-                lost += 1
+                entry_key = make_entry_key(group, sequence)
+                ctx.entry_failed_unless_cancelled(entry_key, exc)
+                lost.append(entry_key)
                 done_ticks += len(sources) * _TICKS_PER_SOURCE
                 ctx.heartbeat(done=done_ticks)
-        if entries and lost == len(entries):
+        if entries and len(lost) == len(entries):
             raise AllEntriesFailed(
                 f"[{self.kind}] every one of {len(entries)} entries failed, "
-                f"and {run_id} did not write a derivative. The per-entry errors "
-                f"are in this attempt's run-log."
+                f"and {run_id} did not write a derivative: {', '.join(lost)}. "
+                f"The per-entry errors are in this attempt's run-log."
             )
         return run_id
 

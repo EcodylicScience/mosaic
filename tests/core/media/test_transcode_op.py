@@ -22,6 +22,7 @@ from mosaic_media import (
 from mosaic_media.transcode import ANALYSIS_ENCODING, TranscodeError
 
 from mosaic.core.dataset import Dataset
+from mosaic.core.entry import make_entry_key
 from mosaic.core.helpers import to_safe_name
 from mosaic.core.media.facts_columns import MEDIA_INDEX_COLUMNS, row_to_facts
 from mosaic.core.scope import Scope
@@ -475,6 +476,7 @@ def test_a_transcode_that_loses_its_only_entry_is_a_failed_run(
     assert snapshot["status"] == "failed"
     assert snapshot["entries_failed"] == 1
     assert "AllEntriesFailed" in snapshot["error_json"]
+    assert make_entry_key("g", "s") in snapshot["error_json"]
     assert len(entry_error_lines(ds, "all-lost")) == 1
 
 
