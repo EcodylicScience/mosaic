@@ -23,7 +23,6 @@ from typing import TYPE_CHECKING, Literal
 
 from mosaic.core.entry import Entry, make_entry_key
 from mosaic.core.pipeline.series_cell import SeriesEnd
-from mosaic.core.pipeline.types import LoadSpec
 from mosaic.core.recording import (
     OrderFacts,
     Recording,
@@ -33,6 +32,7 @@ from mosaic.core.recording import (
 )
 
 if TYPE_CHECKING:
+    from mosaic.core.pipeline._loaders import LoadSpec
     from mosaic.core.pipeline.inventory.params import RunParams
 
 __all__ = [

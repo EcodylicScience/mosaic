@@ -12,8 +12,7 @@ import numpy as np
 from pydantic import BaseModel
 
 from mosaic.core import scope as scope_module
-from mosaic.core.entry import Entry
-from mosaic.core.helpers import make_entry_key
+from mosaic.core.entry import Entry, make_entry_key
 from mosaic.core.pipeline.atomic_temps import atomic_temp_prefix
 from mosaic.core.pipeline.markers import ATOMIC_TEMP_SUFFIX
 from mosaic.core.pipeline.series_layout import SeriesLayout, SeriesMemberFiles

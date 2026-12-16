@@ -22,8 +22,6 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
-from mosaic.core.helpers import entry_camera_path
-
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
 
@@ -109,6 +107,8 @@ def media_variant_path(
     ``<run_root>/<entry_key>/<camera>.mp4`` when *camera* names one, the layout
     that frame extraction gives its runs.
     """
+    from mosaic.core.helpers import entry_camera_path
+
     entry = entry_camera_path(
         media_variant_run_root(ds, run_id), group, sequence, camera
     )

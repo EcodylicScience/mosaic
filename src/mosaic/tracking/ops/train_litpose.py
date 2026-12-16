@@ -23,7 +23,7 @@ from mosaic.core.pipeline.identity_scheme import write_identity_scheme
 from mosaic.core.pipeline.models import model_run_root
 from mosaic.core.pipeline.op_identity import OP_IDENTITY_SCHEME
 from mosaic.core.pipeline.ops import Op, OpIdentity, register_op
-from mosaic.core.pipeline.types import JsonValue
+from mosaic.core.json_value import JsonValue
 from mosaic.core.params import (
     HASH_EXCLUDE,
     IDENTITY_TERM,

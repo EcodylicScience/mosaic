@@ -52,7 +52,7 @@ from mosaic.core.pipeline.subprocess_util import (
     command_summary,
     run_supervised,
 )
-from mosaic.core.pipeline.types import JsonValue
+from mosaic.core.json_value import JsonValue
 from mosaic.core.pipeline.toolenv import subprocess_env, tool_invocation
 from mosaic.tracking.common.override_keys import (
     HydraForm,

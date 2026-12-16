@@ -5,8 +5,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, final, runtime_checkable
 
-import pandas as pd
-
 from mosaic.core.annotations.tag_table import TagRead
 from mosaic.core.entry import Entry
 from mosaic.core.pipeline.types.inputs import InputsLike
@@ -14,6 +12,8 @@ from mosaic.core.params import Params
 from mosaic.core.pipeline.feature_levels import EmitsLevel
 
 if TYPE_CHECKING:
+    import pandas as pd
+
     from mosaic.core.dataset import Dataset
 
 DependencyLookup = dict[tuple[str, str], Path]
