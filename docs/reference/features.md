@@ -1639,7 +1639,7 @@ Global K-Means clustering on templates loaded via load_state. Per-sequence clust
 
 ### `global-scaler`
 
-Version `0.3` &middot; `mosaic.behavior.feature_library.global_scaler.GlobalScaler` &middot; Track spaces `image_px`, `plane_cm`, `world_m`
+Version `0.4` &middot; `mosaic.behavior.feature_library.global_scaler.GlobalScaler` &middot; Track spaces `image_px`, `plane_cm`, `world_m`
 
 Fit a StandardScaler on templates and scale per-sequence data.
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Annotated, ClassVar, TypedDict, final
 
@@ -47,6 +48,31 @@ _MODEL_DESCRIPTION = (
 )
 
 
+def _scaled_dtype(source: np.dtype[np.generic]) -> np.dtype[np.generic]:
+    """The dtype a column scaled from *source* is written in.
+
+    A floating column keeps its width. Any other column scales to float64,
+    which an integer column cannot hold.
+    """
+    return source if np.issubdtype(source, np.floating) else np.dtype(np.float64)
+
+
+def _scaled_frame(
+    scaled: np.ndarray,
+    columns: Sequence[str],
+    dtypes: Sequence[np.dtype[np.generic]],
+    index: pd.Index | None = None,
+) -> pd.DataFrame:
+    """*scaled* as a frame whose each column is cast to the width of its source."""
+    return pd.DataFrame(
+        {
+            column: scaled[:, position].astype(_scaled_dtype(dtype))
+            for position, (column, dtype) in enumerate(zip(columns, dtypes))
+        },
+        index=index,
+    )
+
+
 class ScalerModelBundle(TypedDict):
     scaler: StandardScaler
     feature_columns: list[str]
@@ -76,7 +102,9 @@ class GlobalScaler:
 
     Consumes a templates artifact (from ExtractTemplates or any feature
     producing templates.parquet). Produces a scaler model bundle and
-    scaled templates. In a behavioral map that follows the approach of Berman
+    scaled templates. Each scaled column keeps the dtype of its input column, so
+    float32 input stays float32 and a column of any other dtype is written as
+    float64. In a behavioral map that follows the approach of Berman
     et al. (2014), MotionMapper, it puts the spectral features on a common scale
     before embedding and clustering.
 
@@ -101,7 +129,8 @@ class GlobalScaler:
     # 0.2: the output keeps the identity and bookkeeping columns and the fitted
     # columns, and drops every other payload column.
     # 0.3: a templates ``frame_column`` becomes the templates' index.
-    version = "0.3"
+    # 0.4: each scaled column keeps the floating dtype of its input column.
+    version = "0.4"
     parallelizable = True
     scope_dependent = False
     relates: RelatesLevel = "none"
@@ -144,6 +173,7 @@ class GlobalScaler:
         self._feature_columns: list[str] | None = None
         self._scaler: StandardScaler | None = None
         self._scaled_templates: np.ndarray | None = None
+        self._template_dtypes: list[np.dtype[np.generic]] | None = None
 
     def load_state(
         self,
@@ -154,6 +184,7 @@ class GlobalScaler:
         self._feature_columns = None
         self._scaler = None
         self._scaled_templates = None
+        self._template_dtypes = None
 
         # Check for cached model
         cached_path = run_root / "scaler.joblib"
@@ -181,6 +212,7 @@ class GlobalScaler:
         if self.params.templates is not None and "templates" in artifact_paths:
             df = self.params.templates.from_path(artifact_paths["templates"])
             self._feature_columns = list(df.columns)
+            self._template_dtypes = list(df.dtypes)
             self._scaled_templates = df.to_numpy(dtype=np.float64)
             # _scaled_templates temporarily holds raw templates until fit()
             return False
@@ -208,8 +240,14 @@ class GlobalScaler:
         unfitted = sorted(set(feature_columns(df)) - set(self._feature_columns))
         result = df.drop(columns=unfitted)
         feature_data = df[self._feature_columns].to_numpy(dtype=np.float64)
-        scaled = self._scaler.transform(feature_data)
-        result[self._feature_columns] = scaled
+        scaled = _scaled_frame(
+            self._scaler.transform(feature_data),
+            self._feature_columns,
+            list(df[self._feature_columns].dtypes),
+            index=df.index,
+        )
+        for column in self._feature_columns:
+            result[column] = scaled[column]
         return result
 
     def save_state(self, run_root: Path) -> None:
@@ -224,7 +262,10 @@ class GlobalScaler:
         }
 
         if self._scaled_templates is not None:
-            df = pd.DataFrame(self._scaled_templates, columns=self._feature_columns)
+            dtypes = self._template_dtypes or [np.dtype(np.float64)] * len(
+                self._feature_columns
+            )
+            df = _scaled_frame(self._scaled_templates, self._feature_columns, dtypes)
             _ = write_parquet_atomic(df, run_root / "scaled_templates.parquet")
 
         # The scaler goes last: its presence is what ``load_state`` tests for.

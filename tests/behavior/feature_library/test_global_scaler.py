@@ -98,6 +98,23 @@ class TestFitAndSave:
         assert scaled.loc[[0, 7], "feat_2"].isna().all()
         assert scaled.drop(index=[0, 7]).notna().all().all()
 
+    def test_scaled_templates_keep_each_template_column_dtype(
+        self, tmp_path: Path
+    ) -> None:
+        templates = make_templates(100, 3, offset=5.0, scale=2.0)
+        templates["feat_0"] = templates["feat_0"].astype(np.float32)
+        templates["feat_2"] = templates["feat_2"].astype(np.float32)
+        _fitted(tmp_path, templates).save_state(tmp_path / "run")
+
+        scaled = pd.read_parquet(tmp_path / "run" / "scaled_templates.parquet")
+
+        assert scaled.dtypes.to_dict() == {
+            "feat_0": np.dtype("float32"),
+            "feat_1": np.dtype("float64"),
+            "feat_2": np.dtype("float32"),
+        }
+        assert abs(scaled["feat_0"].mean()) < 0.1
+
     def test_model_bundle_contents(self, tmp_path: Path) -> None:
         templates = make_templates(50, 2, offset=5.0, scale=2.0)
         _fitted(tmp_path, templates).save_state(tmp_path / "run")
@@ -107,7 +124,7 @@ class TestFitAndSave:
         assert "feature_columns" in bundle
         assert "version" in bundle
         assert bundle["feature_columns"] == ["feat_0", "feat_1"]
-        assert bundle["version"] == "0.3"
+        assert bundle["version"] == "0.4"
 
 
 class TestApply:
@@ -162,6 +179,44 @@ class TestApply:
         ]
         kept = ["frame", "time", "id", "group", "sequence", "fps", "nn_id"]
         pd.testing.assert_frame_equal(result[kept], df[kept])
+
+    def test_apply_writes_each_column_in_its_input_dtype(self, tmp_path: Path) -> None:
+        """A float32 column stays float32 and a float64 column stays float64."""
+        feat = _fitted(tmp_path, make_templates(100, 3, offset=5.0, scale=2.0))
+        df = make_sequence_df(50, 3, offset=5.0, scale=2.0)
+        df["feat_0"] = df["feat_0"].astype(np.float32)
+        df["feat_2"] = df["feat_2"].astype(np.float32)
+
+        result = feat.apply(df)
+
+        assert result["feat_0"].dtype == np.float32
+        assert result["feat_1"].dtype == np.float64
+        assert result["feat_2"].dtype == np.float32
+
+    def test_a_float32_column_matches_the_float64_value_to_float32_precision(
+        self, tmp_path: Path
+    ) -> None:
+        feat = _fitted(tmp_path, make_templates(100, 3, offset=5.0, scale=2.0))
+        wide = make_sequence_df(50, 3, offset=5.0, scale=2.0)
+        narrow = wide.copy()
+        narrow["feat_1"] = wide["feat_1"].astype(np.float32)
+
+        expected = feat.apply(wide)["feat_1"].to_numpy()
+        actual = feat.apply(narrow)["feat_1"].to_numpy()
+
+        np.testing.assert_allclose(actual, expected, rtol=1e-5, atol=1e-5)
+        assert not np.array_equal(actual.astype(np.float64), expected)
+
+    def test_apply_keeps_nan_in_a_float32_column(self, tmp_path: Path) -> None:
+        feat = _fitted(tmp_path, make_templates(100, 2, offset=5.0, scale=2.0))
+        df = make_sequence_df(20, 2, offset=5.0, scale=2.0)
+        df["feat_1"] = df["feat_1"].astype(np.float32)
+        df.loc[3, "feat_1"] = np.nan
+
+        result = feat.apply(df)
+
+        assert result["feat_1"].dtype == np.float32
+        assert result["feat_1"].isna().tolist() == df["feat_1"].isna().tolist()
 
     def test_apply_raises_before_fit(self) -> None:
         feat = _make_feature(params=_TEMPLATES_PARAMS)
