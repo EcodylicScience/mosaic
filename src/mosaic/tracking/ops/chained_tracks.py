@@ -167,7 +167,7 @@ def written_tables(ds: Dataset, variant: str) -> dict[str, WrittenTable]:
 
 
 class _DigestMemo:
-    """Digests kept for the files that a stat triple names, least recently used out first."""
+    """Digests kept per file stat triple, least recently used out first."""
 
     def __init__(self, size: int) -> None:
         self._size = size

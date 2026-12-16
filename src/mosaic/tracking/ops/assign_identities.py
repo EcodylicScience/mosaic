@@ -866,11 +866,11 @@ class AssignIdentitiesOp(Op[AssignIdentitiesParams]):
         producer_run_id: str,
         on_entry_rowed: Callable[[str], None],
     ) -> None:
-        """Relabel one entry's tables, write the result to *out_path* and record its row.
+        """Relabel one entry's tables, write them to *out_path* and record its row.
 
         *tracks* and *appearance* are the entry's tables, opened once for the
-        digests *built_from* records. *on_entry_rowed* is called with the entry key once the table is written,
-        before the row is.
+        digests *built_from* records. *on_entry_rowed* is called with the entry key
+        once the table is written, before the row is.
         """
         group, sequence = each.entry
         who = f"{self.kind} {group}/{sequence}"

@@ -143,7 +143,7 @@ class ResampleTracksParams(Params):
 
 
 def _built_from(row: pd.Series, digest: str) -> WrittenTable:
-    """Return what a table re-gridded from the source *row*, digested as *digest*, records.
+    """Return what a table re-gridded from the source *row* and *digest* records.
 
     The composition folds in a digest of the source table, so a table rewritten
     under the row it has is re-gridded again.

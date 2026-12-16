@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import BinaryIO
 
 import pandas as pd
 import pytest
@@ -27,14 +28,16 @@ def replace_before_first_read(
     real = pd.read_parquet
     swapped: list[Path] = []
 
-    def read_parquet(source: object, *args: object, **kwargs: object) -> pd.DataFrame:
+    def read_parquet(
+        source: str | Path | BinaryIO, columns: list[str] | None = None
+    ) -> pd.DataFrame:
         name = (
             source if isinstance(source, str | Path) else getattr(source, "name", None)
         )
         if not swapped and isinstance(name, str | Path) and Path(name) == target:
             _ = write_parquet_atomic(replacement, target)
             swapped.append(target)
-        return real(source, *args, **kwargs)  # type: ignore[arg-type]
+        return real(source, columns=columns)
 
     monkeypatch.setattr(pd, "read_parquet", read_parquet)
     return swapped

@@ -182,7 +182,7 @@ def _read_entry_layout(ds: Dataset, row: IndexedLayout) -> _EntryLayout | ValueE
 
 
 def _built_from(row: pd.Series, layout: _EntryLayout, digest: str) -> WrittenTable:
-    """Return what a table assigned from the source *row*, digested as *digest*, records.
+    """Return what a table assigned from the source *row* and *digest* records.
 
     The composition folds in a digest of the source table, so a table rewritten
     under the row it has is assigned again. The first frame is the source's, so a
