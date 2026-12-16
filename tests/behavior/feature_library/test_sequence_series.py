@@ -105,6 +105,7 @@ def _collect[T: np.generic](
     columns: list[str] | None = None,
     preflight: Callable[[int], None] | None = None,
     inputs: InputStream | None = None,
+    output_names: Sequence[str] | None = None,
 ):
     train = list(tables) if train is None else list(train)
     return collect_runs(
@@ -117,6 +118,7 @@ def _collect[T: np.generic](
         by_block=by_block,
         targets_of=targets_of,
         preflight=preflight,
+        output_names=output_names,
     )
 
 
@@ -184,6 +186,78 @@ def test_a_run_shorter_than_min_run_is_dropped_and_counted(
     assert [len(run.y) for run in runs] == [7, 5]
     assert "[series-test] 0 train entries have no label file and 2 runs" in caplog.text
     assert "shorter than min_run 5" in caplog.text
+
+
+def test_the_labeled_frames_of_the_dropped_runs_are_counted(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    labeled = np.zeros(30, dtype=np.bool_)
+    labeled[0:2] = True
+    labeled[5:12] = True
+    labeled[15:16] = True
+    labeled[20:25] = True
+
+    with caplog.at_level(logging.WARNING):
+        _collect(
+            {A: _table(A, range(30))}, _classes_where(labeled), tmp_path, min_run=5
+        )
+
+    assert (
+        "[series-test] the 2 runs shorter than min_run 5 hold 3 labeled frames"
+        in caplog.text
+    )
+    assert "positive" not in caplog.text
+
+
+def test_the_positive_frames_of_each_output_that_the_cut_drops_are_counted(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    scored = np.zeros(30, dtype=np.bool_)
+    scored[[0, 1, 5, 6, 7, 8, 9, 10, 11, 20, 21, 22, 23, 24]] = True
+    frames = np.arange(30)
+    positive = {0: frames % 2 == 0, 1: frames >= 20}
+
+    def targets_of(_: Path, rows: pd.DataFrame) -> npt.NDArray[np.int8]:
+        at = rows["frame"].to_numpy()
+        targets = np.full((len(at), 2), -1, dtype=np.int8)
+        for output, flags in positive.items():
+            targets[scored[at], output] = flags[at][scored[at]]
+        return targets
+
+    with caplog.at_level(logging.WARNING):
+        _, runs, _ = _collect(
+            {A: _table(A, range(30))},
+            targets_of,
+            tmp_path,
+            min_run=6,
+            output_names=["intromit", "mount"],
+        )
+
+    assert [len(run.y) for run in runs] == [7]
+    assert (
+        "[series-test] the 2 runs shorter than min_run 6 hold 7 labeled frames. "
+        "Positive frames per output: intromit 4, mount 5" in caplog.text
+    )
+
+
+def test_unnamed_outputs_are_counted_by_position(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    scored = np.zeros(12, dtype=np.bool_)
+    scored[[0, 1, 5, 6, 7, 8, 9]] = True
+    positive = {0: np.ones(12, dtype=np.bool_), 1: np.zeros(12, dtype=np.bool_)}
+
+    def targets_of(_: Path, rows: pd.DataFrame) -> npt.NDArray[np.int8]:
+        at = rows["frame"].to_numpy()
+        targets = np.full((len(at), 2), -1, dtype=np.int8)
+        for output, flags in positive.items():
+            targets[scored[at], output] = flags[at][scored[at]]
+        return targets
+
+    with caplog.at_level(logging.WARNING):
+        _collect({A: _table(A, range(12))}, targets_of, tmp_path, min_run=3)
+
+    assert "Positive frames per output: output 0 2, output 1 0" in caplog.text
 
 
 def test_an_entry_without_a_label_file_is_counted_and_a_test_entry_skipped(

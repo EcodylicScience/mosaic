@@ -13,7 +13,7 @@ This module imports no torch. :func:`rebuild_network` imports it when called.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
@@ -158,6 +158,7 @@ def collect_runs[T: np.generic](
     by_block: bool,
     targets_of: Callable[[Path, pd.DataFrame], npt.NDArray[T]],
     preflight: Callable[[int], None] | None = None,
+    output_names: Sequence[str] | None = None,
 ) -> tuple[list[str], list[TrainingRun[T]], dict[tuple[str, str], tuple[int, int]]]:
     """Stream the train entries and keep each run of consecutive labeled frames.
 
@@ -180,6 +181,9 @@ def collect_runs[T: np.generic](
             read when *columns* names them, else when the first train entry that
             has labels has named them. It raises to refuse a fit that the memory
             cannot hold.
+        output_names: The name of each output of a multi-output target, for the
+            positive frames that the *min_run* cut drops. Outputs are named by
+            position without it.
 
     Returns:
         The columns the network reads, the runs, each with the targets of its
@@ -198,6 +202,8 @@ def collect_runs[T: np.generic](
     seen: set[tuple[str, str]] = set()
     unlabeled_entries = 0
     too_short = 0
+    dropped_frames = 0
+    dropped_positives: npt.NDArray[np.int64] | None = None
     if columns is not None and preflight is not None:
         preflight(len(columns))
         preflight = None
@@ -228,6 +234,14 @@ def collect_runs[T: np.generic](
             for start, stop in consecutive_runs(frames, labeled):
                 if stop - start < min_run:
                     too_short += 1
+                    dropped_frames += stop - start
+                    if targets.ndim == 2:
+                        positives = np.count_nonzero(targets[start:stop] == 1, axis=0)
+                        dropped_positives = (
+                            positives
+                            if dropped_positives is None
+                            else dropped_positives + positives
+                        )
                     continue
                 runs.append(
                     TrainingRun(
@@ -255,6 +269,15 @@ def collect_runs[T: np.generic](
             too_short,
             min_run,
         )
+    if too_short:
+        log.warning(
+            "[%s] the %d runs shorter than min_run %d hold %d labeled frames%s",
+            name,
+            too_short,
+            min_run,
+            dropped_frames,
+            _positives_sentence(dropped_positives, output_names),
+        )
     if columns is None or not runs:
         msg = (
             f"[{name}] no run of {min_run} or more consecutive labeled "
@@ -263,6 +286,23 @@ def collect_runs[T: np.generic](
         )
         raise RuntimeError(msg)
     return columns, runs, ranges
+
+
+def _positives_sentence(
+    positives: npt.NDArray[np.int64] | None, names: Sequence[str] | None
+) -> str:
+    """The sentence that gives the positive frames of each output, or an empty one."""
+    if positives is None:
+        return ""
+    labels = (
+        list(names)
+        if names is not None and len(names) == len(positives)
+        else [f"output {index}" for index in range(len(positives))]
+    )
+    counts = ", ".join(
+        f"{label} {int(count)}" for label, count in zip(labels, positives, strict=True)
+    )
+    return f". Positive frames per output: {counts}"
 
 
 def predict_series(

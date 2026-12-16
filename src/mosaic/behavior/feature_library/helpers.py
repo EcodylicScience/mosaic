@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
@@ -32,6 +33,8 @@ from mosaic.core.schema import ARENA_COLUMN
 
 from .types import Dimensions, InterpolationConfig
 
+log = logging.getLogger(__name__)
+
 if TYPE_CHECKING:
     from pathlib import Path
 
@@ -41,6 +44,7 @@ if TYPE_CHECKING:
 __all__ = [
     "BodyFrame",
     "ExcludeScope",
+    "PairFrames",
     "Run",
     "RunExclusions",
     "SeriesRuns",
@@ -51,6 +55,7 @@ __all__ = [
     "chosen_payload_columns",
     "clean_animal_track",
     "clean_tracks_grouped",
+    "count_pair_frames",
     "cv_block_assignment",
     "cv_block_bounds",
     "cv_fold_assignment",
@@ -79,6 +84,7 @@ __all__ = [
     "pairwise_median_distance",
     "refuse_dimension_mismatch",
     "refuse_repeated_series_rows",
+    "report_pair_frames",
     "row_max",
     "row_median",
     "row_quantile",
@@ -86,6 +92,7 @@ __all__ = [
     "smooth_1d",
     "sort_nan_last",
     "train_entries_and_labeled_rows_of_templates",
+    "track_frames",
     "train_labeled_frames_of_templates",
     "unwrap_diff",
     "with_frame_times",
@@ -861,6 +868,125 @@ def clean_tracks_grouped(
         )
         .reset_index(level=group_cols)
         .reset_index(drop=True)
+    )
+
+
+_LARGEST_LOSSES_SHOWN = 3
+
+
+@dataclass(frozen=True)
+class PairFrames:
+    """The frames of one pair that both animals' tracks span, and the frames written.
+
+    Attributes:
+        sequence: The sequence of the pair.
+        id_a: The first animal.
+        id_b: The second animal.
+        spanned: The frames of either animal's track between the later of the two
+            first frames and the earlier of the two last frames.
+        written: The frames of the pair that the feature wrote a row for.
+    """
+
+    sequence: str
+    id_a: int
+    id_b: int
+    spanned: int
+    written: int
+
+
+def track_frames(
+    df: pd.DataFrame, order_col: str
+) -> dict[tuple[str, int], npt.NDArray[np.generic]]:
+    """Return the sorted frames of each animal's track in *df*, before any cleaning.
+
+    Args:
+        df: The tracks, with ``sequence`` and ``id`` columns.
+        order_col: The column that orders the frames.
+
+    Returns:
+        The distinct values of *order_col* of each ``(sequence, id)``, ascending.
+    """
+    tracks: dict[tuple[str, int], npt.NDArray[np.generic]] = {}
+    sequences = df[COLUMNS.seq_col].astype(str).to_numpy()
+    animals = df[COLUMNS.id_col].to_numpy(dtype=np.int64)
+    order = df[order_col].to_numpy()
+    for sequence in np.unique(sequences):
+        in_sequence = sequences == sequence
+        for animal in np.unique(animals[in_sequence]):
+            mine = in_sequence & (animals == animal)
+            tracks[(str(sequence), int(animal))] = np.unique(order[mine])
+    return tracks
+
+
+def count_pair_frames(
+    tracks: Mapping[tuple[str, int], npt.NDArray[np.generic]],
+    sequence: str,
+    id_a: int,
+    id_b: int,
+    written: int,
+) -> PairFrames:
+    """Count the frames that the tracks of one pair span, with the frames written.
+
+    Args:
+        tracks: The frames of each animal's track, from :func:`track_frames`.
+        sequence: The sequence of the pair.
+        id_a: The first animal.
+        id_b: The second animal.
+        written: The frames the feature wrote a row for.
+
+    Returns:
+        The pair's counts. A frame an animal has no row for is spanned when the
+        other animal's track brackets it.
+    """
+    frames_a = tracks.get((sequence, id_a))
+    frames_b = tracks.get((sequence, id_b))
+    if frames_a is None or frames_b is None:
+        return PairFrames(sequence, id_a, id_b, 0, written)
+    first = max(frames_a[0], frames_b[0])
+    last = min(frames_a[-1], frames_b[-1])
+    union = np.union1d(frames_a, frames_b)
+    spanned = int(np.count_nonzero((union >= first) & (union <= last)))
+    return PairFrames(sequence, id_a, id_b, spanned, written)
+
+
+def report_pair_frames(who: str, counts: Sequence[PairFrames]) -> None:
+    """Log how many of the frames that both animals span a pair feature wrote.
+
+    A loss is a warning, and it names the pairs that lost the most. A table that
+    lost none is an info line.
+
+    Args:
+        who: The feature, which the message names.
+        counts: The counts of each pair the feature measured.
+    """
+    if not counts:
+        return
+    spanned = sum(count.spanned for count in counts)
+    written = sum(count.written for count in counts)
+    lost = spanned - written
+    share = 100.0 * lost / spanned if spanned else 0.0
+    summary = (
+        f"{written} of {spanned} frames that both animals' tracks span have a row "
+        f"({lost} lost, {share:.1f}%)"
+    )
+    if lost <= 0:
+        log.info("[%s] %s", who, summary)
+        return
+    worst = sorted(counts, key=lambda count: count.written - count.spanned)[
+        :_LARGEST_LOSSES_SHOWN
+    ]
+    pairs = "; ".join(
+        f"sequence {count.sequence}, ids {count.id_a} and {count.id_b}: "
+        f"{count.written} of {count.spanned}"
+        for count in worst
+        if count.spanned > count.written
+    )
+    log.warning(
+        "[%s] %s. A frame where either animal has no row after cleaning gets none. "
+        "Largest losses: %s",
+        who,
+        summary,
+        pairs,
     )
 
 

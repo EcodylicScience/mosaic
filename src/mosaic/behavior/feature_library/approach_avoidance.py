@@ -60,7 +60,15 @@ from mosaic.core.pipeline.types import (
 from mosaic.core.params import Declared, Params
 from mosaic.core.timebase import step_seconds, uniform_grid_rate
 
-from .helpers import clean_tracks_grouped, ensure_columns, with_source_time
+from .helpers import (
+    PairFrames,
+    clean_tracks_grouped,
+    count_pair_frames,
+    ensure_columns,
+    report_pair_frames,
+    track_frames,
+    with_source_time,
+)
 from .registry import register_feature
 from .types import InterpolationConfig
 
@@ -294,21 +302,31 @@ class ApproachAvoidance:
         if C.orientation_col in df_small.columns:
             data_cols.append(C.orientation_col)
 
+        spans = track_frames(df_small, order_col)
         df_small = clean_tracks_grouped(
             df_small, group_cols, data_cols, order_col, p.interpolation
         )
 
         out_frames: list[pd.DataFrame] = []
+        counts: list[PairFrames] = []
 
-        for _, gseq in df_small.groupby(C.seq_col):
+        for sequence, gseq in df_small.groupby(C.seq_col):
             ids = sorted(gseq[C.id_col].unique())
             if len(ids) < 2:
                 continue
             for id_a, id_b in individual_pairs(ids, id_arenas(df)):
                 pair_df = self._compute_pair(gseq, id_a, id_b, order_col, rate)
+                written = 0
                 if pair_df is not None and not pair_df.empty:
                     out_frames.append(pair_df)
+                    written = int(pair_df["frame"].nunique())
+                counts.append(
+                    count_pair_frames(
+                        spans, str(sequence), int(id_a), int(id_b), written
+                    )
+                )
 
+        report_pair_frames(self.name, counts)
         if not out_frames:
             return pd.DataFrame(
                 columns=[

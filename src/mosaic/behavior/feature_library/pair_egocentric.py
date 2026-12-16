@@ -36,11 +36,15 @@ from mosaic.core.params import Declared, Params
 
 from ._sampling_descriptions import SAMPLING_WITH_SMOOTHING_DESCRIPTION
 from .helpers import (
+    PairFrames,
     clean_tracks_grouped,
+    count_pair_frames,
     ensure_columns,
     gradient_along,
     pair_sample_times,
+    report_pair_frames,
     smooth_1d,
+    track_frames,
     unwrap_diff,
 )
 from .registry import register_feature
@@ -231,6 +235,7 @@ class PairEgocentricFeatures:
 
         group_cols = [C.seq_col, C.id_col]
 
+        spans = track_frames(df_small, order_col)
         df_small = clean_tracks_grouped(
             df_small, group_cols, pose_cols, order_col, p.interpolation
         )
@@ -249,6 +254,7 @@ class PairEgocentricFeatures:
             )
 
         out_frames: list[pd.DataFrame] = []
+        counts: list[PairFrames] = []
         for seq_key, id_a, id_b in pairs:
             gseq = df_small[df_small[C.seq_col] == seq_key]
             # The partner's time is the first animal's, so only one side carries it.
@@ -257,11 +263,13 @@ class PairEgocentricFeatures:
             ]
             df_b = gseq[gseq[C.id_col] == id_b][[order_col] + pose_cols]
             if df_a.empty or df_b.empty:
+                counts.append(count_pair_frames(spans, seq_key, id_a, id_b, 0))
                 continue
 
             df_a = df_a.sort_values(order_col).rename(columns={order_col: C.frame_col})
             df_b = df_b.sort_values(order_col).rename(columns={order_col: C.frame_col})
             j = df_a.merge(df_b, on=C.frame_col, suffixes=("_A", "_B"))
+            counts.append(count_pair_frames(spans, seq_key, id_a, id_b, len(j)))
             if j.empty:
                 continue
 
@@ -293,6 +301,7 @@ class PairEgocentricFeatures:
 
             out_frames.extend([dfA, dfB])
 
+        report_pair_frames(self.name, counts)
         if not out_frames:
             return pd.DataFrame(columns=["perspective", C.frame_col, "id1", "id2"])
 

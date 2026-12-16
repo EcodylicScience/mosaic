@@ -51,11 +51,15 @@ from mosaic.core.params import Declared, Params
 from mosaic.core.spaces import TRACK_SPACES, TrackSpace
 
 from .helpers import (
+    PairFrames,
     with_source_time,
     clean_tracks_grouped,
+    count_pair_frames,
     ensure_columns,
     point_distances,
     refuse_dimension_mismatch,
+    report_pair_frames,
+    track_frames,
     write_bundle,
 )
 from .registry import register_feature
@@ -529,7 +533,13 @@ class PairPoseDistancePCA:
 
     def _prep_pairs(
         self, df: pd.DataFrame
-    ) -> tuple[pd.DataFrame, list[tuple[str, int, int]], np.ndarray, np.ndarray]:
+    ) -> tuple[
+        pd.DataFrame,
+        list[tuple[str, int, int]],
+        np.ndarray,
+        np.ndarray,
+        dict[tuple[str, int], np.ndarray],
+    ]:
         refuse_dimension_mismatch(
             df.columns,
             self.params.dimensions,
@@ -549,6 +559,7 @@ class PairPoseDistancePCA:
 
         group_cols = [C.seq_col, C.id_col]
 
+        spans = track_frames(df_small, order_col)
         df_small = clean_tracks_grouped(
             df_small, group_cols, pose_cols, order_col, self.params.interpolation
         )
@@ -568,7 +579,7 @@ class PairPoseDistancePCA:
 
         if self._tri_i is None or self._tri_j is None or self._feat_len is None:
             self._tri_i, self._tri_j, self._feat_len = self._vector_layout()
-        return df_small, pairs, self._tri_i, self._tri_j
+        return df_small, pairs, self._tri_i, self._tri_j, spans
 
     def _build_pair_feat(
         self,
@@ -596,7 +607,8 @@ class PairPoseDistancePCA:
         pose_cols = self._pose_columns()
         order_col = resolve_order_col(df)
 
-        df_small, pairs, tri_i, tri_j = self._prep_pairs(df)
+        df_small, pairs, tri_i, tri_j, spans = self._prep_pairs(df)
+        counts: list[PairFrames] = []
         bs = self.params.batch_size
         dup = self.params.duplicate_perspective
         has_frames = C.frame_col in df.columns
@@ -608,6 +620,7 @@ class PairPoseDistancePCA:
             df_a = df_a.sort_values(order_col)
             df_b = df_b.sort_values(order_col)
             merged = df_a.merge(df_b, on=order_col, suffixes=("_A", "_B"))
+            counts.append(count_pair_frames(spans, seq_key, id_a, id_b, len(merged)))
             if merged.empty:
                 continue
 
@@ -650,6 +663,8 @@ class PairPoseDistancePCA:
                     raise ValueError(msg)
 
                 yield feat_mat, _BatchMeta(frame_arr, id1, id2), persp
+
+        report_pair_frames(self.name, counts)
 
     def _pose_to_points(self, row_vals: np.ndarray) -> np.ndarray:
         return row_vals.reshape(self.params.dimensions, -1).T

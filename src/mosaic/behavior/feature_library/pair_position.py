@@ -39,11 +39,15 @@ from mosaic.core.params import Declared, Params
 
 from ._sampling_descriptions import SAMPLING_WITH_SMOOTHING_DESCRIPTION
 from .helpers import (
+    PairFrames,
     clean_tracks_grouped,
+    count_pair_frames,
     ensure_columns,
     gradient_along,
     pair_sample_times,
+    report_pair_frames,
     smooth_1d,
+    track_frames,
     unwrap_diff,
 )
 from .pair_egocentric import EGOCENTRIC_PAIR_COLUMNS, PAIR_EGOCENTRIC_PROVIDES
@@ -148,14 +152,16 @@ class PairPositionFeatures:
         group_cols = [C.seq_col, C.id_col]
         data_cols = [C.x_col, C.y_col, C.orientation_col]
 
+        spans = track_frames(df_small, order_col)
         df_small = clean_tracks_grouped(
             df_small, group_cols, data_cols, order_col, self.params.interpolation
         )
 
         # Build all pairs for each sequence
         out_frames: list[pd.DataFrame] = []
+        counts: list[PairFrames] = []
 
-        for _, gseq in df_small.groupby(C.seq_col):
+        for sequence, gseq in df_small.groupby(C.seq_col):
             ids = sorted(gseq[C.id_col].unique())
             if len(ids) < 2:
                 continue
@@ -163,9 +169,17 @@ class PairPositionFeatures:
             # All unique pairs
             for id_a, id_b in individual_pairs(ids, id_arenas(df)):
                 pair_df = self._compute_pair_features(gseq, id_a, id_b, order_col, df)
+                written = 0
                 if pair_df is not None and not pair_df.empty:
                     out_frames.append(pair_df)
+                    written = int(pair_df[C.frame_col].nunique())
+                counts.append(
+                    count_pair_frames(
+                        spans, str(sequence), int(id_a), int(id_b), written
+                    )
+                )
 
+        report_pair_frames(self.name, counts)
         if not out_frames:
             # Return empty DataFrame with expected columns
             return pd.DataFrame(

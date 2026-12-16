@@ -1096,6 +1096,7 @@ class MultiHeadClassifier(FitReporting):
             min_run=p.min_run,
             by_block=False,
             targets_of=targets_of,
+            output_names=[behavior.name for behavior in behaviors],
             preflight=labeled_rows_preflight(
                 self.name,
                 self._labeled_rows,
