@@ -204,7 +204,7 @@ a [clone](#install-from-source).
 
 | Install it yourself | Used by | Tell mosaic where it is |
 | ------------------- | ------- | ----------------------- |
-| [**TRex**](https://trex.run) | `mosaic track trex` | `MOSAIC_TREX_CONDA_ENV`, or `MOSAIC_TREX_BIN` for the binary itself |
+| [**TRex**](https://trex.run) | `mosaic track trex` | `MOSAIC_TREX_CONDA_ENV`, or `MOSAIC_TREX_BIN` for the binary itself; with a POLO point model, `MOSAIC_TREX_POLO_CONDA_ENV` or `MOSAIC_TREX_POLO_BIN` for a second TRex ([below](#trex)) |
 | [**SLEAP**](https://sleap.ai) | `mosaic track sleap`, the `train-sleap` and `export-sleap` ops | `MOSAIC_SLEAP_CONDA_ENV`, or `MOSAIC_SLEAP_BIN` |
 | [**Lightning Pose**](https://lightning-pose.readthedocs.io) | `mosaic track litpose`, the `train-litpose` op | `MOSAIC_LITPOSE_CONDA_ENV`, or `MOSAIC_LITPOSE_BIN` |
 | [**Ultralytics**](https://github.com/ultralytics/ultralytics) | `mosaic track ultralytics`, the `infer-pose` and `train-pose` ops | `MOSAIC_ULTRALYTICS_CONDA_ENV`, or `MOSAIC_ULTRALYTICS_BIN` for the environment's `yolo` script |
@@ -295,6 +295,30 @@ its own:
 conda create -n trex -c conda-forge -c trexing trex -y
 export MOSAIC_TREX_CONDA_ENV=trex
 ```
+
+**A POLO point model needs a second TRex environment.** TRex loads a detection model
+with the Ultralytics of its own environment. A `train-points` model is pickled with
+`LocalizationModel`, a class only the [POLO](https://github.com/mooch443/POLO) fork of
+Ultralytics defines, so upstream Ultralytics in `trex` fails to load it with
+`AttributeError: Can't get attribute 'LocalizationModel'`. The fork installs under the
+name `ultralytics`, so it cannot share an environment with upstream. Build a second
+TRex environment and install the fork over upstream's Ultralytics, at the commit that
+`src/mosaic/tracking/external/polo-env/uv.lock` pins:
+
+```bash
+conda create -n trex-polo -c conda-forge -c trexing trex -y
+conda run -n trex-polo pip install --no-deps \
+    "ultralytics @ git+https://github.com/mooch443/POLO.git@dc3c45b97ea41a648c99a3d914eb32820150a817"
+export MOSAIC_TREX_POLO_CONDA_ENV=trex-polo
+```
+
+`MOSAIC_TREX_POLO_BIN` names the second environment's `trex` binary in place of its
+conda environment. With either set, mosaic launches TRex there for a detection model
+that is a `train-points` run, or a weights file that pickles `LocalizationModel`
+(mosaic reads the file's pickle without loading it), and in `trex` for any other.
+Without either set, every run uses `trex`, so an install whose one TRex environment
+already holds the fork needs nothing more. A weights file that is not a checkpoint with a
+pickle in it runs in `trex`. Where TRex runs never changes a run's identifier.
 
 ### SLEAP
 

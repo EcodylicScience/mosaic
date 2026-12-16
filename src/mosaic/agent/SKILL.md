@@ -166,6 +166,8 @@ Commands and environments are on https://ecodylicscience.github.io/mosaic/instal
   lmt-analysis environments are built from files in the mosaic repository that a pip
   install does not carry, so they need a clone. Do not install Ultralytics into
   mosaic's environment.
+  TRex loads a POLO point model only in a second TRex environment that holds the POLO
+  fork of Ultralytics, which `MOSAIC_TREX_POLO_CONDA_ENV` names.
 - Licenses differ. keypoint-MoSeq is for non-commercial research and academic use
   only, and mosaic refuses to start it until the user sets the acceptance variable.
   Setting it is the user's assertion. Ask, and do not set it yourself. TRex needs a

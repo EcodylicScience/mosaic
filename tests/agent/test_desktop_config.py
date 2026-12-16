@@ -38,9 +38,13 @@ SKIPPED_ENVS: Final = frozenset(
         "MOSAIC_VAME_CONDA_ENV",
         "MOSAIC_LMT_CONDA_ENV",
         "MOSAIC_LITPOSE_CONDA_ENV",
+        "MOSAIC_TREX_POLO_CONDA_ENV",
     }
 )
-"""The ``ToolEnv`` declarations that are not checked, by their conda variable."""
+"""The ``ToolEnv`` declarations that are not checked, by their conda variable.
+
+The POLO placement of TRex is never searched on ``$PATH``: a run without it uses
+the TRex placement, which is checked."""
 
 SYSTEM_DIRECTORIES: Final = ("/usr/bin", "/bin", "/usr/sbin", "/sbin")
 
@@ -934,3 +938,17 @@ def test_a_symlinked_config_stays_a_link_and_its_target_holds_the_entry(
     assert _servers(target) == {"mosaic": result.entry}
     assert stat.S_IMODE(target.stat().st_mode) == 0o640
     assert sorted(item.name for item in target.parent.iterdir()) == [CONFIG_NAME]
+
+
+def test_the_polo_trex_environment_is_copied(tmp_path: Path) -> None:
+    shell = {
+        "MOSAIC_TREX_POLO_CONDA_ENV": "trex-polo",
+        "MOSAIC_TREX_POLO_BIN": "/opt/trex-polo/bin/trex",
+        "MOSAIC_UNRELATED_NAME": "x",
+    }
+
+    env = _env(_build(tmp_path, environ=shell))
+
+    assert env["MOSAIC_TREX_POLO_CONDA_ENV"] == "trex-polo"
+    assert env["MOSAIC_TREX_POLO_BIN"] == "/opt/trex-polo/bin/trex"
+    assert "MOSAIC_UNRELATED_NAME" not in env

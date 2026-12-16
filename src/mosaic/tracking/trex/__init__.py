@@ -37,6 +37,11 @@ give it a headless display (one persistent ``Xvfb :99`` running):
 ... )
 
 Equivalently set ``MOSAIC_TREX_CONDA_ENV=track`` and ``DISPLAY=:99`` once.
+
+A POLO point model loads only in a TRex environment whose Ultralytics is the POLO
+fork. :func:`run_trex` launches such a run from the environment
+``MOSAIC_TREX_POLO_CONDA_ENV`` (or ``MOSAIC_TREX_POLO_BIN``) names, when one is
+set; a direct call to a wrapper passes ``env=TREX_POLO_ENV``.
 """
 
 from mosaic.tracking.trex.dataset_runs import (
@@ -47,6 +52,7 @@ from mosaic.tracking.trex.dataset_runs import (
 from mosaic.tracking.trex.params import TrexParams
 from mosaic.tracking.trex.run import (
     TREX_ENV,
+    TREX_POLO_ENV,
     TRexConvertResult,
     TRexError,
     TRexNotFoundError,
@@ -59,6 +65,7 @@ from mosaic.tracking.trex.settings import generate_settings_file
 
 __all__ = [
     "TREX_ENV",
+    "TREX_POLO_ENV",
     "TRexConvertResult",
     "TRexError",
     "TRexIndexRow",

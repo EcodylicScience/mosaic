@@ -8,6 +8,27 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: a second TREx environment for POLO point models
+
+No run id and no output moves. `MOSAIC_TREX_POLO_CONDA_ENV` and `MOSAIC_TREX_POLO_BIN`
+place TRex and enter no `Params` field, payload function or output, so a run's `run_id`
+is the same wherever TRex ran, and every golden is unchanged. A TRex run reads them
+only for a POLO point model, and a machine that sets neither runs everything in the
+environment `MOSAIC_TREX_CONDA_ENV` names, as before.
+
+- Added: `MOSAIC_TREX_POLO_CONDA_ENV` and `MOSAIC_TREX_POLO_BIN` name a second TRex
+  environment whose Ultralytics is the POLO fork. Upstream Ultralytics cannot load a
+  POLO point model, which pickles `LocalizationModel`, so `mosaic track trex` with a
+  `train-points` model failed in a TRex environment that held upstream. `run_trex`
+  now launches both phases from the second environment for a `train-points` run id, and
+  for a bare weights path whose checkpoint pickles `LocalizationModel`; the checkpoint's
+  pickle is read for the class name and never loaded. Any other detection model, and
+  every run on a machine that names no second environment, runs in the first.
+  `mosaic.tracking.trex.TREX_POLO_ENV` is the placement for the wrappers
+  (`run_trex_convert(..., env=TREX_POLO_ENV)`).
+- Changed: Claude Desktop's server entry copies a tool variable whose tool name holds an
+  underscore, so `MOSAIC_TREX_POLO_CONDA_ENV` reaches it.
+
 ## Unreleased: label-statistics over tables without an id
 
 No run id, golden or output byte moves, and no feature version changes.

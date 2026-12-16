@@ -17,6 +17,11 @@ Requires:
       binary;
     * otherwise ``trex`` is looked up on ``$PATH`` (single-env install).
 
+    A POLO point model needs the POLO fork of Ultralytics in TRex's environment,
+    which upstream Ultralytics cannot share. :data:`TREX_POLO_ENV` places a second
+    TRex environment with the fork through ``MOSAIC_TREX_POLO_CONDA_ENV`` /
+    ``MOSAIC_TREX_POLO_BIN``, and a run with such a model uses it when it is named.
+
     TRex initialises an OpenGL/GLFW context even headless, so on a server you
     need a display: run a virtual framebuffer (``Xvfb :99 -screen 0 ...``) and
     set ``ToolEnv.display`` to ``":99"`` (or set ``DISPLAY`` /
@@ -88,6 +93,25 @@ TREX_ENV: Final = ToolEnv(
 A caller reaching a differently placed install states it once with
 ``TREX_ENV.placed(conda_env="track", display=":99")`` and passes the result to
 whichever wrapper it calls.
+"""
+
+# The same TREx in an environment whose Ultralytics is the POLO fork. The fork
+# installs under the distribution name ``ultralytics``, so it and upstream cannot
+# share an environment, and only the fork loads a POLO point model. Placement
+# only, like every value here: it names where TREx runs, never what a run is.
+TREX_POLO_ENV: Final = ToolEnv(
+    tool="T-Rex",
+    conda_env_var="MOSAIC_TREX_POLO_CONDA_ENV",
+    bin_var="MOSAIC_TREX_POLO_BIN",
+    bin_mode="direct",
+    not_found=TRexNotFoundError,
+    display_var="MOSAIC_TREX_DISPLAY",
+)
+"""Where TREx is launched from for a POLO point model.
+
+:func:`~mosaic.tracking.trex.model_env.trex_env_for_detect_model` chooses it, and
+only when the machine names it: ``MOSAIC_TREX_POLO_CONDA_ENV`` or
+``MOSAIC_TREX_POLO_BIN``. It shares :data:`TREX_ENV`'s display.
 """
 
 

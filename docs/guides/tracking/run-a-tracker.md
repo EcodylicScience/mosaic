@@ -22,6 +22,12 @@ None of the four is installed by mosaic.
 build for each and how mosaic locates it — in short, `MOSAIC_TREX_CONDA_ENV`,
 `MOSAIC_SLEAP_CONDA_ENV`, `MOSAIC_LITPOSE_CONDA_ENV` and `MOSAIC_ULTRALYTICS_BIN`.
 
+TRex with a POLO point model (`detect_model` set to a `train-points` run, or to its
+weights file) runs in a second TRex environment that holds the POLO fork of
+Ultralytics, which `MOSAIC_TREX_POLO_CONDA_ENV` names. Without that variable the model
+loads in the first environment, and fails there unless that one holds the fork too. See
+[TRex](../../installation.md#trex).
+
 Raw tool output lands under `_tracking/<tool>/<run_id>/`, which is working space:
 `mosaic sweep-tracking` reclaims it once a run is finished and past its retention
 window. The standardized tables land under `tracks/` and stay.

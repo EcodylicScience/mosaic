@@ -19,7 +19,8 @@ _PINNING_FILES: Final = (
     Path("docs", "guides", "tracking", "import.md"),
     Path("src", "mosaic", "tracking", "external", "lmt-env", "README.md"),
 )
-_COMMIT: Final = re.compile(r"\b[0-9a-f]{40}\b")
+# The install page also pins the POLO fork's commit (test_polo_trex_pin.py).
+_COMMIT: Final = re.compile(r"(?<!POLO\.git@)\b[0-9a-f]{40}\b")
 
 
 def test_each_document_names_one_lmt_analysis_commit_and_all_name_the_same() -> None:

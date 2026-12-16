@@ -145,6 +145,7 @@ from mosaic.runlog import now_iso
 from mosaic.tracking.trex.params import TREX_DETECT_MODEL, TrexParams
 from mosaic.tracking.trex.pv import PvHeader, read_pv_header
 
+from .model_env import trex_env_for_detect_model
 from .run import run_trex_convert, run_trex_track
 
 if TYPE_CHECKING:
@@ -805,7 +806,12 @@ def run_trex(
 
     Which conda environment, binary and display TREx is launched from is read
     from ``MOSAIC_TREX_CONDA_ENV`` / ``MOSAIC_TREX_BIN`` / ``MOSAIC_TREX_DISPLAY``,
-    so the run identifier does not depend on where the tool was installed.
+    so the run identifier does not depend on where the tool was installed. A POLO
+    point model (a ``train-points`` run id, or a weights file that pickles
+    ``LocalizationModel``) runs TREx from ``MOSAIC_TREX_POLO_CONDA_ENV`` /
+    ``MOSAIC_TREX_POLO_BIN`` instead when either is set, because only an
+    environment with the POLO fork of Ultralytics loads it
+    (:mod:`mosaic.tracking.trex.model_env`).
 
     Returns the content-addressed ``run_id``.
 
@@ -836,6 +842,10 @@ def run_trex(
         resolved_model = resolve_model(ds, params.detect_model, model_kind)
         detect_model_path = resolved_model.path
         detect_model_id = resolved_model.model_id
+    # Where TREx launches follows the model, because only an environment holding
+    # the POLO fork loads a POLO point model. It is placement, so it stays out of
+    # the settings below.
+    trex_env = trex_env_for_detect_model(params.detect_model, detect_model_path)
 
     # The *second* model reference in the same settings dict, resolved for the
     # identical reason: swap the identity weights and two runs share one
@@ -1003,6 +1013,7 @@ def run_trex(
                 output_name=name,
                 params=params,
                 detect_model_path=detect_model_path,
+                env=trex_env,
                 cancel_check=cancel_check,
                 on_activity=on_activity,
             ).pv_path
@@ -1122,6 +1133,7 @@ def run_trex(
                 ),
                 params=params,
                 vi_model_path=vi_model_path,
+                env=trex_env,
                 cancel_check=cancel_check,
                 on_activity=phase_activity(
                     seq_ctx, work_dir, track_claim, params.idle_timeout

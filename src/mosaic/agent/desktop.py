@@ -54,7 +54,7 @@ CONFIG_NAME: Final = "claude_desktop_config.json"
 FFMPEG_PAGE: Final = f"{SITE_URL}installation/#one-ffmpeg-build-per-environment"
 """The installation page's section on the ffmpeg build of an environment."""
 
-_TOOL_VARIABLE: Final = re.compile(r"^MOSAIC_[A-Z0-9]+_(CONDA_ENV|BIN|PYTHON)$")
+_TOOL_VARIABLE: Final = re.compile(r"^MOSAIC_[A-Z0-9_]+_(CONDA_ENV|BIN|PYTHON)$")
 """The variables that place an external tool (``core/pipeline/toolenv.py``)."""
 
 _COPIED_VARIABLES: Final = (
