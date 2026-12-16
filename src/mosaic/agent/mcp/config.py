@@ -130,8 +130,10 @@ class ServerConfig(StrictModel):
             source. Keep held-out data outside them. Empty: no source is
             declared.
         recipe_roots: Directories inside which a recipe argument named
-            ``{"path": ...}`` may be read. A relative path is read from the
-            first. Empty: a recipe is sent whole or named by digest or name.
+            ``{"path": ...}`` and the CSV of ``manage_dataset``'s
+            ``import_sequence_tags`` may be read. A relative recipe path is
+            read from the first. Empty: a recipe is sent whole or named by
+            digest or name, and a tags CSV is read from ``source_roots`` only.
         allow_feature_definitions: Whether the tools read and run a dataset's
             feature definitions and ``manage_dataset`` defines one. A definition
             is Python that runs as the server's account. Turning it on gives

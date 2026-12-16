@@ -1361,7 +1361,8 @@ class ManageDatasetInput(ToolInput):
         description=(
             "create: the new dataset's directory, inside the server's "
             "dataset_roots. add_source: where the files are, inside its "
-            "source_roots. import_sequence_tags: the CSV, inside source_roots."
+            "source_roots. import_sequence_tags: the CSV, inside the server's "
+            "recipe_roots or source_roots; write it in a recipe root."
         ),
     )
     name: str | None = Field(

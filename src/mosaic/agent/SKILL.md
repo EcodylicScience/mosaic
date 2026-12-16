@@ -373,7 +373,8 @@ than that without asking the user.
   `sequence`, `group` with `sequence`, or `recording`. A row that names no entry is a
   warning with its line, and the other rows are written.
   `--replace` also removes the tags that the CSV does not name, and asks the user
-  through MCP. A dataset that mosaic-api manages, or whose tags came from one of its
+  through MCP. Through MCP, write the CSV inside the server's recipe roots (or its
+  source roots) and pass its path; a path outside both answers `outside_roots`. A dataset that mosaic-api manages, or whose tags came from one of its
   projects or from another dataset, refuses the import: edit the tags there. After an
   import, a tag-reading step is due again for the entries whose values of its named
   tags changed. Run the recipe again. `mosaic pipeline verify` skips a fit that is due

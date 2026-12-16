@@ -15,6 +15,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
+from mosaic.core.json_value import JsonValue
 from mosaic.core.pipeline.error_envelope import ErrorEnvelope
 
 from .spec import ConfirmationFinding, ManageDatasetInput
@@ -26,6 +27,7 @@ __all__ = [
     "OUTSIDE_ROOTS",
     "ROOTS_NOT_CONFIGURED",
     "PathRefused",
+    "confined_file",
     "confined_path",
     "create_findings",
     "missing_field",
@@ -43,7 +45,7 @@ ROOTS_NOT_CONFIGURED: Final = "roots_not_configured"
 
 _ROOTS_HELP: Final = {
     "dataset_roots": "create a dataset",
-    "source_roots": "declare a source or read a tags file",
+    "source_roots": "declare a source",
     "recipe_roots": "read a recipe file",
 }
 
@@ -68,37 +70,73 @@ def confined_path(given: str, roots: Sequence[Path], setting: str) -> Path:
     Raises:
         PathRefused: There are no roots, or the resolved path is outside them.
     """
+    return _confined(given, ((setting, roots),), _ROOTS_HELP[setting])
+
+
+def confined_file(
+    given: str, settings: Sequence[tuple[str, Sequence[Path]]], purpose: str
+) -> Path:
+    """Return the file *given* names, when it lies inside the roots of any setting.
+
+    Args:
+        given: The path as the call named it. A relative path is looked up
+            under the first root of each setting in turn, and the first file
+            found is returned. When none exists, the path is taken under the
+            first root of the first setting that has one, so the caller reports
+            a missing file there.
+        settings: Each configuration key with its roots, already resolved, in
+            the order a relative path is tried.
+        purpose: What the roots allow, for the message: "read a tags file".
+
+    Raises:
+        PathRefused: No setting has a root, or the resolved path is outside them.
+    """
+    return _confined(given, settings, purpose)
+
+
+def _confined(
+    given: str, settings: Sequence[tuple[str, Sequence[Path]]], purpose: str
+) -> Path:
+    names = " or ".join(setting for setting, _ in settings)
+    roots = [root for _, listed in settings for root in listed]
     if not roots:
         raise PathRefused(
             ErrorEnvelope(
                 kind="unavailable",
                 reason=ROOTS_NOT_CONFIGURED,
                 message=(
-                    f"this server lets no tool {_ROOTS_HELP[setting]}: its operator "
-                    f"lists the directories that allow it under {setting} in the "
+                    f"this server lets no tool {purpose}: its operator "
+                    f"lists the directories that allow it under {names} in the "
                     "server's configuration. Report this to the user."
                 ),
-                detail={"setting": setting},
+                detail={"setting": names},
             )
         )
     from mosaic.user_paths import user_path
 
     candidate = user_path(given)
-    if not candidate.is_absolute():
-        candidate = roots[0] / candidate
-    resolved = candidate.resolve()
+    if candidate.is_absolute():
+        resolved = candidate.resolve()
+    else:
+        starts = [listed[0] for _, listed in settings if listed]
+        options = [(start / candidate).resolve() for start in starts]
+        found = next((option for option in options if option.is_file()), None)
+        resolved = options[0] if found is None else found
     if any(resolved == root or resolved.is_relative_to(root) for root in roots):
         return resolved
-    listed = [str(root) for root in roots]
+    detail: dict[str, JsonValue] = {"path": given, "resolved": str(resolved)}
+    detail.update(
+        {setting: [str(root) for root in listed] for setting, listed in settings}
+    )
     raise PathRefused(
         ErrorEnvelope(
             kind="invalid",
             reason=OUTSIDE_ROOTS,
             message=(
-                f"{given!r} resolves to {str(resolved)!r}, outside the {setting} "
-                f"this server allows: {', '.join(listed)}"
+                f"{given!r} resolves to {str(resolved)!r}, outside the {names} "
+                f"this server allows: {', '.join(str(root) for root in roots)}"
             ),
-            detail={"path": given, "resolved": str(resolved), setting: list(listed)},
+            detail=detail,
         )
     )
 

@@ -178,7 +178,7 @@ gpu_cards: [0, 1]      # the cards GPU steps may lease, by nvidia-smi index or U
                        # unset leases every card the host shows
 dataset_roots: []      # where manage_dataset may create datasets; those below are served
 source_roots: []       # where manage_dataset may declare sources of raw files
-recipe_roots: []       # where a recipe named {"path": ...} is read from
+recipe_roots: []       # where a recipe named {"path": ...} or a tags CSV is read from
 allow_feature_definitions: false   # true: tools define and run a dataset's feature code
 ```
 
@@ -319,7 +319,7 @@ lets the agent start from a folder of raw files: create a dataset inside a datas
   of dataset tags for `set_tags`. Give `recording` or `sequence_tags`. A divided
   recording that the tags select only in part is refused, and every recording is checked
   before any layout is written. See [Arenas](dataset.md#arenas).
-- `import_sequence_tags` writes the CSV at `path`, inside a source root, as the next
+- `import_sequence_tags` writes the CSV at `path`, inside a recipe root or a source root, as the next
   revision of the dataset's [sequence tags](dataset.md#sequence-tags). It takes `key`,
   `types`, `replace` and `dry_run` as `mosaic sequence-tags import` takes `--key`,
   `--type`, `--replace` and `--dry-run`. The answer lists the change to each tag, and

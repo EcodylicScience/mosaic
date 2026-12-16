@@ -1288,6 +1288,108 @@ def test_a_path_outside_the_source_roots_is_refused_and_a_server_without_roots_r
     assert list_sequence_tags(_study(roots)).revision is None
 
 
+@pytest.fixture
+def recipe_backend(roots: tuple[Path, Path], tmp_path: Path) -> LocalBackend:
+    """A server whose data folder is read-only and whose work folder is writable."""
+    datasets, sources = roots
+    recipes = tmp_path / "recipes"
+    recipes.mkdir()
+    return LocalBackend(
+        [],
+        warm=False,
+        start_driver=RecordingStarter(),
+        dataset_roots=[datasets],
+        source_roots=[sources],
+        recipe_roots=[recipes],
+    )
+
+
+@pytest.mark.parametrize("by_name", [False, True], ids=["absolute", "relative"])
+def test_a_tags_csv_is_read_from_the_recipe_roots_beside_the_source_roots(
+    recipe_backend: LocalBackend,
+    roots: tuple[Path, Path],
+    tmp_path: Path,
+    by_name: bool,
+) -> None:
+    uuid = _tagged_study(recipe_backend, roots)
+    written = tmp_path / "recipes" / "design.csv"
+    _ = written.write_text("entry,site\ng1:s1,a\ng1:s2,b\n", encoding="utf-8")
+
+    changed = _call(
+        recipe_backend,
+        DatasetChange,
+        action="import_sequence_tags",
+        dataset=uuid,
+        path="design.csv" if by_name else str(written),
+    )
+
+    assert changed.tag_import is not None
+    assert (changed.tag_import.revision, changed.tag_import.written) == (1, True)
+    listing = list_sequence_tags(_study(roots))
+    assert [(tag.name, tag.entries) for tag in listing.tags] == [("site", 2)]
+
+
+def test_a_tags_csv_of_the_source_roots_is_still_read_beside_the_recipe_roots(
+    recipe_backend: LocalBackend, roots: tuple[Path, Path]
+) -> None:
+    uuid = _tagged_study(recipe_backend, roots)
+    name = _tags_csv(roots, "entry,site\ng1:s1,a\n")
+
+    changed = _call(
+        recipe_backend,
+        DatasetChange,
+        action="import_sequence_tags",
+        dataset=uuid,
+        path=name,
+    )
+
+    assert changed.tag_import is not None
+    assert changed.tag_import.written
+
+
+def test_a_tags_csv_outside_both_roots_is_refused_naming_both_settings(
+    recipe_backend: LocalBackend, roots: tuple[Path, Path], tmp_path: Path
+) -> None:
+    uuid = _tagged_study(recipe_backend, roots)
+    outside = tmp_path / "elsewhere.csv"
+    _ = outside.write_text("entry,site\ng1:s1,a\n", encoding="utf-8")
+
+    refused = _call(
+        recipe_backend,
+        ErrorEnvelope,
+        action="import_sequence_tags",
+        dataset=uuid,
+        path=str(outside),
+    )
+
+    assert refused.reason == "outside_roots"
+    assert "source_roots" in refused.message
+    assert "recipe_roots" in refused.message
+    assert list_sequence_tags(_study(roots)).revision is None
+
+
+def test_a_server_with_neither_root_names_both_settings_for_a_tags_csv(
+    roots: tuple[Path, Path],
+) -> None:
+    datasets, _sources = roots
+    only_datasets = LocalBackend(
+        [], warm=False, start_driver=RecordingStarter(), dataset_roots=[datasets]
+    )
+    uuid = _tagged_study(only_datasets, roots)
+
+    refused = _call(
+        only_datasets,
+        ErrorEnvelope,
+        action="import_sequence_tags",
+        dataset=uuid,
+        path="design.csv",
+    )
+
+    assert refused.reason == "roots_not_configured"
+    assert "source_roots" in refused.message
+    assert "recipe_roots" in refused.message
+
+
 def test_replace_asks_to_confirm_and_an_import_without_it_asks_nothing(
     backend: LocalBackend, roots: tuple[Path, Path]
 ) -> None:

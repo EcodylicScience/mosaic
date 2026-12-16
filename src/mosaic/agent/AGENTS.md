@@ -94,7 +94,9 @@ the MCP server behind `mosaic agent serve`. The user documentation is
   `source_roots`, each path resolved through links and `..`. It writes the manifest
   only through `Dataset.declare_scan_source`, `undeclare_scan_source` and
   `update_tags`, which take the manifest's lock, and never `splits`. It also writes the
-  tags series: `import_sequence_tags` reads a CSV inside `source_roots`,
+  tags series: `import_sequence_tags` reads a CSV inside `source_roots` or
+  `recipe_roots` (`confined_file`; a tags table is written by the analysis author, not
+  raw data, so a server with read-only sources keeps its client's CSV in a recipe root),
   asks `replace_sequence_tags` when `replace` removes tags, and is refused on a managed
   dataset whatever `allow_managed_writes` says. `list_sequence_tags` is answered before
   `_changeable`, so a managed dataset lists its tags. A dataset below a dataset root is

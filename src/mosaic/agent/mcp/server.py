@@ -98,7 +98,8 @@ def serve(
             ``nvidia-smi`` indexes or UUIDs. Every visible card when ``None``.
         dataset_roots: Where ``manage_dataset`` may create a dataset.
         source_roots: Where ``manage_dataset`` may declare a source.
-        recipe_roots: Where a recipe argument ``{"path": ...}`` may be read.
+        recipe_roots: Where a recipe argument ``{"path": ...}`` or the CSV of
+            ``import_sequence_tags`` may be read.
         allow_feature_definitions: Whether the tools read and run the datasets'
             feature definitions and ``manage_dataset`` defines one.
 

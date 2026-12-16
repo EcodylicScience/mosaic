@@ -1357,11 +1357,18 @@ class LocalBackend:
             parse_key_option,
         )
 
-        from .dataset_tools import confined_path, replace_findings
+        from .dataset_tools import confined_file, replace_findings
 
         if args.path is None:
             raise ToolFailure(missing_field("import_sequence_tags", "path"))
-        path = confined_path(args.path, self._source_roots, "source_roots")
+        path = confined_file(
+            args.path,
+            (
+                ("source_roots", self._source_roots),
+                ("recipe_roots", self._recipe_roots),
+            ),
+            "read a tags file",
+        )
         if not path.is_file():
             raise ToolFailure(
                 ErrorEnvelope(
