@@ -16,8 +16,11 @@ invites.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 import numpy as np
 import pytest
@@ -28,8 +31,10 @@ from mosaic.behavior.model_library.identity_classifier import (
 )
 from mosaic.behavior.model_library.timm_backbone import (
     ARCHITECTURE_KEY,
+    MODEL_ARGS_KEY,
     PRETRAINED_CFG_KEY,
     architecture_from_metadata,
+    architecture_metadata,
     builtin_timm_name,
     create_timm_backbone,
     data_config_from_metadata,
@@ -101,6 +106,11 @@ def test_a_stale_format_version_is_refused(tmp_path: Path) -> None:
         {ARCHITECTURE_KEY: 7, PRETRAINED_CFG_KEY: {}},
         {ARCHITECTURE_KEY: "resnet18", PRETRAINED_CFG_KEY: "not a mapping"},
         {ARCHITECTURE_KEY: "no_such_architecture", PRETRAINED_CFG_KEY: {}},
+        {
+            ARCHITECTURE_KEY: "resnet18",
+            PRETRAINED_CFG_KEY: {},
+            MODEL_ARGS_KEY: "not a mapping",
+        },
     ],
 )
 def test_an_unusable_recorded_architecture_reads_as_absent(
@@ -436,6 +446,82 @@ def test_an_unfrozen_checkpoint_loads_from_its_recorded_architecture(
     assert reader_calls.calls == [("resnet18", False)]
     assert reader_calls.configs[0] is not None
     np.testing.assert_allclose(reloaded.predict(images), expected, atol=1e-5)
+
+
+def _hub_style_backbone(directory: Path, model_args: dict[str, object]) -> object:
+    """A resnet18 built from a ``local-dir:`` config that carries *model_args*."""
+    timm = pytest.importorskip("timm")
+    directory.mkdir()
+    config = {
+        "architecture": "resnet18",
+        "num_classes": 0,
+        "num_features": 512,
+        "model_args": model_args,
+        "pretrained_cfg": {
+            "tag": "x",
+            "input_size": [3, 64, 64],
+            "mean": [0.5, 0.5, 0.5],
+            "std": [0.5, 0.5, 0.5],
+        },
+    }
+    _ = (directory / "config.json").write_text(json.dumps(config))
+    return timm.create_model(f"local-dir:{directory}", pretrained=False, num_classes=0)
+
+
+@pytest.mark.slow
+def test_a_rebuilt_backbone_keeps_the_constructor_args_of_its_hub_config(
+    tmp_path: Path,
+) -> None:
+    """``model_args`` change the outputs without changing any weight shape.
+
+    Rebuilding from the architecture name and ``pretrained_cfg`` alone would
+    load every weight and predict plausible wrong identities.
+    """
+    torch = pytest.importorskip("torch")
+    source: Any = _hub_style_backbone(tmp_path / "hub", {"global_pool": "max"})
+    source.eval()
+
+    metadata = architecture_metadata(source)
+    architecture = architecture_from_metadata(metadata)
+    assert metadata[MODEL_ARGS_KEY] == {"global_pool": "max"}
+    assert architecture is not None
+    rebuilt: Any = create_timm_backbone(
+        "someowner/x", load_weights=False, architecture=architecture
+    )
+    rebuilt.eval()
+    _ = rebuilt.load_state_dict(source.state_dict(), strict=True)
+
+    batch = torch.randn(2, 3, 64, 64)
+    with torch.no_grad():
+        expected = source(batch)
+        actual = rebuilt(batch)
+    torch.testing.assert_close(actual, expected)
+    assert architecture_metadata(rebuilt) == metadata
+
+
+@pytest.mark.slow
+def test_a_backbone_without_constructor_args_records_none() -> None:
+    """A registry-built backbone has no ``model_args`` to record."""
+    timm = pytest.importorskip("timm")
+    backbone = timm.create_model(_SMALL_BACKBONE, pretrained=False, num_classes=0)
+
+    assert architecture_metadata(backbone)[MODEL_ARGS_KEY] == {}
+
+
+def test_a_backbone_with_unrecordable_constructor_args_records_no_architecture() -> (
+    None
+):
+    """An argument a ``weights_only`` reader refuses cannot be replayed.
+
+    No architecture is recorded, so the load takes the source repository's path
+    instead of building a different network.
+    """
+    backbone = SimpleNamespace(
+        pretrained_cfg={"architecture": "resnet18"},
+        pretrained_model_args={"norm_layer": object()},
+    )
+
+    assert architecture_metadata(backbone) == {}
 
 
 @pytest.mark.slow

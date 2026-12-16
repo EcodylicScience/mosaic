@@ -195,6 +195,8 @@ def create_timm_backbone(
                 pretrained=False,
                 pretrained_cfg=architecture.pretrained_cfg,
                 num_classes=0,
+                pretrained_model_args=architecture.model_args,
+                **architecture.model_args,
             )
         tag = builtin_timm_name(model_name)
         if tag is not None:
@@ -248,10 +250,14 @@ class BackboneArchitecture:
         name: The architecture name timm registers, such as ``resnet18``.
         pretrained_cfg: The backbone's ``pretrained_cfg`` as timm reads it back:
             sequences are tuples.
+        model_args: The constructor arguments a Hub ``config.json`` carried in
+            its ``model_args``, which timm keeps as ``pretrained_model_args``.
+            Sequences are tuples. Empty for a backbone built from the registry.
     """
 
     name: str
     pretrained_cfg: dict[str, object]
+    model_args: dict[str, object]
 
 
 ARCHITECTURE_KEY: Final = "timm_architecture"
@@ -259,6 +265,9 @@ ARCHITECTURE_KEY: Final = "timm_architecture"
 
 PRETRAINED_CFG_KEY: Final = "timm_pretrained_cfg"
 """Checkpoint metadata key holding :attr:`BackboneArchitecture.pretrained_cfg`."""
+
+MODEL_ARGS_KEY: Final = "timm_model_args"
+"""Checkpoint metadata key holding :attr:`BackboneArchitecture.model_args`."""
 
 
 _NOT_PRIMITIVE: Final = object()
@@ -296,8 +305,12 @@ def architecture_metadata(backbone: object) -> dict[str, object]:
         backbone: A constructed timm model.
 
     Returns:
-        :data:`ARCHITECTURE_KEY` and :data:`PRETRAINED_CFG_KEY` as primitives, or
-        an empty mapping if the backbone declares no architecture.
+        :data:`ARCHITECTURE_KEY`, :data:`PRETRAINED_CFG_KEY` and
+        :data:`MODEL_ARGS_KEY` as primitives, or an empty mapping if the backbone
+        declares no architecture or was built with an argument that cannot be
+        recorded as a primitive. A rebuild without that argument would load the
+        weights into a different network, so such a backbone is left to the
+        source repository's own load.
     """
     declared: object = getattr(backbone, "pretrained_cfg", None)
     if not is_str_mapping(declared):
@@ -310,7 +323,15 @@ def architecture_metadata(backbone: object) -> dict[str, object]:
         converted = _primitive(value)
         if converted is not _NOT_PRIMITIVE:
             cfg[key] = converted
-    return {ARCHITECTURE_KEY: name, PRETRAINED_CFG_KEY: cfg}
+    model_args: dict[str, object] = {}
+    source_args: object = getattr(backbone, "pretrained_model_args", None)
+    if is_str_mapping(source_args):
+        for key, value in source_args.items():
+            converted = _primitive(value)
+            if converted is _NOT_PRIMITIVE:
+                return {}
+            model_args[key] = converted
+    return {ARCHITECTURE_KEY: name, PRETRAINED_CFG_KEY: cfg, MODEL_ARGS_KEY: model_args}
 
 
 def architecture_from_metadata(stored: object) -> BackboneArchitecture | None:
@@ -324,13 +345,20 @@ def architecture_from_metadata(stored: object) -> BackboneArchitecture | None:
         return None
     name = stored.get(ARCHITECTURE_KEY)
     cfg = stored.get(PRETRAINED_CFG_KEY)
-    if not isinstance(name, str) or not name or not is_str_mapping(cfg):
+    model_args = stored.get(MODEL_ARGS_KEY, {})
+    if (
+        not isinstance(name, str)
+        or not name
+        or not is_str_mapping(cfg)
+        or not is_str_mapping(model_args)
+    ):
         return None
     if not import_timm().is_model(name):
         return None
     return BackboneArchitecture(
         name=name,
         pretrained_cfg={key: _from_primitive(value) for key, value in cfg.items()},
+        model_args={key: _from_primitive(value) for key, value in model_args.items()},
     )
 
 
