@@ -56,6 +56,7 @@ from mosaic.behavior.feature_library.classifier_common import (
     refuse_entries_outside_scope,
     refuse_head_selection,
     standardize,
+    write_feature_csv,
 )
 from mosaic.behavior.feature_library.helpers import (
     gaussian_radius,
@@ -296,6 +297,55 @@ def test_a_missing_value_standardizes_to_the_mean_and_a_clip_bounds_the_rest() -
     assert plain[:, 1].tolist() == [50.0, -50.0, 0.5]
     assert clipped[:, 1].tolist() == [10.0, -10.0, 0.5]
     assert clipped[1, 0] == 1.0
+
+
+def _pandas_feature_csv(
+    matrix: npt.NDArray[np.float64], columns: list[str], path: Path
+) -> bytes:
+    pd.DataFrame(matrix, columns=columns).to_csv(
+        path, index=True, float_format="%.7g", lineterminator="\n"
+    )
+    return path.read_bytes()
+
+
+@pytest.mark.parametrize("rows", [0, 1, 255, 256, 257, 700])
+def test_a_feature_csv_is_the_byte_for_byte_text_pandas_writes(
+    rows: int, tmp_path: Path
+) -> None:
+    generator = np.random.default_rng(rows)
+    matrix = generator.standard_normal((rows, 5)) * 10.0 ** generator.integers(
+        -12, 12, size=5
+    )
+    columns = [f"c{i}" for i in range(5)]
+
+    write_feature_csv(matrix, columns, tmp_path / "ours.csv")
+
+    assert (tmp_path / "ours.csv").read_bytes() == _pandas_feature_csv(
+        matrix, columns, tmp_path / "pandas.csv"
+    )
+
+
+def test_a_feature_csv_writes_special_values_as_pandas_does(tmp_path: Path) -> None:
+    matrix = np.array(
+        [[0.0, -0.0, 1.0], [1e-300, 123456789.0, -2.5e-8], [1 / 3, 2.0**60, -1e22]]
+    )
+    columns = ["a", "b", "c"]
+
+    write_feature_csv(matrix, columns, tmp_path / "ours.csv")
+
+    assert (tmp_path / "ours.csv").read_bytes() == _pandas_feature_csv(
+        matrix, columns, tmp_path / "pandas.csv"
+    )
+
+
+@pytest.mark.parametrize("bad", [np.nan, np.inf, -np.inf])
+def test_a_feature_csv_refuses_a_value_that_is_not_finite(
+    bad: float, tmp_path: Path
+) -> None:
+    matrix = np.array([[0.0, 1.0], [bad, 2.0]])
+
+    with pytest.raises(ValueError, match="not finite"):
+        write_feature_csv(matrix, ["a", "b"], tmp_path / "out.csv")
 
 
 def test_a_column_under_the_minimum_spread_standardizes_by_one() -> None:

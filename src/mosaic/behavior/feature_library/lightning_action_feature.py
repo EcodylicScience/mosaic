@@ -122,6 +122,7 @@ from .classifier_common import (
     scoring_folds,
     standardize,
     stored_folds,
+    write_feature_csv,
 )
 from .helpers import (
     ensure_columns,
@@ -1084,8 +1085,10 @@ class LightningActionFeature(FitReporting):
             with np.load(run.path) as stored:
                 matrix = stored["x"][start:stop]
             stem = run.path.stem if start == 0 else f"{run.path.stem}_{start:06d}"
-            pd.DataFrame(standardize(matrix, mean, std), columns=runs.columns).to_csv(
-                features_dir / f"{stem}.csv", index=True, float_format="%.7g"
+            write_feature_csv(
+                standardize(matrix, mean, std),
+                runs.columns,
+                features_dir / f"{stem}.csv",
             )
             one_hot = (
                 run.y[start:stop, None] == np.arange(len(runs.classes))[None, :]
@@ -1247,9 +1250,7 @@ class LightningActionFeature(FitReporting):
                 padded = np.zeros((n_windows * window, len(feat_cols)))
                 lead = len(padded) - len(rows)
                 padded[lead:] = matrix[rows]
-                pd.DataFrame(padded, columns=feat_cols).to_csv(
-                    features_dir / f"s{index:06d}.csv", index=True, float_format="%.7g"
-                )
+                write_feature_csv(padded, feat_cols, features_dir / f"s{index:06d}.csv")
                 leads.append(lead)
 
             model.predict(

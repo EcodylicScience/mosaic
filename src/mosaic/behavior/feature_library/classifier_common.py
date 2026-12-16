@@ -716,6 +716,46 @@ def standardize(
     return np.clip(standardized, -clip, clip)
 
 
+_CSV_ROWS_PER_FORMAT: Final = 256
+
+
+def write_feature_csv(
+    matrix: npt.NDArray[np.float64], columns: Sequence[str], path: Path
+) -> None:
+    """Write *matrix* to *path* as the CSV that ``pandas.DataFrame.to_csv`` writes.
+
+    The text is that of ``DataFrame(matrix, columns=columns).to_csv(path,
+    index=True, float_format="%.7g")``: a header led by an empty index name, then one
+    row per frame led by its position. A package that reads its features as CSV
+    gets the same bytes, in about a fifth of the time, because one format call
+    writes a whole row where pandas formats each value on its own.
+
+    Args:
+        matrix: One row per frame, one column per name in *columns*.
+        columns: The column names.
+        path: The file to write.
+
+    Raises:
+        ValueError: *matrix* holds a value that is not finite. pandas writes a
+            missing value as an empty field, and this writer has no such case to
+            keep identical.
+    """
+    if not np.isfinite(matrix).all():
+        msg = f"cannot write {path.name}: the matrix holds a value that is not finite"
+        raise ValueError(msg)
+    row_format = "%d," + ",".join(["%.7g"] * len(columns)) + "\n"
+    with path.open("w", newline="") as handle:
+        handle.write("," + ",".join(columns) + "\n")
+        for start in range(0, len(matrix), _CSV_ROWS_PER_FORMAT):
+            block = matrix[start : start + _CSV_ROWS_PER_FORMAT].tolist()
+            handle.write(
+                "".join(
+                    row_format % (start + offset, *row)
+                    for offset, row in enumerate(block)
+                )
+            )
+
+
 # --- Cross-validation folds ---
 
 
