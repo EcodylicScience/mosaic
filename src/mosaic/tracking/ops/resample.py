@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Annotated
 
 import pandas as pd
+from pydantic import Field
 
 from mosaic.core.entry import Entry
 from mosaic.core.helpers import make_entry_key, text_cell
@@ -133,12 +134,18 @@ class ResampleTracksParams(Params):
     threshold.
     """
 
-    target_fps: Annotated[float, Declared(_TARGET_FPS_DESCRIPTION, unit="fps")]
+    target_fps: Annotated[
+        float,
+        Field(gt=0.0, allow_inf_nan=False),
+        Declared(_TARGET_FPS_DESCRIPTION, unit="fps"),
+    ]
     source_tracks_run_id: Annotated[
         str | None, Declared(SOURCE_TRACKS_RUN_ID_DESCRIPTION)
     ] = None
     prefilter: Annotated[
-        float | None, Declared(_PREFILTER_DESCRIPTION, unit="units/s")
+        float | None,
+        Field(gt=0.0, allow_inf_nan=False),
+        Declared(_PREFILTER_DESCRIPTION, unit="units/s"),
     ] = None
 
 

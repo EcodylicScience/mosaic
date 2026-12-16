@@ -21,6 +21,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
+from pydantic import ValidationError
 
 from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline._utils import ResolvedScope
@@ -30,6 +31,7 @@ from mosaic.core.pipeline.graph import (
     plan_pipeline,
     submit_request,
 )
+from mosaic.core.pipeline.graph.resolve import StepBuildError, build_op_params
 from mosaic.core.pipeline.ops import IdentityDeferred, run_op
 from mosaic.core.pipeline.file_digest import file_digest
 from mosaic.core.pipeline.resample_tracks import resample_entry_table
@@ -605,6 +607,66 @@ def _seed_variant(
             consumed_source_roots=("tracks_raw",),
             carries_tracklets=carries_tracklets,
         )
+
+
+_UNUSABLE_RATES = [0.0, -30.0, float("nan"), float("inf"), float("-inf")]
+
+
+@pytest.mark.parametrize("rate", _UNUSABLE_RATES)
+def test_a_target_rate_that_is_no_frame_rate_is_refused_by_the_params(
+    rate: float,
+) -> None:
+    with pytest.raises(ValidationError, match="target_fps"):
+        _ = ResampleTracksParams(target_fps=rate)
+
+
+@pytest.mark.parametrize("rate", _UNUSABLE_RATES)
+def test_a_prefilter_that_is_no_rate_is_refused_by_the_params(rate: float) -> None:
+    with pytest.raises(ValidationError, match="prefilter"):
+        _ = ResampleTracksParams(target_fps=30.0, prefilter=rate)
+
+
+def test_a_usable_rate_is_accepted_and_prefilter_stays_optional() -> None:
+    params = ResampleTracksParams(target_fps=30.0, prefilter=80.0)
+    assert (params.target_fps, params.prefilter) == (30.0, 80.0)
+    assert ResampleTracksParams(target_fps=30.0).prefilter is None
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"target_fps": 0.0},
+        {"target_fps": -1.0},
+        {"target_fps": float("nan")},
+        {"target_fps": 30.0, "prefilter": 0.0},
+        {"target_fps": 30.0, "prefilter": float("inf")},
+    ],
+)
+def test_a_recipe_step_with_an_unusable_rate_does_not_build(
+    params: dict[str, float],
+) -> None:
+    with pytest.raises(StepBuildError):
+        _ = build_op_params("resample-tracks", params)
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"target_fps": 0.0},
+        {"target_fps": float("nan")},
+        {"target_fps": 30.0, "prefilter": -5.0},
+    ],
+)
+def test_a_run_with_an_unusable_rate_writes_no_tracks(
+    tmp_path: Path, params: dict[str, float]
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    tracks_root = ds.get_root("tracks")
+
+    with pytest.raises(ValidationError):
+        _ = run_op(ds, "resample-tracks", params, track=False)
+
+    assert not tracks_root.exists() or not any(tracks_root.iterdir())
 
 
 def test_the_op_writes_a_second_variant_and_leaves_the_first_alone(

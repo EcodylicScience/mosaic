@@ -643,7 +643,7 @@ def _read_sources(
 
     Raises:
         AssignIdentitiesNotFound: The source has no row in the scope, or a
-            reference names an entry or a table that is absent.
+            reference names an entry that is absent.
         AssignIdentitiesConflict: An entry records no appearance table, or the
             tables differ in dimension.
     """

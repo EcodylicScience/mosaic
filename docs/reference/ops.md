@@ -210,7 +210,7 @@ Place a dataset's tracks tables on one uniform frame rate.
 
 | Parameter | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- |
-| `target_fps` | `number` | _required_ |  | The uniform frame rate every table is re-gridded onto, which is what makes one constant expressed in frames mean one duration dataset-wide. [fps] |
+| `target_fps` | `number` | _required_ | > `0.0` | The uniform frame rate every table is re-gridded onto, which is what makes one constant expressed in frames mean one duration dataset-wide. [fps] |
 | `source_tracks_run_id` | `string` \| `None` | `null` |  | Which tracks variant to read, e.g. 'trex.0.1-abc123def0'. Unset resolves whichever variant the scope's entries hold, and refuses when they hold two. |
 | `prefilter` | `number` \| `None` | `null` |  | Displacement from the predecessor above which a native sample is rejected before interpolating. A rejected mis-detection is dropped instead of blended into its neighbors. Displacement is measured in 3D on a table with a Z column, and in the length the table's schema fixes (pixels, centimeters or meters). Unset interpolates the samples as they are. [units/s] |
 
