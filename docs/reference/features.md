@@ -740,8 +740,8 @@ Per-sequence feature computing translational speed and angular velocity.
 
 | Parameter | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- |
-| `step_size` | `integer` \| `None` | `null` |  | The additional frame step for speed_step and angvel_step, computed beside the one-frame difference. Unset, neither column is emitted. [frames] |
-| `smooth_window` | `integer` \| `None` | `null` |  | The window Savitzky-Golay smoothing (polyorder 1) averages speed over to produce speed_smooth. Unset, speed_smooth is not emitted. Smoothing raises when the window is 0 or 1. A series (an individual's rows, cut by segment_col and max_step_s) with fewer rows than the window is smoothed with the largest odd window that fits, and one with fewer than 3 rows keeps its unsmoothed speed. [frames] |
+| `step_size` | `integer` \| `None` | `null` |  | The additional row step for speed_step and angvel_step, computed beside the one-row difference. Unset, neither column is emitted. The step is a row lag and its speed divides by the seconds the lag spans, so on a table with uneven time steps the lag spans uneven time and the run warns. [frames] |
+| `smooth_window` | `integer` \| `None` | `null` |  | The window Savitzky-Golay smoothing (polyorder 1) averages speed over to produce speed_smooth. Unset, speed_smooth is not emitted. Smoothing raises when the window is 0 or 1. A series (an individual's rows, cut by segment_col and max_step_s) with fewer rows than the window is smoothed with the largest odd window that fits, and one with fewer than 3 rows keeps its unsmoothed speed. The window counts rows, not seconds, and the filter assumes evenly spaced rows: on a table with uneven time steps it spans uneven time and the run warns. Run resample-tracks first for even spacing, or set max_step_s to cut the series at a long step. [frames] |
 | `segment_col` | `string` \| `None` | `null` |  | The column that cuts each individual's rows into series. A new series starts at every row whose value in this column differs from the individual's previous row, so a value that comes back after another starts a third series. A step, a multi-row step and the smoothing never reach across the start of a series, and a missing value equals another missing value. Unset, a column does not cut the rows. |
 | `max_step_s` | `number` \| `None` | `null` |  | The longest step between consecutive rows that gets a value. A longer step gets no value, and its later row starts a new series. Unset, a step has no longest. [s] |
 
@@ -804,19 +804,19 @@ Subsample tracks rows for downstream per-row features.
 
 ### `trajectory-smooth`
 
-Version `0.3` &middot; `mosaic.behavior.feature_library.trajectory_smooth.TrajectorySmooth` &middot; Track spaces `image_px`, `plane_cm`
+Version `0.4` &middot; `mosaic.behavior.feature_library.trajectory_smooth.TrajectorySmooth` &middot; Track spaces `image_px`, `plane_cm`
 
 Per-sequence feature that smooths and interpolates trajectory positions.
 
 | Parameter | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- |
 | `speed_threshold` | `number` \| `None` | `null` |  | Unset, no frame is flagged bad. Set, a frame is flagged when its displacement from the previous row exceeds this speed times the seconds between the two rows, read from the time column, so a long gap allows a long move. In the unit of the X and Y position columns per second. [units/s] |
-| `interpolate_centroid` | `boolean` | `true` |  | Replace a bad frame's centroid position with linear interpolation between the nearest good frames, extending from the nearest good value at a sequence edge. Every remaining gap in each column is filled the same way. |
-| `interpolate_pose` | `boolean` | `false` |  | Replace a bad frame's pose keypoint positions with linear interpolation between the nearest good frames, extending from the nearest good value at a sequence edge. Every remaining gap in each column is filled the same way. |
-| `expand_frames` | `integer` | `2` |  | How far on each side of a speed-flagged row the bad flag extends. [frames] |
-| `savgol_window` | `integer` \| `None` | `null` |  | Unset, no Savitzky-Golay smoothing is applied. Set, smooths centroid and pose positions regardless of the interpolation settings, for an id with at least this many rows. Must exceed savgol_polyorder. An odd value keeps the filter window centered. [frames] |
+| `interpolate_centroid` | `boolean` | `true` |  | Replace a bad frame's centroid position with linear interpolation between the nearest good frames, at the time of each frame (the frame's row position when the table has no time column), extending from the nearest good value at a sequence edge. Every remaining gap in each column is filled the same way. |
+| `interpolate_pose` | `boolean` | `false` |  | Replace a bad frame's pose keypoint positions with linear interpolation between the nearest good frames, at the time of each frame (the frame's row position when the table has no time column), extending from the nearest good value at a sequence edge. Every remaining gap in each column is filled the same way. |
+| `expand_frames` | `integer` | `2` |  | How many rows on each side of a speed-flagged row the bad flag extends. Rows, not seconds: on a table with uneven time steps the same count spans uneven time, and the run warns. [frames] |
+| `savgol_window` | `integer` \| `None` | `null` |  | Unset, no Savitzky-Golay smoothing is applied. Set, smooths centroid and pose positions regardless of the interpolation settings, for an id with at least this many rows. Must exceed savgol_polyorder. An odd value keeps the filter window centered. Rows, not seconds, and the filter assumes evenly spaced rows: on a table with uneven time steps the window spans uneven time and the run warns. Run resample-tracks first for even spacing. [frames] |
 | `savgol_polyorder` | `integer` | `2` |  | The polynomial order of the Savitzky-Golay filter. |
-| `long_run_frames` | `integer` | `30` |  | A filled centroid run longer than this is marked long_interp. [frames] |
+| `long_run_frames` | `integer` | `30` |  | A filled centroid run of more rows than this is marked long_interp. Rows, not seconds: on a table with uneven time steps a run of this length spans uneven time. [frames] |
 
 ### `visual-network`
 

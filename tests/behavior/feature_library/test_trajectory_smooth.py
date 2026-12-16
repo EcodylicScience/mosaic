@@ -9,10 +9,12 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from mosaic.behavior.feature_library.helpers import feature_columns
 from mosaic.behavior.feature_library.trajectory_smooth import TrajectorySmooth
 from mosaic.core.pipeline.column_contract import Column
+from mosaic.core.timebase import collect_irregular_notices
 
 
 def _track(x: list[float], y: list[float] | None = None) -> pd.DataFrame:
@@ -125,3 +127,116 @@ def test_the_marks_are_declared_and_the_run_length_is_not_payload() -> None:
     assert {"interpolated", "interp_run_frames", "unbridgeable", "long_interp"} <= added
     out = _smooth(_track([0, NAN, 1]))
     assert feature_columns(out) == ["X", "Y"]
+
+
+# --- interpolation on time, and the uneven-step notice -----------------------
+
+UNEVEN_TIMES = [0.0, 1.0, 5.0, 6.0, 7.0]
+"""Rows 1 and 2 sit one second and five seconds in: a long step lies between them."""
+
+
+def _uneven_track(x: list[float], times: list[float] = UNEVEN_TIMES) -> pd.DataFrame:
+    df = _track(x)
+    df["time"] = np.asarray(times, dtype=float)
+    return df
+
+
+def test_a_filled_centroid_lies_at_its_time_not_its_row() -> None:
+    # Observed at t=0 (x=0) and t=6 (x=60). The filled rows are at t=1 and t=5.
+    out = TrajectorySmooth(params={"speed_threshold": None}).apply(
+        _uneven_track([0, NAN, NAN, 60, 70])
+    )
+    np.testing.assert_allclose(out["X"].iloc[1:3], [10.0, 50.0])
+    assert out["interpolated"].tolist() == [False, True, True, False, False]
+
+
+def test_filled_pose_positions_lie_at_their_time() -> None:
+    df = _uneven_track([0, 0, 0, 0, 0])
+    df["poseX0"] = [0.0, NAN, NAN, 60.0, 70.0]
+    df["poseY0"] = [0.0, NAN, NAN, 6.0, 7.0]
+    out = TrajectorySmooth(
+        params={"speed_threshold": None, "interpolate_pose": True}
+    ).apply(df)
+    np.testing.assert_allclose(out["poseX0"].iloc[1:3], [10.0, 50.0])
+    np.testing.assert_allclose(out["poseY0"].iloc[1:3], [1.0, 5.0])
+
+
+def test_a_gap_flagged_by_speed_is_filled_at_the_times_of_its_rows() -> None:
+    # The jump at row 2 flags it and the return at row 3. Both are refilled between
+    # rows 1 and 4 by time: 10 per second from t=1 gives 50 at t=5 and 60 at t=6.
+    out = TrajectorySmooth(params={"speed_threshold": 50.0, "expand_frames": 0}).apply(
+        _uneven_track([0, 10, 900, 60, 70])
+    )
+    assert out["bad_frame"].tolist() == [False, False, True, True, False]
+    np.testing.assert_allclose(out["X"].iloc[2:4], [50.0, 60.0])
+
+
+def test_the_edges_are_filled_from_the_nearest_observed_row() -> None:
+    out = TrajectorySmooth(params={"speed_threshold": None}).apply(
+        _uneven_track([NAN, 10, 20, 30, NAN])
+    )
+    assert out["X"].tolist() == [10.0, 10.0, 20.0, 30.0, 30.0]
+
+
+def test_a_track_without_time_interpolates_by_row() -> None:
+    df = _uneven_track([0, NAN, NAN, 60, 70]).drop(columns="time")
+    out = TrajectorySmooth(params={"speed_threshold": None}).apply(df)
+    np.testing.assert_allclose(out["X"].iloc[1:3], [20.0, 40.0])
+
+
+def test_rows_out_of_time_order_interpolate_by_row() -> None:
+    df = _uneven_track([0, NAN, NAN, 60, 70], times=[0.0, 1.0, 1.0, 0.5, 2.0])
+    out = TrajectorySmooth(params={"speed_threshold": None}).apply(df)
+    np.testing.assert_allclose(out["X"].iloc[1:3], [20.0, 40.0])
+
+
+def test_an_even_table_interpolates_as_before() -> None:
+    out = TrajectorySmooth(params={"speed_threshold": None}).apply(
+        _track([0, NAN, NAN, 60, 70])
+    )
+    np.testing.assert_allclose(out["X"].iloc[1:3], [20.0, 40.0])
+
+
+def test_a_track_with_nothing_observed_stays_missing() -> None:
+    out = TrajectorySmooth(params={"speed_threshold": None}).apply(
+        _uneven_track([NAN] * 5)
+    )
+    assert out["X"].isna().all()
+
+
+def test_an_uneven_table_raises_one_notice_naming_the_feature_and_the_step() -> None:
+    with collect_irregular_notices() as notices:
+        _ = TrajectorySmooth(params={"speed_threshold": None}).apply(
+            _uneven_track([0, 1, 2, 3, 4])
+        )
+    [notice] = notices
+    assert notice.who == "trajectory-smooth"
+    assert notice.largest_step == pytest.approx(4.0)
+    assert "resample-tracks" in notice.message
+
+
+def test_an_even_table_raises_no_notice() -> None:
+    with collect_irregular_notices() as notices:
+        _ = TrajectorySmooth(params={"speed_threshold": None}).apply(_track([0, 1, 2]))
+    assert notices == []
+
+
+def test_a_table_without_time_raises_no_notice_and_is_not_refused() -> None:
+    df = _uneven_track([0, 1, 2, 3, 4]).drop(columns="time")
+    with collect_irregular_notices() as notices:
+        out = TrajectorySmooth(params={"speed_threshold": None}).apply(df)
+    assert notices == []
+    assert len(out) == 5
+
+
+def test_a_table_of_one_frame_raises_no_notice() -> None:
+    with collect_irregular_notices() as notices:
+        out = TrajectorySmooth(params={"speed_threshold": None}).apply(_track([0]))
+    assert notices == []
+    assert len(out) == 1
+
+
+def test_the_temporal_reach_states_that_it_counts_rows() -> None:
+    doc = TrajectorySmooth.temporal_reach.__doc__ or ""
+    assert "rows" in doc.lower()
+    assert "consecutive frames" not in doc

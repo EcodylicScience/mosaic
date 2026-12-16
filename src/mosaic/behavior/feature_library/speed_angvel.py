@@ -27,14 +27,18 @@ from mosaic.core.pipeline.types import (
     resolve_order_col,
 )
 from mosaic.core.params import Declared, Params
-from mosaic.core.timebase import step_seconds
+from mosaic.core.timebase import step_seconds, warn_if_table_irregular
 
 from .helpers import ensure_columns
 from .registry import register_feature
 
 _STEP_SIZE_DESCRIPTION = (
-    "The additional frame step for speed_step and angvel_step, computed "
-    "beside the one-frame difference. Unset, neither column is emitted."
+    "The additional row step for speed_step and angvel_step, computed "
+    "beside the one-row difference. Unset, neither column is emitted. The "
+    "step is a row lag and its speed divides by the seconds the lag spans, "
+    "so on a table with uneven time steps the lag spans uneven time and the "
+    "run "
+    "warns."
 )
 
 _SMOOTH_WINDOW_DESCRIPTION = (
@@ -43,7 +47,11 @@ _SMOOTH_WINDOW_DESCRIPTION = (
     "Smoothing raises when the window is 0 or 1. A series (an individual's "
     "rows, cut by segment_col and max_step_s) with fewer rows than the "
     "window is smoothed with the largest odd window that fits, and one with "
-    "fewer than 3 rows keeps its unsmoothed speed."
+    "fewer than 3 rows keeps its unsmoothed speed. The window counts rows, "
+    "not seconds, and the filter assumes evenly spaced rows: on a table "
+    "with uneven time steps it spans uneven time and the run warns. Run "
+    "resample-tracks first for even spacing, or set max_step_s to cut the "
+    "series at a long step."
 )
 
 _SEGMENT_COL_DESCRIPTION = (
@@ -162,7 +170,10 @@ class SpeedAngvel:
       - speed_step / angvel_step: same, but using a configurable step_size
         (omitted if step_size is None)
       - speed_smooth: Savitzky-Golay smoothed speed (polyorder=1), only present
-        when smooth_window is set in Params
+        when smooth_window is set in Params. The window counts rows, so on a
+        table whose ``time`` steps are uneven it spans uneven seconds and the
+        run warns, naming the largest step. ``step_size`` is a row lag and warns
+        the same way.
 
     Time-delta (dt) computation:
       Speed and angular velocity divide by the seconds between the rows, read
@@ -266,15 +277,17 @@ class SpeedAngvel:
 
     @staticmethod
     def temporal_reach(params: SpeedAngvel.Params) -> int:
-        """Frames on each side that one row reads.
+        """Rows on each side that one row reads.
 
-        A difference reaches back ``step_size`` frames (one without it). The
+        A difference reaches back ``step_size`` rows (one without it). The
         Savitzky-Golay window of ``speed_smooth`` is centered, so it reads
-        ``smooth_window // 2`` frames of speed on each side, and each speed reads
-        one frame further back. Near a sequence's ends the filter fits its first
-        or last window instead, which reaches further and is not counted. Rows
-        are taken to be consecutive frames. A series start only removes values,
-        so ``segment_col`` and ``max_step_s`` do not lengthen the reach.
+        ``smooth_window // 2`` rows of speed on each side, and each speed reads
+        one row further back. Near a sequence's ends the filter fits its first
+        or last window instead, which reaches further and is not counted. The
+        reach counts rows, which are consecutive frames on a table that drops
+        none. On one that does, the rows span uneven seconds. A series start
+        only removes values, so ``segment_col`` and ``max_step_s`` do not
+        lengthen the reach.
         """
         reach = params.step_size or 1
         if params.smooth_window is not None:
@@ -305,6 +318,8 @@ class SpeedAngvel:
         if self.params.segment_col is not None:
             required.append(self.params.segment_col)
         ensure_columns(df, required)
+        if self.params.smooth_window is not None or self.params.step_size is not None:
+            warn_if_table_irregular(df, self.name)
         order_col = resolve_order_col(df)
         # Sorting by id first yields the individuals in id order.
         out_parts = [

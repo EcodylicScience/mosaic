@@ -46,7 +46,7 @@ from mosaic.core.pipeline.series_context import (
     require_frame,
 )
 from mosaic.core.spaces import TRACK_SPACES, TrackSpace
-from mosaic.core.timebase import frame_step, measure_time_axis, warn_if_irregular
+from mosaic.core.timebase import frame_step, warn_if_table_irregular
 from mosaic.core.pipeline.column_contract import (
     Column,
     ParamColumn,
@@ -856,11 +856,7 @@ class ArHmmFeature:
             if not positions:
                 return
             read = df.iloc[np.concatenate(positions)]
-        try:
-            axis = measure_time_axis(read, self.name)
-        except ValueError:
-            return
-        warn_if_irregular(self.name, axis)
+        warn_if_table_irregular(read, self.name)
 
     def _df_to_array(self, df: pd.DataFrame, cols: list[str]) -> np.ndarray | None:
         """Convert a series to a numpy array for AR-HMM, with downsampling.

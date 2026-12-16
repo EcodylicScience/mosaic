@@ -57,6 +57,7 @@ __all__ = [
     "step_seconds",
     "uniform_grid_rate",
     "warn_if_irregular",
+    "warn_if_table_irregular",
 ]
 
 FRAME_COLUMN = "frame"
@@ -412,6 +413,24 @@ def warn_if_irregular(who: str, axis: TimeAxis) -> None:
         if notice not in collector:
             collector.append(notice)
     log.warning("[%s] %s", who, message)
+
+
+def warn_if_table_irregular(df: pd.DataFrame, who: str) -> None:
+    """Warn through :func:`warn_if_irregular` when *df*'s time steps are uneven.
+
+    For a feature whose row windows read a table that may drop frames and that
+    still runs on one it cannot measure: a table without a ``time`` column, or
+    with fewer than two timed frames, is left unreported instead of refused.
+
+    Args:
+        df: The table.
+        who: The name that opens the message, the feature's.
+    """
+    try:
+        axis = measure_time_axis(df, who)
+    except ValueError:
+        return
+    warn_if_irregular(who, axis)
 
 
 def uniform_grid_rate(df: pd.DataFrame, who: str) -> float:

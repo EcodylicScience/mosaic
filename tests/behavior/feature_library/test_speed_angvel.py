@@ -13,6 +13,7 @@ import pytest
 from pydantic import ValidationError
 
 from mosaic.behavior.feature_library.speed_angvel import SpeedAngvel
+from mosaic.core.timebase import IrregularNotice, collect_irregular_notices
 
 STEP = 0.1
 """Seconds between consecutive frames."""
@@ -329,3 +330,54 @@ def test_the_declared_columns_alone_give_the_same_output() -> None:
     declared = table[["frame", "time", "id", "X", "Y", "ANGLE", "cam_id"]]
 
     pd.testing.assert_frame_equal(feature.apply(declared), feature.apply(table))
+
+
+# --- uneven steps under a row window -----------------------------------------
+
+UNEVEN_TIMES = [0.0, 0.1, 0.2, 1.7, 1.8, 1.9]
+"""One step of 1.5 s between evenly spaced rows."""
+
+
+def _uneven_notices(**params: object) -> list[IrregularNotice]:
+    table = _rows(["A"] * 6, times=UNEVEN_TIMES)
+    with collect_irregular_notices() as notices:
+        _ = SpeedAngvel(params=params).apply(table)
+    return list(notices)
+
+
+def test_a_smoothing_window_over_an_uneven_table_raises_one_notice() -> None:
+    [notice] = _uneven_notices(smooth_window=3)
+    assert notice.who == "speed-angvel"
+    assert notice.largest_step == pytest.approx(1.5)
+    assert "resample-tracks" in notice.message
+
+
+def test_a_step_size_over_an_uneven_table_raises_one_notice() -> None:
+    [notice] = _uneven_notices(step_size=2)
+    assert notice.who == "speed-angvel"
+
+
+def test_no_row_window_raises_no_notice_because_every_speed_reads_seconds() -> None:
+    assert _uneven_notices() == []
+
+
+def test_an_even_table_under_a_smoothing_window_raises_no_notice() -> None:
+    table = _rows(["A"] * 6)
+    with collect_irregular_notices() as notices:
+        _ = SpeedAngvel(params={"smooth_window": 3}).apply(table)
+    assert notices == []
+
+
+def test_the_smoothing_notice_does_not_change_the_speeds() -> None:
+    table = _rows(["A"] * 6, times=UNEVEN_TIMES)
+    with collect_irregular_notices():
+        warned = SpeedAngvel(params={"smooth_window": 3}).apply(table)
+    plain = SpeedAngvel(params={"smooth_window": 3}).apply(table)
+    pd.testing.assert_frame_equal(warned, plain)
+
+
+def test_the_temporal_reach_states_that_it_counts_rows() -> None:
+    doc = SpeedAngvel.temporal_reach.__doc__ or ""
+    assert "Rows are taken to be consecutive frames" not in " ".join(doc.split())
+    assert "counts rows" in doc
+    assert "uneven seconds" in doc

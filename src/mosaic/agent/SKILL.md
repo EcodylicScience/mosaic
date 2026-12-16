@@ -542,7 +542,10 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   seconds no speed and starts a new series. A method that reads rows as evenly spaced
   (the Savitzky-Golay features, the wavelets, `temporal-stack`, `hidra`,
   `approach-avoidance`'s `smooth_window_sec`) measures one rate from `time` and warns,
-  naming the largest gap and `resample-tracks`. The warning is a `time_irregular` event
+  naming the largest gap and `resample-tracks`. The row windows of `trajectory-smooth`
+  (`savgol_window`, `expand_frames`, `long_run_frames`) and of `speed-angvel`
+  (`smooth_window`, `step_size`) stay in rows and warn the same way, without a rate;
+  `trajectory-smooth` fills a position at its `time`, not its row. The warning is a `time_irregular` event
   of the run-log, so `mosaic status` and the status tools of a run or request report
   `entries_time_irregular` and list the first 20 in `time_irregular`: the entry, the
   feature, the largest step and the frames it lies between. The run still `finished`.

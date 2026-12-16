@@ -29,7 +29,7 @@ from mosaic.core.pipeline.types import (
 from mosaic.core.pipeline.feature_levels import EmitsLevel
 from mosaic.core.params import Declared, Params
 from mosaic.core.pose_columns import pose_column_pairs
-from mosaic.core.timebase import step_seconds
+from mosaic.core.timebase import step_seconds, warn_if_table_irregular
 
 from .helpers import ensure_columns
 from .registry import register_feature
@@ -88,6 +88,36 @@ def _fill_marks(
     )
 
 
+def _interpolation_axis(sub: pd.DataFrame) -> npt.NDArray[np.float64]:
+    """Where each row of one individual lies: its ``time``, else its row number.
+
+    The row number stands in when the table has no ``time`` column, and when the
+    times are not finite and strictly increasing, which leaves no time to
+    interpolate on.
+    """
+    rows = np.arange(len(sub), dtype=np.float64)
+    if COLUMNS.time_col not in sub.columns:
+        return rows
+    time = sub[COLUMNS.time_col].to_numpy(dtype=np.float64)
+    if np.isfinite(time).all() and (np.diff(time) > 0.0).all():
+        return time
+    return rows
+
+
+def _fill_on_axis(
+    values: npt.NDArray[np.float64], axis: npt.NDArray[np.float64]
+) -> npt.NDArray[np.float64]:
+    """Replace the non-finite *values* by linear interpolation on *axis*.
+
+    A value before the first or after the last finite one takes that finite
+    value. Without a finite value nothing is filled.
+    """
+    finite = np.isfinite(values)
+    if not finite.any():
+        return values
+    return np.interp(axis, axis[finite], values[finite])
+
+
 def _savgol_with_nan(arr: np.ndarray, window: int, polyorder: int) -> np.ndarray:
     """Apply Savitzky-Golay filter, handling NaN/inf values."""
     bad = ~np.isfinite(arr)
@@ -108,33 +138,42 @@ _SPEED_THRESHOLD_DESCRIPTION = (
 
 _INTERPOLATE_CENTROID_DESCRIPTION = (
     "Replace a bad frame's centroid position with linear interpolation "
-    "between the nearest good frames, extending from the nearest good "
-    "value at a sequence edge. Every remaining gap in each column is "
-    "filled the same way."
+    "between the nearest good frames, at the time of each frame (the "
+    "frame's row position when the table has no time column), extending "
+    "from the nearest good value at a sequence edge. Every remaining gap "
+    "in each column is filled the same way."
 )
 
 _INTERPOLATE_POSE_DESCRIPTION = (
     "Replace a bad frame's pose keypoint positions with linear "
-    "interpolation between the nearest good frames, extending from the "
-    "nearest good value at a sequence edge. Every remaining gap in each "
-    "column is filled the same way."
+    "interpolation between the nearest good frames, at the time of each "
+    "frame (the frame's row position when the table has no time column), "
+    "extending from the nearest good value at a sequence edge. Every "
+    "remaining gap in each column is filled the same way."
 )
 
 _EXPAND_FRAMES_DESCRIPTION = (
-    "How far on each side of a speed-flagged row the bad flag extends."
+    "How many rows on each side of a speed-flagged row the bad flag extends. "
+    "Rows, not seconds: on a table with uneven time steps the same count spans "
+    "uneven time, and the run warns."
 )
 
 _SAVGOL_WINDOW_DESCRIPTION = (
     "Unset, no Savitzky-Golay smoothing is applied. Set, smooths centroid "
     "and pose positions regardless of the interpolation settings, for an "
     "id with at least this many rows. Must exceed savgol_polyorder. An "
-    "odd value keeps the filter window centered."
+    "odd value keeps the filter window centered. Rows, not seconds, and "
+    "the filter assumes evenly spaced rows: on a table with uneven time steps "
+    "the window spans uneven time and the run warns. Run resample-tracks "
+    "first for even spacing."
 )
 
 _SAVGOL_POLYORDER_DESCRIPTION = "The polynomial order of the Savitzky-Golay filter."
 
 _LONG_RUN_FRAMES_DESCRIPTION = (
-    "A filled centroid run longer than this is marked long_interp."
+    "A filled centroid run of more rows than this is marked long_interp. "
+    "Rows, not seconds: on a table with uneven time steps a run of this length "
+    "spans uneven time."
 )
 
 _MARK_COLUMNS: tuple[str, ...] = (
@@ -161,7 +200,8 @@ class TrajectorySmooth:
          alone never compares the rows on either side of a missing run, and
          fills a persistent jump between two individuals with a line.
       3. Interpolation: set positions to NaN at bad frames, linearly
-         interpolate, forward/backward fill edges. Controlled separately
+         interpolate on the ``time`` column (on row position without
+         one), forward/backward fill edges. Controlled separately
          for centroid (interpolate_centroid) and pose (interpolate_pose).
          Unbridgeable runs are filled too, so features that need
          continuous positions still run; a reduction to per-individual
@@ -182,6 +222,10 @@ class TrajectorySmooth:
       - ``long_interp``: ``interpolated`` in a run longer than
         ``long_run_frames``.
 
+    The windows ``expand_frames``, ``savgol_window`` and ``long_run_frames``
+    count rows. On a table whose ``time`` steps are uneven they span uneven
+    seconds, and the run warns, naming the largest step.
+
     Without ``interpolate_centroid`` the centroid is not filled, the marks
     are False and 0, and positions stay NaN. Without ``speed_threshold`` no
     run is unbridgeable.
@@ -196,7 +240,7 @@ class TrajectorySmooth:
 
     category = "per-frame"
     name = "trajectory-smooth"
-    version = "0.3"
+    version = "0.4"
     parallelizable = True
     scope_dependent = False
     relates: RelatesLevel = "none"
@@ -250,15 +294,17 @@ class TrajectorySmooth:
 
     @staticmethod
     def temporal_reach(params: TrajectorySmooth.Params) -> int | None:
-        """Frames on each side that one row reads, ``None`` under interpolation.
+        """Rows on each side that one row reads, ``None`` under interpolation.
 
         A bad or missing frame is filled from the nearest good frames, however far
         away they are, so no param bounds an interpolating run. Without
         interpolation a row reads the Savitzky-Golay window (``savgol_window // 2``
-        frames, centered) and, for ``bad_frame``, a displacement flag expanded by
+        rows, centered) and, for ``bad_frame``, a displacement flag expanded by
         ``expand_frames`` (the speed of a frame reads one further back). Near a
         sequence's ends the filter fits its first or last window, which reaches
-        further and is not counted. Rows are taken to be consecutive frames.
+        further and is not counted. The reach counts rows, which are consecutive
+        frames on a table that drops none. On one that does, a row window spans
+        uneven seconds.
         """
         if params.interpolate_centroid or params.interpolate_pose:
             return None
@@ -296,6 +342,7 @@ class TrajectorySmooth:
         # Sorting first orders the individuals by their first row in time.
         df = df.sort_values(order_col).reset_index(drop=True)
         pose_pairs = pose_column_pairs(df.columns)
+        warn_if_table_irregular(df, self.name)
 
         out_parts = [
             self._process_one_id(rows, p, order_col, pose_pairs)
@@ -330,6 +377,7 @@ class TrajectorySmooth:
             if p.speed_threshold is not None
             else np.zeros(n)
         )
+        axis = _interpolation_axis(sub)
 
         # --- Step 1: Bad-frame detection ---
         if p.speed_threshold is not None and has_centroid:
@@ -382,21 +430,16 @@ class TrajectorySmooth:
         if p.interpolate_centroid and has_centroid:
             sub.loc[bad, x_col] = np.nan
             sub.loc[bad, y_col] = np.nan
-            sub[x_col] = sub[x_col].interpolate(method="linear")
-            sub[y_col] = sub[y_col].interpolate(method="linear")
-            # Fill edges
-            sub[x_col] = sub[x_col].ffill().bfill()
-            sub[y_col] = sub[y_col].ffill().bfill()
+            for col in (x_col, y_col):
+                sub[col] = _fill_on_axis(sub[col].to_numpy(dtype=float), axis)
 
         # --- Step 4: Interpolation (pose) ---
         if p.interpolate_pose and pose_pairs:
             for px_col, py_col in pose_pairs:
                 sub.loc[bad, px_col] = np.nan
                 sub.loc[bad, py_col] = np.nan
-                sub[px_col] = sub[px_col].interpolate(method="linear")
-                sub[py_col] = sub[py_col].interpolate(method="linear")
-                sub[px_col] = sub[px_col].ffill().bfill()
-                sub[py_col] = sub[py_col].ffill().bfill()
+                for col in (px_col, py_col):
+                    sub[col] = _fill_on_axis(sub[col].to_numpy(dtype=float), axis)
 
         # --- Step 5: Savgol smoothing ---
         if p.savgol_window is not None and n >= p.savgol_window:

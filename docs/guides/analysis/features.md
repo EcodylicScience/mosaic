@@ -660,7 +660,14 @@ fission-fusion events) can run, and it marks each row it filled:
 - `interpolated` and `interp_run_frames`, the length of the filled run;
 - `unbridgeable`, a run whose straight line between the positions on either side is
   faster than `speed_threshold`, usually a jump between two animals;
-- `long_interp`, a run longer than `long_run_frames`.
+- `long_interp`, a run of more rows than `long_run_frames`.
+
+A filled position lies at its row's `time`, so a run that spans a dropped frame is
+filled by seconds, not by row count. The windows (`expand_frames`, `savgol_window`,
+`long_run_frames`, and `speed-angvel`'s `smooth_window` and `step_size`) count rows. On a
+table whose time steps are uneven, a window spans uneven seconds and the run logs a
+warning that names the feature, the largest step and `resample-tracks`. Run
+`resample-tracks` first for evenly spaced rows.
 
 Exclude the marks where per-frame values become per-animal numbers. Put the
 `trajectory-smooth` step among the summary's inputs and name the marks in its
