@@ -510,7 +510,8 @@ def _recipe_nodes(recipe: "Recipe") -> list[_Node]:
     A feature step is colored by its registered class's category and named by its
     feature slug. An op step is named by its kind. A slug that names no
     registered class, such as a ``def:`` definition, is colored ``other``: the
-    drawing imports no feature definition.
+    drawing imports no feature definition. A pin after ``@`` is dropped before the
+    lookup and kept in the name.
     """
     from .definitions.store import is_definition_slug
     from .graph import parents_of, topological_order
@@ -525,7 +526,7 @@ def _recipe_nodes(recipe: "Recipe") -> list[_Node]:
         cls = (
             None
             if is_definition_slug(step.feature)
-            else feature_class_for_slug(step.feature)
+            else feature_class_for_slug(step.feature.partition("@")[0])
         )
         category = "other" if cls is None else _category_of_class(cls)
         nodes.append(_Node(step.id, parents, False, category, step.feature))

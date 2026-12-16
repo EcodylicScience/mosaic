@@ -156,3 +156,17 @@ def test_a_recipe_diagram_colors_an_unknown_feature_as_other() -> None:
     fig = show_recipe_diagram(recipe)
 
     assert "(no-such-feature)" in _drawn_texts(fig)
+
+
+def test_a_recipe_diagram_colors_a_pinned_feature_by_its_category() -> None:
+    def step_color(slug: str) -> object:
+        recipe = Recipe.model_validate(
+            {"steps": [{"id": "x", "type": "feature", "feature": slug}]}
+        )
+        fig = show_recipe_diagram(recipe)
+        return next(
+            text.get_color() for text in fig.axes[0].texts if text.get_text() == "x"
+        )
+
+    assert step_color("speed-angvel@0.3") == step_color("speed-angvel")
+    assert step_color("speed-angvel") != step_color("no-such-feature")

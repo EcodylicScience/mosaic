@@ -1313,9 +1313,6 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
   `mosaic pipeline validate`, then `plan`, then `run`. From Python,
   `run_pipeline(ds, load_recipe("recipe.json"))`.
   `mosaic pipeline show --recipe @recipe.json` lists a recipe's steps and edges and opens
-  no dataset. Add `--diagram recipe.png` to draw it as an indented tree, each step named
-  by its feature slug or op kind, for a person to read. Read the graph from `--json`.
-  `mosaic pipeline show --recipe @recipe.json` lists a recipe's steps and edges and opens
   no dataset. Add `--diagram recipe.png` to draw it as an indented tree of the steps,
   each named by its feature slug or op kind, for a person to read. An agent reads the
   graph from `--json`.
