@@ -10,6 +10,7 @@ import pandas as pd
 import pytest
 
 import mosaic.core.pipeline.index_commit as index_commit_module
+from mosaic.core.pipeline.index_commit import IndexBuild
 from mosaic.core.pipeline.media_index import (
     frame_from_rows,
     read_media_index,
@@ -45,13 +46,13 @@ def row_lands_inside_the_lock(
 
     armed = False
 
-    def write(
-        path: Path, build: Callable[[pd.DataFrame], object], **kwargs: object
-    ) -> object:
+    def write[V](
+        path: Path, build: Callable[[pd.DataFrame], IndexBuild[V]]
+    ) -> tuple[V, Path | None]:
         nonlocal armed
         if path == index_path and not armed:
             armed = True
             monkeypatch.setattr(index_commit_module, "read_index_frame", locked_read)
-        return real_write(path, build, **kwargs)  # type: ignore[arg-type]
+        return real_write(path, build)
 
     monkeypatch.setattr(writer, "write_media_index_backed_up", write)

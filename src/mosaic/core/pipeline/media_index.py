@@ -268,8 +268,6 @@ def write_media_index_rows(index_path: Path, df: pd.DataFrame) -> None:
 def write_media_index_backed_up[V](
     index_path: Path,
     build: Callable[[pd.DataFrame], IndexBuild[V]],
-    *,
-    dataset_dir: Path | None = None,
 ) -> tuple[V, Path | None]:
     """Write a media index as :func:`write_index_file` does, backing up what it replaces.
 
@@ -285,7 +283,6 @@ def write_media_index_backed_up[V](
         index_path: The media index.
         build: Maps the rows under the lock to the rows to write, as for
             :func:`write_index_file`.
-        dataset_dir: Passed to :func:`write_index_file`.
 
     Returns:
         What *build* returned as its value, and the backup, or ``None`` when
@@ -298,7 +295,7 @@ def write_media_index_backed_up[V](
         last[:] = [(base, built.frame is not None)]
         return built
 
-    value = write_index_file(index_path, recording, dataset_dir=dataset_dir)
+    value = write_index_file(index_path, recording)
     if not last:
         return value, None
     base, written = last[0]

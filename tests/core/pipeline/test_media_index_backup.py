@@ -77,11 +77,9 @@ def test_the_backup_holds_the_rows_of_the_build_that_wrote(
     newer = index_commit_module.read_index_frame(index_path)
     real = media_index_module.write_index_file
 
-    def twice(
-        path: Path, build: Callable[[pd.DataFrame], IndexBuild[None]], **kwargs: object
-    ) -> None:
+    def twice(path: Path, build: Callable[[pd.DataFrame], IndexBuild[None]]) -> None:
         _ = build(older)
-        return real(path, lambda _base: build(newer), **kwargs)  # type: ignore[arg-type]
+        return real(path, lambda _base: build(newer))
 
     monkeypatch.setattr(media_index_module, "write_index_file", twice)
 

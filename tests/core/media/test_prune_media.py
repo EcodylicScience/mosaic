@@ -326,15 +326,12 @@ def _before_the_write_to(
     done: list[bool] = []
 
     def write(
-        path: Path,
-        build: Callable[[pd.DataFrame], IndexBuild[None]],
-        *,
-        dataset_dir: Path | None = None,
+        path: Path, build: Callable[[pd.DataFrame], IndexBuild[None]]
     ) -> tuple[None, Path | None]:
         if path == index_path and not done:
             done.append(True)
             interleave()
-        return real(path, build, dataset_dir=dataset_dir)
+        return real(path, build)
 
     monkeypatch.setattr(prune_module, "write_media_index_backed_up", write)
 
