@@ -6,8 +6,8 @@ pulling the loader and artifact machinery -- and through them pandas and pyarrow
 The dataset manifest needs the same type, and a manifest read must stay cheap
 enough that ``mosaic init`` and ``--help`` do not pay for a dataframe library.
 
-:mod:`mosaic.core.pipeline.types.params` imports the alias from here and
-re-exports it, so ``from mosaic.core.pipeline.types import JsonValue`` keeps
+The :mod:`mosaic.core.pipeline.types` package binds ``JsonValue`` from this
+module on access, so ``from mosaic.core.pipeline.types import JsonValue`` keeps
 working and there is exactly one definition.
 """
 

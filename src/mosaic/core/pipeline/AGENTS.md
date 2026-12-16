@@ -148,9 +148,8 @@ are in `graph/AGENTS.md`.
 - `types/__init__.py` binds on access too, and `types/feature.py`, `_utils.py` and
   `preprocess_layout.py` load no pandas (`tests/meta/test_params_cheap_import.py`). A
   module that a params model's consumer reaches imports `JsonValue` from
-  `mosaic.core.json_value` and a name from the module that defines it. No test guards
-  this. `tracking/ops/train_sleap.py` still imports `JsonValue` from the types package
-  and switches once its branch merges.
+  `mosaic.core.json_value` and every other name from its defining module. No test
+  guards this.
 - `inventory/` imports nothing from `tracking` or `behavior`
   (`tests/core/pipeline/inventory/test_inventory_contributors.py`). Tracking facts
   arrive through the seams the root guide lists, plus the reader registries in
