@@ -1385,6 +1385,13 @@ class ManageDatasetInput(ToolInput):
     patterns: list[str] | None = Field(
         default=None, description="add_source, tracks or labels: file globs."
     )
+    exclude_patterns: list[str] | None = Field(
+        default=None,
+        description=(
+            "add_source, tracks or labels: basename globs to skip, for two "
+            "sources that share a folder. Not with files."
+        ),
+    )
     src_format: str | None = Field(
         default=None,
         description=(

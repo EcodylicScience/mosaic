@@ -151,6 +151,9 @@ def source_fields_of(args: ManageDatasetInput, path: Path) -> SourceFields:
         recursive=args.recursive,
         extensions=None if args.extensions is None else tuple(args.extensions),
         patterns=None if args.patterns is None else tuple(args.patterns),
+        exclude_patterns=(
+            None if args.exclude_patterns is None else tuple(args.exclude_patterns)
+        ),
         src_format=args.src_format,
         multi_sequences_per_file=args.multi_sequences_per_file,
         group_from=args.group_from,

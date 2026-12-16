@@ -352,6 +352,33 @@ def test_a_field_of_another_kind_is_refused(backend: LocalBackend) -> None:
     assert "extensions" in refused.message
 
 
+def test_exclude_patterns_are_kept_on_the_added_source(backend: LocalBackend) -> None:
+    uuid = _created(backend).dataset
+
+    added = _sourced(backend, uuid, exclude_patterns=["*_skip.npy"])
+
+    [source] = open_dataset(Path(added.manifest)).manifest.sources.tracks
+    assert source.exclude_patterns == ("*_skip.npy",)
+
+
+def test_exclude_patterns_of_a_media_source_are_refused(backend: LocalBackend) -> None:
+    uuid = _created(backend).dataset
+
+    refused = _call(
+        backend,
+        ErrorEnvelope,
+        action="add_source",
+        dataset=uuid,
+        path="calms",
+        kind="media",
+        exclude_patterns=["*_skip.mp4"],
+        confirm=True,
+    )
+
+    assert refused.reason == "invalid_source"
+    assert "exclude_patterns" in refused.message
+
+
 def test_tags_are_defined_by_their_value_set_and_removed(backend: LocalBackend) -> None:
     uuid = _created(backend).dataset
 
