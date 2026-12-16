@@ -13,6 +13,7 @@ can use it without one.
 
 from __future__ import annotations
 
+import csv
 import logging
 import re
 from dataclasses import dataclass
@@ -726,7 +727,8 @@ def write_feature_csv(
 
     The text is that of ``DataFrame(matrix, columns=columns).to_csv(path,
     index=True, float_format="%.7g")``: a header led by an empty index name, then one
-    row per frame led by its position. A package that reads its features as CSV
+    row per frame led by its position. A column name that holds a comma, a quote or a
+    newline is quoted as pandas quotes it. A package that reads its features as CSV
     gets the same bytes, in about a fifth of the time, because one format call
     writes a whole row where pandas formats each value on its own.
 
@@ -745,7 +747,7 @@ def write_feature_csv(
         raise ValueError(msg)
     row_format = "%d," + ",".join(["%.7g"] * len(columns)) + "\n"
     with path.open("w", newline="") as handle:
-        handle.write("," + ",".join(columns) + "\n")
+        csv.writer(handle, lineterminator="\n").writerow(["", *columns])
         for start in range(0, len(matrix), _CSV_ROWS_PER_FORMAT):
             block = matrix[start : start + _CSV_ROWS_PER_FORMAT].tolist()
             handle.write(

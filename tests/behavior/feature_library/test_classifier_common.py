@@ -325,6 +325,17 @@ def test_a_feature_csv_is_the_byte_for_byte_text_pandas_writes(
     )
 
 
+def test_a_feature_csv_quotes_a_column_name_as_pandas_does(tmp_path: Path) -> None:
+    matrix = np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
+    columns = ["dist(a,b)", 'q"x', "line\nbreak"]
+
+    write_feature_csv(matrix, columns, tmp_path / "ours.csv")
+
+    expected = _pandas_feature_csv(matrix, columns, tmp_path / "pandas.csv")
+    assert (tmp_path / "ours.csv").read_bytes() == expected
+    assert list(pd.read_csv(tmp_path / "ours.csv", index_col=0).columns) == columns
+
+
 def test_a_feature_csv_writes_special_values_as_pandas_does(tmp_path: Path) -> None:
     matrix = np.array(
         [[0.0, -0.0, 1.0], [1e-300, 123456789.0, -2.5e-8], [1 / 3, 2.0**60, -1e22]]
