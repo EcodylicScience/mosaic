@@ -1036,7 +1036,7 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   with `classes: [1]`. `blend: "behaviors"` on `probability-ensemble` averages
   multi-head runs behavior by behavior, such as seeds.
 - `feral` trains a video classifier from a `templates` run and a `labels` kind, not
-  from paths, and reads its videos from its input step
+  from paths, and reads its videos from its input step, whose crops are `mp4v` clips
   (https://ecodylicscience.github.io/mosaic/guides/analysis/classifier-feral/).
 - `hidra` runs HiDRA's pretrained mouse heads without labels (Linux; `hidra-predict` in
   its own environment, located by `MOSAIC_HIDRA_BIN`; weights fetched once). It needs

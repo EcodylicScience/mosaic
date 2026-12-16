@@ -57,6 +57,7 @@ from mosaic.behavior.feature_library.registry import FEATURES
 from mosaic.behavior.visualization_library.egocentric_crop import EgocentricCrop
 from mosaic.behavior.visualization_library.interaction_crop import (
     InteractionCropPipeline,
+    crop_writer,
 )
 from mosaic.core.dataset import (
     Dataset,
@@ -4595,3 +4596,49 @@ class TestFitEntries:
         assert feature.load_state(tmp_path / "cached", {"templates": templates}, {})
 
         assert reported_fit_entries(feature) is None
+
+
+def _decoded_through_feral(path: Path) -> object:
+    """The first 8 frames of *path* through the reader FERAL's apply calls."""
+    read = _feral_module("dataset").read_range_video_decord
+    return read(str(path), list(range(8)), width=32, height=32)
+
+
+@pytest.mark.feral
+@pytest.mark.skipif(not _HAS_FERAL, reason="requires the feral package")
+class TestCropCodecDecode:
+    """Which codecs of a crop clip the decoder of FERAL's apply reads."""
+
+    def test_a_crop_written_by_the_interaction_crop_writer_decodes(
+        self, tmp_path: Path
+    ) -> None:
+        path = tmp_path / "crop.mp4"
+        writer = crop_writer(path, 48, 48, 10.0, color=True)
+        rng = np.random.default_rng(0)
+        for _ in range(16):
+            _ = writer.write(rng.integers(0, 256, (48, 48, 3), dtype=np.uint8))
+        writer.release()
+
+        frames = _decoded_through_feral(path)
+
+        assert tuple(getattr(frames, "shape")) == (8, 3, 32, 32)
+
+    def test_an_av1_clip_does_not_decode(self, tmp_path: Path) -> None:
+        """decord's bundled FFmpeg has no AV1 decoder, so no host may write AV1."""
+        from av.codec.codec import UnknownCodecError
+        from mosaic_media.io import FFmpegVideoWriter
+
+        path = tmp_path / "av1.mp4"
+        try:
+            writer = FFmpegVideoWriter(
+                path, 48, 48, fps=10.0, hwaccel=False, av1_preset=9
+            )
+        except UnknownCodecError:
+            pytest.skip("this ffmpeg build has no SVT-AV1 encoder")
+        rng = np.random.default_rng(0)
+        for _ in range(16):
+            writer.write(rng.integers(0, 256, (48, 48, 3), dtype=np.uint8))
+        writer.close()
+
+        with pytest.raises(Exception, match="video stream"):
+            _ = _decoded_through_feral(path)

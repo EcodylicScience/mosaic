@@ -371,7 +371,12 @@ def _scaled_size(base_size: Tuple[int, int], downscale: float) -> Tuple[int, int
 
 
 def create_video_writer(
-    path: Path | str, fps: float, frame_size: Tuple[int, int], fourcc: str = "mp4v"
+    path: Path | str,
+    fps: float,
+    frame_size: Tuple[int, int],
+    fourcc: str = "mp4v",
+    *,
+    is_color: bool = True,
 ) -> cv2.VideoWriter:
     """Create a VideoWriter with standard settings.
 
@@ -380,16 +385,23 @@ def create_video_writer(
         fps: Frames per second
         frame_size: Frame dimensions
         fourcc: Four-character codec code (default "mp4v")
+        is_color: False to write single-channel frames
 
     Returns:
         Opened video writer. Caller is responsible for calling .release()
+
+    Raises:
+        RuntimeError: If OpenCV cannot open a writer for *fourcc*.
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     codec = cv2.VideoWriter_fourcc(*fourcc)
-    writer = cv2.VideoWriter(str(path), codec, float(fps), frame_size)
+    writer = cv2.VideoWriter(str(path), codec, float(fps), frame_size, is_color)
     if not writer.isOpened():
-        raise RuntimeError(f"Failed to open VideoWriter for: {path}")
+        raise RuntimeError(
+            f"OpenCV cannot open a {fourcc} VideoWriter for: {path}. "
+            "A crop is written in one codec on every host."
+        )
     return writer
 
 

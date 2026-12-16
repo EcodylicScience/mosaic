@@ -2489,7 +2489,7 @@ Generate egocentric (animal-centered) video crops.
 
 ### `interaction-crop-pipeline`
 
-Version `0.3` &middot; `mosaic.behavior.visualization_library.interaction_crop.InteractionCropPipeline` &middot; Track spaces `image_px`, `plane_cm`
+Version `0.4` &middot; `mosaic.behavior.visualization_library.interaction_crop.InteractionCropPipeline` &middot; Track spaces `image_px`, `plane_cm`
 
 Generate egocentric crop videos for detected interaction segments.
 

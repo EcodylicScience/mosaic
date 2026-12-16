@@ -20,10 +20,7 @@ from typing import TYPE_CHECKING, Annotated, Any, ClassVar, final
 import cv2
 import numpy as np
 import pandas as pd
-from av.codec.codec import UnknownCodecError
 from mosaic.core.pipeline.feature_levels import RelatesLevel
-from mosaic_media import MediaProbeError
-from mosaic_media.io import FFmpegVideoWriter
 from pydantic import Field
 
 from mosaic.core.media.preprocess.appearance import apply_clahe, make_clahe, to_gray
@@ -94,27 +91,18 @@ _OUTPUT_ROOT_DESCRIPTION = (
 )
 
 
-def color_crop_writer(
-    path: Path, width: int, height: int, fps: float
-) -> FFmpegVideoWriter | cv2.VideoWriter:
-    """Open the writer of a color crop, encoding AV1 on NVENC or else on SVT-AV1.
+def crop_writer(
+    path: Path, width: int, height: int, fps: float, *, color: bool
+) -> cv2.VideoWriter:
+    """Open the writer of a crop, encoding ``mp4v`` through OpenCV on every host.
 
-    The writer's NVENC probe raises ``UnknownCodecError`` on an ffmpeg build
-    without ``av1_nvenc``. SVT-AV1 is then asked for. A build that encodes
-    neither is written through OpenCV's writer.
+    FERAL's decoder reads MPEG-4 Part 2 and no AV1, and a crop written in one
+    codec on one host and another elsewhere would share a run id.
+
+    Raises:
+        RuntimeError: If OpenCV cannot open an ``mp4v`` writer.
     """
-    for hwaccel in (True, False):
-        try:
-            # SVT-AV1 preset 9 is the writer's translation of x264's "fast",
-            # the preset named here while the writer encoded H.264.
-            return FFmpegVideoWriter(
-                path, width, height, fps=fps, hwaccel=hwaccel, av1_preset=9
-            )
-        except UnknownCodecError:
-            continue
-        except (RuntimeError, MediaProbeError):
-            break
-    return create_video_writer(path, fps, (width, height))
+    return create_video_writer(path, fps, (width, height), is_color=color)
 
 
 @final
@@ -145,12 +133,16 @@ class InteractionCropPipeline:
         interaction_id
       - start_frame, end_frame, n_frames
       - video_path (filename only, relative to run_root)
+
+    Every crop, color or gray, is an ``mp4v`` (MPEG-4 Part 2) file written
+    through OpenCV, whatever encoders the host's ffmpeg carries. A host whose
+    OpenCV cannot open that writer refuses the run.
     """
 
     category = "media"
     costly_fit = True  # a superseded-run cleanup keeps its runs
     name = "interaction-crop-pipeline"
-    version = "0.3"
+    version = "0.4"
     parallelizable = True
     scope_dependent = False
     relates: RelatesLevel = "arena-aware"
@@ -482,19 +474,9 @@ class InteractionCropPipeline:
         frame_set = set(frame_indices.tolist())
         frame_to_geom_idx = {int(f): i for i, f in enumerate(frame_indices)}
 
-        # FFmpegVideoWriter supports NVENC GPU encoding for BGR output;
-        # grayscale requires cv2.VideoWriter (FFmpeg writer expects BGR24)
-        if not p.grayscale:
-            writer = color_crop_writer(video_out, crop_w, crop_h, output_fps)
-        else:
-            codec = cv2.VideoWriter_fourcc(*"mp4v")
-            writer = cv2.VideoWriter(
-                str(video_out),
-                codec,
-                float(output_fps),
-                (crop_w, crop_h),
-                isColor=False,
-            )
+        writer = crop_writer(
+            video_out, crop_w, crop_h, output_fps, color=not p.grayscale
+        )
 
         n_written = 0
         try:
@@ -514,10 +496,7 @@ class InteractionCropPipeline:
                 writer.write(crop)
                 n_written += 1
         finally:
-            if isinstance(writer, cv2.VideoWriter):
-                writer.release()
-            else:
-                writer.close()
+            writer.release()
 
         if n_written == 0:
             video_out.unlink(missing_ok=True)
