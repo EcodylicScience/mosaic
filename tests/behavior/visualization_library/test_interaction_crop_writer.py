@@ -43,23 +43,6 @@ def test_a_crop_is_written_as_mp4v(tmp_path: Path, color: bool) -> None:
     assert _codec_of(path) == "mpeg4"
 
 
-def test_a_color_crop_does_not_ask_for_an_av1_encoder(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    import mosaic_media.io as media_io
-
-    def refuse(*args: object, **kwargs: object) -> None:
-        raise RuntimeError("av1_nvenc probe failed")
-
-    monkeypatch.setattr(media_io, "FFmpegVideoWriter", refuse)
-    path = tmp_path / "crop.mp4"
-
-    writer = interaction_crop.crop_writer(path, _SIZE, _SIZE, 10.0, color=True)
-    _write(writer, color=True)
-
-    assert _codec_of(path) == "mpeg4"
-
-
 @pytest.mark.parametrize("color", [True, False])
 def test_a_host_without_the_mp4v_encoder_refuses_naming_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, color: bool

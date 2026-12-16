@@ -59,7 +59,6 @@ from typing import (
     Protocol,
     Self,
     TypedDict,
-    cast,
     final,
 )
 
@@ -2621,7 +2620,11 @@ def _named_values(
 def _read_imported(
     checkpoint: Path, config_path: Path | None, params: FeralFeature.Params
 ) -> tuple[dict[str, object], FeralNetwork, dict[int, str], bool, dict[str, int]]:
-    """The weights, network, classes, multilabel flag and recorded chunk geometry of a checkpoint under ``model_dir``."""
+    """The contents of a checkpoint under ``model_dir``.
+
+    Returns:
+        The weights, network, classes, multilabel flag and recorded chunk geometry.
+    """
     import torch
 
     state_dict, meta = _load_checkpoint_state_dict(
@@ -2656,21 +2659,31 @@ _CHUNK_GEOMETRY: Final[tuple[str, ...]] = ("chunk_length", "chunk_step", "resize
 def recorded_chunk_geometry(
     candidates: Sequence[Mapping[str, object] | None],
 ) -> dict[str, int]:
-    """The chunk geometry a model trained with, from the first config that records it.
+    """The chunk geometry a model trained with, from the configs that record it.
 
-    A config records it in its ``data`` block. A parameter that block lacks is
-    left out, and so is every parameter when no config holds a ``data`` block.
+    The first config with a ``data`` block gives it. Without one, the first flat
+    config that the ``feral`` feature wrote before its version 0.3 gives its
+    top-level values, and a config is flat as ``imported_network`` takes it to be:
+    it has a ``model_name``. A parameter the chosen config lacks is left out, and
+    so is every parameter when no config records any.
     """
-    for candidate in candidates:
-        data = None if candidate is None else candidate.get("data")
+    present = [candidate for candidate in candidates if candidate]
+    for candidate in present:
+        data = candidate.get("data")
         if isinstance(data, Mapping):
-            recorded = cast("Mapping[str, object]", data)
-            return {
-                name: value
-                for name in _CHUNK_GEOMETRY
-                if isinstance(value := recorded.get(name), int)
-            }
+            return _geometry_of(_OBJECT.validate_python(data))
+    for candidate in present:
+        if "model_name" in candidate:
+            return _geometry_of(candidate)
     return {}
+
+
+def _geometry_of(config: Mapping[str, object]) -> dict[str, int]:
+    return {
+        name: value
+        for name in _CHUNK_GEOMETRY
+        if isinstance(value := config.get(name), int)
+    }
 
 
 def refuse_chunk_geometry_mismatch(

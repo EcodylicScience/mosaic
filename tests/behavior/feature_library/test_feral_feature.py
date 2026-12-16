@@ -10,6 +10,7 @@ are skipped when it is not installed.
 
 from __future__ import annotations
 
+import importlib
 import importlib.util
 import json
 import logging
@@ -562,7 +563,7 @@ _CROP_RESULT = Result(
 
 
 class TestChunkGeometry:
-    """An applied model's chunk geometry is the one it trained with, or the step is refused."""
+    """An applied model trained with the step's chunk geometry, or the step is refused."""
 
     _TRAINED: ClassVar[dict[str, object]] = {
         "data": {
@@ -582,6 +583,37 @@ class TestChunkGeometry:
 
     def test_a_config_without_a_data_block_records_nothing(self) -> None:
         assert recorded_chunk_geometry([None, {"backbone": "b"}]) == {}
+
+    def test_a_flat_config_of_an_older_mosaic_run_records_its_top_level_geometry(
+        self,
+    ) -> None:
+        flat = {
+            "model_name": "vjepa2_vitb_384",
+            "chunk_length": 32,
+            "chunk_shift": 16,
+            "chunk_step": 2,
+            "resize_to": 224,
+        }
+
+        assert recorded_chunk_geometry([flat, None]) == {
+            "chunk_length": 32,
+            "chunk_step": 2,
+            "resize_to": 224,
+        }
+
+    def test_a_nested_config_beats_a_flat_one(self) -> None:
+        flat = {"model_name": "m", "chunk_length": 8}
+
+        assert recorded_chunk_geometry([flat, self._TRAINED]) == {
+            "chunk_length": 32,
+            "chunk_step": 2,
+            "resize_to": 224,
+        }
+
+    def test_a_top_level_geometry_without_a_model_name_is_not_a_flat_config(
+        self,
+    ) -> None:
+        assert recorded_chunk_geometry([{"chunk_length": 8}]) == {}
 
     def test_a_data_block_leaves_out_the_param_it_lacks(self) -> None:
         assert recorded_chunk_geometry([{"data": {"resize_to": 224}}]) == {
@@ -3650,6 +3682,40 @@ class TestLoadModel:
 
         assert built == []
 
+    def test_a_model_dir_with_a_flat_config_is_compared_with_the_step(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import torch
+
+        built = _built_with(monkeypatch)
+        model_dir = tmp_path / "imported"
+        model_dir.mkdir()
+        torch.save(_head_module(2).state_dict(), model_dir / "model_best.pt")
+        _ = (model_dir / "config.json").write_text(
+            json.dumps(
+                {
+                    "model_name": "vjepa2_vitb_384",
+                    "predict_per_item": 32,
+                    "chunk_length": 32,
+                    "chunk_shift": 1,
+                    "chunk_step": 1,
+                    "resize_to": 256,
+                }
+            )
+        )
+        feature = _feature(
+            {
+                "model_dir": str(model_dir),
+                "device": "cpu",
+                "class_names": {"0": "a", "1": "b"},
+            }
+        )
+
+        with pytest.raises(ValueError, match="chunk_length is 64 in the step and 32"):
+            _ = feature.load_state(tmp_path / "run", {}, {})
+
+        assert built == []
+
     def test_a_model_dir_checkpoint_without_a_data_block_keeps_the_step_values(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -4640,5 +4706,8 @@ class TestCropCodecDecode:
             writer.write(rng.integers(0, 256, (48, 48, 3), dtype=np.uint8))
         writer.close()
 
-        with pytest.raises(Exception, match="video stream"):
+        decord_error: type[Exception] = getattr(
+            importlib.import_module("decord._ffi.base"), "DECORDError"
+        )
+        with pytest.raises(decord_error, match="cannot find video stream"):
             _ = _decoded_through_feral(path)
