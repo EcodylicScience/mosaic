@@ -8,6 +8,25 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: overlay label colors and columns, and run-reference fields of features
+
+No identifier moves. Overlay run ids stay at the unreleased `0.2`, and every other run
+id and golden keeps its value.
+
+- Changed: overlay 0.2 (unreleased) falls back past time, `entity_level` and `prob_`
+  columns for the drawn label column, and prefers `syllable`. Labels take their colors
+  from a 24-color palette, ranked over every entry of the `color_by` input's run, so a
+  label has one color in every video whichever entries are drawn. An individual without
+  a label is drawn in gray. `label_maps` also rename pair-level labels, and
+  `pair_box_behaviors` match the renamed names.
+- Fixed: a feature's or `def:` definition's bare `str` params field (a column name, mode,
+  path or free text) is no longer a run-reference site. Cleanup no longer reads a run of
+  unknown params as reading every run because of such a field
+  (`speed-angvel.segment_col`), `validate` refuses a `{step: ...}` placed in one instead
+  of substituting a run id, and the editor catalog's `reference_fields` lists only
+  `result` and `labels` fields for features and definitions. Ops keep the `identifier`
+  site.
+
 ## Unreleased: per-attempt index rows
 
 No run id and no output moves. `MOSAIC_ROWS_BATCH`, `MOSAIC_AFTER_BATCHES`,
