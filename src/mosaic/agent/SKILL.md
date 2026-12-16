@@ -932,7 +932,10 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   deployment."
 - A run that loses some entries finishes as `partial` and names them in
   `result.failed_entries`. Check it before any global fit, since a fit over fewer
-  entries is a different result. Losing every entry raises.
+  entries is a different result. Losing every entry raises, in `transcode` too.
+  `mosaic pipeline run --json` lists each such step under `partial` with its failed
+  entries. Read `verdict` (`partial`) beside `status`, which stays `finished`, and
+  `ran` includes the partial steps. The exit code is 0.
 - A global fit reads every numeric payload column of its input unless the `columns`
   param of `extract-templates`, `extract-labeled-templates`, `arhmm` or
   `temporal-stack` names the measurements to fit.

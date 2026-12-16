@@ -1125,11 +1125,8 @@ def run_command(
             }
             for outcome in done.outcomes
         ]
-        removal = (
-            request_status_wire(ds.base_dir, submitted).cleanup
-            if submitted.cleanup is not None
-            else None
-        )
+        report = request_status_wire(ds.base_dir, submitted)
+        removal = report.cleanup
         if as_json:
             emit_json(
                 {
@@ -1137,6 +1134,7 @@ def run_command(
                     "cleanup": None
                     if removal is None
                     else removal.model_dump(mode="json"),
+                    "partial": _partial_steps(report),
                     "recipe_digest": done.recipe_digest,
                     "scope": sorted(list(pair) for pair in done.scope),
                     "steps": [
@@ -1258,6 +1256,7 @@ def _run_request(
                     "status": report.status,
                     "verdict": report.verdict,
                     "ran": list(done.ran),
+                    "partial": _partial_steps(report),
                     "skipped": list(done.skipped),
                     "cancelled": list(done.cancelled),
                     "blocked": list(done.blocked),
@@ -1709,6 +1708,29 @@ def _covariate_cell(value: int | None, *, bound: bool = False) -> str:
     if value is None:
         return "-"
     return f">={value}" if bound else str(value)
+
+
+def _partial_steps(report: RequestStatusWire) -> list[dict[str, object]]:
+    """The steps of *report* that finished and lost entries, with the entries.
+
+    Each item holds the step, its attempt and run, how many entries it lost, and
+    the first of them with their errors (``failed_entries``, whose
+    ``failed_entries_has_more`` says that more were lost than it lists).
+    """
+    return [
+        {
+            "step": step.step,
+            "execution_id": step.execution_id,
+            "run_id": step.run_id,
+            "entries_failed": step.entries_failed,
+            "failed_entries": [
+                entry.model_dump(mode="json") for entry in step.failed_entries
+            ],
+            "failed_entries_has_more": step.failed_entries_has_more,
+        }
+        for step in report.steps
+        if step.outcome == "partial"
+    ]
 
 
 def _render_request_status(report: RequestStatusWire) -> None:
