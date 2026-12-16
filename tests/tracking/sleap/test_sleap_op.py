@@ -362,6 +362,75 @@ def test_an_embedding_model_without_a_vector_length_is_refused_before_minting(
     _assert_nothing_minted(ds, fake)
 
 
+@pytest.mark.parametrize(
+    ("heads", "named"),
+    [
+        (("centered_instance",), ["centered_instance"]),
+        (("multi_class_topdown",), ["multi_class_topdown"]),
+        (("centered_instance", "bottomup"), ["centered_instance", "bottomup"]),
+    ],
+    ids=["centered-instance", "multi-class-topdown", "with-a-bottomup-model"],
+)
+def test_a_top_down_instance_model_without_a_centroid_is_refused_before_minting(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    heads: tuple[str, ...],
+    named: list[str],
+) -> None:
+    """The second half of a top-down model cannot detect, so no run starts.
+
+    The refusal names the heads it read and the one it needs, and leaves no run
+    root, no tracks variant and no run index, and probes no SLEAP environment.
+    """
+    fake = install_fake_sleap(monkeypatch)
+    ds = stub_media_dataset(tmp_path, ["vid1"])
+    models = write_sleap_model_set(tmp_path, *heads)
+
+    with pytest.raises(ValueError, match="no centroid model") as caught:
+        _ = dataset_runs.run_sleap(ds, SleapParams(model_paths=models))
+
+    for head in named:
+        assert head in str(caught.value)
+    _assert_nothing_minted(ds, fake)
+    assert fake.probed == 0
+
+
+def test_the_op_refuses_a_top_down_instance_model_without_a_centroid(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = install_fake_sleap(monkeypatch)
+    ds = stub_media_dataset(tmp_path, ["vid1"])
+    models = write_sleap_model_set(tmp_path, "centered_instance")
+
+    with pytest.raises(ValueError, match="no centroid model"):
+        _ = run_op(ds, "sleap", {"model_paths": models})
+
+    _assert_nothing_minted(ds, fake)
+
+
+@pytest.mark.parametrize(
+    "heads",
+    [
+        ("centroid", "centered_instance"),
+        ("centroid", "multi_class_topdown"),
+        ("centroid",),
+        ("single_instance",),
+        ("bottomup",),
+        ("multi_class_bottomup",),
+    ],
+)
+def test_a_model_set_that_a_run_can_detect_with_is_not_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, heads: tuple[str, ...]
+) -> None:
+    fake = install_fake_sleap(monkeypatch)
+    ds = stub_media_dataset(tmp_path, ["vid1"])
+    models = write_sleap_model_set(tmp_path, *heads)
+
+    _ = dataset_runs.run_sleap(ds, SleapParams(model_paths=models))
+
+    assert len(fake.tracked) == 1
+
+
 def test_sleap_unresolvable_model_raises(tmp_path):
     from mosaic.tracking.model_refs import resolve_model_set
 

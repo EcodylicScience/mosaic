@@ -539,7 +539,7 @@ def test_a_crop_override_that_the_stride_does_not_divide_is_refused(
     _nothing_recorded(ds, fake)
 
 
-def test_a_single_centered_instance_export_is_judged_by_the_frame(
+def test_a_single_model_export_with_a_crop_size_is_judged_by_the_frame(
     tmp_path: Path, fake: FakeSleap
 ) -> None:
     """Its crop of 100 is not a multiple of 16, and its frame 480x640 is."""
@@ -547,7 +547,7 @@ def test_a_single_centered_instance_export_is_judged_by_the_frame(
     export = _made_elsewhere(
         tmp_path,
         ModelSizes(max_stride=16, scale=1.0, crop_size=100),
-        model_type="centered_instance",
+        model_type="single_instance",
     )
 
     _ = dataset_runs.run_sleap(ds, _onnx([export]))
@@ -555,14 +555,14 @@ def test_a_single_centered_instance_export_is_judged_by_the_frame(
     assert len(fake.track_settings) == 1
 
 
-def test_a_single_centered_instance_export_with_an_unaligned_frame_is_refused(
+def test_a_single_model_export_with_an_unaligned_frame_is_refused(
     tmp_path: Path, fake: FakeSleap
 ) -> None:
     ds = _dataset(tmp_path)
     export = _made_elsewhere(
         tmp_path,
         ModelSizes(max_stride=32, scale=0.5, crop_size=96),
-        model_type="centered_instance",
+        model_type="single_instance",
     )
 
     with pytest.raises(ValueError, match=r"frame height 480 scaled by 0\.5 is 240"):

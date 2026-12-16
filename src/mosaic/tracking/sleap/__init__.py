@@ -25,7 +25,7 @@ Usage
 >>> _ = run_sleap_predict(
 ...     "video.mp4",
 ...     "out/video.predictions.slp",
-...     model_paths=["models/centroid"],
+...     model_paths=["models/bottomup"],
 ...     tracker=SleapTrackerArgs(),
 ... )
 >>> analysis = run_sleap_analysis_export(

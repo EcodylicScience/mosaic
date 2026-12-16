@@ -131,6 +131,7 @@ from mosaic.tracking.sleap.params import (
     runtimes_of_kind,
 )
 from mosaic.tracking.sleap import probe as sleap_probe
+from mosaic.tracking.sleap.heads import CENTROID_HEAD, INSTANCE_HEADS, head_named
 from mosaic.tracking.sleap.idle_budget import IdleBudget, entry_idle_budget
 from mosaic.tracking.sleap.version import (
     EXPORT_SLEAP_KIND,
@@ -826,6 +827,44 @@ def _embedding_run_shape(
     return True
 
 
+def _refuse_instance_half_without_centroid(
+    refs: Sequence[str], model_types: Sequence[str]
+) -> None:
+    """Refuse a model set that holds the second half of a top-down model alone.
+
+    A centered_instance or multi_class_topdown model classifies the crop around
+    a detection that a centroid model supplies, so ``sleap-nn predict`` fails on
+    the first video when no centroid model runs before it. A head that a model's
+    config does not name passes.
+
+    Args:
+        refs: The model references, in run order.
+        model_types: The model type of each reference, in the same order.
+
+    Raises:
+        ValueError: A model is a centered_instance or multi_class_topdown model
+            and no model of the set is a centroid model. The message names the
+            heads read, in order.
+    """
+    if CENTROID_HEAD in model_types:
+        return
+    halves = [
+        f"{ref!r} is {head_named(model_type)}"
+        for ref, model_type in zip(refs, model_types, strict=True)
+        if model_type in INSTANCE_HEADS
+    ]
+    if not halves:
+        return
+    msg = (
+        f"{' and '.join(halves)}, the second half of a SLEAP top-down model, "
+        f"and the run has no centroid model. The heads read, in order: "
+        f"{', '.join(model_type or '(none)' for model_type in model_types)}. "
+        "Give the centroid model before it, or a single_instance or bottomup "
+        "model alone."
+    )
+    raise ValueError(msg)
+
+
 def _probe_sleap_environment(
     *,
     runtime: SleapRuntime,
@@ -1026,6 +1065,7 @@ def run_sleap(
     # that cannot write the analysis export, and a sleap-nn release that cannot
     # run the embedding model.
     embedding_run = _embedding_run_shape(refs, resolved_models.model_types, params)
+    _refuse_instance_half_without_centroid(refs, resolved_models.model_types)
     dim = embedding_dim(resolved_models) if embedding_run else 0
     probe = _probe_sleap_environment(
         runtime=runtime,

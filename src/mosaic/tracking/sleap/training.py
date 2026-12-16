@@ -118,7 +118,10 @@ SleapHead = Literal[
 
 ``centroid`` and ``centered_instance`` are the two halves of a top-down model and
 are trained separately; the pair is what inference is later handed, in that
-order. The ``multi_class_`` heads add identity classification. ``embedding`` maps
+order. A ``centered_instance`` or ``multi_class_topdown`` model needs a
+``centroid`` training beside it, and inference refuses it alone. The
+``single_instance``, ``bottomup`` and ``multi_class_bottomup`` heads each run
+alone. The ``multi_class_`` heads add identity classification. ``embedding`` maps
 each detection's crop to an appearance vector and predicts no pose.
 """
 

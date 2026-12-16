@@ -1244,6 +1244,11 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
     pre-releases included.
 - A `sleap` run whose only model is a centroid model publishes a table of one
   keypoint.
+- `train-sleap`'s default `head`, `centered_instance`, is the second half of a top-down
+  model. A `sleap` run refuses a `centered_instance` or `multi_class_topdown` model with
+  no `centroid` model before it starts. Train a `centroid` model beside it and give the
+  centroid run first, or train `single_instance`, `bottomup` or `multi_class_bottomup`,
+  which run alone.
 - A `sleap` model list that ends in an embedding model (a `train-sleap` run with
   `head=embedding`) is an embedding run. It tracks by appearance and writes an appearance
   table, `tracks/<variant>/appearance/<entry>.parquet`, beside each tracks table. Set

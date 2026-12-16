@@ -103,6 +103,12 @@ from mosaic.tracking.model_refs import (
 from mosaic.tracking.pose_training import ultralytics_infer
 from mosaic.tracking.sleap import probe as sleap_probe
 from mosaic.tracking.sleap.frames import SleapFrameAdapter
+from mosaic.tracking.sleap.heads import (
+    CENTROID_HEAD,
+    INSTANCE_HEADS,
+    TOP_DOWN_HEADS,
+    head_named,
+)
 from mosaic.tracking.training_provenance import training_provenance
 
 if TYPE_CHECKING:
@@ -134,14 +140,6 @@ _PREDICT_MODEL: Final = ModelReference(
 
 _SLEAP_KIND: Final = "train-sleap"
 _LITPOSE_KIND: Final = "train-litpose"
-
-_TOP_DOWN_HEADS: Final = frozenset(
-    {"centroid", "centered_instance", "multi_class_topdown"}
-)
-"""The SLEAP heads that are one half of a top-down model."""
-
-_INSTANCE_HEADS: Final = frozenset({"centered_instance", "multi_class_topdown"})
-"""The heads of the second model of a SLEAP top-down pair, which follows a centroid."""
 
 _CONTEXT_TYPE: Final = "heatmap_mhcrnn"
 """The Lightning Pose model type that predicts a frame from the frames around it."""
@@ -561,11 +559,6 @@ def _schema_named(schema: KeypointSchema, other: KeypointSchema) -> str:
     return f"{named} with the mirror pairs {pairs}"
 
 
-def _head_named(head: str) -> str:
-    """Return how a refusal names a SLEAP model of *head*, ``""`` for no head."""
-    return f"a {head} model" if head else "a model whose config names no head"
-
-
 def _refuse_sleap_heads(refs: Sequence[str], heads: Sequence[str]) -> None:
     """Refuse an embedding model, a lone half of a top-down model, and a bad pair.
 
@@ -592,20 +585,20 @@ def _refuse_sleap_heads(refs: Sequence[str], heads: Sequence[str]) -> None:
         raise PredictFramesInvalid(message)
     if len(refs) == 1:
         head = heads[0]
-        if head not in _TOP_DOWN_HEADS:
+        if head not in TOP_DOWN_HEADS:
             return
         message = (
-            f"{refs[0]!r} is {_head_named(head)}, one half of a SLEAP top-down "
+            f"{refs[0]!r} is {head_named(head)}, one half of a SLEAP top-down "
             f"model. {_KIND} takes a top-down model as a pair, its centroid run "
             "and then its centered_instance or multi_class_topdown run."
         )
         raise PredictFramesInvalid(message)
     first, second = heads
-    if first == "centroid" and second in _INSTANCE_HEADS:
+    if first == CENTROID_HEAD and second in INSTANCE_HEADS:
         return
     named = _listed(
         [
-            f"{ref!r} is {_head_named(head)}"
+            f"{ref!r} is {head_named(head)}"
             for ref, head in zip(refs, heads, strict=True)
         ],
         "and",

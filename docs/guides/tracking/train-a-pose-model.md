@@ -71,6 +71,15 @@ inside the fork.
 and `results.csv` complete up to the epoch that finished. Ultralytics cannot be
 interrupted inside an epoch, so on a long one a cancel is not immediate.
 
+**SLEAP's `head` decides whether the model runs alone.** `single_instance`, `bottomup`
+and `multi_class_bottomup` produce a model that the `sleap` tracker takes by itself.
+`centroid` and `centered_instance` (the default) are the two halves of a top-down
+model, and `multi_class_topdown` is a second half with identity: train a `centroid`
+model as well, and give the tracker the centroid run and then the second-half run.
+A `sleap` run whose models include a `centered_instance` or `multi_class_topdown`
+model and no `centroid` model is refused before it starts. A run whose only model is a
+`centroid` model runs and publishes a table of one keypoint.
+
 **SLEAP's two identity heads need labels that carry identity.** `multi_class_topdown`
 and `multi_class_bottomup` classify which animal each detection is, so they train
 against the tracks in the `.slp`. Labels with no identity give them no classes, and

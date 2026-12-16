@@ -136,7 +136,10 @@ _BASE_MODEL_DESCRIPTION = BASE_MODEL_DESCRIPTION + (
 _HEAD_DESCRIPTION = (
     "Which task the network is trained for. centroid and centered_instance "
     "are the two halves of a top-down model, trained separately and passed "
-    "to inference as a pair. The multi_class_ heads add identity "
+    "to inference as a pair. The default, centered_instance, is the second "
+    "half: it needs a centroid training beside it, and a sleap run refuses "
+    "it alone. single_instance, bottomup and multi_class_bottomup are the "
+    "heads that run alone. The multi_class_ heads add identity "
     "classification, so they need labels that carry it: a .slp whose "
     "instances have no track trains one of them against no classes at all, "
     "which succeeds and produces a model that learned nothing. An embedding "
