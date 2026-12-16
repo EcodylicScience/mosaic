@@ -3,8 +3,8 @@
 A consumer that looks up a kind's ``Params`` model and validates a payload
 against it, such as a queue's submit command, should not pay for pandas. The
 package files of ``mosaic.core.pipeline``, ``mosaic.core.pipeline.types`` and
-``mosaic.tracking`` bind their names on access, and the leaves below them import
-what they use from the module that defines it.
+``mosaic.tracking`` bind their names on access, and the listed leaf modules load
+neither pandas nor joblib.
 
 Each check runs in a fresh interpreter. An in-process probe answers about
 whatever an earlier test already imported, which for pandas is always.

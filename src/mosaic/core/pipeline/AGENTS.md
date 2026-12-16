@@ -146,9 +146,11 @@ are in `graph/AGENTS.md`.
   `mosaic.tracking.register_ops` call.
   `reconcilable_index` imports the modules that register the core indexes.
 - `types/__init__.py` binds on access too, and `types/feature.py`, `_utils.py` and
-  `preprocess_layout.py` load no pandas. A module that a params model's consumer reaches
-  imports `JsonValue` from `mosaic.core.json_value` and a name from the module that defines
-  it (`tests/meta/test_params_cheap_import.py`).
+  `preprocess_layout.py` load no pandas (`tests/meta/test_params_cheap_import.py`). A
+  module that a params model's consumer reaches imports `JsonValue` from
+  `mosaic.core.json_value` and a name from the module that defines it. No test guards
+  this. `tracking/ops/train_sleap.py` still imports `JsonValue` from the types package
+  and switches once its branch merges.
 - `inventory/` imports nothing from `tracking` or `behavior`
   (`tests/core/pipeline/inventory/test_inventory_contributors.py`). Tracking facts
   arrive through the seams the root guide lists, plus the reader registries in
