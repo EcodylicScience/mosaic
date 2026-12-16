@@ -369,9 +369,13 @@ class VisualNetwork:
     Davidson et al. (2021), "Collective detection based on visual information in
     animal groups", J. R. Soc. Interface 18: 20210142.
 
-    Each keypoint index is the number in its column name. A table that lacks
-    the columns of a keypoint the params name is refused with the keypoints it
-    does carry.
+    Each keypoint index is the number in its column name. In a run, the column
+    contract refuses a table that lacks the columns of ``head_index``,
+    ``left_eye_index``, ``right_eye_index`` or ``heading_back_index`` before the
+    feature runs, and its message names the missing columns only. ``apply``
+    resolves every index, so a table that lacks the columns of the tail or of an
+    outline keypoint, or a direct call, is refused with the keypoints the table
+    carries.
 
     Field documentation is on
     :class:`~mosaic.behavior.feature_library.visual_network.VisualNetwork.Params`.
@@ -507,14 +511,14 @@ class VisualNetwork:
         order_col = resolve_order_col(df)
         plan = self._plan(df)
         needed = [C.id_col, C.x_col, C.y_col]
-        _ = resolve_keypoint_suffixes(
+        suffixes = resolve_keypoint_suffixes(
             list(plan.keypoints),
             df.columns,
             who=f"{_NAME} keypoint indices",
             prefixes=(p.x_prefix, p.y_prefix),
         )
-        for index in plan.keypoints:
-            needed.extend(self._coordinate_columns(index))
+        for suffix in suffixes:
+            needed.extend((f"{p.x_prefix}{suffix}", f"{p.y_prefix}{suffix}"))
         if plan.heading_back is None:
             needed.append(C.orientation_col)
         ensure_columns(df, needed)
