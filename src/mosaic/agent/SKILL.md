@@ -1902,6 +1902,10 @@ project directory, or `mosaic agent install --desktop` for Claude Desktop
 - **`scan_media` failures** usually mean `ffprobe` is not on `PATH`.
 - **Ultralytics and POLO** need two separate environments, and the point ops refuse an
   upstream Ultralytics build.
+- **A point model's `X`/`Y` is the point it was trained on**, which is the body center
+  only when the annotated point was. `convert-points` records the CVAT `label` of each
+  class's points and refuses an export in which one class holds points of more than one
+  label, so give each label its own class.
 
 ## Examples
 

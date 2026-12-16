@@ -20,10 +20,15 @@ import numpy as np
 
 @dataclass
 class PointDetectionSchema:
-    """Defines the class layout for a point-detection model (e.g. POLO)."""
+    """Defines the class layout for a point-detection model (e.g. POLO).
+
+    ``point_labels`` maps a class id to the annotation label of that class's
+    points, which is the landmark a model trained on the class reports.
+    """
 
     names: list[str]
     radii: dict[int, float] = field(default_factory=dict)  # class_id -> radius (px)
+    point_labels: dict[int, str] = field(default_factory=dict)
 
     @property
     def num_classes(self) -> int:

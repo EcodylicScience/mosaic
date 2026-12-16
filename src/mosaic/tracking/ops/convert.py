@@ -14,14 +14,20 @@ The heavy-ish converter imports (numpy via the schema base) load lazily inside `
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Literal
 
 from pydantic import Field
 
 from mosaic.core.pipeline.entry_claim import claim_run_root, empty_claimed_run_root
-from mosaic.core.pipeline.index_csv import IndexCSV, RunIndexRowBase, family_index
+from mosaic.core.pipeline.index_csv import (
+    IndexCSV,
+    RunIndexRowBase,
+    family_index,
+    project_to_schema,
+)
 from mosaic.core.pipeline.row_families import register_row_family
 from mosaic.core.pipeline.job import JobContext
 from mosaic.core.pipeline.models import (
@@ -92,10 +98,20 @@ class ConvertedDatasetIndexRow(RunIndexRowBase):
     n_valid: int
     n_test: int
     status: str
+    # The CVAT label of each class's points, comma-joined, index = class id. It
+    # names the landmark a model trained on the conversion reports. Provenance,
+    # never identity: the XML's bytes already enter the run identifier. Blank on
+    # a row written before this column, meaning unknown.
+    point_labels: str = ""
 
 
 CONVERTED_DATASET_FAMILY = register_row_family(
-    ConvertedDatasetIndexRow, dedup_keys=["run_id"]
+    ConvertedDatasetIndexRow,
+    dedup_keys=["run_id"],
+    adopt=partial(
+        project_to_schema,
+        columns=tuple(field.name for field in fields(ConvertedDatasetIndexRow)),
+    ),
 )
 
 
@@ -332,6 +348,10 @@ class ConvertPointsOp(Op[ConvertPointsParams]):
                     n_valid=n_valid,
                     n_test=n_test,
                     status="finished",
+                    point_labels=",".join(
+                        schema.point_labels.get(class_id, "")
+                        for class_id in range(max(schema.num_classes, 1))
+                    ),
                     abs_path=Path(ds.relative_to_root(out)),
                 )
             ]

@@ -38,7 +38,7 @@ def _write_cvat_points_fixture(root: Path, n_groups: int = 5, per_group: int = 2
             name = f"v{g}__frame_{f:06d}.png"
             (images_dir / name).write_bytes(b"")  # existence only; dims come from XML
             lines.append(f'  <image name="{name}" width="640" height="480">')
-            lines.append('    <points points="100.0,120.0">')
+            lines.append('    <points label="thorax" points="100.0,120.0">')
             lines.append('      <attribute name="class">UnmarkedBee</attribute>')
             lines.append("    </points>")
             lines.append("  </image>")
@@ -125,6 +125,59 @@ def test_convert_points_reports_its_images_as_progress(tmp_path: Path) -> None:
 
     (run,) = read_runs(run_log_dir(ds.base_dir), kind="convert-points")
     assert (run["progress_done"], run["progress_total"]) == (10, 10)
+
+
+def test_the_row_records_the_label_of_each_class_s_points(tmp_path: Path) -> None:
+    from mosaic.core.pipeline.models import model_index_path
+    from mosaic.tracking.ops.convert import converted_dataset_index
+
+    ds = stub_media_dataset(tmp_path, ["vid1", "vid2"])
+    xml, images_dir = _write_cvat_points_fixture(ds.base_dir)
+
+    run_id = run_op(ds, "convert-points", _converted_params(ds, xml, images_dir))
+
+    rows = converted_dataset_index(model_index_path(ds, "convert-points")).read(
+        run_id=run_id
+    )
+    assert rows.iloc[0]["point_labels"] == "thorax"
+
+
+def test_an_index_without_the_label_column_reads_blank_once_adopted(
+    tmp_path: Path,
+) -> None:
+    import pandas as pd
+
+    from mosaic.core.pipeline.models import model_index_path
+    from mosaic.tracking.ops.convert import converted_dataset_index
+
+    ds = stub_media_dataset(tmp_path, ["vid1", "vid2"])
+    xml, images_dir = _write_cvat_points_fixture(ds.base_dir)
+    first = run_op(ds, "convert-points", _converted_params(ds, xml, images_dir))
+    index_path = model_index_path(ds, "convert-points")
+    older = pd.read_csv(index_path, dtype=str, keep_default_na=False)
+    older.drop(columns=["point_labels"]).to_csv(index_path, index=False)
+
+    xml.write_text(xml.read_text().replace("100.0,120.0", "101.0,121.0"))
+    second = run_op(ds, "convert-points", _converted_params(ds, xml, images_dir))
+
+    rows = converted_dataset_index(index_path).read()
+    labels = dict(zip(rows["run_id"], rows["point_labels"], strict=True))
+    assert labels == {first: "", second: "thorax"}
+
+
+def test_an_export_with_two_labels_in_one_class_is_not_converted(
+    tmp_path: Path,
+) -> None:
+    ds = stub_media_dataset(tmp_path, ["vid1", "vid2"])
+    xml, images_dir = _write_cvat_points_fixture(ds.base_dir)
+    xml.write_text(xml.read_text().replace("thorax", "head", 1))
+
+    with pytest.raises(ValueError, match=r"(?s)UnmarkedBee.*head.*thorax"):
+        _ = run_op(ds, "convert-points", _converted_params(ds, xml, images_dir))
+
+    from mosaic.core.pipeline.models import model_index_path
+
+    assert not model_index_path(ds, "convert-points").exists()
 
 
 def test_convert_points_overwrite_rebuilds_the_dataset(tmp_path: Path) -> None:

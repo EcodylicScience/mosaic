@@ -291,7 +291,8 @@ by `mosaic convert-tracks`.
 
 Every schema validates a standardized parquet table. Spatial columns are video
 pixels and `X`/`Y` are the body center, except in the centimeter families,
-which say so in their names. A physical unit is otherwise obtained downstream
+which say so in their names, and for a point model, which writes the point it was
+trained on. A physical unit is otherwise obtained downstream
 by the `scale-to-cm` feature rather than stored in the table.
 
 ### `lmt_v1`
@@ -322,7 +323,7 @@ The same contract as `trex_v2`, in centimeters rather than pixels, with `X`/`Y` 
 
 ### `mosaic_v1`
 
-The tracker-neutral standard: per-frame, per-id tracks in video pixels. `X`/`Y` are the individual's body center -- for a pose-only tracker the mean of that frame's keypoints, for one that measures a centroid its own. Keypoints are optional: a centroid-only tracker emits none rather than copying `X`/`Y` into a fabricated `poseX0`, and the features that need keypoints refuse without them. Every spatial column is pixels; a physical unit is a feature, not a column. Derived quantities are computed by features, where the method is chosen and recorded, and the names in `DERIVED_COLUMNS` are forbidden. A converter may carry a column that its source file records, under the source's name or a declared rename, as recorded data: a tracker's smoothed position, per-frame distance or heading. It computes none of them. `group` is required but may be empty.
+The tracker-neutral standard: per-frame, per-id tracks in video pixels. `X`/`Y` are the individual's body center -- for a pose-only tracker the mean of that frame's keypoints, for one that measures a centroid its own. A point model, which reports one position per detection and no centroid, writes the point it was trained on, and a pose with one keypoint writes that keypoint; either is the body center only when the annotated point was. Keypoints are optional: a centroid-only tracker emits none rather than copying `X`/`Y` into a fabricated `poseX0`, and the features that need keypoints refuse without them. Every spatial column is pixels; a physical unit is a feature, not a column. Derived quantities are computed by features, where the method is chosen and recorded, and the names in `DERIVED_COLUMNS` are forbidden. A converter may carry a column that its source file records, under the source's name or a declared rename, as recorded data: a tracker's smoothed position, per-frame distance or heading. It computes none of them. `group` is required but may be empty.
 
 | | |
 | --- | --- |
@@ -361,7 +362,7 @@ Minimal T-Rex-like per-frame, per-id tracks with centroid/pose columns. `group` 
 
 ### `trex_v2`
 
-`mosaic_v1` plus what TRex genuinely measures, unscaled to pixels. TRex reports speed and heading itself, and a weighted centroid distinct from its blob centroid, so none of the derived set is forbidden here. `X`/`Y` carry the body center (TRex's `#wcentroid`), and TRex's own bare `X`/`Y` -- which are the *head*, and present only where posture was calculated -- are kept as `X#head`/`Y#head`.
+`mosaic_v1` plus what TRex genuinely measures, unscaled to pixels. TRex reports speed and heading itself, and a weighted centroid distinct from its blob centroid, so none of the derived set is forbidden here. `X`/`Y` carry the body center (TRex's `#wcentroid`), or the point a point model was trained on when TRex runs on one, and TRex's own bare `X`/`Y` -- which are the *head*, and present only where posture was calculated -- are kept as `X#head`/`Y#head`.
 
 | | |
 | --- | --- |

@@ -467,7 +467,8 @@ def render_track_formats() -> str:
         "",
         "Every schema validates a standardized parquet table. Spatial columns are video",
         "pixels and `X`/`Y` are the body center, except in the centimeter families,",
-        "which say so in their names. A physical unit is otherwise obtained downstream",
+        "which say so in their names, and for a point model, which writes the point it was",
+        "trained on. A physical unit is otherwise obtained downstream",
         "by the `scale-to-cm` feature rather than stored in the table.",
         "",
     ]

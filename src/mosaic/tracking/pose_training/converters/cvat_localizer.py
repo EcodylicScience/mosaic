@@ -168,7 +168,7 @@ def convert_cvat_localizer(
 
         # ---- positive patches ----
         ann_points: list[tuple[float, float, int]] = []
-        for x, y, class_name in img_rec["annotations"]:
+        for x, y, class_name, _label in img_rec["annotations"]:
             if name_to_id and class_name not in name_to_id:
                 continue
             class_id = name_to_id[class_name] if name_to_id else 0

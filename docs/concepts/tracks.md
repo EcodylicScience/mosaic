@@ -56,9 +56,20 @@ On every tracker. A world-frame table adds `Z`, the body center's height. For a
 pose-only tracker that is the mean of the frame's keypoints; for one that measures a
 centroid, its own.
 
+A producer that reports one position per detection and no centroid writes that
+position as `X` and `Y`. A point model (`infer-points`, `infer-localizer`, or TRex on a
+point model) writes the point it was trained on, and a pose with one keypoint writes
+that keypoint. Either is the body center only when the annotated point was. The
+model's preparation records the point: the keypoint name for `prepare-training-data`,
+and for `convert-points` the CVAT `label` of the annotated points. A `convert-points`
+run refuses an export in which one class holds points of more than one label. The
+tracks table does not record which point it holds, so check what each model was trained
+on before you compare tables from different models in one run.
+
 Where a tracker reports other landmarks, they arrive under their own names — `trex_v2`
 carries TRex's head position as `X#head` / `Y#head`, for instance. `X` and `Y` stay the
-body center so that a feature reading them means the same thing across trackers.
+one position of the individual so that a feature reading them means the same thing
+across trackers.
 
 ## A tracker reports; a feature derives
 

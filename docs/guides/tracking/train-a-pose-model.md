@@ -141,6 +141,9 @@ mosaic run -m dataset.yaml --kind infer-pose --params '{"model": "<run_id>"}'
 ```
 
 `infer-points` and `infer-localizer` are the same shape for the other two model types.
+A point model's `X`/`Y` is the point it was trained on, which is the body center only
+when the annotated point was. `convert-points` records the CVAT `label` of each class's
+points and refuses an export in which one class holds points of more than one label.
 `infer-pose` and `infer-points` need their environment built and named first. Their
 runner reads an entry's clips one after another, and an imgstore's chunk files when the
 chunks are video, so neither needs a join or an export for those. A store whose chunks

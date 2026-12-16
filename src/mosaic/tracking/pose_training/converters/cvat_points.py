@@ -61,7 +61,8 @@ def _parse_cvat_xml(
         A tuple ``(images, class_names_seen)``:
 
         - ``images``: A list of dicts with keys ``name``, ``width``, ``height`` and
-          ``annotations``. Each annotation is ``(x, y, class_name)``.
+          ``annotations``. Each annotation is ``(x, y, class_name, label)``, where
+          ``label`` is the ``label`` attribute of the point's ``<points>`` element.
         - ``class_names_seen``: Ordered unique class names encountered (insertion
           order).
     """
@@ -76,11 +77,12 @@ def _parse_cvat_xml(
         width = int(image_el.get("width", 0))
         height = int(image_el.get("height", 0))
 
-        annotations: list[tuple[float, float, str]] = []
+        annotations: list[tuple[float, float, str, str]] = []
         for pts_el in image_el.iter("points"):
             coords_str = pts_el.get("points", "")
             if not coords_str:
                 continue
+            label = pts_el.get("label", "")
 
             # Determine class from attribute (shared by all points in element)
             class_name = ""
@@ -98,7 +100,7 @@ def _parse_cvat_xml(
                 if len(xy) < 2:
                     continue
                 x, y = float(xy[0]), float(xy[1])
-                annotations.append((x, y, class_name))
+                annotations.append((x, y, class_name, label))
 
         images.append(
             {
@@ -278,6 +280,38 @@ def _resolve_classes(
     return {}
 
 
+def _point_labels(
+    images: Sequence[dict],
+    class_id_of: Callable[[str], int | None],
+    class_names: Sequence[str],
+) -> dict[int, str]:
+    """The one label each written class's points carry.
+
+    A point model reports the landmark its class was annotated with, so a class
+    holding points of two labels would train one class on two landmarks.
+
+    Raises:
+        ValueError: If a class holds points of more than one label. Points of a
+            class the conversion skips do not count.
+    """
+    labels: dict[int, dict[str, None]] = {}
+    for image in images:
+        for _x, _y, class_name, label in image["annotations"]:
+            class_id = class_id_of(class_name)
+            if class_id is not None:
+                labels.setdefault(class_id, {})[label] = None
+    for class_id, seen in labels.items():
+        if len(seen) > 1:
+            name = class_names[class_id] if class_id < len(class_names) else "(unnamed)"
+            raise ValueError(
+                f"Class '{name}' holds points of more than one label: "
+                f"{[label or '(none)' for label in seen]}. A point model reports the "
+                "landmark its class was trained on, so give each label its own class "
+                "in the export."
+            )
+    return {class_id: next(iter(seen)) for class_id, seen in labels.items()}
+
+
 # ----------------------------------------------------------------------- #
 # POLO (point-detection) converter
 # ----------------------------------------------------------------------- #
@@ -324,10 +358,12 @@ def convert_cvat_points_polo(
             before each image and once more after the last.
 
     Returns:
-        Schema with class names and per-class radii.
+        Schema with class names, per-class radii and the label of each class's
+        points.
 
     Raises:
-        ValueError: If a class has no radius, if no annotated image of the XML exists
+        ValueError: If a class has no radius, if a class holds points of more than
+            one label, if no annotated image of the XML exists
             under *images_dir*, or if every point is skipped, for instance because
             *class_names* names no class the export uses. Nothing is written.
     """
@@ -348,7 +384,20 @@ def convert_cvat_points_polo(
             )
         radii_by_id[cid] = radii[name]
 
-    schema = PointDetectionSchema(names=resolved_names, radii=radii_by_id)
+    def class_id_of(class_name: str) -> int | None:
+        """The class id a point of *class_name* is written under, or None to skip."""
+        if not class_name and not class_attribute:
+            # No class attribute configured -> single-class, assign class 0
+            return 0
+        if name_to_id and class_name not in name_to_id:
+            return None
+        return name_to_id[class_name] if name_to_id else 0
+
+    schema = PointDetectionSchema(
+        names=resolved_names,
+        radii=radii_by_id,
+        point_labels=_point_labels(all_images, class_id_of, resolved_names),
+    )
 
     usable = existing_images(
         [(rec, images_dir / rec["name"]) for rec in all_images if rec["annotations"]],
@@ -372,13 +421,9 @@ def convert_cvat_points_polo(
     class_counts: dict[str, int] = {}
 
     def _make_line(img_rec, x, y, class_name):
-        if not class_name and not class_attribute:
-            # No class attribute configured → single-class, assign class 0
-            cid = 0
-        elif name_to_id and class_name not in name_to_id:
+        cid = class_id_of(class_name)
+        if cid is None:
             return None
-        else:
-            cid = name_to_id[class_name] if name_to_id else 0
         radius = radii_by_id.get(cid, 100.0)
         x_rel, y_rel = normalize_coords(x, y, img_rec["width"], img_rec["height"])
         class_counts[class_name] = class_counts.get(class_name, 0) + 1
@@ -387,7 +432,7 @@ def convert_cvat_points_polo(
     def lines_for(img_rec: dict) -> list[str]:
         rows = [
             _make_line(img_rec, x, y, class_name)
-            for x, y, class_name in img_rec["annotations"]
+            for x, y, class_name, _label in img_rec["annotations"]
         ]
         return [row for row in rows if row is not None]
 

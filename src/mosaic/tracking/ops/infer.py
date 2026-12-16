@@ -415,7 +415,9 @@ def _name_the_body_centre(df: pd.DataFrame) -> None:
       applies, and what a midline skeleton's centre is by construction.
     * A **point** model (POLO) and the **localizer** each report one position per
       detection already, under the lowercase ``x``/``y`` their raw tables use.
-      That is the body centre; only its name was wrong.
+      That is the point the model was trained on, which is the body centre only
+      when the annotated point was; only its name was wrong. A pose with one
+      keypoint is the same case, and its mean is that keypoint.
 
     The renaming lives here rather than in the producers deliberately. The
     predictions parquet beside each entry is an audit artifact showing what a
