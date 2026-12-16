@@ -467,7 +467,8 @@ def test_an_op_may_not_be_wired_into_a_feature_s_inputs() -> None:
         },
         "inputs",
     )
-    assert "tracks field" in problem.message
+    assert 'beside "inputs"' in problem.message
+    assert '"tracks": {"step": "<id of the trex step>"}' in problem.message
 
 
 def test_a_tracks_reference_must_name_a_step_that_writes_tracks() -> None:

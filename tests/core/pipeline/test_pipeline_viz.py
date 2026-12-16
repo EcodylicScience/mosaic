@@ -7,11 +7,7 @@ import matplotlib.pyplot as plt
 import pytest
 
 from mosaic.core.pipeline.pipeline import CallbackStep, FeatureStep, Pipeline
-from mosaic.core.pipeline.viz import (
-    _pipeline_rows,  # pyright: ignore[reportPrivateUsage]
-    show_pipeline_diagram,
-    show_pipeline_tree,
-)
+from mosaic.core.pipeline.viz import show_pipeline_diagram, show_pipeline_tree
 
 matplotlib.use("Agg")
 
@@ -36,17 +32,6 @@ def _pipeline_with_a_step_named_tracks() -> Pipeline:
     pipe.add(FeatureStep(name="speed", feature_cls=_Speed, input_names=["smooth"]))
     pipe.add(FeatureStep(name="free", feature_cls=_Speed))
     return pipe
-
-
-def test_the_rows_of_a_step_named_tracks_nest_below_it() -> None:
-    rows = _pipeline_rows(_pipeline_with_a_step_named_tracks())
-
-    assert [(row["name"], row["depth"]) for row in rows] == [
-        ("tracks", 0),
-        ("smooth", 1),
-        ("speed", 2),
-        ("free", 0),
-    ]
 
 
 def test_the_tree_of_a_step_named_tracks_is_finite() -> None:
@@ -76,9 +61,16 @@ def test_the_diagram_of_a_step_named_tracks_draws_every_step() -> None:
     plt.close(fig)
 
 
-@pytest.mark.parametrize("stop_at", ["tracks", "speed"])
-def test_a_focal_step_keeps_its_ancestors(stop_at: str) -> None:
-    rows = _pipeline_rows(_pipeline_with_a_step_named_tracks(), stop_at=stop_at)
+@pytest.mark.parametrize(
+    ("stop_at", "last_line"), [("tracks", "└─ [tracks]"), ("speed", "      └─ speed")]
+)
+def test_a_focal_step_keeps_its_ancestors(stop_at: str, last_line: str) -> None:
+    text = show_pipeline_tree(
+        _pipeline_with_a_step_named_tracks(), stop_at=stop_at, return_string=True
+    )
 
-    assert rows[0]["name"] == "tracks"
-    assert rows[-1]["name"] == stop_at
+    assert text is not None
+    lines = text.splitlines()
+    assert lines[:2] == ["tracks", "└─ [tracks]"]
+    assert lines[-1].strip() == last_line.strip()
+    assert "free" not in text
