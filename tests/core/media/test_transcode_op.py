@@ -42,6 +42,7 @@ from mosaic.core.pipeline.media_index import (
 )
 from mosaic.core.pipeline.job import CancelToken, Cancelled
 from mosaic.core.pipeline.ops import list_ops, run_op
+from mosaic.core.pipeline.run import AllEntriesFailed
 from mosaic.core.pipeline.transcode import (
     TranscodeParams,
     transcode_recipe_hash,
@@ -436,6 +437,99 @@ def test_a_cancel_during_the_last_encode_is_recorded_as_cancelled(
     assert snapshot["status"] == "cancelled"
     assert snapshot["entries_failed"] == 0
     assert entry_error_lines(ds, "cancelled") == []
+
+
+def _fail_every_encode(monkeypatch: pytest.MonkeyPatch) -> None:
+    import mosaic.core.pipeline.transcode as transcode_module
+
+    def broken(source: Path, *_args: object, **_kwargs: object) -> object:
+        raise TranscodeError(f"cannot encode {source}")
+
+    monkeypatch.setattr(transcode_module, "run_transcode", broken)
+
+
+def test_a_transcode_that_loses_its_only_entry_is_a_failed_run(
+    tmp_path: Path,
+    make_media_dataset: Callable[[Path], Dataset],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every entry the run attempted failed, so it ends failed and names the loss.
+
+    A run recorded ``finished`` here reads as success downstream while no
+    derivative exists.
+    """
+    ds, _ = _analysis_required_dataset(tmp_path, make_media_dataset)
+    _fail_every_encode(monkeypatch)
+
+    with pytest.raises(AllEntriesFailed, match="every one of 1 entries failed"):
+        _ = run_op(
+            ds,
+            "transcode",
+            TranscodeParams(target="analysis"),
+            scope=GS,
+            execution_id="all-lost",
+        )
+
+    snapshot = reduce_run_log(run_log_path(ds.base_dir, "all-lost"))
+    assert snapshot is not None
+    assert snapshot["status"] == "failed"
+    assert snapshot["entries_failed"] == 1
+    assert "AllEntriesFailed" in snapshot["error_json"]
+    assert len(entry_error_lines(ds, "all-lost")) == 1
+
+
+def test_a_transcode_that_loses_one_of_two_entries_finishes_partial(
+    tmp_path: Path,
+    make_media_dataset: Callable[[Path], Dataset],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A run that keeps one entry returns, and the lost one stays an entry error."""
+    import mosaic.core.pipeline.transcode as transcode_module
+
+    ds = make_media_dataset((tmp_path / "dataset").resolve())
+    scopes: list[MediaIndexScope] = []
+    for sequence, duration in (("s", "2"), ("t", "3")):
+        directory = ds.get_root("media_raw") / sequence
+        _write_analysis_required_mp4(directory / "v.mp4", duration=duration)
+        _require_analysis_required(directory / "v.mp4")
+        scopes.append(
+            MediaIndexScope(
+                directory=directory,
+                group="g",
+                sequence=sequence,
+                order_by_name={"v.mp4": 0},
+            )
+        )
+    _ = ds.write_media_index(scopes, extensions=(".mp4",))
+
+    real = transcode_module.run_transcode
+
+    def fails_for_t(
+        source: Path,
+        dest: Path,
+        *args: object,
+        real: Callable[..., object] = real,
+        **kwargs: object,
+    ) -> object:
+        if source.parent.name == "t":
+            raise TranscodeError(f"cannot encode {source}")
+        return real(source, dest, *args, **kwargs)
+
+    monkeypatch.setattr(transcode_module, "run_transcode", fails_for_t)
+
+    _ = run_op(
+        ds,
+        "transcode",
+        TranscodeParams(target="analysis"),
+        scope=Scope(entries=[("g", "s"), ("g", "t")]),
+        execution_id="one-lost",
+    )
+
+    snapshot = reduce_run_log(run_log_path(ds.base_dir, "one-lost"))
+    assert snapshot is not None
+    assert snapshot["status"] == "finished"
+    assert snapshot["entries_failed"] == 1
+    assert len(entry_error_lines(ds, "one-lost")) == 1
 
 
 def _transcoded_copy(
