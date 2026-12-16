@@ -1021,7 +1021,9 @@ def run_sleap(
     Raises:
         ValueError: If *republish* is combined with *overwrite*, which deletes
             the output a republish reads, or with ``convert_to_tracks=False``,
-            which asks for no table.
+            which asks for no table, or if a model is a centered_instance or
+            multi_class_topdown model and no model of the set is a centroid
+            model.
     """
     refuse_contradicted_republish(
         "SLEAP",

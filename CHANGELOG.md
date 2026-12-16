@@ -8,6 +8,22 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: one X display per parallel TRex worker, and lone top-down halves refused
+
+No feature changes version and no run id moves in 0.29.0 for these changes.
+
+- `run_trex_batch` now refuses `parallel_workers` above 1 unless the new `displays`
+  argument names at least one X display per worker, each served by its own Xvfb. Each
+  worker runs all its videos on its own display. Before this change every worker shared
+  one display, and all but one TRex process stalled without an error. A parallel call
+  with no `displays` now raises `ValueError` before it starts any video.
+- A `sleap` run whose models include a `centered_instance` or `multi_class_topdown`
+  model but no `centroid` model is now refused before it starts. The error names the
+  heads it read. `train-sleap`'s `head` description and the training guide now say that
+  the default, `centered_instance`, is the second half of a top-down model and needs a
+  `centroid` training, and that `single_instance`, `bottomup` and
+  `multi_class_bottomup` run alone.
+
 ## Unreleased: invalid saved recipes, unread steps, plan open requests and fingerprints
 
 No feature changes version and no run id moves in 0.29.0 for these changes.
