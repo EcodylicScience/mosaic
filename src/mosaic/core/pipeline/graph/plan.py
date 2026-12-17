@@ -115,7 +115,8 @@ from ..preprocess_layout import PREPROCESS_KIND
 from ..label_series import TAG_TABLE_KEY, TAGS_SERIES, LabelRevisionRef
 from ..resolve import resolve_references
 from ..labels_index import AmbiguousLabelsVariant, labels_rows
-from ..run import labels_kinds_read, resolve_feature_identity
+from ..labels_source import labels_kinds_read
+from ..run import resolve_feature_identity
 from ..tag_reads import (
     ResolvedTagTable,
     resolve_tag_table,

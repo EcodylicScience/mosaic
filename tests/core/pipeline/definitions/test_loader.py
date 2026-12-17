@@ -77,6 +77,13 @@ REACH_SOURCE: Final = MINIMAL_SOURCE.replace(
 )
 
 
+MULTI_LABEL_SOURCE: Final = MINIMAL_SOURCE.replace(
+    "    consumed_roots = ()\n",
+    "    consumed_roots = ()\n    multi_label_reader = True\n",
+    1,
+)
+"""``MINIMAL_SOURCE`` declaring itself a reader of multi-label bouts."""
+
 CONTRACT_SOURCE: Final = (
     MINIMAL_SOURCE.replace(
         "from mosaic.core.params import Params as ParamsBase\n",
@@ -468,3 +475,28 @@ def test_a_built_in_is_neither_narrowed_nor_reported_as_applying() -> None:
 
     assert applied_definition(feature) is None
     assert _flags(feature) == flags
+
+
+def test_a_source_declaring_a_multi_label_reader_loads_against_its_sidecar(
+    tmp_path: Path,
+) -> None:
+    dataset = defined_dataset(tmp_path, {MINIMAL_NAME: MULTI_LABEL_SOURCE})
+
+    cls = load_definition(_root(dataset), MINIMAL_NAME, _digest(MULTI_LABEL_SOURCE))
+
+    assert getattr(cls, "multi_label_reader") is True
+
+
+def test_a_definition_declared_before_the_field_whose_source_sets_it_is_a_mismatch(
+    tmp_path: Path,
+) -> None:
+    dataset = defined_dataset(tmp_path, {MINIMAL_NAME: MULTI_LABEL_SOURCE})
+    path = _edit_sidecar(dataset, MULTI_LABEL_SOURCE, "flags", "multi_label_reader")
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    stored["format_version"] = 1
+    _ = path.write_text(json.dumps(stored, sort_keys=True), encoding="utf-8")
+
+    with pytest.raises(DefinitionMismatch) as caught:
+        _ = load_definition(_root(dataset), MINIMAL_NAME, _digest(MULTI_LABEL_SOURCE))
+
+    assert caught.value.fields == ("flags.multi_label_reader",)

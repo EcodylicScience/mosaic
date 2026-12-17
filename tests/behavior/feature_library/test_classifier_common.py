@@ -66,7 +66,11 @@ from mosaic.behavior.feature_library.helpers import (
 from mosaic.core.evaluation import classification_scores
 from mosaic.core.pipeline.job import Cancelled, CancelToken
 from mosaic.core.pipeline.progress import NullProgressCallback
-from mosaic.core.pipeline.types import GroundTruthLabelsSource, InputStream
+from mosaic.core.pipeline.types import (
+    DependencyLookup,
+    GroundTruthLabelsSource,
+    InputStream,
+)
 from tests.helpers import write_sparse_labels
 
 # --- Prediction ---
@@ -1068,7 +1072,7 @@ def test_the_input_run_roots_are_the_parents_of_each_input_lookup(
 ) -> None:
     first = tmp_path / "features" / "a" / "0.1-aaaaaaaaaa"
     second = tmp_path / "features" / "b" / "0.1-bbbbbbbbbb"
-    lookups = {
+    lookups: dict[str, DependencyLookup] = {
         "labels": {("g", "s"): tmp_path / "labels" / "s.npz"},
         "_input_1": {("g", "s"): second / "s.parquet"},
         "_input_0": {("g", "s"): first / "s.parquet"},
@@ -1082,7 +1086,9 @@ def test_controls_are_in_play_from_the_step_or_from_its_inputs(
 ) -> None:
     root = tmp_path / "features" / "sequence-classifier" / "0.1-aaaaaaaaaa"
     root.mkdir(parents=True)
-    lookups = {"_input_0": {("g", "s"): root / "s.parquet"}}
+    lookups: dict[str, DependencyLookup] = {
+        "_input_0": {("g", "s"): root / "s.parquet"}
+    }
     plain = GroundTruthLabelsSource()
     assert not label_controls_in_play(plain, lookups)
     assert label_controls_in_play(GroundTruthLabelsSource(mask=[2]), lookups)
@@ -1098,7 +1104,7 @@ def test_the_fold_table_of_an_input_is_the_one_beside_its_outputs(
 ) -> None:
     run = tmp_path / "features" / "xgboost" / "0.4-aaaaaaaaaa"
     run.mkdir(parents=True)
-    lookup = {("g", "s"): run / "g__s.parquet"}
+    lookup: DependencyLookup = {("g", "s"): run / "g__s.parquet"}
     assert input_fold_table_path(lookup) is None
     (run / "cv_folds.parquet").write_bytes(b"")
     assert input_fold_table_path(lookup) == run / "cv_folds.parquet"
@@ -1257,7 +1263,7 @@ def _output(root: Path, entry: tuple[str, str], columns: list[str], rows: int) -
 def test_the_columns_of_a_member_are_those_of_its_outputs(tmp_path: Path) -> None:
     first = ["frame", "prob_attack", "category"]
     second = ["frame", "prob_attack", "prob_groom"]
-    lookups = [
+    lookups: list[DependencyLookup] = [
         {
             ("g", "a"): _output(tmp_path / "m0", ("g", "a"), first, 3),
             ("g", "b"): _output(tmp_path / "m0", ("g", "b"), first, 2),
@@ -1274,7 +1280,7 @@ def test_an_output_without_rows_is_skipped_and_the_others_give_the_columns(
     tmp_path: Path,
 ) -> None:
     columns = ["frame", "prob_attack"]
-    lookup = {
+    lookup: DependencyLookup = {
         ("g", "a"): _output(tmp_path, ("g", "a"), ["frame"], 0),
         ("g", "b"): _output(tmp_path, ("g", "b"), columns, 4),
     }
@@ -1283,7 +1289,7 @@ def test_an_output_without_rows_is_skipped_and_the_others_give_the_columns(
 
 
 def test_a_member_with_no_output_that_has_rows_has_no_columns(tmp_path: Path) -> None:
-    empty = {("g", "a"): _output(tmp_path, ("g", "a"), ["frame"], 0)}
+    empty: DependencyLookup = {("g", "a"): _output(tmp_path, ("g", "a"), ["frame"], 0)}
 
     assert member_column_sets([empty, {}], feature="ens") == [frozenset(), frozenset()]
 
@@ -1292,11 +1298,11 @@ def test_outputs_with_rows_that_differ_are_refused_naming_the_first_entry(
     tmp_path: Path,
 ) -> None:
     same = ["frame", "prob_attack"]
-    steady = {
+    steady: DependencyLookup = {
         ("g", "a"): _output(tmp_path / "m0", ("g", "a"), same, 2),
         ("g", "b"): _output(tmp_path / "m0", ("g", "b"), same, 2),
     }
-    differing = {
+    differing: DependencyLookup = {
         ("g", "c"): _output(tmp_path / "m1", ("g", "c"), ["frame", "other"], 2),
         ("g", "b"): _output(tmp_path / "m1", ("g", "b"), ["frame", "other"], 2),
         ("g", "a"): _output(tmp_path / "m1", ("g", "a"), same, 2),
@@ -1373,7 +1379,7 @@ def test_the_out_of_fold_rows_pool_in_entry_order_whatever_order_entries_stream_
         second: _out_of_fold_table(second, [[0.6, 0.4], [np.nan, np.nan]]),
         outside: _out_of_fold_table(outside, [[0.5, 0.5]]),
     }
-    label_files = {
+    label_files: DependencyLookup = {
         entry: write_sparse_labels(
             tmp_path / f"{entry[1]}.npz",
             [(frame, 0, -1, frame % 2) for frame in range(len(table))],

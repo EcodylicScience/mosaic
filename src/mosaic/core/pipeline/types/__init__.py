@@ -54,6 +54,7 @@ if TYPE_CHECKING:
         ReadsSeriesContext as ReadsSeriesContext,
         SeriesContext as SeriesContext,
         SeriesWindow as SeriesWindow,
+        path_lookup as path_lookup,
     )
     from mosaic.core.pipeline.types.inputs import (
         InputItem as InputItem,
@@ -117,6 +118,7 @@ _MODULE_OF: Final[dict[str, str]] = {
     "ReadsSeriesContext": "mosaic.core.pipeline.types.feature",
     "SeriesContext": "mosaic.core.pipeline.types.feature",
     "SeriesWindow": "mosaic.core.pipeline.types.feature",
+    "path_lookup": "mosaic.core.pipeline.types.feature",
     "InputItem": "mosaic.core.pipeline.types.inputs",
     "InputRequire": "mosaic.core.pipeline.types.inputs",
     "Inputs": "mosaic.core.pipeline.types.inputs",
@@ -195,5 +197,6 @@ __all__ = [
     "TrackLike",
     "TracksColumn",
     "load_from_spec",
+    "path_lookup",
     "resolve_order_col",
 ]

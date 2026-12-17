@@ -2,9 +2,8 @@
 
 It threads ``tracks_run_id`` precisely so a dataset holding two tracks recipes for
 one sequence can say which to read, and its docstring explains why. For labels it
-accepted nothing: it called ``_build_labels_lookup(ds, kind)`` with the default,
-while that function's own docstring instructs callers to pass the same selector they
-gave ``resolve_labels_variants``. So on a dataset with two label recipes the
+accepted nothing: it resolved each labels source with the default, where a run's
+identity is built with a pinned selector. So on a dataset with two label recipes the
 resolver refused and named a keyword ``load_values`` did not have.
 
 The message compounded it by naming ``build_manifest``, which has no
@@ -19,14 +18,18 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from mosaic.core.dataset import Dataset
 from mosaic.core.helpers import make_entry_key
 from mosaic.core.pipeline import run as run_module
 from mosaic.core.pipeline.loading import row_individual_pairs
 from mosaic.core.pipeline.manifest import UnrunFeatureInput
 from mosaic.core.pipeline.labels_index import _ambiguous_label_variant_message
+from mosaic.core.pipeline.labels_source import ResolvedLabelsSource
 from mosaic.core.pipeline.run import load_values
 from mosaic.core.pipeline.types import (
+    DependencyLookup,
     GroundTruthLabelsSource,
+    LabelsSource,
     ResultColumn,
     TracksColumn,
 )
@@ -35,6 +38,7 @@ from tests.helpers import (
     MockDataset,
     add_track_sequences,
     individual_rows_beside_empty,
+    labels_source_of,
     make_dataset,
     result_run_root,
 )
@@ -68,12 +72,17 @@ def test_load_values_threads_the_labels_selector(
     seen: list[str | None] = []
 
     def _record(
-        _ds: object, kind: str, labels_run_id: str | None = None
-    ) -> dict[tuple[str, str], Path]:
+        read_ds: Dataset,
+        _feature: object,
+        field: str,
+        source: LabelsSource[str],
+        *,
+        labels_run_id: str | None = None,
+    ) -> ResolvedLabelsSource:
         seen.append(labels_run_id)
-        return {}
+        return labels_source_of(read_ds, field, source, {})
 
-    monkeypatch.setattr(run_module, "_build_labels_lookup", _record)
+    monkeypatch.setattr(run_module, "resolve_labels_source", _record)
 
     _ = load_values(
         ds,
@@ -82,6 +91,43 @@ def test_load_values_threads_the_labels_selector(
     )
 
     assert seen == ["chosen.0.1-abc"]
+
+
+def test_two_label_sources_of_one_kind_read_their_own_lookups(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A lookup belongs to its source, so a second source of a kind is not given the first's."""
+    ds = make_dataset(tmp_path)
+    add_track_sequences(ds, ("g1", "s1"), n_rows=4, n_ids=2)
+    first = GroundTruthLabelsSource()
+    second = GroundTruthLabelsSource(remap={2: 1})
+    files = (
+        _labels_file(tmp_path / "first.npz", label=2),
+        _labels_file(tmp_path / "second.npz", label=0),
+    )
+    asked: list[LabelsSource[str]] = []
+
+    def _resolve(
+        read_ds: Dataset,
+        _feature: object,
+        field: str,
+        source: LabelsSource[str],
+        *,
+        labels_run_id: str | None = None,
+    ) -> ResolvedLabelsSource:
+        asked.append(source)
+        return labels_source_of(
+            read_ds, field, source, {("g1", "s1"): files[len(asked) - 1]}
+        )
+
+    monkeypatch.setattr(run_module, "resolve_labels_source", _resolve)
+
+    values = load_values(ds, [TracksColumn(column="X"), first, second])
+
+    assert asked == [first, second]
+    resident = values[values["id"] == 0]
+    assert resident["labels-behavior"].unique().tolist() == [2]
+    assert resident["labels-behavior-1"].unique().tolist() == [0]
 
 
 def test_a_misspelled_result_column_is_refused(tmp_path: Path) -> None:
@@ -199,14 +245,14 @@ def test_a_literal_internal_suffix_keeps_its_source(
     assert values["speed__2"].eq(42).all()
 
 
-def _labels_file(path: Path) -> Path:
-    """A resident -> intruder event on every frame, with no background class."""
+def _labels_file(path: Path, *, label: int = 2) -> Path:
+    """A resident -> intruder event of *label* on every frame, with no background class."""
     np.savez(
         path,
         label_format="individual_pair_v1",
         frames=np.arange(4),
         individual_ids=np.tile([0, 1], (4, 1)),
-        labels=np.full(4, 2),
+        labels=np.full(4, label),
         label_ids=np.arange(4),
         label_names=np.array(["attack", "investigation", "mount", "other"]),
         background_id=np.int32(-1),
@@ -214,15 +260,18 @@ def _labels_file(path: Path) -> Path:
     return path
 
 
-def _with_labels(
-    monkeypatch: pytest.MonkeyPatch, lookup: dict[tuple[str, str], Path]
-) -> None:
-    def _lookup(
-        _ds: object, kind: str, labels_run_id: str | None = None
-    ) -> dict[tuple[str, str], Path]:
-        return lookup
+def _with_labels(monkeypatch: pytest.MonkeyPatch, lookup: DependencyLookup) -> None:
+    def _resolve(
+        read_ds: Dataset,
+        _feature: object,
+        field: str,
+        source: LabelsSource[str],
+        *,
+        labels_run_id: str | None = None,
+    ) -> ResolvedLabelsSource:
+        return labels_source_of(read_ds, field, source, lookup)
 
-    monkeypatch.setattr(run_module, "_build_labels_lookup", _lookup)
+    monkeypatch.setattr(run_module, "resolve_labels_source", _resolve)
 
 
 def test_an_entry_without_a_label_file_is_unlabeled(

@@ -54,6 +54,7 @@ from mosaic.core.pipeline._loaders import LoadSpec
 from mosaic.core.pipeline._utils import FeatureMeta, atomic_write
 from mosaic.core.pipeline.types import (
     DependencyLookup,
+    path_lookup,
     GroundTruthLabelsSource,
     Inputs,
     InputStream,
@@ -798,7 +799,7 @@ class LabelsClassifier:
         artifact_paths: dict[str, Path],
         dependency_lookups: dict[str, DependencyLookup],
     ) -> bool:
-        LabelsClassifier.read.update(dependency_lookups["labels"])
+        LabelsClassifier.read.update(path_lookup(dependency_lookups["labels"]))
         return True
 
     def fit(self, inputs: InputStream) -> None:

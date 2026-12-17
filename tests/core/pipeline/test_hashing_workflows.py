@@ -24,6 +24,7 @@ from mosaic.core.pipeline.tracks_index import read_tracks_index
 from mosaic.core.pipeline.tracks_raw_index import read_tracks_raw_index
 from mosaic.core.dataset import Dataset, new_dataset_manifest
 from mosaic.core.pipeline.types import (
+    DependencyLookup,
     InputRequire,
     Inputs,
     InputStream,
@@ -69,7 +70,7 @@ class _FeatureBase:
         self,
         run_root: Path,
         artifact_paths: dict[str, Path],
-        dependency_lookups: dict[str, dict[tuple[str, str], Path]],
+        dependency_lookups: dict[str, DependencyLookup],
     ) -> bool:
         return True
 
@@ -108,7 +109,7 @@ class _GlobalFit(_PerFrame):
         self,
         run_root: Path,
         artifact_paths: dict[str, Path],
-        dependency_lookups: dict[str, dict[tuple[str, str], Path]],
+        dependency_lookups: dict[str, DependencyLookup],
     ) -> bool:
         return (run_root / "state.txt").exists()
 

@@ -34,6 +34,17 @@ from mosaic.core.label_intervals import SEGMENTS_FORMAT, LabelSegments
 from mosaic.core.multi_label import MULTI_LABEL_FORMAT, MultiLabelFile
 from mosaic.core.params import Declared
 from mosaic.core.pipeline.labels_index import write_labels_row
+from mosaic.core.pipeline.labels_source import (
+    LabelsTerms,
+    ResolvedLabelsSource,
+    labels_terms,
+    resolve_labels_sources,
+)
+from mosaic.core.pipeline.types import (
+    DependencyLookup,
+    Feature,
+    LabelsSource,
+)
 
 CALMS21_NAMES: tuple[str, ...] = ("attack", "investigation", "mount", "other")
 """The CalMS21 behavior vocabulary, ids 0 to 3."""
@@ -82,6 +93,35 @@ def write_sparse_labels(
     path.parent.mkdir(parents=True, exist_ok=True)
     np.savez(path, allow_pickle=True, **payload)
     return path
+
+
+def labels_terms_of(
+    ds: Dataset, feature: Feature, labels_run_id: str | None = None
+) -> LabelsTerms:
+    """The ``_labels`` variants and ``_labels_content`` digests of *feature*'s run."""
+    resolved = resolve_labels_sources(ds, feature, labels_run_id=labels_run_id)
+    return labels_terms(resolved.values())
+
+
+def labels_source_of(
+    ds: Dataset, field: str, source: LabelsSource[str], lookup: DependencyLookup
+) -> ResolvedLabelsSource:
+    """A resolution of *source* whose rows name the files of *lookup*, as a resolver answers."""
+    rows = pd.DataFrame(
+        {
+            "group": [group for group, _ in lookup],
+            "sequence": [sequence for _, sequence in lookup],
+            "abs_path": [str(path) for path in lookup.values()],
+        }
+    )
+    return ResolvedLabelsSource(
+        field=field,
+        source=source,
+        variants=(),
+        content=None,
+        rows=rows,
+        dataset=ds,
+    )
 
 
 def add_labels(

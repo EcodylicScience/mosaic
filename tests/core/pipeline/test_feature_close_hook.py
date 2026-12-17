@@ -21,7 +21,12 @@ from mosaic.core.pipeline.run import (
     run_feature,
 )
 from mosaic.core.pipeline.parallelism import process_capable
-from mosaic.core.pipeline.types import Inputs, InputStream, TrackInput
+from mosaic.core.pipeline.types import (
+    DependencyLookup,
+    Inputs,
+    InputStream,
+    TrackInput,
+)
 from mosaic.core.pipeline.feature_levels import EmitsLevel
 from mosaic.core.params import Params
 from tests.helpers import (
@@ -80,7 +85,7 @@ class _ClosingFeature:
         self,
         run_root: Path,
         artifact_paths: dict[str, Path],
-        dependency_lookups: dict[str, dict[tuple[str, str], Path]],
+        dependency_lookups: dict[str, DependencyLookup],
     ) -> bool:
         return self._state_ready
 

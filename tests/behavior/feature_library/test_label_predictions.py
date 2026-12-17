@@ -9,7 +9,7 @@ by entry or by block, that the fold readers of the classifiers read.
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 
 import numpy as np
@@ -83,13 +83,13 @@ def _scene_rows(frames: int = FRAMES) -> pd.DataFrame:
 
 
 def _feature(
-    files: dict[tuple[str, str], Path],
+    files: Mapping[tuple[str, str], Path],
     run_root: Path,
     params: dict[str, object] | None = None,
 ) -> tuple[LabelPredictions, bool]:
     """The feature over *files*, with what its ``load_state`` answered."""
     feature = LabelPredictions(params=params or {})
-    loaded = feature.load_state(run_root, {}, {"predictions": files})
+    loaded = feature.load_state(run_root, {}, {"predictions": dict(files)})
     return feature, loaded
 
 

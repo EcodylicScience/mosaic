@@ -392,7 +392,7 @@ class ExtractLabeledTemplates:
         self._labeled_frames: dict[tuple[str, str], tuple[int, int]] = {}
         # The labeled rows of each entry, counted over every series.
         self._labeled_rows: dict[tuple[str, str], int] = {}
-        self._labels_lookup: dict[tuple[str, str], Path] = {}
+        self._labels_lookup: DependencyLookup = {}
         self._rng = np.random.default_rng(self.params.random_state)
 
     def load_state(

@@ -42,6 +42,7 @@ from mosaic.core.pipeline.run import (
     start_feature_worker,
 )
 from mosaic.core.pipeline.types import COLUMNS as C
+from mosaic.core.pipeline.types import DependencyLookup
 from mosaic.core.pose_columns import pose_column_pairs
 from mosaic.core.track_library.calms21 import calms21_to_trex_df
 from tests.helpers import write_calms21_npy, written_by_worker
@@ -855,7 +856,7 @@ def test_both_features_match_the_loops_for_a_frame_stored_as_it_arrived(
 # --- the scale a body-scale run supplies -------------------------------------
 
 
-def _scale_run(tmp_path: Path, scales: list[float]) -> dict[tuple[str, str], Path]:
+def _scale_run(tmp_path: Path, scales: list[float]) -> DependencyLookup:
     path = tmp_path / "scale.parquet"
     pd.DataFrame({"scale": scales}).to_parquet(path)
     return {("g", "s"): path}

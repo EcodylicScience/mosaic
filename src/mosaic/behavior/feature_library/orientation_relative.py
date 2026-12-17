@@ -37,6 +37,7 @@ from mosaic.core.pipeline.types import (
     InputStream,
     Result,
     TrackInput,
+    path_lookup,
 )
 from mosaic.core.params import Declared, Params
 
@@ -175,7 +176,8 @@ class OrientationRelativeFeature:
         artifact_paths: dict[str, Path],
         dependency_lookups: dict[str, DependencyLookup],
     ) -> bool:
-        self._scale_lookup = dependency_lookups.get("scale")
+        scale = dependency_lookups.get("scale")
+        self._scale_lookup = None if scale is None else path_lookup(scale)
         return True
 
     def _scale_for(self, group: str, sequence: str) -> float | None:

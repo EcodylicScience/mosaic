@@ -24,6 +24,7 @@ from mosaic.core.pipeline.types import (
     InputStream,
     LabelsSource,
     TrackInputs,
+    path_lookup,
 )
 from mosaic.core.spaces import TRACK_SPACES, TrackSpace
 from mosaic.core.params import Declared, Params
@@ -134,7 +135,7 @@ class IdTagColumns:
         dependency_lookups: dict[str, DependencyLookup],
     ) -> bool:
         self._labels = {}
-        labels_lookup = dependency_lookups.get("labels", {})
+        labels_lookup = path_lookup(dependency_lookups.get("labels", {}))
         for (group, sequence), path in labels_lookup.items():
             if not path.exists():
                 continue

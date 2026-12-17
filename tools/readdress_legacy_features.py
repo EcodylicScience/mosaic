@@ -98,13 +98,13 @@ from mosaic.core.pipeline.index import (
     feature_index_path,
     feature_run_root,
 )
+from mosaic.core.pipeline.labels_source import labels_terms, resolve_labels_sources
 from mosaic.core.pipeline.manifest import build_manifest
 from mosaic.core.index_backup import backup_index
 from mosaic.core.pipeline.resolve import resolve_references
 from mosaic.core.pipeline.run import (
     build_run_params_payload,
     compute_run_id,
-    resolve_labels_variants,
 )
 from mosaic.core.pipeline.track_universe import AmbiguousTrackLeaf
 from mosaic.core.pipeline.types import Result
@@ -469,7 +469,9 @@ def process(ds: Dataset, apply: bool) -> tuple[list[Run], dict[Path, Path]]:
             resolve_references(ds, feature)
             if not feature.inputs.is_empty:
                 _, scope = build_manifest(ds, feature.inputs, on_missing_run="empty")
-            labels_variants = resolve_labels_variants(ds, feature, None)
+            labels_variants = labels_terms(
+                resolve_labels_sources(ds, feature).values()
+            ).variants
         except (OSError, ValueError, AmbiguousTrackLeaf) as exc:
             run.verdict, run.new_run_id = "skipped", run.run_id
             run.reason = f"inputs do not resolve in this dataset: {exc}"

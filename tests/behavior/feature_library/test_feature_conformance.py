@@ -24,7 +24,7 @@ from mosaic.behavior.feature_library.registry import FEATURES
 from mosaic.core.narrowing import is_object_tuple
 from mosaic.core.pipeline.column_contract import Column, declared_provides
 from mosaic.core.pipeline.graph.resolve import builtin_declaration_catalog
-from mosaic.core.pipeline.loading import CROSS_JOIN_FEATURES
+from mosaic.core.pipeline.loading import CROSS_JOIN_FEATURES, reads_multi_label
 from mosaic.core.pipeline.parallelism import process_capable
 from mosaic.core.pipeline.run_tables import run_table_name_problems
 from mosaic.core.spaces import TRACK_SPACES, TrackSpace
@@ -623,6 +623,23 @@ def test_these_features_declare_follows_ids(slug: str, follows: bool) -> None:
     """A feature that reads each row alone declares False, one that groups by id True."""
     by_slug = {cls.name: cls for cls in FEATURE_CLASSES}
     assert vars(by_slug[slug])["follows_ids"] is follows
+
+
+def test_multi_head_classifier_alone_reads_labels_as_multi_label() -> None:
+    """The multi-label reading is declared by the one feature that reads it."""
+    readers = [cls.name for cls in FEATURE_CLASSES if reads_multi_label(cls)]
+
+    assert readers == ["multi-head-classifier"]
+
+
+@pytest.mark.parametrize("cls", FEATURE_CLASSES, ids=FEATURE_IDS)
+def test_a_declared_multi_label_reader_is_a_bool(cls: type) -> None:
+    """A value that is not True reads per frame, so a non-bool is a misspelling."""
+    declared: object = getattr(cls, "multi_label_reader", False)
+
+    assert isinstance(declared, bool), (
+        f"{cls.__name__} declares multi_label_reader = {declared!r}, not a bool."
+    )
 
 
 _EVERY_SPACE: frozenset[TrackSpace] = frozenset(TRACK_SPACES)

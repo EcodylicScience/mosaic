@@ -7,7 +7,11 @@ tracks variants. One builder keeps that set in one place.
 
 from __future__ import annotations
 
-from typing import Final
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
+from typing import Final, Literal
+
+import numpy as np
 
 from mosaic.core.annotations.behavior_events import (
     BehaviorCategory,
@@ -21,12 +25,32 @@ from mosaic.core.annotations.behavior_events import (
 from mosaic.core.annotations.projection import write_scoring_revision
 from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline.label_series_index import SeriesRevision
+from mosaic.core.revision_labels import (
+    RevisionLabels,
+    open_label_arrays,
+    selected_categories,
+)
+from tests.helpers.datasets import make_dataset
 
 __all__ = [
     "BEHAVIOR_ETHOGRAM",
+    "CHASE",
     "FIRST_VARIANT",
+    "FLINCH",
+    "FOLLOW",
+    "GROOM",
+    "HUDDLE",
+    "NUDGE",
+    "REST",
+    "REVISION_ENTRY",
+    "REVISION_ETHOGRAM",
     "SECOND_VARIANT",
+    "SNIFF",
     "event_set",
+    "linked_individual",
+    "revision_source",
+    "scored_event",
+    "write_converted",
     "write_revision",
 ]
 
@@ -183,3 +207,113 @@ def write_revision(ds: Dataset, key: str, events: BehaviorEventSet) -> SeriesRev
         csv=_csv_of(events),
         origin={"dolt_commit": "test"},
     )
+
+
+CHASE, FOLLOW, NUDGE, FLINCH, GROOM, REST, HUDDLE, SNIFF = (
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+)
+
+REVISION_ETHOGRAM = BehaviorEthogram(
+    id=4,
+    categories=(
+        BehaviorCategory(id=CHASE, name="chase", type="interval", scope="directed"),
+        BehaviorCategory(id=FOLLOW, name="follow", type="interval", scope="directed"),
+        BehaviorCategory(id=NUDGE, name="nudge", type="interval", scope="directed"),
+        BehaviorCategory(id=FLINCH, name="flinch", type="point", scope="individual"),
+        BehaviorCategory(id=GROOM, name="groom", type="interval", scope="individual"),
+        BehaviorCategory(id=REST, name="rest", type="interval", scope="individual"),
+        BehaviorCategory(
+            id=HUDDLE, name="huddle", type="interval", scope="symmetrical"
+        ),
+        BehaviorCategory(id=SNIFF, name="sniff", type="interval", scope="symmetrical"),
+    ),
+    modifiers=(),
+)
+"""Three directed, one point, two individual and two symmetrical categories."""
+
+REVISION_ENTRY = ("g", "s")
+
+
+def linked_individual(
+    individual_id: int,
+    *objects: int,
+    scored: tuple[int, int] | None = None,
+    variant: str = FIRST_VARIANT,
+) -> BehaviorIndividual:
+    return BehaviorIndividual(id=individual_id, links={variant: objects}, scored=scored)
+
+
+def scored_event(
+    individual: int,
+    category: int,
+    start: int,
+    end: int,
+    *,
+    partner: int | None = None,
+) -> BehaviorEvent:
+    return BehaviorEvent(
+        individual=individual,
+        partner=partner,
+        category=category,
+        point=category == FLINCH,
+        start_frame=start,
+        end_frame=end,
+        modifiers={},
+    )
+
+
+def revision_source(
+    tmp_path: Path,
+    individuals: Sequence[BehaviorIndividual],
+    events: Sequence[BehaviorEvent],
+    *,
+    categories: tuple[int, ...] | None = None,
+    remap: Mapping[int, int] | None = None,
+    tracks: str = FIRST_VARIANT,
+    label_format: Literal[
+        "individual_pair_v1", "multi_label_v1"
+    ] = "individual_pair_v1",
+) -> RevisionLabels:
+    """A revision of one sequence ``("g", "s")`` written into a test dataset."""
+    ds = make_dataset(tmp_path / "52", name="project")
+    sequence = BehaviorSequence(
+        group=REVISION_ENTRY[0],
+        sequence=REVISION_ENTRY[1],
+        fps=25.0,
+        individuals=tuple(individuals),
+        events=tuple(events),
+    )
+    saved = write_revision(
+        ds, "7", BehaviorEventSet(ethogram=REVISION_ETHOGRAM, sequences=(sequence,))
+    )
+    return RevisionLabels(
+        payload=saved.path,
+        key="7",
+        revision=saved.revision,
+        digest=saved.digest,
+        entry=REVISION_ENTRY,
+        tracks_run_id=tracks,
+        categories=selected_categories(REVISION_ETHOGRAM, categories),
+        remap=remap,
+        label_format=label_format,
+    )
+
+
+def write_converted(source: RevisionLabels, path: Path) -> Path:
+    """The arrays of *source* in a ``.npz`` at *path*, as a conversion would write them.
+
+    A reader that takes a ``Path`` reads the file by the rules of a converted file,
+    where a reader that takes *source* reads the entry by those of a revision.
+    """
+    # numpy's stub types a splatted mapping as the allow_pickle keyword.
+    savez: Callable[..., None] = np.savez
+    path.parent.mkdir(parents=True, exist_ok=True)
+    savez(path, **open_label_arrays(source))
+    return path

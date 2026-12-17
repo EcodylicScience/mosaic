@@ -28,6 +28,7 @@ from mosaic.core.pipeline.feature_levels import EmitsLevel
 from mosaic.core.pipeline.run import run_feature
 from mosaic.core.pipeline.tracks_index import backfill_frame_extents
 from mosaic.core.pipeline.types import (
+    DependencyLookup,
     Feature,
     Inputs,
     InputStream,
@@ -92,7 +93,7 @@ class StubFeature:
         self,
         run_root: Path,
         artifact_paths: dict[str, Path],
-        dependency_lookups: dict[str, dict[tuple[str, str], Path]],
+        dependency_lookups: dict[str, DependencyLookup],
     ) -> bool:
         return True
 

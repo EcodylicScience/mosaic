@@ -38,6 +38,7 @@ from mosaic.core.pipeline.run import run_feature
 from mosaic.core.pipeline.tracks_index import backfill_frame_extents
 from mosaic.core.pipeline.feature_levels import EmitsLevel
 from mosaic.core.pipeline.types import (
+    DependencyLookup,
     InputRequire,
     Inputs,
     InputStream,
@@ -119,7 +120,7 @@ class _StatelessFeature:
         self,
         run_root: Path,
         artifact_paths: dict[str, Path],
-        dependency_lookups: dict[str, dict[tuple[str, str], Path]],
+        dependency_lookups: dict[str, DependencyLookup],
     ) -> bool:
         return True
 
@@ -169,7 +170,7 @@ class _StatefulFeature:
         self,
         run_root: Path,
         artifact_paths: dict[str, Path],
-        dependency_lookups: dict[str, dict[tuple[str, str], Path]],
+        dependency_lookups: dict[str, DependencyLookup],
     ) -> bool:
         state_path = run_root / "state.json"
         if state_path.exists():
@@ -230,7 +231,7 @@ class _EmptyInputFeature:
         self,
         run_root: Path,
         artifact_paths: dict[str, Path],
-        dependency_lookups: dict[str, dict[tuple[str, str], Path]],
+        dependency_lookups: dict[str, DependencyLookup],
     ) -> bool:
         return True
 
@@ -1186,7 +1187,7 @@ class _FrameEcho:
         self,
         run_root: Path,
         artifact_paths: dict[str, Path],
-        dependency_lookups: dict[str, dict[tuple[str, str], Path]],
+        dependency_lookups: dict[str, DependencyLookup],
     ) -> bool:
         _ = run_root, artifact_paths, dependency_lookups
         return True
@@ -1519,7 +1520,7 @@ class _ArenaEcho:
         self,
         run_root: Path,
         artifact_paths: dict[str, Path],
-        dependency_lookups: dict[str, dict[tuple[str, str], Path]],
+        dependency_lookups: dict[str, DependencyLookup],
     ) -> bool:
         _ = run_root, artifact_paths, dependency_lookups
         return True
@@ -1594,7 +1595,7 @@ class _JoinsTwo:
         self,
         run_root: Path,
         artifact_paths: dict[str, Path],
-        dependency_lookups: dict[str, dict[tuple[str, str], Path]],
+        dependency_lookups: dict[str, DependencyLookup],
     ) -> bool:
         _ = run_root, artifact_paths, dependency_lookups
         return True
@@ -2343,7 +2344,7 @@ class _FitsEcho(EchoFeature):
         self,
         run_root: Path,
         artifact_paths: dict[str, Path],
-        dependency_lookups: dict[str, dict[tuple[str, str], Path]],
+        dependency_lookups: dict[str, DependencyLookup],
     ) -> bool:
         return False
 
@@ -2363,7 +2364,7 @@ class _PinnedFitsEcho(_FitsEcho):
         self,
         run_root: Path,
         artifact_paths: dict[str, Path],
-        dependency_lookups: dict[str, dict[tuple[str, str], Path]],
+        dependency_lookups: dict[str, DependencyLookup],
     ) -> bool:
         self.fitted_entries = (("g", "s1"), ("g", "s2"))
         return False

@@ -55,6 +55,7 @@ from mosaic.core.strict_model import terse
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
+    from mosaic.core.pipeline.behavior_reads import BehaviorCompositionRead
     from mosaic.core.pipeline.tag_reads import TagCompositionRead
 
 __all__ = [
@@ -554,6 +555,7 @@ def entry_compositions(
     lookup: ArenaLookup | None = None,
     recorded: Mapping[Entry, Mapping[str, str]] | None = None,
     tags: TagCompositionRead | None = None,
+    behavior: BehaviorCompositionRead | None = None,
 ) -> dict[Entry, dict[str, str]]:
     """Return each entry's compositions, with its layout digest when *roots* asks.
 
@@ -561,7 +563,9 @@ def entry_compositions(
     *roots* holds ``arenas``, the digest of :func:`arenas_compositions` joins
     each entry that has a layout, under ``arenas``. When *roots* holds ``tags``
     and *tags* is given, the digest of :func:`~.tag_reads.tag_compositions` joins
-    each entry, under ``tags``.
+    each entry, under ``tags``. When *roots* holds ``behavior`` and *behavior* is given,
+    the digest of :func:`~.behavior_reads.behavior_compositions` joins each entry whose
+    revisions resolve, under ``behavior``.
 
     Args:
         ds: The dataset.
@@ -574,6 +578,8 @@ def entry_compositions(
         tags: What the ``tags`` composition is read over, or ``None`` to leave
             it out. A table that does not resolve, or that lacks a named tag,
             adds nothing.
+        behavior: What the ``behavior`` composition is read over, or ``None`` to
+            leave it out. A revision that does not resolve adds nothing.
     """
     wanted = list(entries)
     compositions = (
@@ -599,4 +605,14 @@ def entry_compositions(
                 digests = {}
             for entry, digest in digests.items():
                 compositions.setdefault(entry, {})[TAGS_ROOT] = digest
+    if behavior is not None:
+        from mosaic.core.pipeline.behavior_reads import (
+            BEHAVIOR_ROOT,
+            behavior_compositions,
+        )
+
+        if BEHAVIOR_ROOT in roots:
+            for entry, digest in behavior_compositions(ds, behavior, wanted).items():
+                if digest:
+                    compositions.setdefault(entry, {})[BEHAVIOR_ROOT] = digest
     return compositions

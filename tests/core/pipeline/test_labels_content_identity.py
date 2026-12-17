@@ -11,6 +11,8 @@ import zipfile
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
+import pytest
 
 from mosaic.cli._features import build_feature
 from mosaic.core.dataset import Dataset
@@ -21,16 +23,16 @@ from mosaic.core.pipeline.fit_scope import (
     write_fit_scope,
 )
 from mosaic.core.pipeline.inventory.params import RunParams
+from mosaic.core.pipeline import labels_source as labels_source_module
 from mosaic.core.pipeline.labels_content import labels_file_digest
+from mosaic.core.pipeline.labels_source import labels_sources, resolve_labels_source
 from mosaic.core.pipeline.run import (
     build_run_params_payload,
     compute_run_id,
-    resolve_labels_content,
-    resolve_labels_variants,
 )
 from mosaic.core.pipeline.types import Feature, GroundTruthLabelsSource
 
-from tests.helpers import make_dataset
+from tests.helpers import labels_terms_of, make_dataset
 
 
 def _run_id(*digests: str) -> str:
@@ -148,33 +150,33 @@ def test_a_dataset_without_authored_labels_resolves_no_content(tmp_path: Path) -
     ds = make_dataset(tmp_path / "ds")
     feature = _id_tag_reader()
 
-    assert resolve_labels_content(ds, feature) == ()
+    assert labels_terms_of(ds, feature).content == ()
 
 
 def test_the_content_of_an_authored_file_moves_with_an_edit(tmp_path: Path) -> None:
     ds = make_dataset(tmp_path / "ds")
     feature = _id_tag_reader()
     _ = _save_tags(ds, "s1", focal=0)
-    first = resolve_labels_content(ds, feature)
+    first = labels_terms_of(ds, feature).content
 
     _ = _save_tags(ds, "s1", focal=1, overwrite=True)
-    second = resolve_labels_content(ds, feature)
+    second = labels_terms_of(ds, feature).content
 
     assert len(first) == 1
     assert len(second) == 1
     assert first != second
-    assert resolve_labels_variants(ds, feature) == ()
+    assert labels_terms_of(ds, feature).variants == ()
 
 
 def test_a_sequence_added_to_the_kind_moves_the_content(tmp_path: Path) -> None:
     ds = make_dataset(tmp_path / "ds")
     feature = _id_tag_reader()
     _ = _save_tags(ds, "s1", focal=0)
-    before = resolve_labels_content(ds, feature)
+    before = labels_terms_of(ds, feature).content
 
     _ = _save_tags(ds, "s2", focal=0)
 
-    assert resolve_labels_content(ds, feature) != before
+    assert labels_terms_of(ds, feature).content != before
 
 
 def test_a_pinned_labels_variant_names_no_authored_content(tmp_path: Path) -> None:
@@ -182,7 +184,34 @@ def test_a_pinned_labels_variant_names_no_authored_content(tmp_path: Path) -> No
     feature = _id_tag_reader()
     _ = _save_tags(ds, "s1", focal=0)
 
-    assert resolve_labels_content(ds, feature, "convert-labels-x.0.1-aaaaaaaaaa") == ()
+    assert labels_terms_of(ds, feature, "convert-labels-x.0.1-aaaaaaaaaa").content == ()
+
+
+def test_a_sources_lookup_and_terms_come_from_one_read_of_the_index(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A row added after the read cannot give the terms one entry set and the lookup another."""
+    ds = make_dataset(tmp_path / "ds")
+    feature = _id_tag_reader()
+    _ = _save_tags(ds, "s1", focal=0)
+    before = labels_terms_of(ds, feature).content
+    reads: list[str] = []
+    read_labels = labels_source_module.labels_rows
+
+    def _read_then_import(read_ds: Dataset, kind: str) -> pd.DataFrame:
+        rows = read_labels(read_ds, kind)
+        reads.append(kind)
+        _ = _save_tags(ds, "s2", focal=0)
+        return rows
+
+    monkeypatch.setattr(labels_source_module, "labels_rows", _read_then_import)
+    ((field, source),) = labels_sources(feature)
+
+    resolved = resolve_labels_source(ds, feature, field, source)
+
+    assert reads == [source.kind]
+    assert sorted(resolved.lookup) == [("g", "s1")]
+    assert (resolved.content,) == before
 
 
 def test_a_feature_without_a_labels_source_resolves_no_content(
@@ -191,7 +220,7 @@ def test_a_feature_without_a_labels_source_resolves_no_content(
     ds = make_dataset(tmp_path / "ds")
     _ = _save_tags(ds, "s1", focal=0)
 
-    assert resolve_labels_content(ds, build_feature("speed-angvel", None, None)) == ()
+    assert labels_terms_of(ds, build_feature("speed-angvel", None, None)).content == ()
 
 
 def test_the_ground_truth_source_is_read_as_a_labels_source(tmp_path: Path) -> None:
@@ -203,10 +232,11 @@ def test_the_ground_truth_source_is_read_as_a_labels_source(tmp_path: Path) -> N
         {"labels": GroundTruthLabelsSource(kind="id_tags"), "n_total": 10},
     )
 
-    assert resolve_labels_content(ds, reader) == resolve_labels_content(
-        ds, _id_tag_reader()
+    assert (
+        labels_terms_of(ds, reader).content
+        == labels_terms_of(ds, _id_tag_reader()).content
     )
-    assert len(resolve_labels_content(ds, reader)) == 1
+    assert len(labels_terms_of(ds, reader).content) == 1
 
 
 def test_the_digest_of_an_npz_ignores_how_the_archive_was_written(

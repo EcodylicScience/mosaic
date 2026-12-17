@@ -59,8 +59,8 @@ def _is_retired_value(name: str, value: object) -> bool:
 class LabelsSource(NestedParams, Generic[K]):
     """Base class for dataset label dependencies.
 
-    Resolved to <dataset_root>/labels/<kind>/ by _build_labels_lookup and
-    resolve_labels_variants in core/pipeline/run.py.
+    Resolved to <dataset_root>/labels/<kind>/ by resolve_labels_source in
+    core/pipeline/labels_source.py.
     """
 
     kind: Annotated[K, Declared(_KIND_DESCRIPTION)]

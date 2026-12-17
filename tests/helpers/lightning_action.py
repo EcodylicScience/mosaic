@@ -36,6 +36,7 @@ import numpy.typing as npt
 import pandas as pd
 import pytest
 
+from mosaic.core.pipeline.types import DependencyLookup
 from tests.helpers.labels import Event, write_sparse_labels
 
 if TYPE_CHECKING:
@@ -205,7 +206,7 @@ class TemplatesStudy:
     """The files a fit reads that `extract-labeled-templates` and the labels leave."""
 
     root: Path
-    label_files: dict[StudyEntry, Path]
+    label_files: DependencyLookup
 
     @property
     def templates(self) -> Path:
@@ -229,7 +230,7 @@ def write_templates_study(
     ``extract-labeled-templates`` 0.8 or later does, and without it the provenance has
     no ``labeled_rows``, as an older run's.
     """
-    label_files: dict[StudyEntry, Path] = {}
+    label_files: DependencyLookup = {}
     for entry, entry_events in events.items():
         if entry_events:
             label_files[entry] = write_sparse_labels(

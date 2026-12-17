@@ -35,7 +35,12 @@ from mosaic.core.pipeline.run import (
     resolve_feature_identity,
     run_feature,
 )
-from mosaic.core.pipeline.types import DependencyLookup, InputStream, TrackInputs
+from mosaic.core.pipeline.types import (
+    DependencyLookup,
+    InputStream,
+    TrackInputs,
+    path_lookup,
+)
 from mosaic.core.pipeline.tag_reads import (
     TAGS_ROOT,
     TagCompositionRead,
@@ -114,7 +119,7 @@ class _Stamp:
         dependency_lookups: dict[str, DependencyLookup],
     ) -> bool:
         self.lookup = dependency_lookups.get("_tags", {})
-        paths = set(self.lookup.values())
+        paths = set(path_lookup(self.lookup).values())
         self._tags = {}
         for path in paths:
             for sequence in read_tag_table(path).sequences:
@@ -636,6 +641,32 @@ def test_a_cached_table_is_read_again_after_its_payload_is_rewritten_in_place(
 
     assert cached_tag_table(ds, None) is None
     assert counted.reads == 1
+
+
+def test_a_table_that_does_not_resolve_is_looked_for_once_until_a_file_changes(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    looked = 0
+    real = tag_reads.resolve_tag_table
+
+    def counted(
+        dataset: Dataset, ref: LabelRevisionRef | None, *, kind: str
+    ) -> tag_reads.ResolvedTagTable:
+        nonlocal looked
+        looked += 1
+        return real(dataset, ref, kind=kind)
+
+    monkeypatch.setattr(tag_reads, "resolve_tag_table", counted)
+
+    assert cached_tag_table(ds, None) is None
+    assert cached_tag_table(ds, None) is None
+    assert looked == 1
+
+    table = _table()
+    _ = write_tags(ds, table)
+
+    assert cached_tag_table(ds, None) == table
+    assert looked == 2
 
 
 def test_a_named_revision_stays_the_table_it_names_after_a_later_one(

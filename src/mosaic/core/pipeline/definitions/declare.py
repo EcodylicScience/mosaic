@@ -383,7 +383,7 @@ def declare_class(
 
     sidecar = DefinitionSidecar(
         format=SIDECAR_FORMAT,
-        format_version=sidecar_format_version(attributes_record),
+        format_version=sidecar_format_version(flags_record, attributes_record),
         name=name,
         digest=digest,
         defined_on=defined_on,
@@ -521,6 +521,13 @@ def _flags(cls: type, findings: _Findings) -> dict[str, object]:
         flags["follows_ids"] = follows_ids
     elif follows_ids is not _ABSENT:
         findings.add("attribute", "follows_ids", "follows_ids must be a bool")
+    multi_label_reader = _declared(cls, "multi_label_reader")
+    if isinstance(multi_label_reader, bool):
+        flags["multi_label_reader"] = multi_label_reader
+    elif multi_label_reader is not _ABSENT:
+        findings.add(
+            "attribute", "multi_label_reader", "multi_label_reader must be a bool"
+        )
     relates = _declared(cls, "relates")
     if relates in RELATES_LEVELS:
         flags["relates"] = relates

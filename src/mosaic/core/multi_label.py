@@ -36,11 +36,12 @@ from __future__ import annotations
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final, Self
+from typing import Final
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
+from mosaic.core.revision_labels import LabelInput, RevisionLabels, open_label_arrays
 from mosaic.core.label_intervals import (
     SCENE_LEVEL,
     SEG_END_FRAME,
@@ -110,14 +111,14 @@ _DEFAULT_REMEDY: Final = "Read it through a labels source with `behavior`."
 
 
 def multi_label_refusal(
-    path: Path | str, reader: str, remedy: str = _DEFAULT_REMEDY
+    path: LabelInput | str, reader: str, remedy: str = _DEFAULT_REMEDY
 ) -> MultiLabelRefused:
     """The refusal of a ``multi_label_v1`` file for a *reader* of frames.
 
     A caller that already knows the file's format raises the result.
 
     Args:
-        path: The file, named in the message.
+        path: The file, or the entry of a revision, named in the message.
         reader: The public function or method that refuses, named in the message.
         remedy: What the user does instead, ended by its own punctuation. The
             default sends the reader of a label file's frames to a labels source
@@ -134,7 +135,7 @@ def multi_label_refusal(
 
 def refuse_multi_label(
     label_format: str,
-    path: Path | str,
+    path: LabelInput | str,
     reader: str,
     remedy: str = _DEFAULT_REMEDY,
 ) -> None:
@@ -406,7 +407,7 @@ class MultiLabelFile:
             )
 
     @classmethod
-    def from_npz(cls, path: Path | str) -> Self:
+    def from_npz(cls, path: Path | str) -> MultiLabelFile:
         """Read and validate a ``multi_label_v1`` file.
 
         Args:
@@ -441,29 +442,7 @@ class MultiLabelFile:
                 arrays = {key: npz[key] for key in _REQUIRED_KEYS}
             except ValueError as error:
                 raise ValueError(f"{path}: {error}") from error
-        for key in _SCALAR_KEYS:
-            if arrays[key].ndim != 0:
-                raise ValueError(
-                    f"{path}: {key} must be a scalar string, got shape "
-                    f"{arrays[key].shape}"
-                )
-        return cls(
-            group=str(arrays["group"]),
-            sequence=str(arrays["sequence"]),
-            label_ids=arrays["label_ids"],
-            label_names=arrays["label_names"],
-            seg_start_frame=arrays[SEG_START_FRAME],
-            seg_end_frame=arrays[SEG_END_FRAME],
-            seg_label=arrays[SEG_LABEL],
-            seg_individual=arrays[SEG_INDIVIDUAL],
-            seg_target=arrays[_SEG_TARGET],
-            scored_individual=arrays[_SCORED_INDIVIDUAL],
-            scored_target=arrays[_SCORED_TARGET],
-            scored_label=arrays[_SCORED_LABEL],
-            scored_start_frame=arrays[_SCORED_START_FRAME],
-            scored_end_frame=arrays[_SCORED_END_FRAME],
-            source=path,
-        )
+        return _from_arrays(arrays, where=path, source=path)
 
     def to_payload(self) -> dict[str, NDArray[np.generic]]:
         """The arrays to save into a ``.npz``, sorted so a set of intervals is one file.
@@ -501,6 +480,61 @@ class MultiLabelFile:
         for key in _SCORED_KEYS:
             payload[key] = getattr(self, key)[scored]
         return payload
+
+
+def _from_arrays(
+    arrays: Mapping[str, ArrayLike], *, where: Path, source: Path | None
+) -> MultiLabelFile:
+    """The file of the arrays of the format's required keys, named *where*.
+
+    The file's own construction coerces each array to its dtype and refuses a float.
+    """
+    for key in _SCALAR_KEYS:
+        if np.ndim(arrays[key]) != 0:
+            raise ValueError(
+                f"{where}: {key} must be a scalar string, got shape "
+                f"{np.shape(arrays[key])}"
+            )
+    return MultiLabelFile(
+        group=str(arrays["group"]),
+        sequence=str(arrays["sequence"]),
+        label_ids=np.asarray(arrays["label_ids"]),
+        label_names=np.asarray(arrays["label_names"]),
+        seg_start_frame=np.asarray(arrays[SEG_START_FRAME]),
+        seg_end_frame=np.asarray(arrays[SEG_END_FRAME]),
+        seg_label=np.asarray(arrays[SEG_LABEL]),
+        seg_individual=np.asarray(arrays[SEG_INDIVIDUAL]),
+        seg_target=np.asarray(arrays[_SEG_TARGET]),
+        scored_individual=np.asarray(arrays[_SCORED_INDIVIDUAL]),
+        scored_target=np.asarray(arrays[_SCORED_TARGET]),
+        scored_label=np.asarray(arrays[_SCORED_LABEL]),
+        scored_start_frame=np.asarray(arrays[_SCORED_START_FRAME]),
+        scored_end_frame=np.asarray(arrays[_SCORED_END_FRAME]),
+        source=source,
+    )
+
+
+def multi_label_file(source: LabelInput | str) -> MultiLabelFile:
+    """The ``multi_label_v1`` file of a label file or of one entry of a revision.
+
+    A file is read as :meth:`MultiLabelFile.from_npz` reads it. An entry of a
+    revision is built from the opener's arrays, which hold no source path.
+
+    Args:
+        source: The ``.npz`` path, or an entry of a revision read as
+            ``multi_label_v1``.
+
+    Raises:
+        ValueError: The file is not a valid ``multi_label_v1`` file, or the entry is
+            read as another format.
+    """
+    if not isinstance(source, RevisionLabels):
+        return MultiLabelFile.from_npz(source)
+    if source.label_format != MULTI_LABEL_FORMAT:
+        raise ValueError(
+            f"{source}: is read as {source.label_format}, not {MULTI_LABEL_FORMAT}"
+        )
+    return _from_arrays(open_label_arrays(source), where=source.payload, source=None)
 
 
 def _check_lengths(
@@ -601,7 +635,7 @@ def _row_matches(
 
 
 def multi_label_rows(
-    path: Path | str,
+    path: LabelInput | str,
     frames: ArrayLike,
     row_ids: ArrayLike | None = None,
 ) -> MultiLabelRows:
@@ -614,11 +648,16 @@ def multi_label_rows(
     covers the frame sets ``1``, and overlapping bouts and bouts of several matching
     intervals all count. A matching scored range sets ``0`` where no bout did.
 
+    The entry of a behavior revision labels individuals and pairs, so a row whose
+    first id is ``-1`` reads ``-1`` in every column, whichever interval covers its
+    frame. A file keeps the rule above.
+
     Args:
-        path: The file.
+        path: The file, or one entry of a behavior revision read as
+            ``multi_label_v1``.
         frames: Each row's frame.
         row_ids: Each row's ``(id1, id2)``, shape ``(n_rows, 2)``. ``None`` gives
-            every row ``(-1, -1)``, which every interval matches.
+            every row ``(-1, -1)``, which every interval of a file matches.
 
     Returns:
         The matrix and the behaviors' ids and names, in the file's order.
@@ -627,7 +666,7 @@ def multi_label_rows(
         ValueError: When the file is not a valid ``multi_label_v1`` file, *frames*
             holds a non-integer, or *row_ids* does not have one pair per frame.
     """
-    file = MultiLabelFile.from_npz(path)
+    file = multi_label_file(path)
     where = str(path)
     frame = integer_vector(f"{where}: frames", frames, np.int64, frames=True)
     ids: NDArray[np.int64]
@@ -677,6 +716,8 @@ def multi_label_rows(
                 values[covered, column] = 1
             else:
                 values[covered, column] = np.maximum(values[covered, column], 0)
+    if isinstance(path, RevisionLabels):
+        values[ids[:, 0] == SCENE_LEVEL] = -1
     return MultiLabelRows(
         values=values,
         label_ids=tuple(int(label) for label in file.label_ids),
@@ -689,7 +730,7 @@ def controlled_rows(
     *,
     remap: Mapping[int, int] | None,
     mask: Collection[int] | None,
-    path: Path | None = None,
+    path: LabelInput | None = None,
 ) -> MultiLabelRows:
     """*rows* after a label source's ``mask`` and ``remap``, as columns of behaviors.
 

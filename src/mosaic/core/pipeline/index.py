@@ -1271,6 +1271,7 @@ def current_entry_cells(
     *,
     recorded_roots: Mapping[Entry, Sequence[str]] | None = None,
     tag_cells: Mapping[Entry, str] | None = None,
+    behavior_cells: Mapping[Entry, str] | None = None,
 ) -> tuple[dict[Entry, EntryCells], frozenset[Entry]]:
     """The cells each of *entries* would record for a run of *run_params* now.
 
@@ -1303,6 +1304,11 @@ def current_entry_cells(
             when ``tags`` is among the roots in play: the latest revision of
             the origin the run read. A table that does not resolve gives a
             blank ``tags`` part.
+        behavior_cells: Each entry's ``behavior`` cell, which replaces the read of
+            the revisions, for a caller that holds them already. ``None`` rebuilds
+            the cell from the reads *run_params* records, when ``behavior`` is among
+            the roots in play, over the latest revision of each recorded origin. A
+            revision that does not resolve gives a blank ``behavior`` part.
 
     Returns:
         The cells of each of *entries*, and the entries the run's inputs still
@@ -1312,6 +1318,7 @@ def current_entry_cells(
     """
     from .arena_index import ARENAS_ROOT, entry_compositions
     from .sequence_index import encode_entry_composition
+    from .behavior_reads import BEHAVIOR_ROOT
     from .tag_reads import TAGS_ROOT
 
     declared = tuple(run_params.scope.consumed_roots) if run_params else ()
@@ -1321,6 +1328,7 @@ def current_entry_cells(
     in_play = set(declared).union(*recorded.values())
     lookup = reads.arena_lookup() if ARENAS_ROOT in in_play else None
     tags_in_play = TAGS_ROOT in in_play
+    behavior_in_play = BEHAVIOR_ROOT in in_play
     compositions = entry_compositions(
         reads.dataset,
         entries,
@@ -1330,7 +1338,16 @@ def current_entry_cells(
         tags=run_params.tag_composition_read()
         if run_params and tags_in_play and tag_cells is None
         else None,
+        behavior=run_params.behavior_composition_read()
+        if run_params and behavior_in_play and behavior_cells is None
+        else None,
     )
+    if behavior_in_play and behavior_cells is not None:
+        for entry in entries:
+            if entry in behavior_cells:
+                compositions.setdefault(entry, {})[BEHAVIOR_ROOT] = behavior_cells[
+                    entry
+                ]
     if tags_in_play and tag_cells is not None:
         for entry in entries:
             if entry in tag_cells:

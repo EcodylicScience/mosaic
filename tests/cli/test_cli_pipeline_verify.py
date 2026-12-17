@@ -22,7 +22,13 @@ from mosaic.core.params import Params
 from mosaic.core.pipeline.feature_levels import EmitsLevel
 from mosaic.core.pipeline.graph import Recipe, plan_pipeline, run_pipeline
 from mosaic.core.pipeline.index import feature_index, feature_index_path
-from mosaic.core.pipeline.types import Inputs, InputStream, Result, TrackInput
+from mosaic.core.pipeline.types import (
+    DependencyLookup,
+    Inputs,
+    InputStream,
+    Result,
+    TrackInput,
+)
 from mosaic.core.scope import Scope
 from tests.helpers import (
     add_tracks_variant,
@@ -249,7 +255,7 @@ class _ArenaAlpha:
         self,
         run_root: Path,
         artifact_paths: dict[str, Path],
-        dependency_lookups: dict[str, dict[tuple[str, str], Path]],
+        dependency_lookups: dict[str, DependencyLookup],
     ) -> bool:
         return True
 
@@ -307,7 +313,7 @@ class _ArenaCentered:
         self,
         run_root: Path,
         artifact_paths: dict[str, Path],
-        dependency_lookups: dict[str, dict[tuple[str, str], Path]],
+        dependency_lookups: dict[str, DependencyLookup],
     ) -> bool:
         stored = run_root / "state.json"
         if not stored.exists():

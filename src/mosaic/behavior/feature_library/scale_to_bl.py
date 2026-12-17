@@ -50,6 +50,7 @@ from mosaic.core.pipeline.types import (
     InputStream,
     Result,
     TrackInput,
+    path_lookup,
 )
 from mosaic.core.length_columns import scalable_columns
 from mosaic.core.pipeline.feature_levels import EmitsLevel
@@ -182,7 +183,7 @@ class ScaleToBodyLength:
     ):
         self.inputs = inputs
         self.params = self.Params.from_overrides(params)
-        self._length_lookup: DependencyLookup | None = None
+        self._length_lookup: dict[tuple[str, str], Path] | None = None
 
     def load_state(
         self,
@@ -190,7 +191,8 @@ class ScaleToBodyLength:
         artifact_paths: dict[str, Path],
         dependency_lookups: dict[str, DependencyLookup],
     ) -> bool:
-        self._length_lookup = dependency_lookups.get("body_length")
+        length = dependency_lookups.get("body_length")
+        self._length_lookup = None if length is None else path_lookup(length)
         if self.params.length is None and not self._length_lookup:
             # Raised here, once, rather than per entry in apply, where a failure
             # is recorded and the run carries on having written nothing.

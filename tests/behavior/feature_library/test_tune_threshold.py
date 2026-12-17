@@ -100,7 +100,7 @@ class _Study:
         self.root = root
         self.tables: dict[Entry, pd.DataFrame] = {}
         self.truth: dict[Entry, np.ndarray] = {}
-        self.files: DependencyLookup = {}
+        self.files: dict[Entry, Path] = {}
         rng = np.random.default_rng(seed)
         make = _binary if classes == 2 else _three_classes
         for index in range(entries):
@@ -169,7 +169,7 @@ class _Study:
                     for (g, s), fold in sorted(self.folds.items())
                 ]
             ).to_parquet(run / "cv_folds.parquet")
-        return {"_input_0": lookup, "labels": self.files}
+        return {"_input_0": lookup, "labels": {**self.files}}
 
     def stream(self, order: Sequence[Entry] | None = None) -> InputStream:
         keys = list(self.tables) if order is None else list(order)
@@ -1285,7 +1285,7 @@ class _Heads:
         }
         self.fold = {("alpha-train", "a1"): 0, ("alpha-train", "a2"): 1, BETA_ENTRY: 0}
         self.tables: dict[Entry, pd.DataFrame] = {}
-        self.files: DependencyLookup = {}
+        self.files: dict[Entry, Path] = {}
         self.positive: dict[tuple[Entry, str], np.ndarray] = {}
         self.truth: dict[tuple[Entry, str], np.ndarray] = {}
         rng = np.random.default_rng(seed)
@@ -1380,7 +1380,7 @@ class _Heads:
         if category:
             table["category"] = [named[(g, s)] for g, s in sorted(self.fold)]
         table.to_parquet(run / "cv_folds.parquet")
-        return {"_input_0": lookup, "labels": self.files}
+        return {"_input_0": lookup, "labels": {**self.files}}
 
     def stream(self) -> InputStream:
         items = [(f"{g}__{s}", table) for (g, s), table in self.tables.items()]

@@ -24,7 +24,13 @@ from mosaic.core.pipeline.column_contract import (
 )
 from mosaic.core.pipeline.feature_levels import EmitsLevel
 from mosaic.core.pipeline.graph.columns import may_share_summary_key
-from mosaic.core.pipeline.types import Inputs, InputStream, Result, TrackInput
+from mosaic.core.pipeline.types import (
+    DependencyLookup,
+    Inputs,
+    InputStream,
+    Result,
+    TrackInput,
+)
 from mosaic.core.schema import ARENA_COLUMN
 from tests.helpers import registered_features
 
@@ -59,7 +65,7 @@ class _Plain:
         self,
         run_root: Path,
         artifact_paths: dict[str, Path],
-        dependency_lookups: dict[str, dict[tuple[str, str], Path]],
+        dependency_lookups: dict[str, DependencyLookup],
     ) -> bool:
         return True
 

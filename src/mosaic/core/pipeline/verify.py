@@ -96,6 +96,7 @@ from .manifest import (
     skip_rows_missing,
     verify_overlap_supported,
 )
+from .labels_source import resolve_run_labels
 from .parquet_reader import ParquetFooterMemo
 from .run import (
     EntryLoader,
@@ -108,8 +109,6 @@ from .run import (
     entries_by_part,
     fit_input_stream,
     probe_part,
-    resolve_labels_content,
-    resolve_labels_variants,
 )
 from .resolve import resolve_references
 from .run_tables import declared_run_tables
@@ -121,7 +120,7 @@ from .series_context import (
     reads_recording_series,
 )
 from .tag_reads import feature_tag_read
-from .types import InputStream
+from .types import DependencyLookup, InputStream
 from .types.data_config import COLUMNS, META_COLS
 from .writers import FeatureOutput, trim_feature_output, write_output
 
@@ -631,7 +630,7 @@ class _Rebuilt:
     widens_individuals: bool
     join: InputJoin | None
     artifact_paths: dict[str, Path]
-    dependency_lookups: dict[str, dict[tuple[str, str], Path]]
+    dependency_lookups: dict[str, DependencyLookup]
     run_id: str
 
 
@@ -708,8 +707,7 @@ def _build(ds: Dataset, planned: PlannedStep, plan: Plan, n_threads: int) -> _Re
             join=spec.join,
             series=reads_recording_series(feature),
         )
-    resolved.labels_variants = resolve_labels_variants(ds, feature, spec.labels_run_id)
-    resolved.labels_content = resolve_labels_content(ds, feature, spec.labels_run_id)
+    labels = resolve_run_labels(ds, feature, resolved, labels_run_id=spec.labels_run_id)
     # Resolved once: the same table gives the term of the identity and the lookup
     # the feature is handed.
     tags = feature_tag_read(ds, feature, _tag_revision(ds, planned, plan))
@@ -735,7 +733,7 @@ def _build(ds: Dataset, planned: PlannedStep, plan: Plan, n_threads: int) -> _Re
     artifact_paths, dependency_lookups = _resolve_dependencies(
         ds,
         feature,
-        spec.labels_run_id,
+        labels,
         tags[0] if tags is not None else None,
         entries=resolved.entries,
     )

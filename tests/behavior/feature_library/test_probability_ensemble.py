@@ -40,6 +40,7 @@ from mosaic.core.pipeline.types import (
     InputStream,
     ParquetLoadSpec,
     Result,
+    path_lookup,
 )
 from tests.helpers import (
     Event,
@@ -943,7 +944,7 @@ def test_a_mask_on_the_members_and_not_here_is_refused_by_class(
 ) -> None:
     study = _members_without_class_two(_Study(tmp_path))
     lookups = study.lookups()
-    member = next(iter(lookups["_input_0"].values())).parent
+    member = next(iter(path_lookup(lookups["_input_0"]).values())).parent
     (member / "params.json").write_text(
         json.dumps({"_params": {"labels": {"kind": "behavior", "mask": [2]}}})
     )

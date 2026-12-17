@@ -100,13 +100,14 @@ __all__ = [
 SIDECAR_FORMAT: Final = "mosaic-feature-definition"
 """The ``format`` every sidecar names."""
 
-SIDECAR_FORMAT_VERSION: Final = 2
+SIDECAR_FORMAT_VERSION: Final = 3
 """The newest ``format_version`` this toolkit reads.
 
 It increases when a recorded field is added or changes meaning. A reader fills
 each field an earlier version lacks with its default. A sidecar is written at the
 version :func:`sidecar_format_version` names, which is the newest only for a
-definition that records a field of that version. Version 2 added ``run_tables``.
+definition that records a field of that version. Version 2 added ``run_tables``
+and version 3 added ``multi_label_reader``.
 """
 
 _MODEL_MARKER: Final = "$model"
@@ -302,7 +303,8 @@ class ParamRecord(_Record):
 class Flags(_Record):
     """The class constants that planning and the run identity read.
 
-    ``follows_ids`` and ``relates`` are set only when the class declares them.
+    ``follows_ids``, ``relates`` and ``multi_label_reader`` are set only when the
+    class declares them. A ``multi_label_reader`` that is unset reads ``False``.
     """
 
     parallelizable: bool
@@ -313,6 +315,7 @@ class Flags(_Record):
     consumed_roots: tuple[str, ...] = ()
     follows_ids: bool | None = None
     relates: RelatesLevel | None = None
+    multi_label_reader: bool = False
 
 
 class InputsRecord(_Record):
@@ -415,13 +418,17 @@ class DefinitionSidecar(_Record):
     prerequisites: tuple[PrerequisiteRecord, ...] = ()
 
 
-def sidecar_format_version(attributes: Attributes) -> int:
-    """Return the format version a sidecar holding *attributes* is written in.
+def sidecar_format_version(flags: Flags, attributes: Attributes) -> int:
+    """Return the format version a sidecar holding *flags* and *attributes* is written in.
 
-    It is 2 when the class declares ``run_tables`` and 1 otherwise, so a sidecar
-    of a definition with no run tables stays byte-identical to one written before
-    version 2 and older toolkits read it.
+    It is 3 when the class declares ``multi_label_reader``, True or False, 2 when
+    it declares ``run_tables``, and 1 otherwise, so a sidecar of a definition that
+    declares neither stays byte-identical to one written before version 2 and
+    older toolkits read it. An older toolkit's ``Flags`` forbid an unknown field,
+    and the version lets it refuse a version-3 sidecar by its format.
     """
+    if "multi_label_reader" in flags.model_fields_set:
+        return 3
     return 2 if "run_tables" in attributes.model_fields_set else 1
 
 

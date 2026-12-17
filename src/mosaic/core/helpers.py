@@ -1,9 +1,9 @@
 import math
 import warnings
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final, Optional, Tuple, cast
+from typing import Final, Optional, Tuple
 
 import numpy as np
 import pandas as pd
@@ -22,6 +22,7 @@ from mosaic.core.multi_label import (
     MULTI_LABEL_FRAME_KEYS,
     refuse_multi_label,
 )
+from mosaic.core.revision_labels import LabelInput, RevisionLabels, open_label_arrays
 
 
 # The spellings a table cell uses for "nothing here". A blank CSV cell reads
@@ -125,12 +126,9 @@ _NO_MATCH: Final = np.iinfo(np.int64).min
 """A row no event matched, before the background is resolved."""
 
 
-def _npz_keys(npz_data: object) -> set[str]:
+def _npz_keys(npz_data: Mapping[str, object]) -> set[str]:
     """The keys of a loaded ``.npz`` or of a dict standing in for one."""
-    files = getattr(npz_data, "files", None)
-    if files is not None:
-        return {str(key) for key in cast(list[object], files)}
-    return {str(key) for key in cast(dict[object, object], npz_data)}
+    return {str(key) for key in npz_data}
 
 
 def _variant_background_label(path: Path) -> str | None:
@@ -146,7 +144,7 @@ def _variant_background_label(path: Path) -> str | None:
     return background if isinstance(background, str) else None
 
 
-def label_background_id(path: Path, npz: "np.lib.npyio.NpzFile") -> int:
+def label_background_id(path: Path, npz: Mapping[str, object]) -> int:
     """The class a sparse label file means for a frame no event covers.
 
     Called only for a sparse (``individual_pair_v1``) file with at least one
@@ -207,7 +205,7 @@ def label_background_id(path: Path, npz: "np.lib.npyio.NpzFile") -> int:
     return guess
 
 
-def _event_ids(npz: "np.lib.npyio.NpzFile") -> np.ndarray:
+def _event_ids(npz: Mapping[str, object]) -> np.ndarray:
     """The ``(n_events, 2)`` ``individual_ids`` of a sparse file."""
     individual_ids = np.asarray(npz["individual_ids"], dtype=np.int64)
     if individual_ids.ndim == 1:
@@ -234,25 +232,15 @@ def _rows_of_filter(
     return rows.astype(np.int64, copy=False)
 
 
-def matching_events(
+def _match_events(
     feature_frames: np.ndarray,
     row_ids: np.ndarray,
     frames: np.ndarray,
     event_ids: np.ndarray,
+    *,
+    own_level: bool,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Each row's last matching event at its frame, and how many events match it.
-
-    ``-1`` is a wildcard on either side: event ``(e1, e2)`` matches row
-    ``(r1, r2)`` at its frame iff ``e1`` is ``-1`` or ``r1`` or equals it, and
-    likewise for the second id. So a scene event ``(-1, -1)`` matches every row, an
-    individual event ``(i, -1)`` every pair row focal on ``i``, and a directed pair
-    event only the row of that direction.
-
-    Returns:
-        Two int64 arrays, one value per row: the position in the file of the last
-        matching event in file order (``-1`` for none), and the count of matching
-        events.
-    """
+    """The matches of :func:`matching_events`, by the wildcard rule or by own level."""
     positions = np.full(len(feature_frames), -1, dtype=np.int64)
     matches = np.zeros(len(feature_frames), dtype=np.int64)
     if len(feature_frames) == 0 or len(frames) == 0:
@@ -274,15 +262,90 @@ def matching_events(
         }
     )
     joined = rows.merge(events, on="frame", how="inner")
-    first = (joined["e1"] == -1) | (joined["r1"] == -1) | (joined["e1"] == joined["r1"])
-    second = (
-        (joined["e2"] == -1) | (joined["r2"] == -1) | (joined["e2"] == joined["r2"])
-    )
-    per_row = joined.loc[first & second].groupby("row")["order"].agg(["max", "size"])
+    if own_level:
+        hit = (
+            (joined["r1"] >= 0)
+            & (joined["e1"] == joined["r1"])
+            & (joined["e2"] == joined["r2"])
+        )
+    else:
+        first = (
+            (joined["e1"] == -1) | (joined["r1"] == -1) | (joined["e1"] == joined["r1"])
+        )
+        second = (
+            (joined["e2"] == -1) | (joined["r2"] == -1) | (joined["e2"] == joined["r2"])
+        )
+        hit = first & second
+    per_row = joined.loc[hit].groupby("row")["order"].agg(["max", "size"])
     matched_rows = per_row.index.to_numpy(dtype=np.int64)
     positions[matched_rows] = per_row["max"].to_numpy(dtype=np.int64)
     matches[matched_rows] = per_row["size"].to_numpy(dtype=np.int64)
     return positions, matches
+
+
+def matching_events(
+    feature_frames: np.ndarray,
+    row_ids: np.ndarray,
+    frames: np.ndarray,
+    event_ids: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Each row's last matching event at its frame, and how many events match it.
+
+    ``-1`` is a wildcard on either side: event ``(e1, e2)`` matches row
+    ``(r1, r2)`` at its frame iff ``e1`` is ``-1`` or ``r1`` or equals it, and
+    likewise for the second id. So a scene event ``(-1, -1)`` matches every row, an
+    individual event ``(i, -1)`` every pair row focal on ``i``, and a directed pair
+    event only the row of that direction.
+
+    Returns:
+        Two int64 arrays, one value per row: the position in the file of the last
+        matching event in file order (``-1`` for none), and the count of matching
+        events.
+    """
+    return _match_events(feature_frames, row_ids, frames, event_ids, own_level=False)
+
+
+def matching_own_level_events(
+    feature_frames: np.ndarray,
+    row_ids: np.ndarray,
+    frames: np.ndarray,
+    event_ids: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """:func:`matching_events` for the entry of a behavior revision, by own level.
+
+    Event ``(e1, e2)`` matches row ``(r1, r2)`` at its frame iff both ids are equal,
+    and a row whose first id is ``-1`` matches no event. An individual row ``(o, -1)``
+    thus matches the events ``[o, -1]`` alone and a pair row ``(o, q)`` the events
+    ``[o, q]`` alone.
+    """
+    return _match_events(feature_frames, row_ids, frames, event_ids, own_level=True)
+
+
+type EventMatcher = Callable[
+    [np.ndarray, np.ndarray, np.ndarray, np.ndarray], tuple[np.ndarray, np.ndarray]
+]
+"""The signature of :func:`matching_events` and :func:`matching_own_level_events`."""
+
+
+def events_matcher(source: "str | LabelInput") -> EventMatcher:
+    """The rule that matches rows to the events of *source*.
+
+    A file keeps the wildcard rule of :func:`matching_events`. An entry of a revision
+    matches by its own level (:func:`matching_own_level_events`).
+    """
+    if isinstance(source, RevisionLabels):
+        return matching_own_level_events
+    return matching_events
+
+
+def label_input(source: "str | LabelInput") -> LabelInput:
+    """*source* as the opener reads it: an entry of a revision, or a file's ``Path``."""
+    return source if isinstance(source, RevisionLabels) else Path(source)
+
+
+def _payload_path(source: LabelInput) -> Path:
+    """The file that holds *source*: the label file itself, or a revision's payload."""
+    return source.payload if isinstance(source, RevisionLabels) else source
 
 
 def _frame_events(
@@ -346,8 +409,42 @@ class RowEvents:
     labels: np.ndarray
 
 
+def revision_rows_without_ids(path: RevisionLabels) -> ValueError:
+    """The refusal of rows that carry no ids for an entry of a behavior revision.
+
+    A caller that finds *path*'s rows without ids raises the result.
+    """
+    return ValueError(
+        f"{path}: the rows carry no ids. A behavior revision labels individuals "
+        "and pairs, so each row needs its ids (an `id` column, or `id1` and "
+        "`id2`); a row without them would read unlabeled."
+    )
+
+
+def _require_own_level_rows(
+    path: RevisionLabels,
+    individual_filter: "Tuple[int, int] | np.ndarray | None",
+    default_label: int | None,
+) -> None:
+    """Refuse what an entry of a revision cannot label by its own level.
+
+    Raises:
+        ValueError: A ``default_label`` is given, which an unmatched row of a
+            revision is not a frame without the behavior for; or the rows carry no
+            ids, which would read unlabeled on every row.
+    """
+    if default_label is not None:
+        raise ValueError(
+            f"{path}: default_label is {default_label}, which a behavior revision "
+            "takes no value for: a row that no event of its own ids labels is "
+            "unlabeled, not a frame without the behavior. Leave `default_label` unset."
+        )
+    if individual_filter is None:
+        raise revision_rows_without_ids(path)
+
+
 def _row_events(
-    path: Path,
+    path: LabelInput,
     feature_frames: np.ndarray,
     individual_filter: "Tuple[int, int] | np.ndarray | None",
     *,
@@ -360,11 +457,13 @@ def _row_events(
     :func:`load_labels_for_feature_frames` documents the arguments. *reader*
     names the public function a ``segments_v1`` file is refused for.
     """
+    if isinstance(path, RevisionLabels):
+        _require_own_level_rows(path, individual_filter, default_label)
     events = _read_label_events(path, reader)
     if not events.dense:
         if individual_filter is not None:
             row_ids = _rows_of_filter(individual_filter, len(feature_frames))
-            positions, matches = matching_events(
+            positions, matches = events_matcher(path)(
                 feature_frames, row_ids, events.frames, events.individual_ids
             )
         else:
@@ -399,20 +498,38 @@ def _row_events(
     )
 
 
-def label_file_background(path: "str | Path") -> int:
+def label_file_background(path: "str | LabelInput") -> int:
     """The class a frame no event of the label file at *path* covers takes.
 
-    :func:`label_background_id` for an event file, and :data:`UNLABELED` for a
-    dense file, whose frames are all labeled and whose outside is unannotated.
+    :func:`label_background_id` for an event file, and :data:`UNLABELED` for a dense
+    file, whose frames are all labeled and whose outside is unannotated.
     """
-    path = Path(path)
-    with np.load(path, allow_pickle=True) as npz:
-        if detect_label_format(npz) == "individual_pair_v1":
-            return label_background_id(path, npz)
+    source = label_input(path)
+    arrays = open_label_arrays(source, allow_pickle=True)
+    if detect_label_format(arrays) == "individual_pair_v1":
+        return label_background_id(_payload_path(source), arrays)
     return UNLABELED
 
 
-def detect_label_format(npz_data: "dict[str, object] | np.lib.npyio.NpzFile") -> str:
+def label_format_of(source: "str | LabelInput", *, allow_pickle: bool) -> str:
+    """The ``label_format`` of a label file or of one entry of a revision.
+
+    Reads the one key a file records, or the arrays the heuristic needs when it
+    records none, so a dense file is not decompressed for its format. An entry of a
+    revision states its format.
+
+    Args:
+        source: The ``.npz`` path, or an entry of a revision.
+        allow_pickle: Whether an object array of the file may be unpickled, as for
+            ``np.load``.
+    """
+    opened = label_input(source)
+    if isinstance(opened, RevisionLabels):
+        return opened.label_format
+    return detect_label_format(open_label_arrays(opened, allow_pickle=allow_pickle))
+
+
+def detect_label_format(npz_data: Mapping[str, object]) -> str:
     """
     Detect the label format from an NPZ file's contents.
 
@@ -429,17 +546,13 @@ def detect_label_format(npz_data: "dict[str, object] | np.lib.npyio.NpzFile") ->
         ...     fmt = detect_label_format(npz)
     """
     # Check for explicit label_format key
-    if (
-        "label_format" in npz_data.files
-        if hasattr(npz_data, "files")
-        else "label_format" in npz_data
-    ):
+    if "label_format" in npz_data:
         fmt = str(npz_data["label_format"])
         if fmt:
             return fmt
 
     # Heuristic detection based on keys present
-    keys = set(npz_data.files if hasattr(npz_data, "files") else npz_data.keys())
+    keys = set(npz_data.keys())
 
     # individual_pair_v1: has frames, labels, individual_ids arrays
     if {"frames", "labels", "individual_ids"}.issubset(keys):
@@ -610,7 +723,7 @@ def expand_labels_to_dense(
 
 
 def load_labels_auto(
-    path: "str | Path",
+    path: "str | LabelInput",
     n_frames: Optional[int] = None,
     default_label: int | None = None,
     individual_filter: Optional[Tuple[int, int]] = None,
@@ -625,7 +738,7 @@ def load_labels_auto(
     refused.
 
     Args:
-        path: Path to the NPZ label file
+        path: Path to the NPZ label file, or one entry of a behavior revision
         n_frames: For sparse formats, the total number of frames to expand to.
             If None, uses max(frames) + 1 from the file.
         default_label: Label for frames without an event when expanding sparse to dense.
@@ -655,60 +768,54 @@ def load_labels_auto(
         >>> frames, labels, ids = load_labels_auto("behavior/hex_03.npz",
         ...                                         return_format="sparse")
     """
-    from pathlib import Path
+    source = label_input(path)
+    npz = open_label_arrays(source, allow_pickle=allow_pickle)
+    fmt = detect_label_format(npz)
+    refuse_multi_label(fmt, source, "load_labels_auto")
 
-    import numpy as np
+    if fmt == "individual_pair_v1":
+        frames = np.asarray(npz["frames"], dtype=np.int64).ravel()
+        labels = np.asarray(npz["labels"], dtype=np.int64).ravel()
+        individual_ids = np.asarray(npz["individual_ids"])
+        if individual_ids.ndim == 1:
+            individual_ids = individual_ids.reshape(-1, 2)
 
-    path = Path(path)
-    with np.load(path, allow_pickle=allow_pickle) as npz:
-        fmt = detect_label_format(npz)
-        refuse_multi_label(fmt, path, "load_labels_auto")
+        if return_format == "sparse":
+            return frames, labels, individual_ids
 
-        if fmt == "individual_pair_v1":
-            frames = np.asarray(npz["frames"], dtype=np.int64).ravel()
-            labels = np.asarray(npz["labels"], dtype=np.int64).ravel()
-            individual_ids = np.asarray(npz["individual_ids"])
-            if individual_ids.ndim == 1:
-                individual_ids = individual_ids.reshape(-1, 2)
+        # Expand to dense. The background is read only if a frame needs it,
+        # so a file every frame of which is an event never warns.
+        dense = expand_labels_to_dense(
+            frames,
+            labels,
+            individual_ids,
+            n_frames=n_frames,
+            default_label=_NO_MATCH if default_label is None else default_label,
+            individual_filter=individual_filter,
+        )
+        unmatched = dense == _NO_MATCH
+        if unmatched.any():
+            dense[unmatched] = label_background_id(_payload_path(source), npz)
+        return dense
 
-            if return_format == "sparse":
-                return frames, labels, individual_ids
+    elif fmt == "dense" or "labels" in npz:
+        labels = np.asarray(npz["labels"], dtype=np.int64).ravel()
 
-            # Expand to dense. The background is read only if a frame needs it,
-            # so a file every frame of which is an event never warns.
-            dense = expand_labels_to_dense(
-                frames,
-                labels,
-                individual_ids,
-                n_frames=n_frames,
-                default_label=_NO_MATCH if default_label is None else default_label,
-                individual_filter=individual_filter,
-            )
-            unmatched = dense == _NO_MATCH
-            if unmatched.any():
-                dense[unmatched] = label_background_id(path, npz)
-            return dense
+        if return_format == "sparse":
+            # Convert dense to sparse format
+            frames = np.arange(len(labels), dtype=np.int64)
+            individual_ids = np.full((len(labels), 2), -1, dtype=np.int64)
+            return frames, labels, individual_ids
 
-        elif fmt == "dense" or "labels" in (
-            npz.files if hasattr(npz, "files") else npz
-        ):
-            labels = np.asarray(npz["labels"], dtype=np.int64).ravel()
+        return labels
 
-            if return_format == "sparse":
-                # Convert dense to sparse format
-                frames = np.arange(len(labels), dtype=np.int64)
-                individual_ids = np.full((len(labels), 2), -1, dtype=np.int64)
-                return frames, labels, individual_ids
-
-            return labels
-
-        else:
-            refuse_segments_only(fmt, path, "load_labels_auto")
-            raise ValueError(f"Cannot load labels from {path}: unknown format '{fmt}'")
+    else:
+        refuse_segments_only(fmt, _payload_path(source), "load_labels_auto")
+        raise ValueError(f"Cannot load labels from {source}: unknown format '{fmt}'")
 
 
 def load_labels_for_feature_frames(
-    path: "str | Path",
+    path: "str | LabelInput",
     feature_frames: np.ndarray,
     default_label: int | None = None,
     deduplicate_symmetric: bool = True,
@@ -723,7 +830,9 @@ def load_labels_for_feature_frames(
     specific frame in feature_frames.
 
     Args:
-        path: Path to the NPZ label file
+        path: Path to the NPZ label file, or one entry of a behavior revision, which
+            matches each row to the events of its own ids alone and refuses a
+            ``default_label`` and rows without ids (``individual_filter`` unset)
         feature_frames: 1D array of frame indices from the feature data. Each element
             specifies which video frame that feature row corresponds to.
             The output will have one label per element in feature_frames.
@@ -769,7 +878,7 @@ def load_labels_for_feature_frames(
         wins.
     """
     return _row_events(
-        Path(path),
+        label_input(path),
         np.asarray(feature_frames, dtype=np.int64).ravel(),
         individual_filter,
         default_label=default_label,
@@ -779,7 +888,7 @@ def load_labels_for_feature_frames(
 
 
 def events_for_frames(
-    path: "str | Path",
+    path: "str | LabelInput",
     feature_frames: np.ndarray,
     individual_filter: "Tuple[int, int] | np.ndarray | None" = None,
 ) -> RowEvents:
@@ -792,7 +901,7 @@ def events_for_frames(
     inside it its own position and a count of 1.
 
     Args:
-        path: The ``.npz`` label file.
+        path: The ``.npz`` label file, or one entry of a behavior revision.
         feature_frames: The frame of each row.
         individual_filter: Each row's ``(id1, id2)``, or one pair for every row,
             as :func:`load_labels_for_feature_frames` takes it. ``None`` matches
@@ -809,7 +918,7 @@ def events_for_frames(
         ValueError: The file is of no known label format.
     """
     return _row_events(
-        Path(path),
+        label_input(path),
         np.asarray(feature_frames, dtype=np.int64).ravel(),
         individual_filter,
         default_label=None,
@@ -837,14 +946,14 @@ class LabelEvents:
     dense: bool = False
 
 
-def label_events(path: "str | Path") -> LabelEvents:
+def label_events(path: "str | LabelInput") -> LabelEvents:
     """The events of the label file at *path*, as the file states them.
 
     A dense file is one scene event per frame it holds, labeled with the frame's
     class, so a frame the file labels :data:`UNLABELED` is an event of that class.
 
     Args:
-        path: The ``.npz`` label file.
+        path: The ``.npz`` label file, or one entry of a behavior revision.
 
     Returns:
         The file's events (:class:`LabelEvents`).
@@ -854,33 +963,33 @@ def label_events(path: "str | Path") -> LabelEvents:
         MultiLabelRefused: The file is ``multi_label_v1``, which a labels source reads.
         ValueError: The file is of no known label format.
     """
-    return _read_label_events(Path(path), "label_events")
+    return _read_label_events(label_input(path), "label_events")
 
 
-def _read_label_events(path: Path, reader: str) -> LabelEvents:
-    """The events of the label file at *path*.
+def _read_label_events(path: LabelInput, reader: str) -> LabelEvents:
+    """The events of the label file at *path*, or of one entry of a revision.
 
     Refuses ``segments_v1`` and ``multi_label_v1``, naming *reader*.
     """
-    with np.load(path, allow_pickle=True) as npz:
-        fmt = detect_label_format(npz)
-        refuse_multi_label(fmt, path, reader)
-        if fmt == "individual_pair_v1":
-            return LabelEvents(
-                frames=np.asarray(npz["frames"], dtype=np.int64).ravel(),
-                labels=np.asarray(npz["labels"], dtype=np.int64).ravel(),
-                individual_ids=_event_ids(npz),
-            )
-        if "labels" in _npz_keys(npz):
-            dense = np.asarray(npz["labels"], dtype=np.int64).ravel()
-            return LabelEvents(
-                frames=np.arange(len(dense), dtype=np.int64),
-                labels=dense,
-                individual_ids=np.full((len(dense), 2), -1, dtype=np.int64),
-                dense=True,
-            )
-        refuse_segments_only(fmt, path, reader)
-        raise ValueError(f"Cannot load labels from {path}: unknown format '{fmt}'")
+    npz = open_label_arrays(path, allow_pickle=True)
+    fmt = detect_label_format(npz)
+    refuse_multi_label(fmt, path, reader)
+    if fmt == "individual_pair_v1":
+        return LabelEvents(
+            frames=np.asarray(npz["frames"], dtype=np.int64).ravel(),
+            labels=np.asarray(npz["labels"], dtype=np.int64).ravel(),
+            individual_ids=_event_ids(npz),
+        )
+    if "labels" in _npz_keys(npz):
+        dense = np.asarray(npz["labels"], dtype=np.int64).ravel()
+        return LabelEvents(
+            frames=np.arange(len(dense), dtype=np.int64),
+            labels=dense,
+            individual_ids=np.full((len(dense), 2), -1, dtype=np.int64),
+            dense=True,
+        )
+    refuse_segments_only(fmt, _payload_path(path), reader)
+    raise ValueError(f"Cannot load labels from {path}: unknown format '{fmt}'")
 
 
 def chunk_sequence(

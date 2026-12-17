@@ -71,6 +71,7 @@ from mosaic.core.pipeline.types import (
     InputStream,
     Result,
     TrackInput,
+    path_lookup,
 )
 from mosaic.core.pipeline.feature_levels import EmitsLevel
 from mosaic.core.pipeline.feature_levels import RelatesLevel
@@ -388,7 +389,7 @@ class LabelPredictions:
     ) -> None:
         self.inputs = inputs
         self.params = self.Params.from_overrides(params)
-        self._files: DependencyLookup = {}
+        self._files: dict[tuple[str, str], Path] = {}
         self._classes: tuple[int, ...] | None = None
         self._fold_table: pd.DataFrame | None = None
 
@@ -400,7 +401,7 @@ class LabelPredictions:
         artifact_paths: dict[str, Path],
         dependency_lookups: dict[str, DependencyLookup],
     ) -> bool:
-        self._files = dict(dependency_lookups.get("predictions", {}))
+        self._files = path_lookup(dependency_lookups.get("predictions", {}))
         self._fold_table = None
         read = [_read_file(key, path) for key, path in sorted(self._files.items())]
         self._classes = self._variant_classes(read)

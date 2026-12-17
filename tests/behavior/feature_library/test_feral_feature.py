@@ -72,7 +72,13 @@ from mosaic.core.pipeline.graph.columns import measured_columns, output_columns
 from mosaic.core.pipeline.progress import NullProgressCallback
 from mosaic.core.pipeline.fit_scope import reported_fit_entries
 from mosaic.core.pipeline.refusal import ToolUnavailable
-from mosaic.core.pipeline.types import GroundTruthLabelsSource, InputStream, Result
+from mosaic.core.revision_labels import LabelInput
+from mosaic.core.pipeline.types import (
+    DependencyLookup,
+    GroundTruthLabelsSource,
+    InputStream,
+    Result,
+)
 from mosaic_media import MediaProbeError
 from tests.helpers import (
     Event,
@@ -539,7 +545,7 @@ class TestLoadStateOrder:
         self, tmp_path: Path, loaded: _LoadedModels
     ) -> None:
         templates = _templates_run(tmp_path / "templates", ["a", "b"], ["c"])
-        labels = {("g", "a"): tmp_path / "a.npz"}
+        labels: DependencyLookup = {("g", "a"): tmp_path / "a.npz"}
         feature = _feature(_TRAINING_SOURCE)
 
         state_ready = feature.load_state(
@@ -668,7 +674,7 @@ class TestChunkGeometry:
 class TestLoadStateCropInput:
     """A crop input names a run that wrote videos, on every branch of ``load_state``."""
 
-    def _crop_lookup(self, run_root: Path) -> dict[str, dict[tuple[str, str], Path]]:
+    def _crop_lookup(self, run_root: Path) -> dict[str, DependencyLookup]:
         return {"_input_0": {("g", "s"): run_root / "table.parquet"}}
 
     @pytest.mark.parametrize(
@@ -715,7 +721,7 @@ class TestLoadStateCropInput:
         labels_root.mkdir()
         _ = _bundle_file(tmp_path / "run")
         feature = _feature({"model": _TRAINED_FERAL}, _CROP_RESULT)
-        lookups = {
+        lookups: dict[str, DependencyLookup] = {
             "labels": {("g", "s"): labels_root / "g__s.npz"},
             **self._crop_lookup(crop_root),
         }
@@ -777,7 +783,7 @@ _INTERACTION_IDS: dict[str, int | str] = {
 
 def _entry_files(
     tmp_path: Path, events_by_entry: Mapping[tuple[str, str], Sequence[Event]]
-) -> dict[tuple[str, str], Path]:
+) -> DependencyLookup:
     return {
         entry: write_sparse_labels(
             tmp_path / f"{entry[0]}__{entry[1]}.npz", events, names=_NAMES
@@ -804,7 +810,7 @@ def _video(
 
 def _build(
     train: Sequence[FeralVideo],
-    label_files: Mapping[tuple[str, str], Path],
+    label_files: Mapping[tuple[str, str], LabelInput],
     *,
     val: Sequence[FeralVideo] = (),
     test: Sequence[FeralVideo] = (),
@@ -1848,7 +1854,7 @@ class _Fit:
         if bind:
             self.feature.bind_dataset(self.ds)
         templates = _templates_run(tmp_path / "templates", train, test)
-        crop_tables = {("g", "a"): self.crop_root / "table.parquet"}
+        crop_tables: DependencyLookup = {("g", "a"): self.crop_root / "table.parquet"}
         for entry, row_count in (tables or {}).items():
             crop_tables[("g", entry)] = self._write_table(entry, row_count)
         ready = self.feature.load_state(
@@ -4232,7 +4238,7 @@ def _applied(
     rows: pd.DataFrame,
     inputs: FeralFeature.Inputs,
     *,
-    lookups: dict[str, dict[tuple[str, str], Path]] | None = None,
+    lookups: dict[str, DependencyLookup] | None = None,
     params: Mapping[str, object] | None = None,
     is_multilabel: bool = False,
     logit_of_row: Callable[[int], Sequence[float]] = _constant_logits,
@@ -4274,12 +4280,14 @@ def _applied(
 
 def _interaction_clip(
     tmp_path: Path, first: int = 20
-) -> tuple[pd.DataFrame, FeralFeature.Inputs, dict[str, dict[tuple[str, str], Path]]]:
+) -> tuple[pd.DataFrame, FeralFeature.Inputs, dict[str, DependencyLookup]]:
     """One 16-frame interaction clip on disk, its row, its input and its lookup."""
     crop_root = _crop_run(tmp_path, _params_json({}))
     _ = (crop_root / "clip.mp4").write_bytes(b"")
     rows = _interaction_rows(("clip.mp4", first, first + 15, 16, 7))
-    lookups = {"_input_0": {("g", "s"): crop_root / "table.parquet"}}
+    lookups: dict[str, DependencyLookup] = {
+        "_input_0": {("g", "s"): crop_root / "table.parquet"}
+    }
     return rows, FeralFeature.Inputs((_CROP_RESULT,)), lookups
 
 
@@ -4360,7 +4368,9 @@ class TestApply:
         _ = (crop_root / "g__s" / "egocentric_id3.mp4").write_bytes(b"")
         frames = [0, 1, 2, 3, 6, 7, 8, 9, 12, 13, 14, 15, 20, 21, 22, 23]
         rows = pd.DataFrame({"group": "g", "sequence": "s", "id": 3, "frame": frames})
-        lookups = {"_input_0": {("g", "s"): crop_root / "table.parquet"}}
+        lookups: dict[str, DependencyLookup] = {
+            "_input_0": {("g", "s"): crop_root / "table.parquet"}
+        }
 
         result = _applied(
             tmp_path,

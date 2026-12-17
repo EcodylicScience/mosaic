@@ -44,6 +44,7 @@ from mosaic.core.pipeline.types import (
     Result,
     TrackInput,
     resolve_order_col,
+    path_lookup,
 )
 from mosaic.core.params import Declared, Params
 
@@ -353,7 +354,7 @@ class LocalOrderMetrics:
     ):
         self.inputs = inputs
         self.params: LocalOrderMetrics.Params = self.Params.from_overrides(params)
-        self._scale_lookup: DependencyLookup | None = None
+        self._scale_lookup: dict[tuple[str, str], Path] | None = None
 
     # --- State protocol ---
 
@@ -363,7 +364,8 @@ class LocalOrderMetrics:
         artifact_paths: dict[str, Path],
         dependency_lookups: dict[str, DependencyLookup],
     ) -> bool:
-        self._scale_lookup = dependency_lookups.get("body_scale")
+        scale = dependency_lookups.get("body_scale")
+        self._scale_lookup = None if scale is None else path_lookup(scale)
         if self.params.radius_units == "body_scale" and not self._scale_lookup:
             # Raise rather than return False: load_state runs once in the parent
             # process, so a raise here is fatal and visible, whereas False means

@@ -24,7 +24,16 @@ from mosaic.core.pipeline.loading import (
     unpredicted_label_rows,
 )
 from mosaic.core.pipeline.types import GroundTruthLabelsSource
-from tests.helpers import write_multi_label_labels, write_sparse_labels
+from tests.helpers import (
+    CHASE,
+    GROOM,
+    linked_individual,
+    revision_source,
+    scored_event,
+    write_converted,
+    write_multi_label_labels,
+    write_sparse_labels,
+)
 
 Event = tuple[int, int, int, int]
 
@@ -716,3 +725,47 @@ def test_a_self_row_covers_no_key_that_names_a_second_track(tmp_path: Path) -> N
     rows = _self_rows((0, 0))
 
     assert _found(path, rows, RowLayout.of(rows)) == [(0, 1)]
+
+
+# --- one entry of a behavior revision ---
+
+
+def test_an_individual_event_gives_a_revision_no_pair_row(tmp_path: Path) -> None:
+    source = revision_source(
+        tmp_path,
+        [linked_individual(1, 10), linked_individual(2, 20)],
+        [
+            scored_event(1, CHASE, 0, 3, partner=2),
+            scored_event(2, GROOM, 0, 3),
+        ],
+    )
+    converted = write_converted(source, tmp_path / "converted.npz")
+    layout = RowLayout("pair")
+
+    on_revision = unpredicted_label_rows(source, GroundTruthLabelsSource(), layout)
+    on_file = unpredicted_label_rows(converted, GroundTruthLabelsSource(), layout)
+
+    assert sorted(zip(on_revision.frames.tolist(), on_revision.labels.tolist())) == [
+        (frame, CHASE) for frame in range(4)
+    ]
+    assert len(on_file.frames) == 8
+
+
+def test_an_individual_event_is_no_pair_row_in_the_undirected_layout_either(
+    tmp_path: Path,
+) -> None:
+    source = revision_source(
+        tmp_path,
+        [linked_individual(1, 10), linked_individual(2, 20)],
+        [
+            scored_event(1, CHASE, 0, 3, partner=2),
+            scored_event(2, GROOM, 0, 3),
+        ],
+    )
+
+    found = unpredicted_label_rows(
+        source, GroundTruthLabelsSource(), RowLayout("pair", undirected=True)
+    )
+
+    assert found.labels.tolist() == [CHASE] * 4
+    assert found.n_conflicting == 0

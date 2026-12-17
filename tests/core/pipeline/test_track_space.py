@@ -35,7 +35,13 @@ from mosaic.core.pipeline.track_space import (
 )
 from mosaic.core.pipeline.track_universe import carries_z, run_is_track_shaped
 from mosaic.core.pipeline.tracks_index import read_tracks_index
-from mosaic.core.pipeline.types import Inputs, InputStream, Result, TrackInputs
+from mosaic.core.pipeline.types import (
+    DependencyLookup,
+    Inputs,
+    InputStream,
+    Result,
+    TrackInputs,
+)
 from mosaic.core.pipeline.feature_levels import EmitsLevel
 from mosaic.core.params import Params
 from mosaic.core.spaces import TRACK_SPACES, TrackSpace
@@ -77,7 +83,7 @@ class _TrackFeature:
         self,
         run_root: Path,
         artifact_paths: dict[str, Path],
-        dependency_lookups: dict[str, dict[tuple[str, str], Path]],
+        dependency_lookups: dict[str, DependencyLookup],
     ) -> bool:
         return True
 

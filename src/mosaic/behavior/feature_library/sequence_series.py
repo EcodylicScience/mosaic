@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Collection, Mapping, Sequence
-from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 import numpy as np
@@ -29,6 +28,7 @@ from mosaic.core.pipeline.inventory.params import (
     named_references,
 )
 from mosaic.core.pipeline.types import COLUMNS, DependencyLookup, InputStream
+from mosaic.core.revision_labels import LabelInput
 from mosaic.core.track_quality import consecutive_runs
 
 from .classifier_common import (
@@ -156,7 +156,7 @@ def collect_runs[T: np.generic](
     columns: list[str] | None,
     min_run: int,
     by_block: bool,
-    targets_of: Callable[[Path, pd.DataFrame], npt.NDArray[T]],
+    targets_of: Callable[[LabelInput, pd.DataFrame], npt.NDArray[T]],
     preflight: Callable[[int], None] | None = None,
     output_names: Sequence[str] | None = None,
 ) -> tuple[list[str], list[TrainingRun[T]], dict[tuple[str, str], tuple[int, int]]]:

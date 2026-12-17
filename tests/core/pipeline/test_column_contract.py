@@ -52,10 +52,11 @@ from mosaic.core.pipeline.column_contract import (
 from mosaic.core.pipeline.loading import load_entry_data, merge_naming
 from mosaic.core.pipeline.run import AllEntriesFailed, run_feature
 from mosaic.core.pipeline.types import (
+    DependencyLookup,
     Inputs,
-    NON_PAYLOAD_COLS,
     InputStream,
     LoadSpec,
+    NON_PAYLOAD_COLS,
     ParquetLoadSpec,
     TrackInput,
 )
@@ -1089,7 +1090,7 @@ class _Undeclared:
         self,
         run_root: Path,
         artifact_paths: dict[str, Path],
-        dependency_lookups: dict[str, dict[tuple[str, str], Path]],
+        dependency_lookups: dict[str, DependencyLookup],
     ) -> bool:
         return True
 

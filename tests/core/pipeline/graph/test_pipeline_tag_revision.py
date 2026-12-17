@@ -19,7 +19,13 @@ from mosaic.core.annotations.tag_table import (
 from mosaic.core.entry import Entry
 from mosaic.core.params import Params
 from mosaic.core.pipeline.feature_levels import EmitsLevel
-from mosaic.core.pipeline.types import Inputs, InputStream, TrackInput
+from mosaic.core.pipeline.types import (
+    DependencyLookup,
+    Inputs,
+    InputStream,
+    TrackInput,
+    path_lookup,
+)
 from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline.graph import (
     IdentityUnresolved,
@@ -799,9 +805,9 @@ class TaggedFit:
         self,
         run_root: Path,
         artifact_paths: dict[str, Path],
-        dependency_lookups: dict[str, dict[tuple[str, str], Path]],
+        dependency_lookups: dict[str, DependencyLookup],
     ) -> bool:
-        (path,) = {*dependency_lookups["_tags"].values()}
+        (path,) = {*path_lookup(dependency_lookups["_tags"]).values()}
         table = read_tag_table(path)
         self._codes = {
             (sequence.group, sequence.sequence): float(

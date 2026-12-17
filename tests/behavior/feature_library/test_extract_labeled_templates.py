@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 
 import numpy as np
@@ -23,12 +23,14 @@ from mosaic.core.pipeline.column_contract import (
 )
 from mosaic.core.pipeline.loading import load_entry_data
 from mosaic.core.pipeline.types import (
+    DependencyLookup,
     GroundTruthLabelsSource,
     InputStream,
     LoadSpec,
     ParquetLoadSpec,
     Result,
 )
+from mosaic.core.revision_labels import LabelInput
 from tests.helpers import run_id_digest, track_table, write_sparse_labels
 
 
@@ -217,10 +219,10 @@ def _make_factory(
 def _setup_labels_lookup(
     labels_dir: Path,
     entries: list[tuple[str, str, np.ndarray]],
-) -> dict[tuple[str, str], Path]:
+) -> DependencyLookup:
     """Write dense label NPZs and return a (group, sequence) -> Path lookup."""
     labels_dir.mkdir(parents=True, exist_ok=True)
-    lookup: dict[tuple[str, str], Path] = {}
+    lookup: DependencyLookup = {}
     for group, sequence, labels_array in entries:
         path = labels_dir / f"{group}__{sequence}.npz"
         np.savez(path, labels=labels_array)
@@ -229,7 +231,7 @@ def _setup_labels_lookup(
 
 
 def _make_feature_with_labels(
-    labels_lookup: dict[tuple[str, str], Path],
+    labels_lookup: Mapping[tuple[str, str], LabelInput],
     params: dict[str, object] | None = None,
 ) -> ExtractLabeledTemplates:
     """Create feature and simulate load_state with labels lookup."""
@@ -239,7 +241,7 @@ def _make_feature_with_labels(
     feat.load_state(
         Path("/nonexistent"),
         {},
-        {"labels": labels_lookup},
+        {"labels": dict(labels_lookup)},
     )
     return feat
 

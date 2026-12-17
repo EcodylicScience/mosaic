@@ -15,8 +15,38 @@ if TYPE_CHECKING:
     import pandas as pd
 
     from mosaic.core.dataset import Dataset
+    from mosaic.core.revision_labels import LabelInput
 
-DependencyLookup = dict[tuple[str, str], Path]
+type DependencyLookup = dict[tuple[str, str], LabelInput]
+"""What a feature's dependency resolved for each ``(group, sequence)`` entry.
+
+A result lookup and a converted label file answer a ``Path``. A label source that
+reads a behavior revision answers a :class:`~mosaic.core.revision_labels.RevisionLabels`.
+"""
+
+
+def path_lookup(lookup: DependencyLookup) -> dict[tuple[str, str], Path]:
+    """The paths of a lookup that holds no revision.
+
+    Args:
+        lookup: A feature's dependency lookup.
+
+    Returns:
+        The lookup with each value a ``Path``.
+
+    Raises:
+        TypeError: An entry holds a behavior revision's entry, which names no file
+            to open by path.
+    """
+    paths: dict[tuple[str, str], Path] = {}
+    for entry, value in lookup.items():
+        if not isinstance(value, Path):
+            raise TypeError(
+                f"entry {entry} holds {value}, a behavior revision's entry, and this "
+                "reader opens files by path. Read a converted label file instead."
+            )
+        paths[entry] = value
+    return paths
 
 
 @final
@@ -117,6 +147,13 @@ class Feature(Protocol):
     phrases a person may search for that its name and summary lack. The catalog
     search reads them as summary words. They enter no run id or version, and a
     feature definition's keywords are not read.
+
+    A feature may also declare ``multi_label_reader: ClassVar[bool]``, ``True``
+    when it reads a ``behavior`` revision as multi-label bouts (one array per
+    category, bouts that overlap) in place of one label per frame.
+    ``reads_multi_label`` answers it, ``True`` only for a declared ``True``. A
+    feature definition may declare it too: its sidecar records the value, and
+    a value that is not a bool is refused when the definition is declared.
     """
 
     name: str

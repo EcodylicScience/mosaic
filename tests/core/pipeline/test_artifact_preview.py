@@ -646,6 +646,19 @@ def test_previewing_labels_writes_nothing_and_unpickles_nothing(
     assert_tree_unchanged(ds.base_dir, before)
 
 
+def test_a_labels_variant_with_object_class_names_is_previewed_unpickled(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    events = _pair_events((10, 1, 0, 1), (11, 1, 0, 1))
+    events["label_names"] = np.array(["other", "attack"], dtype=object)
+    _ = _add_labels(ds, events)
+
+    preview = preview_artifact(ds, LabelsVariantRef("behavior", LABELS_VARIANT), ENTRY)
+
+    assert preview.rows == ((10, 1, 0, 1), (11, 1, 0, 1))
+
+
 def test_a_labels_preview_that_succeeds_writes_nothing(tmp_path: Path) -> None:
     ds = make_dataset(tmp_path / "ds")
     _ = _add_labels(ds, _pair_events((10, 1, 0, 1), (10, 1, 1, 0)))

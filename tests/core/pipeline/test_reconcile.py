@@ -90,6 +90,7 @@ from mosaic.core.pipeline.tracks_index import (
 )
 from mosaic.core.pipeline.variant_sidecar import TRACKS_IDENTITY_SCHEME
 from mosaic.core.pipeline.types import (
+    DependencyLookup,
     Feature,
     GroundTruthLabelsSource,
     InputRequire,
@@ -160,7 +161,7 @@ class _StatelessFeature:
         self,
         run_root: Path,
         artifact_paths: dict[str, Path],
-        dependency_lookups: dict[str, dict[tuple[str, str], Path]],
+        dependency_lookups: dict[str, DependencyLookup],
     ) -> bool:
         del run_root, artifact_paths, dependency_lookups
         return True

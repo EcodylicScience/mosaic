@@ -60,6 +60,7 @@ from mosaic.core.pipeline.types import (
     InputStream,
     ParquetArtifact,
     ParquetLoadSpec,
+    path_lookup,
 )
 from mosaic.core.recording import RecordingKey, recording_of
 from mosaic.core.track_quality import consecutive_runs
@@ -2209,8 +2210,12 @@ def input_run_root(lookup: DependencyLookup) -> Path | None:
     """The run directory of one input's lookup, the parent of its first output.
 
     Returns ``None`` for a lookup that resolved no output.
+
+    Raises:
+        TypeError: The lookup holds a behavior revision's entry, which is no output
+            of a run.
     """
-    first = next(iter(lookup.values()), None)
+    first = next(iter(path_lookup(lookup).values()), None)
     return None if first is None else first.parent
 
 
@@ -2266,12 +2271,14 @@ def member_column_sets(
 
     Raises:
         ValueError: An input's outputs with rows hold different columns.
+        TypeError: An input's lookup holds a behavior revision's entry.
     """
     sets: list[frozenset[str]] = []
     for position, lookup in enumerate(lookups):
         first: tuple[Entry, frozenset[str]] | None = None
-        for entry in sorted(lookup):
-            footer = read_footer(lookup[entry])
+        paths = path_lookup(lookup)
+        for entry in sorted(paths):
+            footer = read_footer(paths[entry])
             if footer.n_rows == 0:
                 continue
             columns = frozenset(column.name for column in footer.columns)

@@ -29,7 +29,8 @@ from mosaic.behavior.feature_library.sequence_series import (
 )
 from mosaic.core.helpers import UNLABELED
 from mosaic.core.pipeline.inventory.params import RunParams
-from mosaic.core.pipeline.types import InputStream
+from mosaic.core.pipeline.types import DependencyLookup, InputStream
+from mosaic.core.revision_labels import LabelInput
 
 Entry = tuple[str, str]
 A: Entry = ("train", "a")
@@ -63,16 +64,16 @@ def _stream(tables: dict[Entry, pd.DataFrame]) -> InputStream:
     )
 
 
-def _label_files(entries: Sequence[Entry], root: Path) -> dict[Entry, Path]:
+def _label_files(entries: Sequence[Entry], root: Path) -> DependencyLookup:
     return {entry: root / f"{entry[0]}-{entry[1]}.npz" for entry in entries}
 
 
 def _classes_where(
     labeled: npt.NDArray[np.bool_],
-) -> Callable[[Path, pd.DataFrame], npt.NDArray[np.intp]]:
+) -> Callable[[LabelInput, pd.DataFrame], npt.NDArray[np.intp]]:
     """Targets of one class index per frame, UNLABELED where *labeled* is False."""
 
-    def targets_of(_: Path, rows: pd.DataFrame) -> npt.NDArray[np.intp]:
+    def targets_of(_: LabelInput, rows: pd.DataFrame) -> npt.NDArray[np.intp]:
         frames = rows["frame"].to_numpy()
         return np.where(labeled[frames], frames % 2, UNLABELED).astype(np.intp)
 
@@ -81,10 +82,10 @@ def _classes_where(
 
 def _outputs_where(
     scored: npt.NDArray[np.bool_],
-) -> Callable[[Path, pd.DataFrame], npt.NDArray[np.int8]]:
+) -> Callable[[LabelInput, pd.DataFrame], npt.NDArray[np.int8]]:
     """Targets of two outputs per frame: output 0 is scored where *scored* is True."""
 
-    def targets_of(_: Path, rows: pd.DataFrame) -> npt.NDArray[np.int8]:
+    def targets_of(_: LabelInput, rows: pd.DataFrame) -> npt.NDArray[np.int8]:
         frames = rows["frame"].to_numpy()
         targets = np.full((len(frames), 2), -1, dtype=np.int8)
         targets[scored[frames], 0] = (frames[scored[frames]] % 2).astype(np.int8)
@@ -95,7 +96,7 @@ def _outputs_where(
 
 def _collect[T: np.generic](
     tables: dict[Entry, pd.DataFrame],
-    targets_of: Callable[[Path, pd.DataFrame], npt.NDArray[T]],
+    targets_of: Callable[[LabelInput, pd.DataFrame], npt.NDArray[T]],
     tmp_path: Path,
     *,
     train: Sequence[Entry] | None = None,
@@ -149,7 +150,7 @@ def test_class_indices_and_int8_targets_cut_the_same_runs(tmp_path: Path) -> Non
 
 
 def test_a_frame_with_one_output_scored_is_labeled(tmp_path: Path) -> None:
-    def targets_of(_: Path, rows: pd.DataFrame) -> npt.NDArray[np.int8]:
+    def targets_of(_: LabelInput, rows: pd.DataFrame) -> npt.NDArray[np.int8]:
         frames = rows["frame"].to_numpy()
         targets = np.full((len(frames), 2), -1, dtype=np.int8)
         targets[frames < 5, 0] = 1
@@ -216,7 +217,7 @@ def test_the_positive_frames_of_each_output_that_the_cut_drops_are_counted(
     frames = np.arange(30)
     positive = {0: frames % 2 == 0, 1: frames >= 20}
 
-    def targets_of(_: Path, rows: pd.DataFrame) -> npt.NDArray[np.int8]:
+    def targets_of(_: LabelInput, rows: pd.DataFrame) -> npt.NDArray[np.int8]:
         at = rows["frame"].to_numpy()
         targets = np.full((len(at), 2), -1, dtype=np.int8)
         for output, flags in positive.items():
@@ -248,7 +249,7 @@ def test_unnamed_outputs_are_counted_by_position(
     scored[[0, 1, 5, 6, 7, 8, 9]] = True
     positive = {0: np.ones(12, dtype=np.bool_), 1: np.zeros(12, dtype=np.bool_)}
 
-    def targets_of(_: Path, rows: pd.DataFrame) -> npt.NDArray[np.int8]:
+    def targets_of(_: LabelInput, rows: pd.DataFrame) -> npt.NDArray[np.int8]:
         at = rows["frame"].to_numpy()
         targets = np.full((len(at), 2), -1, dtype=np.int8)
         for output, flags in positive.items():

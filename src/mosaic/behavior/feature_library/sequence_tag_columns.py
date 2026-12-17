@@ -29,6 +29,7 @@ from mosaic.core.pipeline.types import (
     InputStream,
     Result,
     TrackInput,
+    path_lookup,
 )
 from mosaic.core.pipeline.types.data_config import BIN_END, BIN_START
 from mosaic.core.schema import ARENA_COLUMN
@@ -150,7 +151,7 @@ class SequenceTagColumns:
         if not lookup:
             msg = f"{self.name}: the run gave no tag table to read"
             raise ValueError(msg)
-        (path,) = {*lookup.values()}
+        (path,) = {*path_lookup(lookup).values()}
         table = read_tag_table(path)
         refuse_tag_read(self.name, table, self.tag_read())
         defined: dict[str, TypedAttributeType] = {

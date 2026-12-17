@@ -28,7 +28,11 @@ from mosaic.behavior.feature_library.xgboost_feature import XgboostFeature
 from mosaic.core.pipeline.entry_task import stream_recording_part
 from mosaic.core.pipeline.index import feature_index_path
 from mosaic.core.pipeline.series_context import StreamEvent, StreamedEntry
-from mosaic.core.pipeline.types import InputStream, SeriesWindow
+from mosaic.core.pipeline.types import (
+    DependencyLookup,
+    InputStream,
+    SeriesWindow,
+)
 from mosaic.core.pipeline.verify import (
     ScratchRefused,
     StepVerdict,
@@ -891,7 +895,7 @@ class _FitsOverlapEcho(FilteredEchoWithOverlap):
         self,
         run_root: Path,
         artifact_paths: dict[str, Path],
-        dependency_lookups: dict[str, dict[tuple[str, str], Path]],
+        dependency_lookups: dict[str, DependencyLookup],
     ) -> bool:
         return False
 
@@ -1164,7 +1168,7 @@ class _FittingWidthReader(WidthReader):
         self,
         run_root: Path,
         artifact_paths: dict[str, Path],
-        dependency_lookups: dict[str, dict[tuple[str, str], Path]],
+        dependency_lookups: dict[str, DependencyLookup],
     ) -> bool:
         return False
 

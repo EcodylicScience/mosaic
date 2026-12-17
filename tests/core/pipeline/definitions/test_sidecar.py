@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 from pydantic import BaseModel, Field, ValidationError
 
+import mosaic.core.pipeline.definitions.sidecar as sidecar_module
 from mosaic.core.dataset import Dataset
 from mosaic.core.json_value import JsonValue
 from mosaic.core.params import DeclaredModel, Params
@@ -20,6 +21,7 @@ from mosaic.core.pipeline.definitions.sidecar import (
     SIDECAR_FORMAT_VERSION,
     Attributes,
     DefinitionRef,
+    Flags,
     ToolkitModelLookup,
     read_sidecar,
     rebuild_inputs_model,
@@ -203,14 +205,84 @@ def test_a_format_one_file_reads_with_no_run_tables(tmp_path: Path) -> None:
     assert b"run_tables" not in sidecar_json(sidecar)
 
 
-def test_the_newest_format_is_two() -> None:
-    assert SIDECAR_FORMAT_VERSION == 2
+def test_the_newest_format_is_three() -> None:
+    assert SIDECAR_FORMAT_VERSION == 3
 
 
-def test_the_format_version_follows_a_declared_run_tables() -> None:
-    assert sidecar_format_version(Attributes()) == 1
-    assert sidecar_format_version(Attributes(fits=True)) == 1
-    assert sidecar_format_version(Attributes(run_tables=("a.parquet",))) == 2
+def flags(
+    *, follows_ids: bool | None = None, multi_label_reader: bool | None = None
+) -> Flags:
+    """A ``Flags`` that sets only the fields it is given."""
+    declared: dict[str, bool] = {}
+    if follows_ids is not None:
+        declared["follows_ids"] = follows_ids
+    if multi_label_reader is not None:
+        declared["multi_label_reader"] = multi_label_reader
+    return Flags.model_validate(
+        {
+            "parallelizable": True,
+            "scope_dependent": False,
+            "accepts_overlap": False,
+            "emits": "individual",
+            **declared,
+        }
+    )
+
+
+def test_the_format_version_follows_the_fields_a_class_declares() -> None:
+    assert sidecar_format_version(flags(), Attributes()) == 1
+    assert sidecar_format_version(flags(), Attributes(fits=True)) == 1
+    assert sidecar_format_version(flags(), Attributes(run_tables=("a.parquet",))) == 2
+    assert sidecar_format_version(flags(follows_ids=True), Attributes()) == 1
+    assert sidecar_format_version(flags(multi_label_reader=True), Attributes()) == 3
+    assert sidecar_format_version(flags(multi_label_reader=False), Attributes()) == 3
+    assert (
+        sidecar_format_version(
+            flags(multi_label_reader=True), Attributes(run_tables=("a.parquet",))
+        )
+        == 3
+    )
+
+
+def test_a_format_three_file_round_trips_its_multi_label_reader(
+    tmp_path: Path,
+) -> None:
+    for declared in (True, False):
+        data = sidecar_data(format_version=3)
+        recorded = data["flags"]
+        assert isinstance(recorded, dict)
+        recorded["multi_label_reader"] = declared
+        expected = (json.dumps(data, indent=2, sort_keys=True) + "\n").encode()
+
+        sidecar = read_sidecar(write(tmp_path, data, sort_keys=False))
+
+        assert sidecar.flags.multi_label_reader is declared
+        assert "multi_label_reader" in sidecar.flags.model_fields_set
+        assert sidecar_json(sidecar) == expected
+
+
+def test_an_older_file_reads_a_multi_label_reader_of_false(tmp_path: Path) -> None:
+    sidecar = read_sidecar(write(tmp_path, sidecar_data(), sort_keys=True))
+
+    assert sidecar.flags.multi_label_reader is False
+    assert "multi_label_reader" not in sidecar.flags.model_fields_set
+    assert b"multi_label_reader" not in sidecar_json(sidecar)
+
+
+def test_a_reader_of_version_two_refuses_a_format_three_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = sidecar_data(format_version=3)
+    recorded = data["flags"]
+    assert isinstance(recorded, dict)
+    recorded["multi_label_reader"] = True
+    path = write(tmp_path, data, sort_keys=True)
+
+    monkeypatch.setattr(sidecar_module, "SIDECAR_FORMAT_VERSION", 2)
+    with pytest.raises(DefinitionCorrupt) as caught:
+        _ = read_sidecar(path)
+
+    assert "newer than the version 2 this toolkit reads" in str(caught.value)
 
 
 def test_an_emits_outside_its_vocabulary_is_corrupt(tmp_path: Path) -> None:

@@ -53,6 +53,7 @@ from .tracks_index import consumed_composition_for, tracks_rows
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
 
+    from .behavior_reads import BehaviorCompositionRead
     from .tag_reads import TagCompositionRead
 
 __all__ = [
@@ -223,12 +224,15 @@ def _feature_rows(
     """Feature entries that declared *root* and recorded a composition under it.
 
     A run that declared ``tags`` is compared with the tag revision its
-    ``params.json`` records, which is read once for each run.
+    ``params.json`` records, and one that declared ``behavior`` with the behavior
+    revisions it records, each read once for each run.
     """
+    from .behavior_reads import BEHAVIOR_ROOT
     from .tag_reads import TAGS_ROOT
 
     rows: list[dict[str, object]] = []
     reads_by_run: dict[tuple[str, str], TagCompositionRead | None] = {}
+    behavior_by_run: dict[tuple[str, str], BehaviorCompositionRead | None] = {}
     for storage in readable_feature_storages(ds):
         frame = feature_rows(ds, storage)
         for record in index_records(frame):
@@ -247,8 +251,16 @@ def _feature_rows(
                         None if params is None else params.tag_composition_read()
                     )
                 tags = reads_by_run[(storage, run_id)]
+            behavior = None
+            if BEHAVIOR_ROOT in declared:
+                if (storage, run_id) not in behavior_by_run:
+                    params = read_linked_run_params(ds, storage, run_id).params
+                    behavior_by_run[(storage, run_id)] = (
+                        None if params is None else params.behavior_composition_read()
+                    )
+                behavior = behavior_by_run[(storage, run_id)]
             current = encode_entry_composition(
-                _current_compositions(ds, entry, declared, tags), declared
+                _current_compositions(ds, entry, declared, tags, behavior), declared
             )
             rows.append(
                 _feature_row(
@@ -267,15 +279,19 @@ def _current_compositions(
     entry: tuple[str, str],
     declared: tuple[str, ...],
     tags: TagCompositionRead | None,
+    behavior: BehaviorCompositionRead | None,
 ) -> dict[str, str]:
     """What every source root records for *entry* now.
 
-    The entry's layout digest joins them when *declared* holds ``arenas``, and its
-    digest of the tag values that *tags* names when it holds ``tags``.
+    The entry's layout digest joins them when *declared* holds ``arenas``, its
+    digest of the tag values that *tags* names when it holds ``tags``, and its cell
+    over the revisions that *behavior* records when it holds ``behavior``.
     """
     from .arena_index import entry_compositions
 
-    return entry_compositions(ds, [entry], declared, tags=tags).get(entry, {})
+    return entry_compositions(ds, [entry], declared, tags=tags, behavior=behavior).get(
+        entry, {}
+    )
 
 
 def _consumed_variants(

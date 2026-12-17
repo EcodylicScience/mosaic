@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import numbers
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any, ClassVar, Final, Self, cast, final, override
@@ -35,6 +35,7 @@ from mosaic.core.label_intervals import (
     segments_from_npz,
 )
 from mosaic.core.multi_label import refuse_multi_label
+from mosaic.core.revision_labels import LabelInput, open_label_arrays
 from mosaic.core.spaces import TRACK_SPACES, TrackSpace
 from mosaic.core.timebase import frame_step, row_seconds
 from mosaic.core.params import Declared, Params
@@ -62,6 +63,7 @@ from mosaic.core.pipeline.types import (
     Result,
     ResultColumn,
     TrackInput,
+    path_lookup,
 )
 from mosaic.core.pipeline.feature_levels import EmitsLevel
 from mosaic.core.pipeline.writers import read_parquet_table_columns
@@ -913,15 +915,19 @@ class LabelStatistics:
 
     # --- Label sources ---
 
-    def _entry_label_path(self, entry: tuple[str, str], what: str) -> Path:
-        """The entry's file in the labels lookup, refusing an entry with none."""
-        path = (self._labels_lookup or {}).get(entry)
-        if path is None:
+    def _entry_label_input(self, entry: tuple[str, str], what: str) -> LabelInput:
+        """The entry's file or revision in the labels lookup, refusing an entry with none."""
+        found = (self._labels_lookup or {}).get(entry)
+        if found is None:
             raise ValueError(
                 f"{self.name}: no {what} for entry {entry}. Narrow the scope to "
                 "the entries that have them."
             )
-        return path
+        return found
+
+    def _entry_label_path(self, entry: tuple[str, str], what: str) -> Path:
+        """The entry's file in the lookup of an upstream run's outputs."""
+        return path_lookup({entry: self._entry_label_input(entry, what)})[entry]
 
     def _column_source(
         self,
@@ -990,8 +996,8 @@ class LabelStatistics:
         matched. A file may declare ``-1`` as a label of its own, so a masked
         frame is never mapped to ``-1``.
         """
-        path = self._entry_label_path(entry, f"labels/{labels.kind} file")
-        vocabulary, content, quality_label_ids = self._read_label_file(path, entry)
+        source = self._entry_label_input(entry, f"labels/{labels.kind} file")
+        vocabulary, content, quality_label_ids = self._read_label_file(source, entry)
         ignore = _Ignore(tuple(self.params.ignore), quality_label_ids)
         states = self._ground_truth_states(vocabulary, ignore, entry)
 
@@ -1040,17 +1046,18 @@ class LabelStatistics:
         return states, _PerFrame(codes=table[inverse][frame_inverse])
 
     def _read_label_file(
-        self, path: Path, entry: tuple[str, str]
+        self, source: LabelInput, entry: tuple[str, str]
     ) -> tuple[
         dict[int, str],
         LabelSegments | _EventFile | NDArray[np.int64],
         tuple[int, ...],
     ]:
-        """The file's vocabulary, its content and its quality label ids.
+        """The vocabulary, content and quality label ids of a label source.
 
+        The source is a converted label file or one entry of a behavior revision.
         The content is its segments, its events or its dense array. The quality
-        label ids are the file's ``quality_label_ids``, empty when it has none. A
-        ``multi_label_v1`` file is refused.
+        label ids are the source's ``quality_label_ids``, empty when it has none. A
+        ``multi_label_v1`` source is refused.
 
         Without a sidecar the file is told apart the way
         ``load_labels_for_feature_frames`` tells it apart -- an event file by
@@ -1060,38 +1067,37 @@ class LabelStatistics:
         individual-level ``[subject, -1]`` event a BORIS converter writes, and a
         per-individual statistic needs those most.
         """
-        with np.load(path, allow_pickle=True) as npz:
-            archive: Mapping[str, object] = npz
-            refuse_multi_label(
-                detect_label_format(npz), path, self.name, _MULTI_LABEL_REMEDY
+        archive = open_label_arrays(source, allow_pickle=True)
+        refuse_multi_label(
+            detect_label_format(archive), source, self.name, _MULTI_LABEL_REMEDY
+        )
+        vocabulary = label_vocabulary(archive)
+        quality = tuple(
+            int(label_id)
+            for label_id in np.asarray(
+                archive.get("quality_label_ids", ()), dtype=np.int64
+            ).ravel()
+        )
+        segments = segments_from_npz(archive)
+        if segments is not None:
+            return vocabulary, segments, quality
+        if detect_label_format(archive) == _EVENT_FORMAT:
+            pairs = np.asarray(archive["individual_ids"], dtype=np.int64)
+            events = _EventFile(
+                frame=np.asarray(archive["frames"], dtype=np.int64).ravel(),
+                label=np.asarray(archive["labels"], dtype=np.int64).ravel(),
+                actor=pairs.reshape(-1, 2)[:, 0],
             )
-            vocabulary = label_vocabulary(archive)
-            quality = tuple(
-                int(label_id)
-                for label_id in np.asarray(
-                    archive.get("quality_label_ids", ()), dtype=np.int64
-                ).ravel()
-            )
-            segments = segments_from_npz(archive)
-            if segments is not None:
-                return vocabulary, segments, quality
-            if detect_label_format(npz) == _EVENT_FORMAT:
-                pairs = np.asarray(npz["individual_ids"], dtype=np.int64)
-                events = _EventFile(
-                    frame=np.asarray(npz["frames"], dtype=np.int64).ravel(),
-                    label=np.asarray(npz["labels"], dtype=np.int64).ravel(),
-                    actor=pairs.reshape(-1, 2)[:, 0],
+            if not events.frame.size == events.label.size == events.actor.size:
+                raise ValueError(
+                    f"{self.name}: the event file for {entry} holds "
+                    f"{events.frame.size} frames, {events.label.size} labels "
+                    f"and {events.actor.size} individual_ids"
                 )
-                if not events.frame.size == events.label.size == events.actor.size:
-                    raise ValueError(
-                        f"{self.name}: the event file for {entry} holds "
-                        f"{events.frame.size} frames, {events.label.size} labels "
-                        f"and {events.actor.size} individual_ids"
-                    )
-                return vocabulary, events, quality
-            if "labels" in archive:
-                dense = np.asarray(npz["labels"], dtype=np.int64).ravel()
-                return vocabulary, dense, quality
+            return vocabulary, events, quality
+        if "labels" in archive:
+            dense = np.asarray(archive["labels"], dtype=np.int64).ravel()
+            return vocabulary, dense, quality
         raise ValueError(
             f"{self.name}: the label file for {entry} holds no segment sidecar, "
             "no events and no labels array"

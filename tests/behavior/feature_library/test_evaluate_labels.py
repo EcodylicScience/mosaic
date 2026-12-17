@@ -9,7 +9,7 @@ fitted on other entries maps clusters to classes before they are scored.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -37,7 +37,8 @@ from mosaic.core.evaluation import (
 from mosaic.core.helpers import make_entry_key
 from mosaic.core.pipeline._utils import ResolvedScope
 from mosaic.core.pipeline.run_tables import declared_run_tables
-from mosaic.core.pipeline.types import InputStream, Result
+from mosaic.core.pipeline.types import DependencyLookup, InputStream, Result
+from mosaic.core.revision_labels import LabelInput
 from mosaic.core.scope import Scope
 from tests.helpers import (
     load_results_after_each_failed_write,
@@ -83,12 +84,12 @@ def _feature(params: dict[str, object] | None = None) -> EvaluateLabels:
 def _run(
     feature: EvaluateLabels,
     entries: dict[tuple[str, str], pd.DataFrame],
-    lookup: dict[tuple[str, str], Path],
+    lookup: Mapping[tuple[str, str], LabelInput],
     run_root: Path,
     artifacts: dict[str, Path] | None = None,
 ) -> list[pd.DataFrame]:
     """Fit over *entries*, save, and apply each, as ``run_feature`` does."""
-    loaded = feature.load_state(run_root, artifacts or {}, {"labels": lookup})
+    loaded = feature.load_state(run_root, artifacts or {}, {"labels": dict(lookup)})
     assert not loaded
     items = [(make_entry_key(*key), frame) for key, frame in entries.items()]
     feature.fit(InputStream(lambda: iter(items), n_entries=len(items)))
@@ -117,7 +118,7 @@ def test_writes_metrics_and_confusion_through_the_writers(
 
     monkeypatch.setattr(module, "write_parquet_atomic", parquet)
     monkeypatch.setattr(module, "atomic_write", atomic)
-    lookup = {("g", "s"): _labels(tmp_path / "labels.npz")}
+    lookup: DependencyLookup = {("g", "s"): _labels(tmp_path / "labels.npz")}
 
     _ = _run(
         _feature({"perspective": 0}),
@@ -145,7 +146,7 @@ def test_it_declares_its_confusion_table_and_a_run_root_holds_each_declared_tabl
     tmp_path: Path,
 ) -> None:
     assert declared_run_tables(EvaluateLabels) == (CONFUSION_FILE,)
-    lookup = {("g", "s"): _labels(tmp_path / "labels.npz")}
+    lookup: DependencyLookup = {("g", "s"): _labels(tmp_path / "labels.npz")}
 
     _ = _run(
         _feature({"perspective": 0}),
@@ -162,8 +163,8 @@ def test_it_declares_its_confusion_table_and_a_run_root_holds_each_declared_tabl
 def test_the_metrics_are_published_last(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    lookup = {("g", "s"): _labels(tmp_path / "labels.npz")}
-    lookups = {"labels": lookup}
+    lookup: DependencyLookup = {("g", "s"): _labels(tmp_path / "labels.npz")}
+    lookups: dict[str, DependencyLookup] = {"labels": lookup}
     feature = _feature({"perspective": 0})
     assert not feature.load_state(tmp_path / "fit", {}, lookups)
     frame = _rows("g", "s", GOOD)
@@ -181,7 +182,7 @@ def test_the_metrics_are_published_last(
 
 
 def test_the_other_direction_is_unlabeled_and_dropped(tmp_path: Path) -> None:
-    lookup = {("g", "s"): _labels(tmp_path / "labels.npz")}
+    lookup: DependencyLookup = {("g", "s"): _labels(tmp_path / "labels.npz")}
 
     _ = _run(
         _feature({"perspective": "pooled"}),
@@ -202,7 +203,7 @@ def test_apply_returns_one_row_per_entry(tmp_path: Path) -> None:
         ("g", "b"): _rows("g", "b", [0] * 5 + [1] * 5),
         ("g", "c"): _rows("g", "c", GOOD),
     }
-    lookup = {
+    lookup: DependencyLookup = {
         ("g", "a"): _labels(tmp_path / "a.npz"),
         ("g", "b"): _labels(tmp_path / "b.npz"),
     }
@@ -258,7 +259,7 @@ def test_label_map_maps_clusters_before_scoring(tmp_path: Path) -> None:
         "perspective": 0,
         "label_map": {"feature": "fit-label-map"},
     }
-    lookup = {("g", "s"): _labels(tmp_path / "labels.npz")}
+    lookup: DependencyLookup = {("g", "s"): _labels(tmp_path / "labels.npz")}
 
     _ = _run(
         _feature(params),
@@ -280,7 +281,7 @@ def test_without_a_label_map_clusters_score_their_purity(tmp_path: Path) -> None
     rows = _rows("g", "s", [3] * 4 + [4] * 6).rename(
         columns={"predicted_label": "cluster"}
     )
-    lookup = {("g", "s"): _labels(tmp_path / "labels.npz")}
+    lookup: DependencyLookup = {("g", "s"): _labels(tmp_path / "labels.npz")}
 
     _ = _run(
         _feature(
@@ -364,7 +365,7 @@ def test_a_report_says_where_its_label_map_came_from(tmp_path: Path) -> None:
     rows = _rows("g", "s", [7] * 5 + [9] * 5).rename(
         columns={"predicted_label": "cluster"}
     )
-    lookup = {("g", "s"): _labels(tmp_path / "labels.npz")}
+    lookup: DependencyLookup = {("g", "s"): _labels(tmp_path / "labels.npz")}
     label_map = tmp_path / "label_map.parquet"
     pd.DataFrame({"cluster": [7, 9], "label": [0, 1], "n_rows": [5, 5]}).to_parquet(
         label_map
@@ -396,7 +397,7 @@ def test_a_report_saved_before_label_map_source_loads_with_it_unset(
     tmp_path: Path,
 ) -> None:
     run_root = tmp_path / "run"
-    lookup = {("g", "s"): _labels(tmp_path / "labels.npz")}
+    lookup: DependencyLookup = {("g", "s"): _labels(tmp_path / "labels.npz")}
     _ = _run(
         _feature({"perspective": 0}),
         {("g", "s"): _rows("g", "s", GOOD)},
@@ -425,7 +426,7 @@ def test_a_cluster_report_carries_the_agreement_scores_and_the_contingency(
     rows = _rows("g", "s", [3] * 4 + [4] * 6).rename(
         columns={"predicted_label": "cluster"}
     )
-    lookup = {("g", "s"): _labels(tmp_path / "labels.npz")}
+    lookup: DependencyLookup = {("g", "s"): _labels(tmp_path / "labels.npz")}
 
     _ = _run(_feature(_cluster_params()), {("g", "s"): rows}, lookup, tmp_path / "run")
 
@@ -455,7 +456,7 @@ def test_the_contingency_is_written_through_the_parquet_writer_in_clusters_mode_
         return real_parquet(frame, path)
 
     monkeypatch.setattr(module, "write_parquet_atomic", parquet)
-    lookup = {("g", "s"): _labels(tmp_path / "labels.npz")}
+    lookup: DependencyLookup = {("g", "s"): _labels(tmp_path / "labels.npz")}
     clusters = _rows("g", "s", [3] * 4 + [4] * 6).rename(
         columns={"predicted_label": "cluster"}
     )
@@ -488,7 +489,7 @@ def test_each_entry_row_carries_its_true_and_false_counts_per_class(
         ("g", "b"): _rows("g", "b", [0] * 5 + [1] * 5),
         ("g", "c"): _rows("g", "c", GOOD),
     }
-    lookup = {
+    lookup: DependencyLookup = {
         ("g", "a"): _labels(tmp_path / "a.npz"),
         ("g", "b"): _labels(tmp_path / "b.npz"),
     }
@@ -513,7 +514,7 @@ def test_the_counts_of_every_entry_pool_to_the_score_of_the_report_exactly(
         ("g", name): _rows("g", name, rng.integers(0, 3, size=FRAMES).tolist())
         for name in "abcd"
     }
-    lookup = {
+    lookup: DependencyLookup = {
         ("g", name): _labels(tmp_path / f"{name}.npz", first=int(i % 2), second=2)
         for i, name in enumerate("abcd")
     }
@@ -536,7 +537,7 @@ def test_a_cluster_the_map_does_not_name_counts_as_missed_rows(tmp_path: Path) -
     )
     label_map = tmp_path / "label_map.parquet"
     pd.DataFrame({"cluster": [7], "label": [0], "n_rows": [5]}).to_parquet(label_map)
-    lookup = {("g", "s"): _labels(tmp_path / "labels.npz")}
+    lookup: DependencyLookup = {("g", "s"): _labels(tmp_path / "labels.npz")}
 
     outputs = _run(
         _feature(_cluster_params(label_map={"feature": "fit-label-map"})),
@@ -569,7 +570,7 @@ def test_runs_over_disjoint_entries_pool_to_the_run_over_all_of_them(
         ("g", name): _rows("g", name, rng.integers(0, 2, size=FRAMES).tolist())
         for name in "abcde"
     }
-    lookup = {
+    lookup: DependencyLookup = {
         ("g", name): _labels(tmp_path / f"{name}.npz", first=0, second=1)
         for name in "abcde"
     }
@@ -605,7 +606,9 @@ def test_runs_that_miss_a_cluster_of_the_map_pool_with_those_rows_as_wrong(
         )
         for name in "ab"
     }
-    lookup = {key: _labels(tmp_path / f"{key[1]}.npz") for key in entries}
+    lookup: DependencyLookup = {
+        key: _labels(tmp_path / f"{key[1]}.npz") for key in entries
+    }
     params = _cluster_params(label_map={"feature": "fit-label-map"})
 
     for name in "ab":
@@ -639,7 +642,7 @@ def test_runs_that_miss_a_cluster_of_the_map_pool_with_those_rows_as_wrong(
 
 
 def test_a_classifier_report_carries_the_kappa_of_its_rows(tmp_path: Path) -> None:
-    lookup = {("g", "s"): _labels(tmp_path / "labels.npz")}
+    lookup: DependencyLookup = {("g", "s"): _labels(tmp_path / "labels.npz")}
 
     outputs = _run(
         _feature({"perspective": 0}),
@@ -660,7 +663,7 @@ def test_a_cluster_report_carries_the_kappa_of_the_mapped_rows(tmp_path: Path) -
     )
     label_map = tmp_path / "label_map.parquet"
     pd.DataFrame({"cluster": [7], "label": [0], "n_rows": [5]}).to_parquet(label_map)
-    lookup = {("g", "s"): _labels(tmp_path / "labels.npz")}
+    lookup: DependencyLookup = {("g", "s"): _labels(tmp_path / "labels.npz")}
 
     _ = _run(
         _feature(_cluster_params(label_map={"feature": "fit-label-map"})),
@@ -681,7 +684,7 @@ def test_a_cluster_report_without_a_map_carries_the_kappa_of_the_majority_mapped
     rows = _rows("g", "s", [3] * 4 + [4] * 6).rename(
         columns={"predicted_label": "cluster"}
     )
-    lookup = {("g", "s"): _labels(tmp_path / "labels.npz")}
+    lookup: DependencyLookup = {("g", "s"): _labels(tmp_path / "labels.npz")}
 
     _ = _run(_feature(_cluster_params()), {("g", "s"): rows}, lookup, tmp_path / "run")
 
@@ -691,7 +694,9 @@ def test_a_cluster_report_without_a_map_carries_the_kappa_of_the_majority_mapped
 
 
 def test_a_report_of_one_class_on_both_sides_has_no_kappa(tmp_path: Path) -> None:
-    lookup = {("g", "s"): _labels(tmp_path / "labels.npz", first=0, second=0)}
+    lookup: DependencyLookup = {
+        ("g", "s"): _labels(tmp_path / "labels.npz", first=0, second=0)
+    }
 
     _ = _run(
         _feature({"perspective": 0}),
@@ -707,7 +712,9 @@ def test_a_report_of_one_class_on_both_sides_has_no_kappa(tmp_path: Path) -> Non
 
 
 def test_a_run_that_scores_no_row_has_no_kappa(tmp_path: Path) -> None:
-    lookup = {("g", "s"): write_sparse_labels(tmp_path / "labels.npz", [])}
+    lookup: DependencyLookup = {
+        ("g", "s"): write_sparse_labels(tmp_path / "labels.npz", [])
+    }
 
     _ = _run(
         _feature({"perspective": 0}),
@@ -1007,7 +1014,9 @@ def _metrics_of(run_root: Path) -> EvaluationReport:
 
 
 def test_a_remapped_label_is_scored_as_its_target(tmp_path: Path) -> None:
-    lookup = {("g", "s"): _labels(tmp_path / "labels.npz", first=0, second=2)}
+    lookup: DependencyLookup = {
+        ("g", "s"): _labels(tmp_path / "labels.npz", first=0, second=2)
+    }
 
     _ = _run(
         _feature({"perspective": 0, "labels": {"kind": "behavior", "remap": {2: 1}}}),
@@ -1022,7 +1031,9 @@ def test_a_remapped_label_is_scored_as_its_target(tmp_path: Path) -> None:
 
 
 def test_a_masked_label_is_unlabeled(tmp_path: Path) -> None:
-    lookup = {("g", "s"): _labels(tmp_path / "labels.npz", first=0, second=2)}
+    lookup: DependencyLookup = {
+        ("g", "s"): _labels(tmp_path / "labels.npz", first=0, second=2)
+    }
 
     _ = _run(
         _feature({"perspective": 0, "labels": {"kind": "behavior", "mask": [2]}}),
@@ -1078,10 +1089,12 @@ def _score_over(
     tmp_path: Path, input_root: Path, labels: dict[str, object]
 ) -> EvaluationReport:
     """Score an input of classes 0 and 1, read from *input_root*, against 0 and 2."""
-    lookup = {("g", "s"): _labels(tmp_path / "labels.npz", first=0, second=2)}
+    lookup: DependencyLookup = {
+        ("g", "s"): _labels(tmp_path / "labels.npz", first=0, second=2)
+    }
     feature = _feature({"perspective": 0, "labels": {"kind": "behavior", **labels}})
     run_root = tmp_path / "run"
-    lookups = {
+    lookups: dict[str, DependencyLookup] = {
         "labels": lookup,
         "_input_0": {("g", "s"): input_root / "s.parquet"},
     }
@@ -1219,7 +1232,7 @@ def test_entries_arriving_in_another_order_write_an_equal_report(
 def test_one_scored_entry_gives_intervals_equal_to_the_estimate(
     tmp_path: Path,
 ) -> None:
-    lookup = {("g", "s"): _labels(tmp_path / "labels.npz")}
+    lookup: DependencyLookup = {("g", "s"): _labels(tmp_path / "labels.npz")}
 
     _ = _run(
         _feature(_BOOTSTRAP),
@@ -1440,7 +1453,7 @@ def test_a_dropped_scored_frame_of_a_projected_behavior_is_a_missed_row(
 
 def test_a_labeled_row_the_input_lacks_is_a_missed_row(tmp_path: Path) -> None:
     rows = _without(_rows("g", "s", PERFECT), [8, 9])
-    lookup = {("g", "s"): _labels(tmp_path / "labels.npz")}
+    lookup: DependencyLookup = {("g", "s"): _labels(tmp_path / "labels.npz")}
 
     outputs = _run(
         _feature({"perspective": 0}), {("g", "s"): rows}, lookup, tmp_path / "run"
@@ -1464,7 +1477,7 @@ def test_a_labeled_row_the_input_lacks_is_a_missed_row(tmp_path: Path) -> None:
 
 def test_skip_scores_only_the_rows_the_input_holds(tmp_path: Path) -> None:
     rows = _without(_rows("g", "s", PERFECT), [8, 9])
-    lookup = {("g", "s"): _labels(tmp_path / "labels.npz")}
+    lookup: DependencyLookup = {("g", "s"): _labels(tmp_path / "labels.npz")}
 
     _ = _run(
         _feature({"perspective": 0, "unpredicted": "skip"}),
@@ -1482,7 +1495,7 @@ def test_skip_scores_only_the_rows_the_input_holds(tmp_path: Path) -> None:
 def test_a_prediction_that_is_not_a_number_is_a_missed_row(tmp_path: Path) -> None:
     rows = _rows("g", "s", PERFECT).astype({"predicted_label": float})
     rows.loc[rows["frame"].isin([8, 9]), "predicted_label"] = np.nan
-    lookup = {("g", "s"): _labels(tmp_path / "labels.npz")}
+    lookup: DependencyLookup = {("g", "s"): _labels(tmp_path / "labels.npz")}
 
     _ = _run(_feature({"perspective": 0}), {("g", "s"): rows}, lookup, tmp_path / "a")
     _ = _run(
@@ -1527,7 +1540,7 @@ def test_an_unlabeled_row_with_no_prediction_is_not_a_missed_row(
 
 def test_pooled_counts_each_direction_of_a_missing_frame(tmp_path: Path) -> None:
     rows = _without(_rows("g", "s", PERFECT), [9])
-    lookup = {("g", "s"): _both_directions(tmp_path / "labels.npz")}
+    lookup: DependencyLookup = {("g", "s"): _both_directions(tmp_path / "labels.npz")}
 
     _ = _run(
         _feature({"perspective": "pooled"}),
@@ -1546,7 +1559,7 @@ def test_an_int_perspective_enumerates_the_labeled_rows_of_its_direction(
     tmp_path: Path,
 ) -> None:
     rows = _without(_rows("g", "s", PERFECT), [9])
-    lookup = {("g", "s"): _both_directions(tmp_path / "labels.npz")}
+    lookup: DependencyLookup = {("g", "s"): _both_directions(tmp_path / "labels.npz")}
 
     _ = _run(_feature({"perspective": 1}), {("g", "s"): rows}, lookup, tmp_path / "b")
     _ = _run(_feature({"perspective": 0}), {("g", "s"): rows}, lookup, tmp_path / "a")
@@ -1563,7 +1576,7 @@ def test_a_single_perspective_table_is_enumerated_in_its_own_direction(
 ) -> None:
     rows = _without(_rows("g", "s", PERFECT), [9])
     rows = rows.loc[rows["perspective"] == 0]
-    lookup = {("g", "s"): _both_directions(tmp_path / "labels.npz")}
+    lookup: DependencyLookup = {("g", "s"): _both_directions(tmp_path / "labels.npz")}
 
     _ = _run(_feature(), {("g", "s"): rows}, lookup, tmp_path / "run")
 
@@ -1595,7 +1608,9 @@ def test_a_self_head_scores_the_labeled_row_of_each_animal(tmp_path: Path) -> No
 
 def test_mean_probabilities_counts_a_pair_that_has_no_row_once(tmp_path: Path) -> None:
     rows = _probabilities(_without(_rows("g", "s", PERFECT), [9]), [0, 1])
-    lookup = {("g", "s"): _both_directions(tmp_path / "labels.npz", 1, 1)}
+    lookup: DependencyLookup = {
+        ("g", "s"): _both_directions(tmp_path / "labels.npz", 1, 1)
+    }
 
     _ = _run(
         _feature({"perspective": "mean_probabilities"}),
@@ -1613,7 +1628,9 @@ def test_a_remapped_class_is_missed_as_its_target_and_a_masked_one_is_not(
     tmp_path: Path,
 ) -> None:
     rows = _without(_rows("g", "s", PERFECT), [8, 9])
-    lookup = {("g", "s"): _labels(tmp_path / "labels.npz", first=0, second=2)}
+    lookup: DependencyLookup = {
+        ("g", "s"): _labels(tmp_path / "labels.npz", first=0, second=2)
+    }
 
     _ = _run(
         _feature({"perspective": 0, "labels": {"kind": "behavior", "remap": {2: 1}}}),
@@ -1636,10 +1653,12 @@ def test_a_remapped_class_is_missed_as_its_target_and_a_masked_one_is_not(
 
 def _entries_and_lookup(
     tmp_path: Path,
-) -> tuple[dict[tuple[str, str], pd.DataFrame], dict[tuple[str, str], Path]]:
+) -> tuple[dict[tuple[str, str], pd.DataFrame], DependencyLookup]:
     """Entry ``s`` is predicted, and entries ``t`` and ``u`` are labeled and not."""
     entries = {("g", "s"): _rows("g", "s", PERFECT)}
-    lookup = {("g", name): _labels(tmp_path / f"{name}.npz") for name in ("s", "t")}
+    lookup: DependencyLookup = {
+        ("g", name): _labels(tmp_path / f"{name}.npz") for name in ("s", "t")
+    }
     lookup[("h", "u")] = _labels(tmp_path / "u.npz")
     return entries, lookup
 
@@ -1712,7 +1731,9 @@ def test_the_entry_counts_of_a_run_with_missed_rows_pool_to_its_report(
         ("g", "a"): _without(_rows("g", "a", PERFECT), [3, 8, 9]),
         ("g", "b"): _rows("g", "b", [0] * 5 + [0] * 5),
     }
-    lookup = {("g", name): _labels(tmp_path / f"{name}.npz") for name in "ab"}
+    lookup: DependencyLookup = {
+        ("g", name): _labels(tmp_path / f"{name}.npz") for name in "ab"
+    }
 
     outputs = _run(_feature({"perspective": 0}), entries, lookup, tmp_path / "run")
 
@@ -1751,7 +1772,7 @@ def test_clusters_a_label_map_names_are_scored_with_the_missed_rows(
     pd.DataFrame({"cluster": [7, 9], "label": [0, 1], "n_rows": [5, 5]}).to_parquet(
         label_map
     )
-    lookup = {("g", "s"): _labels(tmp_path / "labels.npz")}
+    lookup: DependencyLookup = {("g", "s"): _labels(tmp_path / "labels.npz")}
 
     _ = _run(
         _feature(_cluster_params(label_map={"feature": "fit-label-map"})),
@@ -1778,7 +1799,7 @@ def test_the_majority_map_of_clusters_is_fitted_on_the_rows_with_a_cluster(
         ),
         [8, 9],
     )
-    lookup = {("g", "s"): _labels(tmp_path / "labels.npz")}
+    lookup: DependencyLookup = {("g", "s"): _labels(tmp_path / "labels.npz")}
 
     _ = _run(_feature(_cluster_params()), {("g", "s"): rows}, lookup, tmp_path / "run")
 
@@ -1800,7 +1821,7 @@ def test_clusters_in_skip_mode_score_only_the_rows_with_a_cluster(
         ),
         [8, 9],
     )
-    lookup = {("g", "s"): _labels(tmp_path / "labels.npz")}
+    lookup: DependencyLookup = {("g", "s"): _labels(tmp_path / "labels.npz")}
 
     _ = _run(
         _feature(_cluster_params(unpredicted="skip")),

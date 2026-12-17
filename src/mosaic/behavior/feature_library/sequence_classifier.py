@@ -129,6 +129,7 @@ from mosaic.core.pipeline.types import (
 from mosaic.core.pipeline.feature_levels import EmitsLevel
 from mosaic.core.pipeline.storage_names import feature_slug_of
 from mosaic.core.pipeline.writers import write_parquet_atomic
+from mosaic.core.revision_labels import LabelInput
 from mosaic.optional_dependency import OptionalModule, Prerequisite
 
 from .classifier_common import (
@@ -1175,7 +1176,9 @@ class SequenceClassifier(FitReporting):
         source = p.labels
         assert source is not None, "templates validate with labels"
 
-        def targets_of(label_file: Path, rows: pd.DataFrame) -> npt.NDArray[np.intp]:
+        def targets_of(
+            label_file: LabelInput, rows: pd.DataFrame
+        ) -> npt.NDArray[np.intp]:
             return labels_for_rows(label_file, rows, source).astype(np.intp)
 
         columns, runs, ranges = collect_runs(

@@ -96,6 +96,7 @@ from mosaic.core.pipeline.types import (
     LabeledTemplatesRef,
     Result,
     TrackInput,
+    path_lookup,
 )
 from mosaic.core.pipeline.feature_levels import EmitsLevel
 from mosaic.core.params import (
@@ -108,6 +109,7 @@ from mosaic.core.params import (
 from mosaic.core.pipeline.progress import CSVProgressCallback
 from mosaic.core.pipeline.refusal import ToolUnavailable
 from mosaic.core.pipeline.storage_names import feature_slug_of
+from mosaic.core.revision_labels import LabelInput
 from mosaic.optional_dependency import (
     MissingOptionalDependency,
     OptionalModule,
@@ -348,7 +350,7 @@ def _frame_table(video: FeralVideo) -> pd.DataFrame:
 
 def _train_vocabulary(
     entries: Sequence[tuple[str, str]],
-    label_files: Mapping[tuple[str, str], Path],
+    label_files: Mapping[tuple[str, str], LabelInput],
     labels: GroundTruthLabelsSource,
 ) -> dict[int, str]:
     """The names the label files of *entries* give the values the labels take.
@@ -374,7 +376,7 @@ def _train_vocabulary(
 
 def build_feral_labels(
     videos: Mapping[FeralSplit, Sequence[FeralVideo]],
-    label_files: Mapping[tuple[str, str], Path],
+    label_files: Mapping[tuple[str, str], LabelInput],
     labels: GroundTruthLabelsSource,
     *,
     unlabeled_as: int | None,
@@ -625,8 +627,9 @@ def entries_with_empty_crop_table(
         The entries with a readable table of zero rows.
     """
     empty: set[tuple[str, str]] = set()
+    paths = path_lookup(tables)
     for entry in entries:
-        path = tables.get(entry)
+        path = paths.get(entry)
         if path is None or not path.exists():
             continue
         try:

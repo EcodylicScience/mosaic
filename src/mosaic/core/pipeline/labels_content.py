@@ -1,7 +1,7 @@
 """The content of the authored labels a feature reads, as a term of its identity.
 
 An authored label row records no ``run_id``: no recipe produced it, so the variant
-that :func:`~mosaic.core.pipeline.run.resolve_labels_variants` collects names
+that :func:`~mosaic.core.pipeline.labels_source.resolve_labels_source` collects names
 nothing, and an edit of the file would leave the identifier of every feature that
 reads it in place. :func:`authored_labels_digest` answers for those rows instead,
 with a digest of what their files hold.

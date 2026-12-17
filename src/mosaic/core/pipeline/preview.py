@@ -726,7 +726,7 @@ def _preview_labels(
     """
     import numpy as np
 
-    from mosaic.core.helpers import detect_label_format, load_labels_auto
+    from mosaic.core.helpers import label_format_of, load_labels_auto
     from mosaic.core.pipeline.labels_index import (
         labels_rows,
         select_label_variant_rows,
@@ -746,8 +746,7 @@ def _preview_labels(
         if not is_zipfile(path):
             msg = "it is not an .npz archive"
             raise ValueError(msg)
-        with np.load(path, allow_pickle=False) as npz:
-            label_format = detect_label_format(npz)
+        label_format = label_format_of(path, allow_pickle=False)
         loaded = load_labels_auto(path, return_format="sparse", allow_pickle=False)
         frames, labels, ids = cast("tuple[NDArray[np.int64], ...]", loaded)
         table: dict[str, NDArray[np.int64]] = {"frame": frames, "label": labels}

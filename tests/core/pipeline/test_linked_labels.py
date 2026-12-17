@@ -12,16 +12,17 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import NamedTuple
 
+import pandas as pd
 import pytest
 
 from mosaic.core.dataset import Dataset
 from mosaic.core.json_value import JsonValue
 from mosaic.core.pipeline.graph import Plan, Recipe, plan_pipeline, run_pipeline
+from mosaic.core.pipeline import labels_source as labels_source_module
 from mosaic.core.pipeline.index import feature_run_root
 from mosaic.core.pipeline.labels_index import read_labels_index
 from mosaic.core.pipeline.run import (
     resolve_feature_identity,
-    resolve_labels_variants,
     run_feature,
 )
 from mosaic.core.scope import Scope
@@ -36,6 +37,7 @@ from tests.helpers import (
     copy_of,
     file_digests,
     labels_classifier_registered,
+    labels_terms_of,
     tree_snapshot,
 )
 
@@ -116,8 +118,25 @@ def test_a_copy_resolves_its_sources_labels_variant_and_classifier_run(
     source, copy, _, plan = project
     variant = plan.step("labels").labels_variant
 
-    assert resolve_labels_variants(copy, LabelsClassifier()) == (variant,)
+    assert labels_terms_of(copy, LabelsClassifier()).variants == (variant,)
     assert _identity(copy) == _identity(source) == plan.step("classifier").run_id
+
+
+def test_a_run_resolves_its_labels_source_once_for_its_identity_and_its_lookup(
+    project: Project, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    read_labels = labels_source_module.labels_rows
+    kinds: list[str] = []
+
+    def _count(read_ds: Dataset, kind: str) -> pd.DataFrame:
+        kinds.append(kind)
+        return read_labels(read_ds, kind)
+
+    monkeypatch.setattr(labels_source_module, "labels_rows", _count)
+
+    _ = run_feature(project.copy, LabelsClassifier())
+
+    assert kinds == ["behavior"]
 
 
 def test_the_sources_recipe_plans_every_step_complete_on_the_copy(
@@ -155,7 +174,7 @@ def test_a_classifier_reads_an_own_conversion_and_the_sources_for_the_rest(
         .resolve()
         .is_relative_to(source.base_dir.resolve())
     )
-    assert resolve_labels_variants(copy, LabelsClassifier()) == tuple(
+    assert labels_terms_of(copy, LabelsClassifier()).variants == tuple(
         sorted((OWN_VARIANT, variant))
     )
     assert result.run_id not in (None, plan.step("classifier").run_id)

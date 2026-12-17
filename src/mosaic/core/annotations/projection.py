@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
 from mosaic.core.annotations.behavior_events import (
+    BEHAVIOR_SERIES,
     BehaviorEventSet,
     behavior_events_payload,
 )
@@ -65,8 +66,6 @@ KEYPOINTS_SERIES: Final = "keypoints"
 
 COCO_EXPORT_FILENAME: Final = series_spec(KEYPOINTS_SERIES).exports[0]
 """The COCO Keypoints export every revision holds beside its saved state."""
-
-_BEHAVIOR_SERIES: Final = "behavior"
 
 
 def anchored_keypoint_set(
@@ -236,7 +235,7 @@ def write_scoring_revision(
     Returns:
         The revision, and whether this call wrote it.
     """
-    spec = series_spec(_BEHAVIOR_SERIES)
+    spec = series_spec(BEHAVIOR_SERIES)
     return write_series_revision(
         ds,
         series=spec.name,

@@ -27,7 +27,7 @@ from mosaic.core.pipeline.labels_identity import (
 from mosaic.core.pipeline.op_identity import parse_op_run_id
 from mosaic.core.pipeline.tracks_identity import converter_op
 from mosaic.core.pipeline.types import GroundTruthLabelsSource
-from tests.helpers import calms21_dataset, tree_snapshot
+from tests.helpers import calms21_dataset, labels_terms_of, tree_snapshot
 
 
 def test_scheme_is_born_marked() -> None:
@@ -144,7 +144,6 @@ def test_a_pinned_labels_variant_is_taken_as_given_before_conversion(
     from typing import cast
 
     from mosaic.core.params import Params
-    from mosaic.core.pipeline.run import resolve_labels_variants
     from mosaic.core.pipeline.types import Feature, GroundTruthLabelsSource
 
     class LabelsParams(Params):
@@ -157,12 +156,52 @@ def test_a_pinned_labels_variant_is_taken_as_given_before_conversion(
     variant = ds.label_conversion_variant("behavior", "calms21_npy")
     feature = cast("Feature", Reader())
 
-    assert resolve_labels_variants(ds, feature) == ()
-    assert resolve_labels_variants(ds, feature, variant) == (variant,)
+    assert labels_terms_of(ds, feature).variants == ()
+    assert labels_terms_of(ds, feature, variant).variants == (variant,)
 
     _ = ds.convert_all_labels(kind="behavior", source_format="calms21_npy")
-    assert resolve_labels_variants(ds, feature) == (variant,)
-    assert resolve_labels_variants(ds, feature, variant) == (variant,)
+    assert labels_terms_of(ds, feature).variants == (variant,)
+    assert labels_terms_of(ds, feature, variant).variants == (variant,)
+
+
+def test_a_source_stats_no_label_file_until_its_lookup_is_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The terms of an identity come from the rows alone; only a reader needs the files."""
+    from typing import cast
+
+    from mosaic.core.params import Params
+    from mosaic.core.pipeline.labels_source import (
+        labels_sources,
+        resolve_labels_source,
+    )
+    from mosaic.core.pipeline.types import Feature
+
+    class LabelsParams(Params):
+        labels: GroundTruthLabelsSource = GroundTruthLabelsSource()
+
+    class Reader:
+        params = LabelsParams()
+
+    ds = calms21_dataset(tmp_path / "ds", {"train": {"a": {"s1": 4, "s2": 4}}})
+    _ = ds.convert_all_labels(kind="behavior", source_format="calms21_npy")
+    feature = cast("Feature", Reader())
+    ((field, source),) = labels_sources(feature)
+    resolved_paths: list[str | Path] = []
+    resolve_path = ds.resolve_path
+
+    def _count(stored_path: str | Path, anchor: Path | None = None) -> Path:
+        resolved_paths.append(stored_path)
+        return resolve_path(stored_path, anchor)
+
+    monkeypatch.setattr(ds, "resolve_path", _count)
+
+    resolved = resolve_labels_source(ds, feature, field, source)
+
+    assert resolved.variants != ()
+    assert resolved_paths == []
+    assert len(resolved.lookup) == 2
+    assert len(resolved_paths) == 2
 
 
 def _dumped_on_main(kind: str) -> dict[str, object]:

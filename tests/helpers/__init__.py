@@ -252,7 +252,8 @@ What lives where:
   gives ``duration`` and ``share``, and the values of an ROI column.
 - ``behavior_events``: a small scoring as an event set, its ethogram of the three
   scopes and a point category, its links in two tracks variants, in the canonical
-  order a ``behavior`` revision saves, and its write into a dataset as a revision.
+  order a ``behavior`` revision saves, its write into a dataset as a revision, and
+  one entry of a revision, built from individuals and events, as a reader opens it.
 - ``tag_tables``: a table of sequence tags in the shape the ``tags`` series saves,
   and its write into a dataset, the index row of a second origin's copy of it, and a
   revision that another origin saved.
@@ -289,9 +290,23 @@ from tests.helpers.annotations import (
 )
 from tests.helpers.behavior_events import (
     BEHAVIOR_ETHOGRAM,
+    CHASE,
     FIRST_VARIANT,
+    FLINCH,
+    FOLLOW,
+    GROOM,
+    HUDDLE,
+    NUDGE,
+    REST,
+    REVISION_ENTRY,
+    REVISION_ETHOGRAM,
     SECOND_VARIANT,
+    SNIFF,
     event_set,
+    linked_individual,
+    revision_source,
+    scored_event,
+    write_converted,
     write_revision,
 )
 from tests.helpers.catalogs import (
@@ -934,6 +949,8 @@ from tests.helpers.labels import (
     add_multi_label_labels,
     add_predictions,
     add_segments_only_labels,
+    labels_source_of,
+    labels_terms_of,
     multi_label_payload,
     scan_predictions_tables,
     write_lineage_run,
@@ -1233,6 +1250,20 @@ __all__ = [
     "kill_at",
     "write_commit_log",
     "write_revision",
+    "CHASE",
+    "FLINCH",
+    "FOLLOW",
+    "GROOM",
+    "HUDDLE",
+    "NUDGE",
+    "REST",
+    "REVISION_ENTRY",
+    "REVISION_ETHOGRAM",
+    "SNIFF",
+    "linked_individual",
+    "revision_source",
+    "scored_event",
+    "write_converted",
     "CAMERA_INDEX",
     "CHECKED_INDEX",
     "ENTRY_FAMILY",
@@ -1588,6 +1619,8 @@ __all__ = [
     "add_multi_label_labels",
     "add_predictions",
     "add_segments_only_labels",
+    "labels_source_of",
+    "labels_terms_of",
     "multi_label_payload",
     "scan_predictions_tables",
     "add_media_sequence",

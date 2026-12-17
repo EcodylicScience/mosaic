@@ -20,7 +20,13 @@ from mosaic.core.params import Params
 from mosaic.core.pipeline._utils import ResolvedScope
 from mosaic.core.pipeline.index import feature_index, feature_index_path
 from mosaic.core.pipeline.run import resolve_feature_identity, run_feature
-from mosaic.core.pipeline.types import Inputs, InputStream, Result, TrackInput
+from mosaic.core.pipeline.types import (
+    DependencyLookup,
+    Inputs,
+    InputStream,
+    Result,
+    TrackInput,
+)
 from mosaic.core.pipeline.feature_levels import EmitsLevel
 from mosaic.core.scope import (
     SCOPE_PARAM_KEYS,
@@ -446,7 +452,7 @@ class _ScopeCapture:
         self,
         run_root: Path,
         artifact_paths: dict[str, Path],
-        dependency_lookups: dict[str, dict[tuple[str, str], Path]],
+        dependency_lookups: dict[str, DependencyLookup],
     ) -> bool:
         return True
 

@@ -49,7 +49,9 @@ from mosaic.core.pipeline.definitions.store import (
 )
 from mosaic.core.pipeline.graph.compatibility import GpuWhen
 from mosaic.core.pipeline.graph.resolve import toolkit_model_for_ref
+from mosaic.core.pipeline.loading import reads_multi_label
 from mosaic.core.pipeline.run_tables import declared_run_tables
+from mosaic.core.pipeline.types import DependencyLookup
 from mosaic.core.pipeline.types.data_config import PoseConfig
 from mosaic.core.pipeline.types.inputs import Inputs as InputsBase
 from mosaic.core.pipeline.types.artifacts import ArtifactSpec
@@ -94,7 +96,7 @@ class Methods:
         self,
         run_root: Path,
         artifact_paths: dict[str, Path],
-        dependency_lookups: dict[str, dict[tuple[str, str], Path]],
+        dependency_lookups: dict[str, DependencyLookup],
     ) -> bool:
         return False
 
@@ -942,3 +944,59 @@ def test_the_other_reference_types_stay_refused_in_a_fitting_class(
 
     assert (check, found) == ("params_reference", field)
     assert f"typed {type_name}" in message
+
+
+def test_a_class_without_a_multi_label_reader_is_written_as_before() -> None:
+    sidecar = declare(feature())
+
+    assert sidecar.format_version == 1
+    assert sidecar.flags.multi_label_reader is False
+    assert "multi_label_reader" not in sidecar.flags.model_fields_set
+    assert b"multi_label_reader" not in sidecar_json(sidecar)
+
+
+@pytest.mark.parametrize("declared", [True, False])
+def test_a_declared_multi_label_reader_is_recorded_at_format_three(
+    declared: bool, tmp_path: Path
+) -> None:
+    sidecar = declare(feature(multi_label_reader=declared))
+
+    assert sidecar.format_version == 3
+    assert sidecar.flags.multi_label_reader is declared
+    recorded: object = json.loads(sidecar_json(sidecar))["flags"]
+    assert is_str_mapping(recorded)
+    assert recorded["multi_label_reader"] is declared
+    read = read_back(sidecar, tmp_path)
+    assert read.flags.multi_label_reader is declared
+
+
+@pytest.mark.parametrize("declared", [True, False])
+def test_the_declared_class_carries_the_multi_label_reader(
+    declared: bool, tmp_path: Path
+) -> None:
+    read = read_back(declare(feature(multi_label_reader=declared)), tmp_path)
+
+    assert reads_multi_label(declared_class(read)) is declared
+
+
+def test_the_declared_class_of_a_sidecar_without_the_flag_reads_per_frame(
+    tmp_path: Path,
+) -> None:
+    read = read_back(declare(feature()), tmp_path)
+
+    assert reads_multi_label(declared_class(read)) is False
+
+
+@pytest.mark.parametrize("value", ["true", 1, None, "", ()])
+def test_a_multi_label_reader_that_is_not_a_bool_is_refused(value: object) -> None:
+    assert findings_of(feature(multi_label_reader=value)) == [
+        ("attribute", "multi_label_reader")
+    ]
+
+
+@pytest.mark.parametrize("value", ["true", 1, None, "", ()])
+def test_only_a_declared_true_reads_as_multi_label(value: object) -> None:
+    assert reads_multi_label(feature(multi_label_reader=value)) is False
+    assert reads_multi_label(feature(multi_label_reader=False)) is False
+    assert reads_multi_label(feature(multi_label_reader=True)) is True
+    assert reads_multi_label(feature()) is False

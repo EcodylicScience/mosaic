@@ -23,7 +23,12 @@ from mosaic.behavior.feature_library.classifier_common import (
 from mosaic.behavior.feature_library.smooth_probabilities import (
     SmoothProbabilitiesFeature,
 )
-from mosaic.core.pipeline.types import DependencyLookup, InputStream, Result
+from mosaic.core.pipeline.types import (
+    DependencyLookup,
+    InputStream,
+    Result,
+    path_lookup,
+)
 from tests.helpers import write_tuned_run
 
 GROUP = "g"
@@ -668,7 +673,7 @@ def test_an_input_without_a_fold_table_leaves_nothing_to_write(tmp_path: Path) -
 
 
 def _cv_path(lookups: dict[str, DependencyLookup]) -> Path:
-    first = next(iter(lookups["_input_0"].values()))
+    first = next(iter(path_lookup(lookups["_input_0"]).values()))
     return first.parent / "cv_folds.parquet"
 
 

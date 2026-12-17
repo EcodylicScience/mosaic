@@ -69,6 +69,7 @@ from mosaic.core.multi_label import (
     MultiLabelFile,
     MultiLabelRows,
     controlled_rows,
+    multi_label_file,
     multi_label_rows,
 )
 from mosaic.core.params import HASH_EXCLUDE, Declared
@@ -96,6 +97,7 @@ from mosaic.core.pipeline.types import (
     Result,
 )
 from mosaic.core.pipeline.writers import write_parquet_atomic
+from mosaic.core.revision_labels import LabelInput
 from mosaic.core.spaces import TRACK_SPACES, TrackSpace
 
 from .classifier_common import (
@@ -246,7 +248,7 @@ class Behavior:
 
 
 def _controlled_flags(
-    path: Path,
+    path: LabelInput,
     file: MultiLabelFile,
     remap: Mapping[int, int] | None,
     mask: Collection[int] | None,
@@ -279,7 +281,7 @@ def _controlled_flags(
 
 
 def resolve_behaviors(
-    label_files: Iterable[Path],
+    label_files: Iterable[LabelInput],
     *,
     remap: Mapping[int, int] | None,
     mask: Collection[int] | None,
@@ -291,7 +293,8 @@ def resolve_behaviors(
     ``None``, and a warning names it.
 
     Args:
-        label_files: The ``multi_label_v1`` file of each training entry.
+        label_files: The ``multi_label_v1`` file or revision entry of each training
+            entry.
         remap: The labels source's ``remap``, or ``None``.
         mask: The labels source's ``mask``, or ``None``.
 
@@ -304,10 +307,10 @@ def resolve_behaviors(
             class id (``PROBABILITY_COLUMN``) or contains ``__``; or a
             ``remap`` target is not an id of a file.
     """
-    named: dict[int, tuple[str, Path]] = {}
-    scored: dict[BehaviorKind, dict[int, Path]] = {kind: {} for kind in _KINDS}
+    named: dict[int, tuple[str, LabelInput]] = {}
+    scored: dict[BehaviorKind, dict[int, LabelInput]] = {kind: {} for kind in _KINDS}
     for path in label_files:
-        flags = _controlled_flags(path, MultiLabelFile.from_npz(path), remap, mask)
+        flags = _controlled_flags(path, multi_label_file(path), remap, mask)
         for column, (identifier, name) in enumerate(
             zip(flags.label_ids, flags.label_names, strict=True)
         ):
@@ -338,7 +341,7 @@ def resolve_behaviors(
 
 
 def _behavior(
-    identifier: int, name: str, scored: Mapping[BehaviorKind, Mapping[int, Path]]
+    identifier: int, name: str, scored: Mapping[BehaviorKind, Mapping[int, LabelInput]]
 ) -> Behavior:
     """The behavior *identifier*, with the kind that the files score it as.
 
@@ -447,7 +450,7 @@ def train_categories(categories: Iterable[str]) -> tuple[str, ...]:
 
 
 def _refuse_pair_behaviors_on_individuals(
-    label_file: Path,
+    label_file: LabelInput,
     remap: Mapping[int, int] | None,
     mask: Collection[int] | None,
 ) -> None:
@@ -457,9 +460,7 @@ def _refuse_pair_behaviors_on_individuals(
         ValueError: The file scores a behavior on a pair of tracks after the
             controls.
     """
-    flags = _controlled_flags(
-        label_file, MultiLabelFile.from_npz(label_file), remap, mask
-    )
+    flags = _controlled_flags(label_file, multi_label_file(label_file), remap, mask)
     pair = [
         name
         for column, name in enumerate(flags.label_names)
@@ -475,7 +476,7 @@ def _refuse_pair_behaviors_on_individuals(
 
 
 def series_targets(
-    label_file: Path,
+    label_file: LabelInput,
     rows: pd.DataFrame,
     *,
     behaviors: Sequence[Behavior],
@@ -492,7 +493,7 @@ def series_targets(
     its entry's category alone (:meth:`_Outputs.block_of`).
 
     Args:
-        label_file: The entry's ``multi_label_v1`` file.
+        label_file: The entry's ``multi_label_v1`` file or revision entry.
         rows: The series' rows: pair rows (``id1``, ``id2``) or individual rows
             (``id``), with a ``frame`` column.
         behaviors: The classifier's behaviors, as :func:`resolve_behaviors`
@@ -711,6 +712,7 @@ class MultiHeadClassifier(FitReporting):
     prerequisites = (TORCH,)
     emits: EmitsLevel = "as-input"
     follows_ids: bool = True
+    multi_label_reader: ClassVar[bool] = True
     track_spaces: ClassVar[frozenset[TrackSpace]] = frozenset(TRACK_SPACES)
     requires: ClassVar[tuple[Requirement, ...]] = (Payload(), Column(COLUMNS.frame_col))
     provides: ClassVar[Provides] = Provides(
@@ -1077,7 +1079,9 @@ class MultiHeadClassifier(FitReporting):
         categories = train_categories(category_of.values())
         layout = _Outputs(behaviors, categories, p.heads)
 
-        def targets_of(label_file: Path, rows: pd.DataFrame) -> npt.NDArray[np.int8]:
+        def targets_of(
+            label_file: LabelInput, rows: pd.DataFrame
+        ) -> npt.NDArray[np.int8]:
             return series_targets(
                 label_file,
                 rows,

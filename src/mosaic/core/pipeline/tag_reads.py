@@ -14,7 +14,6 @@ read only where a feature declares it, through :func:`cached_tag_table`.
 
 from __future__ import annotations
 
-import threading
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -32,7 +31,6 @@ from mosaic.core.annotations.tag_table import (
 )
 from mosaic.core.entry import Entry
 from mosaic.core.pipeline._utils import LabelRevisionTerm
-from mosaic.core.pipeline.index_stamp import FileStamp, file_stamp
 from mosaic.core.pipeline.label_series import (
     TAG_TABLE_KEY,
     TAGS_SERIES,
@@ -40,11 +38,10 @@ from mosaic.core.pipeline.label_series import (
     refuse_other_tag_key,
 )
 from mosaic.core.pipeline.label_series_index import (
+    cached_series_revision,
     payload_digest,
     resolve_series_refs,
-    series_index_path,
 )
-from mosaic.core.pipeline.ops import IdentityDeferred
 from mosaic.core.pipeline.types.feature import Feature, ReadsTags
 from mosaic.core.wording import and_listed
 
@@ -364,28 +361,11 @@ def tag_compositions(
     }
 
 
-type _TableKey = tuple[tuple[Path, ...], tuple[str, str, int | None]]
-
-
-@dataclass(frozen=True, slots=True)
-class _CachedTable:
-    index_stamps: tuple[FileStamp, ...]
-    payload: Path | None
-    payload_stamp: FileStamp
-    table: TagTable | None
-
-
-_TABLE_CACHE: Final[dict[_TableKey, _CachedTable]] = {}
-_TABLE_CACHE_LOCK: Final = threading.Lock()
-
-
 def cached_tag_table(ds: Dataset, revision: LabelRevisionRef | None) -> TagTable | None:
     """The parsed tag table of *revision*, read again only when a file changed.
 
-    The table is held per process, keyed by the revision named and by the stamps
-    (modification time, size and inode) of the ``tags`` series index of *ds* and
-    of each dataset it links, and of the payload read. A read writes nothing and
-    takes no lock of the dataset.
+    The table is held per process by :func:`cached_series_revision`. A read writes
+    nothing and takes no lock of the dataset.
 
     Args:
         ds: The dataset whose ``tags`` series is read.
@@ -396,35 +376,9 @@ def cached_tag_table(ds: Dataset, revision: LabelRevisionRef | None) -> TagTable
         The table, or ``None`` where the revision does not resolve or its file
         does not parse. It returns ``None`` instead of raising.
     """
-    try:
-        indexes = tuple(
-            series_index_path(linked.dataset, TAGS_SERIES)
-            for linked in ds.lookup_order("label-series")
-        )
-    except (ValueError, OSError):
-        return None
-    named = (
-        ("", "", None)
-        if revision is None
-        else (revision.key, revision.origin_uuid, revision.revision)
-    )
-    key: _TableKey = (indexes, named)
-    with _TABLE_CACHE_LOCK:
-        stamps = tuple(file_stamp(path) for path in indexes)
-        cached = _TABLE_CACHE.get(key)
-        if (
-            cached is not None
-            and cached.index_stamps == stamps
-            and file_stamp(cached.payload) == cached.payload_stamp
-        ):
-            return cached.table
-        try:
-            resolved = resolve_tag_table(ds, revision, kind=TAGS_SERIES)
-        except (ValueError, KeyError, OSError, IdentityDeferred):
-            entry = _CachedTable(stamps, None, None, None)
-        else:
-            entry = _CachedTable(
-                stamps, resolved.path, file_stamp(resolved.path), resolved.table
-            )
-        _TABLE_CACHE[key] = entry
-        return entry.table
+
+    def resolve() -> tuple[Path | None, TagTable]:
+        resolved = resolve_tag_table(ds, revision, kind=TAGS_SERIES)
+        return resolved.path, resolved.table
+
+    return cached_series_revision(ds, TAGS_SERIES, revision, TagTable, resolve)

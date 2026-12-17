@@ -182,13 +182,18 @@ from .fit_scope import (
     saved_state_paths,
     write_fit_scope,
 )
-from .labels_content import authored_labels_digest
-from .labels_index import labels_rows, select_label_variant_rows
+from .labels_source import (
+    ResolvedLabelsSource,
+    is_labels_source,
+    resolve_labels_source,
+    resolve_run_labels,
+)
 from .resolve import resolution_payload, resolve_references
 from .rows_file import FeatureParams
 from .run_tables import RunTablesMissing, check_run_tables, remove_run_tables
 from .sequence_index import SourceRoot, encode_entry_composition
 from .track_space import feature_track_spaces, refuse_unsupported_track_space
+from .behavior_reads import BEHAVIOR_ROOT
 from .tag_reads import (
     TAGS_ROOT,
     ResolvedTagTable,
@@ -602,7 +607,7 @@ def input_manifest(
 def _resolve_dependencies(
     ds: Dataset,
     feature: Feature,
-    labels_run_id: str | None = None,
+    labels: Mapping[str, ResolvedLabelsSource],
     tags: ResolvedTagTable | None = None,
     *,
     entries: Iterable[Entry],
@@ -613,6 +618,10 @@ def _resolve_dependencies(
     - artifact_paths maps field name to resolved file/directory Path
     - dependency_lookups maps field name (or ``_input_<i>`` for Results
       referenced via ``feature.inputs``) to a (group, sequence) -> Path dict
+
+    *labels* holds the resolution of each labels field of *feature*, by field. A
+    field's lookup is the one its resolution answers, the read of the index that
+    the run's identity terms came from.
 
     *entries* are the entries the run covers. A feature that reads the tag table
     also gets the ``"_tags"`` lookup, which maps each of them to the file of
@@ -715,7 +724,7 @@ def _resolve_dependencies(
             case LabelsSource(kind=str(kind)):
                 if not kind:
                     continue
-                lookup = _build_labels_lookup(ds, kind, labels_run_id)
+                lookup = labels[field_name].lookup
                 if not lookup:
                     msg = (
                         f"Labels lookup is empty for kind={kind!r}, "
@@ -1580,13 +1589,20 @@ def _scope_term(feature: Feature, scope: ResolvedScope) -> list[list[object]]:
     and a fit over both must move when the first changes and must not move
     because the second is unknown.
 
-    **The ``tags`` root is left out.** A tag value is compared per entry on the
-    cache check, as a source root's composition is. An edit recomputes the
-    entries it touches, and a fit that read it is fitted again. Hashing it here
-    would give every edit a new run id and leave no run to recompute.
+    **The ``tags`` and ``behavior`` roots are left out.** A tag value, and what a run
+    reads of a behavior revision, is compared per entry on the cache check, as a
+    source root's composition is. An edit recomputes the entries it touches, and a fit
+    that read it is fitted again. Hashing either here would give every edit a new run
+    id and leave no run to recompute. A scope-dependent reader's ``behavior`` term
+    already covers its entry parts, so hashing the root as well would count them
+    twice.
     """
     roots = sorted(
-        {root for root in feature.consumed_roots if root and root != TAGS_ROOT}
+        {
+            root
+            for root in feature.consumed_roots
+            if root and root not in (TAGS_ROOT, BEHAVIOR_ROOT)
+        }
     )
     term: list[list[object]] = []
     for group, sequence in sorted(scope.entries):
@@ -1889,8 +1905,7 @@ def resolve_feature_identity(
             # of this runs, so the term is exact rather than predicted.
             compositions=compositions,
         )
-    resolved.labels_variants = resolve_labels_variants(ds, feature, labels_run_id)
-    resolved.labels_content = resolve_labels_content(ds, feature, labels_run_id)
+    _ = resolve_run_labels(ds, feature, resolved, labels_run_id=labels_run_id)
     tags = feature_tag_read(ds, feature, tag_revision, tag_payload)
     if tags is not None:
         resolved.label_revisions = (tags[1],)
@@ -3606,11 +3621,11 @@ def _run_feature_impl(
 
     # Labels are a params dependency, not a manifest input, so they are resolved
     # here rather than inside build_manifest -- and *before* compute_run_id, so a
-    # run over different label content gets a different identifier. The same
-    # labels_run_id is threaded into _resolve_dependencies below, so the variant
-    # the identity is built from is the variant the fit actually reads.
-    resolved.labels_variants = resolve_labels_variants(ds, feature, labels_run_id)
-    resolved.labels_content = resolve_labels_content(ds, feature, labels_run_id)
+    # run over different label content gets a different identifier.
+    # The resolutions are handed to _resolve_dependencies below, so the variant
+    # the identity is built from is the variant the fit actually reads, from one
+    # read of the index.
+    labels = resolve_run_labels(ds, feature, resolved, labels_run_id=labels_run_id)
 
     # The tag table a feature reads is resolved once, here, and the same revision
     # feeds the identifier and the lookup handed to the feature below, so an
@@ -3799,7 +3814,7 @@ def _run_feature_impl(
     artifact_paths, dependency_lookups = _resolve_dependencies(
         ds,
         feature,
-        labels_run_id,
+        labels,
         tags[0] if tags is not None else None,
         entries=resolved.entries,
     )
@@ -5545,112 +5560,6 @@ def _deduplicate_column_names(names: Sequence[str]) -> tuple[str, ...]:
     return tuple(output)
 
 
-def _build_labels_lookup(
-    ds: Dataset, kind: str, labels_run_id: str | None = None
-) -> dict[tuple[str, str], Path]:
-    """The per-entry ``.npz`` paths for a label *kind*, one row per sequence.
-
-    Resolves through the typed index and :func:`select_label_variant_rows`, so a
-    consumer reads the same variant its identity was built from -- pass the same
-    ``labels_run_id`` here as to :func:`resolve_labels_variants`. Each entry
-    takes the variant of the nearest dataset that holds a row of it. Within that
-    dataset a labelled variant supersedes an unlabelled row, and two genuine
-    recipes raise.
-    """
-    df = select_label_variant_rows(labels_rows(ds, kind), labels_run_id, kind=kind)
-    lookup: dict[tuple[str, str], Path] = {}
-    for _, row in df.iterrows():
-        group = str(row.get("group", ""))
-        sequence = str(row.get("sequence", ""))
-        abs_path_raw = str(row.get("abs_path", ""))
-        if abs_path_raw:
-            path = ds.resolve_path(abs_path_raw)
-            if path.exists():
-                lookup[(group, sequence)] = path
-    return lookup
-
-
-def resolve_labels_variants(
-    ds: Dataset, feature: Feature, labels_run_id: str | None = None
-) -> tuple[str, ...]:
-    """Which label recipes this feature's params resolve to, before the digest.
-
-    The label analog of ``_resolve_tracks`` -> ``scope.tracks_variants``, driven
-    from the params fields rather than a manifest input: labels are a
-    ``GroundTruthLabelsSource`` on ``feature.params``, not a ``"tracks"`` input.
-    Each such field's kind is resolved through :func:`select_label_variant_rows`
-    (labelled supersedes unlabelled, two genuine recipes raise), and every
-    non-empty variant it names is collected. Authored kinds (empty ``run_id``)
-    contribute nothing here, exactly as unlabelled tracks do, so a dataset with no
-    label recipe keeps the identifiers it already has. Their content reaches the
-    identifier through :func:`resolve_labels_content`.
-
-    A non-empty *labels_run_id* is taken as given, without reading the index,
-    as a pinned ``tracks_run_id`` is. A graph that converts its labels pins the
-    variant it will write before any row of it exists, and reading the empty
-    index would leave the term out of the planned identifier that the executed
-    one carries. Where the variant's rows exist the two answers are one.
-    """
-    variants: set[str] = set()
-    for kind in labels_kinds_read(feature):
-        if labels_run_id:
-            variants.add(labels_run_id)
-            continue
-        resolved = select_label_variant_rows(
-            labels_rows(ds, kind), labels_run_id, kind=kind
-        )
-        variants.update(str(r) for r in resolved["run_id"] if str(r))
-    return tuple(sorted(variants))
-
-
-def labels_kinds_read(feature: Feature) -> tuple[str, ...]:
-    """The label kinds that *feature*'s params read, one for each labels field.
-
-    A field with no kind reads nothing and is left out. A kind two fields name
-    is listed twice, in field order.
-    """
-    params = getattr(feature, "params", None)
-    if not isinstance(params, BaseModel):
-        return ()
-    kinds: list[str] = []
-    for field_name in type(params).model_fields:
-        value = getattr(params, field_name, None)
-        if isinstance(value, LabelsSource) and value.kind:
-            kinds.append(value.kind)
-    return tuple(kinds)
-
-
-def resolve_labels_content(
-    ds: Dataset, feature: Feature, labels_run_id: str | None = None
-) -> tuple[str, ...]:
-    """The content digest of each authored labels kind this feature's params read.
-
-    Selects the rows of each labels source as :func:`resolve_labels_variants`
-    does, and digests those that record no ``run_id`` with
-    :func:`~mosaic.core.pipeline.labels_content.authored_labels_digest`, measured
-    off disk over the whole dataset before any narrowing. The prediction of an
-    identifier and the run that executes it both read it here.
-
-    A non-empty *labels_run_id* names a recipe, whose rows are not authored, so it
-    answers nothing and reads no index.
-
-    Returns:
-        One digest for each kind that selects an authored row, sorted and
-        deduplicated, empty when no source selects one.
-    """
-    if labels_run_id:
-        return ()
-    digests: set[str] = set()
-    for kind in labels_kinds_read(feature):
-        rows = select_label_variant_rows(
-            labels_rows(ds, kind), labels_run_id, kind=kind
-        )
-        digest = authored_labels_digest(ds, kind, rows)
-        if digest is not None:
-            digests.add(digest)
-    return tuple(sorted(digests))
-
-
 @dataclass(frozen=True)
 class ValueSelection:
     """Requested output columns and their positions in the entry's joined inputs."""
@@ -5695,10 +5604,14 @@ class ValueSelection:
         files: FileSpecs,
         *,
         filters: Iterable[Callable[[pd.DataFrame], pd.DataFrame]] = (),
-        labels: Mapping[str, Mapping[tuple[str, str], Path]] | None = None,
+        labels: Mapping[int, DependencyLookup] | None = None,
         read_frame: Callable[[int, Path], pd.DataFrame] | None = None,
     ) -> pd.DataFrame | None:
-        """Join one entry and project the selected columns from their owning inputs."""
+        """Join one entry and project the selected columns from their owning inputs.
+
+        *labels* holds the lookup of each labels source, by the source's position
+        among the labels sources of the selection.
+        """
         locations: dict[tuple[int, str], str] = {}
         frame = load_entry_data(
             files, filters, source_columns=locations, read_frame=read_frame
@@ -5712,13 +5625,15 @@ class ValueSelection:
             values["group"] = [group] * len(frame)
         if "sequence" not in values:
             values["sequence"] = [sequence] * len(frame)
+        label_position = 0
         for i, (source, name) in enumerate(zip(self.sources, self.names, strict=True)):
             if isinstance(source, (TracksColumn, ResultColumn)):
                 merged = locations.get((self.positions[i], source.column))
                 if merged is not None:
                     values[name] = frame[merged].values
             else:
-                lookup = labels.get(source.kind) if labels is not None else None
+                lookup = labels.get(label_position) if labels is not None else None
+                label_position += 1
                 path = lookup.get((group, sequence)) if lookup is not None else None
                 if path is None:
                     values[name] = np.full(len(frame), UNLABELED, dtype=np.int64)
@@ -5805,10 +5720,16 @@ def load_values(
         TimeWindow(filter_start_time, filter_end_time),
     )
 
-    labels: dict[str, dict[tuple[str, str], Path]] = {}
-    for source in selection.sources:
-        if isinstance(source, LabelsSource) and source.kind not in labels:
-            labels[source.kind] = _build_labels_lookup(ds, source.kind, labels_run_id)
+    labels: dict[int, DependencyLookup] = {}
+    label_sources = [s for s in selection.sources if is_labels_source(s)]
+    for position, source in enumerate(label_sources):
+        labels[position] = resolve_labels_source(
+            ds,
+            None,
+            f"label source {position}",
+            source,
+            labels_run_id=labels_run_id,
+        ).lookup
 
     frames: list[pd.DataFrame] = []
     for key, entry in manifest.items():

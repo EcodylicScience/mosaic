@@ -32,6 +32,7 @@ from mosaic.core.pipeline.loading import (
 from mosaic.core.pipeline.manifest import ManifestEntry, iter_manifest
 from mosaic.core.pipeline.run import AllEntriesFailed, run_feature
 from mosaic.core.pipeline.types import (
+    DependencyLookup,
     InputStream,
     LoadSpec,
     ParquetLoadSpec,
@@ -79,7 +80,7 @@ class _FitsEcho(EchoFeature):
         self,
         run_root: Path,
         artifact_paths: dict[str, Path],
-        dependency_lookups: dict[str, dict[tuple[str, str], Path]],
+        dependency_lookups: dict[str, DependencyLookup],
     ) -> bool:
         return False
 

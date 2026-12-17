@@ -35,7 +35,12 @@ from mosaic.core.helpers import UNLABELED, make_entry_key
 from mosaic.core.multi_label import MULTI_LABEL_FORMAT
 from mosaic.core.pipeline.labels_index import read_labels_index
 from mosaic.core.pipeline.loading import labels_for_rows
-from mosaic.core.pipeline.types import GroundTruthLabelsSource, InputStream, Result
+from mosaic.core.pipeline.types import (
+    DependencyLookup,
+    GroundTruthLabelsSource,
+    InputStream,
+    Result,
+)
 from tests.helpers import (
     SlpEvent,
     SlpInstance,
@@ -180,7 +185,7 @@ def test_the_pooled_score_reads_the_scored_rows_alone(
         EvaluateLabels.Inputs((Result(feature="xgboost"),)),
         {"perspective": "pooled", "classes": [1]},
     )
-    lookups = {"labels": {(GROUP, SEQUENCE): label_file}}
+    lookups: dict[str, DependencyLookup] = {"labels": {(GROUP, SEQUENCE): label_file}}
     assert not feature.load_state(tmp_path / "run", {}, lookups)
 
     feature.fit(

@@ -64,6 +64,9 @@ BEHAVIOR_EVENTS_FORMAT: Final = "mosaic-behavior-events"
 BEHAVIOR_EVENTS_VERSION: Final = 1
 """The newest version this module reads and the one it writes."""
 
+BEHAVIOR_SERIES: Final = "behavior"
+"""The label series whose revisions hold these files."""
+
 type CategoryType = Literal["interval", "point"]
 type CategoryScope = Literal["individual", "directed", "symmetrical"]
 

@@ -68,9 +68,11 @@ from mosaic.core.pipeline.index import (
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
+    from mosaic.core.pipeline.behavior_reads import BehaviorCompositionRead
     from mosaic.core.pipeline.tag_reads import TagCompositionRead
 
 __all__ = [
+    "BehaviorReadRecord",
     "InputSource",
     "ParamsState",
     "ResolvedRef",
@@ -157,6 +159,43 @@ class TagReadRecord(BaseModel):
     revision: int | None = None
 
 
+class BehaviorReadRecord(BaseModel):
+    """What a run read of one behavior revision through one labels source.
+
+    One record is written for each revision and source that reads it, in
+    ``_scope.behavior_reads``. It carries the source's controls as the run read them,
+    because ``_params`` drops the source's ``revisions`` and ``categories`` and a
+    status read rebuilds the run's cell from ``params.json`` alone.
+
+    Attributes:
+        key: The scoring's key in the ``behavior`` series.
+        origin_uuid: The manifest uuid of the dataset that saved the revision, or of
+            the dataset a payload not yet written was for.
+        revision: The revision's number, ``None`` for a payload that was not
+            written.
+        categories: The ids of the categories the run read, ascending: the source's
+            selection resolved against the revision's ethogram and narrowed by the
+            reading, the ids read for their name alone included.
+        label_format: The reading the run took.
+        tracks_run_id: The tracks variant whose links name the objects.
+        remap: The source's ``remap``, or ``None``.
+        mask: The source's ``mask``, or ``None``.
+        behavior: The source's ``behavior``, or ``None``.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    key: str
+    origin_uuid: str = ""
+    revision: int | None = None
+    categories: list[int] = Field(default_factory=list)
+    label_format: Literal["individual_pair_v1", "multi_label_v1"] = "individual_pair_v1"
+    tracks_run_id: str = ""
+    remap: dict[int, int] | None = None
+    mask: list[int] | None = None
+    behavior: str | None = None
+
+
 class ScopeBlock(ScopeCells):
     """The ``_scope`` block: the invocation's resolved scope and compositions.
 
@@ -171,7 +210,8 @@ class ScopeBlock(ScopeCells):
     ``None`` in a file written before the key existed. ``tag_read`` records the
     tag revision a run that reads tags read, and is ``None`` for any other run.
     ``labels_content`` records the digests of the authored label files the run
-    read, and is empty for a run that read none.
+    read, and is empty for a run that read none. ``behavior_reads`` records what the
+    run read of each behavior revision, and is empty for a run that read none.
     """
 
     scope_dependent: bool = False
@@ -180,6 +220,7 @@ class ScopeBlock(ScopeCells):
     compositions: dict[str, dict[str, str]] = Field(default_factory=dict)
     tag_read: TagReadRecord | None = None
     labels_content: list[str] = Field(default_factory=list)
+    behavior_reads: list[BehaviorReadRecord] = Field(default_factory=list)
 
 
 class RunParams(BaseModel):
@@ -307,6 +348,20 @@ class RunParams(BaseModel):
                 key=TAG_TABLE_KEY, origin_uuid=recorded.origin_uuid
             ),
         )
+
+    def behavior_composition_read(self) -> BehaviorCompositionRead | None:
+        """What a status read digests the run's ``behavior`` cells over.
+
+        The recorded reads, each over the latest revision of the origin it read.
+
+        Returns:
+            The read, or ``None`` for a run that records no behavior read.
+        """
+        from mosaic.core.pipeline.behavior_reads import BehaviorCompositionRead
+
+        if not self.scope.behavior_reads:
+            return None
+        return BehaviorCompositionRead(records=tuple(self.scope.behavior_reads))
 
     def variant_ids(self) -> tuple[tuple[str, ...], tuple[str, ...]]:
         """The recorded ``(tracks, labels)`` variant ids, in document order.

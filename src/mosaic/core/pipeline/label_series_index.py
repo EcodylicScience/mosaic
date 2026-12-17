@@ -20,6 +20,7 @@ import hashlib
 import json
 import os
 import shutil
+import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -31,6 +32,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from mosaic.core.entry import validate_entry_name
 from mosaic.core.json_value import JsonValue
 from mosaic.core.pipeline._utils import atomic_write
+from mosaic.core.pipeline.index_stamp import FileStamp, file_stamp
 from mosaic.core.pipeline.file_digest import MODEL_DIGEST_HEX, file_digest
 from mosaic.core.pipeline.index_commit import (
     IndexBuild,
@@ -71,6 +73,7 @@ __all__ = [
     "RevisionReservationStale",
     "SeriesRevision",
     "SeveralOrigins",
+    "cached_series_revision",
     "carried_series_digests",
     "check_revision_payload",
     "ensure_series_root",
@@ -1170,3 +1173,79 @@ def resolve_series_refs(
             )
         )
     return tuple(resolved)
+
+
+type _RevisionKey = tuple[str, tuple[Path, ...], tuple[str, str, int | None]]
+
+
+@dataclass(frozen=True, slots=True)
+class _CachedRevision:
+    index_stamps: tuple[FileStamp, ...]
+    payload: Path | None
+    payload_stamp: FileStamp
+    value: object | None
+
+
+_REVISION_CACHE: Final[dict[_RevisionKey, _CachedRevision]] = {}
+_REVISION_CACHE_LOCK: Final = threading.Lock()
+
+
+def cached_series_revision[T](
+    ds: Dataset,
+    series: str,
+    revision: LabelRevisionRef | None,
+    expect: type[T],
+    resolve: Callable[[], tuple[Path | None, T]],
+) -> T | None:
+    """What *resolve* reads of a revision, resolved again only when a file changed.
+
+    The value is held per process, keyed by the series, the revision named and the
+    stamps (modification time, size and inode) of the series index of *ds* and of
+    each dataset it links, and of the payload read. A read writes nothing and takes
+    no lock of the dataset.
+
+    Args:
+        ds: The dataset whose *series* is read.
+        series: The series the revision belongs to.
+        revision: The revision to read. ``None`` names the latest indexed one, and
+            a reference without a number the latest of its origin.
+        expect: The type of the value, which the one cache holds for every series.
+        resolve: Resolves *revision* and parses its payload, answering the payload
+            file and the parsed value.
+
+    Returns:
+        The value, or ``None`` where *resolve* raises a ``ValueError``,
+        ``KeyError``, ``OSError`` or :class:`IdentityDeferred`: the revision does not
+        resolve, its bytes changed after it was indexed or its file does not parse.
+        It returns ``None`` instead of raising.
+    """
+    try:
+        indexes = tuple(
+            series_index_path(linked.dataset, series)
+            for linked in ds.lookup_order("label-series")
+        )
+    except (ValueError, OSError):
+        return None
+    named = (
+        ("", "", None)
+        if revision is None
+        else (revision.key, revision.origin_uuid, revision.revision)
+    )
+    key: _RevisionKey = (series, indexes, named)
+    with _REVISION_CACHE_LOCK:
+        stamps = tuple(file_stamp(path) for path in indexes)
+        cached = _REVISION_CACHE.get(key)
+        if (
+            cached is not None
+            and cached.index_stamps == stamps
+            and file_stamp(cached.payload) == cached.payload_stamp
+        ):
+            return cached.value if isinstance(cached.value, expect) else None
+        try:
+            payload, value = resolve()
+        except (ValueError, KeyError, OSError, IdentityDeferred):
+            entry = _CachedRevision(stamps, None, None, None)
+        else:
+            entry = _CachedRevision(stamps, payload, file_stamp(payload), value)
+        _REVISION_CACHE[key] = entry
+        return entry.value if isinstance(entry.value, expect) else None

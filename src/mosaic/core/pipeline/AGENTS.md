@@ -160,8 +160,8 @@ are in `graph/AGENTS.md`.
 - `compute_run_id` (`run.py`) names a feature run `<version>-<10 hex>` over `_params`
   (`identity_dump()`), `_inputs` and `_frame_range`, plus `_scope_entries`, `_tracks`,
   `_labels`, `_labels_content` (the sorted digests of the authored label files read: an
-  authored row has no variant for `_labels` to name; `resolve_labels_content`, recorded
-  as `_scope.labels_content`), `_label_revisions` (the sorted `[key, digest]` of each
+  authored row has no variant for `_labels` to name; recorded as
+  `_scope.labels_content`), `_label_revisions` (the sorted `[key, digest]` of each
   label series revision read, never its origin, number or payload digest; a tag read's
   digest covers the definitions of the named tags, each name and its type, and no
   value), `_overlap_frames`, `_join` (`InputJoin.identity_dump()`, the declared merge)
@@ -175,9 +175,14 @@ are in `graph/AGENTS.md`.
   dump leaves it out while it equals its default.
 - `id_tags.read_id_tags` is the one reader of the `id_tags_v1` format, shared by
   `Dataset.load_id_labels` and `id-tag-columns`.
-- `resolve_labels_variants` takes a pinned `labels_run_id` as given, as a pinned
-  `tracks_run_id` is, so a run planned before its labels are converted is named as it
-  executes (`tests/core/pipeline/test_labels_identity.py`).
+- `resolve_labels_source` (`labels_source.py`) resolves each labels source once, to its
+  lookup, its `_labels` variants and its `_labels_content` digest from one selection of
+  the kind's rows, and `run_feature`, `resolve_feature_identity`, `verify.py` and
+  `_resolve_dependencies` take the identity terms and the lookup from that one
+  resolution. It takes a pinned `labels_run_id` as given, as a pinned `tracks_run_id`
+  is, so a run planned before its labels are converted is named as it executes
+  (`tests/core/pipeline/test_labels_identity.py`). `load_values` keys its lookups by the
+  source's position among its labels sources, not by kind.
 - The tracks variants a run read enter `_tracks`, and the storage directory name
   (`derive_storage_name`) leaves them out. `features/<name>__from__tracks/` stays one
   directory and one index whatever the number of variants in a dataset.
@@ -816,6 +821,20 @@ are in `graph/AGENTS.md`.
   value: an edit of a named tag's value recomputes that entry under the id the run had,
   and an entry that reads it downstream follows through its upstream row's cell
   (`tests/core/pipeline/test_tracks_source_staleness.py`, `test_tag_reads.py`).
+- `behavior` is the third root outside `SourceRoot`: the digest of the sorted
+  `[key, part digest]` pairs of the behavior revisions a run reads, for one entry
+  (`behavior_cell`, `behavior_reads.py`). A part joins the dataset part (the
+  categories read, each id, name and scope) and the entry part (the sequence's
+  `fps`, each individual's links under the run's tracks variant and its `scored` span,
+  and the events of the categories read without their modifiers).
+  `_scope.behavior_reads` holds a `BehaviorReadRecord` for each revision and source a
+  run read, and
+  `RunParams.behavior_composition_read()` rebuilds the cell from it over the latest
+  revision of the recorded origin, through the functions the run builds its own cell
+  with. A revision that does not resolve gives a blank cell, and a run that reads no
+  revision has none. `_scope_term` leaves the root out beside `tags`. The module
+  imports no `behavior` module, and a read writes nothing
+  (`tests/core/pipeline/test_behavior_reads.py`).
 - `mosaic reconcile` does not move a run that records a tag term and whose marker
   `tag_term_over_values` finds below `TAG_DEFINITIONS_SCHEME` (`"7"`): its recorded
   digest covers the tag values, and replaying it gives an address no run mints. It is
