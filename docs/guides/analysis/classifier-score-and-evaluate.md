@@ -95,23 +95,25 @@ not a row.
 `per_class` and the mean over `average_over` as `mean_average_precision`. It is the
 step-wise area under the class's precision-recall curve (scikit-learn's
 `average_precision_score`), ranking the scored rows by the class's `prob_<class>`
-column. A labeled row with no prediction ranks last, at probability 0, as it counts as
-a miss in F1, and under `"mean_probabilities"` the rows ranked are the averaged pairs.
-A class the input writes no probability for ranks every row alike, so its score is its
-share of the rows. With `bootstrap` above 0 the report's intervals also cover
-average precision, recomputed from the rows of each resample of entries, because it
-does not pool from counts. The step refuses `metrics` in `clusters` mode and over an
-input with no `prob_<class>` column. The output rows and `pool_reports` carry no
-average precision, and a run that leaves `metrics` unset keeps its run id.
+column. A labeled row with no prediction ranks last, at probability 0, as it counts as a
+miss in F1, and under `"mean_probabilities"` the rows ranked are the averaged pairs. A
+class the input writes no probability for ranks every row alike, so its score is its
+share of the rows. With `bootstrap` above 0 the report's intervals also cover average
+precision, recomputed from the rows of each resample of entries, because it does not
+pool from counts. The step refuses `metrics` in `clusters` mode and over an input with
+no `prob_<class>` column. The output rows and `pool_reports` carry no average precision,
+and a run that leaves `metrics` unset keeps its run id.
 
 The counts add across entries, so `mosaic.core.evaluation` can score any set of them as
 one and put an interval on the score. `pool_entry_counts` takes the output table and
 returns the macro F1 of all its rows together, which is the report's number and not the
 mean of the entries' scores. `bootstrap_sequences` resamples the entries, with the
 `random_state` you pass, and returns percentile intervals for the accuracy, the macro F1
-and each class's F1, and `bootstrap_average_precision` does the same for average precision from the scored rows, since it does not pool from counts. A report from a run over other entries, such as one fold of a
-cross-validation, joins the rest through `pool_reports`, and `aggregate_reports` gives
-the mean and standard deviation of repeated runs.
+and each class's F1, and `bootstrap_average_precision` does the same for average
+precision from the scored rows, since it does not pool from counts. A report from a run
+over other entries, such as one fold of a cross-validation, joins the rest through
+`pool_reports`, and `aggregate_reports` gives the mean and standard deviation of
+repeated runs.
 
 ### Read the confusion matrix
 

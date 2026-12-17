@@ -16,6 +16,10 @@ import pandas as pd
 
 from mosaic.core.dataset import Dataset
 import pytest
+
+# sklearn.metrics ships untyped signatures, so strict basedpyright reports each
+# name imported from it. The suppressions except no PRINCIPLES.md entry, only that
+# type-check mode.
 from sklearn.metrics import (  # pyright: ignore[reportUnknownVariableType]
     average_precision_score,  # pyright: ignore[reportUnknownVariableType]
     cohen_kappa_score,  # pyright: ignore[reportUnknownVariableType]
@@ -1030,7 +1034,7 @@ def test_a_report_has_no_bootstrap_unless_one_is_set_and_pooling_leaves_it_out()
 def _ranked_rows(
     seed: int, n_rows: int = 240, n_entries: int = 6
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Labels of three classes, rounded probabilities with ties, and each row's entry."""
+    """Labels of three classes, probabilities rounded to ties, and each row's entry."""
     rng = np.random.default_rng(seed)
     y_true = rng.integers(0, 3, n_rows)
     raw = rng.random((n_rows, 3)) + 0.8 * np.eye(3)[y_true]

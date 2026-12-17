@@ -1229,7 +1229,7 @@ def _kappa_interval(
 # --- Average precision -------------------------------------------------------
 
 _AVERAGE_PRECISION_CELLS = 1 << 22
-"""How many resample weights over rows :func:`bootstrap_average_precision` holds at once."""
+"""How many resample weights over rows :func:`bootstrap_average_precision` holds."""
 
 
 class ClassAveragePrecision(TypedDict):

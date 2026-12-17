@@ -17,6 +17,10 @@ from typing import TYPE_CHECKING
 import numpy as np
 import pandas as pd
 import pytest
+
+# sklearn.metrics ships untyped signatures, so strict basedpyright reports each
+# name imported from it. The suppressions except no PRINCIPLES.md entry, only that
+# type-check mode.
 from sklearn.metrics import (  # pyright: ignore[reportUnknownVariableType]
     average_precision_score,  # pyright: ignore[reportUnknownVariableType]
     cohen_kappa_score,  # pyright: ignore[reportUnknownVariableType]
@@ -1941,6 +1945,7 @@ def _expected_ap(truth: np.ndarray, probabilities: np.ndarray, label: int) -> fl
     if not (truth == label).any():
         return 0.0
     return float(
+        # The untyped signature of sklearn's score, as at the import.
         average_precision_score(truth == label, probabilities[:, label])  # pyright: ignore[reportUnknownArgumentType]
     )
 
@@ -2076,6 +2081,51 @@ def test_the_bootstrap_of_average_precision_resamples_the_entries_of_the_report(
         (row.label, row.average_precision.model_dump())
         for row in report.bootstrap.per_class_average_precision
     ] == [(row["label"], row["average_precision"]) for row in expected["per_class"]]
+
+
+def test_both_bootstraps_resample_an_entry_holding_only_a_class_the_classes_param_omits(
+    tmp_path: Path,
+) -> None:
+    entries = _ranked_entries(tmp_path)
+    outside = _rows("g0", "z", [3] * FRAMES)
+    for column in _AP_CLASSES:
+        outside[f"prob_{column}"] = 0.1 * (column + 1)
+    outside_entry = _ScoredEntry(
+        key=("g0", "z"),
+        table=outside,
+        path=_labels(tmp_path / "z.npz", first=3, second=3),
+        truth=np.full(FRAMES, 3),
+        probabilities=np.full((FRAMES, 3), 0.1) * np.arange(1, 4),
+    )
+
+    report = _run_entries(
+        [*entries, outside_entry],
+        {**_AP, **_BOOTSTRAP, "classes": _AP_CLASSES},
+        tmp_path / "run",
+    )
+
+    ordered = sorted([*entries, outside_entry], key=lambda entry: entry.key)
+    expected = bootstrap_average_precision(
+        np.concatenate([entry.truth for entry in ordered]),
+        np.pad(
+            np.concatenate([entry.probabilities for entry in ordered]),
+            ((0, 0), (0, 1)),
+        ),
+        np.repeat(np.arange(len(ordered)), FRAMES),
+        classes=report.classes,
+        average_over=report.average_over,
+        random_state=3,
+        n_boot=200,
+        confidence=0.95,
+    )
+    assert report.classes == [*_AP_CLASSES, 3]
+    assert report.bootstrap is not None
+    assert report.bootstrap.n_entries == len(ordered)
+    assert report.bootstrap.mean_average_precision is not None
+    assert report.bootstrap.mean_average_precision.model_dump() == expected["mean"]
+    assert report.bootstrap.mean_average_precision.estimate == pytest.approx(
+        report.mean_average_precision
+    )
 
 
 def test_the_report_of_average_precision_does_not_depend_on_the_order_of_entries(

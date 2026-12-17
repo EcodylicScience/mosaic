@@ -736,7 +736,7 @@ class EvaluateLabels:
     def _probability_columns(
         self, df: pd.DataFrame, frame: pd.DataFrame, entry: tuple[str, str]
     ) -> dict[str, np.ndarray]:
-        """The ``_prob<class>`` columns of the scored rows *frame*, none without metrics.
+        """The ``prob_<class>`` columns of the rows *frame*, none without metrics.
 
         Raises:
             ValueError: ``metrics`` asks for a score that ranks by probability and
