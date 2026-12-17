@@ -456,6 +456,18 @@ def series_facts_or_none(row: "pd.Series") -> MediaFacts | None:
     return row_facts_or_none(row_mapping(row))
 
 
+def displayed_size(facts: MediaFacts) -> tuple[int, int]:
+    """The ``(width, height)`` of the frames a reader returns, rotation applied.
+
+    Swaps the coded width and height on a quarter-turn rotation. The one place
+    this swap lives, so that the reader's metadata and a bound read from stored
+    facts cannot drift.
+    """
+    if facts.rotation_degrees % 180 == 90:
+        return facts.height, facts.width
+    return facts.width, facts.height
+
+
 def store_facts(
     width: int,
     height: int,

@@ -432,3 +432,31 @@ def test_params_by_format_reaches_a_sleap_file_beside_a_trex_one(
     assert dataset.track_conversion_variant("sleap_analysis_h5", params) in set(
         read_tracks_index(dataset)["run_id"]
     )
+
+
+# --- the media's recorded frames bound the table --------------------------------
+
+
+def test_an_entry_whose_table_runs_past_its_media_fails_alone_and_the_run_is_partial(
+    tmp_path: Path,
+) -> None:
+    dataset = _dataset(
+        tmp_path,
+        media=(
+            _clip("s1", fps=15.0, frame_count=FRAMES - 3),
+            _clip("s2", fps=15.0),
+        ),
+        sequences=("s1", "s2"),
+    )
+    failures: list[tuple[str, BaseException]] = []
+
+    outcome = dataset.convert_all_tracks(
+        on_failure=lambda path, exc: failures.append((path, exc))
+    )
+
+    assert not outcome.ok
+    assert outcome.failed == 1
+    ((path, error),) = failures
+    assert path.endswith("s1.h5")
+    assert "holds frame 5" in str(error)
+    assert sorted(read_tracks_index(dataset)["sequence"]) == ["s2"]

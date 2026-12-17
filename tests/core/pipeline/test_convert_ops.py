@@ -43,6 +43,7 @@ from tests.helpers import (
     latest_events,
     latest_snapshot,
     make_dataset,
+    MediaClip,
     index_sleap_import,
     sleap_import_dataset,
     tracktor_dataset,
@@ -952,3 +953,33 @@ def test_a_merged_entry_records_the_composition_of_all_its_files(
     assert expected
     assert _raw_digests(ds) == [_md5_of(file) for file in files]
     assert _recorded_compositions(ds) == [expected]
+
+
+def test_a_table_past_its_media_fails_its_entry_and_the_attempt(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    raw = ds.base_dir / "raw"
+    write_trex_npz(raw / "t1_fish0.npz", n=8)
+    write_trex_npz(raw / "t2_fish0.npz", n=4)
+    _ = ds.index_tracks_raw(
+        [raw], patterns=["*.npz"], src_format="trex_npz", compute_md5=False
+    )
+    write_media_index(
+        ds,
+        [
+            MediaClip(sequence=name, frame_count=4, filename=f"{name}.mp4")
+            for name in ("t1", "t2")
+        ],
+    )
+
+    with pytest.raises(RuntimeError, match="failed on 1 raw file"):
+        _ = run_op(ds, "convert-tracks", {"source_format": "trex_npz"})
+
+    snapshot = latest_snapshot(ds)
+    assert snapshot["status"] == "failed"
+    assert (snapshot["entries_written"], snapshot["entries_failed"]) == (1, 1)
+    [line] = entry_error_lines(ds, snapshot["execution_id"])
+    assert "t1_fish0.npz" in line
+    assert "holds frame 6" in line
+    assert sorted(read_tracks_index(ds)["sequence"]) == ["t2"]

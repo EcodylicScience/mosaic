@@ -57,7 +57,7 @@ from mosaic.core.track_library.sleap import (
     SleapConvertParams,
 )
 from mosaic.core.dataset import Dataset
-from mosaic.core.pipeline.placement import place_converted
+from mosaic.core.pipeline.placement import FrameBound, place_converted
 from mosaic.core.pipeline.tracks_index import (
     frame_axis_mismatches,
     read_frames_read,
@@ -1400,15 +1400,13 @@ def test_entry_hints_refuse_a_negative_first_frame() -> None:
 def test_placing_a_table_at_frame_zero_returns_it_unchanged() -> None:
     table = pd.DataFrame({"frame": [0, 1], "time": [0.0, 0.05], "id": [0, 0]})
 
-    assert place_converted(table, EntryHints(), media_frame_count=None) is table
+    assert place_converted(table, EntryHints(), bound=None) is table
 
 
 def test_placing_a_table_shifts_its_frames_and_times() -> None:
     table = pd.DataFrame({"frame": [0, 1], "time": [0.0, 0.05], "id": [0, 0]})
 
-    placed = place_converted(
-        table, EntryHints(fps=20.0, first_frame=100), media_frame_count=None
-    )
+    placed = place_converted(table, EntryHints(fps=20.0, first_frame=100), bound=None)
 
     assert placed["frame"].tolist() == [100, 101]
     assert placed["time"].tolist() == pytest.approx([5.0, 5.05])
@@ -1419,9 +1417,13 @@ def test_a_table_already_on_the_recording_axis_is_refused() -> None:
     table = pd.DataFrame({"frame": [100, 101], "id": [0, 0]})
 
     with pytest.raises(ValueError, match="already"):
-        _ = place_converted(table, EntryHints(first_frame=100), media_frame_count=50)
+        _ = place_converted(
+            table, EntryHints(first_frame=100), bound=FrameBound(50, division=True)
+        )
     assert place_converted(
-        table.assign(frame=[0, 49]), EntryHints(first_frame=0), media_frame_count=50
+        table.assign(frame=[0, 49]),
+        EntryHints(first_frame=0),
+        bound=FrameBound(50, division=True),
     )["frame"].tolist() == [0, 49]
 
 

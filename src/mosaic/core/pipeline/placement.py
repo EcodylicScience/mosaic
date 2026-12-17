@@ -45,6 +45,7 @@ import numpy.typing as npt
 import pandas as pd
 from mosaic_media import MediaFacts
 
+from mosaic.core.entry import entry_token
 from mosaic.core.media.preprocess.geometry import Placement
 from mosaic.core.media.timeline import ConcatenatedTimeline, concatenated_timeline
 from mosaic.core.track_converter import EntryHints
@@ -61,6 +62,7 @@ __all__ = [
     "RATE_DEPENDENT_BASES",
     "ColumnKind",
     "EntryAxis",
+    "FrameBound",
     "MappedTable",
     "SourceMapping",
     "UnclassifiedColumnError",
@@ -723,8 +725,34 @@ def shift_to_recording_axis(
     return out
 
 
+@dataclass(frozen=True, slots=True)
+class FrameBound:
+    """The frames that a converted table may hold, and who set the limit.
+
+    A table that holds a frame at or past ``count + tolerance`` is refused.
+
+    Attributes:
+        count: The frames of the entry's division, or the sum of its clips'
+            recorded frames.
+        tolerance: The frames past *count* that stay in the table. A division has
+            none, and a standalone entry has two for each clip, since a container's
+            count can differ from what a tool decoded by a frame or two.
+        division: Whether the entry is a division of a store, whose table is
+            numbered from 0 and moved by the division's first frame.
+    """
+
+    count: int
+    tolerance: int = 0
+    division: bool = False
+
+    @property
+    def limit(self) -> int:
+        """The first frame that the table may not hold."""
+        return self.count + self.tolerance
+
+
 def place_converted(
-    df: pd.DataFrame, hints: EntryHints, media_frame_count: int | None
+    df: pd.DataFrame, hints: EntryHints, bound: FrameBound | None
 ) -> pd.DataFrame:
     """Return a converter's table for *hints*' entry on its recording's axes.
 
@@ -735,33 +763,53 @@ def place_converted(
     Args:
         df: The converter's table.
         hints: The entry the table was converted for.
-        media_frame_count: The frames of the entry's division, ``None`` when the
-            entry has no division record. A table whose frames reach it is
-            numbered on the recording's axis already, and shifting it would add
-            the first frame twice.
+        bound: The frames the table may hold, ``None`` when the entry has no frame
+            bound. A division's table that reaches its count is numbered on the
+            recording's axis already, and shifting it would add the first frame
+            twice.
 
     Returns:
         The placed table, or *df* itself when ``hints.first_frame`` is 0.
 
     Raises:
-        ValueError: If a frame reaches *media_frame_count*, or as
-            :func:`shift_to_recording_axis` raises it.
+        ValueError: If a frame is at or past *bound*, naming the first such frame
+            in table order, or as :func:`shift_to_recording_axis` raises it.
         UnclassifiedColumnError: As :func:`shift_to_recording_axis` raises it.
     """
-    if media_frame_count is not None and "frame" in column_names(df) and len(df):
-        last = int(np.nanmax(column_array(df, "frame").astype(np.float64)))
-        if last >= media_frame_count:
-            message = (
-                f"the converted table of ({hints.group!r}, {hints.sequence!r}) "
-                f"reaches frame {last}, and its division has {media_frame_count} "
-                "frames. The table is numbered on the recording's frame axis "
-                "already, and moving it by the division's first frame would count "
-                "that frame twice. Convert the division's own frames, numbered "
-                "from 0."
-            )
-            raise ValueError(message)
+    if bound is not None and "frame" in column_names(df) and len(df):
+        frames = column_array(df, "frame").astype(np.float64)
+        outside = np.flatnonzero(frames >= bound.limit)
+        if outside.size:
+            raise ValueError(_frame_refusal(hints, bound, frames, int(outside[0])))
     return shift_to_recording_axis(
         df, hints.first_frame, hints.fps, time_offset=hints.time_offset
+    )
+
+
+def _frame_refusal(
+    hints: EntryHints,
+    bound: FrameBound,
+    frames: npt.NDArray[np.float64],
+    position: int,
+) -> str:
+    """The message that refuses the table whose frame at *position* is past *bound*."""
+    first = int(frames[position])
+    if bound.division:
+        entry = f"({hints.group!r}, {hints.sequence!r})"
+        return (
+            f"the converted table of {entry} holds frame {first}, outside its "
+            f"division's {bound.count} frames, and reaches frame "
+            f"{int(np.nanmax(frames))}. The table is numbered on the recording's "
+            "frame axis already, and moving it by the division's first frame "
+            "would count that frame twice. Convert the division's own frames, "
+            "numbered from 0."
+        )
+    return (
+        f"the converted table of entry {entry_token(hints.group, hints.sequence)!r} "
+        f"holds frame {first}, past its media's "
+        f"recorded {bound.count} frames and the tolerance of {bound.tolerance} "
+        "frames. The table is numbered from another origin, or belongs to another "
+        "sequence."
     )
 
 

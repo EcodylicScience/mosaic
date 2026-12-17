@@ -60,6 +60,7 @@ from .media.facts_columns import (
     AssignmentSource,
     ProbeMetadata,
     derivative_path_for_target,
+    displayed_size,
     media_row_entry,
     media_row_key,
     media_row_uuid,
@@ -93,6 +94,7 @@ from .schema import (
     TRACK_SCHEMAS,
     TrackSchema,
     ensure_track_schema,
+    schema_space,
 )
 from .stored_paths import (
     link_tree,
@@ -200,7 +202,7 @@ from .pipeline._utils import (
 )
 from .pipeline.id_tags import read_id_tags
 from .pipeline.input_join import InputJoin
-from .pipeline.placement import place_converted
+from .pipeline.placement import FrameBound, place_converted
 from .pipeline.appearance import recorded_appearance_path
 from .pipeline.scan_claim import ScanClaim, Unclaimed
 from .scan_findings import (
@@ -2362,6 +2364,70 @@ class TrackFileOutcome:
         return self.covered[-1]
 
 
+_CLIP_FRAME_TOLERANCE: Final = 2
+"""The frames past its clips' recorded count that a standalone table may hold, per clip."""
+
+_CENTER_MARGIN: Final = 0.05
+"""The part of the width or the height that a body center may lie outside the picture."""
+
+
+@dataclass(frozen=True, slots=True)
+class MediaExtent:
+    """What the original clips of an entry record of their frames and size.
+
+    Read from the media index, with no video opened.
+
+    Attributes:
+        frames: The frame bound of a standalone entry's table: the clips'
+            recorded frames summed, with two frames of tolerance for each clip.
+            ``None`` when a clip records no frame count. An entry of several
+            cameras takes the camera whose bound is the largest.
+        width: The largest displayed width among the clips, ``None`` when a clip
+            records no size.
+        height: The largest displayed height among the clips, ``None`` when a
+            clip records no size.
+    """
+
+    frames: FrameBound | None
+    width: int | None
+    height: int | None
+
+
+def _camera_bound(clips: Sequence[MediaFacts | None]) -> FrameBound | None:
+    """The frame bound of one camera's clips, ``None`` when a clip has no count."""
+    counts = [0 if clip is None else clip.frame_count for clip in clips]
+    if not counts or min(counts) <= 0:
+        return None
+    return FrameBound(sum(counts), _CLIP_FRAME_TOLERANCE * len(counts))
+
+
+def _media_extent(rows: pd.DataFrame) -> MediaExtent:
+    """The extent of the clips that the media index rows *rows* of one entry list."""
+    cameras: dict[str, list[MediaFacts | None]] = {}
+    for _, row in rows.iterrows():
+        cameras.setdefault(text_cell(row.get("camera", "")), []).append(
+            series_facts_or_none(row)
+        )
+    bounds = [_camera_bound(clips) for clips in cameras.values()]
+    found = [bound for bound in bounds if bound is not None]
+    frames = (
+        max(found, key=lambda bound: bound.limit)
+        if found and len(found) == len(bounds)
+        else None
+    )
+    sizes = [
+        None if clip is None else displayed_size(clip)
+        for clips in cameras.values()
+        for clip in clips
+    ]
+    known = [size for size in sizes if size is not None and min(size) > 0]
+    if not known or len(known) != len(sizes):
+        return MediaExtent(frames, None, None)
+    return MediaExtent(
+        frames, max(width for width, _ in known), max(height for _, height in known)
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class ConversionFacts:
     """What a conversion run reads once about the tables its variants already hold.
@@ -2385,12 +2451,16 @@ class ConversionFacts:
             variant names, or ``None`` when that file is absent, as
             :func:`~mosaic.core.pipeline.tracks_index.tracks_row_table` answers.
             The row may be a linked dataset's, and its table then lies there.
+        extents: For each entry whose indexed media the run read, what its original
+            clips record of their frames and size. An entry that the run did not
+            read, or that has no indexed media, is absent and is not bounded.
     """
 
     variants: frozenset[str]
     recorded: Mapping[tuple[str, str], Mapping[str, str]]
     current: Mapping[tuple[str, str], str]
     tables: Mapping[tuple[str, str], Mapping[str, Path | None]]
+    extents: Mapping[tuple[str, str], MediaExtent]
 
     def located_table(self, variant: str, group: str, sequence: str) -> Path | None:
         """The table of an entry in *variant*, ``None`` without a row or a file.
@@ -2428,6 +2498,9 @@ class ConversionFacts:
             },
             tables={
                 entry: self.tables[entry] for entry in entries if entry in self.tables
+            },
+            extents={
+                entry: self.extents[entry] for entry in entries if entry in self.extents
             },
         )
 
@@ -2761,35 +2834,91 @@ def shared_source_files(
     return shared
 
 
+@dataclass(frozen=True, slots=True)
+class _ConversionBounds:
+    """What a converted table of one entry may hold.
+
+    Attributes:
+        frames: The frames the table may hold, ``None`` when it has no frame bound.
+        width: The width of the picture that bounds the body center's ``X``,
+            ``None`` when it is not bounded.
+        height: The height that bounds ``Y``, ``None`` when it is not bounded.
+    """
+
+    frames: FrameBound | None = None
+    width: int | None = None
+    height: int | None = None
+
+
+def _refuse_center_outside(
+    df: pd.DataFrame, entry: Entry, source: str, bounds: _ConversionBounds
+) -> None:
+    """Refuse a table whose body center lies far outside its media's picture.
+
+    A finite ``X`` more than 5% of the width outside ``[0, width]``, or ``Y`` of
+    the height, is outside. Rows are read in table order, and the first outside
+    value is named.
+
+    Raises:
+        ValueError: Naming *entry* and *source*, the axis, the first value outside
+            and the limit it passed.
+    """
+    first: tuple[int, str, float, float, int] | None = None
+    for axis, size in (("X", bounds.width), ("Y", bounds.height)):
+        if size is None or axis not in df.columns:
+            continue
+        values = df[axis].to_numpy(dtype=np.float64, na_value=np.nan)
+        margin = size * _CENTER_MARGIN
+        low, high = -margin, size + margin
+        outside = np.flatnonzero(
+            np.isfinite(values) & ((values < low) | (values > high))
+        )
+        if outside.size and (first is None or int(outside[0]) < first[0]):
+            row = int(outside[0])
+            value = float(values[row])
+            first = (row, axis, value, low if value < low else high, size)
+    if first is None:
+        return
+    _, axis, value, limit, size = first
+    extent = "width" if axis == "X" else "height"
+    message = (
+        f"the converted table of entry {entry_token(*entry)!r} ({source}) has "
+        f"{axis} {value:g}, past {limit:g}: its media's recorded {extent} of "
+        f"{size} and a margin of 5%. The table may belong to another sequence, or "
+        "be made at another resolution."
+    )
+    raise ValueError(message)
+
+
 def _placed_conversion(
     df: pd.DataFrame,
     hints: EntryHints,
     entry: Entry,
     source: str,
-    division: OrderFacts | None,
+    bounds: _ConversionBounds,
 ) -> pd.DataFrame:
     """Return a converted table on its recording's axis, refusing a repeated row.
 
     Run at every convert site before the schema check. A division's table is
     numbered from the division's first frame and placed at it, and a table that
     reaches past the division's frames is refused, since it is numbered on the
-    recording's axis already.
+    recording's axis already. A standalone entry's table past its clips' frames,
+    and a body center far outside the media's picture, are refused too.
 
     Args:
         df: The converter's table.
         hints: The entry the table was converted for, placed at its division.
         entry: The entry the table is written under.
         source: The source, which a refusal names.
-        division: The entry's division facts (:meth:`Dataset.division_facts`),
-            ``None`` for an entry that is not a division.
+        bounds: What the table may hold (:meth:`Dataset._conversion_bounds`).
 
     Raises:
-        ValueError: If the table cannot be placed, or an individual has two rows
-            of one frame. The message names *entry* and *source*.
+        ValueError: If the table cannot be placed, lies outside *bounds*, or an
+            individual has two rows of one frame. The message names *entry* and
+            *source*.
     """
-    placed = place_converted(
-        df, hints, media_frame_count=None if division is None else division.frame_count
-    )
+    placed = place_converted(df, hints, bounds.frames)
+    _refuse_center_outside(placed, entry, source, bounds)
     if "frame" in placed.columns:
         refuse_repeated_rows(
             placed,
@@ -12405,7 +12534,9 @@ class Dataset:
                         hints,
                         (out_group_canon, canon_seq),
                         f"{src_path}::{canon_seq}",
-                        division,
+                        self._conversion_bounds(
+                            (out_group_canon, canon_seq), division, std_fmt, facts
+                        ),
                     )
 
                     # Ensure schema, then write
@@ -12508,7 +12639,11 @@ class Dataset:
         )
         df_std = converter.convert(input_path, conv_params, hints)
         df_std = _placed_conversion(
-            df_std, hints, (group_value, seq_value), str(src_path), division
+            df_std,
+            hints,
+            (group_value, seq_value),
+            str(src_path),
+            self._conversion_bounds((group_value, seq_value), division, std_fmt, facts),
         )
 
         # Validate/coerce against the declared standard format schema (if any)
@@ -12893,7 +13028,18 @@ class Dataset:
             variant_root = tracks_variant_root(self.get_root("tracks"), variant_id)
             _ = sweep_staged(variant_root, self.base_dir, execution_id)
             _ = sweep_atomic_temps(variant_root, self.base_dir, execution_id)
-        facts = self.conversion_facts(variant_ids, compositions)
+        named = {
+            (text_cell(group), text_cell(sequence))
+            for group, sequence in zip(df["group"], df["sequence"], strict=True)
+        }
+        # A file that names no sequence holds entries its converter names, so
+        # every entry the media index lists is read for it, beside the named ones.
+        facts = self.conversion_facts(
+            variant_ids,
+            compositions,
+            bounded_entries={entry for entry in named if entry[1]},
+            bounded_listed=any(not sequence for _, sequence in named),
+        )
 
         def report_lost(lost: EntryFailure) -> None:
             """Report a table that was gone when it was published, as a failure."""
@@ -13030,6 +13176,8 @@ class Dataset:
         self,
         variant_ids: set[str],
         compositions: Mapping[tuple[str, str], str] | None = None,
+        bounded_entries: Iterable[tuple[str, str]] = (),
+        bounded_listed: bool = True,
     ) -> ConversionFacts:
         """Read, once, what the tracks index and the raw sources say of *variant_ids*.
 
@@ -13044,6 +13192,12 @@ class Dataset:
         entry it names. Without it the facts read ``tracks_raw/sequences.csv``, for
         the entries that have a row, which is all a caller that fills no digest
         can know.
+
+        *bounded_entries* are entries whose indexed media the facts read, for the
+        bounds of their tables (:meth:`_media_extents`), and *bounded_listed* adds
+        every entry that the media index lists under its own group and sequence.
+        A file that names no sequence needs them, since its converter names the
+        entries.
         """
         index = tracks_rows(self)
         recorded: dict[tuple[str, str], dict[str, str]] = {}
@@ -13078,7 +13232,78 @@ class Dataset:
             recorded=recorded,
             current=current,
             tables=tables,
+            extents=self._media_extents(bounded_entries, listed=bounded_listed),
         )
+
+    def _media_extents(
+        self, entries: Iterable[tuple[str, str]], *, listed: bool = False
+    ) -> dict[tuple[str, str], MediaExtent]:
+        """Read, from the media index alone, what the clips of *entries* record.
+
+        The index is read once and no video is opened. An entry is found as
+        :meth:`match_media_rows` finds it. One without indexed media, or whose
+        match is ambiguous, is left out, and so is every entry when the dataset
+        has no media index.
+
+        Args:
+            entries: The entries to read.
+            listed: Also read every entry that the index lists under its own
+                group and sequence.
+        """
+        try:
+            df = self._load_media_index()
+        except (FileNotFoundError, KeyError):
+            return {}
+        exact = {
+            (str(group), str(sequence)): rows
+            for (group, sequence), rows in df.groupby(["group", "sequence"])
+        }
+        wanted = sorted({*entries, *(exact if listed else ())})
+        found: dict[tuple[str, str], MediaExtent] = {}
+        for entry in wanted:
+            rows = exact.get(entry)
+            if rows is None:
+                try:
+                    rows = self._matched_media_rows(df, entry[0], entry[1], None)
+                except (FileNotFoundError, MediaProbeError):
+                    continue
+            found[entry] = _media_extent(rows)
+        return found
+
+    def _conversion_bounds(
+        self,
+        entry: tuple[str, str],
+        division: OrderFacts | None,
+        schema: str,
+        facts: ConversionFacts | None,
+    ) -> _ConversionBounds:
+        """The bounds that a converted table of *entry* must lie within.
+
+        A division keeps its division record's frame count with no tolerance. A
+        member of a continuous group without division facts has no frame bound,
+        and a standalone entry has its clips' recorded frames with their
+        tolerance. The body center is bounded for every entry whose *schema* is in
+        image pixels. The media comes from *facts* when the run read it, and from
+        the media index otherwise.
+        """
+        extent = (
+            self._media_extents([entry]).get(entry)
+            if facts is None
+            else facts.extents.get(entry)
+        )
+        if division is not None:
+            frames = (
+                None
+                if division.frame_count is None
+                else FrameBound(division.frame_count, division=True)
+            )
+        elif self.recording_kind(entry[0]) == "divided" or extent is None:
+            frames = None
+        else:
+            frames = extent.frames
+        if extent is None or schema_space(schema) != "image_px":
+            return _ConversionBounds(frames)
+        return _ConversionBounds(frames, extent.width, extent.height)
 
     def track_conversion_sources(self, source_format: str) -> TrackConversionSources:
         """Name what converting the raw rows of *source_format* produces.
@@ -13337,7 +13562,9 @@ class Dataset:
                 hints,
                 merged_entry,
                 f"{group}/{sequence} (merged)",
-                job.division,
+                self._conversion_bounds(
+                    merged_entry, job.division, converter.output_schema, facts
+                ),
             )
         except ValueError as e:
             outcome.failure = EntryFailure.capture(

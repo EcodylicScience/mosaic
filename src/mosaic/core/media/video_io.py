@@ -43,6 +43,7 @@ from mosaic_media.io import MultiVideoReader as _PlainMultiReader
 from mosaic_media.io import SeekIndex
 from mosaic_media.io import VideoReader
 
+from .facts_columns import displayed_size
 from .read_target import ReadTarget, verified_read_facts
 from .store_division import StoreWindow
 from .store_rate import store_rate_mismatch
@@ -142,10 +143,7 @@ def facts_to_video_metadata(path: Path, facts: MediaFacts) -> VideoMetadata:
     probe path (:func:`get_video_metadata`) and stored-facts callers (frame
     extraction) build metadata through it, so they cannot drift.
     """
-    if facts.rotation_degrees % 180 == 90:
-        width, height = facts.height, facts.width
-    else:
-        width, height = facts.width, facts.height
+    width, height = displayed_size(facts)
     return VideoMetadata(
         path=path,
         width=width,

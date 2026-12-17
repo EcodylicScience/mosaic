@@ -110,7 +110,7 @@ def conversion_remainder(
     pending = [file for file in sources.files if file not in held_sources]
     unconverted = stand_ins(ds, pending)
     entries = sources.entries
-    facts = ds.conversion_facts({variant})
+    facts = ds.conversion_facts({variant}, bounded_listed=False)
     stale = frozenset(
         entry
         for entry in held_entries & entries
