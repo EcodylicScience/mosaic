@@ -798,11 +798,14 @@ def test_convert_tracks_run_takes_a_group_and_a_scope_object_without_media(
             *base,
             "--scope",
             json.dumps({"entries": [["train", "s1"], ["train", "s2"]]}),
+            "--json",
         ],
     )
 
-    assert scoped.exit_code != 0
+    assert scoped.exit_code == 0, scoped.output
+    assert json.loads(scoped.stdout)["status"] == "partial"
     snapshot = latest_snapshot(ds)
+    assert snapshot["status"] == "finished"
     assert (snapshot["entries_written"], snapshot["entries_failed"]) == (1, 1)
     [line] = entry_error_lines(ds, snapshot["execution_id"])
     assert "train__s2" in line

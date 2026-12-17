@@ -42,7 +42,14 @@ from mosaic.core.pipeline.types import (
 from mosaic.core.params import Params
 from mosaic.core.scope import Scope
 from mosaic.runlog import read_run, run_log_dir
-from tests.helpers import add_tracks_variant, make_dataset, registered_features
+from tests.helpers import (
+    SPEED_OF_CONVERTED_STEP,
+    add_tracks_variant,
+    CONVERT_TRACKS_STEP,
+    make_dataset,
+    registered_features,
+    write_trex_npz,
+)
 
 DOOMED = "seq_b"
 VARIANT = "convert-trex.0.2-1111111111"
@@ -399,3 +406,74 @@ def test_allow_partial_records_the_excluded_entity_against_the_request(
     store = FileFailureStore(tracked.base_dir)
     assert store.exclusions(request.request_id).entries == frozenset({("", DOOMED)})
     assert store.exclusions("some-other-request").entries == frozenset()
+
+
+# --- a conversion step that loses an entry -------------------------------------------
+
+
+@pytest.fixture
+def converting(tmp_path: Path) -> Dataset:
+    """Three TRex exports of which the file of ``s2`` cannot be read.
+
+    One file holds one sequence, so the raw index names the lost entry.
+    """
+    dataset = make_dataset(tmp_path / "converting")
+    raw = dataset.base_dir / "raw"
+    for sequence in ("s1", "s2", "s3"):
+        write_trex_npz(raw / f"{sequence}_fish0.npz")
+    _ = (raw / "s2_fish0.npz").write_bytes(b"not an npz")
+    _ = dataset.index_tracks_raw([raw], patterns=["*.npz"], src_format="trex_npz")
+    return dataset
+
+
+def _converting_chain() -> Recipe:
+    reader: Document = {
+        "id": "consumer",
+        "type": "feature",
+        "feature": "frame-aggregate",
+        "inputs": [{"step": "speed"}],
+        "params": {"columns": ["speed"], "aggs": ["mean"]},
+    }
+    convert: Document = {
+        **CONVERT_TRACKS_STEP,
+        "params": {"source_format": "trex_npz"},
+    }
+    return Recipe.model_validate(
+        {
+            "schema_version": 1,
+            "name": "converting",
+            "steps": [convert, SPEED_OF_CONVERTED_STEP, reader],
+        }
+    )
+
+
+def _run_conversion(dataset: Dataset):
+    """Submit the chain and run its conversion step, which loses one entry."""
+    request = submit_request(dataset, _converting_chain()).request
+    return request, execute_step(dataset, request, "tracks")
+
+
+def test_a_conversion_step_that_loses_an_entry_reads_partial(
+    converting: Dataset,
+) -> None:
+    request, conversion = _run_conversion(converting)
+
+    assert (conversion.covered, conversion.target) == (2, 3)
+    logged = read_run(run_log_dir(converting.base_dir), request.execution_of("tracks"))
+    assert logged is not None
+    assert logged["status"] == "finished"
+    assert logged["entries_failed"] == 1
+    wire = entry_errors_wire(converting.base_dir, request.execution_of("tracks"))
+    assert wire is not None
+    assert (wire.total, wire.outcome) == (1, "partial")
+
+
+def test_a_scope_free_reader_of_a_partial_conversion_computes_the_other_entries(
+    converting: Dataset,
+) -> None:
+    request, _ = _run_conversion(converting)
+
+    speed = execute_step(converting, request, "speed")
+
+    assert speed.state == "ran"
+    assert speed.covered == 2

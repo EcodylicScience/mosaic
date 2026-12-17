@@ -27,12 +27,15 @@ from typing import Final
 
 import pandas as pd
 import pytest
+from typer.testing import CliRunner
 
+from mosaic.cli import app
 from mosaic.core.dataset import Dataset
 from mosaic.core.helpers import make_entry_key
 from mosaic.core.pipeline.feature_levels import EmitsLevel
 from mosaic.core.pipeline.input_join import InputJoin
 from mosaic.core.pipeline.manifest import ManifestEntry, iter_manifest
+from mosaic.core.pipeline.ops import run_op
 from mosaic.core.pipeline.run import AllEntriesFailed, run_feature
 from mosaic.core.pipeline.types import (
     DependencyLookup,
@@ -44,10 +47,12 @@ from mosaic.core.pipeline.types import (
     TrackInput,
 )
 from mosaic.core.params import Params
+from mosaic.core.pipeline.tracks_index import read_tracks_index
 from mosaic.core.scope import Scope
 from mosaic.runlog import read_run, run_log_dir
 from tests.helpers import (
     NO_INDIVIDUAL_ROWS,
+    MediaClip,
     MockDataset,
     RunMode,
     add_track_sequences,
@@ -62,6 +67,8 @@ from tests.helpers import (
     result_outputs,
     run_modes,
     track_table,
+    write_media_index,
+    write_trex_npz,
 )
 
 _DOOMED = "s2"
@@ -613,3 +620,73 @@ def test_an_entry_a_later_input_lacks_fails_and_one_only_a_later_input_holds_is_
     assert result.failed_entries == (make_entry_key("g", "s2"),)
     assert _error_types(ds) == {make_entry_key("g", "s2"): "JoinedInputMissing"}
     assert set(result_outputs(ds, result)) == {make_entry_key("g", "s1")}
+
+
+# --- a conversion that loses some entries ----------------------------------------
+
+
+def _trex_with_one_table_past_its_media(root: Path, *, ruined: int) -> Dataset:
+    """Two TRex entries, ``t1`` and ``t2``, of which the first *ruined* are refused.
+
+    Each entry's clip records four frames. A table of eight frames reaches past
+    the frames its entry's media recorded, so the conversion's bound refuses it.
+    """
+    ds = make_dataset(root)
+    raw = ds.base_dir / "raw"
+    for number, name in enumerate(("t1", "t2")):
+        write_trex_npz(raw / f"{name}_fish0.npz", n=8 if number < ruined else 4)
+    _ = ds.index_tracks_raw(
+        [raw], patterns=["*.npz"], src_format="trex_npz", compute_md5=False
+    )
+    write_media_index(
+        ds,
+        [
+            MediaClip(sequence=name, frame_count=4, filename=f"{name}.mp4")
+            for name in ("t1", "t2")
+        ],
+    )
+    return ds
+
+
+def test_a_conversion_that_loses_one_entry_finishes_and_the_command_reports_partial(
+    tmp_path: Path,
+) -> None:
+    ds = _trex_with_one_table_past_its_media(tmp_path / "ds", ruined=1)
+
+    result = CliRunner().invoke(
+        app,
+        [
+            "run",
+            "--manifest",
+            str(ds.manifest_path),
+            "--kind",
+            "convert-tracks",
+            "--params",
+            json.dumps({"source_format": "trex_npz"}),
+            "--json",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.stdout)
+    assert payload["status"] == "partial"
+    assert (payload["entries_written"], payload["entries_failed"]) == (1, 1)
+    snapshot = latest_snapshot(ds)
+    assert snapshot["status"] == "finished"
+    assert snapshot["entries_failed"] == 1
+    [event] = latest_events(ds, "entry_error")
+    assert "t1_fish0.npz" in str(event["key"])
+    assert "holds frame 6" in str(event["error"])
+    assert list(read_tracks_index(ds)["sequence"]) == ["t2"]
+
+
+def test_a_conversion_that_loses_every_entry_is_a_failed_run(tmp_path: Path) -> None:
+    ds = _trex_with_one_table_past_its_media(tmp_path / "ds", ruined=2)
+
+    with pytest.raises(AllEntriesFailed, match="every raw file"):
+        _ = run_op(ds, "convert-tracks", {"source_format": "trex_npz"})
+
+    snapshot = latest_snapshot(ds)
+    assert snapshot["status"] == "failed"
+    assert (snapshot["entries_written"], snapshot["entries_failed"]) == (0, 2)
+    assert len(read_tracks_index(ds)) == 0

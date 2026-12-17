@@ -1,8 +1,8 @@
 """``convert-tracks`` and ``convert-labels``: a dataset's conversions as ops.
 
 Each names the variant its converter mints from its params, before it runs, and
-a run writes exactly that variant. A file that fails is an ``entry_error`` and
-fails the attempt, and a rerun converts only what is missing.
+a run writes exactly that variant. A file that fails is an ``entry_error``, the
+attempt finishes with the rest, and a rerun converts only what is missing.
 """
 
 from __future__ import annotations
@@ -99,7 +99,7 @@ def test_convert_tracks_run_writes_the_planned_variant(tmp_path: Path) -> None:
     ]
 
 
-def test_a_failed_file_emits_entry_error_fails_the_attempt_and_a_rerun_resumes(
+def test_a_failed_file_emits_entry_error_finishes_the_attempt_and_a_rerun_resumes(
     tmp_path: Path,
 ) -> None:
     ds = _dataset(tmp_path)
@@ -107,11 +107,10 @@ def test_a_failed_file_emits_entry_error_fails_the_attempt_and_a_rerun_resumes(
     good_bytes = bad.read_bytes()
     _ = bad.write_bytes(b"not an npy file")
 
-    with pytest.raises(RuntimeError, match="failed on 1 raw file"):
-        _ = run_op(ds, "convert-tracks", {"source_format": "calms21_npy"})
+    _ = run_op(ds, "convert-tracks", {"source_format": "calms21_npy"})
 
     snapshot = latest_snapshot(ds)
-    assert snapshot["status"] == "failed"
+    assert snapshot["status"] == "finished"
     assert snapshot["entries_failed"] == 1
     assert any(
         "test.npy" in line for line in entry_error_lines(ds, snapshot["execution_id"])
@@ -129,12 +128,10 @@ def test_a_failed_sequence_of_a_file_is_its_own_entry_error(
     ds = calms21_dataset(tmp_path / "ds", {"train": {"a": {"s1": 4, "s2": 4, "s3": 4}}})
     fail_calms21_sequence(monkeypatch, "s2")
 
-    with pytest.raises(RuntimeError, match="failed on 1 raw file") as raised:
-        _ = run_op(ds, "convert-tracks", {"source_format": "calms21_npy"})
+    _ = run_op(ds, "convert-tracks", {"source_format": "calms21_npy"})
 
-    assert not isinstance(raised.value, AllEntriesFailed)
     snapshot = latest_snapshot(ds)
-    assert snapshot["status"] == "failed"
+    assert snapshot["status"] == "finished"
     assert (snapshot["entries_written"], snapshot["entries_failed"]) == (2, 1)
     [line] = entry_error_lines(ds, snapshot["execution_id"])
     assert make_entry_key("train", "s2") in line
@@ -151,7 +148,7 @@ def test_a_crafted_trex_file_is_refused_unread_and_its_neighbor_converts(
     """A TRex export that would unpickle on load is one failed entry, not a run.
 
     The refusal is an ``entry_error`` naming the file and the object member. The
-    op fails the attempt, the good file's entry is written, and the member's
+    attempt finishes, the good file's entry is written, and the member's
     unpickling never ran.
     """
     ds = make_dataset(tmp_path / "ds")
@@ -165,11 +162,10 @@ def test_a_crafted_trex_file_is_refused_unread_and_its_neighbor_converts(
     np.savez(crafted, payload=unpickling_member(marker), **fields)
     _ = ds.index_tracks_raw([raw], patterns=["*.npz"], src_format="trex_npz")
 
-    with pytest.raises(RuntimeError, match="convert-tracks failed on 1 raw file"):
-        _ = run_op(ds, "convert-tracks", {"source_format": "trex_npz"})
+    _ = run_op(ds, "convert-tracks", {"source_format": "trex_npz"})
 
     snapshot = latest_snapshot(ds)
-    assert snapshot["status"] == "failed"
+    assert snapshot["status"] == "finished"
     assert snapshot["entries_failed"] == 1
     [line] = entry_error_lines(ds, snapshot["execution_id"])
     assert "crafted_fish0.npz" in line
@@ -209,11 +205,34 @@ def test_an_op_that_converts_some_files_does_not_raise_all_entries_failed(
     _ = (raw / "bad_fish0.npz").write_bytes(b"not an npz")
     _ = ds.index_tracks_raw([raw], patterns=["*.npz"], src_format="trex_npz")
 
-    with pytest.raises(RuntimeError, match="failed on 1 raw file") as raised:
-        _ = run_op(ds, "convert-tracks", {"source_format": "trex_npz"})
+    _ = run_op(ds, "convert-tracks", {"source_format": "trex_npz"})
 
-    assert not isinstance(raised.value, AllEntriesFailed)
-    assert latest_snapshot(ds)["entries_written"] == 1
+    snapshot = latest_snapshot(ds)
+    assert snapshot["status"] == "finished"
+    assert (snapshot["entries_written"], snapshot["entries_failed"]) == (1, 1)
+
+
+def test_a_trex_set_split_by_clip_fails_its_entry_and_the_attempt_finishes(
+    tmp_path: Path,
+) -> None:
+    """Two files of one individual, each numbered from zero, repeat their frames."""
+    ds = make_dataset(tmp_path / "ds")
+    raw = ds.base_dir / "raw"
+    write_trex_npz(raw / "first" / "clipped_fish0.npz")
+    write_trex_npz(raw / "second" / "clipped_fish0.npz")
+    write_trex_npz(raw / "whole_fish0.npz")
+    _ = ds.index_tracks_raw([raw], patterns=["*.npz"], src_format="trex_npz")
+
+    _ = run_op(ds, "convert-tracks", {"source_format": "trex_npz"})
+
+    snapshot = latest_snapshot(ds)
+    assert snapshot["status"] == "finished"
+    assert (snapshot["entries_written"], snapshot["entries_failed"]) == (1, 1)
+    [event] = latest_events(ds, "entry_error")
+    assert "clipped_fish0.npz" in str(event["key"])
+    assert [
+        (row["group"], row["sequence"]) for _, row in read_tracks_index(ds).iterrows()
+    ] == [("", "whole")]
 
 
 def _sleap_rows_dataset(
@@ -262,8 +281,7 @@ def test_two_files_of_one_entry_fail_that_entry_alone_and_the_others_convert(
         tmp_path, {("g", "a"): ["t1.h5", "t2.h5"], ("g", "b"): ["t1.h5"]}
     )
 
-    with pytest.raises(RuntimeError, match="failed on 1 raw file"):
-        _ = run_op(ds, "convert-tracks", {"source_format": "sleap_analysis_h5"})
+    _ = run_op(ds, "convert-tracks", {"source_format": "sleap_analysis_h5"})
 
     snapshot = latest_snapshot(ds)
     assert (snapshot["entries_written"], snapshot["entries_failed"]) == (1, 1)
@@ -284,8 +302,7 @@ def test_the_files_of_a_refused_entry_leave_the_progress_total_whole(
         tmp_path, {("g", "a"): ["t1.h5", "t2.h5"], ("g", "b"): ["t1.h5"]}
     )
 
-    with pytest.raises(RuntimeError, match="failed on 1 raw file"):
-        _ = run_op(ds, "convert-tracks", {"source_format": "sleap_analysis_h5"})
+    _ = run_op(ds, "convert-tracks", {"source_format": "sleap_analysis_h5"})
 
     snapshot = latest_snapshot(ds)
     assert snapshot["progress_done"] == snapshot["progress_total"] == 3
@@ -562,15 +579,15 @@ def test_a_failed_entry_of_a_scoped_run_is_an_entry_error(
     ds = calms21_dataset(tmp_path / "ds", {"train": {"a": {"s1": 4, "s2": 4, "s3": 4}}})
     fail_calms21_sequence(monkeypatch, "s2")
 
-    with pytest.raises(RuntimeError, match="failed on 1 raw file"):
-        _ = run_op(
-            ds,
-            "convert-tracks",
-            {"source_format": "calms21_npy"},
-            scope=Scope(entries=[("train", "s1"), ("train", "s2")]),
-        )
+    _ = run_op(
+        ds,
+        "convert-tracks",
+        {"source_format": "calms21_npy"},
+        scope=Scope(entries=[("train", "s1"), ("train", "s2")]),
+    )
 
     snapshot = latest_snapshot(ds)
+    assert snapshot["status"] == "finished"
     assert (snapshot["entries_written"], snapshot["entries_failed"]) == (1, 1)
     [line] = entry_error_lines(ds, snapshot["execution_id"])
     assert make_entry_key("train", "s2") in line
@@ -955,7 +972,7 @@ def test_a_merged_entry_records_the_composition_of_all_its_files(
     assert _recorded_compositions(ds) == [expected]
 
 
-def test_a_table_past_its_media_fails_its_entry_and_the_attempt(
+def test_a_table_past_its_media_fails_its_entry_and_the_attempt_finishes(
     tmp_path: Path,
 ) -> None:
     ds = make_dataset(tmp_path / "ds")
@@ -973,11 +990,10 @@ def test_a_table_past_its_media_fails_its_entry_and_the_attempt(
         ],
     )
 
-    with pytest.raises(RuntimeError, match="failed on 1 raw file"):
-        _ = run_op(ds, "convert-tracks", {"source_format": "trex_npz"})
+    _ = run_op(ds, "convert-tracks", {"source_format": "trex_npz"})
 
     snapshot = latest_snapshot(ds)
-    assert snapshot["status"] == "failed"
+    assert snapshot["status"] == "finished"
     assert (snapshot["entries_written"], snapshot["entries_failed"]) == (1, 1)
     [line] = entry_error_lines(ds, snapshot["execution_id"])
     assert "t1_fish0.npz" in line

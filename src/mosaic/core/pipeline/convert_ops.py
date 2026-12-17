@@ -30,13 +30,12 @@ converts is decided by its scan sources, which stay with the user, and by the
 converter's selection under its params. The plan refuses a format that
 ``tracks_raw`` or ``labels_raw`` holds no row of, and a label selection of none.
 
-**A file that fails is reported and then fails the attempt**, as
-``resample-tracks`` does: each failure is an ``entry_error`` on the run-log, and
-a rerun converts only what is missing. A sequence of a file that holds several
-fails alone, as its own ``entry_error``, and the file's other sequences convert.
-A run in which every file or sequence fails raises ``AllEntriesFailed``. A label
-entry that has no tracks in the variant its labels are placed on is an
-``entry_error`` too, but the attempt finishes with the entries it wrote, and
+**A file or sequence that fails is an ``entry_error`` and the attempt finishes
+with the rest.** The run-log names each failure, the command reports the run as
+``partial``, and a rerun converts only what is missing. A sequence of a file that
+holds several fails alone, and the file's other sequences convert. A run in which
+every file or sequence fails raises ``AllEntriesFailed``. A label entry that has no
+tracks in the variant its labels are placed on is an ``entry_error`` too, and
 raises ``AllEntriesFailed`` only when none was written or kept.
 
 **``convert-tracks`` converts its files at once** when the run has workers. A
@@ -230,16 +229,6 @@ class ConvertTracksOp(Op[ConvertTracksParams]):
                 "one."
             )
             raise AllEntriesFailed(msg)
-        if outcome.failed:
-            # A missing entry here is missing from everything downstream, and a
-            # rerun skips what was written, so the attempt fails and resumes.
-            msg = (
-                f"convert-tracks failed on {outcome.failed} raw file(s) or "
-                f"sequence(s) of format {params.source_format!r}; variant "
-                f"{identity.tracks_variant} is incomplete. The run-log names each "
-                "one. Fix them and re-run to resume."
-            )
-            raise RuntimeError(msg)
         return identity.run_id
 
 

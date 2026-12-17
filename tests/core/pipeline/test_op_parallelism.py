@@ -83,6 +83,8 @@ class Scenario:
     """How many entries a run writes when one input is spoiled."""
     stem: str
     """What the table names of the spoiled entries start with."""
+    loses_finish: bool
+    """Whether an attempt that loses an entry ends ``finished``, not ``failed``."""
 
 
 def _calms(base: Path) -> Dataset:
@@ -164,6 +166,7 @@ SCENARIOS = [
             breaks=_break_calms,
             broken="g2.npy",
             stem="g2",
+            loses_finish=True,
             entries=12,
             survivors=10,
         ),
@@ -177,6 +180,7 @@ SCENARIOS = [
             breaks=_break_trex,
             broken="seq3_fish1.npz",
             stem="seq3",
+            loses_finish=True,
             entries=6,
             survivors=5,
         ),
@@ -190,12 +194,28 @@ SCENARIOS = [
             breaks=_break_resample,
             broken="s3",
             stem="s3",
+            loses_finish=False,
             entries=6,
             survivors=5,
         ),
         id="resample",
     ),
 ]
+
+
+def _run_losing_an_entry(
+    ds: Dataset, scenario: Scenario, settings: ParallelSettings
+) -> None:
+    """Run *scenario*'s op over a dataset that loses an entry.
+
+    A conversion finishes with the entries it wrote, and an op that fails the
+    attempt for a lost entry raises ``RuntimeError``.
+    """
+    if scenario.loses_finish:
+        _ = run_op(ds, scenario.kind, scenario.params, parallel=settings)
+        return
+    with pytest.raises(RuntimeError):
+        _ = run_op(ds, scenario.kind, scenario.params, parallel=settings)
 
 
 @pytest.fixture(autouse=True)
@@ -233,11 +253,10 @@ def test_a_failing_entry_is_reported_and_the_others_are_written(
     scenario.breaks(ds)
     sources = len(read_tracks_index(ds))
 
-    with pytest.raises(RuntimeError):
-        _ = run_op(ds, scenario.kind, scenario.params, parallel=settings)
+    _run_losing_an_entry(ds, scenario, settings)
 
     snapshot = latest_snapshot(ds)
-    assert snapshot["status"] == "failed"
+    assert snapshot["status"] == ("finished" if scenario.loses_finish else "failed")
     assert snapshot["entries_failed"] == 1
     [line] = entry_error_lines(ds, snapshot["execution_id"])
     assert scenario.broken in line
@@ -677,11 +696,10 @@ def test_a_staged_table_removed_before_it_is_published_is_one_failed_entry(
         removed_by_a_concurrent_run(resample_module.stage_table),
     )
 
-    with pytest.raises(RuntimeError):
-        _ = run_op(ds, scenario.kind, scenario.params, parallel=settings)
+    _run_losing_an_entry(ds, scenario, settings)
 
     snapshot = latest_snapshot(ds)
-    assert snapshot["status"] == "failed"
+    assert snapshot["status"] == ("finished" if scenario.loses_finish else "failed")
     assert snapshot["entries_failed"] >= 1
     lines = entry_error_lines(ds, snapshot["execution_id"])
     assert lines
