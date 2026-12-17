@@ -29,6 +29,7 @@ from mosaic.core.pipeline.feature_levels import RelatesLevel
 
 # Its argument is a bare ``dict``, so its signature is partly Unknown.
 from mosaic.core.helpers import detect_label_format  # pyright: ignore[reportUnknownVariableType]
+from mosaic.core.helpers import labels_of
 from mosaic.core.individuals import series_columns
 from mosaic.core.label_intervals import (
     SCENE_LEVEL,
@@ -1088,7 +1089,7 @@ class LabelStatistics:
             pairs = np.asarray(archive["individual_ids"], dtype=np.int64)
             events = _EventFile(
                 frame=np.asarray(archive["frames"], dtype=np.int64).ravel(),
-                label=np.asarray(archive["labels"], dtype=np.int64).ravel(),
+                label=labels_of(archive, source),
                 actor=pairs.reshape(-1, 2)[:, 0],
             )
             if not events.frame.size == events.label.size == events.actor.size:
@@ -1099,7 +1100,7 @@ class LabelStatistics:
                 )
             return vocabulary, events, quality
         if "labels" in archive:
-            dense = np.asarray(archive["labels"], dtype=np.int64).ravel()
+            dense = labels_of(archive, source)
             return vocabulary, dense, quality
         raise ValueError(
             f"{self.name}: the label file for {entry} holds no segment sidecar, "

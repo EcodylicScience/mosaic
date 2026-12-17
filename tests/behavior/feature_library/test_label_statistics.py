@@ -810,6 +810,31 @@ def test_a_multi_label_file_is_refused(tmp_path: Path) -> None:
     assert str(path) in str(raised.value)
 
 
+@pytest.mark.parametrize("events", [False, True], ids=["dense", "events"])
+def test_a_multi_dimensional_labels_array_is_refused(
+    tmp_path: Path, events: bool
+) -> None:
+    path = tmp_path / "m.npz"
+    if events:
+        np.savez(
+            path,
+            label_format=np.array("individual_pair_v1"),
+            frames=np.array([0, 1]),
+            individual_ids=np.array([[0, 1], [0, 1]]),
+            labels=np.array([[1, 2], [1, 2]]),
+            background_id=np.array(-1),
+        )
+    else:
+        np.savez(path, labels=np.array([[1, 2]] * 4))
+
+    with pytest.raises(
+        ValueError, match=r"labels.*2 dimensions.*shape \(\d, 2\)"
+    ) as raised:
+        _ = _ground_truth_feature(path, states=[1, 2]).apply(_tracks({0: [0, 1, 2, 3]}))
+
+    assert str(path) in str(raised.value)
+
+
 def test_a_labels_source_with_a_behavior_is_refused_at_construction() -> None:
     """The fingerprint reads no behavior, and a set one would be hashed and ignored."""
     with pytest.raises(

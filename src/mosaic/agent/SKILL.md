@@ -1541,7 +1541,8 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
   (https://ecodylicscience.github.io/mosaic/guides/analysis/classifier-scoring-revisions/).
 - Draw ground truth under an `overlay` step with its `labels` param, a labels source of
   a converted kind (`{"kind": "behavior"}` is the default) or of scoring revisions;
-  `labels: null` draws none. `label_kind` is gone. An entry without labels is drawn
+  `labels: null` draws none. The overlay draws one class per frame, so the source's
+  `behavior`, `remap` and `mask` are not set. `label_kind` is gone. An entry without labels is drawn
   without them and a warning
   (https://ecodylicscience.github.io/mosaic/guides/media/render-a-video/).
 - Score a classifier or a clustering with an `evaluate-labels` step, narrowed to the

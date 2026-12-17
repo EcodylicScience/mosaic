@@ -1260,6 +1260,7 @@ def test_the_overlay_has_no_label_kind_and_reads_a_labels_source() -> None:
 
 
 def test_the_ground_truth_ids_rank_over_the_entries_of_the_run_alone(
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from types import SimpleNamespace
@@ -1277,12 +1278,13 @@ def test_the_ground_truth_ids_rank_over_the_entries_of_the_run_alone(
     monkeypatch.setattr(overlay_feature, "load_ground_truth_labels", fake_load)
     overlay = Overlay(params={"color_by": "gt"})
     overlay.set_scope(SimpleNamespace(entries={("", "in scope")}, tracks_variants=()))
-    overlay._labels_lookup = {  # pyright: ignore[reportPrivateUsage]
-        ("", "in scope"): "in scope",
-        ("", "other"): "out of scope",
-    }
+    _ = overlay.load_state(
+        tmp_path,
+        {},
+        {"labels": {("", "in scope"): "in scope", ("", "other"): "out of scope"}},
+    )
 
-    ids = overlay._ground_truth_label_ids()  # pyright: ignore[reportPrivateUsage]
+    ids = overlay.ground_truth_label_ids()
 
     assert ids is not None
     assert sorted(ids) == [2, 4]

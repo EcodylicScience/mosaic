@@ -345,7 +345,7 @@ class Overlay:
             hide_unlabeled=params.hide_unlabeled,
             tracks_run_id=self._tracks_run_id,
             label_values=self._colored_label_values(feature_runs),
-            ground_truth_values=self._ground_truth_label_ids(),
+            ground_truth_values=self.ground_truth_label_ids(),
         )
         written = play_video(
             self._ds,
@@ -408,7 +408,7 @@ class Overlay:
             )
         return found
 
-    def _ground_truth_label_ids(self) -> list[Any] | None:
+    def ground_truth_label_ids(self) -> list[Any] | None:
         """The label ids of the ground truth of every entry of the run.
 
         An id takes its color from its rank among them, so it has one color in

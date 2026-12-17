@@ -1032,7 +1032,8 @@ def label_events(path: "str | LabelInput") -> LabelEvents:
     Raises:
         SegmentsOnlyLabels: The file is ``segments_v1``, which holds no frames.
         MultiLabelRefused: The file is ``multi_label_v1``, which a labels source reads.
-        ValueError: The file is of no known label format.
+        ValueError: The file is of no known label format, or its ``labels`` array has
+            more than one dimension.
     """
     return _read_label_events(label_input(path), "label_events")
 
