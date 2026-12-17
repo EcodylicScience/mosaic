@@ -16,8 +16,12 @@ import pandas as pd
 
 from mosaic.core.dataset import Dataset
 import pytest
-from sklearn.metrics import cohen_kappa_score  # pyright: ignore[reportUnknownVariableType]
+from sklearn.metrics import (  # pyright: ignore[reportUnknownVariableType]
+    average_precision_score,  # pyright: ignore[reportUnknownVariableType]
+    cohen_kappa_score,  # pyright: ignore[reportUnknownVariableType]
+)
 
+from mosaic.core import evaluation
 from mosaic.core.evaluation import (
     LABEL_COLUMN,
     PREDICTION_COLUMN,
@@ -27,6 +31,8 @@ from mosaic.core.evaluation import (
     SequenceBootstrap,
     aggregate_reports,
     align_predictions_to_labels,
+    average_precision_scores,
+    bootstrap_average_precision,
     bootstrap_sequences,
     classification_scores,
     cluster_contingency,
@@ -36,8 +42,10 @@ from mosaic.core.evaluation import (
     perspective_consistency,
     pool_entry_counts,
     pool_reports,
+    probability_columns,
     select_scored_rows,
 )
+from mosaic.core.resample import resampled_weights
 from mosaic.core.helpers import UNLABELED
 from mosaic.core.pipeline.types import ResultColumn
 from tests.helpers import (
@@ -1014,3 +1022,212 @@ def test_a_report_has_no_bootstrap_unless_one_is_set_and_pooling_leaves_it_out()
     assert pooled.bootstrap is None
     again = EvaluationReport.model_validate_json(with_interval.model_dump_json())
     assert again.bootstrap == kept
+
+
+# --- average precision -------------------------------------------------------
+
+
+def _ranked_rows(
+    seed: int, n_rows: int = 240, n_entries: int = 6
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Labels of three classes, rounded probabilities with ties, and each row's entry."""
+    rng = np.random.default_rng(seed)
+    y_true = rng.integers(0, 3, n_rows)
+    raw = rng.random((n_rows, 3)) + 0.8 * np.eye(3)[y_true]
+    probabilities = np.round(raw / raw.sum(axis=1, keepdims=True), 2)
+    return y_true, probabilities, np.sort(rng.integers(0, n_entries, n_rows))
+
+
+def test_average_precision_is_the_step_wise_score_of_each_class() -> None:
+    y_true, probabilities, _ = _ranked_rows(1)
+
+    scores = average_precision_scores(
+        y_true, probabilities, classes=[0, 1, 2], average_over=[0, 1, 2]
+    )
+
+    expected = [
+        float(average_precision_score(y_true == label, probabilities[:, index]))
+        for index, label in enumerate([0, 1, 2])
+    ]
+    assert [row["label"] for row in scores["per_class"]] == [0, 1, 2]
+    assert [row["average_precision"] for row in scores["per_class"]] == pytest.approx(
+        expected, abs=1e-12
+    )
+    assert scores["mean"] == pytest.approx(sum(expected) / 3, abs=1e-12)
+    assert scores["average_over"] == [0, 1, 2]
+
+
+def test_the_mean_of_average_precision_runs_over_average_over_alone() -> None:
+    y_true, probabilities, _ = _ranked_rows(2)
+
+    scores = average_precision_scores(
+        y_true, probabilities, classes=[0, 1, 2], average_over=[1, 2]
+    )
+
+    by_class = {row["label"]: row["average_precision"] for row in scores["per_class"]}
+    assert scores["mean"] == pytest.approx((by_class[1] + by_class[2]) / 2)
+
+
+def test_a_class_with_no_labeled_row_has_average_precision_zero() -> None:
+    y_true = np.array([0, 0, 1, 1])
+    probabilities = np.array(
+        [[0.9, 0.1, 0.0], [0.4, 0.6, 0.0], [0.2, 0.8, 0.0], [0.1, 0.9, 0.0]]
+    )
+
+    scores = average_precision_scores(
+        y_true, probabilities, classes=[0, 1, 2], average_over=[0, 1, 2, 7]
+    )
+
+    by_class = {row["label"]: row["average_precision"] for row in scores["per_class"]}
+    assert by_class[2] == 0.0
+    assert scores["mean"] == pytest.approx(sum(by_class.values()) / 4)
+
+
+def test_a_row_scored_zero_everywhere_ranks_last_and_a_constant_class_scores_its_share() -> (
+    None
+):
+    """A labeled row with no prediction carries probability 0, a constant score."""
+    y_true = np.array([0, 0, 0, 1])
+    probabilities = np.zeros((4, 2))
+    probabilities[0, 0] = 0.9
+
+    scores = average_precision_scores(
+        y_true, probabilities, classes=[0, 1], average_over=[0, 1]
+    )
+
+    by_class = {row["label"]: row["average_precision"] for row in scores["per_class"]}
+    assert by_class[0] == pytest.approx(
+        average_precision_score(y_true == 0, probabilities[:, 0])
+    )
+    assert by_class[1] == pytest.approx(0.25)
+
+
+def test_no_rows_give_average_precision_zero() -> None:
+    scores = average_precision_scores(
+        np.empty(0, dtype=np.int64),
+        np.empty((0, 2)),
+        classes=[0, 1],
+        average_over=[0, 1],
+    )
+
+    assert scores["mean"] == 0.0
+
+
+def test_the_bootstrap_of_average_precision_rescores_the_rows_of_each_resample() -> (
+    None
+):
+    y_true, probabilities, entry = _ranked_rows(3)
+    classes = [0, 1, 2]
+
+    result = bootstrap_average_precision(
+        y_true,
+        probabilities,
+        entry,
+        classes=classes,
+        average_over=classes,
+        random_state=4,
+        n_boot=30,
+        confidence=0.9,
+    )
+
+    weights = np.concatenate(list(resampled_weights(6, n_boot=30, random_state=4)))
+    expected = np.array(
+        [
+            [
+                average_precision_score(
+                    y_true == label,
+                    probabilities[:, index],
+                    sample_weight=draw[entry],
+                )
+                for index, label in enumerate(classes)
+            ]
+            for draw in weights
+        ]
+    )
+    replicates = result["replicates"]
+    assert replicates["average_precision"] == pytest.approx(expected, abs=1e-12)
+    assert replicates["mean"] == pytest.approx(expected.mean(axis=1), abs=1e-12)
+    point = average_precision_scores(
+        y_true, probabilities, classes=classes, average_over=classes
+    )
+    assert result["mean"]["estimate"] == point["mean"]
+    assert result["mean"]["lower"] <= result["mean"]["upper"]
+    assert [row["label"] for row in result["per_class"]] == classes
+    assert (result["n_entries"], result["n_boot"], result["confidence"]) == (6, 30, 0.9)
+    assert result["random_state"] == 4
+
+
+def _bootstrap_of(
+    ranked: tuple[np.ndarray, np.ndarray, np.ndarray], n_boot: int
+) -> evaluation.AveragePrecisionBootstrap:
+    y_true, probabilities, entry = ranked
+    return bootstrap_average_precision(
+        y_true,
+        probabilities,
+        entry,
+        classes=[0, 1, 2],
+        average_over=[0, 1, 2],
+        random_state=2,
+        n_boot=n_boot,
+    )
+
+
+def test_the_bootstrap_of_average_precision_gives_one_chunk_or_many_alike(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ranked = _ranked_rows(6)
+    whole = _bootstrap_of(ranked, 17)
+
+    monkeypatch.setattr(evaluation, "_AVERAGE_PRECISION_CELLS", 240 * 3)
+    blocks = _bootstrap_of(ranked, 17)
+
+    assert np.array_equal(
+        whole["replicates"]["average_precision"],
+        blocks["replicates"]["average_precision"],
+    )
+
+
+def test_the_bootstrap_of_average_precision_refuses_what_it_cannot_resample() -> None:
+    y_true, probabilities, entry = _ranked_rows(7)
+
+    with pytest.raises(ValueError, match="n_boot"):
+        _ = _bootstrap_of((y_true, probabilities, entry), 0)
+    with pytest.raises(ValueError, match="no entry"):
+        _ = _bootstrap_of((y_true[:0], probabilities[:0], entry[:0]), 5)
+
+
+def test_probability_columns_read_the_classes_a_prefix_names() -> None:
+    columns = ["frame", "prob_0", "prob_-1", "prob_x", "prob_2__1", "q_5", "prob_12"]
+
+    assert probability_columns(columns, "prob_") == {
+        -1: "prob_-1",
+        0: "prob_0",
+        12: "prob_12",
+    }
+    assert probability_columns(columns, "q_") == {5: "q_5"}
+    assert probability_columns(columns, "none_") == {}
+
+
+def test_a_report_carries_average_precision_only_when_one_was_scored() -> None:
+    plain = _report(*_noisy(5, 100))
+    assert plain.mean_average_precision is None
+    assert all(score.average_precision is None for score in plain.per_class)
+    scored = plain.model_copy(
+        update={
+            "mean_average_precision": 0.5,
+            "per_class": [
+                score.model_copy(update={"average_precision": 0.5})
+                for score in plain.per_class
+            ],
+        }
+    )
+
+    pooled = pool_reports([scored, scored])
+
+    assert pooled.mean_average_precision is None
+    assert all(score.average_precision is None for score in pooled.per_class)
+    again = EvaluationReport.model_validate_json(scored.model_dump_json())
+    assert again.mean_average_precision == 0.5
+    assert [score.average_precision for score in again.per_class] == [0.5] * len(
+        again.per_class
+    )

@@ -1543,7 +1543,11 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
   (https://ecodylicscience.github.io/mosaic/guides/analysis/classifier-score-and-evaluate/).
   It scores a labeled row that the classifier's output lacks as a miss
   (`n_unpredicted`), so a model gains nothing by dropping frames, and `unpredicted: "skip"`
-  scores the predicted rows alone. Narrow the step to the held-out groups, so that a
+  scores the predicted rows alone. `metrics: ["average_precision"]`
+  adds each class's step-wise average precision and its mean over `average_over`
+  (`mean_average_precision`) from the `prob_<class>` columns, with intervals under
+  `bootstrap`. It is refused in `clusters` mode and over an input with no `prob_`
+  columns. Narrow the step to the held-out groups, so that a
   labeled entry with no output counts in full. `tune-threshold` takes the same
   `unpredicted` setting.
 - A SLEAP labels file's behavior bouts convert with `convert-labels`
@@ -1646,7 +1650,8 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
   (https://ecodylicscience.github.io/mosaic/guides/analysis/classifier-thresholds-and-blends/).
 - Each output row of `evaluate-labels` carries `tp_<class>`, `fp_<class>` and
   `fn_<class>`. `mosaic.core.evaluation` pools them (`pool_entry_counts`), bootstraps
-  over sequences from them (`bootstrap_sequences`, with a required `random_state`),
+  over sequences from them (`bootstrap_sequences`, with a required `random_state`;
+  `bootstrap_average_precision` does the same from rows, for average precision),
   and combines the reports of separate runs (`pool_reports`, `aggregate_reports`).
   In a recipe, give one `evaluate-labels` step several inputs over disjoint entries,
   such as a cross-validated run over the training groups and an applied one over the

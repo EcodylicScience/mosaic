@@ -10,13 +10,17 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
 import pytest
-from sklearn.metrics import cohen_kappa_score  # pyright: ignore[reportUnknownVariableType]
+from sklearn.metrics import (  # pyright: ignore[reportUnknownVariableType]
+    average_precision_score,  # pyright: ignore[reportUnknownVariableType]
+    cohen_kappa_score,  # pyright: ignore[reportUnknownVariableType]
+)
 
 from mosaic.behavior.feature_library import evaluate_labels as module
 from mosaic.behavior.feature_library.evaluate_labels import (
@@ -29,6 +33,7 @@ from mosaic.behavior.feature_library.evaluate_labels import (
 from mosaic.core.evaluation import (
     EvaluationReport,
     SequenceBootstrap,
+    bootstrap_average_precision,
     bootstrap_sequences,
     cluster_label_scores,
     pool_entry_counts,
@@ -526,7 +531,8 @@ def test_the_counts_of_every_entry_pool_to_the_score_of_the_report_exactly(
     assert pooled["macro_f1"] == report.macro_f1
     assert pooled["accuracy"] == report.accuracy
     assert pooled["per_class"] == [
-        row.model_dump(exclude={"name"}) for row in report.per_class
+        row.model_dump(exclude={"name", "average_precision"})
+        for row in report.per_class
     ]
 
 
@@ -1876,3 +1882,285 @@ def test_the_engine_hands_the_scope_to_a_run_that_scores_an_entry_with_no_table(
     assert (report.n_entries, report.n_unpredicted_entries) == (4, 2)
     assert report.n_unpredicted > 0
     assert report.n_scored > report.n_unpredicted
+
+
+# --- average precision -----------------------------------------------------------
+
+_AP: dict[str, object] = {"perspective": 0, "metrics": ["average_precision"]}
+_AP_CLASSES = [0, 1, 2]
+
+
+@dataclass(frozen=True)
+class _ScoredEntry:
+    """One entry's table, its labels' path and the rows it scores."""
+
+    key: tuple[str, str]
+    table: pd.DataFrame
+    path: Path
+    truth: np.ndarray
+    probabilities: np.ndarray
+
+
+def _ranked_entries(tmp_path: Path) -> list[_ScoredEntry]:
+    """Five entries whose predictions come with probabilities of three classes."""
+    rng = np.random.default_rng(8)
+    entries: list[_ScoredEntry] = []
+    for index, name in enumerate("abcde"):
+        group = "g1" if index < 3 else "g0"
+        probabilities = np.round(rng.dirichlet([1.0, 1.0, 1.0], FRAMES), 3)
+        table = _rows(group, name, probabilities.argmax(axis=1).tolist())
+        for column in _AP_CLASSES:
+            table[f"prob_{column}"] = np.repeat(probabilities[:, column], 2)
+        first = index % 2
+        entries.append(
+            _ScoredEntry(
+                key=(group, name),
+                table=table,
+                path=_labels(tmp_path / f"{name}.npz", first=first, second=2),
+                truth=np.array([first if f < 5 else 2 for f in range(FRAMES)]),
+                probabilities=probabilities,
+            )
+        )
+    return entries
+
+
+def _run_entries(
+    entries: list[_ScoredEntry], params: dict[str, object], run_root: Path
+) -> EvaluationReport:
+    _ = _run(
+        _feature(params),
+        {entry.key: entry.table for entry in entries},
+        {entry.key: entry.path for entry in entries},
+        run_root,
+    )
+    return _report_of(run_root)
+
+
+def _expected_ap(truth: np.ndarray, probabilities: np.ndarray, label: int) -> float:
+    """scikit-learn's score, and 0 for a class that no row is labeled as."""
+    if not (truth == label).any():
+        return 0.0
+    return float(
+        average_precision_score(truth == label, probabilities[:, label])  # pyright: ignore[reportUnknownArgumentType]
+    )
+
+
+def test_average_precision_is_scored_per_class_from_the_probabilities_of_the_rows(
+    tmp_path: Path,
+) -> None:
+    entries = _ranked_entries(tmp_path)
+
+    report = _run_entries(entries, {**_AP, "average_over": [0, 1]}, tmp_path / "run")
+
+    truth = np.concatenate([entry.truth for entry in entries])
+    probabilities = np.concatenate([entry.probabilities for entry in entries])
+    expected = {
+        label: _expected_ap(truth, probabilities, label) for label in report.classes
+    }
+    assert report.classes == _AP_CLASSES
+    assert {
+        score.label: score.average_precision for score in report.per_class
+    } == pytest.approx(expected, abs=1e-12)
+    assert report.mean_average_precision == pytest.approx(
+        (expected[0] + expected[1]) / 2, abs=1e-12
+    )
+
+
+def test_a_labeled_row_the_input_lacks_is_scored_at_probability_zero_for_average_precision(
+    tmp_path: Path,
+) -> None:
+    [entry] = _ranked_entries(tmp_path)[:1]
+    short = _without(entry.table, [9])
+
+    _ = _run(
+        _feature(_AP),
+        {entry.key: short},
+        {entry.key: entry.path},
+        tmp_path / "run",
+    )
+
+    report = _report_of(tmp_path / "run")
+    assert report.n_unpredicted == 1
+    probabilities = np.vstack([entry.probabilities[:9], np.zeros((1, 3))])
+    for score in report.per_class:
+        assert score.average_precision == pytest.approx(
+            _expected_ap(entry.truth, probabilities, score.label), abs=1e-12
+        )
+
+
+def test_an_entry_with_no_table_adds_its_labeled_rows_at_probability_zero(
+    tmp_path: Path,
+) -> None:
+    entries = _ranked_entries(tmp_path)
+    held, absent = entries[:4], entries[4]
+    feature = _scope(_feature(_AP), Scope(groups=["g0", "g1"]))
+
+    _ = _run(
+        feature,
+        {entry.key: entry.table for entry in held},
+        {entry.key: entry.path for entry in entries},
+        tmp_path / "run",
+    )
+
+    report = _report_of(tmp_path / "run")
+    assert report.n_unpredicted_entries == 1
+    truth = np.concatenate([entry.truth for entry in [*held, absent]])
+    probabilities = np.vstack(
+        [*(entry.probabilities for entry in held), np.zeros((FRAMES, 3))]
+    )
+    for score in report.per_class:
+        assert score.average_precision == pytest.approx(
+            _expected_ap(truth, probabilities, score.label), abs=1e-12
+        )
+
+
+def test_mean_probabilities_scores_average_precision_on_the_averaged_pair(
+    tmp_path: Path,
+) -> None:
+    rng = np.random.default_rng(2)
+    forward = rng.dirichlet([1.0, 1.0], FRAMES)
+    backward = rng.dirichlet([1.0, 1.0], FRAMES)
+    table = _rows("g", "s", [0] * FRAMES)
+    for column in (0, 1):
+        table[f"prob_{column}"] = np.column_stack(
+            [forward[:, column], backward[:, column]]
+        ).ravel()
+    lookup: DependencyLookup = {("g", "s"): _labels(tmp_path / "labels.npz")}
+
+    _ = _run(
+        _feature(
+            {"perspective": "mean_probabilities", "metrics": ["average_precision"]}
+        ),
+        {("g", "s"): table},
+        lookup,
+        tmp_path / "run",
+    )
+
+    report = _report_of(tmp_path / "run")
+    mean = (forward + backward) / 2
+    truth = np.array([0] * 5 + [1] * 5)
+    for score in report.per_class:
+        assert score.average_precision == pytest.approx(
+            _expected_ap(truth, mean, score.label), abs=1e-12
+        )
+
+
+def test_the_bootstrap_of_average_precision_resamples_the_entries_of_the_report(
+    tmp_path: Path,
+) -> None:
+    entries = _ranked_entries(tmp_path)
+
+    report = _run_entries(
+        entries, {**_AP, **_BOOTSTRAP, "bootstrap_confidence": 0.9}, tmp_path / "run"
+    )
+
+    ordered = sorted(entries, key=lambda entry: entry.key)
+    expected = bootstrap_average_precision(
+        np.concatenate([entry.truth for entry in ordered]),
+        np.concatenate([entry.probabilities for entry in ordered]),
+        np.repeat(np.arange(len(ordered)), FRAMES),
+        classes=report.classes,
+        average_over=report.average_over,
+        random_state=3,
+        n_boot=200,
+        confidence=0.9,
+    )
+    assert report.bootstrap is not None
+    assert report.mean_average_precision is not None
+    assert report.bootstrap.mean_average_precision is not None
+    assert report.bootstrap.mean_average_precision.model_dump() == expected["mean"]
+    assert report.bootstrap.mean_average_precision.estimate == pytest.approx(
+        report.mean_average_precision
+    )
+    assert [
+        (row.label, row.average_precision.model_dump())
+        for row in report.bootstrap.per_class_average_precision
+    ] == [(row["label"], row["average_precision"]) for row in expected["per_class"]]
+
+
+def test_the_report_of_average_precision_does_not_depend_on_the_order_of_entries(
+    tmp_path: Path,
+) -> None:
+    entries = _ranked_entries(tmp_path)
+    params = {**_AP, **_BOOTSTRAP}
+
+    _ = _run_entries(entries, params, tmp_path / "forward")
+    _ = _run_entries(entries[::-1], params, tmp_path / "backward")
+
+    assert (tmp_path / "forward" / METRICS_FILE).read_text() == (
+        tmp_path / "backward" / METRICS_FILE
+    ).read_text()
+
+
+def test_a_run_without_metrics_has_no_average_precision(tmp_path: Path) -> None:
+    entries = _ranked_entries(tmp_path)
+
+    report = _run_entries(entries, {**_BOOTSTRAP}, tmp_path / "run")
+
+    assert report.mean_average_precision is None
+    assert all(score.average_precision is None for score in report.per_class)
+    assert report.bootstrap is not None
+    assert report.bootstrap.mean_average_precision is None
+    assert report.bootstrap.per_class_average_precision == []
+
+
+def test_metrics_enter_the_identity_only_when_set() -> None:
+    plain = EvaluateLabels.Params.from_overrides({}).identity_dump()
+    stated = EvaluateLabels.Params.from_overrides({"metrics": []}).identity_dump()
+    scored = EvaluateLabels.Params.from_overrides(
+        {"metrics": ["average_precision"]}
+    ).identity_dump()
+
+    assert plain == stated
+    assert "metrics" not in plain
+    assert scored["metrics"] == ["average_precision"]
+    assert {key: value for key, value in scored.items() if key != "metrics"} == plain
+
+
+@pytest.mark.parametrize(
+    ("params", "message"),
+    [
+        (
+            {"metrics": ["average_precision"], "mode": "clusters"},
+            "clusters",
+        ),
+        ({"metrics": ["average_precision", "average_precision"]}, "once"),
+        ({"metrics": ["map"]}, "metrics"),
+    ],
+    ids=["clusters", "repeated", "unknown"],
+)
+def test_metrics_that_cannot_apply_are_refused_at_validation(
+    params: dict[str, object], message: str
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        _ = EvaluateLabels.Params.from_overrides(params)
+
+
+def test_average_precision_without_probability_columns_is_refused_by_prefix(
+    tmp_path: Path,
+) -> None:
+    lookup: DependencyLookup = {("g", "s"): _labels(tmp_path / "labels.npz")}
+
+    with pytest.raises(ValueError, match=r"prob_<class>"):
+        _ = _run(
+            _feature(_AP),
+            {("g", "s"): _rows("g", "s", GOOD)},
+            lookup,
+            tmp_path / "run",
+        )
+
+
+def test_average_precision_of_a_run_that_scores_no_entry_is_zero(
+    tmp_path: Path,
+) -> None:
+    _ = _run(
+        _feature({**_AP, "bootstrap": 5}),
+        {("g", "s"): _probabilities(_rows("g", "s", GOOD), [0, 1])},
+        {},
+        tmp_path / "run",
+    )
+
+    report = _report_of(tmp_path / "run")
+    assert report.n_entries == 0
+    assert report.mean_average_precision == 0.0
+    assert report.bootstrap is None

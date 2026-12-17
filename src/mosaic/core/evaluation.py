@@ -33,7 +33,7 @@ from __future__ import annotations
 import math
 import re
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Final, Literal, TypedDict
+from typing import TYPE_CHECKING, Final, Literal, Self, TypedDict
 
 import numpy as np
 import pandas as pd
@@ -44,11 +44,12 @@ from .resample import (
     check_bootstrap_settings,
     percentile_interval,
     resampled_sums,
+    resampled_weights,
 )
 from .strict_model import StrictModel
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterable, Sequence
 
     from .dataset import Dataset
     from .pipeline.types import NNResult, ResultColumn
@@ -59,7 +60,13 @@ __all__ = [
     "LABEL_COLUMN",
     "NO_CLASS",
     "AlignedLabels",
+    "AveragePrecisionBootstrap",
+    "AveragePrecisionClassInterval",
+    "AveragePrecisionReplicates",
+    "AveragePrecisionScores",
     "BootstrapScores",
+    "ClassAveragePrecision",
+    "ClassAveragePrecisionInterval",
     "ClassF1Interval",
     "ClassInterval",
     "ClassScore",
@@ -79,6 +86,8 @@ __all__ = [
     "Weighting",
     "aggregate_reports",
     "align_predictions_to_labels",
+    "average_precision_scores",
+    "bootstrap_average_precision",
     "bootstrap_sequences",
     "classification_scores",
     "cluster_contingency",
@@ -88,6 +97,7 @@ __all__ = [
     "perspective_consistency",
     "pool_entry_counts",
     "pool_reports",
+    "probability_columns",
     "select_scored_rows",
     "tracks_variant_read",
 ]
@@ -569,6 +579,26 @@ def select_scored_rows(
     )
 
 
+def probability_columns(columns: Iterable[str], prefix: str) -> dict[int, str]:
+    """The ``<prefix><class>`` columns among *columns*, by class.
+
+    Args:
+        columns: Column names.
+        prefix: What precedes the class number, such as ``"prob_"``.
+
+    Returns:
+        Each column whose name is *prefix* and an integer class, by that class.
+        A name with anything after the class, as a merged input's
+        ``prob_<class>__<i>``, is not one.
+    """
+    return {
+        int(column.removeprefix(prefix)): column
+        for column in columns
+        if column.startswith(prefix)
+        and column.removeprefix(prefix).lstrip("-").isdigit()
+    }
+
+
 def _mean_probabilities(
     frame: pd.DataFrame,
     *,
@@ -577,12 +607,7 @@ def _mean_probabilities(
     probability_prefix: str,
 ) -> ScoredRows:
     """One row per pair and frame, scored by the mean of its rows' probabilities."""
-    probability = {
-        int(column.removeprefix(probability_prefix)): column
-        for column in frame.columns
-        if column.startswith(probability_prefix)
-        and column.removeprefix(probability_prefix).lstrip("-").isdigit()
-    }
+    probability = probability_columns(frame.columns, probability_prefix)
     if not probability:
         raise ValueError(
             f"'mean_probabilities' averages the {probability_prefix}<class> "
@@ -626,7 +651,11 @@ def _mean_probabilities(
 
 
 class ClassScore(StrictModel):
-    """One class's score in an :class:`EvaluationReport`."""
+    """One class's score in an :class:`EvaluationReport`.
+
+    ``average_precision`` is the step-wise average precision of the class's
+    probability over the scored rows, ``None`` unless the run asked for it.
+    """
 
     label: int
     name: str = ""
@@ -635,6 +664,7 @@ class ClassScore(StrictModel):
     f1: float
     support: int
     predicted: int
+    average_precision: float | None = None
 
 
 class ScoreInterval(StrictModel):
@@ -650,6 +680,13 @@ class ClassF1Interval(StrictModel):
 
     label: int
     f1: ScoreInterval
+
+
+class ClassAveragePrecisionInterval(StrictModel):
+    """One class's average precision interval in a :class:`SequenceBootstrap`."""
+
+    label: int
+    average_precision: ScoreInterval
 
 
 class SequenceBootstrap(StrictModel):
@@ -668,6 +705,11 @@ class SequenceBootstrap(StrictModel):
         kappa: The kappa interval over the resamples that define it, ``None``
             when none does.
         per_class: Each class's F1 interval, in the report's class order.
+        mean_average_precision: The interval of the mean average precision, taken
+            from the rows of each resample, ``None`` when the run scored no
+            average precision.
+        per_class_average_precision: Each class's average precision interval, in
+            the report's class order, empty when the run scored none.
     """
 
     n_entries: int
@@ -678,6 +720,8 @@ class SequenceBootstrap(StrictModel):
     macro_f1: ScoreInterval
     kappa: ScoreInterval | None
     per_class: list[ClassF1Interval]
+    mean_average_precision: ScoreInterval | None = None
+    per_class_average_precision: list[ClassAveragePrecisionInterval] = []
 
     @classmethod
     def of(cls, scores: BootstrapScores) -> SequenceBootstrap:
@@ -706,6 +750,30 @@ class SequenceBootstrap(StrictModel):
                 ClassF1Interval(label=row["label"], f1=ScoreInterval(**row["f1"]))
                 for row in scores["per_class"]
             ],
+        )
+
+    def with_average_precision(self, scores: AveragePrecisionBootstrap) -> Self:
+        """This bootstrap with the average precision intervals of *scores*.
+
+        Args:
+            scores: What :func:`bootstrap_average_precision` returned, over the
+                same entries and with the same settings.
+
+        Returns:
+            A copy that also holds the mean and per-class average precision
+            intervals, without their replicates.
+        """
+        return self.model_copy(
+            update={
+                "mean_average_precision": ScoreInterval(**scores["mean"]),
+                "per_class_average_precision": [
+                    ClassAveragePrecisionInterval(
+                        label=row["label"],
+                        average_precision=ScoreInterval(**row["average_precision"]),
+                    )
+                    for row in scores["per_class"]
+                ],
+            }
         )
 
 
@@ -761,6 +829,10 @@ class EvaluationReport(StrictModel):
             only ``"fit-label-map"`` measures how well the clusters predict
             behavior on other entries. ``""`` in a report saved before the field
             existed, which cannot say.
+        mean_average_precision: The mean over ``average_over`` of each class's
+            ``average_precision``, ``None`` unless the run asked for
+            ``average_precision`` and in a pooled report, because a ranking of
+            rows does not pool from counts.
         bootstrap: The sequence-bootstrap intervals, ``None`` when the run asked
             for none, when no entry scored a row, and in a pooled report, because
             intervals do not pool.
@@ -785,6 +857,7 @@ class EvaluationReport(StrictModel):
     clusters: dict[str, float | int | bool] = {}
     label_map: dict[int, int] = {}
     label_map_source: LabelMapSource = ""
+    mean_average_precision: float | None = None
     bootstrap: SequenceBootstrap | None = None
 
 
@@ -1151,6 +1224,265 @@ def _kappa_interval(
         nan = float("nan")
         return {"estimate": nan, "lower": nan, "upper": nan}
     return percentile_interval(estimate, defined, confidence)
+
+
+# --- Average precision -------------------------------------------------------
+
+_AVERAGE_PRECISION_CELLS = 1 << 22
+"""How many resample weights over rows :func:`bootstrap_average_precision` holds at once."""
+
+
+class ClassAveragePrecision(TypedDict):
+    """One class's row of :class:`AveragePrecisionScores`."""
+
+    label: int
+    average_precision: float
+
+
+class AveragePrecisionScores(TypedDict):
+    """What :func:`average_precision_scores` returns."""
+
+    average_over: list[int]
+    mean: float
+    per_class: list[ClassAveragePrecision]
+
+
+class _Ranking:
+    """The rows of one class ranked by its score, for the average precision of a draw.
+
+    Rows of equal score are one step of the precision-recall curve, so the
+    average precision does not depend on how a tie is ordered.
+    """
+
+    def __init__(
+        self, score: np.ndarray, positive: np.ndarray, entry: np.ndarray
+    ) -> None:
+        order = np.argsort(-score, kind="stable")
+        ranked = score[order]
+        self._ends = np.flatnonzero(np.append(ranked[1:] != ranked[:-1], True))
+        self._positive = positive[order].astype(np.float64)
+        self._entry = entry[order]
+
+    def average_precision(self, entry_weights: np.ndarray) -> np.ndarray:
+        """The average precision of each draw of entries.
+
+        Args:
+            entry_weights: How often each entry was drawn, shape
+                ``(draws, entries)``.
+
+        Returns:
+            One value per draw: the sum over the steps of the curve of the rise
+            in recall times the precision at the step. ``0.0`` for a draw that
+            holds no positive row of the class.
+        """
+        n_draws = entry_weights.shape[0]
+        if self._entry.size == 0:
+            return np.zeros(n_draws)
+        weight = entry_weights[:, self._entry].astype(np.float64)
+        hit = np.cumsum(weight * self._positive, axis=1)[:, self._ends]
+        seen = np.cumsum(weight, axis=1)[:, self._ends]
+        precision = np.divide(hit, seen, out=np.zeros_like(hit), where=seen > 0)
+        area = (np.diff(hit, prepend=0.0, axis=1) * precision).sum(axis=1)
+        positives = hit[:, -1]
+        return np.divide(area, positives, out=np.zeros(n_draws), where=positives > 0)
+
+
+def _rankings(
+    y_true: np.ndarray,
+    probabilities: np.ndarray,
+    entry: np.ndarray,
+    classes: Sequence[int],
+) -> list[_Ranking]:
+    """One ranking per class, from the probability column of each."""
+    scores = np.nan_to_num(np.asarray(probabilities, dtype=np.float64), nan=0.0)
+    if scores.shape != (y_true.shape[0], len(classes)):
+        msg = (
+            f"probabilities must hold one column per class: {len(classes)} classes "
+            f"and {y_true.shape[0]} rows, not shape {scores.shape}."
+        )
+        raise ValueError(msg)
+    return [
+        _Ranking(scores[:, index], y_true == label, entry)
+        for index, label in enumerate(classes)
+    ]
+
+
+def _mean_over(
+    values: np.ndarray, classes: Sequence[int], average_over: Sequence[int]
+) -> np.ndarray:
+    """The mean of the *average_over* columns of *values*, a class it lacks as 0.
+
+    The padding is the one :func:`classification_scores` gives a class with no row.
+    """
+    padded = np.concatenate([values, np.zeros((values.shape[0], 1))], axis=1)
+    column = {label: index for index, label in enumerate(classes)}
+    if not average_over:
+        return np.zeros(values.shape[0])
+    return padded[:, [column.get(label, len(classes)) for label in average_over]].mean(
+        axis=1
+    )
+
+
+def average_precision_scores(
+    y_true: np.ndarray,
+    probabilities: np.ndarray,
+    *,
+    classes: Sequence[int],
+    average_over: Sequence[int],
+) -> AveragePrecisionScores:
+    """Each class's average precision, and their mean over *average_over*.
+
+    The average precision of a class is the step-wise area under its
+    precision-recall curve, ``sum((R_n - R_(n-1)) * P_n)`` over the distinct
+    scores, the definition of scikit-learn's ``average_precision_score``. A
+    class with no labeled row scores 0, as its F1 does.
+
+    Args:
+        y_true: The class of each scored row.
+        probabilities: One row per scored row and one column per class of
+            *classes*, the probability the classifier gave it. A row with no
+            prediction carries 0, so it ranks last. NaN counts as 0.
+        classes: The classes to score, in the order of the columns.
+        average_over: The classes the mean runs over. One that is not in
+            *classes* counts as 0.
+
+    Returns:
+        ``average_over``, ``per_class`` (``label`` and ``average_precision``, in
+        the order of *classes*) and ``mean``.
+
+    Raises:
+        ValueError: *probabilities* does not have a column per class and a row
+            per entry of *y_true*.
+    """
+    rankings = _rankings(
+        y_true, probabilities, np.zeros(y_true.shape[0], dtype=np.intp), classes
+    )
+    one = np.ones((1, 1))
+    values = np.array([[ranking.average_precision(one)[0] for ranking in rankings]])
+    return {
+        "average_over": list(average_over),
+        "mean": float(_mean_over(values, classes, average_over)[0]),
+        "per_class": [
+            {"label": label, "average_precision": float(values[0, index])}
+            for index, label in enumerate(classes)
+        ],
+    }
+
+
+class AveragePrecisionClassInterval(TypedDict):
+    """One class's average precision interval in :class:`AveragePrecisionBootstrap`."""
+
+    label: int
+    average_precision: Interval
+
+
+class AveragePrecisionReplicates(TypedDict):
+    """The replicates behind :class:`AveragePrecisionBootstrap`, one row each."""
+
+    mean: np.ndarray
+    average_precision: np.ndarray
+
+
+class AveragePrecisionBootstrap(TypedDict):
+    """What :func:`bootstrap_average_precision` returns."""
+
+    n_entries: int
+    n_boot: int
+    confidence: float
+    random_state: int
+    average_over: list[int]
+    mean: Interval
+    per_class: list[AveragePrecisionClassInterval]
+    replicates: AveragePrecisionReplicates
+
+
+def bootstrap_average_precision(
+    y_true: np.ndarray,
+    probabilities: np.ndarray,
+    entry: np.ndarray,
+    *,
+    classes: Sequence[int],
+    average_over: Sequence[int],
+    random_state: int,
+    n_boot: int = 1000,
+    confidence: float = 0.95,
+) -> AveragePrecisionBootstrap:
+    """How much the average precision moves when the entries drawn are other entries.
+
+    The bootstrap of :func:`bootstrap_sequences` for a score that counts cannot
+    give: each resample draws entries with replacement, and the average
+    precision is taken again over the rows of the drawn entries, an entry drawn
+    twice counting its rows twice. The unit is the entry, not the row. The draws
+    are those of :func:`bootstrap_sequences` for the same *random_state* and
+    number of entries, so the two bootstraps resample the same entries.
+
+    Args:
+        y_true: The class of each scored row.
+        probabilities: One column per class of *classes*, as
+            :func:`average_precision_scores` takes it.
+        entry: Which entry each row belongs to, as ``0`` to ``n - 1`` for the
+            ``n`` entries in the order :func:`bootstrap_sequences` is given them.
+            Every entry holds a row.
+        classes: The classes to score, in the order of the columns.
+        average_over: The classes the mean runs over.
+        random_state: The seed. Required, so a run is repeated by passing the
+            same value.
+        n_boot: How many resamples.
+        confidence: The width of the interval, between 0 and 1 exclusive.
+
+    Returns:
+        ``n_entries``, the arguments, ``mean`` (the interval of the mean over
+        *average_over*), ``per_class`` (each class's interval, in the order of
+        *classes*) and ``replicates``: ``mean`` with one value per resample and
+        ``average_precision`` with a column per class.
+
+    Raises:
+        ValueError: *n_boot* is below 1, *confidence* is outside (0, 1), the shape
+            of *probabilities* does not match, or no row was scored.
+    """
+    check_bootstrap_settings(n_boot, confidence)
+    y_true = np.asarray(y_true)
+    codes = np.asarray(entry, dtype=np.intp)
+    if codes.size == 0:
+        msg = "no entry scored a row, so there is nothing to resample."
+        raise ValueError(msg)
+    n_entries = int(codes.max()) + 1
+    rankings = _rankings(y_true, probabilities, codes, classes)
+    point = average_precision_scores(
+        y_true, probabilities, classes=classes, average_over=average_over
+    )
+    block = max(1, _AVERAGE_PRECISION_CELLS // codes.size)
+    replicates = np.empty((n_boot, len(classes)))
+    done = 0
+    for weights in resampled_weights(
+        n_entries, n_boot=n_boot, random_state=random_state
+    ):
+        for start in range(0, weights.shape[0], block):
+            draws = weights[start : start + block]
+            for index, ranking in enumerate(rankings):
+                replicates[done + start : done + start + draws.shape[0], index] = (
+                    ranking.average_precision(draws)
+                )
+        done += weights.shape[0]
+    mean = _mean_over(replicates, classes, average_over)
+    return {
+        "n_entries": n_entries,
+        "n_boot": n_boot,
+        "confidence": confidence,
+        "random_state": random_state,
+        "average_over": list(average_over),
+        "mean": percentile_interval(point["mean"], mean, confidence),
+        "per_class": [
+            {
+                "label": row["label"],
+                "average_precision": percentile_interval(
+                    row["average_precision"], replicates[:, index], confidence
+                ),
+            }
+            for index, row in enumerate(point["per_class"])
+        ],
+        "replicates": {"mean": mean, "average_precision": replicates},
+    }
 
 
 def pool_reports(reports: Sequence[EvaluationReport]) -> EvaluationReport:

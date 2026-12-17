@@ -63,6 +63,20 @@ recording are resampled as separate entries. In ``clusters`` mode it needs a
 ``label_map``, because the majority map is fitted on the scored rows and a
 resample of entries does not refit it.
 
+**Average precision.** ``metrics=["average_precision"]`` adds each class's step-wise
+average precision (``ClassScore.average_precision``) and its mean over
+``average_over`` (``mean_average_precision``), ranked by the ``prob_<class>``
+column of each class over the rows that F1 scores. A labeled row with no
+prediction ranks last, at probability 0. Under ``perspective="mean_probabilities"``
+the rows ranked are the averaged pairs. A class with no ``prob_`` column ranks every
+row at 0, so its score is its share of the rows. With ``bootstrap`` above 0 the
+intervals are taken over the same resampled entries as the others, with the average
+precision recomputed from the rows of each resample, because it does not pool from
+counts. The step refuses ``metrics`` in ``clusters`` mode and over an input with no
+``prob_<class>`` column. Left unset, the run's identity and report are as before.
+The per-entry output rows carry no average precision, and ``pool_reports`` leaves
+it out.
+
 The labels come from the run's dependency lookup, so a ``labels`` reference to a
 ``convert-labels`` step scores against the variant that step wrote.
 
@@ -97,12 +111,15 @@ from mosaic.core.evaluation import (
     EvaluationReport,
     LabelMapSource,
     SequenceBootstrap,
+    average_precision_scores,
+    bootstrap_average_precision,
     bootstrap_sequences,
     classification_scores,
     cluster_contingency,
     cluster_label_scores,
     entry_counts,
     majority_mapping,
+    probability_columns,
     select_scored_rows,
 )
 from mosaic.core.helpers import UNLABELED
@@ -221,7 +238,15 @@ _AVERAGE_OVER_DESCRIPTION = (
 )
 _BOOTSTRAP_DESCRIPTION = (
     "The number of resamples of entries behind the report's intervals on "
-    "accuracy, macro F1, kappa and per-class F1, with 0 computing none."
+    "accuracy, macro F1, kappa, per-class F1 and, when metrics asks for it, "
+    "average precision, with 0 computing none."
+)
+_METRICS_DESCRIPTION = (
+    "Further scores to report. average_precision adds each class's step-wise "
+    "average precision and its mean over average_over, ranked by the "
+    "probability_prefix columns over the scored rows; a labeled row with no "
+    "prediction ranks last. Needs classifier mode and an input with probability "
+    "columns. Empty reports the scores that need no probabilities."
 )
 _BOOTSTRAP_SEED_DESCRIPTION = (
     "The random seed of the bootstrap, left at 0 when bootstrap is 0."
@@ -241,7 +266,9 @@ class _EntryRows:
     """One entry's scored rows, and the rows it left out or scored as misses.
 
     Attributes:
-        frame: ``_label`` and ``_prediction`` of each scored row.
+        frame: ``_label`` and ``_prediction`` of each scored row, and with
+            ``metrics`` a ``_prob<class>`` column per probability column of the
+            input (NaN on a row the input lacks).
         n_unlabeled: Rows left out because no label covers them.
         n_missing: Rows of the input whose prediction is missing.
         n_conflicting: Pairs dropped for carrying two labels.
@@ -253,6 +280,27 @@ class _EntryRows:
     n_missing: int
     n_conflicting: int
     n_unpredicted: int
+
+
+@dataclass(frozen=True)
+class _ScoredEntry:
+    """One entry's scored rows, as arrays, for the bootstrap and average precision.
+
+    Attributes:
+        group: The entry's group.
+        sequence: The entry's sequence.
+        true: The true class of each scored row.
+        pred: The predicted class of each scored row.
+        probabilities: By class, the probability of each scored row, for the
+            classes the input has a column for. Empty without ``metrics``, and for
+            an entry with no table.
+    """
+
+    group: str
+    sequence: str
+    true: np.ndarray
+    pred: np.ndarray
+    probabilities: dict[int, np.ndarray]
 
 
 @dataclass
@@ -275,14 +323,54 @@ class _Totals:
         self.n_unpredicted += entry.n_unpredicted
 
 
+_PROBABILITY = "_prob"
+"""The prefix of the ``_prob<class>`` columns of a scored entry's rows."""
+
+
+def _probabilities_of(frame: pd.DataFrame) -> dict[int, np.ndarray]:
+    """The probability of each scored row of *frame*, by class."""
+    return {
+        int(name.removeprefix(_PROBABILITY)): frame[name].to_numpy(dtype=np.float64)
+        for name in frame.columns
+        if name.startswith(_PROBABILITY)
+    }
+
+
+def _ranked_rows(
+    entries: list[_ScoredEntry], classes: list[int]
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The true class, the probability per class, and the entry of every row.
+
+    A class an entry has no probability column for is probability 0 on its rows,
+    as is a row that no prediction covers.
+    """
+    probabilities = [np.zeros((entry.true.size, len(classes))) for entry in entries]
+    for matrix, entry in zip(probabilities, entries, strict=True):
+        for index, label in enumerate(classes):
+            if label in entry.probabilities:
+                matrix[:, index] = entry.probabilities[label]
+    if not entries:
+        return (
+            np.empty(0, dtype=np.int64),
+            np.empty((0, len(classes))),
+            np.empty(0, dtype=np.intp),
+        )
+    return (
+        np.concatenate([entry.true for entry in entries]),
+        np.concatenate(probabilities),
+        np.repeat(np.arange(len(entries)), [entry.true.size for entry in entries]),
+    )
+
+
 @final
 @register_feature
 class EvaluateLabels:
     """Score a run's predictions or clusters against ground-truth labels.
 
     Writes ``metrics.json`` (accuracy, macro F1, Cohen's kappa, per-class
-    precision, recall and F1, the bootstrap intervals when ``bootstrap`` is
-    above 0, and the clustering scores in clusters mode) and
+    precision, recall and F1, average precision when ``metrics`` asks for it,
+    the bootstrap intervals when ``bootstrap`` is above 0, and the clustering
+    scores in clusters mode) and
     ``confusion.parquet`` over every entry it scored, ``cluster_confusion.parquet``
     in clusters mode, and one row per entry with its score and its per-class
     counts. Several inputs stack: their entries are unioned, and an entry held by
@@ -358,6 +446,9 @@ class EvaluateLabels:
         label_map: Annotated[LabelMapRef | None, Declared(_LABEL_MAP_DESCRIPTION)] = (
             None
         )
+        metrics: Annotated[
+            list[Literal["average_precision"]], Declared(_METRICS_DESCRIPTION)
+        ] = Field(default_factory=list)
         bootstrap: Annotated[int, Declared(_BOOTSTRAP_DESCRIPTION)] = Field(
             default=0, ge=0
         )
@@ -365,6 +456,19 @@ class EvaluateLabels:
         bootstrap_confidence: Annotated[
             float, Declared(_BOOTSTRAP_CONFIDENCE_DESCRIPTION)
         ] = 0.95
+
+        @model_validator(mode="after")
+        def _metrics_apply(self) -> Self:
+            if len(set(self.metrics)) != len(self.metrics):
+                msg = "metrics names a metric more than once."
+                raise ValueError(msg)
+            if self.metrics and self.mode == "clusters":
+                msg = (
+                    "metrics ranks rows by the probability of each class, and clusters "
+                    "mode scores cluster ids, which carry none."
+                )
+                raise ValueError(msg)
+            return self
 
         @model_validator(mode="after")
         def _bootstrap_settings_apply(self) -> Self:
@@ -388,13 +492,14 @@ class EvaluateLabels:
 
         @override
         def identity_dump(self) -> dict[str, object]:
-            """The hashed params, less the bootstrap settings a run leaves unused.
+            """The hashed params, less the settings a run leaves unused.
 
             A run without a bootstrap has the identity it had before the settings
             existed. The validator leaves the seed and the confidence at their
-            defaults then, so leaving them out loses nothing.
+            defaults then, so leaving them out loses nothing. A run with no
+            ``metrics`` has the identity it had before the field existed.
             """
-            dumped = super().identity_dump()
+            dumped = self.drop_at_default(super().identity_dump(), ("metrics",))
             if self.bootstrap == 0:
                 for name in ("bootstrap", "bootstrap_seed", "bootstrap_confidence"):
                     del dumped[name]
@@ -457,7 +562,7 @@ class EvaluateLabels:
                 raise RuntimeError(msg)
         true: list[np.ndarray] = []
         pred: list[np.ndarray] = []
-        scored_entries: list[tuple[str, str, np.ndarray, np.ndarray]] = []
+        scored_entries: list[_ScoredEntry] = []
         seen: set[tuple[str, str]] = set()
         totals = _Totals()
         input_classes: set[int] = set()
@@ -471,7 +576,11 @@ class EvaluateLabels:
             true.append(scored.frame["_label"].to_numpy(dtype=np.int32))
             pred.append(scored.frame["_prediction"].to_numpy(dtype=np.int32))
             group, sequence = entry_identity(df)
-            scored_entries.append((group, sequence, true[-1], pred[-1]))
+            scored_entries.append(
+                _ScoredEntry(
+                    group, sequence, true[-1], pred[-1], _probabilities_of(scored.frame)
+                )
+            )
         for (group, sequence), absent in self._without_table(seen):
             totals.n_entries += 1
             totals.n_unpredicted_entries += 1
@@ -479,7 +588,7 @@ class EvaluateLabels:
             totals.n_conflicting += absent.n_conflicting
             true.append(absent.labels.astype(np.int32))
             pred.append(np.full(absent.labels.size, NO_CLASS, dtype=np.int32))
-            scored_entries.append((group, sequence, true[-1], pred[-1]))
+            scored_entries.append(_ScoredEntry(group, sequence, true[-1], pred[-1], {}))
         y_true = np.concatenate(true) if true else np.empty(0, dtype=np.int32)
         y_pred = np.concatenate(pred) if pred else np.empty(0, dtype=np.int32)
         if self._controls_in_play and input_classes:
@@ -487,6 +596,8 @@ class EvaluateLabels:
                 self.name, (int(v) for v in np.unique(y_true)), input_classes
             )
         self._report = self._evaluate(y_true, y_pred, totals)
+        if "average_precision" in self.params.metrics:
+            self._report = self._with_average_precision(self._report, scored_entries)
         if self.params.bootstrap > 0:
             self._report = self._report.model_copy(
                 update={"bootstrap": self._bootstrap(self._report, scored_entries)}
@@ -589,6 +700,7 @@ class EvaluateLabels:
             {
                 "_label": frame["_label"].to_numpy(dtype=np.int64),
                 "_prediction": frame[column].fillna(NO_CLASS).to_numpy(dtype=np.int64),
+                **self._probability_columns(df, frame, (group, sequence)),
             }
         )
         n_unpredicted = int(frame[column].isna().sum())
@@ -620,6 +732,31 @@ class EvaluateLabels:
             n_conflicting=n_conflicting,
             n_unpredicted=n_unpredicted,
         )
+
+    def _probability_columns(
+        self, df: pd.DataFrame, frame: pd.DataFrame, entry: tuple[str, str]
+    ) -> dict[str, np.ndarray]:
+        """The ``_prob<class>`` columns of the scored rows *frame*, none without metrics.
+
+        Raises:
+            ValueError: ``metrics`` asks for a score that ranks by probability and
+                *df* has no column of the probability prefix.
+        """
+        if not self.params.metrics:
+            return {}
+        prefix = self.params.probability_prefix
+        columns = probability_columns(df.columns, prefix)
+        if not columns:
+            msg = (
+                f"[evaluate-labels] metrics asks for average_precision, and entry "
+                f"({entry[0]!r}, {entry[1]!r}) has no {prefix}<class> column to rank "
+                "its rows by."
+            )
+            raise ValueError(msg)
+        return {
+            f"{_PROBABILITY}{label}": frame[name].to_numpy(dtype=np.float64)
+            for label, name in columns.items()
+        }
 
     def _layout_of(self, df: pd.DataFrame) -> RowLayout:
         """The rows of *df* as the label file's events address them.
@@ -686,37 +823,80 @@ class EvaluateLabels:
             average_over=self.params.average_over,
         )
 
+    def _with_average_precision(
+        self, report: EvaluationReport, entries: list[_ScoredEntry]
+    ) -> EvaluationReport:
+        """*report* with each class's average precision and their mean."""
+        y_true, probabilities, _ = _ranked_rows(entries, report.classes)
+        scores = average_precision_scores(
+            y_true,
+            probabilities,
+            classes=report.classes,
+            average_over=report.average_over,
+        )
+        by_class = {
+            row["label"]: row["average_precision"] for row in scores["per_class"]
+        }
+        return report.model_copy(
+            update={
+                "mean_average_precision": scores["mean"],
+                "per_class": [
+                    score.model_copy(
+                        update={"average_precision": by_class[score.label]}
+                    )
+                    for score in report.per_class
+                ],
+            }
+        )
+
     def _bootstrap(
-        self,
-        report: EvaluationReport,
-        entries: list[tuple[str, str, np.ndarray, np.ndarray]],
+        self, report: EvaluationReport, entries: list[_ScoredEntry]
     ) -> SequenceBootstrap | None:
         """The bootstrap over the entries that scored a row, ``None`` with none.
 
         The entries are sorted by ``(group, sequence)``, so the draws do not
-        depend on the order the entries arrive in.
+        depend on the order the entries arrive in. With ``metrics`` the average
+        precision is taken again over the rows of each resample.
         """
-        rows: list[dict[str, object]] = []
-        for group, sequence, y_true, y_pred in sorted(entries, key=lambda e: e[:2]):
-            if y_true.size == 0:
-                continue
-            scores = self._entry_scores(y_true, y_pred, report.classes)
-            rows.append(
-                {
-                    C.group_col: group,
-                    C.seq_col: sequence,
-                    **entry_counts(scores, report.classes),
-                }
-            )
-        if not rows:
+        scored = sorted(
+            (entry for entry in entries if entry.true.size),
+            key=lambda entry: (entry.group, entry.sequence),
+        )
+        if not scored:
             return None
-        return SequenceBootstrap.of(
+        rows = [
+            {
+                C.group_col: entry.group,
+                C.seq_col: entry.sequence,
+                **entry_counts(
+                    self._entry_scores(entry.true, entry.pred, report.classes),
+                    report.classes,
+                ),
+            }
+            for entry in scored
+        ]
+        bootstrap = SequenceBootstrap.of(
             bootstrap_sequences(
                 pd.DataFrame(rows),
                 random_state=self.params.bootstrap_seed,
                 n_boot=self.params.bootstrap,
                 confidence=self.params.bootstrap_confidence,
                 average_over=report.average_over,
+            )
+        )
+        if "average_precision" not in self.params.metrics:
+            return bootstrap
+        y_true, probabilities, entry_of_row = _ranked_rows(scored, report.classes)
+        return bootstrap.with_average_precision(
+            bootstrap_average_precision(
+                y_true,
+                probabilities,
+                entry_of_row,
+                classes=report.classes,
+                average_over=report.average_over,
+                random_state=self.params.bootstrap_seed,
+                n_boot=self.params.bootstrap,
+                confidence=self.params.bootstrap_confidence,
             )
         )
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from typing import TypedDict
 
 import numpy as np
@@ -11,6 +12,7 @@ __all__ = [
     "check_bootstrap_settings",
     "percentile_interval",
     "resampled_sums",
+    "resampled_weights",
 ]
 
 _DRAW_CELLS = 1 << 22
@@ -43,12 +45,38 @@ def check_bootstrap_settings(n_boot: int, confidence: float) -> None:
         raise ValueError(msg)
 
 
+def resampled_weights(
+    n_units: int, *, n_boot: int, random_state: int
+) -> Iterator[np.ndarray]:
+    """Draw *n_boot* resamples of *n_units* units, as how often each unit was drawn.
+
+    Each resample draws *n_units* units with replacement and equal chance. The
+    weights come in chunks of at most ``_DRAW_CELLS`` cells, so a large *n_boot*
+    does not hold them all. A score that a sum of counts cannot give, such as one
+    taken over the rows of each resample, reads the same draws that
+    :func:`resampled_sums` adds.
+
+    Args:
+        n_units: How many units each resample draws.
+        n_boot: How many resamples.
+        random_state: The seed. The same value draws the same units.
+
+    Yields:
+        Arrays of shape ``(resamples, n_units)`` that together hold *n_boot* rows,
+        the first chunk first. A row sums to *n_units*.
+    """
+    rng = np.random.default_rng(random_state)
+    chances = np.full(n_units, 1.0 / n_units)
+    step = max(1, _DRAW_CELLS // n_units)
+    for start in range(0, n_boot, step):
+        yield rng.multinomial(n_units, chances, size=min(step, n_boot - start))
+
+
 def resampled_sums(counts: np.ndarray, *, n_boot: int, random_state: int) -> np.ndarray:
     """Sum the rows of *counts* over *n_boot* resamples of its rows.
 
     Each resample draws as many rows as *counts* has, with replacement and equal
-    chance, and adds them. The weights are drawn in chunks of at most
-    ``_DRAW_CELLS`` cells, so a large *n_boot* does not hold them all.
+    chance, and adds them (the weights of :func:`resampled_weights`).
 
     Args:
         counts: One row of additive counts per unit, shape ``(units, width)``.
@@ -58,14 +86,12 @@ def resampled_sums(counts: np.ndarray, *, n_boot: int, random_state: int) -> np.
     Returns:
         An array of shape ``(n_boot, width)``, one row of sums per resample.
     """
-    n_units = counts.shape[0]
-    rng = np.random.default_rng(random_state)
-    chances = np.full(n_units, 1.0 / n_units)
-    step = max(1, _DRAW_CELLS // n_units)
     return np.concatenate(
         [
-            rng.multinomial(n_units, chances, size=min(step, n_boot - start)) @ counts
-            for start in range(0, n_boot, step)
+            weights @ counts
+            for weights in resampled_weights(
+                counts.shape[0], n_boot=n_boot, random_state=random_state
+            )
         ]
     )
 

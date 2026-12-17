@@ -10,6 +10,7 @@ from mosaic.core.resample import (
     check_bootstrap_settings,
     percentile_interval,
     resampled_sums,
+    resampled_weights,
 )
 from tests.helpers import modules_loaded_by
 
@@ -57,6 +58,23 @@ def test_a_draw_of_several_chunks_is_the_chunks_in_order(
         [rng.multinomial(7, chances, size=size) @ counts for size in (5, 5, 2)]
     )
     assert np.array_equal(chunked, expected)
+
+
+def test_the_weights_of_a_draw_are_the_chunks_that_resampled_sums_adds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each chunk of weights counts how often a unit was drawn, per resample."""
+    counts = _counts()
+    monkeypatch.setattr(resample, "_DRAW_CELLS", 7 * 5)
+
+    chunks = list(resampled_weights(7, n_boot=12, random_state=2))
+
+    assert [chunk.shape for chunk in chunks] == [(5, 7), (5, 7), (2, 7)]
+    assert all((chunk.sum(axis=1) == 7).all() for chunk in chunks)
+    assert np.array_equal(
+        np.concatenate(chunks) @ counts,
+        resampled_sums(counts, n_boot=12, random_state=2),
+    )
 
 
 def test_a_percentile_interval_reads_the_tails_of_the_replicates() -> None:
