@@ -264,6 +264,7 @@ class Overlay:
         self._tracks_run_id: str | None = None
         self._label_values: list[Any] | None = None
         self._ground_truth_values: list[Any] | None = None
+        self._run_entries: frozenset[tuple[str, str]] = frozenset()
         self._labels_lookup: DependencyLookup = {}
 
         self.storage_feature_name: str = self.name
@@ -286,6 +287,7 @@ class Overlay:
         """
         variants: tuple[str, ...] = tuple(getattr(scope, "tracks_variants", ()))
         self._tracks_run_id = variants[0] if len(variants) == 1 else None
+        self._run_entries = frozenset(getattr(scope, "entries", ()))
         self._label_values = None
         self._ground_truth_values = None
 
@@ -422,7 +424,8 @@ class Overlay:
         if self._ground_truth_values is None:
             self._ground_truth_values = [
                 label_id
-                for source in self._labels_lookup.values()
+                for entry, source in self._labels_lookup.items()
+                if entry in self._run_entries
                 for label_id in load_ground_truth_labels(source)["label_id"]
                 .unique()
                 .tolist()

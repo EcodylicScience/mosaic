@@ -442,7 +442,6 @@ def test_playback_draws_a_divisions_frames_on_the_recording_axis(
         "rec",
         TOKENS[1],
         feature_runs={},
-        label_kind=None,
         show_window=False,
         show_individual_bboxes=False,
         output_path=tmp_path / "played.mp4",

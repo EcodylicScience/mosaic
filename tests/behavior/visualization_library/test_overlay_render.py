@@ -1259,6 +1259,36 @@ def test_the_overlay_has_no_label_kind_and_reads_a_labels_source() -> None:
     assert Overlay.Params(labels=None).labels is None
 
 
+def test_the_ground_truth_ids_rank_over_the_entries_of_the_run_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from mosaic.behavior.visualization_library import overlay_feature
+
+    read: list[object] = []
+
+    def fake_load(source: object) -> pd.DataFrame:
+        read.append(source)
+        if source == "out of scope":
+            raise ValueError("a file of another format")
+        return pd.DataFrame({"label_id": [4, 2, 4]})
+
+    monkeypatch.setattr(overlay_feature, "load_ground_truth_labels", fake_load)
+    overlay = Overlay(params={"color_by": "gt"})
+    overlay.set_scope(SimpleNamespace(entries={("", "in scope")}, tracks_variants=()))
+    overlay._labels_lookup = {  # pyright: ignore[reportPrivateUsage]
+        ("", "in scope"): "in scope",
+        ("", "other"): "out of scope",
+    }
+
+    ids = overlay._ground_truth_label_ids()  # pyright: ignore[reportPrivateUsage]
+
+    assert ids is not None
+    assert sorted(ids) == [2, 4]
+    assert read == ["in scope"]
+
+
 @pytest.mark.parametrize(
     "control",
     [{"behavior": "chase"}, {"remap": {1: 2}}, {"mask": [1]}],
