@@ -12,10 +12,7 @@ import pandas as pd
 import pytest
 from pydantic import ValidationError
 
-from mosaic.behavior.feature_library.arhmm import (
-    _N_LAGS_DESCRIPTION,  # pyright: ignore[reportPrivateUsage]
-    ArHmmFeature,
-)
+from mosaic.behavior.feature_library.arhmm import ArHmmFeature
 from mosaic.behavior.feature_library.arhmm_model import ARHMM, IterationCallback
 from mosaic.behavior.feature_library.fit_label_map import (
     LABEL_MAP_FILE,
@@ -25,6 +22,7 @@ from mosaic.behavior.feature_library.fit_label_map import (
 from mosaic.behavior.feature_library.helpers import entry_identity
 from mosaic.behavior.feature_library.speed_angvel import SpeedAngvel
 from mosaic.core.helpers import make_entry_key
+from mosaic.core.params import own_declaration
 from mosaic.core.pipeline.graph import (
     Recipe,
     check_recipe,
@@ -579,7 +577,9 @@ class TestZeroLags:
             _ = _make_feature(n_lags=-1)
 
     def test_the_description_names_the_gaussian_hmm(self) -> None:
-        assert "Gaussian HMM" in " ".join(_N_LAGS_DESCRIPTION.split())
+        declared = own_declaration(ArHmmFeature.Params.model_fields["n_lags"])
+        assert declared is not None
+        assert "Gaussian HMM" in " ".join(declared.description.split())
 
     @pytest.mark.parametrize("backend", ["numpy", "numba"])
     def test_two_regimes_are_separated(self, backend: str) -> None:

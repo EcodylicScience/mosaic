@@ -414,13 +414,13 @@ class ARHMM:
         sequences: list[np.ndarray],
         A: np.ndarray,
         Q: np.ndarray,
-        Q_cho: list,
+        Q_cho: list[tuple[np.ndarray, bool]],
         Q_logdet: np.ndarray,
         log_trans: np.ndarray,
         log_start: np.ndarray,
         K: int,
         D: int,
-    ) -> tuple[float, dict]:
+    ) -> tuple[float, dict[str, np.ndarray]]:
         """E-step: forward-backward on each sequence, accumulate sufficient
         statistics."""
         nlags = self.n_lags
@@ -489,7 +489,7 @@ class ARHMM:
 
     def _m_step(
         self,
-        suff: dict,
+        suff: dict[str, np.ndarray],
         K: int,
         D: int,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
@@ -557,13 +557,13 @@ def _build_design(X: np.ndarray, nlags: int) -> np.ndarray:
 
 def _cholesky_all(
     Q: np.ndarray,
-) -> tuple[list, np.ndarray]:
+) -> tuple[list[tuple[np.ndarray, bool]], np.ndarray]:
     """Cholesky-factorise each (D, D) noise covariance matrix in *Q*.
 
     Returns a list of cho_factor tuples and log-determinant array.
     """
     K = Q.shape[0]
-    cho_list: list = []
+    cho_list: list[tuple[np.ndarray, bool]] = []
     logdets = np.empty(K, dtype=np.float64)
     for k in range(K):
         cf = cho_factor(Q[k])
@@ -575,7 +575,7 @@ def _cholesky_all(
 def _ar_log_likelihoods(
     X: np.ndarray,
     A: np.ndarray,
-    Q_cho: list,
+    Q_cho: list[tuple[np.ndarray, bool]],
     Q_logdet: np.ndarray,
     nlags: int,
     K: int,
