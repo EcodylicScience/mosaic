@@ -512,9 +512,11 @@ def test_a_key_collision_is_checked_over_the_committed_index_and_the_overlay(
         )
 
     with _attempt(ds):
-        append_refusing_key_collision(ds, index, [row("a", "b")], [("a", "b")])
+        _ = append_refusing_key_collision(ds, index, [row("a", "b")], [("a", "b")])
         with pytest.raises(EntryKeyCollisionError):
-            append_refusing_key_collision(ds, index, [row("", "a__b")], [("", "a__b")])
+            _ = append_refusing_key_collision(
+                ds, index, [row("", "a__b")], [("", "a__b")]
+            )
         assert _sequences(index.read()) == ["b"]
 
 

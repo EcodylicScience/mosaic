@@ -1285,7 +1285,12 @@ def _tracks_with_path_cells(tmp_path: Path) -> Dataset:
     source.parent.mkdir()
     _ = source.write_text("x")
     add_tracks_table(
-        dataset, _OLD_VARIANT, track_table("", "a"), source=source, appearance_dim=2
+        dataset,
+        _OLD_VARIANT,
+        track_table("", "a"),
+        source=source,
+        appearance_dim=2,
+        consumed_source_roots=(),
     )
     add_tracks_table(dataset, _OLD_VARIANT, track_table("", "b"))
     return dataset

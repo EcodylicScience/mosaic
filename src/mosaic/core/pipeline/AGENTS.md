@@ -627,6 +627,12 @@ are in `graph/AGENTS.md`.
   reread the whole index each. Rewrites (`delete_set`, `reconcile_variants`,
   `Dataset.drop_entries`, the backfill passes) go through `write_index_file` too, which
   takes `index_lock` on the same file.
+- `write_tracks_rows` writes no row for a draft that consumes `tracks_raw` and records a
+  source that no row of `tracks_raw/index.csv` names, and returns the last draft of each
+  such entry. The build reads that index through `read_committed_index` on every run.
+  `TableCommitter` unlinks the returned drafts' tables and fails each entry, keyed by its
+  source path, with no index lock held. The batch commit of an attempt applies the rows
+  an attempt recorded and checks no raw row.
 - `index_tracks_variant` writes rows over tables already under `tracks/<run_id>/`
   through `write_tracks_rows`, without converting them. `index_labels_variant` does the
   same for `labels/<kind>/<run_id>/` through `write_labels_rows`, the batch writer of

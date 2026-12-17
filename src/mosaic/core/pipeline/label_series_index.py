@@ -954,7 +954,7 @@ def carried_series_digests(ds: Dataset, series: str) -> dict[Path, str]:
         digest = record.get("digest", "").strip()
         if not stored or not digest:
             continue
-        resolved = ds.resolve_path(stored).resolve()
+        resolved = ds.resolved_stored_path(stored)
         try:
             stat = resolved.stat()
         except OSError:

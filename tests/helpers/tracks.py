@@ -15,7 +15,7 @@ from collections.abc import Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import ClassVar, Literal, TypeIs
+from typing import ClassVar, Final, Literal, TypeIs
 
 import numpy as np
 import numpy.typing as npt
@@ -1149,7 +1149,7 @@ def converted_sleap_dataset(root: Path, frames: int = 4) -> tuple[Dataset, Path]
     dataset = make_dataset(root.resolve(), roots=("tracks_raw", "tracks"))
     dataset.meta["fps_default"] = 30.0
     dataset.index_tracks_raw(
-        [raw_file.parent], patterns=["*.h5"], src_format="sleap_analysis_h5"
+        [raw_file.parent], patterns=["*.h5"], src_format=SLEAP_FORMAT
     )
     _ = dataset.convert_all_tracks()
     return dataset, raw_file
@@ -1193,6 +1193,39 @@ def write_sleap_import(
     return path
 
 
+SLEAP_FORMAT: Final = "sleap_analysis_h5"
+"""The ``src_format`` of a SLEAP analysis file."""
+
+
+def tracks_sequences(ds: Dataset) -> list[str]:
+    """The sequences of the tracks index, in row order."""
+    return [str(sequence) for sequence in read_tracks_index(ds)["sequence"]]
+
+
+def tables_on_disk(ds: Dataset) -> list[str]:
+    """The stems of the tables under the tracks root, in sorted order."""
+    return sorted(path.stem for path in ds.get_root("tracks").rglob("*.parquet"))
+
+
+def sleap_imports(
+    root: Path, *sequences: str, group: str = "g"
+) -> tuple[Dataset, dict[str, Path]]:
+    """A dataset under ``root / "ds"`` that holds an indexed SLEAP file for each of *sequences*.
+
+    Each file holds a value of its own, the sequence's position, so that no two are
+    the same file.
+
+    Returns:
+        The dataset and each sequence's file.
+    """
+    dataset = sleap_import_dataset(root / "ds")
+    files = {
+        sequence: write_sleap_import(dataset, sequence, float(value), group=group)
+        for value, sequence in enumerate(sequences)
+    }
+    return dataset, files
+
+
 def index_sleap_import(
     dataset: Dataset, path: Path, sequence: str, *, group: str = "g"
 ) -> None:
@@ -1207,7 +1240,7 @@ def index_sleap_import(
                 directory=path.parent,
                 group=group,
                 sequence=sequence,
-                src_format="sleap_analysis_h5",
+                src_format=SLEAP_FORMAT,
             )
         ],
         patterns=["*.h5"],
@@ -1961,7 +1994,7 @@ def add_tracks_variant_in_bulk(
                 carries_tracklets="true",
             )
         )
-    append_refusing_key_collision(
+    _ = append_refusing_key_collision(
         dataset,
         tracks_index(tracks_index_path(dataset)),
         rows,

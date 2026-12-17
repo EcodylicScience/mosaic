@@ -59,10 +59,12 @@ from mosaic.core.pipeline.types import InputRequire, Inputs, Result
 from mosaic.core.scope import Scope
 from mosaic.core.track_converter import ensure_track_converters_registered
 from tests.helpers import (
+    SLEAP_FORMAT,
     LossyFeature,
     PlainFeature,
     add_media_variant,
     add_track_sequences,
+    queued_conversion,
     add_transcode_derivative,
     clip_facts,
     commit,
@@ -197,7 +199,7 @@ def test_a_key_collision_check_after_a_transcode_reads_the_overlay_of_both_media
 def _write_a_tracks_row(ds: Dataset, group: str, sequence: str) -> None:
     out = ds.base_dir / f"{group}__{sequence}.parquet"
     track_table(group, sequence, n_rows=3).to_parquet(out)
-    write_tracks_rows(
+    _ = write_tracks_rows(
         ds,
         [
             TracksRowDraft(
@@ -510,30 +512,12 @@ def _corrections_of(files: dict[str, bytes]) -> dict[str, object]:
     return {name: json.loads(body).get("correction") for name, body in files.items()}
 
 
-def _attempt_ids(ds: Dataset) -> list[str]:
-    return sorted(
-        path.stem for path in (ds.base_dir / ".mosaic" / "runs").glob("*.jsonl")
-    )
-
-
-def _queued_conversion(
-    ds: Dataset, monkeypatch: pytest.MonkeyPatch, source_format: str = "trex_npz"
-) -> list[str]:
-    """Run the conversion of *source_format* in attempt mode and leave attempt mode."""
-    monkeypatch.setenv(ROWS_BATCH_VARIABLE, BATCH)
-    _ = run_op(ds, "convert-tracks", {"source_format": source_format})
-    ids = _attempt_ids(ds)
-    monkeypatch.delenv(ROWS_BATCH_VARIABLE)
-    forget_pending()
-    return ids
-
-
 def test_a_queued_conversion_records_a_correction_only_for_a_promoted_correction(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     ds = _with_a_promoted_correction(tmp_path)
 
-    _ = _queued_conversion(ds, monkeypatch)
+    _ = queued_conversion(ds, monkeypatch, BATCH)
 
     records = recorded_mutations(ds.base_dir, BATCH)
     params = [record for record in records if isinstance(record, VariantParams)]
@@ -553,7 +537,7 @@ def test_a_queued_conversion_of_a_promoted_correction_leaves_the_correction_key_
 ) -> None:
     ds = _with_a_promoted_correction(tmp_path)
 
-    ids = _queued_conversion(ds, monkeypatch)
+    ids = queued_conversion(ds, monkeypatch, BATCH)
 
     assert _variant_params_files(ds) == {}
     assert commit(ds, ids, batch=BATCH).outcome.status == "finished"
@@ -570,7 +554,7 @@ def test_a_direct_conversion_of_a_promoted_correction_writes_the_params_files_th
 ) -> None:
     queued = _with_a_promoted_correction(tmp_path / "queued")
     direct = copy_dataset(queued, tmp_path / "direct")
-    ids = _queued_conversion(queued, monkeypatch)
+    ids = queued_conversion(queued, monkeypatch, BATCH)
     assert commit(queued, ids, batch=BATCH).outcome.status == "finished"
 
     _ = run_op(direct, "convert-tracks", {"source_format": "trex_npz"})
@@ -580,8 +564,6 @@ def test_a_direct_conversion_of_a_promoted_correction_writes_the_params_files_th
 
 
 # --- The blank digests of a queued conversion -------------------------------------------
-
-SLEAP_FORMAT = "sleap_analysis_h5"
 
 
 def _md5_of(path: Path) -> str:
@@ -613,7 +595,7 @@ def test_a_queued_conversion_records_the_blank_digests_and_changes_no_index(
     watched = [_raw_index(ds), ds.get_root("tracks_raw") / "sequences.csv"]
     before = _bytes_of(watched)
 
-    ids = _queued_conversion(ds, monkeypatch, SLEAP_FORMAT)
+    ids = queued_conversion(ds, monkeypatch, BATCH, SLEAP_FORMAT)
 
     assert _bytes_of(watched) == before
     records = _digest_records(ds)
@@ -635,7 +617,7 @@ def test_a_queued_conversion_records_the_composition_of_the_digests_it_filled(
 ) -> None:
     ds, first, _ = _two_blank_imports(tmp_path)
 
-    _ = _queued_conversion(ds, monkeypatch, SLEAP_FORMAT)
+    _ = queued_conversion(ds, monkeypatch, BATCH, SLEAP_FORMAT)
 
     composed = {
         row["sequence"]: row["consumed_composition"]
@@ -670,7 +652,7 @@ def test_after_the_commit_the_projection_holds_the_filled_composition_and_a_late
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     ds, first, second = _two_blank_imports(tmp_path)
-    ids = _queued_conversion(ds, monkeypatch, SLEAP_FORMAT)
+    ids = queued_conversion(ds, monkeypatch, BATCH, SLEAP_FORMAT)
     assert commit(ds, ids, batch=BATCH).outcome.status == "finished"
 
     composed = read_sequence_index(ds, "tracks_raw")
@@ -692,7 +674,7 @@ def test_a_queued_conversion_judges_currency_against_the_digests_it_filled(
     _ = ds.convert_all_tracks(source_format=SLEAP_FORMAT)
     _ = write_sleap_import(ds, "a", 2.0)
 
-    _ = _queued_conversion(ds, monkeypatch, SLEAP_FORMAT)
+    _ = queued_conversion(ds, monkeypatch, BATCH, SLEAP_FORMAT)
 
     appended = [
         row["sequence"]
@@ -707,7 +689,7 @@ def test_a_digest_record_whose_row_a_writer_removed_applies_to_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     ds, _, second = _two_blank_imports(tmp_path)
-    ids = _queued_conversion(ds, monkeypatch, SLEAP_FORMAT)
+    ids = queued_conversion(ds, monkeypatch, BATCH, SLEAP_FORMAT)
     kept = [
         row for row in read_tracks_raw_index(_raw_index(ds)) if row["sequence"] == "b"
     ]
@@ -731,7 +713,7 @@ def test_a_queued_merge_records_the_composition_of_all_the_files_it_merged(
         [raw], patterns=["*.npz"], src_format="trex_npz", compute_md5=False
     )
 
-    _ = _queued_conversion(ds, monkeypatch, "trex_npz")
+    _ = queued_conversion(ds, monkeypatch, BATCH, "trex_npz")
 
     expected = tracks_raw_composition(
         [

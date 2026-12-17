@@ -8,34 +8,56 @@ files that name one entry are settled by the order of the raw index.
 
 from __future__ import annotations
 
+import os
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pandas as pd
 import pytest
 
+from mosaic.core import dataset as dataset_module
 from mosaic.core.dataset import Dataset
-from mosaic.core.entry import EntryKeyCollisionError
-from mosaic.core.pipeline import staged_tables
+from mosaic.core.entry import Entry, EntryKeyCollisionError
+from mosaic.core.pipeline import entry_keys, staged_tables, tracks_index
 from mosaic.core.pipeline.entry_pool import EntryFailure
+from mosaic.core.pipeline.index_commit import (
+    IndexBuild,
+    read_index_frame,
+    write_index_file,
+)
 from mosaic.core.pipeline.staged_tables import (
     StagedTrackTable,
     TableCommitter,
     sweep_staged,
 )
 from mosaic.core.pipeline.tracks_index import (
+    RawRowRemoved,
     TracksRowDraft,
     read_tracks_index,
     tracks_index_path,
+    write_tracks_row,
+    write_tracks_rows,
 )
+from mosaic.core.pipeline.tracks_raw_index import TracksRawIndexScope
 from mosaic.runlog import now_iso
 from tests.helpers import (
+    tracks_sequences,
+    tables_on_disk,
+    SLEAP_FORMAT,
     LONG_AGO,
+    before_the_tracks_write,
+    index_locked_out,
     make_dataset,
+    sleap_import_dataset,
+    sleap_imports,
     staged_track_table,
     started_line,
     write_run_log,
+    write_sleap_import,
+    write_trex_npz,
 )
 
 
@@ -138,10 +160,6 @@ def test_a_staged_table_that_is_gone_is_a_failure_and_the_others_are_published(
     assert list(read_tracks_index(ds)["sequence"]) == ["s2"]
 
 
-def _sequences(ds: Dataset) -> list[str]:
-    return list(read_tracks_index(ds)["sequence"])
-
-
 class _Clock:
     """A clock that moves only when a test says so."""
 
@@ -164,7 +182,7 @@ def test_added_tables_wait_for_a_flush_and_are_then_published_together(
     assert not tracks_index_path(ds).exists()
     assert all(table.staged.exists() for table in tables)
     assert committer.flush() == []
-    assert _sequences(ds) == ["s0", "s1", "s2"]
+    assert tracks_sequences(ds) == ["s0", "s1", "s2"]
     assert all(table.row.out_path.exists() for table in tables)
     assert not any(table.staged.exists() for table in tables)
 
@@ -176,9 +194,11 @@ def test_a_flush_of_a_batch_writes_the_index_once(
     batches: list[int] = []
     original = staged_tables.write_tracks_rows
 
-    def counting(target: Dataset, drafts: Sequence[TracksRowDraft]) -> None:
+    def counting(
+        target: Dataset, drafts: Sequence[TracksRowDraft]
+    ) -> list[TracksRowDraft]:
         batches.append(len(drafts))
-        original(target, drafts)
+        return original(target, drafts)
 
     monkeypatch.setattr(staged_tables, "write_tracks_rows", counting)
     committer = TableCommitter(ds, overwrite=False)
@@ -200,7 +220,7 @@ def test_a_batch_is_flushed_when_it_reaches_its_size(tmp_path: Path) -> None:
     assert not tracks_index_path(ds).exists()
     _ = committer.add([staged_track_table(ds, "s2", 2)])
 
-    assert _sequences(ds) == ["s0", "s1", "s2"]
+    assert tracks_sequences(ds) == ["s0", "s1", "s2"]
 
 
 def test_a_batch_is_flushed_when_its_oldest_table_has_waited_the_interval(
@@ -217,7 +237,7 @@ def test_a_batch_is_flushed_when_its_oldest_table_has_waited_the_interval(
     clock.now += 1.0
     _ = committer.add([staged_track_table(ds, "s2", 2)])
 
-    assert _sequences(ds) == ["s0", "s1", "s2"]
+    assert tracks_sequences(ds) == ["s0", "s1", "s2"]
 
 
 def test_the_interval_stretches_with_what_the_last_write_cost(
@@ -227,9 +247,10 @@ def test_the_interval_stretches_with_what_the_last_write_cost(
     clock = _Clock()
     original = staged_tables.write_tracks_rows
 
-    def slow(target: Dataset, drafts: Sequence[TracksRowDraft]) -> None:
-        original(target, drafts)
+    def slow(target: Dataset, drafts: Sequence[TracksRowDraft]) -> list[TracksRowDraft]:
+        left_out = original(target, drafts)
         clock.now += 8.0
+        return left_out
 
     monkeypatch.setattr(staged_tables, "write_tracks_rows", slow)
     committer = TableCommitter(ds, overwrite=False, interval=10.0, clock=clock)
@@ -239,11 +260,11 @@ def test_the_interval_stretches_with_what_the_last_write_cost(
     _ = committer.add([staged_track_table(ds, "s1", 1)])
     clock.now += 31.0
     _ = committer.add([staged_track_table(ds, "s2", 2)])
-    assert _sequences(ds) == ["s0"]
+    assert tracks_sequences(ds) == ["s0"]
     clock.now += 1.0
     _ = committer.add([staged_track_table(ds, "s3", 3)])
 
-    assert _sequences(ds) == ["s0", "s1", "s2", "s3"]
+    assert tracks_sequences(ds) == ["s0", "s1", "s2", "s3"]
 
 
 def test_the_first_table_of_an_entry_wins_inside_a_batch_and_across_batches(
@@ -304,7 +325,7 @@ def test_a_batch_publishes_the_tables_that_remain_when_one_is_gone(
     failures = committer.flush()
 
     assert [failure.key for failure in failures] == ["s2"]
-    assert _sequences(ds) == ["s1", "s3"]
+    assert tracks_sequences(ds) == ["s1", "s3"]
 
 
 def test_a_table_that_is_gone_does_not_claim_its_entry(tmp_path: Path) -> None:
@@ -342,7 +363,7 @@ def test_a_batch_naming_a_colliding_entry_is_refused_before_any_table_moves(
     held = [fresh.staged, repeated.staged, colliding.staged]
     assert all(path.exists() for path in held)
     assert not fresh.row.out_path.exists()
-    assert _sequences(ds) == ["a__x"]
+    assert tracks_sequences(ds) == ["a__x"]
 
 
 # --- Staged names carry the attempt that wrote them ------------------------------------
@@ -398,7 +419,7 @@ def test_two_shards_of_one_variant_keep_each_others_staged_tables(
     assert theirs.staged.exists()
     assert not earlier.staged.exists()
     assert _commit(TableCommitter(ds, overwrite=False), [theirs]) == []
-    assert _sequences(ds) == ["s1"]
+    assert tracks_sequences(ds) == ["s1"]
 
 
 def test_sweeping_removes_the_staged_tables_of_an_attempt_that_ended(
@@ -518,3 +539,576 @@ def test_sweeping_by_an_attempt_still_removes_the_files_of_the_old_name(
     assert removed == 1
     assert theirs.staged.exists()
     assert not old.staged.exists()
+
+
+# --- A table whose raw row is gone is not rowed -----------------------------------------
+
+
+def _raw_index_path(ds: Dataset) -> Path:
+    return ds.get_root("tracks_raw") / "index.csv"
+
+
+def _stage(ds: Dataset, sequence: str) -> StagedTrackTable:
+    """Convert the raw file of *sequence* into a staged table, writing no row."""
+    (row,) = [row for row in ds.read_tracks_raw_index() if row["sequence"] == sequence]
+    (table,) = ds.convert_track_file(pd.Series(row), {}, False).tables
+    return table
+
+
+def _move_into_place(tables: Sequence[StagedTrackTable]) -> None:
+    for table in tables:
+        os.replace(table.staged, table.row.out_path)
+
+
+def _remove_raw_row(ds: Dataset, file: Path) -> None:
+    """Remove the raw row that names *file*, and no other."""
+
+    def build(base: pd.DataFrame) -> IndexBuild[None]:
+        kept = [
+            ds.resolve_path(str(cell)).resolve() != file for cell in base["abs_path"]
+        ]
+        return IndexBuild(base.loc[kept], None)
+
+    write_index_file(_raw_index_path(ds), build)
+
+
+def _raw_reads(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
+    """Collect the paths that the tracks index write reads as committed indexes."""
+    reads: list[Path] = []
+    original = tracks_index.read_committed_index
+
+    def recording(path: Path) -> pd.DataFrame:
+        reads.append(path)
+        return original(path)
+
+    monkeypatch.setattr(tracks_index, "read_committed_index", recording)
+    return reads
+
+
+def _resolved_stored_paths(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Collect the stored paths that a dataset resolves with their links followed."""
+    resolved: list[str] = []
+    original = Dataset.resolved_stored_path
+
+    def recording(self: Dataset, stored: str) -> Path:
+        resolved.append(stored)
+        return original(self, stored)
+
+    monkeypatch.setattr(Dataset, "resolved_stored_path", recording)
+    return resolved
+
+
+def test_a_conversion_whose_raw_row_is_removed_before_its_commit_is_not_published(
+    tmp_path: Path,
+) -> None:
+    ds, files = sleap_imports(tmp_path, "a", "b")
+    gone, kept = _stage(ds, "a"), _stage(ds, "b")
+    _ = ds.drop_raw_tracks([files["a"].parent])
+
+    failures = _commit(TableCommitter(ds, overwrite=False), [gone, kept])
+
+    [failure] = failures
+    assert failure.key == str(files["a"])
+    assert str(files["a"]) in str(failure.error)
+    assert isinstance(failure.error, RawRowRemoved)
+    assert "raw row" in str(failure.error)
+    assert "removed" in str(failure.error)
+    assert not gone.row.out_path.exists()
+    assert tables_on_disk(ds) == ["g__b"]
+    assert tracks_sequences(ds) == ["b"]
+
+
+def test_a_conversion_whose_raw_row_is_removed_after_its_table_moved_is_not_rowed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds, files = sleap_imports(tmp_path, "a", "b")
+    before_the_tracks_write(
+        monkeypatch, lambda: ds.drop_raw_tracks([files["a"].parent])
+    )
+
+    outcome = ds.convert_all_tracks(source_format=SLEAP_FORMAT)
+
+    [failure] = outcome.failures
+    assert failure.key == str(files["a"])
+    assert "raw row" in failure.error
+    assert tables_on_disk(ds) == ["g__b"]
+    assert tracks_sequences(ds) == ["b"]
+
+
+def test_a_single_conversion_refuses_a_table_whose_raw_row_is_removed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds, files = sleap_imports(tmp_path, "a")
+    (row,) = ds.read_tracks_raw_index()
+    before_the_tracks_write(
+        monkeypatch, lambda: ds.drop_raw_tracks([files["a"].parent])
+    )
+
+    with pytest.raises(RawRowRemoved, match="raw row") as refused:
+        _ = ds.convert_one_track(pd.Series(row))
+
+    assert str(files["a"]) in str(refused.value)
+    assert tables_on_disk(ds) == []
+    assert read_tracks_index(ds).empty
+
+
+def test_a_merged_table_whose_first_raw_row_is_removed_is_refused_by_that_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = sleap_import_dataset(tmp_path / "ds")
+    directory = ds.base_dir / "raw" / "x" / "trex_npz"
+    for individual in range(3):
+        write_trex_npz(directory / f"x_fish{individual}.npz", individual=individual)
+    _ = ds.write_tracks_raw_index(
+        [
+            TracksRawIndexScope(
+                directory=directory, group="t", sequence="x", src_format="trex_npz"
+            )
+        ],
+        patterns=["*.npz"],
+        compute_md5=False,
+    )
+    before_the_tracks_write(
+        monkeypatch, lambda: _remove_raw_row(ds, directory / "x_fish0.npz")
+    )
+
+    outcome = ds.convert_all_tracks(source_format="trex_npz")
+
+    [failure] = outcome.failures
+    assert failure.key == str(directory / "x_fish0.npz")
+    assert tables_on_disk(ds) == []
+    assert read_tracks_index(ds).empty
+
+
+def test_the_write_returns_the_last_draft_of_each_entry_it_left_out(
+    tmp_path: Path,
+) -> None:
+    ds, files = sleap_imports(tmp_path, "a", "b")
+    gone, kept = _stage(ds, "a"), _stage(ds, "b")
+    _move_into_place([gone, kept])
+    _ = ds.drop_raw_tracks([files["a"].parent])
+    later = replace(gone.row, n_rows=gone.row.n_rows)
+
+    left_out = write_tracks_rows(ds, [gone.row, kept.row, later])
+
+    assert len(left_out) == 1
+    assert left_out[0] is later
+    assert tracks_sequences(ds) == ["b"]
+    assert gone.row.out_path.exists()
+
+
+def test_the_committer_unlinks_exactly_the_tables_the_write_left_out(
+    tmp_path: Path,
+) -> None:
+    ds, files = sleap_imports(tmp_path, "a", "b")
+    gone, kept = _stage(ds, "a"), _stage(ds, "b")
+    unrelated = staged_track_table(ds, "u", 7)
+    _ = ds.drop_raw_tracks([files["a"].parent])
+
+    failures = _commit(TableCommitter(ds, overwrite=False), [gone, kept, unrelated])
+
+    assert [failure.key for failure in failures] == [str(files["a"])]
+    assert not gone.row.out_path.exists()
+    assert kept.row.out_path.exists()
+    assert unrelated.row.out_path.exists()
+    assert sorted(tracks_sequences(ds)) == ["b", "u"]
+
+
+def test_the_build_reads_the_raw_index_on_every_run_and_writes_no_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds, files = sleap_imports(tmp_path, "a", "b")
+    tables = [_stage(ds, "a"), _stage(ds, "b")]
+    _move_into_place(tables)
+    reads = _raw_reads(monkeypatch)
+    left_out: list[list[str]] = []
+
+    def twice(
+        path: Path,
+        build: Callable[[pd.DataFrame], IndexBuild[list[tracks_index.TracksIndexRow]]],
+        **_options: object,
+    ) -> list[tracks_index.TracksIndexRow]:
+        first = build(read_index_frame(path)).value
+        _ = ds.drop_raw_tracks([files["a"].parent])
+        before = {
+            file: file.stat().st_mtime_ns
+            for file in ds.base_dir.rglob("*")
+            if file.is_file()
+        }
+        second = build(read_index_frame(path)).value
+        after = {
+            file: file.stat().st_mtime_ns
+            for file in ds.base_dir.rglob("*")
+            if file.is_file()
+        }
+        assert after == before
+        left_out.extend([[row.sequence for row in rows] for rows in (first, second)])
+        return second
+
+    monkeypatch.setattr(entry_keys, "write_index_file", twice)
+
+    _ = write_tracks_rows(ds, [table.row for table in tables])
+
+    assert left_out == [[], ["a"]]
+    assert reads == [_raw_index_path(ds)] * 2
+    assert not tracks_index_path(ds).exists()
+
+
+def test_the_committer_holds_no_index_lock_while_it_moves_or_unlinks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds, files = sleap_imports(tmp_path, "a", "b")
+    gone, kept = _stage(ds, "a"), _stage(ds, "b")
+    _ = _commit(TableCommitter(ds, overwrite=False), [staged_track_table(ds, "u", 7)])
+    _ = ds.drop_raw_tracks([files["a"].parent])
+    indexes = [tracks_index_path(ds), _raw_index_path(ds)]
+    probed: list[str] = []
+
+    def probe(step: str) -> None:
+        held = [index.name for index in indexes if index_locked_out(index, 0.2)]
+        assert held == [], f"{step} ran under the lock of {held}"
+        probed.append(step)
+
+    def replacing(source: Path, destination: Path) -> None:
+        probe("move")
+        os.replace(source, destination)
+
+    unlink = Path.unlink
+
+    def unlinking(self: Path, missing_ok: bool = False) -> None:
+        if self == gone.row.out_path:
+            probe("unlink")
+        unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(staged_tables, "os", SimpleNamespace(replace=replacing))
+    monkeypatch.setattr(Path, "unlink", unlinking)
+
+    _ = _commit(TableCommitter(ds, overwrite=False), [gone, kept])
+
+    assert probed == ["move", "move", "unlink"]
+
+
+def test_a_resample_commit_reads_no_raw_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    table = staged_track_table(ds, "s1", 1)
+    resampled = replace(
+        table,
+        row=replace(
+            table.row, producer="resample-tracks", consumed_source_roots=("tracks",)
+        ),
+    )
+    reads = _raw_reads(monkeypatch)
+
+    failures = _commit(TableCommitter(ds, overwrite=False), [resampled])
+
+    assert failures == []
+    assert reads == []
+    assert tracks_sequences(ds) == ["s1"]
+
+
+def test_a_raw_row_that_reaches_the_file_through_a_link_is_the_raw_row_of_its_table(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds, files = sleap_imports(tmp_path, "a", "b")
+    tables = [_stage(ds, "a"), _stage(ds, "b")]
+    alias = ds.base_dir / "alias"
+    alias.symlink_to(ds.base_dir / "raw", target_is_directory=True)
+
+    def through_link(cell: str) -> str:
+        return str(alias / ds.resolve_path(cell).relative_to(ds.base_dir / "raw"))
+
+    def build(base: pd.DataFrame) -> IndexBuild[None]:
+        return IndexBuild(
+            base.assign(
+                abs_path=[through_link(str(cell)) for cell in base["abs_path"]]
+            ),
+            None,
+        )
+
+    write_index_file(_raw_index_path(ds), build)
+    resolved = _resolved_stored_paths(monkeypatch)
+
+    failures = _commit(TableCommitter(ds, overwrite=False), tables)
+
+    assert failures == []
+    assert tracks_sequences(ds) == ["a", "b"]
+    assert len(resolved) == len(files) + len(tables)
+
+
+def test_a_batch_whose_sources_the_raw_index_names_resolves_no_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds, _ = sleap_imports(tmp_path, "a", "b")
+    tables = [_stage(ds, "a"), _stage(ds, "b")]
+    resolved = _resolved_stored_paths(monkeypatch)
+
+    failures = _commit(TableCommitter(ds, overwrite=False), tables)
+
+    assert failures == []
+    assert tracks_sequences(ds) == ["a", "b"]
+    assert resolved == []
+
+
+def test_a_draft_of_a_conversion_whose_raw_row_is_gone_cannot_be_written_alone(
+    tmp_path: Path,
+) -> None:
+    ds, files = sleap_imports(tmp_path, "a")
+    gone = _stage(ds, "a")
+    _move_into_place([gone])
+    _ = ds.drop_raw_tracks([files["a"].parent])
+
+    with pytest.raises(RawRowRemoved, match="raw row") as refused:
+        gone.row.write(ds)
+
+    assert str(files["a"]) in str(refused.value)
+    assert not tracks_index_path(ds).exists()
+
+
+def test_a_row_of_a_conversion_whose_raw_row_is_gone_cannot_be_written_alone(
+    tmp_path: Path,
+) -> None:
+    ds, files = sleap_imports(tmp_path, "a")
+    gone = _stage(ds, "a")
+    _move_into_place([gone])
+    _ = ds.drop_raw_tracks([files["a"].parent])
+    draft = gone.row
+
+    with pytest.raises(RawRowRemoved, match="raw row"):
+        write_tracks_row(
+            ds,
+            run_id=draft.run_id,
+            group=draft.group,
+            sequence=draft.sequence,
+            out_path=draft.out_path,
+            producer=draft.producer,
+            std_format=draft.std_format,
+            n_rows=draft.n_rows,
+            carries_tracklets=draft.carries_tracklets,
+            source=draft.source,
+            consumed_source_roots=draft.consumed_source_roots,
+        )
+
+    assert not tracks_index_path(ds).exists()
+
+
+def test_a_conversion_row_that_records_no_source_names_no_raw_row_to_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = make_dataset(tmp_path / "ds", roots=("tracks_raw", "tracks"))
+    table = staged_track_table(ds, "s1", 1)
+    sourceless = replace(
+        table, row=replace(table.row, consumed_source_roots=("tracks_raw",))
+    )
+    reads = _raw_reads(monkeypatch)
+
+    failures = _commit(TableCommitter(ds, overwrite=False), [sourceless])
+
+    assert failures == []
+    assert reads == []
+    assert tracks_sequences(ds) == ["s1"]
+
+
+def test_a_batch_whose_rows_are_all_left_out_writes_no_index(tmp_path: Path) -> None:
+    ds, files = sleap_imports(tmp_path, "a")
+    gone = _stage(ds, "a")
+    _ = ds.drop_raw_tracks([files["a"].parent])
+
+    failures = _commit(TableCommitter(ds, overwrite=False), [gone])
+
+    assert [failure.key for failure in failures] == [str(files["a"])]
+    assert not tracks_index_path(ds).exists()
+    assert tables_on_disk(ds) == []
+
+
+def test_the_entry_of_a_row_that_is_left_out_takes_no_part_in_the_key_check_of_the_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = sleap_import_dataset(tmp_path / "ds")
+    file = write_sleap_import(ds, "x", group="a")
+    gone = _stage(ds, "x")
+    _move_into_place([gone])
+    _ = _commit(
+        TableCommitter(ds, overwrite=False), [staged_track_table(ds, "a__x", 0)]
+    )
+    _ = ds.drop_raw_tracks([file.parent])
+
+    # Joined with its group, the entry of the left-out row names the key of ("", "a__x").
+    # The check before the write sees no index, as a writer that ran before the first
+    # write landed does, and the decision of the write sees the row.
+    def nothing_indexed(_path: Path) -> set[Entry]:
+        return set()
+
+    monkeypatch.setattr(entry_keys, "index_entries", nothing_indexed)
+
+    left_out = write_tracks_rows(ds, [gone.row])
+
+    assert left_out == [gone.row]
+    assert tracks_sequences(ds) == ["a__x"]
+
+
+# --- A delete interleaved with a conversion's commit ------------------------------------
+
+_BEFORE_THE_RAW_WRITE = "before the raw-row write"
+_BETWEEN_THE_WRITES = "between the two writes"
+_AFTER_THE_WRITES = "after both writes"
+_AFTER_THE_CALL = "after the call"
+
+
+def _around_the_writes_of_a_drop(
+    monkeypatch: pytest.MonkeyPatch,
+    ds: Dataset,
+    *,
+    before_first: Callable[[], object] | None = None,
+    before_second: Callable[[], object] | None = None,
+    after_second: Callable[[], object] | None = None,
+    in_build: Callable[[Path], object] | None = None,
+) -> None:
+    """Run actions around the two index writes of ``drop_raw_tracks``.
+
+    The first write removes the raw rows and the second the tracks rows. *in_build*
+    is called with the index being written from inside each write's build, which runs
+    under that index's lock.
+    """
+    original = dataset_module.write_index_file
+    raw, tracks = _raw_index_path(ds), tracks_index_path(ds)
+
+    def writing[V](
+        path: Path,
+        build: Callable[[pd.DataFrame], IndexBuild[V]],
+        *,
+        dataset_dir: Path | None = None,
+    ) -> V:
+        first = path == raw
+        action = before_first if first else before_second
+        if action is not None:
+            _ = action()
+
+        def observed(base: pd.DataFrame) -> IndexBuild[V]:
+            if in_build is not None:
+                _ = in_build(path)
+            return build(base)
+
+        written = original(path, observed, dataset_dir=dataset_dir)
+        if path == tracks and after_second is not None:
+            _ = after_second()
+        return written
+
+    monkeypatch.setattr(dataset_module, "write_index_file", writing)
+
+
+def _rows_without_a_raw_row(ds: Dataset) -> list[str]:
+    """The sequences of the tracks rows whose source no raw row names."""
+    named = {
+        ds.resolve_path(row["abs_path"]).resolve() for row in ds.read_tracks_raw_index()
+    }
+    index = read_tracks_index(ds)
+    return [
+        str(sequence)
+        for sequence, source in zip(
+            index["sequence"], index["source_abs_path"], strict=True
+        )
+        if ds.resolve_path(str(source)).resolve() not in named
+    ]
+
+
+@pytest.mark.parametrize(
+    "point",
+    [_BEFORE_THE_RAW_WRITE, _BETWEEN_THE_WRITES, _AFTER_THE_WRITES, _AFTER_THE_CALL],
+)
+def test_a_delete_interleaved_with_a_conversions_commit_leaves_no_table_over_removed_raw_rows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, point: str
+) -> None:
+    ds, files = sleap_imports(tmp_path, "a", "b")
+    gone, kept = _stage(ds, "a"), _stage(ds, "b")
+    assert _commit(TableCommitter(ds, overwrite=False), [kept]) == []
+    failures: list[EntryFailure] = []
+
+    def commit_gone() -> None:
+        failures.extend(_commit(TableCommitter(ds, overwrite=False), [gone]))
+
+    _around_the_writes_of_a_drop(
+        monkeypatch,
+        ds,
+        before_first=commit_gone if point == _BEFORE_THE_RAW_WRITE else None,
+        before_second=commit_gone if point == _BETWEEN_THE_WRITES else None,
+        after_second=commit_gone if point == _AFTER_THE_WRITES else None,
+    )
+
+    dropped = ds.drop_raw_tracks([files["a"].parent])
+    if point == _AFTER_THE_CALL:
+        commit_gone()
+
+    assert not gone.row.out_path.exists()
+    assert tables_on_disk(ds) == ["g__b"]
+    assert tracks_sequences(ds) == ["b"]
+    assert _rows_without_a_raw_row(ds) == []
+    variant = gone.row.run_id
+    assert not ds.conversion_facts({variant}).is_current(variant, "g", "a")
+    if point == _BEFORE_THE_RAW_WRITE:
+        assert failures == []
+        assert [row["sequence"] for row in dropped.tracks] == ["a"]
+    else:
+        [failure] = failures
+        assert failure.key == str(files["a"])
+        assert isinstance(failure.error, RawRowRemoved)
+        assert dropped.tracks == ()
+
+
+def test_a_row_written_between_the_raw_write_and_the_tracks_write_of_a_delete_is_removed_by_the_second(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds, files = sleap_imports(tmp_path, "a", "b")
+    gone = _stage(ds, "a")
+    committed: list[list[str]] = []
+
+    def commit_before_the_raw_rows_go() -> None:
+        assert _commit(TableCommitter(ds, overwrite=False), [gone]) == []
+        committed.append(tracks_sequences(ds))
+
+    _around_the_writes_of_a_drop(
+        monkeypatch, ds, before_first=commit_before_the_raw_rows_go
+    )
+
+    dropped = ds.drop_raw_tracks([files["a"].parent])
+
+    assert committed == [["a"]]
+    assert [row["sequence"] for row in dropped.tracks] == ["a"]
+    assert not gone.row.out_path.exists()
+    assert tracks_sequences(ds) == []
+
+
+def test_a_delete_holds_neither_index_lock_around_the_other_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds, files = sleap_imports(tmp_path, "a", "b")
+    _ = _commit(TableCommitter(ds, overwrite=False), [_stage(ds, "b")])
+    _ = _commit(TableCommitter(ds, overwrite=False), [_stage(ds, "a")])
+    raw, tracks = _raw_index_path(ds), tracks_index_path(ds)
+    probed: list[tuple[str, str]] = []
+
+    def probe(writing: Path) -> None:
+        other = tracks if writing == raw else raw
+        assert not index_locked_out(other, 0.2), (
+            f"the write of {writing.name} ran under the lock of {other.name}"
+        )
+        probed.append((writing.parent.name, other.parent.name))
+
+    def probe_both() -> None:
+        for index in (raw, tracks):
+            assert not index_locked_out(index, 0.2), f"{index.name} is locked"
+        probed.append(("between", "both"))
+
+    _around_the_writes_of_a_drop(
+        monkeypatch, ds, in_build=probe, before_second=probe_both
+    )
+
+    dropped = ds.drop_raw_tracks([files["a"].parent])
+
+    assert [row["sequence"] for row in dropped.tracks] == ["a"]
+    assert probed == [
+        ("tracks_raw", "tracks"),
+        ("between", "both"),
+        ("tracks", "tracks_raw"),
+    ]

@@ -2315,7 +2315,7 @@ def test_a_batch_of_drafts_gives_the_index_of_the_same_rows_written_one_by_one(
     batched, single = _dataset(tmp_path / "a"), _dataset(tmp_path / "b")
     names = [f"s{i}" for i in range(6)]
 
-    write_tracks_rows(batched, [_draft(batched, name) for name in names])
+    _ = write_tracks_rows(batched, [_draft(batched, name) for name in names])
     for name in names:
         _draft(single, name).write(single)
 
@@ -2342,7 +2342,7 @@ def test_a_batch_writes_the_index_once(
 
     monkeypatch.setattr(IndexCSV, "appended", counting)
 
-    write_tracks_rows(ds, drafts)
+    _ = write_tracks_rows(ds, drafts)
 
     assert appended == [12]
     assert len(read_tracks_index(ds)) == 12
@@ -2352,7 +2352,7 @@ def test_a_batch_keeps_the_last_draft_of_an_entry_it_names_twice(
     tmp_path: Path,
 ) -> None:
     ds = _dataset(tmp_path)
-    write_tracks_rows(
+    _ = write_tracks_rows(
         ds,
         [
             _draft(ds, "a", source_md5="1"),
@@ -2370,9 +2370,9 @@ def test_a_batch_replaces_the_row_an_earlier_write_made_for_an_entry(
     tmp_path: Path,
 ) -> None:
     ds = _dataset(tmp_path)
-    write_tracks_rows(ds, [_draft(ds, "a", source_md5="1"), _draft(ds, "b")])
+    _ = write_tracks_rows(ds, [_draft(ds, "a", source_md5="1"), _draft(ds, "b")])
 
-    write_tracks_rows(ds, [_draft(ds, "c"), _draft(ds, "a", source_md5="2")])
+    _ = write_tracks_rows(ds, [_draft(ds, "c"), _draft(ds, "a", source_md5="2")])
 
     index = read_tracks_index(ds)
     assert list(index["sequence"]) == ["b", "c", "a"]
@@ -2381,10 +2381,10 @@ def test_a_batch_replaces_the_row_an_earlier_write_made_for_an_entry(
 
 def test_a_batch_with_a_colliding_entry_writes_none_of_it(tmp_path: Path) -> None:
     ds = _dataset(tmp_path)
-    write_tracks_rows(ds, [_draft(ds, "a__x")])
+    _ = write_tracks_rows(ds, [_draft(ds, "a__x")])
 
     with pytest.raises(EntryKeyCollisionError):
-        write_tracks_rows(ds, [_draft(ds, "fresh"), _draft(ds, "x", group="a")])
+        _ = write_tracks_rows(ds, [_draft(ds, "fresh"), _draft(ds, "x", group="a")])
 
     assert list(read_tracks_index(ds)["sequence"]) == ["a__x"]
 
@@ -2392,7 +2392,7 @@ def test_a_batch_with_a_colliding_entry_writes_none_of_it(tmp_path: Path) -> Non
 def test_an_empty_batch_creates_no_index(tmp_path: Path) -> None:
     ds = _dataset(tmp_path)
 
-    write_tracks_rows(ds, [])
+    _ = write_tracks_rows(ds, [])
 
     assert not tracks_index_path(ds).exists()
 
@@ -2477,7 +2477,12 @@ def test_a_linked_rows_source_and_appearance_paths_name_the_sources_files(
     raw.parent.mkdir(parents=True, exist_ok=True)
     _ = raw.write_bytes(b"raw")
     add_tracks_variant(
-        source, "convert-trex_npz.0.3-aaaaaaaaaa", "s1", source=raw, appearance_dim=4
+        source,
+        "convert-trex_npz.0.3-aaaaaaaaaa",
+        "s1",
+        source=raw,
+        appearance_dim=4,
+        consumed_source_roots=(),
     )
     reader = make_dataset(tmp_path / "reader", name="reader")
     _ = reader.add_link(DatasetLink(id="source", path="../source"))
@@ -2500,7 +2505,12 @@ def test_the_linked_path_columns_are_the_portability_passes_columns(
     raw.parent.mkdir(parents=True, exist_ok=True)
     _ = raw.write_bytes(b"raw")
     add_tracks_variant(
-        probe, "convert-trex_npz.0.3-aaaaaaaaaa", "s1", source=raw, appearance_dim=4
+        probe,
+        "convert-trex_npz.0.3-aaaaaaaaaa",
+        "s1",
+        source=raw,
+        appearance_dim=4,
+        consumed_source_roots=(),
     )
 
     columns = portable_columns(probe, probe.get_root("tracks") / "index.csv")

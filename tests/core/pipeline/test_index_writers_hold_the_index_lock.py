@@ -87,7 +87,7 @@ class TestKeyCollisions:
         index = self._index(dataset)
 
         with pytest.raises(EntryKeyCollisionError):
-            append_refusing_key_collision(
+            _ = append_refusing_key_collision(
                 dataset, index, [_EntryRow("train", "s1")], [("train", "s1")]
             )
 
@@ -98,7 +98,7 @@ class TestKeyCollisions:
         self, dataset: Dataset, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         index = self._index(dataset)
-        append_refusing_key_collision(
+        _ = append_refusing_key_collision(
             dataset, index, [_EntryRow("train", "s1")], [("train", "s1")]
         )
         before = index.path.read_bytes()
@@ -111,7 +111,7 @@ class TestKeyCollisions:
         monkeypatch.setattr(entry_keys, "index_entries", nothing_indexed)
 
         with pytest.raises(EntryKeyCollisionError):
-            append_refusing_key_collision(
+            _ = append_refusing_key_collision(
                 dataset, index, [_EntryRow("", "train__s1")], [("", "train__s1")]
             )
 

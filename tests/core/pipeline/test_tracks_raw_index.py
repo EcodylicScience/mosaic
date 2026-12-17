@@ -79,6 +79,7 @@ from mosaic.core.pipeline.tracks_raw_index import (
 )
 
 from tests.helpers import (
+    SLEAP_FORMAT,
     BATCH,
     RAW_STAMP,
     commit,
@@ -1004,7 +1005,6 @@ def test_write_tracks_raw_index_empty_scopes_rewrites_existing_verbatim(
 
 # --- write_tracks_raw_index replaces only what its walk covers ----------------
 
-SLEAP_FORMAT = "sleap_analysis_h5"
 MERGING_FORMAT = "trex_npz"
 
 

@@ -7,7 +7,9 @@ from pathlib import Path
 import pytest
 
 from mosaic.core.pipeline import index_lock as lock_module
+from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline.index_commit import ROWS_BATCH_VARIABLE, forget_pending
+from mosaic.core.pipeline.ops import run_op
 from mosaic.core.pipeline.rows_file import IndexMutation, parse_rows_file
 from tests.helpers.runlog import all_logged_events
 
@@ -60,3 +62,29 @@ def rowed_entries(base_dir: Path, execution_id: str) -> dict[str, bool]:
         for event in all_logged_events(base_dir, execution_id)
         if event["ev"] == "entry_end"
     }
+
+
+def attempt_ids(ds: Dataset) -> list[str]:
+    """The ids of the attempts that left a run-log in *ds*, in sorted order."""
+    return sorted(
+        path.stem for path in (ds.base_dir / ".mosaic" / "runs").glob("*.jsonl")
+    )
+
+
+def queued_conversion(
+    ds: Dataset,
+    monkeypatch: pytest.MonkeyPatch,
+    batch: str,
+    source_format: str = "trex_npz",
+) -> list[str]:
+    """Run the conversion of *source_format* in attempt mode for *batch*, then leave it.
+
+    Returns:
+        The ids of the attempts the dataset holds, which a commit of *batch* applies.
+    """
+    monkeypatch.setenv(ROWS_BATCH_VARIABLE, batch)
+    _ = run_op(ds, "convert-tracks", {"source_format": source_format})
+    ids = attempt_ids(ds)
+    monkeypatch.delenv(ROWS_BATCH_VARIABLE)
+    forget_pending()
+    return ids

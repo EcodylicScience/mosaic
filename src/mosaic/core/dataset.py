@@ -11883,7 +11883,7 @@ class Dataset:
             for found in entries_named_twice(
                 by_format[src_format],
                 one_file_per_sequence=not merges(src_format),
-                resolve=self._resolved_stored_path,
+                resolve=self.resolved_stored_path,
             )
         ]
 
@@ -11904,7 +11904,7 @@ class Dataset:
         stored = str(row.get("abs_path", "") or "").strip()
         if not stored:
             return False
-        resolved = self._resolved_stored_path(stored)
+        resolved = self.resolved_stored_path(stored)
         return resolved in walked or any(walk.accepts(resolved) for walk in walks)
 
     def _refuse_assigned_entries_named_twice(
@@ -11928,9 +11928,7 @@ class Dataset:
         )
         if found is None:
             return
-        fresh_files = {
-            self._resolved_stored_path(str(row["abs_path"])) for row in fresh
-        }
+        fresh_files = {self.resolved_stored_path(str(row["abs_path"])) for row in fresh}
         first, second = found.files[0], found.files[1]
         raise RawEntryNamedTwice(
             found.entry,
@@ -11941,7 +11939,7 @@ class Dataset:
             ),
         )
 
-    def _resolved_stored_path(self, stored: str) -> Path:
+    def resolved_stored_path(self, stored: str) -> Path:
         """The file a row's stored ``abs_path`` names, with links followed."""
         return self.resolve_path(stored).resolve()
 
@@ -11958,9 +11956,7 @@ class Dataset:
         for plan in plans:
             for row in plan.rows:
                 if (row["group"], row["sequence"]) == found.entry:
-                    scanned.setdefault(
-                        self._resolved_stored_path(row["abs_path"]), plan
-                    )
+                    scanned.setdefault(self.resolved_stored_path(row["abs_path"]), plan)
         claiming = self.sources_claiming("tracks")
         patterns = {
             source.id: source.sequence_path_pattern
@@ -12553,7 +12549,7 @@ class Dataset:
         # inside the lock: a writer that landed rows while this one scanned wrote
         # exactly the rows this one must preserve.
         out_csv.parent.mkdir(parents=True, exist_ok=True)
-        walked = {self._resolved_stored_path(row["abs_path"]) for row in fresh}
+        walked = {self.resolved_stored_path(row["abs_path"]) for row in fresh}
 
         def merge(base: pd.DataFrame) -> IndexBuild[pd.DataFrame]:
             existing = index_records(base)

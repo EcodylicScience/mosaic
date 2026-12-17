@@ -44,7 +44,7 @@ from typing import TYPE_CHECKING, Final, Literal, Protocol, cast, get_args
 import pandas as pd
 
 from mosaic.core.entry import Entry, EntryKeyCollisionError
-from mosaic.core.helpers import text_cell, to_safe_name
+from mosaic.core.helpers import make_entry_key, text_cell, to_safe_name
 from mosaic.core.pipeline.entry_keys import (
     append_refusing_key_collision,
     key_collision_at_write,
@@ -61,6 +61,7 @@ from mosaic.core.pipeline._utils import hash_params
 from mosaic.core.pipeline.index_commit import (
     IndexBuild,
     overlaid_index,
+    read_committed_index,
     write_index_file,
 )
 from mosaic.core.pipeline.index_csv import (
@@ -176,6 +177,7 @@ __all__ = [
     "tracks_rows",
     "tracks_variant_location",
     "refuse_colliding_drafts",
+    "RawRowRemoved",
     "write_tracks_row",
     "write_tracks_rows",
 ]
@@ -2342,6 +2344,19 @@ def backfill_known_tail_loss(ds: Dataset, *, dry_run: bool = False) -> CellBackf
     return _backfill_cell(ds, _KNOWN_TAIL_LOSS, judge, dry_run=dry_run)
 
 
+class RawRowRemoved(RuntimeError):
+    """The raw row of a conversion was removed before its row was written."""
+
+    @classmethod
+    def of(cls, draft: TracksRowDraft) -> RawRowRemoved:
+        """The error for *draft*, naming its source and its entry."""
+        key = make_entry_key(text_cell(draft.group), text_cell(draft.sequence))
+        return cls(
+            f"the raw row of {draft.source} was removed, so no row was written "
+            f"for entry {key}."
+        )
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class TracksRowDraft:
     """The arguments of one :func:`write_tracks_row` call, held for a later write.
@@ -2374,8 +2389,14 @@ class TracksRowDraft:
     converter_origin: InstalledOrigin | None = None
 
     def write(self, ds: Dataset) -> None:
-        """Write the row, as :func:`write_tracks_row` does."""
-        write_tracks_rows(ds, [self])
+        """Write the row, as :func:`write_tracks_row` does.
+
+        Raises:
+            RawRowRemoved: If the draft consumes ``tracks_raw`` and no row of
+                ``tracks_raw/index.csv`` names its source. No row is written.
+        """
+        if write_tracks_rows(ds, [self]):
+            raise RawRowRemoved.of(self)
 
 
 def write_tracks_row(
@@ -2477,38 +2498,39 @@ def write_tracks_row(
     survives a move or a sync between machines. Call this *after* writing the
     parquet: ``IndexRowBase`` existence-checks an absolute ``abs_path``, which is
     what a ``tracks`` root outside the dataset tree produces.
+
+    Raises:
+        RawRowRemoved: If the row consumes ``tracks_raw`` and no row of
+            ``tracks_raw/index.csv`` names its source. No row is written.
     """
-    write_tracks_rows(
-        ds,
-        [
-            TracksRowDraft(
-                run_id=run_id,
-                group=group,
-                sequence=sequence,
-                out_path=out_path,
-                producer=producer,
-                std_format=std_format,
-                n_rows=n_rows,
-                carries_tracklets=carries_tracklets,
-                producer_run_id=producer_run_id,
-                source=source,
-                source_md5=source_md5,
-                consumed_source_roots=consumed_source_roots,
-                records_media=records_media,
-                media_composition=media_composition,
-                media_frames=media_frames,
-                frames_read=frames_read,
-                known_tail_loss=known_tail_loss,
-                first_frame=first_frame,
-                consumed_composition=consumed_composition,
-                appearance_path=appearance_path,
-                converter_origin=converter_origin,
-            )
-        ],
-    )
+    TracksRowDraft(
+        run_id=run_id,
+        group=group,
+        sequence=sequence,
+        out_path=out_path,
+        producer=producer,
+        std_format=std_format,
+        n_rows=n_rows,
+        carries_tracklets=carries_tracklets,
+        producer_run_id=producer_run_id,
+        source=source,
+        source_md5=source_md5,
+        consumed_source_roots=consumed_source_roots,
+        records_media=records_media,
+        media_composition=media_composition,
+        media_frames=media_frames,
+        frames_read=frames_read,
+        known_tail_loss=known_tail_loss,
+        first_frame=first_frame,
+        consumed_composition=consumed_composition,
+        appearance_path=appearance_path,
+        converter_origin=converter_origin,
+    ).write(ds)
 
 
-def write_tracks_rows(ds: Dataset, drafts: Sequence[TracksRowDraft]) -> None:
+def write_tracks_rows(
+    ds: Dataset, drafts: Sequence[TracksRowDraft]
+) -> list[TracksRowDraft]:
     """Record several standardized-tracks tables in one write of the index.
 
     What :func:`write_tracks_row` does for one table, for a writer that publishes
@@ -2523,6 +2545,18 @@ def write_tracks_rows(ds: Dataset, drafts: Sequence[TracksRowDraft]) -> None:
     collision between any two entries of the batch, or with the index, refuses
     the whole batch and writes none of it.
 
+    A draft that consumes the ``tracks_raw`` root and records a source, as a
+    conversion does, is written only if a row of ``tracks_raw/index.csv`` names
+    that source. The write reads that index as committed, inside the build of
+    the write and on every run of it, so a delete of the import that landed
+    first is seen. A draft whose source no raw row names is left out, and so is
+    every earlier draft of its entry. A table the caller moved into place for
+    such a draft stays where it is, and the caller removes it.
+
+    Returns:
+        The last draft of each entry the write left out, in the order of
+        *drafts*. Empty when every row was written.
+
     Raises:
         EntryKeyCollisionError: If a new entry shares its key with an entry of
             the index, of the media index or of the batch, or takes a continuous
@@ -2531,7 +2565,7 @@ def write_tracks_rows(ds: Dataset, drafts: Sequence[TracksRowDraft]) -> None:
     from mosaic.core.pipeline.sequence_index import media_compositions_for
 
     if not drafts:
-        return
+        return []
     entries = validated_entries((draft.group, draft.sequence) for draft in drafts)
     unrecorded = [
         position
@@ -2573,12 +2607,81 @@ def write_tracks_rows(ds: Dataset, drafts: Sequence[TracksRowDraft]) -> None:
         )
         for position, (entry, draft) in enumerate(zip(entries, drafts, strict=True))
     ]
-    append_refusing_key_collision(
+    draft_of = {
+        (row.run_id, row.group, row.sequence): draft
+        for row, draft in zip(rows, drafts, strict=True)
+    }
+    left_out = append_refusing_key_collision(
         ds,
         tracks_index(tracks_index_path(ds)),
         keep_last_of_each_key(rows),
         set(entries),
+        keep=_keeping_rows_with_raw_rows(ds, draft_of),
     )
+    return [draft_of[(row.run_id, row.group, row.sequence)] for row in left_out]
+
+
+_RAW_TRACKS_ROOT: Final = "tracks_raw"
+
+
+def _keeping_rows_with_raw_rows(
+    ds: Dataset, draft_of: Mapping[tuple[str, str, str], TracksRowDraft]
+) -> Callable[
+    [Sequence[TracksIndexRow]], tuple[list[TracksIndexRow], list[TracksIndexRow]]
+]:
+    """The ``keep`` of the tracks index write, which leaves out rows.
+
+    A row is left out when its draft consumes the raw tracks root, it records a
+    source, and no row of ``tracks_raw/index.csv`` names the file that source
+    resolves to. A row that records no source names no raw file and is kept.
+    The raw index is read, as committed, once for each call, and not at all
+    when no row of the call is checked. Stored cells are compared first, which
+    touches no file. Only a checked row whose cell no raw row holds sends the
+    call to compare the paths with their links followed, and the raw rows are
+    then resolved once.
+
+    Args:
+        ds: The dataset that holds both indexes.
+        draft_of: The draft that each row was built from, by the row's
+            ``(run_id, group, sequence)``.
+    """
+
+    def names_a_raw_file(row: TracksIndexRow) -> bool:
+        draft = draft_of[(row.run_id, row.group, row.sequence)]
+        return _RAW_TRACKS_ROOT in draft.consumed_source_roots and bool(
+            row.source_abs_path
+        )
+
+    def keep(
+        rows: Sequence[TracksIndexRow],
+    ) -> tuple[list[TracksIndexRow], list[TracksIndexRow]]:
+        if not any(names_a_raw_file(row) for row in rows):
+            return list(rows), []
+        stored = {
+            cell
+            for record in index_records(
+                read_committed_index(ds.get_root(_RAW_TRACKS_ROOT) / "index.csv")
+            )
+            if (cell := record["abs_path"].strip())
+        }
+        resolved: set[Path] | None = None
+
+        def is_named(row: TracksIndexRow) -> bool:
+            nonlocal resolved
+            if row.source_abs_path in stored:
+                return True
+            if resolved is None:
+                resolved = {ds.resolved_stored_path(cell) for cell in stored}
+            return ds.resolved_stored_path(row.source_abs_path) in resolved
+
+        kept: list[TracksIndexRow] = []
+        left_out: list[TracksIndexRow] = []
+        for row in rows:
+            gone = names_a_raw_file(row) and not is_named(row)
+            (left_out if gone else kept).append(row)
+        return kept, left_out
+
+    return keep
 
 
 def _recorded_media(
@@ -2672,7 +2775,7 @@ def index_tracks_variant(
                 carries_tracklets=carries_tracklets,
             )
         )
-    write_tracks_rows(ds, drafts)
+    _ = write_tracks_rows(ds, drafts)
     return len(drafts)
 
 

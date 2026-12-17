@@ -799,7 +799,7 @@ def test_a_key_collision_is_decided_over_the_rows_a_concurrent_generation_added(
     )
 
     with pytest.raises(EntryKeyCollisionError):
-        append_refusing_key_collision(
+        _ = append_refusing_key_collision(
             dataset, entries, [_EntryRow("", "train__s1")], [("", "train__s1")]
         )
 

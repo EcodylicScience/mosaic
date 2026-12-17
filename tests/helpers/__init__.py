@@ -123,8 +123,10 @@ What lives where:
   mode, with the dataset each starts from, runs any producer in both modes and compares
   the datasets strictly, sets every variable of attempt mode, and makes a finished
   attempt read as one killed after rowing, its appends lost.
-- ``rows_files`` puts a test in attempt mode and reads back the records and the
-  ``rowed`` marks that the attempt wrote.
+- ``rows_files`` puts a test in attempt mode, runs a conversion there, and reads back
+  the records and the ``rowed`` marks that the attempt wrote.
+- ``conversion_races`` runs a delete or another conversion at a named point of a
+  conversion's commit, and lists the staged files of a dataset.
 - ``staged_tracks`` stages a track table beside its final name, with the draft of the
   row that publishes it.
 - ``encoders`` lists the encoders that a test says the ffmpeg build has.
@@ -784,8 +786,16 @@ from tests.helpers.entry_rows import (
     entry_drop,
     entry_finish,
 )
+from tests.helpers.conversion_races import (
+    before_the_move,
+    before_the_tracks_write,
+    drop_beside_an_attempt,
+    staged_files,
+)
 from tests.helpers.rows_files import (
+    attempt_ids,
     enter_attempt_mode,
+    queued_conversion,
     read_mounts_as_local,
     recorded_mutations,
     rowed_entries,
@@ -1104,6 +1114,10 @@ from tests.helpers.tracks import (
     SLEAP_IMPORT_FILE,
     index_sleap_import,
     sleap_import_dataset,
+    sleap_imports,
+    SLEAP_FORMAT,
+    tables_on_disk,
+    tracks_sequences,
     write_sleap_import,
     SYNTHETIC_ARENA_3D,
     SYNTHETIC_DROPOUTS,
@@ -1831,6 +1845,12 @@ __all__ = [
     "record_entry_predictions",
     "record_entry_selection",
     "recorded_mutations",
+    "attempt_ids",
+    "before_the_move",
+    "before_the_tracks_write",
+    "drop_beside_an_attempt",
+    "queued_conversion",
+    "staged_files",
     "enter_attempt_mode",
     "read_mounts_as_local",
     "rowed_entries",
@@ -2031,6 +2051,10 @@ __all__ = [
     "SLEAP_IMPORT_FILE",
     "index_sleap_import",
     "sleap_import_dataset",
+    "sleap_imports",
+    "SLEAP_FORMAT",
+    "tables_on_disk",
+    "tracks_sequences",
     "write_sleap_import",
     "ImageFormat",
     "DANDI_DATA_VARIABLE",

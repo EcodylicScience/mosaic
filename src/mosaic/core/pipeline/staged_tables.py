@@ -34,7 +34,12 @@ from mosaic.core.helpers import make_entry_key, text_cell
 from .entry_pool import EntryFailure
 from .pacing import Pacer
 from .process_liveness import attempt_is_over
-from .tracks_index import TracksRowDraft, refuse_colliding_drafts, write_tracks_rows
+from .tracks_index import (
+    RawRowRemoved,
+    TracksRowDraft,
+    refuse_colliding_drafts,
+    write_tracks_rows,
+)
 from .writers import write_parquet_atomic
 
 if TYPE_CHECKING:
@@ -240,7 +245,10 @@ class TableCommitter:
         """Move the tables of *batch* into place, and write the rows of those kept.
 
         What is kept is settled first and checked for key collisions before any
-        table moves, so that a refused batch leaves only staged files.
+        table moves, so that a refused batch leaves only staged files. A table
+        whose row the write leaves out, because the raw row of its source is
+        gone, is removed from its final path after the write. No index lock is
+        held around a move, the write or a removal.
         """
         lost: list[EntryFailure] = []
         discarded: list[StagedTrackTable] = []
@@ -269,8 +277,18 @@ class TableCommitter:
                 continue
             drafts.append(table.row)
             self._published.add(table.row.out_path)
-        write_tracks_rows(self._ds, drafts)
-        return lost
+        left_out = write_tracks_rows(self._ds, drafts)
+        for draft in left_out:
+            draft.out_path.unlink(missing_ok=True)
+        return [*lost, *(self._raw_row_removed(draft) for draft in left_out)]
+
+    @staticmethod
+    def _raw_row_removed(draft: TracksRowDraft) -> EntryFailure:
+        """The failure of an entry whose raw row was removed before its row."""
+        try:
+            raise RawRowRemoved.of(draft)
+        except RawRowRemoved as removed:
+            return EntryFailure.capture(str(draft.source), removed)
 
     @staticmethod
     def _lost(table: StagedTrackTable, cause: FileNotFoundError) -> EntryFailure:

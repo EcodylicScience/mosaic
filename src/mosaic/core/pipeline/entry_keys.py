@@ -15,7 +15,7 @@ index write can still pass both checks.
 from __future__ import annotations
 
 import csv
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -29,6 +29,7 @@ from mosaic.core.pipeline.index_commit import (
     write_index_file,
 )
 from mosaic.core.pipeline.index_csv import IndexCSV, SchemaRowBase, index_records
+from mosaic.core.pipeline.rows_file import row_cells
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
@@ -116,14 +117,35 @@ def key_collision_at_write(
 
 
 def append_refusing_key_collision[RowT: SchemaRowBase](
-    ds: Dataset, index: IndexCSV[RowT], rows: list[RowT], written: Iterable[Entry]
-) -> None:
+    ds: Dataset,
+    index: IndexCSV[RowT],
+    rows: list[RowT],
+    written: Iterable[Entry],
+    *,
+    keep: Callable[[Sequence[RowT]], tuple[list[RowT], list[RowT]]] | None = None,
+) -> list[RowT]:
     """Append *rows* to *index*, refusing a new entry of *written* that collides.
 
     The check runs once before the write, because taking the lock creates an
     absent index and a refused first write would leave it empty. It runs again
     as the decision of the write, over the rows the write is handed. A row that
     another writer appends first is then part of the check.
+
+    Args:
+        ds: The dataset that holds the index.
+        index: The index to append to.
+        rows: The rows to append.
+        written: The entries of *rows*. The check before the write covers all of
+            them.
+        keep: Decides, inside the write, which of *rows* the index takes. It
+            receives *rows* and returns the rows to append and the rows to leave
+            out, each in the order given. The collision check of the write then
+            covers the entries of the kept rows alone, and a write that keeps
+            none leaves the index as it is. It runs again with each run of the
+            build, so what it reads is read again. ``None`` keeps every row.
+
+    Returns:
+        The rows left out, in the order *keep* returned them, empty without *keep*.
 
     Raises:
         EntryKeyCollisionError: If a new entry shares its key with an entry of
@@ -134,9 +156,18 @@ def append_refusing_key_collision[RowT: SchemaRowBase](
         entries, index_entries(index.path) | media_index_entries(ds)
     )
 
-    def build(base: pd.DataFrame) -> IndexBuild[None]:
+    def build(base: pd.DataFrame) -> IndexBuild[list[RowT]]:
+        kept = rows
+        left_out: list[RowT] = []
+        checked = entries
+        if keep is not None:
+            kept, left_out = keep(rows)
+            checked = sorted(entries_of_rows(row_cells(kept)))
         existing = entries_of_rows(index_records(base))
-        ds.refuse_entry_key_collision(entries, existing | media_index_entries(ds))
-        return index.append_build(base, rows)
+        ds.refuse_entry_key_collision(checked, existing | media_index_entries(ds))
+        if keep is not None and not kept:
+            return IndexBuild(None, left_out)
+        appended = index.append_build(base, kept)
+        return IndexBuild(appended.frame, left_out, appended.mutations)
 
-    write_index_file(index.path, build)
+    return write_index_file(index.path, build)

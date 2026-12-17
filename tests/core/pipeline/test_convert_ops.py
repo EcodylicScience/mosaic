@@ -7,6 +7,7 @@ attempt finishes with the rest, and a rerun converts only what is missing.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import os
@@ -32,6 +33,7 @@ from mosaic.core.pipeline.composition import SourceMember, tracks_raw_compositio
 from mosaic.core.pipeline.convert_ops import ConvertLabelsParams, ConvertTracksParams
 from mosaic.core.pipeline.feature_levels import EmitsLevel
 from mosaic.core.pipeline.index_commit import (
+    forget_pending,
     read_index_frame,
     ROWS_BATCH_VARIABLE,
     DirectIndexWriteRefused,
@@ -39,11 +41,13 @@ from mosaic.core.pipeline.index_commit import (
     write_index_file,
 )
 from mosaic.core.pipeline.job import job_context
+from mosaic.core.pipeline.parallelism import ParallelSettings
 from mosaic.core.pipeline.labels_index import read_labels_index
 from mosaic.core.pipeline.ops import OPS, ScopeRefused, run_op
 from mosaic.core.pipeline.scan_claim import ScanClaim
 from mosaic.core.pipeline.promotion import correction_revision, promote_correction
 from mosaic.core.pipeline.run import AllEntriesFailed, run_feature
+from mosaic.core.pipeline.staged_tables import TableCommitter
 from mosaic.core.pipeline.sequence_index import (
     media_compositions_for,
     read_sequence_index,
@@ -59,7 +63,18 @@ from mosaic.core.pipeline.tracks_raw_index import (
 from mosaic.core.recording import OrderFacts
 from mosaic.core.scope import Scope
 from tests.helpers import (
+    tables_on_disk,
+    SLEAP_FORMAT,
+    BATCH,
     PathState,
+    RunMode,
+    before_the_move,
+    commit,
+    enter_attempt_mode,
+    execution_id,
+    run_modes,
+    sleap_imports,
+    staged_files,
     PlainFeature,
     add_tracks_table,
     calms21_dataset,
@@ -721,7 +736,6 @@ def test_a_key_the_converter_does_not_declare_is_refused(
 
 # --- Blank digests -------------------------------------------------------------------
 
-SLEAP_FORMAT = "sleap_analysis_h5"
 SLEAP_NAME = "t.h5"
 
 
@@ -1241,7 +1255,11 @@ def _imported(tmp_path: Path) -> _Imports:
         appearance_dim=2,
     )
     add_tracks_table(
-        ds, HAND_VARIANT, track_table("g", "z", n_rows=4), source=other_file
+        ds,
+        HAND_VARIANT,
+        track_table("g", "z", n_rows=4),
+        source=other_file,
+        consumed_source_roots=(),
     )
     index = read_tracks_index(ds)
     variants = {
@@ -1619,3 +1637,197 @@ def test_scoped_conversions_of_two_imports_name_one_variant_and_leave_the_first_
         ds, _Reader(), tracks_run_id=variant, scope=Scope(entries=[("g", "a")])
     )
     assert rerun.cache_hit
+
+
+# --- Conversions of one variant that run at once --------------------------------------
+
+_CONCURRENT_MODES = run_modes(2)[1:]
+
+
+def _scoped_attempt(
+    ds: Dataset, source_format: str, entry: tuple[str, str], number: int, mode: RunMode
+) -> str:
+    """Convert *entry* alone as the attempt numbered *number*, its workers in *mode*."""
+    return run_op(
+        ds,
+        "convert-tracks",
+        {"source_format": source_format},
+        scope=Scope(entries=[entry]),
+        execution_id=execution_id(number),
+        parallel=ParallelSettings(workers=mode.workers, mode=mode.kind),
+    )
+
+
+def _staged_beside_a_running_attempt(
+    ds: Dataset,
+    monkeypatch: pytest.MonkeyPatch,
+    second: Callable[[], object],
+    staged: list[list[Path]],
+) -> None:
+    """Run *second* once the running conversion has staged its tables and moved none.
+
+    The staged files that stand before *second* runs and after it are appended to
+    *staged*.
+    """
+
+    def run_second() -> None:
+        staged.append(staged_files(ds))
+        _ = second()
+        staged.append(staged_files(ds))
+
+    before_the_move(monkeypatch, run_second)
+
+
+def _commit_both_attempts(ds: Dataset, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Leave attempt mode and commit the two attempts' rows."""
+    monkeypatch.delenv(ROWS_BATCH_VARIABLE)
+    forget_pending()
+    ran = commit(ds, [execution_id(1), execution_id(2)])
+    assert ran.outcome.status == "finished"
+
+
+@pytest.mark.usefixtures("on_a_local_disk")
+@pytest.mark.parametrize("mode", _CONCURRENT_MODES, ids=lambda mode: mode.name)
+def test_two_scoped_attempts_of_one_variant_over_disjoint_entries_both_convert(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: RunMode
+) -> None:
+    ds, _ = sleap_imports(tmp_path, "a", "b")
+    _ = enter_attempt_mode(monkeypatch, BATCH)
+    staged: list[list[Path]] = []
+    _staged_beside_a_running_attempt(
+        ds,
+        monkeypatch,
+        lambda: _scoped_attempt(ds, SLEAP_FORMAT, ("g", "b"), 2, mode),
+        staged,
+    )
+
+    _ = _scoped_attempt(ds, SLEAP_FORMAT, ("g", "a"), 1, mode)
+
+    before_the_second, after_the_second = staged
+    assert [path.name.split("-")[1] for path in before_the_second] == [execution_id(1)]
+    assert after_the_second == before_the_second
+    for number in (1, 2):
+        assert entry_error_lines(ds, execution_id(number)) == []
+    _commit_both_attempts(ds, monkeypatch)
+    assert sorted(read_tracks_index(ds)["sequence"]) == ["a", "b"]
+    assert tables_on_disk(ds) == [
+        "g__a",
+        "g__b",
+    ]
+    assert staged_files(ds) == []
+
+
+@pytest.mark.usefixtures("on_a_local_disk")
+@pytest.mark.parametrize("mode", _CONCURRENT_MODES, ids=lambda mode: mode.name)
+def test_a_merged_trex_import_beside_a_scoped_conversion_of_the_variant_publishes_every_table(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: RunMode
+) -> None:
+    ds = sleap_import_dataset(tmp_path / "ds")
+    directories = {"x": ds.base_dir / "raw" / "x", "y": ds.base_dir / "raw" / "y"}
+    for individual in range(3):
+        write_trex_npz(
+            directories["x"] / f"x_fish{individual}.npz", individual=individual
+        )
+    write_trex_npz(directories["y"] / "y_fish0.npz")
+    _ = ds.write_tracks_raw_index(
+        [
+            TracksRawIndexScope(
+                directory=directory, group="t", sequence=sequence, src_format="trex_npz"
+            )
+            for sequence, directory in directories.items()
+        ],
+        patterns=["*.npz"],
+        compute_md5=False,
+    )
+    _ = enter_attempt_mode(monkeypatch, BATCH)
+    staged: list[list[Path]] = []
+    _staged_beside_a_running_attempt(
+        ds,
+        monkeypatch,
+        lambda: _scoped_attempt(ds, "trex_npz", ("t", "y"), 2, mode),
+        staged,
+    )
+
+    _ = _scoped_attempt(ds, "trex_npz", ("t", "x"), 1, mode)
+
+    before_the_second, after_the_second = staged
+    assert [path.name.split("-")[1] for path in before_the_second] == [execution_id(1)]
+    assert after_the_second == before_the_second
+    for number in (1, 2):
+        assert entry_error_lines(ds, execution_id(number)) == []
+    _commit_both_attempts(ds, monkeypatch)
+    assert sorted(read_tracks_index(ds)["sequence"]) == ["x", "y"]
+    assert tables_on_disk(ds) == [
+        "t__x",
+        "t__y",
+    ]
+    assert staged_files(ds) == []
+
+
+@pytest.mark.parametrize("mode", _CONCURRENT_MODES, ids=lambda mode: mode.name)
+def test_the_workers_of_a_conversion_stage_under_its_attempt_for_every_variant_including_a_correction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: RunMode
+) -> None:
+    ds, _ = sleap_imports(tmp_path, "a", "b")
+    corrected = tmp_path / "corrected.h5"
+    write_sleap_analysis_h5(
+        corrected, np.full((4, 1, 2, 2), 3.0), np.full((4, 1, 2), 0.9)
+    )
+    _ = promote_correction(
+        ds, "g", "a", corrected, src_format=SLEAP_FORMAT, apply=True, force=True
+    )
+    staged: list[list[Path]] = []
+    before_the_move(monkeypatch, lambda: staged.append(staged_files(ds)))
+
+    _ = run_op(
+        ds,
+        "convert-tracks",
+        {"source_format": SLEAP_FORMAT},
+        execution_id=execution_id(1),
+        parallel=ParallelSettings(workers=mode.workers, mode=mode.kind),
+    )
+
+    (before_the_moves,) = staged
+    assert len(before_the_moves) == 3
+    assert len({path.parent for path in before_the_moves}) == 2
+    assert {path.name.split("-")[1] for path in before_the_moves} == {execution_id(1)}
+    assert staged_files(ds) == []
+    assert len(read_tracks_index(ds)) == 3
+
+
+def test_a_conversion_outside_an_attempt_loses_the_table_a_concurrent_sweep_removes_and_a_rerun_converts_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds, _ = sleap_imports(tmp_path, "a", "b", "c", "d")
+    monkeypatch.setattr(
+        dataset_module, "TableCommitter", functools.partial(TableCommitter, max_batch=1)
+    )
+    before_the_move(
+        monkeypatch,
+        lambda: ds.convert_all_tracks(
+            source_format=SLEAP_FORMAT, scope=Scope(entries=[("g", "d")])
+        ),
+        number=2,
+    )
+
+    outcome = ds.convert_all_tracks(
+        source_format=SLEAP_FORMAT,
+        scope=Scope(entries=[("g", "a"), ("g", "b"), ("g", "c")]),
+    )
+
+    [failure] = outcome.failures
+    assert failure.key == "g__b"
+    assert "removed before it was published" in failure.error
+    assert sorted(read_tracks_index(ds)["sequence"]) == ["a", "c", "d"]
+    assert tables_on_disk(ds) == [
+        "g__a",
+        "g__c",
+        "g__d",
+    ]
+    monkeypatch.undo()
+
+    rerun = ds.convert_all_tracks(source_format=SLEAP_FORMAT)
+
+    assert rerun.ok
+    assert rerun.current == 3
+    assert sorted(read_tracks_index(ds)["sequence"]) == ["a", "b", "c", "d"]

@@ -59,8 +59,12 @@ from mosaic.runlog import (
     read_run,
     run_log_dir,
 )
+from mosaic.core.pipeline.ops import run_op
 from mosaic.core.pipeline.tracks_index import TracksIndexRow
 from tests.helpers import (
+    tracks_sequences,
+    tables_on_disk,
+    SLEAP_FORMAT,
     accepted_rows,
     BATCH,
     CAMERA_INDEX,
@@ -78,12 +82,20 @@ from tests.helpers import (
     commit,
     entry_append,
     entry_drop,
+    attempt_ids,
+    before_the_tracks_write,
+    drop_beside_an_attempt,
+    enter_attempt_mode,
+    entry_error_lines,
     entry_finish,
     execution_id,
     kill_at,
     logged_events,
     make_dataset,
+    queued_conversion,
     records_of,
+    recorded_mutations,
+    sleap_imports,
     write_attempt,
 )
 
@@ -1345,3 +1357,78 @@ def test_a_module_that_registers_no_hook_fails_the_commit_loudly(
 
     with pytest.raises(RuntimeError, match=LATE_MODULE):
         _ = commit(ds, [written])
+
+
+# --- a delete racing a conversion attempt -----------------------------------------
+
+
+def test_an_attempt_whose_raw_row_is_removed_before_its_flush_records_no_row_and_the_commit_lists_the_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds, files = sleap_imports(tmp_path, "a", "b")
+    variant = ds.track_conversion_variant(SLEAP_FORMAT)
+    _ = enter_attempt_mode(monkeypatch, BATCH)
+    before_the_tracks_write(
+        monkeypatch,
+        lambda: drop_beside_an_attempt(ds, [files["a"].parent], monkeypatch),
+    )
+
+    _ = run_op(ds, "convert-tracks", {"source_format": SLEAP_FORMAT})
+
+    (attempt_id,) = attempt_ids(ds)
+    recorded = [
+        str(row["sequence"])
+        for record in recorded_mutations(ds.base_dir, BATCH)
+        if isinstance(record, Append) and record.index == TRACKS_INDEX
+        for row in record.cells
+    ]
+    assert recorded == ["b"]
+    assert tables_on_disk(ds) == ["g__b"]
+    snapshot = read_run(run_log_dir(ds.base_dir), attempt_id)
+    assert snapshot is not None
+    assert snapshot["status"] == "finished"
+    assert snapshot["entries_failed"] == 1
+    assert attempt_outcome(snapshot["status"], snapshot["entries_failed"]) == "partial"
+    (error,) = entry_error_lines(ds, attempt_id)
+    assert str(files["a"]) in error
+    assert "RawRowRemoved" in error
+
+    monkeypatch.delenv(index_commit.ROWS_BATCH_VARIABLE)
+    forget_pending()
+    ran = commit(ds, [attempt_id])
+
+    assert ran.outcome.status == "finished"
+    assert tracks_sequences(ds) == ["b"]
+    assert dropped_of(ds) == (DroppedEntry(TRACKS_INDEX, variant, ("g", "a")),)
+    committed = read_run(run_log_dir(ds.base_dir), COMMIT)
+    assert committed is not None
+    assert committed["status"] == "finished"
+    assert committed["entries_failed"] == 1
+    assert (
+        attempt_outcome(committed["status"], committed["entries_failed"]) == "partial"
+    )
+
+
+def test_a_raw_row_removed_after_the_flush_keeps_its_committed_row_until_a_second_delete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds, files = sleap_imports(tmp_path, "a", "b")
+    ids = queued_conversion(ds, monkeypatch, BATCH, SLEAP_FORMAT)
+    assert tables_on_disk(ds) == ["g__a", "g__b"]
+
+    first = ds.drop_raw_tracks([files["a"].parent])
+
+    assert [row["sequence"] for row in first.raw] == ["a"]
+    assert first.tracks == ()
+    ran = commit(ds, ids)
+    assert ran.outcome.status == "finished"
+    assert dropped_of(ds) == ()
+    assert tracks_sequences(ds) == ["a", "b"]
+    assert tables_on_disk(ds) == ["g__a", "g__b"]
+
+    second = ds.drop_raw_tracks([files["a"].parent])
+
+    assert second.raw == ()
+    assert [row["sequence"] for row in second.tracks] == ["a"]
+    assert tracks_sequences(ds) == ["b"]
+    assert tables_on_disk(ds) == ["g__b"]

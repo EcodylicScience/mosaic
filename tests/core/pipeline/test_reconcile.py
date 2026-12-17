@@ -455,7 +455,13 @@ def _make_tracks_variant(
         _TRACKS_OP, _TRACKS_VERSION, convert_variant_payload(_TRACKS_PARAMS)
     )
     add_tracks_variant(
-        ds, variant, "seq_a", "seq_b", source=source, appearance_dim=appearance_dim
+        ds,
+        variant,
+        "seq_a",
+        "seq_b",
+        source=source,
+        appearance_dim=appearance_dim,
+        consumed_source_roots=() if source else ("tracks_raw",),
     )
     _ = write_tracks_variant(
         ds.get_root("tracks"), variant, _TRACKS_OP, _TRACKS_VERSION, _TRACKS_PARAMS
@@ -514,7 +520,9 @@ def _make_corrected_sleap_variant(
         converter.version,
         convert_variant_payload(params, revision),
     )
-    add_tracks_variant(ds, variant, "seq_a", "seq_b", source=source)
+    add_tracks_variant(
+        ds, variant, "seq_a", "seq_b", source=source, consumed_source_roots=()
+    )
     ds.record_tracks_variant(
         TrackVariantRecord(
             variant,

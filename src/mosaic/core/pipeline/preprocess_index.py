@@ -225,7 +225,7 @@ def write_media_variant_row(ds: Dataset, row: MediaVariantRow) -> None:
     """
     _ = validate_entry_name(row.group, "group")
     _ = validate_entry_name(row.sequence, "sequence")
-    append_refusing_key_collision(
+    _ = append_refusing_key_collision(
         ds,
         media_variant_index(media_variant_index_path(ds)),
         [row],

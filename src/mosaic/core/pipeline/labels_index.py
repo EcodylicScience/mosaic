@@ -749,7 +749,7 @@ def write_labels_rows(ds: Dataset, drafts: Sequence[LabelsRowDraft]) -> None:
             entries, drafts, compositions, strict=True
         )
     ]
-    append_refusing_key_collision(
+    _ = append_refusing_key_collision(
         ds,
         labels_index(labels_index_path(ds, kinds[0])),
         keep_last_of_each_key(rows),

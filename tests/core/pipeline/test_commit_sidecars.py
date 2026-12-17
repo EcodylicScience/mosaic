@@ -70,6 +70,7 @@ from tests.helpers import (
     PlainFeature,
     SteppedClock,
     add_track_sequences,
+    attempt_ids,
     commit,
     commit_over,
     copy_dataset,
@@ -559,12 +560,6 @@ def _only_params(ds: Dataset) -> Path:
     return found
 
 
-def _attempt_ids(ds: Dataset) -> list[str]:
-    return sorted(
-        path.stem for path in (ds.base_dir / ".mosaic" / "runs").glob("*.jsonl")
-    )
-
-
 def test_a_feature_run_in_attempt_mode_records_its_document_and_commits_the_file_a_shared_run_writes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -585,7 +580,7 @@ def test_a_feature_run_in_attempt_mode_records_its_document_and_commits_the_file
         isinstance(record, FeatureParams)
         for record in recorded_mutations(attempt.base_dir, BATCH)
     )
-    ids = _attempt_ids(attempt)
+    ids = attempt_ids(attempt)
     monkeypatch.delenv(ROWS_BATCH_VARIABLE)
     forget_pending()
     assert commit(attempt, ids).outcome.status == "finished"
@@ -593,7 +588,7 @@ def test_a_feature_run_in_attempt_mode_records_its_document_and_commits_the_file
     attempt.run_feature(PlainFeature(), scope=Scope(entries=[("g", "b")]))
     monkeypatch.delenv(ROWS_BATCH_VARIABLE)
     forget_pending()
-    later = [name for name in _attempt_ids(attempt) if name not in ids]
+    later = [name for name in attempt_ids(attempt) if name not in ids]
     assert commit(attempt, later, batch="array-2").outcome.status == "finished"
 
     assert _normalized(_only_params(attempt)) == _normalized(_only_params(shared))
@@ -958,7 +953,7 @@ def test_the_tracker_sequence_in_attempt_mode_writes_nothing_before_the_commit_a
         )
         == 2
     )
-    ids = _attempt_ids(ds)
+    ids = attempt_ids(ds)
     monkeypatch.delenv(ROWS_BATCH_VARIABLE)
     forget_pending()
     assert commit(ds, ids).outcome.status == "finished"
@@ -982,7 +977,7 @@ def test_a_variant_with_a_record_and_no_table_gets_its_file_from_the_commit(
     path = _variant_file(ds, minted)
     assert path.parent.is_dir()
     assert not path.exists()
-    ids = _attempt_ids(ds)
+    ids = attempt_ids(ds)
     monkeypatch.delenv(ROWS_BATCH_VARIABLE)
     forget_pending()
     assert commit(ds, ids).outcome.status == "finished"
