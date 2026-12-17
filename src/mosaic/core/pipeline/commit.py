@@ -195,6 +195,7 @@ from .rows_file import (
     RowsFileCorrupt,
     RowsRecord,
     UpdateCells,
+    VariantCorrection,
     VariantParams,
     changes_rows,
     is_valid_name,
@@ -1608,7 +1609,11 @@ def _widths_of(mutations: Sequence[IndexMutation]) -> dict[str, int]:
                 note(run_id, max((len(entry) for entry in entries), default=2))
             case UpdateCells(run_id=run_id):
                 note(run_id, 2)
-            case FeatureParams(run_id=run_id) | VariantParams(run_id=run_id):
+            case (
+                FeatureParams(run_id=run_id)
+                | VariantParams(run_id=run_id)
+                | VariantCorrection(run_id=run_id)
+            ):
                 note(run_id, 2)
             case _:
                 pass

@@ -55,7 +55,9 @@ from mosaic.behavior.label_library.sleap_slp_events import SleapSlpEventsParams
 from mosaic.core.annotations.projection import KEYPOINTS_SERIES
 from mosaic.core.annotations.keypoint_map import KeypointMap, resolve_keypoint_map
 from mosaic.core.annotations.model import KeypointSchema
+from mosaic.core.dataset import TrackVariantRecord
 from mosaic.core.pipeline._utils import hash_params
+from mosaic.core.pipeline.generations import content_digest
 from mosaic.tracking.frame_extraction.dataset_runs import (
     ExtractFramesParams,
     frames_run_id,
@@ -89,7 +91,9 @@ from mosaic.core.pipeline.tracks_identity import (
     infer_variant_payload,
     tracks_run_id,
     tracker_variant_payload,
+    variant_params_record,
 )
+from mosaic.core.pipeline.variant_sidecar import merge_variant_params
 from mosaic.core.params import Params
 from mosaic.core.track_converter import TrackConvertParams, TrackConverter
 from mosaic.media_probe_config import media_thresholds
@@ -130,6 +134,7 @@ from mosaic.tracking.ultralytics_track.version import (
 from tests.helpers import (
     UPDATE_GOLDEN_ENV,
     converted_variant,
+    make_dataset,
     read_string_golden,
     regenerate_command,
     set_attempt_mode_variables,
@@ -502,6 +507,26 @@ def _convert_variant() -> str:
     from mosaic.core.track_library.calms21 import Calms21Converter
 
     return _default_convert_variant(Calms21Converter)
+
+
+def _convert_variant_params_file() -> str:
+    """The digest of the ``params.json`` of an uncorrected conversion variant.
+
+    The bytes that a conversion has always written for a variant that is no
+    correction, so a record that gained a key for corrections moves this line when
+    it moves an uncorrected file.
+    """
+    from mosaic.core.track_library.calms21 import Calms21Converter
+
+    params = Calms21Converter.Params()
+    record = variant_params_record(
+        Path("tracks"),
+        converted_variant(Calms21Converter, params),
+        converter_op(Calms21Converter.src_format),
+        Calms21Converter.version,
+        params.identity_dump(),
+    )
+    return content_digest(merge_variant_params(None, [record]))
 
 
 def _default_convert_variant[P: TrackConvertParams](
@@ -1473,6 +1498,7 @@ FUNCTION_CASES: dict[str, Callable[[], str]] = {
     "transcode/recipe-hash": _recipe_hash,
     "transcode/run-id": _run_id,
     "tracks/convert-variant": _convert_variant,
+    "tracks/convert-variant-params-file": _convert_variant_params_file,
     "tracks/convert-variant-idtracker_matlab_mat": _idtracker_matlab_convert_variant,
     "tracks/convert-variant-idtrackerai_csv": _idtrackerai_csv_convert_variant,
     "tracks/convert-variant-sdannce": _sdannce_convert_variant,
@@ -1707,6 +1733,31 @@ def test_function_digest_is_the_golden_one_in_attempt_mode(
     set_attempt_mode_variables(monkeypatch)
 
     assert FUNCTION_CASES[case_id]() == shared == read_string_golden(GOLDEN)[case_id]
+
+
+def test_a_direct_conversion_writes_the_golden_params_file_of_an_uncorrected_variant(
+    tmp_path: Path,
+) -> None:
+    """The write a conversion makes reaches the bytes the golden line pins."""
+    from mosaic.core.track_library.calms21 import Calms21Converter
+
+    params = Calms21Converter.Params()
+    ds = make_dataset(tmp_path)
+    record = TrackVariantRecord(
+        run_id=converted_variant(Calms21Converter, params),
+        op=converter_op(Calms21Converter.src_format),
+        version=Calms21Converter.version,
+        params_identity=params.identity_dump(),
+    )
+
+    ds.record_tracks_variant(record)
+
+    written = ds.get_root("tracks") / record.run_id / "params.json"
+    assert (
+        content_digest(written.read_bytes())
+        == read_string_golden(GOLDEN)["tracks/convert-variant-params-file"]
+    )
+    assert "correction" not in written.read_text()
 
 
 def test_regenerate_golden() -> None:

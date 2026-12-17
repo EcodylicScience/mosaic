@@ -754,12 +754,15 @@ class TrackVariantRecord:
         version: The converter's declared version.
         params_identity: The hashed payload, persisted so the variant is explicable
             from disk.
+        correction: The revision of the promoted correction that the variant
+            converts, ``0`` for an upload.
     """
 
     run_id: str
     op: str
     version: str
     params_identity: Mapping[str, object]
+    correction: int = 0
 
 
 def track_variant_record(
@@ -780,6 +783,7 @@ def track_variant_record(
         op=converter_op(cls.src_format),
         version=cls.version,
         params_identity=params.identity_dump(),
+        correction=correction,
     )
 
 
@@ -12139,10 +12143,11 @@ class Dataset:
     def record_tracks_variant(self, record: TrackVariantRecord) -> None:
         """Write the record of a tracks variant beside the tables it names.
 
-        Recorded in ``tracks/<run_id>/params.json``. Idempotent, so a variant is
-        described once however many sequences it covers. The write is an index
-        write: call it from the thread of the job that owns the index, never from a
-        pool worker.
+        Recorded in ``tracks/<run_id>/params.json``, with the revision of the
+        promoted correction that the variant converts when it is one. Idempotent, so
+        a variant is described once however many sequences it covers. The write is an
+        index write: call it from the thread of the job that owns the index, never
+        from a pool worker.
         """
         _ = write_tracks_variant(
             self.get_root("tracks"),
@@ -12150,6 +12155,7 @@ class Dataset:
             record.op,
             record.version,
             record.params_identity,
+            correction=record.correction,
         )
 
     def track_conversion_variant(

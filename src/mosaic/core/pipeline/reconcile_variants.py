@@ -58,6 +58,7 @@ from mosaic.core.pipeline.reconcile import (
     Verdict,
     register_identity_reconciler,
 )
+from mosaic.core.pipeline.promotion import correction_revision
 from mosaic.core.pipeline.rows_file import IndexMutation
 from mosaic.core.pipeline.tracks_identity import (
     convert_variant_payload,
@@ -125,6 +126,9 @@ class _VariantSite:
     index_path: Path
     parent: Path  # the tracks root, or ``labels/<kind>`` -- where the variant sits
     kind: str = ""
+    source_revision: int = 0
+    """The newest revision of a promoted correction among the sources of the
+    variant's index rows, for a tracks variant, and 0 when none is one."""
 
 
 def _classify_variant(
@@ -190,7 +194,7 @@ class _VariantReconciler:
     def _sites(self) -> Iterable[_VariantSite]:
         raise NotImplementedError
 
-    def _terms(self, sidecar: VariantSidecar) -> dict[str, object]:
+    def _terms(self, site: _VariantSite, sidecar: VariantSidecar) -> dict[str, object]:
         raise NotImplementedError
 
     def _index(self, index_path: Path) -> _Remappable:
@@ -265,7 +269,9 @@ class _VariantReconciler:
             )
             return
         try:
-            new_run_id = op_run_id(sidecar.op, sidecar.version, self._terms(sidecar))
+            new_run_id = op_run_id(
+                sidecar.op, sidecar.version, self._terms(site, sidecar)
+            )
         except Exception as exc:  # noqa: BLE001 - a raising recompute is unresolvable, not fatal
             state.record_blocked(self.key, site.run_id)
             builder.add(
@@ -414,7 +420,7 @@ def _tracks_terms(sidecar: VariantSidecar) -> dict[str, object]:
     in ``tracks_identity``'s callers.
     """
     if converted_format(sidecar.op) is not None:
-        return convert_variant_payload(sidecar.params)
+        return convert_variant_payload(sidecar.params, sidecar.correction)
     return dict(sidecar.params)
 
 
@@ -444,10 +450,26 @@ class TracksReconciler(_VariantReconciler):
         index_path = tracks_index_path(self._ds)
         frame = read_tracks_index(self._ds)
         for run_id in sorted({str(value) for value in frame["run_id"] if str(value)}):
-            yield _VariantSite(run_id, root / run_id, index_path, root)
+            sources = frame.loc[frame["run_id"] == run_id, "source_abs_path"]
+            revision = max(
+                (correction_revision(str(source)) for source in sources), default=0
+            )
+            yield _VariantSite(
+                run_id, root / run_id, index_path, root, source_revision=revision
+            )
 
-    def _terms(self, sidecar: VariantSidecar) -> dict[str, object]:
-        return _tracks_terms(sidecar)
+    def _terms(self, site: _VariantSite, sidecar: VariantSidecar) -> dict[str, object]:
+        """The payload of *sidecar*, with the revision its sources name when it has none.
+
+        A corrected variant recorded before its revision was has no ``correction`` key
+        in its file, and its index rows name the promoted file it converted. The file
+        is not written.
+        """
+        if sidecar.correction or not site.source_revision:
+            return _tracks_terms(sidecar)
+        return _tracks_terms(
+            sidecar.model_copy(update={"correction": site.source_revision})
+        )
 
     def _index(self, index_path: Path) -> _Remappable:
         return tracks_index(index_path)
@@ -509,7 +531,8 @@ class LabelsReconciler(_VariantReconciler):
                     run_id, kind_dir / run_id, index_path, kind_dir, kind
                 )
 
-    def _terms(self, sidecar: VariantSidecar) -> dict[str, object]:
+    def _terms(self, site: _VariantSite, sidecar: VariantSidecar) -> dict[str, object]:
+        del site
         return _labels_terms(sidecar)
 
     def _index(self, index_path: Path) -> _Remappable:

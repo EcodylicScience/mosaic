@@ -11,11 +11,13 @@ uses, so a process that holds them still reads its own indexes.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Sequence
 from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import ClassVar
 
+import numpy as np
 import pandas as pd
 import pytest
 from mosaic_media import MediaFacts
@@ -30,6 +32,8 @@ from mosaic.core.pipeline.index_commit import (
     read_index_frame,
 )
 from mosaic.core.pipeline.job import JobContext, job_context
+from mosaic.core.pipeline.ops import run_op
+from mosaic.core.pipeline.promotion import promote_correction
 from mosaic.core.pipeline.labels_index import labels_index, write_labels_row
 from mosaic.core.pipeline.preprocess_index import media_variant_index_path
 from mosaic.core.pipeline.rows_file import (
@@ -38,6 +42,8 @@ from mosaic.core.pipeline.rows_file import (
     IndexMutation,
     MediaLink,
     MediaRows,
+    VariantCorrection,
+    VariantParams,
 )
 from mosaic.core.pipeline.tracks_index import (
     TracksRowDraft,
@@ -46,6 +52,7 @@ from mosaic.core.pipeline.tracks_index import (
 )
 from mosaic.core.pipeline.types import InputRequire, Inputs, Result
 from mosaic.core.scope import Scope
+from mosaic.core.track_converter import ensure_track_converters_registered
 from tests.helpers import (
     LossyFeature,
     PlainFeature,
@@ -53,11 +60,14 @@ from tests.helpers import (
     add_track_sequences,
     add_transcode_derivative,
     clip_facts,
+    commit,
+    copy_dataset,
     copy_of,
     make_dataset,
     recorded_mutations,
     stub_media_dataset,
     track_table,
+    write_trex_npz,
 )
 
 pytestmark = pytest.mark.usefixtures("on_a_local_disk")
@@ -439,3 +449,121 @@ def test_a_shard_served_entirely_from_a_linked_dataset_records_no_finish(
 
     assert result.run_id == computed.run_id
     assert _finishes(copy) == []
+
+
+# --- A conversion's variant record ----------------------------------------------------
+
+
+def _trex_npz(path: Path, value: float) -> None:
+    write_trex_npz(
+        path,
+        n=5,
+        columns={
+            "X": np.full(5, value),
+            "Y": np.full(5, value),
+            "X#wcentroid": np.full(5, value),
+            "Y#wcentroid": np.full(5, value),
+            "poseX": np.stack([np.full(5, value)] * 2, axis=1),
+            "poseY": np.stack([np.full(5, value)] * 2, axis=1),
+        },
+    )
+
+
+def _with_a_promoted_correction(tmp_path: Path) -> Dataset:
+    """A dataset whose upload of entry ``vidA`` has a promoted correction, nothing converted."""
+    ensure_track_converters_registered()
+    ds = make_dataset(tmp_path / "ds", name="promote")
+    raw = ds.get_root("tracks_raw")
+    _trex_npz(raw / "vidA_fish0.npz", 1.0)
+    _ = ds.index_tracks_raw([raw], patterns="*.npz", src_format="trex_npz")
+    corrections = tmp_path / "corrections"
+    corrections.mkdir()
+    _trex_npz(corrections / "vidA_fish0.npz", 99.0)
+    _ = promote_correction(
+        ds,
+        "",
+        "vidA",
+        corrections / "vidA_fish0.npz",
+        src_format="trex_npz",
+        apply=True,
+        force=True,
+    )
+    return ds
+
+
+def _variant_params_files(ds: Dataset) -> dict[str, bytes]:
+    return {
+        path.parent.name: path.read_bytes()
+        for path in sorted(ds.get_root("tracks").glob("*/params.json"))
+    }
+
+
+def _corrections_of(files: dict[str, bytes]) -> dict[str, object]:
+    return {name: json.loads(body).get("correction") for name, body in files.items()}
+
+
+def _attempt_ids(ds: Dataset) -> list[str]:
+    return sorted(
+        path.stem for path in (ds.base_dir / ".mosaic" / "runs").glob("*.jsonl")
+    )
+
+
+def _queued_conversion(ds: Dataset, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Run the conversion of ``trex_npz`` in attempt mode and leave attempt mode."""
+    monkeypatch.setenv(ROWS_BATCH_VARIABLE, BATCH)
+    _ = run_op(ds, "convert-tracks", {"source_format": "trex_npz"})
+    ids = _attempt_ids(ds)
+    monkeypatch.delenv(ROWS_BATCH_VARIABLE)
+    forget_pending()
+    return ids
+
+
+def test_a_queued_conversion_records_a_correction_only_for_a_promoted_correction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _with_a_promoted_correction(tmp_path)
+
+    _ = _queued_conversion(ds, monkeypatch)
+
+    records = recorded_mutations(ds.base_dir, BATCH)
+    params = [record for record in records if isinstance(record, VariantParams)]
+    corrections = [
+        record for record in records if isinstance(record, VariantCorrection)
+    ]
+    assert len(params) == 2
+    assert [(record.run_id, record.correction) for record in corrections] == [
+        (corrections[0].run_id, 1)
+    ]
+    assert corrections[0].run_id in {record.run_id for record in params}
+    assert corrections[0].tracks_root == "tracks"
+
+
+def test_a_queued_conversion_of_a_promoted_correction_leaves_the_correction_key_to_the_commit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _with_a_promoted_correction(tmp_path)
+
+    ids = _queued_conversion(ds, monkeypatch)
+
+    assert _variant_params_files(ds) == {}
+    assert commit(ds, ids, batch=BATCH).outcome.status == "finished"
+    files = _variant_params_files(ds)
+    assert sorted(map(str, _corrections_of(files).values()), key=str) == ["1", "None"]
+    (corrected,) = (
+        name for name, body in files.items() if "correction" in json.loads(body)
+    )
+    assert json.loads(files[corrected])["correction"] == 1
+
+
+def test_a_direct_conversion_of_a_promoted_correction_writes_the_params_files_the_commit_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    queued = _with_a_promoted_correction(tmp_path / "queued")
+    direct = copy_dataset(queued, tmp_path / "direct")
+    ids = _queued_conversion(queued, monkeypatch)
+    assert commit(queued, ids, batch=BATCH).outcome.status == "finished"
+
+    _ = run_op(direct, "convert-tracks", {"source_format": "trex_npz"})
+
+    assert _variant_params_files(direct) == _variant_params_files(queued)
+    assert "correction" in b"".join(_variant_params_files(direct).values()).decode()

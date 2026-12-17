@@ -44,6 +44,8 @@ from mosaic.core.pipeline.rows_file import (
     Replace,
     RowsFileCorrupt,
     UpdateCells,
+    VariantCorrection,
+    VariantParams,
     csv_text,
     row_cells,
 )
@@ -1007,6 +1009,20 @@ class TestApplyRecords:
         before = _text(index)
 
         applied = apply_records(before, [FeatureParams("index.csv", "r1", {"k": "v"})])
+
+        assert _applied_text(applied) == index.path.read_text()
+
+    def test_a_record_of_a_tracks_variants_params_file_leaves_the_rows(
+        self, tmp_path: Path
+    ) -> None:
+        index = _index(tmp_path, [_row("r1", "g", "a")])
+        before = _text(index)
+        records = [
+            VariantParams("tracks", "r1", "convert-x", "1", {"k": "v"}, None),
+            VariantCorrection("tracks", "r1", 2),
+        ]
+
+        applied = apply_records(before, records)
 
         assert _applied_text(applied) == index.path.read_text()
 

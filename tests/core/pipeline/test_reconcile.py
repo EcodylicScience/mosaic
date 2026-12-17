@@ -23,7 +23,7 @@ import pytest
 from pydantic import Field
 
 from mosaic.core.annotations.tag_table import TagRead
-from mosaic.core.dataset import Dataset
+from mosaic.core.dataset import Dataset, TrackVariantRecord
 from mosaic.core.pipeline import parquet_reader
 from mosaic.core.pipeline.error_kind import ClassifiedError
 from mosaic.core.pipeline.parquet_reader import ParquetUnreadable
@@ -80,6 +80,7 @@ from mosaic.core.pipeline.reconcile_variants import TracksReconciler, relocated_
 from mosaic.core.pipeline.run import compute_run_id, run_feature
 from mosaic.core.pipeline.tracks_identity import (
     convert_variant_payload,
+    converter_op,
     tracks_run_id,
     write_tracks_variant,
 )
@@ -102,6 +103,7 @@ from mosaic.core.pipeline.types import (
 from mosaic.core.pipeline.feature_levels import EmitsLevel
 from mosaic.core.params import Params
 from mosaic.core.scope import Scope
+from mosaic.core.track_library.sleap import SleapAnalysisH5Converter
 
 from tests.helpers import (
     CONVERTED_ENTRIES,
@@ -492,6 +494,93 @@ def test_tracks_variant_reconciles_ok(scenario_dataset: Dataset) -> None:
     report = scenario_dataset.reconcile(only=("tracks",))
     assert not report.changed
     _only_finding(report, "ok")
+
+
+def _make_corrected_sleap_variant(
+    ds: Dataset, tmp_path: Path, *, recorded: bool, revision: int = 2
+) -> str:
+    """A SLEAP variant converted from a promoted correction of *revision*.
+
+    The variant's ``params.json`` holds the revision when *recorded* is true, and is
+    the file a release before the record wrote when it is false.
+    """
+    source = tmp_path / "raw" / f"corrected.rev{revision}.h5"
+    source.parent.mkdir(exist_ok=True)
+    _ = source.write_text("x")
+    converter = SleapAnalysisH5Converter
+    params = converter.Params().identity_dump()
+    variant = tracks_run_id(
+        converter_op(converter.src_format),
+        converter.version,
+        convert_variant_payload(params, revision),
+    )
+    add_tracks_variant(ds, variant, "seq_a", "seq_b", source=source)
+    ds.record_tracks_variant(
+        TrackVariantRecord(
+            variant,
+            converter_op(converter.src_format),
+            converter.version,
+            params,
+            correction=revision if recorded else 0,
+        )
+    )
+    return variant
+
+
+def test_a_corrected_sleap_variant_reconciles_ok(
+    scenario_dataset: Dataset, tmp_path: Path
+) -> None:
+    ds = scenario_dataset
+    variant = _make_corrected_sleap_variant(ds, tmp_path, recorded=True)
+    recorded = json.loads((ds.get_root("tracks") / variant / "params.json").read_text())
+    assert recorded["correction"] == 2
+
+    report = ds.reconcile(only=("tracks",))
+
+    assert not report.changed
+    _only_finding(report, "ok")
+
+
+def test_a_corrected_variant_whose_params_file_predates_the_record_reconciles_ok(
+    scenario_dataset: Dataset, tmp_path: Path
+) -> None:
+    ds = scenario_dataset
+    variant = _make_corrected_sleap_variant(ds, tmp_path, recorded=False)
+    params_file = ds.get_root("tracks") / variant / "params.json"
+    assert "correction" not in json.loads(params_file.read_text())
+
+    report = ds.reconcile(only=("tracks",))
+
+    assert not report.changed
+    _only_finding(report, "ok")
+
+
+def test_reconciling_a_variant_whose_params_file_predates_the_record_writes_nothing_back(
+    scenario_dataset: Dataset, tmp_path: Path
+) -> None:
+    ds = scenario_dataset
+    variant = _make_corrected_sleap_variant(ds, tmp_path, recorded=False)
+    params_file = ds.get_root("tracks") / variant / "params.json"
+    before = params_file.read_bytes()
+
+    _ = ds.reconcile(apply=True, only=("tracks",))
+
+    assert params_file.read_bytes() == before
+
+
+def test_a_relocated_corrected_variant_keeps_its_correction(
+    scenario_dataset: Dataset, tmp_path: Path
+) -> None:
+    ds = scenario_dataset
+    true_id = _make_corrected_sleap_variant(ds, tmp_path, recorded=True)
+    _ = _fabricate_tracks_shift(ds, true_id, scheme="1")
+
+    applied = ds.reconcile(apply=True, only=("tracks",))
+
+    assert [finding.action for finding in applied.findings] == ["relocated"]
+    document = json.loads((ds.get_root("tracks") / true_id / "params.json").read_text())
+    assert document["correction"] == 2
+    _only_finding(ds.reconcile(only=("tracks",)), "ok")
 
 
 def test_tracks_scheme_stale_is_refreshed(scenario_dataset: Dataset) -> None:

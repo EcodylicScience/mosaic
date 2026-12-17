@@ -277,9 +277,10 @@ are in `graph/AGENTS.md`.
   `mosaic_version`) before the `started` event names it. `task` is `MOSAIC_ROWS_TASK`,
   else `SLURM_ARRAY_TASK_ID`, else empty. Each later line is a numbered record
   (`append`, `drop_entries`, `update_cells`, `finish`, `media_rows`, `media_link`,
-  `feature_params`, `variant_params`, `replace`), and a process that ends normally
-  writes `{"op": "end", "count": n}` and `fsync`s it before its terminal event. A record
-  is acknowledged once a `rows` event covers its sequence number, after the `fsync`.
+  `feature_params`, `variant_params`, `variant_correction`, `replace`), and a process
+  that ends normally writes `{"op": "end", "count": n}` and `fsync`s it before its
+  terminal event. A record is acknowledged once a `rows` event covers its sequence
+  number, after the `fsync`.
   `parse_rows_file` reports the first sequence number it cannot vouch for, which a hole,
   a NUL run, an undecodable line or a torn tail leaves, and the commit decides what it
   means. A process with its own terminal event must show the counts of its `rows_final`
@@ -452,8 +453,10 @@ are in `graph/AGENTS.md`.
 - **A run's and a variant's `params.json` are sidecars of their index.** A feature
   run's document (`run.py`) and a tracks variant's (`write_tracks_variant`) go
   through `write_index_file` as a `feature_params` or `variant_params` record whose
-  `build` returns no frame. The index is not rewritten and an absent one is not
-  created. On an untracked index the record is merged over the file under the index's
+  `build` returns no frame. A variant that converts a promoted correction records its
+  revision as a `variant_correction` record in the same write, and every other
+  variant's file has no `correction` key. The index is not rewritten and an absent one
+  is not created. On an untracked index the record is merged over the file under the index's
   lock. On a tracked index it is a generation whose `base` equals its `digest`, with
   the file under `sidecars` and the record in the process's `direct` rows file. In
   attempt mode the worker records the arguments, and the commit merges the records of

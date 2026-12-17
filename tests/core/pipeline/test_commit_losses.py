@@ -44,6 +44,7 @@ from mosaic.core.pipeline.rows_file import (
     FeatureParams,
     IndexMutation,
     UpdateCells,
+    VariantCorrection,
     VariantParams,
     list_field,
     row_cells,
@@ -377,6 +378,26 @@ def test_an_attempt_whose_only_records_are_a_variants_params_reports_its_losses(
                 observed=None,
             )
         ],
+        rowed=[key_of(S1)],
+        run_id="r",
+    )
+
+    _ = commit(ds, [written])
+
+    assert dropped_of(ds) == (DroppedEntry(f"{root}/index.csv", "r", S1),)
+
+
+def test_an_attempt_whose_only_record_is_a_variants_correction_reports_its_losses(
+    ds: Dataset,
+) -> None:
+    root = "tracks/variant"
+    params = ds.base_dir / root / "r" / "params.json"
+    params.parent.mkdir(parents=True)
+    _ = params.write_text('{"identity_scheme": "2", "params": {}}')
+    written = attempt(
+        ds,
+        1,
+        [VariantCorrection(tracks_root=root, run_id="r", correction=2)],
         rowed=[key_of(S1)],
         run_id="r",
     )

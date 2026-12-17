@@ -246,6 +246,26 @@ class VariantParams(IndexMutation):
 
 
 @dataclass(frozen=True, slots=True)
+class VariantCorrection(IndexMutation):
+    """The revision of the promoted correction that a tracks variant converts.
+
+    A record kind of its own beside :class:`VariantParams`: a decoder that does not
+    know the kind refuses the file, where one that dropped an unknown field of
+    :class:`VariantParams` would lose the revision without a message.
+
+    Attributes:
+        tracks_root: The tracks root relative to the dataset root.
+        run_id: The variant's run.
+        correction: The revision, at least 1. A variant that converts an upload has
+            no such record.
+    """
+
+    tracks_root: str
+    run_id: str
+    correction: int
+
+
+@dataclass(frozen=True, slots=True)
 class RowsHeader:
     """The first line of a rows file."""
 
@@ -398,7 +418,7 @@ def mutation_index(mutation: IndexMutation) -> str | None:
     the variant's tracks root, whose index it belongs to.
     """
     match mutation:
-        case VariantParams(tracks_root=root):
+        case VariantParams(tracks_root=root) | VariantCorrection(tracks_root=root):
             return f"{root}/index.csv"
         case (
             Append(index=index)
@@ -420,10 +440,10 @@ def with_index(mutation: IndexMutation, index: str) -> IndexMutation:
 
     A caller that does not know the dataset root builds a record with the path it
     has, and the writer that does know it restamps the record with the index's path
-    relative to the root. A tracks variant's parameters name the index through the
-    tracks root, which is the directory of the index.
+    relative to the root. A tracks variant's parameters and its correction name the
+    index through the tracks root, which is the directory of the index.
     """
-    if isinstance(mutation, VariantParams):
+    if isinstance(mutation, VariantParams | VariantCorrection):
         return dataclasses.replace(mutation, tracks_root=index.rpartition("/")[0])
     if mutation_index(mutation) is None:
         return mutation
@@ -433,10 +453,10 @@ def with_index(mutation: IndexMutation, index: str) -> IndexMutation:
 def changes_rows(mutation: IndexMutation) -> bool:
     """Whether *mutation* changes the rows of an index.
 
-    The parameters of a feature run or of a tracks variant are written to a
-    ``params.json`` and change no row.
+    The parameters of a feature run or of a tracks variant, and the correction of a
+    variant, are written to a ``params.json`` and change no row.
     """
-    return not isinstance(mutation, FeatureParams | VariantParams)
+    return not isinstance(mutation, FeatureParams | VariantParams | VariantCorrection)
 
 
 def rows_frame(rows: Sequence[object]) -> pd.DataFrame:
@@ -588,6 +608,15 @@ def _encode(mutation: IndexMutation) -> dict[str, object]:
                 "version": version,
                 "params_identity": dict(params_identity),
                 "observed": None if observed is None else dict(observed),
+            }
+        case VariantCorrection(
+            tracks_root=tracks_root, run_id=run_id, correction=correction
+        ):
+            return {
+                "op": "variant_correction",
+                "tracks_root": tracks_root,
+                "run_id": run_id,
+                "correction": correction,
             }
         case _:
             msg = f"{type(mutation).__name__} is not a kind of record a rows file holds"
@@ -761,6 +790,12 @@ def _decode(fields: Mapping[str, object]) -> IndexMutation:
                 version=text_field(fields, "version"),
                 params_identity=object_field(fields, "params_identity"),
                 observed=_optional_strings(fields, "observed"),
+            )
+        case "variant_correction":
+            return VariantCorrection(
+                tracks_root=text_field(fields, "tracks_root"),
+                run_id=text_field(fields, "run_id"),
+                correction=count_field(fields, "correction"),
             )
         case _:
             msg = f"the record kind {op!r} is not one this release knows"

@@ -6,7 +6,9 @@ the records of a variant without importing a module that imports it back.
 :func:`merge_variant_params` folds the
 :class:`~mosaic.core.pipeline.rows_file.VariantParams` records of a variant over the
 file as it is, and :data:`VARIANT_PARAMS_RULE` names the file and the merge for the
-generation that writes it.
+generation that writes it. :data:`VARIANT_CORRECTION_RULE` does the same for the
+:class:`~mosaic.core.pipeline.rows_file.VariantCorrection` record, which sets the
+revision of a corrected variant and keeps every other key of the file.
 """
 
 from __future__ import annotations
@@ -17,11 +19,14 @@ from typing import Final
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from mosaic.core.narrowing import is_str_mapping
+
 from .generations import SidecarRule
-from .rows_file import IndexMutation, VariantParams
+from .rows_file import IndexMutation, VariantCorrection, VariantParams
 
 __all__ = [
     "TRACKS_IDENTITY_SCHEME",
+    "VARIANT_CORRECTION_RULE",
     "VARIANT_PARAMS_RULE",
     "VariantSidecar",
     "merge_variant_params",
@@ -54,6 +59,8 @@ class VariantSidecar(BaseModel):
     :func:`~mosaic.core.pipeline.tracks_identity.write_tracks_variant` and the label
     writer in :mod:`mosaic.core.pipeline.labels_identity` record the same keys, and
     ``kind`` is populated for labels only. ``params`` is the hashed payload.
+    ``correction`` is the revision of the promoted correction that a conversion
+    variant converts, and 0 for every other variant, whose file has no such key.
     """
 
     model_config = ConfigDict(extra="ignore")
@@ -63,6 +70,7 @@ class VariantSidecar(BaseModel):
     version: str = ""
     kind: str = ""
     params: dict[str, object] = Field(default_factory=dict)
+    correction: int = 0
     observed: dict[str, str] = Field(default_factory=dict)
 
 
@@ -118,10 +126,14 @@ def variant_params_path(mutation: IndexMutation) -> str:
     """The ``params.json`` of the variant that *mutation* names.
 
     Raises:
-        TypeError: *mutation* is not a record of a variant's parameters.
+        TypeError: *mutation* is neither a record of a variant's parameters nor of
+            its correction.
     """
-    if not isinstance(mutation, VariantParams):
-        msg = f"{type(mutation).__name__} is not a record of a variant's parameters"
+    if not isinstance(mutation, VariantParams | VariantCorrection):
+        msg = (
+            f"{type(mutation).__name__} is not a record of a variant's parameters "
+            "or correction"
+        )
         raise TypeError(msg)
     return f"{mutation.tracks_root}/{mutation.run_id}/params.json"
 
@@ -132,7 +144,9 @@ def variant_sidecar_document(
     """The document of *mutation* written over *previous*, the record before it.
 
     The write replaces what was observed, except the models that made the variant
-    (:func:`observed_models`), which it keeps as a union, those recorded first.
+    (:func:`observed_models`), which it keeps as a union, those recorded first. It
+    keeps the correction that *previous* holds, because the revision is part of the
+    variant's identity and cannot change for one run.
     """
     kept = dict(mutation.observed or {})
     before = recorded_models(previous) if previous is not None else None
@@ -140,13 +154,31 @@ def variant_sidecar_document(
         given = _split_models(kept.get(_MODELS, ""))
         merged = [*before, *(model for model in given if model not in before)]
         kept.update(observed_models(merged))
-    return {
+    document: dict[str, object] = {
         "identity_scheme": TRACKS_IDENTITY_SCHEME,
         "op": mutation.operation,
         "version": mutation.version,
         "params": dict(mutation.params_identity),
         "observed": kept,
     }
+    return _with_correction(document, 0 if previous is None else previous.correction)
+
+
+def _with_correction(document: dict[str, object], correction: int) -> dict[str, object]:
+    """*document* with the key ``correction`` set after ``params``, absent at 0.
+
+    Every other key keeps its value and its place.
+    """
+    placed: dict[str, object] = {}
+    for key, value in document.items():
+        if key == "correction":
+            continue
+        placed[key] = value
+        if key == "params" and correction:
+            placed["correction"] = correction
+    if correction and "correction" not in placed:
+        placed["correction"] = correction
+    return placed
 
 
 def merge_variant_params(
@@ -154,27 +186,37 @@ def merge_variant_params(
 ) -> bytes:
     """The ``params.json`` bytes after *mutations* are written over *current*.
 
-    Each record in order replaces the document and unions its models with those of
-    the record before it, so the models of every shard of a variant remain in the
-    order they were committed.
+    Each :class:`~mosaic.core.pipeline.rows_file.VariantParams` record in order
+    replaces the document and unions its models with those of the record before it,
+    so the models of every shard of a variant remain in the order they were
+    committed. Each :class:`~mosaic.core.pipeline.rows_file.VariantCorrection` sets
+    the ``correction`` key of the document as it stands and keeps every other key.
 
     Args:
         current: The file as it is, ``None`` when it does not exist. An empty or
             unreadable file counts as absent.
-        mutations: The :class:`~mosaic.core.pipeline.rows_file.VariantParams`
-            records of one variant, in commit order.
+        mutations: The records of one variant, in commit order.
 
     Raises:
-        ValueError: *mutations* holds no record of a variant's parameters.
+        ValueError: *mutations* holds no record of a variant's parameters, or only
+            records of its correction over no document.
     """
     previous = _sidecar_of(current)
-    document: dict[str, object] | None = None
+    document = _document_of(current)
+    merged = False
     for mutation in mutations:
-        if not isinstance(mutation, VariantParams):
+        if isinstance(mutation, VariantParams):
+            document = variant_sidecar_document(mutation, previous)
+        elif isinstance(mutation, VariantCorrection):
+            if document is None:
+                msg = "no document of a variant's parameters to set the correction of"
+                raise ValueError(msg)
+            document = _with_correction(document, mutation.correction)
+        else:
             continue
-        document = variant_sidecar_document(mutation, previous)
+        merged = True
         previous = VariantSidecar.model_validate(document)
-    if document is None:
+    if document is None or not merged:
         msg = "no record of a variant's parameters to merge"
         raise ValueError(msg)
     return json.dumps(document, indent=2).encode("utf-8")
@@ -189,7 +231,26 @@ def _sidecar_of(data: bytes | None) -> VariantSidecar | None:
         return None
 
 
+def _document_of(data: bytes | None) -> dict[str, object] | None:
+    """The JSON object in *data*, every key kept, or ``None`` when it holds none."""
+    if data is None:
+        return None
+    try:
+        loaded: object = json.loads(data)
+    except ValueError:
+        return None
+    return dict(loaded) if is_str_mapping(loaded) else None
+
+
 VARIANT_PARAMS_RULE: Final = SidecarRule(
     path_of=variant_params_path, merge=merge_variant_params
 )
 """How a variant's ``params.json`` is named and rebuilt from its records."""
+
+VARIANT_CORRECTION_RULE: Final = SidecarRule(
+    path_of=variant_params_path, merge=merge_variant_params
+)
+"""How the correction record of a variant is merged into the same file.
+
+The two records of one variant share a file, so a group that holds both is merged by
+the rule of its first record. The rules therefore share one merge."""

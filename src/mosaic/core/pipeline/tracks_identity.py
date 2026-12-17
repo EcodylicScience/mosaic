@@ -38,7 +38,7 @@ from mosaic.core.narrowing import is_str_mapping
 from ._utils import json_ready
 from .index_commit import IndexBuild, write_index_file
 from .op_identity import op_run_id, parse_op_run_id
-from .rows_file import VariantParams
+from .rows_file import IndexMutation, VariantCorrection, VariantParams
 from .variant_sidecar import VariantSidecar
 
 __all__ = [
@@ -250,6 +250,7 @@ def write_tracks_variant(
     version: str,
     params_identity: Mapping[str, object],
     observed: Mapping[str, str] | None = None,
+    correction: int = 0,
 ) -> Path:
     """Record what a tracks variant is, beside the tables it names.
 
@@ -283,6 +284,13 @@ def write_tracks_variant(
             an ultralytics release, a model digest. Provenance, never identity:
             folding it in would re-derive every variant on an unrelated upgrade
             of a tool that produced byte-identical output.
+        correction: The revision of the promoted correction that the variant
+            converts, ``0`` for every other variant. A revision is recorded in a
+            :class:`~mosaic.core.pipeline.rows_file.VariantCorrection` after the
+            parameters, in the same write, and the key is absent at ``0``, so the
+            file of a variant that is no correction is the one written before
+            corrections were recorded. A rewrite without it keeps the key that the
+            file holds.
 
     The scheme marker rides inside this file rather than as a sibling dotfile.
     Tracks variants are born under scheme 1, so there is no pre-scheme state to
@@ -290,12 +298,16 @@ def write_tracks_variant(
     """
     root = tracks_variant_root(tracks_root, run_id)
     root.mkdir(parents=True, exist_ok=True)
-    record = variant_params_record(
-        tracks_root, run_id, op, version, params_identity, observed
-    )
+    records: list[IndexMutation] = [
+        variant_params_record(
+            tracks_root, run_id, op, version, params_identity, observed
+        )
+    ]
+    if correction:
+        records.append(VariantCorrection(tracks_root.as_posix(), run_id, correction))
     write_index_file(
         tracks_root / "index.csv",
-        lambda _base: IndexBuild(None, None, mutations=[record]),
+        lambda _base: IndexBuild(None, None, mutations=records),
     )
     return root / "params.json"
 

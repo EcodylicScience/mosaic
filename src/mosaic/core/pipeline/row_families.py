@@ -68,6 +68,7 @@ from .rows_file import (
     Replace,
     RowsFileCorrupt,
     UpdateCells,
+    VariantCorrection,
     VariantParams,
     csv_text,
 )
@@ -694,7 +695,7 @@ def apply_records(base: pd.DataFrame, records: Sequence[IndexMutation]) -> pd.Da
             case Finish(family=name, run_id=run_id, entries=entries, at=at):
                 finished = apply_finish(row_family(name), frame, run_id, entries, at)
                 frame = frame if finished.frame is None else finished.frame
-            case FeatureParams() | VariantParams():
+            case FeatureParams() | VariantParams() | VariantCorrection():
                 pass
             case MediaRows(cells=cells):
                 frame = merge_media_rows(frame, cells)

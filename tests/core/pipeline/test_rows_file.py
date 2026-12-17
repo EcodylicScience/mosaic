@@ -30,13 +30,17 @@ from mosaic.core.pipeline.rows_file import (
     RowsFileCorrupt,
     RowsWriter,
     UpdateCells,
+    VariantCorrection,
     VariantParams,
+    changes_rows,
     may_hold_trailer,
+    mutation_index,
     parse_rows_file,
     read_rows_header,
     frame_cells,
     row_cells,
     rows_file_path,
+    with_index,
 )
 
 EXECUTION_ID = "01JEXECUTIONIDXXXXXXXXXXXX"
@@ -423,6 +427,7 @@ class TestRecords:
                 params_identity={},
                 observed=None,
             ),
+            VariantCorrection(tracks_root="tracks", run_id="r1", correction=2),
         ]
         path = _path(tmp_path)
         writer = _writer(path)
@@ -450,6 +455,30 @@ class TestRecords:
         finish = json.loads(path.read_bytes().splitlines()[1])
         assert finish["op"] == "finish"
         assert finish["entries"] is None
+
+    def test_a_variant_correction_is_written_as_its_own_kind(
+        self, tmp_path: Path
+    ) -> None:
+        path = _path(tmp_path)
+        writer = _writer(path)
+
+        writer.append([VariantCorrection("tracks", "r1", 2)])
+        writer.end()
+
+        line = json.loads(path.read_bytes().splitlines()[1])
+        assert line["op"] == "variant_correction"
+        assert line["correction"] == 2
+
+    def test_a_variant_correction_names_the_index_of_its_tracks_root(self) -> None:
+        correction = VariantCorrection("tracks", "r1", 2)
+
+        assert mutation_index(correction) == "tracks/index.csv"
+        assert with_index(correction, "elsewhere/tracks/index.csv") == (
+            VariantCorrection("elsewhere/tracks", "r1", 2)
+        )
+
+    def test_a_variant_correction_changes_no_row(self) -> None:
+        assert not changes_rows(VariantCorrection("tracks", "r1", 2))
 
     def test_the_base_kind_is_not_a_record(self, tmp_path: Path) -> None:
         writer = _writer(_path(tmp_path))
@@ -624,6 +653,36 @@ class TestParse:
         with pytest.raises(RowsFileCorrupt, match="rename_everything"):
             parse_rows_file(_lines(_header(), _record(1), unknown))
 
+    def test_a_decoder_that_does_not_know_the_variant_correction_kind_refuses_it(
+        self, tmp_path: Path
+    ) -> None:
+        """The refusal of an older host, which knows no ``variant_correction`` op."""
+        path = _path(tmp_path)
+        writer = _writer(path)
+        writer.append([VariantCorrection("tracks", "r1", 2)])
+        writer.end()
+        lines = path.read_bytes().splitlines()
+        written = json.loads(lines[1])
+        assert written["op"] == "variant_correction"
+        older = {**written, "op": "variant_correction_from_a_later_release"}
+
+        with pytest.raises(RowsFileCorrupt, match="variant_correction_from"):
+            parse_rows_file(_lines(json.loads(lines[0]), older))
+
+    @pytest.mark.parametrize("missing", ["tracks_root", "run_id", "correction"])
+    def test_a_variant_correction_missing_a_field_raises(self, missing: str) -> None:
+        record = {
+            "seq": 1,
+            "op": "variant_correction",
+            "tracks_root": "tracks",
+            "run_id": "r1",
+            "correction": 2,
+        }
+        del record[missing]
+
+        with pytest.raises(RowsFileCorrupt, match=missing):
+            parse_rows_file(_lines(_header(), record))
+
     def test_a_finish_without_its_entries_field_raises(self) -> None:
         incomplete = {
             "seq": 1,
@@ -763,6 +822,18 @@ class TestParse:
                 "version": "1",
                 "params_identity": {},
                 "observed": {"fps": 30},
+            },
+            {
+                "op": "variant_correction",
+                "tracks_root": "t",
+                "run_id": "r",
+                "correction": "2",
+            },
+            {
+                "op": "variant_correction",
+                "tracks_root": "t",
+                "run_id": "r",
+                "correction": True,
             },
         ],
         ids=lambda record: f"{record['op']}-{len(str(record))}",

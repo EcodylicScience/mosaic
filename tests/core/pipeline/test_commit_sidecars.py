@@ -52,7 +52,11 @@ from mosaic.core.pipeline.index_commit import (
 from mosaic.core.pipeline.job import job_context
 from mosaic.core.pipeline.pipeline import FeatureStep, Pipeline
 from mosaic.core.pipeline.reconcile_moves import MoveRecord, write_move_record
-from mosaic.core.pipeline.rows_file import FeatureParams, VariantParams
+from mosaic.core.pipeline.rows_file import (
+    FeatureParams,
+    VariantCorrection,
+    VariantParams,
+)
 from mosaic.core.pipeline.run import AllEntriesFailed
 from mosaic.core.pipeline.sidecar_rules import SIDECAR_RULES
 from mosaic.core.pipeline.tracks_identity import write_tracks_variant
@@ -726,6 +730,164 @@ def test_a_variant_write_in_attempt_mode_makes_its_folder_and_writes_no_file(
     assert (tracks / VARIANT).is_dir()
     assert not (tracks / VARIANT / "params.json").exists()
     assert not (tracks / "index.csv").exists()
+
+
+# --- A variant's correction ---------------------------------------------------------------
+
+
+def _variant_document(**extra: object) -> dict[str, object]:
+    return {
+        "identity_scheme": "2",
+        "op": "convert-trex_npz",
+        "version": "1",
+        "params": {"a": 1},
+        **extra,
+        "observed": {"x": "y"},
+    }
+
+
+def _correction(revision: int = 2) -> VariantCorrection:
+    return VariantCorrection("tracks", VARIANT, revision)
+
+
+def _variant_params() -> VariantParams:
+    return VariantParams(
+        "tracks", VARIANT, "convert-trex_npz", "1", {"a": 1}, {"x": "y"}
+    )
+
+
+def test_a_correction_record_is_a_sidecar_record_of_the_variants_params_file() -> None:
+    rule = SIDECAR_RULES[VariantCorrection]
+
+    assert rule.path_of(_correction()) == VARIANT_PARAMS
+    assert rule.path_of(_variant_params()) == VARIANT_PARAMS
+
+
+def test_a_correction_record_sets_the_correction_key_and_keeps_every_other_key() -> (
+    None
+):
+    current = json.dumps(
+        {**_variant_document(), "kept": {"anything": [1, 2]}}, indent=2
+    ).encode()
+
+    merged = SIDECAR_RULES[VariantCorrection].merge(current, [_correction(3)])
+
+    document = json.loads(merged)
+    assert document["correction"] == 3
+    assert document["kept"] == {"anything": [1, 2]}
+    assert document["params"] == {"a": 1}
+    assert document["observed"] == {"x": "y"}
+    assert document["op"] == "convert-trex_npz"
+
+
+def test_a_correction_record_replaces_a_correction_the_file_holds() -> None:
+    current = json.dumps(_variant_document(correction=1), indent=2).encode()
+
+    merged = SIDECAR_RULES[VariantCorrection].merge(current, [_correction(4)])
+
+    assert json.loads(merged)["correction"] == 4
+
+
+def test_a_correction_record_merged_again_over_its_own_result_changes_nothing() -> None:
+    rule = SIDECAR_RULES[VariantCorrection]
+    once = rule.merge(json.dumps(_variant_document()).encode(), [_correction()])
+
+    assert rule.merge(once, [_correction()]) == once
+
+
+def test_a_correction_record_over_no_file_is_refused() -> None:
+    with pytest.raises(ValueError, match="no document"):
+        SIDECAR_RULES[VariantCorrection].merge(None, [_correction()])
+
+
+def test_a_params_record_keeps_the_correction_the_file_holds() -> None:
+    current = json.dumps(_variant_document(correction=2), indent=2).encode()
+
+    merged = SIDECAR_RULES[VariantParams].merge(current, [_variant_params()])
+
+    assert json.loads(merged)["correction"] == 2
+    assert merged == current
+
+
+def test_a_params_record_and_a_correction_record_of_one_group_merge_in_order() -> None:
+    records = [_variant_params(), _correction()]
+
+    forward = SIDECAR_RULES[VariantParams].merge(None, records)
+    first_key_is_params = SIDECAR_RULES[VariantCorrection].merge(None, records)
+
+    assert json.loads(forward)["correction"] == 2
+    assert forward == first_key_is_params
+    assert list(json.loads(forward)) == [
+        "identity_scheme",
+        "op",
+        "version",
+        "params",
+        "correction",
+        "observed",
+    ]
+
+
+def test_an_uncorrected_variant_write_leaves_no_correction_key(tmp_path: Path) -> None:
+    tracks = tmp_path / "tracks"
+
+    path = write_tracks_variant(tracks, VARIANT, "trex", "1", {"a": 1}, {"models": "m"})
+
+    assert "correction" not in json.loads(path.read_bytes())
+
+
+def test_a_corrected_variant_write_on_an_untracked_index_holds_the_correction(
+    tmp_path: Path,
+) -> None:
+    tracks = tmp_path / "tracks"
+
+    path = write_tracks_variant(
+        tracks, VARIANT, "trex", "1", {"a": 1}, {"models": "m"}, correction=2
+    )
+
+    assert path.read_bytes() == _bytes(
+        {
+            "identity_scheme": "2",
+            "op": "trex",
+            "version": "1",
+            "params": {"a": 1},
+            "correction": 2,
+            "observed": {"models": "m"},
+        }
+    )
+
+
+def test_a_rewrite_of_a_corrected_variant_keeps_its_correction(tmp_path: Path) -> None:
+    tracks = tmp_path / "tracks"
+    path = write_tracks_variant(
+        tracks, VARIANT, "trex", "1", {"a": 1}, {"models": "m1"}, correction=2
+    )
+
+    again = write_tracks_variant(
+        tracks, VARIANT, "trex", "1", {"a": 1}, {"models": "m2"}
+    )
+
+    assert again == path
+    document = json.loads(path.read_bytes())
+    assert document["correction"] == 2
+    assert document["observed"]["models"] == "m1,m2"
+
+
+def test_a_corrected_variant_write_on_a_tracked_index_commits_the_file_with_its_correction(
+    ds: Dataset,
+) -> None:
+    index = _tracked_tracks_index(ds)
+
+    path = write_tracks_variant(
+        ds.base_dir / "tracks", VARIANT, "trex", "1", {"a": 1}, correction=2
+    )
+
+    record = _generations(ds, TRACKS_INDEX)[-1]
+    assert json.loads(path.read_bytes())["correction"] == 2
+    assert _sidecars(record) == {VARIANT_PARAMS: content_digest(path.read_bytes())}
+    clock = SteppedClock()
+    _ = verified_index_read(
+        OS_VIEW, ds.base_dir, index, sidecars=[path], clock=clock, sleep=clock.sleep
+    )
 
 
 # --- A tracker names its variant before it opens its attempt ------------------------------
