@@ -446,6 +446,7 @@ def test_a_fixed_frame_publishes_the_pinned_row_and_table(
         "source_md5": "",
         "consumed_source_roots": ("media_raw", "models"),
         "records_media": True,
+        "media_composition": None,
         "media_frames": None,
         "frames_read": 5,
         "known_tail_loss": None,

@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import ClassVar
@@ -66,7 +66,7 @@ from mosaic.core.pipeline.run import run_feature
 from mosaic.core.helpers import text_cell
 from mosaic.core.pipeline.index_csv import index_records
 from mosaic.core.pipeline import tracks_index as tracks_index_module
-from mosaic.core.pipeline.inventory import FeatureRunRef, inventory
+from mosaic.core.pipeline.inventory import FeatureRunRef, TracksVariantRef, inventory
 from mosaic.core.pipeline.inventory.model import AnyRecord
 from mosaic.core.pipeline.inventory.params import RunParams, read_run_params
 from mosaic.core.pipeline.sequence_index import read_sequence_index
@@ -74,15 +74,24 @@ from mosaic.core.pipeline.tracks_index import (
     read_tracks_index,
     tracks_compositions,
     tracks_index_path,
+    tracks_rows,
     write_tracks_row,
 )
 from mosaic.core.pipeline.writers import write_parquet_atomic
+from mosaic.core.recording import OrderFacts
 from mosaic.core.pipeline.types import Feature, Inputs, Result, TrackInput
 from mosaic.core.pipeline.feature_levels import EmitsLevel
 from mosaic.core.scope import Scope
 from mosaic.core.typed_attribute import TypedAttributeType
 from tests.helpers import (
     CropLike,
+    copy_of,
+    reprobe_media,
+    set_tracks_cell,
+    timed_dataset,
+    tracks_row,
+    TIMED_FRAMES,
+    TIMED_RATE,
     PlainFeature,
     TagReader,
     add_feature_run,
@@ -490,12 +499,14 @@ def _recorded_cell(ds: Dataset, result: Result, sequence: str) -> str:
     ].composition
 
 
-def _recomputed(err: str) -> set[str]:
-    """The sequences a run refused to serve from its cache."""
+def _recomputed(
+    err: str, sequences: Sequence[str] = ("seq_a", "seq_b"), group: str = ""
+) -> set[str]:
+    """The sequences of *sequences* in *group* that a run refused to serve from its cache."""
     return {
         sequence
-        for sequence in ("seq_a", "seq_b")
-        if f"cannot serve cached output for (,{sequence})" in err
+        for sequence in sequences
+        if f"cannot serve cached output for ({group},{sequence})" in err
     }
 
 
@@ -2341,3 +2352,312 @@ class TestCurrentCellsOfTags:
 
         assert (cells[SEQ_A].roots, cells[SEQ_B].roots) == ("digest-a", "digest-b")
         assert reads == []
+
+
+class TestDriftedMediaOfAConversion:
+    """The inventory reports a table whose entry's media is not the media it records."""
+
+    @staticmethod
+    def _variant_record(ds: Dataset) -> AnyRecord:
+        (variant,) = set(tracks_rows(ds)["run_id"])
+        found = inventory(ds, kinds=["tracks-variant"]).record(
+            TracksVariantRef(run_id=variant)
+        )
+        assert found is not None
+        return found
+
+    def test_a_row_written_before_media_was_recorded_is_drifted(
+        self, tmp_path: Path
+    ) -> None:
+        ds = timed_dataset(tmp_path / "ds", ("s1", "s2"))
+        assert ds.convert_all_tracks().ok
+        assert self._variant_record(ds).drift == ()
+        set_tracks_cell(ds, "consumed_media_composition", "", entry=("", "s1"))
+
+        record = self._variant_record(ds)
+
+        assert record.drift == (("", "s1"),)
+        assert record.status == "complete-but-drifted"
+
+    def test_a_linked_row_is_drifted_after_a_reprobe_in_the_linked_dataset(
+        self, tmp_path: Path
+    ) -> None:
+        source = timed_dataset(tmp_path / "source", ("s1", "s2"))
+        assert source.convert_all_tracks().ok
+        copy = copy_of(source, tmp_path / "copy")
+        assert self._variant_record(copy).drift == ()
+        reprobe_media(source, ("s1", "s2"), changed=("s1",))
+
+        record = self._variant_record(copy)
+
+        assert record.drift == (("", "s1"),)
+        assert record.status == "complete-but-drifted"
+
+    def test_a_linked_row_is_drifted_after_a_reprobe_in_the_reading_dataset(
+        self, tmp_path: Path
+    ) -> None:
+        source = timed_dataset(tmp_path / "source", ("s1", "s2"))
+        assert source.convert_all_tracks().ok
+        copy = copy_of(source, tmp_path / "copy")
+        reprobe_media(copy, ("s1", "s2"), changed=("s2",))
+
+        record = self._variant_record(copy)
+
+        assert record.drift == (("", "s2"),)
+        assert record.status == "complete-but-drifted"
+
+    def test_an_entry_converted_again_here_after_a_linked_reprobe_is_no_longer_drifted(
+        self, tmp_path: Path
+    ) -> None:
+        source = timed_dataset(tmp_path / "source", ("s1", "s2"))
+        assert source.convert_all_tracks().ok
+        copy = copy_of(source, tmp_path / "copy")
+        reprobe_media(source, ("s1", "s2"), changed=("s1",))
+        assert self._variant_record(copy).drift == (("", "s1"),)
+        assert copy.convert_all_tracks().ok
+
+        record = self._variant_record(copy)
+
+        assert record.drift == ()
+        assert record.status == "complete"
+
+
+COMPOSITION = "comp-x"
+"""The source composition that the rows of :class:`TestTheMediaAConversionNamesInTheCell` record."""
+
+TRACKER = "tracktor-bbbbbbbbbb"
+"""A tracks variant of a tracker, whose row is no conversion row."""
+
+
+def _write_row(
+    ds: Dataset,
+    run_id: str,
+    producer: str,
+    *,
+    media: str | None,
+    first_frame: int | None = None,
+    sequence: str = "seq_a",
+) -> None:
+    """Record one row of *run_id* that consumed the composition ``COMPOSITION``."""
+    out = ds.get_root("tracks") / run_id / f"{sequence}.parquet"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    _ = write_parquet_atomic(pd.DataFrame({"frame": [0, 1], "id": [0, 0]}), out)
+    write_tracks_row(
+        ds,
+        run_id=run_id,
+        group="",
+        sequence=sequence,
+        out_path=out,
+        producer=producer,
+        std_format="mosaic_v1",
+        n_rows=2,
+        consumed_composition=COMPOSITION,
+        media_composition=media,
+        first_frame=first_frame,
+        carries_tracklets=None,
+    )
+
+
+class TestTheMediaAConversionNamesInTheCell:
+    """A feature's tracks cell names the media a conversion timed its table against.
+
+    A reconversion over unchanged raw files re-times a table in place and leaves
+    its source composition as it was, so the cell adds the media of a conversion
+    row. A tracker row and a conversion row without a media cell keep the bare
+    spelling.
+    """
+
+    def test_a_conversion_row_names_its_media_after_the_composition(
+        self, scenario_dataset: Dataset
+    ) -> None:
+        _write_row(scenario_dataset, VARIANT, "convert-trex_npz", media="media-1")
+
+        cell = tracks_compositions(scenario_dataset, (VARIANT,))[("", "seq_a")]
+
+        assert cell == f"{COMPOSITION};media=media-1"
+
+    def test_a_division_row_names_its_first_frame_before_its_media(
+        self, scenario_dataset: Dataset
+    ) -> None:
+        _write_row(
+            scenario_dataset,
+            VARIANT,
+            "convert-trex_npz",
+            media="media-1",
+            first_frame=30,
+        )
+
+        cell = tracks_compositions(scenario_dataset, (VARIANT,))[("", "seq_a")]
+
+        assert cell == f"{COMPOSITION};first_frame=30;media=media-1"
+
+    @pytest.mark.parametrize("first_frame", [None, 30], ids=["frame 0", "past 0"])
+    def test_a_conversion_row_without_a_media_cell_keeps_the_bare_spelling(
+        self, scenario_dataset: Dataset, first_frame: int | None
+    ) -> None:
+        _write_row(
+            scenario_dataset,
+            VARIANT,
+            "convert-trex_npz",
+            media=None,
+            first_frame=first_frame,
+        )
+
+        cell = tracks_compositions(scenario_dataset, (VARIANT,))[("", "seq_a")]
+
+        assert cell == (
+            COMPOSITION
+            if first_frame is None
+            else f"{COMPOSITION};first_frame={first_frame}"
+        )
+
+    @pytest.mark.parametrize("first_frame", [None, 30], ids=["frame 0", "past 0"])
+    def test_a_tracker_row_keeps_the_bare_spelling_beside_its_media(
+        self, scenario_dataset: Dataset, first_frame: int | None
+    ) -> None:
+        _write_row(
+            scenario_dataset,
+            TRACKER,
+            "tracktor",
+            media="media-1",
+            first_frame=first_frame,
+        )
+
+        cell = tracks_compositions(scenario_dataset, (TRACKER,))[("", "seq_a")]
+
+        assert cell == (
+            COMPOSITION
+            if first_frame is None
+            else f"{COMPOSITION};first_frame={first_frame}"
+        )
+
+    def test_another_media_is_another_cell_for_a_conversion_and_not_for_a_tracker(
+        self, scenario_dataset: Dataset
+    ) -> None:
+        ds = scenario_dataset
+        _write_row(ds, VARIANT, "convert-trex_npz", media="media-1")
+        _write_row(ds, TRACKER, "tracktor", media="media-1")
+        converted = tracks_compositions(ds, (VARIANT,))[("", "seq_a")]
+        tracked = tracks_compositions(ds, (TRACKER,))[("", "seq_a")]
+
+        _write_row(ds, VARIANT, "convert-trex_npz", media="media-2")
+        _write_row(ds, TRACKER, "tracktor", media="media-2")
+
+        moved = tracks_compositions(ds, (VARIANT,))[("", "seq_a")]
+        assert cached_entry_disposition(converted, moved) == "recompute"
+        assert tracks_compositions(ds, (TRACKER,))[("", "seq_a")] == tracked
+
+
+def _timed_variant(ds: Dataset) -> str:
+    """The one tracks variant that the conversion of *ds* wrote."""
+    (variant,) = set(tracks_rows(ds)["run_id"])
+    return variant
+
+
+class TestAFeatureOverATimedConversion:
+    """A feature over a re-timed table recomputes, and one over an unchanged table does not."""
+
+    SEQUENCES = ("s1", "s2")
+
+    def test_a_feature_recomputes_after_a_reprobe_and_the_reconversion_of_its_entry(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        ds = timed_dataset(tmp_path / "ds", self.SEQUENCES)
+        assert ds.convert_all_tracks().ok
+        variant = _timed_variant(ds)
+        _ = run_feature(ds, _Upstream(), tracks_run_id=variant)
+        reprobe_media(ds, self.SEQUENCES, changed=("s1",))
+        _ = capsys.readouterr()
+
+        _ = run_feature(ds, _Upstream(), tracks_run_id=variant)
+        assert _recomputed(capsys.readouterr().err, self.SEQUENCES) == set()
+        assert ds.convert_all_tracks().ok
+        _ = run_feature(ds, _Upstream(), tracks_run_id=variant)
+
+        assert _recomputed(capsys.readouterr().err, self.SEQUENCES) == {"s1"}
+        _ = run_feature(ds, _Upstream(), tracks_run_id=variant)
+        assert _recomputed(capsys.readouterr().err, self.SEQUENCES) == set()
+
+    def test_a_feature_over_a_row_without_a_media_cell_recomputes_at_its_one_reconversion(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        ds = timed_dataset(tmp_path / "ds", self.SEQUENCES)
+        assert ds.convert_all_tracks().ok
+        variant = _timed_variant(ds)
+        set_tracks_cell(ds, "consumed_media_composition", "", entry=("", "s1"))
+        _ = run_feature(ds, _Upstream(), tracks_run_id=variant)
+        _ = capsys.readouterr()
+        _ = run_feature(ds, _Upstream(), tracks_run_id=variant)
+        assert _recomputed(capsys.readouterr().err, self.SEQUENCES) == set()
+        assert ";media=" not in tracks_compositions(ds, (variant,))[("", "s1")]
+
+        assert ds.convert_all_tracks().ok
+        _ = run_feature(ds, _Upstream(), tracks_run_id=variant)
+
+        assert _recomputed(capsys.readouterr().err, self.SEQUENCES) == {"s1"}
+        assert tracks_compositions(ds, (variant,))[("", "s1")].endswith(
+            f";media={tracks_row(ds, 's1')['consumed_media_composition']}"
+        )
+        _ = run_feature(ds, _Upstream(), tracks_run_id=variant)
+        assert _recomputed(capsys.readouterr().err, self.SEQUENCES) == set()
+
+    def test_a_feature_over_a_tracker_variant_stays_cached_when_its_media_cell_moves(
+        self, scenario_dataset: Dataset, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        ds = scenario_dataset
+        _write_row(ds, TRACKER, "tracktor", media="media-1")
+        _ = run_feature(ds, _Upstream(), tracks_run_id=TRACKER)
+        _write_row(ds, TRACKER, "tracktor", media="media-2")
+        _ = capsys.readouterr()
+
+        _ = run_feature(ds, _Upstream(), tracks_run_id=TRACKER)
+
+        assert _recomputed(capsys.readouterr().err) == set()
+
+    def test_a_feature_over_a_converted_division_past_frame_0_recomputes_once(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        ds = timed_dataset(tmp_path / "ds", self.SEQUENCES, group="rec")
+        ds.set_continuous_groups(["rec"])
+        first_frames = {"s1": 0, "s2": TIMED_FRAMES}
+
+        def division_facts(
+            entries: Iterable[tuple[str, str]],
+        ) -> dict[tuple[str, str], OrderFacts]:
+            return {
+                entry: OrderFacts(
+                    first_frame=first_frames[entry[1]],
+                    frame_count=TIMED_FRAMES,
+                    follows_gap=False,
+                    time_offset=first_frames[entry[1]] / TIMED_RATE,
+                )
+                for entry in entries
+                if entry[0] == "rec"
+            }
+
+        monkeypatch.setattr(ds, "division_facts", division_facts)
+        assert ds.convert_all_tracks().ok
+        variant = _timed_variant(ds)
+        before = tracks_compositions(ds, (variant,))[("rec", "s2")]
+        # The row as the release before this one wrote it: no media, no first frame.
+        set_tracks_cell(ds, "consumed_media_composition", "")
+        set_tracks_cell(ds, "first_frame", "")
+        _ = run_feature(ds, _Upstream(), tracks_run_id=variant)
+        _ = capsys.readouterr()
+        _ = run_feature(ds, _Upstream(), tracks_run_id=variant)
+        assert _recomputed(capsys.readouterr().err, self.SEQUENCES, "rec") == set()
+
+        assert ds.convert_all_tracks().ok
+        _ = run_feature(ds, _Upstream(), tracks_run_id=variant)
+
+        assert _recomputed(capsys.readouterr().err, self.SEQUENCES, "rec") == {
+            "s2",
+            "s1",
+        }
+        assert tracks_compositions(ds, (variant,))[("rec", "s2")] == before
+        assert f";first_frame={TIMED_FRAMES};media=" in before
+        _ = run_feature(ds, _Upstream(), tracks_run_id=variant)
+        assert _recomputed(capsys.readouterr().err, self.SEQUENCES, "rec") == set()

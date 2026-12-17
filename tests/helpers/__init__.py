@@ -66,6 +66,8 @@ What lives where:
   tracks are converted, one whose labels are converted, a copy of any of them
   that links it and adopts its raw rows, a copy whose link is offline, and a
   feature run recorded in a dataset.
+- ``timed_conversion``: a dataset whose SLEAP files are timed at their media's
+  rate, a re-probe of that media, and the own tracks row and tables of an entry.
 - ``lightning_action`` stands in for the lightning-action package, with its data
   contract, and records what a feature hands it.
 - ``stand_in_features`` -- features that do nothing but declare the source
@@ -582,6 +584,7 @@ from tests.helpers.media import (
     point_at_a_store,
     printed_command_words,
     printed_scope_files,
+    project_media_compositions,
     read_frame_code,
     store_dataset,
     stub_join,
@@ -978,6 +981,15 @@ from tests.helpers.linked import (
     take_link_offline,
     tracks_edge,
     write_run_params,
+)
+from tests.helpers.timed_conversion import (
+    TIMED_FRAMES,
+    TIMED_RATE,
+    entry_media,
+    reprobe_media,
+    table_stamps,
+    timed_dataset,
+    tracks_row,
 )
 from tests.helpers.lightning_action import (
     LA_CLASS_NAMES,
@@ -1802,6 +1814,7 @@ __all__ = [
     "point_predictions",
     "printed_command_words",
     "printed_scope_files",
+    "project_media_compositions",
     "project_requirements",
     "pose_image_rows",
     "pose_per_frame",
@@ -1933,8 +1946,15 @@ __all__ = [
     "CONVERTED_ENTRIES",
     "SOURCE_ENTRIES",
     "SUPERSEDED_RECIPE",
+    "TIMED_FRAMES",
+    "TIMED_RATE",
     "converted_source",
     "copy_of",
+    "entry_media",
+    "reprobe_media",
+    "table_stamps",
+    "timed_dataset",
+    "tracks_row",
     "feature_edge",
     "file_digests",
     "labelled_source",

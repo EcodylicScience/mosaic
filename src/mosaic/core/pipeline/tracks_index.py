@@ -53,7 +53,7 @@ from mosaic.core.pose_columns import pose_column_pairs
 from mosaic.core.pipeline.types.data_config import COLUMNS
 from mosaic.core.pipeline.parquet_reader import read_footer, read_parquet_column_names
 from mosaic.core.pipeline.writers import read_parquet_table_columns
-from mosaic.core.pipeline.composition import composition_drift
+from mosaic.core.pipeline.composition import compositions_disagree
 from mosaic.core.pipeline.dataset_indexes import register_reconcilable_index
 from mosaic.core.pipeline.file_digest import MODEL_DIGEST_HEX
 from mosaic.core.narrowing import is_object_list, is_str_mapping
@@ -83,12 +83,19 @@ from mosaic.core.pipeline.tracks_axis import (
     recorded_tail_loss,
 )
 from mosaic.core.pipeline.tracks_identity import (
+    converted_format,
     names_model_by_path,
     read_tracks_variant,
     recorded_model_id,
+    recorded_op_params,
     tracks_variant_root,
 )
-from mosaic.core.pipeline.variant_sidecar import recorded_models
+from mosaic.core.pipeline.variant_sidecar import VariantSidecar, recorded_models
+from mosaic.core.track_converter import (
+    TRACK_CONVERTERS,
+    TimedTrackConvertParams,
+    ensure_track_converters_registered,
+)
 from mosaic.core.pipeline.variant_rows import (
     check_variant_sidecar,
     keep_last_of_each_key,
@@ -232,11 +239,12 @@ class TracksIndexRow(RunIndexRowBase):
     its composition here rather than in its identifier.
 
     ``consumed_media_composition`` is what the entry's media was when a producer
-    that read video wrote the table (:func:`media_composition_for`). It is
-    compared through
+    that read video, or the media facts of a conversion, wrote the table
+    (:func:`media_composition_for`). It is compared through
     :func:`~mosaic.core.pipeline.composition.compositions_disagree`, so a
-    re-transcode reads as drift. It is blank for a conversion, which read no
-    media, and where the composition cannot be established.
+    re-transcode reads as drift. It is blank for a conversion of an entry
+    without indexed media, for a row written before conversions recorded it, and
+    where the composition cannot be established.
 
     ``n_keypoints`` is how many ``(poseX<k>, poseY<k>)`` pairs the table carries,
     measured from the frame as it is written. Keypoints are optional -- a
@@ -316,9 +324,11 @@ class TracksIndexRow(RunIndexRowBase):
     when a member before the sequence in a continuous group changes length.
     :func:`media_drift` then reports the table, and a first frame past 0 enters
     the composition that a feature compares (:func:`tracks_compositions`). Text,
-    blank-is-unknown and read by :func:`read_first_frame`: blank for a
-    conversion, which keeps the frame numbers of its source. A row that records a
-    media composition and was written before this column was placed at frame 0.
+    blank-is-unknown and read by :func:`read_first_frame`: a conversion records
+    it only for a division, the frame it moved the table by, and leaves it blank
+    for every other entry, which keeps the frame numbers of its source. A tracker
+    row that records a media composition and was written before this column was
+    placed at frame 0.
 
     ``appearance_abs_path`` is the root-relative path of the row's appearance
     table, the per-instance vectors that sit beside the tracks table. Blank for
@@ -397,6 +407,9 @@ _KNOWN_TAIL_LOSS: Final = "known_tail_loss"
 
 _FIRST_FRAME: Final = "first_frame"
 """The cell of the first frame that a table was numbered from, named once likewise."""
+
+_MEDIA_TERM: Final = "media"
+"""The term that a conversion row's media composition adds to a feature's tracks cell."""
 
 _CARRIES_TRACKLETS: Final = "carries_tracklets"
 """The cell recording whether ids follow an animal, named once likewise."""
@@ -1441,16 +1454,20 @@ def read_known_tail_loss(row: CellRow) -> int | None:
 def read_first_frame(row: CellRow) -> int | None:
     """Return the first frame that one row's table was numbered from, or ``None``.
 
-    A row with a blank cell and a recorded media composition was written by a
-    producer reading media before the column existed, which numbered every
-    table from frame 0. ``None`` covers a conversion, a row whose media
-    composition is unknown, and a value that will not parse.
+    A tracker row with a blank cell and a recorded media composition was
+    written before the column existed, and numbered its table from frame 0. A
+    conversion row records a first frame only for a division, so its blank cell
+    reads as unknown whatever its media cell holds. ``None`` covers a blank
+    conversion cell, a row whose media composition is unknown, and a value that
+    will not parse.
     """
     recorded = count_cell(row.get(_FIRST_FRAME))
     if recorded is not None:
         return recorded
-    if text_cell(row.get(_FIRST_FRAME)) or not text_cell(
-        row.get("consumed_media_composition")
+    if (
+        text_cell(row.get(_FIRST_FRAME))
+        or not text_cell(row.get("consumed_media_composition"))
+        or converted_format(text_cell(row.get("producer"))) is not None
     ):
         return None
     return 0
@@ -2347,6 +2364,7 @@ class TracksRowDraft:
     source_md5: str = ""
     consumed_source_roots: Sequence[str] = ()
     records_media: bool = False
+    media_composition: str | None = None
     media_frames: int | None = None
     frames_read: int | None = None
     known_tail_loss: int | None = None
@@ -2376,6 +2394,7 @@ def write_tracks_row(
     source_md5: str = "",
     consumed_source_roots: Sequence[str] = (),
     records_media: bool = False,
+    media_composition: str | None = None,
     media_frames: int | None = None,
     frames_read: int | None = None,
     known_tail_loss: int | None = None,
@@ -2411,9 +2430,10 @@ def write_tracks_row(
     ``media_frames`` is how many frames the producer's *media* held, passed
     rather than measured here for the reason ``records_media`` is: only the
     caller knows what it resolved and read. ``None`` records a blank, which is
-    the honest cell for a producer that never asked -- a conversion reading an
-    uploaded table, or a run deliberately covering less than the whole video.
-    :func:`frame_axis_mismatches` compares it with ``frames_read``.
+    the honest cell for a producer that never asked -- a conversion, which reads
+    the media's facts and not its frames, or a run deliberately covering less
+    than the whole video. :func:`frame_axis_mismatches` compares it with
+    ``frames_read`` and does not compare a conversion row.
     ``frames_read`` is how many frames the producer's tool read, passed for the
     same reason, and ``None`` records a blank for a producer that cannot know it.
     A conversion passes its converter's count of the source file's frames.
@@ -2421,7 +2441,8 @@ def write_tracks_row(
     the tool is known to stop, and ``None`` records a blank where no loss is
     declared or the file's header was not read. ``first_frame`` is the
     sequence's first frame that a producer reading media numbered the table
-    from, and ``None`` records a blank for a conversion.
+    from. A conversion passes it only for a division, the frame it moved the
+    table by, and ``None`` records a blank for every other conversion.
     ``consumed_composition`` is recorded in place of the composition of the
     source roots among ``consumed_source_roots``. An op that computes a table
     from another variant passes what that table was built from, which no source
@@ -2437,13 +2458,20 @@ def write_tracks_row(
     ``None``. It is recorded as the ``converter_distribution`` cell,
     ``<name> <version>``, and ``None`` records a blank.
 
-    ``records_media`` says whether this producer read video. A **bridge** did --
-    a tracker or an inference run opens the entry's media -- so its row records
+    ``records_media`` says whether this producer read the entry's media, which
+    the row then records as it stands at the write. A **bridge** read video -- a
+    tracker or an inference run opens the entry's media -- so its row records
     what that media was, and a re-transcode then shows as drift rather than as a
-    current run over different pixels. A **conversion** did not: it read an
-    uploaded table, so recording a media composition for it would be a claim
-    about something it never opened. Passed rather than inferred, because only
-    the caller knows which it is.
+    current run over different pixels. A **conversion** reads the media's facts
+    -- the measured rate and the recorded frames and size that bound its table
+    -- and its row records them the same way. Passed rather than inferred,
+    because only the caller knows which it is.
+
+    ``media_composition``, when set, is recorded in place of that read, whatever
+    ``records_media`` says, as a set ``consumed_composition`` is. A conversion
+    passes the composition it read when it started, because a re-probe between
+    that read and this write would otherwise record media that the table was not
+    timed against and the table would read current.
 
     Paths are stored root-relative via ``Dataset.relative_to_root`` so the index
     survives a move or a sync between machines. Call this *after* writing the
@@ -2467,6 +2495,7 @@ def write_tracks_row(
                 source_md5=source_md5,
                 consumed_source_roots=consumed_source_roots,
                 records_media=records_media,
+                media_composition=media_composition,
                 media_frames=media_frames,
                 frames_read=frames_read,
                 known_tail_loss=known_tail_loss,
@@ -2527,7 +2556,7 @@ def write_tracks_rows(ds: Dataset, drafts: Sequence[TracksRowDraft]) -> None:
         [
             entry
             for entry, draft in zip(entries, drafts, strict=True)
-            if draft.records_media
+            if draft.records_media and draft.media_composition is None
         ],
     )
     rows = [
@@ -2540,7 +2569,7 @@ def write_tracks_rows(ds: Dataset, drafts: Sequence[TracksRowDraft]) -> None:
                 if draft.consumed_composition is None
                 else draft.consumed_composition
             ),
-            media_composition=media.get(entry, "") if draft.records_media else "",
+            media_composition=_recorded_media(draft, entry, media),
         )
         for position, (entry, draft) in enumerate(zip(entries, drafts, strict=True))
     ]
@@ -2550,6 +2579,19 @@ def write_tracks_rows(ds: Dataset, drafts: Sequence[TracksRowDraft]) -> None:
         keep_last_of_each_key(rows),
         set(entries),
     )
+
+
+def _recorded_media(
+    draft: TracksRowDraft, entry: Entry, read: Mapping[Entry, str]
+) -> str:
+    """What the row of *draft* records as its entry's media composition.
+
+    The composition the draft carries when it carries one, else the one *read*
+    at the write for a draft that records media, else blank.
+    """
+    if draft.media_composition is not None:
+        return draft.media_composition
+    return read.get(entry, "") if draft.records_media else ""
 
 
 _CONVERSION_CELLS: Final = (
@@ -2764,8 +2806,8 @@ def drifted_media_entries(ds: Dataset, run_id: str) -> tuple[tuple[str, str], ..
     identifier exactly where it was -- and a reuse gate keyed on identity alone
     serves the old tables over a different encode and reports the work done.
 
-    The comparison uses :func:`~mosaic.core.pipeline.composition.composition_drift`,
-    under which a blank cell on either side is not drift.
+    A blank cell on either side is not drift, except for the rows
+    :func:`media_drift` names.
     """
     return media_drift(ds, _variant_rows(ds, run_id))
 
@@ -2775,23 +2817,68 @@ def media_drift(ds: Dataset, rows: pd.DataFrame) -> tuple[tuple[str, str], ...]:
 
     What :func:`drifted_media_entries` reports, for a caller that already holds
     the rows. An entry has drifted when its media composition differs from the
-    recorded one, or when the table was numbered from a first frame
-    (:func:`read_first_frame`) that the sequence no longer starts at. The first
-    frame is compared for a sequence of a divided recording, and for a table
-    numbered past frame 0, whose group may no longer be divided. A first frame
-    that cannot be established now is not drift.
+    recorded one, when the table was numbered from a first frame
+    (:func:`read_first_frame`) that the sequence no longer starts at, or when no
+    media was recorded for a table that a measured rate timed. The first frame is
+    compared for a sequence of a divided recording, and for a table numbered past
+    frame 0, whose group may no longer be divided. A first frame that cannot be
+    established now is not drift.
+
+    A row of a variant that a timed converter made at the version this toolkit
+    registers, whose params set no ``fps``, drifts when its media cell is blank
+    and the entry's media composition is known: its table was timed at a rate that
+    no row recorded. Every other blank cell is not drift, and neither is one
+    beside a composition that cannot be established, as for a dataset whose media
+    root is ``media``.
+
+    A row read through a link (a ``link_id`` cell) is compared with the current
+    composition of the linked dataset, read in place, and with that of *ds*; a
+    difference from either is drift. Writes nothing.
     """
     from mosaic.core.pipeline.sequence_index import media_compositions_for
 
     if rows.empty or "consumed_media_composition" not in rows.columns:
         return ()
-    recorded = {
-        (str(record.get("group", "")), str(record.get("sequence", ""))): str(
-            record.get("consumed_media_composition", "")
-        )
-        for record in index_records(rows)
+    records = index_records(rows)
+    entry_of = [
+        (str(record.get("group", "")), str(record.get("sequence", "")))
+        for record in records
+    ]
+    own = media_compositions_for(ds, entry_of)
+    links = {
+        linked.link_id: linked.dataset
+        for linked in ds.lookup_order("tracks")
+        if linked.link_id
     }
-    drifted = set(composition_drift(recorded, media_compositions_for(ds, recorded)))
+    linked_entries: dict[str, list[tuple[str, str]]] = {}
+    for record, entry in zip(records, entry_of, strict=True):
+        link = record.get("link_id", "")
+        if link in links:
+            linked_entries.setdefault(link, []).append(entry)
+    linked = {
+        link: media_compositions_for(links[link], entries)
+        for link, entries in linked_entries.items()
+    }
+    timed: dict[tuple[str, str], bool] = {}
+    drifted: set[tuple[str, str]] = set()
+    for record, entry in zip(records, entry_of, strict=True):
+        link = record.get("link_id", "")
+        known = [own.get(entry, ""), linked.get(link, {}).get(entry, "")]
+        recorded = record.get("consumed_media_composition", "")
+        if recorded:
+            if any(compositions_disagree(recorded, now) for now in known):
+                drifted.add(entry)
+            continue
+        if not any(known):
+            continue
+        variant = (link, record.get("run_id", ""))
+        if variant not in timed:
+            holder = links.get(link, ds)
+            timed[variant] = _times_at_measured_rate(
+                read_tracks_variant(holder.get_root("tracks"), variant[1])
+            )
+        if timed[variant]:
+            drifted.add(entry)
     numbered: dict[tuple[str, str], int] = {}
     for _, row in rows.iterrows():
         entry = (str(row.get("group", "")), str(row.get("sequence", "")))
@@ -2800,13 +2887,36 @@ def media_drift(ds: Dataset, rows: pd.DataFrame) -> tuple[tuple[str, str], ...]:
             continue
         if first_frame or ds.recording_kind(entry[0]) == "divided":
             numbered[entry] = first_frame
-    current = ds.sequence_first_frames(numbered)
+    first_frames = ds.sequence_first_frames(numbered)
     drifted.update(
         entry
         for entry, first_frame in numbered.items()
-        if current.get(entry) and first_frame not in current[entry]
+        if first_frames.get(entry) and first_frame not in first_frames[entry]
     )
     return tuple(sorted(drifted))
+
+
+def _times_at_measured_rate(sidecar: VariantSidecar | None) -> bool:
+    """Whether a variant's tables were timed at their entry's measured media rate.
+
+    That is a variant of a converter whose params are timed
+    (:class:`~mosaic.core.track_converter.TimedTrackConvertParams`), at the
+    version this toolkit registers for the converter, whose params set no ``fps``.
+    ``False`` without a readable record of the variant.
+    """
+    if sidecar is None:
+        return False
+    src_format = converted_format(sidecar.op)
+    if src_format is None:
+        return False
+    ensure_track_converters_registered()
+    converter = TRACK_CONVERTERS.get(src_format)
+    return (
+        converter is not None
+        and issubclass(converter.Params, TimedTrackConvertParams)
+        and sidecar.version == converter.version
+        and recorded_op_params(sidecar).get("fps") is None
+    )
 
 
 def tracks_compositions(
@@ -2823,7 +2933,9 @@ def tracks_compositions(
     A table numbered from a first frame past 0 (:attr:`TracksIndexRow.first_frame`)
     adds it to its cell: a tracker publishes a later sequence of a continuous
     group again when a member before it changes length, and the media that the
-    table was made from is unchanged. Every other table keeps the bare
+    table was made from is unchanged. A conversion row that records its media
+    adds that after it, because a reconversion re-times a table in place
+    (:func:`_numbered_composition`). Every other table keeps the bare
     composition.
 
     Joined across variants when a feature reads several, sorted so one set of inputs
@@ -2847,9 +2959,20 @@ def tracks_compositions(
 
 
 def _numbered_composition(row: CellRow) -> str:
-    """Return one row's source composition, with the first frame of a table placed past 0."""
+    """Return one row's source composition, with what its table was timed and placed by.
+
+    A table placed past frame 0 adds ``;first_frame=N``. A conversion row with a
+    media composition then adds ``;media=<composition>``: a reconversion over
+    unchanged raw files re-times the table in place and leaves the row's source
+    composition as it was, where a tracker's re-run writes new tool output that
+    its consumed root covers. A tracker row and a conversion row with a blank
+    media cell keep the spelling without the term.
+    """
     composition = text_cell(row.get("consumed_composition"))
     first_frame = count_cell(row.get(_FIRST_FRAME))
-    if not first_frame:
-        return composition
-    return f"{composition};{_FIRST_FRAME}={first_frame}"
+    if first_frame:
+        composition = f"{composition};{_FIRST_FRAME}={first_frame}"
+    media = text_cell(row.get("consumed_media_composition"))
+    if media and converted_format(text_cell(row.get("producer"))) is not None:
+        composition = f"{composition};{_MEDIA_TERM}={media}"
+    return composition

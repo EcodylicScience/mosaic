@@ -29,11 +29,13 @@ from mosaic.core.dataset import Dataset
 from mosaic.core.entry import parse_entry_tokens
 from mosaic.core.media.facts_columns import facts_to_row, store_facts
 from mosaic.core.pipeline.composition import MediaMember, media_composition
+from mosaic.core.pipeline.media_index import media_members_from_rows, read_media_index
 from mosaic.core.pipeline.joined_export import (
     JoinedExportParams,
     joined_export_path,
     joined_recipe_hash,
 )
+from mosaic.core.pipeline.sequence_index import write_sequence_compositions
 from mosaic.core.scope import Scope
 from tests.helpers.datasets import make_dataset
 from tests.helpers.environment import require_ffmpeg
@@ -578,6 +580,25 @@ def write_media_index(
             }
         )
     pd.DataFrame(written).to_csv(media_root / "index.csv", index=False)
+
+
+def project_media_compositions(dataset: Dataset) -> None:
+    """Record the compositions of the media that *dataset*'s index lists.
+
+    ``write_media_index`` writes the index alone. A media write of the dataset
+    also projects each entry's composition into ``media_raw/sequences.csv``,
+    which a producer that records its entry's media reads. Call this after
+    ``write_media_index`` to give a test that projection, and again after a
+    second ``write_media_index`` to move it as a re-probe does.
+    """
+    members = media_members_from_rows(
+        read_media_index(dataset.get_root("media_raw") / "index.csv")
+    )
+    _ = write_sequence_compositions(
+        dataset,
+        "media_raw",
+        compositions={key: media_composition(m) for key, m in members.items()},
+    )
 
 
 def stub_media_dataset(base: Path, sequences: Sequence[str]) -> Dataset:

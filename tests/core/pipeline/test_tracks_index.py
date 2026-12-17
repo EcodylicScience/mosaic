@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import dataclasses
 import inspect
+from collections.abc import Iterable
 from pathlib import Path
 
 import pandas as pd
@@ -21,6 +22,7 @@ import pytest
 
 from mosaic.core.dataset import Dataset
 from mosaic.core.entry import EntryKeyCollisionError, make_entry_key
+from mosaic.core.helpers import text_cell
 from mosaic.core.manifest import DatasetLink
 from mosaic.core.pipeline.index_csv import IndexCSV
 from mosaic.core.scope import Scope
@@ -41,6 +43,7 @@ from mosaic.core.pipeline.tracks_index import (
     read_frame_extent,
     read_frame_extents,
     read_carries_tracklets,
+    read_first_frame,
     read_media_frames,
     TRACKS_INDEX_COLUMNS,
     TRACKS_INDEX_PATH_COLUMNS,
@@ -1519,6 +1522,99 @@ def test_a_row_written_without_a_media_length_records_a_blank(tmp_path: Path) ->
     )
     assert read_media_frames(read_tracks_index(ds).iloc[0]) is None
     assert frame_axis_mismatches(ds) == ()
+
+
+def test_a_blank_first_frame_of_a_conversion_reads_as_unknown_and_a_trackers_as_zero() -> (
+    None
+):
+    """A tracker numbers its table from frame 0 when its row says nothing else."""
+    media = {"consumed_media_composition": "media-1", "first_frame": ""}
+    assert (
+        read_first_frame(pd.Series({**media, "producer": "convert-sleap_analysis_h5"}))
+        is None
+    )
+    assert read_first_frame(pd.Series({**media, "producer": "infer-pose"})) == 0
+    assert (
+        read_first_frame(
+            pd.Series({**media, "producer": "convert-calms21_npy", "first_frame": "10"})
+        )
+        == 10
+    )
+    assert (
+        read_first_frame(pd.Series({"producer": "infer-pose", "first_frame": ""}))
+        is None
+    )
+
+
+def _write_media_draft(
+    ds: Dataset,
+    *,
+    records_media: bool,
+    media_composition: str | None,
+    producer: str = "convert-sleap_analysis_h5",
+) -> pd.Series:
+    """Write one row of a draft that carries the given media, and read it back."""
+    out = ds.get_root("tracks") / "g__s1.parquet"
+    track_table("g", "s1", n_rows=4).to_parquet(out)
+    write_tracks_row(
+        ds,
+        run_id="v1",
+        group="g",
+        sequence="s1",
+        out_path=out,
+        producer=producer,
+        std_format="mosaic_v1",
+        n_rows=4,
+        carries_tracklets=None,
+        records_media=records_media,
+        media_composition=media_composition,
+    )
+    return read_tracks_index(ds).iloc[0]
+
+
+@pytest.mark.parametrize("records_media", [False, True])
+def test_a_row_records_the_media_composition_its_draft_carries_whatever_records_media_says(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, records_media: bool
+) -> None:
+    """The read at commit moves with a re-probe, and the draft's does not."""
+    import mosaic.core.pipeline.sequence_index as sequence_index
+
+    def at_commit(
+        ds: Dataset, entries: Iterable[tuple[str, str]]
+    ) -> dict[tuple[str, str], str]:
+        return {entry: "at-commit" for entry in entries}
+
+    monkeypatch.setattr(sequence_index, "media_compositions_for", at_commit)
+    ds = _dataset(tmp_path)
+
+    row = _write_media_draft(
+        ds, records_media=records_media, media_composition="at-start"
+    )
+
+    assert row["consumed_media_composition"] == "at-start"
+
+
+def test_a_draft_without_a_media_composition_reads_it_at_commit_only_when_it_records_media(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import mosaic.core.pipeline.sequence_index as sequence_index
+
+    def at_commit(
+        ds: Dataset, entries: Iterable[tuple[str, str]]
+    ) -> dict[tuple[str, str], str]:
+        return {entry: "at-commit" for entry in entries}
+
+    monkeypatch.setattr(sequence_index, "media_compositions_for", at_commit)
+
+    reading = _write_media_draft(
+        _dataset(tmp_path / "reads"), records_media=True, media_composition=None
+    )
+    silent = _write_media_draft(
+        _dataset(tmp_path / "silent"), records_media=False, media_composition=None
+    )
+
+    assert reading["consumed_media_composition"] == "at-commit"
+    assert text_cell(silent["consumed_media_composition"]) == ""
 
 
 def _entry_row(

@@ -910,7 +910,12 @@ are in `graph/AGENTS.md`.
   is compared through `compositions_disagree` (`composition.py`). There a blank side is
   unknown and not drift (`tests/core/pipeline/test_tracks_media_drift.py`).
   `media_drift` also reports a tracks row whose recorded `first_frame` differs from the
-  sequence's current one.
+  sequence's current one, and a row of a timed converter's variant at the registered
+  version, with no `fps` in its params, whose media cell is blank beside a known
+  composition. A row read through a link is compared with the linked dataset's
+  composition and with the reading dataset's. `ConversionFacts.drifted` holds the
+  result, so `is_current` and `_conversion_is_current` answer false for such an entry
+  (`tests/core/test_dataset_converted_rate.py`).
 
 ## Inputs and claims
 

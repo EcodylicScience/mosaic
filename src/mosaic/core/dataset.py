@@ -298,6 +298,7 @@ from .pipeline.sequence_index import (
     SequenceLabelRow,
     SourceRoot,
     amend_sequence_labels,
+    media_compositions_for,
     read_sequence_index,
     read_sequence_labels,
     sequence_index_path,
@@ -349,6 +350,7 @@ from .pipeline.tracks_index import (
     consumed_compositions_for,
     legacy_view,
     located_tracks_table,
+    media_drift,
     read_frame_extent,
     read_tracks_index,
     select_variant_rows,
@@ -2454,6 +2456,15 @@ class ConversionFacts:
         extents: For each entry whose indexed media the run read, what its original
             clips record of their frames and size. An entry that the run did not
             read, or that has no indexed media, is absent and is not bounded.
+        media: For each entry of *extents* whose media composition is known, that
+            composition as the run read it, before any rate or bound. A table
+            records it as the media it was timed against. An entry without a
+            known composition is absent, and its table records none.
+        drifted: For each entry of *recorded* whose media moved since a table was
+            written, the variants whose table it is
+            (:func:`~mosaic.core.pipeline.tracks_index.media_drift`). A table
+            that a measured rate timed and whose row records no media is one. The
+            entry is not current under those variants.
     """
 
     variants: frozenset[str]
@@ -2461,6 +2472,8 @@ class ConversionFacts:
     current: Mapping[tuple[str, str], str]
     tables: Mapping[tuple[str, str], Mapping[str, Path | None]]
     extents: Mapping[tuple[str, str], MediaExtent]
+    media: Mapping[tuple[str, str], str]
+    drifted: Mapping[tuple[str, str], frozenset[str]]
 
     def located_table(self, variant: str, group: str, sequence: str) -> Path | None:
         """The table of an entry in *variant*, ``None`` without a row or a file.
@@ -2478,6 +2491,8 @@ class ConversionFacts:
         """
         recorded = self.recorded.get((group, sequence), {}).get(variant)
         if recorded is None:
+            return False
+        if variant in self.drifted.get((group, sequence), frozenset()):
             return False
         current = self.current.get((group, sequence), "")
         if not current:
@@ -2501,6 +2516,12 @@ class ConversionFacts:
             },
             extents={
                 entry: self.extents[entry] for entry in entries if entry in self.extents
+            },
+            media={
+                entry: self.media[entry] for entry in entries if entry in self.media
+            },
+            drifted={
+                entry: self.drifted[entry] for entry in entries if entry in self.drifted
             },
         )
 
@@ -2987,6 +3008,16 @@ def _placed_hints(hints: EntryHints, division: OrderFacts | None) -> EntryHints:
     return dataclasses.replace(
         hints, first_frame=division.first_frame, time_offset=division.time_offset
     )
+
+
+def _recorded_first_frame(division: OrderFacts | None) -> int | None:
+    """The first frame that a conversion records its table as numbered from.
+
+    The frame :func:`_placed_hints` moved the table by, so only a division has
+    one. Every other conversion keeps the frame numbers of its source and records
+    none.
+    """
+    return None if division is None else division.first_frame
 
 
 def _continuous_groups_with(
@@ -5993,6 +6024,12 @@ class Dataset:
         dataset whose ``sequences.csv`` has not been written, keeps skipping exactly
         as before rather than recomputing every entry on every call.
 
+        **A table whose entry's media moved is not current**: a re-probe changes the
+        rate that timed it and the bounds that it was checked against, so the
+        entry is made again, and its row then records the media. So is a table
+        timed at a measured rate whose row records no media
+        (:func:`~mosaic.core.pipeline.tracks_index.media_drift`).
+
         *facts*, read once by the run that makes the call, answer for the variants
         they cover. Without them the index and the source compositions are read for
         this entry alone.
@@ -6006,6 +6043,8 @@ class Dataset:
             & (index["sequence"] == sequence)
         ]
         if rows.empty:
+            return False
+        if media_drift(self, rows):
             return False
         current = consumed_composition_for(self, group, sequence, ("tracks_raw",))
         if not current:
@@ -10412,6 +10451,19 @@ class Dataset:
         self._rate_media = (key, read)
         return read
 
+    def _conversion_media(self, facts: ConversionFacts | None, entry: Entry) -> str:
+        """The composition of *entry*'s media that a conversion records, or blank.
+
+        What the media was when the conversion started, read before it reads the
+        entry's rate or a bound, so that the row records the media the table was
+        timed and bounded against. The *facts* of the run hold it, read once for the
+        run. A call without facts reads it for this entry alone. Blank when the
+        entry's media is not indexed or its composition cannot be established.
+        """
+        if facts is not None:
+            return facts.media.get(entry, "")
+        return media_compositions_for(self, [entry]).get(entry, "")
+
     def _conversion_fps(
         self, converter: TrackConverter[Any], entry: Entry
     ) -> float | None:
@@ -12502,6 +12554,9 @@ class Dataset:
                         outcome.current.append((out_group_canon, canon_seq))
                         continue
 
+                    # The media the table is timed and bounded against, read before
+                    # the rate or a bound.
+                    media = self._conversion_media(facts, (out_group_canon, canon_seq))
                     # Which entry to produce. It is passed beside the params and not
                     # merged into them. The sequence name cannot reach a digest.
                     division = self.division_facts([(out_group_canon, canon_seq)]).get(
@@ -12575,6 +12630,9 @@ class Dataset:
                                 carries_tracklets=converter.tracklets(conv_params),
                                 converter_origin=track_converter_origin(src_format),
                                 frames_read=file_frames_read,
+                                records_media=bool(media),
+                                media_composition=media or None,
+                                first_frame=_recorded_first_frame(division),
                                 consumed_composition=self._consumed_composition(
                                     facts,
                                     (out_group_canon, canon_seq),
@@ -12618,6 +12676,9 @@ class Dataset:
             outcome.path = located
             return
 
+        # The media the table is timed and bounded against, read before the rate
+        # or a bound.
+        media = self._conversion_media(facts, (group_value, seq_value))
         # Which entry to produce. The hints always win: the caller knows the
         # authoritative entry. (The old dict merged them with ``setdefault``
         # here and with direct assignment in the branch above, so a
@@ -12676,6 +12737,9 @@ class Dataset:
                     carries_tracklets=converter.tracklets(conv_params),
                     converter_origin=track_converter_origin(src_format),
                     frames_read=frames_read,
+                    records_media=bool(media),
+                    media_composition=media or None,
+                    first_frame=_recorded_first_frame(division),
                     consumed_composition=self._consumed_composition(
                         facts, (group_value, seq_value), [raw_row.to_dict()]
                     ),
@@ -13197,7 +13261,9 @@ class Dataset:
         bounds of their tables (:meth:`_media_extents`), and *bounded_listed* adds
         every entry that the media index lists under its own group and sequence.
         A file that names no sequence needs them, since its converter names the
-        entries.
+        entries. The media composition of each entry read is read here too, once,
+        so that a table records the media it was timed and bounded against
+        whatever a re-probe changes while the run converts.
         """
         index = tracks_rows(self)
         recorded: dict[tuple[str, str], dict[str, str]] = {}
@@ -13227,12 +13293,23 @@ class Dataset:
             current = dict(zip(entries, cells, strict=True))
         else:
             current = dict(compositions)
+        extents = self._media_extents(bounded_entries, listed=bounded_listed)
+        drifted: dict[tuple[str, str], set[str]] = {}
+        for variant in sorted(variant_ids):
+            for entry in media_drift(self, index[index["run_id"] == variant]):
+                drifted.setdefault(entry, set()).add(variant)
         return ConversionFacts(
             variants=frozenset(variant_ids),
             recorded=recorded,
             current=current,
             tables=tables,
-            extents=self._media_extents(bounded_entries, listed=bounded_listed),
+            extents=extents,
+            media={
+                entry: composition
+                for entry, composition in media_compositions_for(self, extents).items()
+                if composition
+            },
+            drifted={entry: frozenset(found) for entry, found in drifted.items()},
         )
 
     def _media_extents(
@@ -13517,6 +13594,7 @@ class Dataset:
             outcome.path = located
             return outcome
 
+        media = self._conversion_media(facts, entry)
         hints = _placed_hints(
             EntryHints(
                 group=text_cell(group),
@@ -13605,6 +13683,9 @@ class Dataset:
                     carries_tracklets=converter.tracklets(conv_params),
                     converter_origin=track_converter_origin(src_format),
                     frames_read=frames_read,
+                    records_media=bool(media),
+                    media_composition=media or None,
+                    first_frame=_recorded_first_frame(job.division),
                     consumed_composition=self._consumed_composition(
                         facts, entry, group_df.to_dict("records")
                     ),

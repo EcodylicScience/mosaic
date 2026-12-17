@@ -8,8 +8,9 @@ attempt finishes with the rest, and a rerun converts only what is missing.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 
 import numpy as np
@@ -17,8 +18,14 @@ import pandas as pd
 import pytest
 from pydantic import ValidationError
 
-from mosaic.core.dataset import Dataset
+from mosaic.core.dataset import (
+    ConversionFacts,
+    Dataset,
+    TrackFileOutcome,
+    TrackMergeJob,
+)
 from mosaic.core.entry import make_entry_key
+from mosaic.core.helpers import text_cell
 from mosaic.core.pipeline.composition import SourceMember, tracks_raw_composition
 from mosaic.core.pipeline.convert_ops import ConvertLabelsParams, ConvertTracksParams
 from mosaic.core.pipeline.index_commit import IndexBuild, write_index_file
@@ -26,7 +33,10 @@ from mosaic.core.pipeline.labels_index import read_labels_index
 from mosaic.core.pipeline.ops import OPS, ScopeRefused, run_op
 from mosaic.core.pipeline.promotion import correction_revision
 from mosaic.core.pipeline.run import AllEntriesFailed
-from mosaic.core.pipeline.sequence_index import read_sequence_index
+from mosaic.core.pipeline.sequence_index import (
+    media_compositions_for,
+    read_sequence_index,
+)
 from mosaic.core.pipeline.tracks_index import read_tracks_index, tracks_index_path
 from mosaic.core.pipeline.tracks_raw_index import (
     TracksRawIndexRow,
@@ -34,6 +44,7 @@ from mosaic.core.pipeline.tracks_raw_index import (
     frame_from_rows,
     read_tracks_raw_index,
 )
+from mosaic.core.recording import OrderFacts
 from mosaic.core.scope import Scope
 from tests.helpers import (
     calms21_dataset,
@@ -44,6 +55,7 @@ from tests.helpers import (
     latest_snapshot,
     make_dataset,
     MediaClip,
+    project_media_compositions,
     index_sleap_import,
     sleap_import_dataset,
     tracktor_dataset,
@@ -999,3 +1011,125 @@ def test_a_table_past_its_media_fails_its_entry_and_the_attempt_finishes(
     assert "t1_fish0.npz" in line
     assert "holds frame 6" in line
     assert sorted(read_tracks_index(ds)["sequence"]) == ["t2"]
+
+
+def test_a_raw_file_replaced_during_a_merged_conversion_leaves_the_earlier_composition(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    raw = ds.base_dir / "raw"
+    files = [raw / "x_fish0.npz", raw / "x_fish1.npz"]
+    write_trex_npz(files[0])
+    write_trex_npz(files[1], individual=1)
+    _ = ds.index_tracks_raw(
+        [raw], patterns=["*.npz"], src_format="trex_npz", compute_md5=False
+    )
+    earlier = tracks_raw_composition(
+        [
+            SourceMember(name=file.name, digest=_md5_of(file), algo="md5")
+            for file in files
+        ]
+    ).digest
+    merge = Dataset.convert_track_merge
+
+    def merged_then_replaced(
+        self: Dataset,
+        job: TrackMergeJob,
+        params: dict[str, object] | None,
+        overwrite: bool,
+        facts: ConversionFacts | None = None,
+        execution_id: str | None = None,
+    ) -> TrackFileOutcome:
+        outcome = merge(self, job, params, overwrite, facts, execution_id)
+        write_trex_npz(files[1], individual=1, n=9)
+        _ = self.index_tracks_raw([raw], patterns=["*.npz"], src_format="trex_npz")
+        return outcome
+
+    monkeypatch.setattr(Dataset, "convert_track_merge", merged_then_replaced)
+
+    _ = run_op(ds, "convert-tracks", {"source_format": "trex_npz"})
+
+    assert earlier
+    assert _recorded_compositions(ds) == [earlier]
+    (run_id,) = set(read_tracks_index(ds)["run_id"])
+    assert not ds.conversion_facts({run_id}).is_current(run_id, "", "x")
+
+
+def test_a_sleap_conversion_with_no_fallback_rate_names_one_variant_whatever_the_default_is(
+    tmp_path: Path,
+) -> None:
+    params: dict[str, object] = {"fallback_fps": None}
+    variants: set[str] = set()
+    for fps_default in (12.0, 30.0):
+        ds = make_dataset(tmp_path / f"ds-{fps_default}")
+        ds.meta["fps_default"] = fps_default
+        ds.save()
+        _ = write_sleap_import(ds, "a")
+        _ = write_sleap_import(ds, "b")
+        write_media_index(
+            ds,
+            [MediaClip(sequence="b", group="g", filename="b.mp4", fps=15.0)],
+        )
+
+        variants.add(ds.track_conversion_variant(SLEAP_FORMAT, params))
+        run_id = run_op(
+            ds, "convert-tracks", {"source_format": SLEAP_FORMAT, "params": params}
+        )
+
+        snapshot = latest_snapshot(ds)
+        assert snapshot["status"] == "finished"
+        assert (snapshot["entries_written"], snapshot["entries_failed"]) == (1, 1)
+        (event,) = latest_events(ds, "entry_error")
+        assert str(event["key"]).endswith("g/a/sleap_analysis_h5/t.h5")
+        assert json.loads(str(event["error"]))["type"] == "FrameRateUnknownError"
+        index = read_tracks_index(ds)
+        assert list(index["sequence"]) == ["b"]
+        assert set(index["run_id"]) == {run_id}
+    assert len(variants) == 1
+
+
+def test_a_reprobe_during_a_conversion_of_an_enumerated_file_leaves_the_earlier_media(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _dataset(tmp_path)
+
+    def clips(uid: str) -> list[MediaClip]:
+        return [
+            MediaClip(sequence="s1", group="train", filename="s1.mp4", video_uuid=uid)
+        ]
+
+    write_media_index(ds, clips("before"))
+    project_media_compositions(ds)
+    before = media_compositions_for(ds, [("train", "s1")])[("train", "s1")]
+    division_facts = Dataset.division_facts
+
+    def facts_then_reprobed(
+        self: Dataset, entries: Iterable[tuple[str, str]]
+    ) -> dict[tuple[str, str], OrderFacts]:
+        found = division_facts(self, entries)
+        write_media_index(self, clips("after"))
+        project_media_compositions(self)
+        return found
+
+    monkeypatch.setattr(Dataset, "division_facts", facts_then_reprobed)
+
+    outcome = ds.convert_all_tracks(source_format="calms21_npy")
+
+    assert outcome.ok
+    after = media_compositions_for(ds, [("train", "s1")])[("train", "s1")]
+    assert before and after != before
+    index = read_tracks_index(ds)
+    recorded = {
+        (group, sequence): text_cell(cell)
+        for group, sequence, cell in zip(
+            index["group"],
+            index["sequence"],
+            index["consumed_media_composition"],
+            strict=True,
+        )
+    }
+    assert recorded == {
+        ("train", "s1"): before,
+        ("train", "s2"): "",
+        ("test", "s3"): "",
+    }

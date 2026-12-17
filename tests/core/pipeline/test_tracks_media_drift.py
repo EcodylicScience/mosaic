@@ -73,10 +73,10 @@ def test_a_bridged_row_records_what_its_media_was(scenario_dataset: Dataset) -> 
     assert "consumed_media_composition" in frame.columns
 
 
-def test_a_conversion_records_no_media_composition(
+def test_a_row_that_records_no_media_has_a_blank_media_cell(
     scenario_dataset: Dataset,
 ) -> None:
-    """It opened no video, so a cell here would be a claim about nothing."""
+    """A row that neither records media nor carries a composition leaves the cell blank."""
     _write_row(
         scenario_dataset,
         "convert-calms21_npy.0.2-bbbbbbbbbb",

@@ -21,6 +21,7 @@ from mosaic.core.manifest import TracksScanSource
 from mosaic.core.pipeline.graph import (
     CoverageShort,
     Recipe,
+    computed_runs,
     plan_pipeline,
     plan_wire,
     read_recipe,
@@ -47,6 +48,12 @@ from tests.helpers import (
     calms21_dataset,
     exited_pid,
     make_dataset,
+    reprobe_media,
+    set_tracks_cell,
+    timed_dataset,
+    tracks_row,
+    tree_snapshot,
+    assert_tree_unchanged,
     tracktor_dataset,
     write_calms21_npy,
     write_tracktor_recording,
@@ -695,3 +702,53 @@ def test_an_entry_rescanned_under_another_format_does_not_stall_the_step(
     assert step.coverage.missing == frozenset()
     run = run_pipeline(ds, recipe)
     assert [outcome.state for outcome in run.outcomes] == ["cached"]
+
+
+def test_a_request_over_a_row_written_before_media_was_recorded_reconverts_it(
+    tmp_path: Path,
+) -> None:
+    ds = timed_dataset(tmp_path / "ds", ("s1", "s2"))
+    assert ds.convert_all_tracks().ok
+    recipe = _convert_recipe("sleap_analysis_h5")
+    assert plan_pipeline(ds, recipe).step("convert").is_complete
+    set_tracks_cell(ds, "consumed_media_composition", "", entry=("", "s1"))
+
+    step = plan_pipeline(ds, recipe).step("convert")
+
+    assert not step.is_complete
+    assert step.coverage.missing == frozenset({("", "s1")})
+    assert [run.step for run in computed_runs(submit_request(ds, recipe).plan)] == [
+        "convert"
+    ]
+    run = run_pipeline(ds, recipe)
+    assert [outcome.state for outcome in run.outcomes] == ["ran"]
+    assert tracks_row(ds, "s1")["consumed_media_composition"]
+    assert plan_pipeline(ds, recipe).step("convert").is_complete
+    assert [outcome.state for outcome in run_pipeline(ds, recipe).outcomes] == [
+        "cached"
+    ]
+
+
+def test_a_request_over_a_linked_row_after_a_reprobe_converts_it_into_this_dataset(
+    tmp_path: Path,
+) -> None:
+    source = timed_dataset(tmp_path / "source", ("s1", "s2"))
+    assert source.convert_all_tracks().ok
+    copy = copy_of(source, tmp_path / "copy")
+    recipe = _convert_recipe("sleap_analysis_h5")
+    assert plan_pipeline(copy, recipe).step("convert").is_complete
+    reprobe_media(source, ("s1", "s2"), changed=("s1",))
+    before = tree_snapshot(source.base_dir)
+
+    step = plan_pipeline(copy, recipe).step("convert")
+
+    assert not step.is_complete
+    assert step.coverage.missing == frozenset({("", "s1")})
+    assert [run.step for run in computed_runs(submit_request(copy, recipe).plan)] == [
+        "convert"
+    ]
+    run = run_pipeline(copy, recipe)
+    assert [outcome.state for outcome in run.outcomes] == ["ran"]
+    assert set(read_tracks_index(copy)["sequence"]) == {"s1"}
+    assert plan_pipeline(copy, recipe).step("convert").is_complete
+    assert_tree_unchanged(source.base_dir, before)

@@ -15,6 +15,7 @@ filter, so its displayed count could exceed what its own cache gate accepted.
 
 from __future__ import annotations
 
+from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -49,7 +50,13 @@ from mosaic.core.pipeline.tracks_index import (
 from mosaic.core.scope import Scope
 
 from ..artifact_kinds import LINKED_KIND, LinkedKind
-from ._linked import Remeasure, grouped_by_ref, merged_record, nearest_rows_present
+from ._linked import (
+    LinkedPart,
+    Remeasure,
+    grouped_by_ref,
+    merged_record,
+    nearest_rows_present,
+)
 from ._read import IndexReader
 from ._runs import finish_state, run_records
 from .contributors import inventory_contributor, registered_inventory_kinds
@@ -564,8 +571,9 @@ def _variant_records(
     current. Nothing in the variant identity notices that on its own -- it is
     params plus the model, with no term for the pixels -- so without the
     comparison a re-encode is served as a cache hit over different frames. A
-    converted variant records no media composition and so never drifts here,
-    which is right: it opened no video.
+    converted variant records the media of an entry with indexed media, the facts
+    that timed and bounded its table, and drifts here against it as a bridged one
+    does. A converted row without a recorded composition never drifts here.
 
     ``extra["frame_axis_mismatch"]`` names the entries whose tool read a
     different number of frames than their media holds, other than by a known
@@ -755,6 +763,9 @@ def inventory(
                     held,
                     fills_linked_only=kind in _LINKED_ONLY_KINDS,
                     nearest_rows=kind in _NEAREST_ROW_KINDS,
+                    remeasure=_tracks_drift_over(reading)
+                    if kind == "tracks-variant"
+                    else None,
                 )
             )
 
@@ -915,11 +926,14 @@ def _merged(
     *,
     fills_linked_only: bool,
     nearest_rows: bool,
+    remeasure: Callable[[Sequence[LinkedPart[AnyRecord]]], Remeasure] | None = None,
 ) -> list[AnyRecord]:
     """Join each artifact's records across *held*, an own record alone kept as read.
 
     With *nearest_rows*, a key counts as present by the nearest dataset that
     holds a row of it, as :func:`~._linked.nearest_rows_present` narrows it.
+    *remeasure*, when given, names what the reading dataset measures again of a
+    joined artifact, from the parts that it joins.
     """
     if len(held) == 1:
         return list(held[0][1])
@@ -929,9 +943,36 @@ def _merged(
         else merged_record(
             nearest_rows_present(group) if nearest_rows else group,
             fills_linked_only=fills_linked_only,
+            remeasure=None if remeasure is None else remeasure(group),
         )
         for group in grouped_by_ref(held)
     ]
+
+
+def _tracks_drift_over(
+    ds: Dataset,
+) -> Callable[[Sequence[LinkedPart[AnyRecord]]], Remeasure]:
+    """The drift of a joined tracks variant, measured over the rows *ds* reads.
+
+    The merged rows of the variant, where an own row shadows a linked one, are
+    judged by :func:`~mosaic.core.pipeline.tracks_index.media_drift` against the
+    compositions of *ds* and of the dataset each linked row comes from. An entry
+    that *ds* converted again is then not drifted by the link's table it
+    replaced. The merged rows are read once, and when a variant is joined.
+    """
+
+    @cache
+    def merged_rows() -> pd.DataFrame:
+        return tracks_rows(ds)
+
+    def remeasure(parts: Sequence[LinkedPart[AnyRecord]]) -> Remeasure:
+        run_id = parts[0][1].run_id
+        rows = merged_rows()
+        return Remeasure(
+            drift=media_drift(ds, rows[rows["run_id"].astype(str) == run_id])
+        )
+
+    return remeasure
 
 
 def _merged_feature_records(
