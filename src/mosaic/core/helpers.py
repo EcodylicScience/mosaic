@@ -348,7 +348,7 @@ def _payload_path(source: LabelInput) -> Path:
     return source.payload if isinstance(source, RevisionLabels) else source
 
 
-def _labels_of(npz: Mapping[str, object], source: LabelInput) -> np.ndarray:
+def labels_of(npz: Mapping[str, object], source: LabelInput) -> np.ndarray:
     """The ``labels`` array of a label file as ``int64``, one value per event or frame.
 
     Raises:
@@ -840,7 +840,7 @@ def load_labels_auto(
 
     if fmt == "individual_pair_v1":
         frames = np.asarray(npz["frames"], dtype=np.int64).ravel()
-        labels = _labels_of(npz, source)
+        labels = labels_of(npz, source)
         individual_ids = np.asarray(npz["individual_ids"])
         if individual_ids.ndim == 1:
             individual_ids = individual_ids.reshape(-1, 2)
@@ -864,7 +864,7 @@ def load_labels_auto(
         return dense
 
     elif fmt == "dense" or "labels" in npz:
-        labels = _labels_of(npz, source)
+        labels = labels_of(npz, source)
 
         if return_format == "sparse":
             # Convert dense to sparse format
@@ -1048,11 +1048,11 @@ def _read_label_events(path: LabelInput, reader: str) -> LabelEvents:
     if fmt == "individual_pair_v1":
         return LabelEvents(
             frames=np.asarray(npz["frames"], dtype=np.int64).ravel(),
-            labels=_labels_of(npz, path),
+            labels=labels_of(npz, path),
             individual_ids=_event_ids(npz),
         )
     if "labels" in _npz_keys(npz):
-        dense = _labels_of(npz, path)
+        dense = labels_of(npz, path)
         return LabelEvents(
             frames=np.arange(len(dense), dtype=np.int64),
             labels=dense,

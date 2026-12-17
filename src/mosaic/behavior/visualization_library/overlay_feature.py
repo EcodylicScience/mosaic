@@ -26,19 +26,27 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, ClassVar
 
 import pandas as pd
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from mosaic.core.pipeline._utils import FeatureMeta
+from mosaic.core.pipeline.behavior_reads import BEHAVIOR_ROOT
 from mosaic.core.pipeline.feature_levels import RelatesLevel
 from mosaic.core.helpers import make_entry_key
 from mosaic.core.pipeline.column_contract import Column, Provides, Requirement
-from mosaic.core.pipeline.types import COLUMNS, Inputs, Result, TrackInput
+from mosaic.core.pipeline.types import (
+    COLUMNS,
+    GroundTruthLabelsSource,
+    Inputs,
+    Result,
+    TrackInput,
+)
 from mosaic.core.pipeline.feature_levels import EmitsLevel
 from mosaic.core.params import Declared, Params
+from mosaic.core.revision_labels import LabelInput
 
 from ..feature_library.helpers import entry_identity
 from ..feature_library.registry import register_feature
-from .data_loading import drawn_label_values
+from .data_loading import drawn_label_values, load_ground_truth_labels
 from .helpers import label_renamer, matching_feature, named_files_exist
 from .playback import build_overlay, play_video
 
@@ -48,8 +56,11 @@ if TYPE_CHECKING:
 
 __all__ = ["Overlay"]
 
-_LABEL_KIND_DESCRIPTION = (
-    "Kind of converted labels to draw as ground truth. Unset, no ground truth is drawn."
+_LABELS_DESCRIPTION = (
+    "The labels to draw as ground truth: a kind of converted labels, or revisions "
+    "of a scoring. One class is drawn per frame as written, so behavior, remap and "
+    "mask are not set. Unset, no "
+    "ground truth is drawn, and an entry without labels is drawn without them."
 )
 
 _COLOR_BY_DESCRIPTION = (
@@ -159,7 +170,9 @@ class Overlay:
     scope_dependent = False
     relates: RelatesLevel = "none"
     accepts_overlap = False  # It opens the entry's own video.
-    consumed_roots: tuple[str, ...] = ("media_raw",)
+    consumed_roots: tuple[str, ...] = ("media_raw", BEHAVIOR_ROOT)
+    # A dataset without ground truth draws its tracks, as it always has.
+    optional_labels: ClassVar[frozenset[str]] = frozenset({"labels"})
     emits: EmitsLevel = "as-input"
     follows_ids: bool = False
     # The drawing reads the tracks and each input feature's labels from the
@@ -189,9 +202,9 @@ class Overlay:
         silent overwrite of the first.
         """
 
-        label_kind: Annotated[str | None, Declared(_LABEL_KIND_DESCRIPTION)] = (
-            "behavior"
-        )
+        labels: Annotated[
+            GroundTruthLabelsSource | None, Declared(_LABELS_DESCRIPTION)
+        ] = Field(default_factory=GroundTruthLabelsSource)
         color_by: Annotated[str | None, Declared(_COLOR_BY_DESCRIPTION)] = None
         label_maps: Annotated[
             dict[str, dict[str, str]], Declared(_LABEL_MAPS_DESCRIPTION)
@@ -217,6 +230,25 @@ class Overlay:
         )
         camera: Annotated[str | None, Declared(_CAMERA_DESCRIPTION)] = None
 
+        @model_validator(mode="after")
+        def _labels_as_written(self) -> Overlay.Params:
+            """Refuse the controls that change what a class means or hold several.
+
+            The overlay draws one class per frame as the labels write it, so a
+            ``behavior`` selection, a ``remap`` or a ``mask`` would enter the run
+            identity and draw nothing different.
+            """
+            if self.labels is None:
+                return self
+            for control in ("behavior", "remap", "mask"):
+                if getattr(self.labels, control) is not None:
+                    msg = (
+                        f"labels.{control} is set, and the overlay draws one class "
+                        f"per frame as the labels write it. Unset {control}"
+                    )
+                    raise ValueError(msg)
+            return self
+
     def __init__(
         self,
         inputs: Overlay.Inputs | None = None,
@@ -230,6 +262,8 @@ class Overlay:
         self._run_root: Path | None = None
         self._tracks_run_id: str | None = None
         self._label_values: list[Any] | None = None
+        self._ground_truth_values: list[Any] | None = None
+        self._labels_lookup: DependencyLookup = {}
 
         self.storage_feature_name: str = self.name
         self.storage_use_input_suffix: bool = True
@@ -252,6 +286,7 @@ class Overlay:
         variants: tuple[str, ...] = tuple(getattr(scope, "tracks_variants", ()))
         self._tracks_run_id = variants[0] if len(variants) == 1 else None
         self._label_values = None
+        self._ground_truth_values = None
 
     # ----------------------- Feature protocol ---------------------
 
@@ -262,6 +297,7 @@ class Overlay:
         dependency_lookups: dict[str, DependencyLookup],
     ) -> bool:
         self._run_root = run_root
+        self._labels_lookup = dependency_lookups.get("labels", {})
         return True
 
     def save_state(self, run_root: Path) -> None:
@@ -294,17 +330,19 @@ class Overlay:
         out_path = self._run_root / f"{make_entry_key(group, sequence)}.mp4"
 
         feature_runs = self._feature_runs()
+        ground_truth = self._ground_truth(group, sequence)
         overlay, tracks, _ = build_overlay(
             self._ds,
             group,
             sequence,
             feature_runs,
-            label_kind=params.label_kind,
+            ground_truth=ground_truth,
             color_by=params.color_by,
             label_maps=dict(params.label_maps) or None,
             hide_unlabeled=params.hide_unlabeled,
             tracks_run_id=self._tracks_run_id,
             label_values=self._colored_label_values(feature_runs),
+            ground_truth_values=self._ground_truth_label_ids(),
         )
         written = play_video(
             self._ds,
@@ -345,6 +383,45 @@ class Overlay:
         )
 
     # ----------------------- Internal ----------------------------
+
+    def _ground_truth(self, group: str, sequence: str) -> LabelInput | None:
+        """The entry's ground-truth file or revision, or ``None`` with a warning.
+
+        A dataset or an entry without ground truth is drawn without it.
+        """
+        if self.params.labels is None:
+            return None
+        found = self._labels_lookup.get((group, sequence))
+        if found is None:
+            print(
+                f"[overlay] warning: no ground-truth labels of kind "
+                f"{self.params.labels.kind!r} for group={group!r} "
+                f"sequence={sequence!r}; drawing without them."
+            )
+        return found
+
+    def _ground_truth_label_ids(self) -> list[Any] | None:
+        """The label ids of the ground truth of every entry of the run.
+
+        An id takes its color from its rank among them, so it has one color in
+        every video of the run. Read once per run, and only when the ground truth
+        colors something. ``None`` when it does not.
+        """
+        params = self.params
+        colors = (params.color_by or "").strip().lower() == "gt" or (
+            params.pair_box_feature or ""
+        ).strip().lower() == "gt"
+        if not colors or not self._labels_lookup:
+            return None
+        if self._ground_truth_values is None:
+            self._ground_truth_values = [
+                label_id
+                for source in self._labels_lookup.values()
+                for label_id in load_ground_truth_labels(source)["label_id"]
+                .unique()
+                .tolist()
+            ]
+        return self._ground_truth_values
 
     def _colored_label_values(
         self, feature_runs: dict[str, str | None]

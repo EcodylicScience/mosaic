@@ -124,7 +124,6 @@ class TestPlayVideo:
             "rec",
             "s2",
             feature_runs={},
-            label_kind=None,
             show_window=False,
             output_path=tmp_path / "s2.mp4",
         )
@@ -142,7 +141,6 @@ class TestPlayVideo:
                 "rec",
                 "s2",
                 feature_runs={},
-                label_kind=None,
                 show_window=False,
                 output_path=tmp_path / "out.mp4",
                 start=0,

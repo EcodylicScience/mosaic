@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Dict, Optional, Iterable, Any, Tuple
 import cv2
 
 from mosaic.core.media.window_support import require_playback_target
+from mosaic.core.revision_labels import LabelInput
 from mosaic.core.pipeline.track_space import require_pixel_positions
 from mosaic.user_paths import user_path
 
@@ -49,20 +50,23 @@ def build_overlay(
     group: str,
     sequence: str,
     feature_runs: Dict[str, Optional[str]],
-    label_kind: Optional[str] = "behavior",
+    ground_truth: Optional[LabelInput] = None,
     color_by: Optional[str] = None,
     label_maps: Optional[Dict[str, dict[Any, Any]]] = None,
     hide_unlabeled: bool = False,
     visualization_spec: Optional[dict[str, Any]] = None,
     tracks_run_id: Optional[str] = None,
     label_values: Optional[Iterable[Any]] = None,
+    ground_truth_values: Optional[Iterable[Any]] = None,
 ) -> Tuple[dict[str, Any], Any, Dict[str, Any]]:
     """Build a base overlay (and optional spec layers), returning overlay/tracks/labels.
 
     Without *tracks_run_id*, the tracks variant is the one that the runs of
     *feature_runs* read, where they read exactly one. *label_values* are the
     values of the ``color_by`` input across every entry that is drawn, so one
-    value takes one color in all of them.
+    value takes one color in all of them. *ground_truth* is the entry's label
+    file or revision, and *ground_truth_values* the label ids of every entry's
+    ground truth, ranked the same way.
     """
     tracks_run_id = tracks_run_id_of_runs(ds, feature_runs, tracks_run_id)
     tracks_df, labels = load_tracks_and_labels(
@@ -72,12 +76,7 @@ def build_overlay(
     if label_maps:
         rename_labels(labels, label_maps)
 
-    gt_df = None
-    if label_kind:
-        try:
-            gt_df = load_ground_truth_labels(ds, label_kind, group, sequence)
-        except FileNotFoundError as exc:
-            print(f"[build_overlay] warning: {exc}")
+    gt_df = None if ground_truth is None else load_ground_truth_labels(ground_truth)
 
     # Keypoints and the centroid ring alike are drawn as pixels, and in every
     # schema family both are in the same space. Refuse where they are centimetres.
@@ -90,6 +89,7 @@ def build_overlay(
         color_by=color_by,
         hide_unlabeled=hide_unlabeled,
         label_values=label_values,
+        gt_label_values=ground_truth_values,
     )
     if visualization_spec:
         apply_visualization_spec(overlay, tracks_df, labels, visualization_spec)
@@ -101,7 +101,7 @@ def play_video(
     group: str,
     sequence: str,
     feature_runs: Dict[str, Optional[str]],
-    label_kind: Optional[str] = "behavior",
+    ground_truth: Optional[LabelInput] = None,
     color_by: Optional[str] = None,
     label_maps: Optional[Dict[str, dict[Any, Any]]] = None,
     hide_unlabeled: bool = False,
@@ -129,7 +129,9 @@ def play_video(
         group: Group name.
         sequence: Sequence name.
         feature_runs: Mapping of feature/model storage names -> run_id.
-        label_kind: Kind of labels to load (default "behavior").
+        ground_truth: The entry's ground-truth label file, or its entry of a
+            scoring revision, as the overlay feature's labels lookup answers it.
+            Unset, no ground truth is drawn.
         color_by: Feature name to color by, or "gt" for ground-truth.
         label_maps: Optional mapping per feature to replace numeric labels with names,
             e.g. {"behavior-xgb-pred__from__...": {0: "attack", 1: "investigation",
@@ -195,7 +197,7 @@ def play_video(
             group=group,
             sequence=sequence,
             feature_runs=feature_runs,
-            label_kind=label_kind,
+            ground_truth=ground_truth,
             color_by=color_by,
             label_maps=label_maps,
             hide_unlabeled=hide_unlabeled,
@@ -338,7 +340,7 @@ def play_video_with_spec(
         group=group,
         sequence=sequence,
         feature_runs=feature_runs,
-        label_kind=kwargs.pop("label_kind", "behavior"),
+        ground_truth=kwargs.pop("ground_truth", None),
         color_by=kwargs.pop("color_by", None),
         label_maps=kwargs.pop("label_maps", None),
         hide_unlabeled=kwargs.pop("hide_unlabeled", False),

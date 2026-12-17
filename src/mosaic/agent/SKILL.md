@@ -1525,10 +1525,10 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
   (`GroundTruthLabelsSource` with `revisions`). A reference without `revision` reads the
   latest indexed one when the request is planned, and the submitted request keeps it
   (`Request.scoring_revisions`, `Plan.scorings_read`). `categories` lists interval
-  categories by the API's ids, and unset reads all of them. Eleven features read
+  categories by the API's ids, and unset reads all of them. Twelve features read
   revisions: `calibrate-probabilities`, `evaluate-labels`, `event-response`,
   `extract-labeled-templates`, `fit-label-map`, `label-statistics`, `lightning-action`,
-  `multi-head-classifier`, `probability-ensemble`, `sequence-classifier` and
+  `multi-head-classifier`, `overlay`, `probability-ensemble`, `sequence-classifier` and
   `tune-threshold`. `mosaic pipeline catalog --json` lists the fields that take the form
   as `revision_fields`, and `feral` and `label-predictions` refuse it. Per frame, a class
   id is a category id, `0` is a frame inside an individual's scored span that no event
@@ -1539,6 +1539,11 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
   GroundTruthLabelsSource(revisions=(LabelRevisionRef(key="7"),))], tracks_run_id=...)`
   reads them too
   (https://ecodylicscience.github.io/mosaic/guides/analysis/classifier-scoring-revisions/).
+- Draw ground truth under an `overlay` step with its `labels` param, a labels source of
+  a converted kind (`{"kind": "behavior"}` is the default) or of scoring revisions;
+  `labels: null` draws none. `label_kind` is gone. An entry without labels is drawn
+  without them and a warning
+  (https://ecodylicscience.github.io/mosaic/guides/media/render-a-video/).
 - Score a classifier or a clustering with an `evaluate-labels` step, narrowed to the
   held-out groups. Set `perspective` on pair output (`0`, `"pooled"` or
   `"mean_probabilities"`), and `average_over` to leave a catch-all class such as

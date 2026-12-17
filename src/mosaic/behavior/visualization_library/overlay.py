@@ -31,7 +31,7 @@ from .helpers import (
 )
 
 
-def _pick_gt_entry(entries: list[dict]) -> Optional[dict]:
+def _pick_gt_entry(entries: list[dict[str, Any]]) -> Optional[dict[str, Any]]:
     """
     Choose one GT entry from possibly multiple candidates.
 
@@ -39,7 +39,7 @@ def _pick_gt_entry(entries: list[dict]) -> Optional[dict]:
     """
     if not entries:
         return None
-    scored: list[tuple[float, dict]] = []
+    scored: list[tuple[float, dict[str, Any]]] = []
     for ent in entries:
         lbl = ent.get("label_id")
         score = -1.0
@@ -55,14 +55,15 @@ def _pick_gt_entry(entries: list[dict]) -> Optional[dict]:
 
 def _build_gt_maps(
     gt_df: pd.DataFrame,
-) -> tuple[dict[int, dict], dict[int, dict[tuple[int, int], dict]]]:
+) -> tuple[dict[int, dict[str, Any]], dict[int, dict[tuple[int, int], dict[str, Any]]]]:
     """
     Build GT lookup maps:
-      - global_map[frame] -> {"label_id", "label_name"}
+      - global_map[frame] -> {"label_id", "label_name"}, for rows without ids
+        and for scene-level rows whose two ids are -1
       - pair_map[frame][(id_lo,id_hi)] -> {"label_id", "label_name", "id1", "id2"}
     """
-    global_map: dict[int, dict] = {}
-    pair_map: dict[int, dict[tuple[int, int], dict]] = {}
+    global_map: dict[int, dict[str, Any]] = {}
+    pair_map: dict[int, dict[tuple[int, int], dict[str, Any]]] = {}
     if gt_df is None or gt_df.empty or "frame" not in gt_df.columns:
         return global_map, pair_map
 
@@ -96,15 +97,18 @@ def _build_gt_maps(
                     b = int(id2)
                 except Exception:
                     continue
-                pair = tuple(sorted((a, b)))
-                frame_pairs = pair_map.setdefault(frame, {})
-                prev = frame_pairs.get(pair)
-                frame_pairs[pair] = _pick_gt_entry(
-                    [prev, {**entry, "id1": a, "id2": b}]
-                    if prev
-                    else [{**entry, "id1": a, "id2": b}]
-                )
-                continue
+                # A scene-level event, whose two ids are -1, names no individual:
+                # it labels the frame, as a row without ids does.
+                if (a, b) != (-1, -1):
+                    pair = (min(a, b), max(a, b))
+                    frame_pairs = pair_map.setdefault(frame, {})
+                    prev = frame_pairs.get(pair)
+                    frame_pairs[pair] = _pick_gt_entry(
+                        [prev, {**entry, "id1": a, "id2": b}]
+                        if prev
+                        else [{**entry, "id1": a, "id2": b}]
+                    )
+                    continue
 
         prev_g = global_map.get(frame)
         global_map[frame] = _pick_gt_entry([prev_g, entry] if prev_g else [entry])
@@ -112,9 +116,18 @@ def _build_gt_maps(
     return global_map, pair_map
 
 
+def _gt_color_key(label_id: object, label_name: object) -> int | str | None:
+    """What a ground-truth label's color is ranked by: its id, else its name."""
+    if isinstance(label_id, (int, float, np.integer, np.floating)) and not pd.isna(
+        label_id
+    ):
+        return int(label_id)
+    return None if label_name is None else str(label_name)
+
+
 def _collect_gt_for_id(
-    frame_pair_map: dict[tuple[int, int], dict], id_val: Any
-) -> Optional[dict]:
+    frame_pair_map: dict[tuple[int, int], dict[str, Any]], id_val: Any
+) -> Optional[dict[str, Any]]:
     """
     Resolve GT for one individual at a frame from pair-aware GT rows.
     """
@@ -224,6 +237,7 @@ def prepare_overlay(
     color_by: Optional[str] = None,
     hide_unlabeled: bool = False,
     label_values: Optional[Iterable[Any]] = None,
+    gt_label_values: Optional[Iterable[Any]] = None,
 ) -> dict[str, Any]:
     """
     Precompute lightweight per-frame overlay structures (pose keypoints, bounding boxes, labels).
@@ -241,6 +255,8 @@ def prepare_overlay(
             entries. Each value takes a color by its rank among them, so a label
             has one color in every entry. Unset, the values of this entry's
             labels are ranked.
+        gt_label_values: Every ground-truth label id across the run's entries,
+            ranked as *label_values* are. Unset, the ids of *gt_df* are ranked.
 
     Returns:
         A dict with keys:
@@ -265,6 +281,25 @@ def prepare_overlay(
     per_frame: dict[int, dict[str, Any]] = {}
     id_colors: dict[Any, Tuple[int, int, int]] = {}
     label_colors: dict[str, Tuple[int, int, int]] = {}
+
+    gt_slots: dict[Any, int] = {}
+    if gt_df is not None and not gt_df.empty:
+        if gt_label_values is None:
+            names = gt_df["label_name"] if "label_name" in gt_df else gt_df["label_id"]
+            gt_label_values = [
+                key
+                for key in map(_gt_color_key, gt_df["label_id"], names)
+                if key is not None
+            ]
+        gt_slots = label_slots(gt_label_values)
+
+    def gt_color(entry: dict[str, Any]) -> Tuple[int, int, int]:
+        key = _gt_color_key(entry.get("label_id"), entry.get("label_name"))
+        color_key = f"gt:{key}"
+        if color_key not in label_colors:
+            label_colors[color_key] = color_for_label(key, gt_slots)
+        return label_colors[color_key]
+
     color_mode = (color_by or "").strip().lower()
     color_feature = None
     if color_mode and color_mode != "gt":
@@ -315,6 +350,7 @@ def prepare_overlay(
                 frame_pair_labels[feat_name] = frame_pairs
 
         # Pair labels from GT rows
+        gt_pair_colors: dict[tuple[int, int], Tuple[int, int, int]] = {}
         gt_pairs_here = gt_pair_map.get(frame_int, {})
         if gt_pairs_here:
             gt_pairs_out: dict[tuple[int, int], Any] = {}
@@ -329,7 +365,9 @@ def prepare_overlay(
                     b = int(pair[1])
                 except Exception:
                     continue
-                gt_pairs_out[tuple(sorted((a, b)))] = val
+                canonical = (min(a, b), max(a, b))
+                gt_pairs_out[canonical] = val
+                gt_pair_colors[canonical] = gt_color(ent)
             if gt_pairs_out:
                 frame_pair_labels["gt"] = gt_pairs_out
 
@@ -337,10 +375,7 @@ def prepare_overlay(
         if color_mode == "gt" and global_labels:
             label_val = global_labels.get("label_name") or global_labels.get("label_id")
             if label_val is not None:
-                color_key = f"gt:{label_val}"
-                if color_key not in label_colors:
-                    label_colors[color_key] = color_for_label(label_val)
-                frame_color = label_colors[color_key]
+                frame_color = gt_color(global_labels)
         for _, row in frame_df.iterrows():
             id_val = row.get("id")
             if pd.isna(id_val):
@@ -357,6 +392,7 @@ def prepare_overlay(
                 info["centroid"] = centroid
 
             labels_for_id: dict[str, Any] = {}
+            gt_entry_color: Optional[Tuple[int, int, int]] = None
             if color_mode == "gt":
                 gt_entry = _collect_gt_for_id(gt_pair_map.get(frame_int, {}), id_val)
                 if gt_entry is None and global_labels:
@@ -367,6 +403,7 @@ def prepare_overlay(
                         isinstance(gt_val, float) and np.isnan(gt_val)
                     ):
                         labels_for_id["gt"] = gt_val
+                        gt_entry_color = gt_color(gt_entry)
             feature_names = list(
                 dict.fromkeys([*per_id_labels.keys(), *per_pair_labels.keys()])
             )
@@ -407,12 +444,8 @@ def prepare_overlay(
                 else:
                     color = UNLABELED_COLOR
             elif color_mode == "gt":
-                gt_val = labels_for_id.get("gt")
-                if gt_val is not None:
-                    color_key = f"gt:{gt_val}"
-                    if color_key not in label_colors:
-                        label_colors[color_key] = color_for_label(gt_val)
-                    color = label_colors[color_key]
+                if gt_entry_color is not None:
+                    color = gt_entry_color
                 elif frame_color is not None:
                     color = frame_color
                 else:
@@ -432,6 +465,7 @@ def prepare_overlay(
             "global_labels": global_labels,
             "frame_color": frame_color,
             "pair_labels": frame_pair_labels,
+            "pair_colors": {"gt": gt_pair_colors} if gt_pair_colors else {},
         }
 
     frames = sorted(per_frame.keys())
@@ -446,7 +480,7 @@ def prepare_overlay(
 
 def draw_frame(
     image: np.ndarray,
-    frame_overlay: dict,
+    frame_overlay: dict[str, Any],
     id_colors: dict,
     show_labels: bool = True,
     point_radius: int = 8,
@@ -498,6 +532,9 @@ def draw_frame(
     pair_boxes = []
     ids_in_pair_boxes = set()
     pair_labels_all = frame_overlay.get("pair_labels") or {}
+    pair_colors_all: dict[str, dict[tuple[int, int], Tuple[int, int, int]]] = (
+        frame_overlay.get("pair_colors") or {}
+    )
     behavior_set = {
         str(v).strip().lower() for v in (pair_box_behaviors or []) if str(v).strip()
     }
@@ -561,7 +598,10 @@ def draw_frame(
                     "label": val,
                     "label_norm": lbl_norm,
                     "bbox": union,
-                    "color": color_for_label(val),
+                    "color": pair_colors_all.get(selected_pair_feature, {}).get(
+                        (pair[0], pair[1])
+                    )
+                    or color_for_label(val),
                 }
             )
             ids_in_pair_boxes.update({key_a, key_b})

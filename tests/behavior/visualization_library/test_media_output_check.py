@@ -241,9 +241,7 @@ def _crop_lose_frames(root: Path, sequence: str) -> None:
 _CROP_PARAMS = {"crop_size": (24, 24), "center_mode": "xy", "output_mode": "both"}
 
 CASES = {
-    "overlay": MediaCase(
-        "overlay", {"label_kind": None}, _overlay_files, _overlay_lose
-    ),
+    "overlay": MediaCase("overlay", {"labels": None}, _overlay_files, _overlay_lose),
     "crop-videos": MediaCase(
         "egocentric-crop", _CROP_PARAMS, _crop_files, _crop_lose_videos
     ),

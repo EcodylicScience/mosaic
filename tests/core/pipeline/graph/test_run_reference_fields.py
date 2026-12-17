@@ -56,6 +56,7 @@ CATALOG_REFERENCE_FIELDS: Final[dict[str, dict[str, str]]] = {
         "labels": "labels",
     },
     "orientation-rel": {"scale": "result"},
+    "overlay": {"labels": "labels"},
     "pair-posedistance-pca": {"model": "result"},
     "probability-ensemble": {"labels": "labels", "decision_threshold": "result"},
     "scale-to-bl": {"body_length": "result"},

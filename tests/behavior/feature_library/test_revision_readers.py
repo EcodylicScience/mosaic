@@ -1,4 +1,4 @@
-"""The eleven features that read a scoring revision, run on a CalMS21-shaped dataset.
+"""The features that read a scoring revision, run on a CalMS21-shaped dataset.
 
 A scoring is saved as a revision of the ``behavior`` series, and each reader names it
 in its ``labels`` field. The dataset's tracks are converted first, because a revision

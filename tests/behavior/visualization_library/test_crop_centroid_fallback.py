@@ -289,27 +289,26 @@ def test_the_overlay_refuses_a_posed_centimetre_table(
     """The overlay's gate also ran only for keypoint-less tables."""
     ds = _dataset_recording(tmp_path, std_format, table=_posed_table())
     with pytest.raises(ValueError, match="centimeters"):
-        _ = build_overlay(ds, "", "seq", {}, label_kind=None)
+        _ = build_overlay(ds, "", "seq", {})
 
 
 def test_the_overlay_refuses_a_world_table(tmp_path: Path) -> None:
     ds = _dataset_recording(tmp_path, "mosaic_world_v1", table=_posed_table())
     with pytest.raises(ValueError, match="projection"):
-        _ = build_overlay(ds, "", "seq", {}, label_kind=None)
+        _ = build_overlay(ds, "", "seq", {})
 
 
 def test_the_overlay_judges_the_pinned_variant(tmp_path: Path) -> None:
     """A pinned pixel variant draws although another variant of the entry is cm."""
     ds = _dataset_recording(tmp_path, "mosaic_cm_v1")
     pixels = _add_pixel_variant(ds)
-    _ = build_overlay(ds, "", "seq", {}, label_kind=None, tracks_run_id=pixels)
+    _ = build_overlay(ds, "", "seq", {}, tracks_run_id=pixels)
     with pytest.raises(ValueError, match="centimeters"):
         _ = build_overlay(
             ds,
             "",
             "seq",
             {},
-            label_kind=None,
             tracks_run_id="convert-x.0.1-aaaaaaaaaa",
         )
 
@@ -331,11 +330,9 @@ def test_the_overlay_judges_a_pinned_world_variant(tmp_path: Path) -> None:
         n_rows=5,
         carries_tracklets=None,
     )
-    _ = build_overlay(
-        ds, "", "seq", {}, label_kind=None, tracks_run_id="convert-x.0.1-aaaaaaaaaa"
-    )
+    _ = build_overlay(ds, "", "seq", {}, tracks_run_id="convert-x.0.1-aaaaaaaaaa")
     with pytest.raises(ValueError, match="projection"):
-        _ = build_overlay(ds, "", "seq", {}, label_kind=None, tracks_run_id=run_id)
+        _ = build_overlay(ds, "", "seq", {}, tracks_run_id=run_id)
 
 
 # ---------------------------------------------------------------------------

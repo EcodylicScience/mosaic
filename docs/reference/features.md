@@ -2670,7 +2670,7 @@ Render one annotated video per sequence, from tracks and drawn labels.
 
 | Parameter | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- |
-| `label_kind` | `string` \| `None` | `"behavior"` |  | Kind of converted labels to draw as ground truth. Unset, no ground truth is drawn. |
+| `labels` | `GroundTruthLabelsSource` \| `None` | _constructed_ |  | The labels to draw as ground truth: a kind of converted labels, or revisions of a scoring. One class is drawn per frame as written, so behavior, remap and mask are not set. Unset, no ground truth is drawn, and an entry without labels is drawn without them. |
 | `color_by` | `string` \| `None` | `null` |  | Name of an input feature to color the drawing by, matched without regard to case, not the name of a column. An individual without a value of that input in a frame is drawn in gray, or skipped under hide_unlabeled. The reserved value gt colors by the ground-truth label. |
 | `label_maps` | `object` | _constructed_ |  | Names to render per feature, keyed by the label value written as text. They apply to individual and pair labels alike. |
 | `hide_unlabeled` | `boolean` | `false` |  | Skip drawing individuals that lack a label after filtering and mapping. A label from any drawn input counts. |
@@ -2683,6 +2683,25 @@ Render one annotated video per sequence, from tracks and drawn labels.
 | `hide_individual_bboxes_for_pair` | `boolean` | `false` |  | Skip drawing an individual's own bounding box when it is already inside a drawn pair box. |
 | `draw_options` | `object` | _constructed_ |  | Per-frame drawing options. Recognized keys are show_labels, point_radius, bbox_thickness and font_scale. |
 | `camera` | `string` \| `None` | `null` |  | Which camera of a synchronized recording to draw. Required when the sequence spans more than one, because two views are not one timeline. The media resolver refuses to pick between them rather than concatenating them into a fabricated timeline. |
+
+??? note "`GroundTruthLabelsSource`"
+
+    | Parameter | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- |
+    | `kind` | `string` | `"behavior"` | min length `1` | Which labels/<kind> subdirectory the ground-truth labels resolve to, through labels/<kind>/index.csv. Defaults to behavior. |
+    | `remap` | `object` \| `None` | `null` |  | Maps a class id of the label file to the id every reader sees, as {file_id: id}. |
+    | `mask` | list of `integer` \| `None` | `null` |  | Class ids whose frames are unlabeled, so no step trains on or scores them. |
+    | `behavior` | `string` \| `None` | `null` |  | The behavior of a multi_label_v1 file to read as 1, 0 or unlabeled. |
+    | `revisions` | list of `LabelRevisionRef` \| `None` | `null` |  | Revisions of the behavior label series to read in place of labels/<kind>, by scoring key. Each is read at its own revision, else at the revision the plan records for its key, else the latest one indexed. Needs a feature that declares the behavior root. |
+    | `categories` | list of `integer` \| `None` | `null` |  | The interval categories of the revisions that the reader learns, by API id. Unset reads every interval category. |
+
+??? note "`LabelRevisionRef`"
+
+    | Parameter | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- |
+    | `key` | `string` | _required_ |  | The revision's key in its label series. |
+    | `origin_uuid` | `string` | `""` |  | The manifest uuid of the dataset the revision was saved in. Needed only when two datasets' revisions share a key; empty matches the one that has it. |
+    | `revision` | `integer` \| `None` | `null` |  | Which revision to read. Left unset, the latest one indexed when the run is named. The number selects and is recorded; only the content it resolves to enters the run identifier. |
 
 ## Tag
 

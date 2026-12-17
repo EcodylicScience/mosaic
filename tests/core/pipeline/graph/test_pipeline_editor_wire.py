@@ -148,10 +148,10 @@ def test_the_catalog_flags_each_field_and_entry_of_ground_truth_labels() -> None
 
     ``label-statistics`` also takes a ``ResultColumn`` and does not depend on
     ground truth. ``label-predictions`` reads the ``predictions`` kind through a
-    subclass, and ``overlay`` names a kind by a string field: neither is flagged.
-    ``xgboost`` takes labeled templates. ``event-response`` and
-    ``probability-ensemble`` accept ground-truth labels as one option among
-    others, so an optional field marks the field and not the entry.
+    subclass and is not flagged. ``xgboost`` takes labeled templates.
+    ``event-response``, ``overlay`` and ``probability-ensemble`` accept
+    ground-truth labels as one option among others, so an optional field marks
+    the field and not the entry.
     """
     entries = editor_catalog().entries
     fields = {entry.name: entry.ground_truth_fields for entry in entries}
@@ -167,6 +167,7 @@ def test_the_catalog_flags_each_field_and_entry_of_ground_truth_labels() -> None
         "label-statistics": ("labels",),
         "lightning-action": ("labels",),
         "multi-head-classifier": ("labels",),
+        "overlay": ("labels",),
         "probability-ensemble": ("labels",),
         "sequence-classifier": ("labels",),
         "tune-threshold": ("labels",),

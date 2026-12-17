@@ -435,6 +435,18 @@ def _optional_results(feature: Feature) -> frozenset[str]:
     return names
 
 
+def _optional_labels(feature: Feature) -> frozenset[str]:
+    """The labels fields of *feature* that it can do without.
+
+    Declared by the feature as ``optional_labels``. Such a field whose source
+    resolves to no file gets no lookup instead of failing the run, and the
+    feature reads the field's absence. A feature that draws ground truth, as the
+    overlay does, renders without it where a dataset holds none.
+    """
+    names: frozenset[str] = getattr(type(feature), "optional_labels", frozenset())
+    return names
+
+
 def _current_fit_states(ds: Dataset, feature: Feature) -> dict[str, str]:
     """The fit-state digest of each pinned fit *feature* reads, by its field.
 
@@ -823,6 +835,8 @@ def _resolve_dependencies(
                 if not kind:
                     continue
                 lookup = labels[field_name].lookup
+                if not lookup and field_name in _optional_labels(feature):
+                    continue
                 if not lookup:
                     msg = (
                         f"Labels lookup is empty for kind={kind!r}, "

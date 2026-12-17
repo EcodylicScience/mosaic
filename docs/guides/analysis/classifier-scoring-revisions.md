@@ -29,10 +29,11 @@ scoring:
   [`multi_label_v1` file](classifier-score-and-evaluate.md#select-one-behavior-of-a-multi-label-file).
   `multi-head-classifier` reads every category as bouts that may overlap. `remap` and
   `mask` act on the category ids.
-- **Eleven features read revisions:** `calibrate-probabilities`, `evaluate-labels`,
+- **Twelve features read revisions:** `calibrate-probabilities`, `evaluate-labels`,
   `event-response`, `extract-labeled-templates`, `fit-label-map`, `label-statistics`,
-  `lightning-action`, `multi-head-classifier`, `probability-ensemble`,
-  `sequence-classifier` and `tune-threshold`. `xgboost` reads the labels of its
+  `lightning-action`, `multi-head-classifier`, `overlay`, `probability-ensemble`,
+  `sequence-classifier` and `tune-threshold`. The overlay draws a revision's labels as
+  ground truth, one class per frame. `xgboost` reads the labels of its
   `extract-labeled-templates` step. `feral` and `label-predictions` refuse `revisions`.
 - **A revision labels objects through the links of one tracks variant.** An event names
   an individual of the scoring, and the scoring links it to a tracked object of a

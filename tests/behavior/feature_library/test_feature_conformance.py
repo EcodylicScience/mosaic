@@ -643,6 +643,7 @@ BEHAVIOR_READERS = frozenset(
         "label-statistics",
         "lightning-action",
         "multi-head-classifier",
+        "overlay",
         "probability-ensemble",
         "sequence-classifier",
         "tune-threshold",
@@ -655,7 +656,7 @@ and ``xgboost`` reads its labels through the templates step.
 """
 
 
-def test_the_eleven_readers_of_revisions_declare_the_behavior_root() -> None:
+def test_the_twelve_readers_of_revisions_declare_the_behavior_root() -> None:
     """A feature reads a revision only where it declares the root that is compared."""
     declaring = {
         cls.name for cls in FEATURE_CLASSES if BEHAVIOR_ROOT in cls.consumed_roots

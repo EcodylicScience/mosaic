@@ -64,10 +64,10 @@ own environments.
   (`test_a_declared_multi_label_reader_is_a_bool`).
 - **A feature that reads scoring revisions declares `"behavior"` in `consumed_roots`**
   (`BEHAVIOR_ROOT`, `core/pipeline/behavior_reads.py`), which makes the cache check
-  compare each entry's part of the revisions it read. Eleven readers declare it:
+  compare each entry's part of the revisions it read. Twelve readers declare it:
   `calibrate-probabilities`, `evaluate-labels`, `event-response`,
   `extract-labeled-templates`, `fit-label-map`, `label-statistics`, `lightning-action`,
-  `multi-head-classifier`, `probability-ensemble`, `sequence-classifier` and
+  `multi-head-classifier`, `overlay`, `probability-ensemble`, `sequence-classifier` and
   `tune-threshold`. `feral` and `label-predictions` do not, and refuse a source with
   `revisions`. A reader of a label file takes a `LabelInput`, a path or a
   `RevisionLabels` that `open_label_arrays` (`core/revision_labels.py`) opens. A reader
@@ -222,7 +222,10 @@ own environments.
 - **A rendered artifact is `media`.** `overlay`, `egocentric-crop` and
   `interaction-crop-pipeline` live in `visualization_library/` and use the feature
   protocol and its caching. Their videos and crops are addressed by run id. mosaic has
-  no `visualization` category.
+  no `visualization` category. `overlay` draws its `labels` source as ground truth and
+  declares `optional_labels = frozenset({"labels"})`: a dataset whose source resolves
+  to no file runs the feature without a lookup, and an entry the lookup lacks is drawn
+  with a warning.
 
 ## Label converter registration
 

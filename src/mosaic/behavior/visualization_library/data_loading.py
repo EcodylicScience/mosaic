@@ -3,7 +3,7 @@
 This module contains functions for loading tracks and labels:
 - tracks_run_id_of_runs: The tracks variant that drawn feature runs read
 - load_tracks_and_labels: Load tracks + feature/model labels for a sequence
-- load_ground_truth_labels: Load GT labels from labels/<kind>/
+- load_ground_truth_labels: Load GT labels from a label file or a revision's entry
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any, Dict, Final, Optional, Tuple
 import numpy as np
 import pandas as pd
 
-from mosaic.core.helpers import detect_label_format
+from mosaic.core.helpers import detect_label_format, labels_of
 from mosaic.core.label_intervals import refuse_segments_only
 from mosaic.core.multi_label import refuse_multi_label
 from mosaic.core.pipeline.index import (
@@ -25,11 +25,11 @@ from mosaic.core.pipeline.index import (
     latest_feature_run_root,
 )
 from mosaic.core.pipeline.iteration import yield_sequences
-from mosaic.core.pipeline.labels_index import labels_rows, select_label_variant_rows
 from mosaic.core.pipeline.manifest import tracks_variants_read
 from mosaic.core.pipeline.parquet_reader import read_distinct, read_footer
 from mosaic.core.pipeline.tracks_index import tracks_rows
 from mosaic.core.pipeline.types import META_COLS
+from mosaic.core.revision_labels import LabelInput, open_label_arrays
 from mosaic.core.scope import Scope
 
 if TYPE_CHECKING:
@@ -329,85 +329,64 @@ def load_tracks_and_labels(
     return tracks_df, labels
 
 
-def load_ground_truth_labels(
-    ds: Dataset,
-    label_kind: str,
-    group: str,
-    sequence: str,
-) -> pd.DataFrame:
+def load_ground_truth_labels(source: LabelInput) -> pd.DataFrame:
     """
-    Load per-frame ground-truth labels for a given kind/group/sequence.
+    Load per-frame ground-truth labels from a label file or an entry of a revision.
 
-    The entry's row is the one :func:`select_label_variant_rows` resolves over
-    :func:`labels_rows`, so a dataset plays back the labels of a dataset it links
-    and an entry with two variants raises as every other label reader does.
+    The overlay's labels lookup answers the entry's *source*: the file that its
+    labels source resolves to, or the entry of the scoring revision it reads, so
+    a dataset plays back the labels of a dataset it links and an entry with two
+    variants raises as every other label reader does.
 
     Returns a DataFrame with columns:
         frame, label_id, label_name (if mapping provided in the npz).
         For individual_pair_v1 format, also includes id1, id2 columns.
 
     Raises:
-        FileNotFoundError: No labels of *label_kind* exist, or none of the entry.
         SegmentsOnlyLabels: The file is ``segments_v1``, which holds no frames.
         MultiLabelRefused: The file is ``multi_label_v1``, which holds no single class
             per frame.
-        ValueError: The entry has two variants in one dataset.
+        ValueError: The ``labels`` array has more than one dimension.
     """
-    rows = labels_rows(ds, label_kind)
-    if rows.empty:
-        raise FileNotFoundError(f"No labels indexed for kind='{label_kind}'.")
-
-    hits = select_label_variant_rows(
-        rows[
-            (rows["group"].astype(str) == str(group))
-            & (rows["sequence"].astype(str) == str(sequence))
-        ]
+    payload = open_label_arrays(source, allow_pickle=True)
+    label_format = detect_label_format(payload)
+    refuse_segments_only(label_format, str(source), "load_ground_truth_labels")
+    refuse_multi_label(
+        label_format,
+        str(source),
+        "load_ground_truth_labels",
+        "The overlay draws one class per frame.",
     )
-    if hits.empty:
-        raise FileNotFoundError(
-            f"No GT labels for kind='{label_kind}' group='{group}' sequence='{sequence}'."
-        )
+    label_ids = labels_of(payload, source)
+    if "frames" in payload:
+        frames = np.asarray(payload["frames"])
+    else:
+        # Dense label format (e.g. calms21_behavior): one entry per frame,
+        # implicitly indexed 0..N-1.
+        frames = np.arange(len(label_ids), dtype=np.int64)
+    label_id_list = payload.get("label_ids")
+    label_name_list = payload.get("label_names")
+    id_to_name: dict[int, str] = {}
+    if label_id_list is not None and label_name_list is not None:
+        for lid, name in zip(label_id_list, label_name_list):
+            id_to_name[int(lid)] = str(name)
+    label_names = [id_to_name.get(int(val), str(val)) for val in label_ids]
 
-    path = ds.resolve_path(str(hits.iloc[0]["abs_path"]))
-    with np.load(path, allow_pickle=True) as payload:
-        label_format = detect_label_format(payload)
-        refuse_segments_only(label_format, path, "load_ground_truth_labels")
-        refuse_multi_label(
-            label_format,
-            path,
-            "load_ground_truth_labels",
-            "The overlay draws one class per frame.",
-        )
-        label_ids = payload["labels"]
-        if "frames" in payload.files:
-            frames = payload["frames"]
-        else:
-            # Dense label format (e.g. calms21_behavior): one entry per frame,
-            # implicitly indexed 0..N-1.
-            frames = np.arange(len(label_ids), dtype=np.int64)
-        label_id_list = payload.get("label_ids")
-        label_name_list = payload.get("label_names")
-        id_to_name: dict[int, str] = {}
-        if label_id_list is not None and label_name_list is not None:
-            for lid, name in zip(label_id_list, label_name_list):
-                id_to_name[int(lid)] = str(name)
-        label_names = [id_to_name.get(int(val), str(val)) for val in label_ids]
+    result = {
+        "frame": frames.astype(int, copy=False),
+        "label_id": label_ids.astype(int, copy=False),
+        "label_name": label_names,
+    }
 
-        result = {
-            "frame": frames.astype(int, copy=False),
-            "label_id": label_ids.astype(int, copy=False),
-            "label_name": label_names,
-        }
+    # Include individual_ids for pair-aware labels (individual_pair_v1 format)
+    if "individual_ids" in payload:
+        individual_ids = np.asarray(payload["individual_ids"])
+        if individual_ids.ndim == 1:
+            individual_ids = individual_ids.reshape(-1, 2)
+        result["id1"] = individual_ids[:, 0].astype(int, copy=False)
+        result["id2"] = individual_ids[:, 1].astype(int, copy=False)
 
-        # Include individual_ids for pair-aware labels (individual_pair_v1 format)
-        if "individual_ids" in payload.files:
-            individual_ids = np.asarray(payload["individual_ids"])
-            if individual_ids.ndim == 1:
-                individual_ids = individual_ids.reshape(-1, 2)
-            result["id1"] = individual_ids[:, 0].astype(int, copy=False)
-            result["id2"] = individual_ids[:, 1].astype(int, copy=False)
-
-        return pd.DataFrame(result)
+    return pd.DataFrame(result)
 
 
 def demo_load_visual_inputs(

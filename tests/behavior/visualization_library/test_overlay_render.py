@@ -242,7 +242,6 @@ def _rendered_and_source(
         "",
         "seq",
         feature_runs={},
-        label_kind=None,
         show_window=False,
         output_path=out_path,
         tracks_run_id=variant,
@@ -314,7 +313,6 @@ def test_two_tracks_variants_must_be_named(
             "",
             "seq",
             feature_runs={},
-            label_kind=None,
             show_window=False,
             output_path=tmp_path / "out.mp4",
         )
@@ -338,7 +336,6 @@ def test_a_multicamera_sequence_must_name_a_camera(
             "",
             "seq",
             feature_runs={},
-            label_kind=None,
             show_window=False,
             output_path=tmp_path / "out.mp4",
             tracks_run_id="ultralytics.8.4-aaaaaaaaaa",
@@ -388,7 +385,7 @@ def test_the_overlay_feature_writes_a_marked_video_into_its_run_root(
     _add_variant(ds, variant, pose=False)
 
     result = run_feature(
-        ds, Overlay(params={"label_kind": None}), tracks_run_id=variant, track=False
+        ds, Overlay(params={"labels": None}), tracks_run_id=variant, track=False
     )
 
     run_root = feature_run_root(ds, "overlay__from__tracks", result.run_id)
@@ -418,10 +415,10 @@ def test_the_overlay_feature_is_a_cache_hit_the_second_time(
     _add_variant(ds, variant, pose=False)
 
     first = run_feature(
-        ds, Overlay(params={"label_kind": None}), tracks_run_id=variant, track=False
+        ds, Overlay(params={"labels": None}), tracks_run_id=variant, track=False
     )
     again = run_feature(
-        ds, Overlay(params={"label_kind": None}), tracks_run_id=variant, track=False
+        ds, Overlay(params={"labels": None}), tracks_run_id=variant, track=False
     )
 
     assert again.run_id == first.run_id
@@ -446,11 +443,11 @@ def test_a_changed_drawing_is_a_different_artifact(
     _add_variant(ds, variant, pose=False)
 
     plain = run_feature(
-        ds, Overlay(params={"label_kind": None}), tracks_run_id=variant, track=False
+        ds, Overlay(params={"labels": None}), tracks_run_id=variant, track=False
     )
     boxless = run_feature(
         ds,
-        Overlay(params={"label_kind": None, "show_individual_bboxes": False}),
+        Overlay(params={"labels": None, "show_individual_bboxes": False}),
         tracks_run_id=variant,
         track=False,
     )
@@ -672,7 +669,7 @@ def _render_pair_boxes(
         Overlay(
             inputs,
             params={
-                "label_kind": None,
+                "labels": None,
                 "show_individual_bboxes": False,
                 "pair_box_feature": _PAIR_STORAGE,
                 "pair_box_behaviors": behaviors,
@@ -1135,7 +1132,7 @@ def _color_of_walk_per_entry(
         ds,
         Overlay(
             Overlay.Inputs((run,)),
-            params={"label_kind": None, "color_by": "classifier"},
+            params={"labels": None, "color_by": "classifier"},
         ),
         scope=Scope(sequences=sequences),
         tracks_run_id="ultralytics.8.4-aaaaaaaaaa",
@@ -1184,3 +1181,301 @@ def test_a_label_has_the_same_color_whatever_scope_the_overlay_runs_over(
     seen = _color_of_walk_per_entry(ds, run, monkeypatch, ["seq"])
 
     assert seen == {"seq": LABEL_PALETTE[2]}
+
+
+# --- ground truth ------------------------------------------------------------
+
+
+def _gt_frame(rows: list[tuple[int, int, int, int, str]]) -> pd.DataFrame:
+    """A ground-truth table of ``(frame, id1, id2, label_id, label_name)`` rows."""
+    return pd.DataFrame(rows, columns=["frame", "id1", "id2", "label_id", "label_name"])
+
+
+def test_a_scene_level_event_reaches_the_banner_and_colors_every_individual() -> None:
+    """A BORIS conversion without ``subject_id_map`` writes ``[-1, -1]`` rows."""
+    gt = _gt_frame([(0, -1, -1, 1, "investigation")])
+
+    overlay = prepare_overlay(_two_id_tracks(), _NO_LABELS, gt_df=gt, color_by="gt")
+
+    frame = overlay["per_frame"][0]
+    assert frame["global_labels"]["label_name"] == "investigation"
+    assert "gt" not in frame["pair_labels"]
+    assert {info["color"] for info in frame["ids"].values()} == {LABEL_PALETTE[1]}
+
+
+def test_an_individual_event_keeps_its_own_individual() -> None:
+    gt = _gt_frame([(0, 0, -1, 2, "mount")])
+
+    overlay = prepare_overlay(_two_id_tracks(), _NO_LABELS, gt_df=gt, color_by="gt")
+
+    ids = overlay["per_frame"][0]["ids"]
+    assert ids[0]["color"] == LABEL_PALETTE[2]
+    assert ids[1]["color"] == UNLABELED_COLOR
+
+
+def test_ground_truth_takes_the_ranked_palette_over_the_values_of_the_run() -> None:
+    """A label has one color in every entry, whichever labels the entry holds."""
+    far = len(LABEL_PALETTE) + 6
+    run_values = [3, far]
+    here = _gt_frame([(0, -1, -1, far, "far")])
+
+    ranked = prepare_overlay(
+        _two_id_tracks(),
+        _NO_LABELS,
+        gt_df=here,
+        color_by="gt",
+        gt_label_values=run_values,
+    )
+    alone = prepare_overlay(_two_id_tracks(), _NO_LABELS, gt_df=here, color_by="gt")
+
+    assert ranked["per_frame"][0]["ids"][0]["color"] == LABEL_PALETTE[1]
+    assert alone["per_frame"][0]["ids"][0]["color"] == LABEL_PALETTE[0]
+
+
+def test_a_ground_truth_pair_box_takes_the_ranked_palette_color() -> None:
+    gt = _gt_frame([(0, 0, 1, 5, "attack")])
+    overlay = prepare_overlay(_two_id_tracks(), _NO_LABELS, gt_df=gt)
+    blank = np.zeros((*_COLOR_FRAME_SIZE[::-1], 3), dtype=np.uint8)
+
+    drawn = draw_frame(
+        blank,
+        overlay["per_frame"][0],
+        overlay["id_colors"],
+        show_individual_bboxes=False,
+        pair_box_feature="gt",
+        pair_box_behaviors=["attack"],
+    )
+
+    assert _pixels_of(LABEL_PALETTE[5], drawn) > 0
+
+
+def test_the_overlay_has_no_label_kind_and_reads_a_labels_source() -> None:
+    from mosaic.core.pipeline.types import GroundTruthLabelsSource
+
+    fields = Overlay.Params.model_fields
+
+    assert "label_kind" not in fields
+    assert Overlay.Params().labels == GroundTruthLabelsSource(kind="behavior")
+    assert Overlay.Params(labels=None).labels is None
+
+
+@pytest.mark.parametrize(
+    "control",
+    [{"behavior": "chase"}, {"remap": {1: 2}}, {"mask": [1]}],
+    ids=["behavior", "remap", "mask"],
+)
+def test_the_overlay_refuses_a_control_it_does_not_apply(
+    control: dict[str, object],
+) -> None:
+    with pytest.raises(ValueError, match="one class per frame"):
+        _ = Overlay.Params(labels={"kind": "behavior", **control})
+
+
+def test_the_overlay_declares_the_behavior_root() -> None:
+    from mosaic.core.pipeline.behavior_reads import BEHAVIOR_ROOT
+
+    assert BEHAVIOR_ROOT in Overlay.consumed_roots
+
+
+_GT_EVENTS = [(0, -1, -1, 1), (1, -1, -1, 1), (2, 0, -1, 2), (3, 0, -1, 2)]
+"""Two scene-level frames of ``investigation``, then ``mount`` for individual 0."""
+
+_GT_VARIANT = "convert-labels-calms21_npy.0.3-aaaaaaaaaa"
+_GT_OTHER_VARIANT = "convert-labels-calms21_npy.0.3-bbbbbbbbbb"
+
+
+def _labeled_dataset(
+    tmp_path: Path,
+    make_media_dataset: Callable[[Path], Dataset],
+    make_imgstore: Callable[..., tuple[Path, list[np.ndarray]]],
+) -> Dataset:
+    """A feature dataset that also declares the root of the converted labels."""
+    ds = _feature_dataset(tmp_path, make_media_dataset, make_imgstore)
+    ds.roots["labels"] = str(Path(ds.base_dir) / "labels")
+    ds.roots["labels_raw"] = str(Path(ds.base_dir) / "labels_raw")
+    ds.ensure_roots()
+    ds.save()
+    return ds
+
+
+def _spy_on_overlay(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """Record every overlay that the feature builds, and let the render go on."""
+    from mosaic.behavior.visualization_library import overlay_feature
+
+    built: list[dict[str, Any]] = []
+    real = overlay_feature.build_overlay
+
+    def spy(ds: Dataset, group: str, sequence: str, *args: Any, **kwargs: Any) -> Any:
+        result = real(ds, group, sequence, *args, **kwargs)
+        built.append(result[0])
+        return result
+
+    monkeypatch.setattr(overlay_feature, "build_overlay", spy)
+    return built
+
+
+def test_the_overlay_draws_the_ground_truth_of_the_labels_index(
+    tmp_path: Path,
+    make_media_dataset: Callable[[Path], Dataset],
+    make_imgstore: Callable[..., tuple[Path, list[np.ndarray]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from mosaic.core.pipeline.run import run_feature
+    from tests.helpers import add_labels
+
+    pytest.importorskip("imgstore")
+    ds = _labeled_dataset(tmp_path, make_media_dataset, make_imgstore)
+    variant = "trex.0.1-bbbbbbbbbb"
+    _add_variant(ds, variant, pose=False)
+    _ = add_labels(ds, "", "seq", _GT_EVENTS)
+    built = _spy_on_overlay(monkeypatch)
+
+    _ = run_feature(
+        ds, Overlay(params={"color_by": "gt"}), tracks_run_id=variant, track=False
+    )
+
+    frames = built[0]["per_frame"]
+    assert frames[0]["global_labels"]["label_name"] == "investigation"
+    assert frames[0]["ids"][0]["color"] == LABEL_PALETTE[1]
+    assert frames[2]["ids"][0]["color"] == LABEL_PALETTE[2]
+
+
+def test_the_labels_variant_that_is_drawn_enters_the_run_id(
+    tmp_path: Path,
+    make_media_dataset: Callable[[Path], Dataset],
+    make_imgstore: Callable[..., tuple[Path, list[np.ndarray]]],
+) -> None:
+    from mosaic.core.pipeline.run import run_feature
+    from tests.helpers import add_labels
+
+    pytest.importorskip("imgstore")
+    ds = _labeled_dataset(tmp_path, make_media_dataset, make_imgstore)
+    variant = "trex.0.1-bbbbbbbbbb"
+    _add_variant(ds, variant, pose=False)
+    _ = add_labels(ds, "", "seq", _GT_EVENTS, run_id=_GT_VARIANT)
+    _ = add_labels(ds, "", "seq", [(0, -1, -1, 2)], run_id=_GT_OTHER_VARIANT)
+
+    first = run_feature(
+        ds,
+        Overlay(),
+        tracks_run_id=variant,
+        labels_run_id=_GT_VARIANT,
+        track=False,
+    )
+    second = run_feature(
+        ds,
+        Overlay(),
+        tracks_run_id=variant,
+        labels_run_id=_GT_OTHER_VARIANT,
+        track=False,
+    )
+
+    assert not first.cache_hit
+    assert not second.cache_hit
+
+
+def test_an_overlay_without_ground_truth_still_renders(
+    tmp_path: Path,
+    make_media_dataset: Callable[[Path], Dataset],
+    make_imgstore: Callable[..., tuple[Path, list[np.ndarray]]],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A dataset that holds no behavior labels draws its tracks and warns."""
+    from mosaic.core.pipeline.index import feature_run_root
+    from mosaic.core.pipeline.run import run_feature
+
+    pytest.importorskip("imgstore")
+    ds = _labeled_dataset(tmp_path, make_media_dataset, make_imgstore)
+    variant = "trex.0.1-bbbbbbbbbb"
+    _add_variant(ds, variant, pose=False)
+
+    result = run_feature(ds, Overlay(), tracks_run_id=variant, track=False)
+
+    run_root = feature_run_root(ds, "overlay__from__tracks", result.run_id)
+    assert (run_root / "seq.mp4").is_file()
+    assert "no ground-truth labels" in capsys.readouterr().out
+
+
+def test_an_entry_the_labels_do_not_hold_renders_with_a_warning(
+    tmp_path: Path,
+    make_media_dataset: Callable[[Path], Dataset],
+    make_imgstore: Callable[..., tuple[Path, list[np.ndarray]]],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from mosaic.core.pipeline.index import feature_run_root
+    from mosaic.core.pipeline.run import run_feature
+    from tests.helpers import add_labels
+
+    pytest.importorskip("imgstore")
+    ds = _labeled_dataset(tmp_path, make_media_dataset, make_imgstore)
+    variant = "trex.0.1-bbbbbbbbbb"
+    _add_variant(ds, variant, pose=False)
+    _ = add_labels(ds, "", "elsewhere", _GT_EVENTS)
+
+    result = run_feature(ds, Overlay(), tracks_run_id=variant, track=False)
+
+    run_root = feature_run_root(ds, "overlay__from__tracks", result.run_id)
+    assert (run_root / "seq.mp4").is_file()
+    assert "no ground-truth labels" in capsys.readouterr().out
+
+
+def test_the_overlay_draws_the_ground_truth_of_a_scoring_revision(
+    tmp_path: Path,
+    make_media_dataset: Callable[[Path], Dataset],
+    make_imgstore: Callable[..., tuple[Path, list[np.ndarray]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from mosaic.core.annotations.behavior_events import (
+        BehaviorEventSet,
+        BehaviorSequence,
+    )
+    from mosaic.core.pipeline.run import run_feature
+    from tests.helpers import (
+        GROOM,
+        REVISION_ETHOGRAM,
+        linked_individual,
+        scored_event,
+        write_revision,
+    )
+
+    pytest.importorskip("imgstore")
+    ds = _labeled_dataset(tmp_path, make_media_dataset, make_imgstore)
+    variant = "trex.0.1-bbbbbbbbbb"
+    _add_variant(ds, variant, pose=False)
+
+    def save(end: int) -> None:
+        sequence = BehaviorSequence(
+            group="",
+            sequence="seq",
+            fps=30.0,
+            individuals=(linked_individual(21, 0, scored=(0, 3), variant=variant),),
+            events=(scored_event(21, GROOM, 1, end),),
+        )
+        _ = write_revision(
+            ds,
+            "7",
+            BehaviorEventSet(ethogram=REVISION_ETHOGRAM, sequences=(sequence,)),
+        )
+
+    save(2)
+    save(3)
+    built = _spy_on_overlay(monkeypatch)
+    params = {
+        "color_by": "gt",
+        "labels": {"kind": "behavior", "revisions": [{"key": "7", "revision": 1}]},
+    }
+    latest = {
+        "color_by": "gt",
+        "labels": {"kind": "behavior", "revisions": [{"key": "7", "revision": 2}]},
+    }
+
+    first = run_feature(ds, Overlay(params=params), tracks_run_id=variant, track=False)
+    second = run_feature(ds, Overlay(params=latest), tracks_run_id=variant, track=False)
+
+    frames = built[0]["per_frame"]
+    assert frames[1]["ids"][0]["color"] == LABEL_PALETTE[GROOM]
+    # A scored frame without an event reads class 0.
+    assert frames[3]["ids"][0]["color"] == LABEL_PALETTE[0]
+    assert built[1]["per_frame"][3]["ids"][0]["color"] == LABEL_PALETTE[GROOM]
+    assert not first.cache_hit
+    assert not second.cache_hit

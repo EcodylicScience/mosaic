@@ -21,7 +21,7 @@ delete is rendered again by the next run, and the other sequences are left as th
 
 | Parameter | Effect |
 | --- | --- |
-| `label_kind` | Which converted label kind to draw. `"behavior"` by default; `None` draws none |
+| `labels` | The ground truth to draw: a labels source, as the classifiers take, naming a converted label kind (`{"kind": "behavior"}` by default) or revisions of a scoring (`{"kind": "behavior", "revisions": [{"key": "<scoring id>"}]}`). `None` draws none. The overlay draws one class per frame, so `behavior` is not set. An entry the labels do not hold is drawn without ground truth and a warning. The labels that are drawn are part of the run's identity. A ground-truth label takes the color of its id, ranked over the run's entries |
 | `color_by` | Name of an input result to color individuals by, such as a classifier or a cluster assignment. It is not a column name: the overlay draws the column that holds the result's labels. An individual with no value of that input at a frame is gray |
 | `hide_unlabeled` | Skip individuals that no input labels at a frame. A label from any input counts |
 | `start` / `end` | Render a frame range rather than the whole sequence |
